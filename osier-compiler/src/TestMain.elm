@@ -13487,6 +13487,15 @@ checks rt rawMidText =
         ++ u15BannerRows
         ++ u6ParseRows
         ++ gapEJoinRows
+        ++ gapELitRows
+
+
+{-| The Gap-E fixture both row groups share: `g = f 3` puts an INTEGER token
+at a Float site (the `f 3` fact) and `k = h 3` is its negative control.
+-}
+gapESrc : String
+gapESrc =
+    "module T exposing (f, g, h, k)\n\nf : Float -> Float\nf x =\n    x\n\ng : Float\ng =\n    f 3\n\nh : Int -> Int\nh x =\n    x\n\nk : Int\nk =\n    h 3\n"
 
 
 {-| GAP-E E1's rows: the FromAst-embed JOIN's RECORDING, proved LIVE.
@@ -13504,7 +13513,7 @@ gapEJoinRows : List String
 gapEJoinRows =
     let
         src =
-            "module T exposing (f, g, h, k)\n\nf : Float -> Float\nf x =\n    x\n\ng : Float\ng =\n    f 3\n\nh : Int -> Int\nh x =\n    x\n\nk : Int\nk =\n    h 3\n"
+            gapESrc
 
         floatT =
             Rep.TCon "Float" []
@@ -13529,7 +13538,7 @@ gapEJoinRows =
                 ( Ok files, Ok checked, Ok file ) ->
                     case ( MidModule.collectAll files, intTokenRange "g" file, intTokenRange "k" file ) of
                         ( Ok (unit :: _), Just gRange, Just kRange ) ->
-                            case MidModule.compileUnitJoin Dict.empty Dict.empty (QbeTypes.nodeTypeMap checked.nodeTypes) unit of
+                            case MidModule.compileUnitJoin Dict.empty Dict.empty (QbeTypes.nodeTypeMap checked.nodeTypes) True unit of
                                 Ok ( _, recorded ) ->
                                     Just ( recorded, gRange, kRange )
 
@@ -13596,6 +13605,108 @@ gapEJoinRows =
                     > 0
                 )
             ]
+
+
+{-| GAP-E E2's rows: THE LITERAL FLIP, proved at the CONSTRUCTOR — the only
+place the flip is visible, since `LFloat` and `LNumber` are distinct IR
+constructors and `Lower` materializes them differently (`storew tagFloat` +
+the double vs `storew tagNumber; storel n`).  The fixture is `gapESrc`, whose
+answers are known from the SOURCE: `g = f 3` types its token Float, `k = h 3`
+types it Int.  FAIL-ABILITY, MEASURED: with the flip's `floatTypedAt` forced
+`False` the first row goes red (the token stays `LNumber`) while the Int row
+stays green; with the flip unconditional the Int row goes red — so neither row
+can pass by the pass simply not running.  Nothing in an emitted `.ssa` of an
+Int-only program can see any of this, which is why the rows read the IR.
+-}
+gapELitRows : List String
+gapELitRows =
+    let
+        broken =
+            " (the fixture did not parse/infer/compile)"
+
+        run =
+            case ( MidModule.parseAll [ gapESrc ], inferSrc gapESrc ) of
+                ( Ok files, Ok checked ) ->
+                    case MidModule.collectAll files of
+                        Ok ( unit :: _ ) ->
+                            let
+                                types =
+                                    QbeTypes.nodeTypeMap checked.nodeTypes
+                            in
+                            case
+                                ( MidModule.compileUnitJoin Dict.empty Dict.empty types True unit
+                                , MidModule.compileUnitJoin Dict.empty Dict.empty types False unit
+                                )
+                            of
+                                ( Ok ( onDefuns, _ ), Ok ( offDefuns, _ ) ) ->
+                                    Just ( onDefuns, offDefuns )
+
+                                _ ->
+                                    Nothing
+
+                        _ ->
+                            Nothing
+
+                _ ->
+                    Nothing
+    in
+    case run of
+        Nothing ->
+            [ check ("Gap-E E2 literal-flip: the fixture compiles through compileUnitJoin" ++ broken) False
+            , check ("Gap-E E2 literal-flip: the Int site is untouched" ++ broken) False
+            , check ("Gap-E E2 literal-flip hatch: the pre-E2 constructor comes back" ++ broken) False
+            ]
+
+        Just ( onDefuns, offDefuns ) ->
+            [ check "Gap-E E2 literal-flip: an INTEGER token the checker types Float (`g = f 3`) constructs `Lit (LFloat 3)` — the CONSTRUCTOR IS THE TYPE CARRIER, so the value is tagFloat BY EMIT (plan.md §2.1's fix) instead of relying on the VM's dynamic promotion"
+                (argLitOf "T.g" onDefuns == Just (LFloat 3))
+            , check "Gap-E E2 literal-flip: the SAME token at an Int site (`k = h 3`) stays `Lit (LNumber 3)` — §2.1's Int half survives by construction (Int-typed value => tagNumber; Int and Float never unify)"
+                (argLitOf "T.k" onDefuns == Just (LNumber 3))
+            , check "Gap-E E2 literal-flip hatch: with the hatch OFF (`QBE_NOTYPECTLIT=1` -> `withTypeCtlLit False`) the Float-typed token goes back to `Lit (LNumber 3)` — the pre-E2 bytes the corpus baseline pins, so the hatch is evidence and not a claim"
+                (argLitOf "T.g" offDefuns == Just (LNumber 3))
+            ]
+
+
+{-| The single literal argument of a named defun's body — the flip's own seat,
+read back out of the compiled IR.  A defun's value is a zero-parameter `Lam`
+and its body may carry the emitter's `NoTail` position wrapper; neither is the
+flip's, so both are stripped.
+-}
+argLitOf : String -> List Defun -> Maybe Lit
+argLitOf key defuns =
+    case List.filter (\d -> d.key == key) defuns of
+        d :: _ ->
+            case stripWrappers d.value of
+                App { args } ->
+                    case args of
+                        [ Lit l ] ->
+                            Just l
+
+                        _ ->
+                            Nothing
+
+                _ ->
+                    Nothing
+
+        [] ->
+            Nothing
+
+
+stripWrappers : Exp -> Exp
+stripWrappers exp =
+    case exp of
+        NoTail inner ->
+            stripWrappers inner
+
+        Lam lam ->
+            if List.isEmpty lam.params then
+                stripWrappers lam.body
+
+            else
+                exp
+
+        _ ->
+            exp
 
 
 {-| The range of the first INTEGER/HEX token in a named defun's body — the

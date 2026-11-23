@@ -101,12 +101,19 @@ main =
                 , f (Str.fromFloat 42.5 == "42.5")
                 , f (Str.fromFloat 2.0 == "2.0")
 
-                -- fromFloat on an INTEGER token typed Float (the S4f trap):
-                -- `3` reaches `str` tagged 0 (a NUMBER, via Prelude.basicsToFloat's
-                -- identity), exercising Rt.str's NUMBER arm (Rt.numText) — NOT
-                -- the tag-12 float arm the two rows above exercise.
-                , f (Str.fromFloat 3 == "3")
-                , f (Str.fromFloat -3 == "-3")
+                -- fromFloat on an INTEGER TOKEN typed Float (the S4f trap).
+                -- GAP-E E2 CHANGED THE ARGUMENT'S TAG, not the expectation
+                -- shape: before the literal flip the token reached `str`
+                -- tagged NUMBER (via Prelude.basicsToFloat's identity) and
+                -- answered "3" — the checker called it Float while the value
+                -- said Int, which is exactly the disagreement E2 removes.  The
+                -- token is now an `LFloat` (`storew tagFloat` BY EMIT), so it
+                -- takes the SAME tag-12 float arm as the two rows above, and an
+                -- integral float prints with this project's mandatory ".0"
+                -- suffix (runtime.mid's printer rule — pinned one row up by
+                -- `Str.fromFloat 2.0 == "2.0"`, where Elm prints "2").
+                , f (Str.fromFloat 3 == "3.0")
+                , f (Str.fromFloat -3 == "-3.0")
                 ]
     in
     String.join "|"

@@ -22,6 +22,7 @@ module Mid.FromAst exposing
     , withInfixImpls
     , withModuleAliases
     , withNodeTypes
+    , withTypeCtlLit
     , withOpenTypeModules
     , fromExpression
     , lambdaExp
@@ -101,6 +102,7 @@ type alias Context =
     , openTypeModules : List (List String)
     , infixImpls : Dict String (List String)
     , nodeTypes : QbeTypes.NodeTypes
+    , typeCtlLit : Bool
     }
 
 
@@ -114,6 +116,7 @@ newContext moduleName globals =
     , openTypeModules = []
     , infixImpls = Dict.empty
     , nodeTypes = Dict.empty
+    , typeCtlLit = True
     }
 
 
@@ -159,6 +162,18 @@ emitted tree is exactly what it was before the field existed.
 withNodeTypes : QbeTypes.NodeTypes -> Context -> Context
 withNodeTypes types ctx =
     { ctx | nodeTypes = types }
+
+
+{-| THE LITERAL FLIP'S HATCH (Gap-E E2): `False` is `QBE_NOTYPECTLIT=1` and
+reproduces the pre-E2 bytes — every numeric token keeps `LNumber`/`LNumberBig`,
+which is exactly what the E1 baseline pinned. It is its OWN flag and not a
+rider on `QBE_TYPESPEC`: that flag's off-arm must keep reproducing the CURRENT
+baseline (unit B's reads are landed and ON), and sharing it would silently
+change what `QBE_NOTYPESPEC=1` means.
+-}
+withTypeCtlLit : Bool -> Context -> Context
+withTypeCtlLit on ctx =
+    { ctx | typeCtlLit = on }
 
 
 
@@ -608,10 +623,10 @@ fromExpressionGo : Context -> Range -> Expression -> Gen Exp
 fromExpressionGo ctx range expr =
     case expr of
         Integer lit ->
-            literalExp lit
+            literalExp ctx range lit
 
         Hex lit ->
-            literalExp lit
+            literalExp ctx range lit
 
         Literal str ->
             pure (Lit (LString str))
@@ -626,7 +641,7 @@ fromExpressionGo ctx range expr =
             pure (Lit (LFloat f))
 
         Negation inner ->
-            negation ctx inner
+            negation ctx range inner
 
         ParenthesizedExpression inner ->
             fromExpression ctx inner
@@ -692,12 +707,29 @@ below: exactly 2^63 is legal in this language ONLY as `-9223372036854775808`,
 and the negation is the one place the sign is known. Refusing it here is what
 makes a bare `9223372036854775808` a compile error instead of a positive i64
 that is silently the INT64_MIN bit pattern.
+
+GAP-E E2 — THE LITERAL FLIP (plan.md §2.1's fix, verbatim): a token whose
+recorded checker type is EXACTLY `Float` constructs `LFloat` instead of
+`LNumber`, so the CONSTRUCTOR IS THE TYPE CARRIER — `Lower`'s `LFloat` arm
+emits `storew tagFloat` + the double, i.e. the value is tagFloat BY EMIT. That
+is §2.1's general rule satisfied by construction ("an admitted shape must yield
+a value the VM tags unconditionally"): today the same token materializes
+`storew tagNumber; storel n` and only the VM's dynamic promotion keeps `f 3`
+answering 4.0. `SmallInteger n` is a host-exact integer (|n| <= 2^53,
+`Mid.Ir`'s own bound), so `Basics.toFloat` is EXACT here — no value moves, only
+the tag. `LNumberBig` is DENIED (its digits are materialized exactly today;
+`toFloat` would round them) and so is every other answer — Int-typed, an
+unconstrained `number` var (FLEX), a conflicted range, an absent entry.
 -}
-literalExp : IntegerLiteral -> Gen Exp
-literalExp lit =
+literalExp : Context -> Range -> IntegerLiteral -> Gen Exp
+literalExp ctx range lit =
     case lit of
         SmallInteger n ->
-            pure (Lit (LNumber n))
+            if floatTypedAt ctx range then
+                pure (Lit (LFloat (Basics.toFloat n)))
+
+            else
+                pure (Lit (LNumber n))
 
         BigInteger digits ->
             pure (Lit (LNumberBig digits))
@@ -708,6 +740,22 @@ literalExp lit =
                     ++ digits
                     ++ "` is out of range: it is the magnitude of INT64_MIN, which this language spells `-9223372036854775808`"
                 )
+
+
+{-| The flip's ONE predicate: the token's OWN range answers EXACTLY `Float`
+through the unit's checker record (`Mid.Qbe.Types.nodeTypeMap`, deny-on-conflict
+already applied), and the hatch is on. Everything else denies — `Int`, an
+unconstrained `number` var, a conflicted range, a range the checker never
+recorded (the E1 census measured 458 FLEX and 0 absent literal sites on the
+registry slice, so the deny is the COMMON answer there, not a corner).
+-}
+floatTypedAt : Context -> Range -> Bool
+floatTypedAt ctx range =
+    ctx.typeCtlLit
+        && (Dict.get (QbeTypes.rangeKey range) ctx.nodeTypes
+                |> Maybe.map (isCon "Float")
+                |> Maybe.withDefault False
+           )
 
 
 {-| `0 - lit`, in the EXACT form: a big literal negates by prefixing its digits,
@@ -727,14 +775,38 @@ negatedNumber lit =
             LNumberBig "-9223372036854775808"
 
 
-negation : Context -> Node Expression -> Gen Exp
-negation ctx inner =
-    case inner of
-        Node _ (Integer lit) ->
+{-| `-<token>`: the SAME flip as `literalExp` (the negation node's own range is
+the site the checker recorded), applied to the exact-digit negation so a big
+literal still never becomes a host number.
+-}
+negatedLit : Context -> Range -> IntegerLiteral -> Gen Exp
+negatedLit ctx range lit =
+    case lit of
+        SmallInteger n ->
+            if floatTypedAt ctx range then
+                -- `0 - n`, not `negate n`: the compiler's OWN Prelude has no
+                -- `negate` (MEASURED — the selfhost emit answers `unknown name:
+                -- negate`), and this file is a seed source.
+                pure (Lit (LFloat (Basics.toFloat (0 - n))))
+
+            else
+                pure (Lit (negatedNumber lit))
+
+        BigInteger _ ->
             pure (Lit (negatedNumber lit))
 
-        Node _ (Hex lit) ->
+        Int64MinMagnitude _ ->
             pure (Lit (negatedNumber lit))
+
+
+negation : Context -> Range -> Node Expression -> Gen Exp
+negation ctx range inner =
+    case inner of
+        Node _ (Integer lit) ->
+            negatedLit ctx range lit
+
+        Node _ (Hex lit) ->
+            negatedLit ctx range lit
 
         Node _ (Floatable f) ->
             pure (Lit (LFloat (-f)))

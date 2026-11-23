@@ -612,6 +612,10 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     -- (`QBE_TYPECENSUS === '1'`), so the seed's own emit is
                     -- unchanged by it.
                     , typeCensus = False
+                    -- Gap-E E2's literal flip: ON, matching run.js's default
+                    -- (`QBE_NOTYPECTLIT !== '1'`), so the seed's own emit is
+                    -- what the hatch-OFF arm must reproduce.
+                    , typeCtlLit = True
                     }
                 )
 

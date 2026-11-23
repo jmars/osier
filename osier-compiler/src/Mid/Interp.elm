@@ -186,7 +186,13 @@ lowerAllUnits rt globals units =
         infixes =
             MidModule.infixTableOf units
     in
-    sequence (List.map (\u -> Result.map Tuple.first (MidModule.compileUnitJoin globals infixes Dict.empty u)) units)
+    -- GAP-E: `compileUnitJoin` gained the checker's node-type map (E1) and the
+    -- literal flip's hatch (E2).  This lane passes NO types and the hatch OFF,
+    -- so the interpreter keeps the pre-flip value tags — its fixtures were
+    -- derived against them, and re-deriving its float rendering is that lane's
+    -- own unit (the Gap-E plan's "no merge/rebase of the interp lane").  An
+    -- empty map makes the flip inert regardless; the `False` states the intent.
+    sequence (List.map (\u -> Result.map Tuple.first (MidModule.compileUnitJoin globals infixes Dict.empty False u)) units)
         |> Result.andThen
             (\front ->
                 Audit.run (List.concat front)

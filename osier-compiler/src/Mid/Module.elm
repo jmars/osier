@@ -434,14 +434,19 @@ BINDER JOIN — for every defun, the per-defun map `binderId -> Range` its
 behaviour is unchanged and the two cannot drift.  The join is how the QBE
 driver resolves a binder's CHECKER type: the checker's node-type record is
 keyed by `Range`, the Mid tree by binder id, and this map is the only bridge.
+
+GAP-E E2 ADDITION: the `Bool` is the literal flip's hatch
+(`QBE_NOTYPECTLIT=1` -> `False`).  `compileUnit` passes `True` with an EMPTY
+type map, so no consult can hit and the ZINC path is unchanged by
+CONSTRUCTION, exactly as the empty map already made it.
 -}
 compileUnit : Dict String Int -> Unit -> Result String (List Defun)
 compileUnit globals unit =
-    Result.map Tuple.first (compileUnitJoin globals Dict.empty Dict.empty unit)
+    Result.map Tuple.first (compileUnitJoin globals Dict.empty Dict.empty True unit)
 
 
-compileUnitJoin : Dict String Int -> Dict String (List String) -> QbeTypes.NodeTypes -> Unit -> Result String ( List Defun, Dict String FromAst.Recorded )
-compileUnitJoin globals infixes nodeTypes unit =
+compileUnitJoin : Dict String Int -> Dict String (List String) -> QbeTypes.NodeTypes -> Bool -> Unit -> Result String ( List Defun, Dict String FromAst.Recorded )
+compileUnitJoin globals infixes nodeTypes typeCtlLit unit =
     let
         modName =
             unit.moduleName
@@ -459,6 +464,7 @@ compileUnitJoin globals infixes nodeTypes unit =
             FromAst.newContext modName globals
                 |> FromAst.withInfixImpls infixes
                 |> FromAst.withNodeTypes nodeTypes
+                |> FromAst.withTypeCtlLit typeCtlLit
                 |> FromAst.withImport aliasTable
                 |> FromAst.withModuleAliases (Resolve.moduleAliasTable unit.file.imports)
                 |> FromAst.withOpenTypeModules (Resolve.openTypeModules unit.file.imports)

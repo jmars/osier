@@ -469,6 +469,27 @@ intproc tofloatexp bigexp   0 '"1e+22 1e+23"'            ""
 intproc tofloatexp tinyexp  0 '"1e-22"'                  ""
 intproc tofloatexp bits     0 '"ok ok ok ok ok ok ok ok"' ""
 intproc tofloatexp rejects  0 '"Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing"' ""
+# --- GAP-E E2: THE LITERAL FLIP (plan.md §2.1's measured trap) ---
+# MEASURED before the flip: `f : Float -> Float; f x = x + 1.0; main = f 3`
+# answered 4.0 only through the VM's dynamic promotion — the argument token was
+# materialized `storew tagNumber; storel 3` — and any consumer trusting the
+# checker's Float-ness (the raw `loadd` of the parameter payload) read the i64
+# bits and answered 1.0, both exit 0.  A token the checker types EXACTLY Float
+# now constructs `LFloat` (the CONSTRUCTOR IS THE TYPE CARRIER), which Lower
+# emits as `storew tagFloat` + the double: tagFloat BY EMIT.  The Int twin, an
+# unannotated (FLEX `number`) literal and the two negation arms are the deny
+# controls.  Expectations are node's/the runtime printer's, not this
+# compiler's output: an integral float prints with the ".0" suffix.
+#
+# WHY intproc AND NOT run: like the tofloatexp rows these change no compiler
+# behaviour the batch corpus pins (the flip moves only programs with a
+# Float-typed integer token, and no gate group has one), and `run` registers a
+# compile GROUP, which would move the 159-group baseline.
+intproc typelit floatarg 0 '4.0'  ""
+intproc typelit intarg   0 '4'    ""
+intproc typelit flexlit  0 '3'    ""
+intproc typelit negfloat 0 '-3.0' ""
+intproc typelit negint   0 '-3'   ""
 # --- MX: terminal pure-core composed programs (main : Int / String) ---
 run mxint     main   "$(read_expected mxint)"
 run mxstring  main   "$(read_expected mxstring)"

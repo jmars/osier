@@ -157,6 +157,7 @@ type alias Flags =
     , leafFree : Bool -- QBE_NOLEAF=1 -> False (P5's frame-free surface leaves)
     , eqPtrFast : Bool -- QBE_NOEQPTRFAST=1 -> False (the `Rt.=` pointer fast path)
     , typeCensus : Bool -- QBE_TYPECENSUS=1 -> True (report the Gap-E E1 join census as a `#` note line; a MEASUREMENT hatch, off by default so the emitted bytes cannot move)
+    , typeCtlLit : Bool -- QBE_NOTYPECTLIT=1 -> False (Gap-E E2's literal flip: OFF reproduces the pre-E2 corpus byte-for-byte)
     }
 
 
@@ -881,7 +882,7 @@ lowerAll :
     -> Result String Emitted
 lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units ( userSurf, userAbiTable ) entryKey =
     reserveRtName units
-        |> Result.andThen (\_ -> compileAllJoin globals units nodeTypesByModule refinedVarsByModule)
+        |> Result.andThen (\_ -> compileAllJoin globals units nodeTypesByModule refinedVarsByModule flags.typeCtlLit)
         -- The unsafe-node audit (osier-rawnodes): runs over the ELM PROGRAM
         -- only — the front end's (FromAst) output, born in `compileAllJoin`.
         -- It fails loudly if an `Unsafe` node appears outside the Rt.*
@@ -1176,8 +1177,9 @@ compileAllJoin :
     -> List MidModule.Unit
     -> Dict String (List ( Range, Type ))
     -> Dict String (List Int)
+    -> Bool
     -> Result String Joined
-compileAllJoin globals units nodeTypesByModule refinedVarsByModule =
+compileAllJoin globals units nodeTypesByModule refinedVarsByModule typeCtlLit =
     let
         -- Gap-E E1: the unit's checker record as the map the FromAst run
         -- consults, built ONCE per unit and BEFORE the run (the run is what
@@ -1200,6 +1202,7 @@ compileAllJoin globals units nodeTypesByModule refinedVarsByModule =
                     (MidModule.compileUnitJoin globals
                         (MidModule.infixTableOf units)
                         (Maybe.withDefault Dict.empty (unitTypes u.moduleName))
+                        typeCtlLit
                         u
                     )
             )

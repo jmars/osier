@@ -426,6 +426,7 @@ const QBE_TYPESPEC = process.env.QBE_NOTYPESPEC !== '1';
 // switch: OFF (the default, and the corpus gate's state) prepends nothing, so
 // the baseline is byte-identical; ON changes only that comment line.
 const QBE_TYPECENSUS = process.env.QBE_TYPECENSUS === '1';
+const QBE_TYPECTLIT = process.env.QBE_NOTYPECTLIT !== '1';
 // splice ABOVE is what consumes it — see the flag's own comment there.
 // QBE_MIDDRIVER is GONE (stage 6 B4, "the shrink"): the Zig arm that flag
 // selected (rt_die/rt_halt/rt_frame_*/rt_apply/rt_bounce/rt_tail_known/
@@ -541,6 +542,7 @@ function runInterpret({ sources, mids, entry, args, mode }) {
       qbeEqPtrFast: QBE_EQPTRFAST,
       qbeTypeSpec: QBE_TYPESPEC,
       qbeTypeCensus: QBE_TYPECENSUS,
+      qbeTypeCtlLit: QBE_TYPECTLIT,
       qbeMidGcYoung: QBE_MIDGC_YOUNG,
       qbeCseLevel: QBE_NOCSE,
       qbeLeafFree: QBE_LEAFFREE,
@@ -614,6 +616,7 @@ function compileGroups(groups) {
       qbeEqPtrFast: QBE_EQPTRFAST,
       qbeTypeSpec: QBE_TYPESPEC,
       qbeTypeCensus: QBE_TYPECENSUS,
+      qbeTypeCtlLit: QBE_TYPECTLIT,
       qbeMidGcYoung: QBE_MIDGC_YOUNG,
       qbeCseLevel: QBE_NOCSE,
       qbeLeafFree: QBE_LEAFFREE,
