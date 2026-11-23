@@ -1493,6 +1493,16 @@ checks rt rawMidText =
             Ok _ ->
                 False
         )
+    , check "exhaustive: a record pattern over a record-alias ctor argument covers it"
+        (inferPasses "module Main exposing (..)\n\ntype alias Point = { x : Int, y : Int }\n\ntype Shape = Circle Point | Empty\n\narea s =\n    case s of\n        Circle { x, y } ->\n            x + y\n\n        Empty ->\n            0\n\nmain =\n    area (Circle { x = 1, y = 2 })\n")
+    , check "exhaustive: a genuinely missing constructor is still reported"
+        (case inferSrc "module Main exposing (..)\n\ntype Shape = Circle Int | Square Int\n\narea s =\n    case s of\n        Circle r ->\n            r\n\nmain =\n    area (Circle 1)\n" of
+            Err err ->
+                String.contains "non-exhaustive case: missing Square _" err.summary
+
+            Ok _ ->
+                False
+        )
 
     -- Signature soundness: FNone-quantified signature variables are
     -- SKOLEMIZED while the body is checked, so a body cannot specialize them
@@ -1913,9 +1923,10 @@ checks rt rawMidText =
                     wordProg =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
 
-                    -- THE PROLOGUE IS THE DECISION: a rooted defun opens with a
-                    -- pooled-frame call; a frame-free one allocates its own
-                    -- stack block.
+                    -- THE PROLOGUE IS THE DECISION: a rooted defun opens with
+                    -- a pooled-frame call on the val arm and with its OWN
+                    -- linked native block on the word arm (perf U-N2); a
+                    -- frame-free one allocates a block with no link.
                     rooted fn entry =
                         case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True False False True QbeTypes.empty (rtArities wordProg) wordProg entry of
                             Err _ ->
@@ -1927,8 +1938,7 @@ checks rt rawMidText =
                                         False
 
                                     Just f ->
-                                        callsSym "q_Rt_x2eframe_x2denter" f
-                                            && not (hasAlloc8 f)
+                                        wordFrameNative f
                 in
                 rooted "q_Rt_x2erecAppend" "Rt.recAppend"
                     && rooted "q_Rt_x2erecUpd" "Rt.recUpd"
@@ -2053,13 +2063,25 @@ checks rt rawMidText =
                                         Nothing
 
                                     Just f ->
-                                        Just ( callsSym "q_Rt_x2eframe_x2denter" f, hasAlloc8 f )
+                                        Just ( callsSym "q_Rt_x2eframe_x2denter" f, hasAlloc8 f, wordFrameNative f )
 
+                    -- THREE ANSWERS, one per arm (perf U-N2): a pooled-frame
+                    -- CALL with no block (val arm), a block with NO LINK
+                    -- (frame-free), a block WITH the link (the word arm's
+                    -- native frame).
                     rootedOn layout runtime prog fn entry =
-                        prologue layout runtime prog fn entry == Just ( True, False )
+                        case prologue layout runtime prog fn entry of
+                            Just ( True, False, _ ) ->
+                                True
+
+                            Just ( False, True, True ) ->
+                                True
+
+                            _ ->
+                                False
 
                     frameFreeOn layout runtime prog fn entry =
-                        prologue layout runtime prog fn entry == Just ( False, True )
+                        prologue layout runtime prog fn entry == Just ( False, True, False )
 
                     latent =
                         [ ( "q_Rt_x2eabsvector", "Rt.absvector" )
@@ -2171,8 +2193,7 @@ checks rt rawMidText =
                                     stripped =
                                         cls (Set.fromList syms) (stripFrameAddrs f)
                                 in
-                                callsSym "q_Rt_x2eframe_x2denter" f
-                                    && not (hasAlloc8 f)
+                                wordFrameNative f
                                     -- (1) TODAY: a safepoint exists, so the
                                     -- frame is kept by membership.
                                     && today.allocSite
@@ -2411,7 +2432,11 @@ checks rt rawMidText =
                                         False
 
                                     Just f ->
-                                        callsSym "q_Rt_x2eframe_x2denter" f && not (hasAlloc8 f)
+                                        if isWord then
+                                            wordFrameNative f
+
+                                        else
+                                            callsSym "q_Rt_x2eframe_x2denter" f && not (hasAlloc8 f)
                 in
                 -- the rule's ONE statement, by code: the seat it names, and the
                 -- codes it must NOT name
@@ -2547,7 +2572,7 @@ checks rt rawMidText =
                         callsSym "q_Rt_x2eallocFloat" wordF
                             && hasHeapPtrTagOr wordF
                             && hasLoadD wordF
-                            && callsSym "q_Rt_x2eframe_x2denter" wordF
+                            && wordFrameNative wordF
                             && not (callsSym "q_Rt_x2eallocFloat" valF)
                             && hasFloatTagStore valF
                             && not (callsSym "q_Rt_x2eframe_x2denter" valF)
@@ -2665,7 +2690,7 @@ checks rt rawMidText =
             Err _ ->
                 False
         )
-    , check "U-P3 zero-BEFORE-root, RE-AIMED at the live-coverage contract (word arm): frame-enter emits NO memset and writes the frame's live count to ZERO before the Rt.rootPushValueArray call (so nothing is covered before the body stores it), and a PFrame body defines %lp and bumps it before its calls. P1e's row keyed on the memset-then-push ORDER; the zeroth thing a reused block must not do now is cover an unwritten slot. DELETING the `hdr->live = 0` store turns this RED (the live=0 store is the only `storel 0` in frame-enter), and so does re-adding the memset"
+    , check "U-P3 zero-BEFORE-root, RE-AIMED at the live-coverage contract (word arm): frame-enter emits NO memset and writes the frame's live count to ZERO before the Rt.rootPushValueArray call (so nothing is covered before the body stores it), and a PFrame body defines %lp and bumps it before its calls. P1e's row keyed on the memset-then-push ORDER; the zeroth thing a reused block must not do now is cover an unwritten slot. DELETING the `hdr->live = 0` store turns this RED (the live=0 store is the only `storel 0` in frame-enter), and so does re-adding the memset. U-N2 ADDS THE SAME INVARIANT AT ITS NEW SITE: the word arm's NATIVE prologue links the frame into the chain only AFTER its zero stores (zeroBeforeFrameLink), so hoisting the link above them turns this RED too"
         (case Rt.loadArm True rawMidText of
             Ok wordRt ->
                 case
@@ -2676,7 +2701,9 @@ checks rt rawMidText =
                     ( Ok modEnter, Ok modProbe ) ->
                         case ( funcByName "q_Rt_x2eframe_x2denter" modEnter, funcByName "q_Rc_x2el" modProbe ) of
                             ( Just ent, Just probe ) ->
-                                zeroBeforeRootPush ent && liveBumpedProbe probe
+                                zeroBeforeRootPush ent
+                                    && liveBumpedProbe probe
+                                    && zeroBeforeFrameLink probe
 
                             _ ->
                                 False
@@ -13117,12 +13144,12 @@ checks rt rawMidText =
         (u1ParseErr u1AfterMid "exactly one terminator" && u1ParseErr u1AfterMid "`tailcall ..;`")
     , check "U1 T5b REFUSAL (NON-TERMINATOR position, the check half): a `tailcall` in a MID-BLOCK `if` arm is refused by name — the arm's block is not the defun's tail position, so the continuation would read a value the terminator never produces.  The J7 divergence rule alone would ADMIT this shape (a tailcall diverges, like `return`), which is why the position is a separate judgment (Ctx.tailPos) and not a corollary of divergence"
         (u1CheckErr rt "U1Tail.go" u1MidIfMid "'tailcall' is a TERMINATOR and stands only in TAIL position")
-    , check "U1 T6 REFUSAL (PFrame WITHOUT frame-leave — the refusal no other layer can state, pinned in BOTH directions): a `tailcall` in a POOLED-frame body that has not left its frame is a compile error naming the orphaned block; the SAME body with `call Rt.frame-leave();` before the terminator compiles.  The asymmetry is the proof: the guard is reading the block's own emitted sequence, not a flag"
+    , check "U1 T6 REFUSAL (a FRAMED body WITHOUT a frame exit — the refusal no other layer can state, pinned in BOTH directions): a `tailcall` in a framed body that has not exited its frame is a compile error naming the defun and the frame; the SAME body with `call Rt.frame-leave();` before the terminator compiles.  The asymmetry is the proof: the guard is reading the block's own emitted sequence, not a flag.  U-N2 re-aimed the WORDS (the word arm's frame is a native block, so the consequence is a stale chain head, not an orphaned pooled block) and left the judgment alone"
         (case u1LowerProbe rt True of
             Err msg ->
                 -- the message names the defun by its EMITTED symbol (the name a
                 -- `.ssa` reader sees), which is what an operator greps for
-                String.contains "POOLED frame" msg
+                String.contains "has not exited it before the tail call" msg
                     && String.contains "q_Rt_x2edslTailProbeFramed" msg
 
             Ok _ ->
@@ -17510,10 +17537,59 @@ zeroBeforeRootPush f =
            )
 
 
+{-| U-N2: THE NATIVE PROLOGUE'S ORDER — every `storel 0` in the ENTRY block comes
+before the LINK store (`storel %lp, %fg`), i.e. no slot is covered when the frame
+joins the chain.  From the moment the link lands a collect may walk this frame,
+so this is the P1e invariant (zero before root) at its new site; a link hoisted
+above the zeroing turns it RED.  The ENTRY block only, because the body's own
+zero stores (a slot holding the number 0) are legal anywhere.
+-}
+zeroBeforeFrameLink : Il.Func -> Bool
+zeroBeforeFrameLink f =
+    let
+        isZero i =
+            case i of
+                Il.Store Il.StoreL (Il.Con 0) _ ->
+                    True
+
+                _ ->
+                    False
+
+        isLink i =
+            case i of
+                Il.Store Il.StoreL (Il.Tmp "lp") (Il.Tmp "fg") ->
+                    True
+
+                _ ->
+                    False
+
+        idx pred insts =
+            List.filterMap
+                (\( ix, i ) -> if pred i then Just ix else Nothing)
+                (List.indexedMap Tuple.pair insts)
+    in
+    case f.blocks of
+        b :: _ ->
+            case idx isLink b.body of
+                l :: _ ->
+                    not (List.isEmpty (idx isZero b.body)) && List.all (\z -> z < l) (idx isZero b.body)
+
+                [] ->
+                    False
+
+        [] ->
+            False
+
+
 {-| U-P3, the other half: a PFrame word-arm body defines the header's live
-pointer (`%lp = %f - 40`) in its prologue and stores a bump into it.  This is the
-half that makes the live=0 above sound - without it every bump would be a missed
-slot, which is the stale-pointer class this unit is gated on.
+pointer in its prologue and stores a bump into it.  This is the half that makes
+the live=0 above sound - without it every bump would be a missed slot, which is
+the stale-pointer class this unit is gated on.
+
+PERF U-N2 re-aimed the offset: the word arm's frame is a NATIVE block whose
+3-word header ({live@0, next@8, wm@16}, slots at +24) sits BELOW the slot base,
+so the live pointer is `%lp = %f - 24` (it was `%f - 40`, the pooled FrameHdr).
+The bump stores are unchanged - they were always `storel L, %lp`.
 -}
 liveBumpedProbe : Il.Func -> Bool
 liveBumpedProbe f =
@@ -17523,7 +17599,7 @@ liveBumpedProbe f =
 
         isDef i =
             case i of
-                Il.Bin (Just "lp") Il.L Il.Sub (Il.Tmp "f") (Il.Con 40) ->
+                Il.Bin (Just "lp") Il.L Il.Sub (Il.Tmp "f") (Il.Con 24) ->
                     True
 
                 _ ->
@@ -17582,6 +17658,37 @@ hasAlloc8 f =
                 b.body
         )
         f.blocks
+
+
+{-| U-N2 (perf native-frames): THE WORD ARM'S FRAME IS A NATIVE BLOCK.  A
+rooted word-arm defun allocates its own `alloc8 (16 + 8*nslots)` block in its
+machine frame, stores `live = 0`, zeroes the slots its bumps can cover and LINKS
+the block into the frame chain (globals word 1) — it calls NEITHER half of the
+pooled-frame pair, and it registers NO root-registry entry.
+
+THE MARKER IS THE LINK STORE (`storel %lp, %fg` — the block's own address into
+globals word 1), not the alloc's size: a frame-FREE body (PAlloc/PLeaf)
+allocates a block too, so "has an alloc" cannot tell the two apart and "has no
+frame-enter call" alone would call every frame-free defun native.
+-}
+wordFrameNative : Il.Func -> Bool
+wordFrameNative f =
+    List.any
+        (\b ->
+            List.any
+                (\i ->
+                    case i of
+                        Il.Store Il.StoreL (Il.Tmp "lp") (Il.Tmp "fg") ->
+                            True
+
+                        _ ->
+                            False
+                )
+                b.body
+        )
+        f.blocks
+        && not (callsSym "q_Rt_x2eframe_x2denter" f)
+        && not (callsSym "q_Rt_x2eframe_x2dleave" f)
 
 
 {-| Is there an instruction satisfying `p` anywhere in the function?  The
@@ -17816,18 +17923,51 @@ slot seed the emitter's P5 decision used (`slotOffsets` seeds `%s<i>` for
 -}
 enterSlots : Il.Func -> Maybe Int
 enterSlots f =
-    List.head
-        (List.filterMap
-            (\i ->
-                case i of
-                    Il.Call _ _ (Il.Sym "q_Rt_x2eframe_x2denter") [ Il.ArgVal _ (Il.Con n) ] ->
-                        Just n
+    let
+        insts =
+            List.concatMap .body f.blocks
 
-                    _ ->
-                        Nothing
+        -- U-N2: the word arm's frame is a NATIVE block, `alloc8 (24 + 8*nslots)`,
+        -- so its slot count is read off the block's size.  Only when the defun
+        -- really is a native frame (the link store is present): a frame-free
+        -- block is `8*nslots` with no header to subtract.
+        nativeSlots =
+            if wordFrameNative f then
+                List.head
+                    (List.filterMap
+                        (\i ->
+                            case i of
+                                Il.Alloc "f" n ->
+                                    Just ((n - 24) // 8)
+
+                                _ ->
+                                    Nothing
+                        )
+                        insts
+                    )
+
+            else
+                Nothing
+    in
+    case
+        List.head
+            (List.filterMap
+                (\i ->
+                    case i of
+                        Il.Call _ _ (Il.Sym "q_Rt_x2eframe_x2denter") [ Il.ArgVal _ (Il.Con n) ] ->
+                            Just n
+
+                        _ ->
+                            Nothing
+                )
+                insts
             )
-            (List.concatMap .body f.blocks)
-        )
+    of
+        Just n ->
+            Just n
+
+        Nothing ->
+            nativeSlots
 
 
 {-| THE LEAN ABI'S FRAME-ADDRESS PROPERTY, REMOVED: every call operand that is a

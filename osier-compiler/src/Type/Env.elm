@@ -147,9 +147,16 @@ collectFile file =
         gadtNames =
             collectGadtNames self file.declarations
     in
-    List.foldl (collectDecl self typeTable typeKinds gadtNames)
-        { empty | infixes = infixDeclsOf self file.declarations }
-        file.declarations
+    -- The tree's checker requires a record-update base to be a LOCAL variable
+    -- (real Elm accepts any expression here; the selfhost sources must stay
+    -- inside the stricter rule — the §6 "elm make is not the tree compiling
+    -- itself" trap, second instance in this landing).
+    let
+        base =
+            empty
+    in
+    { base | infixes = infixDeclsOf self file.declarations }
+        |> (\seed -> List.foldl (collectDecl self typeTable typeKinds gadtNames) seed file.declarations)
 
 
 collectDecl : String -> TypeTable -> Dict String (List Kind) -> List String -> Node Declaration -> Env -> Env

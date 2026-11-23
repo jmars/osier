@@ -452,6 +452,20 @@ specializeWild matrix =
 `List` are builtins with no registered schemes; every other ADT's constructors
 are found by scanning the environment for schemes whose result type has the
 scrutinee's name.
+
+A TYPE ALIAS is skipped even though `Type.Env` registers a scheme for it: a
+record alias has a value CONSTRUCTOR (`type alias P = { x : Int }` gives
+`P : Int -> P`, which elm/parser's sources call), and `env.ctors` holds it
+beside the real ADT tags. Coverage must not read that as a tag. If it did, an
+alias-typed column would look inhabited by one "constructor" whose arm pattern
+is a `PRecord`, `specialize` has no `PRecord` row and would DROP that arm, and
+the enclosing `case` would be reported non-exhaustive — measured, before this
+guard: `case s of Circle { x, y } -> .. ; Empty -> ..` over
+`type Shape = Circle Point | Empty` failed with `missing Circle _`. An alias has
+no tags to enumerate: an empty list here is the `completeCon` "nothing to cover"
+answer, the same answer this table gave for an alias before the alias
+constructor existed (a record's own contents are specialized by the `TRecord`
+column path, which is reached when the column type IS a record).
 -}
 ctorsOf : Env -> Int -> Type -> ( List Ctor, Int )
 ctorsOf env next scrutinee =
@@ -471,6 +485,9 @@ ctorsOf env next scrutinee =
                                 dummyHead
                 in
                 ( [ { name = "[]", result = Rep.tList elem, args = [] }, { name = "::", result = Rep.tList elem, args = [ elem, Rep.tList elem ] } ], next )
+
+            else if Dict.member name env.aliases then
+                ( [], next )
 
             else
                 Dict.foldl
