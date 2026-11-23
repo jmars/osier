@@ -186,7 +186,7 @@ lowerAllUnits rt globals units =
         infixes =
             MidModule.infixTableOf units
     in
-    sequence (List.map (\u -> Result.map Tuple.first (MidModule.compileUnitJoin globals infixes u)) units)
+    sequence (List.map (\u -> Result.map Tuple.first (MidModule.compileUnitJoin globals infixes Dict.empty u)) units)
         |> Result.andThen
             (\front ->
                 Audit.run (List.concat front)
