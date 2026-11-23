@@ -14,29 +14,42 @@ module MidgcOom exposing (main)
 -- a small block header.
 --
 -- THIS FIXTURE CONSTRUCTS the boundary request.  `warm` (200 cons cells) makes
--- the heap's FIRST block real, so the word just past the table is a live block
--- header rather than a zero.  Then ONE allocation of 419840 vector slots —
--- 2 + 5 * 419840 = 2097502 words, MORE than a 16 MB heap's 2097152-word
--- capacity — whose class index is exactly numClasses.  The arithmetic, taken
+-- the heap's FIRST blocks real, so the words just past the table are nonzero
+-- rather than zeros.  Then ONE allocation of 421070 vector slots —
+-- 2 + 5 * 421070 = 2105352 words, MORE than a 16 MB heap's 2097152-word
+-- capacity — whose class index is numClasses + 2.  The arithmetic, taken
 -- from the runtime's own formulas (runtime.mid: Rt.gcInit / Rt.gcAlloc /
 -- classOf):
 --
 --     maxTotal   = heapBytes / 8                    = 2097152   (16 MB)
 --     numClasses = 1 + classOf(maxTotal)            = 1024
---     total      = 2 + count + 4 * count  (kind 1)  = 2097502   (count 419840)
---     classOf(total)                                = 1024  == numClasses
+--     total      = 2 + count + 4 * count  (kind 1)  = 2105352   (count 421070)
+--     classOf(total)                                = 1026  == numClasses + 2
+--
+-- WHY numClasses + 2 AND NOT numClasses (MEASURED 2026-11-23): gcInit carves
+-- TWO PAD WORDS between the class table and the block map
+-- (`bmPtr = classTable + numClasses * 8 + 16`), so table[numClasses] is a ZERO
+-- — the pre-fix body's out-of-range read lands there, answers 0, and falls
+-- through to the SAME ceiling die the guard produces, i.e. the fail-before arm
+-- silently stopped reproducing.  table[numClasses + 2] is the block map's
+-- FIRST WORD, and `warm`'s blocks set those bytes to 1, so the pop arm reads
+-- 0x0101010101010101 and dereferences it.
 --
 --   * AFTER the fix (gcAllocGo returns 0 for cls >= numClasses) the request
 --     funnels into Rt.gcAlloc's bump path, whose `cursor + phys * 8 < heapEnd`
 --     test cannot pass, so collect -> retry (0 again) -> the loud
 --     `qbe-rt: midgc: out of memory` die (exit 1).  At QBE_HEAP_MB=32 the SAME
---     request FITS (class 1024 < numClasses 1537) and the program completes
+--     request FITS (class 1026 < numClasses 1536) and the program completes
 --     and prints 200 — the dying is caused by the request EXCEEDING the heap,
 --     not by its size as such, and the guard does not refuse a request that
 --     fits.
---   * BEFORE the fix the same run SIGSEGVs: table[numClasses] is the first
---     block's FLAGS word (kind * 2 + cls * 4 — small, nonzero), which the pop
---     arm then dereferences as a pointer.
+--   * BEFORE the fix the same run SIGSEGVs: the out-of-range table word is the
+--     block map's first word, which the pop arm then dereferences as a block
+--     pointer.
+--
+-- THE CLASS ARITHMETIC IS VAL-ARM ARITHMETIC (a Value is 5 words), so the
+-- probe builds this fixture with QBE_VALREP=val.  On the word arm the same call
+-- is `total = 2 + count` = 419842 words = 3.36 MB and FITS the 16 MB heap.
 --
 -- Both arms are scripted (MEASURED) in tools/qbe/probe-midgc-oom.sh.
 --
@@ -62,6 +75,6 @@ main =
             build 200
 
         _ =
-            vectorMake 419840
+            vectorMake 421070
     in
     List.length warm

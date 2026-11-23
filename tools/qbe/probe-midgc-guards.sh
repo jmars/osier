@@ -28,9 +28,21 @@
 # restored by the probe's own trap):
 #
 #   (1) the STRESSOR is `call Rt.collect(mknum(0));` injected at the top of
-#       Rt.allocVector — i.e. reach the collector before Rt.gcInit has mapped
-#       anything.  PRE-FIX BODY: SEGV (139).  POST-FIX BODY: the loud message,
-#       exit 1.  Same stressor, two bodies: the body is the only variable.
+#       the FIRST ALLOCATION SEAT a run reaches — i.e. reach the collector
+#       before Rt.gcInit has mapped anything.  PRE-FIX BODY: SEGV (139).
+#       POST-FIX BODY: the loud message, exit 1.  Same stressor, two bodies:
+#       the body is the only variable.
+#
+#       WHICH SEAT THAT IS, MEASURED (2026-11-23): a die injected at the head
+#       of all eight seats reports `FIRSTSEAT: allocCons` on this fixture — a
+#       cons cell from `build 50`, before any other seat is entered.  The arm
+#       used to inject at Rt.allocVector's head, and by then the region is
+#       already mapped (the first seat maps it lazily), so the stressor ran
+#       post-init and the arm printed the golden — the rot this re-aim fixes.
+#       The stressor also CHECKS ITS OWN PREMISE now: if the region word is
+#       non-null when the seat is entered it dies with a message naming the
+#       rot, so a future boot-order change makes the arm red with its
+#       diagnosis instead of green with the golden.
 #   (2) the STRESSOR is a HALVED mark stack (`capWords / 16` instead of
 #       `capWords / 8`).  PRE-FIX BODY (no derived check): the program runs to
 #       completion and prints the golden — a SILENT mis-geometry that would only
@@ -85,13 +97,24 @@ def sub(old, new, why):
     s = s.replace(old, new)
 
 if mode == "stress-preinit":
-    # the STRESSOR only: reach the collector before gcInit
-    # (perf U3 moved the region fetch into an inline load, so the anchor is the
-    # defun's FIRST statement, not the gcInit call — the stressor still lands
-    # ahead of every read of the region word, which is what it is for.)
-    sub("defun Rt.allocVector(count : val) -> val {\n  word glob = rawcall rt_glob_addr();",
-        "defun Rt.allocVector(count : val) -> val {\n  call Rt.collect(mknum(0));\n  word glob = rawcall rt_glob_addr();",
-        "allocVector prologue")
+    # the STRESSOR only: reach the collector before gcInit.  Rt.allocCons is
+    # the FIRST allocation seat a run reaches (MEASURED: a die at all eight
+    # seat heads reports `FIRSTSEAT: allocCons` on this fixture), so its head
+    # is the one place the region word is still 0 — the boot window the guard
+    # is about.  The premise is CHECKED, not assumed: if the region is already
+    # mapped here, the arm dies with its own diagnosis instead of silently
+    # printing the golden the way the old allocVector aim did.
+    sub('''defun Rt.allocCons(dummy : val) -> val {
+  word glob = rawcall rt_glob_addr();''',
+        '''defun Rt.allocCons(dummy : val) -> val {
+  word preW = wload(rawcall rt_glob_addr(), 0);
+  if (mkbool(preW != 0)) {
+    call Rt.die(rawstr("probe-midgc-guards: stress-preinit's seat runs AFTER the region is mapped - re-measure the first-ever allocation seat"));
+    return mknil;
+  }
+  call Rt.collect(mknum(0));
+  word glob = rawcall rt_glob_addr();''',
+        "allocCons prologue")
 elif mode == "halt-mark-stack":
     # the STRESSOR only: a mark stack the heap can outgrow
     sub("    word markEnd = 64 + capWords / 8 + 64;",
@@ -112,17 +135,17 @@ elif mode == "revert-preinit":
     *Region region = regionW;''',
         "collect null guard")
 elif mode == "revert-bound":
-    # the PRE-FIX BODY: no derived capacity check at init
-    sub('''      word maxBlocks = (capEnd - heapStart) / 64;
-      if (mkbool(markEnd - 64 < maxBlocks)) {
+    # the PRE-FIX BODY: no derived capacity check at init.  The check is
+    # ONE-SIDED since GC ARC unit 1b (the both-diverging `else { return mknil; }`
+    # filler is gone), which is why the anchor no longer carried it — MEASURED
+    # 2026-11-23: the old two-armed anchor matched 0 times, so the --before arm
+    # died on its own assert instead of reverting anything.
+    sub('''      if (mkbool(markEnd - 64 < maxBlocks)) {
         call Rt.die(rawstr("qbe-rt: midgc: mark stack smaller than the heap can hold"));
-        return mknil;
-      } else {
         return mknil;
       }
 ''',
-        '''      word maxBlocks = (capEnd - heapStart) / 64;
-''',
+        '',
         "gcInit mark-stack bound check")
 else:
     raise SystemExit(f"unknown mutation {mode}")

@@ -7,34 +7,50 @@
 # and Rt.gcAllocGo (osier-compiler/runtime.mid) indexed the per-class free-list
 # table with it and no bounds check.  The table has
 # numClasses = 1 + classOf(heapWords) entries, so a single request LARGER than
-# the heap (the fixture's 2097502-word vector on a 16 MB heap) yields
-# cls >= numClasses and the load/store lands PAST the table — a live block's
+# the heap (the fixture's 2105352-word vector on a 16 MB heap) yields
+# cls > numClasses and the load/store lands PAST the table — a live block's
 # header/body: silent corruption in the general case, a crash when that word is
 # a small block header.  Not a clean die.
 #
 # THE ASYMMETRY.  tools/qbe/fixtures/midgc-oom.elm makes exactly that request
-# (its header carries the arithmetic: total 2097502 words > the 16 MB heap's
-# 2097152-word capacity; classOf(total) = 1024 = numClasses).
+# (its header carries the arithmetic: total 2105352 words > the 16 MB heap's
+# 2097152-word capacity; classOf(total) = 1026 = numClasses + 2).
+#
+# THE BUILD PINS QBE_VALREP=val, MEASURED (2026-11-23): the fixture's class
+# arithmetic is VAL-ARM arithmetic — a Value is 5 words, so gcAlloc's
+# `total = 2 + count + 4*count*kind` is what makes the request exceed the heap.
+# On the default WORD arm the same call is `total = 2 + count` = 419842 words =
+# 3.36 MB, which FITS a 16 MB heap, and the pass-after arm printed 200 instead
+# of the ceiling die (the .ssa carries the allocation: `storel 3358720` +
+# `call $q_absvector_x2ecurried`).  The class-table bound is arm-shared code;
+# the val arm is the one that exercises it at this geometry.  Same fix, same
+# reason, as a148922's pin in probe-midgc-verify.sh.
 #
 #   * PASS-AFTER (this tree): Rt.gcAllocGo returns 0 for cls >= numClasses, so
 #     the request funnels into Rt.gcAlloc's bump path, which cannot satisfy it —
 #     and the run dies LOUDLY at the CEILING (GC ARC unit 4 added heap growth,
 #     so the arm that pins this die pins the ceiling TOO: QBE_MIDGC_MAXMB=16
 #     makes the ceiling the initial heap, reproducing the pre-growth geometry
-#     class 1024 == numClasses 1024 exactly).  The output is the ceiling line
+#     class 1026 >= numClasses 1024 exactly).  The output is the ceiling line
 #     plus the same `qbe-rt: midgc: out of memory` token, exit 1.  The CONTROL
 #     arm reruns the same binary at QBE_HEAP_MB=32/QBE_MIDGC_MAXMB=32, where the
-#     same request fits (class 1024 < numClasses 1537) and prints 200: the die
+#     same request fits (class 1026 < numClasses 1536) and prints 200: the die
 #     is caused by the request EXCEEDING the ceiling, not by its size as such,
 #     and the guard does not refuse a request that fits.
 #   * THE GROWTH ARM (unit 4): at QBE_HEAP_MB=16 with the DEFAULT ceiling the
 #     SAME request grows the heap (16 -> 32 MB, reported on the stats line) and
 #     prints 200 — the same block the pre-growth tree refused outright.
 #   * FAIL-BEFORE: without the guard (the 4c71924 body) the same run SIGSEGVs
-#     (exit 139) — table[numClasses] is the heap's first block FLAGS word, a
-#     small nonzero, which the pop arm dereferences as a pointer.  The control
-#     arm still prints 200, so the misbehaviour is attributable to the OOB
-#     index and not to a broken revert.
+#     (exit 139).  WHY THE CLASS IS numClasses + 2 AND NOT numClasses
+#     (MEASURED): the layout puts TWO PAD WORDS between the class table and the
+#     block map (gcInit: `bmPtr = classTable + numClasses * 8 + 16`), so
+#     table[numClasses] is a ZERO — the pre-fix body's read lands there, answers
+#     0 and falls through to the same ceiling die the guard gives, which is how
+#     this arm silently stopped reproducing.  table[numClasses + 2] is the
+#     BLOCK MAP's first word, and the fixture's warm blocks set those bytes to
+#     1, so the pop arm reads 0x0101010101010101 and dereferences it.  The
+#     control arm still prints 200, so the misbehaviour is attributable to the
+#     OOB index and not to a broken revert.
 #
 # Usage:
 #   tools/qbe/probe-midgc-oom.sh          # PASS-AFTER (current tree)
@@ -66,17 +82,17 @@ CHURN_MB=16
 CEIL_MB=16
 CONTROL_MB=32
 
-# The defun body WITH the fix, and the same body at 4c71924 without it.  The
-# `clsW >= n` guard text occurs nowhere else in runtime.mid, so the swap cannot
-# hit another site; each direction asserts exactly one occurrence.
-# STALE ANCHORS FIXED (GC ARC unit 4, found while pinning the ceiling): both
-# bodies were spelled with the PRE-U5 `wload(regionW, 8|9|12)` word offsets, so
-# after the struct re-spelling the `--before` arm's `assert s.count(old) == 1`
-# could never match — the fail-before arm was silently unrunnable (the default
-# invocation never caught it).  They are now the struct-field spelling the file
-# actually carries.
-AFTER_BODY=$'  word clsW = payload(cls, 0);\n  word n = regionW->numClass;\n  if (mkbool(clsW >= n)) {\n    return mknum(0);\n  } else {\n    word head = wload(table, clsW);\n    if (mkbool(head == 0)) {\n      return mknum(0);\n    } else {\n      word kind = regionW->kind;\n      word count = regionW->count;\n      wstore(table, clsW, wload(head, 0));\n      wstore(head, -2, kind * 2 + clsW * 4);\n      wstore(head, -1, count);\n      return mknum(head);\n    }\n  }'
-BEFORE_BODY=$'  word clsW = payload(cls, 0);\n  word head = wload(table, clsW);\n  if (mkbool(head == 0)) {\n    return mknum(0);\n  } else {\n    word kind = regionW->kind;\n    word count = regionW->count;\n    wstore(table, clsW, wload(head, 0));\n    wstore(head, -2, kind * 2 + clsW * 4);\n    wstore(head, -1, count);\n    return mknum(head);\n  }'
+# The GUARD LINE WITH the fix and the same line without it.  The anchor is ONE
+# LINE, deliberately: the full-body swap that used to live here was spelled in
+# the ARM-SPLICED text (no `QBE_VAL-ONLY` markers, the NOREUSE block absent) and
+# this file is the RAW runtime.mid, so `s.count(old)` was 0 on the pristine tree
+# — the --before arm was unrunnable from the day the arm markers landed
+# (MEASURED 2026-11-23: 0 for both bodies).  `if (mkbool(clsW >= n))` occurs
+# exactly once and is arm-shared text, so deadening it is the whole revert: the
+# pre-fix body had no bound at all, and an always-false test leaves the pop arm
+# reachable with the out-of-range class.
+GUARD_LIVE='  if (mkbool(clsW >= n)) {'
+GUARD_DEAD='  if (mkbool(0)) {'
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "probe-midgc-oom: $1 not found" >&2; exit 2; }; }
 
@@ -96,8 +112,8 @@ STATUS=0
 RUN_OUT=""
 
 build() {
-  BIN="$(QBE_MIDGC=1 "$ROOT/tools/qbe/qbe-mk.sh" "$FIXTURE" "$ENTRY" "$WORKDIR" 2>/dev/null)" \
-    || { echo "probe-midgc-oom: qbe-mk (QBE_MIDGC=1) failed" >&2; exit 1; }
+  BIN="$(QBE_MIDGC=1 QBE_VALREP=val "$ROOT/tools/qbe/qbe-mk.sh" "$FIXTURE" "$ENTRY" "$WORKDIR" 2>/dev/null)" \
+    || { echo "probe-midgc-oom: qbe-mk (QBE_MIDGC=1 QBE_VALREP=val) failed" >&2; exit 1; }
 }
 
 # run at $1 MB of heap with the ceiling pinned to $2 MB (empty = the default
@@ -121,7 +137,7 @@ case "${1:-}" in
 
     run_at "$CHURN_MB" "$CEIL_MB"
     if [ "$STATUS" = 1 ] && [ "$RUN_OUT" = "$CEIL_MSG" ]; then
-      echo "PASS-AFTER: an over-ceiling single request (419840 vector slots > a 16 MB ceiling) dies loudly (exit 1):"
+      echo "PASS-AFTER: an over-ceiling single request (421070 vector slots > a 16 MB ceiling) dies loudly (exit 1):"
       printf '%s\n' "$RUN_OUT" | sed 's/^/    /'
     else
       echo "FAIL-AFTER: the over-ceiling request exited $STATUS with '$RUN_OUT', want the loud ceiling die (exit 1, '$CEIL_MSG') — the class-table/ceiling bound is missing" >&2
@@ -148,8 +164,8 @@ case "${1:-}" in
   --before)
     need node; need cc; need python3
     WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/probe-midgc-oom.XXXXXX")"
-    swap "$AFTER_BODY" "$BEFORE_BODY"
-    trap 'rm -rf "$WORKDIR"; swap "$BEFORE_BODY" "$AFTER_BODY"' EXIT
+    swap "$GUARD_LIVE" "$GUARD_DEAD"
+    trap 'rm -rf "$WORKDIR"; swap "$GUARD_DEAD" "$GUARD_LIVE"' EXIT
     build
 
     run_at "$CHURN_MB" "$CEIL_MB"
