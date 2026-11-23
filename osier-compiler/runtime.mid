@@ -6971,20 +6971,31 @@ defun Rt.gcScavRoots(i : val) -> val {
   // U-N1 "chain-walk", THE SCAVENGE HALF — the same walk as Rt.gcMarkRoots'
   // (read the note there for why it lives in this defun rather than a new one,
   // and why the registry phase is inside the `if`): glob word 1 is the frame
-  // chain, and each frame's {live@word 0, next@word 2, slots@+40} is scanned
+  // chain, and each frame's {live@word 0, next@word 1, slots@+16} is scanned
   // by exactly the walk its kind-2 registry entry already uses.
+  //
+  // U-N2 RE-AIMED THE OFFSETS (next@2 -> next@1, slots@+40 -> slots@+24): the
+  // word arm's frame is no longer the 5-word pooled FrameHdr but a NATIVE block
+  // in the defun's own machine frame, whose header is THREE words —
+  // {live@0, next@8, wm@16}, slots at +24 (Mid/Qbe/Lower.elm's
+  // nativeFrameHdrBytes / liveFieldBack, which are the same numbers).  This walk
+  // is inside `QBE_WORDVAL-ONLY`, so the val arm — which keeps the pooled
+  // 5-word header and has no chain walk at all — is untouched by the re-aim.
   //
   // BOTH WALKERS OR NEITHER: a frame scanned by the scavenge and not by the
   // mark is promoted-then-swept (the slots are rewritten to the old copies and
   // the copies are then swept — use-after-free under churn), and the reverse
   // leaves the scavenge blind to the frame.  The two halves are one change.
   //
-  // DOUBLE SCANNING IS IDEMPOTENT here for the FORWARDING reason: once the
-  // registry's kind-2 scan has promoted a young block, the slot holds the OLD
-  // copy's address, and Rt.gcScavPtr returns every pointer outside
-  // [youngStart, youngCursor) unchanged — old space is below youngStart — and
-  // a forwarded young pointer returns its copy out of word -1 instead of
-  // re-copying.  So the second scan of the same slot rewrites nothing.
+  // NO DOUBLE SCAN ANY MORE (U-N2): a word-arm frame is no longer a kind-2
+  // registry entry, so this walk is the frame's only scan.  The FORWARDING
+  // property that made the overlap harmless still holds and is still what makes
+  // a re-scan (a frame reached twice, an apply arm's args range inside a
+  // caller's frame) a no-op: once a young block is promoted, the slot holds the
+  // OLD copy's address, Rt.gcScavPtr returns every pointer outside
+  // [youngStart, youngCursor) unchanged — old space is below youngStart — and a
+  // forwarded young pointer returns its copy out of word -1 instead of
+  // re-copying.
   if (mkbool(iW < nRoots)) {
   // <<< QBE_WORDVAL-ONLY
   word kind = wload(base, iW * 3);
@@ -7015,8 +7026,8 @@ defun Rt.gcScavRoots(i : val) -> val {
   // chain loop (same offsets, same live count, same idempotence).
   word f = wload(glob, 1);
   while (f != 0) {
-    word next = wload(f, 2);
-    call Rt.gcScavValueArray(mknum(f + 40), mknum(wload(f, 0)));
+    word next = wload(f, 1);
+    call Rt.gcScavValueArray(mknum(f + 24), mknum(wload(f, 0)));
     f = next;
   }
   return mknil;
@@ -7223,23 +7234,27 @@ defun Rt.gcMarkRoots(i : val) -> val {
   return mknil;
   // >>> QBE_WORDVAL-ONLY
   }
-  // THE CHAIN WALK: glob word 1 is frame_top — frame-enter pushes it,
-  // frame-leave unlinks it, and until this unit nothing READ it.  `next` is
-  // taken BEFORE the scan because the scan writes the frame's SLOTS and never
-  // its header, and it cannot move a frame block (a frame is malloc'd, outside
-  // both heap halves): taking it first states that independence instead of
-  // assuming it.
+  // THE CHAIN WALK: glob word 1 is frame_top.  Since U-N2 the LINK and UNLINK
+  // are emitted INLINE by Lower's prologue/epilogue (the word arm's frame is a
+  // native block in the defun's own machine frame), so this walk is now the
+  // ONLY thing that keeps a word-arm frame's slots alive: no registry entry, no
+  // watermark, no pool.  `next` is taken BEFORE the scan because the scan
+  // writes the frame's SLOTS and never its header, and it cannot move a frame
+  // block (the block is on the machine stack, outside both heap halves):
+  // taking it first states that independence instead of assuming it.
   //
-  // DOUBLE SCANNING IS IDEMPOTENT, and that is what lets the collector half
-  // land before U-N2's Lower half: every frame is STILL a kind-2 registry
-  // entry in this unit (frame-enter's `Rt.rootPushValueArray(base, hdr)`), so
-  // these slots are marked twice, and a second mark of a marked block is a
-  // no-op — Rt.gcMarkPtr tests the header's mark bit and returns when it is
-  // set.
+  // THE HEADER IS THREE WORDS (U-N2): live@0 (the bump count Lower's U-P3 pass
+  // maintains, i.e. exactly the slots the body has already stored a Value into),
+  // next@8 and wm@16 (the root-registry depth the frame entered at — the
+  // frame's own exit truncates to it, which is how the apply arms' args roots,
+  // which point INTO a frame block, stop being scanned once the block is gone);
+  // the slots begin at +24.  `wload(f, 1)` is next, `f + 24` is the first slot.
+  // Mid/Qbe/Lower.elm's nativeFrameHdrBytes/liveFieldBack are the same numbers,
+  // and the scavenge half above carries the same re-aim.
   word f = wload(glob, 1);
   while (f != 0) {
-    word next = wload(f, 2);
-    call Rt.gcScanValueArray(mknum(f + 40), mknum(wload(f, 0)));
+    word next = wload(f, 1);
+    call Rt.gcScanValueArray(mknum(f + 24), mknum(wload(f, 0)));
     f = next;
   }
   return mknil;

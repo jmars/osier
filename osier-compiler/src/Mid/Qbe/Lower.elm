@@ -212,7 +212,7 @@ type alias S =
     -- say so.
     , leafFree : Bool -- P5's A/B switch (QBE_NOLEAF=1 -> False = every surface defun keeps its pooled frame, i.e. the pre-P5 shape)
     , tailEmit : Bool -- Q1b: may this defun emit a real `tcall`?  TRUE only for an RtGeneric (closure-ABI) body, which is exactly the condition the backend's C4 re-checks — C4 demands the CALLEE's return class EQUAL the enclosing body's, and `closureRetClass` is the one statement of that class (`:val` on both arms)
-    , pooledFrame : Bool -- (U1) does this defun hold a POOLED frame (proKind PFrame)?  A DSL `tailcall` must see the block's own `Rt.frame-leave` before it: the pooled block goes back to the pool and the CALLEE's frame-enter may pop and memset the very same block, so a tcall that skipped the leave would orphan (leak) the caller's frame per hop.  A PAlloc block (frame-free lean, rawAbi) dies with the C frame and needs no leave.
+    , pooledFrame : Bool -- (U1) does this defun hold a ROOTED frame (proKind PFrame)?  A DSL `tailcall` must see the block's own frame EXIT before it, and the two arms spell that exit differently (perf U-N2): the val arm's pooled block goes back to the pool and the CALLEE's frame-enter may pop and memset the very same block, so a tcall that skipped the leave would orphan (leak) the caller's frame per hop; the word arm's native block must be UNLINKED or the chain keeps pointing at a dead stack frame the collector then walks.  A PAlloc block (frame-free lean, rawAbi) dies with the C frame and needs no exit.
     }
 
 
@@ -245,7 +245,11 @@ type alias PendingFunc =
 
 
 {-| How the function's frame base `%f` materializes (osier-midabi).  `PFrame`
-is the pooled, ROOTED, ZEROED block from `rt_frame_enter` — the generic
+is the ROOTED block — NATIVE on the word arm since perf U-N2 (an `alloc8`
+block in this defun's own machine frame, `24 + 8*nslots` bytes, linked into the
+frame chain that globals word 1 heads: the collector walks it, so it needs no
+registry entry and no pool), and still the POOLED, ZEROED block from
+`rt_frame_enter` on the val arm (the frozen differential oracle) — the generic
 closure ABI, and every body that can reach a GC safepoint.  `PAlloc` is the
 lean frame-FREE arm: a plain `alloc8` scratch block (a COMPILE-TIME QBE frame
 slot — vendor/qbe amd64/isel.c turns a constant-size alloc8 into Onop plus a
@@ -3510,17 +3514,14 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                         |> closeBlock (Ret (Just (Il.Tmp (slotTmp 0))))
 
                                 else
-                                    -- stage 6 B0: the pooled frame is left through
-                                    -- the Mid rawAbi defun q_Rt_x2eframe_x2dleave
-                                    -- (0-arg, l result — the discarded-result call
-                                    -- type is cosmetic: Print drops the AbiTy when
-                                    -- dst is Nothing).  B4 deleted the Zig seat.
+                                    -- stage 6 B0 / U-N2: the frame is left here —
+                                    -- a `q_Rt_x2eframe_x2dleave` CALL on the val arm
+                                    -- (the pooled block goes back to the pool and
+                                    -- the registry truncates to the enter-time
+                                    -- watermark), the inline UNLINK of globals word
+                                    -- 1 on the word arm (see emitFrameExit).
                                     startBlock "ret" s1
-                                        |> emit
-                                            (Call Nothing (Base W)
-                                                (Il.Sym ("q_" ++ mangle "Rt.frame-leave"))
-                                                []
-                                            )
+                                        |> emitFrameExit
                                         |> closeBlock (Ret (Just (Il.Tmp (slotTmp 0))))
 
                     pending =
@@ -10086,7 +10087,7 @@ directCall key args dest isTail s =
                                 argOperands slots s1
                         in
                         Ok
-                            (emit (Call Nothing (Base W) (Il.Sym ("q_" ++ mangle "Rt.frame-leave")) []) s2
+                            (emitFrameExit s2
                                 |> emit (TailCall (closureRetClass s) (Il.Sym ("q_" ++ mangle key)) operands)
                                 |> closeBlock (Ret Nothing)
                             )
@@ -10126,7 +10127,7 @@ directCall key args dest isTail s =
                                                         sx
                                                         argPtrs
                                                )
-                                            |> emit (Call Nothing (Base W) (Il.Sym ("q_" ++ mangle "Rt.frame-leave")) [])
+                                            |> emitFrameExit
                                             |> emit
                                                 (TailCall
                                                     (closureRetClass s)
@@ -10301,7 +10302,7 @@ rtApply fslotTmp args dest isTail s =
                                                                 sx
                                                                 argPtrs
                                                        )
-                                                    |> emit (Call Nothing (Base W) (Il.Sym ("q_" ++ mangle "Rt.frame-leave")) [])
+                                                    |> emitFrameExit
                                                     |> emit
                                                         (TailCall
                                                             retCls
@@ -10646,28 +10647,35 @@ be an undefined symbol at assembly, so it is refused by name instead.  A
 `TailSym` symbol is baked in verbatim (the backend-generated `rt_call2r`
 family is its site).  An empty symbol is refused: it would emit `$()`.
 
-THE FRAME-LEAVE GUARD (the design's sixth refusal, and the one no other layer
-can state).  A `tcall` jumps out of this machine frame: the IL's own teardown
-frees the dynalloc/scratch region BEFORE the `jmp`, and — for a defun holding
-a POOLED frame — the pooled block would never go back to the pool, so a chain
-of hops would LEAK one block per hop (an RSS regression nothing in the gate
-surface sees, because each individual run still answers correctly).  The DSL
-spells its own exit protocol in Mid source (the LIFO order interleaves
-runtime-owned pops with the frame pop, which no Lower-side automatic leave can
-express), so this arm only CHECKS that the current block already emitted
-`Rt.frame-leave` before the terminator.  A PAlloc body (frame-free lean /
-rawAbi) owns no pooled block and needs none.
+THE FRAME-EXIT GUARD (the design's sixth refusal, and the one no other layer
+can state).  A `tcall` jumps out of this machine frame, so the frame must be
+EXITED first, and the two arms exit differently:
+
+  * the VAL arm holds a POOLED frame: skipping the leave means the pooled block
+    never goes back to the pool, so a chain of hops LEAKS one block per hop (an
+    RSS regression nothing in the gate surface sees, because each individual
+    run still answers correctly);
+  * the WORD arm holds a NATIVE frame (perf U-N2) linked into the frame chain:
+    skipping the unlink leaves globals word 1 pointing at a stack block the
+    `tcall` invalidates, and the next collect walks a dead frame — a stale
+    chain head, which is a WRONG-ANSWER bug, not a leak.
+
+The DSL spells its own exit protocol in Mid source (the LIFO order interleaves
+runtime-owned pops with the frame exit, which no Lower-side automatic one can
+express), so this arm only CHECKS that the current block already exited: it
+looks for `Rt.frame-leave`'s call (val arm) or `frameUnlinkMarker` (word arm).
+A PAlloc body (frame-free lean / rawAbi) owns no frame and needs neither.
 -}
 lowerRawTailCall : { target : TailTarget, args : List Exp, shape : String } -> S -> Result String S
 lowerRawTailCall tc s =
     if tc.shape /= "ret" && tc.shape /= "val" then
         Err ("qbe: rawTailCall shape \"" ++ tc.shape ++ "\" — only \"ret\" and \"val\" are legal")
 
-    else if s.pooledFrame && not (emittedFrameLeave s) then
+    else if s.pooledFrame && not (emittedFrameExit s) then
         Err
             ("qbe: `tailcall` in "
                 ++ s.qname
-                ++ " — this defun holds a POOLED frame and the block has not left it before the tail call.  The callee's frame-enter may pop and MEMSET the same pooled block, so the caller's frame must be left FIRST: spell `call Rt.frame-leave();` (after any registry pops it must follow) immediately before the `tailcall`.  Without it every hop orphans one pooled block — a leak no value check sees"
+                ++ " — this defun holds a frame and the block has not exited it before the tail call.  The frame must be left FIRST: spell `call Rt.frame-leave();` (after any registry pops it must follow) immediately before the `tailcall`, and make sure Lower's own frame exit ran (the `@ret` block's leave/unlink).  Without it every hop orphans one pooled block (val arm) or leaves the frame chain pointing at a dead stack block the collector then walks (word arm) — neither is a value check"
             )
 
     else
@@ -10721,19 +10729,28 @@ tailCallCallee s target =
                 Ok ( Il.Sym sym, s )
 
 
-{-| Has the CURRENT block already emitted `Rt.frame-leave`?  The DSL spells
-its own exit protocol, so "before the terminator" is exactly "somewhere in
-this block's instruction list" — the pops that must FOLLOW the frame-leave
-(dance-pop -> frame-leave -> args-pop -> free) are in the same block, which is
-why the check cannot be "the immediately preceding instruction".
+{-| Has the CURRENT block already EXITED its frame?  The DSL spells its own
+exit protocol, so "before the terminator" is exactly "somewhere in this block's
+instruction list" — the pops that must FOLLOW the frame exit (dance-pop ->
+frame-leave -> args-pop -> free) are in the same block, which is why the check
+cannot be "the immediately preceding instruction".
+
+TWO SHAPES, one per arm (perf U-N2): the val arm's pooled frame leaves through
+a CALL to `Rt.frame-leave`; the word arm's native frame unlinks INLINE and marks
+itself with `frameUnlinkMarker` (a `Cmt` — a comment in the printed IL that no
+consumer reads).  A guard left keying only on the old symbol would silently
+pass a word-arm body that skipped the unlink — the stale-chain-head class.
 -}
-emittedFrameLeave : S -> Bool
-emittedFrameLeave s =
+emittedFrameExit : S -> Bool
+emittedFrameExit s =
     List.any
         (\inst ->
             case inst of
                 Call _ _ (Il.Sym name) [] ->
                     name == "q_" ++ mangle "Rt.frame-leave"
+
+                Cmt txt ->
+                    txt == frameUnlinkMarker
 
                 _ ->
                     False
@@ -14535,29 +14552,56 @@ withPrologue layout pending =
                 )
                 (List.range 0 (pending.ncaps - 1))
 
-        -- The frame base.  PFrame: the pooled ROOTED block (zeroed before
-        -- rooting — a reused block's stale slots must never be scanned).
+        -- The frame base.  PFrame: the ROOTED block — NATIVE on the word arm
+        -- (perf U-N2: a QBE `alloc` block in THIS defun's own machine frame,
+        -- linked into the frame chain that globals word 1 heads), still the
+        -- POOLED heap block on the val arm (the frozen differential oracle).
         -- PAlloc: the lean frame-FREE scratch block (osier-midabi) — no
         -- runtime call, no zeroing, no root push; unzeroed slot TAILS are
         -- never interpreted (every read is tag-directed, the block is
         -- never registered as a root, and blit is a raw copy).
         -- PLeaf: the same block for a SURFACE defun (perf P5), plus the one
         -- zero the pooled frame used to supply (see leafTailZero below).
-        enter =
+        --
+        -- THE ONE INVARIANT EVERY ARM KEEPS: `%f` IS THE SLOT BASE, not the
+        -- block's address.  A native block therefore carries its 2-word header
+        -- (live@0, next@8) BELOW `%f`: the block is `%f - nativeFrameHdrBytes`,
+        -- slots begin at `%f + 0`.  That is what keeps `slotDefs` (and every
+        -- `%s<i>` the body was emitted against) identical on all three arms.
+        nativeFrame =
             case pending.pro of
                 PFrame ->
-                    -- stage 6 B0: the pooled frame is entered through the Mid
-                    -- rawAbi defun q_Rt_x2eframeEnter (its param is `l`, the
-                    -- raw-word ABI — so the nslots arg is Base L, not the Zig
-                    -- seat's Base W i32).  B4 deleted the Zig rt_frame_enter
-                    -- seat, so this is unconditional.
-                    Call (Just "f") (Base L) (Il.Sym ("q_" ++ mangle "Rt.frame-enter")) [ ArgVal (Base L) (Il.Con pending.nslots) ]
+                    wordArmLayout layout
+
+                _ ->
+                    False
+
+        enterInsts =
+            case pending.pro of
+                PFrame ->
+                    if nativeFrame then
+                        -- U-N2: the block IS the frame — `24 + 8*nslots` bytes
+                        -- of this defun's own stack frame, then `%f` moves past
+                        -- the header to the slot base.  No call, no pool, no
+                        -- registry entry: the chain link below is the frame's
+                        -- whole registration.
+                        [ Alloc "f" (nativeFrameHdrBytes + layout.valSizeBytes * pending.nslots)
+                        , Bin (Just "f") L Add (Il.Tmp "f") (Il.Con nativeFrameHdrBytes)
+                        ]
+
+                    else
+                        -- stage 6 B0: the pooled frame is entered through the Mid
+                        -- rawAbi defun q_Rt_x2eframeEnter (its param is `l`, the
+                        -- raw-word ABI — so the nslots arg is Base L, not the Zig
+                        -- seat's Base W i32).  B4 deleted the Zig rt_frame_enter
+                        -- seat, so this is unconditional.
+                        [ Call (Just "f") (Base L) (Il.Sym ("q_" ++ mangle "Rt.frame-enter")) [ ArgVal (Base L) (Il.Con pending.nslots) ] ]
 
                 PAlloc ->
-                    Alloc "f" (layout.valSizeBytes * pending.nslots)
+                    [ Alloc "f" (layout.valSizeBytes * pending.nslots) ]
 
                 PLeaf ->
-                    Alloc "f" (layout.valSizeBytes * pending.nslots)
+                    [ Alloc "f" (layout.valSizeBytes * pending.nslots) ]
 
         -- P5 / H3 — THE RESULT AREA'S ZERO.  A frame-free defun has no
         -- enter-side memset, so whatever the RETURN path reads without a tag
@@ -14667,18 +14711,71 @@ withPrologue layout pending =
         zeroStores =
             List.map (\k -> Store StoreL (Il.Con 0) (Il.Tmp (slotTmp k))) zeroSlots
 
+        -- U-N2 — THE NATIVE FRAME'S TWO PROLOGUE WRITES, both word-arm-only.
+        --
+        -- (a) live = 0.  The bump pass below owns the count from here on; the
+        --     zero is what makes the FIRST bump meaningful ("nothing covered
+        --     yet") and it is stored through `%lp` (the header's word 0) so it
+        --     cannot drift from the bumps' own address.
+        -- (b) THE LINK.  globals word 1 is the frame chain's head and this
+        --     store is the frame's ENTIRE registration: there is no root
+        --     registry entry, no pool.  `hdr = %f - 24`: `%lp` is `hdr->live`,
+        --     `%f - 16` is `hdr->next`, `%f - 8` is `hdr->wm` (the registry
+        --     depth, so the exit can truncate what the apply arms pushed).
+        --
+        --     IT RUNS LAST IN THE PROLOGUE, after the gap zeroing, for the
+        --     P1e reason re-stated: from the moment the link lands, a collect
+        --     may walk this frame, so every slot the walk can see must already
+        --     hold a GC-safe word.  The ORDER is the correctness property.
+        liveZero =
+            if nativeFrame then
+                [ Store StoreL (Il.Con 0) (Il.Tmp livePtrTmp) ]
+
+            else
+                []
+
+        frameLink =
+            if nativeFrame then
+                -- THE WATERMARK FIRST (it is a header write, and the depth it
+                -- snapshots is the ambient one: this frame pushes no registry
+                -- entry of its own — the chain IS its registration), then the
+                -- LINK LAST, so the frame joins the chain only once every slot
+                -- it can cover holds a GC-safe word.
+                [ Bin (Just "fwm") L Add (Il.Sym RtGc.globDataSym) (Il.Con registryDepthOff)
+                , Load (Just "wmv") L LoadL (Il.Tmp "fwm")
+                , Bin (Just "fwa") L Sub (Il.Tmp "f") (Il.Con 8)
+                , Store StoreL (Il.Tmp "wmv") (Il.Tmp "fwa")
+                , Bin (Just "fg") L Add (Il.Sym RtGc.globDataSym) (Il.Con 8)
+                -- THE PARENT COMES OUT OF GLOBALS WORD 1, never out of this
+                -- block's own `next` word: the block is fresh stack, so its
+                -- next word is whatever the last occupant left there.  Loading
+                -- it (instead of the chain head) is a WRONG-ANSWER bug that
+                -- only a collect can see — MEASURED while building this unit:
+                -- dictstress passed at a 16 GiB heap and SEGFAULTed in the FIRST
+                -- collect at the default 64 MiB, walking a stack word as a frame.
+                , Load (Just "fp") L LoadL (Il.Tmp "fg")
+                , Bin (Just "fna") L Sub (Il.Tmp "f") (Il.Con 16)
+                , Store StoreL (Il.Tmp "fp") (Il.Tmp "fna")
+                , Store StoreL (Il.Tmp livePtrTmp) (Il.Tmp "fg")
+                ]
+
+            else
+                []
+
         prologue =
             case bumped of
                 b0 :: rest ->
                     { b0
                         | body =
-                            enter
-                                :: slotDefs
+                            enterInsts
+                                ++ slotDefs
                                 ++ livePtrDef
+                                ++ liveZero
                                 ++ zeroStores
                                 ++ leafTailZero
                                 ++ paramBlits
                                 ++ capBlitsPro
+                                ++ frameLink
                                 ++ b0.body
                     }
                         :: rest
@@ -14690,11 +14787,50 @@ withPrologue layout pending =
 
 
 -- ==================== U-P3's LIVE-BUMP ANALYSIS ====================
--- The header's live word, as a byte offset BACK from the frame base `%f`:
--- `base = hdr + 40` and live is header slot 0 (runtime.mid's FrameHdr table),
--- so `%lp = %f - 40` is its address on both arms.
+-- The header's live word, as a byte offset BACK from the slot base `%f`.
+-- PERF U-N2: on the word arm the frame is a NATIVE block whose 2-word header
+-- sits immediately below the slots ({live@0, next@8}, slots at +16), so the
+-- live word is `%f - 24` and `%lp` is the block's own address.  The pass runs
+-- on that arm ONLY (`liveBumpArm`), so this constant is its whole answer; the
+-- val arm's pooled frame (5-word header, live at `%f - 40`) never reads it.
 liveFieldBack : Int
 liveFieldBack =
+    nativeFrameHdrBytes
+
+
+-- U-N2: the native frame header's width in BYTES — THREE words:
+--
+--   word 0  live   the bump count the chain walk reads as its scan length
+--   word 1  next   the parent frame (globals word 1 is the chain head)
+--   word 2  wm     the ROOT REGISTRY depth at enter
+--
+-- `liveFieldBack` MUST equal this (the live word, reached from the slot base),
+-- and runtime.mid's two chain walkers spell the same numbers as `wload(f, 1)`
+-- and `f + 24`.
+--
+-- WHY THREE AND NOT THE PLAN'S TWO: `Rt.frame-leave` did two things on the word
+-- arm — it unlinked the chain AND it truncated the root registry back to the
+-- frame's enter-time watermark (`Rt.rootPopTo(hdr->wm)`).  The registry did NOT
+-- die with the shadow stack: its surviving users are `Rt.apply`'s ApplyState
+-- args root, `Rt.apply-tail`'s staged-block root and `Rt.main`'s entry-arg
+-- root, all of which point INTO a caller's frame (a native block now) and all of
+-- which are popped by whoever's frame was current when they were pushed.  Drop
+-- the watermark and those entries outlive the block they point into, so the
+-- registry's kind-2 scan reads a dead stack range — MEASURED: with a 2-word
+-- header, dictstress SEGFAULTs at the default 64 MiB heap in the FIRST collect
+-- (QBE_MIDGC_STATS: one scavenge, then the crash), and passes at 16 GiB where
+-- nothing collects.  So the exit truncates, and the header carries the depth.
+nativeFrameHdrBytes : Int
+nativeFrameHdrBytes =
+    24
+
+
+-- The ROOT REGISTRY's depth, as a BYTE offset into the globals block: word 5
+-- (Mid/RtGc.elm's `globRootSlot` + 1; runtime.mid's Rt.rootPush/rootPopTo spell
+-- it literally the same way).  It is the number `Rt.rootWatermark` returns and
+-- `Rt.rootPopTo` truncates to, i.e. exactly what frame-leave snapshotted.
+registryDepthOff : Int
+registryDepthOff =
     40
 
 
@@ -14702,6 +14838,56 @@ liveFieldBack =
 livePtrTmp : String
 livePtrTmp =
     "lp"
+
+
+-- U-N2 — THE FRAME EXIT, ONE STATEMENT PER ARM.
+--
+-- THE WORD ARM UNLINKS; IT CALLS NOTHING.  The frame is a native block: no
+-- pool to return it to, no registry entry to truncate, no watermark to pop, so
+-- the whole exit is `globals[1] = hdr->next` — two adds, one load, one store,
+-- and no safepoint (which is why the tail-call sites can run it immediately
+-- before the jump).
+--
+-- EVERY EXIT ARM MUST RUN IT.  A skipped unlink leaves globals word 1 pointing
+-- at a stack block the next `ret`/`tcall` invalidates, and the collector then
+-- walks a dead frame: the symptom is a tag-15 poison die or a silently wrong
+-- value under churn, NOT a crash at the exit.  The arms are the `@ret` block
+-- and both tail-call sites; `Rt.die`/`Rt.halt` are exempt (they never return).
+--
+-- THE MARKER IS NOT DECORATION.  The DSL `tailcall` guard (lowerRawTailCall)
+-- recognised `call Rt.frame-leave` by symbol, and on this arm that call no
+-- longer exists; `frameUnlinkMarker` is the shape it looks for instead, so a
+-- body that skips the unlink stays a COMPILE ERROR instead of becoming a
+-- silent stale chain head.
+frameUnlinkMarker : String
+frameUnlinkMarker =
+    "qbe: native frame unlink (globals word 1 = hdr->next)"
+
+
+emitFrameExit : S -> S
+emitFrameExit s =
+    if wordArm s then
+        s
+            |> emit (Cmt frameUnlinkMarker)
+            -- THE REGISTRY TRUNCATION, INLINED (Rt.rootPopTo's body, which is
+            -- what frame-leave ran): restore the depth this frame entered at.
+            -- The apply arms' entries point INTO this block, so they must go
+            -- before the block does.  The val arm keeps the LOUD `wm > n` guard
+            -- (frame-leave dies); here the truncation is branchless, and the
+            -- lost tripwire is named in this unit's report — an inline die
+            -- would cost a block and a message datum per defun.
+            |> emit (Bin (Just "fwm") L Add (Il.Sym RtGc.globDataSym) (Il.Con registryDepthOff))
+            |> emit (Bin (Just "fwa") L Sub (Il.Tmp "f") (Il.Con 8))
+            |> emit (Load (Just "wmv") L LoadL (Il.Tmp "fwa"))
+            |> emit (Store StoreL (Il.Tmp "wmv") (Il.Tmp "fwm"))
+            -- THE UNLINK: globals word 1 = hdr->next.
+            |> emit (Bin (Just "fg") L Add (Il.Sym RtGc.globDataSym) (Il.Con 8))
+            |> emit (Bin (Just "fna") L Sub (Il.Tmp "f") (Il.Con 16))
+            |> emit (Load (Just "fp") L LoadL (Il.Tmp "fna"))
+            |> emit (Store StoreL (Il.Tmp "fp") (Il.Tmp "fg"))
+
+    else
+        emit (Call Nothing (Base W) (Il.Sym ("q_" ++ mangle "Rt.frame-leave")) []) s
 
 
 -- A FULL-width Value store into a slot — the only thing that makes a slot
