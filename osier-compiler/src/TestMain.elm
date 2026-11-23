@@ -3158,6 +3158,20 @@ checks rt rawMidText =
                 in
                 String.contains "call $q_Rt_x2eallocRecord(" wTxt
                     && not (String.contains "allocVector" wTxt)
+                    -- CONTRACTION C1 — THE HOIST ITSELF, pinned where it lands:
+                    -- the ENTRY BLOCK carries ONE `loadl $rt_glob` and the six
+                    -- Region address adds (allocated@88, heapStart@16,
+                    -- heapEnd@32, young@224, youngEnd@240, cursor@248), and the
+                    -- SECOND site's absent check reuses `%t1` instead of
+                    -- loading it again.  The occurrence count is the pin that
+                    -- cannot be faked: a regression that hoisted nothing leaves
+                    -- two loads here, and one that hoisted the wrong slot moves
+                    -- an offset.  (This row is the fail-before for the whole
+                    -- unit: before C1 the same text has the load inside the
+                    -- site, twice.)
+                    && String.contains "\t%t1 =l loadl $rt_glob\n\t%t2 =l add %t1, 88\n\t%t3 =l add %t1, 16\n\t%t4 =l add %t1, 32\n\t%t5 =l add %t1, 224\n\t%t6 =l add %t1, 240\n\t%t7 =l add %t1, 248\n" wTxt
+                    && String.contains "\t%t38 =w ceql %t1, 0\n" wTxt
+                    && (List.length (String.split "loadl $rt_glob" wTxt) == 2)
                     -- U-R1 (perf inline-alloc): THE INLINE HEADER, pinned as the
                     -- NUMBER it is — code 14 in bits 24..27, class 1 in bits
                     -- 2..23, and the SCAN bit SET (14 is one of the five scanned
@@ -3166,12 +3180,14 @@ checks rt rawMidText =
                     -- STRONGER than the seat-call pin it replaces: a wrong kind,
                     -- class or scan bit is a different constant, and the word
                     -- arm's fast path no longer calls the seat to write it.
-                    && String.contains "\tstorel 234881030, %t60\n\tstorel 3, %t61\n" wTxt
+                    -- (Re-aimed at C1: the site's temp numbers moved by the
+                    -- hoist's seven, `%t37` — the join result — did not.)
+                    && String.contains "\tstorel 234881030, %t53\n\tstorel 3, %t54\n" wTxt
                     -- the names store: elemAddr's `mul 8, 2` + `add` + `storel`
                     -- of the static blob, at index n = 2, off the join's body.
-                    && String.contains "\t%t68 =l mul 8, 2\n\t%t69 =l add %t37, %t68\n\tstorel $d" wTxt
+                    && String.contains "\t%t61 =l mul 8, 2\n\t%t62 =l add %t37, %t61\n\tstorel $d" wTxt
                     -- the tag, OR'd from the body (the one-word heap arm).
-                    && String.contains "\t%t70 =l or %t37, 1\n\tstorel %t70, %s0\n" wTxt
+                    && String.contains "\t%t63 =l or %t37, 1\n\tstorel %t63, %s0\n" wTxt
                     -- THE POISON WORD MUST NOT APPEAR: `storel 7` is what the
                     -- cell writer emits when it REFUSES, and it shipped once in
                     -- this unit (the site named `s.layout.tagRecord`, which on
@@ -4320,29 +4336,32 @@ checks rt rawMidText =
                 False
         )
 
-    -- STAGE 6 U2 fix 4 (re-pinned at B4, at STAGE 7 O3, and at ZIGHOST Z0):
-    -- THE NativeMain VECTOR PIN (plan obs-5's deferred obligation, the
-    -- unpinned-drift class).  The hatch pair this row was written for is GONE:
-    -- B4 removed midDriver, and Z0 removed the collector hatch — there is no
-    -- QBE_MIDGC flag left in run.js to disagree with.  What remains is the
-    -- POSITIONAL SLOT: `Mid.QbeModule.compileEntry`'s call shape still carries
-    -- a collector bit, so selfhost/NativeMain.elm passes the literal True in it
-    -- and `defaultMidGc` pins that literal.  The slot is INERT (QbeLower.lower
-    -- binds it `_midGc`, unread), so this row no longer pins a DEFAULT — it
-    -- pins that the slot has not silently started selecting something again,
-    -- together with the route it used to select and which is now unconditional:
+    -- STAGE 6 U2 fix 4 (re-pinned at B4, at STAGE 7 O3, at ZIGHOST Z0, and
+    -- again at CONTRACTION C1): THE NativeMain VECTOR PIN (plan obs-5's
+    -- deferred obligation, the unpinned-drift class).  The hatch pair this row
+    -- was written for is GONE: B4 removed midDriver, and Z0 removed the
+    -- collector hatch — there is no QBE_MIDGC flag left in run.js to disagree
+    -- with.  What remains is the POSITIONAL SLOT, and C1 made it LIVE AGAIN:
+    -- `QbeLower.lower`'s 9th parameter is now `noAllocHoist` (QBE_NOCSE), so
+    -- `selfhost/NativeMain.elm` passes the literal False in it and
+    -- `defaultNoCse` pins that literal.  The value is the SHIPPING state (False
+    -- = the allocation site's hoisted preamble ON) — a twin left at True would
+    -- make the native driver emit the pre-C1 shape while the node driver emits
+    -- the hoisted one, i.e. the .ssa fixed point would stop closing.  The row
+    -- therefore pins the twin's DEFAULT again, not an inert bit, together with
+    -- the route the slot used to select and which is now unconditional:
     -- q_Rt_x2ehalt IS emitted (the driver's Rt.halt), rt_glob IS emitted (the
     -- B0 frame pair's freelist/frame_top block), and the halt arm retargets
     -- rt_halt -> q_Rt_x2ehalt.
-    , check "U2 fix 4 — NativeMain vector pin (re-pinned at ZIGHOST Z0): the selfhost call shape's collector slot is the literal True (INERT — the hatch is retired, no arm reads it), and the route it once selected is now unconditional: q_Rt_x2ehalt emitted, rt_halt retargeted, rt_glob emitted for the B0 frame pair"
+    , check "U2 fix 4 — NativeMain vector pin (re-pinned at CONTRACTION C1): the selfhost call shape's 9th slot is C1's hatch and the twin's literal is False (= the hoist ON, the shipping state), and the route the slot once selected is now unconditional: q_Rt_x2ehalt emitted, rt_halt retargeted, rt_glob emitted for the B0 frame pair"
         (let
-            midGc =
-                defaultMidGc
+            noCse =
+                defaultNoCse
 
             prog =
                 rtProgram rt True True True
          in
-         (defaultMidGc == True)
+         (defaultNoCse == False)
             && -- THE COLLECTOR HALF IS PART OF THE PROGRAM THE SEEDING
                -- REACHES: the allocation seats are Rt.allocVector/Rt.allocRaw,
                -- which live in rtProgramGc — a program without them fails the
@@ -4350,7 +4369,7 @@ checks rt rawMidText =
                -- MEASURED).  Since Z0 the gc seeds are seeded unconditionally
                -- (Lower's gcSeeds line reads no flag), so the row lowers the
                -- same union rt.programGc participates in at emit time.
-               (case QbeLower.lower rt False False False True True True True midGc False True QbeTypes.empty (rtArities (prog ++ rtProgramGc rt True True True)) (prog ++ rtProgramGc rt True True True) "Rt.emptylist" of
+               (case QbeLower.lower rt False False False True True True True noCse False True QbeTypes.empty (rtArities (prog ++ rtProgramGc rt True True True)) (prog ++ rtProgramGc rt True True True) "Rt.emptylist" of
                     Ok mod ->
                         List.any (\f -> f.name == "q_Rt_x2ehalt") mod.funcs
                             && List.any (\d -> d.name == RtGc.globDataSym) mod.datas
@@ -4377,7 +4396,7 @@ checks rt rawMidText =
     -- fail for the reason it named.  The row below asserts the same two defs,
     -- in their pinned shapes, on the one route there is.
     , check "stage6 globals block: both defs are emitted unconditionally (Z0: no collector flag), in the pinned shapes, and no gc defun names the deleted seats"
-        (case QbeLower.lower rt False False False True True True True defaultMidGc False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.allocVector" of
+        (case QbeLower.lower rt False False False True True True True defaultNoCse False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.allocVector" of
             Ok mod ->
                 List.any
                     (\d ->
@@ -4587,7 +4606,7 @@ checks rt rawMidText =
                 False
         )
     , check "B0 globals-block ungating: the driver route emits rt_glob + rt_glob_addr — the frames' freelist/frame_top block (B4 made it unconditional; Z0 removed the flag the label used to name)"
-        (case QbeLower.lower rt False False False True True True True defaultMidGc False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True defaultNoCse False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 List.any (\d -> d.name == RtGc.globDataSym) mod.datas
                     && List.any (\f -> f.name == RtGc.globAddrSym) mod.funcs
@@ -18136,17 +18155,17 @@ pipeline is the identity, so this unwrap cannot fail while the T7 rows are
 green — and the dedicated T7 identity row asserts the `Ok` DIRECTLY, so a
 broken pipeline turns red there first, loudly.
 -}
--- THE COLLECTOR SLOT of Mid.QbeModule's call shape, as
--- selfhost/NativeMain.elm spells it (a HAND-COPIED twin — Elm cannot read the
--- other driver).  The hatch this constant used to mirror is RETIRED (zighost
--- Z0): run.js has no QBE_MIDGC any more, and QbeLower.lower binds the slot
--- `_midGc`, unread.  So the VALUE no longer selects anything; the constant
--- exists so the two drivers' call shapes stay legible and cannot drift apart
--- silently, and the row above pins it together with the route that is now
--- unconditional.
-defaultMidGc : Bool
-defaultMidGc =
-    True
+-- THE 9th POSITIONAL SLOT of QbeLower.lower, as selfhost/NativeMain.elm spells
+-- it (a HAND-COPIED twin — Elm cannot read the other driver).  The collector
+-- switch this slot used to carry is RETIRED (zighost Z0) and CONTRACTION C1
+-- put its own family hatch there: `noAllocHoist` (QBE_NOCSE), NEGATED so the
+-- shipping state is False.  The constant exists so the two drivers' call
+-- shapes stay legible and cannot drift apart silently — a twin left at True
+-- would make the native driver emit the pre-C1 bytes while the node driver
+-- emits the hoisted ones, and the .ssa fixed point would stop closing.
+defaultNoCse : Bool
+defaultNoCse =
+    False
 
 
 rtProgram : Rt.Runtime -> Bool -> Bool -> Bool -> List Defun

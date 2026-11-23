@@ -150,7 +150,8 @@ type alias Flags =
     , consArr : Bool -- QBE_NOCONSARR=1 -> False (the pre-(A) 2-word cons)
     , rec : Bool -- QBE_NOREC=1 -> False (the pre-(E) assoc-chain records)
     , typeSpec : Bool -- QBE_NOTYPESPEC=1 -> False (unit B's binder-map specialization)
-    , midGc : Bool -- RETIRED at zighost Z0 (the Mid collector is the only one); INERT, no arm reads it
+    , midGc : Bool -- RETIRED as a COLLECTOR switch at zighost Z0 (the Mid collector is the only one) but still READ: it gates whether the gc half of the DSL program is spliced into the Rt program (see rtProgramR). Always True from both drivers.
+    , noCse : Bool -- QBE_NOCSE=1 -> True: CONTRACTION C1's family hatch (the allocation site's hoisted prologue preamble OFF = the pre-C1 bytes). It travels in `Mid.Qbe.Lower`'s 9th POSITIONAL slot, which the RETIRED collector switch (zighost Z0) left empty: that parameter list is at the language's own 16-argument ceiling (`RtLayout.maxArity`), so a live switch took the dead bit rather than a 17th parameter
     , midGcYoung : Bool -- QBE_MIDGC_YOUNG=0 -> False (the nursery)
     , leafFree : Bool -- QBE_NOLEAF=1 -> False (P5's frame-free surface leaves)
     , eqPtrFast : Bool -- QBE_NOEQPTRFAST=1 -> False (the `Rt.=` pointer fast path)
@@ -1032,7 +1033,7 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                         flags.consArr
                                                         flags.rec
                                                         flags.typeSpec
-                                                        flags.midGc
+                                                        flags.noCse
                                                         flags.midGcYoung
                                                         flags.leafFree
                                                         specialised.table

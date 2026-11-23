@@ -532,10 +532,14 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
             -- MISSING FIELD — a type error in whichever compiler builds it,
             -- never a silently shifted positional slot.
             --
-            -- midGc is RETIRED at zighost Z0 (the Mid collector is the only
-            -- collector): INERT, spelled True only because the field exists and
-            -- the two drivers must agree on every field.  midGcYoung is the
-            -- live nursery hatch.  These defaults must keep matching run.js's,
+            -- midGc is RETIRED as a COLLECTOR switch at zighost Z0 (the Mid
+            -- collector is the only one) but still read: it gates the gc half
+            -- of the DSL splice, so it stays True.  midGcYoung is the live
+            -- nursery hatch.  noCse is CONTRACTION C1's family hatch (False =
+            -- the hoist is ON, the shipping state) — it lands in `Mid.Qbe.
+            -- Lower`'s 9th positional slot, the bit the retired collector
+            -- switch left, because that parameter list is at the language's
+            -- 16-argument ceiling.  These defaults must keep matching run.js's,
             -- or the seed the bootstrap builds stops re-emitting itself (the
             -- U2-fix-4 twin TestMain pins the collector slot's value).
             renderSsa
@@ -558,6 +562,7 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     , rec = True
                     , typeSpec = True
                     , midGc = True
+                    , noCse = False
                     , midGcYoung = True
                     , leafFree = True
                     , eqPtrFast = True

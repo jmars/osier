@@ -71,6 +71,12 @@ if (process.env.QBE_MIDGC === '0') {
   process.exit(2);
 }
 const QBE_MIDGC_YOUNG = process.env.QBE_MIDGC_YOUNG !== '0';
+// QBE_NOCSE=1 DISABLES contraction C1 (the inline allocation site's region load
+// and six address adds hoisted into the defun prologue — see Mid.Qbe.Lower's
+// AllocAddrs).  It is the CONTRACTION FAMILY's attribution switch: with it on,
+// the emitter reproduces the pre-C1 bytes exactly, so every later rung (C2's
+// size cap, C4's local CSE) can be measured against C1 alone.  Default OFF.
+const QBE_NOCSE = process.env.QBE_NOCSE === '1';
 // (O4) the QBE_MIDGC-ONLY SPLICE IS RETIRED: its one region — Rt.main's
 // run-time refusal of QBE_MIDHOST=0 — went with the QBE_MIDHOST hatch.  The
 // collector hatch that shared its name is gone too (Z0, above); only the
@@ -517,6 +523,7 @@ function compileGroups(groups) {
       qbeEqPtrFast: QBE_EQPTRFAST,
       qbeTypeSpec: QBE_TYPESPEC,
       qbeMidGcYoung: QBE_MIDGC_YOUNG,
+      qbeNoCse: QBE_NOCSE,
       qbeLeafFree: QBE_LEAFFREE,
       qbeWordVal: QBE_WORDVAL,
       qbeWordArmProbe: process.env.QBE_WORDARM_PROBE || '',

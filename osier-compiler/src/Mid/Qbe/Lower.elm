@@ -180,6 +180,8 @@ type alias S =
     , consArr : Bool -- (A)'s switch (QBE_NOCONSARR=1 -> False = the 2-word cons)
     , typeSpec : Bool -- Unit B's switch (QBE_NOTYPESPEC=1 -> False = no binder-map type specialization)
     , midGcYoung : Bool -- GC NURSERY unit's hatch (QBE_MIDGC_YOUNG=1 -> the nursery's barrier seat + seeding)
+    , noAllocHoist : Bool -- CONTRACTION C1's family hatch (QBE_NOCSE=1 -> True = the pre-C1 per-site region load and address adds; the slot is the one the RETIRED collector switch left, zighost Z0)
+    , allocHoist : Maybe AllocHoist -- C1: this DEFUN's hoisted region/address temps, materialized at its first inline site (reset at every defun start)
     , funcs : List PendingFunc -- extra (closure) funcs, REVERSED
     , datas : List DataDef -- REVERSED
     , dataKeys : Dict String String -- content key -> data name (dedup)
@@ -241,6 +243,7 @@ type alias PendingFunc =
     , ptrRead : Bool -- VR1: the prologue skips the param blits — the body reads them through the incoming `l` pointer
     , paramWidths : List Int -- B6: this defun's per-parameter word widths (a struct VALUE parameter is its layout size; the entry copy spills that many words)
     , entryKey : Maybe String -- Just key for top-level defuns (meta table)
+    , allocHoist : Maybe AllocHoist -- C1: the prologue instructions this defun's sites share (Nothing = no inline site, so no cost)
     }
 
 
@@ -1774,8 +1777,8 @@ so the fixed point never lowers it), and VR3b1 already paid once for shipping a
 shape no oracle exercised.
 -}
 lower : MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
-lower runtime rep primDirect midCons rtLean consArr rec typeSpec midGc midGcYoung leafFree table arityTable program entryKey =
-    lowerWith RtLayout.valLayout runtime rep primDirect midCons rtLean consArr rec typeSpec midGc midGcYoung leafFree table arityTable program entryKey
+lower runtime rep primDirect midCons rtLean consArr rec typeSpec noAllocHoist midGcYoung leafFree table arityTable program entryKey =
+    lowerWith RtLayout.valLayout runtime rep primDirect midCons rtLean consArr rec typeSpec noAllocHoist midGcYoung leafFree table arityTable program entryKey
 
 
 {-| The SAME lowering, FOR A GIVEN LAYOUT INSTANCE (VR3b1).  The instance is
@@ -1794,18 +1797,21 @@ stopped it instead of always naming area 1.  The invariant is unchanged: one
 refusal means NO IL AT ALL.
 -}
 lowerWith : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
-lowerWith layout runtime rep primDirect midCons rtLean consArr rec typeSpec midGc midGcYoung leafFree table arityTable program entryKey =
-    lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec midGc midGcYoung leafFree table arityTable program entryKey
+lowerWith layout runtime rep primDirect midCons rtLean consArr rec typeSpec noAllocHoist midGcYoung leafFree table arityTable program entryKey =
+    lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec noAllocHoist midGcYoung leafFree table arityTable program entryKey
 
 
-{-| The val arm's body.  Its 9th positional slot — spelled `_` — is the RETIRED
-collector switch (zighost Z0): the Mid collector is the only collector, so no
-arm here reads it.  The slot stays because `Mid.QbeModule.compileEntry` still
-carries it in its call shape.  Nothing selects a collector; the slot is inert,
-not a default.
+{-| The val arm's body.  Its 9th positional slot is CONTRACTION C1's family
+hatch (`noAllocHoist`), which it inherited from the RETIRED collector switch
+(zighost Z0): the Mid collector is the only collector, so that bit had no
+reader left and the slot was dead weight in a parameter list already at the
+language's own 16-argument ceiling (`RtLayout.maxArity`, the VR3b1 lesson — a
+17th parameter is `err qbe: defun ... has arity > 16` only when the compiler
+compiles ITSELF).  The hatch is NEGATED so that the SHIPPING state is the one
+every existing caller already spells: `False` = the hoist is ON.
 -}
 lowerArm : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
-lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec _ midGcYoung leafFree table arityTable program entryKey =
+lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec noAllocHoist midGcYoung leafFree table arityTable program entryKey =
     let
         defuns =
             Dict.fromList (List.map (\d -> ( d.key, d )) program)
@@ -1964,6 +1970,8 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec _ mid
                     , consArr = consArr
                     , typeSpec = typeSpec
                     , midGcYoung = midGcYoung
+                    , noAllocHoist = noAllocHoist
+                    , allocHoist = Nothing
                     , funcs = []
                     , datas = []
                     , dataKeys = Dict.empty
@@ -3237,6 +3245,8 @@ lowerFunBody entry key qname lambda captures rt sOuter =
             , consArr = sOuter.consArr
             , typeSpec = sOuter.typeSpec
             , midGcYoung = sOuter.midGcYoung
+            , noAllocHoist = sOuter.noAllocHoist
+            , allocHoist = Nothing
             , funcs = []
             , datas = sOuter.datas
             , dataKeys = sOuter.dataKeys
@@ -3571,6 +3581,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
 
                             else
                                 Nothing
+                        , allocHoist = sRet.allocHoist
                         }
                 in
                 ( pending, sRet )
@@ -7060,10 +7071,129 @@ wordAllocResult plan res body s0 =
         emit (Bin (Just res) L Add body (Il.Con 0)) s0
 
 
+{-| CONTRACTION C1 — the six Region ADDRESSES the inline allocation path reads,
+resolved ONCE per defun and threaded to every site.
+
+WHY THIS IS SOUND (the whole argument, restated against the runtime):
+`runtime.mid:5654`'s `wstore(glob, 0, base)` is the ONLY store to globals word
+0 (MEASURED: `rg 'wstore\((glob|base|g), 0,' runtime.mid` answers that one line
+plus the prose at :5693 that states the property), and `gcInit` is the only
+function that runs it. So the region pointer is WRITE-ONCE and its six field
+addresses are invariant for the life of the process — `add %region, K` is a
+constant of the activation, which is what makes it hoistable, and the region is
+not a collected object (`:5693`) so a value parked across a safepoint cannot
+go stale the way a heap pointer would.
+
+WHAT IS NOT HOISTED, and must never be: the LOADS. `allocated` (slot 11) and
+`youngCursor` (slot 31) are written by every allocation and by every collect,
+`heapStart`/`heapEnd`/`young`/`youngEnd` by the growth path, so their VALUES
+are per-site reads. C1 hoists ADDRESS ARITHMETIC ONLY.
+
+THE BOOT WINDOW: the region is legitimately 0 before the first allocation
+(`Rt.gcInit` is reached lazily through the seat). A defun activated in that
+window caches 0 — and every one of its sites then takes the absent check's
+SLOW arm, which is the correct path. The cached address is only ever
+dereferenced AFTER the per-site check proves the region non-zero, so the hoist
+cannot read a stale region; it can only miss the fast path for one activation.
+-}
+type alias AllocAddrs =
+    { region : String
+    , allocated : String
+    , heapStart : String
+    , heapEnd : String
+    , young : String
+    , youngEnd : String
+    , youngCursor : String
+    }
+
+
+{-| One defun's hoist: the addresses above plus the prologue instructions that
+define them (withPrologue splices those into the ENTRY block). `Nothing` in
+`S.allocHoist` means no inline site has been lowered yet, so a defun with no
+allocation pays nothing.
+-}
+type alias AllocHoist =
+    { addrs : AllocAddrs
+    , prologue : List Il.Inst
+    }
+
+
+{-| This defun's hoisted addresses, materializing them at the FIRST inline
+site. The temps are allocated here (so the site can name them) but DEFINED in
+the prologue — which is emitted before every block, and the entry block
+dominates them all, so the def-use order is the IL's ordinary one.
+-}
+allocHoistFor : S -> ( AllocAddrs, S )
+allocHoistFor s =
+    case s.allocHoist of
+        Just hoist ->
+            ( hoist.addrs, s )
+
+        Nothing ->
+            let
+                ( regionT, s1 ) =
+                    freshTmp s
+
+                ( allocatedT, s2 ) =
+                    freshTmp s1
+
+                ( heapStartT, s3 ) =
+                    freshTmp s2
+
+                ( heapEndT, s4 ) =
+                    freshTmp s3
+
+                ( youngT, s5 ) =
+                    freshTmp s4
+
+                ( youngEndT, s6 ) =
+                    freshTmp s5
+
+                ( cursorT, s7 ) =
+                    freshTmp s6
+
+                addrs =
+                    { region = regionT
+                    , allocated = allocatedT
+                    , heapStart = heapStartT
+                    , heapEnd = heapEndT
+                    , young = youngT
+                    , youngEnd = youngEndT
+                    , youngCursor = cursorT
+                    }
+
+                at t slot =
+                    Bin (Just t) L Add (Il.Tmp regionT) (Il.Con (regionOff slot))
+
+                hoist =
+                    { addrs = addrs
+                    , prologue =
+                        Load (Just regionT) L LoadL (Il.Sym RtGc.globDataSym)
+                            :: List.map2 at
+                                [ allocatedT, heapStartT, heapEndT, youngT, youngEndT, cursorT ]
+                                [ regionSlots.allocated
+                                , regionSlots.heapStart
+                                , regionSlots.heapEnd
+                                , regionSlots.young
+                                , regionSlots.youngEnd
+                                , regionSlots.youngCursor
+                                ]
+                    }
+            in
+            ( addrs, { s7 | allocHoist = Just hoist } )
+
+
 {-| THE INLINE YOUNG-BUMP ALLOCATION.  Emits the tests and the bump and leaves
 the result in ONE temp that BOTH arms define: the IL is non-SSA on purpose
 (`Mid.Qbe.Il`'s header — QBE's own SSA construction renames a temp assigned in
 two branches), so the join needs no slot and no phi.
+
+The preamble has TWO shapes and they differ ONLY in where the region load and
+the six address adds come from: `allocHoistFor` (the prologue, C1) or this
+site (`noAllocHoist`, i.e. `QBE_NOCSE=1`, the pre-C1 shape reproduced
+instruction for instruction — C1's attribution window, so the temp supply order
+in that arm is part of the contract). Everything after the preamble is ONE
+copy, shared by both.
 -}
 midGcAllocYoung : WordAllocPlan -> String -> Il.Arg -> S -> ( Il.Arg, S )
 midGcAllocYoung plan seatKey lenA s0 =
@@ -7089,109 +7219,144 @@ midGcAllocYoung plan seatKey lenA s0 =
         ( hdrA, physA, s7 ) =
             wordAllocHeader plan.kind countA s6
 
-        ( regionT, s8 ) =
-            freshTmp s7
+        -- THE REGION, in one of two shapes.  C1: ONE load in the defun
+        -- prologue, reused by every site (and the `add %region, K` addresses
+        -- with it).  `QBE_NOCSE=1`: the pre-C1 shape — the load and every
+        -- address re-materialized HERE.
+        ( regionT, hoisted, s8 ) =
+            if s0.noAllocHoist then
+                let
+                    ( r, sa ) =
+                        freshTmp s7
 
-        ( absentT, s9 ) =
-            freshTmp s8
+                    ( absentT, sb ) =
+                        freshTmp sa
+                in
+                ( r
+                , Nothing
+                , sb
+                    |> emit (Load (Just r) L LoadL (Il.Sym RtGc.globDataSym))
+                    |> emit (Cmp (Just absentT) L Ceq (Il.Tmp r) (Il.Con 0))
+                    |> closeBlock (Jnz (Il.Tmp absentT) slowLbl chkLbl)
+                    |> startBlock chkLbl
+                )
 
-        -- THE REGION WORD IN ONE LOAD.  `rt_glob`'s word 0 IS the region
-        -- pointer (`wload(rt_glob_addr(), 0)`), and a symbol is an address
-        -- operand, so the accessor's `ret $rt_glob` and the `wload`'s own
-        -- `add %glob, 0` both fold away: this is `%r =l loadl $rt_glob`.
-        -- MEASURED the hard way: a first cut loaded TWICE (the region's word 0,
-        -- the magic, read back as "the region") and every word-arm allocation
-        -- dereferenced `magic + 88`.
-        opened =
-            s9
-                |> emit (Load (Just regionT) L LoadL (Il.Sym RtGc.globDataSym))
-                |> emit (Cmp (Just absentT) L Ceq (Il.Tmp regionT) (Il.Con 0))
-                |> closeBlock (Jnz (Il.Tmp absentT) slowLbl chkLbl)
-                |> startBlock chkLbl
+            else
+                let
+                    ( addrs, sa ) =
+                        allocHoistFor s7
 
-        regionArg =
-            Il.Tmp regionT
+                    -- THE ABSENT CHECK STAYS PER SITE.  It is the one part of
+                    -- the preamble that is NOT invariant: the region is
+                    -- legitimately 0 until `Rt.gcInit` runs, and keeping the
+                    -- check here is what makes a cached 0 harmless — it routes
+                    -- the site to the seat call (correct, merely slow) instead
+                    -- of dereferencing a null region.
+                    ( absentT, sb ) =
+                        freshTmp sa
+                in
+                ( addrs.region
+                , Just addrs
+                , sb
+                    |> emit (Cmp (Just absentT) L Ceq (Il.Tmp addrs.region) (Il.Con 0))
+                    |> closeBlock (Jnz (Il.Tmp absentT) slowLbl chkLbl)
+                    |> startBlock chkLbl
+                )
+
+        -- ONE Region field's ADDRESS: the hoisted temp, or one `add` emitted
+        -- HERE, at its load.  The second shape is what keeps the hatch arm
+        -- byte-identical to pre-C1 — not merely the same instruction SET but
+        -- the same ORDER (add, load, add, load), which is also the order
+        -- Peephole and the temp supply see.
+        field : (AllocAddrs -> String) -> Int -> S -> ( String, S )
+        field pick slot sh =
+            case hoisted of
+                Just addrs ->
+                    ( pick addrs, sh )
+
+                Nothing ->
+                    memAddr (Il.Tmp regionT) (regionOff slot) sh
 
         -- THE COLLECT TRIGGER (gcAlloc's, first): allocated > (heapEnd - heapStart)/4
-        ( alAt, s11 ) =
-            memAddr regionArg (regionOff regionSlots.allocated) opened
+        ( alAt, s9 ) =
+            field .allocated regionSlots.allocated s8
 
-        ( allocatedW, s12 ) =
-            loadWordAt alAt s11
+        ( allocatedW, s10 ) =
+            loadWordAt alAt s9
 
-        ( hsAt, s13 ) =
-            memAddr regionArg (regionOff regionSlots.heapStart) s12
+        ( hsAt, s11 ) =
+            field .heapStart regionSlots.heapStart s10
 
-        ( heapStartW, s14 ) =
-            loadWordAt hsAt s13
+        ( heapStartW, s12 ) =
+            loadWordAt hsAt s11
 
-        ( heAt, s15 ) =
-            memAddr regionArg (regionOff regionSlots.heapEnd) s14
+        ( heAt, s13 ) =
+            field .heapEnd regionSlots.heapEnd s12
 
-        ( heapEndW, s16 ) =
-            loadWordAt heAt s15
+        ( heapEndW, s14 ) =
+            loadWordAt heAt s13
 
-        ( spanT, s17 ) =
-            binArg Sub (Il.Tmp heapEndW) (Il.Tmp heapStartW) s16
+        ( spanT, s15 ) =
+            binArg Sub (Il.Tmp heapEndW) (Il.Tmp heapStartW) s14
 
-        ( limT, s18 ) =
-            binArg Shr (Il.Tmp spanT) (Il.Con 2) s17
+        ( limT, s16 ) =
+            binArg Shr (Il.Tmp spanT) (Il.Con 2) s15
 
-        ( overT, s19 ) =
-            cmpArg Csgt (Il.Tmp allocatedW) (Il.Tmp limT) s18
+        ( overT, s17 ) =
+            cmpArg Csgt (Il.Tmp allocatedW) (Il.Tmp limT) s16
 
         -- THE NURSERY: young != 0 and cursor + phys <= youngEnd
-        ( youngAt, s20 ) =
-            memAddr regionArg (regionOff regionSlots.young) s19
+        ( yoAt, s18 ) =
+            field .young regionSlots.young s17
 
-        ( youngW, s21 ) =
-            loadWordAt youngAt s20
+        ( youngW, s19 ) =
+            loadWordAt yoAt s18
 
-        ( offT, s22 ) =
-            cmpArg Ceq (Il.Tmp youngW) (Il.Con 0) s21
+        ( offT, s20 ) =
+            cmpArg Ceq (Il.Tmp youngW) (Il.Con 0) s19
 
-        ( yeAt, s23 ) =
-            memAddr regionArg (regionOff regionSlots.youngEnd) s22
+        ( yeAt, s21 ) =
+            field .youngEnd regionSlots.youngEnd s20
 
-        ( youngEndW, s24 ) =
-            loadWordAt yeAt s23
+        ( youngEndW, s22 ) =
+            loadWordAt yeAt s21
 
-        ( ycAt, s25 ) =
-            memAddr regionArg (regionOff regionSlots.youngCursor) s24
+        ( ycAt, s23 ) =
+            field .youngCursor regionSlots.youngCursor s22
 
-        ( cursorW, s26 ) =
-            loadWordAt ycAt s25
+        ( cursorW, s24 ) =
+            loadWordAt ycAt s23
 
         -- THE BUMP IS IN BYTES (`physA` is `phys * 8`, gcAlloc's own unit).
-        ( nextT, s27 ) =
-            binArg Add (Il.Tmp cursorW) physA s26
+        ( nextT, s25 ) =
+            binArg Add (Il.Tmp cursorW) physA s24
 
-        ( fillT, s28 ) =
-            cmpArg Csgt (Il.Tmp nextT) (Il.Tmp youngEndW) s27
+        ( fillT, s26 ) =
+            cmpArg Csgt (Il.Tmp nextT) (Il.Tmp youngEndW) s25
 
-        ( bad1, s29 ) =
-            binFlag Or overT offT s28
+        ( bad1, s27 ) =
+            binFlag Or overT offT s26
 
-        ( bad2, s30 ) =
-            binFlag Or bad1 fillT s29
+        ( bad2, s28 ) =
+            binFlag Or bad1 fillT s27
 
         fastOpened =
-            s30
+            s28
                 |> closeBlock (Jnz (Il.Tmp bad2) slowLbl fastLbl)
                 |> startBlock fastLbl
 
         -- THE HEADER: the two words gcAlloc writes, at -16 and -8 from the body.
-        ( hdrAt, s31 ) =
-            binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s30.layout)) fastOpened
+        ( hdrAt, s29 ) =
+            binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s28.layout)) fastOpened
 
-        ( cntAt, s32 ) =
-            binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s30.layout - RtLayout.wordBytes)) s31
+        ( cntAt, s30 ) =
+            binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s28.layout - RtLayout.wordBytes)) s29
 
-        ( bumpedT, s33 ) =
-            binArg Add (Il.Tmp allocatedW) physA s32
+        ( bumpedT, s31 ) =
+            binArg Add (Il.Tmp allocatedW) physA s30
 
         fastDone =
-            s33
+            s31
                 |> emit (Store StoreL hdrA (Il.Tmp hdrAt))
                 |> emit (Store StoreL countA (Il.Tmp cntAt))
                 |> emit (Store StoreL (Il.Tmp nextT) (Il.Tmp ycAt))
@@ -7200,11 +7365,11 @@ midGcAllocYoung plan seatKey lenA s0 =
                 |> jumpTo joinLbl
                 |> startBlock slowLbl
 
-        ( slowBody, s34 ) =
+        ( slowBody, s32 ) =
             midGcAllocSeatCall seatKey lenA fastDone
     in
     ( Il.Tmp res
-    , s34
+    , s32
         |> emit (Bin (Just res) L Add slowBody (Il.Con 0))
         |> jumpTo joinLbl
         |> startBlock joinLbl
@@ -14762,6 +14927,33 @@ withPrologue layout pending =
             else
                 []
 
+        -- CONTRACTION C1 — THE ALLOCATION SITE'S INVARIANT PREAMBLE, ONCE PER
+        -- ACTIVATION.  The region pointer is write-once (`runtime.mid:5654`
+        -- `wstore(glob, 0, base)` is the ONLY store to globals word 0 — MEASURED
+        -- by `rg` over runtime.mid; the prose at :5693 states it), so its six
+        -- ADDRESSES are loop-invariant for the whole activation, while the
+        -- VALUES at those addresses (cursor, allocated) are not and stay
+        -- per-site loads.  One `loadl $rt_glob` + six `add %region, K` here
+        -- replaces seven instructions at every inline site in this defun.
+        --
+        -- PLACEMENT IS THE ENTRY BLOCK, not the first site: a site's block does
+        -- not dominate the later ones (measured shape: a site in @then_5, the
+        -- next one past @join_7), and the entry block dominates everything.
+        -- The absent check stays PER SITE (see midGcAllocYoung): with the check
+        -- in place a cached 0 can only route a site to the seat call, which is
+        -- the correct — merely slow — path, so the hoist cannot dereference a
+        -- stale region even in the boot window before `Rt.gcInit` runs.
+        --
+        -- BEFORE frameLink, because that store is this frame's entire
+        -- registration and must stay the LAST thing the prologue does.
+        allocHoistPro =
+            case pending.allocHoist of
+                Just h ->
+                    h.prologue
+
+                Nothing ->
+                    []
+
         prologue =
             case bumped of
                 b0 :: rest ->
@@ -14775,6 +14967,7 @@ withPrologue layout pending =
                                 ++ leafTailZero
                                 ++ paramBlits
                                 ++ capBlitsPro
+                                ++ allocHoistPro
                                 ++ frameLink
                                 ++ b0.body
                     }
