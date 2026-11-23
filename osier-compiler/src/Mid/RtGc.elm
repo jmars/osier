@@ -112,9 +112,17 @@ import Mid.RtPrims exposing (seat)
 --                  word straight out of this block — there is no separate
 --                  registration call.
 --   words 4..6     THE ROOT REGISTRY (ZIGHOST Z1): the shadow stack's
---                  replacement, and the only root source the Mid collector
---                  walks.  word 4 = the malloc'd entry array's base, word 5 =
---                  the live entry count, word 6 = the capacity in entries.
+--                  replacement, and ONE of the Mid collector's two root
+--                  sources.  The other is the FRAME CHAIN (glob word 1,
+--                  frame_top): since U-N1 the WORD arm's walkers
+--                  (Rt.gcMarkRoots/Rt.gcScavRoots) scan every live frame's
+--                  slots after this registry is exhausted, because a word-arm
+--                  frame has no registry entry of its own.  The VAL arm keeps
+--                  this registry as its ONLY root source (the frozen
+--                  differential oracle), so "only root source" is true of one
+--                  arm and false of the other.  word 4 = the malloc'd entry
+--                  array's base, word 5 = the live entry count, word 6 = the
+--                  capacity in entries.
 --                  An entry is THREE words `{kind, slot, np}` (24 B), the
 --                  retired Zig `GcRoot` (vendor/osier-rt/src/gc/roots.zig:35)
 --                  word for word; the writers/readers are runtime.mid's

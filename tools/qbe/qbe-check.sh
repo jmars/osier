@@ -3689,4 +3689,92 @@ else
   FAIL=1
 fi
 
+# ---- THE SELFHOST SOURCES COMPILE THROUGH THIS TREE'S OWN FRONT END --------
+# The aebaf92 lesson, paid twice: NOTHING in this battery compiled the selfhost
+# group with the tree's own checker, so a landing that POISONED the checker
+# shipped GREEN here and was found only when tools/qbe-bootstrap.sh --freeze
+# refused the whole manifest with `err type error at 447:5: non-exhaustive
+# case: missing LetExpression _` (plan.md §6's first trap — "elm make passing
+# is not the tree compiling itself").  Every other row in this file compiles a
+# FIXTURE: a few dozen lines that exercise one shape.  The selfhost group is
+# the only corpus that reads most of the tree's own modules through the tree's
+# own front end, and until this row existed no gate asked whether that front
+# end still ACCEPTED them.
+#
+# WHAT IT RUNS is the emit half of the chain --freeze uses, on the SAME
+# jq-patched batch manifest (osier-compiler/selfhost/manifest.json, output
+# redirected into $TMP so nothing in the tree is written):
+# RUN_STACK_KB=131072 node osier-compiler/run.js --batch, entry
+# NativeMain.main, all 78 sources of groups[0].  It does NOT assemble, link or
+# run the result — that is selfhost-refusals.sh's binary and --freeze's seed.
+# This row answers ONE question: does the tree's own checker still accept the
+# tree's own sources?
+#
+# PASS needs BOTH halves, because run.js writes a compile error INTO the output
+# file and still exits 0: `[ -s ]` alone passes a 69-byte `err type error ...
+#` (MEASURED, exactly that at 447:5), and the size floor is what catches a
+# TRUNCATED emit — the same defect with the err line eaten.  MEASURED on this
+# tree: 66,180,168 B in 115 s green; the floor is 40,000,000 B (60% of that),
+# so ordinary emit growth clears it and anything that stopped early does not.
+# Both remaining branches are exercised too: the floor quotes the head of a
+# short emit, and a missing output quotes the run's own tail.
+#
+# THE ORACLE IS osier-compiler/compiler.js, AND IT IS A BUILD ARTIFACT: this
+# row compiles the sources with the front end AS BUILT, so a checker edit that
+# was not followed by osier-compiler/build.sh is INVISIBLE here.  MEASURED,
+# both directions, on the aebaf92 revert itself (Exhaustive.elm's alias guard
+# deleted): with compiler.js left STALE the row is GREEN (66,174,838 B, no err
+# line); the same tree with compiler.js REBUILT is RED in 5 s quoting `err type
+# error at 445:5: non-exhaustive case: missing TypeExpose _`, and the restored
+# tree rebuilt is green again.  That blind spot belongs to every `node run.js`
+# row in this tree, not to this one — but this is the row that decides whether
+# the aebaf92 class is caught, so: rebuild before believing a green.
+SELFHOST_MAN="$ROOT/osier-compiler/selfhost/manifest.json"
+SELFHOST_SSA="$TMP/selfhost-selfhost.ssa"
+SELFHOST_MIN=40000000
+if ! command -v jq >/dev/null 2>&1; then
+  echo "FAIL selfhost-compile: jq not found — the batch manifest the selfhost chain needs cannot be built, so the tree's own sources go unchecked"; FAIL=1
+elif [ ! -f "$SELFHOST_MAN" ]; then
+  echo "FAIL selfhost-compile: $SELFHOST_MAN is missing — nothing compiles the selfhost group through the tree's own front end"; FAIL=1
+elif ! jq --arg out "$SELFHOST_SSA" '.groups[0].output = $out' "$SELFHOST_MAN" > "$TMP/selfhost-manifest.json" 2> "$TMP/selfhost-jq.log"; then
+  echo "FAIL selfhost-compile: jq could not build the batch manifest from $SELFHOST_MAN"
+  sed 's/^/    /' "$TMP/selfhost-jq.log"; FAIL=1
+else
+  SELFHOST_N="$(jq '.groups[0].sources | length' "$SELFHOST_MAN" 2>/dev/null)"
+  stale_src=""
+  for f in $(jq -r '.groups[0].sources[]' "$SELFHOST_MAN" 2>/dev/null); do
+    if [ -f "$ROOT/$f" ] && [ "$ROOT/$f" -nt "$ROOT/osier-compiler/compiler.js" ]; then stale_src="$f"; break; fi
+  done
+  # THE ORACLE IS compiler.js — a gitignored build artifact nothing else
+  # rebuilds (MEASURED by this row's own unit: the sabotaged checker with a
+  # STALE compiler.js stays GREEN).  So staleness is not a NOTE, it is a
+  # REBUILD: the row must be answered by the front end AS THE SOURCES STAND,
+  # and a rebuild that fails is itself the FAIL (the sources no longer
+  # elm-compile).  ~60 s cold, ~0.3 s incremental.
+  if [ -n "$stale_src" ] || [ ! -f "$ROOT/osier-compiler/compiler.js" ]; then
+    echo "  NOTE selfhost-compile: $stale_src is newer than compiler.js (or it is missing) — rebuilding the front end first"
+    if ! ( cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" ./build.sh ) > "$TMP/selfhost-build.log" 2>&1; then
+      echo "FAIL selfhost-compile: osier-compiler/build.sh could not rebuild compiler.js from the current sources"
+      tail -n 20 "$TMP/selfhost-build.log" | sed 's/^/    /'; FAIL=1
+    fi
+  fi
+  ( cd "$ROOT" && RUN_STACK_KB=131072 node osier-compiler/run.js --batch "$TMP/selfhost-manifest.json" ) > "$TMP/selfhost-emit.log" 2>&1
+  errlines="$(grep -h '^err ' "$SELFHOST_SSA" "$TMP/selfhost-emit.log" 2>/dev/null | head -n 20)"
+  ssa_bytes=0
+  [ -f "$SELFHOST_SSA" ] && ssa_bytes="$(wc -c < "$SELFHOST_SSA")"
+  if [ ! -f "$SELFHOST_SSA" ]; then
+    echo "FAIL selfhost-compile: the tree's own front end wrote NO .ssa for the selfhost manifest (the emit itself failed)"
+    tail -n 20 "$TMP/selfhost-emit.log" | sed 's/^/    /'; FAIL=1
+  elif [ -n "$errlines" ]; then
+    echo "FAIL selfhost-compile: the tree's own front end REJECTS the tree's own sources — a checker-poisoning landing is in the tree (the aebaf92 class)"
+    printf '%s\n' "$errlines" | sed 's/^/    /'; FAIL=1
+  elif [ "$ssa_bytes" -lt "$SELFHOST_MIN" ]; then
+    echo "FAIL selfhost-compile: the selfhost emit is $ssa_bytes B, under the $SELFHOST_MIN B floor — the emit stopped early (a truncated .ssa with no err line is still not a compiled tree)"
+    { head -c 300 "$SELFHOST_SSA"; echo; } | sed 's/^/    /'; FAIL=1
+  else
+    echo "PASS selfhost-compile: the tree's own front end compiles all $SELFHOST_N selfhost sources into $ssa_bytes B of .ssa (no err line, over the $SELFHOST_MIN B floor) — the aebaf92 class (a checker change that rejects the tree's own sources) is visible to this battery"
+    [ -z "$stale_src" ] || echo "  NOTE selfhost-compile: $stale_src is NEWER than osier-compiler/compiler.js — this green was answered by the front end AS BUILT, so run osier-compiler/build.sh and re-run before trusting it"
+  fi
+fi
+
 exit $FAIL
