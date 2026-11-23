@@ -180,7 +180,7 @@ type alias S =
     , consArr : Bool -- (A)'s switch (QBE_NOCONSARR=1 -> False = the 2-word cons)
     , typeSpec : Bool -- Unit B's switch (QBE_NOTYPESPEC=1 -> False = no binder-map type specialization)
     , midGcYoung : Bool -- GC NURSERY unit's hatch (QBE_MIDGC_YOUNG=1 -> the nursery's barrier seat + seeding)
-    , noAllocHoist : Bool -- CONTRACTION C1's family hatch (QBE_NOCSE=1 -> True = the pre-C1 per-site region load and address adds; the slot is the one the RETIRED collector switch left, zighost Z0)
+    , cseLevel : Int -- THE CONTRACTION LADDER's HEIGHT (QBE_NOCSE): the highest rung this build ships. 1 = C1's hoist, THE SHIPPING LEVEL; 2 = C1 + C2's site cap (measured NO-GO: +24.4% int7 for -19.2 MB, handoff-c2-cap-result); 0 = nothing (the pre-C1 bytes). It rides the slot the RETIRED collector switch left (zighost Z0), because this parameter list is at the language's own 16-argument ceiling
     , allocHoist : Maybe AllocHoist -- C1: this DEFUN's hoisted region/address temps, materialized at its first inline site (reset at every defun start)
     , funcs : List PendingFunc -- extra (closure) funcs, REVERSED
     , datas : List DataDef -- REVERSED
@@ -1776,9 +1776,9 @@ this tree compiles today (this entry is unreachable from the self-host manifest,
 so the fixed point never lowers it), and VR3b1 already paid once for shipping a
 shape no oracle exercised.
 -}
-lower : MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
-lower runtime rep primDirect midCons rtLean consArr rec typeSpec noAllocHoist midGcYoung leafFree table arityTable program entryKey =
-    lowerWith RtLayout.valLayout runtime rep primDirect midCons rtLean consArr rec typeSpec noAllocHoist midGcYoung leafFree table arityTable program entryKey
+lower : MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
+lower runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey =
+    lowerWith RtLayout.valLayout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey
 
 
 {-| The SAME lowering, FOR A GIVEN LAYOUT INSTANCE (VR3b1).  The instance is
@@ -1796,22 +1796,24 @@ gate in `lowerArm`), so the loud error NAMES the construct that
 stopped it instead of always naming area 1.  The invariant is unchanged: one
 refusal means NO IL AT ALL.
 -}
-lowerWith : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
-lowerWith layout runtime rep primDirect midCons rtLean consArr rec typeSpec noAllocHoist midGcYoung leafFree table arityTable program entryKey =
-    lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec noAllocHoist midGcYoung leafFree table arityTable program entryKey
+lowerWith : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
+lowerWith layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey =
+    lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey
 
 
-{-| The val arm's body.  Its 9th positional slot is CONTRACTION C1's family
-hatch (`noAllocHoist`), which it inherited from the RETIRED collector switch
-(zighost Z0): the Mid collector is the only collector, so that bit had no
-reader left and the slot was dead weight in a parameter list already at the
-language's own 16-argument ceiling (`RtLayout.maxArity`, the VR3b1 lesson — a
-17th parameter is `err qbe: defun ... has arity > 16` only when the compiler
-compiles ITSELF).  The hatch is NEGATED so that the SHIPPING state is the one
-every existing caller already spells: `False` = the hoist is ON.
+{-| The val arm's body.  Its 9th positional slot is THE CONTRACTION FAMILY's
+attribution LEVEL (`cseLevel`, `QBE_NOCSE`), which it inherited from the
+RETIRED collector switch (zighost Z0): the Mid collector is the only
+collector, so that bit had no reader left and the slot was dead weight in a
+parameter list already at the language's own 16-argument ceiling
+(`RtLayout.maxArity`, the VR3b1 lesson — a 17th parameter is `err qbe: defun
+... has arity > 16` only when the compiler compiles ITSELF).  The level is the
+LADDER HEIGHT, so the shipping state is a NUMBER a caller spells rather than a
+bit it negates: `1` is C1's hoist (`0` is the pre-C1 bytes, and a level N emit
+is the attribution window for the rung before it).
 -}
-lowerArm : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
-lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec noAllocHoist midGcYoung leafFree table arityTable program entryKey =
+lowerArm : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
+lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey =
     let
         defuns =
             Dict.fromList (List.map (\d -> ( d.key, d )) program)
@@ -1970,7 +1972,7 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec noAll
                     , consArr = consArr
                     , typeSpec = typeSpec
                     , midGcYoung = midGcYoung
-                    , noAllocHoist = noAllocHoist
+                    , cseLevel = cseLevel
                     , allocHoist = Nothing
                     , funcs = []
                     , datas = []
@@ -3245,7 +3247,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
             , consArr = sOuter.consArr
             , typeSpec = sOuter.typeSpec
             , midGcYoung = sOuter.midGcYoung
-            , noAllocHoist = sOuter.noAllocHoist
+            , cseLevel = sOuter.cseLevel
             , allocHoist = Nothing
             , funcs = []
             , datas = sOuter.datas
@@ -6540,13 +6542,116 @@ midGcAllocSeat seatKey lenA s =
     if wordArm s then
         case wordAllocPlan seatKey of
             Just plan ->
-                midGcAllocYoung plan seatKey lenA s
+                if siteCapped plan lenA s then
+                    midGcAllocSeatCall seatKey lenA s
+
+                else
+                    midGcAllocYoung plan seatKey lenA s
 
             Nothing ->
                 midGcAllocSeatCall seatKey lenA s
 
     else
         midGcAllocSeatCall seatKey lenA s
+
+
+{-| CONTRACTION C2's KEEP-INLINE RULE, as one predicate over the site's
+compile-time `(kind, cls)` pair.
+
+WHY THE PAIR AND NOT A USE COUNT.  The census that priced this rung
+(handoff-contraction-plan observation 5, re-measured here on the C1 emit) is
+flat in the size ladder — every site's count is a CONSTANT — so `cls` is the
+only size fact a site has, and `kind` is the only fact about what the cell IS.
+A site whose pair is in `siteCap` reverts to the seat call (`midGcAllocSeatCall`,
+which still exists and is still the slow path); everything else stays inline.
+A site with NO compile-time count has no pair to look up, and the table is a
+CAP rather than an allow-list, so it stays inline.
+
+THE POLICY THE TABLE ENCODES, and it is a policy rather than a fit: a site's
+byte cost is FIXED (~1.0 kB of checks, address work and a join, whatever the
+object's size), while what it buys is two framed calls per EXECUTION.  So the
+sites worth reverting are the numerous-and-cold ones, and in this emit those
+are exactly the LITERAL cells — a symbol or a string the caller writes into
+immediately — while the per-node cells the compiler allocates on every
+expression (kind 14 records) stay inline.  The class term is the SMALL RUNG:
+one 8-word granularity step, which is every literal cell the census found
+(`cls = 1`); a literal cell above that rung stays inline.
+
+THE LEVEL IS WHAT ACTIVATES IT.  `QBE_NOCSE=2` is the ladder height that turns
+this rung ON (`QBE_NOCSE=1`, THE SHIPPING DEFAULT, is the level below it and
+reproduces C1's bytes exactly — that is this rung's attribution window).  C2
+measured the rung and did NOT raise the level: -19.16 MB of seed for +24.4% on
+the int7 wall (see `siteCap`'s own note and handoff-c2-cap-result).
+-}
+siteCapped : WordAllocPlan -> Il.Arg -> S -> Bool
+siteCapped plan lenA s =
+    if rungOn 2 s.cseLevel then
+        case constClassOf plan lenA of
+            Just pair ->
+                List.member pair siteCap
+
+            Nothing ->
+                False
+
+    else
+        False
+
+
+{-| IS RUNG `rung` ON AT THIS LEVEL?  `QBE_NOCSE` is the LADDER HEIGHT: the
+highest rung this build ships.  `1` = C1's hoist (THE SHIPPING LEVEL), `2` =
+C1 + C2's site cap, `0` = nothing (the pre-C1 bytes).  So a level N emit is the
+attribution window for the rung BEFORE it — `0` reproduces pre-C1, `1`
+reproduces C1 — and a rung is switched on by MOVING THE LEVEL UP, never by
+re-spelling the sites.
+-}
+rungOn : Int -> Int -> Bool
+rungOn rung level =
+    level >= rung
+
+
+{-| The `(kind, cls)` pairs C2 caps — see `siteCapped` for the policy.  A TABLE,
+not a heuristic: the same program always takes the same decision, and the
+decision is a compile-time constant of the site.
+
+THE MEASUREMENT THIS TABLE WAS PRICED WITH, which is why the level that applies
+it is 2 and not the default: 25,163 inline allocation sites in the C1 emit,
+95% of them literal cells at the small rung; reverting them takes the selfhost
+emit 66,180,579 -> 47,019,304 B (-28.95%, the plan projected -10..14 MB) and
+costs +24.4% on the int7 wall (111.43 -> 138.62 s, A/B/A/B, both drivers
+emitting byte-identical output).  The two numbers are the SAME COIN: U-R1
+measured the inline path at -22% on this proxy, and the sites this table
+reverts are exactly where that 22% was earned.
+-}
+siteCap : List ( Int, Int )
+siteCap =
+    [ ( RtLayout.tagSymbol, smallRung )
+    , ( RtLayout.tagString, smallRung )
+    ]
+
+
+{-| `gcSizeClass (2 + 1)`: the class of a cell whose body plus header fits ONE
+8-word granularity step.  Named rather than spelled `1` so the table says what
+it means if the ladder's constants ever move.
+-}
+smallRung : Int
+smallRung =
+    Tuple.first (gcSizeClass 3)
+
+
+{-| A site's `(kind, cls)` pair when its count is a COMPILE-TIME constant (the
+whole population on this emit), and `Nothing` when it is not — the count is a
+temp, so the class is only known at run time and the site cannot be looked up.
+`plan.countConst` is the same function `wordAllocHeader` classifies with, so
+the table cannot drift from the header the site emits.
+-}
+constClassOf : WordAllocPlan -> Il.Arg -> Maybe ( Int, Int )
+constClassOf plan lenA =
+    case lenA of
+        Il.Con n ->
+            Just ( plan.kind, Tuple.first (gcSizeClass (2 + plan.countConst n)) )
+
+        _ ->
+            Nothing
 
 
 {-| The Mid routing for the raw allocating nodes: box the length
@@ -6828,6 +6933,7 @@ refusals (`allocKind(0)`) stay loud there.
 type alias WordAllocPlan =
     { kind : Int
     , count : Il.Arg -> S -> ( Il.Arg, S )
+    , countConst : Int -> Int -- the same transform on a COMPILE-TIME length: the constant branch of `count`, and what C2's cap classifies the site by
     , byteBase : Bool
     }
 
@@ -6836,19 +6942,19 @@ wordAllocPlan : String -> Maybe WordAllocPlan
 wordAllocPlan seatKey =
     case seatKey of
         "Rt.allocSym" ->
-            Just { kind = RtLayout.tagSymbol, count = countIdentity, byteBase = False }
+            Just { kind = RtLayout.tagSymbol, count = countIdentity, countConst = constIdentity, byteBase = False }
 
         "Rt.allocVector" ->
-            Just { kind = RtLayout.tagVector, count = countIdentity, byteBase = False }
+            Just { kind = RtLayout.tagVector, count = countIdentity, countConst = constIdentity, byteBase = False }
 
         "Rt.allocRecord" ->
-            Just { kind = RtLayout.tagRecord, count = countPlusOne, byteBase = False }
+            Just { kind = RtLayout.tagRecord, count = countPlusOne, countConst = constPlusOne, byteBase = False }
 
         "Rt.allocFloat" ->
-            Just { kind = RtLayout.tagFloat, count = countOne, byteBase = False }
+            Just { kind = RtLayout.tagFloat, count = countOne, countConst = constOne, byteBase = False }
 
         "Rt.allocRaw" ->
-            Just { kind = RtLayout.tagString, count = countStringCell, byteBase = True }
+            Just { kind = RtLayout.tagString, count = countStringCell, countConst = constStringCell, byteBase = True }
 
         _ ->
             Nothing
@@ -6857,6 +6963,21 @@ wordAllocPlan seatKey =
 -- The COUNT transforms.  A length that is already an `Il.Con` is folded HERE,
 -- which is what keeps the five constant-count seats' whole size ladder (and
 -- their header word) a compile-time constant.
+constIdentity : Int -> Int
+constIdentity n =
+    n
+
+
+constOne : Int -> Int
+constOne _ =
+    1
+
+
+constPlusOne : Int -> Int
+constPlusOne n =
+    n + 1
+
+
 countIdentity : Il.Arg -> S -> ( Il.Arg, S )
 countIdentity len s =
     ( len, s )
@@ -6871,7 +6992,7 @@ countPlusOne : Il.Arg -> S -> ( Il.Arg, S )
 countPlusOne len s =
     case len of
         Il.Con n ->
-            ( Il.Con (n + 1), s )
+            ( Il.Con (constPlusOne n), s )
 
         _ ->
             let
@@ -6884,11 +7005,16 @@ countPlusOne len s =
 {-| `Rt.allocRaw`'s body word count: `2 + ceil(bytes/8)` — the two header units
 (the byte self-address and the length) plus the bytes.
 -}
+constStringCell : Int -> Int
+constStringCell n =
+    2 + (n + RtLayout.wordBytes - 1) // RtLayout.wordBytes
+
+
 countStringCell : Il.Arg -> S -> ( Il.Arg, S )
 countStringCell len s =
     case len of
         Il.Con n ->
-            ( Il.Con (2 + (n + RtLayout.wordBytes - 1) // RtLayout.wordBytes), s )
+            ( Il.Con (constStringCell n), s )
 
         _ ->
             let
@@ -7190,7 +7316,7 @@ two branches), so the join needs no slot and no phi.
 
 The preamble has TWO shapes and they differ ONLY in where the region load and
 the six address adds come from: `allocHoistFor` (the prologue, C1) or this
-site (`noAllocHoist`, i.e. `QBE_NOCSE=1`, the pre-C1 shape reproduced
+site (`cseLevel = 0`, i.e. `QBE_NOCSE=0`, the pre-C1 shape reproduced
 instruction for instruction — C1's attribution window, so the temp supply order
 in that arm is part of the contract). Everything after the preamble is ONE
 copy, shared by both.
@@ -7224,7 +7350,7 @@ midGcAllocYoung plan seatKey lenA s0 =
         -- with it).  `QBE_NOCSE=1`: the pre-C1 shape — the load and every
         -- address re-materialized HERE.
         ( regionT, hoisted, s8 ) =
-            if s0.noAllocHoist then
+            if not (rungOn 1 s0.cseLevel) then
                 let
                     ( r, sa ) =
                         freshTmp s7

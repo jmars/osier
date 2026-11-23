@@ -535,11 +535,12 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
             -- midGc is RETIRED as a COLLECTOR switch at zighost Z0 (the Mid
             -- collector is the only one) but still read: it gates the gc half
             -- of the DSL splice, so it stays True.  midGcYoung is the live
-            -- nursery hatch.  noCse is CONTRACTION C1's family hatch (False =
-            -- the hoist is ON, the shipping state) — it lands in `Mid.Qbe.
-            -- Lower`'s 9th positional slot, the bit the retired collector
-            -- switch left, because that parameter list is at the language's
-            -- 16-argument ceiling.  These defaults must keep matching run.js's,
+            -- nursery hatch.  cseLevel is THE CONTRACTION LADDER's HEIGHT
+            -- (1 = C1's hoist, THE SHIPPING LEVEL, matching run.js's default;
+            -- 2 = C1 + C2's cap, which C2 measured and did not ship; 0 =
+            -- nothing) — it lands in `Mid.Qbe.Lower`'s 9th positional slot,
+            -- the bit the retired collector switch left, because that
+            -- parameter list is at the language's 16-argument ceiling.  These defaults must keep matching run.js's,
             -- or the seed the bootstrap builds stops re-emitting itself (the
             -- U2-fix-4 twin TestMain pins the collector slot's value).
             renderSsa
@@ -562,7 +563,7 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     , rec = True
                     , typeSpec = True
                     , midGc = True
-                    , noCse = False
+                    , cseLevel = 1
                     , midGcYoung = True
                     , leafFree = True
                     , eqPtrFast = True

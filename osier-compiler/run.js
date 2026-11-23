@@ -71,12 +71,20 @@ if (process.env.QBE_MIDGC === '0') {
   process.exit(2);
 }
 const QBE_MIDGC_YOUNG = process.env.QBE_MIDGC_YOUNG !== '0';
-// QBE_NOCSE=1 DISABLES contraction C1 (the inline allocation site's region load
-// and six address adds hoisted into the defun prologue — see Mid.Qbe.Lower's
-// AllocAddrs).  It is the CONTRACTION FAMILY's attribution switch: with it on,
-// the emitter reproduces the pre-C1 bytes exactly, so every later rung (C2's
-// size cap, C4's local CSE) can be measured against C1 alone.  Default OFF.
-const QBE_NOCSE = process.env.QBE_NOCSE === '1';
+// QBE_NOCSE is THE CONTRACTION LADDER'S HEIGHT (see Mid.Qbe.Lower's `cseLevel`):
+// the highest rung this build ships, one number for every rung.  1 = C1's hoist
+// (the allocation site's region load and six address adds hoisted into the
+// defun prologue) and THE DEFAULT.  2 = C1 + C2's site cap — the rung C2
+// measured and did NOT ship (handoff-c2-cap-result: -28.95% seed bytes for
+// +24.4% int7 wall), so raising this number is the human's call, not a
+// default.  0 = nothing, i.e. the PRE-C1 bytes.  Each level is the attribution
+// window for the rung before it, and C4's local CSE would take level 3.
+const QBE_NOCSE_RAW = process.env.QBE_NOCSE;
+if (QBE_NOCSE_RAW !== undefined && !['', '0', '1', '2'].includes(QBE_NOCSE_RAW)) {
+  console.error(`run.js: QBE_NOCSE='${QBE_NOCSE_RAW}' is not a contraction level (expected 0, 1 or 2)`);
+  process.exit(2);
+}
+const QBE_NOCSE = QBE_NOCSE_RAW === undefined || QBE_NOCSE_RAW === '' ? 1 : Number(QBE_NOCSE_RAW);
 // (O4) the QBE_MIDGC-ONLY SPLICE IS RETIRED: its one region — Rt.main's
 // run-time refusal of QBE_MIDHOST=0 — went with the QBE_MIDHOST hatch.  The
 // collector hatch that shared its name is gone too (Z0, above); only the
@@ -523,7 +531,7 @@ function compileGroups(groups) {
       qbeEqPtrFast: QBE_EQPTRFAST,
       qbeTypeSpec: QBE_TYPESPEC,
       qbeMidGcYoung: QBE_MIDGC_YOUNG,
-      qbeNoCse: QBE_NOCSE,
+      qbeCseLevel: QBE_NOCSE,
       qbeLeafFree: QBE_LEAFFREE,
       qbeWordVal: QBE_WORDVAL,
       qbeWordArmProbe: process.env.QBE_WORDARM_PROBE || '',

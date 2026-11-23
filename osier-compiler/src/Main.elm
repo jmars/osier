@@ -69,7 +69,7 @@ type alias Flags =
     , qbeEqPtrFast : Bool
     , qbeTypeSpec : Bool
     , qbeMidGcYoung : Bool
-    , qbeNoCse : Bool
+    , qbeCseLevel : Int
     , qbeLeafFree : Bool
     , qbeWordVal : Bool
     , qbeWordArmProbe : String
@@ -147,7 +147,7 @@ compileAll flags =
 {-| THE PORT FLAGS -> the backend's PACKED FLAG VECTOR.  This is the ONE
 translation site for the node driver (VR3b1: the vector is a record because the
 positional form crossed the language's own 16-parameter ceiling — see
-`Mid.QbeModule.Flags`).  `noCse` is CONTRACTION C1's family hatch: it rides the
+`Mid.QbeModule.Flags`).  `cseLevel` is THE CONTRACTION FAMILY's attribution level: it rides the
 slot the RETIRED collector switch (zighost Z0) left, because `Mid.Qbe.Lower`'s
 parameter list is at the language's own 16-argument ceiling and a 17th would be
 `err qbe: defun ... has arity > 16` when the compiler compiles itself.
@@ -166,7 +166,7 @@ toQbeFlags flags =
     , rec = flags.qbeRec
     , typeSpec = flags.qbeTypeSpec
     , midGc = True
-    , noCse = flags.qbeNoCse
+    , cseLevel = flags.qbeCseLevel
     , midGcYoung = flags.qbeMidGcYoung
     , leafFree = flags.qbeLeafFree
     , eqPtrFast = flags.qbeEqPtrFast
@@ -200,7 +200,7 @@ probeModule rt wanted =
                     True
                     True
                     True
-                    False
+                    0
                     False
                     True
                     QbeTypes.empty
