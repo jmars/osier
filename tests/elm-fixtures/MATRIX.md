@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**196 registered checks.** Run from the repo root, the gate prints
-`PASS=196 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**205 registered checks.** Run from the repo root, the gate prints
+`PASS=205 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -101,157 +101,166 @@ fails loudly rather than letting this listing go stale.
 | 43 | `floatfun` | `run` | `area` | `12.0` | `2.0` | — | `floatfun.elm` |
 | 44 | `floatpartial` | `run` | `main` | `3.5` | — | — | `floatpartial.elm` |
 | 45 | `floatineq` | `run` | `main` | `true` | — | — | `floatineq.elm` |
-| 46 | `mxint` | `run` | `main` | `175` | — | — | `mxint.elm` |
-| 47 | `mxstring` | `run` | `main` | `"2:Ann, Bo\|Hi Ann!"` | — | — | `mxstring.elm` |
-| 48 | `iofile` | `run_io` | `main` | `"echo:hello\n"` | — | `hello.txt` | `iofile.elm` |
-| 49 | `iofile` | `out_cmp` | — | — | — | — | — |
-| 50 | `ioecho` | `run_io` | `main` | `hello\nworld\n2` | — | `echo.txt` | `ioecho.elm` |
-| 51 | `readfile` | `run` | `main` | `runtime: cannot open file for read-file-as-string\n"hello=[hello\n] missing=[] empty=[] big=70000/tail-ok"` | — | — | `readfile.elm` |
-| 52 | `taskpure` | `run` | `main` | `42` | — | — | `taskpure.elm` |
-| 53 | `taskseq` | `run` | `main` | `6` | — | — | `taskseq.elm` |
-| 54 | `taskattempt` | `run` | `main` | `"boom"` | — | — | `taskattempt.elm` |
-| 55 | `execpipe` | `run` | `main` | `"0\|ho\|"` | — | — | `execpipe.elm` |
-| 56 | `execenv` | `run` | `main` | `"hello\|1\|/tmp"` | — | — | `execenv.elm` |
-| 57 | `execglob` | `run` | `main` | `"tests/elm-fixtures/globdir/?\|.\ntests/elm-fixtures/globdir/*\|.,..,x.txt\ntests/elm-fixtures/globdir/.*\|.,..\nexecbig.txt,execchain.txt,execenv.txt,execfallback.out.txt,execfallback.txt,execglob.txt,exechost.txt,execmal.txt,execnofile.txt,execpipe.txt,execsubchain.txt"` | — | — | `execglob.elm` |
-| 58 | `asyncorder` | `run` | `main` | `"file,ran"` | — | — | `asyncorder.elm` |
-| 59 | `fastexec` | `run` | `main` | `"0\|hi\n\|"` | — | — | `fastexec.elm` |
-| 60 | `exechost` | `runhost` | `main` | `"3\|88894\|12345678910\|oops"` | — | — | `exechost.elm` |
-| 61 | `execfallback` | `runhost` | `main` | `"ok"` | — | — | `execfallback.elm` |
-| 62 | `execfallback` | `out_cmp` | — | — | — | — | — |
-| 63 | `execmal` | `run` | `main` | `qbe-rt: qbe-rt: halt (a Mid prim reached its halt arm)` | — | — | `execmal.elm` |
-| 64 | `execchain` | `run` | `main` | `"0\|start\nor-ran\nend\n\|"` | — | — | `execchain.elm` |
-| 65 | `execsubchain` | `run` | `main` | `"0\|a\nb\n\|"` | — | — | `execsubchain.elm` |
-| 66 | `execbig` | `run` | `main` | `"0\|168894\|0"` | — | — | `execbig.elm` |
-| 67 | `execnofile` | `run` | `main` | `"1\|\|Input redirect file not found: no-such-file.txt\n"` | — | — | `execnofile.elm` |
-| 68 | `asyncpure` | `run` | `main` | `"abc"` | — | — | `asyncpure.elm` |
-| 69 | `signaldeath` | `sigdeath` | `main` | `"137\|\|"` | — | — | `signaldeath.elm` |
-| 70 | `signaldeathasync` | `sigdeath` | `main` | `"137\|\|"` | — | — | `signaldeathasync.elm` |
-| 71 | `dup` | `compile_error` | — | `duplicate top-level definition in Dup: f` | — | — | `dup.elm` |
-| 72 | `shadowerr` | `compile_error` | — | `is both a top-level definition and imported via` | — | — | `shadowerr.elm` |
-| 73 | `shadowtyperr` | `compile_error` | — | `is both a top-level definition and imported via` | — | — | `shadowtyperr.elm` |
-| 74 | `ambimperr` | `compile_error` | — | `from two different modules` | — | — | `ambimperr.elm` |
-| 75 | `cmporder` | `run` | `main` | `"LT GT EQ LT EQ LT GT EQ LT EQ LT EQ GT LT EQ LT LT EQ"` | — | — | `cmporder.elm` |
-| 76 | `resultmaybe` | `run` | `main` | `"42 7 12 N 1 0 7 N 123 O42 E 9 5 O42 E E4 77 N O8 E 1 0 O6"` | — | — | `resultmaybe.elm` |
-| 77 | `dictbasic` | `run` | `main` | `-1956` | — | — | `dictbasic.elm` |
-| 78 | `setops` | `run` | `main` | `168` | — | — | `setops.elm` |
-| 79 | `dictstress` | `run` | `main` | `1533354` | — | — | `dictstress.elm` |
-| 80 | `bitwise` | `run` | `main` | `446` | — | — | `bitwise.elm` |
-| 81 | `arraybasic` | `run` | `main` | `20799` | — | — | `arraybasic.elm` |
-| 82 | `arraystress` | `run` | `main` | `7947531` | — | — | `arraystress.elm` |
-| 83 | `strunit` | `run` | `main` | `"111111111111111111111111111111111111111111111111111\|42.5\|2.0\|  一"` | — | — | `strunit.elm` |
-| 84 | `p2pad` | `run` | `main` | `"11111111111111\|========================================\|    ab\|ab    "` | — | — | `p2pad.elm` |
-| 85 | `nowunit` | `run` | `main` | `"now-ok order-ok"` | — | — | `nowunit.elm` |
-| 86 | `progio` | `run_hostio` | `main` | `echo:01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\n"01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\|set\|pid-ok\|/tmp"` | — | `progio.txt` | `progio.elm` |
-| 87 | `progio` | `out_cmp` | — | — | — | — | — |
-| 88 | `readpipe` | `run_pipe` | `main` | `"pipe=[hello] big=70000"` | — | — | `readpipe.elm` |
-| 89 | `dirunit` | `run` | `main` | `"alpha.txt,beta.txt,gamma/"` | — | — | `dirunit.elm` |
-| 90 | `statunit` | `run` | `main` | `"s12-ok nd-ok reg-ok treg-ok mtime-ok s8-ok dir-ok nfile-ok tdir-ok miss-ok"` | — | — | `statunit.elm` |
-| 91 | `statplus` | `run` | `main` | `"statplus-ok"` | — | — | `statplus.elm` |
-| 92 | `rowpoly` | `run` | `main` | `34` | — | — | `rowpoly.elm` |
-| 93 | `extrec` | `run` | `main` | `29` | — | — | `extrec.elm` |
-| 94 | `insrec` | `run` | `main` | `105` | — | — | `insrec.elm` |
-| 95 | `remrec` | `run` | `main` | `8` | — | — | `remrec.elm` |
-| 96 | `rmprobe` | `run` | `main` | `6` | — | — | `rmprobe.elm` |
-| 97 | `scopedup` | `run` | `main` | `17` | — | — | `scopedup.elm` |
-| 98 | `recalias` | `run` | `main` | `33` | — | — | `recalias.elm` |
-| 99 | `appendres` | `run` | `main` | `5` | — | — | `appendres.elm` |
-| 100 | `tyerr_update_missing_field` | `compile_error` | — | `does not have field` | — | — | `tyerr_update_missing_field.elm` |
-| 101 | `tyerr_ambiguous_append` | `compile_error` | — | `ambiguous` | — | — | `tyerr_ambiguous_append.elm` |
-| 102 | `tyerr_numstr` | `compile_error` | — | `unify number with String` | — | — | `tyerr_numstr.elm` |
-| 103 | `tyerr_arity` | `compile_error` | — | `apply non-function` | — | — | `tyerr_arity.elm` |
-| 104 | `tyerr_remove_absent` | `compile_error` | — | `does not have field` | — | — | `tyerr_remove_absent.elm` |
-| 105 | `rowgadt_select` | `compile_clean` | — | — | — | — | `rowgadt_select.elm` |
-| 106 | `rowgadt_setx` | `compile_clean` | — | — | — | — | `rowgadt_setx.elm` |
-| 107 | `rowgadt_absentfield` | `compile_error` | — | `is rigid` | — | — | `rowgadt_absentfield.elm` |
-| 108 | `rowgadt_escape` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_escape.elm` |
-| 109 | `rowgadt_eval` | `run` | `main` | `[cons 1 . true]` | — | — | `rowgadt_eval.elm` |
-| 110 | `rowgadt_evalbad` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_evalbad.elm` |
-| 111 | `rowgadt_het` | `run` | `main` | `"hi3"` | — | — | `rowgadt_het.elm` |
-| 112 | `rowgadt_noescape` | `compile_error` | — | `is rigid` | — | — | `rowgadt_noescape.elm` |
-| 113 | `rowgadt_l3i` | `run` | `main` | `"3"` | — | — | `rowgadt_l3i.elm` |
-| 114 | `rowgadt_l3ii` | `compile_error` | — | `cannot unify {k:a\| b} with {\| a}` | — | — | `rowgadt_l3ii.elm` |
-| 115 | `rowgadt_l3iii` | `run` | `main` | `1` | — | — | `rowgadt_l3iii.elm` |
-| 116 | `rowgadt_hget` | `compile_clean` | — | — | — | — | `rowgadt_hget.elm` |
-| 117 | `rowgadt_hget_bare` | `compile_clean` | — | — | — | — | `rowgadt_hget_bare.elm` |
-| 118 | `rowgadt_hget_escape` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_hget_escape.elm` |
-| 119 | `rowgadt_hget_badhead` | `compile_error` | — | `is rigid` | — | — | `rowgadt_hget_badhead.elm` |
-| 120 | `rowgadt_escape_launder` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_escape_launder.elm` |
-| 121 | `rowgadt_escape_wildcard` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_escape_wildcard.elm` |
-| 122 | `rowgadt_ce1_prealias` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_ce1_prealias.elm` |
-| 123 | `rowgadt_shape_rebuild` | `compile_clean` | — | — | — | — | `rowgadt_shape_rebuild.elm` |
-| 124 | `rowgadt_dup_rebuild` | `compile_clean` | — | — | — | — | `rowgadt_dup_rebuild.elm` |
-| 125 | `rowgadt_dup_fewer` | `compile_error` | — | `cannot unify a with {x:Int\|` | — | — | `rowgadt_dup_fewer.elm` |
-| 126 | `rowgadt_fsm` | `run` | `main` | `"open:42"` | — | — | `rowgadt_fsm.elm` |
-| 127 | `rowgadt_fsm_bad` | `compile_error` | — | `missing field closed` | — | — | `rowgadt_fsm_bad.elm` |
-| 128 | `rowgadt_fsm_narrow` | `compile_error` | — | `cannot be unified with {broken:a\| b}` | — | — | `rowgadt_fsm_narrow.elm` |
-| 129 | `rowgadt_fsm_nested` | `run` | `main` | `"open:42"` | — | — | `rowgadt_fsm_nested.elm` |
-| 130 | `rowgadt_fsm_nested_bad` | `compile_error` | — | `cannot be unified with {broken:a\| b}` | — | — | `rowgadt_fsm_nested_bad.elm` |
-| 131 | `adtgaps` | `compile_error` | — | `non-exhaustive case` | — | — | `adtgaps.elm` |
-| 132 | `refutneg` | `compile_error` | — | `non-exhaustive case` | — | — | `refutneg.elm` |
-| 133 | `refutpos` | `run` | `main` | `5` | — | — | `refutpos.elm` |
-| 134 | `refutbare` | `compile_error` | — | `non-exhaustive case` | — | — | `refutbare.elm` |
-| 135 | `rowgadt_ce2_barevar` | `compile_error` | — | `cannot unify Int with String` | — | — | `rowgadt_ce2_barevar.elm` |
-| 136 | `rowgadt_ce2_plain` | `compile_error` | — | `cannot unify RowgadtCe2Plain.Expr with String` | — | — | `rowgadt_ce2_plain.elm` |
-| 137 | `rowgadt_ce3_fieldalias` | `compile_error` | — | `type variable a is rigid` | — | — | `rowgadt_ce3_fieldalias.elm` |
-| 138 | `rowgadt_ce3a_tuple` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3a_tuple.elm` |
-| 139 | `rowgadt_ce3b_prealias` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3b_prealias.elm` |
-| 140 | `rowgadt_ce3c_let` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3c_let.elm` |
-| 141 | `liftself` | `run` | `main` | `515` | — | — | `liftself.elm` |
-| 142 | `liftmutual` | `run` | `main` | `42` | — | — | `liftmutual.elm` |
-| 143 | `liftfirstclass` | `run` | `main` | `100` | — | — | `liftfirstclass.elm` |
-| 144 | `liftshadow` | `run` | `main` | `13` | — | — | `liftshadow.elm` |
-| 145 | `liftfwd` | `run` | `main` | `6` | — | — | `liftfwd.elm` |
-| 146 | `liftfwdmix` | `run` | `main` | `11` | — | — | `liftfwdmix.elm` |
-| 147 | `liftnested` | `run` | `main` | `1002` | — | — | `liftnested.elm` |
-| 148 | `liftnestedtuple` | `run` | `main` | `1003` | — | — | `liftnestedtuple.elm` |
-| 149 | `liftnestedfinal` | `run` | `main` | `1002` | — | — | `liftnestedfinal.elm` |
-| 150 | `liftnestedrec` | `run` | `main` | `100` | — | — | `liftnestedrec.elm` |
-| 151 | `liftdelegate` | `run` | `main` | `5` | — | — | `liftdelegate.elm` |
-| 152 | `liftdelegmut` | `run` | `main` | `0` | — | — | `liftdelegmut.elm` |
-| 153 | `liftprelude` | `run` | `main` | `7` | — | — | `liftprelude.elm` |
-| 154 | `liftenclosing` | `run` | `main` | `100` | — | — | `liftenclosing.elm` |
-| 155 | `liftseqcap` | `run` | `main` | `2` | — | — | `liftseqcap.elm` |
-| 156 | `liftfwdback` | `run` | `main` | `6` | — | — | `liftfwdback.elm` |
-| 157 | `liftcapconfl` | `run` | `main` | `51` | — | — | `liftcapconfl.elm` |
-| 158 | `liftcapconfl2` | `run` | `main` | `51` | — | — | `liftcapconfl2.elm` |
-| 159 | `liftmodfwd` | `run` | `main` | `999` | — | — | `liftmodfwd.elm` |
-| 160 | `liftpreludefwd` | `run` | `main` | `2` | — | — | `liftpreludefwd.elm` |
-| 161 | `liftprelfwdfn` | `run` | `main` | `1000` | — | — | `liftprelfwdfn.elm` |
-| 162 | `liftstaycall` | `run` | `main` | `702` | — | — | `liftstaycall.elm` |
-| 163 | `liftdisjoint` | `run` | `main` | `35` | — | — | `liftdisjoint.elm` |
-| 164 | `liftvaluecycle` | `compile_error` | — | `unknown name: v` | — | — | `liftvaluecycle.elm` |
-| 165 | `liftrefuse` | `compile_error` | — | `unknown name: a` | — | — | `liftrefuse.elm` |
-| 166 | `liftstayfwd` | `run` | `main` | `999` | — | — | `liftstayfwd.elm` |
-| 167 | `liftcycshadows` | `run` | `main` | `0` | — | — | `liftcycshadows.elm` |
-| 168 | `liftrelaxleak` | `run` | `main` | `999` | — | — | `liftrelaxleak.elm` |
-| 169 | `liftdisjointshadow` | `run` | `main` | `3` | — | — | `liftdisjointshadow.elm` |
-| 170 | `natcalloverflow` | `natdepth` | `main` | `500500` | `1000 20000 100000` | — | `natcalloverflow.elm` |
-| 171 | `intcorner` | `intproc` | `wrapmul` | `0\|0\|` | `1` | — | `intcorner.elm` |
-| 172 | `intcorner` | `intproc` | `truncdiv` | `0\|-3\|` | `7` | — | `intcorner.elm` |
-| 173 | `intcorner` | `intproc` | `divzero` | `1\|\|qbe-rt: division by zero: `// 0` has no i64 value` | `0` | — | `intcorner.elm` |
-| 174 | `intcorner` | `intproc` | `minbyneg` | `1\|\|qbe-rt: division overflow: `INT64_MIN // -1` is 2^63, which is not an i64` | `1` | — | `intcorner.elm` |
-| 175 | `intbig` | `intproc` | `maxi64` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
-| 176 | `intbig` | `intproc` | `mini64` | `0\|-9223372036854775808\|` | — | — | `intbig.elm` |
-| 177 | `intbig` | `intproc` | `above53` | `0\|9007199254740993\|` | — | — | `intbig.elm` |
-| 178 | `intbig` | `intproc` | `bigmul` | `0\|1152921504606846975\|` | — | — | `intbig.elm` |
-| 179 | `intbig` | `intproc` | `bigdiff` | `0\|1152921504606846976\|` | — | — | `intbig.elm` |
-| 180 | `intbig` | `intproc` | `hexmax` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
-| 181 | `intbig` | `intproc` | `patmatch` | `0\|1\|` | `9223372036854775807` | — | `intbig.elm` |
-| 182 | `intbig` | `intproc` | `patmatch` | `0\|0\|` | `5` | — | `intbig.elm` |
-| 183 | `inttoobigparse` | `intreject` | — | `parse error at row 16 column 5: integer literal `99999999999999999999` is out of range: this language's Int is a signed 64-bit integer` | — | — | `inttoobigparse.elm` |
-| 184 | `inttoobig` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobig.elm` |
-| 185 | `inttoobighex` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobighex.elm` |
-| 186 | `boxfloat` | `intproc` | `boxadd` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
-| 187 | `boxfloat` | `intproc` | `boxaddrev` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
-| 188 | `boxfloat` | `intproc` | `boxbigsum` | `0\|11152921504606847000.0\|` | — | — | `boxfloat.elm` |
-| 189 | `boxfloat` | `intproc` | `boxaddint` | `0\|2305843009213693953\|` | — | — | `boxfloat.elm` |
-| 190 | `boxfloat` | `intproc` | `boxnegint` | `0\|-2305843009213693952\|` | — | — | `boxfloat.elm` |
-| 191 | `boxfloat` | `intproc` | `boxnegbox` | `0\|-2305843009213693954\|` | — | — | `boxfloat.elm` |
-| 192 | `intpow` | `intproc` | `powsmall` | `0\|1024\|` | — | — | `intpow.elm` |
-| 193 | `intpow` | `intproc` | `powzero` | `0\|1\|` | — | — | `intpow.elm` |
-| 194 | `intpow` | `intproc` | `powwrap` | `0\|0\|` | — | — | `intpow.elm` |
-| 195 | `intpow` | `intproc` | `powbig` | `0\|4052555153018976267\|` | — | — | `intpow.elm` |
-| 196 | `intpow` | `intproc` | `powneg` | `1\|\|qbe-rt: negative exponent: `^` requires an exponent >= 0` | `1` | — | `intpow.elm` |
+| 46 | `tofloatexp` | `intproc` | `e6022` | `0\|"6.022e+23"\|` | — | — | `tofloatexp.elm` |
+| 47 | `tofloatexp` | `intproc` | `eneg7` | `0\|"1e-7"\|` | — | — | `tofloatexp.elm` |
+| 48 | `tofloatexp` | `intproc` | `denormal` | `0\|"4.9406564584124655e-16"\|` | — | — | `tofloatexp.elm` |
+| 49 | `tofloatexp` | `intproc` | `negfrac` | `0\|"-0.0025"\|` | — | — | `tofloatexp.elm` |
+| 50 | `tofloatexp` | `intproc` | `plain` | `0\|"1.602177"\|` | — | — | `tofloatexp.elm` |
+| 51 | `tofloatexp` | `intproc` | `bigexp` | `0\|"1e+22 1e+23"\|` | — | — | `tofloatexp.elm` |
+| 52 | `tofloatexp` | `intproc` | `tinyexp` | `0\|"1e-22"\|` | — | — | `tofloatexp.elm` |
+| 53 | `tofloatexp` | `intproc` | `bits` | `0\|"ok ok ok ok ok ok ok ok"\|` | — | — | `tofloatexp.elm` |
+| 54 | `tofloatexp` | `intproc` | `rejects` | `0\|"Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing"\|` | — | — | `tofloatexp.elm` |
+| 55 | `mxint` | `run` | `main` | `175` | — | — | `mxint.elm` |
+| 56 | `mxstring` | `run` | `main` | `"2:Ann, Bo\|Hi Ann!"` | — | — | `mxstring.elm` |
+| 57 | `iofile` | `run_io` | `main` | `"echo:hello\n"` | — | `hello.txt` | `iofile.elm` |
+| 58 | `iofile` | `out_cmp` | — | — | — | — | — |
+| 59 | `ioecho` | `run_io` | `main` | `hello\nworld\n2` | — | `echo.txt` | `ioecho.elm` |
+| 60 | `readfile` | `run` | `main` | `runtime: cannot open file for read-file-as-string\n"hello=[hello\n] missing=[] empty=[] big=70000/tail-ok"` | — | — | `readfile.elm` |
+| 61 | `taskpure` | `run` | `main` | `42` | — | — | `taskpure.elm` |
+| 62 | `taskseq` | `run` | `main` | `6` | — | — | `taskseq.elm` |
+| 63 | `taskattempt` | `run` | `main` | `"boom"` | — | — | `taskattempt.elm` |
+| 64 | `execpipe` | `run` | `main` | `"0\|ho\|"` | — | — | `execpipe.elm` |
+| 65 | `execenv` | `run` | `main` | `"hello\|1\|/tmp"` | — | — | `execenv.elm` |
+| 66 | `execglob` | `run` | `main` | `"tests/elm-fixtures/globdir/?\|.\ntests/elm-fixtures/globdir/*\|.,..,x.txt\ntests/elm-fixtures/globdir/.*\|.,..\nexecbig.txt,execchain.txt,execenv.txt,execfallback.out.txt,execfallback.txt,execglob.txt,exechost.txt,execmal.txt,execnofile.txt,execpipe.txt,execsubchain.txt"` | — | — | `execglob.elm` |
+| 67 | `asyncorder` | `run` | `main` | `"file,ran"` | — | — | `asyncorder.elm` |
+| 68 | `fastexec` | `run` | `main` | `"0\|hi\n\|"` | — | — | `fastexec.elm` |
+| 69 | `exechost` | `runhost` | `main` | `"3\|88894\|12345678910\|oops"` | — | — | `exechost.elm` |
+| 70 | `execfallback` | `runhost` | `main` | `"ok"` | — | — | `execfallback.elm` |
+| 71 | `execfallback` | `out_cmp` | — | — | — | — | — |
+| 72 | `execmal` | `run` | `main` | `qbe-rt: qbe-rt: halt (a Mid prim reached its halt arm)` | — | — | `execmal.elm` |
+| 73 | `execchain` | `run` | `main` | `"0\|start\nor-ran\nend\n\|"` | — | — | `execchain.elm` |
+| 74 | `execsubchain` | `run` | `main` | `"0\|a\nb\n\|"` | — | — | `execsubchain.elm` |
+| 75 | `execbig` | `run` | `main` | `"0\|168894\|0"` | — | — | `execbig.elm` |
+| 76 | `execnofile` | `run` | `main` | `"1\|\|Input redirect file not found: no-such-file.txt\n"` | — | — | `execnofile.elm` |
+| 77 | `asyncpure` | `run` | `main` | `"abc"` | — | — | `asyncpure.elm` |
+| 78 | `signaldeath` | `sigdeath` | `main` | `"137\|\|"` | — | — | `signaldeath.elm` |
+| 79 | `signaldeathasync` | `sigdeath` | `main` | `"137\|\|"` | — | — | `signaldeathasync.elm` |
+| 80 | `dup` | `compile_error` | — | `duplicate top-level definition in Dup: f` | — | — | `dup.elm` |
+| 81 | `shadowerr` | `compile_error` | — | `is both a top-level definition and imported via` | — | — | `shadowerr.elm` |
+| 82 | `shadowtyperr` | `compile_error` | — | `is both a top-level definition and imported via` | — | — | `shadowtyperr.elm` |
+| 83 | `ambimperr` | `compile_error` | — | `from two different modules` | — | — | `ambimperr.elm` |
+| 84 | `cmporder` | `run` | `main` | `"LT GT EQ LT EQ LT GT EQ LT EQ LT EQ GT LT EQ LT LT EQ"` | — | — | `cmporder.elm` |
+| 85 | `resultmaybe` | `run` | `main` | `"42 7 12 N 1 0 7 N 123 O42 E 9 5 O42 E E4 77 N O8 E 1 0 O6"` | — | — | `resultmaybe.elm` |
+| 86 | `dictbasic` | `run` | `main` | `-1956` | — | — | `dictbasic.elm` |
+| 87 | `setops` | `run` | `main` | `168` | — | — | `setops.elm` |
+| 88 | `dictstress` | `run` | `main` | `1533354` | — | — | `dictstress.elm` |
+| 89 | `bitwise` | `run` | `main` | `446` | — | — | `bitwise.elm` |
+| 90 | `arraybasic` | `run` | `main` | `20799` | — | — | `arraybasic.elm` |
+| 91 | `arraystress` | `run` | `main` | `7947531` | — | — | `arraystress.elm` |
+| 92 | `strunit` | `run` | `main` | `"111111111111111111111111111111111111111111111111111\|42.5\|2.0\|  一"` | — | — | `strunit.elm` |
+| 93 | `p2pad` | `run` | `main` | `"11111111111111\|========================================\|    ab\|ab    "` | — | — | `p2pad.elm` |
+| 94 | `nowunit` | `run` | `main` | `"now-ok order-ok"` | — | — | `nowunit.elm` |
+| 95 | `progio` | `run_hostio` | `main` | `echo:01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\n"01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\|set\|pid-ok\|/tmp"` | — | `progio.txt` | `progio.elm` |
+| 96 | `progio` | `out_cmp` | — | — | — | — | — |
+| 97 | `readpipe` | `run_pipe` | `main` | `"pipe=[hello] big=70000"` | — | — | `readpipe.elm` |
+| 98 | `dirunit` | `run` | `main` | `"alpha.txt,beta.txt,gamma/"` | — | — | `dirunit.elm` |
+| 99 | `statunit` | `run` | `main` | `"s12-ok nd-ok reg-ok treg-ok mtime-ok s8-ok dir-ok nfile-ok tdir-ok miss-ok"` | — | — | `statunit.elm` |
+| 100 | `statplus` | `run` | `main` | `"statplus-ok"` | — | — | `statplus.elm` |
+| 101 | `rowpoly` | `run` | `main` | `34` | — | — | `rowpoly.elm` |
+| 102 | `extrec` | `run` | `main` | `29` | — | — | `extrec.elm` |
+| 103 | `insrec` | `run` | `main` | `105` | — | — | `insrec.elm` |
+| 104 | `remrec` | `run` | `main` | `8` | — | — | `remrec.elm` |
+| 105 | `rmprobe` | `run` | `main` | `6` | — | — | `rmprobe.elm` |
+| 106 | `scopedup` | `run` | `main` | `17` | — | — | `scopedup.elm` |
+| 107 | `recalias` | `run` | `main` | `33` | — | — | `recalias.elm` |
+| 108 | `appendres` | `run` | `main` | `5` | — | — | `appendres.elm` |
+| 109 | `tyerr_update_missing_field` | `compile_error` | — | `does not have field` | — | — | `tyerr_update_missing_field.elm` |
+| 110 | `tyerr_ambiguous_append` | `compile_error` | — | `ambiguous` | — | — | `tyerr_ambiguous_append.elm` |
+| 111 | `tyerr_numstr` | `compile_error` | — | `unify number with String` | — | — | `tyerr_numstr.elm` |
+| 112 | `tyerr_arity` | `compile_error` | — | `apply non-function` | — | — | `tyerr_arity.elm` |
+| 113 | `tyerr_remove_absent` | `compile_error` | — | `does not have field` | — | — | `tyerr_remove_absent.elm` |
+| 114 | `rowgadt_select` | `compile_clean` | — | — | — | — | `rowgadt_select.elm` |
+| 115 | `rowgadt_setx` | `compile_clean` | — | — | — | — | `rowgadt_setx.elm` |
+| 116 | `rowgadt_absentfield` | `compile_error` | — | `is rigid` | — | — | `rowgadt_absentfield.elm` |
+| 117 | `rowgadt_escape` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_escape.elm` |
+| 118 | `rowgadt_eval` | `run` | `main` | `[cons 1 . true]` | — | — | `rowgadt_eval.elm` |
+| 119 | `rowgadt_evalbad` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_evalbad.elm` |
+| 120 | `rowgadt_het` | `run` | `main` | `"hi3"` | — | — | `rowgadt_het.elm` |
+| 121 | `rowgadt_noescape` | `compile_error` | — | `is rigid` | — | — | `rowgadt_noescape.elm` |
+| 122 | `rowgadt_l3i` | `run` | `main` | `"3"` | — | — | `rowgadt_l3i.elm` |
+| 123 | `rowgadt_l3ii` | `compile_error` | — | `cannot unify {k:a\| b} with {\| a}` | — | — | `rowgadt_l3ii.elm` |
+| 124 | `rowgadt_l3iii` | `run` | `main` | `1` | — | — | `rowgadt_l3iii.elm` |
+| 125 | `rowgadt_hget` | `compile_clean` | — | — | — | — | `rowgadt_hget.elm` |
+| 126 | `rowgadt_hget_bare` | `compile_clean` | — | — | — | — | `rowgadt_hget_bare.elm` |
+| 127 | `rowgadt_hget_escape` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_hget_escape.elm` |
+| 128 | `rowgadt_hget_badhead` | `compile_error` | — | `is rigid` | — | — | `rowgadt_hget_badhead.elm` |
+| 129 | `rowgadt_escape_launder` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_escape_launder.elm` |
+| 130 | `rowgadt_escape_wildcard` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_escape_wildcard.elm` |
+| 131 | `rowgadt_ce1_prealias` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_ce1_prealias.elm` |
+| 132 | `rowgadt_shape_rebuild` | `compile_clean` | — | — | — | — | `rowgadt_shape_rebuild.elm` |
+| 133 | `rowgadt_dup_rebuild` | `compile_clean` | — | — | — | — | `rowgadt_dup_rebuild.elm` |
+| 134 | `rowgadt_dup_fewer` | `compile_error` | — | `cannot unify a with {x:Int\|` | — | — | `rowgadt_dup_fewer.elm` |
+| 135 | `rowgadt_fsm` | `run` | `main` | `"open:42"` | — | — | `rowgadt_fsm.elm` |
+| 136 | `rowgadt_fsm_bad` | `compile_error` | — | `missing field closed` | — | — | `rowgadt_fsm_bad.elm` |
+| 137 | `rowgadt_fsm_narrow` | `compile_error` | — | `cannot be unified with {broken:a\| b}` | — | — | `rowgadt_fsm_narrow.elm` |
+| 138 | `rowgadt_fsm_nested` | `run` | `main` | `"open:42"` | — | — | `rowgadt_fsm_nested.elm` |
+| 139 | `rowgadt_fsm_nested_bad` | `compile_error` | — | `cannot be unified with {broken:a\| b}` | — | — | `rowgadt_fsm_nested_bad.elm` |
+| 140 | `adtgaps` | `compile_error` | — | `non-exhaustive case` | — | — | `adtgaps.elm` |
+| 141 | `refutneg` | `compile_error` | — | `non-exhaustive case` | — | — | `refutneg.elm` |
+| 142 | `refutpos` | `run` | `main` | `5` | — | — | `refutpos.elm` |
+| 143 | `refutbare` | `compile_error` | — | `non-exhaustive case` | — | — | `refutbare.elm` |
+| 144 | `rowgadt_ce2_barevar` | `compile_error` | — | `cannot unify Int with String` | — | — | `rowgadt_ce2_barevar.elm` |
+| 145 | `rowgadt_ce2_plain` | `compile_error` | — | `cannot unify RowgadtCe2Plain.Expr with String` | — | — | `rowgadt_ce2_plain.elm` |
+| 146 | `rowgadt_ce3_fieldalias` | `compile_error` | — | `type variable a is rigid` | — | — | `rowgadt_ce3_fieldalias.elm` |
+| 147 | `rowgadt_ce3a_tuple` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3a_tuple.elm` |
+| 148 | `rowgadt_ce3b_prealias` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3b_prealias.elm` |
+| 149 | `rowgadt_ce3c_let` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3c_let.elm` |
+| 150 | `liftself` | `run` | `main` | `515` | — | — | `liftself.elm` |
+| 151 | `liftmutual` | `run` | `main` | `42` | — | — | `liftmutual.elm` |
+| 152 | `liftfirstclass` | `run` | `main` | `100` | — | — | `liftfirstclass.elm` |
+| 153 | `liftshadow` | `run` | `main` | `13` | — | — | `liftshadow.elm` |
+| 154 | `liftfwd` | `run` | `main` | `6` | — | — | `liftfwd.elm` |
+| 155 | `liftfwdmix` | `run` | `main` | `11` | — | — | `liftfwdmix.elm` |
+| 156 | `liftnested` | `run` | `main` | `1002` | — | — | `liftnested.elm` |
+| 157 | `liftnestedtuple` | `run` | `main` | `1003` | — | — | `liftnestedtuple.elm` |
+| 158 | `liftnestedfinal` | `run` | `main` | `1002` | — | — | `liftnestedfinal.elm` |
+| 159 | `liftnestedrec` | `run` | `main` | `100` | — | — | `liftnestedrec.elm` |
+| 160 | `liftdelegate` | `run` | `main` | `5` | — | — | `liftdelegate.elm` |
+| 161 | `liftdelegmut` | `run` | `main` | `0` | — | — | `liftdelegmut.elm` |
+| 162 | `liftprelude` | `run` | `main` | `7` | — | — | `liftprelude.elm` |
+| 163 | `liftenclosing` | `run` | `main` | `100` | — | — | `liftenclosing.elm` |
+| 164 | `liftseqcap` | `run` | `main` | `2` | — | — | `liftseqcap.elm` |
+| 165 | `liftfwdback` | `run` | `main` | `6` | — | — | `liftfwdback.elm` |
+| 166 | `liftcapconfl` | `run` | `main` | `51` | — | — | `liftcapconfl.elm` |
+| 167 | `liftcapconfl2` | `run` | `main` | `51` | — | — | `liftcapconfl2.elm` |
+| 168 | `liftmodfwd` | `run` | `main` | `999` | — | — | `liftmodfwd.elm` |
+| 169 | `liftpreludefwd` | `run` | `main` | `2` | — | — | `liftpreludefwd.elm` |
+| 170 | `liftprelfwdfn` | `run` | `main` | `1000` | — | — | `liftprelfwdfn.elm` |
+| 171 | `liftstaycall` | `run` | `main` | `702` | — | — | `liftstaycall.elm` |
+| 172 | `liftdisjoint` | `run` | `main` | `35` | — | — | `liftdisjoint.elm` |
+| 173 | `liftvaluecycle` | `compile_error` | — | `unknown name: v` | — | — | `liftvaluecycle.elm` |
+| 174 | `liftrefuse` | `compile_error` | — | `unknown name: a` | — | — | `liftrefuse.elm` |
+| 175 | `liftstayfwd` | `run` | `main` | `999` | — | — | `liftstayfwd.elm` |
+| 176 | `liftcycshadows` | `run` | `main` | `0` | — | — | `liftcycshadows.elm` |
+| 177 | `liftrelaxleak` | `run` | `main` | `999` | — | — | `liftrelaxleak.elm` |
+| 178 | `liftdisjointshadow` | `run` | `main` | `3` | — | — | `liftdisjointshadow.elm` |
+| 179 | `natcalloverflow` | `natdepth` | `main` | `500500` | `1000 20000 100000` | — | `natcalloverflow.elm` |
+| 180 | `intcorner` | `intproc` | `wrapmul` | `0\|0\|` | `1` | — | `intcorner.elm` |
+| 181 | `intcorner` | `intproc` | `truncdiv` | `0\|-3\|` | `7` | — | `intcorner.elm` |
+| 182 | `intcorner` | `intproc` | `divzero` | `1\|\|qbe-rt: division by zero: `// 0` has no i64 value` | `0` | — | `intcorner.elm` |
+| 183 | `intcorner` | `intproc` | `minbyneg` | `1\|\|qbe-rt: division overflow: `INT64_MIN // -1` is 2^63, which is not an i64` | `1` | — | `intcorner.elm` |
+| 184 | `intbig` | `intproc` | `maxi64` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
+| 185 | `intbig` | `intproc` | `mini64` | `0\|-9223372036854775808\|` | — | — | `intbig.elm` |
+| 186 | `intbig` | `intproc` | `above53` | `0\|9007199254740993\|` | — | — | `intbig.elm` |
+| 187 | `intbig` | `intproc` | `bigmul` | `0\|1152921504606846975\|` | — | — | `intbig.elm` |
+| 188 | `intbig` | `intproc` | `bigdiff` | `0\|1152921504606846976\|` | — | — | `intbig.elm` |
+| 189 | `intbig` | `intproc` | `hexmax` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
+| 190 | `intbig` | `intproc` | `patmatch` | `0\|1\|` | `9223372036854775807` | — | `intbig.elm` |
+| 191 | `intbig` | `intproc` | `patmatch` | `0\|0\|` | `5` | — | `intbig.elm` |
+| 192 | `inttoobigparse` | `intreject` | — | `parse error at row 16 column 5: integer literal `99999999999999999999` is out of range: this language's Int is a signed 64-bit integer` | — | — | `inttoobigparse.elm` |
+| 193 | `inttoobig` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobig.elm` |
+| 194 | `inttoobighex` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobighex.elm` |
+| 195 | `boxfloat` | `intproc` | `boxadd` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
+| 196 | `boxfloat` | `intproc` | `boxaddrev` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
+| 197 | `boxfloat` | `intproc` | `boxbigsum` | `0\|11152921504606847000.0\|` | — | — | `boxfloat.elm` |
+| 198 | `boxfloat` | `intproc` | `boxaddint` | `0\|2305843009213693953\|` | — | — | `boxfloat.elm` |
+| 199 | `boxfloat` | `intproc` | `boxnegint` | `0\|-2305843009213693952\|` | — | — | `boxfloat.elm` |
+| 200 | `boxfloat` | `intproc` | `boxnegbox` | `0\|-2305843009213693954\|` | — | — | `boxfloat.elm` |
+| 201 | `intpow` | `intproc` | `powsmall` | `0\|1024\|` | — | — | `intpow.elm` |
+| 202 | `intpow` | `intproc` | `powzero` | `0\|1\|` | — | — | `intpow.elm` |
+| 203 | `intpow` | `intproc` | `powwrap` | `0\|0\|` | — | — | `intpow.elm` |
+| 204 | `intpow` | `intproc` | `powbig` | `0\|4052555153018976267\|` | — | — | `intpow.elm` |
+| 205 | `intpow` | `intproc` | `powneg` | `1\|\|qbe-rt: negative exponent: `^` requires an exponent >= 0` | `1` | — | `intpow.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 196 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 205 checks.

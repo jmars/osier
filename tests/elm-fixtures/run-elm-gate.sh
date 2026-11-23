@@ -431,6 +431,44 @@ run floatcmp     main  "$(read_expected floatcmp)"
 run floatfun     area  "$(read_expected floatfun)"     2.0
 run floatpartial main  "$(read_expected floatpartial)"
 run floatineq    main  "$(read_expected floatineq)"
+# --- M4b: String.toFloat — the exponent path and the sign arm ---
+# MEASURED before this unit: `String.toFloat "6.022e23"` answered
+# 6039713751687496000, "1e22" answered 1864712049423024000, "1e308" and
+# "5e-324" answered 0, and "-2.5e-3" answered Nothing — only the small
+# exponents were right.  The conversion was a hand-rolled Int significand
+# divided by a power of ten: the shift wrapped i64 past 2^63, `pow10Float` was
+# itself Int arithmetic (pow10Float 19 printed -8446744073709551616), and the
+# grammar walk rejected a leading sign.  It now routes the digits to libc's
+# strtod (the runtime's `strToFloat` seat — the call the printer's
+# shortest-round-trip search already uses) and keeps only the grammar
+# validation in Elm, because strtod accepts far more than String.toFloat may.
+#
+# WHY intproc AND NOT run: these rows change no compiler behaviour the batch
+# corpus pins, and `run` registers a compile GROUP, which would move the
+# 159-group baseline.  intproc owns its own build (like intcorner/intbig).
+#
+# THE EXPECTATIONS ARE NODE'S, not this compiler's: String.fromFloat re-renders
+# in JS Number::toString form, so each value below is exactly what node prints
+# for String(parseFloat(s)).  `bits` compares the raw doubles with `==`
+# instead (exact), because the runtime printer truncates a float's FIXED
+# expansion at 64 bytes — which is why `denormal` pins 5e-324 SCALED by 1e308
+# (4.9406564584124655e-16 is 33 bytes and its 17 digits are the denormal's)
+# and `bits` carries the unscaled 5e-324, 1e308, the max double and the min
+# normal.  `rejects` pins the grammar boundary: every shape in it is one
+# strtod ACCEPTS and String.toFloat must not.
+#
+# FAIL-ABILITY: each row is red by one digit — flip a character of its
+# expectation (or of the literal in the fixture, for the `bits`/`rejects`
+# rows) and the diff prints the measured value beside it.
+intproc tofloatexp e6022    0 '"6.022e+23"'              ""
+intproc tofloatexp eneg7    0 '"1e-7"'                   ""
+intproc tofloatexp denormal 0 '"4.9406564584124655e-16"' ""
+intproc tofloatexp negfrac  0 '"-0.0025"'                ""
+intproc tofloatexp plain    0 '"1.602177"'               ""
+intproc tofloatexp bigexp   0 '"1e+22 1e+23"'            ""
+intproc tofloatexp tinyexp  0 '"1e-22"'                  ""
+intproc tofloatexp bits     0 '"ok ok ok ok ok ok ok ok"' ""
+intproc tofloatexp rejects  0 '"Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing"' ""
 # --- MX: terminal pure-core composed programs (main : Int / String) ---
 run mxint     main   "$(read_expected mxint)"
 run mxstring  main   "$(read_expected mxstring)"

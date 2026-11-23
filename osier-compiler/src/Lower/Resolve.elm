@@ -355,6 +355,10 @@ streamPrimAliases =
     -- perf U1: the 2-arg LINEAR join prim (bare alias for Prelude.join's
     -- trusted body — one length walk, ONE buffer, one copy per piece).
     , ( "joinPrim", Expr.wrapperGlobalName "joinPrim" )
+
+    -- String.toFloat's conversion seat: the bare alias Prelude.stringToFloat's
+    -- validated body calls (libc strtod, correctly rounded).
+    , ( "strToFloatPrim", Expr.wrapperGlobalName "strToFloat" )
     ]
 
 

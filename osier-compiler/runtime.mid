@@ -1743,6 +1743,36 @@ defun Rt.floatCopy(outN : val, bufN : val, i : val) -> val {
   return call Rt.floatCopy(outN, bufN, mknum(payload(i, 0) - 1));
 }
 
+// ===== THE FLOAT PARSE (String.toFloat's conversion) =====
+// Rt.strToFloat: a decimal STRING Value -> the f64 libc's strtod produces.
+//
+// WHY LIBC AND NOT AN ELM DIGIT WALK: a correctly rounded decimal->binary
+// conversion needs more working precision than one f64 carries.  The Elm side
+// used to do it as ONE exact-operand division of an Int significand by a power
+// of ten, which is correctly rounded only while the significand fits 2^53 and
+// the power fits 2^22 — past that the Int shift WRAPPED and the answer was
+// garbage (MEASURED: "6.022e23" -> 6039713751687496000, "1e22" ->
+// 1864712049423024000, "5e-324" -> 0).  strtod is correctly rounded over the
+// whole range, and it is the SAME oracle the printer already round-trips
+// through (Rt.fShortest), so a printed float parses back to its own bits by
+// construction.
+//
+// THE GRAMMAR IS THE ELM SIDE'S: strtod accepts more than String.toFloat may
+// (leading whitespace, hex, "1.", a trailing "abc"), so Prelude.stringToFloat
+// validates the string FIRST and only a validated one reaches this seat — the
+// same trusted-body split as the `joinPrim` seat.
+//
+// THE COPY IS Rt.cStrFill's (len32 + the byte walk + the NUL), the established
+// path-copy shape (Rt.cd / Rt.getenv / Rt.open).  Nothing between allocraw and
+// strtod can collect — cStrFill and strtod are both allocation-free — so the
+// GC-heap buffer's address stays live across them.
+defun Rt.strToFloat(s : val) -> val {
+  word len = len32(s);
+  word buf = allocraw(len + 1);
+  call Rt.cStrFill(mknum(buf), s, mknum(0));
+  return mkflt(rawcall strtod(buf, 0));
+}
+
 // ===== THE FLOAT TEXT (ZIGHOST Z4a) =====
 // Rt.floatText: a float Value's PRINTED form — the retired Zig seat's contract
 // (values.floatText:254-268) rebuilt on libc's correctly-rounded formatter.

@@ -1268,6 +1268,10 @@ impls =
         , ( "intern", { key = "Rt.intern", arity = 1 } )
         , ( "value", { key = "Rt.value", arity = 1 } )
         , ( "str", { key = "Rt.str", arity = 1 } )
+          -- String.toFloat's conversion: the grammar is validated in Elm
+          -- (Prelude.stringToFloat) and the digits go to libc's correctly
+          -- rounded strtod through this seat.
+        , ( "strToFloat", { key = "Rt.strToFloat", arity = 1 } )
         , ( "getpid", { key = "Rt.getpid", arity = 1 } )
         , ( "getcwd", { key = "Rt.getcwd", arity = 1 } )
         , ( "cd", { key = "Rt.cd", arity = 1 } )
@@ -1535,6 +1539,10 @@ rtDeps =
           -- reachability; Z6 sweeps it with the rest.
           ( "Rt.str", [ "Rt.floatText", "Rt.numText" ] )
         , ( "Rt.floatCopy", [ "Rt.floatCopy" ] )
+        , -- ===== THE FLOAT PARSE.  One edge: the NUL-terminated copy of the
+          -- string's bytes into the buffer strtod reads (Rt.cStrFill is
+          -- allocation-free, so the address holds across it).
+          ( "Rt.strToFloat", [ "Rt.cStrFill" ] )
         , -- ===== THE FLOAT TEXT (ZIGHOST Z4a).  One entry per defun, exactly
           -- its `call Rt.*` targets: the shortest-round-trip search (render +
           -- strtod round-trip), the exponent reader, and the expansion writer

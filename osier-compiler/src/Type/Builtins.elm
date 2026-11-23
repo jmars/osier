@@ -199,6 +199,10 @@ primWrapperSchemes =
         -- perf U1: the linear join — separator then the list of pieces, the
         -- same argument order as String.join (Prelude.join's trusted body).
         , ( "joinPrim", mono (func [ tString, tList tString ] tString) )
+
+        -- String.toFloat's conversion seat (libc strtod): the Elm side
+        -- validates the grammar, so the scheme is total over the prim.
+        , ( "strToFloat", mono (func [ tString ] tFloat) )
         , ( "c-strlen", mono (func [ tString ] tInt) )
         , ( "bitwise-and", mono (func [ tInt, tInt ] tInt) )
         , ( "bitwise-or", mono (func [ tInt, tInt ] tInt) )

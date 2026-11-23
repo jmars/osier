@@ -133,6 +133,10 @@ unaryPrims =
     -- Str.fromFloat: the 1-arg `str` prim renders ANY scalar (float via
     -- values.floatText = shortest {d} + ".0" when integral) as a string.
     , "str"
+
+    -- String.toFloat's conversion: the 1-arg seat over libc's strtod (Prelude
+    -- validates the grammar first, so only a validated decimal reaches it).
+    , "strToFloat"
     ]
 
 

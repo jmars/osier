@@ -1186,158 +1186,136 @@ stringFoldr f z s =
     foldr f z (stringToList s)
 
 
--- 10^n as an exact Float (10^k is f64-exact through k = 22; larger n is a
--- product of exact factors — exactness is not required there, only use as a
--- division denominator when <= 22).
-pow10Float : Int -> Float
-pow10Float n =
-    if n <= 0 then
-        1
-
-    else if n > 22 then
-        pow10Float 22 * pow10Float (n - 22)
-
-    else
-        pow10FloatExact n
-
-
-pow10FloatExact : Int -> Float
-pow10FloatExact n =
-    if n == 0 then
-        1
-
-    else
-        10 * pow10FloatExact (n - 1)
-
-
--- Decimal -> Float over the grammar ParserFast pre-validates
--- (digits [ '.' digits ] [ ('e'|'E') ['+'|'-'] digits ]).  Byte semantics:
--- scan with charCode, never String.toList.  Correct rounding = ONE f/
--- division of two exact f64 operands: an integer significand N (exact in
--- f64, so at most 2^53) and 10^scale (exact through scale = 22).  IEEE
--- division rounds once, so N / 10^scale is the correctly-rounded value of
--- the decimal — bit-identical to JS's unary + and real Elm's String.toFloat
--- on this grammar.  A negative final scale (exponent overcame the fraction,
--- e.g. 15e2) folds the shift into the significand (still one division; the
--- shifted integer stays exact while it fits 2^53).  Returns Nothing outside
--- the grammar (real Elm's toFloat parity for malformed input).  The walkers
--- are TOP-LEVEL: let-bound functions cannot see their own name, so
+-- Decimal -> Float over the grammar
+--   ['-'|'+'] digits [ '.' digits ] [ ('e'|'E') ['+'|'-'] digits ]
+-- and NOTHING else (no surrounding space, no "1.", no "0x1A", no
+-- "Infinity"): the validator below is the whole of that rule.
+--
+-- THE CONVERSION IS libc's strtod, through the `strToFloat` prim, and it has
+-- to be: a correctly rounded decimal->binary conversion needs more working
+-- precision than one f64 carries.  The hand-rolled version this replaces
+-- divided an Int significand by a power of ten, which is correctly rounded
+-- only while the significand fits 2^53 AND the power fits 2^22 — past that the
+-- Int shift WRAPPED and the answer was garbage (MEASURED: "6.022e23" ->
+-- 6039713751687496000, "1e22" -> 1864712049423024000, "5e-324" -> 0, and
+-- pow10Float itself returned i64-wrapped ints for every n >= 19).  strtod is
+-- the tree's own float oracle — Rt.fShortest round-trips the PRINTED form
+-- through the same call — so a printed float parses back to its own bits.
+-- strtod accepts more than this function may (leading whitespace, hex, a
+-- trailing "abc"), which is why the string is VALIDATED here first and the
+-- prim never sees a shape the grammar rejects.
+--
+-- The walkers are TOP-LEVEL: let-bound functions cannot see their own name, so
 -- self-recursion must live at module scope.
 stringToFloat : String -> Maybe Float
 stringToFloat s =
+    if floatGrammarOk s then
+        Just (strToFloatPrim s)
+
+    else
+        Nothing
+
+
+-- The grammar, as a yes/no over byte offsets: one optional sign, a digit run,
+-- an optional '.' digit run, then either the end or an exponent whose digit
+-- run reaches the end (no trailing junk).
+floatGrammarOk : String -> Bool
+floatGrammarOk s =
     let
         len =
             String.length s
+
+        start =
+            if len > 0 && (charCode s 0 == 45 || charCode s 0 == 43) then
+                1
+
+            else
+                0
     in
-    if len == 0 || not (48 <= charCode s 0 && charCode s 0 <= 57) then
-        Nothing
+    if start >= len || not (48 <= charCode s start && charCode s start <= 57) then
+        False
 
     else
-        case floatSignificandScale s len 0 False 0 0 of
+        case floatDigitsTo s len start of
             Nothing ->
-                Nothing
+                False
 
-            Just ( value, scale, at ) ->
+            Just at ->
                 if at >= len then
-                    floatCombine value scale 0
+                    True
 
                 else if charCode s at == 101 || charCode s at == 69 then
-                    let
-                        first =
-                            at + 1
-
-                        afterSign =
-                            if charCode s first == 43 || charCode s first == 45 then
-                                first + 1
-
-                            else
-                                first
-
-                        negated =
-                            charCode s first == 45
-                    in
-                    if afterSign >= len || not (48 <= charCode s afterSign && charCode s afterSign <= 57) then
-                        Nothing
-
-                    else
-                        case floatExponentValue s len afterSign 0 of
-                            Nothing ->
-                                Nothing
-
-                            Just exponent ->
-                                floatCombine value scale
-                                    (if negated then 0 - exponent else exponent)
+                    floatExponentOk s len (floatExponentStart s len at)
 
                 else
-                    Nothing
+                    False
 
 
--- significand and decimal scale of digits [j, len), stopping at the first
--- non-digit; returns (value, scale, offsetStoppedAt).  fracSeen guards the
--- single '.'; each fraction digit INCREMENTS the scale, so `scale` is the
--- positive power of ten the significand must be divided by (floatCombine's
--- convention: value * 10^exponent / 10^scale).
-floatSignificandScale : String -> Int -> Int -> Bool -> Int -> Int -> Maybe ( Int, Int, Int )
-floatSignificandScale s len j fracSeen value scale =
+-- the offset just past the 'e' and its optional sign
+floatExponentStart : String -> Int -> Int -> Int
+floatExponentStart s len at =
+    let
+        first =
+            at + 1
+    in
+    if first < len && (charCode s first == 43 || charCode s first == 45) then
+        first + 1
+
+    else
+        first
+
+
+-- the integer digit run from j, then at most ONE '.' with a digit run of its
+-- own: the offset it stopped at, or Nothing when a '.' introduces no digit
+-- (no "1." and no "1..2" — a second '.' is just a stop the caller rejects).
+floatDigitsTo : String -> Int -> Int -> Maybe Int
+floatDigitsTo s len j =
     if j >= len then
-        Just ( value, scale, j )
+        Just j
+
+    else if 48 <= charCode s j && charCode s j <= 57 then
+        floatDigitsTo s len (j + 1)
 
     else if charCode s j == 46 then
-        -- '.' must introduce a fraction digit run (no "1." / "1..2")
-        if fracSeen || not (48 <= charCode s (j + 1) && charCode s (j + 1) <= 57) then
-            Nothing
+        if 48 <= charCode s (j + 1) && charCode s (j + 1) <= 57 then
+            floatFractionTo s len (j + 1)
 
         else
-            floatSignificandScale s len (j + 1) True value scale
-
-    else if 48 <= charCode s j && charCode s j <= 57 then
-        floatSignificandScale s len (j + 1) fracSeen
-            (value * 10 + (charCode s j - 48))
-            (if fracSeen then scale + 1 else scale)
+            Nothing
 
     else
-        Just ( value, scale, j )
+        Just j
 
 
--- unsigned exponent digits [j, len)
-floatExponentValue : String -> Int -> Int -> Int -> Maybe Int
-floatExponentValue s len j acc =
+floatFractionTo : String -> Int -> Int -> Maybe Int
+floatFractionTo s len j =
+    if j < len && 48 <= charCode s j && charCode s j <= 57 then
+        floatFractionTo s len (j + 1)
+
+    else
+        Just j
+
+
+-- an exponent needs at least one digit and must consume the rest of the string
+floatExponentOk : String -> Int -> Int -> Bool
+floatExponentOk s len j =
+    if j < len && 48 <= charCode s j && charCode s j <= 57 then
+        floatExponentDigits s len (j + 1)
+
+    else
+        False
+
+
+floatExponentDigits : String -> Int -> Int -> Bool
+floatExponentDigits s len j =
     if j >= len then
-        Just acc
+        True
 
     else if 48 <= charCode s j && charCode s j <= 57 then
-        floatExponentValue s len (j + 1) (acc * 10 + (charCode s j - 48))
+        floatExponentDigits s len (j + 1)
 
     else
-        Nothing
-
-
--- value * 10^exponent / 10^scale as ONE exact-operand division
-floatCombine : Int -> Int -> Int -> Maybe Float
-floatCombine value scale exponent =
-    let
-        total =
-            scale - exponent
-    in
-    if total <= 0 then
-        floatShiftedDivide value (0 - total) 1
-
-    else if total <= 22 then
-        Just (basicsToFloat value / pow10Float total)
-
-    else
-        -- fraction deeper than 22: shift the significand (stays exact while
-        -- it fits 2^53) and divide by 10^22
-        floatShiftedDivide value (total - 22) (pow10Float 22)
-
-
-floatShiftedDivide : Int -> Int -> Float -> Maybe Float
-floatShiftedDivide value shift denominator =
-    if shift <= 0 then
-        Just (basicsToFloat value / denominator)
-
-    else
-        floatShiftedDivide (value * 10) (shift - 1) denominator
+        False
 
 
 charIsLower : Char -> Bool

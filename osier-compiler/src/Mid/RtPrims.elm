@@ -822,6 +822,10 @@ primDefuns consArr rec eqPtrFast =
     , seat "Rt.intern" 1
     , seat "Rt.value" 1
     , seat "Rt.str" 1
+      -- String.toFloat's conversion (libc strtod over a validated slice); its
+      -- only Rt edge is Rt.cStrFill (the NUL-terminated copy), declared in
+      -- Mid.Rt.rtDeps.
+    , seat "Rt.strToFloat" 1
     , seat "Rt.getpid" 1
     , seat "Rt.getcwd" 1
     , seat "Rt.cd" 1
