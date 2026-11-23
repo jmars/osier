@@ -1279,6 +1279,291 @@ affecting only completeness or diagnostics.
 
 ---
 
+## 9. Staging: `Code τ` and the escape discipline
+
+The related-work pass (§ the staging block of `osier-related-work.md`) found
+that MetaOCaml **prohibits** GADTs inside code templates — "GADTs, which are
+unsound in the presence of staging. Therefore, MetaOCaml rejects GADTs within
+code templates" [Kiselyov, SCP 250 (2026) 103397, fn. 26] — and that the one
+discipline that ever tried to police the interaction, **environment
+classifiers**, was retired because "the other attempts went undetected and
+ill-scoped code was generated". So a language with rows + GADTs + staging
+either forbids the combination or carries a discipline that makes it sound.
+The conjecture mechanized here: **λρG's `tier_R` escape rule, extended to code
+types, is that discipline.**
+
+### 9.1 The encoding
+
+`Code τ` is `Ty.tcon "Code" [τ]` — a *definition* over the named-type former,
+not a new `Ty` constructor, so substitution and free variables come for free
+(`substTyVar_Code`, `substRowVar_Code`, `fvTy_Code`). `quote` and `splice` are
+term constructors of a code-aware expression type whose `base` case embeds the
+**whole** existing judgment in one rule (`SType.embed`), so the file is a layer
+over §2, not a fork: R-RESULT's tiers, R-UPD-INS, R-LET's refinement exclusion
+and R-CASE's snapshot/capture/restore all arrive unchanged. There are **no
+classifiers**: the retired discipline is not modeled, and a code value carries
+nothing but its type and the **store** it was checked under. CSP
+(cross-stage persistence) rides the ordinary store discipline — a variable
+inside a template is a plain `Γ` lookup, allowed exactly when its scheme
+typechecks in the ambient store.
+
+### 9.2 The counterexample (why the existing check cannot see it)
+
+`fvTy_Code` proves `Code` does **not** hide occurrences, so the result-scoped
+H2-b check already sees through it — and yet it cannot catch the leak, because
+staging moves the obligation from the *result type* into the *quoted body*:
+
+```
+Δᵢ = [ ρ ≐ { ℓ : Int | ρ' } ],      Γ = [ r : { ρ } ]
+. < r.ℓ >. : Code Int                -- derived under Δᵢ by R-SEL-DISCH
+```
+
+The refined variable ρ occurs nowhere in the code value's type (`Code Int`);
+the equation is consumed by `selDisch` *inside* the template. Mechanized
+(`lean/Staging.lean`): `naive_types_the_escape` derives it in the status-quo
+mode, `payload_untypeable_ambient` proves the payload `r.ℓ : Int` is **not**
+typeable in the ambient store, and `staging_escape_counterexample` states the
+pair as `Escapes` — a code value that exists at the branch's store and whose
+payload cannot be re-typechecked where it is spliced. Neither `Unifies` nor
+`Captures` is needed: `selDisch` has no unification premise, and the negative
+side is decided by the store alone, so the counterexample is **unconditional**.
+
+### 9.3 The discipline: a code template is a store boundary
+
+`quote` is R-CASE's snapshot/restore applied to a second boundary: the judgment
+carries the **ambient** store `Δ₀` beside the current store `Δ`, and a template
+is checked at `Δ₀` — never at the branch store. One inductive, two modes: the
+counterexample and the fix differ at exactly one index, which is what makes the
+contrast a theorem about one system. `clean_rejects_escape` shows the
+counterexample is underivable, and `no_ill_scoped_code` /
+`clean_code_splices_under_refinement` are the interaction lemma: a disciplined
+code value's payload typechecks in the ambient store **and** under every
+right-extension of it that refines no new tail (consuming `TypingStore`'s
+`weakening_right_ty`, so the `ins` obstruction rides along honestly).
+`clean_mode_has_no_escapes` closes it in general: `Escapes` is empty in clean
+mode for every term.
+
+The implementable gate is `CodeResult` in `Result`'s shape: `tier_plain` (no
+refined tail needed), `tier_T` (a definitional type equation discharges — sound
+under `Code` because it is a *substitution*, `substTyVar_Code`), `tier_R`
+(a refined tail the payload needs forces `escape`, terminally). The asymmetry
+is measured on two stores differing only in the kind of their one equation:
+`demo_codeTierR_no_ok` (never `ok` on the counterexample's shape) versus
+`demo_codeTierT_ok`. A refinement equation is a store **fact**, not a
+substitution, so it has no image under which a code value could carry it.
+
+### 9.4 What is not proved, stated rather than hidden
+
+1. **Generated-program typing is modeled for the WHOLE calculus now, the
+   representation boundary is retired, and the TEXT has a printer and a
+   determinism theorem.** §9.5's residual translation gave the emitted-program
+   side a typing relation — λρG itself, reused at the ambient store — for the
+   fragment with a target image; §9.6 gives the target a CODE DATATYPE
+   (`CodeExpr : Ty → Type`) and the residual becomes TOTAL, escaping quotes and
+   `Code (Code τ)` values included; §9.7 gives the residual's text a total
+   printer (`emit`) and proves emission DETERMINISTIC as a corollary of tree
+   uniqueness — so the reifier's obligation reduces to deterministic tree
+   construction. What remains unmodeled is only the interpreter that runs an
+   OPAQUE code value — the runtime's obligation, not the rules'.
+2. The branch rule is not re-derived: `Captures` remains the Stage-4 axiom, and
+   the counterexample states the store a branch captures as **data**, so
+   nothing here is conditional on it.
+3. `CodeResult` is an **over-approximation** and is not proved complete
+   (matching the implementation's own honesty about syntactic checks);
+   `no_ill_scoped_code` is about the structural mode, not about `CodeResult`.
+   The check is a gate; the boundary is the theorem.
+4. Nested staging is worked for the **eliminable form** in §9.5
+   (`splice (quote (splice (quote e)))` residualizes to `e`) and for the
+   **literal form** in §9.6: `quote (quote e) : Code (Code τ)` — which §9.5
+   recorded as having nothing on its left — now residualizes to a code literal
+   whose tree is a quote node (`residualT_quote_of_quote`). The residual
+   commutes with quote at every level, because the target's `CQuote` is a
+   constructor and not an elimination.
+
+### 9.5 The target-typing relation: the residual
+
+The target language is λρG itself (the self-hosted staging story), so the
+target-typing relation is `Typing.HasType`, reused at the ambient store, and the
+unit is a translation out of `Staging.CExpr`: `residual?` sends `base e ↦ e`,
+`splice (quote e_b) ↦ residual? e_b` (splices are substituted), and an
+**escaping** code value to nothing (the target has no code literal). Its
+inductive form `Residual : CExpr → Expr → Prop` supplies the induction principle
+the soundness proof needs, and the two are proved to be one translation
+(`Residual.residual?`, `residual?_Residual`).
+
+```
+residual_sound :
+  Residual e e' →  SType Γ CEnv .clean Δ₀ Δ R e τ →
+  Relocates Γ CEnv Δ Δ₀ R →  HasType Γ CEnv Δ₀ R e' τ
+```
+
+`Relocates Γ CEnv Δ Δ₀ R` (∀ e t, `HasType … Δ … e t → HasType … Δ₀ … e t`) is
+the store premise, **named rather than assumed**: `SType.embed` carries a base
+derivation at the *current* store and the calculus has no downward relocation, so
+`relocation_fails_for_the_branch_store` proves the premise necessary. It is
+discharged, never assumed, where it can be — inside a quote `.clean` mode
+re-indexes the payload to `Δ₀` (the one place the mode is used), and at `Δ = Δ₀`.
+
+Three corollaries carry the paper claim. `complete_staging_sound` —
+`splice (quote (base e)) : τ` compiles, **unconditionally**, to `e : τ` at the
+ambient store — is the sharp form: a fully staged program whose artifact is a
+base program type-checks in the target. `residual_sound_closed` is the same at
+the empty store. `residual?_nested` is splice composition under nesting.
+
+The **negative** is the same statement one mode over, on the same term and store
+pair: `.naive` mode derives ``splice (quote (r.ℓ)) : Int`` (the quoted template
+being `Code Int`) at `(Δ₀ = [], Δ = Δᵢ)`, its residual is
+`r.ℓ`, and `r.ℓ` is *not* typeable at the empty store
+(`naive_residual_unsound`), while `.clean` rejects the term
+(`clean_rejects_the_splice_escape`). So the discipline is exactly what makes the
+target typing theorem's store premise reflexive, and the naive rule set is exactly
+what makes it false — which is the mechanized form of §9's opening conjecture.
+
+### 9.6 The target code datatype: `CodeExpr : Ty → Type` and the total residual
+
+§9.5's two remaining walls were both facts about a target language with no code
+literal: `residual?` returned `none` on an escaping quote, and a `Code (Code τ)`
+value had no image at all. Both retire when CODE IS AN ORDINARY DATATYPE — the
+ppx_stage move, mechanized in `lean/CodeExpr.lean`:
+
+```
+inductive CodeExpr : Ty → Type
+  | CBase  (τ : Ty) (e : Expr)              : CodeExpr τ
+  | CHole  (x : TName) (τ : Ty)             : CodeExpr τ
+  | CQuote (σ : Ty) (t : CodeExpr σ)        : CodeExpr (Code σ)
+  | CSplice(σ : Ty) (t : CodeExpr (Code σ)) : CodeExpr σ
+```
+
+`CBase` embeds the base fragment through one node (the layer trick `SType.embed`
+uses), `CHole` is an OPEN-CODE index whose only licence is `Γ`, `CQuote` makes a
+nested template data, and `CSplice` is running a code value *inside* a template.
+The target term language gains one form, `tcode σ t` (a literal carrying the tree
+and its type), and one run form `tsplice`; its judgment `THasType` embeds
+`HasType` through `tbase`, and its code-literal rule is the discipline's teeth:
+
+```
+tcode σ t : Code σ   requires   THasCode Γ CEnv Δ Δ R σ t
+```
+
+— the tree must typecheck AT THE EMISSION STORE, with ambient = current. That one
+premise is the whole answer to the MetaOCaml objection: a code literal can never
+carry an equation from a store that does not exist where it is emitted.
+
+**The residual is total.** `Reifies e t` (the tree) and `ResidualT e t τ` (the
+residual, at the type) have three structural clauses each and no `none`
+anywhere: `base e ↦ tbase e`, `quote e_b ↦ tcode σ t` where `Reifies e_b t`,
+`splice e_c ↦ tsplice (residual of e_c)`. Both are delivered as RELATIONS, and
+that is forced by the proof assistant rather than chosen: `SType` is
+`Prop`-valued and Lean's kernel forbids eliminating a `Prop` into a `Type`
+(MEASURED: `recursor 'Staging.SType.casesOn' can only eliminate into Prop`), so
+no computable function can build type-valued data from a derivation. Totality is
+therefore a theorem — `ResidualT.exists` (every derivation has an image) plus
+`Reifies.det` (only one) — which is what a total function would give, minus
+kernel computation.
+
+**Soundness, total version.**
+
+```
+residualT_sound :
+  ResidualT e t τ →  SType Γ CEnv .clean Δ₀ Δ R e τ →
+  Relocates Γ CEnv Δ Δ₀ R →  THasType Γ CEnv Δ₀ R t τ
+```
+
+`Relocates` is carried exactly as §9.5 carries it and is used in exactly ONE
+case — a `base` node, a base subterm checked at the current store. The
+code-literal case needs no premise at all: `.clean` re-indexes the payload to
+`Δ₀` definitionally, so the literal's tree is typed at `(Δ₀, Δ₀)` and the
+literal's premise is discharged reflexively. That asymmetry is the discipline's
+content at the target. The axiom audit is unchanged from §9.5 —
+`[propext, Quot.sound, Typing.Captures, Typing.Unifies]`.
+
+**The clean-mode fact, at the data.** `clean_quote_tree_is_ambient`: for a
+`.clean` code value at ambient `Δ₀` and ARBITRARY current store `Δ`, the
+payload's tree typechecks at `(Δ₀, Δ₀)` — the branch store is *erased* by the
+boundary. `holes_ambient_licensed`: every hole of a typeable tree is an
+environment index at the type the hole is used at, so no store fact can be
+smuggled through a hole and no branch equation can ride one out of a template.
+
+**The data-case negative.** §9.5's `naive_residual_unsound` is a statement about
+the residual TERM. The new negative is about the emitted DATA:
+`naive_tree_typed_at_the_branch_store` (the tree of the naive escape typechecks
+when the branch store is taken as ambient) versus
+`naive_tree_untypeable_where_emitted` (it has NO typing at `[]`, the store the
+literal is actually emitted into). `data_case_negative_is_about_the_data` states
+both beside the fact that §9.5's partial translation still produces `r.ℓ` — so
+the failure is pinned to the data, where a term-level statement cannot see it.
+
+### 9.7 The emitted text: `emit`, and emission determinism as a corollary
+
+§9.6 left one obligation named and unpaid: the *text*. `lean/Emit.lean` pays it with a
+total printer and a determinism theorem, and the theorem is a **corollary** — nothing new
+is assumed to get it.
+
+**The name-free bet, and its verdict.** Before the printer was designed, the question was
+whether residualization is name-free — i.e. whether the MetaOCaml **gensym** problem (a
+canonical name supply threaded through the translation, with determinism conditioned on
+it) has any analogue here. It does not, and the reason is structural, clause by clause:
+residualization never **substitutes** (`Reifies`/`ResidualT` have three clauses each and
+the only operation is constructor rearrangement; `Typing` has no term-level substitution
+at all — its `substTyVar`/`substRowVar`/`substVarTy` are type-level and the residual path
+calls none of them), eliminated splices are removed **structurally** (`residual?_nested`
+is `rfl`), open code stays open (the hole node carries the environment's own name, and
+`ResidualT` never builds a hole at all), and nothing is **duplicated**, so no binder is
+ever copied beside a name it could capture. No substitution ⇒ no capture to avoid ⇒ no
+name supply to thread. Had the bet been false the route would have been the canonical
+freshener with determinism conditioned on it; it is not taken because it is not needed.
+
+**The printer.** 27 clauses over the five sorts a term's text can contain, each sort's
+census pinned by a `length` theorem so a missing constructor is a compile error rather
+than a hole: `Expr` (12 — every base constructor), its `Pattern` sub-grammar (6), the
+`Var` a `typebind` binds (2), `CodeExpr` (4), `TExpr` (3). `Ty`/`Row` are deliberately not
+printed: λρG's term grammar carries no annotations, so no type ever appears in a term's
+text. The three clauses that carry the staging content:
+
+```
+emit (CBase τ e)      = emitExpr e              -- the payload, carried verbatim
+emit (CHole x τ)      = x                       -- an open-code index: the env's own name
+emit (CQuote σ t)     = ".<" ++ emit t ++ ">."  -- a nested template is a template
+emit (CSplice σ t)    = ".~" ++ emit t ++ "."   -- a run inside a template is a run
+```
+
+**The determinism theorem.** Two residuals of one term at one type have one text:
+
+```
+residual_text_deterministic :
+  ResidualT e t₁ τ →  ResidualT e t₂ τ →  emitT t₁ = emitT t₂
+```
+
+It is `Reifies.det` (the tree is unique) plus `emitT` being a function — exactly the
+corollary the name-free bet promises, with **no freshness premise, no mode and no store**
+in the statement. Paired with `ResidualT.exists` it gives one text per well-typed term
+(`residual_text_exists_unique`), i.e. `emitT` composed with `ResidualT` is a total
+function from a source term to a string. That is the implementation-side reduction this
+section records: **the runtime's reifier obligation reduces to deterministic tree
+construction** — build the tree (unique, §9.6), print it (a function), done. The axiom
+audit is unchanged (`[propext, Quot.sound, Typing.Captures, Typing.Unifies]`); the
+printer's equations are `rfl` for the structural printers and `simp`-proved for the two
+that recurse through lists (Lean's structural checker does not see through a list of
+pairs, so those are well-founded on `sizeOf` — a proof-assistant fact, stated in the
+file).
+
+**The mode-blindness companion.** `mode_blind_text` quantifies over the mode: for either
+mode a term has exactly one text, and `ResidualT` carries no mode at all. The naive/clean
+distinction lives in **typing** — which derivations exist — not in the text. Instanced on
+the counterexample: `.clean` mode rejects the escaping template (`clean_rejects_escape`)
+and the naive derivation's residual still has one text
+(`naive_escape_has_one_text`). So the printer is not a discipline and the discipline is
+not a printer.
+
+**What §9.7 does not claim.** Alpha-invariance is a **non-goal** and the honest companion
+of the bet: the source fixes the names, the printer preserves them, so `λ x. x` and
+`λ y. y` print differently — determinism is one term having one text, not alpha-equivalent
+terms agreeing. There is no parser, no roundtrip and no injectivity of `emit`, the emitted
+syntax is this document's choice rather than the implementation's, and the opaque-code
+interpreter remains the runtime's obligation (§9.4 item 1).
+
+---
+
 ## Appendix A: the fixtures, as the theorem-hypothesis evidence
 
 Every designed positive/negative cited above, re-measured on the current
@@ -1325,3 +1610,12 @@ refinement — the duplicate-label-under-refinement probe remains unbuilt
 | `t[x̂ := t']` | capture-avoiding substitution |
 | `fv(t)` | free variables of either kind |
 | Tier-T / Tier-R | type / row equations at a branch result (§2.7) |
+| `Code τ` | the staging type former: a program of type τ, not yet run (§9) |
+| `Δ₀` | the AMBIENT store a code template is checked under (§9) |
+| `residual(e)` | the program a staged term compiles to: splices substituted, escaping code = no image (§9.5) |
+| `CodeExpr τ` | the target CODE DATATYPE: an inert, type-indexed code tree (§9.6) |
+| `ResidualT e t τ` | the TOTAL residual: `t` is the target program `e` compiles to, at type `τ` (§9.6) |
+| `tcode σ t` / `tsplice e` | the target's code literal and run form (§9.6) |
+| `emit t` / `emitT e` | the printer: a code tree / a target term as text (§9.7) |
+| `residual_text_deterministic` | one term, one text: `ResidualT e t₁ τ → ResidualT e t₂ τ → emitT t₁ = emitT t₂` (§9.7) |
+| `Relocates Γ Δ Δ₀ R` | every base judgment at `Δ` is one at `Δ₀` — the named store premise of residual soundness (§9.5) |

@@ -508,6 +508,81 @@ if (process.env.RUN_STACK_KB && !process.env.RUN_STACK_KB_DONE) {
 
 const { Elm } = require('./compiler.js');
 
+// THE `--interpret` LANE (handoff-mid-interp): the SAME front end, one
+// INTERPRETER instead of the emitter (Mid/Interp.elm).  The lane does not write
+// an .ssa and never runs qbe/cc: it evaluates the Mid.Ir program and prints
+// what the program printed.  The payload crosses the port as
+//   "ok <exitCode> <stdout hex>|<stderr hex>"   or   "err <message>"
+// so the program's BYTES survive exactly (a JSON string would re-encode them).
+function runInterpret({ sources, mids, entry, args, mode }) {
+  const app = Elm.Main.init({
+    flags: {
+      corpusSourcesJson: JSON.stringify(CORPUS),
+      groupsJson: JSON.stringify([sources]),
+      midsJson: JSON.stringify([mids]),
+      entriesJson: JSON.stringify([entry]),
+      runtimeMidJson: RUNTIME_MID,
+      qbeFlatten: QBE_FLATTEN,
+      qbeRep: QBE_REP,
+      qbePrimDirect: QBE_PRIMDIRECT,
+      qbeMidRt: QBE_MIDRT,
+      qbeMidCons: QBE_MIDCONS,
+      qbeRtLean: QBE_RTLEAN,
+      qbeMono: QBE_MONO,
+      qbeConsArr: QBE_CONSARR,
+      qbeRec: QBE_REC,
+      qbeEqPtrFast: QBE_EQPTRFAST,
+      qbeTypeSpec: QBE_TYPESPEC,
+      qbeMidGcYoung: QBE_MIDGC_YOUNG,
+      qbeCseLevel: QBE_NOCSE,
+      qbeLeafFree: QBE_LEAFFREE,
+      qbeWordVal: true,
+      qbeWordArmProbe: '',
+      interpretEntry: entry,
+      interpretMode: mode,
+      interpretArgsJson: JSON.stringify(args),
+    },
+  });
+
+  app.ports.emit.subscribe((msg) => {
+    let out;
+    try {
+      out = JSON.parse(msg)[0];
+    } catch (e) {
+      console.error('run.js: bad interpret payload (not JSON)');
+      process.exit(1);
+    }
+    if (typeof out !== 'string') {
+      console.error('run.js: bad interpret payload (not a string)');
+      process.exit(1);
+    }
+    if (out.startsWith('err ')) {
+      console.error(out.slice(4));
+      process.exit(1);
+    }
+    if (mode === 'dump') {
+      process.stdout.write(out);
+      process.exit(0);
+    }
+    const m = /^ok (-?\d+) ([0-9a-f]*)\|([0-9a-f]*)([\s\S]*)$/.exec(out);
+    if (!m) {
+      console.error('run.js: bad interpret result: ' + out.slice(0, 200));
+      process.exit(1);
+    }
+    const stdout = Buffer.from(m[2], 'hex');
+    const stderr = Buffer.from(m[3], 'hex');
+    if (stdout.length > 0) process.stdout.write(stdout);
+    if (stderr.length > 0) process.stderr.write(stderr);
+    if (m[4]) process.stderr.write(m[4]);
+    process.exit(parseInt(m[1], 10));
+  });
+
+  setTimeout(() => {
+    console.error('run.js: timed out waiting for the interpret emit port');
+    process.exit(1);
+  }, 600000);
+}
+
 // Compile `groups` (array of { sources: [String], output: String, entry:
 // String }) in ONE process.  Each group's QBE IL text (or "err <msg>") lands
 // in its output file.
@@ -535,6 +610,9 @@ function compileGroups(groups) {
       qbeLeafFree: QBE_LEAFFREE,
       qbeWordVal: QBE_WORDVAL,
       qbeWordArmProbe: process.env.QBE_WORDARM_PROBE || '',
+      interpretEntry: '',
+      interpretMode: '',
+      interpretArgsJson: '[]',
     },
   });
 
@@ -588,6 +666,39 @@ function main() {
   if (process.env.QBE_WORDARM_PROBE) {
     if (argv.length !== 1) usage();
     compileGroups([{ sources: [], mids: [], output: argv[0], entry: '' }]);
+    return;
+  }
+
+  if (argv[0] === '--interpret') {
+    // node run.js --interpret [--dump] <Entry.key> <src1.elm> [src2.elm ...] [-- args...]
+    let rest = argv.slice(1);
+    let mode = 'run';
+    if (rest[0] === '--dump') {
+      mode = 'dump';
+      rest = rest.slice(1);
+    } else if (rest[0] === '--trace') {
+      mode = 'trace';
+      rest = rest.slice(1);
+    }
+    const dashdash = rest.indexOf('--');
+    const progs = dashdash < 0 ? rest : rest.slice(0, dashdash);
+    const args = dashdash < 0 ? [] : rest.slice(dashdash + 1);
+    if (progs.length < 2) {
+      console.error('usage: node run.js --interpret [--dump] <Entry.key> <src1.elm> [src2.elm ...] [-- args...]');
+      process.exit(2);
+    }
+    const entry = progs[0];
+    const prepared = prepareGroup({
+      elmPaths: progs.slice(1).filter((p) => !isMidPath(p)),
+      midPaths: progs.slice(1).filter((p) => isMidPath(p)),
+      output: '',
+      entry,
+    });
+    if (!prepared.ok) {
+      console.error('run.js: ' + prepared.msg);
+      process.exit(1);
+    }
+    runInterpret({ sources: prepared.sources, mids: prepared.mids, entry, args, mode });
     return;
   }
 

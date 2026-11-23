@@ -17,6 +17,33 @@ and the PureScript retrieval (2026-10-06, `handoff-paper-purescript`, abstract c
 dispatched the previously-unexamined PureScript row (§1 map + §3 table): row-polymorphic records
 are documented first-class, GADTs are unimplemented and first-party argued against, so the R×G
 empty cell is unaffected.
+and the implicits/optics retrieval (2026-11-22, `handoff-lit-implicits-optics`) that fills the two
+neighbouring holes this survey had measured (**zero** coverage of either before this pass, grep-checked):
+**line A** — modular implicits (White/Bour/Yallop's *Modular Implicits* proposal, arXiv 1512.01895,
+full text read), 1ML (Rossberg
+ICFP'15 + extended version, full text read), the OCaml status (measured, not assumed), and the
+omnidirectional paper's own "missing piece to unlock modular implicits" sentence; **line B** — van
+Laarhoven's CPS references (2009 post + its comment thread, read), Kmett's `lens` type (Hackage
+haddock, read), profunctor optics (Pickering/Gibbons/Wu, arXiv 1703.10857, full text read), and the
+prior for monomorphic get/set lenses. Neither line touches the R×G empty cell — both were checked
+against it (§3 table, two rows added). They are recorded because the paper's future-work arc names
+them and because the claims this survey *cannot* make about them (§6) are load-bearing. §1 gains two
+rows plus a separate optics block, §2 two quote subsections, §3 two non-breaking rows, §5 four parked
+items, §6 six do-not-claim bullets.
+and the multi-stage / typed-staging retrieval (2026-11-23, `handoff-lit-staging`) that opens a
+**third adjacent line** — staging — from eleven primaries read in their own text: MetaML (Taha &
+Sheard, PEPM'97), environment classifiers (Taha & Nielsen, POPL'03, *extended abstract*), the
+MetaOCaml implementation (Calcagno, Taha, Huang & Leroy, GPCE'03), BER MetaOCaml (Kiselyov,
+FLOPS'14), the current MetaOCaml system description (Kiselyov, *Science of Computer Programming*
+250, 2026), `ppx_stage` (Stephen Dolan's repo README), Template Haskell (Sheard & Peyton Jones,
+Haskell Workshop 2002), typed Template Haskell (GHC user's guide), Racket/MzScheme phases (Flatt,
+ICFP'02), Scala 3 staging (Scala 3 reference 3.10.1), and the partial-evaluation line (Jones,
+Gomard & Sestoft 1993). It is *not* an R/G/A feature-pair line, so it takes a separate §1 block (the
+optics precedent). It does not move the R×G empty cell — the staging corpus mentions **row
+polymorphism zero times** — but it supplies the datum the cell's nearest neighbour needs: staging
+and GADTs are **known unsound together and are prohibited, not disciplined** (§2, §3). §2 gains four
+subsections, §3 one row plus the grep table, §4 one item, §5 three parked items, §6 six
+do-not-claim bullets.
 Organised by **which pair of features is combined** — that organisation is itself the paper's
 contribution to related work. Claims are marked **[M]** measured (read from the primary source,
 URL given) / **[I]** interpretation / **[P]** projection. Second-hand items are flagged
@@ -61,6 +88,51 @@ Three features: **R** = row polymorphism (extensible records/variants), **G** = 
 | **Scherer-line: Omnidirectional inference** (O'Brien, Rémy, Scherer, arXiv 2511.10343, v2 2026) **[M this pass]** | A + principality-restoration | **Suspended match constraints**: solving may proceed in any order, suspending until information arrives; applied to record-label overloading and semi-explicit polymorphism; "more expressive than OCaml's current typechecker" | **G = explicit future work**: "our omnidirectional recipe could provide a declarative specification: one capable of being principal and complete for GADTs, and we would be interested in studying this application." **Rows**: only as discussion of SML's structural-record overloading; the formalization uses **nominal records** `rcd T τ̄` — no row variables |
 | **Frank** (Lindley et al JFP) **[SECOND-HAND, lit2's Links/CORELINKS context]** | effects + (row-typed) | Effect polymorphism without mentioning effect variables in source; do-blocks | **No G**; records/effects machinery without refinement |
 | **Eff** **[SECOND-HAND]** / **Links** **[M — retrieved and read 2026-10-07]** | effects + rows | Effect rows; Links' full language adds subtyping via upcasts; record update **derived** (remove+extend or CPS+upcast), per CORELINKS aside | **No G** in any of them |
+| **White, Bour & Yallop, *Modular implicits*** (ML Family/OCaml Workshops 2014; EPTCS 198, 2015; arXiv 1512.01895, full text read 2026-11-22) **[M this pass]** | A/qualified + ad-hoc polymorphism | Implicit **module** parameters, resolved by type-directed search over a lexical search space; elaborated into OCaml's **first-class functors** (`{M:S} -> t` becomes `module functor (M:S) -> sig val value : t end`); coherence kept by **uniqueness per resolution** while **canonicity is explicitly abandoned**; termination by a point-wise "strictly smaller" condition between successive applications of one functor | **No R, no G**: instances are modules, and a candidate is accepted by **OCaml signature matching**, not by a row; nothing in the paper refines a type at a branch. Its row content is zero — which is why it does not disturb the empty cell |
+| **Rossberg, *1ML — Core and Modules United*** (ICFP 2015 + extended version, both read 2026-11-22) **[M this pass]** | first-class modules = **dependent records** + universes | "no distinction is made between structures, records, or tuples"; a signature *is* a record type ("The record type `EQ` amounts to a module signature, since it contains an abstract type component `t`"); sealing `X :> T` "opaquely ascribes a type (i.e., signature) to a value"; abstract types are **existentials** ("`SHAPE` can either be read as a module signature or an existential type, both are indistinguishable"); predicativity recovered by a **small/large universe** distinction instead of syntactic stratification | **No R**: 1ML's records are matched by **width subtyping**, not row polymorphism, and the author names rows as *future work* (§2 quote) — so "modules as row-typed records" is a delta **against** 1ML, not an instance of it. **No G** |
+
+**Two adjacent lines, tabled separately (2026-11-22, `handoff-lit-implicits-optics`).** The rows
+above are R/G/A combinations. The lines below are *not*: optics typing is not a feature-pair work in
+this survey's sense at all — it is a type-level *encoding technique*, and the rows record only what
+that encoding demands of a type system. They are kept out of the table above so the feature-pair
+organisation is not blurred: a reader looking for "which pair is combined" must not find optics in it.
+
+| Work | What it combines | Mechanism | What it demands / omits |
+|---|---|---|---|
+| **van Laarhoven 2009** (CPS functional references) **[M this pass]** | rank-2 + `Functor` (no rows, no G) | `type RefF a b = forall f. Functor f => (b -> f b) -> (a -> f a)`; `get`/`set` recovered by instantiating `f` at `Const`/`Identity`; composition **is** `(.)` | Demands a **rank-2 quantifier over a type variable used at kind `Type -> Type`** (HKT). Replaces a get/set record "for elegance", not because the record cannot compose — see §2's correction |
+| **Kmett, `lens`** **[M this pass]** | as above, generalised | `type Lens s t a b = forall (f :: Type -> Type). Functor f => (a -> f b) -> s -> f t`, plus `Lens' s a = Lens s s a a` | The **four-parameter, type-changing** lens; the kind annotation in the quantifier is the HKT requirement made explicit |
+| **Pickering, Gibbons & Wu, *Profunctor Optics*** (arXiv 1703.10857) **[M this pass]** | rank-2 + HKT + a class hierarchy | `type LensP a b s t = ∀p. Cartesian p ⇒ Optic p a b s t`; concrete lenses shown to *be* cartesian profunctors | "higher-order functions, parametrized types … of higher kind, and some mechanism for separating interfaces from implementations" — the paper's own list. Buys composition **across optic varieties** (lens×prism), which the record form does not give |
+| **Monomorphic get/set (prior art)** **[M this pass]** | — | The **original** lens presentation: `view :: S → A`, `update :: A × S → S`; also van Laarhoven's own preferred practical form, `newtype Ref a b = Ref (a -> (b, a -> b))` | Composes monomorphically by function composition; cannot do **type-changing update** or **reuse one definition at several instantiations**. This is the tier Osier runs today (measured, `/tmp/lens-simple.elm`) |
+
+**A third adjacent line, tabled separately (2026-11-23, `handoff-lit-staging`).** Staging is not a
+feature-pair work in this survey's sense either: it is a *compilation discipline* — when code is
+built, and what may cross between stages — so its rows record what the discipline demands of a type
+system and of an implementation, not which two features it combines. It is kept out of the R/G/A
+table for the optics block's reason: a reader looking for "which pair is combined" must not find
+staging in it.
+
+| Work | What it combines | Mechanism | What it demands / omits |
+|---|---|---|---|
+| **MetaML** (Taha & Sheard, PEPM'97) **[M this pass]** | staging annotations over an HM calculus | Four annotations — brackets, escape, `lift`, `run` — over a call-by-value λ-calculus; type checking is **once, before the first stage**; CSP is a *typing rule* (`Var<n`/`Var=n`: "there is no rule for m > n") | **No rows, no G, no refinement**: zero GADT / refinement / row-polymorphism occurrences (grep-measured). No classifier, so `run` is guarded only by a free-variable side condition; the paper states **no determinism obligation** on emitted code |
+| **Environment classifiers** (Taha & Nielsen, POPL'03 — *extended abstract*, 6pp) **[M this pass]** | staging + a **new type-system node** | `('c, t) code` with a classifier `'c` naming the origin environment; `run` needs a generalizable (closed) classifier; CSP made explicit | **Explicitly rejects the datatype encoding** of code ("representing future stage computations by strings or even datatypes does not provide the programmer with any help …"); no rows/G. **Retired** in BER MetaOCaml (below) |
+| **MetaOCaml implementation** (Calcagno, Taha, Huang & Leroy, GPCE'03) **[M this pass]** | staging + ASTs + gensym + reflection | Brackets build ASTs; gensym names future-stage binders; reflection lets the generator inspect code; `run` "invokes the compiler on the generated code fragment" | **Runtime codegen, not build-time native run.** No rows/G; hygiene by gensym plus a name environment |
+| **BER MetaOCaml** (Kiselyov, FLOPS'14 system description) **[M this pass]** | staging + a *dynamic* scope-extrusion check | Classifiers **replaced** by a check on the free variables of code values; `Runcode` compiles and links back; user-level `genlet` | No rows/G; **names GADTs as a theory gap**: "poses questions for the staging theory, of accounting for user-defined data types, objects, modules and GADTs" |
+| **MetaOCaml: ten years later** (Kiselyov, *Science of Computer Programming* 250, 2026, 103397) **[M this pass]** | staging + let-insertion + CSP at all types | `letl` / `genlet` + `with_locus` for let-insertion; CSP split into **globals by name** vs **locals by lift**; extrusion-check-guided let-insertion | **GADTs prohibited inside templates** as *unsound*: "MetaOCaml rejects GADTs within code templates" (fn. 26); **row polymorphism never mentioned**; CSP of closures resolved only by the online/offline distinction |
+| **`ppx_stage`** (Stephen Dolan, `github.com/stedolan/ppx_stage`, README read 2026-11-23) **[M this pass]** | staging as a PPX + the *host* typechecker | `'a Ppx_stage.code` is an ordinary OCaml type; each `[%code e]` is translated into a **pair** (the expression itself, plus an AST-builder); `[%e]` splices | **No new type-system node at all** — "Instead of modifying the typechecker, this is accomplished by translating each `[%code ...]` block into a pair of expressions"; no rows/G; polymorphism restricted (nested code monomorphic, splices under the relaxed value restriction) |
+| **Template Haskell** (Sheard & Peyton Jones, Haskell Workshop 2002) **[M this pass]** | staging + monadic quotation inside a real compiler | `Q Exp` quotation, `$` splice, `gensym :: String -> Q String`, arbitrary effects in the generator | **Unhygienic and untyped at construction** — the constructed code "has to be type checked when spliced"; no rows/G |
+| **Typed TH** (GHC user's guide, `Code m a` / typed splices) **[M — first-party doc]** | staging + a *parameterized code type* + levels | `Code Q a`; `$$x` typed splice; **levels are a typechecker concept, stages operational**; CSP path-based (globals both ways) or serialisation (`Lift`) | **No new type-system node**: `Code` is a data type and the discipline is a level rule; no rows/G; "it must be assumed that a module will be available at all stages. This is a strong requirement" |
+| **Racket / MzScheme phases** (Flatt, ICFP'02) **[M this pass]** | compilation phases + phase-distinguishing binding | Module dependencies explicit; `require-for-syntax`; phase-specific binding of imports; phases separated by lexical scope | **The corpus's clearest determinism obligation**: "code should execute the same if it is compiled all in advance, if it is compiled with interleaved execution, or if half the code is compiled today and the rest is compiled on a different machine tomorrow". Untyped; no rows/G |
+| **Scala 3 staging** (`scala.quoted.staging`, Scala 3 reference 3.10.1) **[M — first-party doc]** | quotes/splices + `Expr[T]` + level consistency | `'{…}` / `${…}`; level = quotes − splices; local variables only at their own level; `Type[T]` evidence where erasure would lose a type; scope extrusion via mutable state | **The compile-time stage runs by *interpretation*** — "Providing an interpreter for the full language is quite difficult … So we currently impose the following restrictions on the use of splices"; `run` needs a `Compiler` (runtime codegen). No rows/G |
+| **Partial evaluation / Futamura** (Jones, Gomard & Sestoft, *Partial Evaluation and Automatic Program Generation*, 1993) **[M this pass]** | staging = binding-time separation; self-application | The `mix` equation and the three Futamura projections; compilation *is* specializing an interpreter | **Correctness is an equation on meanings, never on emitted bytes** — "These equations state nothing about the quality of the target program"; the second projection **requires self-application and S = L**; no rows/G |
+
+**What this line does and does not touch.** It does not touch the R×G cell: in the eleven primaries
+above, "row" occurs only in the English sense (a matrix row, a table row — grep-verified per file,
+§3), and no staging paper refines a row by a branch-local equation. It touches the cell from the
+*other* side, and the survey should say so plainly: **staging and GADTs are a known-unsound pair in
+the one system that reports having tried it**, and the answer taken was prohibition, not a discipline.
+If Osier ever
+stages, it inherits three obligations this line states explicitly — a level rule, a CSP rule, and a
+fresh-name discipline — and one it does not: byte-identity of emitted code (§2, §6).
 
 **The empty cell.** No work above — and §3 documents the search — puts a **row variable under a
 branch-local GADT equation**. The nearest occupants of adjacent cells, in decreasing proximity:
@@ -79,6 +151,11 @@ branch-local GADT equation**. The nearest occupants of adjacent cells, in decrea
    variables [M, lit].
 5. **Omnidirectional inference (2025-26)** — restores principality for fragile features and names
    GADTs as the application they'd like to study; nominal records only [M, this pass].
+6. **The staging line** — not an occupant of an R/G cell but an adjacent *axis*, and the only line in
+   this survey that reports having **met** branch-local refinement and refused it: GADTs are "unsound
+   in the presence of staging", so MetaOCaml "rejects GADTs within code templates" [M, Kiselyov SCP
+   250 (2026) 103397, fn. 26]; no staging type grammar has a row at all (§3 grep table). Cite it as
+   the line that has already ruled the interaction out, not as a competitor in the cell.
 
 ---
 
@@ -577,6 +654,511 @@ result, and it is now positioned against three named alternatives rather than a 
   GADT equation*. Smaller point in our favour: their Table 2 (B2T2) marks `orderBy` as requiring
   **existential types**, which their formalism does not have.
 
+### Modular implicits and first-class modules — the resolution discipline [new, this pass]
+
+Retrieved and read in full 2026-11-22; page numbers are the arXiv PDF's.
+
+- **Modular implicits** (White, Bour & Yallop; ML Family/OCaml Workshops 2014, EPTCS 198, 2015).
+  https://arxiv.org/abs/1512.01895
+  (Citation note: the paper's title is printed "Modular implicits", lowercase; it is cited elsewhere,
+  including in this survey's header, as *Modular Implicits*.)
+  Coherence, stated as the obligation the design is built around:
+  > "Every different valid typing derivation for a program leads to a resulting program that has the
+  > same dynamic semantics." … "This property is called coherence and is a fundamental property that
+  > must hold in a system for ad-hoc polymorphism." (§1.1)
+
+  **The coherence policy is uniqueness *per resolution*, and canonicity is given up** — this is the
+  sentence the survey's own framing needs to be precise about:
+  > "In order to maintain coherence, modular implicits require the module returned by resolution to be
+  > unique. Without a uniqueness requirement the result of resolution (and hence the behaviour of the
+  > program) might depend on some incidental aspect of type-checking." (§2.2)
+
+  > "Haskell relies on canonicity to maintain coherence, whereas canonicity cannot be preserved by our
+  > system due to OCaml's support for modular abstraction." (§4)
+
+  with the worked reason at §4.2 — `type t = int` can be made abstract, so two modules can each
+  provide a `Show` for what is the same type, and no global uniqueness check can exist.
+
+  Termination — the restriction, and why it must be an error rather than a skipped candidate:
+  > "To check uniqueness all possible solutions to a resolution must be considered. This requires that
+  > the search for possible resolutions terminate: if the resolution procedure does not terminate then
+  > we do not know whether there may be multiple solutions." (§2.2)
+
+  > "the system checks that the constraints that each application of the functor must meet are strictly
+  > smaller than the previous application of the functor. 'Strictly smaller' is defined point-wise: all
+  > constraints must be smaller, and at least one constraint must be strictly smaller." (§2.2)
+
+  The price, stated by the authors — **ambiguity errors are incomplete**, so resolution can reject
+  well-typed programs:
+  > "The possibility of non-termination and the interdependence between resolution and type inference
+  > (Section 5.1) mean that checking uniqueness of solutions is incomplete, and can report ambiguity
+  > errors in cases which are not actually ambiguous." (§2.2)
+
+  Ambiguity is rejected at the **use site**, over the lexical search space:
+  > "in order to avoid unnecessary ambiguity, resolution is restricted to those modules which are
+  > accessible using unqualified names." (§2.2)
+
+  > "the resolution procedure will fail with an ambiguity error if there are multiple implicit modules
+  > in scope matching Show." (§3.1)
+
+  **What it demands of the underlying type system: first-class modules, not a new qualified-type
+  calculus.** The elaboration is the load-bearing fact:
+  > "The elaboration makes use of OCaml's first-class modules (packages), turning functions with
+  > implicit arguments into first-class functors," (§2.3)
+
+  > "`{ M : S } -> t` become first-class functor types
+  > `( module functor ( M : S ) -> sig val value : t end )`" (§2.3)
+
+  Candidates are accepted by **OCaml's own signature matching** — "Matching of candidate implicit
+  arguments against signatures is defined in terms of OCaml's signature matching relation" (§2.2) —
+  so the system is not a qualified-type system at all; it is module matching plus a search order.
+
+- **OCaml status, measured rather than assumed [M, 2026-11-22].** The proposal never landed in a
+  released compiler, and the primary text's own status sentence is still the 2014 one:
+  > "A prototype implementation of our proposal based on OCaml 4.02.0 has been created and is available
+  > through the OPAM package manager (Section 6)." (§1)
+
+  > "Although it is not yet in a production ready state, the prototype has allowed us to experiment with
+  > the design and to construct examples like those in Section 3." (§6)
+
+  Three measurements this pass, none of which found a later status document: `github.com/ocamllabs/
+  implicits` → **404**; `opam.ocaml.org/packages/implicits/` → **404**; a `github.com/ocaml/RFCs`
+  issue search for `implicit` → 17 results, **none** about implicits (they are "Implicit source
+  positions" and similar) [M — curl-measured, HTTP codes recorded in the result node]. The 2026
+  currency statement is therefore indirect but strong, from the omnidirectional paper below: modular
+  implicits is still "a long-anticipated feature within the OCaml community".
+
+- **1ML** (Rossberg, *1ML — Core and Modules United*, ICFP 2015; extended version read too).
+  https://people.mpi-sws.org/~rossberg/1ml/1ml.pdf
+  The unification, in the abstract:
+  > "we propose a redesign of ML in which modules are truly first-class values, and core and module
+  > layer are unified into one language. In this '1ML', functions, functors, and even type constructors
+  > are one and the same construct; likewise, no distinction is made between structures, records, or
+  > tuples."
+
+  **A signature is a record type, and an abstract type is an existential** — the two sentences a
+  rows-as-signatures direction must reckon with:
+  > "The record type `EQ` amounts to a module signature, since it contains an abstract type component
+  > `t`. It is referred to in the type of `eq`, which shows that record types are seemingly 'dependent':
+  > like for terms, earlier components are in scope for later components – the key insight of the
+  > F-ing approach is that this dependency is benign, however, and can be translated away" (§1.2)
+
+  > "`SHAPE` can either be read as a module signature or an existential type, both are
+  > indistinguishable. The function `volume` is agnostic about the actual type of the shape it is
+  > given." (§1.2)
+
+  Sealing, and the predicativity device:
+  > "'`X :> T`' is the usual sealing operator that opaquely ascribes a type (i.e., signature) to a
+  > value (a.k.a. module)." (§1.2)
+
+  > "It is enough to employ a simple universe distinction between small and large types (reminiscent of
+  > Harper & Mitchell's XML [10]), and limit the equivalent of the FORGET rule shown earlier to only
+  > allow small types for substitution, which serves to exclude problematic quantifiers." (§1)
+
+  **What 1ML says about ROWS — it does not have them, and says so as future work.** This is the
+  correction the rows-as-signatures framing needs: 1ML's records are closed and matched by *width
+  subtyping*, not by row polymorphism.
+  > "Subtyping like `υ ≤ {l:σ}` does not determine the shape of the record type `υ`: the set of labels
+  > can still vary. Consequently, the Resolution judgement has no rule for structures – instead a
+  > structure type must be determined by the previous context." (§5.2)
+
+  > "The real solution of course would be to incorporate not just row inference but row polymorphism
+  > [21], so that width subtyping on structures can be recast as universal and existential
+  > quantification. We leave investigating such an extension for future work (though we note that
+  > `include` would still represent a challenge)." (§5.2)
+
+  with the same point in the future-work section: "Replacing more of subtyping with polymorphism might
+  lead to better inference: row polymorphism [21] could express width subtyping" (§7).
+
+- **The omnidirectional line does not yet cover implicits — it names them as the next application
+  [M this pass].** This answers the survey's own open question about arXiv 2511.10343 directly; the
+  paper's abstract lists exactly two instantiated features ("static overloading of record labels and
+  datatype constructors and semi-explicit first-class polymorphism"), and then:
+  > "we believe omnidirectionality is the missing piece to unlock modular implicits [White, Bour and
+  > Yallop 2014]—an approach to generalized overloading and a long-anticipated feature within the OCaml
+  > community." (§7, on paying off the complexity)
+
+  Its author-contributions note puts the connection in the paper's prehistory:
+  > "Didier Rémy started working on suspended constraints in Winter 2024–2025, coming from questions of
+  > principal type inference in the presence of modular implicits, in collaboration with Samuel Vivien."
+  > (author contributions)
+
+  So: **implicits principality is named future work, not covered work.** The survey's existing row for
+  this paper stands unchanged; this is the citation that links the two lines, and it makes the
+  omnidirectional recipe the named candidate answer to the principality wall (see the ledger's
+  type-additions finding, item 4).
+
+### Optics — the lens encodings, and what each demands [new, this pass]
+
+- **van Laarhoven 2009**, *CPS based functional references*.
+  https://www.twanvl.nl/blog/haskell/cps-functional-references (post + comment thread read 2026-11-22;
+  the post's own typos kept)
+  The type, verbatim:
+  > "type RefF a b = forall f. Functor f => (b -> f b) -> (a -> f a)"
+
+  > "With different functors you get different behaviors. With the constant functor we can get the field
+  > pointed to: … While the identity functor allows a function us to modify the field"
+
+  What it replaced — and note the *stated* reason, which is elegance, not a composition failure:
+  > "Previous representations relied on a record that contained the get and set or the get an modify
+  > functions. But there is a much nicer looking representation possible using Functors." (sic "get an
+  > modify")
+
+  Composition, which is the point of the encoding:
+  > "compose :: RefF b c -> RefF a b -> RefF a c"
+  > "compose r s = s . r"
+
+  > "One of the things that I like about the cps/functor based representation is that composition is
+  > quite beautiful and symmetric"
+
+  The author's own later preference, in the same thread — the practical monomorphic pair:
+  > "I also don't think these Functor based references are the best choice in practice. Something like
+  > `newtype Ref a b = Ref (a -> (b, a -> b))` would have less overhead." (author comment)
+
+- **Kmett, `lens`** — `Control.Lens.Type`, Hackage haddock (read 2026-11-22).
+  https://hackage.haskell.org/package/lens/docs/Control-Lens-Type.html
+  > "type Lens s t a b = forall (f :: Type -> Type). Functor f => (a -> f b) -> s -> f t"
+
+  > "type Lens' s a = Lens s s a a"
+
+  i.e. van Laarhoven's encoding generalised to a **four-parameter, type-changing** lens with a
+  monomorphic synonym. The quantifier is over a **kind-annotated** variable (`f :: Type -> Type`): the
+  higher-kinded requirement is visible in the type itself, not an implementation detail.
+
+- **Pickering, Gibbons & Wu**, *Profunctor Optics: Modular Data Accessors* (arXiv 1703.10857, full
+  text read 2026-11-22). https://arxiv.org/abs/1703.10857
+  The **original** lens presentation, and it is monomorphic:
+  > "In the original presentation, a lens onto a component of type A within a larger data structure of
+  > type S consists of a function `view :: S → A` that extracts the component from its context, and a
+  > function `update :: A × S → S` that takes a new component of type A and an old data structure of
+  > type S and yields a new data structure with the component updated." (§1)
+
+  The composition claim, in the paper's own hedged words — this is the closest primary statement to
+  "get/set records do not compose", and it is weaker than that:
+  > "Individual data accessors for simple data structures are easy to write, for example as pairs of
+  > 'getter' and 'setter' methods. However, it is not obvious how to combine data accessors, in such a
+  > way that data accessors for a compound data structure are composed out of smaller data accessors
+  > for the parts of that structure." (abstract)
+
+  > "concrete representations of optics do not support composition well. Things are, happily, much
+  > better with the profunctor representation." (§5)
+
+  What the profunctor form buys, and the concrete-vs-profunctor pair of types:
+  > "lenses become easily combinable with lenses, and lenses become combinable at all with prisms—hence
+  > modular data accessors. Moreover, the profunctor representation reveals a lattice structure among
+  > varieties of optics—structure that remains hidden with the concrete representations." (§1)
+
+  > "`data Lens a b s t = Lens {view :: s → a, update :: b × s → t}`" (§1) — the record form, with
+  > **four** parameters, so type-changing update is available even here
+
+  > "`type LensP a b s t = ∀p . Cartesian p ⇒ Optic p a b s t`" (§4.2)
+
+  and the feature list the encoding demands:
+  > "The language features required are higher-order functions ('lambdas' or 'closures'), parametrized
+  > types ('generics' or 'abstract types') of higher kind, and some mechanism for separating interfaces
+  > from implementations ('abstract classes' or 'modules')." (abstract)
+
+**[I] The "records do not compose" claim, corrected against the primaries.** The brief for this pass
+assumed a known result that naive polymorphic get/set records do not compose, quotable from primary
+text. No retrieved primary says that, and one retrieved primary says something that cuts against it:
+concrete lenses are themselves cartesian profunctors (§4.2 of Pickering et al.), i.e. they *do* compose.
+What the primaries actually support is narrower and still sufficient: (a) the **original** presentation
+is monomorphic (`view :: S → A`, `update :: A × S → S`); (b) concrete representations "do not support
+composition **well**", and the modularity gain of the profunctor form is composition **across optic
+varieties**; (c) van Laarhoven replaced the get/set record for elegance, not because it fails to compose.
+A monomorphic `{view, update}` record composes by ordinary function composition — which is precisely the
+tier Osier runs today (measured, `/tmp/lens-simple.elm`). The real limitation of the record form is
+therefore **type-changing update across an intermediate type** and **reuse of one definition at several
+instantiations**, both of which need the quantifier. That — not "composition" alone — is what justifies
+the rank-2 + HKT + class trio for *proper* lenses, and the survey should say it that way.
+
+### The multi-stage line — execution models, splice typing, the three traps [new, this pass]
+
+Retrieved and read in full 2026-11-23. Two extraction notes that apply throughout: Taha's PEPM'97
+PDF has **no usable text layer** (Type-3 fonts; every extractor returns glyph noise), so the MetaML
+quotes come from the PostScript of the same paper (`pepm97.ps`, ghostscript → PDF → `pdftotext
+-layout`) with the `fi`/`ffi` ligatures restored (`rst`→`first`, `sucient`→`sufficient`,
+`ecient`→`efficient`); and the MetaOCaml PDFs carry `fi`/`fl` ligatures that extraction silently
+drops (`classifiers`, `file`, `verifies`, `Definition`), restored here the same way. Hyphenated
+line-breaks are joined; no wording invented.
+
+**URLs — every artifact below was fetched 2026-11-23 (HTTP 200) and its text extracted from the
+artifact itself.** Retrieval reality: `cs.rice.edu/~taha/*` answers **403 to this container on every
+path, including the homepage** (and through a text-extraction proxy), so the three Rice-hosted papers
+come from Wayback snapshots; `pdftotext` was **not installed** and was added with `pacman -Sy poppler`
+(plus `ghostscript` for the PostScript), and `pypdf` 7.1.1 was the fallback extractor.
+
+- MetaML, PEPM'97 — `https://www.cs.rice.edu/~taha/publications/conference/pepm97.ps` via
+  `http://web.archive.org/web/20060830074133id_/…` (the sibling `pepm97.pdf` has no text layer).
+- Environment classifiers, POPL'03 — `http://web.archive.org/web/20170829204159id_/http://www.cs.rice.edu/~taha/publications/conference/popl03.pdf`
+- MetaOCaml implementation, GPCE'03 — `http://web.archive.org/web/20060630182750id_/http://www.cs.rice.edu/%7Etaha/publications/conference/gpce03b.pdf`
+- BER MetaOCaml, FLOPS'14 — `https://okmij.org/ftp/meta-programming/ber-design.pdf`
+- *MetaOCaml: ten years later*, SCP 250 (2026) 103397 — `https://okmij.org/ftp/meta-programming/design-10.pdf`
+- Kiselyov's MetaOCaml page (BER notes, "ten years later" blurb) — `https://okmij.org/ftp/ML/MetaOCaml.html`
+- `ppx_stage` — `https://raw.githubusercontent.com/stedolan/ppx_stage/master/README.md`
+- Template Haskell, Haskell Workshop 2002 — `https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/meta-haskell.pdf`
+- Typed TH — `https://downloads.haskell.org/ghc/latest/docs/users_guide/exts/template_haskell.html`
+- Racket / MzScheme phases, ICFP'02 — `https://www.cs.utah.edu/plt/publications/macromod.pdf`
+- Scala 3 staging — `https://docs.scala-lang.org/scala3/reference/metaprogramming/staging.html` and
+  `…/macros.html` (its "Safety / Cross-Stage Safety" section)
+- Partial evaluation / Futamura — `http://web.archive.org/web/20240105215100id_/http://itu.dk/people/sestoft/pebook/jonesgomardsestoft.pdf`
+  (424pp; the live `itu.dk/people/sestoft/pebook/` path now 404s)
+
+#### (a) Stage-1 execution models, and the determinism obligation each one carries
+
+Six systems, and their execution models are not interchangeable.
+
+- **MetaML — a calculus, no execution model prescribed.** The abstract states the typing discipline
+  and the one semantic novelty:
+  > "We give a static semantics in which type checking is done once and for all before the first
+  > stage, and a dynamic semantics which introduces a new concept of cross-stage persistence, which
+  > requires that variables available in any stage are also available in all future stages."
+
+  and on what staging *is*:
+  > "We illustrate that staging is a manual form of binding time analysis."
+
+  **[M]**. The paper states **no determinism obligation at all** on whatever a stage emits — `run`
+  is a rule with a free-variable side condition, and the semantics is "broken into two sets of rules,
+  reduction and rebuilding" [M].
+
+- **MetaOCaml — runtime code generation, compile-and-link-back.** The MetaOCaml line never runs a
+  stage at build time; it *compiles at run time*:
+  > "The run on the last line invokes the compiler on the generated code fragment, and incorporates
+  > the result of compilation into the runtime system." (Taha & Nielsen POPL'03, §1.1) [M]
+
+  > "The generated code can be printed, stored in a file – or compiled and linked-back to the running
+  > program, thus implementing run-time code optimization." (BER, §1) [M]
+
+  and the same code may leave the process entirely:
+  > "Since the generated code is ordinary OCaml, it can be compiled with ordinary OCaml compilers,
+  > even ocamlopt, and later linked into various ordinary OCaml applications." (BER, §2) [M]
+
+  Crucially, the *operational semantics itself* leaves the names open:
+  > "We have chosen to use a "weak gensym" instead of one where a name-state is threaded through the
+  > semantics. Our semantics of gensym picks a name non-deterministically. It is weak in the sense
+  > that it does not restrict the set of names that can be picked as much as the name-state gensym
+  > would. It is nevertheless sufficient to prove the correctness result presented here." (GPCE'03, §3)
+  > [M]
+
+  i.e. the correctness theorem holds for **any** choice of fresh names — textual determinism of the
+  emitted program is outside the semantics, by construction.
+
+  BER's `Runcode` is the runtime-compile door; `-fno-code`-style build-time execution is not in this
+  line at all [I, on M].
+
+- **Scala 3 — the compile-time stage runs by *interpretation*.** This is the model closest to "run
+  stage 1 during the build", and the doc is explicit about its price:
+  > "Providing an interpreter for the full language is quite difficult, and it is even more difficult
+  > to make that interpreter run efficiently. So we currently impose the following restrictions on
+  > the use of splices." [M]
+
+  The restrictions are then listed as three syntactic conditions (a top-level splice must appear in
+  an `inline` method; the splice must call a previously compiled method; "Splices inside splices (but
+  no intervening quotes) are not allowed" [M]). `run` — the *runtime* door — "provides a `Quotes`"
+  but requires a `Compiler` in scope [M], i.e. codegen at run time, not at build time.
+
+- **Template Haskell — compile-time evaluation by the compiler itself**, with the level/stage split
+  stated as two different things:
+  > "Levels are a concept the typechecker uses to ensure that code is well-staged - that is, the
+  > compiler can execute compile-time operations before runtime operations. Stages are the actual
+  > moments when code is compiled and executed. Levels are a semantic concept used by the
+  > typechecker, whilst stages are operational, a property of evaluation." [M — GHC user's guide]
+
+  and the build consequence:
+  > "The compiler may need to compile code differently depending on the stage. For example, if you
+  > are using -fno-code, no code is needed for the R stage but code generation will be needed for the
+  > C stage." [M]
+
+- **Racket / MzScheme — the only primary that states determinism as a *requirement*.** Flatt derives
+  it from the tooling problem (a tool must parse code without executing it):
+  > "The phases may be interleaved for interactive evaluation, but compiling new code must not affect
+  > the execution of previously compiled code. Similarly, the amount of interleaving should not
+  > matter: code should execute the same if it is compiled all in advance, if it is compiled with
+  > interleaved execution, or if half the code is compiled today and the rest is compiled on a
+  > different machine tomorrow." [M]
+
+  Note what it is and is not: **semantic** invariance under interleaving, not textual identity of
+  emitted code. No primary in this line states a byte-identity obligation [M — searched, §5 item 13].
+
+- **Partial evaluation — correctness is an equation on meanings.** The Futamura setup proves
+  compilation-as-specialization *semantically* and says nothing about the artifact:
+  > "Compiling by partial evaluation always yields correct target programs, verified as follows:" [M]
+
+  > "These equations state nothing about the quality of the target program, but in practice it can be
+  > quite good." [M]
+
+  The self-application requirement is stated as a side condition, and it is the one that bears on a
+  self-hosted compiler:
+  > "Remark. This way of doing compiler generation requires that mix be written in its own input
+  > language, e.g. that S = L." [M]
+
+**[I] What this means for Osier's shape.** Osier's intended shape — compile and run stage 1
+**natively during the build**, with **byte-identity gates on emit** — is none of the models above:
+MetaML has no execution model, MetaOCaml and Scala's `run` compile at *run* time, Scala's
+build-time door interprets, TH evaluates inside the compiler. The corpus also supplies the reason a
+byte-identity gate is not free, and it is stronger than a naming convention: the MetaOCaml semantics
+**deliberately** picks fresh names non-deterministically and proves correctness for any choice
+(§(a) above), and the two implementations that print what they generate both name future-stage
+binders with a **counter**, so the text depends on how many names the generator had already allocated
+— BER prints `x_4`, `t_7`, `sum_2`, `sum_3`; `ppx_stage` prints `x''1` [M, their own examples]. A
+byte-identity gate is therefore a constraint on the **gensym discipline** (deterministic,
+content-derived names), and no primary in this line imposes or even discusses one. That is a real
+delta for Osier, but it must be written as *an obligation Osier takes on*, never as a property staging
+systems have.
+
+#### (b) The minimal typing discipline for safe splices — and the corpus's answer to "no new type-system nodes"
+
+Four disciplines, in increasing distance from the typechecker.
+
+1. **Environment classifiers — a new node, and its authors' own argument against the datatype
+   encoding.** `('c, t) code` carries a classifier naming the origin environment; `run` needs a
+   generalizable one.
+   > "Classification is less restrictive than the previously proposed notions of closedness, and allows
+   > for both a more expressive typing of the "run" construct and for a unifying account of typed
+   > multi-stage programming." (abstract) [M]
+
+   > "The proposed approach to typing requires making cross-stage persistence (CSP) explicit in the
+   > language." (abstract) [M]
+
+   > "Code is open if fully evaluated runtime value of this type can contain free variables. Code is
+   > closed otherwise." (§1) [M]
+
+   The sentence Osier's *"`Code a` as a parameterized ADT"* proposal has to answer is in the same
+   paper's §1.3, and it is an argument **against** the ADT encoding:
+   > "For example, representing future stage computations by strings or even datatypes does not provide
+   > the programmer with any help in avoiding the inadvertent construction of syntactically incorrect
+   > or ill-typed programs. … More importantly, it does not provide any immediate support for avoiding
+   > inadvertent variable capture problems, unless we also have access to FreshML types [55, 43], which
+   > have not yet been studied in the dependent type setting." [M]
+
+2. **Classifiers were retired — the strongest negative datum in this line.**
+   > "The current BER MetaOCaml is a complete re-implementation of the original MetaOCaml by Taha,
+   > Calcagno and collaborators. Besides the new organization, new algorithms, new code, BER MetaOCaml
+   > adds a scope extrusion check superseding environment classifiers." [M]
+
+   and the reason, in Kiselyov's own account of the change:
+   > "Previous versions of MetaOCaml used type system, so-called environment classifiers, to prevent
+   > some, rarely occurring, attempts to run open code. Alas, the other attempts went undetected and
+   > ill-scoped code was generated. Not any more." [M — MetaOCaml page, BER notes]
+
+   > "absence of environment classifiers: The scope extrusion check has made it possible to retire
+   > environment classifiers while still preserving the static guarantee: if the generator finishes
+   > successfully, the generated code is well-typed and well-scoped." [M — ibid.]
+
+   So the classifier discipline is *not* a live answer: it was a type-level approximation to a
+   property that the 2014 implementation decided to check **dynamically**. [I]
+
+3. **`ppx_stage` — the ADT with the host typechecker, and no compiler change.** This is the exact
+   shape the brief asks about, and its mechanism is the **pair**:
+   > "First, all `[%code ...]` and `[%e ...]` blocks are statically typed: a value of type `'a code` is
+   > the source code of a program producing `'a`, and if the original program passes the OCaml
+   > typechecker, then it cannot generate ill-typed code. Instead of modifying the typechecker, this is
+   > accomplished by translating each `[%code ...]` block into a pair of expressions: the first is the
+   > body (the `...`), unmodified except for `[%e ...]` escapes, and the second is code that produces a
+   > syntax tree for the body given syntax trees for the escapes. This translation is untyped, but by
+   > ensuring both half of the pair represent the same code, we know that if the first passes the OCaml
+   > typechecker then the second generates type-correct code." (sic "both half") [M]
+
+   > "`ppx_stage` doesn't need a special compiler switch - it's compatible with any recent version of
+   > OCaml." [M]
+
+   Note precisely *how* the POPL'03 objection is answered: not by making the ADT typed, but by
+   keeping a **second, ordinary-OCaml half** of every quotation so that the host typechecker still
+   sees a real expression. The ADT alone is still, by Taha & Nielsen's argument, unhelpful. [I]
+
+4. **Scala 3 and typed TH — a parameterized code type plus a *level* rule, no new node.** Scala's
+   `Expr[T]`, TH's `Code Q a`; the discipline is arithmetic on the surrounding quotes/splices:
+   > "We define the staging level of some code as the number of quotes minus the number of splices
+   > surrounding said code. Local variables must be defined and used in the same staging level." [M]
+
+   > "A top-level typed expression splice can occur in place of an expression; the spliced expression
+   > must have type Code Q a" [M — GHC user's guide]
+
+   Scala 3 states the two rules as a summary, and adds an erasure-driven obligation that no other
+   system in this line has:
+   > "Local variables can be used only at the same staging level as their definition" / "Global
+   > variables can be used at any staging level" [M]
+
+   > "As Scala uses type erasure, generic types will be erased at run-time and hence in any following
+   > stage. To ensure any quoted expression that refers to a generic type T does not lose the
+   > information it needs, we require a given Type[T] in scope." [M]
+
+**CSP rules, side by side [M].** The corpus agrees on the *shape* of the CSP rule and disagrees on
+its generosity:
+
+| System | Globals | Locals |
+|---|---|---|
+| MetaML | usable at any future stage (the CSP rule) | usable at any future stage — "the programmer can use a variable bound in any stage in an expression executed in any future stage" [M] |
+| MetaOCaml (2026) | "Globally-bound CSPs are hence named references into the libraries available at the present stage and assumed available at a future stage: the 'common knowledge' so to speak" [M] | "have to be incorporated into the generated code – 'by value', so to speak", via `lift_t` [M] |
+| Template Haskell | "An imported identifier can be used at an earlier level (i.e. in a splice)" — gated by `ImplicitStagePersistence` [M] | via `Lift` serialisation, inserted automatically on a level error [M] |
+| Scala 3 | "Global variables can be used at any staging level" [M] | **refused**: "we cannot support cross-stage persistence of local variables" [M] |
+| `ppx_stage` | n/a (no stage-crossing globals; a staged module must be exported) | **explicit lifting only**: "`ppx_stage` does not automatically let `'a` be turned into `'a code`" [M] |
+
+#### (c) The three traps — let-insertion, fresh names, CSP of closures
+
+- **Let-insertion: why it exists.** Sharing, and not duplicating code:
+  > "let-insertion (particularly, `genlet`) is useful for effecting sharing and avoiding code
+  > duplication. The importance of let-insertion has been recognized early on in partial evaluation
+  > [27, Section 5.5.4]." [M]
+
+  **What it costs** — the binding floats, so its scope is not the generator's scope:
+  > "Since .⟨ref 0⟩. has no free variables, its binding to `sum_2` happens at the very top, outside the
+  > function. All invocations of the function share (and accumulate to) the same sum, which is probably
+  > not intended." [M]
+
+  hence an explicit delimitation (`with_locus`) whose guarantee is one-sided — it bounds the float
+  *upward* only: "with_locus specifies the upper bound for a let-insertion: genlet with that locus
+  shall not float above the corresponding with_locus point" [M]. And in BER's own words the operation
+  is dangerous: "The operation `genlet` is powerful but dangerous" [M].
+
+- **Fresh names / hygiene.** Two mechanisms, and one of them is a *dynamic* check because a static
+  one was not enough. BER:
+  > "Definition At any point during the evaluation, an occurrence of open-code value with a free
+  > variable whose name is not dynamically bound is called scope extrusion." [M]
+
+  with the implementation note that "Each code value carries the list (heap actually, for ease of
+  merging) of its free variables. Every code-generating combinator verifies that every free variable of
+  the argument code value is currently dynamically bound." [M] — a *runtime* cost, linear in the
+  number of free variables [M]. Scala 3 takes the other route, hygiene by representation:
+  > "All identifier names are interpreted as symbolic references to the corresponding variable in the
+  > context of the quote. Therefore, while evaluating the quote, it is not possible to accidentally
+  > rebind a reference to a new variable with the same textual name." [M]
+
+  `ppx_stage` renames when it must, and says so: "under certain circumstances, `ppx_stage` may need to
+  rename variables to prevent undesired shadowing", giving `fun x  -> let x''1 = x  in fun x  -> x''1`
+  for the classic `const`-capture example [M]. Template Haskell's answer is the plain gensym, with the
+  paper's own admission that "we need some way to generate fresh names" [M].
+
+- **CSP of closures.** This is where the 2026 primary is sharpest, and its answer is a *split*, not a
+  rule:
+  > "For example, if by code we mean source code, then how exactly one converts an opaque closure to
+  > the source code that evaluates to the same (intentionally equal or only extensional equal?)
+  > closure." [M]
+
+  and for reference cells / channels: "It would be bizarre if running `mutcode` tried to resurrect the
+  generator process." [M]. The resolution is online vs offline code generation — a value may be lifted
+  only when the generated code runs in the generator's world [M]. GHC's version of the same
+  assumption is stated as a cost:
+  > "The cross-stage persistence rules admitted by a language arise from assumptions made about the
+  > stage structure. For GHC, with ImplicitStagePersistence, it must be assumed that a module will be
+  > available at all stages. This is a strong requirement." [M]
+
+  Scala 3 buys portability by giving up local CSP outright, and says which way it paid:
+  > "In the context of macros and cross-platform portability, that is, macros compiled on one machine
+  > but potentially executed on another, we cannot support cross-stage persistence of local variables.
+  > Therefore, local variables can only be accessed at precisely the same staging level in our
+  > system." [M]
+
+#### (d) Staging inside a self-hosted compiler, or staged bootstrapping — nothing found
+
+**[M negative, 2026-11-23.]** Queried: OpenAlex searches for "staged compilation self-hosted compiler
+bootstrapping" and "staged interpreter is a compiler"; the eleven primaries' own related-work and
+future-work sections. The only self-application statement in the corpus is the PE book's
+second-projection side condition ("requires that `mix` be written in its own input language, e.g.
+that S = L" [M]), which is about a *specializer*, not a compiler that stages itself. No primary
+describes a compiler that emits and then natively executes its own next stage under a determinism
+gate. §5 item 12 records what a retrieval would have to settle.
+
 ---
 
 ## 3. The verdict on the headline claim
@@ -614,6 +1196,38 @@ post, the two discuss.ocaml.org threads).
 | Castagna line (2016, 2025) | Subtyping/tallying; refinement declared "mostly orthogonal"; GADTs named as future work [M] |
 | Wand/Gaster/Ohori/Remy | Rows only; no GADTs, no branch-local anything; several predate GADTs entirely [M] |
 | HMF/HML; Garrigue & Rémy 1999 | Explicit polymorphism; HMF has no rows; G&R 1999 *protects* a row variable with a label-quantified polytype but has no equations [M] |
+| **Modular implicits** (White/Bour/Yallop, 2014) | Checked this pass: instances are modules, candidates are matched by **OCaml signature matching**, and the search space is lexical; no row is refined, no equation is introduced at any branch [M — full text read 2026-11-22] |
+| **1ML** (Rossberg ICFP'15) | Checked this pass: records *are* signatures, but 1ML has **no row polymorphism** — width subtyping plus a small/large universe — and the author names row polymorphism as future work; nothing is refined at a branch [M — §2 quote] |
+| **Staging line** (MetaML, MetaOCaml/BER, `ppx_stage`, TH, Racket, Scala 3, PE — §1 block, §2) | Checked this pass: **zero** row-polymorphism mentions in all eleven primaries, and its one encounter with GADT refinement is a **prohibition**, not a discipline — "GADTs, which are unsound in the presence of staging. Therefore, MetaOCaml rejects GADTs within code templates" (Kiselyov, SCP 250 (2026) 103397, fn. 26); BER lists GADTs among the questions "for the staging theory" [M]. Nothing is refined at a branch, and no staging paper has a row in its type grammar |
+
+**Staging-line grep measurement (2026-11-23, `handoff-lit-staging`) — the R×G discipline applied to
+a line that is not R/G at all.** Case-insensitive occurrence counts on the retrieved full text;
+`row` is counted as a **word** and then inspected, because a substring count would be inflated by
+"arrow".
+
+| Primary (text actually read) | `GADT` | refine / refinement | row-polymorphism / row variable / row type | "row" (word) |
+|---|---|---|---|---|
+| MetaML, PEPM'97 (`pepm97.ps` → text) | 0 | 0 | 0 | 3 — matrix row, matrix row, "In this row" |
+| Environment classifiers, POPL'03 (extended abstract) | 0 | 0 | 0 | 0 |
+| MetaOCaml implementation, GPCE'03 | 0 | 0 | 0 | 1 — "rows in the table" |
+| BER MetaOCaml, FLOPS'14 | 1 — "poses questions for the staging theory … and GADTs" | 0 | 0 | 0 |
+| MetaOCaml: ten years later, SCP 2026 | 5 — 4 as `GADTs` (fn. 26 prohibition + the future-work sentence), 1 inside the test filename `tgadt.ml` | 0 | 0 | 0 |
+| `ppx_stage` README | 0 | 0 | 0 | 0 |
+| Template Haskell, HW'02 | 0 | 0 | 0 | 0 |
+| Typed TH, GHC user's guide | 0 | 0 | 0 | 0 |
+| Racket / MzScheme phases, ICFP'02 | 0 | 0 | 0 | 0 |
+| Scala 3 staging, reference 3.10.1 | 0 | 0 | 0 | 0 |
+| PE / Futamura, Jones-Gomard-Sestoft 1993 (424pp) | 0 | 0 | 0 | 0 |
+
+**Reading the table.** Two zeros are load-bearing and one is a *hit* that matters more than a zero.
+(a) **Zero row-polymorphism mentions** across eleven primaries — one of them a 424-page book on
+program generation: the staging line has never had a row in its type grammar, so no work above can
+combine staging with branch-local row refinement. (b) **Zero refinement mentions**: nothing in this
+line has a branch-local equation mechanism to combine with anything. (c) The GADT hits are the
+opposite of an omission — MetaOCaml **rejects** GADTs inside code templates as unsound, and both BER
+and the 2026 paper name GADTs as an unsolved theory problem. So the honest sentence is not "staging
+has not considered GADTs" but **"the one system that met staging × GADT refinement legislated it
+away"** — which is the same shape as OCaml's response to rows × GADTs (§2), one level stronger.
 
 **The qualifier (already in §1.1, keep it):** the claim is about **published type systems with a
 designed discipline**. OCaml ships the raw combination as an idiom whose boundary is discovered
@@ -678,6 +1292,21 @@ walked through [I].
    door to framing our discipline **as a row theory of theirs** rather than a rival calculus.
    [I, grounded M]
 
+7. **The staging line is a third adjacent cell — and it is the one Osier would have to *enter*, not
+   merely cite.** Three consequences, each grounded in §2. (a) If Osier ever stages, the discipline it
+   must adopt is the one this line converged on — a **level rule** (quotes minus splices) plus a **CSP
+   rule** plus a **fresh-name discipline** — and *not* environment classifiers, which were retired
+   because they missed cases: "the other attempts went undetected and ill-scoped code was generated"
+   [M]. (b) Osier's `Code a`-as-ADT plan has a direct primary objection to answer — Taha & Nielsen's
+   "representing future stage computations by strings or even datatypes does not provide the programmer
+   with any help in avoiding the inadvertent construction of syntactically incorrect or ill-typed
+   programs" [M] — and the retrieved answer to it is `ppx_stage`'s **pair translation**, which keeps a
+   host-typed half beside the syntactic half so the host typechecker still checks the real expression
+   [M]. That, not the ADT alone, is the mechanism to copy. (c) The byte-identity gate is Osier's own
+   invention: no primary imposes or discusses textual determinism of emitted code, and the printed
+   outputs of BER and `ppx_stage` show why it is not free (counter-suffixed fresh names) [M/I]. State
+   it as an obligation taken on, never as a property staging systems have.
+
 ---
 
 ## 5. UNRETRIEVED list
@@ -725,6 +1354,58 @@ Per item: what it is, what was tried, and what it would settle.
    Koka. What it would settle: whether Frank's effect rows interact with any equation mechanism
    (they don't, per the CORELINKS lineage's design; risk low). Not worth a retrieval pass unless
    the paper makes a claim about Frank specifically.
+7. **A primary statement that a naive polymorphic get/set record *cannot* compose** — **NOT FOUND**
+   (2026-11-22). Tried and read: van Laarhoven's post *and its full comment thread*, Kmett's
+   `Control.Lens.Type` haddock, Pickering/Gibbons/Wu §1 and §5. The strongest retrieved statement is
+   the hedged "concrete representations of optics do not support composition **well**", and the same
+   paper shows concrete lenses *are* cartesian profunctors (i.e. they compose). What it would settle:
+   whether the paper may write "records do not compose" (**it may not, on this evidence**) or must
+   write "records compose monomorphically, and do not compose across optic varieties" — only the
+   second is supported. §2 carries the corrected reading; the paper should adopt it verbatim in
+   preference to the stronger claim.
+8. **An authoritative status document for OCaml modular implicits** — **NOT FOUND** (2026-11-22).
+   Tried: the paper's §6 (2014 prototype on 4.02.0); `github.com/ocamllabs/implicits` → HTTP 404;
+   `opam.ocaml.org/packages/implicits/` → HTTP 404; `github.com/ocaml/RFCs` issue search `implicit`
+   → 17 results, none about implicits [M — curl-measured this pass]. What it would settle: a dated
+   first-party sentence that the proposal never landed. What stands in for it: the 2026
+   omnidirectional paper's "a long-anticipated feature within the OCaml community" [M]. For a dated
+   status claim, ask an OCaml maintainer or cite the 2026 paper — never infer a date.
+9. **1ML, JFP 28 (2018) revised version** — not read; the ICFP'15 paper and its extended version were
+   (both full text, 2026-11-22). What it would settle: whether the revision adds rows or softens the
+   §5.2 future-work sentence the survey now quotes. Risk low — the sentence appears in both versions
+   read here. Retrieve only if the paper cites 1ML's JFP version rather than ICFP'15.
+10. **1ML Technical Appendix** (the pure-sealing / applicative-functor details the paper defers to,
+   its reference [23]) — not retrieved. What it would settle: nothing about rows or optics; only
+   whether the "sealing = existential introduction" reading survives the applicative extension.
+   Risk low. Do not cite it without reading it.
+11. **Taha & Nielsen, *Environment classifiers* (POPL'03) — the FULL paper, not the extended abstract.**
+   Retrieved 2026-11-23 is the 6-page **extended abstract** (title page says so), which is what the
+   Wayback snapshot of `cs.rice.edu/~taha/publications/conference/popl03.pdf` holds; Rice returns 403
+   to this container on every path (measured), so the ACM DL version could not be reached. What it
+   would settle: the full classifier **typing rules** and the HM integration the abstract promises
+   ("As a first step toward introducing classifiers to the Hindley-Milner setting, we propose an
+   approach to integrating the two, and prove type preservation in this setting" [M, abstract]). Not
+   needed for the survey's claims — the retirement of classifiers is documented by BER, which is a
+   later primary — but needed before quoting a *rule* rather than a *motivation*.
+12. **Staging inside a self-hosted compiler / staged bootstrapping — NOT FOUND (2026-11-23).** Tried:
+   OpenAlex searches for "staged compilation self-hosted compiler bootstrapping" and "staged
+   interpreter is a compiler"; the eleven primaries' related-work and future-work sections. What it
+   would settle: whether a compiler that emits and natively executes its own next stage exists as
+   prior art — i.e. whether Osier's "stage 1 = the compiler running itself, natively, at build time"
+   is a delta or an instance. **Do not claim novelty in that cell on this evidence**; the honest
+   statement is "no work above does it". The nearest retrieved datum is the PE book's second-projection
+   side condition ("requires that `mix` be written in its own input language, e.g. that S = L" [M]).
+13. **Any primary imposing textual determinism / byte-identity on emitted staged code — NOT FOUND
+   (2026-11-23).** Tried: grep for `determinis|reproducib|byte-identical|bit-identical` across all
+   eleven primaries — the hits are the MetaOCaml semantics' *deliberate* non-deterministic gensym
+   ("Our semantics of gensym picks a name non-deterministically … It is nevertheless sufficient to prove
+   the correctness result presented here" [M, GPCE'03 §3]) and the PE book's "deterministic languages"
+   / "deterministic finite automaton" (unrelated). The only determinism *requirement* in the corpus is
+   Racket's **semantic** interleaving-invariance ("code should execute the same if it is compiled all
+   in advance …" [M]), and the only textual evidence is counter-suffixed fresh names in BER's and
+   `ppx_stage`'s own printed output [M]. What it would settle: whether Osier's byte-identity gate is a
+   strengthening of a known obligation or a new one. On this evidence it is **new**, so it must be
+   stated as an obligation Osier takes on.
 
 ---
 
@@ -769,3 +1450,85 @@ unqualified "no prior work says which row operations are safe", and the unqualif
   present "generic / type-level structural dispatch over rows" as a consequence of the
   refinement discipline; `All` + `ind` already provide generic operations across any row, so
   that capability is prior art [M].
+
+**Additions 2026-11-22 (`handoff-lit-implicits-optics`) — the two adjacent lines:**
+
+- **"Modular implicits need no uniqueness / have no coherence obligation."** False as stated. The
+  system requires the module returned by **resolution** to be *unique* — "modular implicits require
+  the module returned by resolution to be unique" [M] — and gives up only **canonicity** (one instance
+  per type *globally*): "canonicity cannot be preserved by our system due to OCaml's support for
+  modular abstraction" [M]. The accurate contrast with Haskell is canonicity, never uniqueness. A
+  related ban: do not present the use-site ambiguity rejection as a *choice* made for convenience —
+  the authors derive it from coherence and admit it is incomplete ("can report ambiguity errors in
+  cases which are not actually ambiguous") [M].
+- **"1ML is a row-typed module system" / "1ML closes the row to seal".** No. 1ML's modules are
+  **dependent records matched by width subtyping**, with abstract types as existentials and
+  predicativity from a small/large **universe** distinction; it has **no row polymorphism at all**, and
+  its author names row polymorphism as *future work* ("The real solution of course would be to
+  incorporate not just row inference but row polymorphism [21] … We leave investigating such an
+  extension for future work") [M]. Consequence: any Osier claim of the form "modules as row-typed
+  records, sealing as row closing" is a **delta against** 1ML — an extension the author did not make
+  and flagged as open — and must be worded as such, never as an instance of 1ML's design. Note also
+  the author's own warning that `include` "would still represent a challenge" for that extension [M].
+- **"Rows × optics" is an empty cell / "no one has combined rows with optics".** **NOT ESTABLISHED.**
+  This pass surveyed optics *typing* (van Laarhoven, Kmett, profunctor optics) and did not query the
+  record-optics or rows-with-optics literature at all (§5 item 7 is the nearest measurement). No claim
+  of ours may enter that cell until a retrieval pass has searched it. [I, on a measured gap]
+- **"Osier's monomorphic get/set lenses are novel."** No. Monomorphic `view`/`update` is the
+  **original** lens presentation ("`view :: S → A` … `update :: A × S → S`" [M]), and van Laarhoven
+  himself proposes the pair form `newtype Ref a b = Ref (a -> (b, a -> b))` as the practical choice
+  over the functor encoding [M, author comment]. Our today-tier is **prior art working** — claim the
+  discipline and the measured use (`/tmp/lens-simple.elm`), never the encoding.
+- **"Polymorphic lenses are what make composition possible."** Careful: a monomorphic `{view, update}`
+  record composes by ordinary function composition, and concrete lenses are themselves cartesian
+  profunctors [M]. What the rank-2 + HKT + class trio buys is **type-changing update**, **reuse of one
+  definition at several instantiations**, and **composition across optic varieties** (lens × prism)
+  [I, on M]. Do not write "records do not compose" — write the narrower claim (§2's correction, §5
+  item 7).
+- **"Implicits × rows is ours."** Occupied from both sides: modular implicits make instances *modules*
+  with type-directed search [M], and rows + type classes is Toohey POPL'26 (the bullet above). The only
+  claimable cell remains **instance resolution under branch-local row refinement** — the *same* delta
+  §4 item 6 already names, not a new one. [I]
+
+**Additions 2026-11-23 (`handoff-lit-staging`) — the staging line:**
+
+- **"Typed staging needs a new type-system node (classifiers)."** No. Two of the four retrieved
+  disciplines add nothing to the typechecker: `ppx_stage`'s `'a code` is an ordinary OCaml type and
+  "Instead of modifying the typechecker, this is accomplished by translating each `[%code ...]` block
+  into a pair of expressions" [M]; typed TH's `Code Q a` is a data type plus a **level** rule (quotes
+  minus splices) [M]. Classifiers were a node and were **retired** [M]. Corollary for Osier: if
+  `Code a` is presented as the minimal discipline, the missing half must be named — the **pair
+  translation**, a host-typed half beside the syntactic half — because without it Taha & Nielsen's
+  objection stands [M/I].
+- **"Environment classifiers are the way to make `run` safe."** Superseded, and by their own line:
+  "BER MetaOCaml adds a scope extrusion check superseding environment classifiers" [M]; classifiers
+  "prevent some, rarely occurring, attempts to run open code. Alas, the other attempts went undetected
+  and ill-scoped code was generated" [M]. Cite classifiers as history and motivation, never as the
+  current discipline.
+- **"`Code a` as an ADT gives type-safe splices."** False on its own. Taha & Nielsen, §1.3:
+  "representing future stage computations by strings or even datatypes does not provide the programmer
+  with any help in avoiding the inadvertent construction of syntactically incorrect or ill-typed
+  programs … More importantly, it does not provide any immediate support for avoiding inadvertent
+  variable capture problems" [M]. What buys the safety is the **elaboration**, not the type
+  constructor.
+- **"Staging and GADTs are simply unrelated."** No — they are a **known-unsound** pair: "GADTs, which
+  are unsound in the presence of staging. Therefore, MetaOCaml rejects GADTs within code templates"
+  [M, Kiselyov SCP 250 (2026) 103397, fn. 26], and both BER and the 2026 paper list GADTs as an open
+  theory problem [M]. Consequence: a staging × refinement claim must answer an **unsoundness** result,
+  not a silence. Never write "no one has combined staging with GADTs" — one system did, and legislated
+  it away.
+- **"Staged code emission is deterministic, so a byte-identity gate is just hygiene."** No primary
+  supports it. The MetaOCaml semantics picks fresh names non-deterministically *on purpose* and proves
+  correctness for any choice [M, GPCE'03 §3]; printed output in BER and `ppx_stage` carries counter
+  suffixes (`x_4`, `t_7`, `x''1`) [M]. A byte-identity gate is an **added** obligation on the gensym
+  discipline; say so (§2(a), §5 item 13). Related ban: do not describe Osier's stage-1 as partial
+  evaluation — PE's correctness statement is an equation on **meanings** ("These equations state
+  nothing about the quality of the target program" [M]), which is a weaker obligation than the one
+  Osier's gates impose.
+- **"MetaML and MetaOCaml are the same system" / attribution of `ppx_stage`.** MetaML is a calculus
+  (Taha & Sheard, PEPM'97); MetaOCaml is its OCaml implementation lineage (GPCE'03 → BER FLOPS'14 →
+  SCP 2026), which **retired** the classifier-era typing discipline and runs code by compile-and-link
+  at run time. Separately: the artifact this pass's brief called "Stefanesco's `ppx_stage`" is
+  **Stephen Dolan's** repository — `github.com/stedolan`, repo created 2017-11-05, README read
+  2026-11-23 — and no retrieved source contains the string "Stefanesco". Attribute it to Stephen Dolan
+  or to the repository URL, nothing else.

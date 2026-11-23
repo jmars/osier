@@ -5,7 +5,14 @@ package rowgadt
 
 /-- The λρG row-algebra library: RowGadt (H1 + H2), RowGadtEscape (the two
 escape obligations, imports RowGadt) and Update (the update theorem, imports
-RowGadt). -/
+RowGadt). Typing/TypingStore are the constraint-based typing skeleton and its
+store discipline; Preserve is the preservation arm; Staging is `Code τ` +
+quote/splice and the escape discipline (imports Typing + TypingStore); Residual
+is the target-typing arm — the residual translation and residual soundness
+(imports Staging); CodeExpr is the target CODE DATATYPE — `CodeExpr : Ty → Type`,
+the total residual and its soundness (imports Residual); Emit is the EMITTED TEXT —
+`emit`, the composed text of a residual and its determinism (imports CodeExpr). -/
 @[default_target]
 lean_lib RowGadtLib where
-  roots := #[`RowGadt, `RowGadtEscape, `Update, `Typing, `TypingStore, `Preserve]
+  roots := #[`RowGadt, `RowGadtEscape, `Update, `Typing, `TypingStore, `Preserve, `Staging,
+    `Residual, `CodeExpr, `Emit]

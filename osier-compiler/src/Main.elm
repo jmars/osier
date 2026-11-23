@@ -38,6 +38,7 @@ port module Main exposing (main)
 import Dict
 import Json.Decode as JD
 import Json.Encode as JE
+import Mid.Interp as Interp
 import Mid.Qbe.Lower as QbeLower
 import Mid.Qbe.Print as QbePrint
 import Mid.Qbe.Types as QbeTypes
@@ -73,6 +74,9 @@ type alias Flags =
     , qbeLeafFree : Bool
     , qbeWordVal : Bool
     , qbeWordArmProbe : String
+    , interpretEntry : String
+    , interpretMode : String
+    , interpretArgsJson : String
     }
 
 
@@ -96,6 +100,51 @@ init flags =
 
 compileAll : Flags -> String
 compileAll flags =
+    if flags.interpretEntry /= "" then
+        -- THE `--interpret` LANE (handoff-mid-interp): the SAME front end, one
+        -- interpreter instead of the emitter.  The runtime is loaded for the
+        -- WORD arm unconditionally — the interpreter's value representation IS
+        -- the word arm (Mid.Interp's header), and it is the native lane's
+        -- default arm, so both lanes run the same `runtime.mid` regions.
+        case MidRt.loadArm True flags.runtimeMidJson of
+            Err msg ->
+                encodeStrings [ "err " ++ msg ]
+
+            Ok rt ->
+                case JD.decodeString (JD.list JD.string) flags.interpretArgsJson of
+                    Err _ ->
+                        encodeStrings [ "err internal: bad interpretArgsJson" ]
+
+                    Ok args ->
+                        let
+                            opts =
+                                { corpusSources =
+                                    Result.withDefault [] (JD.decodeString (JD.list JD.string) flags.corpusSourcesJson)
+                                , groupSources =
+                                    Result.withDefault [] (JD.decodeString (JD.list (JD.list JD.string)) flags.groupsJson)
+                                        |> List.concat
+                                , groupMids =
+                                    Result.withDefault [] (JD.decodeString (JD.list (JD.list JD.string)) flags.midsJson)
+                                        |> List.concat
+                                , entry = flags.interpretEntry
+                                , args = args
+                                , mode = flags.interpretMode
+                                }
+                        in
+                        encodeStrings
+                            [ if flags.interpretMode == "dump" then
+                                Interp.dump rt opts
+
+                              else
+                                Interp.run rt opts
+                            ]
+
+    else
+        compileAllEmit flags
+
+
+compileAllEmit : Flags -> String
+compileAllEmit flags =
     -- M1: the runtime surface text is parsed ONCE per process, here — the
     -- hoist that keeps the corpus wall ~16 s-class (the O(n^2) re-parse wall
     -- returns if this becomes per-compileEntry-call).  A runtime.mid that does

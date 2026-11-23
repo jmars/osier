@@ -49,6 +49,7 @@ Runtime.argv () (the *argv* pseudo-global the driver installs — run.js
 argv[2:] shape: the binary path is NOT an element).
 -}
 
+import Mid.Interp as Interp
 import Mid.QbeModule as QbeModule
 import Mid.Rt as Rt
 
@@ -121,8 +122,48 @@ start () =
                 )
                 (Io.stat path)
 
+        Ok ("--interpret" :: rest) ->
+            -- THE `--interpret` LANE (handoff-native-interp): the node-free twin
+            -- of `node run.js --interpret <Entry.key> <src...> [-- args...]` —
+            -- the SAME front end, ONE INTERPRETER (Mid.Interp) instead of the
+            -- emitter, so no .ssa is written and qbe/cc never run.
+            case rest of
+                [] ->
+                    errLine "usage: elmc --interpret <entry> <src...> [-- args...]"
+
+                entry :: more ->
+                    runInterpretLane entry (interpretProgs more) (interpretArgs more)
+
         Ok _ ->
             errLine "usage: elmc --ssa <entry> <manifest>"
+
+
+-- run.js's split: everything before a bare `--` is a source path, everything
+-- after it is the PROGRAM's argv (run.js's `dashdash < 0 ? rest : ...`).
+interpretProgs : List String -> List String
+interpretProgs argv_ =
+    case argv_ of
+        "--" :: _ ->
+            []
+
+        p :: rest ->
+            p :: interpretProgs rest
+
+        [] ->
+            []
+
+
+interpretArgs : List String -> List String
+interpretArgs argv_ =
+    case argv_ of
+        "--" :: rest ->
+            rest
+
+        _ :: rest ->
+            interpretArgs rest
+
+        [] ->
+            []
 
 
 -- run.js accepts `--batch <manifest>`; keep the spelling working.
@@ -569,6 +610,116 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     , eqPtrFast = True
                     }
                 )
+
+
+-- ======================= the `--interpret` lane =======================
+-- `elmc --interpret <entry> <src...> [-- args...]` evaluates the program
+-- instead of emitting it: the front end is the SAME one `--ssa` drives, and
+-- the assembled `Mid.Ir` program is handed to Mid.Interp (see that module's
+-- header for the machine, the word arm and the collector-never-runs decision).
+--
+-- THE PAYLOAD IS THE INTERPRETER'S OWN, VERBATIM — `ok <code> <outhex>|<errhex>`
+-- or `err <msg>` — printed as this driver's model line.  That is exactly the
+-- string run.js parses out of the emit port (run.js's `runInterpret`), so the
+-- program's BYTES survive as a hex field instead of being re-encoded, and a
+-- caller byte-compares after the hex decode.  ONE DELIBERATE GAP: run.js also
+-- drives `--dump`/`--trace`, which are DIAGNOSTIC shapes (a machine dump, a
+-- step trace) and not the payload the fidelity rests on; this lane runs
+-- `mode = "run"` only.
+--
+-- The premise guards are the .ssa lane's, for the same measured reason: every
+-- read in this driver maps a failed open to "" (`Rt.hostLeafReadFile`'s M6
+-- arm), so an absent corpus / runtime.mid / source would compile EMPTY text
+-- and report SUCCESS.  A refusal by name is the only honest answer.
+
+
+runInterpretLane : String -> List String -> List String -> Runtime.Task x String
+runInterpretLane entryKey paths args =
+    let
+        job =
+            splitJob paths ""
+    in
+    Task.andThen
+        (\corpusStat ->
+            if corpusStat.isDir then
+                Task.andThen
+                    (\missing ->
+                        case missing of
+                            Just path ->
+                                errLine ("source not found: " ++ path)
+
+                            Nothing ->
+                                Task.andThen
+                                    (\rtStat ->
+                                        if rtStat.isFile then
+                                            interpretJob entryKey job args
+
+                                        else
+                                            errLine ("runtime.mid not found: " ++ rtMidPath)
+                                    )
+                                    (Io.stat rtMidPath)
+                    )
+                    (firstMissing (allSourcePaths [ job ]))
+
+            else
+                errLine ("corpus not found: " ++ corpusRoot)
+        )
+        (Io.stat corpusRoot)
+
+
+interpretJob : String -> Job -> List String -> Runtime.Task x String
+interpretJob entryKey job args =
+    readCorpus
+        |> Task.andThen
+            (\corpus ->
+                Task.andThen
+                    (\rtText ->
+                        -- THE ARM IS THE WORD ARM, the same `True` the .ssa lane
+                        -- passes to Rt.loadArm and the same arm the interpreter's
+                        -- value representation is (Mid.Interp's header).
+                        case Rt.loadArm True rtText of
+                            Err msg ->
+                                errLine ("runtime.mid: " ++ msg)
+
+                            Ok rt ->
+                                case rt.parsedSource of
+                                    Ok [] ->
+                                        errLine ("runtime.mid has no defuns: " ++ rtMidPath)
+
+                                    _ ->
+                                        -- The group's .mid imports resolve
+                                        -- exactly as the .ssa lane resolves
+                                        -- them (resolveJob), so both lanes see
+                                        -- the same runtime surface.
+                                        Task.andThen
+                                            (\elmTexts ->
+                                                Task.andThen
+                                                    (\midResult ->
+                                                        case midResult of
+                                                            Err msg ->
+                                                                errLine msg
+
+                                                            Ok midTexts ->
+                                                                Task.succeed
+                                                                    (Interp.run rt
+                                                                        { corpusSources = corpus
+                                                                        , groupSources = elmTexts
+                                                                        , groupMids = midTexts
+                                                                        , entry = entryKey
+                                                                        , args = args
+                                                                        , mode = "run"
+                                                                        }
+                                                                    )
+                                                    )
+                                                    (resolveJob job elmTexts)
+                                            )
+                                            (readAll job.sources)
+                    )
+                    (Io.readFile rtMidPath)
+            )
+
+
+
 
 
 -- ======================= M4: reader-side .mid import resolution =======================
