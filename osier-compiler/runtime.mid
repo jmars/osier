@@ -6962,9 +6962,31 @@ defun Rt.gcScavRoots(i : val) -> val {
   word glob = rawcall rt_glob_addr();
   word base = wload(glob, 4);
   word nRoots = wload(glob, 5);
+  // >>> QBE_VAL-ONLY
   if (mkbool(iW >= nRoots)) {
     return mknil;
   }
+  // <<< QBE_VAL-ONLY
+  // >>> QBE_WORDVAL-ONLY
+  // U-N1 "chain-walk", THE SCAVENGE HALF — the same walk as Rt.gcMarkRoots'
+  // (read the note there for why it lives in this defun rather than a new one,
+  // and why the registry phase is inside the `if`): glob word 1 is the frame
+  // chain, and each frame's {live@word 0, next@word 2, slots@+40} is scanned
+  // by exactly the walk its kind-2 registry entry already uses.
+  //
+  // BOTH WALKERS OR NEITHER: a frame scanned by the scavenge and not by the
+  // mark is promoted-then-swept (the slots are rewritten to the old copies and
+  // the copies are then swept — use-after-free under churn), and the reverse
+  // leaves the scavenge blind to the frame.  The two halves are one change.
+  //
+  // DOUBLE SCANNING IS IDEMPOTENT here for the FORWARDING reason: once the
+  // registry's kind-2 scan has promoted a young block, the slot holds the OLD
+  // copy's address, and Rt.gcScavPtr returns every pointer outside
+  // [youngStart, youngCursor) unchanged — old space is below youngStart — and
+  // a forwarded young pointer returns its copy out of word -1 instead of
+  // re-copying.  So the second scan of the same slot rewrites nothing.
+  if (mkbool(iW < nRoots)) {
+  // <<< QBE_WORDVAL-ONLY
   word kind = wload(base, iW * 3);
   word slot = wload(base, iW * 3 + 1);
   word np = wload(base, iW * 3 + 2);
@@ -6987,6 +7009,18 @@ defun Rt.gcScavRoots(i : val) -> val {
   }
   call Rt.die(rawstr("qbe-rt: midgc: unknown root kind in scavenge"));
   return mknil;
+  // >>> QBE_WORDVAL-ONLY
+  }
+  // THE CHAIN WALK — the scavenge half of the note above Rt.gcMarkRoots'
+  // chain loop (same offsets, same live count, same idempotence).
+  word f = wload(glob, 1);
+  while (f != 0) {
+    word next = wload(f, 2);
+    call Rt.gcScavValueArray(mknum(f + 40), mknum(wload(f, 0)));
+    f = next;
+  }
+  return mknil;
+  // <<< QBE_WORDVAL-ONLY
 }
 // Rt.gcScavValuesTab: the values table's SCAVENGE twin — exactly
 // Rt.gcMarkValuesTab's 48-byte bounded walk, relocating each live entry's
@@ -7120,9 +7154,42 @@ defun Rt.gcMarkRoots(i : val) -> val {
   word glob = rawcall rt_glob_addr();
   word base = wload(glob, 4);
   word nRoots = wload(glob, 5);
+  // >>> QBE_VAL-ONLY
   if (mkbool(iW >= nRoots)) {
     return mknil;
   }
+  // <<< QBE_VAL-ONLY
+  // >>> QBE_WORDVAL-ONLY
+  // U-N1 "chain-walk": THE FRAME CHAIN IS THE SECOND ROOT SOURCE (word arm
+  // only — the val arm keeps the registry as its ONLY root source, byte for
+  // byte, because it is the frozen differential oracle).
+  //
+  // WHY THE WALK LIVES INSIDE THIS DEFUN INSTEAD OF IN A NEW ONE: the seed
+  // walk (`Mid.Rt.rtDeps`, closed from `gcSeeds`/`youngGcSeeds`) is what
+  // decides which Rt defuns are EMITTED.  A defun with no row is not emitted,
+  // and its call site is an undefined symbol at LINK (MEASURED precedent:
+  // `Rt.kindHdr`), so a new walker would need an `rtDeps` row AND a seat in
+  // `RtGc.elm` AND the pinned key-set rows in TestMain.  The walk therefore
+  // rides the walker that already has all three, and the unit stays a
+  // runtime.mid-only change.
+  //
+  // WHY THE REGISTRY PHASE IS INSIDE AN `if`: this defun recurses once per
+  // registry entry, so a loop ABOVE the dispatch would re-walk the chain on
+  // every entry; it has to run ONCE, after the registry is exhausted.  And a
+  // `while` nested inside a branch emits its head label twice in this tree
+  // (gcDrain's NOTE, MEASURED by GC ARC unit 1b), so the loop has to sit at
+  // the defun's TOP LEVEL and the dispatch inside the branch.  The shape — an
+  // `if` whose then-branch always returns, then top-level work — is
+  // Rt.hostRfGrow's.
+  //
+  // WHAT IT READS IS TODAY'S FrameHdr (the slot table above): live@word 0,
+  // next@word 2 (BYTE 16 — NOT the 2-word native header U-N2 installs), slots
+  // at hdr + 40, one 8-byte word each, `live` = the count of COVERED slots
+  // (U-P3's bump, so a slot at or above it is not scanned).  U-N2 MUST RE-AIM
+  // THIS WALK (next@byte 8, slots@+16) in the commit that moves the header
+  // into the machine frame; these are the only correct numbers until then.
+  if (mkbool(iW < nRoots)) {
+  // <<< QBE_WORDVAL-ONLY
   word kind = wload(base, iW * 3);
   word slot = wload(base, iW * 3 + 1);
   word np = wload(base, iW * 3 + 2);
@@ -7154,6 +7221,29 @@ defun Rt.gcMarkRoots(i : val) -> val {
   }
   call Rt.die(rawstr("qbe-rt: midgc: unknown root kind"));
   return mknil;
+  // >>> QBE_WORDVAL-ONLY
+  }
+  // THE CHAIN WALK: glob word 1 is frame_top — frame-enter pushes it,
+  // frame-leave unlinks it, and until this unit nothing READ it.  `next` is
+  // taken BEFORE the scan because the scan writes the frame's SLOTS and never
+  // its header, and it cannot move a frame block (a frame is malloc'd, outside
+  // both heap halves): taking it first states that independence instead of
+  // assuming it.
+  //
+  // DOUBLE SCANNING IS IDEMPOTENT, and that is what lets the collector half
+  // land before U-N2's Lower half: every frame is STILL a kind-2 registry
+  // entry in this unit (frame-enter's `Rt.rootPushValueArray(base, hdr)`), so
+  // these slots are marked twice, and a second mark of a marked block is a
+  // no-op — Rt.gcMarkPtr tests the header's mark bit and returns when it is
+  // set.
+  word f = wload(glob, 1);
+  while (f != 0) {
+    word next = wload(f, 2);
+    call Rt.gcScanValueArray(mknum(f + 40), mknum(wload(f, 0)));
+    f = next;
+  }
+  return mknil;
+  // <<< QBE_WORDVAL-ONLY
 }
 // Rt.gcMarkValuesTab: THE VALUES-TABLE ROOT WALK (ZIGHOST Z1's found hole).
 // The values table (globals word 3) holds `*argv*` — a Mid-heap cons chain
