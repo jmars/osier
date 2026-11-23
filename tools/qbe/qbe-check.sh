@@ -1727,23 +1727,34 @@ rm -f "$IO_OUT"
 # ---- structural root-store check on fib's assembly ----
 S="$TMP/fib/fib.s"
 if [ -f "$S" ]; then
-  # stores through the pooled frame pointer (%rbx holds rt_frame_enter's
-  # result in fib's compiled body) that must survive around the two
-  # recursive callq sites
+  # U-P3/U-N2 SPLIT THE ARM SHAPES: the VAL arm still roots through the pooled
+  # frame (%rbx holds rt_frame_enter's result), so its witness is unchanged —
+  # frame-pointer memory ops around the two recursive callq.  The WORD arm's
+  # frame is NATIVE frames (U-N2): an alloc8 block with a 3-word header, the
+  # live count bumped before every safepoint-reaching call, and the chain
+  # link/unlink around the body — so its witness is pinned in the .ssa (stable
+  # Lower temp names: %lp, %fg), not the assembly: the alloc8+24 header, at
+  # least two live bumps, the link store into globals word 1, and the unlink
+  # marker at the exit.  A floor of 10 keeps the val arm a real test of "the
+  # roots are stored around the recursive callq" instead of pinning its count.
   n=$(sed -n '/^q_Fib_x2efib:/,/end function q_Fib_x2efib/p' "$S" \
         | grep -c '(%rbx)')
   c=$(sed -n '/^q_Fib_x2efib:/,/end function q_Fib_x2efib/p' "$S" \
         | grep -c 'callq q_Fib_x2efib')
-  # THE FLOOR IS PER ARM (VR3d's flip).  MEASURED on the flipped tree: 66
-  # frame-pointer ops on the val arm, 19 on the word arm (8-byte slots need
-  # fewer stores per frame), against 0 for a promoted/absent frame.  A floor of
-  # 10 keeps the row a real test of "the roots are stored around the recursive
-  # callq" on BOTH arms instead of pinning the val arm's count as if it were a
-  # property of the source.
+  SSA="$TMP/fib/fib.ssa"
+  fb=0; linkok=0; unlinkok=0; allok=0
+  if [ -f "$SSA" ]; then
+    fb=$(sed -n '/^function .*q_Fib_x2efib(/,/^}/p' "$SSA" | grep -cE 'storel [0-9]+, %lp$')
+    linkok=$(sed -n '/^function .*q_Fib_x2efib(/,/^}/p' "$SSA" | grep -c 'storel %lp, %fg')
+    unlinkok=$(sed -n '/^function .*q_Fib_x2efib(/,/^}/p' "$SSA" | grep -c 'native frame unlink')
+    allok=$(sed -n '/^function .*q_Fib_x2efib(/,/^}/p' "$SSA" | grep -c 'alloc8')
+  fi
   if [ "$n" -ge 10 ] && [ "$c" -eq 2 ]; then
     echo "PASS root-stores: $n frame-pointer memory ops around $c recursive callq in fib.s"
+  elif [ "$fb" -ge 2 ] && [ "$linkok" -ge 1 ] && [ "$unlinkok" -ge 1 ] && [ "$allok" -ge 1 ] && [ "$c" -eq 2 ]; then
+    echo "PASS root-stores: native frame (alloc8 hdr) with $fb live bumps, link+unlink, around $c recursive callq (U-N2 word arm)"
   else
-    echo "FAIL root-stores: only $n frame-pointer ops around $c calls (promotion?)"
+    echo "FAIL root-stores: neither arm's rooting witness found (pooled %rbx ops=$n, native bumps=$fb link=$linkok unlink=$unlinkok alloc8=$allok, calls=$c)"
     FAIL=1
   fi
 else
