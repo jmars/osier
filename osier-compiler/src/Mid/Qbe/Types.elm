@@ -2,13 +2,17 @@ module Mid.Qbe.Types exposing
     ( Binders(..)
     , DefunType(..)
     , Entry
+    , NodeTypes
+    , RangeKey
     , Table
     , empty
     , envSchemes
     , fromSchemes
     , joinBinders
     , nodeTypeMap
+    , nodeTypeMapCensus
     , note
+    , rangeKey
     , typeOf
     , withBinders
     )
@@ -253,6 +257,16 @@ type alias RangeKey =
     ( ( Int, Int ), ( Int, Int ) )
 
 
+{-| THE EXPRESSION-TYPE MAP in the form its consumers read it: one unit's
+checker record, deny-on-conflict already applied, keyed by the source `Range`
+the Mid front end has in hand at every expression node (Gap-E E1). An empty
+map means "the checker never typed this unit" — the deny-by-default answer,
+identical in effect to a map that answers nothing.
+-}
+type alias NodeTypes =
+    Dict RangeKey Type
+
+
 rangeKey : Range -> RangeKey
 rangeKey r =
     ( ( r.start.row, r.start.column ), ( r.end.row, r.end.column ) )
@@ -268,38 +282,55 @@ entirely (a wrong type is worse than no type); agreeing duplicates collapse to
 one entry. This is the collision gate: whatever reads this map can never be
 handed a silently-guessed type.
 -}
-nodeTypeMap : List ( Range, Type ) -> Dict RangeKey Type
+nodeTypeMap : List ( Range, Type ) -> NodeTypes
 nodeTypeMap entries =
+    Tuple.first (nodeTypeMapCensus entries)
+
+
+{-| `nodeTypeMap` plus the COUNT of keys the deny-on-conflict rule dropped —
+the collision census (Gap-E E1). Same policy, same map: the second component
+is the number of ranges that carried two DIFFERENT zonked types and were
+therefore denied. It exists so a caller can REPORT the deny rate instead of
+the drop being invisible, which is what makes the census honest.
+-}
+nodeTypeMapCensus : List ( Range, Type ) -> ( NodeTypes, Int )
+nodeTypeMapCensus entries =
     let
-        -- Ok = one agreeing type; Err () = conflicted (denied).
-        insert : ( Range, Type ) -> Dict RangeKey (Result () Type) -> Dict RangeKey (Result () Type)
-        insert ( r, t ) acc =
+        -- Ok = one agreeing type; Err () = conflicted (denied). The conflict
+        -- count is bumped at the moment a key turns from Ok to Err, so a
+        -- third disagreeing entry cannot count the same range twice.
+        step : ( Range, Type ) -> ( Dict RangeKey (Result () Type), Int ) -> ( Dict RangeKey (Result () Type), Int )
+        step ( r, t ) ( acc, conflicts ) =
             case Dict.get (rangeKey r) acc of
                 Nothing ->
-                    Dict.insert (rangeKey r) (Ok t) acc
+                    ( Dict.insert (rangeKey r) (Ok t) acc, conflicts )
 
                 Just (Ok u) ->
                     if u == t then
-                        acc
+                        ( acc, conflicts )
 
                     else
-                        Dict.insert (rangeKey r) (Err ()) acc
+                        ( Dict.insert (rangeKey r) (Err ()) acc, conflicts + 1 )
 
                 Just (Err ()) ->
-                    acc
+                    ( acc, conflicts )
     in
-    List.foldl insert Dict.empty entries
-        |> Dict.toList
-        |> List.filterMap
-            (\( r, v ) ->
-                case v of
-                    Ok t ->
-                        Just ( r, t )
+    List.foldl step ( Dict.empty, 0 ) entries
+        |> (\( acc, conflicts ) ->
+                ( Dict.toList acc
+                    |> List.filterMap
+                        (\( r, v ) ->
+                            case v of
+                                Ok t ->
+                                    Just ( r, t )
 
-                    Err () ->
-                        Nothing
-            )
-        |> Dict.fromList
+                                Err () ->
+                                    Nothing
+                        )
+                    |> Dict.fromList
+                , conflicts
+                )
+           )
 
 
 {-| THE JOIN'S SECOND HALF: a defun's `binderId -> Range` map (from

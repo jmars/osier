@@ -24,6 +24,7 @@ import Mid.Audit as Audit
 import IntegerLiteral exposing (IntegerLiteral(..))
 import ParserFast
 import Mid.Ir exposing (Alt, AltKind(..), Binder, Defun, Exp(..), FfiWidth(..), LetBinder(..), Lit(..), Match(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), Step(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
+import Mid.FromAst as FromAst
 import Mid.Module as MidModule
 import Mid.Qbe.Il as Il
 import Mid.Qbe.Liveness as Liveness
@@ -13485,6 +13486,144 @@ checks rt rawMidText =
         ++ u5ErrorRows
         ++ u15BannerRows
         ++ u6ParseRows
+        ++ gapEJoinRows
+
+
+{-| GAP-E E1's rows: the FromAst-embed JOIN's RECORDING, proved LIVE.
+These read the join's own output — the per-defun `Range -> Type` sites and the
+census counters one run recorded — for a fixture whose expected answers are
+known from the SOURCE, not from this compiler: `f : Float -> Float; g = f 3`
+puts an INTEGER token at a Float site (the `f 3` fact, Infer.elm:782-784's
+flex-number zonk), and `h : Int -> Int; k = h 3` is its negative control (an
+Int-typed token must stay Int, which is what stops E2's flip from firing
+there). Break the join — drop `withNodeTypes`, or stop recording in
+`recordSite` — and every row here goes RED; nothing in the emitted `.ssa` can
+see the difference, which is exactly why these rows exist.
+-}
+gapEJoinRows : List String
+gapEJoinRows =
+    let
+        src =
+            "module T exposing (f, g, h, k)\n\nf : Float -> Float\nf x =\n    x\n\ng : Float\ng =\n    f 3\n\nh : Int -> Int\nh x =\n    x\n\nk : Int\nk =\n    h 3\n"
+
+        floatT =
+            Rep.TCon "Float" []
+
+        intT =
+            Rep.TCon "Int" []
+
+        broken =
+            " (the fixture did not parse/infer/compile)"
+
+        sitesOf key recorded =
+            Maybe.map .sites (Dict.get key recorded) |> Maybe.withDefault []
+
+        censusOf key recorded =
+            Maybe.map .census (Dict.get key recorded) |> Maybe.withDefault FromAst.emptyCensus
+
+        typeAt r sites =
+            List.filterMap (\( r2, t ) -> if r2 == r then Just t else Nothing) sites |> List.head
+
+        run =
+            case ( MidModule.parseAll [ src ], inferSrc src, Elm.Parser.parseToFile src ) of
+                ( Ok files, Ok checked, Ok file ) ->
+                    case ( MidModule.collectAll files, intTokenRange "g" file, intTokenRange "k" file ) of
+                        ( Ok (unit :: _), Just gRange, Just kRange ) ->
+                            case MidModule.compileUnitJoin Dict.empty Dict.empty (QbeTypes.nodeTypeMap checked.nodeTypes) unit of
+                                Ok ( _, recorded ) ->
+                                    Just ( recorded, gRange, kRange )
+
+                                Err _ ->
+                                    Nothing
+
+                        _ ->
+                            Nothing
+
+                _ ->
+                    Nothing
+    in
+    case run of
+        Nothing ->
+            [ check ("Gap-E E1 join-record: the fixture compiles through compileUnitJoin" ++ broken) False
+            , check ("Gap-E E1 join-conflict: the census denies a disagreeing range" ++ broken) False
+            , check ("Gap-E E1 join-census: the literal counters are live" ++ broken) False
+            ]
+
+        Just ( recorded, gRange, kRange ) ->
+            let
+                gSites =
+                    sitesOf "T.g" recorded
+
+                kSites =
+                    sitesOf "T.k" recorded
+
+                gCensus =
+                    censusOf "T.g" recorded
+
+                kCensus =
+                    censusOf "T.k" recorded
+
+                ( conflictMap, conflicts ) =
+                    QbeTypes.nodeTypeMapCensus
+                        [ ( gRange, floatT )
+                        , ( gRange, floatT )
+                        , ( kRange, intT )
+                        , ( kRange, floatT )
+                        ]
+            in
+            [ check "Gap-E E1 join-record: an INTEGER token at a Float site (`f : Float -> Float; g = f 3`) is recorded as checker Float AT THAT TOKEN'S OWN RANGE — the `f 3` fact, live through the FromAst join (not read from nodeTypes, read from what the run recorded)"
+                (typeAt gRange gSites == Just floatT)
+            , check "Gap-E E1 join-record: the same shape at an Int site (`h : Int -> Int; k = h 3`) records checker Int — the flip's NEGATIVE CONTROL (a wrong answer here is the §2.1 trap: a Float-typed token materialized as a number)"
+                (typeAt kRange kSites == Just intT)
+            , check "Gap-E E1 join-conflict: `nodeTypeMapCensus` keeps an AGREEING duplicate (same range, same type), DROPS a DISAGREEING one, and COUNTS exactly one conflict — the §2.4 collision gate the join inherits, reported instead of silently guessed"
+                (conflicts
+                    == 1
+                    && (conflictMap |> Dict.get (QbeTypes.rangeKey gRange) |> (==) (Just floatT))
+                    && (conflictMap |> Dict.get (QbeTypes.rangeKey kRange) |> (==) Nothing)
+                )
+            , check "Gap-E E1 join-census: the run's own counters see the fixture's two integer-literal sites — one checker-Float, one checker-Int, none flex, none absent — so E3a's untyped-bucket prediction is sized from a number that moves when the join moves"
+                (gCensus.intSites
+                    == 1
+                    && gCensus.floatIntSites
+                    == 1
+                    && gCensus.absentSites
+                    == 0
+                    && kCensus.intSites
+                    == 1
+                    && kCensus.intTypedSites
+                    == 1
+                    && gCensus.consults
+                    > 0
+                )
+            ]
+
+
+{-| The range of the first INTEGER/HEX token in a named defun's body — the
+fixture-side half of `gapEJoinRows`, so the rows assert against a range read
+from the SOURCE's own AST rather than a hand-typed row/column pair that a
+whitespace edit would silently falsify.
+-}
+intTokenRange : String -> File.File -> Maybe Range.Range
+intTokenRange name file =
+    case bodyOf name file of
+        Just (Expression.Application (_ :: args)) ->
+            List.filterMap
+                (\(Node r e) ->
+                    case e of
+                        Expression.Integer _ ->
+                            Just r
+
+                        Expression.Hex _ ->
+                            Just r
+
+                        _ ->
+                            Nothing
+                )
+                args
+                |> List.head
+
+        _ ->
+            Nothing
 
 
 {-| The U1 span rows' source: nine lines, 149 chars, laid out so the position

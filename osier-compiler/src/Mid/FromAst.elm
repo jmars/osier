@@ -1,6 +1,11 @@
 module Mid.FromAst exposing
-    ( Context
+    ( Census
+    , Context
     , Gen
+    , Recorded
+    , addCensus
+    , censusSummary
+    , emptyCensus
     , newContext
     , runGen
     , runGenJoin
@@ -16,6 +21,7 @@ module Mid.FromAst exposing
     , withImport
     , withInfixImpls
     , withModuleAliases
+    , withNodeTypes
     , withOpenTypeModules
     , fromExpression
     , lambdaExp
@@ -76,6 +82,8 @@ import Elm.Syntax.Node as Node exposing (Node(..))
 import Elm.Syntax.Pattern as Pattern exposing (Pattern(..), QualifiedNameRef)
 import Elm.Syntax.Range as Range exposing (Range)
 import Lower.Expr as LExpr
+import Mid.Qbe.Types as QbeTypes
+import Type.Representation as Rep exposing (Type)
 import Mid.Ir exposing (Alt, AltKind(..), Binder, Defun, Exp(..), LetBinder(..), Lit(..), Match(..), Step(..), ValuePath(..))
 import IntegerLiteral exposing (IntegerLiteral(..))
 
@@ -92,6 +100,7 @@ type alias Context =
     , moduleAliases : List ( String, String )
     , openTypeModules : List (List String)
     , infixImpls : Dict String (List String)
+    , nodeTypes : QbeTypes.NodeTypes
     }
 
 
@@ -104,6 +113,7 @@ newContext moduleName globals =
     , moduleAliases = []
     , openTypeModules = []
     , infixImpls = Dict.empty
+    , nodeTypes = Dict.empty
     }
 
 
@@ -138,6 +148,19 @@ withOpenTypeModules mods ctx =
     { ctx | openTypeModules = mods }
 
 
+{-| THE EXPRESSION-TYPE MAP (Gap-E E1): the unit's checker record
+(`Mid.Qbe.Types.nodeTypeMap` — `RangeKey -> Type`, deny-on-conflict already
+applied) handed to this run. Every `fromExpression` visit consults it by the
+node's own range and RECORDS the answer (see `recordSite`); nothing here
+changes what is emitted. An empty map is the ZINC path and every unit the
+checker never typed: every consult misses, the recording is empty, and the
+emitted tree is exactly what it was before the field existed.
+-}
+withNodeTypes : QbeTypes.NodeTypes -> Context -> Context
+withNodeTypes types ctx =
+    { ctx | nodeTypes = types }
+
+
 
 -- ============================ BINDER SUPPLY ============================
 -- The explicit threading the plan's addendum calls for: a generator is a
@@ -163,7 +186,128 @@ withOpenTypeModules mods ctx =
 type alias GenState =
     { supply : Int
     , ranges : Dict Int Range
+    , sites : List ( Range, Type )
+    , census : Census
     }
+
+
+{-| WHAT ONE RUN RECORDED (Gap-E E1): the S2/M0b binder join (`ranges`), the
+expression-node types the checker record answered (`sites` — one entry per
+`fromExpression` visit whose node range the unit's map knew), and the counters
+the census reports (`census`). None of it is read by the emitter; it is the
+evidence that the recording is live, and the numbers E3a's prediction is sized
+from.
+-}
+type alias Recorded =
+    { ranges : Dict Int Range
+    , sites : List ( Range, Type )
+    , census : Census
+    }
+
+
+{-| The join's own accounting, one counter per question the plan's census row
+asks: how many expression nodes were consulted and how many the checker
+answered (`consults`/`recorded`), how the INTEGER/HEX literal sites split
+between a checker `Float` (the `f 3` fact — E2's flip candidates), a checker
+`Int`, a flex number var (an unconstrained `number`: DENY) and no entry at all
+(`absentSites`, which is also every ZINC/untested unit), the negated-literal
+sites (E2's other arm), and the shape distribution of APPLICATION ARGUMENTS
+(`argApp`/`argVar`/`argLit`/`argOther`) that sizes E3a's deny set.
+-}
+type alias Census =
+    { consults : Int
+    , recorded : Int
+    , intSites : Int
+    , floatIntSites : Int
+    , intTypedSites : Int
+    , flexSites : Int
+    , absentSites : Int
+    , negSites : Int
+    , negFloatSites : Int
+    , argApp : Int
+    , argVar : Int
+    , argLit : Int
+    , argOther : Int
+    }
+
+
+emptyCensus : Census
+emptyCensus =
+    { consults = 0
+    , recorded = 0
+    , intSites = 0
+    , floatIntSites = 0
+    , intTypedSites = 0
+    , flexSites = 0
+    , absentSites = 0
+    , negSites = 0
+    , negFloatSites = 0
+    , argApp = 0
+    , argVar = 0
+    , argLit = 0
+    , argOther = 0
+    }
+
+
+addCensus : Census -> Census -> Census
+addCensus a b =
+    { consults = a.consults + b.consults
+    , recorded = a.recorded + b.recorded
+    , intSites = a.intSites + b.intSites
+    , floatIntSites = a.floatIntSites + b.floatIntSites
+    , intTypedSites = a.intTypedSites + b.intTypedSites
+    , flexSites = a.flexSites + b.flexSites
+    , absentSites = a.absentSites + b.absentSites
+    , negSites = a.negSites + b.negSites
+    , negFloatSites = a.negFloatSites + b.negFloatSites
+    , argApp = a.argApp + b.argApp
+    , argVar = a.argVar + b.argVar
+    , argLit = a.argLit + b.argLit
+    , argOther = a.argOther + b.argOther
+    }
+
+
+{-| The join's ONE-LINE census report (Gap-E E1), or `""` when nothing was
+consulted — the same inertness property `Mid.Qbe.Monomorphise.summary` has: a
+unit the checker never typed reports nothing, so an OFF hatch prepends no
+comment and the emitted bytes cannot move. `conflicts` is the unit record's
+deny-on-conflict count (`Mid.Qbe.Types.nodeTypeMapCensus`), which the join
+itself cannot see (a conflicted key is already gone from its map).
+-}
+censusSummary : Census -> Int -> String
+censusSummary c conflicts =
+    if c.consults == 0 then
+        ""
+
+    else
+        "join: consults="
+            ++ String.fromInt c.consults
+            ++ " recorded="
+            ++ String.fromInt c.recorded
+            ++ " int_lits="
+            ++ String.fromInt c.intSites
+            ++ " int_lit_float="
+            ++ String.fromInt c.floatIntSites
+            ++ " int_lit_int="
+            ++ String.fromInt c.intTypedSites
+            ++ " int_lit_flex="
+            ++ String.fromInt c.flexSites
+            ++ " int_lit_absent="
+            ++ String.fromInt c.absentSites
+            ++ " neg_lits="
+            ++ String.fromInt c.negSites
+            ++ " neg_lit_float="
+            ++ String.fromInt c.negFloatSites
+            ++ " conflicts="
+            ++ String.fromInt conflicts
+            ++ " args_app="
+            ++ String.fromInt c.argApp
+            ++ " args_var="
+            ++ String.fromInt c.argVar
+            ++ " args_lit="
+            ++ String.fromInt c.argLit
+            ++ " args_other="
+            ++ String.fromInt c.argOther
 
 
 type alias Gen a =
@@ -172,16 +316,150 @@ type alias Gen a =
 
 runGen : Gen a -> Result String a
 runGen gen =
-    Result.map Tuple.first (gen { supply = 0, ranges = Dict.empty })
+    Result.map Tuple.first (gen emptyState)
 
 
-{-| Run a generator and return BOTH its result and the binder-id -> Range join
-it built (S2/M0b; empty where no `freshBinderAt` fired). `runGen` is exactly
-this with the join dropped, so the two cannot drift.
+{-| Run a generator and return BOTH its result and what the run RECORDED
+(`Recorded`: the binder-id -> Range join of S2/M0b plus the expression-type
+sites and census of Gap-E E1; empty where nothing was recorded). `runGen` is
+exactly this with the recording dropped, so the two cannot drift.
 -}
-runGenJoin : Gen a -> Result String ( a, Dict Int Range )
+runGenJoin : Gen a -> Result String ( a, Recorded )
 runGenJoin gen =
-    Result.map (\( a, st ) -> ( a, st.ranges )) (gen { supply = 0, ranges = Dict.empty })
+    Result.map (\( a, st ) -> ( a, { ranges = st.ranges, sites = st.sites, census = st.census } )) (gen emptyState)
+
+
+emptyState : GenState
+emptyState =
+    { supply = 0, ranges = Dict.empty, sites = [], census = emptyCensus }
+
+
+{-| THE RECORDING (Gap-E E1) — one call per `fromExpression` visit, i.e. the
+SAME node granularity `Type.Infer`'s `inferExpr` wrapper records at, so the
+two sides key the same source nodes. A hit is appended to `sites` (the
+expression-type map in the form a consumer reads it: `Range -> Type` per
+defun); a miss is counted and nothing is guessed. The `Site` tag decides which
+census counter the answer moves.
+-}
+recordSite : Context -> Site -> Range -> Gen ()
+recordSite ctx site range =
+    \s ->
+        let
+            found =
+                Dict.get (QbeTypes.rangeKey range) ctx.nodeTypes
+
+            census =
+                countSite site found s.census
+        in
+        Ok
+            ( ()
+            , { s
+                | census = census
+                , sites =
+                    case found of
+                        Just t ->
+                            ( range, t ) :: s.sites
+
+                        Nothing ->
+                            s.sites
+              }
+            )
+
+
+{-| Which question a consulted node answers for the census. `Plain` is every
+expression node; `IntLit` an `Integer`/`Hex` token (E2's flip site); `NegLit`
+a `-<token>` (E2's negation arms, whose range is the NEGATION node's).
+-}
+type Site
+    = Plain
+    | IntLit
+    | NegLit
+
+
+siteOf : Expression -> Site
+siteOf expr =
+    case expr of
+        Integer _ ->
+            IntLit
+
+        Hex _ ->
+            IntLit
+
+        Negation (Node _ (Integer _)) ->
+            NegLit
+
+        Negation (Node _ (Hex _)) ->
+            NegLit
+
+        _ ->
+            Plain
+
+
+{-| A checker type that is exactly `Float`/`Int` (no arguments). `TCon "Float"
+[]` at an INTEGER token is the flex-number zonk (Infer.elm:782-784): the
+token's type is a `number` var unified with `Float`, and the unit-end zonk
+writes the unified type down — that is the `f 3` fact E2 stands on.
+-}
+isCon : String -> Type -> Bool
+isCon name t =
+    t == Rep.TCon name []
+
+
+countSite : Site -> Maybe Type -> Census -> Census
+countSite site found census =
+    let
+        base =
+            { census | consults = census.consults + 1 }
+    in
+    case ( site, found ) of
+        ( Plain, Just _ ) ->
+            { base | recorded = base.recorded + 1 }
+
+        ( Plain, Nothing ) ->
+            base
+
+        ( IntLit, Nothing ) ->
+            { base | intSites = base.intSites + 1, absentSites = base.absentSites + 1 }
+
+        ( IntLit, Just t ) ->
+            { base | intSites = base.intSites + 1, recorded = base.recorded + 1 }
+                |> (\c ->
+                        if isCon "Float" t then
+                            { c | floatIntSites = c.floatIntSites + 1 }
+
+                        else if isCon "Int" t then
+                            { c | intTypedSites = c.intTypedSites + 1 }
+
+                        else
+                            flexOrOther t c
+                   )
+
+        ( NegLit, Nothing ) ->
+            { base | negSites = base.negSites + 1, absentSites = base.absentSites + 1 }
+
+        ( NegLit, Just t ) ->
+            { base | negSites = base.negSites + 1, recorded = base.recorded + 1 }
+                |> (\c ->
+                        if isCon "Float" t then
+                            { c | negFloatSites = c.negFloatSites + 1 }
+
+                        else
+                            c
+                   )
+
+
+{-| A checker type that is neither `Float` nor `Int`: an unconstrained `number`
+var is the FLEX bucket (E2 denies it), anything else is simply not a literal
+answer this census reports. Deny-by-default either way.
+-}
+flexOrOther : Type -> Census -> Census
+flexOrOther t c =
+    case t of
+        Rep.TVar _ ->
+            { c | flexSites = c.flexSites + 1 }
+
+        _ ->
+            c
 
 
 pure : a -> Gen a
@@ -319,6 +597,15 @@ primWrapperName op =
 
 fromExpression : Context -> Node Expression -> Gen Exp
 fromExpression ctx (Node range expr) =
+    -- Gap-E E1: the ONE consult site, mirroring `Type.Infer`'s single
+    -- `inferExpr` wrapper — every expression node the checker typed is a node
+    -- this run records the type of, and nothing downstream reads the result
+    -- yet (RECORD ONLY: the emitted tree is the body's, unchanged).
+    andThen (\_ -> fromExpressionGo ctx range expr) (recordSite ctx (siteOf expr) range)
+
+
+fromExpressionGo : Context -> Range -> Expression -> Gen Exp
+fromExpressionGo ctx range expr =
     case expr of
         Integer lit ->
             literalExp lit
@@ -856,7 +1143,49 @@ application ctx es =
         fn :: args ->
             andThen
                 (\argExps -> map (\f -> App { fn = f, args = argExps }) (callee ctx fn))
-                (fromArgs ctx args)
+                (andThen (\_ -> fromArgs ctx args) (countArgs args))
+
+
+{-| E1's OPERAND-SHAPE census: what each argument node of an application IS,
+which is the number E3a's deny set is sized from (an `App`/`Var`/literal
+operand is one a callee-table peel could type; `Case`/`Let`/`If`/`PrimApp`
+and everything else land in `argOther` and stay untyped — the plan's named
+deny set). Pure counting: the argument's own emission is untouched.
+-}
+countArgs : List (Node Expression) -> Gen ()
+countArgs nodes =
+    \s -> Ok ( (), { s | census = List.foldl bumpArg s.census nodes } )
+
+
+bumpArg : Node Expression -> Census -> Census
+bumpArg (Node _ expr) c =
+    case expr of
+        Application _ ->
+            { c | argApp = c.argApp + 1 }
+
+        FunctionOrValue _ _ ->
+            { c | argVar = c.argVar + 1 }
+
+        Integer _ ->
+            { c | argLit = c.argLit + 1 }
+
+        Hex _ ->
+            { c | argLit = c.argLit + 1 }
+
+        Floatable _ ->
+            { c | argLit = c.argLit + 1 }
+
+        Literal _ ->
+            { c | argLit = c.argLit + 1 }
+
+        CharLiteral _ ->
+            { c | argLit = c.argLit + 1 }
+
+        UnitExpr ->
+            { c | argLit = c.argLit + 1 }
+
+        _ ->
+            { c | argOther = c.argOther + 1 }
 
 
 fromArgs : Context -> List (Node Expression) -> Gen (List Exp)

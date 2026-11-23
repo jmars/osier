@@ -30,6 +30,7 @@ import Elm.Syntax.TypeAnnotation as TypeAnnotation
 import Lower.Expr as Expr
 import Lower.Resolve as Resolve
 import Mid.FromAst as FromAst
+import Mid.Qbe.Types as QbeTypes
 import Mid.Ir exposing (Defun, Exp(..), Program)
 import Parser
 
@@ -436,11 +437,11 @@ keyed by `Range`, the Mid tree by binder id, and this map is the only bridge.
 -}
 compileUnit : Dict String Int -> Unit -> Result String (List Defun)
 compileUnit globals unit =
-    Result.map Tuple.first (compileUnitJoin globals Dict.empty unit)
+    Result.map Tuple.first (compileUnitJoin globals Dict.empty Dict.empty unit)
 
 
-compileUnitJoin : Dict String Int -> Dict String (List String) -> Unit -> Result String ( List Defun, Dict String (Dict Int Range) )
-compileUnitJoin globals infixes unit =
+compileUnitJoin : Dict String Int -> Dict String (List String) -> QbeTypes.NodeTypes -> Unit -> Result String ( List Defun, Dict String FromAst.Recorded )
+compileUnitJoin globals infixes nodeTypes unit =
     let
         modName =
             unit.moduleName
@@ -457,6 +458,7 @@ compileUnitJoin globals infixes unit =
         baseCtx =
             FromAst.newContext modName globals
                 |> FromAst.withInfixImpls infixes
+                |> FromAst.withNodeTypes nodeTypes
                 |> FromAst.withImport aliasTable
                 |> FromAst.withModuleAliases (Resolve.moduleAliasTable unit.file.imports)
                 |> FromAst.withOpenTypeModules (Resolve.openTypeModules unit.file.imports)
@@ -482,7 +484,7 @@ compileUnitJoin globals infixes unit =
                                                       -- source ranges exist): EMPTY join entries,
                                                       -- so the table's domain is every defun and
                                                       -- "absent" is reserved for "unit not checked".
-                                                      List.foldl (\d a -> Dict.insert d.key Dict.empty a) joined wrapperDefs
+                                                      List.foldl (\d a -> Dict.insert d.key emptyRecorded a) joined wrapperDefs
                                                     )
                                                 )
                                     )
@@ -490,7 +492,17 @@ compileUnitJoin globals infixes unit =
             )
 
 
-compileFuns : FromAst.Context -> List ( String, Function ) -> Result String ( List Defun, Dict String (Dict Int Range) )
+{-| A defun that recorded NOTHING: a wrapper, a ctor, or a unit the checker
+never typed. Its join entry exists (the table's domain stays every defun) but
+is empty, which is the honest "no source" answer — the same distinction
+`BindersAbsent` draws one level up.
+-}
+emptyRecorded : FromAst.Recorded
+emptyRecorded =
+    { ranges = Dict.empty, sites = [], census = FromAst.emptyCensus }
+
+
+compileFuns : FromAst.Context -> List ( String, Function ) -> Result String ( List Defun, Dict String FromAst.Recorded )
 compileFuns baseCtx funs =
     groupByName funs
         |> List.foldl (compileGroup baseCtx) (Ok ( [], Dict.empty ))
@@ -510,7 +522,7 @@ groupByName pairs =
             ( name, fn :: List.map Tuple.second same ) :: groupByName others
 
 
-compileGroup : FromAst.Context -> ( String, List Function ) -> Result String ( List Defun, Dict String (Dict Int Range) ) -> Result String ( List Defun, Dict String (Dict Int Range) )
+compileGroup : FromAst.Context -> ( String, List Function ) -> Result String ( List Defun, Dict String FromAst.Recorded ) -> Result String ( List Defun, Dict String FromAst.Recorded )
 compileGroup baseCtx ( name, funs ) accResult =
     case accResult of
         Err msg ->
@@ -525,7 +537,7 @@ compileGroup baseCtx ( name, funs ) accResult =
                     Ok ( defuns ++ [ defun ], Dict.insert defun.key ranges join )
 
 
-compileGroupOne : FromAst.Context -> String -> List Function -> Result String ( Defun, Dict Int Range )
+compileGroupOne : FromAst.Context -> String -> List Function -> Result String ( Defun, FromAst.Recorded )
 compileGroupOne baseCtx name funs =
     case funs of
         [ single ] ->
@@ -543,7 +555,7 @@ compileGroupOne baseCtx name funs =
 -- S2/M0b: the desugared defun's $argN params are SYNTHETIC (no source range ->
 -- no join entry, deny-by-default); its case-arm pattern binders DO record
 -- ranges via the pattern walker, so a pattern-arg defun still joins.
-desugarAndCompile : FromAst.Context -> String -> List Function -> Result String ( Defun, Dict Int Range )
+desugarAndCompile : FromAst.Context -> String -> List Function -> Result String ( Defun, FromAst.Recorded )
 desugarAndCompile baseCtx name funs =
     FromAst.runGenJoin
         (FromAst.clauseCase baseCtx (List.map clauseOf funs)
@@ -567,7 +579,7 @@ clauseOf fn =
 -- S2/M0b: each param's binder records its argument pattern node's range —
 -- the same nodes the checker's `inferPatterns` types — so a simple defun's
 -- params join exactly.
-compileOne : FromAst.Context -> String -> Function -> Result String ( Defun, Dict Int Range )
+compileOne : FromAst.Context -> String -> Function -> Result String ( Defun, FromAst.Recorded )
 compileOne baseCtx name fn =
     case fn.declaration of
         Node _ impl ->

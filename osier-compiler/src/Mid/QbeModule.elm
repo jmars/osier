@@ -76,6 +76,7 @@ import Elm.Syntax.File as File
 import Elm.Syntax.Range exposing (Range)
 import Frontend.Lift as Lift
 import Mid.Audit as Audit
+import Mid.FromAst as FromAst
 import Mid.Ir exposing (Defun)
 import Mid.Module as MidModule
 import Mid.Qbe.Flatten as QbeFlatten
@@ -155,6 +156,7 @@ type alias Flags =
     , midGcYoung : Bool -- QBE_MIDGC_YOUNG=0 -> False (the nursery)
     , leafFree : Bool -- QBE_NOLEAF=1 -> False (P5's frame-free surface leaves)
     , eqPtrFast : Bool -- QBE_NOEQPTRFAST=1 -> False (the `Rt.=` pointer fast path)
+    , typeCensus : Bool -- QBE_TYPECENSUS=1 -> True (report the Gap-E E1 join census as a `#` note line; a MEASUREMENT hatch, off by default so the emitted bytes cannot move)
     }
 
 
@@ -892,11 +894,21 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
         -- design, gated instead by Mid.RtLang.Check's J1 class checks and J3
         -- rawcall signature table (see Mid.Audit's header for the span).
         |> Result.andThen
-            (\( program0, binderPerDefun, refinedPerDefun ) ->
-                Result.map (\p -> ( p, binderPerDefun, refinedPerDefun )) (Audit.run program0)
+            (\joined0 ->
+                Result.map (\p -> { joined0 | program = p }) (Audit.run joined0.program)
             )
         |> Result.andThen
-            (\( program, binderPerDefun, refinedPerDefun ) ->
+            (\joined ->
+                let
+                    program =
+                        joined.program
+
+                    binderPerDefun =
+                        joined.binderPerDefun
+
+                    refinedPerDefun =
+                        joined.refinedPerDefun
+                in
                 -- THE Rt INJECTION (osier-consspike): the Mid-written runtime
                 -- joins HERE — after the audit (which would pass it trivially:
                 -- every Rt key is legal) and after Flatten (whose rewriter
@@ -1042,7 +1054,7 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                         entryKey
                                                         |> Result.map
                                                             (\il ->
-                                                                { note = specialised.note
+                                                                { note = noteOf flags joined.census specialised.note
                                                                 , il = QbePeephole.optimize il
                                                                 }
                                                             )
@@ -1050,6 +1062,24 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                 )
                         )
             )
+
+
+{-| The emitted note: the specialiser's report, plus — under `QBE_TYPECENSUS=1`
+ONLY — Gap-E E1's join census. Both are `#` comments, and both are EMPTY by
+default, so the corpus baseline is byte-identical with the hatch off. It is ONE
+line even when both are present: `prependNote` prefixes a single `# `, so a
+newline inside the note would emit an unprefixed line and qbe would reject it.
+-}
+noteOf : Flags -> String -> String -> String
+noteOf flags census mono =
+    if not flags.typeCensus || census == "" then
+        mono
+
+    else if mono == "" then
+        census
+
+    else
+        census ++ " " ++ mono
 
 
 {-| The specialiser's ONE-LINE report, prepended to the emitted `.ssa` when
@@ -1121,6 +1151,18 @@ completeArities globals program =
         program
 
 
+{-| What `compileAllJoin` hands the rest of the pipeline: the front end's
+program, the two per-defun side tables, and Gap-E E1's join census text
+(`FromAst.censusSummary`, `""` when the run consulted nothing).
+-}
+type alias Joined =
+    { program : List Defun
+    , binderPerDefun : Dict String (Dict Int Type)
+    , refinedPerDefun : Dict String (List Int)
+    , census : String
+    }
+
+
 {-| S2/M0b: `compileAll` plus the binder join. Every unit compiles through
 `Mid.Module.compileUnitJoin` (same defuns, same order — `compileUnit` IS that
 function with the join dropped), and each defun's `binderId -> Range` join is
@@ -1134,55 +1176,108 @@ compileAllJoin :
     -> List MidModule.Unit
     -> Dict String (List ( Range, Type ))
     -> Dict String (List Int)
-    -> Result String ( List Defun, Dict String (Dict Int Type), Dict String (List Int) )
+    -> Result String Joined
 compileAllJoin globals units nodeTypesByModule refinedVarsByModule =
-    sequence (List.map (\u -> Result.map (\( ds, rs ) -> ( u.moduleName, ds, rs )) (MidModule.compileUnitJoin globals (MidModule.infixTableOf units) u)) units)
+    let
+        -- Gap-E E1: the unit's checker record as the map the FromAst run
+        -- consults, built ONCE per unit and BEFORE the run (the run is what
+        -- reads it). The conflict count rides along: a conflicted key is
+        -- already dropped by `nodeTypeMapCensus`, so the join can never read
+        -- one — the census REPORTS the drop instead of guessing at it.
+        typeMaps =
+            Dict.map (\_ entries -> QbeTypes.nodeTypeMapCensus entries) nodeTypesByModule
+
+        unitTypes modName =
+            Maybe.map Tuple.first (Dict.get (String.join "." modName) typeMaps)
+
+        unitConflicts modName =
+            Maybe.map Tuple.second (Dict.get (String.join "." modName) typeMaps)
+    in
+    sequence
+        (List.map
+            (\u ->
+                Result.map (\( ds, rs ) -> ( u.moduleName, ds, rs ))
+                    (MidModule.compileUnitJoin globals
+                        (MidModule.infixTableOf units)
+                        (Maybe.withDefault Dict.empty (unitTypes u.moduleName))
+                        u
+                    )
+            )
+            units
+        )
         |> Result.map
             (\triples ->
-                ( List.concatMap (\( _, ds, _ ) -> ds) triples
-                , List.foldl
-                    (\( modName, defuns, ranges ) acc ->
-                        let
-                            rangeTypes =
-                                QbeTypes.nodeTypeMap (Maybe.withDefault [] (Dict.get (String.join "." modName) nodeTypesByModule))
-                        in
-                        List.foldl
-                            (\d a ->
-                                Dict.insert d.key
-                                    (QbeTypes.joinBinders (Maybe.withDefault Dict.empty (Dict.get d.key ranges)) rangeTypes)
-                                    a
-                            )
-                            acc
-                            defuns
-                    )
-                    Dict.empty
-                    triples
-                , List.foldl
-                    (\( modName, defuns, _ ) acc ->
-                        -- S5/M2 clause (c): the unit's refined-variable set,
-                        -- RESOLVED TO DEFUN KEYS here because this is the one
-                        -- place the module name is structural (the pass keys
-                        -- everything by defun and must never re-derive a unit
-                        -- name by splitting a string). A unit with no record
-                        -- contributes nothing, which is the deny-by-default
-                        -- answer — `refinedVars` is a LIST and the empty list
-                        -- for a unit that WAS checked also contributes
-                        -- nothing, because both mean "no variable here is
-                        -- refinement-touched".
-                        let
-                            unitVars =
-                                Maybe.withDefault [] (Dict.get (String.join "." modName) refinedVarsByModule)
-                        in
-                        if List.isEmpty unitVars then
-                            acc
+                { program = List.concatMap (\( _, ds, _ ) -> ds) triples
+                , binderPerDefun =
+                    List.foldl
+                        (\( modName, defuns, recorded ) acc ->
+                            List.foldl
+                                (\d a ->
+                                    Dict.insert d.key
+                                        (QbeTypes.joinBinders
+                                            (Maybe.map .ranges (Dict.get d.key recorded) |> Maybe.withDefault Dict.empty)
+                                            (Maybe.withDefault Dict.empty (unitTypes modName))
+                                        )
+                                        a
+                                )
+                                acc
+                                defuns
+                        )
+                        Dict.empty
+                        triples
+                , refinedPerDefun =
+                    List.foldl
+                        (\( modName, defuns, _ ) acc ->
+                            -- S5/M2 clause (c): the unit's refined-variable set,
+                            -- RESOLVED TO DEFUN KEYS here because this is the one
+                            -- place the module name is structural (the pass keys
+                            -- everything by defun and must never re-derive a unit
+                            -- name by splitting a string). A unit with no record
+                            -- contributes nothing, which is the deny-by-default
+                            -- answer — `refinedVars` is a LIST and the empty list
+                            -- for a unit that WAS checked also contributes
+                            -- nothing, because both mean "no variable here is
+                            -- refinement-touched".
+                            let
+                                unitVars =
+                                    Maybe.withDefault [] (Dict.get (String.join "." modName) refinedVarsByModule)
+                            in
+                            if List.isEmpty unitVars then
+                                acc
 
-                        else
-                            List.foldl (\d a -> Dict.insert d.key unitVars a) acc defuns
-                    )
-                    Dict.empty
-                    triples
-                )
+                            else
+                                List.foldl (\d a -> Dict.insert d.key unitVars a) acc defuns
+                        )
+                        Dict.empty
+                        triples
+                , census = joinCensus triples unitConflicts
+                }
             )
+
+
+{-| Gap-E E1's per-program census: every defun's `FromAst.Recorded.census`
+summed, plus the per-unit deny-on-conflict count the map build dropped. Empty
+text when nothing was consulted, so an off hatch prepends nothing.
+-}
+joinCensus : List ( List String, List Defun, Dict String FromAst.Recorded ) -> (List String -> Maybe Int) -> String
+joinCensus triples unitConflicts =
+    let
+        fold ( modName, defuns, recorded ) ( c, dropped ) =
+            ( List.foldl
+                (\d a ->
+                    FromAst.addCensus
+                        (Maybe.map .census (Dict.get d.key recorded) |> Maybe.withDefault FromAst.emptyCensus)
+                        a
+                )
+                c
+                defuns
+            , dropped + (unitConflicts modName |> Maybe.withDefault 0)
+            )
+
+        ( total, conflicts ) =
+            List.foldl fold ( FromAst.emptyCensus, 0 ) triples
+    in
+    FromAst.censusSummary total conflicts
 
 
 sequence : List (Result String a) -> Result String (List a)
