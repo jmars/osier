@@ -15856,28 +15856,35 @@ spliceFrameExits exit body =
             i :: spliceFrameExits exit rest
 
 
--- FM-3 (i) — THE APPLY FAMILY, enumerated from runtime.mid's ACTUAL
--- `Rt.rootPush*` callers (`rg -n rootPush runtime.mid` plus the enclosing-defun
--- scan), not from a list carried in a brief: Rt.rootPush and its three wrappers,
--- Rt.frame-enter, Rt.main, Rt.apply, Rt.apply-tail, Rt.applyTailGo,
--- Rt.applyPartGo, Rt.hostRun.  A defun that calls NONE of these can have no
--- registry entry naming a slot in its own frame — the entry a pusher writes
--- names a slot in its DIRECT caller's frame — so its watermark is dead.
-applyPushSyms : List String
-applyPushSyms =
-    List.map (\k -> "q_" ++ mangle k)
-        [ "Rt.rootPush"
-        , "Rt.rootPushPtr"
-        , "Rt.rootPushValue"
-        , "Rt.rootPushValueArray"
-        , "Rt.frame-enter"
-        , "Rt.main"
-        , "Rt.apply"
-        , "Rt.apply-tail"
-        , "Rt.applyTailGo"
-        , "Rt.applyPartGo"
-        , "Rt.hostRun"
-        ]
+-- FM-3 (i) — THE APPLY FAMILY, as the MANGLED symbols the emitted calls carry.
+-- Enumerated from runtime.mid's ACTUAL `Rt.rootPush*` callers (`rg -n rootPush
+-- runtime.mid` plus the enclosing-defun scan), not from a list carried in a
+-- brief: Rt.rootPush and its three wrappers, Rt.frame-enter, Rt.main, Rt.apply,
+-- Rt.apply-tail, Rt.applyTailGo, Rt.applyPartGo, Rt.hostRun.  A defun that
+-- calls NONE of these can have no registry entry naming a slot in its own
+-- frame — the entry a pusher writes names a slot in its DIRECT caller's frame —
+-- so its watermark is dead.
+--
+-- SPELLED OUT AS LITERALS, never built with `mangle` at run time: a top-level
+-- non-literal value is RECOMPUTED AT EVERY USE in the selfhost.  MEASURED on
+-- this unit's first cut, which wrote `List.map (\k -> "q_" ++ mangle k) [...]`:
+-- the compiler's own emit called that list ONCE PER INSTRUCTION of every defun
+-- (a 344-byte frame plus eleven char-by-char `mangle` walks each time), i.e. a
+-- per-instruction cost the elision was paying for.  The predicate is a chain of
+-- string comparisons instead — no list, no allocation.
+isApplyPushSym : String -> Bool
+isApplyPushSym name =
+    (name == "q_Rt_x2erootPush")
+        || (name == "q_Rt_x2erootPushPtr")
+        || (name == "q_Rt_x2erootPushValue")
+        || (name == "q_Rt_x2erootPushValueArray")
+        || (name == "q_Rt_x2eframe_x2denter")
+        || (name == "q_Rt_x2emain")
+        || (name == "q_Rt_x2eapply")
+        || (name == "q_Rt_x2eapply_x2dtail")
+        || (name == "q_Rt_x2eapplyTailGo")
+        || (name == "q_Rt_x2eapplyPartGo")
+        || (name == "q_Rt_x2ehostRun")
 
 
 -- A tcall is a direct call for this purpose: it hands the callee the same slot
@@ -15886,10 +15893,10 @@ isApplyPushInst : Inst -> Bool
 isApplyPushInst inst =
     case inst of
         Call _ _ (Il.Sym name) _ ->
-            List.member name applyPushSyms
+            isApplyPushSym name
 
         TailCall _ (Il.Sym name) _ ->
-            List.member name applyPushSyms
+            isApplyPushSym name
 
         _ ->
             False
