@@ -297,6 +297,32 @@ function prepareGroup({ elmPaths, midPaths, output, entry }) {
   };
 }
 
+// ==================== THE `--stage` LANE's reader-side helpers ============
+// (handoff H4).  Everything here is path/text work, which is why it lives in
+// the driver: the Elm core sees only text, and the fact --stage needs before it
+// can call the core is about a FILE (where the text goes).
+
+// The interpreter prints a String RESULT FRAMED: `"` text `"` then a newline,
+// with the interior NOT escaped (MEASURED — a generated module containing
+// `"hello"` comes back with its quotes raw).  So the frame is stripped
+// POSITIONALLY, on BYTES: never a JSON parse, which would re-encode the text,
+// and never a regex, which would eat a quote the text legitimately ends with.
+// Answers null when the buffer is not framed, i.e. the entry did not answer a
+// String — a refusal the caller names, not a silent empty module.
+function unframeString(buf) {
+  const n = buf.length;
+  if (n < 3 || buf[0] !== 0x22 || buf[n - 2] !== 0x22 || buf[n - 1] !== 0x0a) return null;
+  return buf.slice(1, n - 2);
+}
+
+// The module name the EMITTED text declares — the name it is written under in
+// the staging dir.  '' when the text has no `module <Name>` header, which is a
+// refusal: the text is not a module.
+function generatedModuleName(text) {
+  const m = /^module[ \t]+([A-Za-z0-9_.]+)/m.exec(text.toString('utf8'));
+  return m ? m[1] : '';
+}
+
 // QBE_NOFLATTEN=1 DISABLES the defun-local aggregate flattening pass.  It
 // exists so the pass can be A/B'd on the SAME source: the structural gate in
 // tools/qbe/qbe-check.sh compiles both ways and requires the aggregate prims
@@ -532,7 +558,14 @@ const { Elm } = require('./compiler.js');
 // what the program printed.  The payload crosses the port as
 //   "ok <exitCode> <stdout hex>|<stderr hex>"   or   "err <message>"
 // so the program's BYTES survive exactly (a JSON string would re-encode them).
-function runInterpret({ sources, mids, entry, args, mode }) {
+//
+// `onResult` turns the lane into a FUNCTION: the emit callback hands the
+// program's BYTES back to the caller (stdout/stderr as Buffers, the exit code)
+// instead of writing them out and exiting.  The `--stage` lane needs exactly
+// that — the generator's stdout IS the text of the next module — so it is the
+// same lane and the same flag object, with the framing decision left to the
+// caller.  `onError` does the same for the core's `err ` refusal.
+function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
   const app = Elm.Main.init({
     flags: {
       corpusSourcesJson: JSON.stringify(CORPUS),
@@ -578,6 +611,10 @@ function runInterpret({ sources, mids, entry, args, mode }) {
       process.exit(1);
     }
     if (out.startsWith('err ')) {
+      if (onError) {
+        onError(out.slice(4));
+        return;
+      }
       console.error(out.slice(4));
       process.exit(1);
     }
@@ -592,6 +629,10 @@ function runInterpret({ sources, mids, entry, args, mode }) {
     }
     const stdout = Buffer.from(m[2], 'hex');
     const stderr = Buffer.from(m[3], 'hex');
+    if (onResult) {
+      onResult({ stdout, stderr, code: parseInt(m[1], 10), tail: m[4] });
+      return;
+    }
     if (stdout.length > 0) process.stdout.write(stdout);
     if (stderr.length > 0) process.stderr.write(stderr);
     if (m[4]) process.stderr.write(m[4]);
@@ -672,6 +713,8 @@ function compileGroups(groups) {
 function usage() {
   console.error(
     'usage: QBE_ENTRY=<Mod>.<fn> node run.js <input1.elm> [input2.elm ...] <output.ssa>\n' +
+    '       QBE_ENTRY=<Mod>.<fn> node run.js --stage <Gen>.<entry> <gen1.elm> [gen2.elm ...] -- <input1.elm> [input2.elm ...] <output.ssa>\n' +
+    '       node run.js --interpret [--dump|--trace] <Entry.key> <src1.elm> [src2.elm ...] [-- args...]\n' +
     '       node run.js --batch <manifest.json>'
   );
   process.exit(2);
@@ -690,6 +733,108 @@ function main() {
   if (process.env.QBE_WORDARM_PROBE) {
     if (argv.length !== 1) usage();
     compileGroups([{ sources: [], mids: [], output: argv[0], entry: '' }]);
+    return;
+  }
+
+  if (argv[0] === '--stage') {
+    // THE COMPILE-TIME STAGING HOOK (handoff H4).  One invocation does
+    // generator -> text -> module -> compile:
+    //
+    //   QBE_ENTRY=<Mod>.<fn> node run.js --stage <Gen>.<entry> <gen-src…> \
+    //       -- <src…> <out.ssa>
+    //
+    // (1) STAGE 1 interprets `<Gen>.<entry>` over the sources BEFORE the `--`
+    //     with the SAME lane the `--interpret` arm uses (runInterpret — no
+    //     emit, no qbe, no cc) and takes its RESULT as the text of a module.
+    // (2) The text's `module <Name> …` header names it; the text is written as
+    //     `<Name>.elm` in the staging dir ($OSIER_STAGE_DIR, default
+    //     `<out.ssa>.stage`) so the artifact that was compiled can be read.
+    // (3) The generated module is PREPENDED to the sources AFTER the `--` and
+    //     compiled in THIS invocation, so the text is re-parsed and
+    //     re-typechecked like any source.  That re-check IS v1's soundness
+    //     discipline (no Code type, no store carried across the boundary): a
+    //     generated module that does not typecheck fails LOUDLY with the
+    //     checker's own words.
+    //
+    // WHY TWO SOURCE LISTS AND NOT ONE (MEASURED, not a preference): stage 1
+    // typechecks its WHOLE source set before it runs anything, so a single list
+    // that also carries the stage-2 program is refused at the program's own
+    // reference to the generated name (`type error at 16:21: unknown name:
+    // classify`) — the hook could never be used for the case it exists for.
+    // The `--` split is the spike's proven shape: stage 1 = the generator's
+    // program, stage 2 = the program that consumes the text.
+    //
+    // Every failure that prevents a program answers in the ordinary `err <msg>`
+    // payload the compile-error path uses (and exits 0), so a caller that reads
+    // the output file — the gate's rows, qbe-mk, the corpus script — sees one
+    // convention and not two.
+    const rest = argv.slice(1);
+    const dashdash = rest.indexOf('--');
+    const genEntry = rest[0] || '';
+    const genSrcs = dashdash < 0 ? [] : rest.slice(1, dashdash);
+    const tail = dashdash < 0 ? [] : rest.slice(dashdash + 1);
+    if (dashdash <= 0 || genSrcs.length === 0 || tail.length < 2 ||
+        !QBE_ENTRY || genEntry.lastIndexOf('.') <= 0) {
+      usage();
+    }
+    const output = tail[tail.length - 1];
+    const stage2Srcs = tail.slice(0, -1);
+    const stageFail = (msg) => {
+      fs.writeFileSync(output, 'err ' + msg);
+      process.exit(0);
+    };
+    const gen = prepareGroup({
+      elmPaths: genSrcs.filter((p) => !isMidPath(p)),
+      midPaths: genSrcs.filter((p) => isMidPath(p)),
+      output: '',
+      entry: genEntry,
+    });
+    if (!gen.ok) stageFail(gen.msg);
+    const stageDir = process.env.OSIER_STAGE_DIR || output + '.stage';
+    runInterpret({
+      sources: gen.sources,
+      mids: gen.mids,
+      entry: genEntry,
+      args: [],
+      mode: 'run',
+      onError: (msg) => stageFail(`--stage: stage 1 refused: ${msg}`),
+      onResult: ({ stdout, stderr, code }) => {
+        if (code !== 0) {
+          stageFail(
+            `--stage: the generator ${genEntry} exited ${code}: ` +
+            stderr.toString('utf8').trim()
+          );
+        }
+        const text = unframeString(stdout);
+        if (text === null) {
+          stageFail(
+            `--stage: the generator ${genEntry} did not answer a String, so ` +
+            `there is no module text (its result was framed ` +
+            `${JSON.stringify(stdout.slice(0, 40).toString('utf8'))}…)`
+          );
+        }
+        const genName = generatedModuleName(text);
+        if (!genName) {
+          stageFail(
+            `--stage: the text ${genEntry} emitted declares no \`module <Name>\` ` +
+            `header, so it cannot be written as a module`
+          );
+        }
+        fs.mkdirSync(stageDir, { recursive: true });
+        const staged = path.join(stageDir, genName + '.elm');
+        fs.writeFileSync(staged, text);
+        const prepared = prepareGroup({
+          elmPaths: [staged].concat(stage2Srcs.filter((p) => !isMidPath(p))),
+          midPaths: stage2Srcs.filter((p) => isMidPath(p)),
+          output,
+          entry: QBE_ENTRY,
+        });
+        if (!prepared.ok) stageFail(prepared.msg);
+        compileGroups([
+          { sources: prepared.sources, mids: prepared.mids, output, entry: QBE_ENTRY },
+        ]);
+      },
+    });
     return;
   }
 

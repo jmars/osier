@@ -445,6 +445,70 @@ stagesame() {
   add_check samefile "$1" "" "$2" "" "" "$FIX/$1.elm" "" stagesame
 }
 
+# --- H4: THE COMPILE-TIME STAGING HOOK (`--stage`) ---
+#
+#   QBE_ENTRY=<Mod>.<fn> node run.js --stage <Gen>.<entry> <gen-src…> -- <src…> <out.ssa>
+#
+# ONE driver invocation runs the generator on the INTERPRETER lane at compile
+# time (no emit, no qbe, no cc), takes its RESULT as the text of a module,
+# writes that text into the staging dir and compiles it TOGETHER with the
+# sources after the `--`.  The generated text is therefore RE-PARSED and
+# RE-TYPECHECKED like any source — that re-check is v1's whole soundness
+# discipline, and the `stagerefuse` rows are what make it fail-able.
+#
+# WHY TWO SOURCE LISTS (MEASURED): stage 1 typechecks its WHOLE source set
+# before it runs anything, so a single list carrying the stage-2 program too is
+# refused at the program's own reference to the generated name ("type error at
+# 16:21: unknown name: classify") — the hook could not be used for the case it
+# exists for.  The `--` split is the spike's proven shape.
+#
+# Like stagerow/letrow/expandrow these register NO compile group: the corpus
+# baseline pins the batch artifact set at 159 groups.  Each row owns its own
+# --stage invocation (~6 s: the corpus is parsed and typechecked twice, once per
+# stage).  The staging dir is under $OUT, so the text that was compiled is
+# inspectable after a failure.
+
+# The generator every positive --stage row uses (module + entry of the K1-shaped
+# description-list unroller in stagehook_gen.elm).
+STAGE_GEN="StageHookGen.emit"
+
+# stagehook <name> <expected>: THE END-TO-END ROW — one --stage invocation, then
+# qbe + cc + run on the .ssa it produced, so the value is the STAGED program's
+# behaviour and nothing else.
+stagehook() {
+  add_check stagehook "$1" main "$2" "$STAGE_GEN stagehook_gen" "" "$FIX/$1.elm" "" stagehook
+}
+
+# stagehooktwin <name> <twin> <fn> <expected>: compiles the HAND-WRITTEN TWIN
+# pair through the ordinary native path (no compile group) and requires the same
+# value — the half that proves the generated text is REAL SOURCE with the same
+# behaviour, not just a matching string.
+stagehooktwin() {
+  add_check natrun2 "$1" "$3" "$4" "" "" "$FIX/$1.elm" "" stagehooktwin "$FIX/$2.elm $FIX/$1.elm"
+}
+
+# stagetext <name> <twin>: THE TEXTUAL ROW — the module the hook WROTE must be
+# byte-identical to the hand-written twin fixture (the `stagesame` precedent,
+# one level stronger: the compared artifact is the hook's own output file).
+stagetext() {
+  add_check stagetext "$1" main "$2" "$STAGE_GEN stagehook_gen" "" "$FIX/$1.elm" "" stagetext
+}
+
+# stagedet <name> <twin>: THE DETERMINISM ROW (§9.7) — two --stage runs into two
+# staging dirs must answer byte-identical text.
+stagedet() {
+  add_check stagedet "$1" main "$2" "$STAGE_GEN stagehook_gen" "" "$FIX/$1.elm" "" stagedet
+}
+
+# stagerefuse <name> <expected-substring>: THE LOUD-REFUSAL ROW — the generator
+# fixture's own `.emit` answers text the build must refuse, and the refusal must
+# carry <expected-substring> (the checker's words, or the driver's named rule).
+# The stage-2 program is the trivial `stagehook_plain.elm`, so the only error in
+# the group is the one the generated text carries.
+stagerefuse() {
+  add_check stagerefuse "$1" "" "$2" "" "" "$FIX/$1.elm" "" stagerefuse
+}
+
 # expandrow <fixture-name>
 #
 # THE EXPANSION STEP'S ROWS (handoff expand): the Osier-only surface syntax
@@ -1284,6 +1348,27 @@ intreject   stageopen 'unterminated quote: the template must be closed with `>.`
 # not a silent rendering.  Needs `Staging` in scope to reach it.
 stagereject stagensp  'cannot unify number with String'
 
+# --- H4: THE COMPILE-TIME STAGING HOOK (`--stage`) ---
+#
+# The three-part oracle, one row each, plus the fail-ability pair.  `stagehook`
+# is the BEHAVIOUR (one invocation: generator -> text -> module -> compile ->
+# run), `stagehooktwin` compiles the hand-written twin so the generated text is
+# proven to be real source with the same value, `stagetext` pins the hook's
+# written module BYTE-IDENTICAL to that twin, `stagedet` pins determinism across
+# two runs, and the two `stagerefuse` rows pin the loud refusals (text that does
+# not typecheck, text that is not a module).
+stagehook     stagehook_main "$(read_expected stagehook.main)"
+stagehooktwin stagehook_main stagehookspec main "$(read_expected stagehook.main)"
+stagetext     stagehook_main stagehookspec
+stagedet      stagehook_main stagehookspec
+# The re-check IS the discipline: this generator's text says `broken : Int` and
+# then answers a String, so the build must fail with the CHECKER'S OWN WORDS —
+# at a position in the GENERATED text, not a crash and not a silent skip.
+stagerefuse   stagehook_bad 'type error at 4:1: cannot unify String with Int'
+# Text that is not a module has no name to be written under and none for the
+# checker to resolve, so the driver refuses it by name instead of guessing one.
+stagerefuse   stagehook_nomod 'declares no `module <Name>` header'
+
 # --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
 #
 # The seam that lets `src/` use the tree's own grammar while real elm still
@@ -1518,6 +1603,109 @@ dispatch() {
       else
         echo "FAIL $name: $(basename "$fixfile") differs from expected/$exp.txt"; fail=$((fail+1))
       fi
+      ;;
+    stagehook)
+      # THE END-TO-END ROW (see the stagehook helper): one `--stage` invocation
+      # produces the .ssa, then qbe + cc + run on THAT artifact — the value is
+      # the staged program's behaviour, with the generator having run at compile
+      # time inside the same process.
+      read -r gen genfix <<< "$args"
+      genfix="$FIX/$genfix.elm"
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$OUT/$name.stage" \
+          timeout 300 node run.js --stage "$gen" "$CDIR/core-libs/Staging.elm" "$genfix" \
+            -- "$fixfile" "$OUT/$name.ssa" ) >"$OUT/$name.log" 2>&1
+      rc=$?
+      if [ "$rc" -ne 0 ]; then
+        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$OUT/$name.log")"
+        fail=$((fail+1)); return
+      fi
+      case "$(head -c 4 "$OUT/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$OUT/$name.ssa")"; fail=$((fail+1)); return;;
+      esac
+      if ! "$ROOT/vendor/qbe/qbe" "$OUT/$name.ssa" > "$OUT/$name.s" 2>"$OUT/$name.qbeerr"; then
+        echo "FAIL $name: qbe: $(head -c 200 "$OUT/$name.qbeerr")"; fail=$((fail+1)); return
+      fi
+      if ! cc "$OUT/$name.s" -o "$OUT/$name.bin" -lc 2>"$OUT/$name.ccerr"; then
+        echo "FAIL $name: cc: $(head -c 200 "$OUT/$name.ccerr")"; fail=$((fail+1)); return
+      fi
+      got="$(timeout 60 "$OUT/$name.bin" "$qname" 2>&1)"
+      if [ "$got" = "$exp" ]; then
+        echo "PASS $name (--stage $gen -> $qname) -> $got"; pass=$((pass+1))
+      else
+        echo "FAIL $name (--stage $gen -> $qname): exp[$exp] got[$got]"; fail=$((fail+1))
+      fi
+      ;;
+    stagetext)
+      # THE TEXTUAL ROW (see the stagetext helper): the module the hook WROTE is
+      # byte-identical to the hand-written twin.  The compile must ALSO have
+      # succeeded, so this row cannot be green while the program it wrote is
+      # broken.
+      read -r gen genfix <<< "$args"
+      genfix="$FIX/$genfix.elm"
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      twinmod=$(module_name "$FIX/$exp.elm")
+      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$OUT/$name.stage" \
+          timeout 300 node run.js --stage "$gen" "$CDIR/core-libs/Staging.elm" "$genfix" \
+            -- "$fixfile" "$OUT/$name.ssa" ) >"$OUT/$name.log" 2>&1
+      rc=$?
+      staged="$OUT/$name.stage/$twinmod.elm"
+      if [ ! -f "$staged" ]; then
+        echo "FAIL $name: the hook wrote no $twinmod.elm (exit $rc): $(tail -c 300 "$OUT/$name.log")"
+        fail=$((fail+1)); return
+      fi
+      case "$(head -c 4 "$OUT/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$OUT/$name.ssa")"; fail=$((fail+1)); return;;
+      esac
+      if cmp -s "$staged" "$FIX/$exp.elm"; then
+        echo "PASS $name: the hook's $twinmod.elm is byte-identical to $exp.elm"; pass=$((pass+1))
+      else
+        diff -u "$FIX/$exp.elm" "$staged" >"$OUT/$name.diff" 2>&1 || true
+        echo "FAIL $name: the hook's $twinmod.elm differs from $exp.elm (diff: $OUT/$name.diff)"; fail=$((fail+1))
+      fi
+      ;;
+    stagedet)
+      # THE DETERMINISM ROW (see the stagedet helper): two --stage runs, two
+      # staging dirs, the same bytes (§9.7's obligation, now a gate row).
+      read -r gen genfix <<< "$args"
+      genfix="$FIX/$genfix.elm"
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      twinmod=$(module_name "$FIX/$exp.elm")
+      for r in 1 2; do
+        ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$OUT/$name.stage$r" \
+            timeout 300 node run.js --stage "$gen" "$CDIR/core-libs/Staging.elm" "$genfix" \
+              -- "$fixfile" "$OUT/$name.$r.ssa" ) >"$OUT/$name.$r.log" 2>&1
+        rc=$?
+        if [ ! -f "$OUT/$name.stage$r/$twinmod.elm" ]; then
+          echo "FAIL $name: run $r wrote no $twinmod.elm (exit $rc): $(tail -c 300 "$OUT/$name.$r.log")"
+          fail=$((fail+1)); return
+        fi
+      done
+      if cmp -s "$OUT/$name.stage1/$twinmod.elm" "$OUT/$name.stage2/$twinmod.elm"; then
+        echo "PASS $name: two --stage runs wrote byte-identical $twinmod.elm"; pass=$((pass+1))
+      else
+        echo "FAIL $name: two --stage runs DISAGREE on $twinmod.elm"; fail=$((fail+1))
+      fi
+      ;;
+    stagerefuse)
+      # THE LOUD-REFUSAL ROW (see the stagerefuse helper): the fixture's own
+      # `.emit` answers text the build must refuse, and the payload must carry
+      # the expected words.  The stage-2 program is the trivial
+      # stagehook_plain.elm, so the only error in the group is the generated
+      # text's.
+      gen="$(module_name "$fixfile").emit"
+      ( cd "$CDIR" && QBE_ENTRY=StageHookPlain.main OSIER_STAGE_DIR="$OUT/$name.stage" \
+          timeout 300 node run.js --stage "$gen" "$CDIR/core-libs/Staging.elm" "$fixfile" \
+            -- "$FIX/stagehook_plain.elm" "$OUT/$name.ssa" ) >"$OUT/$name.log" 2>&1
+      rc=$?
+      got="$(cat "$OUT/$name.ssa" 2>/dev/null || true)"
+      case "$got" in
+        err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
+        *) echo "FAIL $name: expected err containing [$exp], got [$got] (exit $rc)"; fail=$((fail+1));;
+      esac
       ;;
     expand)
       # The expansion-step row (see the expandrow helper): expand ONE fixture and
