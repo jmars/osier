@@ -29,11 +29,20 @@
 #      interpreted and TRUE natively.  So the arithmetic shapes live in the
 #      DUMP subject (lowered, never executed) and the RUN subject projects to
 #      the comparison/equality shapes this lane gets right.
-#   3. `Prelude.join` over a multi-element list writes only its first byte
-#      (length right, bytes wrong), and `compare` on mixed Int/Float tags
-#      disagrees with native.  Neither is used by the run subject.
-# Fixing any of the three is a DIFFERENT unit: this one makes the lanes agree on
-# the typed-literal RULE, which is what E2 moved.
+#   3. `compare` on mixed Int/Float tags disagrees with native.  Not used by
+#      the run subject.
+# Fixing either of the two remaining is a DIFFERENT unit: this one makes the
+# lanes agree on the typed-literal RULE, which is what E2 moved.
+#
+# THE JOIN ROW (handoff-joinfix, added after that unit): `Prelude.join` over a
+# multi-element list used to write every piece at buffer offset 0 (length
+# right, bytes wrong — the last piece won, the rest stayed NUL), because this
+# lane's native `Rt.byteCopyGo` arm answered the UNadvanced destination where
+# runtime.mid's defun returns `dst + n` and `Rt.joinFill` threads THAT as its
+# running offset.  The Join subject below is the regression row: the assembled
+# report is asserted literally, so a lane that agrees with native only on a
+# wrong buffer still fails, and its content equalities make the check
+# independent of the printer.
 #
 # Usage: tools/qbe/interp-gate.sh   (exit 0 = INTERP-GREEN)
 set -uo pipefail
@@ -72,7 +81,8 @@ cp -r "$CDIR/.elm-cache" "$W/elm-cache" || { echo "interp-gate: cannot copy .elm
 # ============================ SUBJECTS ============================
 # Tiny/Fold/Gadt/Loop are the lane's four ordinary shapes (constant, list fold,
 # user ADT + case, tail loop).  Floatmix RUNS and Floatlit is LOWERED ONLY —
-# see the header's limits 1 and 2 for why those two are split.
+# see the header's limits 1 and 2 for why those two are split.  Join RUNS: the
+# multi-element `String.join` regression row (header, THE JOIN ROW).
 
 cat >"$W/src/Tiny.elm" <<'EOF'
 module Tiny exposing (main)
@@ -165,6 +175,36 @@ main =
         + bit (3.5 == 3.5)
 EOF
 
+# THE JOIN SUBJECT (handoff-joinfix): multi-element `String.join` in BOTH
+# separator shapes plus the degenerate lists, and pieces longer than the copy
+# loop's 8-byte word step.  `render` turns two CONTENT equalities into visible
+# characters, so agreeing on a wrong buffer cannot pass: the assembled report
+# is asserted literally below.
+cat >"$W/src/Join.elm" <<'EOF'
+module Join exposing (main)
+
+render : Bool -> String
+render b =
+    if b then
+        "T"
+
+    else
+        "F"
+
+
+main : String
+main =
+    String.join " "
+        [ String.join "" [ "aaaa", "bbbb", "cccc" ]
+        , String.join "," [ "a", "b", "c" ]
+        , String.join "" []
+        , String.join "-" [ "only" ]
+        , String.join "/" [ "0123456789", "abcdefghij", "0123456789" ]
+        , render (String.join "," [ "a", "b", "c" ] == "a,b,c")
+        , render (String.join "" [ "aaaa", "bbbb", "cccc" ] == "aaaabbbbcccc")
+        ]
+EOF
+
 # THE RULE SUBJECT: every E2 shape, INCLUDING the arithmetic ones the lane
 # cannot execute.  Lowered only (--dump), so its literals are observable
 # without its values being computed.
@@ -235,7 +275,7 @@ run_arm() { # <arm> <name> <entry>
 }
 
 mkdir -p "$W/out"
-for subject in "Tiny Tiny" "Fold Fold" "Gadt Gadt" "Loop Loop" "Floatmix Floatmix"; do
+for subject in "Tiny Tiny" "Fold Fold" "Gadt Gadt" "Loop Loop" "Floatmix Floatmix" "Join Join"; do
   set -- $subject
   for arm in default hatch; do
     run_arm "$arm" "$1" "$2.main"
@@ -250,6 +290,18 @@ if [ "$(tr -d '\n' <"$W/out/Floatmix-default.native")" = "5" ]; then
   ok "Floatmix/answer: the run subject answers 5 (every E2 shape it executes is TRUE)"
 else
   bad "Floatmix/answer: expected 5, got '$(tr -d '\n' <"$W/out/Floatmix-default.native")'"
+fi
+
+# The join report is asserted LITERALLY as well: the byte compare above is
+# "the two lanes agree", and this is "they agree on the RIGHT bytes".  A lane
+# that copied every piece to offset 0 answers `"` + the last piece + NULs — the
+# report is a single line of the assembled text, so the separators and the
+# piece order are all visible in it.
+JOIN_ANSWER='"aaaabbbbcccc a,b,c  only 0123456789/abcdefghij/0123456789 T T"'
+if [ "$(tr -d '\n' <"$W/out/Join-default.native")" = "$JOIN_ANSWER" ]; then
+  ok "Join/answer: the report is the joined text, every separator in place"
+else
+  bad "Join/answer: expected $JOIN_ANSWER, got '$(tr -d '\n' <"$W/out/Join-default.native")'"
 fi
 
 # ============================ THE RULE (per arm) ============================

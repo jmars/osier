@@ -1279,6 +1279,15 @@ callKey key args k m =
         -- `wstore(dst, i, wload(src, i))` mangles the low bytes of string data
         -- (MEASURED: "hello-in" came back "\u0000dllo-in").  Done BYTE-wise
         -- here, the copy is exact on both sides.
+        --
+        -- THE RETURN IS THE ADVANCED DESTINATION (`dst + n`), the runtime.mid
+        -- defun's own contract: `Rt.joinFill` threads it as its running offset
+        -- (`val p = call Rt.byteCopyGo(...)` then copies the separator at `p`,
+        -- and recurs with `q`).  Returning the unadvanced base made every
+        -- piece of a multi-element `String.join` land at offset 0, so the last
+        -- piece overwrote the buffer and the rest stayed zero (MEASURED:
+        -- `String.join "," ["a","b","c"]` -> "c\0\0\0\0", length right, bytes
+        -- wrong).
         "Rt.byteCopyGo" ->
             case args of
                 [ dstN, srcN, nN ] ->
@@ -1295,7 +1304,7 @@ callKey key args k m =
                         m1 =
                             List.foldl (\i acc -> storeByte (dst + i) (byteAt (src + i) acc) acc) m (List.range 0 (n - 1))
                     in
-                    Ret (mknum dst) k m1
+                    Ret (mknum (dst + n)) k m1
 
                 _ ->
                     Fail "interpreter: Rt.byteCopyGo arity"
