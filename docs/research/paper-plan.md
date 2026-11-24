@@ -869,3 +869,52 @@ corrected-in-memory "infinite type via shared-tail side condition" parenthetical
 6. The abstract is re-checked against §5's table at every revision; the honest scope sentence
    ("we do not prove general soundness") is the last thing deleted only if T1/T2 actually get
    proved — which, per G9(a), they will not pre-submission.
+
+
+---
+
+## ADDENDUM (2026-11-23, post-G14): the staging arc — a new contribution and the flagship example
+
+Added AFTER the gap list was written; the drafting units (G10) must read this alongside SS3/SS5/SS6.
+
+**NEW CONTRIBUTION (extend SS3's list; the strongest material since exhaustiveness/refutation):**
+*Staging x GADT refinement — the pair MetaOCaml prohibits as unsound ("rejects GADTs within code templates",
+Kiselyov SCP 250 (2026) 103397 fn. 26) — made sound by branch-local row refinement, mechanized end to end.*
+
+**CLAIM -> EVIDENCE rows for SS5's spine (all landed on main; see the four stacked Lean branches and the merges):**
+1. The prohibition, mechanized as an UNCONDITIONAL counterexample (no unification premises; the store alone
+   decides) — lean/Staging.lean: naive_types_the_escape, payload_untypeable_ambient, staging_escape_counterexample.
+2. The discipline: a code template is a STORE BOUNDARY of R-CASE's kind (checked at the ambient store D0);
+   clean_rejects_escape, no_ill_scoped_code, clean_code_splices_under_refinement, clean_mode_has_no_escapes;
+   the implementable CodeResult gate with the measured tier_T/tier_R asymmetry (a type equation is a
+   substitution and discharges; a refinement is a store fact with no substitution image, terminal escape).
+3. Target typing: residual_sound (the store premise Relocates NAMED and PROVED NECESSARY —
+   relocation_fails_for_the_branch_store), complete_staging_sound unconditional; the naive negative
+   one mode over on the same term (naive_residual_unsound).
+4. The code datatype: CodeExpr : Ty -> Type (inert typed trees), the TOTAL residual (ResidualT.exists +
+   Reifies.det — a theorem, not a def: Lean forbids large elimination from Prop-valued SType),
+   residualT_sound, holes ambient-licensed (holes_ambient_licensed), the data-case negative
+   (naive_tree_untypeable_where_emitted).
+5. Emission determinism as a COROLLARY: the name-free bet (residualization never substitutes; Typing has no
+   term-level substitution) => the MetaOCaml gensym problem has NO calculus analogue here;
+   residual_text_deterministic on [propext, Quot.sound] ONLY. The runtime obligation reduces to
+   deterministic tree construction.
+6. The IMPLEMENTATION datum (evidence, not claim): the in-Elm Mid interpreter (--interpret, node + selfhost
+   lanes) runs stage-1 generators ~30 ms against ~2.4 s emit+qbe+cc, byte-identical to native on all fidelity
+   subjects (tools/qbe/interp-gate.sh, in-tree); the staging spike measured the loop on three lanes with a
+   lane-independent emitted-text digest.
+
+**THE FLAGSHIP EXAMPLE (prerequisite TODOS L1 — MUST land and be measured before drafting the claim):**
+a staged interpreter over a GADT DSL with a ROW-INDEXED environment — label-typed staged variables instead of
+de Bruijn (hygiene falls out; SS9.7 makes the residual text deterministic), residualized through the
+--interpret lane, byte-identical to its generic interpretation across an input corpus, with the interpreter
+overhead MEASURED REMOVED (.ssa size / allocations / timed run vs the generic twin). This is RxGxS in one
+runnable program. NOVELTY WORDING: the staging corpus (the survey's staging block, 11 primaries) has ZERO
+row-polymorphism mentions and its one GADT encounter is the prohibition — write "no work above", never
+"first ever". Also state what the do-not-claim list already guards: classifiers retired; Code-as-ADT needs
+ppx_stage's pair translation; textual determinism is an ADDED obligation no primary states.
+
+**For SS6 (honest limitations):** the opaque-code interpreter (tsplice's postulated rule — the runtime's
+obligation); Relocates proved necessary but not derived from store subsumption; the stage-4 axioms
+(Unifies/Captures) carry the branch rule as before; L1's economic oracle is the honesty device — the
+specialization must measurably pay, else it is decoration.

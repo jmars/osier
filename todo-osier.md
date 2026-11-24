@@ -195,6 +195,22 @@ weeks for a pencil T2 sketch at OOPSLA-R2 scale).
 - [ ] **G14 — line-number refresh:** re-verify every `file:line` in the draft against the
       paper-frozen commit hash (cite the hash in the artifact note). Line drift is a documented
       failure mode on this project. *0.5 day, fold into G10.*
+- [ ] **G15 — THE STAGING ARC GOES IN THE PAPER (added 2026-11-23; the strongest material since the
+      exhaustiveness/refutation result, and it composes the paper's own cell with a new axis).** The paper
+      gains: (1) a NEW CONTRIBUTION — "staging × GADT refinement, the known-unsound pair (MetaOCaml's
+      prohibition, verbatim fn. 26), made sound by branch-local row refinement" — the survey's staging block
+      (docs/research/osier-related-work.md) is the related-work home; (2) the MECHANIZED SPINE as claim→evidence
+      rows: the unconditional counterexample (`lean/Staging.lean`), the store-boundary discipline + interaction
+      lemmas, residual soundness with the named-and-necessary `Relocates`, the TOTAL residual + the `CodeExpr`
+      code datatype, emission determinism as a corollary (`Reifies.det` + printer) — all on main, 0 sorry, axiom
+      audit unchanged (propext, Quot.sound, Captures, Unifies); (3) THE FLAGSHIP EXAMPLE (TODOS L1, PENDING): a
+      staged interpreter over a GADT DSL with a ROW-INDEXED ENVIRONMENT — label-typed staged variables instead of
+      de Bruijn (hygiene + §9.7 determinism), residualized through the in-Elm `--interpret` lane, byte-identical
+      to its generic interpretation with the overhead measured gone — R×G×S in one runnable program, and a first
+      datum (the staging corpus has ZERO row mentions; word it "no work above", never "first ever"); (4) the
+      do-not-claim guards the survey already added (classifiers retired, `Code`-as-ADT needs the pair translation,
+      textual determinism is an ADDED obligation no primary states). *Prerequisite: L1 must land and be measured
+      before the claim is drafted. Evidence-baseline caveat as always: freeze the paper commit and cite it.*
 
 **Execution order (plan §10):** G6 → G2 → G5 → G3 → G4 → G7/G8 in parallel → G10 → G11/G12 → G13.
 
