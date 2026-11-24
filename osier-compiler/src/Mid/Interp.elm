@@ -26,9 +26,18 @@ module Mid.Interp exposing (Options, dump, run)
 -- deny-on-conflict) and threads the SAME hatch (`QBE_NOTYPECTLIT`), so the two
 -- lanes flip ON and OFF together and a byte compare between them is evidence
 -- about the RULE, not about a lane's private default.  tools/qbe/interp-gate.sh
--- is the gate; its header records the two float limits that remain THIS lane's
--- own (no `strfromd`, so no float printing; float arithmetic through `rt_prim`
--- diverges), which is why its run subject projects to comparisons.
+-- is the gate, and the float surface it pins is this lane's own: arithmetic,
+-- the sixteen `Basics` seats and float PRINTING.  A raw float word is a HANDLE
+-- into `Mach.floats` (the exact double — see `floatWord`), the seats are host
+-- arms on the `rawcall` table (see `hostCall1`), and `Rt.fShortest`'s libc half
+-- is answered from `String.fromFloat` so the runtime's OWN formatter
+-- (`Rt.floatText`/`fEmit`) emits the printed text.  THE SELFHOST LANE'S FLOAT
+-- SUPPORT IS THE REMAINING LIMITATION, measured not assumed: this module is a
+-- selfhost manifest source, so the compiler that runs it compiles `sqrt`/
+-- `+`/`String.fromFloat` to the very `Rt` seats the interpreter is executing —
+-- `--interpret` of `1.5 + 2.0` on the selfhost driver recurses into the
+-- interpreter (see the unit's record, handoff-interpfloat-result).  v1 targets
+-- the NODE lane exactly.
 --
 -- ============================ THE THREE DECISIONS ============================
 --
@@ -318,6 +327,8 @@ type alias Mach =
     , descs : Dict Int Int
     , globalClosures : Dict Int Int
     , mem : Array Int
+    , floats : Dict Int Float
+    , nextFloat : Int
     , cursor : Int
     , out : List Int
     , err : List Int
@@ -959,7 +970,11 @@ evalWord x env k m =
             Ret (Maybe.withDefault 0 (strToInt raw)) k m
 
         Lit (LFloat f) ->
-            Ret (roundF (f * 1000000)) k m
+            let
+                ( h, m1 ) =
+                    floatWord f m
+            in
+            Ret h k m1
 
         Lit (LBoolean b) ->
             Ret (if b then 1 else 0) k m
@@ -1341,6 +1356,54 @@ callKey key args k m =
 
         "Rt.gcScavenge" ->
             Ret mknil k m
+
+        -- THE FLOAT FORMATTER'S LIBC HALF (see `floatRender`).  The runtime's
+        -- own printer is `Rt.floatText` -> `Rt.fShortest` -> `Rt.fRender`:
+        -- fRender asks libc's `strfromd` for the value at p significant digits
+        -- (`%.{p-1}e`), fShortest searches p = 1..17 for the first whose
+        -- `strtod` round-trip returns the SAME BITS, and floatText then builds
+        -- the printed text from THAT rendering with fExpAt/fExpGo/fDigit/
+        -- fEmit — which is where the ".0" suffix, the decimal expansion and
+        -- the 64-byte truncation live.
+        --
+        -- THIS LANE'S FLOAT IS A JS DOUBLE, so the search is unnecessary:
+        -- `String.fromFloat` IS the shortest-round-trip text (the same
+        -- algorithm, and the reason `roundF`'s note below could read the exact
+        -- decimal), so p is that text's digit count and the rendering is those
+        -- digits in the `%.{p-1}e` shape.  Supplying the WINNER directly is
+        -- exact where a strfromd arm could not be: at p below the winner the
+        -- search would need a correctly-rounded p-digit rendering of the exact
+        -- binary value, which no pure-Elm code can produce from the shortest
+        -- text — and a wrong loser can make the search stop early.
+        "Rt.fShortest" ->
+            case args of
+                [ scratchV, _, xV ] ->
+                    let
+                        s =
+                            payloadWord scratchV 0 m
+
+                        x =
+                            floatOf (payloadWord xV 0 m) m
+                    in
+                    if x /= x then
+                        -- NaN: floatText reads the rendering's first letter.
+                        Ret (mknum 0) k (writeCStrAt (s + 72) "nan" m)
+
+                    else if (x - x) /= (x - x) then
+                        -- ±Infinity (the runtime's own non-finite spelling).
+                        Ret (mknum 0) k (writeCStrAt (s + 72) (if x < 0.0 then "-inf" else "inf") m)
+
+                    else
+                        let
+                            ( neg, digits, exp ) =
+                                floatDigits x
+                        in
+                        Ret (mknum (String.length digits))
+                            k
+                            (writeCStrAt (s + 72) (floatRender neg digits exp) m)
+
+                _ ->
+                    Fail "interpreter: Rt.fShortest arity"
 
         _ ->
             case Dict.get key m.defunCodes of
@@ -1844,10 +1907,13 @@ litValue l m =
 
         LFloat f ->
             let
-                ( body, m1 ) =
-                    allocBody 12 1 m
+                ( h, m1 ) =
+                    floatWord f m
+
+                ( body, m2 ) =
+                    allocBody 12 1 m1
             in
-            ( body + 1, storeW body (roundF (f * 1000000)) m1 )
+            ( body + 1, storeW body h m2 )
 
         LString s ->
             let
@@ -2113,6 +2179,20 @@ and a word of STRING DATA is a full 64-bit pattern (MEASURED: the first
 literal's "hello-in" word, 0x6E692D6F6C6C6568, came back with its low two bytes
 shifted because the value exceeds 2^53).  Bytes are always exact, so every word
 access is eight byte accesses and NO word can be silently mangled.
+
+A WORD IS READ BACK TWO'S COMPLEMENT, MSB FIRST, with the top byte signed
+(Horner): every intermediate is a truncation of the value, so a word an Elm
+`Int` can hold (`|v| < 2^53`) round-trips EXACTLY, negatives included.
+
+The pre-fix pair did not: `wordByte` took `v // 256^i` (Elm's `//` truncates
+toward zero, so every byte of a negative word above byte 0 was 0) and `loadW`
+summed the bytes UNSIGNED, so a negative word came back as its low byte —
+MEASURED: `-1` stored and read back as `255`, and `Maybe.withDefault 0 (List.head
+[-7])` answered `25` where native answers `-7`.  The float printer is where it
+became load-bearing: `Rt.floatText` stores the decimal exponent (`-1` for 0.5)
+in the scratch with `wstore` and `Rt.fEmit` reads it back with `wload`, so a
+negative exponent came out as `255` and every value below 1 printed as an
+all-integer expansion.
 -}
 loadW : Int -> Mach -> Int
 loadW addr m =
@@ -2120,7 +2200,25 @@ loadW addr m =
         0
 
     else
-        List.foldl (\i acc -> acc + byteAt (addr + i) m * (256 ^ i)) 0 (List.range 0 7)
+        loadWordBytes addr 7 (signedByte (byteAt (addr + 7) m)) m
+
+
+signedByte : Int -> Int
+signedByte b =
+    if b >= 128 then
+        b - 256
+
+    else
+        b
+
+
+loadWordBytes : Int -> Int -> Int -> Mach -> Int
+loadWordBytes addr i acc m =
+    if i <= 0 then
+        acc
+
+    else
+        loadWordBytes addr (i - 1) (acc * 256 + byteAt (addr + i - 1) m) m
 
 
 storeW : Int -> Int -> Mach -> Mach
@@ -2129,22 +2227,25 @@ storeW addr v m =
         m
 
     else
-        List.foldl
-            (\i acc -> storeByte (addr + i) (wordByte v i) acc)
-            m
-            (List.range 0 7)
+        storeWordBytes addr v 0 m
 
 
-{-| Byte `i` of a 64-bit word, for a word held as a JS double.  A value below
-2^53 is exact; a bigger one is reconstructed the way the store wrote it (the
-whole point of the byte array is that the BYTES are exact, and a word that came
-from `loadW` is therefore exact up to the mantissa — which the fixtures' string
-and pointer words never exceed in a way that matters because they are read back
-as bytes, not as arithmetic).
+storeWordBytes : Int -> Int -> Int -> Mach -> Mach
+storeWordBytes addr v i m =
+    if i > 7 then
+        m
+
+    else
+        storeWordBytes addr (floorDiv256 v) (i + 1) (storeByte (addr + i) (modBy 256 v) m)
+
+
+{-| `v / 256` rounding toward -Infinity, which is what the byte decomposition
+needs: `modBy 256` is already the floor remainder, so subtracting it first
+makes the division exact for negatives too (`(v - modBy 256 v) // 256`).
 -}
-wordByte : Int -> Int -> Int
-wordByte v i =
-    modBy 256 (v // (256 ^ i))
+floorDiv256 : Int -> Int
+floorDiv256 v =
+    (v - modBy 256 v) // 256
 
 
 byteAt : Int -> Mach -> Int
@@ -2694,7 +2795,15 @@ evalUnsafe node env k m =
         RawUn r ->
             evalArgsThenW [ r.v ] env k m
                 (\vals _ m1 ->
-                    Ret (unOp r.op (headOrNil vals)) k m1
+                    case r.op of
+                        RFToI32 ->
+                            -- ftoi32 TRUNCATES toward zero (`n | 0`), which is
+                            -- what the node is: the raw float word is a handle,
+                            -- so the value is read out of the table first.
+                            Ret (signExtend32 (truncate (floatOf (headOrNil vals) m1))) k m1
+
+                        _ ->
+                            Ret (unOp r.op (headOrNil vals)) k m1
                 )
 
         RawCmp r ->
@@ -2713,7 +2822,11 @@ evalUnsafe node env k m =
                 (\vals _ m1 ->
                     case vals of
                         [ a, b ] ->
-                            Ret (fltBin r.op (toFloat a / floatScale) (toFloat b / floatScale)) k m1
+                            let
+                                ( h, m2 ) =
+                                    floatWord (fltBin r.op (floatOf a m1) (floatOf b m1)) m1
+                            in
+                            Ret h k m2
 
                         _ ->
                             Fail "interpreter: RawFltBin arity"
@@ -2724,7 +2837,7 @@ evalUnsafe node env k m =
                 (\vals _ m1 ->
                     case vals of
                         [ a, b ] ->
-                            Ret (fltCmp r.op (toFloat a / floatScale) (toFloat b / floatScale)) k m1
+                            Ret (fltCmp r.op (floatOf a m1) (floatOf b m1)) k m1
 
                         _ ->
                             Fail "interpreter: RawFltCmp arity"
@@ -2733,7 +2846,11 @@ evalUnsafe node env k m =
         RawIToF e ->
             evalArgsThenW [ e ] env k m
                 (\vals _ m1 ->
-                    Ret (roundF (toFloat (headOrNil vals) * floatScale)) k m1
+                    let
+                        ( h, m2 ) =
+                            floatWord (toFloat (headOrNil vals)) m1
+                    in
+                    Ret h k m2
                 )
 
         RawLoadFlt e ->
@@ -2911,7 +3028,10 @@ unOp op v =
             modBy 4294967296 v
 
         RFToI32 ->
-            signExtend32 (roundF (toFloat v))
+            -- NOT REACHED: `evalUnsafe`'s RawUn arm answers RFToI32 itself,
+            -- because the raw float word is a HANDLE into `Mach.floats` and
+            -- this pure function has no machine to read it from.
+            0
 
 
 cmpOp : RawCmpOp -> Int -> Int -> Int
@@ -2944,22 +3064,20 @@ cmpOp op a b =
         0
 
 
-fltBin : RawFltBinOp -> Float -> Float -> Int
+fltBin : RawFltBinOp -> Float -> Float -> Float
 fltBin op a b =
-    roundF
-        (case op of
-            RFAdd ->
-                a + b
+    case op of
+        RFAdd ->
+            a + b
 
-            RFSub ->
-                a - b
+        RFSub ->
+            a - b
 
-            RFMul ->
-                a * b
+        RFMul ->
+            a * b
 
-            RFDiv ->
-                a / b
-        )
+        RFDiv ->
+            a / b
 
 
 fltCmp : RawFltCmpOp -> Float -> Float -> Int
@@ -3124,8 +3242,80 @@ hostCall1 sym args k m =
         "rt_halt" ->
             Fail "interpreter: rt_halt reached (the runtime's loud trap)"
 
+        -- ===== THE `Basics` FLOAT SEATS' LIBC =====
+        -- runtime.mid's sixteen seats reach libm through exactly these
+        -- externs (sqrt/log/sin/cos/tan/asin/acos/atan/atan2/floor/ceil;
+        -- logBase/round/floor/ceiling/truncate/isNaN/isInfinite are Mid code
+        -- over them).  Every argument and result is a RAW FLOAT WORD — a
+        -- handle into `Mach.floats` — and on this lane Elm's builtins ARE
+        -- libm: elm/core's Math kernel compiles to JS `Math.*`, the same libm
+        -- the native binary links and the same oracle
+        -- tests/elm-fixtures/floatkernel.elm's expected values came from.
+        --
+        -- `log` is spelled `logBase e`: the selfhost subset has no bare or
+        -- dotted `log` row (Lower/Resolve.elm) and this module is compiled by
+        -- that compiler too.  Math.log(Math.E) is exactly 1.0, so the
+        -- division is exact on the node lane; on the selfhost lane these
+        -- seats ARE the Rt defuns being interpreted (the documented
+        -- recursion — see the header).
+        "sqrt" ->
+            floatSeat1 sqrt args k m
+
+        "log" ->
+            floatSeat1 (\x -> logBase e x) args k m
+
+        "sin" ->
+            floatSeat1 sin args k m
+
+        "cos" ->
+            floatSeat1 cos args k m
+
+        "tan" ->
+            floatSeat1 tan args k m
+
+        "asin" ->
+            floatSeat1 asin args k m
+
+        "acos" ->
+            floatSeat1 acos args k m
+
+        "atan" ->
+            floatSeat1 atan args k m
+
+        "floor" ->
+            floatSeat1 (\x -> toFloat (floor x)) args k m
+
+        "ceil" ->
+            floatSeat1 (\x -> toFloat (ceiling x)) args k m
+
+        "atan2" ->
+            case args of
+                [ y, x ] ->
+                    let
+                        ( h, m1 ) =
+                            floatWord (atan2 (floatOf y m) (floatOf x m)) m
+                    in
+                    Ret h k m1
+
+                _ ->
+                    Fail "interpreter: atan2 arity"
+
         _ ->
             Fail ("interpreter: host symbol \"" ++ sym ++ "\" is not stubbed")
+
+
+floatSeat1 : (Float -> Float) -> List Int -> Kont -> Mach -> State
+floatSeat1 f args k m =
+    case args of
+        [ x ] ->
+            let
+                ( h, m1 ) =
+                    floatWord (f (floatOf x m)) m
+            in
+            Ret h k m1
+
+        _ ->
+            Fail "interpreter: float seat arity"
 
 
 sink : Int -> List Int -> Mach -> Mach
@@ -3167,16 +3357,192 @@ showWords ws =
     String.join "," (List.map String.fromInt ws)
 
 
-{-| Floats are stored as FIXED-POINT integers scaled by this factor: an Elm
-`Int` word cannot hold an IEEE bit pattern (it is a JS double), so a float word
-carries the value times 10^6.  RECORDED LIMITATION, not an accident: float
-arithmetic is exact to 10^-6 for the magnitudes a spike subject reaches, and
-float PRINTING (`strfromd`, the runtime's one float formatter) is not stubbed,
-so a program that prints a float dies loudly rather than printing a wrong digit.
+{-| A RAW FLOAT WORD IS A HANDLE, not a bit pattern and not a fixed-point
+integer.  An Elm `Int` word is a JS double, so the 64 bits of an f64 do not fit
+one — and the fixed-point `value * 10^6` this lane used to carry is not the
+double at all (`sqrt 2`, `pi` and every other seat's answer have no 6-decimal
+form).  `Mach.floats` holds the EXACT double behind each handle, so `fload`,
+`mkflt`, `f+`, `ftoi32` and the host seats all see the value native sees, and
+the runtime's own printer prints it.
+
+The handle is also what the runtime's float PAYLOAD carries, which is the one
+place the representation is observable: `Rt.fShortest`'s bit compare is
+answered natively (see `callKey`), and nothing else reads a float payload as an
+integer.
 -}
-floatScale : Float
-floatScale =
-    1000000
+floatWord : Float -> Mach -> ( Int, Mach )
+floatWord f m =
+    ( m.nextFloat
+    , { m | floats = Dict.insert m.nextFloat f m.floats, nextFloat = m.nextFloat + 1 }
+    )
+
+
+floatOf : Int -> Mach -> Float
+floatOf w m =
+    Maybe.withDefault 0.0 (Dict.get w m.floats)
+
+
+{-| The shortest round-trip digits of a double: `(negative, digits, exp)` with
+`value = ±0.<digits> * 10^(exp + 1)`, i.e. `d1.d2… * 10^exp` — the shape
+`Rt.fShortest`'s `%.{p-1}e` rendering carries, and the `p` it answers is
+`String.length digits`.
+
+`String.fromFloat` is the shortest round-trip text (JS Number::toString, the
+form this tree's `Prelude.stringFromFloat` reproduces), so the digits are read
+straight off it: strip the sign and the exponent form, drop the leading zeros
+(they move `exp`) and the trailing zeros (they are `fEmit`'s, which pads an
+all-integer expansion out to `lead`).  -0.0 is the one value the text loses —
+`String(-0)` is `"0"` — so the sign is taken from the value, not the text.
+-}
+floatDigits : Float -> ( Bool, String, Int )
+floatDigits f =
+    let
+        neg =
+            f < 0.0 || (f == 0.0 && 1.0 / f < 0.0)
+
+        text =
+            String.fromFloat
+                (if neg then
+                    0.0 - f
+
+                 else
+                    f
+                )
+
+        ( mantissa, expText ) =
+            splitExpText text
+
+        ( intPart, fracPart ) =
+            splitPoint mantissa
+
+        allDigits =
+            intPart ++ fracPart
+
+        stripped =
+            dropLeadingZeros allDigits
+    in
+    if stripped == "" then
+        -- zero: `exp` is 0 by definition (`fEmitByte`'s lead = 1 prints "0").
+        ( neg, "0", 0 )
+
+    else
+        ( neg
+        , dropTrailingZeros stripped
+        , (String.length intPart - 1 - (String.length allDigits - String.length stripped)) + exponentValue expText
+        )
+
+
+splitExpText : String -> ( String, String )
+splitExpText s =
+    splitExpAt s 0 (String.toList s)
+
+
+splitExpAt : String -> Int -> List Char -> ( String, String )
+splitExpAt s i chars =
+    case chars of
+        'e' :: rest ->
+            ( String.slice 0 i s, String.fromList rest )
+
+        _ :: rest ->
+            splitExpAt s (i + 1) rest
+
+        [] ->
+            ( s, "" )
+
+
+dropLeadingZeros : String -> String
+dropLeadingZeros s =
+    case String.toList s of
+        '0' :: rest ->
+            dropLeadingZeros (String.fromList rest)
+
+        _ ->
+            s
+
+
+dropTrailingZeros : String -> String
+dropTrailingZeros s =
+    if String.length s > 1 && String.endsWith "0" s then
+        dropTrailingZeros (String.dropRight 1 s)
+
+    else
+        s
+
+
+exponentValue : String -> Int
+exponentValue s =
+    if String.startsWith "-" s then
+        0 - Maybe.withDefault 0 (strToInt (String.dropLeft 1 s))
+
+    else if String.startsWith "+" s then
+        Maybe.withDefault 0 (strToInt (String.dropLeft 1 s))
+
+    else
+        Maybe.withDefault 0 (strToInt s)
+
+
+{-| The `%.{p-1}e` rendering of a value whose shortest digits are `digits` —
+what glibc's `strfromd` writes into `Rt.fRender`'s scratch, and what
+`Rt.fExpAt`/`fExpGo`/`fDigit` read back out of it (the 'e' is SCANNED for, the
+exponent is parsed after it, and the digits sit at 0 and `k+1`).  The exponent's
+width does not matter to any of them, which is why `String.fromInt`'s one-digit
+form is enough.
+-}
+floatRender : Bool -> String -> Int -> String
+floatRender neg digits exp =
+    let
+        first =
+            String.slice 0 1 digits
+
+        rest =
+            String.dropLeft 1 digits
+
+        mantissa =
+            if rest == "" then
+                first
+
+            else
+                first ++ "." ++ rest
+
+        expDigits =
+            String.fromInt
+                (if exp < 0 then
+                    0 - exp
+
+                 else
+                    exp
+                )
+    in
+    (if neg then
+        "-"
+
+     else
+        ""
+    )
+        ++ mantissa
+        ++ "e"
+        ++ (if exp < 0 then
+                "-"
+
+            else
+                "+"
+           )
+        ++ expDigits
+
+
+writeCStrAt : Int -> String -> Mach -> Mach
+writeCStrAt addr s m =
+    writeChars addr (String.toList s) m
+
+
+writeChars : Int -> List Char -> Mach -> Mach
+writeChars addr chars m =
+    case chars of
+        [] ->
+            storeByte addr 0 m
+
+        c :: rest ->
+            writeChars (addr + 1) rest (storeByte addr (Char.toCode c) m)
 
 
 globalsAddr : Int
@@ -3269,6 +3635,8 @@ runProgram rt defuns opts =
             , descs = Dict.empty
             , globalClosures = Dict.empty
             , mem = Array.repeat initialWords 0
+            , floats = Dict.empty
+            , nextFloat = 1
             , cursor = globalsAddr + 128
             , out = []
             , err = []
@@ -3432,51 +3800,10 @@ moduleChars chars =
             []
 
 
--- Float -> Int with elm/core's `round` semantics (JS Math.round: an exact half
--- goes toward +Infinity, so round 2.5 = 3 and round -2.5 = -2).  THE SUBSET HAS
--- NO `round` — no row in Lower/Resolve.elm and no float->int prim at all — so it
--- is derived from `String.fromFloat`'s EXACT shortest-roundtrip decimal text
--- (Prelude.stringFromFloat, the JS Number::toString form): that text determines
--- the double uniquely, so rounding it decimally is exact for every value whose
--- result is a representable Int.  Exponent-form text (|x| >= 1e21, and the
--- subnormals) carries no plain integer digits and answers 0 — outside the Int
--- range either way.
-roundF : Float -> Int
-roundF f =
-    let
-        text =
-            String.fromFloat f
-
-        negative =
-            String.startsWith "-" text
-
-        ( whole, frac ) =
-            splitPoint
-                (if negative then
-                    String.dropLeft 1 text
-
-                 else
-                    text
-                )
-
-        base =
-            Maybe.withDefault 0 (strToInt whole)
-    in
-    if negative then
-        -- the half goes toward +Infinity, i.e. toward ZERO on the negative side
-        if roundsUp frac && frac /= "5" then
-            0 - (base + 1)
-
-        else
-            0 - base
-
-    else if roundsUp frac then
-        base + 1
-
-    else
-        base
-
-
+-- `floatDigits`' split of a decimal text at the '.': the integer run and the
+-- fraction run.  (`roundF`, the fixed-point lane's decimal round, used to be
+-- here; a raw float word is a handle now, so nothing needs a Float -> Int
+-- conversion outside `ftoi32`.)
 splitPoint : String -> ( String, String )
 splitPoint s =
     splitPointAt s 0 (String.toList s)
@@ -3493,27 +3820,6 @@ splitPointAt s i chars =
 
         [] ->
             ( s, "" )
-
-
-roundsUp : String -> Bool
-roundsUp frac =
-    case String.toList frac of
-        d :: rest ->
-            let
-                n =
-                    Char.toCode d - 48
-            in
-            if n > 5 then
-                True
-
-            else if n < 5 then
-                False
-
-            else
-                List.any (\c -> Char.toCode c /= 48) rest
-
-        [] ->
-            False
 
 
 sortStrings : List String -> List String
