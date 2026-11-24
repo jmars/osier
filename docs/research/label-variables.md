@@ -28,7 +28,11 @@ data: a row's field name is a `String` (`Type/Representation.elm:100-103`), so t
 So the minimal mechanism is a **label kind**: `Kind = KType | KRow | KLabel`, a label term
 `LLit String | LVar VarId`, and a row-split rule in `rewrite`. That is **R1**, and for the
 concrete-row program it needs **no implicits**: the label is determined by the row, and
-ordinary unification binds it. **A3 is needed for a different thing** — tying a *runtime*
+ordinary unification binds it. **And the headline is the ONE-FIELD result** — read it that way
+everywhere it appears: the motivating L1 environment is multi-field, and multi-field reach is
+blocked by a *second*, separate wall (the `There Here` kind/row interaction of §1, probe P7) which
+stays blocked regardless of A3. The A3 split below is a statement about the one-field program, not
+about the environment. **A3 is needed for a different thing** — tying a *runtime*
 label value (the `String` a generator carries) to the type-level `l` — and that tie is not
 part of A7a. What R1 must NOT be sold as is *plain, unrestricted* unification: with a label
 variable in field position there is no most general unifier (Leijen 2004 §3.2; Gaster &
@@ -166,9 +170,13 @@ it needs the same guard spelled for `KLabel`) and in the `unifyVarVar` kind test
 
 ### 3.2 Blast radius, measured
 
-`KRow` occurs 50 times and `KType` 83 times across `src/` [M: `rg -o KRow|KType src/ | wc -l`],
-in six files (`Env.elm` 13, `Unify.elm` 10, `TestMain.elm` 9, `Infer.elm` 8,
-`Representation.elm` 6, `Exhaustive.elm` 1). Most are *comparisons* (`v.kind == KRow`) and
+`KRow` occurs 50 times and `KType` 83 times across `src/` [M: `rg -o KRow src/ | wc -l` → `50`,
+`rg -o KType src/ | wc -l` → `83`], in six files. `KRow` per file, by **occurrence** (`rg -o KRow
+src/<file> | wc -l`): `Env.elm` 13, `Unify.elm` 11, `TestMain.elm` 10, `Infer.elm` 9,
+`Representation.elm` 6, `Exhaustive.elm` 1 — 50 [M]. Occurrences, not lines: the line counts
+(`rg -c KRow src/<file>`) are 13, 10, 9, 8, 6, 1 = **47**, because `Type/Unify.elm:400`,
+`TestMain.elm:730` and `Type/Infer.elm:1910` each carry two `KRow` on one line [M]. Most are
+*comparisons* (`v.kind == KRow`) and
 need no change; the ones that need a new arm are the exhaustive matches on kind and the
 guards that test `/= KType` [I]. The concrete list for the unit is §8.1. There is **no
 runtime or lowering change**: labels are not stored at run time (a field's offset is computed
@@ -188,6 +196,30 @@ label = if isLabelVariable ctx nameNode then LVar (labelVar ctx nameNode) else L
 where `isLabelVariable` is §5's surface rule and `labelVar` is `typeVar KLabel` — the
 existing positional kinding machinery, with a third kind instead of a new mechanism [I].
 
+**That one test is not enough, and this is the trap the design must name.** A bare generic is
+created `KType` the first time `convert` meets it — `TA.GenericType name -> typeVar KType name ctx`
+[M: `Type/Env.elm:1328-1333`] — and a constructor's arguments are converted left-to-right, before
+the result annotation, which is converted in the same ctx after them (`ctorScheme`, `:331-338`)
+[M]. So in `Here : Has l t { l : t | rho }` the `l` of `Has l t` has already become a **`KType`**
+variable by the time the record is reached, and `typeVar` is first-use-wins ("first use wins if a
+name is somehow used at two kinds", `:1482-1496`) [M]. `labelVar ctx "l"` therefore hands back
+that existing `KType` var, the field becomes `LVar` of a `KType`-kinded variable, and §3.1's WF
+rule and §4.1(1)'s "`v` must be `KLabel`" both reject it: **`Here`'s own declaration would fail the
+kind guard** [I, on the M read]. A second site disagrees the same way: `collectFileTypeKinds`
+classifies each ADT generic as `KRow` or `KType` only (`:596`), so a *signature* that mentions
+`Has l t rho` (`tests/elm-fixtures/rowgadt_hget.elm:16`) kinds `l` `KType` and disagrees with the
+constructor's scheme [M/I].
+
+The remedy is the mechanism the checker already uses for rows: `collectRowTailNames` collects every
+generic used at a record-TAIL position anywhere in an annotation [M: `Type/Env.elm:638-663`], and
+`ctorScheme` / `signatureScheme` pre-bind those names `typeVar KRow` in `ctx0` **before** `convert`
+runs, precisely so first-use order cannot mis-kind them [M: `:315-329`, `:385-391`]. A7a adds the
+label-position twin — a `collectLabelNames` over the field-name positions §5.2 says are label
+variables — pre-bound `typeVar KLabel` in the same two `ctx0`s, plus a `KLabel` arm in
+`collectFileTypeKinds`'s table (`:596`, three-way `KRow`/`KLabel`/`KType`) and in
+`collectRowNames`'s ADT-parameter clause (`:491-501`, which today filters for `KRow` only) so
+signatures agree with constructor schemes [I]. That is §8.1's sixth change.
+
 ---
 
 ## 4. The unification rule
@@ -195,9 +227,9 @@ existing positional kinding machinery, with a third kind instead of a new mechan
 ### 4.1 The three sub-rules
 
 1. **Label–label.** `LLit a ~ LLit b` succeeds iff `a == b` (today's `l2 == l` comparison,
-   `Type/Unify.elm:640`). `LVar v ~ LLit a` binds `v := a` — `v` must be `KLabel`, flex, and
-   not rigid (§6). `LVar v ~ LVar w` aliases one to the other (the `unifyVarVar` shape,
-   `:395-412`).
+   `Type/Unify.elm:639-641`). `LVar v ~ LLit a` binds `v := a` — `v` must be `KLabel`, flex, and
+   not rigid (§5.2, which is where a prefix name becomes a skolem label). `LVar v ~ LVar w` aliases
+   one to the other (the `unifyVarVar` shape, `:395-412`).
 2. **Row head, label variable.** In `rewrite`, when the label to expose is a **flex `LVar`**
    and the row being rewritten has a head field, **commit to the head**:
    ```
@@ -235,6 +267,13 @@ What that costs, stated plainly [I]:
   weakness Leijen names for constantification — "it is possible to invalidate code by adding
   a binding with an identifier that previously only occurred in label positions" (Leijen 2004
   §3.1) — moved from the *name* to the *order* [I].
+- It can also **REJECT a program that is unifiable**: with a CLOSED one-field row `{ l : Int }`
+  (`l` a label binder) against `{ x : Int, y : Int }`, §4.1(2) commits `l := "x"` and hands back
+  `{ y : Int }`, and `unifyRow`'s tail step (a closed tail against a row that still has fields,
+  `Type/Unify.elm:504-528`) fails — although the unifier `l := "y"` exists [I, traced on the
+  §4.1(2) arm as written]. It does not touch the acceptance program (`Here`'s tail is flex, so
+  `rho` absorbs the rest), but "not complete" must name **refusal** as well as wrong-order
+  binding, or the owner's choice in §10.1 is made against an incomplete price list.
 - The alternative — refuse whenever the commit is not forced (a one-field, closed row) — is
   strictly smaller and would type exactly pa1/pa3 and nothing else. That is a legitimate A7a
   scope decision for the owner; §8 recommends the head commit because the motivating L1
@@ -295,13 +334,29 @@ a literal `l` as well [M, same file]. Consequences, both of which the unit must 
 
 - The change **relaxes** the fixtures rather than breaking them: a label variable unifies with
   the literal `"l"` wherever the chain meets `HCons`, so the suite should stay green — but
-  "should" is not "did", and the 13 `rowgadt_*.elm` fixtures are A7a's first gate (P8).
+  "should" is not "did", and the 32 `rowgadt_*.elm` fixtures are A7a's first gate (P8).
 - The **`There` asymmetry is a real design boundary**: the extension label is a literal `k`,
   so a witness chain can only extend a row whose next field happens to be named `k`. Making
   `There` generic over the label it extends with is *not* a kind question — G&J's extension
   constructor takes the label as a **value** (`{·:·|·} :: lab → τ → row → row`, §6.2) — i.e.
   it is the singleton/A3 door again. A7a does not open it, and any claim about
   "label-polymorphic rows" that leans on `There` must say so (§8.4).
+
+**What the prefix buys, and what it does not: a SKOLEM label.** `signatureScheme` puts every
+prefix name in `bound`, and `boundIds` is exactly those names looked up among the annotation's own
+variables [M: `Type/Env.elm:373-374`, `:399-400`]; `rigidIds` is that set unioned with the GADT
+index variables [M: `:405-415`], and `instantiatePartial` marks every one of them RIGID (a skolem,
+unchanged from `instantiateRigid`) in the body [M: `:809-833`]. Selection is row unification against
+a one-field LITERAL row [M: `Type/Infer.elm:888-904` builds
+`TRecord { fields = [ ( field, TVar a ) ], tail = RVar beta }`], which reaches the head compare [M:
+`Type/Unify.elm:639-641`] where §4.1(1) refuses `LVar rigid ~ LLit`. So a prefixed label is good for
+**stating a shape** (`hget`'s `type l t rho. Has l t rho -> …`, `tests/elm-fixtures/rowgadt_hget.elm:16`)
+and cannot be projected by name in the body: `f : type l t rho. { l : t | rho } -> t` with
+`f r = r.l` must go RED after A7a. That is the correct reading of `type` (a locally abstract label is
+not a value), and it is why Gaster & Jones carry `Label l` as a TERM — their selection is
+`(·l) : (r # l) ⇒ Rec { l : τ | r } → Label l → τ` [M, related-work block]. **Do not claim
+otherwise: a label variable can be unified but not projected through without the label as a term
+(G&J's `Label l`) — the `type` prefix yields a skolem label.**
 
 **Why not implicit quantification.** Osier quantifies lowercase type variables implicitly
 (Elm-style). If "the name is an in-scope type variable" decided label-hood, then `{ a : Int }`
@@ -381,13 +436,17 @@ A3's own machinery.
 **Verdict.** R1 alone discharges the *concrete-row* half of A7 with no implicits. A3 is
 required for the *tie* and for the *bare-row* shape, and A7a should be scoped to the half
 that does not need it — with the boundary written down, because a reader who takes "label
-variables work" to mean the carried string is checked will be misled.
+variables work" to mean the carried string is checked will be misled. **And the half R1
+discharges is the ONE-FIELD half**: the motivating environment is multi-field, and multi-field
+reach is blocked by §1's *second* wall (probe P7, `There Here` over a concrete two-field row,
+which fails today with literal labels) — that wall stays blocked **regardless of A3**, so the
+label question and the multi-field question are independent and must not be sold as one result.
 
 ---
 
 ## 8. The smallest first unit: A7a
 
-### 8.1 Scope (five changes, no new abstraction)
+### 8.1 Scope (six changes, no new abstraction)
 
 1. `Kind += KLabel` — `Type/Representation.elm:52-54`; the doc comment at `:48-50` gains the
    label clause, and WF-VAR-TAIL's analogue is enforced at the binding guards.
@@ -398,6 +457,13 @@ variables work" to mean the carried string is checked will be misled.
    `Label`; the two new arms of §4.1; `unifyLabel`; a new `UnboundLabel` error in
    `RewriteError`/`UnifyError` and in `describe` (`:856-872`).
 5. `convertFields` (`Type/Env.elm:1397-1411`) + the `Ctx.labelBinders` field + §5.2's rule.
+6. The label-position PRE-SCAN, without which change 5 is inert: `collectLabelNames`, the label
+   twin of `collectRowTailNames` (`:638-663`), pre-bound `typeVar KLabel` in `ctorScheme`'s and
+   `signatureScheme`'s `ctx0` (`:326-329`, `:388-391`) — exactly the KRow prescan that exists so
+   first-use order cannot mis-kind a name — plus a `KLabel` arm in `collectFileTypeKinds`'s kind
+   table (`:596`) and in `collectRowNames`'s ADT-parameter clause (`:491-501`). **Skip it and
+   `Here`'s own declaration fails the kind guard**: the `l` of `Has l t` is already a `KType` var
+   when `convertFields` asks for a `KLabel` one (§3.3, [M/I]).
 
 Every other `String`-label site (`LLit`-only) is a mechanical `LLit "x"` wrap; the lowerer
 needs no change (§3.2).
@@ -423,22 +489,27 @@ answers `"(1 + x)"`. Note that this is *exactly* pa3 with one name changed — w
 cleanest possible statement of the acceptance criterion, because pa3's expected output is
 already measured [M].
 
-### 8.3 The probe list (each is one run, `node run.js --interpret`, expected verdict named)
+### 8.3 The probe list (each is one run — `node run.js --interpret` — or one gate row; the expected verdict is named)
 
 | probe | program | expected after A7a |
 |---|---|---|
-| P1 | pa1 (row `{ x : Int }`, `Here`) | **types**; `render prog` = `"(1 + x)"` |
+| P1 | pa1 (row `{ x : Int }`, `Here`) | **types**; `render prog` = `"(1 + x)"`. This is also the probe that catches §8.1 change 6 being skipped: without the pre-scan `Here`'s own declaration fails the kind guard, so P1 fails at the DECLARATION, not at `missing field l` |
 | P2 | pa3 (row `{ l : Int }`, `Here`) | **still types**, `"(1 + l)"` — the regression pin (today's success must not break) |
 | P3 | pa2 (bare row `rho`) | **still refused**, same rigid message — tier_R is not touched |
-| P4 | a `type l t rho.` signature whose row field is `l` | types (the binder-keyed rule of §5.2 works in signatures) |
+| P4 | two programs, both named. (a) `f : type l t rho. { l : t \| rho } -> t` with `f r = r.l` | **REFUSED** — the prefixed `l` is a skolem label, so selection cannot commit (§5.2); if this types, §4.1(1)'s rigid guard or the `boundIds` path is not doing what the note says |
+| P4b | (b) `hget : type l t rho. Has l t rho -> HList rho -> t` — `tests/elm-fixtures/rowgadt_hget.elm:16`, whole file | **still types** — a prefixed label may STATE a shape; this is the green half that keeps P4 honest |
 | P5 | `p : { a : Int } -> a` (a field named like a type var, no prefix) | **still a literal field** — the non-breaking rule; if this regresses, §5.2's rule is wrong |
 | P6 | a program with two fields where the annotation order disagrees with the chain | types, but binds the *head* label — the documented commitment (§4.2), recorded as a known limit, **not** asserted as correct |
 | P7 | pa4/pa6 (the `There Here` chain) | **currently red for an unrelated reason** (§1); A7a cannot claim the chain until it is diagnosed |
 | P8 | the 32 `tests/elm-fixtures/rowgadt_*.elm` fixtures (23 of them use the `type` prefix) | **still green** — `run-elm-gate.sh`'s rowgadt group. §5.2 re-reads `Here`'s `l` as a label variable, so this is the unit's regression gate, not a formality |
 
 P1–P3, P5 and P8 are the gate: one success, one regression pin, one deliberate refusal, one
-non-breaking pin, and the feature's own fixture suite. P4 is the surface rule. P6 and P7 are
-recorded, not gated.
+non-breaking pin, and the feature's own fixture suite. P4 is the surface rule's **two halves** —
+the program that must go RED (a prefixed label cannot be selected through) and the one that must
+stay GREEN (a prefixed label can state a shape); the earlier form of P4 tested nothing, because a
+prefix name with no annotation occurrence is silently dropped (`Type/Env.elm:396-398`, "a malformed
+prefix") and a body that does not select passes on the old rule too. P6 and P7 are recorded, not
+gated.
 
 ### 8.4 What A7a does NOT deliver
 
@@ -446,6 +517,10 @@ recorded, not gated.
 - Not the carried-name tie: `Var "x" Here` type-checks even when the string says something
   else. **A7a makes the witness constructible; it does not make the environment checked.**
   That sentence belongs in any report of the unit.
+- Not selection through a prefixed label: a `type l t rho.` binder is a SKOLEM in the body, so
+  `f r = r.l` is refused (P4), even though the same prefix can state the shape `hget` needs (P4b).
+  **A label variable can be unified but not projected through without the label as a term (G&J's
+  `Label l`) — the `type` prefix yields a skolem label.**
 - Not multi-field claims until P7's second wall is diagnosed.
 - Not a *generic* `There`: its extension label is a literal, so the chain reaches only rows
   whose next field is spelled that way. A label-polymorphic extension needs the label as a
