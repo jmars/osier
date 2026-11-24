@@ -250,7 +250,7 @@ else
   command -v elm >/dev/null 2>&1 || die "compiler.js missing and elm not found"
   cp -a "$CDIR/.elm-cache" "$W/elm-cache" || die "could not copy the elm cache"
   t_start
-  ( cd "$CDIR" && ELM_HOME="$W/elm-cache" elm make src/Main.elm --output=compiler.js ) \
+  ( cd "$CDIR" && ELM_HOME="$W/elm-cache" "$ROOT/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js ) \
     > "$W/elm.log" 2>&1 || { tail -n 20 "$W/elm.log" >&2; die "elm make failed"; }
   t_stop "prereq: compiler.js build"
 fi

@@ -101,7 +101,7 @@ printf 'module Main exposing (main)\nmain : Int\nmain = 1\n' > "$SCRATCH/trivial
 
 HEAD="$(git rev-parse --short HEAD 2>/dev/null || echo 'no-git')"
 
-export S ELM_BIN TRIVIAL="$SCRATCH/trivial.elm" HEAD
+export S ELM_BIN TRIVIAL="$SCRATCH/trivial.elm" HEAD HELPER="$ROOT/tools/elm-make-expanded.sh"
 
 python3 - "$S" <<'PY'
 import os, re, subprocess, sys
@@ -110,6 +110,7 @@ S     = os.environ['S']
 ELM   = os.environ['ELM_BIN']
 TRIV  = os.environ['TRIVIAL']
 HEAD  = os.environ.get('HEAD', 'no-git')
+HELPER = os.environ['HELPER']
 
 # --------------------------------------------------------------------------
 # The exact edits, tied to THIS tree's source text.  `edit` fails loudly if a
@@ -186,7 +187,8 @@ def edit(pairs):
 def elm_make():
     env = dict(os.environ)
     env["ELM_HOME"] = os.path.join(S, ".elm-cache")
-    r = subprocess.run([ELM, "make", "src/Main.elm", "--output=compiler.js"],
+    env["ELM_BIN"] = ELM
+    r = subprocess.run([HELPER, "make", ".", "src/Main.elm", "compiler.js"],
                        cwd=S, env=env, capture_output=True, text=True)
     if r.returncode != 0:
         print("FAIL: elm make in scratch", file=sys.stderr)

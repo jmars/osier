@@ -52,7 +52,7 @@ WITH_STR=$'                        , "value"\n                        , "str"\n 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "probe-midgc-str: $1 not found" >&2; exit 2; }; }
 
 rebuild() {
-  (cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" "$ELM_BIN" make src/Main.elm --output=compiler.js >/dev/null) \
+  (cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" ELM_BIN="$ELM_BIN" "$ROOT/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js >/dev/null) \
     || { echo "probe-midgc-str: elm make compiler.js failed" >&2; exit 1; }
 }
 
