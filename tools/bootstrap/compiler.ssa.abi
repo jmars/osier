@@ -3,11 +3,11 @@
 # Written by tools/qbe/abi-fingerprint.sh --write; the components are
 # digests of DECLARATIONS (comments/whitespace stripped), so a comment
 # edit in a declaration does NOT move the marker.
-seed-bytes=71695745
-seed-sha256=2413723bd8cd21b72fdb41780499bb0a0e31e26a9f36152ef6e47bff918d7720
+seed-bytes=69487749
+seed-sha256=73462da1a1007c627bbf031ba526763327955e5a8e69e26e8760480fddf07f22
 abi-marker=bb739cd1e058dc05d6fe40c37ecfa84cd9c74c2a90022a377fec22fd849a443a
 abi-rt-exports=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 abi-rt-callN=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 abi-rt-types=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 abi-gc-layout=e03c508c8d6cdb1ba9f74173e68dbf063067213e71383e657467c62cfb236541
-emit-inputs=1bde95a763e09ccafa1119c3b743565510b76732a8a76e54118f74f9782a2e5b
+emit-inputs=044066480371dbbade3e8ee7fb0e02d6c2865039533d67391e24e8a17b0bb63b
