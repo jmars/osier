@@ -128754,7 +128754,7 @@ function :val $clo238_Mid_x2eInterp_x2ecallKey(env %env, l %a0, l %a1) {
 
 function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 @start
-	%f =l alloc8 2136
+	%f =l alloc8 2152
 	%f =l add %f, 24
 	%s0 =l add %f, 0
 	%s1 =l add %f, 8
@@ -129020,6 +129020,8 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%s261 =l add %f, 2088
 	%s262 =l add %f, 2096
 	%s263 =l add %f, 2104
+	%s264 =l add %f, 2112
+	%s265 =l add %f, 2120
 	%lp =l sub %f, 24
 	storel 0, %lp
 	storel 0, %s0
@@ -129121,10 +129123,10 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	storel 0, %s107
 	storel 0, %s108
 	storel 0, %s109
+	storel 0, %s110
 	storel 0, %s111
-	storel 0, %s112
+	storel 0, %s113
 	storel 0, %s114
-	storel 0, %s115
 	storel 0, %s116
 	storel 0, %s117
 	storel 0, %s118
@@ -129163,10 +129165,10 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	storel 0, %s151
 	storel 0, %s152
 	storel 0, %s153
+	storel 0, %s154
 	storel 0, %s155
-	storel 0, %s156
+	storel 0, %s157
 	storel 0, %s158
-	storel 0, %s159
 	storel 0, %s160
 	storel 0, %s161
 	storel 0, %s162
@@ -129208,28 +129210,28 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	storel 0, %s198
 	storel 0, %s199
 	storel 0, %s200
+	storel 0, %s201
 	storel 0, %s202
-	storel 0, %s203
+	storel 0, %s204
 	storel 0, %s205
-	storel 0, %s206
 	storel 0, %s207
+	storel 0, %s208
 	storel 0, %s209
-	storel 0, %s210
+	storel 0, %s211
 	storel 0, %s212
-	storel 0, %s213
 	storel 0, %s214
 	storel 0, %s215
+	storel 0, %s216
 	storel 0, %s217
-	storel 0, %s220
-	storel 0, %s221
+	storel 0, %s219
 	storel 0, %s222
 	storel 0, %s223
 	storel 0, %s224
 	storel 0, %s225
 	storel 0, %s226
 	storel 0, %s227
+	storel 0, %s228
 	storel 0, %s229
-	storel 0, %s230
 	storel 0, %s231
 	storel 0, %s232
 	storel 0, %s233
@@ -129253,7 +129255,9 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	storel 0, %s251
 	storel 0, %s252
 	storel 0, %s253
-	storel 0, %s257
+	storel 0, %s254
+	storel 0, %s255
+	storel 0, %s259
 	storel %a0, %s1
 	storel %a1, %s2
 	storel %a2, %s3
@@ -130232,16 +130236,19 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%t446 =l loadl %s99
 	%t447 =:val call $q_Prelude_x2efoldl_x24_x28Int_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x29_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x20_x2d_x3e_x20List_x20Int_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d(l %t444, l %t445, l %t446)
 	blit %t447, %s91, 8
-	blit %s79, %s105, 8
-	%t448 =l loadl %s105
-	storel 106, %lp
-	%t449 =:val call $q_Mid_x2eInterp_x2emknum(l %t448)
-	blit %t449, %s104, 8
-	blit %s3, %s106, 8
-	blit %s91, %s107, 8
-	%t450 =l loadl %s104
-	%t451 =l loadl %s106
-	%t452 =l loadl %s107
+	blit %s79, %s106, 8
+	blit %s87, %s107, 8
+	storel 108, %lp
+	%t448 =:val call $q_Rt_x2e_x2b(l %s106, l %s107, l %s107, w 2)
+	blit %t448, %s105, 8
+	%t449 =l loadl %s105
+	%t450 =:val call $q_Mid_x2eInterp_x2emknum(l %t449)
+	blit %t450, %s104, 8
+	blit %s3, %s108, 8
+	blit %s91, %s109, 8
+	%t451 =l loadl %s104
+	%t452 =l loadl %s108
+	%t453 =l loadl %s109
 	# qbe: native frame unlink (globals word 1 = hdr->next)
 	%fwm =l add $rt_glob, 40
 	%fwa =l sub %f, 8
@@ -130251,58 +130258,58 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%fna =l sub %f, 16
 	%fp =l loadl %fna
 	storel %fp, %fg
-	tcall :val $q_Mid_x2eInterp_x2eRet(l %t450, l %t451, l %t452)
+	tcall :val $q_Mid_x2eInterp_x2eRet(l %t451, l %t452, l %t453)
 	ret
 @cnext_92
-	%t454 =w ceql %t1, 0
-	jnz %t454, @allocslow_154, @allocchk_155
+	%t455 =w ceql %t1, 0
+	jnz %t455, @allocslow_154, @allocchk_155
 @allocchk_155
-	%t455 =l loadl %t2
-	%t456 =l loadl %t3
-	%t457 =l loadl %t4
-	%t458 =l sub %t457, %t456
-	%t459 =l shr %t458, 2
-	%t460 =w csgtl %t455, %t459
-	%t461 =l loadl %t5
-	%t462 =w ceql %t461, 0
-	%t463 =l loadl %t6
-	%t464 =l loadl %t7
-	%t465 =l add %t464, 64
-	%t466 =w csgtl %t465, %t463
-	%t467 =w or %t460, %t462
-	%t468 =w or %t467, %t466
-	jnz %t468, @allocslow_154, @allocfast_156
+	%t456 =l loadl %t2
+	%t457 =l loadl %t3
+	%t458 =l loadl %t4
+	%t459 =l sub %t458, %t457
+	%t460 =l shr %t459, 2
+	%t461 =w csgtl %t456, %t460
+	%t462 =l loadl %t5
+	%t463 =w ceql %t462, 0
+	%t464 =l loadl %t6
+	%t465 =l loadl %t7
+	%t466 =l add %t465, 64
+	%t467 =w csgtl %t466, %t464
+	%t468 =w or %t461, %t463
+	%t469 =w or %t468, %t467
+	jnz %t469, @allocslow_154, @allocfast_156
 @allocfast_156
-	%t469 =l sub %t464, 16
-	%t470 =l sub %t464, 8
-	%t471 =l add %t455, 64
-	storel 16777220, %t469
-	storel 2, %t470
-	storel %t465, %t7
-	storel %t471, %t2
-	%t472 =l add %t464, 16
-	%t473 =l add %t464, 8
-	storel %t472, %t464
-	storel 0, %t473
-	%t453 =l add %t472, 0
+	%t470 =l sub %t465, 16
+	%t471 =l sub %t465, 8
+	%t472 =l add %t456, 64
+	storel 16777220, %t470
+	storel 2, %t471
+	storel %t466, %t7
+	storel %t472, %t2
+	%t473 =l add %t465, 16
+	%t474 =l add %t465, 8
+	storel %t473, %t465
+	storel 0, %t474
+	%t454 =l add %t473, 0
 	jmp @allocjoin_157
 @allocslow_154
-	storel 0, %s109
-	storel 110, %lp
-	%t474 =:val call $q_Rt_x2eallocRaw(l %s109, l %s109, l %s109, w 1)
-	%t477 =l loadl %t474
-	%t478 =l sar %t477, 3
-	%t453 =l add %t478, 0
+	storel 0, %s111
+	storel 112, %lp
+	%t475 =:val call $q_Rt_x2eallocRaw(l %s111, l %s111, l %s111, w 1)
+	%t478 =l loadl %t475
+	%t479 =l sar %t478, 3
+	%t454 =l add %t479, 0
 	# (fallthrough)
 @allocjoin_157
-	%t479 =l sub %t453, 16
-	%t480 =l add %t479, 0
-	storel $d388, %t480
-	%t481 =l add %t479, 8
-	storel 32, %t481
-	%t482 =l or %t479, 1
-	storel %t482, %s108
-	%t483 =l loadl %s108
+	%t480 =l sub %t454, 16
+	%t481 =l add %t480, 0
+	storel $d388, %t481
+	%t482 =l add %t480, 8
+	storel 32, %t482
+	%t483 =l or %t480, 1
+	storel %t483, %s110
+	%t484 =l loadl %s110
 	# qbe: native frame unlink (globals word 1 = hdr->next)
 	%fwm =l add $rt_glob, 40
 	%fwa =l sub %f, 8
@@ -130312,398 +130319,398 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%fna =l sub %f, 16
 	%fp =l loadl %fna
 	storel %fp, %fg
-	tcall :val $q_Mid_x2eInterp_x2eFail(l %t483)
+	tcall :val $q_Mid_x2eInterp_x2eFail(l %t484)
 	ret
 @cerr_90
 	call $q_Rt_x2edie(l $d2)
 	hlt
 @cnext_84
-	blit %s5, %s110, 8
-	%t485 =w ceql %t1, 0
-	jnz %t485, @allocslow_159, @allocchk_160
+	blit %s5, %s112, 8
+	%t486 =w ceql %t1, 0
+	jnz %t486, @allocslow_159, @allocchk_160
 @allocchk_160
-	%t486 =l loadl %t2
-	%t487 =l loadl %t3
-	%t488 =l loadl %t4
-	%t489 =l sub %t488, %t487
-	%t490 =l shr %t489, 2
-	%t491 =w csgtl %t486, %t490
-	%t492 =l loadl %t5
-	%t493 =w ceql %t492, 0
-	%t494 =l loadl %t6
-	%t495 =l loadl %t7
-	%t496 =l add %t495, 64
-	%t497 =w csgtl %t496, %t494
-	%t498 =w or %t491, %t493
-	%t499 =w or %t498, %t497
-	jnz %t499, @allocslow_159, @allocfast_161
+	%t487 =l loadl %t2
+	%t488 =l loadl %t3
+	%t489 =l loadl %t4
+	%t490 =l sub %t489, %t488
+	%t491 =l shr %t490, 2
+	%t492 =w csgtl %t487, %t491
+	%t493 =l loadl %t5
+	%t494 =w ceql %t493, 0
+	%t495 =l loadl %t6
+	%t496 =l loadl %t7
+	%t497 =l add %t496, 64
+	%t498 =w csgtl %t497, %t495
+	%t499 =w or %t492, %t494
+	%t500 =w or %t499, %t498
+	jnz %t500, @allocslow_159, @allocfast_161
 @allocfast_161
-	%t500 =l sub %t495, 16
-	%t501 =l sub %t495, 8
-	%t502 =l add %t486, 64
-	storel 16777220, %t500
-	storel 2, %t501
-	storel %t496, %t7
-	storel %t502, %t2
-	%t503 =l add %t495, 16
-	%t504 =l add %t495, 8
-	storel %t503, %t495
-	storel 0, %t504
-	%t484 =l add %t503, 0
+	%t501 =l sub %t496, 16
+	%t502 =l sub %t496, 8
+	%t503 =l add %t487, 64
+	storel 16777220, %t501
+	storel 2, %t502
+	storel %t497, %t7
+	storel %t503, %t2
+	%t504 =l add %t496, 16
+	%t505 =l add %t496, 8
+	storel %t504, %t496
+	storel 0, %t505
+	%t485 =l add %t504, 0
 	jmp @allocjoin_162
 @allocslow_159
-	storel 0, %s112
-	storel 113, %lp
-	%t505 =:val call $q_Rt_x2eallocRaw(l %s112, l %s112, l %s112, w 1)
-	%t508 =l loadl %t505
-	%t509 =l sar %t508, 3
-	%t484 =l add %t509, 0
+	storel 0, %s114
+	storel 115, %lp
+	%t506 =:val call $q_Rt_x2eallocRaw(l %s114, l %s114, l %s114, w 1)
+	%t509 =l loadl %t506
+	%t510 =l sar %t509, 3
+	%t485 =l add %t510, 0
 	# (fallthrough)
 @allocjoin_162
-	%t510 =l sub %t484, 16
-	%t511 =l add %t510, 0
-	storel $d389, %t511
-	%t512 =l add %t510, 8
-	storel 12, %t512
-	%t513 =l or %t510, 1
-	storel %t513, %s111
-	storel 112, %lp
-	%t514 =:val call $q_Rt_x2e_x3d(l %s111, l %s110, l %s110, w 2)
-	blit %t514, %s113, 8
-	%t521 =l loadl %s113
-	%t515 =w and %t521, 7
-	%t516 =w ceqw %t515, 4
-	jnz %t516, @cnext_158, @cpass_163
-@cpass_163
-	blit %s2, %s114, 8
-	blit %s114, %s115, 8
+	%t511 =l sub %t485, 16
+	%t512 =l add %t511, 0
+	storel $d389, %t512
+	%t513 =l add %t511, 8
+	storel 12, %t513
+	%t514 =l or %t511, 1
+	storel %t514, %s113
+	storel 114, %lp
+	%t515 =:val call $q_Rt_x2e_x3d(l %s113, l %s112, l %s112, w 2)
+	blit %t515, %s115, 8
 	%t522 =l loadl %s115
-	%t523 =w and %t522, 7
-	%t524 =w ceqw %t523, 1
-	jnz %t524, @kheap_168, @knot_169
+	%t516 =w and %t522, 7
+	%t517 =w ceqw %t516, 4
+	jnz %t517, @cnext_158, @cpass_163
+@cpass_163
+	blit %s2, %s116, 8
+	blit %s116, %s117, 8
+	%t523 =l loadl %s117
+	%t524 =w and %t523, 7
+	%t525 =w ceqw %t524, 1
+	jnz %t525, @kheap_168, @knot_169
 @knot_169
-	%t525 =w xor %t524, %t524
+	%t526 =w xor %t525, %t525
 	jmp @kjoin_172
 @kheap_168
-	%t527 =l and %t522, -8
-	%t528 =l add %t527, -16
-	%t529 =l loadl %t528
-	%t530 =w shr %t529, 24
-	%t530 =w and %t530, 15
-	%t531 =w ceqw %t530, 0
-	jnz %t531, @kzero_170, @kok_171
+	%t528 =l and %t523, -8
+	%t529 =l add %t528, -16
+	%t530 =l loadl %t529
+	%t531 =w shr %t530, 24
+	%t531 =w and %t531, 15
+	%t532 =w ceqw %t531, 0
+	jnz %t532, @kzero_170, @kok_171
 @kzero_170
-	storel 116, %lp
-	call $q_Rt_x2edie(l $d0)
-	hlt
-@kok_171
-	%t525 =w ceqw %t530, 4
-	# (fallthrough)
-@kjoin_172
-	%t526 =l extsw %t525
-	jnz %t526, @cpass_167, @cnext_166
-@cpass_167
-	%t534 =l loadl %s114
-	%t532 =w and %t534, 7
-	%t533 =w ceqw %t532, 2
-	jnz %t533, @hnil_173, @hcar_174
-@hnil_173
-	storel 2, %s117
-	jmp @hdone_175
-@hcar_174
-	%t535 =l loadl %s114
-	%t536 =l and %t535, -8
-	%t537 =l add %t536, 0
-	%t538 =l add %t537, 8
-	blit %t538, %s117, 8
-	# (fallthrough)
-@hdone_175
-	blit %s117, %s116, 8
-	%t539 =l loadl %s116
-	%t540 =w and %t539, 7
-	%t541 =w ceqw %t540, 1
-	jnz %t541, @kheap_177, @knot_178
-@knot_178
-	%t542 =w xor %t541, %t541
-	jmp @kjoin_181
-@kheap_177
-	%t544 =l and %t539, -8
-	%t545 =l add %t544, -16
-	%t546 =l loadl %t545
-	%t547 =w shr %t546, 24
-	%t547 =w and %t547, 15
-	%t548 =w ceqw %t547, 0
-	jnz %t548, @kzero_179, @kok_180
-@kzero_179
 	storel 118, %lp
 	call $q_Rt_x2edie(l $d0)
 	hlt
+@kok_171
+	%t526 =w ceqw %t531, 4
+	# (fallthrough)
+@kjoin_172
+	%t527 =l extsw %t526
+	jnz %t527, @cpass_167, @cnext_166
+@cpass_167
+	%t535 =l loadl %s116
+	%t533 =w and %t535, 7
+	%t534 =w ceqw %t533, 2
+	jnz %t534, @hnil_173, @hcar_174
+@hnil_173
+	storel 2, %s119
+	jmp @hdone_175
+@hcar_174
+	%t536 =l loadl %s116
+	%t537 =l and %t536, -8
+	%t538 =l add %t537, 0
+	%t539 =l add %t538, 8
+	blit %t539, %s119, 8
+	# (fallthrough)
+@hdone_175
+	blit %s119, %s118, 8
+	%t540 =l loadl %s118
+	%t541 =w and %t540, 7
+	%t542 =w ceqw %t541, 1
+	jnz %t542, @kheap_177, @knot_178
+@knot_178
+	%t543 =w xor %t542, %t542
+	jmp @kjoin_181
+@kheap_177
+	%t545 =l and %t540, -8
+	%t546 =l add %t545, -16
+	%t547 =l loadl %t546
+	%t548 =w shr %t547, 24
+	%t548 =w and %t548, 15
+	%t549 =w ceqw %t548, 0
+	jnz %t549, @kzero_179, @kok_180
+@kzero_179
+	storel 120, %lp
+	call $q_Rt_x2edie(l $d0)
+	hlt
 @kok_180
-	%t542 =w ceqw %t547, 4
+	%t543 =w ceqw %t548, 4
 	# (fallthrough)
 @kjoin_181
-	%t543 =l extsw %t542
-	jnz %t543, @cpass_176, @cnext_166
+	%t544 =l extsw %t543
+	jnz %t544, @cpass_176, @cnext_166
 @cpass_176
-	%t551 =l loadl %s114
-	%t549 =w and %t551, 7
-	%t550 =w ceqw %t549, 2
-	jnz %t550, @hnil_182, @hcar_183
+	%t552 =l loadl %s116
+	%t550 =w and %t552, 7
+	%t551 =w ceqw %t550, 2
+	jnz %t551, @hnil_182, @hcar_183
 @hnil_182
-	storel 2, %s119
+	storel 2, %s121
 	jmp @hdone_184
 @hcar_183
-	%t552 =l loadl %s114
-	%t553 =l and %t552, -8
-	%t554 =l add %t553, 0
-	%t555 =l add %t554, 8
-	blit %t555, %s119, 8
+	%t553 =l loadl %s116
+	%t554 =l and %t553, -8
+	%t555 =l add %t554, 0
+	%t556 =l add %t555, 8
+	blit %t556, %s121, 8
 	# (fallthrough)
 @hdone_184
-	%t558 =l loadl %s119
-	%t556 =w and %t558, 7
-	%t557 =w ceqw %t556, 2
-	jnz %t557, @hnil_185, @hcar_186
+	%t559 =l loadl %s121
+	%t557 =w and %t559, 7
+	%t558 =w ceqw %t557, 2
+	jnz %t558, @hnil_185, @hcar_186
 @hnil_185
-	storel 2, %s120
+	storel 2, %s122
 	jmp @hdone_187
 @hcar_186
-	%t559 =l loadl %s119
-	%t560 =l and %t559, -8
-	%t561 =l add %t560, 0
-	%t562 =l add %t561, 8
-	blit %t562, %s120, 8
+	%t560 =l loadl %s121
+	%t561 =l and %t560, -8
+	%t562 =l add %t561, 0
+	%t563 =l add %t562, 8
+	blit %t563, %s122, 8
 	# (fallthrough)
 @hdone_187
-	blit %s120, %s118, 8
-	%t563 =l loadl %s118
-	%t564 =w and %t563, 7
-	%t565 =w ceqw %t564, 1
-	jnz %t565, @kheap_189, @knot_190
+	blit %s122, %s120, 8
+	%t564 =l loadl %s120
+	%t565 =w and %t564, 7
+	%t566 =w ceqw %t565, 1
+	jnz %t566, @kheap_189, @knot_190
 @knot_190
-	%t566 =w xor %t565, %t565
+	%t567 =w xor %t566, %t566
 	jmp @kjoin_193
 @kheap_189
-	%t568 =l and %t563, -8
-	%t569 =l add %t568, -16
-	%t570 =l loadl %t569
-	%t571 =w shr %t570, 24
-	%t571 =w and %t571, 15
-	%t572 =w ceqw %t571, 0
-	jnz %t572, @kzero_191, @kok_192
+	%t569 =l and %t564, -8
+	%t570 =l add %t569, -16
+	%t571 =l loadl %t570
+	%t572 =w shr %t571, 24
+	%t572 =w and %t572, 15
+	%t573 =w ceqw %t572, 0
+	jnz %t573, @kzero_191, @kok_192
 @kzero_191
-	storel 121, %lp
+	storel 123, %lp
 	call $q_Rt_x2edie(l $d0)
 	hlt
 @kok_192
-	%t566 =w ceqw %t571, 4
+	%t567 =w ceqw %t572, 4
 	# (fallthrough)
 @kjoin_193
-	%t567 =l extsw %t566
-	jnz %t567, @cpass_188, @cnext_166
+	%t568 =l extsw %t567
+	jnz %t568, @cpass_188, @cnext_166
 @cpass_188
-	%t575 =l loadl %s114
-	%t573 =w and %t575, 7
-	%t574 =w ceqw %t573, 2
-	jnz %t574, @hnil_194, @hcar_195
+	%t576 =l loadl %s116
+	%t574 =w and %t576, 7
+	%t575 =w ceqw %t574, 2
+	jnz %t575, @hnil_194, @hcar_195
 @hnil_194
-	storel 2, %s122
+	storel 2, %s124
 	jmp @hdone_196
 @hcar_195
-	%t576 =l loadl %s114
-	%t577 =l and %t576, -8
-	%t578 =l add %t577, 0
-	%t579 =l add %t578, 8
-	blit %t579, %s122, 8
+	%t577 =l loadl %s116
+	%t578 =l and %t577, -8
+	%t579 =l add %t578, 0
+	%t580 =l add %t579, 8
+	blit %t580, %s124, 8
 	# (fallthrough)
 @hdone_196
-	%t582 =l loadl %s122
-	%t580 =w and %t582, 7
-	%t581 =w ceqw %t580, 2
-	jnz %t581, @hnil_197, @hcar_198
+	%t583 =l loadl %s124
+	%t581 =w and %t583, 7
+	%t582 =w ceqw %t581, 2
+	jnz %t582, @hnil_197, @hcar_198
 @hnil_197
-	storel 2, %s123
+	storel 2, %s125
 	jmp @hdone_199
 @hcar_198
-	%t583 =l loadl %s122
-	%t584 =l and %t583, -8
-	%t585 =l add %t584, 0
-	%t586 =l add %t585, 8
-	blit %t586, %s123, 8
+	%t584 =l loadl %s124
+	%t585 =l and %t584, -8
+	%t586 =l add %t585, 0
+	%t587 =l add %t586, 8
+	blit %t587, %s125, 8
 	# (fallthrough)
 @hdone_199
-	%t589 =l loadl %s123
-	%t587 =w and %t589, 7
-	%t588 =w ceqw %t587, 2
-	jnz %t588, @hnil_200, @hcar_201
+	%t590 =l loadl %s125
+	%t588 =w and %t590, 7
+	%t589 =w ceqw %t588, 2
+	jnz %t589, @hnil_200, @hcar_201
 @hnil_200
-	storel 2, %s124
+	storel 2, %s126
 	jmp @hdone_202
 @hcar_201
-	%t590 =l loadl %s123
-	%t591 =l and %t590, -8
-	%t592 =l add %t591, 0
-	%t593 =l add %t592, 8
-	blit %t593, %s124, 8
+	%t591 =l loadl %s125
+	%t592 =l and %t591, -8
+	%t593 =l add %t592, 0
+	%t594 =l add %t593, 8
+	blit %t594, %s126, 8
 	# (fallthrough)
 @hdone_202
-	blit %s124, %s121, 8
-	%t594 =l loadl %s121
-	%t595 =w and %t594, 7
-	%t596 =w ceqw %t595, 2
-	%t597 =l extsw %t596
-	jnz %t597, @cpass_203, @cnext_166
+	blit %s126, %s123, 8
+	%t595 =l loadl %s123
+	%t596 =w and %t595, 7
+	%t597 =w ceqw %t596, 2
+	%t598 =l extsw %t597
+	jnz %t598, @cpass_203, @cnext_166
 @cpass_203
-	%t600 =l loadl %s114
-	%t598 =w and %t600, 7
-	%t599 =w ceqw %t598, 2
-	jnz %t599, @hnil_204, @hcar_205
+	%t601 =l loadl %s116
+	%t599 =w and %t601, 7
+	%t600 =w ceqw %t599, 2
+	jnz %t600, @hnil_204, @hcar_205
 @hnil_204
-	storel 2, %s126
+	storel 2, %s128
 	jmp @hdone_206
 @hcar_205
-	%t601 =l loadl %s114
-	%t602 =l and %t601, -8
-	%t603 =l add %t602, 0
-	blit %t603, %s126, 8
+	%t602 =l loadl %s116
+	%t603 =l and %t602, -8
+	%t604 =l add %t603, 0
+	blit %t604, %s128, 8
 	# (fallthrough)
 @hdone_206
-	blit %s126, %s125, 8
-	%t606 =l loadl %s114
-	%t604 =w and %t606, 7
-	%t605 =w ceqw %t604, 2
-	jnz %t605, @hnil_207, @hcar_208
+	blit %s128, %s127, 8
+	%t607 =l loadl %s116
+	%t605 =w and %t607, 7
+	%t606 =w ceqw %t605, 2
+	jnz %t606, @hnil_207, @hcar_208
 @hnil_207
-	storel 2, %s128
+	storel 2, %s130
 	jmp @hdone_209
 @hcar_208
-	%t607 =l loadl %s114
-	%t608 =l and %t607, -8
-	%t609 =l add %t608, 0
-	%t610 =l add %t609, 8
-	blit %t610, %s128, 8
+	%t608 =l loadl %s116
+	%t609 =l and %t608, -8
+	%t610 =l add %t609, 0
+	%t611 =l add %t610, 8
+	blit %t611, %s130, 8
 	# (fallthrough)
 @hdone_209
-	%t613 =l loadl %s128
-	%t611 =w and %t613, 7
-	%t612 =w ceqw %t611, 2
-	jnz %t612, @hnil_210, @hcar_211
+	%t614 =l loadl %s130
+	%t612 =w and %t614, 7
+	%t613 =w ceqw %t612, 2
+	jnz %t613, @hnil_210, @hcar_211
 @hnil_210
-	storel 2, %s129
+	storel 2, %s131
 	jmp @hdone_212
 @hcar_211
-	%t614 =l loadl %s128
-	%t615 =l and %t614, -8
-	%t616 =l add %t615, 0
-	blit %t616, %s129, 8
+	%t615 =l loadl %s130
+	%t616 =l and %t615, -8
+	%t617 =l add %t616, 0
+	blit %t617, %s131, 8
 	# (fallthrough)
 @hdone_212
-	blit %s129, %s127, 8
-	%t619 =l loadl %s114
-	%t617 =w and %t619, 7
-	%t618 =w ceqw %t617, 2
-	jnz %t618, @hnil_213, @hcar_214
+	blit %s131, %s129, 8
+	%t620 =l loadl %s116
+	%t618 =w and %t620, 7
+	%t619 =w ceqw %t618, 2
+	jnz %t619, @hnil_213, @hcar_214
 @hnil_213
-	storel 2, %s131
+	storel 2, %s133
 	jmp @hdone_215
 @hcar_214
-	%t620 =l loadl %s114
-	%t621 =l and %t620, -8
-	%t622 =l add %t621, 0
-	%t623 =l add %t622, 8
-	blit %t623, %s131, 8
+	%t621 =l loadl %s116
+	%t622 =l and %t621, -8
+	%t623 =l add %t622, 0
+	%t624 =l add %t623, 8
+	blit %t624, %s133, 8
 	# (fallthrough)
 @hdone_215
-	%t626 =l loadl %s131
-	%t624 =w and %t626, 7
-	%t625 =w ceqw %t624, 2
-	jnz %t625, @hnil_216, @hcar_217
+	%t627 =l loadl %s133
+	%t625 =w and %t627, 7
+	%t626 =w ceqw %t625, 2
+	jnz %t626, @hnil_216, @hcar_217
 @hnil_216
-	storel 2, %s132
+	storel 2, %s134
 	jmp @hdone_218
 @hcar_217
-	%t627 =l loadl %s131
-	%t628 =l and %t627, -8
-	%t629 =l add %t628, 0
-	%t630 =l add %t629, 8
-	blit %t630, %s132, 8
+	%t628 =l loadl %s133
+	%t629 =l and %t628, -8
+	%t630 =l add %t629, 0
+	%t631 =l add %t630, 8
+	blit %t631, %s134, 8
 	# (fallthrough)
 @hdone_218
-	%t633 =l loadl %s132
-	%t631 =w and %t633, 7
-	%t632 =w ceqw %t631, 2
-	jnz %t632, @hnil_219, @hcar_220
+	%t634 =l loadl %s134
+	%t632 =w and %t634, 7
+	%t633 =w ceqw %t632, 2
+	jnz %t633, @hnil_219, @hcar_220
 @hnil_219
-	storel 2, %s133
+	storel 2, %s135
 	jmp @hdone_221
 @hcar_220
-	%t634 =l loadl %s132
-	%t635 =l and %t634, -8
-	%t636 =l add %t635, 0
-	blit %t636, %s133, 8
+	%t635 =l loadl %s134
+	%t636 =l and %t635, -8
+	%t637 =l add %t636, 0
+	blit %t637, %s135, 8
 	# (fallthrough)
 @hdone_221
-	blit %s133, %s130, 8
-	blit %s125, %s136, 8
-	blit %s127, %s137, 8
-	%t638 =l shl $d390, 3
-	%t639 =l sar %t638, 3
-	%t640 =w ceql %t639, $d390
-	jnz %t640, @fixok_222, @fixbox_223
+	blit %s135, %s132, 8
+	blit %s127, %s138, 8
+	blit %s129, %s139, 8
+	%t639 =l shl $d390, 3
+	%t640 =l sar %t639, 3
+	%t641 =w ceql %t640, $d390
+	jnz %t641, @fixok_222, @fixbox_223
 @fixbox_223
-	storel 138, %lp
-	%t641 =:val call $q_Rt_x2eboxInt(l $d390)
-	%t642 =l loadl %t641
-	storel %t642, %s138
+	storel 140, %lp
+	%t642 =:val call $q_Rt_x2eboxInt(l $d390)
+	%t643 =l loadl %t642
+	storel %t643, %s140
 	jmp @fixjoin_224
 @fixok_222
-	storel %t638, %s138
+	storel %t639, %s140
 	# (fallthrough)
 @fixjoin_224
-	%t643 =l shl %s136, 3
-	%t644 =l sar %t643, 3
-	%t645 =w ceql %t644, %s136
-	jnz %t645, @fixok_225, @fixbox_226
+	%t644 =l shl %s138, 3
+	%t645 =l sar %t644, 3
+	%t646 =w ceql %t645, %s138
+	jnz %t646, @fixok_225, @fixbox_226
 @fixbox_226
-	storel 139, %lp
-	%t646 =:val call $q_Rt_x2eboxInt(l %s136)
-	%t647 =l loadl %t646
-	storel %t647, %s139
+	storel 141, %lp
+	%t647 =:val call $q_Rt_x2eboxInt(l %s138)
+	%t648 =l loadl %t647
+	storel %t648, %s141
 	jmp @fixjoin_227
 @fixok_225
-	storel %t643, %s139
+	storel %t644, %s141
 	# (fallthrough)
 @fixjoin_227
-	storel 16, %s140
-	storel 141, %lp
-	%t637 =:val call $q_Rt_x2eclosure(l %s138, l %s139, l %s140, w 3)
-	blit %t637, %s135, 8
-	blit %s4, %s141, 8
-	storel 0, %s143
-	storel 64, %s146
-	blit %s130, %s147, 8
-	storel 148, %lp
-	%t648 =:val call $q_Rt_x2e_x2a(l %s146, l %s147, l %s147, w 2)
-	blit %t648, %s145, 8
-	storel 8, %s148
-	storel 149, %lp
-	%t649 =:val call $q_Rt_x2e_x2d(l %s145, l %s148, l %s148, w 2)
-	blit %t649, %s144, 8
-	%t650 =l loadl %s143
-	%t651 =l loadl %s144
-	%t652 =:val call $q_Prelude_x2erange(l %t650, l %t651)
-	blit %t652, %s142, 8
-	%t653 =l loadl %s135
-	%t654 =l loadl %s141
-	%t655 =l loadl %s142
-	%t656 =:val call $q_Prelude_x2efoldl_x24_x28Int_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x29_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x20_x2d_x3e_x20List_x20Int_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d(l %t653, l %t654, l %t655)
-	blit %t656, %s134, 8
-	storel 0, %s149
-	blit %s3, %s150, 8
-	blit %s134, %s151, 8
-	%t657 =l loadl %s149
-	%t658 =l loadl %s150
-	%t659 =l loadl %s151
+	storel 16, %s142
+	storel 143, %lp
+	%t638 =:val call $q_Rt_x2eclosure(l %s140, l %s141, l %s142, w 3)
+	blit %t638, %s137, 8
+	blit %s4, %s143, 8
+	storel 0, %s145
+	storel 64, %s148
+	blit %s132, %s149, 8
+	storel 150, %lp
+	%t649 =:val call $q_Rt_x2e_x2a(l %s148, l %s149, l %s149, w 2)
+	blit %t649, %s147, 8
+	storel 8, %s150
+	storel 151, %lp
+	%t650 =:val call $q_Rt_x2e_x2d(l %s147, l %s150, l %s150, w 2)
+	blit %t650, %s146, 8
+	%t651 =l loadl %s145
+	%t652 =l loadl %s146
+	%t653 =:val call $q_Prelude_x2erange(l %t651, l %t652)
+	blit %t653, %s144, 8
+	%t654 =l loadl %s137
+	%t655 =l loadl %s143
+	%t656 =l loadl %s144
+	%t657 =:val call $q_Prelude_x2efoldl_x24_x28Int_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x29_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x20_x2d_x3e_x20List_x20Int_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d(l %t654, l %t655, l %t656)
+	blit %t657, %s136, 8
+	storel 0, %s151
+	blit %s3, %s152, 8
+	blit %s136, %s153, 8
+	%t658 =l loadl %s151
+	%t659 =l loadl %s152
+	%t660 =l loadl %s153
 	# qbe: native frame unlink (globals word 1 = hdr->next)
 	%fwm =l add $rt_glob, 40
 	%fwa =l sub %f, 8
@@ -130713,58 +130720,58 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%fna =l sub %f, 16
 	%fp =l loadl %fna
 	storel %fp, %fg
-	tcall :val $q_Mid_x2eInterp_x2eRet(l %t657, l %t658, l %t659)
+	tcall :val $q_Mid_x2eInterp_x2eRet(l %t658, l %t659, l %t660)
 	ret
 @cnext_166
-	%t661 =w ceql %t1, 0
-	jnz %t661, @allocslow_228, @allocchk_229
+	%t662 =w ceql %t1, 0
+	jnz %t662, @allocslow_228, @allocchk_229
 @allocchk_229
-	%t662 =l loadl %t2
-	%t663 =l loadl %t3
-	%t664 =l loadl %t4
-	%t665 =l sub %t664, %t663
-	%t666 =l shr %t665, 2
-	%t667 =w csgtl %t662, %t666
-	%t668 =l loadl %t5
-	%t669 =w ceql %t668, 0
-	%t670 =l loadl %t6
-	%t671 =l loadl %t7
-	%t672 =l add %t671, 64
-	%t673 =w csgtl %t672, %t670
-	%t674 =w or %t667, %t669
-	%t675 =w or %t674, %t673
-	jnz %t675, @allocslow_228, @allocfast_230
+	%t663 =l loadl %t2
+	%t664 =l loadl %t3
+	%t665 =l loadl %t4
+	%t666 =l sub %t665, %t664
+	%t667 =l shr %t666, 2
+	%t668 =w csgtl %t663, %t667
+	%t669 =l loadl %t5
+	%t670 =w ceql %t669, 0
+	%t671 =l loadl %t6
+	%t672 =l loadl %t7
+	%t673 =l add %t672, 64
+	%t674 =w csgtl %t673, %t671
+	%t675 =w or %t668, %t670
+	%t676 =w or %t675, %t674
+	jnz %t676, @allocslow_228, @allocfast_230
 @allocfast_230
-	%t676 =l sub %t671, 16
-	%t677 =l sub %t671, 8
-	%t678 =l add %t662, 64
-	storel 16777220, %t676
-	storel 2, %t677
-	storel %t672, %t7
-	storel %t678, %t2
-	%t679 =l add %t671, 16
-	%t680 =l add %t671, 8
-	storel %t679, %t671
-	storel 0, %t680
-	%t660 =l add %t679, 0
+	%t677 =l sub %t672, 16
+	%t678 =l sub %t672, 8
+	%t679 =l add %t663, 64
+	storel 16777220, %t677
+	storel 2, %t678
+	storel %t673, %t7
+	storel %t679, %t2
+	%t680 =l add %t672, 16
+	%t681 =l add %t672, 8
+	storel %t680, %t672
+	storel 0, %t681
+	%t661 =l add %t680, 0
 	jmp @allocjoin_231
 @allocslow_228
-	storel 0, %s153
-	storel 154, %lp
-	%t681 =:val call $q_Rt_x2eallocRaw(l %s153, l %s153, l %s153, w 1)
-	%t684 =l loadl %t681
-	%t685 =l sar %t684, 3
-	%t660 =l add %t685, 0
+	storel 0, %s155
+	storel 156, %lp
+	%t682 =:val call $q_Rt_x2eallocRaw(l %s155, l %s155, l %s155, w 1)
+	%t685 =l loadl %t682
+	%t686 =l sar %t685, 3
+	%t661 =l add %t686, 0
 	# (fallthrough)
 @allocjoin_231
-	%t686 =l sub %t660, 16
-	%t687 =l add %t686, 0
-	storel $d391, %t687
-	%t688 =l add %t686, 8
-	storel 31, %t688
-	%t689 =l or %t686, 1
-	storel %t689, %s152
-	%t690 =l loadl %s152
+	%t687 =l sub %t661, 16
+	%t688 =l add %t687, 0
+	storel $d391, %t688
+	%t689 =l add %t687, 8
+	storel 31, %t689
+	%t690 =l or %t687, 1
+	storel %t690, %s154
+	%t691 =l loadl %s154
 	# qbe: native frame unlink (globals word 1 = hdr->next)
 	%fwm =l add $rt_glob, 40
 	%fwa =l sub %f, 8
@@ -130774,405 +130781,405 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%fna =l sub %f, 16
 	%fp =l loadl %fna
 	storel %fp, %fg
-	tcall :val $q_Mid_x2eInterp_x2eFail(l %t690)
+	tcall :val $q_Mid_x2eInterp_x2eFail(l %t691)
 	ret
 @cerr_164
 	call $q_Rt_x2edie(l $d2)
 	hlt
 @cnext_158
-	blit %s5, %s154, 8
-	%t692 =w ceql %t1, 0
-	jnz %t692, @allocslow_233, @allocchk_234
+	blit %s5, %s156, 8
+	%t693 =w ceql %t1, 0
+	jnz %t693, @allocslow_233, @allocchk_234
 @allocchk_234
-	%t693 =l loadl %t2
-	%t694 =l loadl %t3
-	%t695 =l loadl %t4
-	%t696 =l sub %t695, %t694
-	%t697 =l shr %t696, 2
-	%t698 =w csgtl %t693, %t697
-	%t699 =l loadl %t5
-	%t700 =w ceql %t699, 0
-	%t701 =l loadl %t6
-	%t702 =l loadl %t7
-	%t703 =l add %t702, 64
-	%t704 =w csgtl %t703, %t701
-	%t705 =w or %t698, %t700
-	%t706 =w or %t705, %t704
-	jnz %t706, @allocslow_233, @allocfast_235
+	%t694 =l loadl %t2
+	%t695 =l loadl %t3
+	%t696 =l loadl %t4
+	%t697 =l sub %t696, %t695
+	%t698 =l shr %t697, 2
+	%t699 =w csgtl %t694, %t698
+	%t700 =l loadl %t5
+	%t701 =w ceql %t700, 0
+	%t702 =l loadl %t6
+	%t703 =l loadl %t7
+	%t704 =l add %t703, 64
+	%t705 =w csgtl %t704, %t702
+	%t706 =w or %t699, %t701
+	%t707 =w or %t706, %t705
+	jnz %t707, @allocslow_233, @allocfast_235
 @allocfast_235
-	%t707 =l sub %t702, 16
-	%t708 =l sub %t702, 8
-	%t709 =l add %t693, 64
-	storel 16777220, %t707
-	storel 2, %t708
-	storel %t703, %t7
-	storel %t709, %t2
-	%t710 =l add %t702, 16
-	%t711 =l add %t702, 8
-	storel %t710, %t702
-	storel 0, %t711
-	%t691 =l add %t710, 0
+	%t708 =l sub %t703, 16
+	%t709 =l sub %t703, 8
+	%t710 =l add %t694, 64
+	storel 16777220, %t708
+	storel 2, %t709
+	storel %t704, %t7
+	storel %t710, %t2
+	%t711 =l add %t703, 16
+	%t712 =l add %t703, 8
+	storel %t711, %t703
+	storel 0, %t712
+	%t692 =l add %t711, 0
 	jmp @allocjoin_236
 @allocslow_233
-	storel 0, %s156
-	storel 157, %lp
-	%t712 =:val call $q_Rt_x2eallocRaw(l %s156, l %s156, l %s156, w 1)
-	%t715 =l loadl %t712
-	%t716 =l sar %t715, 3
-	%t691 =l add %t716, 0
+	storel 0, %s158
+	storel 159, %lp
+	%t713 =:val call $q_Rt_x2eallocRaw(l %s158, l %s158, l %s158, w 1)
+	%t716 =l loadl %t713
+	%t717 =l sar %t716, 3
+	%t692 =l add %t717, 0
 	# (fallthrough)
 @allocjoin_236
-	%t717 =l sub %t691, 16
-	%t718 =l add %t717, 0
-	storel $d392, %t718
-	%t719 =l add %t717, 8
-	storel 14, %t719
-	%t720 =l or %t717, 1
-	storel %t720, %s155
-	storel 156, %lp
-	%t721 =:val call $q_Rt_x2e_x3d(l %s155, l %s154, l %s154, w 2)
-	blit %t721, %s157, 8
-	%t728 =l loadl %s157
-	%t722 =w and %t728, 7
-	%t723 =w ceqw %t722, 4
-	jnz %t723, @cnext_232, @cpass_237
-@cpass_237
-	blit %s2, %s158, 8
-	blit %s158, %s159, 8
+	%t718 =l sub %t692, 16
+	%t719 =l add %t718, 0
+	storel $d392, %t719
+	%t720 =l add %t718, 8
+	storel 14, %t720
+	%t721 =l or %t718, 1
+	storel %t721, %s157
+	storel 158, %lp
+	%t722 =:val call $q_Rt_x2e_x3d(l %s157, l %s156, l %s156, w 2)
+	blit %t722, %s159, 8
 	%t729 =l loadl %s159
-	%t730 =w and %t729, 7
-	%t731 =w ceqw %t730, 1
-	jnz %t731, @kheap_242, @knot_243
+	%t723 =w and %t729, 7
+	%t724 =w ceqw %t723, 4
+	jnz %t724, @cnext_232, @cpass_237
+@cpass_237
+	blit %s2, %s160, 8
+	blit %s160, %s161, 8
+	%t730 =l loadl %s161
+	%t731 =w and %t730, 7
+	%t732 =w ceqw %t731, 1
+	jnz %t732, @kheap_242, @knot_243
 @knot_243
-	%t732 =w xor %t731, %t731
+	%t733 =w xor %t732, %t732
 	jmp @kjoin_246
 @kheap_242
-	%t734 =l and %t729, -8
-	%t735 =l add %t734, -16
-	%t736 =l loadl %t735
-	%t737 =w shr %t736, 24
-	%t737 =w and %t737, 15
-	%t738 =w ceqw %t737, 0
-	jnz %t738, @kzero_244, @kok_245
+	%t735 =l and %t730, -8
+	%t736 =l add %t735, -16
+	%t737 =l loadl %t736
+	%t738 =w shr %t737, 24
+	%t738 =w and %t738, 15
+	%t739 =w ceqw %t738, 0
+	jnz %t739, @kzero_244, @kok_245
 @kzero_244
-	storel 160, %lp
-	call $q_Rt_x2edie(l $d0)
-	hlt
-@kok_245
-	%t732 =w ceqw %t737, 4
-	# (fallthrough)
-@kjoin_246
-	%t733 =l extsw %t732
-	jnz %t733, @cpass_241, @cnext_240
-@cpass_241
-	%t741 =l loadl %s158
-	%t739 =w and %t741, 7
-	%t740 =w ceqw %t739, 2
-	jnz %t740, @hnil_247, @hcar_248
-@hnil_247
-	storel 2, %s161
-	jmp @hdone_249
-@hcar_248
-	%t742 =l loadl %s158
-	%t743 =l and %t742, -8
-	%t744 =l add %t743, 0
-	%t745 =l add %t744, 8
-	blit %t745, %s161, 8
-	# (fallthrough)
-@hdone_249
-	blit %s161, %s160, 8
-	%t746 =l loadl %s160
-	%t747 =w and %t746, 7
-	%t748 =w ceqw %t747, 1
-	jnz %t748, @kheap_251, @knot_252
-@knot_252
-	%t749 =w xor %t748, %t748
-	jmp @kjoin_255
-@kheap_251
-	%t751 =l and %t746, -8
-	%t752 =l add %t751, -16
-	%t753 =l loadl %t752
-	%t754 =w shr %t753, 24
-	%t754 =w and %t754, 15
-	%t755 =w ceqw %t754, 0
-	jnz %t755, @kzero_253, @kok_254
-@kzero_253
 	storel 162, %lp
 	call $q_Rt_x2edie(l $d0)
 	hlt
+@kok_245
+	%t733 =w ceqw %t738, 4
+	# (fallthrough)
+@kjoin_246
+	%t734 =l extsw %t733
+	jnz %t734, @cpass_241, @cnext_240
+@cpass_241
+	%t742 =l loadl %s160
+	%t740 =w and %t742, 7
+	%t741 =w ceqw %t740, 2
+	jnz %t741, @hnil_247, @hcar_248
+@hnil_247
+	storel 2, %s163
+	jmp @hdone_249
+@hcar_248
+	%t743 =l loadl %s160
+	%t744 =l and %t743, -8
+	%t745 =l add %t744, 0
+	%t746 =l add %t745, 8
+	blit %t746, %s163, 8
+	# (fallthrough)
+@hdone_249
+	blit %s163, %s162, 8
+	%t747 =l loadl %s162
+	%t748 =w and %t747, 7
+	%t749 =w ceqw %t748, 1
+	jnz %t749, @kheap_251, @knot_252
+@knot_252
+	%t750 =w xor %t749, %t749
+	jmp @kjoin_255
+@kheap_251
+	%t752 =l and %t747, -8
+	%t753 =l add %t752, -16
+	%t754 =l loadl %t753
+	%t755 =w shr %t754, 24
+	%t755 =w and %t755, 15
+	%t756 =w ceqw %t755, 0
+	jnz %t756, @kzero_253, @kok_254
+@kzero_253
+	storel 164, %lp
+	call $q_Rt_x2edie(l $d0)
+	hlt
 @kok_254
-	%t749 =w ceqw %t754, 4
+	%t750 =w ceqw %t755, 4
 	# (fallthrough)
 @kjoin_255
-	%t750 =l extsw %t749
-	jnz %t750, @cpass_250, @cnext_240
+	%t751 =l extsw %t750
+	jnz %t751, @cpass_250, @cnext_240
 @cpass_250
-	%t758 =l loadl %s158
-	%t756 =w and %t758, 7
-	%t757 =w ceqw %t756, 2
-	jnz %t757, @hnil_256, @hcar_257
+	%t759 =l loadl %s160
+	%t757 =w and %t759, 7
+	%t758 =w ceqw %t757, 2
+	jnz %t758, @hnil_256, @hcar_257
 @hnil_256
-	storel 2, %s163
+	storel 2, %s165
 	jmp @hdone_258
 @hcar_257
-	%t759 =l loadl %s158
-	%t760 =l and %t759, -8
-	%t761 =l add %t760, 0
-	%t762 =l add %t761, 8
-	blit %t762, %s163, 8
+	%t760 =l loadl %s160
+	%t761 =l and %t760, -8
+	%t762 =l add %t761, 0
+	%t763 =l add %t762, 8
+	blit %t763, %s165, 8
 	# (fallthrough)
 @hdone_258
-	%t765 =l loadl %s163
-	%t763 =w and %t765, 7
-	%t764 =w ceqw %t763, 2
-	jnz %t764, @hnil_259, @hcar_260
+	%t766 =l loadl %s165
+	%t764 =w and %t766, 7
+	%t765 =w ceqw %t764, 2
+	jnz %t765, @hnil_259, @hcar_260
 @hnil_259
-	storel 2, %s164
+	storel 2, %s166
 	jmp @hdone_261
 @hcar_260
-	%t766 =l loadl %s163
-	%t767 =l and %t766, -8
-	%t768 =l add %t767, 0
-	%t769 =l add %t768, 8
-	blit %t769, %s164, 8
+	%t767 =l loadl %s165
+	%t768 =l and %t767, -8
+	%t769 =l add %t768, 0
+	%t770 =l add %t769, 8
+	blit %t770, %s166, 8
 	# (fallthrough)
 @hdone_261
-	blit %s164, %s162, 8
-	%t770 =l loadl %s162
-	%t771 =w and %t770, 7
-	%t772 =w ceqw %t771, 1
-	jnz %t772, @kheap_263, @knot_264
+	blit %s166, %s164, 8
+	%t771 =l loadl %s164
+	%t772 =w and %t771, 7
+	%t773 =w ceqw %t772, 1
+	jnz %t773, @kheap_263, @knot_264
 @knot_264
-	%t773 =w xor %t772, %t772
+	%t774 =w xor %t773, %t773
 	jmp @kjoin_267
 @kheap_263
-	%t775 =l and %t770, -8
-	%t776 =l add %t775, -16
-	%t777 =l loadl %t776
-	%t778 =w shr %t777, 24
-	%t778 =w and %t778, 15
-	%t779 =w ceqw %t778, 0
-	jnz %t779, @kzero_265, @kok_266
+	%t776 =l and %t771, -8
+	%t777 =l add %t776, -16
+	%t778 =l loadl %t777
+	%t779 =w shr %t778, 24
+	%t779 =w and %t779, 15
+	%t780 =w ceqw %t779, 0
+	jnz %t780, @kzero_265, @kok_266
 @kzero_265
-	storel 165, %lp
+	storel 167, %lp
 	call $q_Rt_x2edie(l $d0)
 	hlt
 @kok_266
-	%t773 =w ceqw %t778, 4
+	%t774 =w ceqw %t779, 4
 	# (fallthrough)
 @kjoin_267
-	%t774 =l extsw %t773
-	jnz %t774, @cpass_262, @cnext_240
+	%t775 =l extsw %t774
+	jnz %t775, @cpass_262, @cnext_240
 @cpass_262
-	%t782 =l loadl %s158
-	%t780 =w and %t782, 7
-	%t781 =w ceqw %t780, 2
-	jnz %t781, @hnil_268, @hcar_269
+	%t783 =l loadl %s160
+	%t781 =w and %t783, 7
+	%t782 =w ceqw %t781, 2
+	jnz %t782, @hnil_268, @hcar_269
 @hnil_268
-	storel 2, %s166
+	storel 2, %s168
 	jmp @hdone_270
 @hcar_269
-	%t783 =l loadl %s158
-	%t784 =l and %t783, -8
-	%t785 =l add %t784, 0
-	%t786 =l add %t785, 8
-	blit %t786, %s166, 8
+	%t784 =l loadl %s160
+	%t785 =l and %t784, -8
+	%t786 =l add %t785, 0
+	%t787 =l add %t786, 8
+	blit %t787, %s168, 8
 	# (fallthrough)
 @hdone_270
-	%t789 =l loadl %s166
-	%t787 =w and %t789, 7
-	%t788 =w ceqw %t787, 2
-	jnz %t788, @hnil_271, @hcar_272
+	%t790 =l loadl %s168
+	%t788 =w and %t790, 7
+	%t789 =w ceqw %t788, 2
+	jnz %t789, @hnil_271, @hcar_272
 @hnil_271
-	storel 2, %s167
+	storel 2, %s169
 	jmp @hdone_273
 @hcar_272
-	%t790 =l loadl %s166
-	%t791 =l and %t790, -8
-	%t792 =l add %t791, 0
-	%t793 =l add %t792, 8
-	blit %t793, %s167, 8
+	%t791 =l loadl %s168
+	%t792 =l and %t791, -8
+	%t793 =l add %t792, 0
+	%t794 =l add %t793, 8
+	blit %t794, %s169, 8
 	# (fallthrough)
 @hdone_273
-	%t796 =l loadl %s167
-	%t794 =w and %t796, 7
-	%t795 =w ceqw %t794, 2
-	jnz %t795, @hnil_274, @hcar_275
+	%t797 =l loadl %s169
+	%t795 =w and %t797, 7
+	%t796 =w ceqw %t795, 2
+	jnz %t796, @hnil_274, @hcar_275
 @hnil_274
-	storel 2, %s168
+	storel 2, %s170
 	jmp @hdone_276
 @hcar_275
-	%t797 =l loadl %s167
-	%t798 =l and %t797, -8
-	%t799 =l add %t798, 0
-	%t800 =l add %t799, 8
-	blit %t800, %s168, 8
+	%t798 =l loadl %s169
+	%t799 =l and %t798, -8
+	%t800 =l add %t799, 0
+	%t801 =l add %t800, 8
+	blit %t801, %s170, 8
 	# (fallthrough)
 @hdone_276
-	blit %s168, %s165, 8
-	%t801 =l loadl %s165
-	%t802 =w and %t801, 7
-	%t803 =w ceqw %t802, 2
-	%t804 =l extsw %t803
-	jnz %t804, @cpass_277, @cnext_240
+	blit %s170, %s167, 8
+	%t802 =l loadl %s167
+	%t803 =w and %t802, 7
+	%t804 =w ceqw %t803, 2
+	%t805 =l extsw %t804
+	jnz %t805, @cpass_277, @cnext_240
 @cpass_277
-	%t807 =l loadl %s158
-	%t805 =w and %t807, 7
-	%t806 =w ceqw %t805, 2
-	jnz %t806, @hnil_278, @hcar_279
+	%t808 =l loadl %s160
+	%t806 =w and %t808, 7
+	%t807 =w ceqw %t806, 2
+	jnz %t807, @hnil_278, @hcar_279
 @hnil_278
-	storel 2, %s170
+	storel 2, %s172
 	jmp @hdone_280
 @hcar_279
-	%t808 =l loadl %s158
-	%t809 =l and %t808, -8
-	%t810 =l add %t809, 0
-	blit %t810, %s170, 8
+	%t809 =l loadl %s160
+	%t810 =l and %t809, -8
+	%t811 =l add %t810, 0
+	blit %t811, %s172, 8
 	# (fallthrough)
 @hdone_280
-	blit %s170, %s169, 8
-	%t813 =l loadl %s158
-	%t811 =w and %t813, 7
-	%t812 =w ceqw %t811, 2
-	jnz %t812, @hnil_281, @hcar_282
+	blit %s172, %s171, 8
+	%t814 =l loadl %s160
+	%t812 =w and %t814, 7
+	%t813 =w ceqw %t812, 2
+	jnz %t813, @hnil_281, @hcar_282
 @hnil_281
-	storel 2, %s172
+	storel 2, %s174
 	jmp @hdone_283
 @hcar_282
-	%t814 =l loadl %s158
-	%t815 =l and %t814, -8
-	%t816 =l add %t815, 0
-	%t817 =l add %t816, 8
-	blit %t817, %s172, 8
+	%t815 =l loadl %s160
+	%t816 =l and %t815, -8
+	%t817 =l add %t816, 0
+	%t818 =l add %t817, 8
+	blit %t818, %s174, 8
 	# (fallthrough)
 @hdone_283
-	%t820 =l loadl %s172
-	%t818 =w and %t820, 7
-	%t819 =w ceqw %t818, 2
-	jnz %t819, @hnil_284, @hcar_285
+	%t821 =l loadl %s174
+	%t819 =w and %t821, 7
+	%t820 =w ceqw %t819, 2
+	jnz %t820, @hnil_284, @hcar_285
 @hnil_284
-	storel 2, %s173
+	storel 2, %s175
 	jmp @hdone_286
 @hcar_285
-	%t821 =l loadl %s172
-	%t822 =l and %t821, -8
-	%t823 =l add %t822, 0
-	blit %t823, %s173, 8
+	%t822 =l loadl %s174
+	%t823 =l and %t822, -8
+	%t824 =l add %t823, 0
+	blit %t824, %s175, 8
 	# (fallthrough)
 @hdone_286
-	blit %s173, %s171, 8
-	%t826 =l loadl %s158
-	%t824 =w and %t826, 7
-	%t825 =w ceqw %t824, 2
-	jnz %t825, @hnil_287, @hcar_288
+	blit %s175, %s173, 8
+	%t827 =l loadl %s160
+	%t825 =w and %t827, 7
+	%t826 =w ceqw %t825, 2
+	jnz %t826, @hnil_287, @hcar_288
 @hnil_287
-	storel 2, %s175
+	storel 2, %s177
 	jmp @hdone_289
 @hcar_288
-	%t827 =l loadl %s158
-	%t828 =l and %t827, -8
-	%t829 =l add %t828, 0
-	%t830 =l add %t829, 8
-	blit %t830, %s175, 8
+	%t828 =l loadl %s160
+	%t829 =l and %t828, -8
+	%t830 =l add %t829, 0
+	%t831 =l add %t830, 8
+	blit %t831, %s177, 8
 	# (fallthrough)
 @hdone_289
-	%t833 =l loadl %s175
-	%t831 =w and %t833, 7
-	%t832 =w ceqw %t831, 2
-	jnz %t832, @hnil_290, @hcar_291
+	%t834 =l loadl %s177
+	%t832 =w and %t834, 7
+	%t833 =w ceqw %t832, 2
+	jnz %t833, @hnil_290, @hcar_291
 @hnil_290
-	storel 2, %s176
+	storel 2, %s178
 	jmp @hdone_292
 @hcar_291
-	%t834 =l loadl %s175
-	%t835 =l and %t834, -8
-	%t836 =l add %t835, 0
-	%t837 =l add %t836, 8
-	blit %t837, %s176, 8
+	%t835 =l loadl %s177
+	%t836 =l and %t835, -8
+	%t837 =l add %t836, 0
+	%t838 =l add %t837, 8
+	blit %t838, %s178, 8
 	# (fallthrough)
 @hdone_292
-	%t840 =l loadl %s176
-	%t838 =w and %t840, 7
-	%t839 =w ceqw %t838, 2
-	jnz %t839, @hnil_293, @hcar_294
+	%t841 =l loadl %s178
+	%t839 =w and %t841, 7
+	%t840 =w ceqw %t839, 2
+	jnz %t840, @hnil_293, @hcar_294
 @hnil_293
-	storel 2, %s177
+	storel 2, %s179
 	jmp @hdone_295
 @hcar_294
-	%t841 =l loadl %s176
-	%t842 =l and %t841, -8
-	%t843 =l add %t842, 0
-	blit %t843, %s177, 8
+	%t842 =l loadl %s178
+	%t843 =l and %t842, -8
+	%t844 =l add %t843, 0
+	blit %t844, %s179, 8
 	# (fallthrough)
 @hdone_295
-	blit %s177, %s174, 8
-	blit %s174, %s179, 8
-	blit %s4, %s180, 8
-	%t844 =l loadl %s179
-	%t845 =l loadl %s180
-	storel 181, %lp
-	%t846 =:val call $q_Mid_x2eInterp_x2eloadW(l %t844, l %t845)
-	blit %t846, %s178, 8
-	blit %s169, %s183, 8
-	blit %s171, %s184, 8
-	%t848 =l shl $d393, 3
-	%t849 =l sar %t848, 3
-	%t850 =w ceql %t849, $d393
-	jnz %t850, @fixok_296, @fixbox_297
+	blit %s179, %s176, 8
+	blit %s176, %s181, 8
+	blit %s4, %s182, 8
+	%t845 =l loadl %s181
+	%t846 =l loadl %s182
+	storel 183, %lp
+	%t847 =:val call $q_Mid_x2eInterp_x2eloadW(l %t845, l %t846)
+	blit %t847, %s180, 8
+	blit %s171, %s185, 8
+	blit %s173, %s186, 8
+	%t849 =l shl $d393, 3
+	%t850 =l sar %t849, 3
+	%t851 =w ceql %t850, $d393
+	jnz %t851, @fixok_296, @fixbox_297
 @fixbox_297
-	storel 185, %lp
-	%t851 =:val call $q_Rt_x2eboxInt(l $d393)
-	%t852 =l loadl %t851
-	storel %t852, %s185
+	storel 187, %lp
+	%t852 =:val call $q_Rt_x2eboxInt(l $d393)
+	%t853 =l loadl %t852
+	storel %t853, %s187
 	jmp @fixjoin_298
 @fixok_296
-	storel %t848, %s185
+	storel %t849, %s187
 	# (fallthrough)
 @fixjoin_298
-	%t853 =l shl %s183, 3
-	%t854 =l sar %t853, 3
-	%t855 =w ceql %t854, %s183
-	jnz %t855, @fixok_299, @fixbox_300
+	%t854 =l shl %s185, 3
+	%t855 =l sar %t854, 3
+	%t856 =w ceql %t855, %s185
+	jnz %t856, @fixok_299, @fixbox_300
 @fixbox_300
-	storel 186, %lp
-	%t856 =:val call $q_Rt_x2eboxInt(l %s183)
-	%t857 =l loadl %t856
-	storel %t857, %s186
+	storel 188, %lp
+	%t857 =:val call $q_Rt_x2eboxInt(l %s185)
+	%t858 =l loadl %t857
+	storel %t858, %s188
 	jmp @fixjoin_301
 @fixok_299
-	storel %t853, %s186
+	storel %t854, %s188
 	# (fallthrough)
 @fixjoin_301
-	storel 16, %s187
-	storel 188, %lp
-	%t847 =:val call $q_Rt_x2eclosure(l %s185, l %s186, l %s187, w 3)
-	blit %t847, %s182, 8
-	blit %s4, %s188, 8
-	storel 0, %s190
-	storel 64, %s193
-	blit %s178, %s194, 8
-	storel 195, %lp
-	%t858 =:val call $q_Rt_x2e_x2a(l %s193, l %s194, l %s194, w 2)
-	blit %t858, %s192, 8
-	storel 8, %s195
-	storel 196, %lp
-	%t859 =:val call $q_Rt_x2e_x2d(l %s192, l %s195, l %s195, w 2)
-	blit %t859, %s191, 8
-	%t860 =l loadl %s190
-	%t861 =l loadl %s191
-	%t862 =:val call $q_Prelude_x2erange(l %t860, l %t861)
-	blit %t862, %s189, 8
-	%t863 =l loadl %s182
-	%t864 =l loadl %s188
-	%t865 =l loadl %s189
-	%t866 =:val call $q_Prelude_x2efoldl_x24_x28Int_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x29_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x20_x2d_x3e_x20List_x20Int_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d(l %t863, l %t864, l %t865)
-	blit %t866, %s181, 8
-	storel 0, %s196
-	blit %s3, %s197, 8
-	blit %s181, %s198, 8
-	%t867 =l loadl %s196
-	%t868 =l loadl %s197
-	%t869 =l loadl %s198
+	storel 16, %s189
+	storel 190, %lp
+	%t848 =:val call $q_Rt_x2eclosure(l %s187, l %s188, l %s189, w 3)
+	blit %t848, %s184, 8
+	blit %s4, %s190, 8
+	storel 0, %s192
+	storel 64, %s195
+	blit %s180, %s196, 8
+	storel 197, %lp
+	%t859 =:val call $q_Rt_x2e_x2a(l %s195, l %s196, l %s196, w 2)
+	blit %t859, %s194, 8
+	storel 8, %s197
+	storel 198, %lp
+	%t860 =:val call $q_Rt_x2e_x2d(l %s194, l %s197, l %s197, w 2)
+	blit %t860, %s193, 8
+	%t861 =l loadl %s192
+	%t862 =l loadl %s193
+	%t863 =:val call $q_Prelude_x2erange(l %t861, l %t862)
+	blit %t863, %s191, 8
+	%t864 =l loadl %s184
+	%t865 =l loadl %s190
+	%t866 =l loadl %s191
+	%t867 =:val call $q_Prelude_x2efoldl_x24_x28Int_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x29_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d_x20_x2d_x3e_x20List_x20Int_x20_x2d_x3e_x20_x7bdefuns_x3aDict_x2eDict_x20String_x20_x7bkey_x3aString_x2c_x20value_x3aMid_x2eIr_x2eExp_x7d_x2c_x20defunCodes_x3aDict_x2eDict_x20String_x20Int_x2c_x20lamBodies_x3aDict_x2eDict_x20Int_x20_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20nextCode_x3aInt_x2c_x20descs_x3aDict_x2eDict_x20Int_x20Int_x2c_x20globalClosures_x3aDict_x2eDict_x20Int_x20Int_x2c_x20mem_x3aArray_x2eArray_x20Int_x2c_x20cursor_x3aInt_x2c_x20out_x3aList_x20Int_x2c_x20err_x3aList_x20Int_x2c_x20cstrs_x3aDict_x2eDict_x20String_x20Int_x2c_x20symbolVals_x3aDict_x2eDict_x20String_x20Int_x2c_x20errnoAddr_x3aInt_x2c_x20lamTable_x3aList_x20_x28_x7bparams_x3aList_x20_x7bid_x3aInt_x2c_x20name_x3aString_x7d_x2c_x20body_x3aMid_x2eIr_x2eExp_x7d_x2c_x20Int_x29_x2c_x20abi_x3aDict_x2eDict_x20String_x20List_x20Int_x2c_x20entryKey_x3aString_x2c_x20entryArgs_x3aList_x20Int_x2c_x20trace_x3aList_x20String_x2c_x20exit_x3aPrelude_x2eMaybe_x20Int_x7d(l %t864, l %t865, l %t866)
+	blit %t867, %s183, 8
+	storel 0, %s198
+	blit %s3, %s199, 8
+	blit %s183, %s200, 8
+	%t868 =l loadl %s198
+	%t869 =l loadl %s199
+	%t870 =l loadl %s200
 	# qbe: native frame unlink (globals word 1 = hdr->next)
 	%fwm =l add $rt_glob, 40
 	%fwa =l sub %f, 8
@@ -131182,58 +131189,58 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%fna =l sub %f, 16
 	%fp =l loadl %fna
 	storel %fp, %fg
-	tcall :val $q_Mid_x2eInterp_x2eRet(l %t867, l %t868, l %t869)
+	tcall :val $q_Mid_x2eInterp_x2eRet(l %t868, l %t869, l %t870)
 	ret
 @cnext_240
-	%t871 =w ceql %t1, 0
-	jnz %t871, @allocslow_302, @allocchk_303
+	%t872 =w ceql %t1, 0
+	jnz %t872, @allocslow_302, @allocchk_303
 @allocchk_303
-	%t872 =l loadl %t2
-	%t873 =l loadl %t3
-	%t874 =l loadl %t4
-	%t875 =l sub %t874, %t873
-	%t876 =l shr %t875, 2
-	%t877 =w csgtl %t872, %t876
-	%t878 =l loadl %t5
-	%t879 =w ceql %t878, 0
-	%t880 =l loadl %t6
-	%t881 =l loadl %t7
-	%t882 =l add %t881, 64
-	%t883 =w csgtl %t882, %t880
-	%t884 =w or %t877, %t879
-	%t885 =w or %t884, %t883
-	jnz %t885, @allocslow_302, @allocfast_304
+	%t873 =l loadl %t2
+	%t874 =l loadl %t3
+	%t875 =l loadl %t4
+	%t876 =l sub %t875, %t874
+	%t877 =l shr %t876, 2
+	%t878 =w csgtl %t873, %t877
+	%t879 =l loadl %t5
+	%t880 =w ceql %t879, 0
+	%t881 =l loadl %t6
+	%t882 =l loadl %t7
+	%t883 =l add %t882, 64
+	%t884 =w csgtl %t883, %t881
+	%t885 =w or %t878, %t880
+	%t886 =w or %t885, %t884
+	jnz %t886, @allocslow_302, @allocfast_304
 @allocfast_304
-	%t886 =l sub %t881, 16
-	%t887 =l sub %t881, 8
-	%t888 =l add %t872, 64
-	storel 16777220, %t886
-	storel 2, %t887
-	storel %t882, %t7
-	storel %t888, %t2
-	%t889 =l add %t881, 16
-	%t890 =l add %t881, 8
-	storel %t889, %t881
-	storel 0, %t890
-	%t870 =l add %t889, 0
+	%t887 =l sub %t882, 16
+	%t888 =l sub %t882, 8
+	%t889 =l add %t873, 64
+	storel 16777220, %t887
+	storel 2, %t888
+	storel %t883, %t7
+	storel %t889, %t2
+	%t890 =l add %t882, 16
+	%t891 =l add %t882, 8
+	storel %t890, %t882
+	storel 0, %t891
+	%t871 =l add %t890, 0
 	jmp @allocjoin_305
 @allocslow_302
-	storel 0, %s200
-	storel 201, %lp
-	%t891 =:val call $q_Rt_x2eallocRaw(l %s200, l %s200, l %s200, w 1)
-	%t894 =l loadl %t891
-	%t895 =l sar %t894, 3
-	%t870 =l add %t895, 0
+	storel 0, %s202
+	storel 203, %lp
+	%t892 =:val call $q_Rt_x2eallocRaw(l %s202, l %s202, l %s202, w 1)
+	%t895 =l loadl %t892
+	%t896 =l sar %t895, 3
+	%t871 =l add %t896, 0
 	# (fallthrough)
 @allocjoin_305
-	%t896 =l sub %t870, 16
-	%t897 =l add %t896, 0
-	storel $d394, %t897
-	%t898 =l add %t896, 8
-	storel 33, %t898
-	%t899 =l or %t896, 1
-	storel %t899, %s199
-	%t900 =l loadl %s199
+	%t897 =l sub %t871, 16
+	%t898 =l add %t897, 0
+	storel $d394, %t898
+	%t899 =l add %t897, 8
+	storel 33, %t899
+	%t900 =l or %t897, 1
+	storel %t900, %s201
+	%t901 =l loadl %s201
 	# qbe: native frame unlink (globals word 1 = hdr->next)
 	%fwm =l add $rt_glob, 40
 	%fwa =l sub %f, 8
@@ -131243,77 +131250,77 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%fna =l sub %f, 16
 	%fp =l loadl %fna
 	storel %fp, %fg
-	tcall :val $q_Mid_x2eInterp_x2eFail(l %t900)
+	tcall :val $q_Mid_x2eInterp_x2eFail(l %t901)
 	ret
 @cerr_238
 	call $q_Rt_x2edie(l $d2)
 	hlt
 @cnext_232
-	blit %s5, %s201, 8
-	%t902 =w ceql %t1, 0
-	jnz %t902, @allocslow_307, @allocchk_308
+	blit %s5, %s203, 8
+	%t903 =w ceql %t1, 0
+	jnz %t903, @allocslow_307, @allocchk_308
 @allocchk_308
-	%t903 =l loadl %t2
-	%t904 =l loadl %t3
-	%t905 =l loadl %t4
-	%t906 =l sub %t905, %t904
-	%t907 =l shr %t906, 2
-	%t908 =w csgtl %t903, %t907
-	%t909 =l loadl %t5
-	%t910 =w ceql %t909, 0
-	%t911 =l loadl %t6
-	%t912 =l loadl %t7
-	%t913 =l add %t912, 64
-	%t914 =w csgtl %t913, %t911
-	%t915 =w or %t908, %t910
-	%t916 =w or %t915, %t914
-	jnz %t916, @allocslow_307, @allocfast_309
+	%t904 =l loadl %t2
+	%t905 =l loadl %t3
+	%t906 =l loadl %t4
+	%t907 =l sub %t906, %t905
+	%t908 =l shr %t907, 2
+	%t909 =w csgtl %t904, %t908
+	%t910 =l loadl %t5
+	%t911 =w ceql %t910, 0
+	%t912 =l loadl %t6
+	%t913 =l loadl %t7
+	%t914 =l add %t913, 64
+	%t915 =w csgtl %t914, %t912
+	%t916 =w or %t909, %t911
+	%t917 =w or %t916, %t915
+	jnz %t917, @allocslow_307, @allocfast_309
 @allocfast_309
-	%t917 =l sub %t912, 16
-	%t918 =l sub %t912, 8
-	%t919 =l add %t903, 64
-	storel 16777220, %t917
-	storel 2, %t918
-	storel %t913, %t7
-	storel %t919, %t2
-	%t920 =l add %t912, 16
-	%t921 =l add %t912, 8
-	storel %t920, %t912
-	storel 0, %t921
-	%t901 =l add %t920, 0
+	%t918 =l sub %t913, 16
+	%t919 =l sub %t913, 8
+	%t920 =l add %t904, 64
+	storel 16777220, %t918
+	storel 2, %t919
+	storel %t914, %t7
+	storel %t920, %t2
+	%t921 =l add %t913, 16
+	%t922 =l add %t913, 8
+	storel %t921, %t913
+	storel 0, %t922
+	%t902 =l add %t921, 0
 	jmp @allocjoin_310
 @allocslow_307
-	storel 0, %s203
-	storel 204, %lp
-	%t922 =:val call $q_Rt_x2eallocRaw(l %s203, l %s203, l %s203, w 1)
-	%t925 =l loadl %t922
-	%t926 =l sar %t925, 3
-	%t901 =l add %t926, 0
+	storel 0, %s205
+	storel 206, %lp
+	%t923 =:val call $q_Rt_x2eallocRaw(l %s205, l %s205, l %s205, w 1)
+	%t926 =l loadl %t923
+	%t927 =l sar %t926, 3
+	%t902 =l add %t927, 0
 	# (fallthrough)
 @allocjoin_310
-	%t927 =l sub %t901, 16
-	%t928 =l add %t927, 0
-	storel $d395, %t928
-	%t929 =l add %t927, 8
-	storel 10, %t929
-	%t930 =l or %t927, 1
-	storel %t930, %s202
-	storel 203, %lp
-	%t931 =:val call $q_Rt_x2e_x3d(l %s202, l %s201, l %s201, w 2)
-	blit %t931, %s204, 8
-	%t938 =l loadl %s204
-	%t932 =w and %t938, 7
-	%t933 =w ceqw %t932, 4
-	jnz %t933, @cnext_306, @cpass_311
-@cpass_311
+	%t928 =l sub %t902, 16
+	%t929 =l add %t928, 0
+	storel $d395, %t929
+	%t930 =l add %t928, 8
+	storel 10, %t930
+	%t931 =l or %t928, 1
+	storel %t931, %s204
 	storel 205, %lp
-	%t939 =:val call $q_Mid_x2eInterp_x2emknil()
-	blit %t939, %s205, 8
-	blit %s3, %s206, 8
-	blit %s4, %s207, 8
-	%t940 =l loadl %s205
-	%t941 =l loadl %s206
-	%t942 =l loadl %s207
+	%t932 =:val call $q_Rt_x2e_x3d(l %s204, l %s203, l %s203, w 2)
+	blit %t932, %s206, 8
+	%t939 =l loadl %s206
+	%t933 =w and %t939, 7
+	%t934 =w ceqw %t933, 4
+	jnz %t934, @cnext_306, @cpass_311
+@cpass_311
+	storel 207, %lp
+	%t940 =:val call $q_Mid_x2eInterp_x2emknil()
+	blit %t940, %s207, 8
+	blit %s3, %s208, 8
+	blit %s4, %s209, 8
+	%t941 =l loadl %s207
+	%t942 =l loadl %s208
+	%t943 =l loadl %s209
 	# qbe: native frame unlink (globals word 1 = hdr->next)
 	%fwm =l add $rt_glob, 40
 	%fwa =l sub %f, 8
@@ -131323,74 +131330,74 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%fna =l sub %f, 16
 	%fp =l loadl %fna
 	storel %fp, %fg
-	tcall :val $q_Mid_x2eInterp_x2eRet(l %t940, l %t941, l %t942)
+	tcall :val $q_Mid_x2eInterp_x2eRet(l %t941, l %t942, l %t943)
 	ret
 @cnext_306
-	blit %s5, %s208, 8
-	%t944 =w ceql %t1, 0
-	jnz %t944, @allocslow_313, @allocchk_314
+	blit %s5, %s210, 8
+	%t945 =w ceql %t1, 0
+	jnz %t945, @allocslow_313, @allocchk_314
 @allocchk_314
-	%t945 =l loadl %t2
-	%t946 =l loadl %t3
-	%t947 =l loadl %t4
-	%t948 =l sub %t947, %t946
-	%t949 =l shr %t948, 2
-	%t950 =w csgtl %t945, %t949
-	%t951 =l loadl %t5
-	%t952 =w ceql %t951, 0
-	%t953 =l loadl %t6
-	%t954 =l loadl %t7
-	%t955 =l add %t954, 64
-	%t956 =w csgtl %t955, %t953
-	%t957 =w or %t950, %t952
-	%t958 =w or %t957, %t956
-	jnz %t958, @allocslow_313, @allocfast_315
+	%t946 =l loadl %t2
+	%t947 =l loadl %t3
+	%t948 =l loadl %t4
+	%t949 =l sub %t948, %t947
+	%t950 =l shr %t949, 2
+	%t951 =w csgtl %t946, %t950
+	%t952 =l loadl %t5
+	%t953 =w ceql %t952, 0
+	%t954 =l loadl %t6
+	%t955 =l loadl %t7
+	%t956 =l add %t955, 64
+	%t957 =w csgtl %t956, %t954
+	%t958 =w or %t951, %t953
+	%t959 =w or %t958, %t957
+	jnz %t959, @allocslow_313, @allocfast_315
 @allocfast_315
-	%t959 =l sub %t954, 16
-	%t960 =l sub %t954, 8
-	%t961 =l add %t945, 64
-	storel 16777220, %t959
-	storel 2, %t960
-	storel %t955, %t7
-	storel %t961, %t2
-	%t962 =l add %t954, 16
-	%t963 =l add %t954, 8
-	storel %t962, %t954
-	storel 0, %t963
-	%t943 =l add %t962, 0
+	%t960 =l sub %t955, 16
+	%t961 =l sub %t955, 8
+	%t962 =l add %t946, 64
+	storel 16777220, %t960
+	storel 2, %t961
+	storel %t956, %t7
+	storel %t962, %t2
+	%t963 =l add %t955, 16
+	%t964 =l add %t955, 8
+	storel %t963, %t955
+	storel 0, %t964
+	%t944 =l add %t963, 0
 	jmp @allocjoin_316
 @allocslow_313
-	storel 0, %s210
-	storel 211, %lp
-	%t964 =:val call $q_Rt_x2eallocRaw(l %s210, l %s210, l %s210, w 1)
-	%t967 =l loadl %t964
-	%t968 =l sar %t967, 3
-	%t943 =l add %t968, 0
+	storel 0, %s212
+	storel 213, %lp
+	%t965 =:val call $q_Rt_x2eallocRaw(l %s212, l %s212, l %s212, w 1)
+	%t968 =l loadl %t965
+	%t969 =l sar %t968, 3
+	%t944 =l add %t969, 0
 	# (fallthrough)
 @allocjoin_316
-	%t969 =l sub %t943, 16
-	%t970 =l add %t969, 0
-	storel $d396, %t970
-	%t971 =l add %t969, 8
-	storel 13, %t971
-	%t972 =l or %t969, 1
-	storel %t972, %s209
-	storel 210, %lp
-	%t973 =:val call $q_Rt_x2e_x3d(l %s209, l %s208, l %s208, w 2)
-	blit %t973, %s211, 8
-	%t980 =l loadl %s211
-	%t974 =w and %t980, 7
-	%t975 =w ceqw %t974, 4
-	jnz %t975, @cnext_312, @cpass_317
-@cpass_317
+	%t970 =l sub %t944, 16
+	%t971 =l add %t970, 0
+	storel $d396, %t971
+	%t972 =l add %t970, 8
+	storel 13, %t972
+	%t973 =l or %t970, 1
+	storel %t973, %s211
 	storel 212, %lp
-	%t981 =:val call $q_Mid_x2eInterp_x2emknil()
-	blit %t981, %s212, 8
-	blit %s3, %s213, 8
-	blit %s4, %s214, 8
-	%t982 =l loadl %s212
-	%t983 =l loadl %s213
-	%t984 =l loadl %s214
+	%t974 =:val call $q_Rt_x2e_x3d(l %s211, l %s210, l %s210, w 2)
+	blit %t974, %s213, 8
+	%t981 =l loadl %s213
+	%t975 =w and %t981, 7
+	%t976 =w ceqw %t975, 4
+	jnz %t976, @cnext_312, @cpass_317
+@cpass_317
+	storel 214, %lp
+	%t982 =:val call $q_Mid_x2eInterp_x2emknil()
+	blit %t982, %s214, 8
+	blit %s3, %s215, 8
+	blit %s4, %s216, 8
+	%t983 =l loadl %s214
+	%t984 =l loadl %s215
+	%t985 =l loadl %s216
 	# qbe: native frame unlink (globals word 1 = hdr->next)
 	%fwm =l add $rt_glob, 40
 	%fwa =l sub %f, 8
@@ -131400,518 +131407,518 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%fna =l sub %f, 16
 	%fp =l loadl %fna
 	storel %fp, %fg
-	tcall :val $q_Mid_x2eInterp_x2eRet(l %t982, l %t983, l %t984)
+	tcall :val $q_Mid_x2eInterp_x2eRet(l %t983, l %t984, l %t985)
 	ret
 @cnext_312
-	blit %s1, %s216, 8
-	blit %s4, %s218, 8
-	%t985 =l loadl %s218
-	%t986 =w and %t985, 7
-	%t987 =w ceqw %t986, 1
-	jnz %t987, @kheap_318, @knot_319
+	blit %s1, %s218, 8
+	blit %s4, %s220, 8
+	%t986 =l loadl %s220
+	%t987 =w and %t986, 7
+	%t988 =w ceqw %t987, 1
+	jnz %t988, @kheap_318, @knot_319
 @knot_319
-	%t988 =w xor %t987, %t987
+	%t989 =w xor %t988, %t988
 	jmp @kjoin_322
 @kheap_318
-	%t990 =l and %t985, -8
-	%t991 =l add %t990, -16
-	%t992 =l loadl %t991
-	%t993 =w shr %t992, 24
-	%t993 =w and %t993, 15
-	%t994 =w ceqw %t993, 0
-	jnz %t994, @kzero_320, @kok_321
+	%t991 =l and %t986, -8
+	%t992 =l add %t991, -16
+	%t993 =l loadl %t992
+	%t994 =w shr %t993, 24
+	%t994 =w and %t994, 15
+	%t995 =w ceqw %t994, 0
+	jnz %t995, @kzero_320, @kok_321
 @kzero_320
-	storel 219, %lp
+	storel 221, %lp
 	call $q_Rt_x2edie(l $d0)
 	hlt
 @kok_321
-	%t988 =w ceqw %t993, 14
+	%t989 =w ceqw %t994, 14
 	# (fallthrough)
 @kjoin_322
-	%t989 =l extsw %t988
-	%t995 =w ceql %t989, 0
-	%t996 =l extsw %t995
-	%t997 =l add %t996, 3
-	storel %t997, %s219
-	%t1004 =l loadl %s219
-	%t998 =w and %t1004, 7
-	%t999 =w ceqw %t998, 3
-	jnz %t999, @then_323, @else_324
+	%t990 =l extsw %t989
+	%t996 =w ceql %t990, 0
+	%t997 =l extsw %t996
+	%t998 =l add %t997, 3
+	storel %t998, %s221
+	%t1005 =l loadl %s221
+	%t999 =w and %t1005, 7
+	%t1000 =w ceqw %t999, 3
+	jnz %t1000, @then_323, @else_324
 @then_323
-	%t1005 =l loadl %s218
-	%t1006 =w and %t1005, 7
-	%t1007 =w ceqw %t1006, 0
-	jnz %t1007, @bfix_329, @bchk_330
+	%t1006 =l loadl %s220
+	%t1007 =w and %t1006, 7
+	%t1008 =w ceqw %t1007, 0
+	jnz %t1008, @bfix_329, @bchk_330
 @bchk_330
-	%t1008 =w ceqw %t1006, 1
-	jnz %t1008, @bheap_326, @bbad_327
+	%t1009 =w ceqw %t1007, 1
+	jnz %t1009, @bheap_326, @bbad_327
 @bbad_327
-	storel 220, %lp
+	storel 222, %lp
 	call $q_Rt_x2edie(l $d27)
 	hlt
 @bheap_326
-	%t1009 =l and %t1005, -8
+	%t1010 =l and %t1006, -8
 	jmp @bjoin_328
 @bfix_329
-	%t1009 =l sar %t1005, 3
+	%t1010 =l sar %t1006, 3
 	# (fallthrough)
 @bjoin_328
-	%t1010 =l mul 8, 3
-	%t1011 =l add %t1009, %t1010
-	blit %t1011, %s217, 8
+	%t1011 =l mul 8, 3
+	%t1012 =l add %t1010, %t1011
+	blit %t1012, %s219, 8
 	jmp @join_325
 @else_324
-	%t1012 =l loadl %s218
-	%t1013 =w and %t1012, 7
-	%t1014 =w ceqw %t1013, 1
-	jnz %t1014, @kheap_331, @knot_332
+	%t1013 =l loadl %s220
+	%t1014 =w and %t1013, 7
+	%t1015 =w ceqw %t1014, 1
+	jnz %t1015, @kheap_331, @knot_332
 @knot_332
-	%t1015 =w xor %t1014, %t1014
+	%t1016 =w xor %t1015, %t1015
 	jmp @kjoin_335
 @kheap_331
-	%t1017 =l and %t1012, -8
-	%t1018 =l add %t1017, -16
-	%t1019 =l loadl %t1018
-	%t1020 =w shr %t1019, 24
-	%t1020 =w and %t1020, 15
-	%t1021 =w ceqw %t1020, 0
-	jnz %t1021, @kzero_333, @kok_334
+	%t1018 =l and %t1013, -8
+	%t1019 =l add %t1018, -16
+	%t1020 =l loadl %t1019
+	%t1021 =w shr %t1020, 24
+	%t1021 =w and %t1021, 15
+	%t1022 =w ceqw %t1021, 0
+	jnz %t1022, @kzero_333, @kok_334
 @kzero_333
-	storel 220, %lp
+	storel 222, %lp
 	call $q_Rt_x2edie(l $d0)
 	hlt
 @kok_334
-	%t1015 =w ceqw %t1020, 4
+	%t1016 =w ceqw %t1021, 4
 	# (fallthrough)
 @kjoin_335
-	%t1016 =l extsw %t1015
-	%t1022 =w ceql %t1016, 0
-	%t1023 =l extsw %t1022
-	%t1024 =l add %t1023, 3
-	storel %t1024, %s220
-	%t1031 =l loadl %s220
-	%t1025 =w and %t1031, 7
-	%t1026 =w ceqw %t1025, 3
-	jnz %t1026, @then_336, @else_337
+	%t1017 =l extsw %t1016
+	%t1023 =w ceql %t1017, 0
+	%t1024 =l extsw %t1023
+	%t1025 =l add %t1024, 3
+	storel %t1025, %s222
+	%t1032 =l loadl %s222
+	%t1026 =w and %t1032, 7
+	%t1027 =w ceqw %t1026, 3
+	jnz %t1027, @then_336, @else_337
 @then_336
-	%t1033 =w ceql %t1, 0
-	jnz %t1033, @allocslow_339, @allocchk_340
+	%t1034 =w ceql %t1, 0
+	jnz %t1034, @allocslow_339, @allocchk_340
 @allocchk_340
-	%t1034 =l loadl %t2
-	%t1035 =l loadl %t3
-	%t1036 =l loadl %t4
-	%t1037 =l sub %t1036, %t1035
-	%t1038 =l shr %t1037, 2
-	%t1039 =w csgtl %t1034, %t1038
-	%t1040 =l loadl %t5
-	%t1041 =w ceql %t1040, 0
-	%t1042 =l loadl %t6
-	%t1043 =l loadl %t7
-	%t1044 =l add %t1043, 64
-	%t1045 =w csgtl %t1044, %t1042
-	%t1046 =w or %t1039, %t1041
-	%t1047 =w or %t1046, %t1045
-	jnz %t1047, @allocslow_339, @allocfast_341
+	%t1035 =l loadl %t2
+	%t1036 =l loadl %t3
+	%t1037 =l loadl %t4
+	%t1038 =l sub %t1037, %t1036
+	%t1039 =l shr %t1038, 2
+	%t1040 =w csgtl %t1035, %t1039
+	%t1041 =l loadl %t5
+	%t1042 =w ceql %t1041, 0
+	%t1043 =l loadl %t6
+	%t1044 =l loadl %t7
+	%t1045 =l add %t1044, 64
+	%t1046 =w csgtl %t1045, %t1043
+	%t1047 =w or %t1040, %t1042
+	%t1048 =w or %t1047, %t1046
+	jnz %t1048, @allocslow_339, @allocfast_341
 @allocfast_341
-	%t1048 =l sub %t1043, 16
-	%t1049 =l sub %t1043, 8
-	%t1050 =l add %t1034, 64
-	storel 33554436, %t1048
-	storel 1, %t1049
-	storel %t1044, %t7
-	storel %t1050, %t2
-	%t1032 =l add %t1043, 0
+	%t1049 =l sub %t1044, 16
+	%t1050 =l sub %t1044, 8
+	%t1051 =l add %t1035, 64
+	storel 33554436, %t1049
+	storel 1, %t1050
+	storel %t1045, %t7
+	storel %t1051, %t2
+	%t1033 =l add %t1044, 0
 	jmp @allocjoin_342
 @allocslow_339
-	storel 8, %s223
-	storel 224, %lp
-	%t1051 =:val call $q_Rt_x2eallocSym(l %s223, l %s223, l %s223, w 1)
-	%t1054 =l loadl %t1051
-	%t1055 =l sar %t1054, 3
-	%t1032 =l add %t1055, 0
+	storel 8, %s225
+	storel 226, %lp
+	%t1052 =:val call $q_Rt_x2eallocSym(l %s225, l %s225, l %s225, w 1)
+	%t1055 =l loadl %t1052
+	%t1056 =l sar %t1055, 3
+	%t1033 =l add %t1056, 0
 	# (fallthrough)
 @allocjoin_342
-	%t1056 =l add %t1032, 0
-	storel $d273, %t1056
-	%t1057 =l or %t1032, 1
-	storel %t1057, %s222
-	blit %s218, %s224, 8
-	storel 225, %lp
-	%t1058 =:val call $q_Rt_x2eassoc(l %s222, l %s224, l %s224, w 2)
-	blit %t1058, %s221, 8
-	%t1059 =:val call $q_Rt_x2esnd(l %s221, l %s221, l %s221, w 1)
-	blit %t1059, %s217, 8
+	%t1057 =l add %t1033, 0
+	storel $d273, %t1057
+	%t1058 =l or %t1033, 1
+	storel %t1058, %s224
+	blit %s220, %s226, 8
+	storel 227, %lp
+	%t1059 =:val call $q_Rt_x2eassoc(l %s224, l %s226, l %s226, w 2)
+	blit %t1059, %s223, 8
+	%t1060 =:val call $q_Rt_x2esnd(l %s223, l %s223, l %s223, w 1)
+	blit %t1060, %s219, 8
 	jmp @join_338
 @else_337
-	blit %s218, %s225, 8
-	%t1061 =w ceql %t1, 0
-	jnz %t1061, @allocslow_343, @allocchk_344
+	blit %s220, %s227, 8
+	%t1062 =w ceql %t1, 0
+	jnz %t1062, @allocslow_343, @allocchk_344
 @allocchk_344
-	%t1062 =l loadl %t2
-	%t1063 =l loadl %t3
-	%t1064 =l loadl %t4
-	%t1065 =l sub %t1064, %t1063
-	%t1066 =l shr %t1065, 2
-	%t1067 =w csgtl %t1062, %t1066
-	%t1068 =l loadl %t5
-	%t1069 =w ceql %t1068, 0
-	%t1070 =l loadl %t6
-	%t1071 =l loadl %t7
-	%t1072 =l add %t1071, 64
-	%t1073 =w csgtl %t1072, %t1070
-	%t1074 =w or %t1067, %t1069
-	%t1075 =w or %t1074, %t1073
-	jnz %t1075, @allocslow_343, @allocfast_345
+	%t1063 =l loadl %t2
+	%t1064 =l loadl %t3
+	%t1065 =l loadl %t4
+	%t1066 =l sub %t1065, %t1064
+	%t1067 =l shr %t1066, 2
+	%t1068 =w csgtl %t1063, %t1067
+	%t1069 =l loadl %t5
+	%t1070 =w ceql %t1069, 0
+	%t1071 =l loadl %t6
+	%t1072 =l loadl %t7
+	%t1073 =l add %t1072, 64
+	%t1074 =w csgtl %t1073, %t1071
+	%t1075 =w or %t1068, %t1070
+	%t1076 =w or %t1075, %t1074
+	jnz %t1076, @allocslow_343, @allocfast_345
 @allocfast_345
-	%t1076 =l sub %t1071, 16
-	%t1077 =l sub %t1071, 8
-	%t1078 =l add %t1062, 64
-	storel 33554436, %t1076
-	storel 1, %t1077
-	storel %t1072, %t7
-	storel %t1078, %t2
-	%t1060 =l add %t1071, 0
+	%t1077 =l sub %t1072, 16
+	%t1078 =l sub %t1072, 8
+	%t1079 =l add %t1063, 64
+	storel 33554436, %t1077
+	storel 1, %t1078
+	storel %t1073, %t7
+	storel %t1079, %t2
+	%t1061 =l add %t1072, 0
 	jmp @allocjoin_346
 @allocslow_343
-	storel 8, %s227
-	storel 228, %lp
-	%t1079 =:val call $q_Rt_x2eallocSym(l %s227, l %s227, l %s227, w 1)
-	%t1082 =l loadl %t1079
-	%t1083 =l sar %t1082, 3
-	%t1060 =l add %t1083, 0
+	storel 8, %s229
+	storel 230, %lp
+	%t1080 =:val call $q_Rt_x2eallocSym(l %s229, l %s229, l %s229, w 1)
+	%t1083 =l loadl %t1080
+	%t1084 =l sar %t1083, 3
+	%t1061 =l add %t1084, 0
 	# (fallthrough)
 @allocjoin_346
-	%t1084 =l add %t1060, 0
-	storel $d273, %t1084
-	%t1085 =l or %t1060, 1
-	storel %t1085, %s226
-	storel 227, %lp
-	%t1086 =:val call $q_Rt_x2erecGet(l %s225, l %s226, l %s226, w 2)
-	blit %t1086, %s217, 8
+	%t1085 =l add %t1061, 0
+	storel $d273, %t1085
+	%t1086 =l or %t1061, 1
+	storel %t1086, %s228
+	storel 229, %lp
+	%t1087 =:val call $q_Rt_x2erecGet(l %s227, l %s228, l %s228, w 2)
+	blit %t1087, %s219, 8
 	# (fallthrough)
 @join_338
 	# (fallthrough)
 @join_325
-	%t1087 =l loadl %s216
-	%t1088 =l loadl %s217
-	storel 220, %lp
-	%t1089 =:val call $q_Dict_x2eget(l %t1087, l %t1088)
-	blit %t1089, %s215, 8
-	blit %s215, %s228, 8
-	%t1090 =l loadl %s228
-	%t1091 =w and %t1090, 7
-	%t1092 =w ceqw %t1091, 1
-	jnz %t1092, @kheap_351, @knot_352
+	%t1088 =l loadl %s218
+	%t1089 =l loadl %s219
+	storel 222, %lp
+	%t1090 =:val call $q_Dict_x2eget(l %t1088, l %t1089)
+	blit %t1090, %s217, 8
+	blit %s217, %s230, 8
+	%t1091 =l loadl %s230
+	%t1092 =w and %t1091, 7
+	%t1093 =w ceqw %t1092, 1
+	jnz %t1093, @kheap_351, @knot_352
 @knot_352
-	%t1093 =w xor %t1092, %t1092
+	%t1094 =w xor %t1093, %t1093
 	jmp @kjoin_355
 @kheap_351
-	%t1095 =l and %t1090, -8
-	%t1096 =l add %t1095, -16
-	%t1097 =l loadl %t1096
-	%t1098 =w shr %t1097, 24
-	%t1098 =w and %t1098, 15
-	%t1099 =w ceqw %t1098, 0
-	jnz %t1099, @kzero_353, @kok_354
+	%t1096 =l and %t1091, -8
+	%t1097 =l add %t1096, -16
+	%t1098 =l loadl %t1097
+	%t1099 =w shr %t1098, 24
+	%t1099 =w and %t1099, 15
+	%t1100 =w ceqw %t1099, 0
+	jnz %t1100, @kzero_353, @kok_354
 @kzero_353
-	storel 229, %lp
+	storel 231, %lp
 	call $q_Rt_x2edie(l $d0)
 	hlt
 @kok_354
-	%t1093 =w ceqw %t1098, 10
+	%t1094 =w ceqw %t1099, 10
 	# (fallthrough)
 @kjoin_355
-	%t1094 =l extsw %t1093
-	jnz %t1094, @cpass_350, @cnext_349
+	%t1095 =l extsw %t1094
+	jnz %t1095, @cpass_350, @cnext_349
 @cpass_350
-	%t1100 =l loadl %s215
-	%t1101 =l and %t1100, -8
-	%t1102 =l add %t1101, 0
+	%t1101 =l loadl %s217
+	%t1102 =l and %t1101, -8
 	%t1103 =l add %t1102, 0
-	blit %t1103, %s230, 8
-	blit %s230, %s229, 8
-	%t1105 =w ceql %t1, 0
-	jnz %t1105, @allocslow_356, @allocchk_357
+	%t1104 =l add %t1103, 0
+	blit %t1104, %s232, 8
+	blit %s232, %s231, 8
+	%t1106 =w ceql %t1, 0
+	jnz %t1106, @allocslow_356, @allocchk_357
 @allocchk_357
-	%t1106 =l loadl %t2
-	%t1107 =l loadl %t3
-	%t1108 =l loadl %t4
-	%t1109 =l sub %t1108, %t1107
-	%t1110 =l shr %t1109, 2
-	%t1111 =w csgtl %t1106, %t1110
-	%t1112 =l loadl %t5
-	%t1113 =w ceql %t1112, 0
-	%t1114 =l loadl %t6
-	%t1115 =l loadl %t7
-	%t1116 =l add %t1115, 64
-	%t1117 =w csgtl %t1116, %t1114
-	%t1118 =w or %t1111, %t1113
-	%t1119 =w or %t1118, %t1117
-	jnz %t1119, @allocslow_356, @allocfast_358
+	%t1107 =l loadl %t2
+	%t1108 =l loadl %t3
+	%t1109 =l loadl %t4
+	%t1110 =l sub %t1109, %t1108
+	%t1111 =l shr %t1110, 2
+	%t1112 =w csgtl %t1107, %t1111
+	%t1113 =l loadl %t5
+	%t1114 =w ceql %t1113, 0
+	%t1115 =l loadl %t6
+	%t1116 =l loadl %t7
+	%t1117 =l add %t1116, 64
+	%t1118 =w csgtl %t1117, %t1115
+	%t1119 =w or %t1112, %t1114
+	%t1120 =w or %t1119, %t1118
+	jnz %t1120, @allocslow_356, @allocfast_358
 @allocfast_358
-	%t1120 =l sub %t1115, 16
-	%t1121 =l sub %t1115, 8
-	%t1122 =l add %t1106, 64
-	storel 33554436, %t1120
-	storel 1, %t1121
-	storel %t1116, %t7
-	storel %t1122, %t2
-	%t1104 =l add %t1115, 0
+	%t1121 =l sub %t1116, 16
+	%t1122 =l sub %t1116, 8
+	%t1123 =l add %t1107, 64
+	storel 33554436, %t1121
+	storel 1, %t1122
+	storel %t1117, %t7
+	storel %t1123, %t2
+	%t1105 =l add %t1116, 0
 	jmp @allocjoin_359
 @allocslow_356
-	storel 8, %s232
-	storel 233, %lp
-	%t1123 =:val call $q_Rt_x2eallocSym(l %s232, l %s232, l %s232, w 1)
-	%t1126 =l loadl %t1123
-	%t1127 =l sar %t1126, 3
-	%t1104 =l add %t1127, 0
+	storel 8, %s234
+	storel 235, %lp
+	%t1124 =:val call $q_Rt_x2eallocSym(l %s234, l %s234, l %s234, w 1)
+	%t1127 =l loadl %t1124
+	%t1128 =l sar %t1127, 3
+	%t1105 =l add %t1128, 0
 	# (fallthrough)
 @allocjoin_359
-	%t1128 =l add %t1104, 0
-	storel $d55, %t1128
-	%t1129 =l or %t1104, 1
-	storel %t1129, %s231
-	storel 232, %lp
-	%t1130 =:val call $q_Rt_x2e_x3d(l %s231, l %s229, l %s229, w 2)
-	blit %t1130, %s233, 8
-	%t1137 =l loadl %s233
-	%t1131 =w and %t1137, 7
-	%t1132 =w ceqw %t1131, 4
-	jnz %t1132, @cnext_349, @cpass_360
+	%t1129 =l add %t1105, 0
+	storel $d55, %t1129
+	%t1130 =l or %t1105, 1
+	storel %t1130, %s233
+	storel 234, %lp
+	%t1131 =:val call $q_Rt_x2e_x3d(l %s233, l %s231, l %s231, w 2)
+	blit %t1131, %s235, 8
+	%t1138 =l loadl %s235
+	%t1132 =w and %t1138, 7
+	%t1133 =w ceqw %t1132, 4
+	jnz %t1133, @cnext_349, @cpass_360
 @cpass_360
-	%t1138 =l loadl %s215
-	%t1139 =l and %t1138, -8
-	%t1140 =l add %t1139, 0
-	%t1141 =l add %t1140, 8
-	blit %t1141, %s235, 8
-	blit %s235, %s234, 8
-	%t1143 =w ceql %t1, 0
-	jnz %t1143, @allocslow_361, @allocchk_362
+	%t1139 =l loadl %s217
+	%t1140 =l and %t1139, -8
+	%t1141 =l add %t1140, 0
+	%t1142 =l add %t1141, 8
+	blit %t1142, %s237, 8
+	blit %s237, %s236, 8
+	%t1144 =w ceql %t1, 0
+	jnz %t1144, @allocslow_361, @allocchk_362
 @allocchk_362
-	%t1144 =l loadl %t2
-	%t1145 =l loadl %t3
-	%t1146 =l loadl %t4
-	%t1147 =l sub %t1146, %t1145
-	%t1148 =l shr %t1147, 2
-	%t1149 =w csgtl %t1144, %t1148
-	%t1150 =l loadl %t5
-	%t1151 =w ceql %t1150, 0
-	%t1152 =l loadl %t6
-	%t1153 =l loadl %t7
-	%t1154 =l add %t1153, 64
-	%t1155 =w csgtl %t1154, %t1152
-	%t1156 =w or %t1149, %t1151
-	%t1157 =w or %t1156, %t1155
-	jnz %t1157, @allocslow_361, @allocfast_363
+	%t1145 =l loadl %t2
+	%t1146 =l loadl %t3
+	%t1147 =l loadl %t4
+	%t1148 =l sub %t1147, %t1146
+	%t1149 =l shr %t1148, 2
+	%t1150 =w csgtl %t1145, %t1149
+	%t1151 =l loadl %t5
+	%t1152 =w ceql %t1151, 0
+	%t1153 =l loadl %t6
+	%t1154 =l loadl %t7
+	%t1155 =l add %t1154, 64
+	%t1156 =w csgtl %t1155, %t1153
+	%t1157 =w or %t1150, %t1152
+	%t1158 =w or %t1157, %t1156
+	jnz %t1158, @allocslow_361, @allocfast_363
 @allocfast_363
-	%t1158 =l sub %t1153, 16
-	%t1159 =l sub %t1153, 8
-	%t1160 =l add %t1144, 64
-	storel 16777220, %t1158
-	storel 2, %t1159
-	storel %t1154, %t7
-	storel %t1160, %t2
-	%t1161 =l add %t1153, 16
-	%t1162 =l add %t1153, 8
-	storel %t1161, %t1153
-	storel 0, %t1162
-	%t1142 =l add %t1161, 0
+	%t1159 =l sub %t1154, 16
+	%t1160 =l sub %t1154, 8
+	%t1161 =l add %t1145, 64
+	storel 16777220, %t1159
+	storel 2, %t1160
+	storel %t1155, %t7
+	storel %t1161, %t2
+	%t1162 =l add %t1154, 16
+	%t1163 =l add %t1154, 8
+	storel %t1162, %t1154
+	storel 0, %t1163
+	%t1143 =l add %t1162, 0
 	jmp @allocjoin_364
 @allocslow_361
-	storel 0, %s239
-	storel 240, %lp
-	%t1163 =:val call $q_Rt_x2eallocRaw(l %s239, l %s239, l %s239, w 1)
-	%t1166 =l loadl %t1163
-	%t1167 =l sar %t1166, 3
-	%t1142 =l add %t1167, 0
+	storel 0, %s241
+	storel 242, %lp
+	%t1164 =:val call $q_Rt_x2eallocRaw(l %s241, l %s241, l %s241, w 1)
+	%t1167 =l loadl %t1164
+	%t1168 =l sar %t1167, 3
+	%t1143 =l add %t1168, 0
 	# (fallthrough)
 @allocjoin_364
-	%t1168 =l sub %t1142, 16
-	%t1169 =l add %t1168, 0
-	storel $d397, %t1169
-	%t1170 =l add %t1168, 8
-	storel 5, %t1170
-	%t1171 =l or %t1168, 1
-	storel %t1171, %s238
-	blit %s1, %s241, 8
-	%t1173 =w ceql %t1, 0
-	jnz %t1173, @allocslow_365, @allocchk_366
+	%t1169 =l sub %t1143, 16
+	%t1170 =l add %t1169, 0
+	storel $d397, %t1170
+	%t1171 =l add %t1169, 8
+	storel 5, %t1171
+	%t1172 =l or %t1169, 1
+	storel %t1172, %s240
+	blit %s1, %s243, 8
+	%t1174 =w ceql %t1, 0
+	jnz %t1174, @allocslow_365, @allocchk_366
 @allocchk_366
-	%t1174 =l loadl %t2
-	%t1175 =l loadl %t3
-	%t1176 =l loadl %t4
-	%t1177 =l sub %t1176, %t1175
-	%t1178 =l shr %t1177, 2
-	%t1179 =w csgtl %t1174, %t1178
-	%t1180 =l loadl %t5
-	%t1181 =w ceql %t1180, 0
-	%t1182 =l loadl %t6
-	%t1183 =l loadl %t7
-	%t1184 =l add %t1183, 64
-	%t1185 =w csgtl %t1184, %t1182
-	%t1186 =w or %t1179, %t1181
-	%t1187 =w or %t1186, %t1185
-	jnz %t1187, @allocslow_365, @allocfast_367
+	%t1175 =l loadl %t2
+	%t1176 =l loadl %t3
+	%t1177 =l loadl %t4
+	%t1178 =l sub %t1177, %t1176
+	%t1179 =l shr %t1178, 2
+	%t1180 =w csgtl %t1175, %t1179
+	%t1181 =l loadl %t5
+	%t1182 =w ceql %t1181, 0
+	%t1183 =l loadl %t6
+	%t1184 =l loadl %t7
+	%t1185 =l add %t1184, 64
+	%t1186 =w csgtl %t1185, %t1183
+	%t1187 =w or %t1180, %t1182
+	%t1188 =w or %t1187, %t1186
+	jnz %t1188, @allocslow_365, @allocfast_367
 @allocfast_367
-	%t1188 =l sub %t1183, 16
-	%t1189 =l sub %t1183, 8
-	%t1190 =l add %t1174, 64
-	storel 16777220, %t1188
-	storel 2, %t1189
-	storel %t1184, %t7
-	storel %t1190, %t2
-	%t1191 =l add %t1183, 16
-	%t1192 =l add %t1183, 8
-	storel %t1191, %t1183
-	storel 0, %t1192
-	%t1172 =l add %t1191, 0
+	%t1189 =l sub %t1184, 16
+	%t1190 =l sub %t1184, 8
+	%t1191 =l add %t1175, 64
+	storel 16777220, %t1189
+	storel 2, %t1190
+	storel %t1185, %t7
+	storel %t1191, %t2
+	%t1192 =l add %t1184, 16
+	%t1193 =l add %t1184, 8
+	storel %t1192, %t1184
+	storel 0, %t1193
+	%t1173 =l add %t1192, 0
 	jmp @allocjoin_368
 @allocslow_365
-	storel 0, %s244
-	storel 245, %lp
-	%t1193 =:val call $q_Rt_x2eallocRaw(l %s244, l %s244, l %s244, w 1)
-	%t1196 =l loadl %t1193
-	%t1197 =l sar %t1196, 3
-	%t1172 =l add %t1197, 0
+	storel 0, %s246
+	storel 247, %lp
+	%t1194 =:val call $q_Rt_x2eallocRaw(l %s246, l %s246, l %s246, w 1)
+	%t1197 =l loadl %t1194
+	%t1198 =l sar %t1197, 3
+	%t1173 =l add %t1198, 0
 	# (fallthrough)
 @allocjoin_368
-	%t1198 =l sub %t1172, 16
-	%t1199 =l add %t1198, 0
-	storel $d293, %t1199
-	%t1200 =l add %t1198, 8
-	storel 1, %t1200
-	%t1201 =l or %t1198, 1
-	storel %t1201, %s243
-	blit %s2, %s246, 8
-	%t1202 =l loadl %s246
-	storel 247, %lp
-	%t1203 =:val call $q_Mid_x2eInterp_x2eshowWords(l %t1202)
-	blit %t1203, %s245, 8
-	%t1204 =l loadl %s243
+	%t1199 =l sub %t1173, 16
+	%t1200 =l add %t1199, 0
+	storel $d293, %t1200
+	%t1201 =l add %t1199, 8
+	storel 1, %t1201
+	%t1202 =l or %t1199, 1
+	storel %t1202, %s245
+	blit %s2, %s248, 8
+	%t1203 =l loadl %s248
+	storel 249, %lp
+	%t1204 =:val call $q_Mid_x2eInterp_x2eshowWords(l %t1203)
+	blit %t1204, %s247, 8
 	%t1205 =l loadl %s245
-	%t1206 =:val call $q_cn_x2ecurried(l %t1204, l %t1205)
-	blit %t1206, %s242, 8
-	%t1207 =l loadl %s241
-	%t1208 =l loadl %s242
-	%t1209 =:val call $q_cn_x2ecurried(l %t1207, l %t1208)
-	blit %t1209, %s240, 8
-	%t1210 =l loadl %s238
+	%t1206 =l loadl %s247
+	%t1207 =:val call $q_cn_x2ecurried(l %t1205, l %t1206)
+	blit %t1207, %s244, 8
+	%t1208 =l loadl %s243
+	%t1209 =l loadl %s244
+	%t1210 =:val call $q_cn_x2ecurried(l %t1208, l %t1209)
+	blit %t1210, %s242, 8
 	%t1211 =l loadl %s240
-	%t1212 =:val call $q_cn_x2ecurried(l %t1210, l %t1211)
-	blit %t1212, %s237, 8
-	blit %s4, %s247, 8
-	%t1213 =l loadl %s237
-	%t1214 =l loadl %s247
-	storel 248, %lp
-	%t1215 =:val call $q_Mid_x2eInterp_x2etrace(l %t1213, l %t1214)
-	blit %t1215, %s236, 8
-	blit %s234, %s248, 8
-	storel 0, %s249
-	storel 0, %s250
-	blit %s2, %s251, 8
-	blit %s3, %s252, 8
-	blit %s236, %s253, 8
-	%t1216 =l loadl %s248
-	%t1217 =l loadl %s249
-	%t1218 =l loadl %s250
-	%t1219 =l loadl %s251
-	%t1220 =l loadl %s252
-	%t1221 =l loadl %s253
-	storel 254, %lp
-	%t1222 =:val call $q_Mid_x2eInterp_x2eenterBody(l %t1216, l %t1217, l %t1218, l %t1219, l %t1220, l %t1221)
-	blit %t1222, %s0, 8
+	%t1212 =l loadl %s242
+	%t1213 =:val call $q_cn_x2ecurried(l %t1211, l %t1212)
+	blit %t1213, %s239, 8
+	blit %s4, %s249, 8
+	%t1214 =l loadl %s239
+	%t1215 =l loadl %s249
+	storel 250, %lp
+	%t1216 =:val call $q_Mid_x2eInterp_x2etrace(l %t1214, l %t1215)
+	blit %t1216, %s238, 8
+	blit %s236, %s250, 8
+	storel 0, %s251
+	storel 0, %s252
+	blit %s2, %s253, 8
+	blit %s3, %s254, 8
+	blit %s238, %s255, 8
+	%t1217 =l loadl %s250
+	%t1218 =l loadl %s251
+	%t1219 =l loadl %s252
+	%t1220 =l loadl %s253
+	%t1221 =l loadl %s254
+	%t1222 =l loadl %s255
+	storel 256, %lp
+	%t1223 =:val call $q_Mid_x2eInterp_x2eenterBody(l %t1217, l %t1218, l %t1219, l %t1220, l %t1221, l %t1222)
+	blit %t1223, %s0, 8
 	jmp @ret
 @cnext_349
-	blit %s215, %s254, 8
-	%t1223 =l loadl %s254
-	%t1224 =w and %t1223, 7
-	%t1225 =w ceqw %t1224, 1
-	jnz %t1225, @kheap_370, @knot_371
+	blit %s217, %s256, 8
+	%t1224 =l loadl %s256
+	%t1225 =w and %t1224, 7
+	%t1226 =w ceqw %t1225, 1
+	jnz %t1226, @kheap_370, @knot_371
 @knot_371
-	%t1226 =w xor %t1225, %t1225
+	%t1227 =w xor %t1226, %t1226
 	jmp @kjoin_374
 @kheap_370
-	%t1228 =l and %t1223, -8
-	%t1229 =l add %t1228, -16
-	%t1230 =l loadl %t1229
-	%t1231 =w shr %t1230, 24
-	%t1231 =w and %t1231, 15
-	%t1232 =w ceqw %t1231, 0
-	jnz %t1232, @kzero_372, @kok_373
+	%t1229 =l and %t1224, -8
+	%t1230 =l add %t1229, -16
+	%t1231 =l loadl %t1230
+	%t1232 =w shr %t1231, 24
+	%t1232 =w and %t1232, 15
+	%t1233 =w ceqw %t1232, 0
+	jnz %t1233, @kzero_372, @kok_373
 @kzero_372
-	storel 255, %lp
+	storel 257, %lp
 	call $q_Rt_x2edie(l $d0)
 	hlt
 @kok_373
-	%t1226 =w ceqw %t1231, 10
+	%t1227 =w ceqw %t1232, 10
 	# (fallthrough)
 @kjoin_374
-	%t1227 =l extsw %t1226
-	jnz %t1227, @cpass_369, @cerr_347
+	%t1228 =l extsw %t1227
+	jnz %t1228, @cpass_369, @cerr_347
 @cpass_369
-	%t1233 =l loadl %s215
-	%t1234 =l and %t1233, -8
-	%t1235 =l add %t1234, 0
+	%t1234 =l loadl %s217
+	%t1235 =l and %t1234, -8
 	%t1236 =l add %t1235, 0
-	blit %t1236, %s256, 8
-	blit %s256, %s255, 8
-	%t1238 =w ceql %t1, 0
-	jnz %t1238, @allocslow_375, @allocchk_376
+	%t1237 =l add %t1236, 0
+	blit %t1237, %s258, 8
+	blit %s258, %s257, 8
+	%t1239 =w ceql %t1, 0
+	jnz %t1239, @allocslow_375, @allocchk_376
 @allocchk_376
-	%t1239 =l loadl %t2
-	%t1240 =l loadl %t3
-	%t1241 =l loadl %t4
-	%t1242 =l sub %t1241, %t1240
-	%t1243 =l shr %t1242, 2
-	%t1244 =w csgtl %t1239, %t1243
-	%t1245 =l loadl %t5
-	%t1246 =w ceql %t1245, 0
-	%t1247 =l loadl %t6
-	%t1248 =l loadl %t7
-	%t1249 =l add %t1248, 64
-	%t1250 =w csgtl %t1249, %t1247
-	%t1251 =w or %t1244, %t1246
-	%t1252 =w or %t1251, %t1250
-	jnz %t1252, @allocslow_375, @allocfast_377
+	%t1240 =l loadl %t2
+	%t1241 =l loadl %t3
+	%t1242 =l loadl %t4
+	%t1243 =l sub %t1242, %t1241
+	%t1244 =l shr %t1243, 2
+	%t1245 =w csgtl %t1240, %t1244
+	%t1246 =l loadl %t5
+	%t1247 =w ceql %t1246, 0
+	%t1248 =l loadl %t6
+	%t1249 =l loadl %t7
+	%t1250 =l add %t1249, 64
+	%t1251 =w csgtl %t1250, %t1248
+	%t1252 =w or %t1245, %t1247
+	%t1253 =w or %t1252, %t1251
+	jnz %t1253, @allocslow_375, @allocfast_377
 @allocfast_377
-	%t1253 =l sub %t1248, 16
-	%t1254 =l sub %t1248, 8
-	%t1255 =l add %t1239, 64
-	storel 33554436, %t1253
-	storel 1, %t1254
-	storel %t1249, %t7
-	storel %t1255, %t2
-	%t1237 =l add %t1248, 0
+	%t1254 =l sub %t1249, 16
+	%t1255 =l sub %t1249, 8
+	%t1256 =l add %t1240, 64
+	storel 33554436, %t1254
+	storel 1, %t1255
+	storel %t1250, %t7
+	storel %t1256, %t2
+	%t1238 =l add %t1249, 0
 	jmp @allocjoin_378
 @allocslow_375
-	storel 8, %s258
-	storel 259, %lp
-	%t1256 =:val call $q_Rt_x2eallocSym(l %s258, l %s258, l %s258, w 1)
-	%t1259 =l loadl %t1256
-	%t1260 =l sar %t1259, 3
-	%t1237 =l add %t1260, 0
+	storel 8, %s260
+	storel 261, %lp
+	%t1257 =:val call $q_Rt_x2eallocSym(l %s260, l %s260, l %s260, w 1)
+	%t1260 =l loadl %t1257
+	%t1261 =l sar %t1260, 3
+	%t1238 =l add %t1261, 0
 	# (fallthrough)
 @allocjoin_378
-	%t1261 =l add %t1237, 0
-	storel $d56, %t1261
-	%t1262 =l or %t1237, 1
-	storel %t1262, %s257
-	storel 258, %lp
-	%t1263 =:val call $q_Rt_x2e_x3d(l %s257, l %s255, l %s255, w 2)
-	blit %t1263, %s259, 8
-	%t1270 =l loadl %s259
-	%t1264 =w and %t1270, 7
-	%t1265 =w ceqw %t1264, 4
-	jnz %t1265, @cerr_347, @cpass_379
+	%t1262 =l add %t1238, 0
+	storel $d56, %t1262
+	%t1263 =l or %t1238, 1
+	storel %t1263, %s259
+	storel 260, %lp
+	%t1264 =:val call $q_Rt_x2e_x3d(l %s259, l %s257, l %s257, w 2)
+	blit %t1264, %s261, 8
+	%t1271 =l loadl %s261
+	%t1265 =w and %t1271, 7
+	%t1266 =w ceqw %t1265, 4
+	jnz %t1266, @cerr_347, @cpass_379
 @cpass_379
-	blit %s1, %s260, 8
-	blit %s2, %s261, 8
-	blit %s3, %s262, 8
-	blit %s4, %s263, 8
-	%t1271 =l loadl %s260
-	%t1272 =l loadl %s261
-	%t1273 =l loadl %s262
-	%t1274 =l loadl %s263
+	blit %s1, %s262, 8
+	blit %s2, %s263, 8
+	blit %s3, %s264, 8
+	blit %s4, %s265, 8
+	%t1272 =l loadl %s262
+	%t1273 =l loadl %s263
+	%t1274 =l loadl %s264
+	%t1275 =l loadl %s265
 	# qbe: native frame unlink (globals word 1 = hdr->next)
 	%fwm =l add $rt_glob, 40
 	%fwa =l sub %f, 8
@@ -131921,10 +131928,10 @@ function :val $q_Mid_x2eInterp_x2ecallKey(l %a0, l %a1, l %a2, l %a3) {
 	%fna =l sub %f, 16
 	%fp =l loadl %fna
 	storel %fp, %fg
-	tcall :val $q_Mid_x2eInterp_x2ehostCall(l %t1271, l %t1272, l %t1273, l %t1274)
+	tcall :val $q_Mid_x2eInterp_x2ehostCall(l %t1272, l %t1273, l %t1274, l %t1275)
 	ret
 @cerr_347
-	storel 255, %lp
+	storel 257, %lp
 	call $q_Rt_x2edie(l $d2)
 	hlt
 @cerr_0
