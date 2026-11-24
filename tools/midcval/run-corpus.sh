@@ -40,8 +40,23 @@
 #     code and last line disagree is MALFORMED = harness failure, not a
 #     violation report — that is what makes a broken binary (e.g. /bin/false)
 #     exit 2 instead of silently counting as a corpus-wide FAIL.
+#   * `FAIL <n>` must EQUAL the sum of the per-invariant counts.  A
+#     disagreement is MALFORMED (exit 2), so a report shape this parser does
+#     not recognise is LOUD instead of a silently zeroed table.
 #   The summary line wins over counting violation lines when both are present;
 #   without it the violation lines are counted.
+#   CLASSIFICATION by the first two fields (a first field that is not
+#   `R<digits>…` is not part of the contract and is ignored):
+#     `R<k> <count>`            exactly two fields, numeric  -> SUMMARY
+#     `R<k> <name> …`           second field NOT numeric     -> VIOLATION of R<k>
+#     `R<k><letter> <name> …`   a sub-id (R1a, R1b)          -> VIOLATION of R<k>
+#     `R7w <n>`                 unit 2's warning count       -> a WARNING tally
+#                               that never affects the exit code (R7 is a
+#                               warning invariant, not a violation)
+#     anything else             (unit 1's unconditional `R7 <n> warning(s)`,
+#                               its combined `R1a n  R1b n  R2 n …` line, a
+#                               bare `R<k>`)                 -> neither: ignored,
+#                               never counted as a violation.
 #
 # ENV: OSIER_ROOT=<main checkout> (the compiler + the seed live there; a fresh
 #      worktree has no compiler.js and must set this), MIDCVAL_BIN=<validator>,
@@ -70,7 +85,7 @@ while [ $# -gt 0 ]; do
     --emit-only)     DO_VALIDATE=0 ;;
     --validate-only) DO_EMIT=0 ;;
     --no-seed)       DO_SEED=0 ;;
-    -h|--help)       sed -n '2,45p' "$0"; exit 0 ;;
+    -h|--help)       sed -n '2,69p' "$0"; exit 0 ;;
     *) echo "midcval/run-corpus.sh: unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -131,15 +146,21 @@ EMIT_MS=0
 BASE_MS=0
 if [ "$DO_EMIT" -eq 1 ]; then
   t0=$(now_ms)
-  rm -rf "$KEEP/ssa" "$KEEP/logs"
-  mkdir -p "$KEEP/ssa" "$KEEP/logs" || die "cannot create $KEEP"
 
   # The gate's own registry, with CDIR pointed at the checkout that HAS
   # compiler.js: in a fresh worktree the gate would refuse ($CDIR/compiler.js
   # missing) even though the manifest is built from the registry alone.
-  MANIFEST="$(ELM_GATE_MANIFEST_ONLY=1 "$GATE" "$OSIER_ROOT/osier-compiler" 2>/dev/null)" || \
-    die "the gate refused to build its manifest"
+  # It is run from $ROOT in a subshell, as tools/osier-corpus-ssa.sh:42 does:
+  # the gate's cwd guard (run-elm-gate.sh:115) is unconditional, and its
+  # message is the only thing that says so — so its stderr is NOT discarded.
+  MANIFEST="$( cd "$ROOT" && ELM_GATE_MANIFEST_ONLY=1 "$GATE" "$OSIER_ROOT/osier-compiler" )" || \
+    die "the gate refused to build its manifest (see the gate's message above)"
   [ -n "$MANIFEST" ] && [ -f "$MANIFEST" ] || die "no manifest path from the gate"
+
+  # Nothing is deleted until the manifest is in hand: a run that fails at the
+  # gate must not destroy the previous kept corpus (MEASURED — it did).
+  rm -rf "$KEEP/ssa" "$KEEP/logs"
+  mkdir -p "$KEEP/ssa" "$KEEP/logs" || die "cannot create $KEEP"
 
   # <name>|<srcs>|<entry>, DEDUPED BY NAME: the manifest holds 160
   # registrations over 159 unique names (two writers on one path killed runs
@@ -211,20 +232,45 @@ INV="R1 R2 R3 R5 R6 R7"
 declare -A C_V=() S_V=()
 for k in $INV; do C_V[$k]=0; S_V[$k]=0; done
 C_OTHER=0; S_OTHER=0
+C_WARN=0; S_WARN=0
 N_PASS=0; N_FAIL=0; N_REFUSED=0; N_MALFORMED=0; N_NONIL=0
 S_STATUS=""
 
 last_line() { grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -n 1; }
 
-# counts <out-file> -> "r1 r2 r3 r5 r6 r7 other" (summary line wins, else count)
+# counts <out-file> -> "r1 r2 r3 r5 r6 r7 other warn" (summary line wins, else
+# count the violation lines).  The classification is the contract stated at the
+# top of this file; the two shapes it must NOT confuse are unit 1's
+# unconditional `R7 <n> warning(s)` (a summary-shaped line that is not a
+# violation) and unit 1's combined `R1a n  R1b n  R2 n …` counts line (a
+# violation-shaped first field that is not a violation).
 counts() {
   awk '
     {
       n = split($0, f, " ")
-      if (f[1] ~ /^R[0-9]+$/) {
-        if (n == 2 && f[2] ~ /^[0-9]+$/) sum[f[1]] = f[2]
-        else cnt[f[1]]++
+      if (n < 1) next
+      # `R7w <n>` also rides INSIDE unit 2 combined counts line
+      # (`  R1a 1001  R1b 106  R7w 1 warning(s)`), so it is looked for
+      # wherever it appears, not only as the first field.
+      for (i = 2; i < n; i++) if (f[i] == "R7w" && f[i+1] ~ /^[0-9]+$/) warn += f[i+1] + 0
+      h = f[1]
+      if (h !~ /^R[0-9]+[a-z]*$/) next        # not a contract line at all
+      base = h
+      sub(/[a-z]+$/, "", base)                # R1a -> R1, R7w -> R7
+      num2 = (n >= 2 && f[2] ~ /^[0-9]+$/)
+      if (base == "R7") {
+        # R7 is a WARNING invariant: `R7 <n>`, `R7 <n> warning(s)` (unit 1
+        # prints this on EVERY artifact, PASS included) and `R7w <n>` are its
+        # COUNT — never a violation, never in the exit code.
+        if (num2) warn += f[2] + 0
+        else cnt["R7"]++                     # `R7 <defun> …`: a violation line
+        next
       }
+      if (n == 2 && num2) sum[base] = f[2] + 0            # SUMMARY  R<k> <count>
+      else if (n >= 2 && !num2) cnt[base]++               # VIOLATION R<k> <name> …
+      # else neither (a bare `R<k>`, a combined `R1a n  R1b n  …` line):
+      # ignored here — the FAIL/Σ cross-check in the caller is what makes such
+      # a shape loud instead of a silent zero.
     }
     END {
       m = split("R1 R2 R3 R5 R6 R7", inv, " ")
@@ -237,12 +283,16 @@ counts() {
         v = (k in sum) ? sum[k] + 0 : ((k in cnt) ? cnt[k] : 0)
         out = out v " "
       }
-      print out other
+      print out other, warn + 0
     }' "$1"
 }
 
 # A stale per-artifact capture from an earlier run must not survive as
 # evidence for a run that did not produce it (--no-seed leaves no seed line).
+# The dir is created here, not only in the emit path: --validate-only on a kept
+# dir holding ssa/ but no logs/ would otherwise fail every capture redirect and
+# report the validator as MALFORMED (MEASURED).
+mkdir -p "$KEEP/logs" || die "cannot create $KEEP/logs"
 rm -f "$KEEP"/logs/*.midcval.txt
 
 {
@@ -279,7 +329,15 @@ for f in "$KEEP"/ssa/*.ssa; do
     2) status=REFUSED ;;
     *) status=MALFORMED ;;
   esac
-  read -r r1 r2 r3 r5 r6 r7 oth < <(counts "$out")
+  read -r r1 r2 r3 r5 r6 r7 oth warn < <(counts "$out")
+  note=""
+  if [ "$status" = FAIL ]; then
+    got=$(( r1 + r2 + r3 + r5 + r6 + r7 + oth ))
+    if [ "${last#FAIL }" != "$got" ]; then
+      note="  COUNT MISMATCH: last line \"$last\" vs table sum $got"
+      status=MALFORMED
+    fi
+  fi
   vals="$r1 $r2 $r3 $r5 $r6 $r7"
   i=1
   for k in $INV; do
@@ -288,13 +346,14 @@ for f in "$KEEP"/ssa/*.ssa; do
     i=$(( i + 1 ))
   done
   C_OTHER=$(( C_OTHER + oth ))
+  C_WARN=$(( C_WARN + warn ))
   case "$status" in
     PASS) N_PASS=$(( N_PASS + 1 )) ;;
     FAIL) N_FAIL=$(( N_FAIL + 1 )) ;;
     REFUSED) N_REFUSED=$(( N_REFUSED + 1 )) ;;
     *) N_MALFORMED=$(( N_MALFORMED + 1 )) ;;
   esac
-  echo "[$status] $name  exit=$rc  last=\"$last\"  violations: R1=$r1 R2=$r2 R3=$r3 R5=$r5 R6=$r6 R7=$r7$([ "$oth" -gt 0 ] && echo " R?=$oth")" >> "$REPORT"
+  echo "[$status] $name  exit=$rc  last=\"$last\"  violations: R1=$r1 R2=$r2 R3=$r3 R5=$r5 R6=$r6 R7=$r7$([ "$oth" -gt 0 ] && echo " R?=$oth")$([ "$warn" -gt 0 ] && echo " warn=$warn")$note" >> "$REPORT"
   if [ "$status" = FAIL ] || [ "$oth" -gt 0 ]; then
     grep -E '^(R[0-9]+|FAIL)' "$out" | sed "s/^/    $name: /" >> "$REPORT"
   fi
@@ -315,7 +374,15 @@ if [ "$DO_SEED" -eq 1 ]; then
     2) S_STATUS=REFUSED ;;
     *) S_STATUS=MALFORMED ;;
   esac
-  read -r r1 r2 r3 r5 r6 r7 oth < <(counts "$out")
+  read -r r1 r2 r3 r5 r6 r7 oth warn < <(counts "$out")
+  note=""
+  if [ "$S_STATUS" = FAIL ]; then
+    got=$(( r1 + r2 + r3 + r5 + r6 + r7 + oth ))
+    if [ "${last#FAIL }" != "$got" ]; then
+      note="  COUNT MISMATCH: last line \"$last\" vs table sum $got"
+      S_STATUS=MALFORMED
+    fi
+  fi
   vals="$r1 $r2 $r3 $r5 $r6 $r7"
   i=1
   for k in $INV; do
@@ -324,8 +391,9 @@ if [ "$DO_SEED" -eq 1 ]; then
     i=$(( i + 1 ))
   done
   S_OTHER=$oth
+  S_WARN=$warn
   SEED_MS=$(( $(now_ms) - t0 ))
-  echo "[$S_STATUS] SEED tools/bootstrap/compiler.ssa  exit=$rc  last=\"$last\"  violations: R1=$r1 R2=$r2 R3=$r3 R5=$r5 R6=$r6 R7=$r7$([ "$oth" -gt 0 ] && echo " R?=$oth")" >> "$REPORT"
+  echo "[$S_STATUS] SEED tools/bootstrap/compiler.ssa  exit=$rc  last=\"$last\"  violations: R1=$r1 R2=$r2 R3=$r3 R5=$r5 R6=$r6 R7=$r7$([ "$oth" -gt 0 ] && echo " R?=$oth")$([ "$warn" -gt 0 ] && echo " warn=$warn")$note" >> "$REPORT"
   if [ "$S_STATUS" = FAIL ] || [ "$oth" -gt 0 ]; then
     grep -E '^(R[0-9]+|FAIL)' "$out" | sed "s/^/    SEED: /" >> "$REPORT"
   fi
@@ -347,6 +415,10 @@ done
 if [ "$C_OTHER" -gt 0 ] || [ "$S_OTHER" -gt 0 ]; then
   printf '  %-4s %10d %10s\n' "R?" "$C_OTHER" "$([ "$DO_SEED" -eq 1 ] && echo "$S_OTHER" || echo "-")"
   echo "  (R? = violation lines naming an invariant outside R1/R2/R3/R5/R6/R7)"
+fi
+if [ "$C_WARN" -gt 0 ] || [ "$S_WARN" -gt 0 ]; then
+  printf '  %-4s %10d %10s\n' "warn" "$C_WARN" "$([ "$DO_SEED" -eq 1 ] && echo "$S_WARN" || echo "-")"
+  echo "  (warn = \`R7w\` warning lines: counted, never a violation, never in the exit code)"
 fi
 echo
 printf '  wall: emit %ss  baseline %ss  validate %ss  seed %ss  total %ss\n' \

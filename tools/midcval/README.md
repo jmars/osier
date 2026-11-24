@@ -14,12 +14,14 @@ miscompile passes — that stays with the differential gates).
 
 `run-corpus.sh` is the other half: it emits the whole corpus into a kept
 directory, pins the emit against the frozen baseline, runs the validator over
-every artifact **and** over the 68 MB bootstrap seed, and prints the table an
-operator reads.
+every **IL** artifact (the gate's compile_error rows are not IL — see below)
+**and** over the 68 MB bootstrap seed, and prints the table an operator reads.
+Every count it prints is counted from the run it just did; the numbers quoted
+in this file are dated measurements, and the script is the authority.
 
 ## Status
 
-    Harness:   PROVEN (stub)   — the four proofs in "How this was proven" below
+    Harness:   PROVEN (stub)   — the proofs in "How this was proven" below
     Validator: <pending the Lean unit>
 
 The validator's own unit updates the second line after it lands; this file does
@@ -46,8 +48,11 @@ Each row is decidable on the `.ssa` text alone. Paths are repo-relative;
 Stated once, so nobody has to guess what is assumed:
 
 - **The input is the `.ssa` text** and nothing else. It is deterministic
-  (`docs/qbe-backend.md:645`) and frozen for 159 artifacts
-  (`tools/osier-corpus-baseline.ssa.sha256`).
+  (`docs/qbe-backend.md:645`) and frozen in
+  `tools/osier-corpus-baseline.ssa.sha256` — one entry per artifact; the script
+  counts them (`n_base`) and prints `BASELINE: N of N match`, so the number
+  moves with the corpus and is never restated here (this branch's baseline has
+  159 entries, `main`'s has 162).
 - **The frame ABI constants are axioms**: a 24-byte header (`live` in slot 0),
   slots at `%f`, `%lp = %f−24`, `live = 0` at enter, the link stored **last**,
   the `storel N, %lp` bump before a safepoint. An `.ssa` whose prologue does not
@@ -78,6 +83,16 @@ Stated here so no later sentence can drift:
     tools/midcval/abi-probe.sh                 # the ABI tripwire: run it first
     tools/midcval/run-corpus.sh                # emit + baseline + validate + table
 
+The first two lines land with the Lean unit (`lean/Midcval/`, and the probe
+script) and must be in place **before the first real run**; on a tree without
+them, run `run-corpus.sh` with `MIDCVAL_BIN=<a built midcval>` or not at all —
+the script refuses with `no validator` rather than inventing a result.
+
+The harness itself can be run **from any directory**: it resolves its own repo
+root from `$0` and `cd`s there for the language gate, whose cwd guard
+(`tests/elm-fixtures/run-elm-gate.sh:115`) is unconditional. The gate's refusal
+message is shown, not discarded.
+
 Env vars:
 
 | var | default | meaning |
@@ -100,11 +115,13 @@ Exit codes:
 
 **Not every artifact is IL.** The gate registers compile_error rows, and those
 groups emit the compiler's `err ...` payload — which the frozen baseline pins
-exactly as it pins a `.ssa` (**MEASURED: 34 of the 159**). They have no frame to
-check, so they are tallied **NON-IL** and never handed to the validator: a
-validator that REFUSED them (exit 2, its fail-closed rule) would turn every
-corpus run into a harness failure instead of a measurement. The invariant table
-therefore covers the **125** IL artifacts plus the seed.
+exactly as it pins a `.ssa` (**MEASURED: 34 of this branch's 159**; `main`'s
+three extra baseline entries move that split, so read the live `NON-IL` count
+the run prints). They have no frame to check, so they are tallied **NON-IL** and
+never handed to the validator: a validator that REFUSED them (exit 2, its
+fail-closed rule) would turn every corpus run into a harness failure instead of
+a measurement. The invariant table therefore covers the IL artifacts (125 of
+159 here) plus the seed.
 
 Where things land: `<KEEP_DIR>/ssa/*.ssa` (the artifacts), `<KEEP_DIR>/logs/`
 (per-group emit logs + per-artifact validator captures), `<KEEP_DIR>/plan.tsv`
@@ -122,10 +139,47 @@ The two halves are written in parallel, so the shape is stated on both sides:
 The exit code must agree with that last line (0/1/2). A validator whose exit
 code and last line disagree is **malformed** = harness failure, not a
 corpus-wide FAIL — that is what makes a broken binary (e.g. `/bin/false`, which
-exits 1 with no output) exit 2 instead of being read as 159 violations. The
-summary line wins over counting violation lines when both are present; without
-it the violation lines are counted. Violation lines naming an invariant outside
-R1/R2/R3/R5/R6/R7 are counted in an `R?` row rather than dropped silently.
+exits 1 with no output) exit 2 instead of being read as a corpus-wide FAIL.
+
+**`FAIL <n>` must equal the sum of the per-invariant counts** the harness read
+from the same report. A disagreement is **malformed** (exit 2), and that is the
+tripwire: a report shape the parser does not recognise can no longer zero the
+table and still look like a measurement.
+
+The summary line wins over counting violation lines when both are present;
+without it the violation lines are counted. Classification, field by field —
+a first field that is not `R<digits>…` is not part of the contract at all
+(timing lines, defun names, indented warning text) and is ignored:
+
+| first field | second field | read as |
+| --- | --- | --- |
+| `R<k>`, exactly two fields | numeric | **summary** for `R<k>` |
+| `R<k>`, `k ≠ 7` | not numeric | **violation** of `R<k>` |
+| `R<k><letter>`, `k ≠ 7` (`R1a`, `R1b`) | not numeric | **violation** of `R<k>` — a sub-id is a detail, not a different invariant |
+| `R7…` (bare `R7`, `R7 <n> warning(s)`, `R7w`) | numeric | the **warning** count |
+| `R7 <defun> …` | not numeric | a **violation** of R7, like any other violation line |
+| anything else | — | neither: ignored, never counted as a violation |
+
+Two shapes exist in the wild and both are read correctly: **unit 1** prints one
+combined `R1a 1001  R1b 106  R2 2226  R3 97  R5 0` line plus an unconditional
+`R7 <n> warning(s)` line (the first is "neither" — the counts come from its
+`R1a`/`R1b`/`R2`/`R3` violation lines; the second is the warning count), and
+**unit 2** prints one two-field `R<k> <count>` summary per invariant, renders
+R1a/R1b violations under the tag `R1` with the sub-id in the message, and
+carries its warning count on `R7w` inside its combined counts line, which is
+scanned for that pair wherever it appears. Measured on the same artifact
+(`fib.ssa`): unit 1 `R1 1107 R2 2226 R3 97` with `FAIL 3430`; unit 2
+`R1 1107 R2 0 R3 130` with `FAIL 1237` — both agree with their own total.
+
+**`R7` is a WARNING, not a violation.** Any `R7` line whose second field is a
+number — unit 1's unconditional `R7 <n> warning(s)`, unit 2's `R7w <n>` — is
+tallied into a `warn` row and **never enters the exit code**; that is why a
+clean artifact cannot exit 1 over its own warning summary. An `R7 <defun> …`
+line is still an ordinary violation line.
+
+Violation lines naming an invariant outside R1/R2/R3/R5/R6/R7 are counted in an
+`R?` row rather than dropped silently; a line whose first field is not
+`R<digits>` at all is outside the contract and is not counted.
 
 ## Known findings to expect on the first real run
 
@@ -147,7 +201,7 @@ real validator):
 The harness was proven **before** the validator exists, with a throwaway stub
 validator in `/tmp` (never committed): exit 0 for ordinary names, exit 1 + one
 fake violation for names matching `unrooted|scan-unsafe|framefree`, exit 2 for
-`garbage`. With it, on the real 159-artifact corpus:
+`garbage`. With it, on this branch's 159-artifact baseline:
 
 | proof | result |
 | --- | --- |
@@ -157,6 +211,44 @@ fake violation for names matching `unrooted|scan-unsafe|framefree`, exit 2 for
 | `MIDCVAL_BIN=/bin/false` | `MALFORMED 125` (the 34 NON-IL are never invoked), exit 2 |
 | stub REFUSED on one artifact | exit 2 |
 | `--emit-only` twice, `diff -r` the two kept dirs | byte-identical, exit 0 both |
+
+### The report-shape stubs (the parser's own proof)
+
+Four stubs reproduce the two shapes the parser must not confuse, run over the
+125 IL artifacts of a 159-artifact kept dir (`/tmp` only, never committed):
+
+| stub | shape | result |
+| --- | --- | --- |
+| S1, unit 1 clean | `R7 3 warning(s)` + `PASS`, exit 0 | `PASS 125 NON-IL 34`, `R7 0`, `warn 375`, **exit 0** |
+| S2, unit 1 sub-ids | six `R1a q_x @b 1 %t0 2` + `FAIL 6`, exit 1 | `R1 750` (6 × 125), **exit 1** |
+| S3, unit 2 | `R2 …` ×3 + `R2 3` + `FAIL 3`, exit 1 | `R2 375`, **exit 1** |
+| S4, shape drift | `R2 3` summary + `FAIL 4` | `MALFORMED 125`, `COUNT MISMATCH` in the report, **exit 2** |
+| `/bin/false` | exit 1, no output | `MALFORMED 125`, exit 2 |
+| a REFUSED report | `REFUSED …`, exit 2 | `REFUSED 125`, exit 2 |
+| `bash -n` / `--help` / an unknown flag | — | exit 0 / exit 0 / exit 2 |
+
+**The same script against the real unit-1 exe** (`/tmp/midcval-before`, never
+committed) over the same 125 IL artifacts: `PASS 0 FAIL 125 MALFORMED 0
+NON-IL 34`, table `R1 139357 R2 283884 R3 12127 R5 0 R6 0 R7 0`, `warn 189`,
+exit 1. `R1 139357` is exactly that exe's own `R1a 125841 + R1b 13516`, `R2`
+and `R3` are its own totals, and all 125 reports agree with their `FAIL <n>`
+total (0 malformed). The same exe under the previous script reads `R1 0
+R2 283884 R3 12127 R7 125`, exit 1 — the sub-id rows dropped and the warning
+summary counted as 125 violations.
+
+### The cwd and the kept dir
+
+| proof | result |
+| --- | --- |
+| `--emit-only` from `/tmp`, previous script | exit 2 at the gate's cwd guard, and the kept dir's `ssa/` + `logs/` **wiped** (both markers gone) |
+| `--emit-only` from `/tmp`, this script | the gate is run from the repo root and answers a 160-group manifest, the emit runs, and the baseline oracle is what reports the moved compiler |
+| kept dir with `ssa/` but no `logs/`, `--validate-only` | `logs/` created, `PASS 125`, exit 0 (previous script: `MALFORMED 125`, exit 2) |
+
+That last baseline mismatch is the TREE, not this harness: the compiler under
+`OSIER_ROOT` was rebuilt after this branch's baseline was frozen, and the
+**previous** script emits the same `BASELINE: 33 of 159 match` on the same
+tree. The oracle is doing its job; re-take the baseline where the compiler is
+the one you mean to measure.
 
 What is **not** proven: anything about the real validator's output. The counts
 in the table are the stub's until the Lean unit lands, and the first real run is
