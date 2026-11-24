@@ -3,7 +3,10 @@ Diverged locally: the JSON codecs are pruned by
 osier-compiler/selfhost/prune_codecs.py (the parse -> typecheck -> lower
 path never serializes the AST). FXUI patch hunk 2 lets the record-setter
 separator accept `<-` as well as `=` (an `<-` RHS is wrapped in
-`InsertionValue`; see THIRD-PARTY.md).
+`InsertionValue`; see THIRD-PARTY.md). Hunk 4 (Osier's own) adds the binding
+operators `let*` / `let+ … and+`, desugared HERE into the `andThen` / `map2`
+application the source means — see "Binding operators" below, and
+THIRD-PARTY.md.
 -}
 
 module Elm.Parser.Expression exposing (expression)
@@ -15,8 +18,8 @@ import Elm.Parser.TypeAnnotation as TypeAnnotation
 import Elm.Syntax.Expression as Expression exposing (Case, Expression(..), LetDeclaration(..), RecordSetter)
 import Elm.Syntax.Infix as Infix
 import Elm.Syntax.Node as Node exposing (Node(..))
-import Elm.Syntax.Pattern exposing (Pattern)
-import Elm.Syntax.Range exposing (Range)
+import Elm.Syntax.Pattern exposing (Pattern(..))
+import Elm.Syntax.Range exposing (Location, Range)
 import Elm.Syntax.Signature exposing (Signature)
 import ParserFast exposing (Parser)
 import ParserWithComments exposing (Comments, WithComments)
@@ -64,6 +67,21 @@ subExpression =
                 "'" ->
                     charLiteralExpression
 
+                "a" ->
+                    if String.slice offset (offset + 4) source == "and+" then
+                        -- `and+` is a RESERVED TOKEN (the binding-operator
+                        -- separator), not an application argument: without this
+                        -- the greedy application parser reads `e1 and+ y` as
+                        -- `((e1 and) + y)` and swallows the separator — MEASURED,
+                        -- `1 and` parses and only the checker objects
+                        -- (`unknown name: and`).  Refusing the token here is what
+                        -- makes an application stop at `and+` exactly as it stops
+                        -- at the reserved word `in`.
+                        ParserFast.problem "`and+` separates the bindings of a `let+` and cannot be a name here"
+
+                    else
+                        referenceOrNumberExpression
+
                 _ ->
                     referenceOrNumberExpression
         )
@@ -78,7 +96,9 @@ caseOrUnqualifiedReferenceExpression =
 
 letOrUnqualifiedReferenceExpression : Parser (WithComments (Node Expression))
 letOrUnqualifiedReferenceExpression =
-    ParserFast.oneOf2
+    ParserFast.oneOf4
+        letStarExpression
+        letPlusExpression
         letExpression
         unqualifiedFunctionReferenceExpressionFollowedByRecordAccess
 
@@ -883,6 +903,245 @@ parameterPatternsEqual =
             Patterns.patternNotDirectlyComposing
             Layout.maybeLayout
         )
+
+
+
+-- Binding operators: `let*` and `let+ … and+`
+
+
+{-| OCaml's binding-operator model, as a PURE PRE-TYPECHECK DESUGAR built HERE,
+at parse time — no new `Expression` constructor, no AST pass, and therefore no
+line in `Type/Infer.elm` or `Mid/FromAst.elm`:
+
+    let* p = e in body               ==>  andThen (\p -> body) e
+    let+ p1 = e1 and+ p2 = e2 in body ==>  map2 (\p1 p2 -> body) e1 e2
+
+`andThen` / `map2` are ORDINARY unqualified references, so they resolve in scope
+by the rules every other name uses (`import Maybe exposing (andThen)`); a module
+that exposes one of them from two different modules gets the existing loud
+ambiguity error (`Lower.Resolve.checkAmbiguousImports`) instead of a silent pick
+— the desugar forces qualification, which is the point.
+
+Chains are spelled by NESTING (`let* a = e1 in let* b = e2 in body`), which is
+exactly `andThen (\a -> andThen (\b -> body) e2) e1`. `let+` takes exactly two
+bindings: a general n-ary `and+` chain cannot be right-nested with `map2` alone
+(the later binders' body must sit INSIDE the earlier binder's lambda, so
+`map2 (\a acc -> acc) e …` — the obvious right-nesting — leaves the inner
+expression outside that scope and its names unbound), so 0, 1 or 3+ bindings are
+refused with a NAMED message rather than mis-desugared.
+
+`and+` is a RESERVED TOKEN, not an application argument (see `subExpression`).
+-}
+type alias BindingOperatorBinding =
+    { pattern : Node Pattern
+    , expression : Node Expression
+    }
+
+
+letStarExpression : Parser (WithComments (Node Expression))
+letStarExpression =
+    bindingOperatorExpression "let*"
+        (ParserFast.map (\binding -> { comments = binding.comments, syntax = [ binding.syntax ] })
+            bindingOperatorBinding
+        )
+
+
+letPlusExpression : Parser (WithComments (Node Expression))
+letPlusExpression =
+    bindingOperatorExpression "let+"
+        (ParserFast.map2
+            (\first rest ->
+                { comments = first.comments |> Rope.prependTo rest.comments
+                , syntax = first.syntax :: rest.syntax
+                }
+            )
+            bindingOperatorBinding
+            (ParserWithComments.many
+                (ParserFast.symbolFollowedBy "and+" bindingOperatorBinding)
+            )
+            |> ParserFast.validate
+                (\bindings -> List.length bindings.syntax == 2)
+                "`let+` takes exactly two bindings (`let+ a = e1 and+ b = e2 in body`, which is `map2`); nest `let*` for a longer chain"
+        )
+
+
+{-| The shared shape: `<keyword> <binding>+ in <body>`. -}
+bindingOperatorExpression :
+    String
+    -> Parser (WithComments (List BindingOperatorBinding))
+    -> Parser (WithComments (Node Expression))
+bindingOperatorExpression keyword bindingsParser =
+    ParserFast.keywordFollowedBy keyword
+        (ParserFast.map3WithStartLocation
+            (\start bindings commentsAfterIn body ->
+                desugarBindingOperators
+                    { start = start
+                    , keywordLength = String.length keyword
+                    , bindings = bindings.syntax
+                    , body = body.syntax
+                    }
+                    (bindings.comments
+                        |> Rope.prependTo commentsAfterIn
+                        |> Rope.prependTo body.comments
+                    )
+            )
+            (ParserFast.withIndentSetToColumnMinus (String.length keyword)
+                bindingsParser
+            )
+            bindingOperatorIn
+            expression
+        )
+
+
+{-| `in`, plus the layout after it. The indentation rule is `letExpression`'s
+own (the column right after `in` must be more than `indent + 2`), so a `let*`
+body may sit on the next line exactly where a `let` body may.
+-}
+bindingOperatorIn : Parser Comments
+bindingOperatorIn =
+    ParserFast.map2
+        (\commentsBefore commentsAfter ->
+            commentsBefore |> Rope.prependTo commentsAfter
+        )
+        Layout.maybeLayout
+        (ParserFast.keywordFollowedBy "in"
+            (Layout.positivelyIndentedPlusFollowedBy 2 Layout.maybeLayout)
+        )
+
+
+{-| One `p = e` of the chain.
+-}
+bindingOperatorBinding : Parser (WithComments BindingOperatorBinding)
+bindingOperatorBinding =
+    ParserFast.map4
+        (\commentsBefore pattern commentsAfterEqual expressionResult ->
+            { comments =
+                commentsBefore
+                    |> Rope.prependTo pattern.comments
+                    |> Rope.prependTo commentsAfterEqual
+                    |> Rope.prependTo expressionResult.comments
+            , syntax =
+                { pattern = pattern.syntax
+                , expression = expressionResult.syntax
+                }
+            }
+        )
+        Layout.maybeLayout
+        bindingOperatorPattern
+        (ParserFast.symbolFollowedBy "=" Layout.maybeLayout)
+        expression
+
+
+{-| The binder, plus the layout between it and `=` (so `=` may be preceded by a
+comment).  v1 binds ONE variable: a destructuring binder is refused with a named
+message instead of the generic one the name parser would give.
+-}
+bindingOperatorPattern : Parser (WithComments (Node Pattern))
+bindingOperatorPattern =
+    ParserFast.map2
+        (\patternResult commentsAfterPattern ->
+            { comments = patternResult.comments |> Rope.prependTo commentsAfterPattern
+            , syntax = patternResult.syntax
+            }
+        )
+        (Patterns.patternNotDirectlyComposing
+            -- NOT `(.syntax >> isVariablePattern)`: `>>` is outside the
+            -- subset this compiler accepts of ITSELF (the selfhost emit fails
+            -- on it), so the composition is spelled out.
+            |> ParserFast.validate (\result -> isVariablePattern result.syntax)
+                "a binding operator binds a single variable (v1)"
+        )
+        Layout.maybeLayout
+
+
+isVariablePattern : Node Pattern -> Bool
+isVariablePattern (Node _ pattern) =
+    case pattern of
+        VarPattern _ ->
+            True
+
+        _ ->
+            False
+
+
+{-| Build the `andThen` / `map2` application the source means. The synthesized
+nodes carry ranges that point at the SOURCE construct — the keyword for the name
+reference, the binder-to-body span for the lambda, the whole construct for the
+application — so a diagnostic about the invented name lands on the `let*`.
+-}
+desugarBindingOperators :
+    { start : Location
+    , keywordLength : Int
+    , bindings : List BindingOperatorBinding
+    , body : Node Expression
+    }
+    -> Comments
+    -> WithComments (Node Expression)
+desugarBindingOperators info comments =
+    let
+        (Node bodyRange _) =
+            info.body
+
+        -- `map3WithStartLocation` reports the location AFTER the keyword
+        -- (`letExpression` subtracts its own 3 the same way), so the construct
+        -- starts `keywordLength` columns to the left.
+        constructStart : Location
+        constructStart =
+            { row = info.start.row, column = info.start.column - info.keywordLength }
+
+        constructRange : Range
+        constructRange =
+            { start = constructStart, end = bodyRange.end }
+
+        keywordRange : Range
+        keywordRange =
+            { start = constructStart, end = info.start }
+
+        nameRef : String -> Node Expression
+        nameRef name =
+            Node keywordRange (FunctionOrValue [] name)
+
+        lambdaFrom : List (Node Pattern) -> Node Expression
+        lambdaFrom args =
+            Node
+                { start =
+                    case args of
+                        (Node firstRange _) :: _ ->
+                            firstRange.start
+
+                        [] ->
+                            constructStart
+                , end = bodyRange.end
+                }
+                (LambdaExpression { args = args, expression = info.body })
+    in
+    { comments = comments
+    , syntax =
+        case info.bindings of
+            [ binding ] ->
+                Node constructRange
+                    (Application
+                        [ nameRef "andThen"
+                        , lambdaFrom [ binding.pattern ]
+                        , binding.expression
+                        ]
+                    )
+
+            [ first, second ] ->
+                Node constructRange
+                    (Application
+                        [ nameRef "map2"
+                        , lambdaFrom [ first.pattern, second.pattern ]
+                        , first.expression
+                        , second.expression
+                        ]
+                    )
+
+            -- Unreachable: `letPlusExpression` refuses any other count with a
+            -- named error, and `let*` parses exactly one binding.
+            _ ->
+                info.body
+    }
 
 
 numberExpression : Parser (WithComments (Node Expression))

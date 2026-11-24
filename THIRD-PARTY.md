@@ -38,7 +38,7 @@ BRIDGES table.
      (now retired; kept as the record of the derivation): every
      `encode`/`decoder` and codec-only helper is deleted, because the
      parse -> typecheck -> lower path never serializes the AST.
-  2. **Three additive parser patch hunks** (recorded in the headers of the
+  2. **Four additive parser patch hunks** (recorded in the headers of the
      touched files; the former `.elm-cache` copy carried the full
      `FXUI-PATCHES.md`):
      - hunk 1 — `Elm/Syntax/Expression.elm`: new `InsertionValue (Node Expression)`
@@ -48,6 +48,25 @@ BRIDGES table.
      - hunk 3 — `Elm/Parser/TypeAnnotation.elm`: `recordTypeAnnotation` accepts an
        optional `| tailvar` producing `GenericRecord`, so both tail-first
        (`{ r | x : Int }`) and tail-last (`{ x : Int | r }`) record syntax parse.
+     - hunk 4 — `Elm/Parser/Expression.elm`: the **binding operators**
+       `let*` / `let+ … and+` (Osier's own; not from elm-syntax).  They are a
+       pure PRE-TYPECHECK desugar performed in the parser, so no `Expression`
+       constructor is added and neither `Type/Infer.elm` nor `Mid/FromAst.elm`
+       changes:
+
+           let* p = e in body                 ==>  andThen (\p -> body) e
+           let+ p1 = e1 and+ p2 = e2 in body  ==>  map2 (\p1 p2 -> body) e1 e2
+
+       `andThen` / `map2` are ordinary unqualified references resolved in scope
+       like any other name (`import Maybe exposing (andThen)`); because they are
+       bare, one module can use the operators for ONE monad (two modules
+       exposing the same name is the existing loud ambiguity error — the
+       feature, not a bug: OCaml's `( let* )` is also one per scope).  `and+`
+       is a RESERVED TOKEN, so `x and+ y` no longer means `x and + y`.  v1
+       binds one variable and `let+` takes exactly two bindings; chains are
+       spelled by nesting `let*`.  Proven by `tests/elm-fixtures/letstar.elm`,
+       `letstar_res.elm` and the four refusals `letstar_{nobind,mixed,ambig,
+       three}.elm` (see `MATRIX.md`).
   3. `osier-compiler/src/Parser.elm` is **not** upstream code — it is original to
      this project (a minimal stub of elm/parser's `Problem`/`DeadEnd` surface).
 - **Note:** this package was previously consumed as a dependency and vendored
