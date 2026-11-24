@@ -65,6 +65,10 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
 CDIR="${1:-$ROOT/osier-compiler}"
 FIX="${2:-$ROOT/tests/elm-fixtures}"
+# The expansion step's own fixtures: INPUT modules (which may use Osier-only
+# syntax) and the EXPECTED expanded text.  They are expanded, never compiled —
+# see the `expandrow` helper.
+EXPAND_FIX="$ROOT/tests/expand-fixtures"
 OUT="$(mktemp -d)"
 
 # ELM_GATE_MATRIX=1 (or a path) dumps the REGISTERED check matrix and stops
@@ -439,6 +443,35 @@ stagereject() {
 # typechecks and RUNS.
 stagesame() {
   add_check samefile "$1" "" "$2" "" "" "$FIX/$1.elm" "" stagesame
+}
+
+# expandrow <fixture-name>
+#
+# THE EXPANSION STEP'S ROWS (handoff expand): the Osier-only surface syntax
+# (`let*`, `let+ … and+`, `.< … >.`) is pre-lowered to plain Elm on a COPY of
+# `src/` by src/Expand.elm, so real elm 0.19.2 can keep building compiler.js
+# while the tree's own sources sit in Osier's grammar.  Each row expands
+# tests/expand-fixtures/<name>.elm through tools/elm-make-expanded.sh and
+# requires the text to be BYTE-IDENTICAL to expected/<name>.txt.
+#
+# What the rows pin, one per fixture: `letstar` the operand/parenthesization
+# matrix (every non-atom operand shape must come back parenthesized, the body
+# must not), `argument` the CORRECTNESS-CRITICAL case where the construct was an
+# UNPARENTHESIZED argument (`f let* x = e in b`) and the replacement would
+# re-associate without its own parentheses, `nesting` innermost-first expansion
+# through all three part positions (body, operand, splice), `letplus` the
+# two-operand `map2` shape, `quotes` the raw-text/escape/splice reconstruction,
+# and `noedits` BYTE IDENTITY on a module with no construct — which is what
+# makes the expansion a no-op on today's src/ (and pins that a real `andThen` /
+# `map2` / `Staging.quote` call is never mistaken for a construct).
+#
+# Like letrow/stagerow it registers NO compile group (the corpus baseline pins
+# the batch artifact set at 159 groups) — the row owns its own expansion, which
+# is a text transform with no compile step.  The expander itself is built by
+# tools/elm-make-expanded.sh from src/ExpandMain.elm, so this row needs `elm` on
+# PATH (the gate's other rows need only compiler.js).
+expandrow() {
+  add_check expand "$1" "" "expected/$1.txt" "" "" "$EXPAND_FIX/$1.elm" "" expandrow
 }
 
 run fib        fib        "$(read_expected fib)"        10
@@ -1251,6 +1284,19 @@ intreject   stageopen 'unterminated quote: the template must be closed with `>.`
 # not a silent rendering.  Needs `Staging` in scope to reach it.
 stagereject stagensp  'cannot unify number with String'
 
+# --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
+#
+# The seam that lets `src/` use the tree's own grammar while real elm still
+# builds compiler.js.  Every row is an INPUT/EXPECTED text pair; the gate's
+# oracle is the expanded text itself, and `noedits` pins byte identity for a
+# module with no construct (the property that makes today's build unchanged).
+expandrow letstar
+expandrow argument
+expandrow nesting
+expandrow letplus
+expandrow quotes
+expandrow noedits
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any
@@ -1471,6 +1517,23 @@ dispatch() {
         echo "PASS $name: $(basename "$fixfile") is byte-identical to expected/$exp.txt"; pass=$((pass+1))
       else
         echo "FAIL $name: $(basename "$fixfile") differs from expected/$exp.txt"; fail=$((fail+1))
+      fi
+      ;;
+    expand)
+      # The expansion-step row (see the expandrow helper): expand ONE fixture and
+      # require the text to match expected/.  stdout goes to a FILE, not to a
+      # command substitution, because `$( )` would strip the trailing newlines
+      # the byte comparison is about.
+      if "$ROOT/tools/elm-make-expanded.sh" print "$CDIR" "$fixfile" \
+          >"$OUT/$name.expand.out" 2>"$OUT/$name.expand.err"; then
+        if cmp -s "$OUT/$name.expand.out" "$EXPAND_FIX/$exp"; then
+          echo "PASS $name: $(basename "$fixfile") expands to $exp byte-identically"; pass=$((pass+1))
+        else
+          echo "FAIL $name: expanded text differs from $exp (diff: $OUT/$name.expand.diff)"; fail=$((fail+1))
+          diff -u "$EXPAND_FIX/$exp" "$OUT/$name.expand.out" >"$OUT/$name.expand.diff" 2>&1 || true
+        fi
+      else
+        echo "FAIL $name: the expansion step failed: $(head -c 300 "$OUT/$name.expand.err" 2>/dev/null)"; fail=$((fail+1))
       fi
       ;;
     natproc)

@@ -137,10 +137,10 @@ fi
 # compiler.js / test-compiler.js are the compiler UNDER TEST — always rebuild
 # them (a stale gitignored artifact would otherwise answer with the wrong exit
 # code/bytes: the "stale build artifact lies about a mutation" failure mode).
-(cd "$CDIR" && ELM_HOME="$PWD/.elm-cache" "$ELM_BIN" make src/Main.elm --output=compiler.js >/dev/null) \
+(cd "$CDIR" && ELM_HOME="$PWD/.elm-cache" ELM_BIN="$ELM_BIN" "$ROOT/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js >/dev/null) \
     || { echo "FAIL: elm make compiler.js" >&2; exit 1; }
 
-(cd "$CDIR" && ELM_HOME="$PWD/.elm-cache" "$ELM_BIN" make src/TestMain.elm --output=test-compiler.js >/dev/null) \
+(cd "$CDIR" && ELM_HOME="$PWD/.elm-cache" ELM_BIN="$ELM_BIN" "$ROOT/tools/elm-make-expanded.sh" make . src/TestMain.elm test-compiler.js >/dev/null) \
     || { echo "FAIL: elm make test-compiler.js" >&2; exit 1; }
 
 echo "osier-numbers @ $(git rev-parse --short HEAD 2>/dev/null || echo 'no-git')"

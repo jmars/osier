@@ -1,0 +1,34 @@
+module Letplus exposing (main)
+
+import Maybe exposing (andThen, map2)
+
+-- MULTI-BINDING `let+ … and+`: ONE replacement carries both binders in one
+-- lambda and both operands as arguments — `map2 (\a b -> body) e1 e2`. The
+-- second operand is the one a `map`-only desugar would drop, so both operand
+-- positions are exercised, atom and non-atom.
+
+
+main : Maybe Int
+main =
+    let
+        atoms =
+            map2 (\p q -> p + q) (Just 1) (Just 2)
+
+        firstOperandNonAtom =
+            map2 (\p q -> p + q) (f 1) (Just 2)
+
+        secondOperandNonAtom =
+            map2 (\p q -> p + q) (Just 1) (f 1 2)
+
+        bothOperandsNonAtom =
+            map2 (\p q -> p + q) (if cond then Just 1 else Nothing) ((\x -> x) 2)
+
+        multilineOperands =
+            map2 (\p q -> p + q) (f
+                                      1) (g
+                                              2)
+
+        nestedBody =
+            map2 (\p q -> andThen (\r -> p + q + r) (Just 3)) (Just 1) (Just 2)
+    in
+    atoms

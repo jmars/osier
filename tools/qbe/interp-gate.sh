@@ -74,7 +74,7 @@ command -v elm >/dev/null 2>&1 || { echo "interp-gate: elm not found" >&2; exit 
 
 rm -rf "$W/elm-cache"
 cp -r "$CDIR/.elm-cache" "$W/elm-cache" || { echo "interp-gate: cannot copy .elm-cache" >&2; exit 2; }
-(cd "$CDIR" && ELM_HOME="$W/elm-cache" elm make src/Main.elm --output=compiler.js) \
+(cd "$CDIR" && ELM_HOME="$W/elm-cache" "$ROOT/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js) \
   >"$W/elm-make.log" 2>&1 ||
   { echo "interp-gate: elm make failed (log: $W/elm-make.log)" >&2; tail -20 "$W/elm-make.log" >&2; exit 2; }
 

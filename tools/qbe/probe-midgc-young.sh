@@ -43,7 +43,7 @@ rc=0
 fail() { echo "FAIL: $*" >&2; rc=1; }
 
 ELM_BIN="${ELM_BIN:-$(command -v elm || echo "$HOME/.npm-global/lib/node_modules/elm/bin/elm")}"
-(cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" "$ELM_BIN" make src/Main.elm --output=compiler.js >/dev/null) \
+(cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" ELM_BIN="$ELM_BIN" "$ROOT/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js >/dev/null) \
   || { echo "probe-midgc-young: elm make compiler.js failed" >&2; exit 1; }
 
 # QBE_VALREP=val is PINNED (the a148922 class): the fixtures' .mid surfaces spell

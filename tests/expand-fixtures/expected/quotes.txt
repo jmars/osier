@@ -1,0 +1,49 @@
+module Quotes exposing (main)
+
+import Staging
+
+-- THE QUOTE: `.< … >.` is raw text with `.~e.` splices, and the desugar is
+-- `Staging.quote [ Staging.text "…", Staging.splice e, … ]`. The rewrite puts
+-- each text chunk back as an ESCAPED string literal (a quote, a backslash and
+-- the three whitespace escapes) and each splice back as the source slice of its
+-- expression — parenthesized when it is not an atom, because it is now a
+-- function argument.
+--
+-- A lone `.` and a lone `>` are TEXT to the scanner, not structure, so they
+-- must survive as text.
+
+
+main : String
+main =
+    let
+        plain =
+            Staging.quote [ Staging.text " hello world " ]
+
+        withSplice =
+            Staging.quote [ Staging.text " hello ", Staging.splice name, Staging.text " world " ]
+
+        adjacentSplices =
+            Staging.quote [ Staging.text " ", Staging.splice a, Staging.splice b, Staging.text " " ]
+
+        emptyTemplate =
+            Staging.quote [ Staging.text " " ]
+
+        punctuation =
+            Staging.quote [ Staging.text " a ", Staging.text ".", Staging.text " b ", Staging.text ">", Staging.text " c " ]
+
+        escapes =
+            Staging.quote [ Staging.text " \"quoted\" \\ back ", Staging.splice x, Staging.text " tab\there " ]
+
+        multiline =
+            Staging.quote [ Staging.text " line one\nline two ", Staging.splice x, Staging.text " end " ]
+
+        spliceAtom =
+            Staging.quote [ Staging.text " ", Staging.splice x, Staging.text " " ]
+
+        spliceApplication =
+            Staging.quote [ Staging.text " ", Staging.splice (f 1 2), Staging.text " " ]
+
+        spliceRecordAccess =
+            Staging.quote [ Staging.text " ", Staging.splice record.field, Staging.text " " ]
+    in
+    plain

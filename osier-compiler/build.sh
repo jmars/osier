@@ -48,4 +48,9 @@ if [ "$stale" = 1 ]; then
   rm -rf "$PWD/elm-stuff"
 fi
 
-ELM_HOME="$PWD/.elm-cache" "$ELM" make src/Main.elm --output=compiler.js
+# Every elm-make site in the tree goes through ONE seam (tools/
+# elm-make-expanded.sh): it expands a copy of src/ — Osier-only syntax lowered
+# to plain Elm by src/Expand.elm — and builds compiler.js from THAT. src/ has no
+# such syntax today, so the expansion is byte-identical; the seam is what lets
+# src/ adopt it without changing this build.
+ELM_HOME="$PWD/.elm-cache" ELM_BIN="$ELM" "$(cd .. && pwd)/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js

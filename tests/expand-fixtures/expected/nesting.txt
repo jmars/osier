@@ -1,0 +1,37 @@
+module Nesting exposing (main)
+
+import Maybe exposing (andThen, map2)
+import Staging
+
+-- INNERMOST-FIRST: a construct inside another construct's part must be
+-- expanded BEFORE the outer replacement's text exists, or the outer slice
+-- carries the inner construct through unexpanded (and real elm then refuses the
+-- output). The three nesting positions are the ones the parts give: the body
+-- (a lambda body), the operand (a function argument) and a splice's expression.
+
+
+main : Maybe Int
+main =
+    let
+        chain =
+            andThen (\a -> andThen (\b -> a + b) (Just 2)) (Just 1)
+
+        nestedInOperand =
+            andThen (\a -> a) (andThen (\b -> b) (Just 1))
+
+        nestedInBody =
+            andThen (\a -> map2 (\p q -> a + p + q) (Just 2) (Just 3)) (Just 1)
+
+        nestedInIfBranch =
+            andThen (\a -> a) (if cond then (andThen (\b -> b) (Just 1)) else Nothing)
+
+        quoteInOperand =
+            andThen (\s -> s) (Staging.quote [ Staging.text " a ", Staging.splice x, Staging.text " b " ])
+
+        quoteInSplice =
+            Staging.quote [ Staging.text " before ", Staging.splice (andThen (\a -> a) (Just 1)), Staging.text " after " ]
+
+        letStarInSplice =
+            andThen (\s -> s) (Staging.quote [ Staging.text " x ", Staging.splice (f (andThen (\a -> a) (Just 1))), Staging.text " y " ])
+    in
+    chain
