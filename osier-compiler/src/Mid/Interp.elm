@@ -1715,6 +1715,24 @@ payloadWord v i m =
         0
 
 
+{-| `payload32(v, i)` — the LOW HALF of body unit `i`, sign-extended.  Under the
+word arm this read is a SHAPE fork, not an offset, so this must carry every arm
+`Mid.Qbe.Lower.wordPayloadField32` emits or a reader silently gets a 0.
+
+THE IMMEDIATE ARMS ARE LOAD-BEARING, not completeness (handoff-b8, MEASURED).
+`Rt.deepEq`'s cons arm decides "keep walking" vs "answer false" with
+`payload32(call Rt.deepEq(..), 0) == 0`, and `Rt.deepEq` answers with
+`mkbool(..)` — an IMMEDIATE on this arm.  With only the heap arm the flag read
+answered 0 for `true`, so the branch was taken on every equal element and
+EQUALITY ON CONS CHAINS, TUPLES AND RECORDS ANSWERED FALSE interpreted while
+native answered TRUE (`[1,2] == [1,2]`: F vs T; `{ a = 1 } == { a = 1 }`: F vs
+T).  The word arm's boolean flag IS its tag (`...011` true, `...100` false, so
+the read is `tag == tagTrue` as a word), and a fixnum's word 0 is its value
+arithmetic-shifted out of the tag bits.  Both arms exist only at word 0 — an
+immediate has no other body unit (Lower refuses `payload32(immediate, i/=0)`
+loudly; this answers 0, the same answer `payloadWord` gives, and no reachable
+site asks it).
+-}
 payloadField32 : Int -> Int -> Mach -> Int
 payloadField32 v i m =
     let
@@ -1723,6 +1741,16 @@ payloadField32 v i m =
     in
     if tag == 1 then
         signExtend32 (loadW (v - 1 + 8 * i) m)
+
+    else if i == 0 && tag == 0 then
+        signExtend32 (v // 8)
+
+    else if i == 0 && (tag == 3 || tag == 4) then
+        if tag == 3 then
+            1
+
+        else
+            0
 
     else
         0
