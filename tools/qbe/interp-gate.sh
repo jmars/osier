@@ -354,13 +354,16 @@ else
   ok "emit/arm: the emitter's .ssa DIFFERS between the arms (the hatch is live natively too)"
 fi
 
-# The pristine-f31ee20 reference, MEASURED before this unit's first edit:
-INTERP_TYPECTLIT_REF="3264faf8b4be72ea3b7e47b6c4c5634c1835d2f3268eeb9601f60c2f6aca05e7"
+# The reference, MEASURED at f538e77 (the let* landing's seed freeze) after emit
+# legitimately moved under it: E3a's specialiser types literal operands and
+# Floatlit is a typed-literal subject (that arc re-froze the corpus baseline;
+# this pin follows the same rule — the lander of an emit-moving change re-pins).
+INTERP_TYPECTLIT_REF="5f972a667c255fc64ec85dd5402b9ac92c5b43c2d08d4f07ed7fbcebefca8063"
 got=$(sha256sum "$W/dump/Floatlit.default.ssa" | cut -d' ' -f1)
 if [ "$got" = "$INTERP_TYPECTLIT_REF" ]; then
-  ok "emit/default: .ssa sha256 $got == the pristine-f31ee20 reference (the native lane is untouched by this unit)"
+  ok "emit/default: .ssa sha256 $got == the f538e77 reference (the native lane is untouched by this unit)"
 else
-  bad "emit/default: .ssa sha256 $got != the pristine-f31ee20 reference $INTERP_TYPECTLIT_REF"
+  bad "emit/default: .ssa sha256 $got != the f538e77 reference $INTERP_TYPECTLIT_REF"
 fi
 
 # ============================ THE MOVED FIXTURES, NATIVELY ============================
