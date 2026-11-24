@@ -47,9 +47,33 @@ structure Cfg where
 
 def Cfg.emptyBlock : Block := { label := "", body := #[], jump := .hlt }
 
-def Cfg.build (f : Func) : Cfg :=
+/-- Build the CFG, FAIL CLOSED on the two label errors QBE itself rejects,
+before any analysis can read them as something they are not:
+
+  * a jump to a label the defun does not define.  Resolving it to "no
+    successor" leaves the block a silent dead end, and may-liveness then
+    UNDER-approximates (the temps the missing block would use are not live), so
+    R1a can go quiet.  MEASURED before this refusal: `jmp @nowhere` ran to FAIL
+    1 with no refusal.
+  * a DUPLICATE block label.  The `index` insert would silently keep the LAST
+    block of that name, so every jump to it resolves to the wrong block and the
+    earlier one becomes unreachable. -/
+def Cfg.build (f : Func) : Except String Cfg := do
   let n := f.blocks.size
   let labels := f.blocks.map (fun b => b.label)
+  let mut seen : Std.HashSet String := {}
+  for i in [0:n] do
+    let l := labels.getD i ""
+    if seen.contains l then throw s!"duplicate block label '@{l}'"
+    seen := seen.insert l
+  for i in [0:n] do
+    let b := f.blocks.getD i Cfg.emptyBlock
+    let defined (l : String) : Except String Unit :=
+      if seen.contains l then pure () else throw s!"jump to undefined label '@{l}'"
+    match b.jump with
+    | .jmp l => defined l
+    | .jnz _ t e => defined t; defined e
+    | _ => pure ()
   let index : Std.HashMap String Nat := Id.run do
     let mut m : Std.HashMap String Nat := {}
     for i in [0:n] do
@@ -80,7 +104,7 @@ def Cfg.build (f : Func) : Cfg :=
         if j < n then
           out := out.set! j ((out.getD j #[]).push i)
     return out
-  { labels, index, succs, preds }
+  return { labels, index, succs, preds }
 
 /-- The slot address a temp names, if its DEFINING instruction is a slot chain. -/
 def slotTempsOf (f : Func) : Std.HashMap String (Nat × Nat) :=
@@ -218,6 +242,7 @@ structure Ctx where
 
 def Ctx.ofFunc (f : Func) : Except String Ctx := do
   let frame ← classify f
-  pure { f := f, frame := frame, slots := slotTempsOf f, cfg := Cfg.build f, vars := Vars.ofFunc f }
+  let cfg ← Cfg.build f
+  pure { f := f, frame := frame, slots := slotTempsOf f, cfg := cfg, vars := Vars.ofFunc f }
 
 end Midcval
