@@ -168,7 +168,7 @@ def Masks.ofCtx (c : Ctx) (og : Origins) : Masks :=
       -- R2 is a SEPARATE question from R1b's: a slot that is heap-derived is
       -- also scanned, and an interior address is exactly the heap-derived slot
       -- that must not be followed.  So both masks are built for every slot.
-      if !(isScanSafe f.ptr f.tag) then us := us ||| m
+      if !(isScanSafe f.tagNotPtr f.tag) then us := us ||| m
     return { valTemps := vt, valSlots := vs, unsafeSlots := us }
 
 /-- R3 + R7 over one defun.  `ws` collects R7's perf findings (framed defuns

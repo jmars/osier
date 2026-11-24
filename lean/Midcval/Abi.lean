@@ -100,25 +100,36 @@ def unsafeTagBits : Nat := ((1 : Nat) <<< 1) ||| ((1 : Nat) <<< 7)
 R2's contract (docs/mid-c.md §3 contract 1 + Lower.elm:15580-15585) is "a VAL or
 the constant 0".  The two halves are separate facts and both are safe:
 
-  * a GENUINE pointer (`ptr`: the word IS the tagged pointer, `Origin.Fact.ptr`)
-    is safe — tag 1 is the tag the scan FOLLOWS, and following it is the
-    relocation the program needs;
+  * a GENUINE pointer is safe — tag 1 is the tag the scan FOLLOWS, and following
+    it is the relocation the program needs;
   * a word whose possible tags are neither 1 nor 7 is safe — the scan SKIPS it.
 
 So the unsafe case is exactly a word that may carry tag 1 without BEING the
-tagged pointer, or that may carry the poison tag 7.  The `ptr` half is what
-separates the two: `heap` (Origin's other bit) means "may be OR BE DERIVED
-from a tagged pointer", and an interior address — `%c = add %v, 8` off a Value,
-MEASURED as R2-silent before this predicate — is heap-derived, tag 1, and NOT a
-pointer: `gcScavPtr(v-1)` reads a garbage header there (runtime.mid:8822-8824's
-own words).  The mask alone is also NOT the predicate: taken alone it flags
-every stored Value, whose own word has tag 1 (that is the tag the emit's
-`or %t5, 1` builds). -/
-def isScanSafe (ptr : Bool) (tags : Nat) : Bool :=
+tagged pointer, or that may carry the poison tag 7.  TWO MASKS separate them,
+and the reason is the JOIN:
+
+  * `tag` — every tag the word may carry, whatever it is;
+  * `tagNotPtr` — the tags it may carry when it is NOT the pointer (0 when the
+    word IS the pointer, `tag` otherwise).
+
+A single `ptr : Bool` cannot be joined: `ptr` is an IS-property, so `a || b`
+claims "one of the arms IS the pointer" for the whole join, and a word that is a
+Value on one path and an interior `add %v, 8` on another became `ptr = true` and
+SCAN-SAFE on both (review B1', MEASURED: R2 0 on a diamond that stores an
+interior tag-1 word).  Both masks are MAY sets, so `|||` is exactly the right
+join, and the interior arm keeps its tag 1 in `tagNotPtr`.  `heap` (Origin's
+other bit) is NOT this predicate: it means "may be OR BE DERIVED from a tagged
+pointer", and an interior address — `%c = add %v, 8` off a Value, MEASURED as
+R2-silent before this predicate — is heap-derived, tag 1, and NOT a pointer:
+`gcScavPtr(v-1)` reads a garbage header there (runtime.mid:8822-8824's own
+words).  `tag` alone is also NOT the predicate: taken alone it flags every
+stored Value, whose own word has tag 1 (that is the tag the emit's `or %t5, 1`
+builds) — which is what `tagNotPtr = 0` exempts. -/
+def isScanSafe (tagNotPtr tag : Nat) : Bool :=
   -- the POISON is a misread whatever the value is (a genuine Value never
   -- carries it), so tag 7 is checked first and unconditionally
-  (tags &&& ((1 : Nat) <<< 7)) == 0
-    && (ptr || ((tags &&& ((1 : Nat) <<< 1)) == 0))
+  (tag &&& ((1 : Nat) <<< 7)) == 0
+    && ((tagNotPtr &&& ((1 : Nat) <<< 1)) == 0)
 
 /-! ## 2. The frame constants (each cites its source) -/
 

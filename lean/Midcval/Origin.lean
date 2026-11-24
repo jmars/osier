@@ -45,17 +45,22 @@ end of this file — 5 ops x 64 concrete tag pairs, asserted, not inspected):
                                      x` are `x`, NOT 0, so they are NOT this arm
                                      (MEASURED: 46 seed self-`or` sites)
 
-WHY `heap`, `tag` AND `ptr` ARE SEPARATE.  Taken alone, the mask predicate
-"neither 1 nor 7 possible" UNSAFE-flags every stored Value, because a heap
-Value's own word HAS tag 1 — that is the tag the collector follows, correctly.
-So R2's safe-ness is `ptr || (tag ∩ {1,7} = ∅)`: a GENUINE pointer is safe (the
-scan follows it, and that is the relocation the program needs), an immediate is
-safe (the scan skips it), and anything else is the C1 class.  `heap` is NOT
-that predicate and must not be used as one: it is "may be derived from", and
-every interior address a Value's arithmetic produces keeps it.  This is the
-plan's D1 predicate repaired by the contract R2 already encoded (`a VAL or the
-constant 0`), and it is what makes the tag lattice sharpen R2 instead of
-refuting it.
+WHY `heap`, `tag`, `tagNotPtr` AND `ptr` ARE SEPARATE.  Taken alone, the mask
+predicate "neither 1 nor 7 possible" UNSAFE-flags every stored Value, because a
+heap Value's own word HAS tag 1 — that is the tag the collector follows,
+correctly.  So R2's safe-ness is `tag ∩ {7} = ∅ ∧ tagNotPtr ∩ {1} = ∅`: a
+GENUINE pointer is safe (the scan follows it, and that is the relocation the
+program needs), an immediate is safe (the scan skips it), and anything else is
+the C1 class.  `tagNotPtr` is the tag set a word has WHEN IT IS NOT THE POINTER,
+which is why the two masks are what make the JOIN sound: `ptr` is an
+IS-property, so `a.ptr || b.ptr` says one arm IS the pointer for the whole join,
+and a word that is a Value on one path and an interior `add %v, 8` on another
+became scan-safe on both (review B1').  Both masks are MAY sets, so `|||` is
+exactly right.  `heap` is NOT that predicate and must not be used as one: it is
+"may be derived from", and every interior address a Value's arithmetic produces
+keeps it.  This is the plan's D1 predicate repaired by the contract R2 already
+encoded (`a VAL or the constant 0`), and it is what makes the tag lattice
+sharpen R2 instead of refuting it.
 
 STATUS.  The lattice has height 2 + 8 bits, so the fixpoint reaches its least
 fixed point in a few passes; the loop is bounded and reports `converged = false`
@@ -105,32 +110,43 @@ costs 64. -/
 /-! ## 2. The fact -/
 
 /-- What one word may be.  `bot` is the fixpoint's starting point, `top` is
-deny-by-default.  All three fields are MAY analyses: the join is `||` / `|||`. -/
+deny-by-default.  The fields are MAY analyses: the join is `||` / `|||`.
+
+`tag` and `tagNotPtr` are the two masks R2 reads (`Abi.isScanSafe`): `tag` is
+every tag the word may carry, `tagNotPtr` the tags it may carry when it is NOT
+the pointer (0 when it IS, `tag` otherwise).  Both are MAY sets, which is what
+makes `|||` a SOUND join — a single `ptr : Bool` is an IS-property, and joining
+one with `||` laundered an interior tag-1 word into "is the pointer, hence
+scan-safe" (review B1').  `ptr` is kept as the origin's own record and is NOT
+read by R2; `Fact.top.ptr` is `false` (review S1) so an unknown word is never
+claimed to BE the pointer. -/
 structure Fact where
   heap : Bool
   tag : Nat
+  tagNotPtr : Nat
   ptr : Bool
   deriving Repr, Inhabited, BEq
 
-def Fact.bot : Fact := { heap := false, tag := 0, ptr := false }
+def Fact.bot : Fact := { heap := false, tag := 0, tagNotPtr := 0, ptr := false }
 
-def Fact.top : Fact := { heap := true, tag := 0xFF, ptr := true }
+def Fact.top : Fact := { heap := true, tag := 0xFF, tagNotPtr := 0xFF, ptr := false }
 
 def Fact.join (a b : Fact) : Fact :=
-  { heap := a.heap || b.heap, tag := a.tag ||| b.tag, ptr := a.ptr || b.ptr }
+  { heap := a.heap || b.heap, tag := a.tag ||| b.tag, tagNotPtr := a.tagNotPtr ||| b.tagNotPtr,
+    ptr := a.ptr || b.ptr }
 
 /-- A `q_*` call result (a Value): it may be a heap pointer, its word's tag is
-the one the collector follows, and it IS that pointer (the scan's follow is the
-relocation the program needs). -/
-def Fact.val : Fact := { heap := true, tag := (1 : Nat) <<< 1, ptr := true }
+the one the collector follows, it IS that pointer (the scan's follow is the
+relocation the program needs), so NO tag is possible while it is not one. -/
+def Fact.val : Fact := { heap := true, tag := (1 : Nat) <<< 1, tagNotPtr := 0, ptr := true }
 
 /-- A computed word whose tag the text does not determine. -/
-def Fact.word : Fact := { heap := false, tag := 0xFF, ptr := false }
+def Fact.word : Fact := { heap := false, tag := 0xFF, tagNotPtr := 0xFF, ptr := false }
 
 /-- A proven address (a frame slot, a raw block): not heap-derived, tag unknown
 from the text (an 8-aligned address has tag 0 in practice, but the text does
 not say so — deny by default), and NOT a tagged pointer. -/
-def Fact.addr : Fact := { heap := false, tag := 0xFF, ptr := false }
+def Fact.addr : Fact := { heap := false, tag := 0xFF, tagNotPtr := 0xFF, ptr := false }
 
 /-- The fact of a CALL RESULT, from `Abi.externOrigin`'s table.  Only the `val`
 origin may be the tagged pointer; a `rawptr`/`word` result (a `malloc` block, a
@@ -156,7 +172,7 @@ site known", which is TOP, never bottom. -/
 
 @[inline] def factOfArg (vs : Vars) (rd : Std.HashMap Nat Nat) (site : Array Fact) (a : Arg) : Fact :=
   match a with
-  | .con n => { heap := false, tag := tagOfConst n, ptr := false }
+  | .con n => { heap := false, tag := tagOfConst n, tagNotPtr := tagOfConst n, ptr := false }
   | .sym _ => Fact.addr
   | .tmp s =>
     let m := vs.sitesOf rd s
@@ -174,9 +190,20 @@ not the pointer, whatever it was computed from. -/
 def shlFact (op : String) (a b : Arg) (fa fb : Fact) : Fact :=
   match b with
   | .con n =>
-    if n >= 3 then { heap := fa.heap, tag := (1 : Nat) <<< 0, ptr := false }
-    else { heap := fa.heap, tag := 0xFF, ptr := false }
-  | _ => { heap := fa.heap, tag := 0xFF, ptr := false }
+    if n >= 3 then { heap := fa.heap, tag := (1 : Nat) <<< 0, tagNotPtr := (1 : Nat) <<< 0, ptr := false }
+    else { heap := fa.heap, tag := 0xFF, tagNotPtr := 0xFF, ptr := false }
+  | _ => { heap := fa.heap, tag := 0xFF, tagNotPtr := 0xFF, ptr := false }
+
+/-- The two masks a `bin` arm's result carries.  A `bin` result never IS the
+tagged pointer (`add %v, 8` is an interior address), so EVERY tag it may carry
+is a tag it may carry while NOT being the pointer: `tagNotPtr` is the same set
+as `tag`.  Both components come from here so the exhaustive check at the end of
+this file can pin both over the 320 concrete cases — a `tagNotPtr` computed from
+the operands' `tagNotPtr` masks instead would be WRONG (it would drop the
+interior tag of a Value-derived address to `0`). -/
+@[inline] def binMasks (op : String) (fa fb : Fact) : Nat × Nat :=
+  let m := tagSetOp op fa.tag fb.tag
+  (m, m)
 
 /-- The fact a `bin`/`cmp`/`unary`/`load`/`call`/`alloc` definition produces. -/
 @[inline] def factOfDef (c : Ctx) (rd : Std.HashMap Nat Nat) (site : Array Fact)
@@ -191,7 +218,7 @@ def shlFact (op : String) (a b : Arg) (fa fb : Fact) : Fact :=
     let f : Fact :=
       if a == b && (op == "xor" || op == "sub") then
         -- the emit's ZERO IDIOM: `xor %t, %t` / `sub %t, %t` is the constant 0
-        { heap := false, tag := (1 : Nat) <<< 0, ptr := false }
+        { heap := false, tag := (1 : Nat) <<< 0, tagNotPtr := (1 : Nat) <<< 0, ptr := false }
       else if op == "and" then
         -- `and x, C`: a constant whose low three bits are SET extracts an
         -- IMMEDIATE (the result is below 8), so it cannot be a heap pointer;
@@ -200,10 +227,11 @@ def shlFact (op : String) (a b : Arg) (fa fb : Fact) : Fact :=
         let keep := match b with
           | .con n => (n % 8).toNat == 0
           | _ => true
-        { heap := (fa.heap || fb.heap) && keep, tag := tagSetOp op fa.tag fb.tag,
-          ptr := false }
+        let (mt, mn) := binMasks op fa fb
+        { heap := (fa.heap || fb.heap) && keep, tag := mt, tagNotPtr := mn, ptr := false }
       else if op == "or" || op == "xor" || op == "add" || op == "sub" then
-        { heap := fa.heap || fb.heap, tag := tagSetOp op fa.tag fb.tag, ptr := false }
+        let (mt, mn) := binMasks op fa fb
+        { heap := fa.heap || fb.heap, tag := mt, tagNotPtr := mn, ptr := false }
       else if op == "shl" then shlFact op a b fa fb
       else Fact.word
     if c.slots.contains d then some Fact.addr
@@ -211,15 +239,17 @@ def shlFact (op : String) (a b : Arg) (fa fb : Fact) : Fact :=
     else some f
   | .cmp (some _) _ _ _ _ =>
     -- a comparison yields 0 or 1: tag 0 or tag 1, never a heap pointer
-    some { heap := false, tag := ((1 : Nat) <<< 0) ||| ((1 : Nat) <<< 1), ptr := false }
+    some { heap := false, tag := ((1 : Nat) <<< 0) ||| ((1 : Nat) <<< 1),
+           tagNotPtr := ((1 : Nat) <<< 0) ||| ((1 : Nat) <<< 1), ptr := false }
   | .unary (some d) _ op a =>
     let fa := factOfArg c.vars rd site a
     if frameTemps.contains d then some Fact.addr
     else if op == "extsw" || op == "extuw" then
       -- an extension keeps the low bits (and so the tag SET) but does not
       -- establish that the word IS the pointer: a 32-bit truncation of a
-      -- pointer above 2^31 is a different word, so `ptr` is not carried
-      some { heap := fa.heap, tag := fa.tag, ptr := false }
+      -- pointer above 2^31 is a different word, so `ptr` is not carried — and
+      -- every tag the result may carry is one it may carry as a non-pointer
+      some { heap := fa.heap, tag := fa.tag, tagNotPtr := fa.tag, ptr := false }
     else some Fact.word
   | .load (some d) _ op a =>
     if frameTemps.contains d then some Fact.addr
@@ -322,19 +352,27 @@ def Origins.compute (c : Ctx) : Origins :=
 
 The exactness claims in this file's header are CHECKED, not inspected: for every
 op in {and, or, xor, add, sub} and every pair of concrete tags (a, b) in 0..7,
-the mask `tagSetOp` computes for two SINGLETON masks {a}, {b} must be exactly
-`{ (a op b) & 7 }`.  That is 5 x 64 = 320 cases.  `tagTransferOK` is a Bool so
-the check is one expression; `#guard` fails the BUILD if it is false (a printed
+BOTH masks `binMasks` produces must be exactly `{ (a op b) & 7 }` — `tag` from
+the operands' tag masks and `tagNotPtr` (the arm writes the same set, since a
+`bin` result is never the pointer).  That is 5 x 64 = 320 cases per mask, and
+the operand facts are REAL ones: `fa` is a pointer-shaped Value (tagNotPtr 0)
+and `fb` an immediate, so an arm that derived `tagNotPtr` from the operands'
+`tagNotPtr` masks would compute 0 and fail.  `tagTransferOK` is a Bool so the
+check is one expression; `#guard` fails the BUILD if it is false (a printed
 number nobody reads is not a gate).
 -/
 
-/-- For every op and every pair of concrete tags, the transfer's result equals
-the singleton set of the concrete result. -/
+/-- For every op and every pair of concrete tags, BOTH masks the `bin` arm
+writes equal the singleton set of the concrete result. -/
 def tagTransferOK : Bool :=
   ["and", "or", "xor", "add", "sub"].all (fun op =>
     (List.range 8).all (fun a =>
       (List.range 8).all (fun b =>
-        tagSetOp op ((1 : Nat) <<< a) ((1 : Nat) <<< b) == ((1 : Nat) <<< tagPair op a b))))
+        let fa : Fact := { heap := true, tag := (1 : Nat) <<< a, tagNotPtr := 0, ptr := true }
+        let fb : Fact := { heap := false, tag := (1 : Nat) <<< b, tagNotPtr := (1 : Nat) <<< b, ptr := false }
+        let (mt, mn) := binMasks op fa fb
+        let want : Nat := (1 : Nat) <<< tagPair op a b
+        mt == want && mn == want)))
 
 #guard tagTransferOK
 
@@ -344,11 +382,15 @@ def tagTransferOK : Bool :=
   for op in ops do
     for a in [0:8] do
       for b in [0:8] do
-        let got := tagSetOp op ((1 : Nat) <<< a) ((1 : Nat) <<< b)
+        let fa : Fact := { heap := true, tag := (1 : Nat) <<< a, tagNotPtr := 0, ptr := true }
+        let fb : Fact := { heap := false, tag := (1 : Nat) <<< b, tagNotPtr := (1 : Nat) <<< b, ptr := false }
+        let (mt, mn) := binMasks op fa fb
         let want : Nat := (1 : Nat) <<< tagPair op a b
-        if got != want then
-          IO.println s!"TAG-TRANSFER MISMATCH {op} {a} {b}: got {got}, want {want}"
+        if mt != want then
+          IO.println s!"TAG-TRANSFER MISMATCH (tag) {op} {a} {b}: got {mt}, want {want}"
+        if mn != want then
+          IO.println s!"TAG-TRANSFER MISMATCH (tagNotPtr) {op} {a} {b}: got {mn}, want {want}"
         n := n + 1
-  IO.println s!"TAG-TRANSFER EXHAUSTIVE: {n} cases (5 ops x 64 tag pairs), all exact"
+  IO.println s!"TAG-TRANSFER EXHAUSTIVE: {n} cases (5 ops x 64 tag pairs) x 2 masks (tag, tagNotPtr), all exact"
 
 end Midcval

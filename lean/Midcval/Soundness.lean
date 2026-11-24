@@ -206,15 +206,19 @@ def TagSetOpMonotone : Prop :=
 
 /-! ## (b'') The FACTS and R2's predicate
 
-`Fact` (`Origin.Fact`) is what the checks actually read: `heap`, `tag`, `ptr`.
-Two claims, one proved:
+`Fact` (`Origin.Fact`) is what the checks actually read: `heap`, `tag`,
+`tagNotPtr`, `ptr`.  Two claims, one proved:
 
   * `isScanSafe_spec` — PROVED, and the one R2 rests on: `isScanSafe` true
-    implies tag 7 is impossible AND (the word IS the tagged pointer OR tag 1 is
-    impossible).  Tag 1 is the tag the scan FOLLOWS and tag 7 the poison it DIES
-    on (runtime.mid:6988-7003), so a `true` answer is exactly "the scan reads
-    this word correctly" — and, with the `ptr` bit, an interior address is NOT
-    accepted (the review's B1: before the bit, `heap ||` accepted it).
+    implies tag 7 is impossible AND tag 1 is impossible WHILE THE WORD IS NOT THE
+    POINTER.  Tag 1 is the tag the scan FOLLOWS and tag 7 the poison it DIES on
+    (runtime.mid:6988-7003), so a `true` answer is exactly "the scan reads this
+    word correctly" — and, because the tag-1 half is asked of `tagNotPtr`, an
+    interior address is NOT accepted (the first review's B1: before the `ptr`
+    bit, `heap ||` accepted it) and a JOIN of a Value with an interior address is
+    NOT accepted either (the delta review's B1': `ptr` was an IS-bit joined with
+    `||`, so the join claimed to BE the pointer).  Both masks are MAY sets, so
+    `|||` is the sound join and this theorem is what the join preserves.
   * `FactTransferMonotone` — STATED, NOT PROVED: every transfer is a `||` of the
     operands' bits plus constants, so a wider operand fact never yields a
     narrower result.  `fact_join_mono` is the step-level half, proved; the
@@ -224,21 +228,25 @@ Two claims, one proved:
 
 /-- `a ≤ b`: `b` is at least as conservative as `a` in every field. -/
 def Fact.le (a b : Fact) : Prop :=
-  (a.heap = true → b.heap = true) ∧ tagSubset a.tag b.tag ∧ (a.ptr = true → b.ptr = true)
+  (a.heap = true → b.heap = true) ∧ tagSubset a.tag b.tag ∧
+    tagSubset a.tagNotPtr b.tagNotPtr ∧ (a.ptr = true → b.ptr = true)
 
 /-- The join is monotone in both arguments: a wider pair joins to a wider
 result.  This is the step-level half of `FactTransferMonotone`. -/
 theorem fact_join_mono {a1 b1 a2 b2 : Fact} (ha : Fact.le a1 a2) (hb : Fact.le b1 b2) :
     Fact.le (Fact.join a1 b1) (Fact.join a2 b2) := by
-  obtain ⟨h1, h2, h3⟩ := ha
-  obtain ⟨k1, k2, k3⟩ := hb
-  refine ⟨?_, ?_, ?_⟩
+  obtain ⟨h1, h2, h2b, h3⟩ := ha
+  obtain ⟨k1, k2, k2b, k3⟩ := hb
+  refine ⟨?_, ?_, ?_, ?_⟩
   · intro h
     simp only [Fact.join, Bool.or_eq_true] at h ⊢
     exact h.elim (fun x => Or.inl (h1 x)) (fun x => Or.inr (k1 x))
   · intro i hi h
     simp only [Fact.join, Nat.testBit_or, Bool.or_eq_true] at h ⊢
     exact h.elim (fun x => Or.inl (h2 i hi x)) (fun x => Or.inr (k2 i hi x))
+  · intro i hi h
+    simp only [Fact.join, Nat.testBit_or, Bool.or_eq_true] at h ⊢
+    exact h.elim (fun x => Or.inl (h2b i hi x)) (fun x => Or.inr (k2b i hi x))
   · intro h
     simp only [Fact.join, Bool.or_eq_true] at h ⊢
     exact h.elim (fun x => Or.inl (h3 x)) (fun x => Or.inr (k3 x))
@@ -262,19 +270,16 @@ theorem testBit_of_land_eq_zero {m i : Nat} (h : (m &&& ((1 : Nat) <<< i)) = 0) 
   simpa using h2
 
 /-- (b) THE PREDICATE R2 RESTS ON: `isScanSafe` accepts a word only if the
-collector's scan reads it correctly — tag 7 (the poison) is impossible, and
-either the word IS the tagged pointer (so tag 1 is the relocation the program
-needs) or tag 1 is impossible too. -/
-theorem isScanSafe_spec (ptr : Bool) (tags : Nat) (h : isScanSafe ptr tags = true) :
-    tags.testBit 7 = false ∧ (ptr = true ∨ tags.testBit 1 = false) := by
+collector's scan reads it correctly — tag 7 (the poison) is impossible, and tag
+1 is impossible too WHILE THE WORD IS NOT THE POINTER (`tagNotPtr`).  The second
+conjunct is the whole of the two-mask repair: a word that may be the tagged
+pointer AND may be an interior tag-1 word has tag 1 in `tagNotPtr` (the interior
+arm contributes it), so it is NOT accepted. -/
+theorem isScanSafe_spec (tagNotPtr tag : Nat) (h : isScanSafe tagNotPtr tag = true) :
+    tag.testBit 7 = false ∧ tagNotPtr.testBit 1 = false := by
   simp only [isScanSafe, Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨h7, h1⟩ := h
-  refine ⟨testBit_of_land_eq_zero h7, ?_⟩
-  cases ptr with
-  | true => exact Or.inl rfl
-  | false =>
-    simp only [Bool.false_or, beq_iff_eq] at h1
-    exact Or.inr (testBit_of_land_eq_zero h1)
+  exact ⟨testBit_of_land_eq_zero h7, testBit_of_land_eq_zero h1⟩
 
 /-! ## (c) The frame-local window statement — [STATEMENT, NOT PROVED] -/
 
