@@ -147,6 +147,17 @@ def demangle (s : String) : String :=
 (Lower.elm's `qname`, `"q_" ++ mangle key`). -/
 def isMidDefun (sym : String) : Bool := sym.startsWith "q_"
 
+/-- The KEY a symbol names, de-mangled: drop the printer's `q_` prefix (every
+Mid defun is emitted as `$q_<mangled key>`, `isMidDefun`) and undo the escapes.
+
+ONE rule, used by BOTH `isAllocSeat` and `isNoReturn`.  A second copy is exactly
+how `isAllocSeat` came to match no real symbol at all: it de-mangled the symbol
+WITHOUT dropping `q_`, so `"q_Rt.allocSym".startsWith "Rt.alloc"` was false for
+every emitted name and the seat-root arm was dead code (handoff-midcval-
+validator-core-review, BLOCKING 2). -/
+def demangleKey (sym : String) : String :=
+  demangle (if sym.startsWith "q_" then (sym.drop 2).toString else sym)
+
 /-- The allocator/collector seats.  These are ROOTS of the safepoint fixpoint
 regardless of what their bodies call: an `Rt.alloc*` seat can trigger a
 collection between its entry and its return.  The list is the plan's §1 D4
@@ -154,9 +165,15 @@ naming ("the `Rt.alloc*`/`allocVector`/`allocRaw` keys and the `rt_*`
 allocating helpers"), read off the EMITTED names (MEASURED: the 7 `Rt.alloc*`
 seats + `Rt.cons`/`Rt.boxInt`/`Rt.vecStore*`/`Rt.rootPush*`/`Rt.apply*`/
 `Rt.collect`/`Rt.gcAlloc*` in tools/bootstrap/compiler.ssa) — NOT read from
-`Mid.Rt.allocating`, which the validator must not consult (plan §1 D2). -/
+`Mid.Rt.allocating`, which the validator must not consult (plan §1 D2).
+
+The match runs on `demangleKey`, so it sees `Rt.allocSym` for the emitted
+`$q_Rt_x2eallocSym`; without that prefix strip the arm is dead and the seats
+enter the fixpoint only through their bodies, which contradicts this table
+(MEASURED before the fix: 1,651 seed call sites hinged on it, 1,645 of them
+`Rt.emptylist`, right only because that body cannot collect). -/
 def isAllocSeat (sym : String) : Bool :=
-  let k := demangle sym
+  let k := demangleKey sym
   let families :=
     ["Rt.alloc", "Rt.collect", "Rt.gcAlloc", "Rt.gcGrow", "Rt.gcInit",
      "Rt.gcPromoteAlloc", "Rt.gcScav", "Rt.gcSweep", "Rt.gcDrain",
@@ -191,9 +208,8 @@ def externOrigin (sym : String) : Origin :=
 before `call $q_Rt_x2edie` (MEASURED: `@pbad_9` in gcInit bumps nothing) and
 why the validator must not read that as a missing root. -/
 def isNoReturn (sym : String) : Bool :=
-  -- a Mid defun is called as `$q_<key>`: drop the `q_` before matching the key
-  let k := demangle (if sym.startsWith "q_" then (sym.drop 2).toString else sym)
-  match k with
+  -- a Mid defun is called as `$q_<key>`: `demangleKey` drops the `q_`
+  match demangleKey sym with
   | "Rt.die" | "Rt.halt" | "Rt.hostDieErr" | "exit" | "_exit" | "abort" => true
   | _ => false
 
