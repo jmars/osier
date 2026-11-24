@@ -13484,6 +13484,7 @@ checks rt rawMidText =
         )
     ]
         ++ gapELowCensusRows rawMidText
+        ++ binderKeyRows rawMidText
         ++ u3SpanRows
         ++ u5ErrorRows
         ++ u15BannerRows
@@ -20720,3 +20721,73 @@ gapELowCensusRows rawMidText =
             [ check ("Gap-E E3 lowcensus: the word-arm runtime loads" ++ broken) False
             , check ("Gap-E E3 lowcensus: hatch OFF vs ON differ only on the note line" ++ broken) False
             ]
+
+
+{-| THE BINDER-KEY ROW: a record read INSIDE A CLOSURE BODY must resolve its
+base against the ENCLOSING defun's binder map — the same map `typeOfBinder`
+(UNIT B) already reads through `binderKey` — and so take the POSITIONAL route.
+
+The fixture is the census's own closure probe with the one thing that makes the
+row CLOSED: an annotated enclosing param (`f : R -> Int`), because the closure's
+own param would be row-polymorphic (`{ x : a | b }` — `rg_opentail`, never a
+positional vector) and an OPEN row is a correct denial, not this row's subject.
+The read is `(\_ -> r.x) 0`: the base is the ENCLOSING binder `r`, whose type
+lives in `f`'s map.
+
+FAIL-ABILITY: keyed by `defunKey` (the pre-fix state, where a closure body has
+`defunKey = ""`) this same source reports `rg_nodefun=1` and `recget_pos=0`
+(MEASURED), so the assertion reds on the old key and greens on the new one —
+that is the whole behaviour change, measured, not inferred.
+-}
+binderKeyRows : String -> List String
+binderKeyRows rawMidText =
+    let
+        flags =
+            { flatten = True
+            , rep = True
+            , primDirect = True
+            , midRt = True
+            , midCons = True
+            , rtLean = True
+            , mono = True
+            , wordVal = True
+            , consArr = True
+            , rec = True
+            , typeSpec = True
+            , midGc = True
+            , cseLevel = 1
+            , midGcYoung = True
+            , leafFree = True
+            , eqPtrFast = True
+            , typeCensus = False
+            , typeCtlLit = True
+            , lowCensus = True
+            }
+
+        src =
+            "module T exposing (f)\n\ntype alias R =\n    { x : Int, y : Int }\n\nf : R -> Int\nf r =\n    (\\_ -> r.x) 0\n"
+
+        line =
+            case Rt.loadArm True rawMidText of
+                Ok rt ->
+                    case QbeModule.compileEntry rt [] [ src ] [] "T.f" flags of
+                        Ok text ->
+                            case String.split "\n" text of
+                                first :: _ ->
+                                    first
+
+                                [] ->
+                                    ""
+
+                        Err _ ->
+                            ""
+
+                Err _ ->
+                    ""
+    in
+    [ check "binderKey: a record read inside a CLOSURE BODY resolves against the ENCLOSING defun's binder map, so it takes the POSITIONAL route — recget_total=1, recget_pos=1, rg_nodefun=0 (keyed by defunKey, where a closure body has no key, it is rg_nodefun=1 / recget_pos=0)"
+        (String.contains "recget_total=1 " line
+            && String.contains "recget_pos=1 " line
+            && String.contains "rg_nodefun=0 " line
+        )
+    ]

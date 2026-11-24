@@ -12840,10 +12840,14 @@ rankOf field names =
 
 
 -- The canonical sorted field names of a record subexpression, when it is a Var
--- whose binderId has a zonked TRecord with a CLOSED tail in the defun's
--- per-binder table (Lower's S already carries table + defunKey).  Anything else
--- (absent binder, non-Var subexpression, open-tail row) -> Nothing, i.e. the
--- walk (recGet/recUpd), never the positional arm.
+-- whose binderId has a zonked TRecord with a CLOSED tail in the ENCLOSING
+-- defun's per-binder table (Lower's S already carries table + binderKey).
+-- Keyed by `binderKey`, not `defunKey` — the SAME key `typeOfBinder` reads: a
+-- closure's params' types live in its enclosing defun's map, so a record read
+-- in a closure body resolves there (a nested closure inside a closure has no
+-- key, so it denies).  Anything else (absent binder, non-Var subexpression,
+-- open-tail row) -> Nothing, i.e. the walk (recGet/recUpd), never the
+-- positional arm.
 closedRecordNames : S -> Exp -> Maybe (List String)
 closedRecordNames s rec =
     Tuple.first (closedRecordNamesWhy s rec)
@@ -12854,8 +12858,9 @@ closedRecordNames s rec =
 denial reason).  ONE ladder, so the measurement and the decision cannot drift —
 the counters are the ladder's own answers, not a second reading of it.
 
-The reasons, in the order the ladder asks them: `rg_nodefun` (this defun has no
-binder map at all — a closure body, or a unit whose re-inference failed),
+The reasons, in the order the ladder asks them: `rg_nodefun` (the ENCLOSING
+defun has no binder map at all — a unit with no checker record, or a closure
+nested inside another closure, whose enclosing key is ""),
 `rg_absent` (the map exists but is `BindersAbsent`), `rg_notmap` (the binder id
 is not in it), `rg_notrec` (its type is not a `TRecord`), `rg_opentail` (a
 `TRecord` with an open tail — a polymorphic row, never a positional vector),
@@ -12866,7 +12871,7 @@ closedRecordNamesWhy : S -> Exp -> ( Maybe (List String), String )
 closedRecordNamesWhy s rec =
     case rec of
         Var id ->
-            case Dict.get s.defunKey s.table of
+            case Dict.get s.binderKey s.table of
                 Nothing ->
                     ( Nothing, "rg_nodefun" )
 
