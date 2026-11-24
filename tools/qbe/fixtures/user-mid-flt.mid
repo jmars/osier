@@ -1,0 +1,44 @@
+// THIS UNIT — a `-> float` DEFUN RESULT on the word ABI, end to end.
+//
+// The signature is C's `double f(long)`: `UserMidFlt.half` takes a `word`
+// parameter (an `l` register) and returns a raw `float` (a `d` register), so
+// the defun takes the WORD ABI and its result class is `d` — in the signature
+// (`function d $q_UserMidFlt_x2ehalf(l %a0)`) and at every call site
+// (`%t =d call $q_UserMidFlt_x2ehalf(..)`), both read from ONE function.
+//
+// Three shapes are load-bearing here, and each is a different seat:
+//
+//   * `half` — a FLAT `return <float exp>;` tail.  The tail writes the `d` into
+//     the defun's one float-result slot and `@ret` loads it.
+//   * `scaled` — a FINAL `if` with a float branch on each side, and each branch
+//     a CALL TO A `-> float` DEFUN in a float OPERAND position (`f/`, `f*`).
+//     The word tail has no phi, so the two branches join through that same
+//     slot; the call in the operand position is the seventh classification
+//     site (`rawFltArg`'s RawCall arm), which only a `-> float` callee may
+//     occupy.
+//   * `answer` — the result reaching Osier through `mkflt` plus an `f+`
+//     operand, which is the shape the cold-start tasks were written against.
+//
+// THE VALUE is exact in binary: half(5) = 5/2 = 2.5; scaled(5) takes the
+// `n > 2` branch, 2.5 / 4 = 0.625, and + 1 = 1.625 = 13/8.  A wrong ABI (a `d`
+// read out of rax, or an `l` read out of xmm0) prints garbage, which is what
+// makes this golden a BEHAVIOURAL proof and not a shape pin.
+module UserMidFlt
+
+export UserMidFlt.answer : val -> val
+
+defun UserMidFlt.half(n : word) -> float {
+  return [float](n) f/ [float](2);
+}
+
+defun UserMidFlt.scaled(n : word) -> float {
+  if (n > 2) {
+    return UserMidFlt.half(n) f/ [float](4);
+  } else {
+    return UserMidFlt.half(n) f* [float](4);
+  }
+}
+
+defun UserMidFlt.answer(a : val) -> val {
+  return mkflt(UserMidFlt.scaled(payload(a, 0)) f+ [float](1));
+}

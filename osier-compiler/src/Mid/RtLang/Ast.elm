@@ -59,6 +59,7 @@ module Mid.RtLang.Ast exposing
     , splitArrow
     , splitLines
     , valArity
+    , wordAbiSig
     , wordBinSig
     , wordClassTy
     , wordCmpSig
@@ -784,6 +785,11 @@ the SAME judgment:
 > (register parameters, word tail); any `val` (or `float`) in the signature
 > keeps the VALUE ABI (frame slots, `:ret`/lean).
 
+A `-> float` RESULT is the one admission — `wordAbiSig` below is the rule the
+ABI table and the checker read; this stricter form is what a reader asks when a
+float result must not count.  A `float` PARAMETER is not a class at all: J11
+rejects it (Check.validateParams).
+
 MEASURED agreement with the hand-maintained `Mid.Rt.rawAbi` key list: the
 nine all-word surface defuns in runtime.mid (frameBlock, frame-enter,
 frame-leave, die, halt, cStrEq, main, copyWords, copyWordsGo) are EXACTLY
@@ -798,6 +804,26 @@ of that group.)
 allWordSig : List Type -> Type -> Bool
 allWordSig paramTys retTy =
     List.all wordClassTy paramTys && wordClassTy retTy
+
+
+{-| THE WORD-ABI RULE, with the ONE admission a `-> float` RESULT needs
+(plan D1): `allWordSig` OR a word-class parameter list with a `TFloat`
+result.  That signature is C's `double f(long)` — the parameters are `l`
+registers and the result is a single `d` register — so the defun takes the
+word ABI (register parameters, the one-word word tail) and its result CLASS is
+the caller's to read: `Lower.rawAbiRetSigClass` is the ONE function both the
+signature (`retTy`) and the call site read it from.
+
+`allWordSig` stays the stricter rule on purpose: it is what a reader asks when
+it must NOT admit a float result (the float-RESULT set is `Rt.floatRetTable`,
+and a defun in it is word-ABI here).  A `float` PARAMETER is still excluded —
+`wordClassTy` says False for it and Check's J11 rejects it outright: a `d`
+register in the prologue is a second register class in the signature/prologue
+pair, which is its own unit.
+-}
+wordAbiSig : List Type -> Type -> Bool
+wordAbiSig paramTys retTy =
+    List.all wordClassTy paramTys && (wordClassTy retTy || retTy == TFloat)
 
 
 {-| One surface defun.  `key` is the Rt key the lowered Defun carries;
