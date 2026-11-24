@@ -3,14 +3,25 @@
 // file; it is NOT passed on the CLI).  `answer` does the boxed arithmetic in
 // the RAW WORD lane (payload to unbox, `+` on words, mknum to rebox) so the
 // .mid's own behaviour is what produces the visible 14 (= 6 + 7 + 1).
-// `doubleIt : float -> val` is the CLASS-CHECK seat: an Osier call with a
-// non-Float argument is a LOUD type error (importbad.elm's refusal row).
+// `doubleIt : word -> val` is the CLASS-CHECK seat: an Osier call with a
+// non-Word argument is a LOUD type error (importbad.elm's refusal row).
+//
+// RE-SEATED by the `-> float` unit: this export declared `float -> val`, and a
+// `float` PARAMETER is now a J11 reject (a `d` register has no place in the
+// word ABI's parameter list, and in a value-ABI defun the parameter was never a
+// float at all — it arrived as an `l` pointer to the caller's Value).  So the
+// seat now checks a WORD-class crossing.  The MECHANISM the row exists for is
+// unchanged — the export block's declared class is checked against the Osier
+// call, and a mismatch is loud — but the Float class itself can no longer cross
+// the import boundary at all: a float parameter is a J11 reject and a `-> float`
+// export is an EXPORT reject, so `OFloat` in an export signature is unreachable
+// until `d` parameters are their own unit.
 module Midmath
 export Midmath.answer : val -> val -> val
-export Midmath.doubleIt : float -> val
+export Midmath.doubleIt : word -> val
 defun Midmath.answer(a: val, b: val) -> val {
   return mknum(payload(a, 0) + payload(b, 0) + 1);
 }
-defun Midmath.doubleIt(x: float) -> val {
-  return mkflt(x);
+defun Midmath.doubleIt(x: word) -> val {
+  return mknum(x);
 }

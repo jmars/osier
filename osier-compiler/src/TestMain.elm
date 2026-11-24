@@ -12314,9 +12314,13 @@ checks rt rawMidText =
         (b6Sig rt "module B6a\ndefun B6a.f(w : word) -> val {\n  return mknum(1);\n}"
             == Ok "function :val $q_B6a_x2ef(l %a0) {"
         )
-    , check "B6 ABI class (float -> the VALUE ABI): a `float` is a `d` register class, NOT a word, so it never gets the word ABI (no defun in the tree has a float parameter, so nothing moves).  VR1: the `val`-classed parameter crosses as an `l` POINTER to the boxed 40-byte Value"
-        (b6Sig rt "module B6a\ndefun B6a.f(f : float) -> word {\n  return 1;\n}"
-            == Ok "function :val $q_B6a_x2ef(l %a0) {"
+    , check "B6 ABI class (float -> NOT a WORD): a `float` is a `d` register class, not a word, so `wordClassTy` denies it and no signature with a float PARAMETER is word-ABI.  THIS UNIT re-seated this row: the checker now REFUSES such a signature outright (J11, the FLTRET rows), so the classifier never sees one and the old `function :val` shape is unreachable by construction — a float RESULT is the one admission (`Ast.wordAbiSig`), and it is still not a word"
+        (Ast.wordClassTy Ast.TFloat
+            == False
+            && Ast.wordAbiSig [ Ast.TFloat ] Ast.TWord
+            == False
+            && Ast.wordAbiSig [ Ast.TWord ] Ast.TFloat
+            && not (Ast.allWordSig [ Ast.TWord ] Ast.TFloat)
         )
     , check "B6 ABI class (a struct param -> the WORD ABI): a struct VALUE is word-class (its fields are flat words), so `defun f(s : S) -> word` takes the word ABI — MEASURED: ONE `l` register (the address of the caller's storage), which the callee copies at entry"
         (b6Sig rt "module B6a\nstruct S { a : word; }\ndefun B6a.f(s : S) -> word {\n  return s.a;\n}"
@@ -12341,8 +12345,13 @@ checks rt rawMidText =
             surface =
                 Result.withDefault [] rt.parsedSource
 
+            -- THIS UNIT: the rule here is the SAME function `abiTable` reads
+            -- (`Ast.wordAbiSig`, which admits a `TFloat` result).  runtime.mid
+            -- declares no `-> float` defun, so the derived set is unmoved — and
+            -- if one ever lands, this row fails for the RIGHT reason (the table
+            -- and the rule disagree) instead of on a stale spelling.
             derived =
-                List.filter (\d -> Ast.allWordSig (List.map .ty d.params) d.ret) surface
+                List.filter (\d -> Ast.wordAbiSig (List.map .ty d.params) d.ret) surface
                     |> List.map .key
                     |> Set.fromList
 
@@ -13607,6 +13616,7 @@ checks rt rawMidText =
         ++ gapELitRows
         ++ gapEMonoRows
         ++ midcConvergeRows rt
+        ++ midcFloatRetRows rt
 
 
 {-| The Gap-E fixture both row groups share: `g = f 3` puts an INTEGER token
@@ -15881,7 +15891,11 @@ emitUserSsa rt src =
                             -- performs, so a row emitting a user defun with an
                             -- all-word signature sees the word ABI it would ship
                             -- with.
-                            QbeLower.lower { rt | abi = Dict.union rt.abi m.abi }
+                            QbeLower.lower
+                                    { rt
+                                        | abi = Dict.union rt.abi m.abi
+                                        , floatRet = Set.union rt.floatRet m.floatRet
+                                    }
                                 True
                                 False
                                 False
@@ -15951,7 +15965,11 @@ b6SsaAt rt entryKey src =
                                     else
                                         entryKey
                             in
-                            QbeLower.lower { rt | abi = Dict.union rt.abi m.abi }
+                            QbeLower.lower
+                                    { rt
+                                        | abi = Dict.union rt.abi m.abi
+                                        , floatRet = Set.union rt.floatRet m.floatRet
+                                    }
                                 True
                                 False
                                 False
@@ -18892,6 +18910,7 @@ mkUser name keys =
     , exports = []
     , defuns = List.map (\k -> { key = k, value = Lit (LNumber 0) }) keys
     , abi = Dict.empty
+    , floatRet = Set.empty
     }
 
 
@@ -20379,6 +20398,112 @@ chkErrLine frag src =
 
         Ok () ->
             False
+
+
+{-| THIS UNIT — a `-> float` DEFUN RESULT on the word ABI.  One row per claim:
+the signature rule, the two teaching rejects, the `d` class at BOTH ends (from
+ONE function), the `if`-terminated tail, the `val`-parameter control that keeps
+`d` off a value-ABI body, the word-position binder that stays a loud J1, and
+the runtime's EMPTY set (the corpus-invariance the byte identity rests on).
+-}
+midcFloatRetRows : Rt.Runtime -> List String
+midcFloatRetRows rt =
+    [ -- ---- (a) THE RULE ----
+      check "FLTRET (a) the SIGNATURE rule: `Ast.wordAbiSig` admits a `TFloat` RESULT over all-word parameters (C's `double f(long)`) and NOTHING else — a `val` parameter or a `float` parameter still denies, and `allWordSig` (the stricter rule, kept) denies the float result"
+        (Ast.wordAbiSig [ Ast.TWord ] Ast.TFloat
+            && not (Ast.allWordSig [ Ast.TWord ] Ast.TFloat)
+            && not (Ast.wordAbiSig [ Ast.TVal ] Ast.TFloat)
+            && not (Ast.wordAbiSig [ Ast.TFloat ] Ast.TWord)
+            && Ast.wordAbiSig [ Ast.TWord, Ast.TPtr Ast.PWord ] Ast.TWord
+        )
+
+    , -- ---- (b) REJECT 1: a float PARAMETER ----
+      checkErrModuleHint "FLTRET (b) a `float` PARAMETER is a J11 BAD SIGNATURE that names the parameter and both ways out — before this unit the signature was ADMITTED and the defun died later at the AREA 5 emit site with a message about raw nodes, which named neither the parameter nor the fix"
+        "a float parameter is not a register class of the word ABI"
+        "declared `f64` extern"
+        "module Fltp\ndefun Fltp.f(k : float) -> word {\n  return 1;\n}"
+
+    , -- ---- (c) REJECT 2: an EXPORTED `-> float` defun ----
+      check "FLTRET (c) an exported `-> float` defun is a teaching reject at the EXPORT judgment (its own tag), and the hint is the `mkflt` wrapper — the import boundary has no `d` -> `Float` boxing, so the export would hand an Osier caller a `d` it reads as `:val`"
+        (case Parse.parseModule "module Flte\nexport Flte.half : word -> float\ndefun Flte.half(n : word) -> float {\n  return [float](n) f/ [float](2);\n}" of
+            Err _ ->
+                False
+
+            Ok m ->
+                case Check.checkExportsMidc m.header.exports (Dict.fromList (List.map (\d -> ( d.key, List.length d.params )) m.defuns)) of
+                    Err e ->
+                        e.tag
+                            == "EXPORT"
+                            && String.contains "no `d` -> `Float` boxing" (MidErr.oneLine e)
+                            && String.contains "mkflt" (Maybe.withDefault "" e.hint)
+
+                    Ok () ->
+                        False
+        )
+
+    , -- ---- (d) THE CLASS AT BOTH ENDS ----
+      check "FLTRET (d) the class at BOTH ends, from ONE function: a `-> float` defun emits `function d $q_..(l %a0)` and its caller emits `=d call $q_..(l ..)` — the signature (`retTy`) and the call site (`rawWordArg`'s RawCall arm) both read `rawAbiRetSigClass`, so the `d` cannot be spelled twice and drift"
+        (case b6SsaAt rt "" "module Fltd\ndefun Fltd.use(a : word) -> float {\n  return Fltd.half(a) f+ [float](1);\n}\ndefun Fltd.half(n : word) -> float {\n  return [float](n) f/ [float](2);\n}" of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "function d $q_Fltd_x2ehalf(l %a0)" ssa
+                    && String.contains "=d call $q_Fltd_x2ehalf(l " ssa
+                    && String.contains "function d $q_Fltd_x2euse(l %a0)" ssa
+        )
+
+    , -- ---- (e) THE IF-TERMINATED TAIL (the R3 tripwire) ----
+      check "FLTRET (e) the `if`-TERMINATED float defun: a final `if` whose two branches each `return <float exp>` lowers — the word tail has no phi, so each branch STORES its `d` in the defun's one float-result slot and `@ret` loads it (TWO stores, ONE load, and the defun is still `function d`)"
+        (case b6SsaAt rt "" "module Flti\ndefun Flti.pick(n : word) -> float {\n  if (n > 2) {\n    return [float](n) f/ [float](4);\n  } else {\n    return [float](n) f* [float](4);\n  }\n}" of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                let
+                    -- the FUNCTION's own text: the split drops the keyword, and
+                    -- the filter is on the whole signature so the DATA block
+                    -- (`data $gd_Flti_x2epick = .. l $q_Flti_x2epick`) cannot be
+                    -- the slice that is read
+                    fn =
+                        ssa
+                            |> String.split "\nfunction "
+                            |> List.filter (String.startsWith "d $q_Flti_x2epick(l %a0)")
+                            |> List.head
+                            |> Maybe.withDefault ""
+                in
+                List.length (String.indexes "stored %" fn)
+                    == 2
+                    && String.contains "=d loadd" fn
+        )
+
+    , -- ---- (f) THE CONTROL: a val parameter keeps the VALUE ABI ----
+      check "FLTRET (f) the CONTROL that keeps `d` off a value-ABI body: a `-> float` defun with a `val` PARAMETER is NOT in the float-result set (the table wants all-word parameters) AND its lowering still refuses at the value-position gate — so the `d` class can never be applied to a body that crosses a `:val`"
+        (case Rt.parseUserModule "module Fltv\ndefun Fltv.f(v : val) -> float {\n  return [float](payload(v, 0));\n}" of
+            Err _ ->
+                False
+
+            Ok p ->
+                not (Set.member "Fltv.f" (Rt.floatRetTable p.ast))
+                    && (case emitUserSsa rt "module Fltv\ndefun Fltv.f(v : val) -> float {\n  return [float](payload(v, 0));\n}" of
+                            Err msg ->
+                                String.contains "raw FLOAT-word node in a value position" msg
+
+                            Ok _ ->
+                                False
+                       )
+        )
+
+    , -- ---- (g) a float call in a WORD position ----
+      checkErrModuleHint "FLTRET (g) a `-> float` call in a WORD position stays a loud J1: `word w = call X.half(1);` is the checker's EXISTING binder-class rule (this unit adds none), so the float class cannot slip into a word binder"
+        "binder 'w' declares word but its initializer is float"
+        "give the initializer the declared class"
+        "module Fltw\ndefun Fltw.half(n : word) -> float {\n  return [float](n) f/ [float](2);\n}\ndefun Fltw.g(a : word) -> val {\n  word w = call Fltw.half(a);\n  return mknum(w);\n}"
+
+    , -- ---- the RUNTIME's set is empty ----
+      check "FLTRET the RUNTIME's float-result set is EMPTY: runtime.mid declares no `-> float` defun, so the word arm's emission of every runtime defun is untouched and the corpus's byte identity rests on this (a non-empty set here would mean the corpus moved)"
+        (Set.isEmpty rt.floatRet)
+    ]
 
 
 midcConvergeRows : Rt.Runtime -> List String

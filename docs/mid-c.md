@@ -183,8 +183,8 @@ on which), a struct is its declared size in words.
 
 `rawcall` symbols are the ones in the fixed `rawcallArity` table plus anything you
 `extern`-declare. The arity is checked (J3), every argument and the result are `:word`
-(`Check.elm:5215-5231`). `call` keys are checked against the defun table UNION the typed
-extern table, arity and parameter classes (J2, `Check.elm:5109-5119`).
+(`Check.elm:5262-5278`). `call` keys are checked against the defun table UNION the typed
+extern table, arity and parameter classes (J2, `Check.elm:5156-5166`).
 
 **The keyword is optional: a bare call, by name shape.** `Mod.name(args)` means
 `call Mod.name(args)` (a Mid defun that may collect) and `name(args)` means
@@ -225,7 +225,7 @@ and which are the kind that corrupts the heap.
 | 4 | boxing is **visible**: `mknum` / `payload` / `mkstr` / `mkbool` / `mkflt` / `mkvec` / `mkval` | no boxing | An allocation you can see is an allocation you can count (and root). The perf arc's wins were literally "kill one boxed call". |
 | 5 | a call's GC meaning is read off the **name shape**: dotted = a Mid defun (may collect), plain = a C symbol (cannot) | every call is opaque | Safepoint placement. `call` is a safepoint; `rawcall` is not. If you get this backwards, a live `val` is not in a frame slot at the safepoint and the collector moves it out from under you — a *silent* wrong answer, the expensive class. |
 | 6 | `withroots [a, b] { .. }` | nothing (or a conservative scan) | A `val` held only in a `word` or a raw buffer is invisible to the collector. `withroots` is a checked `HandleScope`: the listed `val`s are roots for the block's extent (J10: each id must be an in-scope `:val` binder). 11 blocks in the runtime; use it around any raw storage that survives a `call`. |
-| 7 | the `export` block, written in Osier type syntax at the module boundary | a header file | It is the *only* thing Osier can see of your module: a defun not exported is module-private, and an Osier `import` resolves only against the block. One line per exported defun. The grammar takes both the opaque class atoms (`val`, `word`, `float` — what the fixtures spell) and the Osier-style constructors and quantifiers (`Val Int`, `Word`, `Ref s`, `forall s. …`, `TestMain` row ``M2 export type: quantifiers, a `Ref s` application, and a polymorphic arrow argument all parse (the forward-compat grammar — no grammar change needed later)``); the projection to a mid-c class is `Check.elm:5175-5209`, and an unprojectable type reads as `:val`. |
+| 7 | the `export` block, written in Osier type syntax at the module boundary | a header file | It is the *only* thing Osier can see of your module: a defun not exported is module-private, and an Osier `import` resolves only against the block. One line per exported defun. The grammar takes both the opaque class atoms (`val`, `word`, `float` — what the fixtures spell) and the Osier-style constructors and quantifiers (`Val Int`, `Word`, `Ref s`, `forall s. …`, `TestMain` row ``M2 export type: quantifiers, a `Ref s` application, and a polymorphic arrow argument all parse (the forward-compat grammar — no grammar change needed later)``); the projection to a mid-c class is `Check.elm:5222-5256`, and an unprojectable type reads as `:val`. |
 | 8 | `defun` / `module` / `@flag` | `int f(..) { }` | `defun` takes a dotted key (a C identifier cannot contain `.`), and `module` names the namespace. `@flag`/`@!flag` are **checked** `#ifdef`s: two defuns with the same key and complementary guards, one active per flag set (J8), and every build arm is tested. |
 | 9 | no `++` / `--` | `i++`, `--i` | Not a design stance, just absent: write `i = i + 1;`. `--x` is a loud reject that says so. (Removing the *spelling* costs nothing; the semantics it hides — an extra load/store and a result value — are worth seeing.) |
 | 10 | **J12: no pointer arithmetic** | `p + 1`, `p[i]` scaling | Address math must happen on a `word` binder, so no context-dependent scaling exists anywhere. See §2.1 for the exact rule. |
@@ -234,7 +234,7 @@ and which are the kind that corrupts the heap.
 
 ### 2.1 The J12 pointer rule, exactly as the checker states it
 
-From `osier-compiler/src/Mid/RtLang/Check.elm:217-232` (the J-rule summary) and `:5879-5886`
+From `osier-compiler/src/Mid/RtLang/Check.elm:217-232` (the J-rule summary) and `:5926-5933`
 (the firewall's own doc comment), quoted:
 
 > **J12** — POINTER COERCIONS, the one-way matrix (round-1 §2, the design's
@@ -311,7 +311,7 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | `x f< y` on two `word`s (the mirror mistake) | `TYPE MISMATCH` / `operator 'f<' argument 1 needs float, got word` + hint ``these operands are `word` — mid-c spells word compares `<` (no overloading: the class is visible at the site)`` / `-- Bad5.f: J1` | `x < y` — the `f` prefix IS the class, so an `f` operator on words is the same confusion in reverse. |
 | `float x = mkflt(1);` | `binder 'x' declares float, but a float word cannot be bound to a name` + hint `recompute the float expression at each use, or bind it boxed with mkflt` | recompute the float expression at the use site, or `val x = mkflt(..);` |
 | a `-> val` defun returning `1`, or a `-> word` defun returning `mknil` | `J6` return-class mismatch | box it (`mknum(1)`) or unbox it (`payload(v, 0)`), or fix the declared result class |
-| a `rawAbi` (all-word-class) defun whose tail is an `if` joining two word branches | `qbe: raw-abi defun tail If joins two word-returning branches (a word-valued join is not lowered — one branch must be a self-tail recur)` (`Mid/Qbe/Lower.elm:4258`) | give one arm a `recur` self-tail, or make the defun value-ABI by having one `val` in its signature |
+| a `rawAbi` (all-word-class) defun whose tail is an `if` joining two word branches | `qbe: raw-abi defun tail If joins two word-returning branches (a word-valued join is not lowered — one branch must be a self-tail recur)` (`Mid/Qbe/Lower.elm:4376`) | give one arm a `recur` self-tail, or make the defun value-ABI by having one `val` in its signature |
 | an Osier call to a key your `.mid` did not export | `err type error at 4:5: unknown name: T8.priv` | add the `export T8.priv : val -> val` line — an unexported defun is module-private |
 | an export naming a key with no defun | `key 'T7.pub' names no defun in the module` + hint `every export must name an existing defun — fix the key, or add the defun it claims` / `-- EXPORT` | fix the key or add the defun |
 | an export whose arrow count disagrees with the defun | `key 'X.f' declares arity 2 but the defun has arity 1` | make the arrow list match the parameters |
@@ -439,7 +439,7 @@ is a one-line answer rather than a mystery:
 | you want | read |
 |---|---|
 | the grammar, as the parser states it | `osier-compiler/src/Mid/RtLang/Parse.elm:1-330` |
-| the judgments J1-J16 | `osier-compiler/src/Mid/RtLang/Check.elm:1-260` (J16, the `tailcall` terminator, is at `:3810`) |
+| the judgments J1-J16 | `osier-compiler/src/Mid/RtLang/Check.elm:1-260` (J16, the `tailcall` terminator, is at `:3857`) |
 | a real user module, smallest | `tools/qbe/fixtures/user-mid.mid` (14 lines) |
 | a struct at the C boundary | `tools/qbe/fixtures/ffim-mem.mid` |
 | the word ABI derived from a signature | `tools/qbe/fixtures/Wsum.mid` |

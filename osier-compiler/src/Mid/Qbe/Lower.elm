@@ -198,6 +198,8 @@ type alias S =
     , binderKey : String -- the BINDER-MAP key (the enclosing defun's key for closures, whose params' types live in ITS binder map)
     , qname : String
     , abi : Dict String (List Int) -- B6: the WORD-ABI class table (key -> per-param word widths); MEMBERSHIP is the ABI class
+    , floatRet : Set String -- THIS UNIT: the defuns whose DECLARED result is a raw `float` (Rt.floatRetTable) — the result is a `d` register on the word tail, so it is NOT a word and NOT an aggregate; read by `rawAbiRetSigClass` and the two float/word argument classifiers
+    , floatRetSlot : Maybe Int -- THIS UNIT: the ONE frame slot a `-> float` defun's tail writes its `d` into, and `@ret` loads back out.  The word tail has no phi, so a two-branch tail If joins its branches HERE instead (both store, both `jmp @ret`); a flat tail stores too, so the two shapes have ONE return path.  `Nothing` for every defun that does not return a float — those emit exactly as before
     , loops : List LoopFrame -- (B4) the ENCLOSING loops, innermost first: what a Break/Continue leaf resolves against
     , ptrRead : Set String -- VR1: the defuns that READ their params through the incoming `l` pointer (no entry blit); see ptrReadKeys
     , paramPtr : Dict Int Il.Arg -- VR1: binder id -> the incoming `l` pointer holding that param (ptrRead defuns only)
@@ -914,6 +916,14 @@ rawAbiRetSigClass s key =
     if rawAbiRetIsAgg key then
         closureRetClass s
 
+    else if Set.member key s.floatRet then
+        -- THIS UNIT: a `-> float` defun with word-class parameters is C's
+        -- `double f(long)` — word-ABI parameters and a `d` result.  This is
+        -- the ONE place the class is spelled: the SIGNATURE (`retTy`) and the
+        -- CALL SITE (`rawWordArg`'s RawCall arm) both read this function, so
+        -- the two cannot drift into two spellings of `d`.
+        Base D
+
     else
         rawAbiRetClass key
 
@@ -1396,6 +1406,36 @@ wordArmUnportedList exp =
                     []
 
                 RawVecAddr _ ->
+                    []
+
+                -- ================= AREA 5: FLOATS (this unit) =================
+                -- The four FLOAT-WORD nodes, admitted on the SAME ground AREA
+                -- 6's nodes are: the emit site handles the arm.  The mapping,
+                -- one line each:
+                --
+                --   RawFltBin    `rawWordArg`'s arm — two `d` operands, one
+                --                `d` result (`add d`/`sub d`/`mul d`/`div d`).
+                --   RawFltCmp    the same arm — two `d` operands, one `w` 0/1.
+                --   RawIToF      the same arm — `l` in, `d` out (`swtof`).
+                --   RawLoadFlt   the same arm, and it IS the AREA 5 site: a
+                --                `d` load off a raw address.
+                --
+                -- Consequence, stated because it is the risk this admission
+                -- takes: a float node in a WORD position now reaches the emit
+                -- site and fails at QBE's own type check instead of here.  It
+                -- is loud either way, and the alternative — a defun-keyed fork
+                -- of this walker — is a second classifier to keep in step with
+                -- `lowerTailWord`.
+                RawFltBin _ ->
+                    []
+
+                RawFltCmp _ ->
+                    []
+
+                RawIToF _ ->
+                    []
+
+                RawLoadFlt _ ->
                     []
 
                 _ ->
@@ -2341,6 +2381,8 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                     , binderKey = ""
                     , qname = ""
                     , abi = runtime.abi
+                    , floatRet = runtime.floatRet
+                    , floatRetSlot = Nothing
                     , loops = []
                     , ptrRead = ptrReadKeys defuns arityTable
                     , paramPtr = Dict.empty
@@ -3636,6 +3678,8 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                 key
             , qname = qname
             , abi = sOuter.abi
+            , floatRet = sOuter.floatRet
+            , floatRetSlot = Nothing
             , loops = sOuter.loops
             , ptrRead = sOuter.ptrRead
             , noCollect = sOuter.noCollect
@@ -3668,9 +3712,24 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                         True
             }
 
+        -- THIS UNIT: a `-> float` defun reserves ONE slot for its result.  It
+        -- is the join a word-valued tail If does not have: both branches store
+        -- their `d` there and `jmp @ret`, and `@ret` loads it.  A defun that
+        -- does not return a float reserves nothing (`Nothing`).
+        sDefun =
+            if Set.member key sOuter.floatRet then
+                let
+                    ( slotN, s1 ) =
+                        freshSlot s0
+                in
+                { s1 | floatRetSlot = Just slotN }
+
+            else
+                s0
+
         -- the (empty) @start block, closed by its fallthrough to @body
         sStart =
-            closeBlock (Jmp "body") s0
+            closeBlock (Jmp "body") sDefun
 
         -- the signature, the return type and the prologue kind all switch on
         -- `rt` — RtGeneric is the GENERIC (closure-ABI) shape, byte-identical
@@ -3873,7 +3932,23 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                     -- result and there is nothing to blit.
 
                                     _ ->
-                                        startBlock "ret" s1 |> closeBlock (Ret (Just rawWordResult))
+                                        -- THIS UNIT: a `-> float` result is a
+                                        -- `d` register, and the tail left it in
+                                        -- the defun's float-ret slot (both the
+                                        -- flat leaf and the branch join write
+                                        -- it), so `@ret` loads it back.
+                                        case s1.floatRetSlot of
+                                            Just slotN ->
+                                                let
+                                                    ( rT, s2 ) =
+                                                        freshTmp s1
+                                                in
+                                                startBlock "ret" s2
+                                                    |> emit (Load (Just rT) D LoadD (Il.Tmp (slotTmp slotN)))
+                                                    |> closeBlock (Ret (Just (Il.Tmp rT)))
+
+                                            Nothing ->
+                                                startBlock "ret" s1 |> closeBlock (Ret (Just rawWordResult))
 
                             _ ->
                                 if leaf then
@@ -4075,8 +4150,42 @@ lowerTailWord exp s =
                     Err "qbe: raw-abi defun tail is an App (a word-valued tail call is not lowered — only a self-tail `recur` on the rawAbi word params is expressible)"
 
         _ ->
-            rawWordArg exp s
+            -- THIS UNIT: a `-> float` defun's tail is a FLOAT WORD (a `d`
+            -- register), so it goes through `rawFltArg` — the classifier that
+            -- knows which raw nodes produce a float.  Keyed on S, so the two
+            -- branch walkers (`lowerIfWord`/`lowerTailWordBranches`) inherit
+            -- it: an `if`-terminated float defun joins its two branches at the
+            -- same leaf.
+            (if Set.member s.defunKey s.floatRet then
+                rawFltArg exp s
+                    |> Result.map (storeFloatRetTail s.defunKey)
+
+             else
+                rawWordArg exp s
+            )
                 |> Result.map (\( a, s1 ) -> ( jumpTo "ret" s1, a, TailRet a ))
+
+
+{-| THIS UNIT — where a `-> float` defun's tail value goes.  The word tail
+returns its value through the `@ret` block's ARGUMENT, which only works when
+ONE path reaches `@ret`; a two-branch tail If has two, and there is no phi.  So
+a float result is STORED into the defun's one `floatRetSlot` (reserved at the
+defun's start) and `@ret` loads it — one return path for the flat tail and the
+branch join alike.  `key` is the SELF key: a closure body inside a float defun
+has `""` and must not store into its enclosing defun's slot.
+-}
+storeFloatRetTail : String -> ( Il.Arg, S ) -> ( Il.Arg, S )
+storeFloatRetTail key ( a, s ) =
+    if key /= "" && Set.member key s.floatRet then
+        case s.floatRetSlot of
+            Just slotN ->
+                ( a, emit (Store StoreD a (Il.Tmp (slotTmp slotN))) s )
+
+            Nothing ->
+                ( a, s )
+
+    else
+        ( a, s )
 
 
 {-| The self-tail App check shared by `lowerTailWord`'s App arm — the same
@@ -4255,7 +4364,16 @@ lowerTailWordBranches thenLbl elseLbl block s =
                                     Ok ( s_else, w, TailRet w )
 
                                 ( TailRet _, TailRet _ ) ->
-                                    Err "qbe: raw-abi defun tail If joins two word-returning branches (a word-valued join is not lowered — one branch must be a self-tail recur)"
+                                    if Set.member s.defunKey s.floatRet then
+                                        -- THIS UNIT: a `-> float` defun's two
+                                        -- branches both STORED their `d` in
+                                        -- the defun's float-ret slot before
+                                        -- their `jmp @ret`, so the join needs
+                                        -- no phi and `@ret` loads the slot.
+                                        Ok ( s_else, Il.Con 0, TailRet (Il.Con 0) )
+
+                                    else
+                                        Err "qbe: raw-abi defun tail If joins two word-returning branches (a word-valued join is not lowered — one branch must be a self-tail recur)"
                         )
             )
 
@@ -8589,7 +8707,9 @@ rawWordArg exp s =
                                     ( t, s2 ) =
                                         freshTmp s1
                                 in
-                                ( Il.Tmp t, emit (Call (Just t) (Base L) (Il.Sym ("q_" ++ mangle call.sym)) args) s2 )
+                                ( Il.Tmp t
+                                , emit (Call (Just t) (rawAbiRetSigClass s1 call.sym) (Il.Sym ("q_" ++ mangle call.sym)) args) s2
+                                )
                             )
 
                 else
@@ -8967,6 +9087,23 @@ rawFltArg exp s =
                                     ++ call.sym
                                     ++ "' whose declared result is a WORD class — only a declared `f64` (`d`) result is a float word"
                                 )
+
+                -- THIS UNIT — THE SEVENTH CLASSIFICATION SITE: a mid-c call in
+                -- a FLOAT-WORD position.  Legal exactly when the callee is a
+                -- `-> float` defun (`s.floatRet`), which is also the only case
+                -- whose emit site annotates the result `d`; anything else is
+                -- the loud class error, naming the callee so the reader knows
+                -- which declaration to look at.
+                RawCall call ->
+                    if Set.member call.sym s.floatRet then
+                        rawWordArg exp s
+
+                    else
+                        Err
+                            ("qbe: float-word position holds a call to '"
+                                ++ call.sym
+                                ++ "', whose declared result is not a `float` — only a `-> float` defun or a declared `f64` extern is a float word"
+                            )
 
                 _ ->
                     Err ("qbe: float-word position holds a non-float raw node (" ++ rawNodeName node ++ ")")

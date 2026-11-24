@@ -290,7 +290,7 @@ compileGroup rt env corpusNodeTypes corpusRefinedVars corpusUnits corpusGlobals 
                                                                                             refinedVarsByModule =
                                                                                                 Dict.union groupTypes.refinedVars corpusRefinedVars
                                                                                         in
-                                                                                        lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule (corpusUnits ++ groupUnits) ( userSurface userModules, userAbi userModules ) entryKey
+                                                                                        lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule (corpusUnits ++ groupUnits) ( userSurface userModules, userAbi userModules, userFloatRet userModules ) entryKey
                                                                     )
                                                         )
                                             )
@@ -870,6 +870,16 @@ userAbi modules =
     List.foldl Dict.union Dict.empty (List.map .abi modules)
 
 
+{-| This unit, the same merge for the FLOAT-RESULT set: the group's user
+modules' `floatRet` keys, merged.  A key is qualified by its own module's name
+and `userCollisions` already refuses two modules claiming one key, so the union
+is collision-free for the same reason `userAbi`'s is.
+-}
+userFloatRet : List MidRt.UserModule -> Set String
+userFloatRet modules =
+    List.foldl Set.union Set.empty (List.map .floatRet modules)
+
+
 lowerAll :
     MidRt.Runtime
     -> Flags
@@ -878,10 +888,10 @@ lowerAll :
     -> GroupSchemes
     -> Dict String (List Int)
     -> List MidModule.Unit
-    -> ( Dict String Defun, Dict String (List Int) )
+    -> ( Dict String Defun, Dict String (List Int), Set String )
     -> String
     -> Result String Emitted
-lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units ( userSurf, userAbiTable ) entryKey =
+lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units ( userSurf, userAbiTable, userFloatRetTable ) entryKey =
     reserveRtName units
         |> Result.andThen (\_ -> compileAllJoin globals units nodeTypesByModule refinedVarsByModule flags.typeCtlLit)
         -- The unsafe-node audit (osier-rawnodes): runs over the ELM PROGRAM
@@ -1039,7 +1049,10 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                          else
                                                             RtLayout.valLayout
                                                         )
-                                                        { rt | abi = Dict.union rt.abi userAbiTable }
+                                                        { rt
+                                                            | abi = Dict.union rt.abi userAbiTable
+                                                            , floatRet = Set.union rt.floatRet userFloatRetTable
+                                                        }
                                                         flags.rep
                                                         flags.primDirect
                                                         flags.midCons
