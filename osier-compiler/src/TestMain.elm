@@ -3178,7 +3178,7 @@ checks rt rawMidText =
                     -- -28.95% of the seed for +24.4% int7), and its own row
                     -- below pins both sides of the table at level 2.
                     && String.contains "\t%t1 =l loadl $rt_glob\n\t%t2 =l add %t1, 88\n\t%t3 =l add %t1, 16\n\t%t4 =l add %t1, 32\n\t%t5 =l add %t1, 224\n\t%t6 =l add %t1, 240\n\t%t7 =l add %t1, 248\n" wTxt
-                    && String.contains "\t%t38 =w ceql %t1, 0\n" wTxt
+                    && String.contains "\t%t37 =w ceql %t1, 0\n" wTxt
                     && (List.length (String.split "loadl $rt_glob" wTxt) == 2)
                     -- U-R1 (perf inline-alloc): THE INLINE HEADER, pinned as the
                     -- NUMBER it is — code 14 in bits 24..27, class 1 in bits
@@ -3189,13 +3189,16 @@ checks rt rawMidText =
                     -- class or scan bit is a different constant, and the word
                     -- arm's fast path no longer calls the seat to write it.
                     -- (Re-aimed at C1: the site's temp numbers moved by the
-                    -- hoist's seven, `%t37` — the join result — did not.)
-                    && String.contains "\tstorel 234881030, %t53\n\tstorel 3, %t54\n" wTxt
+                    -- hoist's seven.  Re-aimed again at FM-1: the seat call's
+                    -- class flip removed the aggregate temp AND the load out of
+                    -- it, so everything after the call site is one temp lower
+                    -- and the join result is `%t36`.)
+                    && String.contains "\tstorel 234881030, %t52\n\tstorel 3, %t53\n" wTxt
                     -- the names store: elemAddr's `mul 8, 2` + `add` + `storel`
                     -- of the static blob, at index n = 2, off the join's body.
-                    && String.contains "\t%t61 =l mul 8, 2\n\t%t62 =l add %t37, %t61\n\tstorel $d" wTxt
+                    && String.contains "\t%t59 =l mul 8, 2\n\t%t60 =l add %t36, %t59\n\tstorel $d" wTxt
                     -- the tag, OR'd from the body (the one-word heap arm).
-                    && String.contains "\t%t63 =l or %t37, 1\n\tstorel %t63, %s0\n" wTxt
+                    && String.contains "\t%t61 =l or %t36, 1\n\tstorel %t61, %s0\n" wTxt
                     -- THE POISON WORD MUST NOT APPEAR: `storel 7` is what the
                     -- cell writer emits when it REFUSES, and it shipped once in
                     -- this unit (the site named `s.layout.tagRecord`, which on
@@ -3237,9 +3240,9 @@ checks rt rawMidText =
                     -- site the seat call, is measured and not shipped; the row
                     -- below pins both of its sides at level 2.)
                     && String.contains "\tstorel 33554436, %t23\n\tstorel 1, %t24\n" wTxt
-                    && String.contains "\tstorel 8, %s4\n\tstorel 5, %lp\n\t%t26 =:val call $q_Rt_x2eallocSym(l %s4, l %s4, l %s4, w 1)\n" wTxt
-                    && String.contains "\t%t31 =l add %t0, 0\n\tstorel $d1, %t31\n" wTxt
-                    && String.contains "\t%t32 =l or %t0, 1\n" wTxt
+                    && String.contains "\tstorel 8, %s4\n\tstorel 5, %lp\n\t%t26 =l call $q_Rt_x2eallocSym(l %s4, l %s4, l %s4, w 1)\n" wTxt
+                    && String.contains "\t%t30 =l add %t0, 0\n\tstorel $d1, %t30\n" wTxt
+                    && String.contains "\t%t31 =l or %t0, 1\n" wTxt
                     && not (String.contains "add %t0, 8" wTxt)
                     && not (String.contains "allocSym" vTxt)
 
@@ -3263,17 +3266,17 @@ checks rt rawMidText =
                 -- LEVEL 2: the string field's site is the seat call and nothing
                 -- else, and the hoist is materialized at the first INLINE site
                 -- (the record), so the defun still carries exactly one load.
-                String.contains "\tstorel 5, %lp\n\t%t0 =:val call $q_Rt_x2eallocRaw(l %s4, l %s4, l %s4, w 1)\n" capTxt
+                String.contains "\tstorel 5, %lp\n\t%t0 =l call $q_Rt_x2eallocRaw(l %s4, l %s4, l %s4, w 1)\n" capTxt
                     && (List.length (String.split "loadl $rt_glob" capTxt) == 2)
                     -- THE KEEP SIDE at level 2: the code-14 header, unchanged.
-                    && String.contains "\tstorel 234881030, %t32\n\tstorel 3, %t33\n" capTxt
+                    && String.contains "\tstorel 234881030, %t31\n\tstorel 3, %t32\n" capTxt
                     -- THE CAPPED-AWAY HEADER: code 1 (the string cell) at the
                     -- small rung exists at level 1 and is GONE at level 2.
                     && not (String.contains "storel 16777220" capTxt)
                     && String.contains "\tstorel 16777220, %t23\n\tstorel 2, %t24\n" shipTxt
                     -- THE KEEP SIDE at level 1: same constant, the shipping
                     -- site's temps.
-                    && String.contains "\tstorel 234881030, %t53\n\tstorel 3, %t54\n" shipTxt
+                    && String.contains "\tstorel 234881030, %t52\n\tstorel 3, %t53\n" shipTxt
 
             _ ->
                 False
@@ -3731,6 +3734,45 @@ checks rt rawMidText =
             _ ->
                 False
         )
+    , check "FM-1 THE WORD ARM'S VALUE CALL IS `l`-CLASSED: the callee's signature is `function l`, the ordinary call is `=l call`, its result is STORED into the destination slot (not blitted out of an aggregate temp), the tail call is `tcall l` (abi1's C4 demands the enclosing body's class, and both are `l`), and the return hands over the WORD in slot 0 rather than its address. VR3a MEASURED that an 8-byte aggregate return is REGISTER class, so the `:val` spelling bought nothing and cost qbe a memory materialization per call result — the 3-op spill copy this row's `storel` replaces. THE VAL ARM IS PINNED IN THE SAME ROW as the oracle: `function :val`, `=:val call`, a 40-byte blit, `tcall :val` — so the flip cannot creep onto it, and a half-flip (one side spelled `l`, the other `:val`) is red here and refused by qbe at assembly."
+        (case
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Call)) (WordArmProbe.defuns WordArmProbe.Call) "Ca.f"
+            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Call)) (WordArmProbe.defuns WordArmProbe.Call) "Ca.f"
+            )
+         of
+            ( Ok wordMod, Ok valMod ) ->
+                let
+                    wTxt =
+                        Print.print wordMod
+
+                    vTxt =
+                        Print.print valMod
+                in
+                -- THE CALLEE'S OWN SIGNATURE — a defun, not just a call site,
+                -- so the half-flip is unrepresentable in the text this pins.
+                String.contains "function l $q_Ca_x2eg(l %a0) {" wTxt
+                    -- THE ORDINARY CALL: `l`-classed, and its result STORED.
+                    -- (This pair is what the spill copy became: one instruction,
+                    -- visible to qbe's own optimizer.)
+                    && String.contains "\t%t1 =l call $q_Ca_x2eg(l %t0)\n\tstorel %t1, %s2\n" wTxt
+                    && String.contains "\ttcall l $q_Ca_x2eg(l %t2)\n" wTxt
+                    -- THE RETURN: the WORD in slot 0, not slot 0's address.
+                    && String.contains "\t%t3 =l loadl %s0\n\tret %t3\n" wTxt
+                    -- NO AGGREGATE SPELLING SURVIVES ON THIS ARM.
+                    && not (String.contains "=:val call" wTxt)
+                    && not (String.contains "function :val" wTxt)
+                    && not (String.contains "tcall :val" wTxt)
+                    -- THE VAL ARM, UNCHANGED (the frozen differential oracle).
+                    && String.contains "function :val $q_Ca_x2eg(" vTxt
+                    && String.contains "=:val call $q_Ca_x2eg(" vTxt
+                    && String.contains "tcall :val $q_Ca_x2eg(" vTxt
+                    && String.contains "blit %t0, %s1, 40" vTxt
+                    && String.contains "\tret %s0\n" vTxt
+                    && not (String.contains "=l call $q_Ca_x2eg" vTxt)
+
+            _ ->
+                False
+        )
     , check "VR3b2 THE `:val` PARAMETER ABI IS NOT SIZE-INVARIANT (MEASURED on the vendored qbe: a 40-byte aggregate param arrives BY VALUE ON THE STACK, an 8-byte one IN A REGISTER, and a `:val` call argument built from an `l` operand is the ADDRESS only in the 40-byte case). So `rt_callN` dereferences each pointer under the word arm and passes the LOADED word (`%va0 =l loadl %a0` … `call %fn(env %e, l %va0)`), while the val arm keeps passing the pointer itself. Same for the two-range bridge's `p<i>`"
         (case
             ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ idProbe ]) [ idProbe ] "Id.f"
@@ -3745,7 +3787,7 @@ checks rt rawMidText =
                     vTxt =
                         Print.print valMod
                 in
-                String.contains "\t%va0 =l loadl %a0\n\t%r =:val call %fn(env %e, l %va0)\n" wTxt
+                String.contains "\t%va0 =l loadl %a0\n\t%r =l call %fn(env %e, l %va0)\n" wTxt
                     && String.contains "\t%pv0 =l loadl %p0\n" wTxt
                     && String.contains "\t%r =:val call %fn(env %e, l %a0)\n" vTxt
                     && not (String.contains "%va0" vTxt)
@@ -3846,13 +3888,13 @@ checks rt rawMidText =
                     && String.contains "\t%t26 =l add %t18, 16\n\t%t27 =l add %t18, 8\n\tstorel %t26, %t18\n\tstorel 0, %t27\n" wTxt
                     -- THE SLOW ARM still returns the byte base (the seat's
                     -- `mknum(addr)` untagged): body + 2 units.
-                    && String.contains "\t%t31 =l loadl %t28\n\t%t32 =l sar %t31, 3\n" wTxt
+                    && String.contains "\t%t28 =l call $q_Rt_x2eallocRaw(l %s2, l %s2, l %s2, w 1)\n\t%t31 =l sar %t28, 3\n" wTxt
                     -- THE SEAT RETURNS THE BYTE BASE (perf word-arm-rawroot item 1):
                     -- body + 2 units, so the body is `sub 16` and every body unit
                     -- is an add off THAT.
-                    && String.contains "\t%t33 =l sub %t0, 16\n\t%t34 =l add %t33, 0\n\tstorel $d0, %t34\n" wTxt
-                    && String.contains "\t%t35 =l add %t33, 8\n\tstorel 2, %t35\n" wTxt
-                    && String.contains "\t%t36 =l or %t33, 1\n" wTxt
+                    && String.contains "\t%t32 =l sub %t0, 16\n\t%t33 =l add %t32, 0\n\tstorel $d0, %t33\n" wTxt
+                    && String.contains "\t%t34 =l add %t32, 8\n\tstorel 2, %t34\n" wTxt
+                    && String.contains "\t%t35 =l or %t32, 1\n" wTxt
                     && String.contains "\tstorel 0, %s2\n" wTxt
                     && not (String.contains "storew" wTxt)
                     && String.contains "storew 1, %s" vTxt
