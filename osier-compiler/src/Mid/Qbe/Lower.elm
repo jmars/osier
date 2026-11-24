@@ -15392,11 +15392,11 @@ coalescePending layout pending =
                             (\u ->
                                 List.map
                                     (\i ->
-                                        ( slotTmp (u.base + i)
-                                        , slotTmp (rename u.base + i)
+                                        ( slotTmp (unitBase u + i)
+                                        , slotTmp (rename (unitBase u) + i)
                                         )
                                     )
-                                    (List.range 0 (u.width - 1))
+                                    (List.range 0 (unitWidth u - 1))
                             )
                             units
                         )
@@ -15412,7 +15412,7 @@ coalescePending layout pending =
                         blocks
 
                 top =
-                    List.foldl (\u acc -> max acc (rename u.base + u.width - 1))
+                    List.foldl (\u acc -> max acc (rename (unitBase u) + unitWidth u - 1))
                         (Dict.foldl (\_ v acc -> max acc v) (max 0 (prefix - 1)) plan)
                         units
 
@@ -15498,6 +15498,37 @@ type alias SlotUnit =
     , lo : Int
     , hi : Int
     }
+
+
+-- FIELD ACCESS GOES THROUGH NAMED FUNCTIONS, not `u.base`: the SELFHOST
+-- (Osier's own type checker, which compiles this file) infers a record from the
+-- expression that built it and answers "record does not have field base" on a
+-- field read through a lambda-bound value (MEASURED: tools/qbe-bootstrap.sh
+-- --status refused the emit at exactly such a read).  An annotation on the
+-- function is what pins it.
+unitBase : SlotUnit -> Int
+unitBase u =
+    u.base
+
+
+unitWidth : SlotUnit -> Int
+unitWidth u =
+    u.width
+
+
+unitLo : SlotUnit -> Int
+unitLo u =
+    u.lo
+
+
+unitHi : SlotUnit -> Int
+unitHi u =
+    u.hi
+
+
+setUnitBase : Int -> SlotUnit -> SlotUnit
+setUnitBase b u =
+    { base = b, width = u.width, lo = u.lo, hi = u.hi }
 
 
 {-| Which slots may be renumbered, and which may not be touched at all.
@@ -15946,8 +15977,44 @@ slotIntervals valBytes nslots prefix addr blocks =
                     (succOf b)
                 )
 
+        -- The ENTRY block's live-in seed: the prologue's ABI writes.  Declared
+        -- BEFORE `sweep` because OSIER'S OWN CHECKER (which compiles this file)
+        -- resolves a `let` binding only after its definition — a forward
+        -- reference at the same level answers "unknown name" (MEASURED: it
+        -- refused the selfhost emit at exactly this line).
+        seed =
+            Set.fromList (List.range 0 (prefix - 1))
+
+        -- SWEPT IN REVERSE EMISSION ORDER, because this is a BACKWARD analysis:
+        -- a block's state comes from its successors, and the successors of a
+        -- block are LATER in emission order.  Sweeping in emission order lets a
+        -- fact travel one block per sweep — MEASURED: the compiler's own emit
+        -- (4,015 defuns, some with thousands of blocks) took 4 minutes with the
+        -- hatch off and more than 45 with it, entirely in this loop.  Reverse
+        -- order is the Gauss-Seidel direction that converges in a couple of
+        -- sweeps on reducible flow.
+        --
+        -- The ENTRY block's live-in keeps the PREFIX seed on every sweep: the
+        -- prologue writes the result, param and capture slots before the first
+        -- body instruction, so those slots hold values from index 0.
         sweep st =
-            List.foldl (\b acc -> Dict.insert b.label (transfer (outOf acc b) b) acc) st blocks
+            List.foldl
+                (\b acc ->
+                    let
+                        fromBody =
+                            transfer (outOf acc b) b
+                    in
+                    Dict.insert b.label
+                        (if b.label == firstLabel then
+                            Set.union seed fromBody
+
+                         else
+                            fromBody
+                        )
+                        acc
+                )
+                st
+                (List.reverse blocks)
 
         weight st =
             Dict.foldl (\_ v acc -> acc + Set.size v) 0 st
@@ -15966,9 +16033,6 @@ slotIntervals valBytes nslots prefix addr blocks =
 
                 else
                     settle (fuel - 1) next
-
-        seed =
-            Set.fromList (List.range 0 (prefix - 1))
 
         empty =
             Dict.fromList (List.map (\b -> ( b.label, Set.empty )) blocks)
@@ -16023,13 +16087,22 @@ colorUnits taken units =
         buckets =
             List.foldl
                 (\u d ->
-                    Dict.insert u.lo (u :: Maybe.withDefault [] (Dict.get u.lo d)) d
+                    Dict.insert (unitLo u) (u :: Maybe.withDefault [] (Dict.get (unitLo u) d)) d
                 )
                 Dict.empty
                 units
 
-        lastIdx =
-            List.foldl (\u acc -> max acc u.hi) 0 units
+        -- THE EVENT POINTS, not every instruction index: only a point where a
+        -- unit STARTS can change the allocation, so the walk is over the
+        -- distinct `lo` values (ascending, which is what `Set.toList` gives).
+        -- Walking the whole instruction range instead is O(instructions) per
+        -- defun and made the compiler's own 68 MB emit take >44 minutes
+        -- (MEASURED; the emit is 4 minutes with the hatch off).
+        points =
+            Set.toList (Set.fromList (List.map unitLo units))
+
+        lastPoint =
+            List.foldl (\u acc -> max acc (unitLo u)) 0 units
 
         occupies b w acc =
             Set.union acc (Set.fromList (List.range b (b + w - 1)))
@@ -16041,33 +16114,34 @@ colorUnits taken units =
             else
                 firstRun w (i + 1) occ
 
-        go p active plan =
-            if p > lastIdx then
-                plan
+        go ps active plan =
+            case ps of
+                [] ->
+                    plan
 
-            else
-                let
-                    active1 =
-                        List.filter (\a -> a.hi >= p) active
+                p :: rest ->
+                    let
+                        active1 =
+                            List.filter (\a -> unitHi a >= p) active
 
-                    ( active2, plan2 ) =
-                        List.foldl
-                            (\u ( act, pl ) ->
-                                let
-                                    occ =
-                                        List.foldl (\a acc -> occupies a.base a.width acc) taken act
+                        ( active2, plan2 ) =
+                            List.foldl
+                                (\u ( act, pl ) ->
+                                    let
+                                        occ =
+                                            List.foldl (\a acc -> occupies (unitBase a) (unitWidth a) acc) taken act
 
-                                    idx =
-                                        firstRun u.width 0 occ
-                                in
-                                ( { u | base = idx } :: act, Dict.insert u.base idx pl )
-                            )
-                            ( active1, plan )
-                            (List.reverse (Maybe.withDefault [] (Dict.get p buckets)))
-                in
-                go (p + 1) active2 plan2
+                                        idx =
+                                            firstRun (unitWidth u) 0 occ
+                                    in
+                                    ( setUnitBase idx u :: act, Dict.insert (unitBase u) idx pl )
+                                )
+                                ( active1, plan )
+                                (List.reverse (Maybe.withDefault [] (Dict.get p buckets)))
+                    in
+                    go rest active2 plan2
     in
-    go 0 [] Dict.empty
+    go points [] Dict.empty
 
 
 -- The uniform rewrite: EVERY slot temp in every Inst AND every Jump, so the GC
