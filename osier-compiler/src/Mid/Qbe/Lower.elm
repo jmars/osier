@@ -114,6 +114,9 @@ import Dict exposing (Dict)
 import Mid.Qbe.Il as Il exposing (Module, Func, Block, Inst(..), Jump(..), Ty(..), AbiTy(..), BinOp(..), CmpOp(..), UnaryOp(..), LoadOp(..), StoreTy(..), CallArg(..), TypeDef, DataDef, DataItem(..))
 import Mid.Qbe.Liveness as Liveness
 import Set exposing (Set)
+-- `andThen` is EXPOSED because the `let*` desugar emits it BARE; the explicit
+-- `Result.andThen` call sites below keep the qualification and still resolve.
+import Result exposing (andThen)
 import Mid.Qbe.Types as QbeTypes
 import Type.Representation as Rep
 import Char.Extra exposing (utf8ByteLength)
@@ -4169,45 +4172,42 @@ lowerIfWord block s =
                 ( cslot, s0 ) =
                     freshSlot s
             in
-            lowerVal block.cond cslot s0
-                |> Result.andThen
-                    (\s1 ->
-                        let
-                            ( tagT, s2 ) =
-                                freshTmp s1
+            let* s1 = lowerVal block.cond cslot s0 in
+            let
+                ( tagT, s2 ) =
+                    freshTmp s1
 
-                            ( isbT, s3 ) =
-                                freshTmp s2
+                ( isbT, s3 ) =
+                    freshTmp s2
 
-                            ( pldT, s4 ) =
-                                freshTmp s3
+                ( pldT, s4 ) =
+                    freshTmp s3
 
-                            ( p8T, s5 ) =
-                                freshTmp s4
+                ( p8T, s5 ) =
+                    freshTmp s4
 
-                            ( iszT, s6 ) =
-                                freshTmp s5
+                ( iszT, s6 ) =
+                    freshTmp s5
 
-                            ( jfT, s7 ) =
-                                freshTmp s6
+                ( jfT, s7 ) =
+                    freshTmp s6
 
-                            ( thenLbl, s8 ) =
-                                freshLbl "then" s7
+                ( thenLbl, s8 ) =
+                    freshLbl "then" s7
 
-                            ( elseLbl, s9 ) =
-                                freshLbl "else" s8
-                        in
-                        Ok
-                            (emit (Load (Just tagT) W LoadW (Il.Tmp (slotTmp cslot))) s9
-                                |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagBoolean))
-                                |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp cslot)) (Il.Con 8))
-                                |> emit (Load (Just pldT) W LoadW (Il.Tmp p8T))
-                                |> emit (Cmp (Just iszT) W Ceq (Il.Tmp pldT) (Il.Con 0))
-                                |> emit (Bin (Just jfT) W And (Il.Tmp isbT) (Il.Tmp iszT))
-                                |> closeBlock (Jnz (Il.Tmp jfT) elseLbl thenLbl)
-                            )
-                            |> Result.andThen (lowerTailWordBranches thenLbl elseLbl block)
-                    )
+                ( elseLbl, s9 ) =
+                    freshLbl "else" s8
+            in
+            Ok
+                (emit (Load (Just tagT) W LoadW (Il.Tmp (slotTmp cslot))) s9
+                    |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagBoolean))
+                    |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp cslot)) (Il.Con 8))
+                    |> emit (Load (Just pldT) W LoadW (Il.Tmp p8T))
+                    |> emit (Cmp (Just iszT) W Ceq (Il.Tmp pldT) (Il.Con 0))
+                    |> emit (Bin (Just jfT) W And (Il.Tmp isbT) (Il.Tmp iszT))
+                    |> closeBlock (Jnz (Il.Tmp jfT) elseLbl thenLbl)
+                )
+                |> Result.andThen (lowerTailWordBranches thenLbl elseLbl block)
 
 
 {-| The WORD-cond tail If: `jnz` on the raw 0/1 word (then on nonzero, else
@@ -4290,8 +4290,8 @@ lowerVal exp dest s =
             lowerPrimApp app dest s
 
         Let block ->
-            lowerLetBinders block.binders s
-                |> Result.andThen (\s1 -> lowerVal block.body dest s1)
+            let* s1 = lowerLetBinders block.binders s in
+            lowerVal block.body dest s1
 
         If block ->
             lowerIf block dest False s
@@ -4329,8 +4329,8 @@ lowerVal exp dest s =
                 ( symSlot, s1 ) =
                     freshSlot s
             in
-            lowerLit (LSymbol varName) symSlot s1
-                |> Result.andThen (\s2 -> rtPrimSlots "value" [ symSlot ] dest s2)
+            let* s2 = lowerLit (LSymbol varName) symSlot s1 in
+            rtPrimSlots "value" [ symSlot ] dest s2
 
         ShortAnd block ->
             lowerShortAnd block dest s
@@ -8486,86 +8486,83 @@ rawWordArg exp s =
             -- `movl %eax, %r32d`; `=l call` emits a bare `movq %rax`; a
             -- `=d call` leaves the value in `%xmm0` (the strfromd/fmod
             -- probes).
-            zipWidths seat.sym seat.argWidths seat.args
+            let* ws = zipWidths seat.sym seat.argWidths seat.args in
+            List.foldl
+                (\ew acc ->
+                    Result.andThen
+                        (\( args, st ) ->
+                            rawFfiArg ew st
+                                |> Result.map (\( a, st2 ) -> ( args ++ [ ArgVal (ffiArgClass ew.width) a ], st2 ))
+                        )
+                        acc
+                )
+                (Ok ( [], s ))
+                ws
+                |> Result.map
+                    (\( args, st ) ->
+                        ( withEllipsis seat.varargs seat.fixedArgs args, st )
+                    )
                 |> Result.andThen
-                    (\ws ->
-                        List.foldl
-                            (\ew acc ->
-                                Result.andThen
-                                    (\( args, st ) ->
-                                        rawFfiArg ew st
-                                            |> Result.map (\( a, st2 ) -> ( args ++ [ ArgVal (ffiArgClass ew.width) a ], st2 ))
+                    (\( args, s1 ) ->
+                        let
+                            ( t, s2 ) =
+                                freshTmp s1
+
+                            -- the EXTENSION temp needs its own
+                            -- allocation: the counter must survive
+                            -- into s3, or the next freshTmp hands
+                            -- out the same name again (MEASURED:
+                            -- `%t1 =w csltl %t1, 0`, an
+                            -- unassemblable clash).
+                            ( e, s3 ) =
+                                freshTmp s2
+                        in
+                        case seat.result of
+                            FW32S ->
+                                Ok
+                                    ( Il.Tmp e
+                                    , emit (Call (Just t) (Base W) (Il.Sym seat.sym) args) s3
+                                        |> emit (Unary (Just e) L Extsw (Il.Tmp t))
                                     )
-                                    acc
-                            )
-                            (Ok ( [], s ))
-                            ws
-                            |> Result.map
-                                (\( args, st ) ->
-                                    ( withEllipsis seat.varargs seat.fixedArgs args, st )
-                                )
-                            |> Result.andThen
-                                (\( args, s1 ) ->
-                                    let
-                                        ( t, s2 ) =
-                                            freshTmp s1
 
-                                        -- the EXTENSION temp needs its own
-                                        -- allocation: the counter must survive
-                                        -- into s3, or the next freshTmp hands
-                                        -- out the same name again (MEASURED:
-                                        -- `%t1 =w csltl %t1, 0`, an
-                                        -- unassemblable clash).
-                                        ( e, s3 ) =
-                                            freshTmp s2
-                                    in
-                                    case seat.result of
-                                        FW32S ->
-                                            Ok
-                                                ( Il.Tmp e
-                                                , emit (Call (Just t) (Base W) (Il.Sym seat.sym) args) s3
-                                                    |> emit (Unary (Just e) L Extsw (Il.Tmp t))
-                                                )
+                            FW32U ->
+                                Ok
+                                    ( Il.Tmp e
+                                    , emit (Call (Just t) (Base W) (Il.Sym seat.sym) args) s3
+                                        |> emit (Unary (Just e) L Extuw (Il.Tmp t))
+                                    )
 
-                                        FW32U ->
-                                            Ok
-                                                ( Il.Tmp e
-                                                , emit (Call (Just t) (Base W) (Il.Sym seat.sym) args) s3
-                                                    |> emit (Unary (Just e) L Extuw (Il.Tmp t))
-                                                )
+                            FW64 ->
+                                Ok
+                                    ( Il.Tmp t
+                                    , emit (Call (Just t) (Base L) (Il.Sym seat.sym) args) s2
+                                    )
 
-                                        FW64 ->
-                                            Ok
-                                                ( Il.Tmp t
-                                                , emit (Call (Just t) (Base L) (Il.Sym seat.sym) args) s2
-                                                )
+                            FVoid ->
+                                -- the declared result is DEAD — the
+                                -- same `l` temp `rawcall free(..)`
+                                -- emits today, so a `-> void`
+                                -- declaration moves no existing
+                                -- shape (R-09 states the read
+                                -- hazard).
+                                Ok
+                                    ( Il.Tmp t
+                                    , emit (Call (Just t) (Base L) (Il.Sym seat.sym) args) s2
+                                    )
 
-                                        FVoid ->
-                                            -- the declared result is DEAD — the
-                                            -- same `l` temp `rawcall free(..)`
-                                            -- emits today, so a `-> void`
-                                            -- declaration moves no existing
-                                            -- shape (R-09 states the read
-                                            -- hazard).
-                                            Ok
-                                                ( Il.Tmp t
-                                                , emit (Call (Just t) (Base L) (Il.Sym seat.sym) args) s2
-                                                )
-
-                                        FF64 ->
-                                            -- (cffi U3) the `d` class: the
-                                            -- value arrives in %xmm0, so the
-                                            -- call's own result type is `d`
-                                            -- and the temp is a FLOAT word —
-                                            -- isFloatWordExp says so, and the
-                                            -- checker only ever lets it into a
-                                            -- float slot (R-16).  No extension:
-                                            -- there is nothing to extend.
-                                            Ok
-                                                ( Il.Tmp t
-                                                , emit (Call (Just t) (Base D) (Il.Sym seat.sym) args) s2
-                                                )
-                                )
+                            FF64 ->
+                                -- (cffi U3) the `d` class: the
+                                -- value arrives in %xmm0, so the
+                                -- call's own result type is `d`
+                                -- and the temp is a FLOAT word —
+                                -- isFloatWordExp says so, and the
+                                -- checker only ever lets it into a
+                                -- float slot (R-16).  No extension:
+                                -- there is nothing to extend.
+                                Ok
+                                    ( Il.Tmp t
+                                    , emit (Call (Just t) (Base D) (Il.Sym seat.sym) args) s2
+                                    )
                     )
 
         Unsafe (RawCall call) ->
@@ -8861,68 +8858,65 @@ rawWordArg exp s =
                             ( vslot, s2 ) =
                                 freshSlot s1
                         in
-                        lowerVal sb.str vslot s2
-                            |> Result.andThen
-                                (\s3 ->
-                                    -- THE DATA POINTER IS A DIFFERENT SHAPE PER
-                                    -- ARM (VR3b3 FIX, S1).  val: payload word 0
-                                    -- of a 40-byte record, at slot+8.  word:
-                                    -- body unit 0 of the heap object the value
-                                    -- names, through the SAME reader as
-                                    -- `payload(s, 0)` - the val-arm `slot+8`
-                                    -- shape read the NEXT SLOT on the word arm,
-                                    -- where a slot is 8 bytes.
-                                    if wordArm s3 then
-                                        let
-                                            ( aT, s4 ) =
-                                                wordPayloadWord (Il.Tmp (slotTmp vslot)) 0 s3
-                                        in
-                                        Ok
-                                            (let
-                                                ( bT, s5 ) =
-                                                    freshTmp s4
+                        let* s3 = lowerVal sb.str vslot s2 in
+                        -- THE DATA POINTER IS A DIFFERENT SHAPE PER
+                        -- ARM (VR3b3 FIX, S1).  val: payload word 0
+                        -- of a 40-byte record, at slot+8.  word:
+                        -- body unit 0 of the heap object the value
+                        -- names, through the SAME reader as
+                        -- `payload(s, 0)` - the val-arm `slot+8`
+                        -- shape read the NEXT SLOT on the word arm,
+                        -- where a slot is 8 bytes.
+                        if wordArm s3 then
+                            let
+                                ( aT, s4 ) =
+                                    wordPayloadWord (Il.Tmp (slotTmp vslot)) 0 s3
+                            in
+                            Ok
+                                (let
+                                    ( bT, s5 ) =
+                                        freshTmp s4
 
-                                                ( wT, s6 ) =
-                                                    freshTmp s5
+                                    ( wT, s6 ) =
+                                        freshTmp s5
 
-                                                ( rT, s7 ) =
-                                                    freshTmp s6
-                                             in
-                                             ( Il.Tmp rT
-                                             , s7
-                                                |> emit (Bin (Just bT) L Add aT idxT)
-                                                |> emit (Load (Just wT) W LoadUb (Il.Tmp bT))
-                                                |> emit (Unary (Just rT) L Extuw (Il.Tmp wT))
-                                             )
-                                            )
+                                    ( rT, s7 ) =
+                                        freshTmp s6
+                                 in
+                                 ( Il.Tmp rT
+                                 , s7
+                                    |> emit (Bin (Just bT) L Add aT idxT)
+                                    |> emit (Load (Just wT) W LoadUb (Il.Tmp bT))
+                                    |> emit (Unary (Just rT) L Extuw (Il.Tmp wT))
+                                 )
+                                )
 
-                                    else
-                                        Ok
-                                            (let
-                                                ( pT, s4 ) =
-                                                    freshTmp s3
+                        else
+                            Ok
+                                (let
+                                    ( pT, s4 ) =
+                                        freshTmp s3
 
-                                                ( aT, s5 ) =
-                                                    freshTmp s4
+                                    ( aT, s5 ) =
+                                        freshTmp s4
 
-                                                ( bT, s6 ) =
-                                                    freshTmp s5
+                                    ( bT, s6 ) =
+                                        freshTmp s5
 
-                                                ( wT, s7 ) =
-                                                    freshTmp s6
+                                    ( wT, s7 ) =
+                                        freshTmp s6
 
-                                                ( rT, s8 ) =
-                                                    freshTmp s7
-                                             in
-                                             ( Il.Tmp rT
-                                             , s8
-                                                |> emit (Bin (Just pT) L Add (Il.Tmp (slotTmp vslot)) (Il.Con 8))
-                                                |> emit (Load (Just aT) L LoadL (Il.Tmp pT))
-                                                |> emit (Bin (Just bT) L Add (Il.Tmp aT) idxT)
-                                                |> emit (Load (Just wT) W LoadUb (Il.Tmp bT))
-                                                |> emit (Unary (Just rT) L Extuw (Il.Tmp wT))
-                                             )
-                                            )
+                                    ( rT, s8 ) =
+                                        freshTmp s7
+                                 in
+                                 ( Il.Tmp rT
+                                 , s8
+                                    |> emit (Bin (Just pT) L Add (Il.Tmp (slotTmp vslot)) (Il.Con 8))
+                                    |> emit (Load (Just aT) L LoadL (Il.Tmp pT))
+                                    |> emit (Bin (Just bT) L Add (Il.Tmp aT) idxT)
+                                    |> emit (Load (Just wT) W LoadUb (Il.Tmp bT))
+                                    |> emit (Unary (Just rT) L Extuw (Il.Tmp wT))
+                                 )
                                 )
                     )
 
@@ -9499,8 +9493,8 @@ lowerLitWord lit dest s =
                 ( x, s2 ) =
                     freshTmp s1
             in
-            Ok (emit (Load (Just x) D LoadD (Il.Sym fname)) s2)
-                |> Result.andThen (\s3 -> storeWordFloatCell [ Il.Tmp x ] dest s3)
+            let* s3 = Ok (emit (Load (Just x) D LoadD (Il.Sym fname)) s2) in
+            storeWordFloatCell [ Il.Tmp x ] dest s3
 
         LSymbol str ->
             -- A word-arm SYMBOL is a HEAP BLOCK (perf word-arm-records R1): code
@@ -10492,15 +10486,12 @@ lowerApp exp dest isTail s =
                     directCall ref.key [] dest True s
 
                 else
-                    directCall ref.key [] dest False s
-                        |> Result.andThen
-                            (\s1 ->
-                                if List.isEmpty args then
-                                    Ok s1
+                    let* s1 = directCall ref.key [] dest False s in
+                    if List.isEmpty args then
+                        Ok s1
 
-                                else
-                                    rtApply (slotTmp dest) args dest isTail s1
-                            )
+                    else
+                        rtApply (slotTmp dest) args dest isTail s1
 
             else
                 case Dict.get ref.key s.arities of
@@ -10522,8 +10513,8 @@ lowerApp exp dest isTail s =
                             -- global closure, then the generic apply path
                             -- (rt_apply builds/saturates partials exactly
                             -- like the VM's apply).
-                            lowerGRefValue { key = ref.key, force = False } dest s
-                                |> Result.andThen (\s1 -> rtApply (slotTmp dest) args dest isTail s1)
+                            let* s1 = lowerGRefValue { key = ref.key, force = False } dest s in
+                            rtApply (slotTmp dest) args dest isTail s1
 
         _ ->
             -- first-class head (Var, call result, closure): value into a
@@ -10532,8 +10523,8 @@ lowerApp exp dest isTail s =
                 ( hslot, s1 ) =
                     freshSlot s
             in
-            lowerVal head hslot s1
-                |> Result.andThen (\s2 -> rtApply (slotTmp hslot) args dest isTail s2)
+            let* s2 = lowerVal head hslot s1 in
+            rtApply (slotTmp hslot) args dest isTail s2
 
 
 lowerSelfTail : List Exp -> S -> Result String S
@@ -11593,66 +11584,63 @@ lowerIf block dest isTail s =
                 ( cslot, s0 ) =
                     freshSlot s
             in
-            lowerVal block.cond cslot s0
-                |> Result.andThen
-                    (\s1 ->
-                        let
-                            ( tagT, s2 ) =
-                                freshTmp s1
+            let* s1 = lowerVal block.cond cslot s0 in
+            let
+                ( tagT, s2 ) =
+                    freshTmp s1
 
-                            ( isbT, s3 ) =
-                                freshTmp s2
+                ( isbT, s3 ) =
+                    freshTmp s2
 
-                            ( pldT, s4 ) =
-                                freshTmp s3
+                ( pldT, s4 ) =
+                    freshTmp s3
 
-                            ( p8T, s5 ) =
-                                freshTmp s4
+                ( p8T, s5 ) =
+                    freshTmp s4
 
-                            ( iszT, s6 ) =
-                                freshTmp s5
+                ( iszT, s6 ) =
+                    freshTmp s5
 
-                            ( jfT, s7 ) =
-                                freshTmp s6
+                ( jfT, s7 ) =
+                    freshTmp s6
 
-                            ( thenLbl, s8 ) =
-                                freshLbl "then" s7
+                ( thenLbl, s8 ) =
+                    freshLbl "then" s7
 
-                            ( elseLbl, s9 ) =
-                                freshLbl "else" s8
+                ( elseLbl, s9 ) =
+                    freshLbl "else" s8
 
-                            ( joinLbl, s10 ) =
-                                if isTail then
-                                    ( "ret", s9 )
+                ( joinLbl, s10 ) =
+                    if isTail then
+                        ( "ret", s9 )
 
-                                else
-                                    freshLbl "join" s9
-                        in
-                        Ok
-                            (if wordArm s then
-                                -- WORD ARM (area 2): a boolean is an IMMEDIATE —
-                                -- `true` is `...011`, `false` is `...100` — so the
-                                -- test is the tag compare alone.  There is no
-                                -- payload word to read (the val arm's second
-                                -- compare and its AND are the whole difference),
-                                -- and a non-boolean condition takes the ELSE
-                                -- branch, exactly as the val arm's
-                                -- `isBool && payload == 0` does.
-                                readTag tagT (Il.Tmp (slotTmp cslot)) s10
-                                    |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagTrue))
-                                    |> closeBlock (Jnz (Il.Tmp isbT) thenLbl elseLbl)
+                    else
+                        freshLbl "join" s9
+            in
+            Ok
+                (if wordArm s then
+                    -- WORD ARM (area 2): a boolean is an IMMEDIATE —
+                    -- `true` is `...011`, `false` is `...100` — so the
+                    -- test is the tag compare alone.  There is no
+                    -- payload word to read (the val arm's second
+                    -- compare and its AND are the whole difference),
+                    -- and a non-boolean condition takes the ELSE
+                    -- branch, exactly as the val arm's
+                    -- `isBool && payload == 0` does.
+                    readTag tagT (Il.Tmp (slotTmp cslot)) s10
+                        |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagTrue))
+                        |> closeBlock (Jnz (Il.Tmp isbT) thenLbl elseLbl)
 
-                             else
-                                emit (Load (Just tagT) W LoadW (Il.Tmp (slotTmp cslot))) s10
-                                    |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagBoolean))
-                                    |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp cslot)) (Il.Con 8))
-                                    |> emit (Load (Just pldT) W LoadW (Il.Tmp p8T))
-                                    |> emit (Cmp (Just iszT) W Ceq (Il.Tmp pldT) (Il.Con 0))
-                                    |> emit (Bin (Just jfT) W And (Il.Tmp isbT) (Il.Tmp iszT))
-                                    |> closeBlock (Jnz (Il.Tmp jfT) elseLbl thenLbl)
-                            )
-                            |> Result.andThen (lowerIfBranches thenLbl elseLbl joinLbl block dest isTail)
-                    )
+                 else
+                    emit (Load (Just tagT) W LoadW (Il.Tmp (slotTmp cslot))) s10
+                        |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagBoolean))
+                        |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp cslot)) (Il.Con 8))
+                        |> emit (Load (Just pldT) W LoadW (Il.Tmp p8T))
+                        |> emit (Cmp (Just iszT) W Ceq (Il.Tmp pldT) (Il.Con 0))
+                        |> emit (Bin (Just jfT) W And (Il.Tmp isbT) (Il.Tmp iszT))
+                        |> closeBlock (Jnz (Il.Tmp jfT) elseLbl thenLbl)
+                )
+                |> Result.andThen (lowerIfBranches thenLbl elseLbl joinLbl block dest isTail)
 
 
 {-| The WORD-cond value/tail If: `jnz` on the raw 0/1 word (then on nonzero,
@@ -11842,25 +11830,22 @@ lowerShortAnd block dest s =
         ( cslot, s0 ) =
             freshSlot s
     in
-    lowerVal block.left cslot s0
-        |> Result.andThen
-            (\s1 ->
-                let
-                    ( falseLbl, s2 ) =
-                        freshLbl "andf" s1
+    let* s1 = lowerVal block.left cslot s0 in
+    let
+        ( falseLbl, s2 ) =
+            freshLbl "andf" s1
 
-                    ( trueLbl, s3 ) =
-                        freshLbl "andt" s2
+        ( trueLbl, s3 ) =
+            freshLbl "andt" s2
 
-                    ( endLbl, s4 ) =
-                        freshLbl "ande" s3
-                in
-                Ok (jmpfFalse cslot falseLbl trueLbl s4)
-                    |> Result.andThen (lowerVal block.right dest)
-                    |> Result.map (\st -> startBlock falseLbl (jumpTo endLbl st))
-                    |> Result.andThen (lowerLit (LBoolean False) dest)
-                    |> Result.map (\st -> startBlock endLbl (jumpTo endLbl st))
-            )
+        ( endLbl, s4 ) =
+            freshLbl "ande" s3
+    in
+    Ok (jmpfFalse cslot falseLbl trueLbl s4)
+        |> Result.andThen (lowerVal block.right dest)
+        |> Result.map (\st -> startBlock falseLbl (jumpTo endLbl st))
+        |> Result.andThen (lowerLit (LBoolean False) dest)
+        |> Result.map (\st -> startBlock endLbl (jumpTo endLbl st))
 
 
 lowerShortOr : { left : Exp, right : Exp, falseLabel : String, endLabel : String } -> Int -> S -> Result String S
@@ -11869,25 +11854,22 @@ lowerShortOr block dest s =
         ( cslot, s0 ) =
             freshSlot s
     in
-    lowerVal block.left cslot s0
-        |> Result.andThen
-            (\s1 ->
-                let
-                    ( falseLbl, s2 ) =
-                        freshLbl "orf" s1
+    let* s1 = lowerVal block.left cslot s0 in
+    let
+        ( falseLbl, s2 ) =
+            freshLbl "orf" s1
 
-                    ( trueLbl, s3 ) =
-                        freshLbl "ort" s2
+        ( trueLbl, s3 ) =
+            freshLbl "ort" s2
 
-                    ( endLbl, s4 ) =
-                        freshLbl "ore" s3
-                in
-                Ok (jmpfFalse cslot falseLbl trueLbl s4)
-                    |> Result.andThen (lowerLit (LBoolean True) dest)
-                    |> Result.map (\st -> startBlock falseLbl (jumpTo endLbl st))
-                    |> Result.andThen (lowerVal block.right dest)
-                    |> Result.map (\st -> startBlock endLbl (jumpTo endLbl st))
-            )
+        ( endLbl, s4 ) =
+            freshLbl "ore" s3
+    in
+    Ok (jmpfFalse cslot falseLbl trueLbl s4)
+        |> Result.andThen (lowerLit (LBoolean True) dest)
+        |> Result.map (\st -> startBlock falseLbl (jumpTo endLbl st))
+        |> Result.andThen (lowerVal block.right dest)
+        |> Result.map (\st -> startBlock endLbl (jumpTo endLbl st))
 
 
 lowerNotEqual : { left : Exp, right : Exp, falseLabel : String, endLabel : String } -> Int -> S -> Result String S
@@ -11898,25 +11880,22 @@ lowerNotEqual block dest s =
     in
     -- `=` here is primEq via lowerNumEq (inline i64 compare for number/number,
     -- rt_prim "=" for every other tag pair), exactly Mid.ToZinc's NotEqual.
-    lowerNumEq "cmp_ne" [ block.left, block.right ] eqSlot s0
-        |> Result.andThen
-            (\s1 ->
-                let
-                    ( falseLbl, s2 ) =
-                        freshLbl "nef" s1
+    let* s1 = lowerNumEq "cmp_ne" [ block.left, block.right ] eqSlot s0 in
+    let
+        ( falseLbl, s2 ) =
+            freshLbl "nef" s1
 
-                    ( trueLbl, s3 ) =
-                        freshLbl "net" s2
+        ( trueLbl, s3 ) =
+            freshLbl "net" s2
 
-                    ( endLbl, s4 ) =
-                        freshLbl "nee" s3
-                in
-                Ok (jmpfFalse eqSlot falseLbl trueLbl s4)
-                    |> Result.andThen (lowerLit (LBoolean False) dest)
-                    |> Result.map (\st -> startBlock falseLbl (jumpTo endLbl st))
-                    |> Result.andThen (lowerLit (LBoolean True) dest)
-                    |> Result.map (\st -> startBlock endLbl (jumpTo endLbl st))
-            )
+        ( endLbl, s4 ) =
+            freshLbl "nee" s3
+    in
+    Ok (jmpfFalse eqSlot falseLbl trueLbl s4)
+        |> Result.andThen (lowerLit (LBoolean False) dest)
+        |> Result.map (\st -> startBlock falseLbl (jumpTo endLbl st))
+        |> Result.andThen (lowerLit (LBoolean True) dest)
+        |> Result.map (\st -> startBlock endLbl (jumpTo endLbl st))
 
 
 
@@ -11960,12 +11939,9 @@ lowerCase branch dest isTail s =
         ( scrutSlot, s1 ) =
             freshSlot s
     in
-    lowerVal branch.scrutinee scrutSlot s1
-        |> Result.andThen
-            (\s2 ->
-                lowerAlts branch.alts scrutSlot scrutType dest isTail
-                    { s2 | binderSlots = Dict.insert branch.scrutId.id scrutSlot s2.binderSlots }
-            )
+    let* s2 = lowerVal branch.scrutinee scrutSlot s1 in
+    lowerAlts branch.alts scrutSlot scrutType dest isTail
+        { s2 | binderSlots = Dict.insert branch.scrutId.id scrutSlot s2.binderSlots }
 
 
 lowerAlts : List Alt -> Int -> Maybe Rep.Type -> Int -> Bool -> S -> Result String S
@@ -11977,12 +11953,9 @@ lowerAlts alts scrutSlot scrutType dest isTail s =
         ( endLbl, sEnd ) =
             freshLbl "cend" sE
     in
-    lowerAltsLoop alts errLbl endLbl scrutSlot scrutType dest isTail sEnd
-        |> Result.andThen
-            (\sA ->
-                lowerNonExhaustive "non-exhaustive case" (startBlock errLbl sA)
-                    |> Result.map (startBlock endLbl)
-            )
+    let* sA = lowerAltsLoop alts errLbl endLbl scrutSlot scrutType dest isTail sEnd in
+    lowerNonExhaustive "non-exhaustive case" (startBlock errLbl sA)
+        |> Result.map (startBlock endLbl)
 
 
 -- Emit alts in order: each alt's tests jump to the NEXT alt's entry on
@@ -12043,27 +12016,21 @@ lowerLetDestruct destruct s =
         ( scrutSlot, s1 ) =
             freshSlot s
     in
-    lowerVal destruct.value scrutSlot s1
-        |> Result.andThen
-            (\s2 ->
-                let
-                    ( errLbl, s3 ) =
-                        freshLbl "lerr" s2
+    let* s2 = lowerVal destruct.value scrutSlot s1 in
+    let
+        ( errLbl, s3 ) =
+            freshLbl "lerr" s2
 
-                    ( okLbl, s4 ) =
-                        freshLbl "lok" s3
+        ( okLbl, s4 ) =
+            freshLbl "lok" s3
 
-                    s5 =
-                        { s4 | binderSlots = Dict.insert destruct.scrutId.id scrutSlot s4.binderSlots }
-                in
-                lowerMatchTests destruct.matches scrutSlot scrutType errLbl s5
-                    |> Result.andThen
-                        (\s6 ->
-                            lowerNonExhaustive "non-exhaustive let pattern" (jumpTo okLbl s6 |> startBlock errLbl)
-                                |> Result.map (startBlock okLbl)
-                        )
-                    |> Result.andThen (lowerBinds destruct.binds scrutSlot)
-            )
+        s5 =
+            { s4 | binderSlots = Dict.insert destruct.scrutId.id scrutSlot s4.binderSlots }
+    in
+    let* s6 = lowerMatchTests destruct.matches scrutSlot scrutType errLbl s5 in
+    lowerNonExhaustive "non-exhaustive let pattern" (jumpTo okLbl s6 |> startBlock errLbl)
+        |> Result.map (startBlock okLbl)
+        |> Result.andThen (lowerBinds destruct.binds scrutSlot)
 
 
 -- Run each test in order; a failing test jumps to failLbl.  Falls through iff
@@ -12209,22 +12176,19 @@ lowerEqMatch steps scrutSlot lit failLbl s =
         ( l, s2 ) =
             freshSlot sRead
     in
-    lowerLit lit l s2
-        |> Result.andThen
-            (\s3 ->
+    let* s3 = lowerLit lit l s2 in
+    let
+        ( r, s4 ) =
+            freshSlot s3
+    in
+    rtPrimSlots "=" [ l, p ] r s4
+        |> Result.map
+            (\s5 ->
                 let
-                    ( r, s4 ) =
-                        freshSlot s3
+                    ( passLbl, s6 ) =
+                        freshLbl "cpass" s5
                 in
-                rtPrimSlots "=" [ l, p ] r s4
-                    |> Result.map
-                        (\s5 ->
-                            let
-                                ( passLbl, s6 ) =
-                                    freshLbl "cpass" s5
-                            in
-                            jmpfFalse r failLbl passLbl s6
-                        )
+                jmpfFalse r failLbl passLbl s6
             )
 
 
@@ -12340,16 +12304,13 @@ lowerPath path scrutSlot dest s =
                     ( l, s4 ) =
                         freshSlot s3
                 in
-                lowerLit (LSymbol field) l s4
-                    |> Result.andThen
-                        (\s5 ->
-                            let
-                                ( r, s6 ) =
-                                    freshSlot s5
-                            in
-                            rtPrimSlots "assoc" [ l, p ] r s6
-                                |> Result.andThen (\s7 -> rtPrimSlots "snd" [ r ] dest s7)
-                        )
+                let* s5 = lowerLit (LSymbol field) l s4 in
+                let
+                    ( r, s6 ) =
+                        freshSlot s5
+                in
+                let* s7 = rtPrimSlots "assoc" [ l, p ] r s6 in
+                rtPrimSlots "snd" [ r ] dest s7
 
 
 -- Apply `steps` from srcSlot, writing the reached value into dstSlot.  Pure:
@@ -12669,62 +12630,59 @@ lowerCon con dest s =
         ( tagSlot, s1 ) =
             freshSlot s
     in
-    lowerLit (LSymbol con.tag) tagSlot s1
+    let* s2 = lowerLit (LSymbol con.tag) tagSlot s1 in
+    lowerArgsToSlots con.args s2
         |> Result.andThen
-            (\s2 ->
-                lowerArgsToSlots con.args s2
-                    |> Result.andThen
-                        (\( slots, s3 ) ->
-                            let
-                                n =
-                                    List.length slots
+            (\( slots, s3 ) ->
+                let
+                    n =
+                        List.length slots
 
-                                -- rt_con / Rt.con read `args` as a CONTIGUOUS
-                                -- [*]Value array, so stage the (rooted, but not
-                                -- necessarily adjacent) arg slots into one
-                                -- contiguous frame block immediately before the
-                                -- call — pure copies, no safepoint between.
-                                ( _, cbase, s4 ) =
-                                    stageSlots slots s3
+                    -- rt_con / Rt.con read `args` as a CONTIGUOUS
+                    -- [*]Value array, so stage the (rooted, but not
+                    -- necessarily adjacent) arg slots into one
+                    -- contiguous frame block immediately before the
+                    -- call — pure copies, no safepoint between.
+                    ( _, cbase, s4 ) =
+                        stageSlots slots s3
 
-                                ( rp, s5 ) =
-                                    freshTmp s4
-                            in
-                            -- The Mid route: Con through the Mid defun
-                            -- Rt.con (tag, argsPtr, n) — the allocation is
-                            -- Rt.allocVector (the Mid collector), so the ADT
-                            -- vector lands in the MID heap (no cross-heap
-                            -- edge).  argsPtr and n are boxed as number
-                            -- Values in fresh slots (the lean ABI passes
-                            -- POINTERS to Value slots, plus a count word).
-                            let
-                                ( argsPtrSlot, sA ) =
-                                    freshSlot s5
+                    ( rp, s5 ) =
+                        freshTmp s4
+                in
+                -- The Mid route: Con through the Mid defun
+                -- Rt.con (tag, argsPtr, n) — the allocation is
+                -- Rt.allocVector (the Mid collector), so the ADT
+                -- vector lands in the MID heap (no cross-heap
+                -- edge).  argsPtr and n are boxed as number
+                -- Values in fresh slots (the lean ABI passes
+                -- POINTERS to Value slots, plus a count word).
+                let
+                    ( argsPtrSlot, sA ) =
+                        freshSlot s5
 
-                                ( nSlot, sB ) =
-                                    freshSlot sA
+                    ( nSlot, sB ) =
+                        freshSlot sA
 
-                                sC =
-                                    storeValueCell s.layout.tagNumber [ Il.Tmp (slotTmp cbase) ] argsPtrSlot sB
+                    sC =
+                        storeValueCell s.layout.tagNumber [ Il.Tmp (slotTmp cbase) ] argsPtrSlot sB
 
-                                sD =
-                                    storeValueCell s.layout.tagNumber [ Il.Con n ] nSlot sC
-                            in
-                            Ok
-                                (emit
-                                    (Call (Just rp)
-                                        (closureRetClass s)
-                                        (Il.Sym ("q_" ++ mangle "Rt.con"))
-                                        [ ArgVal (Base L) (Il.Tmp (slotTmp tagSlot))
-                                        , ArgVal (Base L) (Il.Tmp (slotTmp argsPtrSlot))
-                                        , ArgVal (Base L) (Il.Tmp (slotTmp nSlot))
-                                        , ArgVal (Base W) (Il.Con 3)
-                                        ]
-                                    )
-                                    sD
-                                    |> storeCallResult s rp dest
-                                )
+                    sD =
+                        storeValueCell s.layout.tagNumber [ Il.Con n ] nSlot sC
+                in
+                Ok
+                    (emit
+                        (Call (Just rp)
+                            (closureRetClass s)
+                            (Il.Sym ("q_" ++ mangle "Rt.con"))
+                            [ ArgVal (Base L) (Il.Tmp (slotTmp tagSlot))
+                            , ArgVal (Base L) (Il.Tmp (slotTmp argsPtrSlot))
+                            , ArgVal (Base L) (Il.Tmp (slotTmp nSlot))
+                            , ArgVal (Base W) (Il.Con 3)
+                            ]
                         )
+                        sD
+                        |> storeCallResult s rp dest
+                    )
             )
 
 
@@ -13491,207 +13449,198 @@ lowerRecordUpdateClosed baseB baseNames resultNames updPairs dest s =
         ( baseSlot, s1 ) =
             freshSlot s
     in
-    lowerVal baseV baseSlot s1
-        |> Result.andThen
-            (\s2 ->
-                let
-                    ( recLbl, s3 ) =
-                        freshLbl "updrec" s2
+    let* s2 = lowerVal baseV baseSlot s1 in
+    let
+        ( recLbl, s3 ) =
+            freshLbl "updrec" s2
 
-                    ( notRecLbl, s4 ) =
-                        freshLbl "updchain" s3
+        ( notRecLbl, s4 ) =
+            freshLbl "updchain" s3
 
-                    ( joinLbl, s5 ) =
-                        freshLbl "updjoin" s4
-                in
-                recordTagBranch baseSlot recLbl notRecLbl RtLayout.tagRecord s5
-                    |> Result.andThen
-                        (\s6 ->
-                            let
-                                -- tag-14 arm: allocate, copy/store, wrap.  The
-                                -- update values were pre-lowered into rooted
-                                -- slots, so the data array allocates AFTER them
-                                -- (same load-bearing order as lowerRecordLitPos).
-                                --
-                                -- THE SEAT IS THE ARM'S (perf word-arm-records
-                                -- R4): the word arm builds the SAME one-block
-                                -- record a literal build does, so it allocates
-                                -- `Rt.allocRecord(n)` — whose `+ 1` IS the names
-                                -- word, in the seat and in its name — and NOT
-                                -- `Rt.allocVector(n)`, which is a word short and
-                                -- would put the names store past the block.
-                                ( ndArg, s7 ) =
-                                    midGcAllocSeat
-                                        (if wordArm s6 then
-                                            "Rt.allocRecord"
+        ( joinLbl, s5 ) =
+            freshLbl "updjoin" s4
+    in
+    let* s6 = recordTagBranch baseSlot recLbl notRecLbl RtLayout.tagRecord s5 in
+    let
+        -- tag-14 arm: allocate, copy/store, wrap.  The
+        -- update values were pre-lowered into rooted
+        -- slots, so the data array allocates AFTER them
+        -- (same load-bearing order as lowerRecordLitPos).
+        --
+        -- THE SEAT IS THE ARM'S (perf word-arm-records
+        -- R4): the word arm builds the SAME one-block
+        -- record a literal build does, so it allocates
+        -- `Rt.allocRecord(n)` — whose `+ 1` IS the names
+        -- word, in the seat and in its name — and NOT
+        -- `Rt.allocVector(n)`, which is a word short and
+        -- would put the names store past the block.
+        ( ndArg, s7 ) =
+            midGcAllocSeat
+                (if wordArm s6 then
+                    "Rt.allocRecord"
 
-                                         else
-                                            "Rt.allocVector"
-                                        )
-                                        (Il.Con n)
-                                        (startBlock recLbl s6)
+                 else
+                    "Rt.allocVector"
+                )
+                (Il.Con n)
+                (startBlock recLbl s6)
 
-                                -- The plain store seat (see lowerRecordLitPos).
-                                storeSym =
-                                    Il.Sym ("q_" ++ mangle "Rt.vecStorePlain")
+        -- The plain store seat (see lowerRecordLitPos).
+        storeSym =
+            Il.Sym ("q_" ++ mangle "Rt.vecStorePlain")
 
-                                storeOne : Int -> String -> S -> Result String S
-                                storeOne rank name st =
-                                    case slotFor name of
-                                        Just uslot ->
-                                            Ok
-                                                (emit
-                                                    (Call Nothing (Base W) storeSym
-                                                        [ ArgVal (Base L) ndArg
-                                                        , ArgVal (Base W) (Il.Con rank)
-                                                        , ArgVal (Base L) (Il.Tmp (slotTmp uslot))
-                                                        ]
-                                                    )
-                                                    st
-                                                )
-
-                                        Nothing ->
-                                            -- copy base's value for this field:
-                                            -- read base.data[baseRankOf name]
-                                            -- (the base's data array is in the
-                                            -- BASE's canonical order, which
-                                            -- differs from the RESULT's when
-                                            -- `<-` inserted a field).
-                                            case baseRankOf name of
-                                                Nothing ->
-                                                    Err ("qbe: record update field " ++ name ++ " is absent from a closed base row (corrupt Mid tree)")
-
-                                                Just brank ->
-                                                    if wordArm st then
-                                                        -- THE WORD ARM HAS NO
-                                                        -- PAYLOAD INDIRECTION
-                                                        -- AND NO 40-BYTE STRIDE
-                                                        -- (perf word-arm-records
-                                                        -- R4).  The value word
-                                                        -- IS the body, so the
-                                                        -- field is
-                                                        -- `elemAddr body brank`:
-                                                        -- the layout's own
-                                                        -- stride through the
-                                                        -- SHARED accessors, no
-                                                        -- hand-spelled `+ 8`
-                                                        -- (which is the next
-                                                        -- FRAME SLOT here) and
-                                                        -- no `* valSizeBytes`.
-                                                        let
-                                                            ( dataArg, st1 ) =
-                                                                fieldBase 0 baseSlot st
-
-                                                            ( elemT, st2 ) =
-                                                                elemAddr dataArg (Il.Con brank) st1
-                                                        in
-                                                        Ok
-                                                            (emit
-                                                                (Call Nothing (Base W) storeSym
-                                                                    [ ArgVal (Base L) ndArg
-                                                                    , ArgVal (Base W) (Il.Con rank)
-                                                                    , ArgVal (Base L) (Il.Tmp elemT)
-                                                                    ]
-                                                                )
-                                                                st2
-                                                            )
-
-                                                    else
-                                                        let
-                                                            ( dataT, st1 ) =
-                                                                freshTmp st
-
-                                                            ( p8T, st2 ) =
-                                                                freshTmp st1
-
-                                                            ( elemT, st3 ) =
-                                                                freshTmp st2
-                                                        in
-                                                        Ok
-                                                            (st3
-                                                                |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp baseSlot)) (Il.Con 8))
-                                                                |> emit (Load (Just dataT) L LoadL (Il.Tmp p8T))
-                                                                |> emit (Bin (Just elemT) L Add (Il.Tmp dataT) (Il.Con (s.layout.valSizeBytes * brank)))
-                                                                |> emit
-                                                                    (Call Nothing (Base W) storeSym
-                                                                        [ ArgVal (Base L) ndArg
-                                                                        , ArgVal (Base W) (Il.Con rank)
-                                                                        , ArgVal (Base L) (Il.Tmp elemT)
-                                                                        ]
-                                                                    )
-                                                            )
-
-                                wrap : S -> Result String S
-                                wrap st =
-                                    -- The result's names array is content-keyed
-                                    -- on the RESULT field set (base ++
-                                    -- `<-`-inserted fields), NOT the base's — an
-                                    -- insertion extends the row.
-                                    rawWordArg (Unsafe (RawDataAddr resultNames)) st
-                                        |> Result.andThen
-                                            (\( namesArg, st1 ) ->
-                                                if wordArm st1 then
-                                                    -- THE ONE-BLOCK BUILD (perf
-                                                    -- word-arm-records R4): the
-                                                    -- names blob's address is a
-                                                    -- RAW body word at index `n`
-                                                    -- (a pointer the collector
-                                                    -- skips, not a Value), and
-                                                    -- the slot holds the TAGGED
-                                                    -- BODY through the cell
-                                                    -- writer's one-word arm —
-                                                    -- the same two statements
-                                                    -- lowerRecordLitPos makes.
-                                                    let
-                                                        ( aT, st2 ) =
-                                                            elemAddr ndArg (Il.Con n) st1
-                                                    in
-                                                    storeWordCell RtLayout.tagRecord [ ndArg ] dest (emit (Store StoreL namesArg (Il.Tmp aT)) st2)
-                                                        |> Result.map (jumpTo joinLbl)
-
-                                                else
-                                                    Ok
-                                                        (storeValueCell s.layout.tagRecord [ ndArg, Il.Con n, namesArg ] dest st1
-                                                            |> jumpTo joinLbl
-                                                        )
-                                            )
-                            in
-                            List.foldl
-                                (\( rank, name ) acc -> Result.andThen (storeOne rank name) acc)
-                                (Ok s7)
-                                (List.indexedMap (\rank name -> ( rank, name )) resultNames)
-                                |> Result.andThen wrap
-                                |> Result.andThen
-                                    (\sRec ->
-                                        -- not-rec arm: tag 4 -> chain prepend;
-                                        -- else -> recUpd walk.
-                                        let
-                                            ( chainLbl, s8 ) =
-                                                freshLbl "updassoc" sRec
-
-                                            ( walkLbl, s9 ) =
-                                                freshLbl "updwalk" s8
-
-                                            chain =
-                                                buildRecordUpdate { base = baseV, updates = List.map (\( f, b ) -> ( f, Var b.id )) updPairs }
-
-                                            walk =
-                                                applyUpdates baseV (List.map (\( f, b ) -> ( f, Var b.id )) updPairs)
-                                        in
-                                        recordTagBranch baseSlot chainLbl walkLbl RtLayout.tagCons (startBlock notRecLbl s9)
-                                            |> Result.andThen
-                                                (\s10 ->
-                                                    lowerVal chain dest (startBlock chainLbl s10)
-                                                        |> Result.map (jumpTo joinLbl)
-                                                        |> Result.andThen
-                                                            (\s11 ->
-                                                                lowerVal walk dest (startBlock walkLbl s11)
-                                                                    |> Result.map (\s12 -> startBlock joinLbl (jumpTo joinLbl s12))
-                                                            )
-                                                )
-                                    )
+        storeOne : Int -> String -> S -> Result String S
+        storeOne rank name st =
+            case slotFor name of
+                Just uslot ->
+                    Ok
+                        (emit
+                            (Call Nothing (Base W) storeSym
+                                [ ArgVal (Base L) ndArg
+                                , ArgVal (Base W) (Il.Con rank)
+                                , ArgVal (Base L) (Il.Tmp (slotTmp uslot))
+                                ]
+                            )
+                            st
                         )
-            )
+
+                Nothing ->
+                    -- copy base's value for this field:
+                    -- read base.data[baseRankOf name]
+                    -- (the base's data array is in the
+                    -- BASE's canonical order, which
+                    -- differs from the RESULT's when
+                    -- `<-` inserted a field).
+                    case baseRankOf name of
+                        Nothing ->
+                            Err ("qbe: record update field " ++ name ++ " is absent from a closed base row (corrupt Mid tree)")
+
+                        Just brank ->
+                            if wordArm st then
+                                -- THE WORD ARM HAS NO
+                                -- PAYLOAD INDIRECTION
+                                -- AND NO 40-BYTE STRIDE
+                                -- (perf word-arm-records
+                                -- R4).  The value word
+                                -- IS the body, so the
+                                -- field is
+                                -- `elemAddr body brank`:
+                                -- the layout's own
+                                -- stride through the
+                                -- SHARED accessors, no
+                                -- hand-spelled `+ 8`
+                                -- (which is the next
+                                -- FRAME SLOT here) and
+                                -- no `* valSizeBytes`.
+                                let
+                                    ( dataArg, st1 ) =
+                                        fieldBase 0 baseSlot st
+
+                                    ( elemT, st2 ) =
+                                        elemAddr dataArg (Il.Con brank) st1
+                                in
+                                Ok
+                                    (emit
+                                        (Call Nothing (Base W) storeSym
+                                            [ ArgVal (Base L) ndArg
+                                            , ArgVal (Base W) (Il.Con rank)
+                                            , ArgVal (Base L) (Il.Tmp elemT)
+                                            ]
+                                        )
+                                        st2
+                                    )
+
+                            else
+                                let
+                                    ( dataT, st1 ) =
+                                        freshTmp st
+
+                                    ( p8T, st2 ) =
+                                        freshTmp st1
+
+                                    ( elemT, st3 ) =
+                                        freshTmp st2
+                                in
+                                Ok
+                                    (st3
+                                        |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp baseSlot)) (Il.Con 8))
+                                        |> emit (Load (Just dataT) L LoadL (Il.Tmp p8T))
+                                        |> emit (Bin (Just elemT) L Add (Il.Tmp dataT) (Il.Con (s.layout.valSizeBytes * brank)))
+                                        |> emit
+                                            (Call Nothing (Base W) storeSym
+                                                [ ArgVal (Base L) ndArg
+                                                , ArgVal (Base W) (Il.Con rank)
+                                                , ArgVal (Base L) (Il.Tmp elemT)
+                                                ]
+                                            )
+                                    )
+
+        wrap : S -> Result String S
+        wrap st =
+            -- The result's names array is content-keyed
+            -- on the RESULT field set (base ++
+            -- `<-`-inserted fields), NOT the base's — an
+            -- insertion extends the row.
+            rawWordArg (Unsafe (RawDataAddr resultNames)) st
+                |> Result.andThen
+                    (\( namesArg, st1 ) ->
+                        if wordArm st1 then
+                            -- THE ONE-BLOCK BUILD (perf
+                            -- word-arm-records R4): the
+                            -- names blob's address is a
+                            -- RAW body word at index `n`
+                            -- (a pointer the collector
+                            -- skips, not a Value), and
+                            -- the slot holds the TAGGED
+                            -- BODY through the cell
+                            -- writer's one-word arm —
+                            -- the same two statements
+                            -- lowerRecordLitPos makes.
+                            let
+                                ( aT, st2 ) =
+                                    elemAddr ndArg (Il.Con n) st1
+                            in
+                            storeWordCell RtLayout.tagRecord [ ndArg ] dest (emit (Store StoreL namesArg (Il.Tmp aT)) st2)
+                                |> Result.map (jumpTo joinLbl)
+
+                        else
+                            Ok
+                                (storeValueCell s.layout.tagRecord [ ndArg, Il.Con n, namesArg ] dest st1
+                                    |> jumpTo joinLbl
+                                )
+                    )
+    in
+    let*
+        sRec =
+            List.foldl
+                (\( rank, name ) acc -> Result.andThen (storeOne rank name) acc)
+                (Ok s7)
+                (List.indexedMap (\rank name -> ( rank, name )) resultNames)
+                |> Result.andThen wrap
+    in
+    -- not-rec arm: tag 4 -> chain prepend;
+    -- else -> recUpd walk.
+    let
+        ( chainLbl, s8 ) =
+            freshLbl "updassoc" sRec
+
+        ( walkLbl, s9 ) =
+            freshLbl "updwalk" s8
+
+        chain =
+            buildRecordUpdate { base = baseV, updates = List.map (\( f, b ) -> ( f, Var b.id )) updPairs }
+
+        walk =
+            applyUpdates baseV (List.map (\( f, b ) -> ( f, Var b.id )) updPairs)
+    in
+    let* s10 = recordTagBranch baseSlot chainLbl walkLbl RtLayout.tagCons (startBlock notRecLbl s9) in
+    let*
+        s11 =
+            lowerVal chain dest (startBlock chainLbl s10)
+                |> Result.map (jumpTo joinLbl)
+    in
+    lowerVal walk dest (startBlock walkLbl s11)
+        |> Result.map (\s12 -> startBlock joinLbl (jumpTo joinLbl s12))
 
 
 lowerRecordUpdate : { base : Exp, updates : List ( String, Exp ) } -> Int -> S -> Result String S
@@ -13713,27 +13662,24 @@ lowerRecordUpdate update dest s =
                     ( baseB, s1 ) =
                         freshBinder s0
                 in
-                lowerVal update.base baseSlot s1
+                let* s2 = lowerVal update.base baseSlot s1 in
+                lowerArgsToSlots (List.map Tuple.second update.updates) s2
                     |> Result.andThen
-                        (\s2 ->
-                            lowerArgsToSlots (List.map Tuple.second update.updates) s2
-                                |> Result.andThen
-                                    (\( updSlots, s3 ) ->
-                                        let
-                                            ( updBs, s4 ) =
-                                                freshBinders (List.length updSlots) s3
+                        (\( updSlots, s3 ) ->
+                            let
+                                ( updBs, s4 ) =
+                                    freshBinders (List.length updSlots) s3
 
-                                            updPairs =
-                                                List.map2 (\( f, _ ) b -> ( f, b )) update.updates updBs
+                                updPairs =
+                                    List.map2 (\( f, _ ) b -> ( f, b )) update.updates updBs
 
-                                            s5 =
-                                                List.foldl
-                                                    (\( b, slot ) st -> { st | binderSlots = Dict.insert b.id slot st.binderSlots })
-                                                    { s4 | binderSlots = Dict.insert baseB.id baseSlot s4.binderSlots }
-                                                    (List.map2 (\b slot -> ( b, slot )) updBs updSlots)
-                                        in
-                                        lowerRecordUpdateClosed baseB baseNames resultNames updPairs dest s5
-                                    )
+                                s5 =
+                                    List.foldl
+                                        (\( b, slot ) st -> { st | binderSlots = Dict.insert b.id slot st.binderSlots })
+                                        { s4 | binderSlots = Dict.insert baseB.id baseSlot s4.binderSlots }
+                                        (List.map2 (\b slot -> ( b, slot )) updBs updSlots)
+                            in
+                            lowerRecordUpdateClosed baseB baseNames resultNames updPairs dest s5
                         )
 
             Nothing ->
@@ -13923,9 +13869,9 @@ lowerArgs2 args s =
             freshSlot s1
     in
     -- PrimApp args are in POP order: args[0] is the VM's first pop = lhs.
-    lowerVal (first args) a1 s2
-        |> Result.andThen (\s3 -> lowerVal (second args) a2 s3)
-        |> Result.map (\s3 -> ( a1, a2, s3 ))
+    let* s3 = lowerVal (first args) a1 s2 in
+    lowerVal (second args) a2 s3
+        |> Result.map (\s4 -> ( a1, a2, s4 ))
 
 
 first : List Exp -> Exp
@@ -14923,107 +14869,101 @@ manglePrim prim =
 
 lowerClosure : Lambda -> Int -> S -> Result String S
 lowerClosure lambda dest s =
-    freeVars lambda
-        |> Result.andThen
-            (\caps ->
-                let
-                    captures =
-                        Set.toList caps
+    let* caps = freeVars lambda in
+    let
+        captures =
+            Set.toList caps
 
-                    k =
-                        List.length captures
+        k =
+            List.length captures
 
-                    ( cbase, s1 ) =
-                        freshSlots k s
+        ( cbase, s1 ) =
+            freshSlots k s
 
-                    qname =
-                        "clo" ++ String.fromInt s.cloN ++ "_" ++ mangle s.defunKey
+        qname =
+            "clo" ++ String.fromInt s.cloN ++ "_" ++ mangle s.defunKey
 
-                    ( descName, s2 ) =
-                        freshData ("desc:" ++ qname)
-                            (\n ->
-                                { name = n
-                                , align = Just 8
-                                , items =
-                                    [ DRef qname
-                                    , DWord (List.length lambda.params)
-                                    , DWord k
-                                    , DZero (RtLayout.descTotalBytes - RtLayout.descCacheOffset)
+        ( descName, s2 ) =
+            freshData ("desc:" ++ qname)
+                (\n ->
+                    { name = n
+                    , align = Just 8
+                    , items =
+                        [ DRef qname
+                        , DWord (List.length lambda.params)
+                        , DWord k
+                        , DZero (RtLayout.descTotalBytes - RtLayout.descCacheOffset)
+                        ]
+                    , export_ = False
+                    }
+                )
+                s1
+    in
+    if List.length lambda.params > s.layout.maxArity then
+        Err ("qbe: closure has arity > " ++ String.fromInt s.layout.maxArity ++ " (rt_callN table limit)")
+
+    else
+        lowerFunBody False s1.defunKey qname lambda captures RtGeneric s2
+            |> Result.andThen
+                (\( pending, sInner ) ->
+                    -- blit each capture's CURRENT slot into its
+                    -- staging slot (contiguous, so the staging
+                    -- base is one pointer)
+                    let* s3 = captureBlits captures cbase s2 in
+                    let
+                        ( rp, s4 ) =
+                            freshTmp s3
+                    in
+                    Ok
+                        -- The Mid route: the closure goes through the Mid
+                        -- defun Rt.closure (desc, capBase, K) — the env array
+                        -- is Rt.allocVector (the Mid collector), so the
+                        -- closure's captures land in the MID heap (no
+                        -- cross-heap edge).  desc/capBase/K are boxed as number
+                        -- Values in fresh slots (the lean ABI passes POINTERS to
+                        -- Value slots + a count word).
+                        (let
+                            ( descSlot, sA ) =
+                                freshSlot s4
+
+                            ( capBaseSlot, sB ) =
+                                freshSlot sA
+
+                            ( kSlot, sC ) =
+                                freshSlot sB
+
+                            sD =
+                                storeValueCell s.layout.tagNumber [ Il.Sym descName ] descSlot sC
+
+                            sE =
+                                storeValueCell s.layout.tagNumber
+                                    [ if k == 0 then
+                                        Il.Con 0
+
+                                      else
+                                        Il.Tmp (slotTmp cbase)
                                     ]
-                                , export_ = False
-                                }
+                                    capBaseSlot
+                                    sD
+
+                            sF =
+                                storeValueCell s.layout.tagNumber [ Il.Con k ] kSlot sE
+                        in
+                        emit
+                            (Call (Just rp)
+                                (closureRetClass s)
+                                (Il.Sym ("q_" ++ mangle "Rt.closure"))
+                                [ ArgVal (Base L) (Il.Tmp (slotTmp descSlot))
+                                , ArgVal (Base L) (Il.Tmp (slotTmp capBaseSlot))
+                                , ArgVal (Base L) (Il.Tmp (slotTmp kSlot))
+                                , ArgVal (Base W) (Il.Con 3)
+                                ]
                             )
-                            s1
-                in
-                if List.length lambda.params > s.layout.maxArity then
-                    Err ("qbe: closure has arity > " ++ String.fromInt s.layout.maxArity ++ " (rt_callN table limit)")
-
-                else
-                    lowerFunBody False s1.defunKey qname lambda captures RtGeneric s2
-                        |> Result.andThen
-                            (\( pending, sInner ) ->
-                                -- blit each capture's CURRENT slot into its
-                                -- staging slot (contiguous, so the staging
-                                -- base is one pointer)
-                                captureBlits captures cbase s2
-                                    |> Result.andThen
-                                        (\s3 ->
-                                            let
-                                                ( rp, s4 ) =
-                                                    freshTmp s3
-                                            in
-                                            Ok
-                                                -- The Mid route: the closure goes through the Mid
-                                                -- defun Rt.closure (desc, capBase, K) — the env array
-                                                -- is Rt.allocVector (the Mid collector), so the
-                                                -- closure's captures land in the MID heap (no
-                                                -- cross-heap edge).  desc/capBase/K are boxed as number
-                                                -- Values in fresh slots (the lean ABI passes POINTERS to
-                                                -- Value slots + a count word).
-                                                (let
-                                                    ( descSlot, sA ) =
-                                                        freshSlot s4
-
-                                                    ( capBaseSlot, sB ) =
-                                                        freshSlot sA
-
-                                                    ( kSlot, sC ) =
-                                                        freshSlot sB
-
-                                                    sD =
-                                                        storeValueCell s.layout.tagNumber [ Il.Sym descName ] descSlot sC
-
-                                                    sE =
-                                                        storeValueCell s.layout.tagNumber
-                                                            [ if k == 0 then
-                                                                Il.Con 0
-
-                                                              else
-                                                                Il.Tmp (slotTmp cbase)
-                                                            ]
-                                                            capBaseSlot
-                                                            sD
-
-                                                    sF =
-                                                        storeValueCell s.layout.tagNumber [ Il.Con k ] kSlot sE
-                                                in
-                                                emit
-                                                    (Call (Just rp)
-                                                        (closureRetClass s)
-                                                        (Il.Sym ("q_" ++ mangle "Rt.closure"))
-                                                        [ ArgVal (Base L) (Il.Tmp (slotTmp descSlot))
-                                                        , ArgVal (Base L) (Il.Tmp (slotTmp capBaseSlot))
-                                                        , ArgVal (Base L) (Il.Tmp (slotTmp kSlot))
-                                                        , ArgVal (Base W) (Il.Con 3)
-                                                        ]
-                                                    )
-                                                    sF
-                                                    |> storeCallResult s rp dest
-                                                    |> mergeClosureResult pending sInner
-                                                )
-                                        )
-                            )
-            )
+                            sF
+                            |> storeCallResult s rp dest
+                            |> mergeClosureResult pending sInner
+                        )
+                )
 
 
 captureBlits : List Int -> Int -> S -> Result String S
