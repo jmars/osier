@@ -6,6 +6,9 @@ out/
 osier-compiler/elm-stuff/
 osier-compiler/compiler.js
 osier-compiler/test-compiler.js
+# the expansion seam's build dir (tools/elm-make-expanded.sh): expand.js + the
+# expanded copy of src/ that elm make actually compiles
+osier-compiler/.expand/
 # elm 0.19.2 REWRITES the registry cache on every `elm make` (MEASURED: bytes differ
 # after a no-op build), so a tracked copy dirtied every landing. The offline ELM_HOME
 # needs only the installed packages (MEASURED: `elm make` succeeds without this file),

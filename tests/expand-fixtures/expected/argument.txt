@@ -1,0 +1,36 @@
+module Argument exposing (main)
+
+import Maybe exposing (andThen, map2)
+import Staging
+
+-- THE CORRECTNESS-CRITICAL ROW: a construct that was an UNPARENTHESIZED
+-- argument in its original context. The grammar admits it (`f let* x = e in b`
+-- parses as `f` applied to the whole construct), and the replacement is an
+-- APPLICATION, so without the parentheses the application re-associates and the
+-- program is silently WRONG: `f andThen (\x -> x) (Just 1)` applies `f` to
+-- three arguments instead of one.
+--
+-- The same argument-position rule covers an operator operand (`1 + let* …`),
+-- a negation operand and a record-access target — all MEASURED to parse
+-- unparenthesized in the source.
+
+
+main : Maybe Int
+main =
+    let
+        secondArgument =
+            f (andThen (\x -> x) (Just 1))
+
+        thirdArgument =
+            f 0 (andThen (\x -> x) (Just 1))
+
+        operatorOperand =
+            1 + (andThen (\x -> x) (Just 1))
+
+        operatorInBody =
+            andThen (\x -> x + 1) (Just 1)
+
+        quoteAsArgument =
+            f (Staging.quote [ Staging.text " a ", Staging.splice x, Staging.text " b " ])
+    in
+    secondArgument

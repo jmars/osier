@@ -1,0 +1,71 @@
+module Letstar exposing (main)
+
+import Maybe exposing (andThen, map2)
+
+-- THE OPERAND MATRIX for `let*`: the desugared form is
+-- `andThen (\p -> body) <operand>`, so the operand is a FUNCTION ARGUMENT and
+-- every non-atom operand shape must come back parenthesized. The body is a
+-- lambda body and must NOT be (it extends to the closing parenthesis).
+
+
+main : Maybe Int
+main =
+    let
+        atomName =
+            andThen (\n -> n) value
+
+        literal =
+            andThen (\n -> n) 1
+
+        application =
+            andThen (\n -> n) (f 1 2)
+
+        operatorApplication =
+            andThen (\n -> n) (1 + 2)
+
+        ifBlock =
+            andThen (\n -> n) (if True then Just 1 else Nothing)
+
+        caseBlock =
+            andThen (\n -> n) (case value of
+                                   Just v ->
+                                       v
+
+                                   Nothing ->
+                                       0)
+
+        lambda =
+            andThen (\n -> n) ((\x -> x) 1)
+
+        negation =
+            andThen (\n -> n) (-1)
+
+        recordLiteral =
+            andThen (\n -> n) { field = 1 }
+
+        recordAccess =
+            andThen (\n -> n) record.field
+
+        listLiteral =
+            andThen (\n -> n) [ 1, 2 ]
+
+        tupleLiteral =
+            andThen (\n -> n) ( 1, 2 )
+
+        alreadyParenthesized =
+            andThen (\n -> n) (f 1)
+
+        multilineOperand =
+            andThen (\n -> n) (f
+                                   1
+                                   2)
+
+        multilineBody =
+            andThen (\n -> case n of
+                               Just v ->
+                                   v
+
+                               Nothing ->
+                                   0) value
+    in
+    atomName
