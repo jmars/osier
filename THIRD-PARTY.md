@@ -38,7 +38,7 @@ BRIDGES table.
      (now retired; kept as the record of the derivation): every
      `encode`/`decoder` and codec-only helper is deleted, because the
      parse -> typecheck -> lower path never serializes the AST.
-  2. **Four additive parser patch hunks** (recorded in the headers of the
+  2. **Five additive parser patch hunks** (recorded in the headers of the
      touched files; the former `.elm-cache` copy carried the full
      `FXUI-PATCHES.md`):
      - hunk 1 — `Elm/Syntax/Expression.elm`: new `InsertionValue (Node Expression)`
@@ -67,6 +67,29 @@ BRIDGES table.
        spelled by nesting `let*`.  Proven by `tests/elm-fixtures/letstar.elm`,
        `letstar_res.elm` and the four refusals `letstar_{nobind,mixed,ambig,
        three}.elm` (see `MATRIX.md`).
+     - hunk 5 — `Elm/Parser/Expression.elm`: the **staging surface**
+       `.< e >.` (quote) and `.~e.` (splice) (Osier's own; the concrete syntax is
+       `lean/Emit.lean`'s printer choice).  Also a pure PRE-TYPECHECK desugar, so
+       no `Expression` constructor is added and neither `Type/Infer.elm` nor
+       `Mid/FromAst.elm` changes:
+
+           .< a .~x. b >.  ==>  Staging.quote [ Staging.text "a ", Staging.splice x, Staging.text " b" ]
+
+       v1 is the TEXT route (`lean/Emit.lean`'s discipline is H2/H3, later): the
+       quoted region is RAW SOURCE — newlines and indentation included, so a
+       template can lay out a module at column 1 — and `.~e.` is the only
+       structure the scan recognises.  `Staging.*` are ordinary QUALIFIED
+       references (`import Staging`; the lib is
+       `osier-compiler/core-libs/Staging.elm`, not yet in the fixed corpus list).
+       One seed change comes with it: a `.` that cannot begin a record FIELD is
+       now an uncommitted refusal in the two places a dot was always followed by
+       a name, which is what lets a splice's closing `.` belong to the splice
+       (before it, `1 .` was a hard parse error one column past the dot).
+       Proven by `tests/elm-fixtures/stagegen.elm` (a generator printing a whole
+       module), `stageemit.elm` (that module, kept byte-identical to the printed
+       text by the gate's `stagesame` row), `stagewords.elm` (text dots, two
+       splices, the empty template) and the three refusals `stage{noq,open,sp}.elm`
+       (see `MATRIX.md`).
   3. `osier-compiler/src/Parser.elm` is **not** upstream code — it is original to
      this project (a minimal stub of elm/parser's `Problem`/`DeadEnd` surface).
 - **Note:** this package was previously consumed as a dependency and vendored

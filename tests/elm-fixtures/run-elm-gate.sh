@@ -398,6 +398,49 @@ letrow() {
   add_check natrun "$name" "$fn" "$exp" "$*" "" "$FIX/$name.elm" "" letrow "$FIX/$name.elm"
 }
 
+# stagerow <name> <fn> <expected> [args...]
+#
+# THE STAGING-SURFACE ROWS (`.< e >.` quote / `.~e.` splice, handoff H1a).  The
+# construct is a PURE PRE-TYPECHECK DESUGAR in the parser, so these are ordinary
+# value rows: what they pin is the SHAPE of the desugared `Staging.quote` call —
+# the text pieces in source order, a splice's expression evaluated in the
+# ENCLOSING scope, and the empty template as the empty string.
+#
+# Like letrow/sigdeath it registers NO compile group (the corpus baseline pins
+# the batch artifact set at 159 groups), and its own native build carries
+# `core-libs/Staging.elm` in the SOURCE GROUP: the desugar names
+# `Staging.quote`, the lib is not part of the fixed corpus yet (that list lives
+# in run.js, which another arc holds), so a module opts in with `import Staging`
+# and the fixture compiles it beside itself — the `run2` aux-module shape.
+stagerow() {
+  local name="$1" fn="$2" exp="$3"; shift 3
+  add_check natrun "$name" "$fn" "$exp" "$*" "" "$FIX/$name.elm" "" stagerow "$CDIR/core-libs/Staging.elm $FIX/$name.elm"
+}
+
+# stagereject <name> <expected-substring>
+#
+# THE LOUD-REFUSAL ROW for a fixture that needs `Staging` IN SCOPE to reach its
+# real error — compiles core-libs/Staging.elm WITH the fixture and requires the
+# payload to contain <expected-substring>.  Without the lib the desugar's
+# qualified name would fail first and mask the error the row is about.  Like
+# intreject it registers NO compile group.
+stagereject() {
+  local name="$1" exp="$2"
+  add_check stagereject "$name" "" "$exp" "" "" "$FIX/$name.elm" "" stagereject
+}
+
+# stagesame <fixture-name> <expected-file>
+#
+# THE RE-PARSEABILITY ROW (H1a): the fixture's SOURCE must be byte-identical to
+# expected/<expected-file>.txt.  It is what turns "the text the generator prints
+# is real Osier source" into a MEASURED claim instead of a comment: expected/
+# stagegen.module.txt is the RAW text `stagegen.elm` emits, and this row pins it
+# to the `stageemit.elm` fixture, which the `stagerow ... stageemit` row compiles,
+# typechecks and RUNS.
+stagesame() {
+  add_check samefile "$1" "" "$2" "" "" "$FIX/$1.elm" "" stagesame
+}
+
 run fib        fib        "$(read_expected fib)"        10
 run rtl1       main       "$(read_expected rtl1)"
 run rtl2       main       "$(read_expected rtl2)"
@@ -1180,6 +1223,34 @@ intreject letstar_ambig  'is imported via `exposing` from two different modules:
 # with `map2` alone, so 3+ is refused by name rather than mis-desugared.
 intreject letstar_three  '`let+` takes exactly two bindings'
 
+# --- H1a: THE STAGING SURFACE `.< e >.` (quote) / `.~e.` (splice) ---
+#
+# A pure pre-typecheck desugar in the parser: `.< a .~x. b >.` becomes
+# `Staging.quote [ Staging.text "a ", Staging.splice x, Staging.text " b" ]`,
+# with `Staging.*` resolving as ORDINARY qualified names (`import Staging`).  The
+# checker and the lowerer never learn the construct, so the evidence is ordinary
+# value rows plus the three refusals.
+#
+# `stagegen` is the generator the surface exists for: it PRINTS a whole module
+# and `stageemit` is that module — the `stagesame` row keeps the two
+# byte-identical, so the printed text is source this compiler parses, checks and
+# runs.  `stagewords` adds the pieces the first row does not reach (a literal `.`
+# in the text, two splices in source order, splice bodies that are applications
+# over the enclosing scope) and the empty template.
+stagerow    stageemit   main  "$(read_expected stageemit)"
+stagerow    stagegen    main  "$(read_expected stagegen)"
+stagerow    stagewords  main  "$(read_expected stagewords)"
+stagerow    stagewords  blank "$(read_expected stagewords.blank)"
+stagesame   stageemit stagegen.module
+# A splice outside a quote: a named, COMMITTED refusal at the `.~`.
+intreject   stagenoq  'a splice `.~e.` is only valid inside a quote'
+# An unterminated quote: EOF is a legal end of TEXT, so the closing `>.` is
+# checked by name rather than left to a far-away dead end.
+intreject   stageopen 'unterminated quote: the template must be closed with `>.`'
+# A non-Code splice: `Code = String` at v1, so splicing a NUMBER is a type error,
+# not a silent rendering.  Needs `Staging` in scope to reach it.
+stagereject stagensp  'cannot unify number with String'
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any
@@ -1380,6 +1451,27 @@ dispatch() {
         err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
         *) echo "FAIL $name: expected err containing [$exp], got [$got]"; fail=$((fail+1));;
       esac
+      ;;
+    stagereject)
+      # The loud-refusal row for a STAGING fixture (see the stagereject helper):
+      # `core-libs/Staging.elm` is compiled WITH the fixture, because the desugar
+      # names `Staging.splice` and an unresolved name would mask the real error.
+      mod=$(module_name "$fixfile")
+      ( cd "$CDIR" && QBE_ENTRY="$mod.main" timeout 120 node run.js "$CDIR/core-libs/Staging.elm" "$fixfile" "$OUT/$name.reject.ssa" >/dev/null 2>&1 )
+      got="$(cat "$OUT/$name.reject.ssa" 2>/dev/null || true)"
+      case "$got" in
+        err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
+        *) echo "FAIL $name: expected err containing [$exp], got [$got]"; fail=$((fail+1));;
+      esac
+      ;;
+    samefile)
+      # The re-parseability row (see the stagesame helper): the fixture's SOURCE
+      # must be byte-identical to expected/<exp>.txt.
+      if cmp -s "$fixfile" "$FIX/expected/$exp.txt"; then
+        echo "PASS $name: $(basename "$fixfile") is byte-identical to expected/$exp.txt"; pass=$((pass+1))
+      else
+        echo "FAIL $name: $(basename "$fixfile") differs from expected/$exp.txt"; fail=$((fail+1))
+      fi
       ;;
     natproc)
       # The PROCESS-shaped native row (see the intproc helper): exit status and

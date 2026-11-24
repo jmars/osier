@@ -6,11 +6,14 @@ separator accept `<-` as well as `=` (an `<-` RHS is wrapped in
 `InsertionValue`; see THIRD-PARTY.md). Hunk 4 (Osier's own) adds the binding
 operators `let*` / `let+ … and+`, desugared HERE into the `andThen` / `map2`
 application the source means — see "Binding operators" below, and
-THIRD-PARTY.md.
+THIRD-PARTY.md. Hunk 5 (Osier's own) adds the staging surface `.< e >.` (quote)
+and `.~e.` (splice), desugared HERE into the `Staging.quote` application — see
+"Staging: quote and splice" below, and THIRD-PARTY.md.
 -}
 
 module Elm.Parser.Expression exposing (expression)
 
+import Char.Extra
 import Elm.Parser.Layout as Layout
 import Elm.Parser.Patterns as Patterns
 import Elm.Parser.Tokens as Tokens
@@ -59,7 +62,21 @@ subExpression =
                     ifOrUnqualifiedReferenceExpression
 
                 "." ->
-                    recordAccessFunctionExpression
+                    if String.slice offset (offset + 2) source == ".<" then
+                        quoteExpression
+
+                    else if String.slice offset (offset + 2) source == ".~" then
+                        -- A splice is a HOLE IN A TEMPLATE.  Outside a quote
+                        -- there is no text to insert into, so this is a NAMED
+                        -- refusal rather than a bare `.` error — and it is
+                        -- COMMITTED (the `.~` matched, `symbolFollowedBy`
+                        -- commits what follows) so the message is the one the
+                        -- user sees, not a far-away dead end.
+                        ParserFast.symbolFollowedBy ".~"
+                            (ParserFast.problem "a splice `.~e.` is only valid inside a quote `.< ... >.`")
+
+                    else
+                        recordAccessFunctionExpression
 
                 "-" ->
                     negationOperation
@@ -121,7 +138,7 @@ referenceOrNumberExpression =
 multiRecordAccess : ParserFast.Parser (List (Node String))
 multiRecordAccess =
     ParserFast.loopWhileSucceeds
-        (ParserFast.symbolFollowedBy "." Tokens.functionNameNode)
+        (recordAccessStep Tokens.functionNameNode)
         []
         (::)
         List.reverse
@@ -130,10 +147,40 @@ multiRecordAccess =
 multiRecordAccessMap : (List (Node String) -> res) -> ParserFast.Parser res
 multiRecordAccessMap fieldsToRes =
     ParserFast.loopWhileSucceeds
-        (ParserFast.symbolFollowedBy "." Tokens.functionNameNode)
+        (recordAccessStep Tokens.functionNameNode)
         []
         (::)
         (\reversed -> fieldsToRes (List.reverse reversed))
+
+
+{-| `.name`, and the ONE place a `.` is allowed to be something else: a `.`
+that cannot begin a field name is NOT a record access, so it fails
+UNCOMMITTED here and the caller decides what it is.  Before this guard
+`symbol "."` committed first and the name parser then died one column PAST the
+dot (`main = identity 1 .` was `unexpected character` at col 20, MEASURED on
+the pre-staging compiler), which is what made a splice's closing `.~e.` dot
+inexpressible.
+
+The predicate is the field-name START a record access could actually take
+(`Char.Extra.unicodeIsLowerFast`, the same one `Tokens.functionName` requires),
+so an accepted program's parse is unchanged — only a dot that was already a
+parse error becomes a different, later message.
+-}
+recordAccessStep : ParserFast.Parser field -> ParserFast.Parser field
+recordAccessStep nameParser =
+    ParserFast.offsetSourceAndThen
+        (\offset source ->
+            if startsRecordField offset source then
+                ParserFast.symbolFollowedBy "." nameParser
+
+            else
+                ParserFast.problem "a `.` here starts no record field"
+        )
+
+
+startsRecordField : Int -> String -> Bool
+startsRecordField offset source =
+    String.any Char.Extra.unicodeIsLowerFast (String.slice (offset + 1) (offset + 2) source)
 
 
 precedence1ApR : InfixOperatorInfo
@@ -1144,6 +1191,167 @@ desugarBindingOperators info comments =
     }
 
 
+
+-- Staging: the quote `.< e >.` and the splice `.~e.`
+
+
+{-| The v1 staging surface (TODOS H1a), as a PURE PRE-TYPECHECK DESUGAR built
+here at parse time — the same seam as the binding operators above, so no new
+`Expression` constructor and no line in `Type/Infer.elm` or `Mid/FromAst.elm`:
+
+    .< a .~x. b >.   ==>   Staging.quote [ Staging.text "a ", Staging.splice x, Staging.text " b" ]
+
+THE QUOTED REGION IS RAW SOURCE, not a parsed expression: everything between
+`.<` and `>.` is the text the author wrote, byte for byte (newlines and
+indentation included), and `.~e.` is the ONLY structure the scan recognises.
+That is what makes the emitted text re-parseable source — a generator can lay
+its template out at COLUMN 1 and the text carries that layout through — and it
+is why no AST printer or reifier is needed here (those are H3/H6).
+
+THE SPLICE'S BODY IS AN ORDINARY EXPRESSION (the full `expression` parser), so
+its names resolve in the ENCLOSING scope like any other expression's; the
+closing `.` is left to this parser by `recordAccessStep`'s uncommitted refusal
+(see its doc).  Consequences worth knowing, all of them v1 limits rather than
+accidents:
+
+  * the closing `.` must not be followed by a lower-case letter — `.~x. y`
+    reads as the record access `x.y`, so write `.~x >.` or `.~(x).`;
+  * `>.` inside the quoted text ENDS the quote (there is no escape), and a
+    `.~` inside it always starts a splice, even where the author meant the
+    two characters literally;
+  * quotes do not nest (the scan does not know `.<`).
+
+`Staging.quote` / `text` / `splice` are ORDINARY qualified references, so a
+module that uses this syntax says `import Staging` and gets the normal
+resolution errors when it does not — there is no ambient magic.  (The lib is
+`osier-compiler/core-libs/Staging.elm`; it is NOT in the fixed corpus list
+yet, so it is compiled as an explicit source, exactly like any other module.)
+-}
+type QuotePiece
+    = TextPiece Range String
+    | SplicePiece Range (Node Expression)
+
+
+quoteExpression : Parser (WithComments (Node Expression))
+quoteExpression =
+    ParserFast.mapWithRange
+        (\range pieces ->
+            { comments = Rope.empty
+            , syntax = Node range (desugarQuote range pieces)
+            }
+        )
+        (ParserFast.symbolFollowedBy ".<" quotePieces)
+
+
+quotePieces : ParserFast.Parser (List QuotePiece)
+quotePieces =
+    ParserFast.map2 (\pieces _ -> pieces)
+        (ParserFast.loopWhileSucceeds quotePiece [] (::) List.reverse)
+        quoteEnd
+
+
+{-| `>.`, named: an unterminated template is the one mistake a raw-text scan
+cannot report as a far-away dead end, because EOF is a legal end of text.
+-}
+quoteEnd : ParserFast.Parser ()
+quoteEnd =
+    ParserFast.offsetSourceAndThen
+        (\offset source ->
+            if String.slice offset (offset + 2) source == ">." then
+                ParserFast.symbol ">." ()
+
+            else
+                ParserFast.problem "unterminated quote: the template must be closed with `>.`"
+        )
+
+
+{-| One piece of the template: the closing `>.`, a splice, or text up to the
+next `.`/`>` (a character that starts neither is literal text, one at a time —
+the pieces are concatenated, so splitting changes nothing).  `>` must stop the
+run too: the end marker is TWO characters and a greedy text run would eat the
+`>` before `>.` could be recognised.
+-}
+quotePiece : ParserFast.Parser QuotePiece
+quotePiece =
+    ParserFast.offsetSourceAndThen
+        (\offset source ->
+            if String.slice offset (offset + 2) source == ">." then
+                -- Uncommitted ON PURPOSE: the loop stops, `quoteEnd` consumes it.
+                ParserFast.problem "the quote ends here"
+
+            else if String.slice offset (offset + 2) source == ".~" then
+                splicePiece
+
+            else
+                textPiece
+        )
+
+
+textPiece : ParserFast.Parser QuotePiece
+textPiece =
+    ParserFast.oneOf3
+        (ParserFast.mapWithRange TextPiece
+            (ParserFast.atLeastOneWhile (\c -> c /= '.' && c /= '>'))
+        )
+        (ParserFast.mapWithRange
+            (\range _ -> TextPiece range ".")
+            (ParserFast.symbol "." ())
+        )
+        (ParserFast.mapWithRange
+            (\range _ -> TextPiece range ">")
+            (ParserFast.symbol ">" ())
+        )
+
+
+splicePiece : ParserFast.Parser QuotePiece
+splicePiece =
+    ParserFast.mapWithRange
+        (\range expressionResult -> SplicePiece range expressionResult.syntax)
+        (ParserFast.symbolFollowedBy ".~"
+            (ParserFast.map3 (\_ expressionResult _ -> expressionResult)
+                Layout.maybeLayout
+                expression
+                (ParserFast.map2 (\_ _ -> ())
+                    Layout.maybeLayout
+                    (ParserFast.symbol "." ())
+                )
+            )
+        )
+
+
+{-| Build the `Staging.quote` application the source means.  Every synthesized
+node carries a range pointing at the SOURCE construct — the whole quote for
+both `quote` and the list, the chunk's own span for `text`, the `.~e.` span for
+`splice` — so "unknown name `Staging.quote`" lands on the `.<` the user wrote.
+-}
+desugarQuote : Range -> List QuotePiece -> Expression
+desugarQuote constructRange pieces =
+    Application
+        [ Node constructRange (FunctionOrValue [ "Staging" ] "quote")
+        , Node constructRange (ListExpr (List.map pieceExpression pieces))
+        ]
+
+
+pieceExpression : QuotePiece -> Node Expression
+pieceExpression piece =
+    case piece of
+        TextPiece range text ->
+            Node range
+                (Application
+                    [ Node range (FunctionOrValue [ "Staging" ] "text")
+                    , Node range (Literal text)
+                    ]
+                )
+
+        SplicePiece range expressionNode ->
+            Node range
+                (Application
+                    [ Node range (FunctionOrValue [ "Staging" ] "splice")
+                    , expressionNode
+                    ]
+                )
+
+
 numberExpression : Parser (WithComments (Node Expression))
 numberExpression =
     ParserFast.floatOrIntegerDecimalOrHexadecimalMapWithRangeExact
@@ -1371,16 +1579,13 @@ unqualifiedFunctionReferenceExpressionFollowedByRecordAccess =
 
 recordAccessFunctionExpression : Parser (WithComments (Node Expression))
 recordAccessFunctionExpression =
-    ParserFast.symbolFollowedBy "."
-        (Tokens.functionNameMapWithRange
-            (\range field ->
-                { comments = Rope.empty
-                , syntax =
-                    Node (range |> rangeMoveStartLeftByOneColumn)
-                        (RecordAccessFunction ("." ++ field))
-                }
-            )
+    ParserFast.mapWithRange
+        (\range field ->
+            { comments = Rope.empty
+            , syntax = Node range (RecordAccessFunction ("." ++ field))
+            }
         )
+        (recordAccessStep Tokens.functionName)
 
 
 rangeMoveStartLeftByOneColumn : Range -> Range
