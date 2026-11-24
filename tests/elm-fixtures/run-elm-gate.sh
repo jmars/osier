@@ -509,6 +509,50 @@ stagerefuse() {
   add_check stagerefuse "$1" "" "$2" "" "" "$FIX/$1.elm" "" stagerefuse
 }
 
+# --- L1: THE STAGED-INTERPRETER DEMO (examples/research/staged-interp) ---
+#
+# THE FLAGSHIP: a GADT DSL (`StagedDsl.Expr env a`, indexed by its result type
+# and by a de Bruijn environment), STATIC PROGRAMS as values of it, and a STAGED
+# INTERPRETER (`StagedGen.compile`) that cases over the static value and emits
+# the RESIDUAL TEXT through H1a's quotes/splices.  The residual is written by
+# H4's `--stage` hook and compiled together with `StagedMain.elm`, which knows
+# nothing about the DSL — so the staged program contains no tag dispatch and no
+# interpreter walk.  `StagedTwin.elm` is the GENERIC interpreter over the SAME
+# static values, run natively: the baseline the staged program must agree with
+# byte for byte and (in tools/osier-staged-interp.sh) beat.
+#
+# The demo lives in examples/research/staged-interp/ (the paper's examples home)
+# and its README.md is the note; these rows pin it.  Like the stagehook rows
+# they register NO compile group — the corpus baseline pins the batch artifact
+# set at 159 groups, and each row owns its invocation.
+SI="$ROOT/examples/research/staged-interp"
+SI_GEN="StagedGen.emit"
+
+# stagedinterp <name> <expected>: THE END-TO-END ROW — one `--stage`
+# invocation (the generator runs on the interpreter lane over the DSL and the
+# static programs), then qbe + cc + run on the .ssa it produced.  The expected
+# value is the join of the corpus answers and the timed workload's sum, so the
+# row is green only when every constructor and both indices agree with the twin.
+stagedinterp() {
+  add_check stageinterp "$1" main "$2" "" "" "$SI/StagedMain.elm" "" stagedinterp
+}
+
+# stagedinterptwin <name> <expected>: THE TWIN ROW — the SAME static programs
+# through the generic interpreter, built natively and required to answer the
+# SAME bytes.  A green pair is the oracle's behavioural half: two independent
+# executions of one DSL value (compiled residual vs interpreted walk) that
+# cannot both be right by accident.
+stagedinterptwin() {
+  add_check natrun2 "$1" main "$2" "" "" "$SI/StagedTwin.elm" "" stagedinterptwin \
+    "$SI/StagedDsl.elm $SI/StagedPrograms.elm $SI/StagedTwin.elm"
+}
+
+# stagedinterpdet <name> <generated-module>: THE DETERMINISM ROW (§9.7) — two
+# `--stage` runs into two staging dirs must write byte-identical text.
+stagedinterpdet() {
+  add_check stageinterpdet "$1" main "$2" "" "" "$SI/StagedMain.elm" "" stagedinterpdet
+}
+
 # expandrow <fixture-name>
 #
 # THE EXPANSION STEP'S ROWS (handoff expand): the Osier-only surface syntax
@@ -1369,6 +1413,20 @@ stagerefuse   stagehook_bad 'type error at 4:1: cannot unify String with Int'
 # checker to resolve, so the driver refuses it by name instead of guessing one.
 stagerefuse   stagehook_nomod 'declares no `module <Name>` header'
 
+# --- L1: THE STAGED-INTERPRETER DEMO ---
+#
+# The three-part oracle over ONE static corpus.  `stagedinterp` is the staged
+# path end to end (generator -> residual text -> re-parsed and re-typechecked
+# module -> compiled together with a program that knows no DSL), and
+# `stagedinterptwin` is the generic interpreter over the SAME values; both are
+# required to answer the SAME pinned line, which is the corpus byte-equality
+# (A).  `stagedinterpdet` is determinism (C).  The economic half (B) is not a
+# pass/fail property — tools/osier-staged-interp.sh prints the .ssa sizes and
+# the timed comparison, so the paper cites a re-measurable command.
+stagedinterp     stagedinterp_main "$(read_expected stagedinterp.main)"
+stagedinterptwin stagedinterp_main "$(read_expected stagedinterp.main)"
+stagedinterpdet  stagedinterp_main StagedEmit
+
 # --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
 #
 # The seam that lets `src/` use the tree's own grammar while real elm still
@@ -1706,6 +1764,62 @@ dispatch() {
         err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
         *) echo "FAIL $name: expected err containing [$exp], got [$got] (exit $rc)"; fail=$((fail+1));;
       esac
+      ;;
+    stageinterp)
+      # THE STAGED PATH END TO END (see the stagedinterp helper): one `--stage`
+      # invocation over the DSL and the static programs, then qbe + cc + run on
+      # the .ssa it produced.  The stage-2 program is the fixture, which imports
+      # only the generated module; the stage-1 list is the DSL, the programs and
+      # the generator (plus H1a's lib, which the generator imports).
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$OUT/$name.stage" \
+          timeout 300 node run.js --stage "$SI_GEN" "$CDIR/core-libs/Staging.elm" \
+            "$SI/StagedDsl.elm" "$SI/StagedPrograms.elm" "$SI/StagedGen.elm" \
+            -- "$fixfile" "$OUT/$name.ssa" ) >"$OUT/$name.log" 2>&1
+      rc=$?
+      if [ "$rc" -ne 0 ]; then
+        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$OUT/$name.log")"
+        fail=$((fail+1)); return
+      fi
+      case "$(head -c 4 "$OUT/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$OUT/$name.ssa")"; fail=$((fail+1)); return;;
+      esac
+      if ! "$ROOT/vendor/qbe/qbe" "$OUT/$name.ssa" > "$OUT/$name.s" 2>"$OUT/$name.qbeerr"; then
+        echo "FAIL $name: qbe: $(head -c 200 "$OUT/$name.qbeerr")"; fail=$((fail+1)); return
+      fi
+      if ! cc "$OUT/$name.s" -o "$OUT/$name.bin" -lc 2>"$OUT/$name.ccerr"; then
+        echo "FAIL $name: cc: $(head -c 200 "$OUT/$name.ccerr")"; fail=$((fail+1)); return
+      fi
+      got="$(timeout 120 "$OUT/$name.bin" "$qname" 2>&1)"
+      if [ "$got" = "$exp" ]; then
+        echo "PASS $name (--stage $SI_GEN -> $qname) -> $got"; pass=$((pass+1))
+      else
+        echo "FAIL $name (--stage $SI_GEN -> $qname): exp[$exp] got[$got]"; fail=$((fail+1))
+      fi
+      ;;
+    stageinterpdet)
+      # THE DETERMINISM ROW (see the stagedinterpdet helper): two `--stage` runs,
+      # two staging dirs, the same generated bytes (§9.7's obligation).
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      genmod="$exp"
+      for r in 1 2; do
+        ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$OUT/$name.stage$r" \
+            timeout 300 node run.js --stage "$SI_GEN" "$CDIR/core-libs/Staging.elm" \
+              "$SI/StagedDsl.elm" "$SI/StagedPrograms.elm" "$SI/StagedGen.elm" \
+              -- "$fixfile" "$OUT/$name.$r.ssa" ) >"$OUT/$name.$r.log" 2>&1
+        rc=$?
+        if [ ! -f "$OUT/$name.stage$r/$genmod.elm" ]; then
+          echo "FAIL $name: run $r wrote no $genmod.elm (exit $rc): $(tail -c 300 "$OUT/$name.$r.log")"
+          fail=$((fail+1)); return
+        fi
+      done
+      if cmp -s "$OUT/$name.stage1/$genmod.elm" "$OUT/$name.stage2/$genmod.elm"; then
+        echo "PASS $name: two --stage runs wrote byte-identical $genmod.elm"; pass=$((pass+1))
+      else
+        echo "FAIL $name: two --stage runs DISAGREE on $genmod.elm"; fail=$((fail+1))
+      fi
       ;;
     expand)
       # The expansion-step row (see the expandrow helper): expand ONE fixture and
