@@ -5,10 +5,12 @@
 # prologue still has the shape `lean/Midcval/Abi.lean` hard-codes.  It emits
 # the user-mid fixture group to a scratch .ssa and compares the boxedSum
 # defun's prologue, its safepoint bump and its exit unlink against the block
-# recorded below — byte for byte, in order.  It also checks the two derived
-# facts the checks rest on: every `call`/`tcall` is immediately preceded by a
-# `storel N, %lp` bump (Lower.elm:7151) and every frame `alloc8` is
-# `24 + 8*nslots` (Lower.elm:15700, nativeFrameHdrBytes = 24).
+# recorded below — byte for byte, in order.  It also pins three derived facts
+# the checks rest on: ONE recorded bump-before-a-collecting-call site (`storel
+# 3, %lp` then `call $q_Rt_x2edie` in @pbad_1 — NOT a blanket "every call is
+# bumped"; see step 2 for what the emitter actually does), that the emit
+# contains bumps at all, and that every frame `alloc8` is 8-aligned
+# (Lower.elm:15700, nativeFrameHdrBytes = 24).
 #
 # STATUS.  A PASS is evidence that the emitter has NOT moved since the
 # measurement this validator was written against; a FAIL means Abi.lean's

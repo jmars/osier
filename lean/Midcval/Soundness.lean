@@ -107,9 +107,10 @@ theorem isVal_of_le {a b : Origin} (h : a ≤ b) (hv : a.isVal = true) : b.isVal
 
 /-- The arithmetic/bitwise arm, as a function of the OPERAND CLASSES.  The
 implementation (`Origin.binOrigin`) is this function composed with the operand
-lookup, plus the `x op x` zero idiom. -/
+lookup, plus the `x op x` zero idiom, which is `xor`/`sub` ONLY: `x and x` and
+`x or x` are `x`, not 0, so they must not be read as a constant. -/
 def binOriginC (sameOperand : Bool) (op : String) (a b : Origin) : Origin :=
-  if sameOperand && (op == "xor" || op == "sub" || op == "and" || op == "or") then .imm
+  if sameOperand && (op == "xor" || op == "sub") then .imm
   else if op == "sar" || op == "shr" then .word
   else if op == "mul" || op == "div" then .word
   else if op == "and" || op == "or" || op == "xor" then .val
@@ -133,7 +134,7 @@ theorem binOriginC_mono (same : Bool) (op : String) {a1 b1 a2 b2 : Origin}
     binOriginC same op a1 b1 ≤ binOriginC same op a2 b2 := by
   simp only [LE.le, Origin.le] at ha hb ⊢
   unfold binOriginC
-  by_cases hs : same && (op == "xor" || op == "sub" || op == "and" || op == "or")
+  by_cases hs : same && (op == "xor" || op == "sub")
   · rw [if_pos hs, if_pos hs]; rfl
   · rw [if_neg hs, if_neg hs]
     by_cases h1 : op == "sar" || op == "shr"

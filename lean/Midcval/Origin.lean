@@ -70,7 +70,15 @@ def binOrigin (t : Std.HashMap String Origin) (op : String) (a b : Arg) : Origin
   -- `x - x` / `x xor x` is the emit's ZERO IDIOM (MEASURED: `%t9 =w xor %t1,
   -- %t1` then `extsw` then a store into a slot): the result is the constant 0,
   -- which the scan reads as "no payload".
-  if a == b && (op == "xor" || op == "sub" || op == "and" || op == "or") then .imm
+  --
+  -- ONLY xor/sub.  `x and x` and `x or x` are `x`, NOT 0, so treating them as
+  -- the zero idiom would classify a live Value as `.imm` — scan-SAFE and
+  -- non-val, an UNDER-approximation that silences R1a/R1b/R2 for it.  MEASURED
+  -- on the seed: 20,013 self-`xor` (`=w`, where the rule is correct), 46
+  -- self-`or` (`%t5 =w or %t2, %t2` over a `ceqw` result — a bool
+  -- normalization, where it is NOT 0), 0 self-`and`.  Those 46 now fall to the
+  -- `and`/`or` arm below (`.val`, the deny-by-default side).
+  if a == b && (op == "xor" || op == "sub") then .imm
   else
     match op with
     | "sar" | "shr" => .word
