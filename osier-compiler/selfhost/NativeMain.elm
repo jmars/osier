@@ -716,6 +716,11 @@ interpretJob entryKey job args =
                                                                         , entry = entryKey
                                                                         , args = args
                                                                         , mode = "run"
+                                                                        -- The node lane's hand-copied vector
+                                                                        -- pins `typeCtlLit = True` (the default
+                                                                        -- arm); the interpreter lane flips WITH
+                                                                        -- it, so the two lanes agree.
+                                                                        , typeCtlLit = True
                                                                         }
                                                                     )
                                                     )

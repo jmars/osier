@@ -15,6 +15,21 @@ module Mid.Interp exposing (Options, dump, run)
 -- second implementation of the language.  The backend stays the only artifact
 -- producer; this module is a consumer of the SAME `Mid.Ir` tree.
 --
+-- THE SHARED FRONT END MEANS THE SHARED RULES, including Gap-E E2's
+-- typed-literal rule: an INTEGER token whose checker type is exactly `Float`
+-- lowers as a FLOAT.  This lane used to pass `compileUnitJoin` an EMPTY
+-- node-type map and the flip's hatch hardwired OFF, so it structurally could
+-- not flip and its value tags were pinned to the pre-E2 ones.  It now builds
+-- the SAME per-module `Range -> Type` record the native lane builds (the
+-- corpus half from `checkBuiltins`, the group half re-inferred exactly as
+-- `Mid.QbeModule.groupSchemes` does, both through `nodeTypeMapCensus`'s
+-- deny-on-conflict) and threads the SAME hatch (`QBE_NOTYPECTLIT`), so the two
+-- lanes flip ON and OFF together and a byte compare between them is evidence
+-- about the RULE, not about a lane's private default.  tools/qbe/interp-gate.sh
+-- is the gate; its header records the two float limits that remain THIS lane's
+-- own (no `strfromd`, so no float printing; float arithmetic through `rt_prim`
+-- diverges), which is why its run subject projects to comparisons.
+--
 -- ============================ THE THREE DECISIONS ============================
 --
 -- 1. A CEK MACHINE whose continuation is DATA (a list of `Frame`s), driven by
@@ -64,6 +79,9 @@ import Array exposing (Array)
 import Bitwise
 import Char
 import Dict exposing (Dict)
+import Elm.Syntax.File as File
+import Elm.Syntax.Range exposing (Range)
+import Frontend.Lift as Lift
 import Mid.Audit as Audit
 import Mid.Ir
     exposing
@@ -88,17 +106,25 @@ import Mid.Ir
         , ValuePath(..)
         )
 import Mid.Module as MidModule
+import Mid.Qbe.Types as QbeTypes
 import Mid.Rt as MidRt
 import Mid.TaintCheck as TaintCheck
 import Set
 import String
 import Type.Check as Check
 import Type.Env as TypeEnv
+import Type.Infer as Infer
+import Type.Representation exposing (Type)
 
 
 -- ============================ OPTIONS ============================
 
 
+{-| `typeCtlLit` is Gap-E E2's literal-flip hatch, threaded to the SAME
+`FromAst` switch the native lane uses (`QBE_NOTYPECTLIT=1` -> `False`), so both
+lanes flip ON and OFF together and a byte compare is evidence about the rule
+rather than about a lane's private default.
+-}
 type alias Options =
     { corpusSources : List String
     , groupSources : List String
@@ -106,6 +132,7 @@ type alias Options =
     , entry : String
     , args : List String
     , mode : String
+    , typeCtlLit : Bool
     }
 
 
@@ -143,7 +170,7 @@ buildProgram rt opts =
                                                         MidModule.mergedGlobals corpusUnits
                                                             |> Result.andThen
                                                                 (\corpusGlobals ->
-                                                                    checkGroup rt builtins.env corpusUnits corpusGlobals opts
+                                                                    checkGroup rt builtins.env builtins.nodeTypes corpusUnits corpusGlobals opts
                                                                 )
                                                     )
                                         )
@@ -151,8 +178,8 @@ buildProgram rt opts =
                 )
 
 
-checkGroup : MidRt.Runtime -> TypeEnv.Env -> List MidModule.Unit -> Dict String Int -> Options -> Result String (Dict String Defun)
-checkGroup rt env corpusUnits corpusGlobals opts =
+checkGroup : MidRt.Runtime -> TypeEnv.Env -> Dict String (List ( Range, Type )) -> List MidModule.Unit -> Dict String Int -> Options -> Result String (Dict String Defun)
+checkGroup rt env corpusNodeTypes corpusUnits corpusGlobals opts =
     MidModule.parseAll opts.groupSources
         |> Result.andThen
             (\groupFiles ->
@@ -171,7 +198,11 @@ checkGroup rt env corpusUnits corpusGlobals opts =
                                                                 MidModule.mergedGlobals (corpusUnits ++ groupUnits)
                                                                     |> Result.andThen
                                                                         (\globals ->
-                                                                            lowerAllUnits rt globals (corpusUnits ++ groupUnits)
+                                                                            lowerAllUnits rt
+                                                                                globals
+                                                                                (Dict.union (groupNodeTypes env groupUnits0) corpusNodeTypes)
+                                                                                opts.typeCtlLit
+                                                                                (corpusUnits ++ groupUnits)
                                                                         )
                                                             )
                                                 )
@@ -180,19 +211,81 @@ checkGroup rt env corpusUnits corpusGlobals opts =
             )
 
 
-lowerAllUnits : MidRt.Runtime -> Dict String Int -> List MidModule.Unit -> Result String (Dict String Defun)
-lowerAllUnits rt globals units =
+{-| The GROUP's checker node-type record, recovered a SECOND time exactly as
+`Mid.QbeModule.groupSchemes`/`inferInOrder` recover it for the native lane: the
+PARSED group units (not the check-rewritten ones) are lifted, the env is the
+corpus env plus every group signature, and each unit's schemes are folded in
+for the next unit — so both lanes infer the same things and hand `FromAst` the
+same `Range -> Type` answers.
+
+WHY A SECOND PASS AT ALL: `Check.checkUserGroup` returns the rewritten files
+and not the record (`Type/Check.elm:166`), and `Mid.QbeModule` does not expose
+its recovery, so the mirror lives here rather than being imported.  An error is
+recorded and does not propagate: the group has ALREADY been checked, this pass
+only ADDS information, and a unit whose re-inference fails contributes NO node
+types (deny — its literals simply do not flip, the safe direction).
+-}
+groupNodeTypes : TypeEnv.Env -> List MidModule.Unit -> Dict String (List ( Range, Type ))
+groupNodeTypes env units =
+    let
+        lifted =
+            List.map (\unit -> ( String.join "." unit.moduleName, Lift.liftFile unit.file )) units
+
+        env0 =
+            List.foldl (\( _, f ) e -> TypeEnv.merge e (TypeEnv.collectFile f)) env lifted
+    in
+    inferNodeTypes env0 lifted Dict.empty
+
+
+inferNodeTypes : TypeEnv.Env -> List ( String, File.File ) -> Dict String (List ( Range, Type )) -> Dict String (List ( Range, Type ))
+inferNodeTypes env files nodeTypes =
+    case files of
+        [] ->
+            nodeTypes
+
+        ( modName, f ) :: rest ->
+            case Infer.inferUnit env f of
+                Ok checked ->
+                    inferNodeTypes
+                        (List.foldl (\( n, s ) e -> TypeEnv.insert n s e) env checked.schemes)
+                        rest
+                        (Dict.insert modName checked.nodeTypes nodeTypes)
+
+                Err _ ->
+                    inferNodeTypes env rest nodeTypes
+
+
+lowerAllUnits : MidRt.Runtime -> Dict String Int -> Dict String (List ( Range, Type )) -> Bool -> List MidModule.Unit -> Result String (Dict String Defun)
+lowerAllUnits rt globals nodeTypesByModule typeCtlLit units =
     let
         infixes =
             MidModule.infixTableOf units
+
+        -- Gap-E E1/E2, the native lane's own construction (`compileAllJoin`,
+        -- Mid/QbeModule.elm): ONE deny-on-conflict map per module, built BEFORE
+        -- the run, because the run is what consults it.  A conflicted key is
+        -- dropped by `nodeTypeMapCensus`, so a literal at a collided range never
+        -- flips — the safe direction, and the reason the interpreter now agrees
+        -- with the emitter's value tags instead of pinning the pre-flip ones.
+        typeMaps =
+            Dict.map (\_ entries -> QbeTypes.nodeTypeMapCensus entries) nodeTypesByModule
+
+        unitTypes modName =
+            Maybe.map Tuple.first (Dict.get (String.join "." modName) typeMaps)
     in
-    -- GAP-E: `compileUnitJoin` gained the checker's node-type map (E1) and the
-    -- literal flip's hatch (E2).  This lane passes NO types and the hatch OFF,
-    -- so the interpreter keeps the pre-flip value tags — its fixtures were
-    -- derived against them, and re-deriving its float rendering is that lane's
-    -- own unit (the Gap-E plan's "no merge/rebase of the interp lane").  An
-    -- empty map makes the flip inert regardless; the `False` states the intent.
-    sequence (List.map (\u -> Result.map Tuple.first (MidModule.compileUnitJoin globals infixes Dict.empty False u)) units)
+    sequence
+        (List.map
+            (\u ->
+                Result.map Tuple.first
+                    (MidModule.compileUnitJoin globals
+                        infixes
+                        (Maybe.withDefault Dict.empty (unitTypes u.moduleName))
+                        typeCtlLit
+                        u
+                    )
+            )
+            units
+        )
         |> Result.andThen
             (\front ->
                 Audit.run (List.concat front)
@@ -3536,8 +3629,16 @@ showLit l =
         LNumberBig s ->
             s
 
+        -- THE CONSTRUCTOR IS NAMED AND BRACKETED, not just its value: Gap-E
+        -- E2's typed-literal flip is exactly the choice between `LNumber` and
+        -- `LFloat` for the SAME integer token, and `String.fromFloat 2` renders
+        -- "2" — so a value-only rendering makes this dump unable to report the
+        -- rule it is the only float-free view of (this lane prints no float:
+        -- `strfromd` is not stubbed), and even a value rendering would collide
+        -- with a GENUINE `2.0` literal under the hatch.  Bracketed, every arm is
+        -- distinguishable by inspection and by an exact line match.
         LFloat f ->
-            String.fromFloat f
+            "LFloat(" ++ String.fromFloat f ++ ")"
 
         LString s ->
             "\"" ++ s ++ "\""
