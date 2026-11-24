@@ -1,0 +1,26 @@
+# framefree-alloc.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R3's NEGATIVE (the plan's S4).  Hand-written so the row stays RED
+# independently of any emitter change.
+#
+# THE BUG.  A FRAME-FREE defun (PLeaf/PAlloc, Lower.elm:486-506: a plain
+# `alloc8` block, no header, no link, never scanned) calls an allocating seat
+# with a Value live across it.  Nothing roots that Value: the block is not in
+# the frame chain and holds no `live` word, so the collector never visits it,
+# and the register is stale after a scavenge.  Expected: R3 fires on the second
+# call, naming %t0.
+type :val = align 8 { l }
+
+function l $q_demo_frameFreeAlloc(l %a0) {
+@start
+	%f =l alloc8 16
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	# (fallthrough)
+@body
+	%t0 =l call $q_Rt_x2econs(l %a0, l %a0, l %a0, w 1)
+	%t1 =l call $q_Rt_x2econs(l %t0, l %a0, l %a0, w 1)
+	storel %t0, %s0
+	storel %t1, %s1
+	ret %t1
+}

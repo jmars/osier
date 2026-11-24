@@ -1,0 +1,34 @@
+# closed-seat.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R3's SEAT NEGATIVE (handoff-midcval-validator-core-review, BLOCKING 2).  The
+# seat `$q_Rt_x2eallocVector` is DEFINED in this file with a CLOSED body (it
+# calls nothing), so a call-graph fixpoint that derives roots from BODIES alone
+# says it cannot collect.  The frame ABI says otherwise: an `Rt.alloc*` seat is
+# a ROOT regardless of its body (`Abi.isAllocSeat`, plan §1 D3), because a real
+# seat allocates through the runtime.  A frame-free defun that keeps a Value
+# live across that call is therefore unsound, and the register is stale after a
+# scavenge.
+#
+# MEASURED before the fix: PASS (exit 0) — the seat test ran `demangle` without
+# stripping the printer's `q_` prefix, so no real `$q_` symbol ever matched and
+# the root arm was dead.  Expected: R3 fires on the seat call, naming %t0.
+type :val = align 8 { l }
+
+function l $q_Rt_x2eallocVector(l %n) {
+@start
+	ret 0
+}
+
+function l $q_demo_closedSeat(l %a0) {
+@start
+	%f =l alloc8 16
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	# (fallthrough)
+@body
+	%t0 =l call $q_demo_alloc(l %a0)
+	%t1 =l call $q_Rt_x2eallocVector(l %a0)
+	storel %t0, %s0
+	storel %t1, %s1
+	ret %t0
+}
