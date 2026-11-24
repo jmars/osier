@@ -44,6 +44,16 @@
 # wrong buffer still fails, and its content equalities make the check
 # independent of the printer.
 #
+# THE TUPLE ROWS (handoff-b6): a tuple is a cons chain whose LAST ELEMENT IS THE
+# RAW TAIL, a list's is NIL-tailed — two different shapes.  This lane used to
+# build the LIST shape for a Tup, so the LAST element of every tuple read as the
+# extra cell's tagged pointer (1 -> 80 and 2 -> 160 through `n * 10`, "[?]"
+# through String.fromInt), while non-last elements read correctly.  The Tuples
+# subject is the stride matrix: 2-tuple pattern match in both element orders, a
+# 3-tuple (all Int, and String/Int/Bool), a Bool element first and last,
+# Tuple.first/Tuple.second on Int and String, and the two original probes.
+# Both lanes must agree AND the interpreted bytes are asserted literally.
+#
 # Usage: tools/qbe/interp-gate.sh   (exit 0 = INTERP-GREEN)
 set -uo pipefail
 
@@ -205,6 +215,87 @@ main =
         ]
 EOF
 
+# THE TUPLE SUBJECT (handoff-b6): THE STRIDE MATRIX for the interpreter's tuple
+# layout.  A tuple is a cons chain whose LAST ELEMENT IS THE RAW TAIL
+# (`(a, b, c)` = `cons(a, cons(b, c))`, Mid.Qbe.Lower.buildTuple), while a LIST
+# is `cons(a, cons(b, cons(c, nil)))` — two DIFFERENT shapes, and the reader
+# (FromAst.tupleMatch's `[Snd]*j ++ [Fst]` / `[Snd]*(n-1)` paths over
+# Interp.stepOnce's FstStep/SndStep) assumes the tuple one.  The pre-fix lane
+# built the LIST shape, so every LAST element read landed on the extra cell's
+# tagged pointer: `String.fromInt` answered "[?]" and `n * 10` came out 8x
+# (1 -> 80, 2 -> 160).  One point per element POSITION, per element TYPE, and
+# per reader, so an element-index-dependent regression cannot hide:
+#   * the plan's two original probes, verbatim (arm, Tuple.second * 10);
+#   * a 2-tuple pattern match String+Int and the same pair REVERSED;
+#   * a 3-tuple all-Int (element 2 is the raw tail) and a mixed
+#     String/Int/Bool one;
+#   * a Bool element in FIRST and in LAST position;
+#   * Tuple.first/Tuple.second on Int and on String elements.
+cat >"$W/src/Tuples.elm" <<'EOF'
+module Tuples exposing (main)
+
+bit : Bool -> String
+bit b =
+    if b then
+        "T"
+
+    else
+        "F"
+
+
+arm : ( String, Int ) -> String
+arm ( name, n ) =
+    String.fromInt (n * 10)
+
+
+p2si : ( String, Int ) -> String
+p2si ( s, i ) =
+    s ++ "/" ++ String.fromInt i
+
+
+p2is : ( Int, String ) -> String
+p2is ( i, s ) =
+    String.fromInt i ++ "/" ++ s
+
+
+p3iii : ( Int, Int, Int ) -> String
+p3iii ( a, b, c ) =
+    String.fromInt a ++ "," ++ String.fromInt b ++ "," ++ String.fromInt c
+
+
+p3sib : ( String, Int, Bool ) -> String
+p3sib ( s, i, b ) =
+    s ++ "," ++ String.fromInt i ++ "," ++ bit b
+
+
+p2bi : ( Bool, Int ) -> String
+p2bi ( b, i ) =
+    bit b ++ "," ++ String.fromInt i
+
+
+p2ib : ( Int, Bool ) -> String
+p2ib ( i, b ) =
+    String.fromInt i ++ "," ++ bit b
+
+
+main : String
+main =
+    Prelude.join "|"
+        [ arm ( "a", 1 )
+        , String.fromInt (Tuple.second ( "b", 2 ) * 10)
+        , p2si ( "x", 3 )
+        , p2is ( 4, "y" )
+        , p3iii ( 5, 6, 7 )
+        , p3sib ( "z", 8, True )
+        , p2bi ( False, 9 )
+        , p2ib ( 10, True )
+        , String.fromInt (Tuple.first ( 11, 22 ))
+        , String.fromInt (Tuple.second ( 11, 22 ))
+        , Tuple.first ( "s", 33 )
+        , String.fromInt (Tuple.second ( "s", 44 ))
+        ]
+EOF
+
 # THE RULE SUBJECT: every E2 shape, INCLUDING the arithmetic ones the lane
 # cannot execute.  Lowered only (--dump), so its literals are observable
 # without its values being computed.
@@ -275,7 +366,7 @@ run_arm() { # <arm> <name> <entry>
 }
 
 mkdir -p "$W/out"
-for subject in "Tiny Tiny" "Fold Fold" "Gadt Gadt" "Loop Loop" "Floatmix Floatmix" "Join Join"; do
+for subject in "Tiny Tiny" "Fold Fold" "Gadt Gadt" "Loop Loop" "Floatmix Floatmix" "Join Join" "Tuples Tuples"; do
   set -- $subject
   for arm in default hatch; do
     run_arm "$arm" "$1" "$2.main"
@@ -302,6 +393,18 @@ if [ "$(tr -d '\n' <"$W/out/Join-default.native")" = "$JOIN_ANSWER" ]; then
   ok "Join/answer: the report is the joined text, every separator in place"
 else
   bad "Join/answer: expected $JOIN_ANSWER, got '$(tr -d '\n' <"$W/out/Join-default.native")'"
+fi
+
+# The tuple matrix is asserted LITERALLY on the INTERPRETED bytes as well (the
+# run rows above are "the two lanes agree"; this is "the interpreter answers the
+# NATIVE values", so a lane that regressed in step with a wrong emitter still
+# fails).  Every point is a distinct element position/type/reader, so a partial
+# regression names its point in the diff.
+TUPLES_ANSWER='"10|20|x/3|4/y|5,6,7|z,8,T|F,9|10,T|11|22|s|44"'
+if [ "$(tr -d '\n' <"$W/out/Tuples-default.interp")" = "$TUPLES_ANSWER" ]; then
+  ok "Tuples/answer: the interpreter answers the native stride matrix ($TUPLES_ANSWER)"
+else
+  bad "Tuples/answer: expected $TUPLES_ANSWER, got '$(tr -d '\n' <"$W/out/Tuples-default.interp")'"
 fi
 
 # ============================ THE RULE (per arm) ============================
@@ -410,12 +513,23 @@ fi
 # legitimately moved under it: E3a's specialiser types literal operands and
 # Floatlit is a typed-literal subject (that arc re-froze the corpus baseline;
 # this pin follows the same rule — the lander of an emit-moving change re-pins).
-INTERP_TYPECTLIT_REF="5f972a667c255fc64ec85dd5402b9ac92c5b43c2d08d4f07ed7fbcebefca8063"
+#
+# RE-MEASURED at 3464957 (handoff-b6): the f538e77 pin was STALE — the emit
+# changes that landed after it (FM-1/FM-3's frame elision, A1b part 2) moved
+# this subject's .ssa and no lander re-pinned this literal, so this row was RED
+# on main before the B6 unit touched anything (MEASURED: the pristine compiler
+# emits be815b7d…, i.e. the reference below, and it is byte-identical between
+# the pre-fix and post-fix compiler.js, because `Mid.Interp` is the
+# `--interpret` lane and no emit path reads it; the corpus — the tree's own
+# emit anchor — stays 159/159 BYTE-IDENTICAL across the B6 change). The pin is
+# therefore re-measured, not relaxed: it still catches any emit drift from
+# here on.
+INTERP_TYPECTLIT_REF="be815b7d6ad8d5fbacddfe3c806b6e227aa02ef435378a129a5d98955a355359"
 got=$(sha256sum "$W/dump/Floatlit.default.ssa" | cut -d' ' -f1)
 if [ "$got" = "$INTERP_TYPECTLIT_REF" ]; then
-  ok "emit/default: .ssa sha256 $got == the f538e77 reference (the native lane is untouched by this unit)"
+  ok "emit/default: .ssa sha256 $got == the re-measured 3464957 reference (the native lane is untouched by this unit)"
 else
-  bad "emit/default: .ssa sha256 $got != the f538e77 reference $INTERP_TYPECTLIT_REF"
+  bad "emit/default: .ssa sha256 $got != the re-measured 3464957 reference $INTERP_TYPECTLIT_REF"
 fi
 
 # ============================ THE MOVED FIXTURES, NATIVELY ============================
