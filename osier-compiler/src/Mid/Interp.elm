@@ -509,7 +509,7 @@ evalStep e env k m =
                 (\vals _ m1 ->
                     let
                         ( v, m2 ) =
-                            buildList vals m1
+                            buildTuple vals m1
                     in
                     Ret v k m2
                 )
@@ -1883,8 +1883,10 @@ mkCon tag vals m =
     ( body + 1, m4 )
 
 
-{-| A right-nested cons chain ending in nil: the VM's ListLit/Tup shape
-(`buildList`/`buildTuple` in Mid.Qbe.Lower are the SAME desugaring).
+{-| A right-nested cons chain ending in nil: the VM's ListLit shape
+(`buildList` in Mid.Qbe.Lower is the same desugaring).
+
+A TUPLE is NOT this shape — see `buildTuple`.
 -}
 buildList : List Int -> Mach -> ( Int, Mach )
 buildList vals m =
@@ -1896,6 +1898,45 @@ buildList vals m =
             let
                 ( tailV, m1 ) =
                     buildList rest m
+
+                ( body, m2 ) =
+                    allocBody 4 2 m1
+
+                m3 =
+                    storeW body v m2
+            in
+            ( body + 1, storeW (body + 8) tailV m3 )
+
+
+{-| A right-nested cons chain whose LAST ELEMENT IS THE RAW TAIL of the last
+cell: `(a, b, c)` = `cons(a, cons(b, c))`, NOT `cons(a, cons(b, cons(c, nil)))`.
+This is `Mid.Qbe.Lower.buildTuple`'s shape (a 1-tuple is the element itself),
+and it is the shape the READER assumes: a tuple pattern binds element `j` at
+the step path `[Snd]*j ++ [Fst]` for `j < n-1` and at `[Snd]*(n-1)` for the
+LAST element, which is a payload WORD read of the last cell.  Building the
+LIST shape instead left one extra cell at the end, so the last element's read
+landed on that cell's tagged POINTER: `String.fromInt` answered `[?]` and
+`n * 10` came out 8x (the pointer's word 0 is the element's raw tagged word, so
+`payload(ptr,0)` is the element shifted by one tagging factor) — MEASURED
+1 -> 80 and 2 -> 160 on the pre-fix lane.  A Bool last element merely LOOKED
+right there (a pointer is truthy under `if`).
+-}
+buildTuple : List Int -> Mach -> ( Int, Mach )
+buildTuple vals m =
+    case vals of
+        [] ->
+            -- `Mid.Qbe.Lower.buildTuple`'s [] arm is `Lit (LNumber 0)`; a
+            -- 0-tuple has no surface syntax (unit is refused), so this is
+            -- parity only.
+            ( 0, m )
+
+        [ v ] ->
+            ( v, m )
+
+        v :: rest ->
+            let
+                ( tailV, m1 ) =
+                    buildTuple rest m
 
                 ( body, m2 ) =
                     allocBody 4 2 m1
