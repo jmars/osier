@@ -1159,6 +1159,270 @@ that S = L" [M]), which is about a *specializer*, not a compiler that stages its
 describes a compiler that emits and then natively executes its own next stage under a determinism
 gate. §5 item 12 records what a retrieval would have to settle.
 
+### Label variables in rows — the first-class-label line, and what it costs [new, this pass]
+
+Retrieved and read 2026-11-24. **Retrieval reality, stated because it bounds every claim
+below.** Nine artefacts, each fetched from the artefact itself (HTTP 200) and its text
+extracted locally (`pdftotext -layout`, `pypdf` 7.1.1 as the fallback). Two needed Wayback:
+Gaster & Jones' technical report (CiteSeerX's PDF through
+`web.archive.org/web/2015id_/…`, because the only live copy OpenAlex lists sits behind a
+network block — `userpages.uni-koblenz.de` answers "Zugang verweigert" to this container),
+and Leijen's first-class-labels report (MSR's `…/wp-content/uploads/2016/02/fclabels.pdf`
+answers **403** to this container; the snapshot serves the same bytes). One extraction
+note, as in the staging block: G&J's PDF drops the `fi`/`fl` ligatures (`rst`→`first`,
+`exible`→`flexible`, `diculty`→`difficulty`, `eld`→`field`) and its symbol font mangles
+`#`→`n`, `⇒`→`)`, `{…}`→`fj…jg`; restorations are marked in place and no wording is
+invented. The `web` tool refused every op in this build (`cnc: bad_request: unknown op` —
+`search` three times, `outline`, `read`), so retrieval ran through the sandbox's own
+network; each locator below is the URL that was fetched.
+
+**URLs.**
+
+- Gaster & Jones, *A Polymorphic Type System for Extensible Records and Variants*,
+  NOTTCS-TR-96-3, Nottingham, November 1996 —
+  `http://web.archive.org/web/2015id_/http://citeseerx.ist.psu.edu/viewdoc/download?doi=10.1.1.21.6627&rep=rep1&type=pdf`
+- Leijen, *First-class labels for extensible rows*, UU-CS-2004-051, Utrecht, 2004 —
+  `http://web.archive.org/web/2020id_/https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/fclabels.pdf`
+- Leijen, *Extensible records with scoped labels*, draft rev. 76, 23 July 2005 —
+  `http://web.archive.org/web/2016id_/http://research.microsoft.com/en-us/um/people/daan/download/papers/scopedlabels.pdf`
+- Leijen, *Koka: Programming with Row-polymorphic Effect Types*, arXiv 1406.2061 —
+  `https://arxiv.org/pdf/1406.2061`
+- GHC 9.14.1 User's Guide, §6.5.9 *HasField* —
+  `https://downloads.haskell.org/ghc/latest/docs/users_guide/exts/hasfield.html`
+- GHC 9.14.1 User's Guide, §6.4.16 *Type-Level Literals* —
+  `https://downloads.haskell.org/ghc/latest/docs/users_guide/exts/type_literals.html`
+- PureScript `Prim` and `Prim.Row`/`Prim.Symbol` (the compiler's builtin modules) —
+  `https://pursuit.purescript.org/builtins/docs/Prim`, `…/Prim.Row`, `…/Prim.Symbol`
+- Scala 3 `scala.ValueOf` API doc —
+  `https://scala-lang.org/api/3.x/scala/ValueOf.html`
+- TypeScript handbook, *Mapped Types* —
+  `https://www.typescriptlang.org/docs/handbook/2/mapped-types.html`
+
+#### (a) The theory has label variables, and each system pays a specific price for them
+
+- **Gaster & Jones 1996** is the origin of the shape Osier cannot write, and its §6.2 is
+  titled *First-class labels*. The mechanism is named exactly as the A7 question names it —
+  **a new kind, plus a `Label` type indexed by it**:
+  > "This requires an extension of the kind system in Section 3.1 with a new kind `lab`,
+  > and also a new type constant `Label` of kind `lab → ∗`. Intuitively, each type of the
+  > form `Label l` contains a unique label value. The `l` parameter is important because it
+  > establishes a connection between types and label values; a nullary `Label` type would
+  > not have provided any way for us to express the necessary typing constraints." (§6.2,
+  > p. 10)
+
+  and the predicate that comes with it, generalised from `lacks` to take a label
+  *variable*:
+  > "we need to generalize the lacks predicate from Section 3.3 to a two place relation
+  > `r # l` which takes both a row `r` and a label `l` of kind `lab`." (§6.2, p. 10)
+
+  Selection then has the label variable *inside the row*, with the predicate as a premise
+  (symbol-font mangling restored, §6.2 p. 10):
+  > "(·`l`) :: (`r # l`) ⇒ `Rec {l : τ | r}` → `Label l` → `τ`"
+
+  **The cost, in their own words, is unification** — and it is a *restriction*, not a
+  repair:
+  > "One technical difficulty that we face with this approach is in extending the treatment
+  > of unification to deal with uses of the `from` and `to` constructs. This turns out to be
+  > straightforward, except for potential complications caused by the presence of empty
+  > rows. … More precisely, to obtain most general unifiers for `from` and `to` constructs,
+  > we need to restrict ourselves to work with non-empty rows." (§6.2, p. 10)
+
+  and they claim the priority explicitly:
+  > "To our knowledge, this is the first work — in either implicitly or explicitly typed
+  > record and variant calculi — to consider a type system in which labels can be treated
+  > as first-class values." (§6.2, p. 10)
+
+- **Leijen 2004** is the paper that says G&J's extension does not infer, and it is the
+  sharpest statement in the corpus of *why plain unification is not enough*:
+  > "This paper describes a type system for extensible records and variants with first-class
+  > labels; labels are polymorphic and can be passed as arguments." (abstract, p. 1)
+
+  > "One of the earliest works on first-class labels was done by Gaster and Jones [5, 4]. …
+  > Unfortunately, as we show later in this article, type inference for their proposed
+  > extension is incomplete." (§1, p. 1)
+
+  The failing program is one line long, and it is the same *lookup two different labels*
+  shape any row-indexed environment needs:
+  > "First class labels seem an innocent extension at first. Indeed the thesis of Gaster [4]
+  > describes first-class labels as a straightforward extension of extensible records.
+  > However, first-class labels require a new predicate to enjoy completeness of type
+  > inference. For example, the following program is not typeable in a naïve extension:
+  > `f r l m = r.l + r.m`" (§3.2, p. 4)
+
+  The reason is principality, and it is the sentence to quote in any Osier argument:
+  > "As we show later, there is not always a unique unifier between rows in the presence of
+  > polymorphic labels, and row equality predicates can be viewed as a delayed
+  > unification." (§3.2, p. 4)
+
+  > "As is apparent from the row unification rule, `has` constraints alone lose information;
+  > namely `r ∼ (s − l)`." (§3.2, p. 4)
+
+  What it takes instead: the **row language moves into the predicate language** —
+  > "we introduce row equality predicates to express required type constraints in the
+  > presence of polymorphic labels, and we move the language of rows into the predicate
+  > language to ensure completeness of type inference." (§1, p. 1)
+
+  and the surface question — *how does the reader tell a label variable from a literal
+  label?* — is answered by a **usage-based constantification** rule, with its cost admitted:
+  > "an identifier that is only used in label positions, is regarded as a constant label. An
+  > identifier is in a label position when it is used as a label in a row or as a selector."
+  > (§3.1, p. 4)
+
+  > "The weakness of constantification is that it is possible to invalidate code by adding a
+  > binding with an identifier that previously only occurred in label positions." (§3.1,
+  > p. 4)
+
+  A label variable in a row, in their syntax (`Lab l` is the singleton label type):
+  > "`f :: ∀l. ((|i :: Int|)\l) ⇒ Lab l → {l :: Int, i :: Int}`" (§3.1, p. 4)
+
+- **Leijen 2005, scoped labels** — the system Osier's `Type/*` implements — is
+  **label-monomorphic by construction**, and the paper says so in the one place that
+  matters, the unification algorithm:
+  > "Figure 3 gives the algorithm for rewriting rows where the expression `r ≃ (|l :: τ |
+  > s|) : θ` asserts that `r` can be rewritten to the form `(|l :: τ | s|)` under
+  > substitution θ. Note that `r` and `l` are input parameters while `τ`, `s`, and `θ` are
+  > synthesized." (§7.1, p. 6)
+
+  That is exactly `Type/Unify.elm`'s `rewrite : … -> Row -> String -> …` [M]: the label is
+  a **String input**, so there is no label term to unify. Theorem 2 (completeness) is
+  proved *for that algorithm*; label variables are outside its scope, which is why the
+  paper can be simultaneously the right primary for Osier's rows and silent on A7.
+
+- **Koka (Leijen 2014)** explains which of the two classic row ambiguities duplicate
+  labels *do* discharge — and, by omission, which they do not:
+  > "Enabling duplicate labels fits our approach well: first of all, it enables principal
+  > unification without needing extra constraints" (§2.4, p. 4)
+
+  > "during unification we may end up with constraints of the form `⟨exn | µ⟩ ∼ ⟨exn⟩`.
+  > With regular row-polymorphism which are sets of labels, such constraint can have
+  > multiple solutions, namely `µ = ⟨⟩` or `µ = ⟨exn⟩`. This was first observed by Wand
+  > [43] in the context of records." (§2.4, p. 4)
+
+  Read precisely: the constraint whose solutions are enumerated is on the **tail** `µ`,
+  not on a label. Scoped labels (which Osier has [M: `Type/Representation.elm:96-99`])
+  therefore make the *tail* choice principal, and do **not** touch the label choice.
+
+#### (b) The industrial systems: label variables exist, and every one of them resolves by a solver, not by unification
+
+- **GHC** — `HasField` with a `Symbol`-kinded label *variable* is real, and its doc states
+  the mechanism and the limitation in consecutive sections:
+  > "`class HasField (x :: k) r a | x r -> a where getField :: r -> a`" (§6.5.9)
+
+  > "`HasField` is a magic built-in typeclass (similar to `Coercible`, for example). It is
+  > given special treatment by the constraint solver" (§6.5.9)
+
+  > "If the constraint solver encounters a constraint `HasField x r a` where `r` is a
+  > concrete datatype with a field `x` in scope, it will automatically solve the constraint
+  > using the field selector as the dictionary, unifying `a` with the type of the field if
+  > necessary." (§6.5.9.1)
+
+  And the door that is **closed** — the one A7 would have to open:
+  > "`HasField x (T ...) _` if `x` is a variable and `T` has any fields at all (but this
+  > instance is permitted if `T` has no fields)" — listed among the user-defined instances
+  > that are *prohibited* (§6.5.9.2)
+
+  i.e. "for all labels `x`" over a record that has fields cannot be written by a user; it
+  is only reachable by enumerating instances or by the built-in solver. The type-level
+  literal section shows the same shape without the class sugar, and states the discharge
+  condition:
+  > "`data Label (l :: Symbol) = Get`" / "`class Has a l b | a l -> b where from :: a ->
+  > Label l -> b`" (§6.4.16)
+
+  > "GHC discharges the constraint as soon as it knows what concrete type-level literal is
+  > being used in the program." (§6.4.16.1)
+
+- **PureScript** — the `Has l t rho` shape exists *verbatim* as a compiler-solved class:
+  > "`class Cons (label :: Symbol) (a :: k) (tail :: Row k) (row :: Row k) | label a tail ->
+  > row, label row -> a tail` — The `Cons` type class is a 4-way relation which asserts that
+  > one row of types can be obtained from another by inserting a new label/type pair on the
+  > left." (`Prim.Row`, §Cons)
+
+  and the module's own header says what does the work:
+  > "It contains automatically solved type classes for working with row types."
+  > (`Prim.Row`, header)
+
+  `Symbol` is a kind with literal types — "`data Symbol :: Type` — `Symbol` is the kind of
+  type-level strings" (`Prim`, §Symbol) — and `Prim.Symbol`'s own `Cons` is "Compiler
+  solved type class for either splitting up a symbol into its …" (`Prim.Symbol`, §Cons).
+
+- **Scala 3** — the singleton-type answer to "no singleton type to tie a carried label to
+  `l`", and it is an *implicit argument*:
+  > "`ValueOf[T]` provides the unique value of the type `T` where `T` is a type which has a
+  > single inhabitant. Eligible types are singleton types of the form `stablePath.type`,
+  > `Unit` and singleton types corresponding to value literals." (`scala.ValueOf`)
+
+  > "The compiler provides instances of `ValueOf[T]` for all eligible types." (`scala.ValueOf`)
+
+  > "When a runtime value of the modulus is required in the implementation of `+` it is
+  > provided at the call site via the implicit argument `m` of type `ValueOf[M]`."
+  > (`scala.ValueOf`)
+
+- **TypeScript** — the most-used key-variable system in practice, and it is *iteration over
+  the keys of a known type*, not a label-typed parameter:
+  > "Mapped types build on the syntax for index signatures, which are used to declare the
+  > types of properties which have not been declared ahead of time" (§Mapped Types)
+
+  > "In TypeScript 4.1 and onwards, you can re-map keys in mapped types with an `as` clause
+  > in a mapped type" (§Key Remapping via `as`)
+
+  > "`type MappedTypeWithNewProperties<Type> = { [Properties in keyof Type as NewKeyType]:
+  > Type[Properties] }`" (§Key Remapping via `as`)
+
+  `Properties` is bound by the mapped type over `keyof Type`; it cannot be a standalone
+  parameter that unifies with a key.
+
+#### (c) The empty cell [M — established by the nine reads above plus the searches below]
+
+**No retrieved primary has a label variable resolved by plain unification against a
+concrete row.** Every system that lets a label be a variable resolves it by one of three
+other means, and each names the price:
+
+| System | label variable | resolved by | stated price |
+|---|---|---|---|
+| Gaster & Jones 1996 | yes, kind `lab` + `Label l` | `#` (lacks) predicate + entailment | unification "restrict[ed] … to work with non-empty rows" |
+| Leijen 2004 | yes, `Lab l` | row-equality predicates = "delayed unification" + improvement | "there is not always a unique unifier"; inference exponential in the worst case |
+| Leijen 2005 (Osier's rows) | **no** — `l` is an input parameter of `rewrite` | — | — |
+| GHC `HasField` | yes, `x :: Symbol` | built-in constraint solver; user instances with `x` a variable over a fielded type are *prohibited* | one instance per field otherwise |
+| PureScript `Prim.Row.Cons` | yes, `label :: Symbol` | compiler-solved class | — |
+| Scala 3 `ValueOf[M]` | yes | implicit/given instance | an implicit parameter |
+| TypeScript mapped types | key variable | iteration over `keyof T` | no standalone label parameter |
+
+The searches that established the negative: OpenAlex for "first-class labels extensible
+rows" / "polymorphic label" / "label polymorphism" (returned Leijen 2004, Sulzmann's HM(X)
+`REC_l`, Shields & Meijer's λtir — the first is read above, the other two are *described
+only by Leijen 2004* and are **not** cited as read); the nine primaries' own related-work
+sections; and the GHC/PureScript/Scala/TypeScript user documentation for a label-kinded
+variable. **The one cell that is empty in every primary is the one Osier would occupy if it
+implemented a label kind with no predicate layer**: a label variable that unifies with a
+label literal by ordinary first-order unification, with no solver, no instance, no
+predicate, and no ambiguity. G&J are the closest, and they had to add `#` and restrict
+unification; Leijen 2004 is the proof that the naive version does not infer.
+
+**Do not claim.**
+
+- **"Label variables are new / no one has done this."** Gaster & Jones 1996 §6.2 is
+  explicitly first-class labels with a `lab` kind, and they say so: "this is the first
+  work … to consider a type system in which labels can be treated as first-class
+  values" [M]. Osier's claim can only ever be about *its* combination (rows-as-scoped-labels
+  + GADT refinement + no class layer), never about label variables.
+- **"A label kind plus plain unification is enough."** Not for a label variable *in a row*.
+  Leijen 2004's `f r l m = r.l + r.m` "is not typeable in a naïve extension" and "there is
+  not always a unique unifier between rows in the presence of polymorphic labels" [M]. Any
+  Osier proposal that puts `l` in field position must say which of the two it does: restrict
+  (G&J's non-empty-rows route, or a deterministic commit), or add a predicate layer.
+- **"Scoped labels already solve the label problem."** They solve the **tail** ambiguity
+  (`⟨exn | µ⟩ ∼ ⟨exn⟩`) [M, Koka §2.4]; the label-choice ambiguity is untouched by them
+  (Koka's sentence is about `µ`, not about a label).
+- **"GHC/PureScript do it with unification, so it is cheap."** Both do it with a *solver*:
+  GHC's `HasField` is "given special treatment by the constraint solver" and the
+  variable-label instance over a fielded type is **prohibited** [M]; PureScript's `Cons` is
+  an "automatically solved type class" [M]. Copying the surface without the solver copies
+  the syntax and not the mechanism.
+- **"Osier's `Has l t rho` is a new idea."** It is G&J's selection type with the predicate
+  dropped: `(·l) :: (r # l) ⇒ Rec {l : τ | r} → Label l → τ` [M]. The accurate sentence is
+  that Osier *writes the GADT that the literature types with a predicate, and the checker
+  refuses it* — a measurement about Osier, not a novelty claim about records.
+
 ---
 
 ## 3. The verdict on the headline claim
@@ -1532,3 +1796,28 @@ unqualified "no prior work says which row operations are safe", and the unqualif
   **Stephen Dolan's** repository — `github.com/stedolan`, repo created 2017-11-05, README read
   2026-11-23 — and no retrieved source contains the string "Stefanesco". Attribute it to Stephen Dolan
   or to the repository URL, nothing else.
+
+**Additions 2026-11-24 (`handoff-a7-survey`) — the label-variable line** (the primaries,
+quotes and the empty-cell analysis are §2's label-variable block):
+
+- **"Label variables are new" / "no prior system has label polymorphism."** False. Gaster &
+  Jones 1996 §6.2 is first-class labels with a `lab` kind and a `Label l` type, and claims
+  the priority itself [M]. A7 is an Osier *measurement* (its checker has no label kind), never
+  a research contribution.
+- **"A label kind plus ordinary unification is enough."** Not for a label variable in a row.
+  Leijen 2004 §3.2: "first-class labels require a new predicate to enjoy completeness of type
+  inference", `f r l m = r.l + r.m` "is not typeable in a naïve extension", and "there is not
+  always a unique unifier between rows in the presence of polymorphic labels" [M]. G&J had to
+  add `#` and restrict unification to non-empty rows [M]. Any Osier design must say which of
+  the two it chooses: **restrict** (a deterministic commit / a one-field rule) or **add a
+  predicate layer**.
+- **"Scoped labels solve the label problem too."** They solve the **tail** ambiguity
+  (`⟨exn | µ⟩ ∼ ⟨exn⟩`) and Koka says so [M]; the label-choice ambiguity is a different
+  constraint and is untouched by duplicates.
+- **"GHC / PureScript show it is cheap."** Both resolve labels with a **solver**: `HasField`
+  is "given special treatment by the constraint solver", and a user instance with `x` a
+  variable over a fielded type is *prohibited* [M]; PureScript's `Cons` is an "automatically
+  solved type class" [M]. The surface is copyable; the mechanism is not.
+- **"The `Here : Has l t { l : t | rho }` shape is Osier's invention."** It is G&J's selection
+  type with the `#` premise dropped: `(·l) :: (r # l) ⇒ Rec {l : τ | r} → Label l → τ` [M].
+  Write it as "the shape the literature types with a predicate and Osier's checker refuses".
