@@ -1,0 +1,41 @@
+# bump-early.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2's CROSS-BLOCK NEGATIVE (handoff-midcval-validator-core-review, BLOCKING 1).
+# It is scan-unsafe.ssa with its ONE `storel 1, %lp` bump moved from @body into
+# @start — one block earlier, same instructions, same slot-0 word — so the
+# `live` value a call site sees has to arrive across a BLOCK EDGE.
+#
+# THE BUG.  `%t1` (an `extsw` of a tag mask) is stored into slot 0 and slot 0
+# is inside the scan window (`live = 1`) at the `call $q_demo_alloc`, but the
+# bump that establishes that window sits in the PREVIOUS block.  A `live`
+# propagation that never crosses a block boundary reads `live = 0` here, R2's
+# window `((1 <<< 0) - 1)` is EMPTY, and the row is missing.  MEASURED before
+# the fix: this file PASSed (exit 0) while scan-unsafe.ssa FAILed (R2 1).
+# Expected: R2 fires on the call, naming slot 0, live = 1.
+type :val = align 8 { l }
+
+function l $q_demo_bumpEarly(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	storel 1, %lp
+	# (fallthrough)
+@body
+	%t0 =w and %a0, 7
+	%t1 =l extsw %t0
+	storel %t1, %s0
+	%t2 =l call $q_demo_alloc(l %a0)
+	storel %t2, %s1
+	ret %t2
+}
