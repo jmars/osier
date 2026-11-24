@@ -325,7 +325,12 @@ annotation*, decided by two cases:
   a label variable iff the SAME annotation also names that variable as a `Label` term's index
   (`Label l -> { l : t | rho }` — `collectLabelTermNames`). An annotation that mentions no
   `Label` is untouched, so the four fixtures above keep their literal fields and the churn is
-  zero. See §11.
+  zero. See §11. **A7c NARROWS it to BOTH halves** (`Env.labelTermBinders`): the term alone
+  is not enough, because it is non-monotone and refused sound programs — a plain field that
+  merely SHARES a name with an unrelated `Label n` argument became a label variable, and a
+  same-named field of a NESTED record was re-typed as well. A field is a label variable iff
+  the annotation names it with `Label <name>` **and** the signature's `type <name> .`
+  prefix binds it; the binder therefore reaches the record's OWN fields only. §11.6.
 - **Otherwise** — today's behaviour, unchanged: a literal label.
 
 **The rule re-reads existing programs, and that is the unit's first risk.** The fixture
@@ -587,9 +592,13 @@ its whole surface. This section is the as-built design; the tree is the authorit
   `Label <one arg>` is the builtin; a bare `Label` is somebody else's nullary type — the
   checker's own `type alias Label = LLit | LVar` is one, and treating it as builtin broke
   `src/Type/Representation.elm`'s `zonkLabel` on the first build (MEASURED: the selfhost emit
-  reported `cannot unify Type.Representation.Label with Label` at `zonkLabel`'s case). The
-  remaining shadowing cost is stated, not papered over: a source type named `Label` with
-  exactly one parameter cannot be written.
+  reported `cannot unify Type.Representation.Label with Label` at `zonkLabel`'s case). **A
+  user type named `Label` SHADOWS the builtin for its whole module** (`Env.labelBuiltinIn`:
+  the module's own type names plus its exposed imports), so `type Label a = Mk a` with `f :
+  Label a -> a` is the USER's type — A7b silently read it as the builtin and failed the call
+  `f (Mk 5)` with `cannot unify LabelUserType.Label a with Label a`. Same rule on the term
+  side (`Ctx.labelBuiltin` / `isLabelLiteral`): a module that declares a CONSTRUCTOR named
+  `Label` keeps `Label "x"` as that constructor, in the checker AND in the phase-2 rewrite.
 - **The label TERM is `Label "x"`** — the constructor name applied to a string literal
   (`Infer`'s `isLabelLiteral`). Its type is `TCon "Label" [TLabel "x"]`, i.e. `Label "x"`: the
   index IS the literal, so the term and its type are tied **by construction** and no solver,
@@ -616,9 +625,12 @@ nothing else has to know about labels. **No `Mid/Qbe/Lower.elm` change at all** 
 representation of a label value is settled in the checker's rewrite (a `String` literal), so
 the parallel arc's file is untouched.
 
-`getField`'s typing is the interesting half: the record's row must have the LABEL VARIABLE
-`l` at its head (`{ l : t | rho }`), which is exactly the row equation `Here`'s branch
-refinement captures — so a witness-driven read types with **no change to the unifier**:
+`getField`'s typing is the interesting half, and the precondition is WEAKER than "the
+branch refinement gives it": the record's row must have a label that unifies with the
+label's index — a LABEL VARIABLE at its head (`{ l : t | rho }`), which is exactly what
+`Here`'s branch refinement captures, but ALSO a plain literal (`getField (Label "n") { n =
+7, s = "hi" }` types and runs, and the field need not be at the head — the assoc read finds
+it). So a witness-driven read types with **no change to the unifier**:
 
 ```elm
 read : type l t rho. Label l -> Has l t rho -> { l : t | rho } -> t
@@ -642,13 +654,22 @@ for no behavioural gain (a deliberate divergence, reported).
 
 `rowgadt_fsm` is GREEN again with the SAME stdout (`"open:42"`), its read now witness-driven
 (§11.2's shape). The `There` arm is the PRE-A7b shape (`read lbl rest rec`, the record passed
-unchanged), and that is a **recorded limit, not an oversight**: dropping the head field to
-recurse needs record-REMOVE through the branch's refined rigid row tail.
-`Record.remove` EXISTS as an expression (`Infer.inferRecordRemove`, `restrictField`) but it
-reads the ZONKED row, and a branch-captured equation is not spliced into it — MEASURED, two
-probes: `read rest (Record.remove "k" rec)` → `record does not have field k`, and
-`f : type rho. { rho | k : Int } -> …` with `Record.remove "k" r` → the same refusal. So the
-chain recursion keeps the pre-A7b shape; the arm that READS is the one A7b made sound.
+unchanged), and it is **DEAD CODE, not a pre-A7b "recorded limit"**: the A7b review
+MEASURED (17 program shapes) that `There` cannot be applied to any constructed witness and
+`read` cannot be called AT ALL — a `Has l t rho`-typed parameter cannot receive a
+constructed witness, because `There`'s `{ k : s | rho }` result index meets a non-empty
+record outside branch mode and hits `bindVar`'s `v.kind /= KType` wall (the same wall
+`rowgadt_hget_bare` pins). So BOTH arms of `read` are type-checked dead code, the gate's
+`open:42` comes from `readFrom`, and a regression in `read`'s RUNTIME cannot be seen by the
+gate — only in its typing. Falsifier for anyone who doubts it: any program that calls
+`read`; every shape tried is refused `cannot unify a with {l:a| b}`.
+
+Why the arm was not rewritten anyway: dropping the head field to recurse needs record-REMOVE
+through the branch's refined rigid row tail. `Record.remove` EXISTS as an expression
+(`Infer.inferRecordRemove`, `restrictField`) but it reads the ZONKED row, and a
+branch-captured equation is not spliced into it — MEASURED, two probes: `read rest
+(Record.remove "k" rec)` → `record does not have field k`, and `f : type rho. { rho | k :
+Int } -> …` with `Record.remove "k" r` → the same refusal.
 
 `rowgadt_escape` settles as a **sound negative** one step earlier than before: a field named
 by a `type … .` prefix binder cannot be UPDATED by name without a label term (A7b's rule
@@ -667,3 +688,86 @@ keys the binder to a `Label` term), so the fixture errs `record does not have fi
 - Not L1b: converting `examples/research/staged-interp` to the label witness is a follow-up;
   A7b proves the name can come from a witness (`labelname`'s `--stage` row) without moving
   the flagship.
+
+---
+
+## 12. A7c — the A7b review's fixes, as built
+
+Three should-fixes and four nice-to-haves from the read-only review of A7b (ledger's A7c
+brief). All are SURFACE and RECORD: no soundness bug was found at run time, and no
+inference rule changed.
+
+### 12.1 The surface rule is narrow and names its binder (F1)
+
+A7b's rule was "a signature's field is a label variable iff the same annotation names it as a
+`Label` term's index". MEASURED, that is not monotone and it refused two SOUND programs:
+
+```elm
+outer : Label l -> { inner : { l : Int } } -> Int
+outer lbl r = r.inner.l                      -- refused: "annotation is too general"
+
+f : Label n -> { n : Int } -> Int
+f lbl r = r.n + 1                            -- refused: the same
+```
+
+Both now compile and run (`labelnarrow`'s `7:42`). The rule is BOTH halves
+(`Env.labelTermBinders`): the annotation must name the field with `Label <name>` **and** the
+signature's `type <name> .` prefix must bind it — A7a's original field-position half,
+gated on the term. That is not just narrower, it is the case where the binder is needed: a
+prefix name is RIGID, so the record's field must be the label variable for `getField` to
+type, while a flexible label can bind to the literal field instead. And a binder reaches the
+record's OWN fields only (`Env.convertFields` clears the binder set for a field's type), so a
+nested record's same-named field stays literal.
+
+The refusal that remains NAMES its binder (`Infer.labelFieldError`): selecting a
+label-variable field by name now says
+`record field `l` is a label variable here, not a literal field` with a detail naming the
+`Label l` term and the prefix, instead of the unifier's `type variable a is rigid (from the
+signature) and cannot be unified with {l:a| b}` — a message that names nothing the programmer
+wrote. `labelrefuse` pins it; `rowgadt_lvar_refuse` keeps `is rigid` (its record has a rigid
+row TAIL, not a label field, so the new diagnostic correctly does not fire there).
+
+### 12.2 User declarations shadow the builtins (F2)
+
+The builtin `Label` is now a FALLBACK, not a name lock:
+
+- **The type** (`Env.labelBuiltinIn`): the builtin `Label <one arg>` applies only while no
+  type `Label` is in scope — the module's own declarations (`ownTypes` in the `TypeTable`)
+  or one it imports exposed. `type Label a = Mk a ; f : Label a -> a ; f (Mk 5)` prints
+  `5` (`labeluser_type`); before the fix the signature compiled as the BUILTIN and the call
+  failed `cannot unify … with Label a`.
+- **The term** (`Infer.Ctx.labelBuiltin`): a module declaring a constructor named `Label`
+  keeps `Label "x"` as that constructor, in the checker AND in the phase-2 rewrite (which
+  carries the flag in the `SiteMap`). `type Tag = Label String` now reads `"x:y"`
+  (`labeluser_ctor`) where A7b had one constructor with two meanings by
+  literal-vs-variable — and the rewrite would have turned the value into a bare String.
+
+The stated limits: a bare `Label` (no argument) is never the builtin (arity is still the
+discriminator, which is what keeps the checker's own nullary `type Label`), and a type
+`Label` reached ONLY through `import X exposing (..)` is not seen (a wildcard import does not
+populate the bare-type table — the same limitation the alias table has).
+
+### 12.3 A live guard is recorded as live (F3)
+
+`Unify.bindVar`'s `isLabelValue` arm is REACHABLE from source — `f : Label a -> Box a -> Int`
+applied to `Box 5` errors `cannot unify number with x` through that exact arm — so the
+comment in `Unify.elm`, the `TestMain` row's comment and A7b's result node are corrected:
+deleting that guard would let a `KType` variable be BOUND to a label value.
+
+### 12.4 The four nice-to-haves
+
+- The dead `Label expects a string literal` arm is GONE rather than reachable: the shape test
+  and the extraction are now one function (`Infer.labelLiteralName` returning `Maybe String`),
+  so no arm can be unreachable.
+- `getField`'s claim is corrected (§11.2): the record's head label must UNIFY with the
+  label's index — a plain literal works, and the field need not be at the head.
+- `Env.convertLabelType`'s claim that a malformed `Label Int` is refused by `bindVar`'s kind
+  guard is FALSE and now says what is true: the signature is ACCEPTED as a phantom and only
+  a USE is refused (`cannot unify Int with x`).
+- The `KLabel`/`KType` clash now names the kinds: `cannot unify a with a` became
+  `cannot unify a with a (kind mismatch: a value type variable vs a label variable)`.
+- `Prelude.getField`'s `[] -> []` arm is now a LOUD trap (`1 // 0`) instead of a wrong-typed
+  value: unreachable while `getFieldScheme` requires the head label, and silent corruption if
+  that precondition is ever relaxed.
+- §11.4's `There` "recorded limit" is corrected to what the review measured: DEAD CODE, and
+  `read` is uncallable (see §11.4).

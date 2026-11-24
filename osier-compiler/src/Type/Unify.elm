@@ -514,9 +514,16 @@ bindVar branch state v t =
     else if isLabelValue t then
         -- The mirror of the KLabel guard above: `TLabel` is a label's value,
         -- and a KType variable never ranges over labels (the WF analogue).
-        -- No cross-kind PAIR reaches here today (sameKindUnifiable and the
-        -- single kind table close that door), so this is the last-line guard
-        -- that keeps a kind hole from becoming a binding.
+        --
+        -- THIS GUARD IS LIVE, not belt-and-braces. MEASURED from source:
+        -- `type Box a = Box a` with `f : Label a -> Box a -> Int` and the call
+        -- `f (Label "x") (Box 5)` reaches it — `5`'s flexible `number`
+        -- variable (KType) meets `TLabel "x"` through this exact `( TVar v, t
+        -- )` arm and errors `cannot unify number with x`. Remove it and the
+        -- pair falls through to `addSubst`, which binds a KType variable to a
+        -- label value. (A7b's record said "no cross-kind pair reaches here
+        -- today" — that was wrong; TestMain's "a value variable never binds a
+        -- label value (WF)" row is the guard on the guard.)
         Err (CannotUnify (TVar v) t)
 
     else if isRigid state v then
@@ -990,7 +997,7 @@ describe err =
                 ++ " from a row with no fields"
 
         CannotUnify t1 t2 ->
-            "cannot unify " ++ Rep.pretty t1 ++ " with " ++ Rep.pretty t2
+            "cannot unify " ++ Rep.pretty t1 ++ " with " ++ Rep.pretty t2 ++ kindNote t1 t2
 
         InfiniteType v t ->
             "infinite type: " ++ Rep.pretty (TVar v) ++ " = " ++ Rep.pretty t
@@ -1016,3 +1023,36 @@ flexName flex =
 
         FAppendable ->
             "appendable"
+
+
+{-| Name the KINDS when two bare variables of different kinds are the clash:
+`Rep.pretty` renders every variable as a letter, so a KLabel/KType mismatch
+reads `cannot unify a with a` — a message with no information in it (MEASURED
+on `f : Label l -> l -> Int`). Two variables of the SAME kind say nothing new,
+so the note is empty there and every other message is unchanged.
+-}
+kindNote : Type -> Type -> String
+kindNote t1 t2 =
+    case ( t1, t2 ) of
+        ( TVar a, TVar b ) ->
+            if a.kind == b.kind then
+                ""
+
+            else
+                " (kind mismatch: " ++ kindName a.kind ++ " vs " ++ kindName b.kind ++ ")"
+
+        _ ->
+            ""
+
+
+kindName : Kind -> String
+kindName kind =
+    case kind of
+        KType ->
+            "a value type variable"
+
+        KRow ->
+            "a row variable"
+
+        KLabel ->
+            "a label variable"

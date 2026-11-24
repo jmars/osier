@@ -108,17 +108,19 @@ removeFieldImplScheme =
 
 {-| LABEL TERMS (G&J §6.2). `Label : KLabel -> KType`: a value of type `Label l`
 IS a label, and the label term `Label "x"` has type `Label "x"` — the index is
-the literal itself, tied by construction (see Infer's `isLabelLiteral`). These
+the literal itself, tied by construction (see Infer's `labelLiteralName`). These
 two are the only ways to touch one:
 
   - `labelName : Label l -> String` — the label's name. At run time a label
     value IS its string, so this is the IDENTITY.
   - `getField : Label l -> { l : t | rho } -> t` — selection through the label
-    (G&J's `(·l)`). The record's row must have the LABEL VARIABLE `l` at its
-    head, which is exactly what `Here`'s branch refinement gives a
-    witness-driven read, so `read (Here lbl) r = getField lbl r` types. At run
-    time it is the existing assoc-by-label read (`Prelude.getField` walks the
-    chain) — NO new runtime.
+    (G&J's `(·l)`). The record's row must have a label that UNIFIES with the
+    label's index: a LABEL VARIABLE at its head — exactly what `Here`'s branch
+    refinement gives a witness-driven read, so `read (Here lbl) r = getField
+    lbl r` types — or a plain literal (`getField (Label "n") { n = 7, s = "hi"
+    }` types and runs; the field need not be at the head). At run time it is
+    the existing assoc-by-label read (`Prelude.getField` walks the chain) — NO
+    new runtime.
 
 Both bodies live in `Prelude.elm` and are TRUSTED (they pattern-match a record
 as a raw assoc chain, which the `TRecord`-typed checker must never see), the
