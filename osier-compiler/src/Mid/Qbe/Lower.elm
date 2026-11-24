@@ -15513,8 +15513,46 @@ withPrologue layout pending =
             else
                 ( pending.func.blocks, [] )
 
+        -- ================= FM-3: THE TWO PER-DEFUN ELISIONS =================
+        -- BOTH PREDICATES ARE POST-PASS FACTS ABOUT THE EMITTED BODY, never the
+        -- analysis's belief: the bump decision is read back off the stores the
+        -- pass actually emitted, and the apply family off the calls the body
+        -- actually makes.  `bumped` IS the body as it will be printed, so these
+        -- are exactly the facts the collector's walk and the pushers see.
+        bodyInsts =
+            List.concatMap .body bumped
+
+        -- (i) APPLY-FREE.  A rootPush entry names a slot, and the slot it names
+        -- is one in its DIRECT caller's frame (the apply arms stage their args
+        -- in their own caller).  So a defun that never calls one of those defuns
+        -- can have no entry naming a slot in ITS frame, and the watermark it
+        -- snapshots at enter has nothing to truncate at exit.  A TRANSITIVE
+        -- apply call does not matter: the intermediate defun's own exit
+        -- truncates back to the depth IT entered at.
+        applyFree =
+            not (List.any isApplyPushInst bodyInsts)
+
+        -- (ii) ZERO-BUMP.  No `storel N, %lp` was emitted, so the header's live
+        -- word never leaves 0 and the chain walk scans NOTHING of this frame.
+        -- A frame that contributes no root needs no registration at all: the
+        -- link, the enter-side live=0 store and the unlink go together.
+        zeroBump =
+            not (List.any isLiveBumpStore bodyInsts)
+
+        -- THE EXIT, spliced where emitFrameExit left its marker.  Both elisions
+        -- are visible in the body, so the exit is where they must be applied.
+        exitInsts =
+            frameExitInsts (not applyFree) (not zeroBump)
+
+        spliced =
+            if nativeFrame then
+                List.map (\b -> { b | body = spliceFrameExits exitInsts b.body }) bumped
+
+            else
+                bumped
+
         livePtrDef =
-            if liveBumpArm then
+            if liveBumpArm && not zeroBump then
                 [ Bin (Just livePtrTmp) L Sub (Il.Tmp "f") (Il.Con liveFieldBack) ]
 
             else
@@ -15540,24 +15578,47 @@ withPrologue layout pending =
         --     may walk this frame, so every slot the walk can see must already
         --     hold a GC-safe word.  The ORDER is the correctness property.
         liveZero =
-            if nativeFrame then
+            if nativeFrame && not zeroBump then
                 [ Store StoreL (Il.Con 0) (Il.Tmp livePtrTmp) ]
 
             else
                 []
 
-        frameLink =
-            if nativeFrame then
-                -- THE WATERMARK FIRST (it is a header write, and the depth it
-                -- snapshots is the ambient one: this frame pushes no registry
-                -- entry of its own — the chain IS its registration), then the
-                -- LINK LAST, so the frame joins the chain only once every slot
-                -- it can cover holds a GC-safe word.
+        -- FM-3 SPLITS THE TWO HALVES, and each half is now gated on its own
+        -- per-defun fact (both POST-PASS, computed below):
+        --
+        --   * the WATERMARK (frameLinkWm) survives only for a defun that CALLS a
+        --     rootPush-calling defun: an entry a pusher writes names a slot in
+        --     its direct caller's frame, so only such a defun can have anything
+        --     to truncate at exit.  An APPLY-FREE defun's watermark is dead at
+        --     both ends.
+        --   * the LINK (frameLink, with the enter-side live=0 store) survives
+        --     only for a defun that BUMPED: the walk scans `live` slots, so a
+        --     frame whose live word never leaves 0 is walked for nothing and
+        --     need not be in the chain.  ZERO-BUMP drops link, live=0 and the
+        --     unlink as ONE decision (live=0 without the link is the U-N2
+        --     fresh-stack bug class).
+        --
+        -- THE ORDER IS UNCHANGED: watermark first (it snapshots the ambient
+        -- depth), link last (it joins the frame to the chain only once every
+        -- slot it can cover holds a GC-safe word).
+        frameLinkWm =
+            if nativeFrame && not applyFree then
                 [ Bin (Just "fwm") L Add (Il.Sym RtGc.globDataSym) (Il.Con registryDepthOff)
                 , Load (Just "wmv") L LoadL (Il.Tmp "fwm")
                 , Bin (Just "fwa") L Sub (Il.Tmp "f") (Il.Con 8)
                 , Store StoreL (Il.Tmp "wmv") (Il.Tmp "fwa")
-                , Bin (Just "fg") L Add (Il.Sym RtGc.globDataSym) (Il.Con 8)
+                ]
+
+            else
+                []
+
+        frameLink =
+            if nativeFrame && not zeroBump then
+                -- THE LINK, LAST IN THE PROLOGUE, so the frame joins the chain
+                -- only once every slot it can cover holds a GC-safe word (the
+                -- watermark, when this defun keeps one, is already written).
+                [ Bin (Just "fg") L Add (Il.Sym RtGc.globDataSym) (Il.Con 8)
                 -- THE PARENT COMES OUT OF GLOBALS WORD 1, never out of this
                 -- block's own `next` word: the block is fresh stack, so its
                 -- next word is whatever the last occupant left there.  Loading
@@ -15602,7 +15663,7 @@ withPrologue layout pending =
                     []
 
         prologue =
-            case bumped of
+            case spliced of
                 b0 :: rest ->
                     { b0
                         | body =
@@ -15615,6 +15676,7 @@ withPrologue layout pending =
                                 ++ paramBlits
                                 ++ capBlitsPro
                                 ++ allocHoistPro
+                                ++ frameLinkWm
                                 ++ frameLink
                                 ++ b0.body
                     }
@@ -15707,27 +15769,151 @@ frameUnlinkMarker =
 emitFrameExit : S -> S
 emitFrameExit s =
     if wordArm s then
-        s
-            |> emit (Cmt frameUnlinkMarker)
-            -- THE REGISTRY TRUNCATION, INLINED (Rt.rootPopTo's body, which is
-            -- what frame-leave ran): restore the depth this frame entered at.
-            -- The apply arms' entries point INTO this block, so they must go
-            -- before the block does.  The val arm keeps the LOUD `wm > n` guard
-            -- (frame-leave dies); here the truncation is branchless, and the
-            -- lost tripwire is named in this unit's report — an inline die
-            -- would cost a block and a message datum per defun.
-            |> emit (Bin (Just "fwm") L Add (Il.Sym RtGc.globDataSym) (Il.Con registryDepthOff))
-            |> emit (Bin (Just "fwa") L Sub (Il.Tmp "f") (Il.Con 8))
-            |> emit (Load (Just "wmv") L LoadL (Il.Tmp "fwa"))
-            |> emit (Store StoreL (Il.Tmp "wmv") (Il.Tmp "fwm"))
-            -- THE UNLINK: globals word 1 = hdr->next.
-            |> emit (Bin (Just "fg") L Add (Il.Sym RtGc.globDataSym) (Il.Con 8))
-            |> emit (Bin (Just "fna") L Sub (Il.Tmp "f") (Il.Con 16))
-            |> emit (Load (Just "fp") L LoadL (Il.Tmp "fna"))
-            |> emit (Store StoreL (Il.Tmp "fp") (Il.Tmp "fg"))
+        -- FM-3: THE INSTRUCTIONS ARE NOT EMITTED HERE ANY MORE.  Both elisions
+        -- are facts about the EMITTED body (a call to a rootPush-calling defun;
+        -- a `storel N, %lp`), and this site is emitted while the body is still
+        -- being built — so the facts cannot be known yet.  This arm emits the
+        -- MARKER only; `withPrologue` splices `frameExitInsts` in its place
+        -- (see spliceFrameExits) once the body is complete.
+        --
+        -- THE GUARD IS UNAFFECTED, AND THAT IS THE POINT: the marker is
+        -- emitted at EVERY exit site, linked or not, so `emittedFrameExit` (the
+        -- DSL `tailcall` tripwire) still sees an exited frame at lowering time
+        -- — the splice runs long after it, and it drops the marker only where
+        -- it also dropped the whole exit (an unlinked defun's exit IS empty).
+        -- So a tcall whose block skipped the exit is still a compile error, and
+        -- no legal tcall is refused (R2's trap, closed by construction).
+        emit (Cmt frameUnlinkMarker) s
 
     else
         emit (Call Nothing (Base W) (Il.Sym ("q_" ++ mangle "Rt.frame-leave")) []) s
+
+
+{-| FM-3 — THE WORD ARM'S EXIT, built at SPLICE time so the two per-defun facts
+can gate it.  `keepTrunc` is the APPLY-FREE complement (a defun that never calls
+a rootPush-calling defun has no registry entries pointing into its frame, so
+there is nothing to truncate) and `keepUnlink` is the ZERO-BUMP complement (a
+frame whose live word never leaves 0 is scanned for no slot, so it need not be
+in the chain at all).
+-}
+frameExitInsts : Bool -> Bool -> List Inst
+frameExitInsts keepTrunc keepUnlink =
+    (if keepTrunc then
+        -- THE REGISTRY TRUNCATION, INLINED (Rt.rootPopTo's body, which is what
+        -- frame-leave ran): restore the depth this frame entered at.  The apply
+        -- arms' entries point INTO this block, so they must go before the block
+        -- does.  The val arm keeps the LOUD `wm > n` guard (frame-leave dies);
+        -- here the truncation is branchless, and the lost tripwire is named in
+        -- the U-N2 report — an inline die would cost a block and a message
+        -- datum per defun.
+        [ Bin (Just "fwm") L Add (Il.Sym RtGc.globDataSym) (Il.Con registryDepthOff)
+        , Bin (Just "fwa") L Sub (Il.Tmp "f") (Il.Con 8)
+        , Load (Just "wmv") L LoadL (Il.Tmp "fwa")
+        , Store StoreL (Il.Tmp "wmv") (Il.Tmp "fwm")
+        ]
+
+     else
+        []
+    )
+        ++ (if keepUnlink then
+                -- THE UNLINK: globals word 1 = hdr->next.
+                [ Bin (Just "fg") L Add (Il.Sym RtGc.globDataSym) (Il.Con 8)
+                , Bin (Just "fna") L Sub (Il.Tmp "f") (Il.Con 16)
+                , Load (Just "fp") L LoadL (Il.Tmp "fna")
+                , Store StoreL (Il.Tmp "fp") (Il.Tmp "fg")
+                ]
+
+            else
+                []
+           )
+
+
+{-| Replace every `frameUnlinkMarker` in one body with the gated exit sequence.
+An empty sequence drops the marker too: a comment naming an unlink that is not
+there would be a lie in the printed IL (and the marker's only consumer, the DSL
+guard, ran during lowering).
+-}
+spliceFrameExits : List Inst -> List Inst -> List Inst
+spliceFrameExits exit body =
+    case body of
+        [] ->
+            []
+
+        Cmt txt :: rest ->
+            if txt == frameUnlinkMarker then
+                (if List.isEmpty exit then
+                    []
+
+                 else
+                    Cmt txt :: exit
+                )
+                    ++ spliceFrameExits exit rest
+
+            else
+                Cmt txt :: spliceFrameExits exit rest
+
+        i :: rest ->
+            i :: spliceFrameExits exit rest
+
+
+-- FM-3 (i) — THE APPLY FAMILY, as the MANGLED symbols the emitted calls carry.
+-- Enumerated from runtime.mid's ACTUAL `Rt.rootPush*` callers (`rg -n rootPush
+-- runtime.mid` plus the enclosing-defun scan), not from a list carried in a
+-- brief: Rt.rootPush and its three wrappers, Rt.frame-enter, Rt.main, Rt.apply,
+-- Rt.apply-tail, Rt.applyTailGo, Rt.applyPartGo, Rt.hostRun.  A defun that
+-- calls NONE of these can have no registry entry naming a slot in its own
+-- frame — the entry a pusher writes names a slot in its DIRECT caller's frame —
+-- so its watermark is dead.
+--
+-- SPELLED OUT AS LITERALS, never built with `mangle` at run time: a top-level
+-- non-literal value is RECOMPUTED AT EVERY USE in the selfhost.  MEASURED on
+-- this unit's first cut, which wrote `List.map (\k -> "q_" ++ mangle k) [...]`:
+-- the compiler's own emit called that list ONCE PER INSTRUCTION of every defun
+-- (a 344-byte frame plus eleven char-by-char `mangle` walks each time), i.e. a
+-- per-instruction cost the elision was paying for.  The predicate is a chain of
+-- string comparisons instead — no list, no allocation.
+isApplyPushSym : String -> Bool
+isApplyPushSym name =
+    (name == "q_Rt_x2erootPush")
+        || (name == "q_Rt_x2erootPushPtr")
+        || (name == "q_Rt_x2erootPushValue")
+        || (name == "q_Rt_x2erootPushValueArray")
+        || (name == "q_Rt_x2eframe_x2denter")
+        || (name == "q_Rt_x2emain")
+        || (name == "q_Rt_x2eapply")
+        || (name == "q_Rt_x2eapply_x2dtail")
+        || (name == "q_Rt_x2eapplyTailGo")
+        || (name == "q_Rt_x2eapplyPartGo")
+        || (name == "q_Rt_x2ehostRun")
+
+
+-- A tcall is a direct call for this purpose: it hands the callee the same slot
+-- addresses a call would.
+isApplyPushInst : Inst -> Bool
+isApplyPushInst inst =
+    case inst of
+        Call _ _ (Il.Sym name) _ ->
+            isApplyPushSym name
+
+        TailCall _ (Il.Sym name) _ ->
+            isApplyPushSym name
+
+        _ ->
+            False
+
+
+-- FM-3 (ii) — the bump store, read back off the emitted body: `storel N, %lp`
+-- is the ONLY thing that writes the header's live word, and the enter-side
+-- `storel 0, %lp` is added by the prologue AFTER this predicate runs (it is not
+-- in `bumped`), so a body that matches here has no bump at all.
+isLiveBumpStore : Inst -> Bool
+isLiveBumpStore inst =
+    case inst of
+        Store StoreL _ (Il.Tmp a) ->
+            a == livePtrTmp
+
+        _ ->
+            False
 
 
 -- A FULL-width Value store into a slot — the only thing that makes a slot

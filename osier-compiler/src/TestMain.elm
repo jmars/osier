@@ -2716,6 +2716,66 @@ checks rt rawMidText =
             Err _ ->
                 False
         )
+    -- ================= FM-3: THE TWO PER-DEFUN ELISIONS =================
+    -- The pair below is the unit's whole test surface, and it is FAIL-ABLE in
+    -- both directions: `recBuildProbe` is APPLY-FREE and BUMPED (watermark
+    -- dropped, link kept), `applyPushProbe` is APPLY-CALLING and ZERO-BUMP
+    -- (watermark kept, link dropped).  Force `applyFree = False` in Lower and
+    -- row A goes red (the watermark reappears); force `zeroBump = False` and
+    -- row B goes red (the link, the live=0 store and `%lp` reappear).  Each row
+    -- therefore also states the OTHER elision's survival, so an over-eager
+    -- predicate (one that elides what it must keep) cannot pass both.
+    , check "FM-3 (i) APPLY-FREE — a word-arm PFrame defun whose body calls no rootPush-calling runtime defun drops the registry WATERMARK at BOTH ends (no `%fwm =l add $rt_glob, 40` at enter, no truncation at exit) while KEEPING its frame: the chain link `storel %lp, %fg`, the enter-side `storel 0, %lp` and the unlink marker are all still emitted, because this defun BUMPS (its walk sees roots).  Disabling the apply-free elision turns this RED; the row also fails if the elision is widened to the link (which the zero-bump fact, not this one, decides)"
+        (case Rt.loadArm True rawMidText of
+            Ok wordRt ->
+                case QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False True QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l" of
+                    Ok mod ->
+                        case funcByName "q_Rc_x2el" mod of
+                            Just f ->
+                                let
+                                    txt =
+                                        Print.print { layout = RtLayout.wordLayout, types = [], datas = [], funcs = [ f ] }
+                                in
+                                not (String.contains "%fwm =l add $rt_glob, 40\n" txt)
+                                    && String.contains "storel %lp, %fg\n" txt
+                                    && String.contains "storel 0, %lp\n" txt
+                                    && String.contains "# qbe: native frame unlink" txt
+                                    && String.contains "storel 5, %lp\n" txt
+
+                            Nothing ->
+                                False
+
+                    Err _ ->
+                        False
+
+            Err _ ->
+                False
+        )
+    , check "FM-3 (ii) ZERO-BUMP — a word-arm PFrame defun that emits NO `storel N, %lp` (its only call is a tail call, which is not a safepoint) drops the LINK, the enter-side live=0 store and the unlink as ONE decision, and defines no `%lp` at all — while KEEPING the registry watermark and the exit truncation, because its body DOES call a rootPush-calling defun.  The tcall is still legal: the module lowers (the DSL guard sees the exit marker emitted at every site) and the emitted tcall follows the truncation directly.  Disabling the zero-bump elision turns this RED; the row also fails if the elision is widened to the watermark"
+        (case Rt.loadArm True rawMidText of
+            Ok wordRt ->
+                case QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False True QbeTypes.empty (rtArities (applyPushProbe :: driverProg wordRt)) (applyPushProbe :: driverProg wordRt) "Ap.p" of
+                    Ok mod ->
+                        case funcByName "q_Ap_x2ep" mod of
+                            Just f ->
+                                let
+                                    txt =
+                                        Print.print { layout = RtLayout.wordLayout, types = [], datas = [], funcs = [ f ] }
+                                in
+                                String.contains "%fwm =l add $rt_glob, 40\n" txt
+                                    && not (String.contains "%lp" txt)
+                                    && not (String.contains "storel %lp, %fg\n" txt)
+                                    && String.contains "tcall l $q_Rt_x2erootPushValue(" txt
+
+                            Nothing ->
+                                False
+
+                    Err _ ->
+                        False
+
+            Err _ ->
+                False
+        )
     -- U3b RE-SEATED THE H3 PIN, and the change IS the collapse.  The old row
     -- pinned TWO eight-byte zero stores: `storel 0, %s0` (slot 0's .done result
     -- tag) and `storel 0, %tzk` at f+retKindOffset (slot 1's .done marker) — the
@@ -17573,6 +17633,38 @@ recBuildProbe =
                     [ ( "x", Lit (LNumber 1) )
                     , ( "y", Lit (LString "hi") )
                     ]
+            }
+    }
+
+
+{-| FM-3's APPLY-CALLING probe: a body whose ONLY call is a tail call to a
+rootPush-calling runtime defun.  It isolates BOTH facts at once and in opposite
+directions, which is why it is the second half of the pair with `recBuildProbe`:
+
+  * the callee (`Rt.rootPushValue`) is in the apply family, so this defun is NOT
+    apply-free and KEEPS its registry watermark at enter and the truncation at
+    exit;
+  * the body has no ordinary `Call` at all (a tcall is not a safepoint), so the
+    bump pass emits nothing and this defun is ZERO-BUMP: no link, no live=0
+    store, no unlink, no `%lp`.
+
+One defun, both facts, and the two elisions land on OPPOSITE sides of it — so a
+row that reads its text fails if EITHER elision is disabled (see the FM-3 rows).
+The tcall is legal on the word arm (`Rt.rootPushValue` returns a word, the
+enclosing body's class is `l`), and `directCall` emits the frame exit itself, so
+the row also proves the splice leaves a tcall with no exit instructions behind.
+-}
+applyPushProbe : Defun
+applyPushProbe =
+    { key = "Ap.p"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                App
+                    { fn = GRef { key = "Rt.rootPushValue", force = False }
+                    , args = [ Lit (LNumber 0) ]
+                    }
             }
     }
 
