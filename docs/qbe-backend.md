@@ -5,7 +5,7 @@
 > most of the file/flag names in it (CSEXP, `MIDTIER`, `vendor/zinc-vm`,
 > `elmvm`, `tools/aot`, `tools/elmc.sh`) name things that were deleted when the
 > ZINC interpreter went. The stages are kept verbatim because the measurements
-> are evidence. Two anchors moved **after** the last stage recorded here, so
+> are evidence. Several anchors moved **after** the last stage recorded here, so
 > read the stage text with these corrections:
 > - the corpus byte anchor is now `tools/osier-corpus-baseline.ssa.sha256`
 >   (`tools/osier-corpus-ssa.sh`), not the retired csexp
@@ -19,6 +19,28 @@
 >   quote (every executable row now runs a natively built binary), and
 >   `TestMain` passes **95** assertions, not 114 — the 19 that went were all
 >   ZINC unit tests.
+> - **A CLOSURE BODY'S RETURN CLASS IS ARM-DEPENDENT (FM-1, `d9f73bb`).** On the
+>   val arm it is still the 40-byte `:val` the stage text describes; on the word
+>   arm — the default since the flip `340705d` — it is the **WORD** (`l`), because
+>   an 8-byte aggregate return is REGISTER class (VR3a's `agg8.ssa` probe; the
+>   `valType` header in `Mid/Qbe/Il.elm` states it) and the aggregate spelling
+>   only forced QBE to spill every call result to memory. MEASURED on the seed:
+>   `function :val` 5,776 → 0 and `tcall :val` 5,723 → 0, 100% of 57,700
+>   call-result blits → one `storel` each; int7 proxy 111.08 → 99.72 s median
+>   (−10.2%, 5 runs/side, non-overlapping), monoarith 30.08 → 27.33 ms (−9.2%),
+>   seed −997,149 B. Two `Agg "val"` spellings survive deliberately: the retired
+>   Zig `rt_prim*` seats (emit-only, `QBE_MIDZIG`) and `Rt.main`'s block-address
+>   `RawCallAgg`, whose consumer wants the ADDRESS.
+> - **`RecordGet`/`RecordUpdate` ARE NOT the assoc-list prim sequence, and a
+>   closure's record read is POSITIONAL (phase 3 E, `42abb97`; `620683d`).**
+>   Records are positional vectors plus a static names array, so a closed-row
+>   read is a load at `data[rank]`; only an open-row (polymorphic) read takes the
+>   names walk. A closure's params live in its ENCLOSING defun's binder map,
+>   which is why `closedRecordNames` keys on `s.binderKey` and not `defunKey` —
+>   the keying defect that kept closure reads on the assoc chain. MEASURED on
+>   the seed: positional reads 2,495 → 4,095 (+64%), the assoc route 2,359 → 641
+>   (−72.8%), `rg_nodefun` 2,031 → 282, seed −2,207,997 B (−3.08%) with the
+>   census on. Correct denials stay: an open-row lambda param still walks.
 
 STAGE 1 VERTICAL SLICE, committed as the proof that the pipeline works and
 both design cruxes are solvable.  NOT full coverage — the point was the
