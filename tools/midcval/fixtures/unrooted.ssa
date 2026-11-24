@@ -1,0 +1,38 @@
+# unrooted.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's NEGATIVE (the plan's S3: "a check that cannot go red on its negative is
+# not done").  In the discipline of tools/qbe/fixtures/lphi-const.ssa this file
+# is written by hand so the row stays RED independently of any emitter change:
+# it pins the CHECK, not the compiler.
+#
+# THE BUG.  `%t0` is a Value returned by one call and USED after a second call
+# that can collect.  It is never stored into a slot, so nothing the collector
+# scans holds it; and even if it were, the register would be stale after a
+# scavenge (docs/qbe-backend.md:137-150).  Expected: R1a fires on the second
+# call, naming %t0.
+type :val = align 8 { l }
+
+function l $q_demo_unrooted(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t0 =l call $q_demo_alloc(l %a0)
+	storel 1, %lp
+	%t1 =l call $q_demo_alloc(l %a0)
+	storel %t0, %s0
+	storel %t1, %s1
+	ret %t0
+}

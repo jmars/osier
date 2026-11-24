@@ -1,0 +1,239 @@
+/-
+midcval — Abi: THE FRAME ABI AND THE VALUE-ORIGIN TABLE, stated once.
+
+SCOPE.  This file is the validator's AXIOM SET: the numbers and symbol tables
+that `lean/Midcval/*.lean` reason with, each with the source it was measured
+from.  Nothing here computes anything about a program; it is the vocabulary.
+
+STATUS.  Every constant below was MEASURED from the tree at the revision named
+in its docstring, and `tools/midcval/abi-probe.sh` re-measures the ones the
+emitter can move (S0).  A PASS there is evidence the shape has not drifted; it
+is not evidence the shape is correct — that is the contracts' job
+(docs/mid-c.md §3), not this file's.
+
+THE FRAME (the word arm's native block, perf U-N2).  A defun that holds a
+ROOTED frame allocates `24 + 8*nslots` bytes and moves `%f` past a THREE-WORD
+header:
+
+    %f - 24   live   the bump count the chain walk reads as its scan length
+    %f - 16   next   the parent frame (globals word 1 is the chain head)
+    %f - 8    wm     the root-registry depth the frame entered at
+    %f + 8*k  slot k  (the slot base; `%s<k> =l add %f, 8*k`)
+
+The collector's chain walk is runtime.mid:7306-7329: `f = wload(glob, 1)` then,
+per frame, `gcScanValueArray(f + 24, wload(f, 0))` — the scan window is
+`[f+24, f+24+8*live)`.  Lower.elm's `nativeFrameHdrBytes = 24`
+(Lower.elm:15700-15702), `liveFieldBack = nativeFrameHdrBytes`
+(Lower.elm:15684-15686) and `registryDepthOff = 40` (Lower.elm:15708-15710) are
+the same numbers, and the prologue/epilogue that write them are
+Lower.elm:15555-15600 (the LINK runs LAST: "The ORDER is the correctness
+property") and Lower.elm:7151 (the bump precedes every call that can reach a
+safepoint).
+
+THE OTHER TWO FRAME SHAPES, recognized so they are never mistaken for the
+native one (Lower.elm:483-506, the `Pro` type):
+
+  * FRAME-FREE (`PLeaf`/`PAlloc`, Lower.elm:486-506): `%f =l alloc8 (8*nslots)`
+    with NO header, NO `%lp`, NO link.  The block is a plain QBE stack slot:
+    unregistered, unzeroed, never scanned.  It is sound exactly when nothing
+    that must survive a collection lives in it.
+  * POOLED (`PFrame` on the val arm, Lower.elm:15393-15410): `%f =l call
+    $q_Rt_x2eframeEnter(l nslots)` — a heap block registered as a kind-2 root.
+    The validator REFUSES this shape (see `Ssa.lean`'s `FrameKind`): it never
+    appears in a word-arm emit (MEASURED: 0 occurrences of `frameEnter` in the
+    user-mid group and in tools/bootstrap/compiler.ssa), and shipping an
+    untested check for it would be worse than refusing it loudly.
+
+VALUE ORIGIN (plan §1 D4).  At .ssa level a Value and a raw word are both `l`,
+so origin is a 3-point lattice and the default is the SOUND one:
+`call $q_*` (a Mid defun) → VAL; `$rt_*`/bare externs → the table below
+(`externOrigin`), unknown → VAL; arithmetic/bitwise/shift/convert/compare
+results → WORD; `loadl` of a slot → that slot's class; `%f`, `%lp`, `%fg`,
+`%fna` and `alloc8` → RAWPTR.  Over-approximating VAL is sound for rooting and
+may over-report a rawAbi word result held across a later safepoint; that count
+is MEASURED by the run, not fixed here (plan §8 Q1: an owner decision).
+-/
+
+namespace Midcval
+
+/-! ## 1. The lattice -/
+
+/-- What an `l` value may be, for the rooting checks.  `val` is TOP: it is what
+an unknown value is, and joining it with anything stays `val` (deny by
+default — the emitter's own rule, Lower.elm:149). -/
+inductive Origin
+  | val     -- may hold a TAGGED POINTER: the collector may move it
+  | imm     -- a CONSTANT from the text: a fixnum (tag 0) or the enter-time 0,
+            -- which the scan reads as "no payload" — GC-safe but not a pointer
+  | word    -- a COMPUTED word (arithmetic/bitwise/shift/convert/compare, or a
+            -- sub-word load): its TAG is not known from the text
+  | rawptr  -- a proven address (a frame slot, a raw block, the globals)
+  deriving Repr, DecidableEq, Inhabited
+
+/-- The join of the may-lattice: `val` absorbs (it is the sound default).
+`imm` is below both non-`val` points: a constant joined with a computed word is
+a computed word. -/
+def Origin.join : Origin → Origin → Origin
+  | .val, _ => .val
+  | _, .val => .val
+  | .imm, x => x
+  | x, .imm => x
+  | .word, .word => .word
+  | _, _ => .rawptr
+
+instance : Max Origin := ⟨Origin.join⟩
+
+/-- Is this origin one the collector must treat as a reference? -/
+def Origin.isVal : Origin → Bool
+  | .val => true
+  | _ => false
+
+/-- May a scanned slot hold this without the scan misreading it?  R2's contract
+(docs/mid-c.md §3 contract 1 + Lower.elm:15580-15585) is "a VAL or the constant
+0"; the validator generalises "the constant 0" to "a constant from the text",
+because the emitter stores non-zero immediates into slots (MEASURED:
+`storel 48, %s1`, `storel 2, %s0` in the user-mid group) and a fixnum is exactly
+what the scan skips.  A COMPUTED word is not safe: its tag bits are unknown, so
+the scan may read a payload out of a word that is neither a fixnum nor an
+object (TODOS C1's class). -/
+def Origin.isScanSafe : Origin → Bool
+  | .val => true
+  | .imm => true
+  | _ => false
+
+/-! ## 2. The frame constants (each cites its source) -/
+
+/-- The native frame header's width in bytes — THREE words.  Lower.elm:15700
+(`nativeFrameHdrBytes = 24`); runtime.mid:7315-7320 spells the same numbers
+(`live@0`, `next@8`, `wm@16`, slots begin at `+24`). -/
+def hdrBytes : Nat := 24
+
+/-- One slot's width.  Lower.elm:15260 (`layout.valSizeBytes * i`, `= 8` on the
+word arm — MEASURED: `%s1 =l add %f, 8`). -/
+def slotStride : Nat := 8
+
+/-- `%lp = %f - 24`: the live word, reached from the slot base.  Lower.elm:15684
+(`liveFieldBack = nativeFrameHdrBytes`). -/
+def liveFieldBack : Nat := 24
+
+/-- The root registry's depth, as a byte offset into `$rt_glob`: word 5.
+Lower.elm:15708-15710 (`registryDepthOff = 40`). -/
+def registryDepthOff : Nat := 40
+
+/-- The globals block's symbol.  The frame chain's head is its word 1, and the
+link/unlink are `storel %lp, %fg` / `storel %fp, %fg` where
+`%fg =l add $rt_glob, 8` — i.e. `linkOff` bytes in.  runtime.mid:7306-7307
+("glob word 1 is frame_top"). -/
+def globSym : String := "rt_glob"
+
+/-- `globals word 1` in bytes. -/
+def linkOff : Nat := 8
+
+/-- The frame-block size a native frame's `alloc8` must carry. -/
+def frameBytes (nslots : Nat) : Nat := hdrBytes + slotStride * nslots
+
+/-! ## 3. Symbols: who is a Mid defun, who is an extern, who can collect -/
+
+/-- The mangler's escape for a non-identifier byte: `Mid.Qbe.Print`'s
+`mangle` writes `_x<hex>` (MEASURED: `Rt.allocRecord` → `Rt_x2eallocRecord`,
+`Rt.apply-tail` → `Rt_x2eapply_x2dtail`).  De-mangling is only used to read a
+NAME, never to decide a value's origin from a name we did not also see called
+against a body in this module. -/
+def demangle (s : String) : String :=
+  s.replace "_x2e" "." |>.replace "_x2d" "-" |>.replace "_x3d" "="
+    |>.replace "_x3c" "<" |>.replace "_x3e" ">" |>.replace "_x3a" ":"
+
+/-- A defun this module DEFINES: the printer prefixes Mid keys with `q_`
+(Lower.elm's `qname`, `"q_" ++ mangle key`). -/
+def isMidDefun (sym : String) : Bool := sym.startsWith "q_"
+
+/-- The allocator/collector seats.  These are ROOTS of the safepoint fixpoint
+regardless of what their bodies call: an `Rt.alloc*` seat can trigger a
+collection between its entry and its return.  The list is the plan's §1 D4
+naming ("the `Rt.alloc*`/`allocVector`/`allocRaw` keys and the `rt_*`
+allocating helpers"), read off the EMITTED names (MEASURED: the 7 `Rt.alloc*`
+seats + `Rt.cons`/`Rt.boxInt`/`Rt.vecStore*`/`Rt.rootPush*`/`Rt.apply*`/
+`Rt.collect`/`Rt.gcAlloc*` in tools/bootstrap/compiler.ssa) — NOT read from
+`Mid.Rt.allocating`, which the validator must not consult (plan §1 D2). -/
+def isAllocSeat (sym : String) : Bool :=
+  let k := demangle sym
+  let families :=
+    ["Rt.alloc", "Rt.collect", "Rt.gcAlloc", "Rt.gcGrow", "Rt.gcInit",
+     "Rt.gcPromoteAlloc", "Rt.gcScav", "Rt.gcSweep", "Rt.gcDrain",
+     "Rt.cons", "Rt.emptylist", "Rt.boxInt", "Rt.boxFloat", "Rt.vecAlloc",
+     "Rt.apply", "Rt.stage-apply", "Rt.argvInstall"]
+  families.any (fun f => k.startsWith f)
+
+/-- The value origin a CALL RESULT has, by callee symbol.  `q_*` defuns are Mid
+code: their `l` result may be a tagged pointer (plan §1 D4).  `$rt_callN` is
+the closure dispatch table — its result is whatever the closure returned, i.e.
+a Value.  The bare libc/POSIX entries return raw words or raw memory.  An
+unknown symbol is VAL (deny by default). -/
+def externOrigin (sym : String) : Origin :=
+  if isMidDefun sym then .val
+  else if sym.startsWith "rt_call" then .val
+  else
+    match sym with
+    | "malloc" | "calloc" | "realloc" | "mmap" | "mmap64" => .rawptr
+    | "rt_glob_addr" => .rawptr
+    | "strtod" | "strtoll" | "strfromd" => .word
+    | "getenv" | "getcwd" | "getpid" | "read" | "write" | "close" | "openat"
+    | "lseek" | "dup" | "dup2" | "fork" | "execvp" | "waitpid" | "kill"
+    | "pipe" | "poll" | "mkstemp" | "unlink" | "fnmatch" | "clock_gettime"
+    | "getrlimit" | "setrlimit" | "chdir" | "closedir" | "opendir" | "readdir"
+    | "getdents64" | "fstatat" | "setenv" | "memset" | "memcpy" | "memmove"
+    | "free" | "exit" | "_exit" | "__errno_location" => .word
+    | _ => .val
+
+/-- A call that cannot return: `Rt.die`/`Rt.halt`/`Rt.hostDieErr` and libc's
+`exit`/`_exit`.  After such a call no continuation exists, so a liveness query
+"live after the call" is empty — which is why the emitter may skip a bump
+before `call $q_Rt_x2edie` (MEASURED: `@pbad_9` in gcInit bumps nothing) and
+why the validator must not read that as a missing root. -/
+def isNoReturn (sym : String) : Bool :=
+  -- a Mid defun is called as `$q_<key>`: drop the `q_` before matching the key
+  let k := demangle (if sym.startsWith "q_" then (sym.drop 2).toString else sym)
+  match k with
+  | "Rt.die" | "Rt.halt" | "Rt.hostDieErr" | "exit" | "_exit" | "abort" => true
+  | _ => false
+
+/-- The temp names the prologue fixes.  A defun's slot temps are `s<k>`; the
+frame temps are `f`, `lp`, `fg`, `fp`, `fna`, `fwm`, `wmv`, `fwa` and the
+struct-param blocks `bx<reg>` (Lower.elm:15380-15440). -/
+def frameTemps : List String := ["f", "lp", "fg", "fp", "fna", "fwm", "wmv", "fwa"]
+
+/-- Read a run of decimal digits from the front of `s`, returning the value and
+the rest.  Left-to-right: `"103"` is 103, not 301. -/
+def readNat (s : List Char) : Nat × List Char :=
+  let rec go (acc : Nat) (cs : List Char) : Nat × List Char :=
+    match cs with
+    | c :: rest => if c.isDigit then go (acc * 10 + (c.toNat - '0'.toNat)) rest else (acc, cs)
+    | [] => (acc, [])
+  go 0 s
+
+/-- `%s<k>` / `%s<k>_<j>`: the slot index a slot temp names, if it names one.
+`%s<k>_<j>` is `add %s<k>, 8*j` — the address of slot `k+j` (Lower.elm's
+`slotTmp` + the struct-field access chain). -/
+def slotIndexOf (t : String) : Option (Nat × Nat) :=
+  if !t.startsWith "s" then none
+  else
+    let cs := ((t.drop 1).toString).toList
+    match cs with
+    | c0 :: _ =>
+      if !c0.isDigit then none
+      else
+        let (k, rest) := readNat cs
+        match rest with
+        | [] => some (k, 0)
+        | '_' :: more =>
+          match more with
+          | c1 :: _ =>
+            if !c1.isDigit then none
+            else
+              let (j, r2) := readNat more
+              if r2.isEmpty then some (k, j) else none
+          | [] => none
+        | _ => none
+    | [] => none
+
+end Midcval
