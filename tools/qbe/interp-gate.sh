@@ -54,6 +54,18 @@
 # Tuple.first/Tuple.second on Int and String, and the two original probes.
 # Both lanes must agree AND the interpreted bytes are asserted literally.
 #
+# THE EQUALITY ROWS (handoff-b8): `==` on two cons cells, tuples or records is
+# `Rt.deepEq`, whose cons arm continues the walk only if
+# `payload32(<the boolean it just computed>, 0) != 0`.  That boolean is an
+# IMMEDIATE on the word arm, and this lane's `payload32` mirror
+# (`Mid.Interp.payloadField32`) had only the HEAP arm — the flag read answered 0
+# for `true`, so every walk answered FALSE: `[1,2] == [1,2]` was FALSE
+# interpreted and TRUE native, and so were tuples and records (while `[] == []`
+# and the scalars were right, which is what made it look like a layout bug).  The
+# Eqchains subject is the matrix — equal AND unequal rows, lists, nested lists,
+# empty, strings, tuples, records with a list field, a scalar record, and the
+# scalar controls — with the interpreted bytes asserted literally.
+#
 # Usage: tools/qbe/interp-gate.sh   (exit 0 = INTERP-GREEN)
 set -uo pipefail
 
@@ -296,6 +308,68 @@ main =
         ]
 EOF
 
+# THE EQUALITY SUBJECT (handoff-b8): CONS-CHAIN EQUALITY, the full matrix, equal
+# AND unequal rows.  `==` on two cons cells (or two tuples, or two records) is
+# `Rt.deepEq`, and its cons arm asks "keep walking?" with
+# `payload32(call Rt.deepEq(..), 0) == 0` — a read of the LOW HALF of the
+# boolean `Rt.deepEq` just answered.  `Rt.deepEq` answers `mkbool(..)`, which is
+# an IMMEDIATE on the word arm (`...011` true, `...100` false), so the read must
+# be the word arm's own boolean arm (`Mid.Qbe.Lower.wordPayloadField32`: the flag
+# IS the tag).  This lane's `payloadField32` had only the HEAP arm, so the flag
+# read answered 0 for `true` and every walk took `return false`: equality on
+# lists, tuples and records answered FALSE interpreted where native said TRUE,
+# while `[] == []` (the NIL arm) and the scalars stayed right.  The rows:
+#   * equal chains: 2-element Ints, a singleton, two Strings, a NESTED list,
+#     and the empty pair;
+#   * UNEQUAL chains (the honest half — a fix that answers TRUE everywhere is
+#     worse than the bug): a differing element, a differing LENGTH, empty vs one;
+#   * tuples equal and unequal (B6 fixed the tuple layout; equality is a
+#     different arm), records with a LIST field, and a SCALAR record — the row
+#     that localises the defect, since `Rt.recEqGo`'s only compare is the flag
+#     read itself and no cons cell is involved;
+#   * the scalar controls (`1 == 1`, `"a" == "a"`) that were already right.
+cat >"$W/src/Eqchains.elm" <<'EOF'
+module Eqchains exposing (main)
+
+bit : Bool -> String
+bit b =
+    if b then
+        "T"
+
+    else
+        "F"
+
+
+type alias Box =
+    { xs : List Int }
+
+
+type alias Pair =
+    { a : Int }
+
+
+main : String
+main =
+    Prelude.join "|"
+        [ bit ([ 1, 2 ] == [ 1, 2 ])
+        , bit ([] == [])
+        , bit ([ 1 ] == [ 1 ])
+        , bit ([ "a", "b" ] == [ "a", "b" ])
+        , bit ([ [ 1 ], [ 2 ] ] == [ [ 1 ], [ 2 ] ])
+        , bit ([ 1, 2 ] == [ 1, 3 ])
+        , bit ([ 1, 2 ] == [ 1 ])
+        , bit ([] == [ 1 ])
+        , bit (( "a", 1 ) == ( "a", 1 ))
+        , bit (( "a", 1 ) == ( "a", 2 ))
+        , bit ({ xs = [ 1, 2 ] } == { xs = [ 1, 2 ] })
+        , bit ({ xs = [ 1, 2 ] } == { xs = [ 1, 3 ] })
+        , bit ({ a = 1 } == { a = 1 })
+        , bit ({ a = 1 } == { a = 2 })
+        , bit (1 == 1)
+        , bit ("a" == "a")
+        ]
+EOF
+
 # THE RULE SUBJECT: every E2 shape, INCLUDING the arithmetic ones the lane
 # cannot execute.  Lowered only (--dump), so its literals are observable
 # without its values being computed.
@@ -366,7 +440,7 @@ run_arm() { # <arm> <name> <entry>
 }
 
 mkdir -p "$W/out"
-for subject in "Tiny Tiny" "Fold Fold" "Gadt Gadt" "Loop Loop" "Floatmix Floatmix" "Join Join" "Tuples Tuples"; do
+for subject in "Tiny Tiny" "Fold Fold" "Gadt Gadt" "Loop Loop" "Floatmix Floatmix" "Join Join" "Tuples Tuples" "Eqchains Eqchains"; do
   set -- $subject
   for arm in default hatch; do
     run_arm "$arm" "$1" "$2.main"
@@ -405,6 +479,17 @@ if [ "$(tr -d '\n' <"$W/out/Tuples-default.interp")" = "$TUPLES_ANSWER" ]; then
   ok "Tuples/answer: the interpreter answers the native stride matrix ($TUPLES_ANSWER)"
 else
   bad "Tuples/answer: expected $TUPLES_ANSWER, got '$(tr -d '\n' <"$W/out/Tuples-default.interp")'"
+fi
+
+# The equality matrix is asserted LITERALLY on the INTERPRETED bytes, for the
+# Tuples/answer reason — and here the literal is load-bearing twice over: the
+# FALSE rows are the half a "return true" fix would pass, and the run rows above
+# cannot tell a lane that answers TRUE for everything from one that walks.
+EQCHAINS_ANSWER='"T|T|T|T|T|F|F|F|T|F|T|F|T|F|T|T"'
+if [ "$(tr -d '\n' <"$W/out/Eqchains-default.interp")" = "$EQCHAINS_ANSWER" ]; then
+  ok "Eqchains/answer: the interpreter answers the native equality matrix ($EQCHAINS_ANSWER)"
+else
+  bad "Eqchains/answer: expected $EQCHAINS_ANSWER, got '$(tr -d '\n' <"$W/out/Eqchains-default.interp")'"
 fi
 
 # ============================ THE RULE (per arm) ============================
