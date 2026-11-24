@@ -19,20 +19,22 @@
 #     (`Basics.toFloat 3`'s argument) are UNCHANGED by the hatch.  That is E2's
 #     rule observed in the interpreter, not inferred from a shared call site.
 #
-# WHAT IT DOES NOT PROVE — the interpreter's own float limits, MEASURED and
-# recorded rather than papered over (all three are PRE-EXISTING: they reproduce
-# identically on the pre-unit compiler):
-#   1. FLOAT VALUES CANNOT BE PRINTED by this lane: the runtime's formatter
-#      (`strfromd`) is not stubbed, so `main = 1 + 2.5` dies loudly instead of
-#      printing a wrong digit (Mid/Interp.elm's floatScale note).
-#   2. FLOAT ARITHMETIC through `rt_prim` DIVERGES: `1.5 + 2.0 == 3.5` is FALSE
-#      interpreted and TRUE natively.  So the arithmetic shapes live in the
-#      DUMP subject (lowered, never executed) and the RUN subject projects to
-#      the comparison/equality shapes this lane gets right.
-#   3. `compare` on mixed Int/Float tags disagrees with native.  Not used by
-#      the run subject.
-# Fixing either of the two remaining is a DIFFERENT unit: this one makes the
-# lanes agree on the typed-literal RULE, which is what E2 moved.
+# WHAT IT DID NOT PROVE UNTIL handoff-interpfloat — this lane's own float
+# limits, MEASURED rather than papered over, and now CLOSED (see THE FLOAT
+# SURFACE below, which is what replaced them):
+#   1. FLOAT VALUES COULD NOT BE PRINTED: the runtime's formatter had no
+#      `strfromd` host stub, so `main = 1 + 2.5` died loudly.  CLOSED — the
+#      runtime's own `Rt.floatText` prints, byte-identically to native, and
+#      `fixture/floatkernel` + `Floatlist` are the rows.
+#   2. FLOAT ARITHMETIC through `rt_prim` DIVERGED: `1.5 + 2.0 == 3.5` was
+#      FALSE interpreted and TRUE natively.  CLOSED — a raw float word is a
+#      handle into the exact double now (Mid/Interp.elm's `floatWord`), and
+#      `Floatarith` is the row.
+#   3. `compare` on mixed Int/Float tags still disagrees with native.  Not used
+#      by any subject here; it is the one limit this gate leaves open.
+# `compare` was never the rule's business: this gate makes the lanes agree on
+# the typed-literal RULE (E2) and, since handoff-interpfloat, on the float
+# SURFACE.
 #
 # THE JOIN ROW (handoff-joinfix, added after that unit): `Prelude.join` over a
 # multi-element list used to write every piece at buffer offset 0 (length
@@ -103,8 +105,12 @@ cp -r "$CDIR/.elm-cache" "$W/elm-cache" || { echo "interp-gate: cannot copy .elm
 # ============================ SUBJECTS ============================
 # Tiny/Fold/Gadt/Loop are the lane's four ordinary shapes (constant, list fold,
 # user ADT + case, tail loop).  Floatmix RUNS and Floatlit is LOWERED ONLY —
-# see the header's limits 1 and 2 for why those two are split.  Join RUNS: the
-# multi-element `String.join` regression row (header, THE JOIN ROW).
+# the split predates handoff-interpfloat (when this lane could neither print a
+# float nor add two); both halves still earn their keep, the lowered one as
+# E2's rule witness and the run one as the Int-projected control.  The float
+# SURFACE itself is measured by THE FLOAT SURFACE section's own subjects.
+# Join RUNS: the multi-element `String.join` regression row (header, THE JOIN
+# ROW).
 
 cat >"$W/src/Tiny.elm" <<'EOF'
 module Tiny exposing (main)
@@ -490,6 +496,180 @@ if [ "$(tr -d '\n' <"$W/out/Eqchains-default.interp")" = "$EQCHAINS_ANSWER" ]; t
   ok "Eqchains/answer: the interpreter answers the native equality matrix ($EQCHAINS_ANSWER)"
 else
   bad "Eqchains/answer: expected $EQCHAINS_ANSWER, got '$(tr -d '\n' <"$W/out/Eqchains-default.interp")'"
+fi
+
+# ============================ THE FLOAT SURFACE ============================
+# handoff-interpfloat.  Before this unit this lane had NO float arithmetic and
+# NO float printing (the header's limits 1 and 2, then measured as: every
+# floatkernel row whose body is a `rawcall` died with "host symbol ... is not
+# stubbed", and `1.5 + 2.0 == 3.5` was FALSE interpreted / TRUE native).  The
+# three subjects below pin the three pieces:
+#
+#   Floatarith — B2: float ARITHMETIC.  Every operator and every comparison,
+#                mixed Int/Float operands included, one point each, answered as
+#                a character so a lane that agrees on a wrong count cannot pass.
+#   Floatlist  — B1: float PRINTING through the runtime's own formatter
+#                (Rt.floatText), byte-for-byte against native, on the values
+#                whose formatting rules differ: an integral double (".0"), a
+#                negative, the discriminating logBase 10 1000
+#                (2.9999999999999996, NOT 3), a 17-digit irrational, 1e-7 (the
+#                full expansion "0.0000001", never an exponent form), 1e22
+#                ("10000000000000000000000.0"), 0.0, -0.0 (its sign comes from
+#                the rendering), and a 14-digit integral value.
+#   fixture/floatkernel — the LANDED kernel fixture's own 37 rows, on THIS
+#                lane, against the tree's pin (tests/elm-fixtures/MATRIX.md's
+#                `intproc` expectations, which were computed from node's own
+#                Math.* — the same libm both lanes use).  That is the seats:
+#                sqrt/log/logBase/sin/cos/tan/asin/acos/atan/atan2/e/pi/
+#                degrees/radians/turns (float-returning, so the row also
+#                pins the printer) and round/floor/ceiling/truncate/isNaN/
+#                isInfinite (Int-returning), plus the four NaN/Infinity
+#                refusals (rc 1, the message on stderr).
+
+cat >"$W/src/Floatarith.elm" <<'EOF'
+module Floatarith exposing (main)
+
+bit : Bool -> String
+bit b =
+    if b then
+        "T"
+
+    else
+        "F"
+
+
+main : String
+main =
+    Prelude.join "|"
+        [ bit (1.5 + 2.0 == 3.5)
+        , bit (2.5 - 1.0 == 1.5)
+        , bit (3.0 * 2.0 == 6.0)
+        , bit (7.0 / 2.0 == 3.5)
+        , bit (1.0 + 1.0 == 2.0)
+        , bit (0.1 + 0.2 == 0.30000000000000004)
+        , bit (0 - 2.5 < 0.0)
+        , bit (1.5 < 2.0)
+        , bit (2.0 <= 2.0)
+        , bit (3.5 > 3.0)
+        , bit (3.5 >= 3.5)
+        , bit (1.0 /= 2.0)
+        , bit (0.0 / 0.0 /= 0.0 / 0.0)
+        , bit (1.0 / 0.0 > 1.0e308)
+        , bit (Basics.toFloat 3 == 3.0)
+        , bit (2 == 2.0)
+        , bit (-3 == -3.0)
+        , bit (1 + 2.5 == 3.5)
+        , bit (3 * 1.5 == 4.5)
+        , bit (7 / 2 == 3.5)
+        ]
+EOF
+
+cat >"$W/src/Floatlist.elm" <<'EOF'
+module Floatlist exposing (main)
+
+main : List Float
+main =
+    [ 1.5
+    , 0 - 2.5
+    , logBase 10 1000
+    , sqrt 2.0
+    , 1.0e-7
+    , 1.0e22
+    , 0.0
+    , 0.0 * (0 - 1.0)
+    , 12345678901234.0
+    , atan 1.0
+    ]
+EOF
+
+run_arm default Floatarith Floatarith.main
+run_arm default Floatlist Floatlist.main
+
+# The numbers are asserted LITERALLY as well (the run rows are "the two lanes
+# agree"; these are "they agree on the RIGHT bytes"), so a lane that regressed
+# in step with a wrong emitter still fails.
+FLOATARITH_ANSWER='"T|T|T|T|T|T|T|T|T|T|T|T|T|T|T|T|T|T|T|T"'
+if [ "$(tr -d '\n' <"$W/out/Floatarith-default.interp")" = "$FLOATARITH_ANSWER" ]; then
+  ok "Floatarith/answer: 20 of 20 arithmetic and comparison shapes are TRUE interpreted"
+else
+  bad "Floatarith/answer: expected $FLOATARITH_ANSWER, got '$(tr -d '\n' <"$W/out/Floatarith-default.interp")'"
+fi
+
+FLOATLIST_ANSWER='[cons 1.5 . [cons -2.5 . [cons 2.9999999999999996 . [cons 1.4142135623730951 . [cons 0.0000001 . [cons 10000000000000000000000.0 . [cons 0.0 . [cons -0.0 . [cons 12345678901234.0 . [cons 0.7853981633974483 . []]]]]]]]]]]'
+if [ "$(tr -d '\n' <"$W/out/Floatlist-default.interp")" = "$FLOATLIST_ANSWER" ]; then
+  ok "Floatlist/answer: the interpreter prints every float form natively (integral .0, -0.0, 1e-7 and 1e22 expanded, 17 digits)"
+else
+  bad "Floatlist/answer: expected $FLOATLIST_ANSWER, got '$(tr -d '\n' <"$W/out/Floatlist-default.interp")'"
+fi
+
+# THE KERNEL FIXTURE ON THE INTERP LANE: one row per `intproc` line of
+# tests/elm-fixtures/MATRIX.md (rows 212-248), each `row|status|stdout|stderr`
+# exactly as that file pins it.  The interp lane is the ONLY lane built here —
+# the native lane is what the elm gate and those pins already cover — so this
+# is the interpreter answering the FIXTURE's own rows, not a private subject.
+FK="$ROOT/tests/elm-fixtures/floatkernel.elm"
+fk_pass=0
+fk_fail=0
+while IFS='|' read -r fk_row fk_st fk_out fk_err; do
+  [ -n "$fk_row" ] || continue
+  ( cd "$CDIR" && timeout 300 node run.js --interpret "Floatkernel.$fk_row" "$FK" ) \
+    >"$W/out/fk-$fk_row.out" 2>"$W/out/fk-$fk_row.err"
+  fk_rc=$?
+  # the node lane's DEV banner is the ONE line the interpreter's stderr carries
+  # that native's does not.
+  grep -v '^Compiled in DEV mode' "$W/out/fk-$fk_row.err" >"$W/out/fk-$fk_row.err2" || true
+  if [ "$fk_rc" = "$fk_st" ] &&
+     [ "$(cat "$W/out/fk-$fk_row.out")" = "$fk_out" ] &&
+     [ "$(cat "$W/out/fk-$fk_row.err2")" = "$fk_err" ]; then
+    ok "fixture/floatkernel/$fk_row: interpreted == MATRIX ($fk_st|$fk_out|$fk_err)"
+    fk_pass=$((fk_pass + 1))
+  else
+    bad "fixture/floatkernel/$fk_row: expected $fk_st|$fk_out|$fk_err, got $fk_rc|$(cat "$W/out/fk-$fk_row.out")|$(cat "$W/out/fk-$fk_row.err2")"
+    fk_fail=$((fk_fail + 1))
+  fi
+done <<'FKROWS'
+sqrtt|0|1.5|
+sqrttwo|0|1.4142135623730951|
+logbasetwo|0|10.0|
+logbasten|0|2.9999999999999996|
+logbasee|0|1.6094379124341003|
+sint|0|0.8414709848078965|
+cost|0|0.5403023058681398|
+tant|0|1.5574077246549023|
+asint|0|0.5235987755982989|
+acost|0|1.0471975511965979|
+atant|0|0.7853981633974483|
+atan2t|0|0.4636476090008061|
+et|0|2.718281828459045|
+pit|0|3.141592653589793|
+degreet|0|3.141592653589793|
+degreet60|0|1.0471975511965976|
+radianst|0|1.0|
+turnst|0|3.141592653589793|
+roundt|0|3|
+roundneg|0|-2|
+roundez|0|0|
+roundhalf|0|0|
+floort|0|2|
+floorneg|0|-3|
+ceilt|0|3|
+ceilneg|0|-2|
+trunct|0|2|
+truncneg|0|-2|
+isnansq|0|1|
+isnanplain|0|0|
+isnannull|0|1|
+isinft|0|1|
+isinfplain|0|0|
+roundnan|1||qbe-rt: round: NaN or Infinity has no Int value
+floorinf|1||qbe-rt: floor: NaN or Infinity has no Int value
+ceilinf|1||qbe-rt: ceiling: NaN or Infinity has no Int value
+truncinf|1||qbe-rt: truncate: NaN or Infinity has no Int value
+FKROWS
+if [ "$fk_pass" = "37" ] && [ "$fk_fail" = "0" ]; then
+  ok "fixture/floatkernel: all 37 kernel rows are native == interpreted (16 seats, the printer, 4 refusals)"
+else
+  bad "fixture/floatkernel: $fk_pass of 37 rows agree with the MATRIX pin ($fk_fail differ)"
 fi
 
 # ============================ THE RULE (per arm) ============================

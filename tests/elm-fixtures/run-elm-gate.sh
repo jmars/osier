@@ -1371,6 +1371,66 @@ intproc intpow powwrap  0 "0"     ""
 intproc intpow powbig   0 "4052555153018976267" ""
 intproc intpow powneg   1 ""      'qbe-rt: negative exponent: `^` requires an exponent >= 0'  1
 
+# ==================== THE `Basics` FLOAT KERNEL (float-kernel unit) ====================
+#
+# elm/core's Basics exposes 14 Math functions + `e`/`pi`, and every one of them
+# is an Elm.Kernel.Basics JS call.  This tree had NONE of them (Prelude's
+# `basicsIsNaN` answered a constant `False`), so a ported module's `sqrt` was an
+# unknown name.  The sixteen runtime seats are runtime.mid's float block over
+# libm; the fifteen Elm bindings are Prelude.basics*.
+#
+# EVERY EXPECTED STRING BELOW IS NODE'S OUTPUT for the same expression
+# (Math.sqrt / Math.round / `n|0` / Math.log(n)/Math.log(b) / Math.*), computed
+# in node and pasted — never an Osier snapshot.  The float printer is
+# shortest-round-trip, so the text is the exact double; an integral double takes
+# the ".0" suffix (logbasetwo -> 10.0).
+#
+# The rows that discriminate a plausible-but-wrong body:
+#   roundez    round 0.49999999999999994 -> 0   (floor(x+0.5) answers 1)
+#   roundneg   round -2.5   -> -2               (libm round() answers -3)
+#   roundhalf  round -0.5   -> 0                (libm round() answers -1)
+#   logbasten  logBase 10 1000 -> 2.9999999999999996 (a log10/pow shortcut says 3)
+#   truncneg   truncate -2.9 -> -2              (`n|0` truncates toward zero)
+#   isnannull  isNaN (0.0/0.0) -> 1             (the constant-False stub fails)
+#   the four *nan/*inf rows: the Int seats REFUSE by name (rc 1, no stdout)
+intproc floatkernel sqrtt     0 "1.5"                 ""
+intproc floatkernel sqrttwo   0 "1.4142135623730951"  ""
+intproc floatkernel logbasetwo 0 "10.0"               ""
+intproc floatkernel logbasten 0 "2.9999999999999996"  ""
+intproc floatkernel logbasee  0 "1.6094379124341003"  ""
+intproc floatkernel sint      0 "0.8414709848078965"  ""
+intproc floatkernel cost      0 "0.5403023058681398"  ""
+intproc floatkernel tant      0 "1.5574077246549023"  ""
+intproc floatkernel asint     0 "0.5235987755982989"  ""
+intproc floatkernel acost     0 "1.0471975511965979"  ""
+intproc floatkernel atant     0 "0.7853981633974483"  ""
+intproc floatkernel atan2t    0 "0.4636476090008061"  ""
+intproc floatkernel et        0 "2.718281828459045"   ""
+intproc floatkernel pit       0 "3.141592653589793"   ""
+intproc floatkernel degreet   0 "3.141592653589793"   ""
+intproc floatkernel degreet60 0 "1.0471975511965976"  ""
+intproc floatkernel radianst  0 "1.0"                 ""
+intproc floatkernel turnst    0 "3.141592653589793"   ""
+intproc floatkernel roundt    0 "3"  ""
+intproc floatkernel roundneg  0 "-2" ""
+intproc floatkernel roundez   0 "0"  ""
+intproc floatkernel roundhalf 0 "0"  ""
+intproc floatkernel floort    0 "2"  ""
+intproc floatkernel floorneg  0 "-3" ""
+intproc floatkernel ceilt     0 "3"  ""
+intproc floatkernel ceilneg   0 "-2" ""
+intproc floatkernel trunct    0 "2"  ""
+intproc floatkernel truncneg  0 "-2" ""
+intproc floatkernel isnansq   0 "1"  ""
+intproc floatkernel isnanplain 0 "0" ""
+intproc floatkernel isnannull 0 "1"  ""
+intproc floatkernel isinft    0 "1"  ""
+intproc floatkernel isinfplain 0 "0" ""
+intproc floatkernel roundnan  1 ""   'qbe-rt: round: NaN or Infinity has no Int value'
+intproc floatkernel floorinf  1 ""   'qbe-rt: floor: NaN or Infinity has no Int value'
+intproc floatkernel ceilinf   1 ""   'qbe-rt: ceiling: NaN or Infinity has no Int value'
+intproc floatkernel truncinf  1 ""   'qbe-rt: truncate: NaN or Infinity has no Int value'
+
 # --- A1: the BINDING OPERATORS `let*` / `let+ … and+` (handoff letstar) ---
 #
 # A pure pre-typecheck desugar in the parser: `let* p = e in b` becomes

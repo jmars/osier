@@ -270,6 +270,30 @@ primWrapperSchemes =
         -- String.toFloat's conversion seat (libc strtod): the Elm side
         -- validates the grammar, so the scheme is total over the prim.
         , ( "strToFloat", mono (func [ tString ] tFloat) )
+
+        -- THE `Basics` FLOAT KERNEL (float-kernel unit).  These are the
+        -- PRIM WRAPPERS' schemes, so they are the elm/core signatures
+        -- verbatim: the twelve float-returning seats are Float -> Float
+        -- (logBase/atan2 Float -> Float -> Float), the four Int-returning
+        -- seats Float -> Int, and the two predicates Float -> Bool.  The
+        -- Prelude's own basics* bindings carry the same signatures, which is
+        -- what the TRUSTED bodies are checked against.
+        , ( "sqrt", mono (func [ tFloat ] tFloat) )
+        , ( "log", mono (func [ tFloat ] tFloat) )
+        , ( "logBase", mono (func [ tFloat, tFloat ] tFloat) )
+        , ( "sin", mono (func [ tFloat ] tFloat) )
+        , ( "cos", mono (func [ tFloat ] tFloat) )
+        , ( "tan", mono (func [ tFloat ] tFloat) )
+        , ( "asin", mono (func [ tFloat ] tFloat) )
+        , ( "acos", mono (func [ tFloat ] tFloat) )
+        , ( "atan", mono (func [ tFloat ] tFloat) )
+        , ( "atan2", mono (func [ tFloat, tFloat ] tFloat) )
+        , ( "round", mono (func [ tFloat ] tInt) )
+        , ( "floor", mono (func [ tFloat ] tInt) )
+        , ( "ceiling", mono (func [ tFloat ] tInt) )
+        , ( "truncate", mono (func [ tFloat ] tInt) )
+        , ( "isNaN", mono (func [ tFloat ] tBool) )
+        , ( "isInfinite", mono (func [ tFloat ] tBool) )
         , ( "c-strlen", mono (func [ tString ] tInt) )
         , ( "bitwise-and", mono (func [ tInt, tInt ] tInt) )
         , ( "bitwise-or", mono (func [ tInt, tInt ] tInt) )

@@ -1272,6 +1272,27 @@ impls =
           -- (Prelude.stringToFloat) and the digits go to libc's correctly
           -- rounded strtod through this seat.
         , ( "strToFloat", { key = "Rt.strToFloat", arity = 1 } )
+          -- THE `Basics` FLOAT KERNEL (float-kernel unit): the sixteen
+          -- Math-backed prims.  Each is one libm/extern call (or, for
+          -- isNaN/isInfinite, IEEE arithmetic) in runtime.mid's block; the
+          -- arity is the C prototype's, and the TWO-argument seats carry
+          -- Elm's own argument order (logBase base n, atan2 y x).
+        , ( "sqrt", { key = "Rt.sqrt", arity = 1 } )
+        , ( "log", { key = "Rt.log", arity = 1 } )
+        , ( "logBase", { key = "Rt.logBase", arity = 2 } )
+        , ( "sin", { key = "Rt.sin", arity = 1 } )
+        , ( "cos", { key = "Rt.cos", arity = 1 } )
+        , ( "tan", { key = "Rt.tan", arity = 1 } )
+        , ( "asin", { key = "Rt.asin", arity = 1 } )
+        , ( "acos", { key = "Rt.acos", arity = 1 } )
+        , ( "atan", { key = "Rt.atan", arity = 1 } )
+        , ( "atan2", { key = "Rt.atan2", arity = 2 } )
+        , ( "round", { key = "Rt.round", arity = 1 } )
+        , ( "floor", { key = "Rt.floor", arity = 1 } )
+        , ( "ceiling", { key = "Rt.ceiling", arity = 1 } )
+        , ( "truncate", { key = "Rt.truncate", arity = 1 } )
+        , ( "isNaN", { key = "Rt.isNaN", arity = 1 } )
+        , ( "isInfinite", { key = "Rt.isInfinite", arity = 1 } )
         , ( "getpid", { key = "Rt.getpid", arity = 1 } )
         , ( "getcwd", { key = "Rt.getcwd", arity = 1 } )
         , ( "cd", { key = "Rt.cd", arity = 1 } )
@@ -1543,6 +1564,28 @@ rtDeps =
           -- string's bytes into the buffer strtod reads (Rt.cStrFill is
           -- allocation-free, so the address holds across it).
           ( "Rt.strToFloat", [ "Rt.cStrFill" ] )
+        , -- ===== THE `Basics` FLOAT KERNEL (float-kernel unit).  Every seat
+          -- promotes its argument through Rt.asF first (the val -> float
+          -- widening the arithmetic prims use); the four Int-returning seats
+          -- also halt through Rt.die on NaN/Infinity.  No other Rt key is
+          -- reached: the math itself is a libm `rawcall`, which rtDeps does
+          -- not track.
+          ( "Rt.sqrt", [ "Rt.asF" ] )
+        , ( "Rt.log", [ "Rt.asF" ] )
+        , ( "Rt.logBase", [ "Rt.asF" ] )
+        , ( "Rt.sin", [ "Rt.asF" ] )
+        , ( "Rt.cos", [ "Rt.asF" ] )
+        , ( "Rt.tan", [ "Rt.asF" ] )
+        , ( "Rt.asin", [ "Rt.asF" ] )
+        , ( "Rt.acos", [ "Rt.asF" ] )
+        , ( "Rt.atan", [ "Rt.asF" ] )
+        , ( "Rt.atan2", [ "Rt.asF" ] )
+        , ( "Rt.round", [ "Rt.asF", "Rt.die" ] )
+        , ( "Rt.floor", [ "Rt.asF", "Rt.die" ] )
+        , ( "Rt.ceiling", [ "Rt.asF", "Rt.die" ] )
+        , ( "Rt.truncate", [ "Rt.asF", "Rt.die" ] )
+        , ( "Rt.isNaN", [ "Rt.asF" ] )
+        , ( "Rt.isInfinite", [ "Rt.asF" ] )
         , -- ===== THE FLOAT TEXT (ZIGHOST Z4a).  One entry per defun, exactly
           -- its `call Rt.*` targets: the shortest-round-trip search (render +
           -- strtod round-trip), the exponent reader, and the expansion writer

@@ -72,7 +72,7 @@ build() {
   if ! "$QBE" "$ssa" > "$BUILD/$tag.s" 2> "$BUILD/$tag.qerr"; then
     fail "$tag: qbe rejected the .ssa — $(head -1 "$BUILD/$tag.qerr")"; return 1
   fi
-  if ! cc "$BUILD/$tag.s" -o "$BUILD/$tag" -lc 2> "$BUILD/$tag.cerr"; then
+  if ! cc "$BUILD/$tag.s" -o "$BUILD/$tag" -lc -lm 2> "$BUILD/$tag.cerr"; then
     fail "$tag: cc failed — $(grep -m1 'undefined reference\|error' "$BUILD/$tag.cerr")"; return 1
   fi
   return 0

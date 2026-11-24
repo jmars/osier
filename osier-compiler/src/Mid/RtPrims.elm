@@ -826,6 +826,24 @@ primDefuns consArr rec eqPtrFast =
       -- only Rt edge is Rt.cStrFill (the NUL-terminated copy), declared in
       -- Mid.Rt.rtDeps.
     , seat "Rt.strToFloat" 1
+      -- THE `Basics` FLOAT KERNEL (float-kernel unit): sixteen seats, one
+      -- surface defun each, in Mid.Rt's impls order.
+    , seat "Rt.sqrt" 1
+    , seat "Rt.log" 1
+    , seat "Rt.logBase" 2
+    , seat "Rt.sin" 1
+    , seat "Rt.cos" 1
+    , seat "Rt.tan" 1
+    , seat "Rt.asin" 1
+    , seat "Rt.acos" 1
+    , seat "Rt.atan" 1
+    , seat "Rt.atan2" 2
+    , seat "Rt.round" 1
+    , seat "Rt.floor" 1
+    , seat "Rt.ceiling" 1
+    , seat "Rt.truncate" 1
+    , seat "Rt.isNaN" 1
+    , seat "Rt.isInfinite" 1
     , seat "Rt.getpid" 1
     , seat "Rt.getcwd" 1
     , seat "Rt.cd" 1

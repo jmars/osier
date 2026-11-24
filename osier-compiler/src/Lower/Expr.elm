@@ -99,6 +99,13 @@ primWrappers =
            , ( "", "setenv" )
            , ( "", "char-code" )
 
+           -- THE `Basics` FLOAT KERNEL's two 2-ARG seats (float-kernel
+           -- unit).  Elm's argument order is the prim's pop order, so the
+           -- generic wrapper is right for both: `logBase base n` and
+           -- `atan2 y x` (Mid.Rt's impls row carries the same note).
+           , ( "", "logBase" )
+           , ( "", "atan2" )
+
            -- Vector read (JsArray substitute): `<-address` is 2-ARG (vec,
            -- idx), so a 2-arg wrapper is the right shape.
            , ( "", "<-address" )
@@ -137,6 +144,13 @@ unaryPrims =
     -- String.toFloat's conversion: the 1-arg seat over libc's strtod (Prelude
     -- validates the grammar first, so only a validated decimal reaches it).
     , "strToFloat"
+
+    -- THE `Basics` FLOAT KERNEL's fourteen 1-ARG seats (float-kernel unit):
+    -- one libm/extern call each in runtime.mid.  They are wrappers rather
+    -- than inline P-nodes because a float PRIM has no inline spelling in this
+    -- lowerer — the Elm side reaches them through Prelude.basics*.
+    , "sqrt", "log", "sin", "cos", "tan", "asin", "acos", "atan"
+    , "round", "floor", "ceiling", "truncate", "isNaN", "isInfinite"
     ]
 
 
