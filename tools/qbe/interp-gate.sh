@@ -493,9 +493,12 @@ fi
 # ============================ THE EMITTER'S OWN ARM ============================
 # The interpreter change must not move the native lane, and the two-arm compare
 # above must not be vacuous: the emitter's .ssa for the rule subject DIFFERS
-# between the arms (the hatch is live natively), while the DEFAULT .ssa is
-# byte-identical to the pre-unit reference taken from f31ee20 before the first
-# edit of this unit (INTERP_TYPECTLIT_REF below).
+# between the arms (the hatch is live natively). The native lane's emit anchor is
+# the CORPUS MANIFEST (tools/osier-corpus-ssa.sh, 159 artifacts, run at every
+# landing by protocol) — a hard-coded sha pin for this one synthetic subject used
+# to live here and went STALE at every emit-moving landing (twice: f31ee20 →
+# f538e77 → 3464957) while being strictly weaker than the corpus check, so it is
+# retired (ledger #278's protocol: no per-landing pin maintenance).
 emit_ssa() { # <arm> <src> <entry> <out.ssa>
   ( cd "$CDIR" && QBE=1 QBE_ENTRY="$3" QBE_NOTYPECTLIT="$([ "$1" = "hatch" ] && echo 1 || echo 0)" \
     timeout 300 node run.js "$2" "$4" ) >/dev/null 2>&1
@@ -509,28 +512,6 @@ else
   ok "emit/arm: the emitter's .ssa DIFFERS between the arms (the hatch is live natively too)"
 fi
 
-# The reference, MEASURED at f538e77 (the let* landing's seed freeze) after emit
-# legitimately moved under it: E3a's specialiser types literal operands and
-# Floatlit is a typed-literal subject (that arc re-froze the corpus baseline;
-# this pin follows the same rule — the lander of an emit-moving change re-pins).
-#
-# RE-MEASURED at 3464957 (handoff-b6): the f538e77 pin was STALE — the emit
-# changes that landed after it (FM-1/FM-3's frame elision, A1b part 2) moved
-# this subject's .ssa and no lander re-pinned this literal, so this row was RED
-# on main before the B6 unit touched anything (MEASURED: the pristine compiler
-# emits be815b7d…, i.e. the reference below, and it is byte-identical between
-# the pre-fix and post-fix compiler.js, because `Mid.Interp` is the
-# `--interpret` lane and no emit path reads it; the corpus — the tree's own
-# emit anchor — stays 159/159 BYTE-IDENTICAL across the B6 change). The pin is
-# therefore re-measured, not relaxed: it still catches any emit drift from
-# here on.
-INTERP_TYPECTLIT_REF="be815b7d6ad8d5fbacddfe3c806b6e227aa02ef435378a129a5d98955a355359"
-got=$(sha256sum "$W/dump/Floatlit.default.ssa" | cut -d' ' -f1)
-if [ "$got" = "$INTERP_TYPECTLIT_REF" ]; then
-  ok "emit/default: .ssa sha256 $got == the re-measured 3464957 reference (the native lane is untouched by this unit)"
-else
-  bad "emit/default: .ssa sha256 $got != the re-measured 3464957 reference $INTERP_TYPECTLIT_REF"
-fi
 
 # ============================ THE MOVED FIXTURES, NATIVELY ============================
 # E2 moved exactly these five artifacts; their expected files are the tree's own
