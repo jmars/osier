@@ -48,7 +48,7 @@ FILES="osier-compiler/runtime.mid osier-compiler/src/Mid/RtGc.elm osier-compiler
 need() { command -v "$1" >/dev/null 2>&1 || { echo "probe-midgc-mixed: $1 not found" >&2; exit 2; }; }
 
 rebuild() {
-  (cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" "$ELM_BIN" make src/Main.elm --output=compiler.js >/dev/null) \
+  (cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" ELM_BIN="$ELM_BIN" "$ROOT/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js >/dev/null) \
     || { echo "probe-midgc-mixed: elm make compiler.js failed" >&2; exit 1; }
 }
 
@@ -91,7 +91,7 @@ case "${1:-}" in
         cp "$tmp/$f" "$f"
       done
       rm -rf "$tmp"
-      (cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" "$ELM_BIN" make src/Main.elm --output=compiler.js >/dev/null) || true
+      (cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" ELM_BIN="$ELM_BIN" "$ROOT/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js >/dev/null) || true
     }
     trap restore EXIT
     rebuild

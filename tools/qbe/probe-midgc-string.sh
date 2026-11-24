@@ -53,7 +53,7 @@ AFTER_BLOCK=$'            if False then\n                -- Mid: the string data
 need() { command -v "$1" >/dev/null 2>&1 || { echo "probe-midgc-string: $1 not found" >&2; exit 2; }; }
 
 rebuild() {
-  (cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" "$ELM_BIN" make src/Main.elm --output=compiler.js >/dev/null) \
+  (cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" ELM_BIN="$ELM_BIN" "$ROOT/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js >/dev/null) \
     || { echo "probe-midgc-string: elm make compiler.js failed" >&2; exit 1; }
 }
 
@@ -123,7 +123,7 @@ before = "            if s.midGc then\n                -- Mid: the string data I
 assert s.count(after) == 1, f"expected exactly one reverted site, found {s.count(after)}"
 open(p, "w").write(s.replace(after, before))
 PY
-      (cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" "$ELM_BIN" make src/Main.elm --output=compiler.js >/dev/null) || true
+      (cd "$ROOT/osier-compiler" && ELM_HOME="$PWD/.elm-cache" ELM_BIN="$ELM_BIN" "$ROOT/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js >/dev/null) || true
     }
     trap restore EXIT
     rebuild

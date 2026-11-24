@@ -277,8 +277,8 @@ mapM f xs =
             ok []
 
         x :: rest ->
-            f x
-                |> andThen (\b -> mapM f rest |> map (\bs -> b :: bs))
+            let* b = f x in
+            mapM f rest |> map (\bs -> b :: bs)
 
 
 foldM : (a -> b -> M b) -> b -> List a -> M b
@@ -288,8 +288,8 @@ foldM f acc xs =
             ok acc
 
         x :: rest ->
-            f x acc
-                |> andThen (\acc2 -> foldM f acc2 rest)
+            let* acc2 = f x acc in
+            foldM f acc2 rest
 
 
 fresh : Kind -> Flex -> M VarId
@@ -765,12 +765,9 @@ type and the threaded unification state are exactly `inferExprGo`'s.
 -}
 inferExpr : Ctx -> Node Expression -> M Type
 inferExpr ctx node =
-    inferExprGo ctx node
-        |> andThen
-            (\t ->
-                recordNode (Node.range node) t
-                    |> map (\_ -> t)
-            )
+    let* t = inferExprGo ctx node in
+    recordNode (Node.range node) t
+        |> map (\_ -> t)
 
 
 inferExprGo : Ctx -> Node Expression -> M Type
@@ -804,14 +801,10 @@ inferExprGo ctx (Node range expr) =
             resolveOperatorValue ctx range op
 
         Negation inner ->
-            fresh KType FNumber
-                |> andThen (\n ->
-                    inferExpr ctx inner
-                        |> andThen (\it ->
-                            unifyUseM range it (TVar n)
-                                |> map (\_ -> TVar n)
-                        )
-                )
+            let* n = fresh KType FNumber in
+            let* it = inferExpr ctx inner in
+            unifyUseM range it (TVar n)
+                |> map (\_ -> TVar n)
 
         ParenthesizedExpression inner ->
             inferExpr ctx inner
@@ -826,37 +819,29 @@ inferExprGo ctx (Node range expr) =
                         inferRecordRemove ctx range args
 
                     else
-                        inferExpr ctx head
-                            |> andThen (\ft ->
-                                inferExprs ctx args
-                                    |> andThen (\argTypes -> applyTypes range ft argTypes)
-                            )
+                        let* ft = inferExpr ctx head in
+                        let* argTypes = inferExprs ctx args in
+                        applyTypes range ft argTypes
 
         OperatorApplication op _ left right ->
             if op == "++" then
                 inferAppend ctx range left right
 
             else
-                resolveOperator ctx range op
-                    |> andThen (\opType ->
-                        inferExpr ctx left
-                            |> andThen (\lt ->
-                                inferExpr ctx right
-                                    |> andThen (\rt -> applyTypes range opType [ lt, rt ])
-                            )
-                    )
+                let* opType = resolveOperator ctx range op in
+                let* lt = inferExpr ctx left in
+                let* rt = inferExpr ctx right in
+                applyTypes range opType [ lt, rt ]
 
         IfBlock c t e ->
-            inferExpr ctx c
-                |> andThen (\ct ->
-                    unifyM range ct Rep.tBool
-                        |> andThen (\_ ->
-                            inferExpr ctx t
-                                |> andThen (\tt ->
-                                    inferExpr ctx e
-                                        |> andThen (\te ->
-                                            unifyUseM range tt te |> map (\_ -> tt)
-                                        )
+            let* ct = inferExpr ctx c in
+            unifyM range ct Rep.tBool
+                |> andThen (\_ ->
+                    inferExpr ctx t
+                        |> andThen (\tt ->
+                            inferExpr ctx e
+                                |> andThen (\te ->
+                                    unifyUseM range tt te |> map (\_ -> tt)
                                 )
                         )
                 )
@@ -869,24 +854,16 @@ inferExprGo ctx (Node range expr) =
                 )
 
         LetExpression block ->
-            inferLet ctx block.declarations
-                |> andThen (\ctx2 -> inferExpr ctx2 block.expression)
+            let* ctx2 = inferLet ctx block.declarations in
+            inferExpr ctx2 block.expression
 
         CaseExpression block ->
-            inferExpr ctx block.expression
-                |> andThen (\st ->
-                    zonkM st
-                        |> andThen (\stZ0 ->
-                            fresh KType FNone
-                                |> andThen (\resultVar ->
-                                    mapM (inferCaseClause ctx stZ0 st (TVar resultVar)) block.cases
-                                        |> andThen (\pts ->
-                                            requireExhaustive ctx range st pts (List.map Tuple.first block.cases)
-                                                |> map (\_ -> TVar resultVar)
-                                        )
-                                )
-                        )
-                )
+            let* st = inferExpr ctx block.expression in
+            let* stZ0 = zonkM st in
+            let* resultVar = fresh KType FNone in
+            let* pts = mapM (inferCaseClause ctx stZ0 st (TVar resultVar)) block.cases in
+            requireExhaustive ctx range st pts (List.map Tuple.first block.cases)
+                |> map (\_ -> TVar resultVar)
 
         RecordExpr setters ->
             foldM
@@ -899,53 +876,41 @@ inferExprGo ctx (Node range expr) =
                 |> map (\fields -> TRecord { fields = fields, tail = REmpty })
 
         ListExpr xs ->
-            fresh KType FNone
-                |> andThen (\elem ->
-                    inferExprs ctx xs
-                        |> andThen (\ts ->
-                            foldM (\( xr, t ) _ -> unifyUseM (Node.range xr) t (TVar elem)) ()
-                                (List.map2 Tuple.pair xs ts)
-                                |> map (\_ -> Rep.tList (TVar elem))
-                        )
-                )
+            let* elem = fresh KType FNone in
+            let* ts = inferExprs ctx xs in
+            foldM (\( xr, t ) _ -> unifyUseM (Node.range xr) t (TVar elem)) ()
+                (List.map2 Tuple.pair xs ts)
+                |> map (\_ -> Rep.tList (TVar elem))
 
         TupledExpression xs ->
             inferExprs ctx xs |> map TTuple
 
         RecordAccess rec nameNode ->
-            inferExpr ctx rec
-                |> andThen (\rt ->
-                    fresh KType FNone
-                        |> andThen (\a ->
-                            fresh KRow FNone
-                                |> andThen (\beta ->
-                                    let
-                                        field =
-                                            nodeString nameNode
-                                    in
-                                    -- Selection through a RIGID row tail (e.g.
-                                    -- `{ rho | m : t }.l` under a GADT refinement
-                                    -- `rho ~ {l:t|rho'}`): before failing, consult
-                                    -- the branch's equation store and zonk
-                                    -- through ONE matching equation (no binding).
-                                    unifyMOrDischarge range rt field
-                                        (TRecord { fields = [ ( field, TVar a ) ], tail = RVar beta })
-                                        |> map (\_ -> TVar a)
-                                )
-                        )
-                )
+            let* rt = inferExpr ctx rec in
+            let* a = fresh KType FNone in
+            let* beta = fresh KRow FNone in
+            let
+                field =
+                    nodeString nameNode
+            in
+            -- Selection through a RIGID row tail (e.g.
+            -- `{ rho | m : t }.l` under a GADT refinement
+            -- `rho ~ {l:t|rho'}`): before failing, consult
+            -- the branch's equation store and zonk
+            -- through ONE matching equation (no binding).
+            unifyMOrDischarge range rt field
+                (TRecord { fields = [ ( field, TVar a ) ], tail = RVar beta })
+                |> map (\_ -> TVar a)
 
         RecordAccessFunction name ->
             let
                 field =
                     String.dropLeft 1 name
             in
-            fresh KType FNone
-                |> andThen (\a ->
-                    fresh KRow FNone
-                        |> map (\beta ->
-                            TFun (TRecord { fields = [ ( field, TVar a ) ], tail = RVar beta }) (TVar a)
-                        )
+            let* a = fresh KType FNone in
+            fresh KRow FNone
+                |> map (\beta ->
+                    TFun (TRecord { fields = [ ( field, TVar a ) ], tail = RVar beta }) (TVar a)
                 )
 
         RecordUpdateExpression baseNode setters ->
@@ -958,8 +923,8 @@ inferExprGo ctx (Node range expr) =
                     fail (Error.atNode baseNode "record update base must be a local variable" ("cannot update " ++ baseName))
 
                 Just scheme ->
-                    instantiate ctx.env (Node.range baseNode) scheme
-                        |> andThen (\baseType -> inferSetters ctx baseType setters)
+                    let* baseType = instantiate ctx.env (Node.range baseNode) scheme in
+                    inferSetters ctx baseType setters
 
         InsertionValue inner ->
             inferExpr ctx inner
@@ -985,49 +950,40 @@ applyTypes range fn args =
             ok fn
 
         a :: rest ->
-            zonkM fn
-                |> andThen
-                    (\zfn ->
-                        case zfn of
-                            TVar _ ->
-                                applyStep range zfn a rest
+            let* zfn = zonkM fn in
+            case zfn of
+                TVar _ ->
+                    applyStep range zfn a rest
 
-                            TFun _ _ ->
-                                applyStep range zfn a rest
+                TFun _ _ ->
+                    applyStep range zfn a rest
 
-                            _ ->
-                                fail (Error.atRange range "apply non-function" ("cannot apply " ++ Rep.pretty zfn ++ " to an argument"))
-                    )
+                _ ->
+                    fail (Error.atRange range "apply non-function" ("cannot apply " ++ Rep.pretty zfn ++ " to an argument"))
 
 
 applyStep : Range -> Type -> Type -> List Type -> M Type
 applyStep range fn a rest =
-    fresh KType FNone
-        |> andThen (\res ->
-            unifyUseM range fn (TFun a (TVar res))
-                |> andThen (\_ -> applyTypes range (TVar res) rest)
-        )
+    let* res = fresh KType FNone in
+    unifyUseM range fn (TFun a (TVar res))
+        |> andThen (\_ -> applyTypes range (TVar res) rest)
 
 
 inferAppend : Ctx -> Range -> Node Expression -> Node Expression -> M Type
 inferAppend ctx range left right =
-    fresh KType FAppendable
-        |> andThen (\a ->
-            inferExpr ctx left
-                |> andThen (\lt ->
-                    inferExpr ctx right
-                        |> andThen (\rt ->
-                            unifyM range lt (TVar a)
-                                |> andThen (\_ ->
-                                    unifyM range rt (TVar a)
-                                        |> andThen (\_ ->
-                                            recordAppend { var = a, range = range, left = left, right = right }
-                                                |> map (\_ -> TVar a)
-                                        )
-                                )
+    let* a = fresh KType FAppendable in
+    let* lt = inferExpr ctx left in
+    let* rt = inferExpr ctx right in
+    unifyM range lt (TVar a)
+        |> andThen
+            (\_ ->
+                unifyM range rt (TVar a)
+                    |> andThen
+                        (\_ ->
+                            recordAppend { var = a, range = range, left = left, right = right }
+                                |> map (\_ -> TVar a)
                         )
-                )
-        )
+            )
 
 
 {-| Is this application the magic `Record.remove <lit> r` surface?
@@ -1059,24 +1015,19 @@ inferRecordRemove ctx range args =
                     fail (Error.atRange range "Record.remove requires a literal field name" "")
 
                 Just l ->
-                    inferExpr ctx recNode
-                        |> andThen (\rt ->
-                            zonkM rt
-                                |> andThen
-                                    (\zrt ->
-                                        case zrt of
-                                            TRecord row ->
-                                                case restrictField l row of
-                                                    Nothing ->
-                                                        fail (Error.atNode labelNode ("record does not have field " ++ l) "")
+                    let* rt = inferExpr ctx recNode in
+                    let* zrt = zonkM rt in
+                    case zrt of
+                        TRecord row ->
+                            case restrictField l row of
+                                Nothing ->
+                                    fail (Error.atNode labelNode ("record does not have field " ++ l) "")
 
-                                                    Just ( _, remainder ) ->
-                                                        ok (TRecord remainder)
+                                Just ( _, remainder ) ->
+                                    ok (TRecord remainder)
 
-                                            _ ->
-                                                fail (Error.atNode recNode "Record.remove expects a record" "")
-                                    )
-                        )
+                        _ ->
+                            fail (Error.atNode recNode "Record.remove expects a record" "")
 
         _ ->
             fail (Error.atRange range "Record.remove expects a field and a record" "")
@@ -1106,8 +1057,8 @@ inferSetters ctx baseType setters =
             ok baseType
 
         setter :: rest ->
-            inferSetter ctx baseType setter
-                |> andThen (\newBase -> inferSetters ctx newBase rest)
+            let* newBase = inferSetter ctx baseType setter in
+            inferSetters ctx newBase rest
 
 
 inferSetter : Ctx -> Type -> Node RecordSetter -> M Type
@@ -1118,79 +1069,65 @@ inferSetter ctx baseType (Node r ( fieldNode, valNode )) =
     in
     case Node.value valNode of
         InsertionValue inner ->
-            inferExpr ctx inner
-                |> andThen (\tv ->
-                    zonkM baseType
-                        |> andThen (\zb ->
-                            -- INSERTION is shape-CHANGING: under a branch's
-                            -- row refinement the inserted label would extend
-                            -- the refined row beyond what the equation (and
-                            -- the branch-local discharge discipline) license.
-                            -- The store must NOT be consulted (the conjecture's
-                            -- boundary case): reject explicitly.
-                            refinedTailVarM zb
-                                |> andThen (\maybe ->
-                                    case maybe of
-                                        Just a ->
-                                            fail (Error.atNode fieldNode
-                                                ("insertion under rigid row refinement: cannot insert "
-                                                    ++ f
-                                                    ++ " while "
-                                                    ++ Rep.pretty (TVar a)
-                                                    ++ " is refined by this branch"
-                                                )
-                                                ""
-                                            )
-
-                                        Nothing ->
-                                            ensureRecordForInsert r zb
-                                                |> map (\row -> TRecord { fields = ( f, tv ) :: row.fields, tail = row.tail })
-                                )
+            let* tv = inferExpr ctx inner in
+            let* zb = zonkM baseType in
+            -- INSERTION is shape-CHANGING: under a branch's
+            -- row refinement the inserted label would extend
+            -- the refined row beyond what the equation (and
+            -- the branch-local discharge discipline) license.
+            -- The store must NOT be consulted (the conjecture's
+            -- boundary case): reject explicitly.
+            let* maybe = refinedTailVarM zb in
+            case maybe of
+                Just a ->
+                    fail (Error.atNode fieldNode
+                        ("insertion under rigid row refinement: cannot insert "
+                            ++ f
+                            ++ " while "
+                            ++ Rep.pretty (TVar a)
+                            ++ " is refined by this branch"
                         )
-                )
+                        ""
+                    )
+
+                Nothing ->
+                    ensureRecordForInsert r zb
+                        |> map (\row -> TRecord { fields = ( f, tv ) :: row.fields, tail = row.tail })
 
         _ ->
-            inferExpr ctx valNode
-                |> andThen (\tv ->
-                    zonkM baseType
+            let* tv = inferExpr ctx valNode in
+            let* zb = zonkM baseType in
+            case zb of
+                TRecord row ->
+                    case restrictField f row of
+                        Nothing ->
+                            -- R-UPD discharge: the label may
+                            -- be present only through the
+                            -- branch's refinement equation;
+                            -- zonk through it ONCE (no
+                            -- binding) and update in place
+                            -- on the discharged shape.
+                            dischargeSetterM fieldNode r f row tv
+
+                        Just ( oldT, remainder ) ->
+                            unifyM r tv oldT
+                                |> map (\_ -> TRecord { fields = ( f, tv ) :: remainder.fields, tail = remainder.tail })
+
+                -- An unbound base variable is constrained to
+                -- carry the field (Elm's own behavior for
+                -- `{ p | x = v }` with a fresh `p`).
+                TVar v ->
+                    let* tf = fresh KType FNone in
+                    let* beta = fresh KRow FNone in
+                    unifyM r (TVar v) (TRecord { fields = [ ( f, TVar tf ) ], tail = RVar beta })
                         |> andThen
-                            (\zb ->
-                                case zb of
-                                    TRecord row ->
-                                        case restrictField f row of
-                                            Nothing ->
-                                                -- R-UPD discharge: the label may
-                                                -- be present only through the
-                                                -- branch's refinement equation;
-                                                -- zonk through it ONCE (no
-                                                -- binding) and update in place
-                                                -- on the discharged shape.
-                                                dischargeSetterM fieldNode r f row tv
-
-                                            Just ( oldT, remainder ) ->
-                                                unifyM r tv oldT
-                                                    |> map (\_ -> TRecord { fields = ( f, tv ) :: remainder.fields, tail = remainder.tail })
-
-                                    -- An unbound base variable is constrained to
-                                    -- carry the field (Elm's own behavior for
-                                    -- `{ p | x = v }` with a fresh `p`).
-                                    TVar v ->
-                                        fresh KType FNone
-                                            |> andThen (\tf ->
-                                                fresh KRow FNone
-                                                    |> andThen (\beta ->
-                                                        unifyM r (TVar v) (TRecord { fields = [ ( f, TVar tf ) ], tail = RVar beta })
-                                                            |> andThen (\_ ->
-                                                                unifyM r tv (TVar tf)
-                                                                    |> map (\_ -> TRecord { fields = [ ( f, tv ) ], tail = RVar beta })
-                                                            )
-                                                    )
-                                            )
-
-                                    _ ->
-                                        fail (Error.atNode valNode "expected a record for update" "")
+                            (\_ ->
+                                unifyM r tv (TVar tf)
+                                    |> map (\_ -> TRecord { fields = [ ( f, tv ) ], tail = RVar beta })
                             )
-                )
+
+                _ ->
+                    fail (Error.atNode valNode "expected a record for update" "")
 
 
 {-| The update-setter discharge: `restrictField` failed on the KNOWN fields,
@@ -1267,15 +1204,13 @@ ensureRecordForInsert range t =
             ok row
 
         TVar v ->
-            fresh KRow FNone
-                |> andThen (\beta ->
-                    let
-                        emptyRecord =
-                            TRecord { fields = [], tail = RVar beta }
-                    in
-                    unifyM range (TVar v) emptyRecord
-                        |> map (\_ -> { fields = [], tail = RVar beta })
-                )
+            let* beta = fresh KRow FNone in
+            let
+                emptyRecord =
+                    TRecord { fields = [], tail = RVar beta }
+            in
+            unifyM range (TVar v) emptyRecord
+                |> map (\_ -> { fields = [], tail = RVar beta })
 
         _ ->
             fail (Error.atRange range "expected a record for insertion" "")
@@ -1325,8 +1260,8 @@ inferLet ctx decls =
             ok ctx
 
         d :: rest ->
-            inferLetDecl ctx d
-                |> andThen (\ctx2 -> inferLet ctx2 rest)
+            let* ctx2 = inferLetDecl ctx d in
+            inferLet ctx2 rest
 
 
 inferLetDecl : Ctx -> Node LetDeclaration -> M Ctx
@@ -1337,18 +1272,17 @@ inferLetDecl ctx (Node _ decl) =
                 |> map (\scheme -> { ctx | locals = ( fnName fn, scheme ) :: ctx.locals })
 
         LetDestructuring patNode eNode ->
-            inferExpr ctx eNode
-                |> andThen (\et ->
-                    inferPattern False ctx patNode
-                        |> andThen (\( binds, pt ) ->
-                            unifyM (Node.range patNode) pt et
-                                |> andThen
-                                    (\_ state ->
-                                        generalizeBinds (generalizationRigid ctx state) binds state
-                                            |> Result.map (\( gens, state2 ) -> ( { ctx | locals = gens ++ ctx.locals }, state2 ))
-                                    )
-                        )
-                )
+            let* et = inferExpr ctx eNode in
+            inferPattern False ctx patNode
+                |> andThen
+                    (\( binds, pt ) ->
+                        unifyM (Node.range patNode) pt et
+                            |> andThen
+                                (\_ state ->
+                                    generalizeBinds (generalizationRigid ctx state) binds state
+                                        |> Result.map (\( gens, state2 ) -> ( { ctx | locals = gens ++ ctx.locals }, state2 ))
+                                )
+                    )
 
 inferLetFunction : Ctx -> Function -> M Scheme
 inferLetFunction ctx fn =
@@ -1390,8 +1324,8 @@ generalizeBinds rigid binds =
             ok []
 
         ( n, s ) :: rest ->
-            zonkM s.body
-                |> andThen (\zt -> generalizeBinds rigid rest |> map (\gens -> ( n, generalizeLet rigid zt ) :: gens))
+            let* zt = zonkM s.body in
+            generalizeBinds rigid rest |> map (\gens -> ( n, generalizeLet rigid zt ) :: gens)
 
 
 {-| Let-generalization: quantify the free variables of `t` that are not rigid
@@ -1461,32 +1395,24 @@ inferCaseClause ctx scrutinee0 scrutineeType resultType ( patNode, bodyNode ) =
     -- differently. The lift is targeted: only variables free in the scrutinee
     -- type that the ctor result equates to a concrete (non-variable) type are
     -- lifted, and only inside this branch.
-    snapshotEqsM
+    let* snapshot = snapshotEqsM in
+    inferPattern True ctx patNode
         |> andThen
-            (\snapshot ->
-                inferPattern True ctx patNode
+            (\( binds, pt ) ->
+                let* branchExistentials = branchExistentialsM in
+                let* lifted = liftRefinedIndicesM scrutinee0 pt in
+                unifyBranchM (Node.range patNode) pt scrutineeType
                     |> andThen
-                        (\( binds, pt ) ->
-                            branchExistentialsM
+                        (\_ ->
+                            let* postPatternUni = captureUniM in
+                            inferExpr { ctx | locals = binds ++ ctx.locals } bodyNode
                                 |> andThen
-                                    (\branchExistentials ->
-                                        liftRefinedIndicesM scrutinee0 pt
-                                            |> andThen (\lifted ->
-                                                unifyBranchM (Node.range patNode) pt scrutineeType
-                                                    |> andThen (\_ ->
-                                                        captureUniM
-                                                            |> andThen (\postPatternUni ->
-                                                                inferExpr { ctx | locals = binds ++ ctx.locals } bodyNode
-                                                                    |> andThen (\bt ->
-                                                                        unifyResultM postPatternUni (Node.range bodyNode) bt resultType
-                                                                            |> andThen (\_ -> restoreEqsM snapshot)
-                                                                            |> andThen (\_ -> unliftRigidM lifted)
-                                                                            |> andThen (\_ -> restoreExistentialsM branchExistentials)
-                                                                            |> andThen (\_ -> zonkM pt)
-                                                                    )
-                                                            )
-                                                    )
-                                            )
+                                    (\bt ->
+                                        unifyResultM postPatternUni (Node.range bodyNode) bt resultType
+                                            |> andThen (\_ -> restoreEqsM snapshot)
+                                            |> andThen (\_ -> unliftRigidM lifted)
+                                            |> andThen (\_ -> restoreExistentialsM branchExistentials)
+                                            |> andThen (\_ -> zonkM pt)
                                     )
                         )
             )
@@ -2226,69 +2152,60 @@ inferPattern branchMode ctx (Node r pat) =
             ok ( [], Rep.tFloat )
 
         VarPattern name ->
-            fresh KType FNone
-                |> andThen
-                    (\v ->
-                        recordNode r (TVar v)
-                            |> map (\_ -> ( [ ( name, Env.monoScheme (TVar v) ) ], TVar v ))
-                    )
+            let* v = fresh KType FNone in
+            recordNode r (TVar v)
+                |> map (\_ -> ( [ ( name, Env.monoScheme (TVar v) ) ], TVar v ))
 
         TuplePattern ps ->
             inferPatterns branchMode ctx ps |> map (\( pts, binds ) -> ( binds, TTuple pts ))
 
         RecordPattern fields ->
-            fresh KRow FNone
-                |> andThen
-                    (\tail ->
-                        foldM
-                            (\field ( fieldTypes, binds ) ->
-                                fresh KType FNone
-                                    |> andThen
-                                        (\v ->
-                                            recordNode (Node.range field) (TVar v)
-                                                |> map
-                                                    (\_ ->
-                                                        ( fieldTypes ++ [ ( nodeString field, TVar v ) ]
-                                                        , binds ++ [ ( nodeString field, Env.monoScheme (TVar v) ) ]
-                                                        )
-                                                    )
-                                        )
+            let* tail = fresh KRow FNone in
+            foldM
+                (\field ( fieldTypes, binds ) ->
+                    let* v = fresh KType FNone in
+                    recordNode (Node.range field) (TVar v)
+                        |> map
+                            (\_ ->
+                                ( fieldTypes ++ [ ( nodeString field, TVar v ) ]
+                                , binds ++ [ ( nodeString field, Env.monoScheme (TVar v) ) ]
+                                )
                             )
-                            ( [], [] )
-                            fields
-                            |> map (\( fieldTypes, binds ) -> ( binds, TRecord { fields = fieldTypes, tail = RVar tail } ))
-                    )
+                )
+                ( [], [] )
+                fields
+                |> map (\( fieldTypes, binds ) -> ( binds, TRecord { fields = fieldTypes, tail = RVar tail } ))
 
         UnConsPattern left right ->
-            fresh KType FNone
-                |> andThen (\elem ->
-                    inferPattern branchMode ctx left
-                        |> andThen (\( lb, lt ) ->
-                            unifyM r lt (TVar elem)
-                                |> andThen (\_ ->
+            let* elem = fresh KType FNone in
+            inferPattern branchMode ctx left
+                |> andThen
+                    (\( lb, lt ) ->
+                        unifyM r lt (TVar elem)
+                            |> andThen
+                                (\_ ->
                                     inferPattern branchMode ctx right
-                                        |> andThen (\( rb, rt ) ->
-                                            unifyM r rt (Rep.tList (TVar elem))
-                                                |> map (\_ -> ( lb ++ rb, Rep.tList (TVar elem) ))
-                                        )
+                                        |> andThen
+                                            (\( rb, rt ) ->
+                                                unifyM r rt (Rep.tList (TVar elem))
+                                                    |> map (\_ -> ( lb ++ rb, Rep.tList (TVar elem) ))
+                                            )
                                 )
-                        )
-                )
+                    )
 
         ListPattern ps ->
-            fresh KType FNone
-                |> andThen (\elem ->
-                    inferPatterns branchMode ctx ps
-                        |> andThen (\( pts, binds ) ->
-                            foldM (\( pr, pt ) _ -> unifyM (Node.range pr) pt (TVar elem)) ()
-                                (List.map2 Tuple.pair ps pts)
-                                |> map (\_ -> ( binds, Rep.tList (TVar elem) ))
-                        )
-                )
+            let* elem = fresh KType FNone in
+            inferPatterns branchMode ctx ps
+                |> andThen
+                    (\( pts, binds ) ->
+                        foldM (\( pr, pt ) _ -> unifyM (Node.range pr) pt (TVar elem)) ()
+                            (List.map2 Tuple.pair ps pts)
+                            |> map (\_ -> ( binds, Rep.tList (TVar elem) ))
+                    )
 
         NamedPattern qref subpats ->
-            resolveCtorType ctx r qref
-                |> andThen (\ctorType -> peelCtor branchMode ctx subpats ctorType)
+            let* ctorType = resolveCtorType ctx r qref in
+            peelCtor branchMode ctx subpats ctorType
 
         AsPattern inner nameNode ->
             inferPattern branchMode ctx inner
@@ -2838,33 +2755,27 @@ succeeds.
 -}
 peelArity : Range -> Type -> Int -> M ( List Type, Type )
 peelArity range t n =
-    zonkM t
-        |> andThen
-            (\zt ->
-                case ( n, zt ) of
-                    ( 0, _ ) ->
-                        ok ( [], zt )
+    let* zt = zonkM t in
+    case ( n, zt ) of
+        ( 0, _ ) ->
+            ok ( [], zt )
 
-                    ( _, TFun a b ) ->
-                        peelArity range b (n - 1)
-                            |> map (\( args, res ) -> ( a :: args, res ))
+        ( _, TFun a b ) ->
+            peelArity range b (n - 1)
+                |> map (\( args, res ) -> ( a :: args, res ))
 
-                    ( _, TVar v ) ->
-                        fresh KType FNone
-                            |> andThen (\a ->
-                                fresh KType FNone
-                                    |> andThen (\rest ->
-                                        unifyM range (TVar v) (TFun (TVar a) (TVar rest))
-                                            |> andThen (\_ ->
-                                                peelArity range (TVar rest) (n - 1)
-                                                    |> map (\( args, res ) -> ( TVar a :: args, res ))
-                                            )
-                                    )
-                            )
+        ( _, TVar v ) ->
+            let* a = fresh KType FNone in
+            let* rest = fresh KType FNone in
+            unifyM range (TVar v) (TFun (TVar a) (TVar rest))
+                |> andThen
+                    (\_ ->
+                        peelArity range (TVar rest) (n - 1)
+                            |> map (\( args, res ) -> ( TVar a :: args, res ))
+                    )
 
-                    _ ->
-                        fail (Error.atRange range "arity mismatch: too many arguments for the signature" "")
-            )
+        _ ->
+            fail (Error.atRange range "arity mismatch: too many arguments for the signature" "")
 
 
 unifyEach : Range -> List Type -> List Type -> M ()
