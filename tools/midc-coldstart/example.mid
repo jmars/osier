@@ -1,0 +1,47 @@
+// example.mid — THE ONE EXAMPLE the cold-start instrument hands every model.
+//
+// It is written in the CURRENT canonical spelling ON PURPOSE: the experiment
+// measures what a model with C priors writes UNPROMPTED, so this file must not
+// contain any of the spellings that are landing in parallel (bare calls by
+// name shape, `(T)e` casts, unary minus).  Editing it to show those would
+// measure the prompt instead of the prior.
+//
+// What it demonstrates, in the order a user module needs it:
+//   * a module header naming the namespace every key lives in;
+//   * an export block: the ONLY thing the Osier side can see of this module;
+//   * a C prototype (`extern isatty(..)`) — the sanctioned way to call a C
+//     symbol with a typed signature — and a call to a C symbol (`rawcall`,
+//     a plain name: it cannot allocate, so it is not a GC safepoint);
+//   * `val` (boxed, a GC reference) vs `word` (a raw 64-bit int-or-pointer),
+//     with `payload(v, 0)` to unbox and `mknum(w)` to box: no implicit
+//     conversion in either direction;
+//   * a word loop with a reassigned binder, and a `while` body whose
+//     fall-through means "next iteration" (no trailing `continue;`);
+//   * value-ABI defuns (one `val` in the signature).
+module Example
+
+export Example.sumTo : val -> val
+export Example.pidv : val -> val
+
+extern isatty(fd : i32) -> i32;
+
+// sumTo n  ==  the sum of 0 .. payload(n, 0) - 1, boxed.
+defun Example.sumTo(n : val) -> val {
+  word limit = payload(n, 0);
+  word i = 0;
+  word acc = 0;
+  while (i < limit) {
+    acc = acc + i;
+    i = i + 1;
+  }
+  return mknum(acc);
+}
+
+// pidv u  ==  the process id plus "is stdout a tty" plus the int in u, boxed.
+// `getpid` is one of the C symbols the compiler already knows (a table row, so
+// no declaration is needed); `isatty` is declared above.
+defun Example.pidv(u : val) -> val {
+  word p = rawcall getpid();
+  word t = rawcall isatty(1);
+  return mknum(p + t + payload(u, 0));
+}

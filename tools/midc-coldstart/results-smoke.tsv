@@ -1,0 +1,2 @@
+task	module	attempts	verify	timed_out	wall_s	note
+task1	Sys	2	PASS	no	0	stub model (COLDSTART_HAX=script): runner plumbing smoke, NOT a real session

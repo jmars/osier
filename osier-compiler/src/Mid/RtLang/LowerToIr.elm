@@ -446,6 +446,12 @@ expAssigned e =
         Ast.ERawCall _ es ->
             List.foldl (\x acc -> Dict.union (expAssigned x) acc) Dict.empty es
 
+        Ast.EBareCall _ es ->
+            List.foldl (\x acc -> Dict.union (expAssigned x) acc) Dict.empty es
+
+        Ast.ENeg x ->
+            expAssigned x
+
         Ast.EAggCall _ fn es ->
             List.foldl (\x acc -> Dict.union (expAssigned x) acc) (expAssigned fn) es
 
@@ -1757,6 +1763,70 @@ divergesMaybe me =
 -- ============================ expressions ============================
 
 
+{-| Does this symbol's DECLARED extern result sit in the `d` register class
+(`f64`)?  The one float producer `isFloatExp` cannot see from the surface
+shape alone — and the same case QBE's `rawFltArg` admits (a typed call in a
+float-word position is a float when the declaration says `f64`).
+-}
+externResultIsF64 : St -> Ast.Sym -> Bool
+externResultIsF64 st sym =
+    case Check.externSig st.decls sym of
+        Just sig ->
+            sig.result == Ast.FF64
+
+        Nothing ->
+            False
+
+
+{-| The typed call boundary's one decision, for BOTH spellings of an
+undeclared-by-the-surface call (`rawcall sym(..)` and the bare `sym(..)`):
+does the FILE declare this symbol `extern`?
+
+  * DECLARED   -> `RawCallExtern` carrying the declaration's widths (the
+    node the QBE arm turns into `=w call` + `extsw` for an `i32` result).
+    Read through `Check.externSig` — the SAME lookup the checker's J3 uses,
+    so a width cannot mean two things (plan §10.1's one-table property).
+  * UNDECLARED -> the unchanged `RawCallRaw`: the runtime's internal `rt_*`
+    seats and the not-yet-migrated libc surface keep their all-word shape
+    byte-for-byte (plan §6).
+
+ONE function so the two AST nodes cannot drift: the same-emit row
+(EBareCall == ERawCall at .ssa level) is the net.
+-}
+lowerRawCallSym : St -> Ast.Sym -> List Ast.Exp -> Result MidcError (St, Exp)
+lowerRawCallSym st sym args =
+    case Check.externSig st.decls sym of
+        Nothing ->
+            lowerCall st args (\es s -> ( Unsafe (RawCallRaw { sym = sym, args = es }), s ))
+
+        Just sig ->
+            case declaredArgWidths sym sig (List.length args) of
+                Err inner ->
+                    Err { inner | key = Just st.key }
+
+                Ok widths ->
+                    case ffiWidthOf sym sig.result of
+                        Err inner ->
+                            Err { inner | key = Just st.key }
+
+                        Ok resWidth ->
+                            lowerCall st args
+                                (\es s ->
+                                    ( Unsafe
+                                        (RawCallExtern
+                                            { sym = sym
+                                            , args = es
+                                            , argWidths = widths
+                                            , varargs = sig.varargs
+                                            , fixedArgs = List.length sig.params
+                                            , result = resWidth
+                                            }
+                                        )
+                                    , s
+                                    )
+                                )
+
+
 lowerExp : St -> Ast.Exp -> Result MidcError (St, Exp)
 lowerExp st e =
     case e of
@@ -1918,49 +1988,37 @@ lowerExp st e =
             lowerCall st args (\es s -> ( Unsafe (RawCall { sym = key, args = es }), s ))
 
         Ast.ERawCall sym args ->
-            -- (cffi U2) THE TYPED CALL BOUNDARY's one decision: does the FILE
-            -- declare this symbol `extern`?
-            --
-            --   DECLARED   -> `RawCallExtern` carrying the declaration's
-            --                 widths (the node the QBE arm turns into `=w
-            --                 call` + `extsw` for an `i32` result).  Read
-            --                 through `Check.externSig` — the SAME lookup
-            --                 the checker's J3 uses, so a width cannot mean
-            --                 two things (plan §10.1's one-table property).
-            --   UNDECLARED -> the unchanged `RawCallRaw`: the runtime's
-            --                 internal `rt_*` seats and the not-yet-migrated
-            --                 libc surface keep their all-word shape
-            --                 byte-for-byte (plan §6).
-            case Check.externSig st.decls sym of
-                Nothing ->
-                    lowerCall st args (\es s -> ( Unsafe (RawCallRaw { sym = sym, args = es }), s ))
+            lowerRawCallSym st sym args
 
-                Just sig ->
-                    case declaredArgWidths sym sig (List.length args) of
-                        Err inner ->
-                            Err { inner | key = Just st.key }
+        Ast.EBareCall sym args ->
+            -- midc-converge S2: the bare spelling IS the rawcall spelling at
+            -- the emitter (ONE helper, so the twins cannot drift) — a bare
+            -- `write(..)` and a `rawcall write(..)` must emit the same node,
+            -- which the same-emit row pins at .ssa level.
+            lowerRawCallSym st sym args
 
-                        Ok widths ->
-                            case ffiWidthOf sym sig.result of
-                                Err inner ->
-                                    Err { inner | key = Just st.key }
+        Ast.ENeg inner ->
+            -- midc-converge S4: the sub-with-zero of the OPERAND's class, by
+            -- rewriting to the tree the hand-written spelling builds and
+            -- lowering THAT — so `-x` and `0 - x` (`0.0 f- x`) are the same
+            -- nodes by construction, not by a parallel lowering.  The
+            -- checker has already refused every operand that is neither word
+            -- nor float, so `isFloatExp` decides the class exactly.
+            lowerExp st
+                (if isFloatExp st inner then
+                    -- MEASURED correction to the plan's spelling: the float
+                    -- zero is `itof(0)`, NOT a `0.0` literal.  A float
+                    -- LITERAL is a boxed Value (`storew tagFloat` + `stored`)
+                    -- and QBE's `rawFltArg` refuses it in a float OPERAND
+                    -- position ("float-word position holds a non-raw
+                    -- expression"), so `0.0 f- x` cannot emit; `itof(0)` is a
+                    -- raw `d` producer and does.  The row pins the identity at
+                    -- .ssa level, so the twin is the emittable one.
+                    Ast.EFltBin Ast.FSub (Ast.EBuiltin Ast.IToF [ Ast.EInt 0 ]) inner
 
-                                Ok resWidth ->
-                                    lowerCall st args
-                                        (\es s ->
-                                            ( Unsafe
-                                                (RawCallExtern
-                                                    { sym = sym
-                                                    , args = es
-                                                    , argWidths = widths
-                                                    , varargs = sig.varargs
-                                                    , fixedArgs = List.length sig.params
-                                                    , result = resWidth
-                                                    }
-                                                )
-                                            , s
-                                            )
-                                        )
+                 else
+                    Ast.EWordBin Ast.WSub (Ast.EInt 0) inner
+                )
 
         Ast.EAggCall shape fnExp args ->
             case lowerExp st fnExp of
@@ -2215,6 +2273,25 @@ isFloatExp st e =
 
         Ast.EBuiltin Ast.FLoad _ ->
             True
+
+        Ast.ENeg inner ->
+            -- midc-converge S4: `-x` on a float IS a float word (the
+            -- lowering rewrites it to `0.0 f- x`), so a cast's width
+            -- decision must see through it.
+            isFloatExp st inner
+
+        Ast.ERawCall sym _ ->
+            -- (midc-converge S4) a `rawcall` to a DECLARED `f64` extern is a
+            -- float word — the `d` class.  MEASURED why this arm is needed:
+            -- `mkflt(-rawcall fv())` (an `extern fv() -> f64`) classified its
+            -- argument as a WORD, so the negation lowered as an INTEGER
+            -- subtract of a float register and the mkflt slot refused the
+            -- node.  No `runtime.mid` site casts an `f64` call, so no
+            -- existing emit moves.
+            externResultIsF64 st sym
+
+        Ast.EBareCall sym _ ->
+            externResultIsF64 st sym
 
         Ast.EVar name ->
             Dict.get name st.types == Just Ast.TFloat

@@ -11043,10 +11043,16 @@ checks rt rawMidText =
         (Parse.parseExp "x - 2" == Ok (Ast.EWordBin Ast.WSub (Ast.EVar "x") (Ast.EInt 2)))
     , check "parse: `5 - -2` is subtraction of a negative literal (operator -, operand literal)"
         (Parse.parseExp "5 - -2" == Ok (Ast.EWordBin Ast.WSub (Ast.EInt 5) (Ast.EInt -2)))
-    , check "parse REJECTS `- 2` (space after the -: not a literal, and there is no unary minus)"
+    -- midc-converge S4 CHANGED THIS GROUP: unary minus now EXISTS (`-x` is
+    -- `ENeg x` — re-aimed from this row, which used to pin the loud
+    -- no-unary-minus reject; the accept row and its postfix/precedence
+    -- neighbours live in `midcConvergeRows`).  What remains here is the
+    -- ADJACENCY rule, which the negative literal always had and the operator
+    -- keeps: a `-` that touches nothing starts no expression.
+    , check "parse REJECTS `- 2` (space after the -: not a literal, and the operator must touch its operand)"
         (case Parse.parseExp "- 2" of
             Err msg ->
-                String.contains "no unary minus" msg
+                String.contains "must touch its operand" msg
 
             Ok _ ->
                 False
@@ -11054,15 +11060,7 @@ checks rt rawMidText =
     , check "parse REJECTS a bare `-` (no operand to its right)"
         (case Parse.parseExp "-" of
             Err msg ->
-                String.contains "no unary minus" msg
-
-            Ok _ ->
-                False
-        )
-    , check "parse REJECTS `-x` (no unary minus on names -- only digits may follow the -)"
-        (case Parse.parseExp "-x" of
-            Err msg ->
-                String.contains "no unary minus" msg
+                String.contains "must touch its operand" msg
 
             Ok _ ->
                 False
@@ -13534,6 +13532,7 @@ checks rt rawMidText =
         ++ gapEJoinRows
         ++ gapELitRows
         ++ gapEMonoRows
+        ++ midcConvergeRows rt
 
 
 {-| The Gap-E fixture both row groups share: `g = f 3` puts an INTEGER token
@@ -15063,6 +15062,12 @@ zeroExp e =
         Ast.ERawCall sym es ->
             Ast.ERawCall sym (List.map zeroExp es)
 
+        Ast.EBareCall sym es ->
+            Ast.EBareCall sym (List.map zeroExp es)
+
+        Ast.ENeg x ->
+            Ast.ENeg (zeroExp x)
+
         Ast.EAggCall shape fn es ->
             Ast.EAggCall shape (zeroExp fn) (List.map zeroExp es)
 
@@ -16269,6 +16274,12 @@ censusExp e =
 
         Ast.ERawCall _ es ->
             List.concatMap censusExp es
+
+        Ast.EBareCall _ es ->
+            "EBareCall" :: List.concatMap censusExp es
+
+        Ast.ENeg inner ->
+            "ENeg" :: censusExp inner
 
         Ast.EAggCall _ f es ->
             censusExp f ++ List.concatMap censusExp es
@@ -20222,6 +20233,259 @@ u5SnippetSrc =
         , "  word d = e;"
         , "}"
         ]
+
+
+-- ==================== midc-converge (S0-S6): the C spellings ====================
+--
+-- THE UNIT: make USER-facing mid-c accept, ADDITIVELY, the three spellings a
+-- C-prior writes first — bare calls (`Mod.f(x)` / `sym(x)`), bare casts
+-- `(T)e`, and unary minus `-x` — plus the teaching reject that names the
+-- float spelling.  Every new arm accepts a shape that was a LOUD REJECT
+-- before, so no accepted parse moves; each row below was RED on the
+-- pre-change grammar (the red count is in handoff-midc-converge-result).
+--
+-- WHY THE ROWS MATTER AS MUCH AS THE FEATURE: the three spellings are
+-- resolved at PARSE by NAME SHAPE (an Uppercase-headed dotted head is a
+-- module key, a plain name is a C symbol), and the checker's J-rules still
+-- decide everything else.  So the tests are shape tests: the exact tree,
+-- the preserve-the-old-reading row, and the SAME-EMIT row for each new node
+-- (a parse tree the EMITTER does not honour would pass a tree comparison
+-- and fail the corpus).
+
+-- The two Bool doors the row drivers above open as STRINGS (`checkOk` /
+-- `checkErr` return a rendered line, so they cannot be combined inside one
+-- `check`).  These are the same calls, answering the predicate.
+chkBool : String -> Bool
+chkBool src =
+    case chkFlags [] src of
+        Ok () ->
+            True
+
+        Err _ ->
+            False
+
+
+chkErrLine : String -> String -> Bool
+chkErrLine frag src =
+    case chkFlags [] src of
+        Err msg ->
+            String.contains frag msg
+
+        Ok () ->
+            False
+
+
+midcConvergeRows : Rt.Runtime -> List String
+midcConvergeRows rt =
+    [ -- ---- S2: bare calls, resolved by NAME SHAPE ----
+      check "S2 bare call: `getpid()` IS `EBareCall \"getpid\" []` — a PLAIN head is the C symbol, exactly what `rawcall getpid()` names"
+        (parseExpZero "getpid()" == Ok (Ast.EBareCall "getpid" []))
+
+    , check "S2 bare call: `Rt.f(1)` IS `ECall \"Rt.f\" [EInt 1]` — an UPPERCASE-headed dotted head is the Mid key, exactly what `call Rt.f(1)` names"
+        (parseExpZero "Rt.f(1)" == Ok (Ast.ECall "Rt.f" [ Ast.EInt 1 ]))
+
+    , check "S2 bare call: the argument list is the EXISTING one — a trailing comma still rejects (C89 style) and an empty list is arity 0, so arity stays J3's judgment"
+        (parseExpZero "f()" == Ok (Ast.EBareCall "f" [])
+            && parseExpErr "expected an expression" "f(a,)"
+        )
+
+    , check "S2 bare call REJECTS `s.f(1)`: a LOWERCASE-headed dotted name is a field selection, not a call head — mid-c has no first-class functions, and the message says so"
+        (parseExpErr "not callable" "s.f(1)")
+
+    , check "S2 bare call does NOT steal aggcall's fn slot: `aggcall ret f(a)` still parses `f` as the VALUE (a code pointer) with `(a)` as the argument list — the atom call arm is suppressed there"
+        (Parse.parseExp "aggcall ret f(a)" == Ok (Ast.EAggCall Ast.AggRet (Ast.EVar "f") [ Ast.EVar "a" ]))
+
+    , checkErrModule "S2 bare call SHADOW reject: a bare head naming a LOCAL BINDER is loud — the surface does not say which table it means, so it must not silently pick one"
+        "names a local binder"
+        "module Sh\ndefun Sh.f() -> word {\n  word getpid = 1;\n  return getpid();\n}"
+
+    , checkOkModule "S2 SHADOW CONTROL: the SAME module with `rawcall getpid()` checks — the shadow rule is on EBareCall ONLY, so the 1,630 live `rawcall` sites keep meaning the C symbol"
+        "module Sh\ndefun Sh.f() -> word {\n  word getpid = 1;\n  return rawcall getpid();\n}"
+
+    , checkErrModule "S2 bare call keeps J3's table: an UNDECLARED, untabled bare symbol is the same loud reject `rawcall` gives (the bare form bypasses no rule)"
+        "is in no signature table"
+        "module Noex\ndefun Noex.f() -> word {\n  return nosuchsym();\n}"
+
+    , b1SameSsaRow rt "S2 .ssa IDENTITY (undeclared): `write(1, b, 1)` emits the SAME text as `rawcall write(1, b, 1)` — the RawCallRaw path"
+        (bareCallBody "write(1, b, 1)")
+        (bareCallBody "rawcall write(1, b, 1)")
+
+    , b1SameSsaRow rt "S2 .ssa IDENTITY (declared extern): a bare call to a DECLARED extern emits the SAME text as its `rawcall` spelling — the RawCallExtern path, widths read through the SAME Check.externSig lookup"
+        (bareExternCallBody "wrx(1, b, 1)")
+        (bareExternCallBody "rawcall wrx(1, b, 1)")
+
+    , b1SameSsaRow rt "S2 .ssa IDENTITY (module key): `Bare.f(a)` emits the SAME text as `call Bare.f(a)` — the ECall path is the same node it always was"
+        "module Mcm\ndefun Mcm.f(a : word) -> word {\n  return a + 1;\n}\ndefun Mcm.g(a : word) -> word {\n  return Mcm.f(a);\n}"
+        "module Mcm\ndefun Mcm.f(a : word) -> word {\n  return a + 1;\n}\ndefun Mcm.g(a : word) -> word {\n  return call Mcm.f(a);\n}"
+
+    -- ---- S3: bare casts `(T)e`, with grouping preserved ----
+    , check "S3 bare cast: `(word)x` `(int)x` `(float)x` `(val)x` `(bool)x` `(*word)p` are the SAME trees `[T](e)` builds — the target grammar is `castTargetType` in both spellings"
+        (parseExpZero "(word)x" == Ok (Ast.ECast Ast.TWord (Ast.EVar "x"))
+            && parseExpZero "(int)x" == Ok (Ast.ECast Ast.TWord (Ast.EVar "x"))
+            && parseExpZero "(float)x" == Ok (Ast.ECast Ast.TFloat (Ast.EVar "x"))
+            && parseExpZero "(val)x" == Ok (Ast.ECast Ast.TVal (Ast.EVar "x"))
+            && parseExpZero "(bool)x" == Ok (Ast.ECast Ast.TBool (Ast.EVar "x"))
+            && parseExpZero "(*word)p" == Ok (Ast.ECast (Ast.TPtr Ast.PWord) (Ast.EVar "p"))
+        )
+
+    , check "S3 bare cast: the paren and bracket spellings parse to the SAME tree, so the two spellings cannot drift"
+        (parseExpZero "(word)x" == parseExpZero "[word](x)"
+            && parseExpZero "(float)itof(1)" == parseExpZero "[float](itof(1))"
+        )
+
+    , check "S3 GROUPING IS PRESERVED: `(word) + 1` is still the grouped VARIABLE `word` plus one (binders may be named `word`) — the atom-start gate is what tells the two apart"
+        (parseExpZero "(word) + 1" == Ok (Ast.EWordBin Ast.WAdd (Ast.EVar "word") (Ast.EInt 1)))
+
+    , check "S3 GROUPING IS PRESERVED for the four characters that are BOTH an operator/selector and an atom start after `)`: `(word) - 1`, `(word) * p`, `(word) & p`, `(word)[0]` stay arithmetic/indexing on the variable `word`.  ADMITTING them would re-read those ACCEPTED trees as a cast of a negation/deref/address-of/index — the one silent meaning change the plan's gate exists to prevent"
+        (parseExpZero "(word) - 1" == Ok (Ast.EWordBin Ast.WSub (Ast.EVar "word") (Ast.EInt 1))
+            && parseExpZero "(word) * p" == Ok (Ast.EWordBin Ast.WMul (Ast.EVar "word") (Ast.EVar "p"))
+            && parseExpZero "(word) & p" == Ok (Ast.EWordBin Ast.WBitAnd (Ast.EVar "word") (Ast.EVar "p"))
+            && parseExpZero "(word)[0]" == Ok (Ast.EIndex (Ast.EVar "word") (Ast.EInt 0))
+        )
+
+    , check "S3 a cast-of-atom followed by an INDEX still parses (the `[` gate must not cost the accepted `(word)a[0]`): the postfix binds inside the cast operand, and a cast target with whitespace after `)` is still a cast"
+        (parseExpZero "(word)a[0]" == Ok (Ast.ECast Ast.TWord (Ast.EIndex (Ast.EVar "a") (Ast.EInt 0)))
+            && parseExpZero "(word) y" == Ok (Ast.ECast Ast.TWord (Ast.EVar "y"))
+        )
+
+    , check "S3 the cast operand binds POSTFIX-tight (C's rule): `(word)x->f` is `(word)(x->f)` and `(word)f(1)` casts the CALL"
+        (parseExpZero "(word)x->f" == Ok (Ast.ECast Ast.TWord (Ast.EField (Ast.EVar "x") "f"))
+            && parseExpZero "(word)f(1)" == Ok (Ast.ECast Ast.TWord (Ast.EBareCall "f" [ Ast.EInt 1 ]))
+        )
+
+    , check "S3 a non-target paren is untouched: `(x + y) * z` is still grouping, and `(S)x` (a STRUCT name target) is a cast"
+        (parseExpZero "(x + y) * z"
+            == Ok (Ast.EWordBin Ast.WMul (Ast.EWordBin Ast.WAdd (Ast.EVar "x") (Ast.EVar "y")) (Ast.EVar "z"))
+            && parseExpZero "(S)x" == Ok (Ast.ECast (Ast.TStruct "S") (Ast.EVar "x"))
+        )
+
+    , check "S3 `(word)` ALONE is still the grouped variable — there is no atom after the `)`, so the gate sends it to the grouping path"
+        (case parseExpZero "(word)" of
+            Ok (Ast.EVar "word") ->
+                True
+
+            _ ->
+                False
+        )
+
+    -- ---- S4: unary minus ----
+    , check "S4 unary minus: `-x` IS `ENeg (EVar \"x\")`, and postfix binds TIGHTER (C's rule): `-x->f` is `-(x->f)`, `-a * b` is `(-a) * b`"
+        (parseExpZero "-x" == Ok (Ast.ENeg (Ast.EVar "x"))
+            && parseExpZero "-x->f" == Ok (Ast.ENeg (Ast.EField (Ast.EVar "x") "f"))
+            && parseExpZero "-a * b" == Ok (Ast.EWordBin Ast.WMul (Ast.ENeg (Ast.EVar "a")) (Ast.EVar "b"))
+        )
+
+    , check "S4 the negative LITERAL is untouched (T8b): `-2` is STILL `EInt -2`, not `ENeg (EInt 2)` — `Rt.close` tests `Lit (LNumber -2)` and only a literal node is that tree"
+        (parseExpZero "-2" == Ok (Ast.EInt -2)
+            && parseExpZero "-2.5" == Ok (Ast.EFlt -2.5)
+            && parseExpZero "5 - -2" == Ok (Ast.EWordBin Ast.WSub (Ast.EInt 5) (Ast.EInt -2))
+        )
+
+    , check "S4 `--x` REJECTS naming the fix (`x = x - 1`): the guard runs BEFORE the token read, so a C-prior's decrement can never silently read as a double negation"
+        (parseExpErr "x = x - 1" "--x")
+
+    , check "S4 check: the class is the OPERAND's — word for a word, and a `val` operand is the loud J1 reject with the unbox fix named"
+        (chkBool "defun F.f(x: word) -> word {\n  return -x;\n}"
+            && chkErrLine "unary '-' needs a word or float" "defun F.f(v: val) -> word {\n  return -v;\n}"
+            && chkErrLine "unary '-' needs a word or float" "defun F.f(a: word, b: word) -> word {\n  bool c = (a == b);\n  return -c;\n}"
+        )
+
+    , check "S4 check FLOAT: `-x` on a float is a FLOAT, so a cast's float row applies — `[word](-itof(3))` checks (the cast would be a loud QBE-layer type error if the class were lost)"
+        (chkBool "defun F.f() -> word {\n  return [word](-itof(3));\n}")
+
+    , b1SameSsaRow rt "S4 .ssa IDENTITY (word): `-b` emits the SAME text as `0 - b` — ENeg is the sub-with-zero of the operand's class, not a parallel lowering"
+        (negWordBody "-b")
+        (negWordBody "0 - b")
+
+    , b1SameSsaRow rt "S4 .ssa IDENTITY (float): `-rawcall fv()` on a declared `f64` extern emits the SAME text as `itof(0) f- rawcall fv()`.  MEASURED twice over: the lowerer's float oracle had to learn the declared-`f64` call (without it the negation lowered as an INTEGER subtract of a `d` register), and the float zero is `itof(0)` and NOT a `0.0` literal (a float literal is a boxed Value, refused in a float OPERAND position)"
+        (negFloatBody "-rawcall fv()")
+        (negFloatBody "itof(0) f- rawcall fv()")
+
+    -- ---- S5: the teaching rejects ----
+    , check "S5 teaching reject (float at a word operator): the message NAMES `f+` and the class — the cold-start cost of the no-overloading rule is one reject-to-green, and only if the reject teaches"
+        (chkErrLine "f+"
+            "defun F.f(x: word, y: word) -> word {\n  return itof(x) + itof(y);\n}"
+            && chkErrLine "float"
+                "defun F.f(x: word, y: word) -> word {\n  return itof(x) + itof(y);\n}"
+        )
+
+    , checkErrHint "S5 teaching reject (word at a FLOAT operator, the counterpart): the HINT names the word spelling `+` — a C-prior who wrote `f+` on two words is told what to write instead"
+        "operator 'f+'"
+        "spells word arithmetic `+`"
+        "defun F.f(x: word, y: word) -> word {\n  return x f+ y;\n}"
+
+    , check "S5 teaching reject (float at a word COMPARE): `f1 < f2` on two floats NAMES the `f` compare spellings and the class — the compare path teaches what the arithmetic path already did"
+        (chkErrLine "f<"
+            "defun F.f(x: word, y: word) -> word {\n  return itof(x) < itof(y) ? x : y;\n}"
+            && chkErrLine "float compares"
+                "defun F.f(x: word, y: word) -> word {\n  return itof(x) < itof(y) ? x : y;\n}"
+        )
+
+    , checkErrHint "S5 teaching reject (word at a FLOAT COMPARE, the counterpart): the HINT names the word spelling `<` — the mirror of the EFltBin arm, on the compare path"
+        "operator 'f<'"
+        "spells word compares `<`"
+        "defun F.f(x: word, y: word) -> word {\n  return x f< y ? x : y;\n}"
+
+    -- ---- S1l: one whole module in the new spellings ----
+    , checkOkModule "S1l/S6 whole module in the new spellings only: a DECLARED EXTERN called bare, a bare CROSS-MODULE call, a `(word)` cast and a `-x` all check — the end-to-end fixture's source in miniature"
+        bareModuleSrc
+
+    ]
+
+
+bareModuleSrc : String
+bareModuleSrc =
+    "module Bare\nextern wr(fd : i32, p : ptr, n : i32) -> i32;\ndefun Bare.f(a : val) -> word {\n  word b = payload(a, 0);\n  word r = wr(1, b, 1);\n  return -r;\n}\ndefun Bare.g() -> word {\n  word m = (word)Bare.f(mknil);\n  return m;\n}"
+
+
+{-| A defun body big enough for `b1SameSsaRow`'s 400-char anti-vacuity floor
+(MEASURED: a one-statement defun's .ssa is under it), with ONE statement
+substituted so two spellings can be compared. -}
+bareExternCallBody : String -> String
+bareExternCallBody call =
+    "module Mcx\nextern wrx(fd : i32, p : ptr, n : i32) -> i32;\ndefun Mcx.f(a : val) -> val {\n  word b = payload(a, 0);\n  word r = "
+        ++ call
+        ++ ";\n  word s = r + 1;\n  word t = s * 2;\n  return mknum(t - 3);\n}"
+
+
+bareCallBody : String -> String
+bareCallBody call =
+    "module Mcb\n\ndefun Mcb.f(a : val) -> val {\n  word b = payload(a, 0);\n  word r = "
+        ++ call
+        ++ ";\n  word s = r + 1;\n  word t = s * 2;\n  return mknum(t - 3);\n}"
+
+
+negWordBody : String -> String
+negWordBody negated =
+    "module Mneg\n\ndefun Mneg.f(a : val) -> val {\n  word b = payload(a, 0);\n  word c = b + 1;\n  return mknum("
+        ++ negated
+        ++ ");\n}"
+
+
+{-| The float twin's operand is a DECLARED `f64` extern call (MEASURED: a
+float word is not let-bindable, so the operand has to be a float-producing
+expression — and this is the shape that also exercises the
+`isFloatExp`/`externResultIsF64` arm the ENeg class decision needs).
+-}
+negFloatBody : String -> String
+negFloatBody negated =
+    "module Mneg\nextern fv() -> f64;\ndefun Mneg.f() -> val {\n  return mkflt("
+        ++ negated
+        ++ ");\n}"
+
+
+{-| A parse-REJECT row's driver: the expression must fail AND the message
+must name the reason — a row asserting only `Err _` cannot tell one loud
+reject from another (or from a later one that swallowed the shape).
+-}
+parseExpErr : String -> String -> Bool
+parseExpErr frag src =
+    case Parse.parseExp src of
+        Err msg ->
+            String.contains frag msg
+
+        Ok _ ->
+            False
 
 
 -- ==================== U6: THE PARSE LANE'S SYNTAX PROBLEM ====================

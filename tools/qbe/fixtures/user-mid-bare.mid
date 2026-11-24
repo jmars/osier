@@ -1,0 +1,30 @@
+// midc-converge S6 — THE NEW SPELLINGS END TO END.
+//
+// This module is written ONLY in the three spellings the convergence package
+// added, and the group's golden is load-bearing on all three:
+//
+//   * `UserMidBare.negate(a)` — a BARE CROSS-MODULE CALL (an Uppercase-headed
+//     dotted head), which is `call UserMidBare.negate(a)`; it is what makes the
+//     result NEGATIVE, so a spelling that silently did nothing, or a resolution
+//     that picked the wrong table, moves the golden;
+//   * `-w` — UNARY MINUS on a postfix expression, lowered as the sub-with-zero
+//     of the operand's class (`0 - w`), so the printed value is the negation;
+//   * `getpid()` — a BARE CALL to a C symbol (a plain head), which is
+//     `rawcall getpid()`; the value is cancelled (`p - p`) so the golden stays
+//     deterministic while the SPELLING still has to resolve and emit;
+//   * `(word)n` — a BARE CAST, the same node `[word](n)` builds.
+//
+// Nothing here uses the old spellings: `call`, `rawcall` and `[T](e)` do not
+// appear, so a grammar regression shows as a compile failure of this fixture.
+module UserMidBare
+export UserMidBare.answer : val -> val
+defun UserMidBare.negate(a: val) -> val {
+  word w = payload(a, 0);
+  return mknum(-w);
+}
+defun UserMidBare.answer(a: val) -> val {
+  word n = payload(UserMidBare.negate(a), 0);
+  word m = (word)n;
+  word p = getpid();
+  return mknum(m + p - p);
+}

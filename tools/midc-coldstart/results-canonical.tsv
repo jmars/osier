@@ -1,0 +1,7 @@
+task	module	attempts	verify	timed_out	wall_s	note
+task1	Sys	-	PASS	no	0	canonical solution (hand-written, NOT a model session); verify PASS
+task2	Mem	-	PASS	no	0	canonical solution (hand-written, NOT a model session); verify PASS
+task3	Loop	-	PASS	no	0	canonical solution (hand-written, NOT a model session); verify PASS
+task4	Flt	-	PASS	no	0	canonical solution (hand-written, NOT a model session); verify PASS
+task5	Roots	-	PASS	no	0	canonical solution (hand-written, NOT a model session); verify PASS
+task6	Cross	-	PASS	no	0	canonical solution (hand-written, NOT a model session); verify PASS

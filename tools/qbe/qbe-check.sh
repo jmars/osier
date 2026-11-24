@@ -721,6 +721,15 @@ run ifx        Ifx.main         tools/qbe/fixtures/ifx.elm
 # boxedSum's result verbatim, so the printed value is load-bearing on the
 # cross-module call (emit it wrong, or not at all, and the row moves).
 run_mid user-mid UserMidRun.main tools/qbe/fixtures/user-mid.elm tools/qbe/fixtures/user-mid.mid tools/qbe/fixtures/user-mid2.mid
+# midc-converge S6: THE C SPELLINGS end to end.  user-mid-bare.mid is written
+# ONLY in the three spellings the convergence package added — a bare
+# cross-module call (`UserMidBare.negate(a)`), unary minus (`-w`), a bare cast
+# (`(word)n`) and a bare C-symbol call (`getpid()`) — with no `call`, `rawcall`
+# or `[T](e)` anywhere in it, so a grammar regression fails the COMPILE.  The
+# golden is load-bearing on the negation and the call: `answer 5` prints -5,
+# and a spelling that silently did nothing (or resolved to the wrong table)
+# moves it.
+run_mid user-mid-bare UserMidBareRun.main tools/qbe/fixtures/user-mid-bare.elm tools/qbe/fixtures/user-mid-bare.mid
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED

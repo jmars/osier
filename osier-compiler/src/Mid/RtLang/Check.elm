@@ -4635,10 +4635,52 @@ checkExp ctx e =
             checkWordCmp ctx op a b
 
         EFltBin op a b ->
-            checkSig ctx ("operator '" ++ fltBinName op ++ "'") fltBinSig [ a, b ]
+            -- midc-converge S5's counterpart: a `word` operand at a float
+            -- operator names the WORD spelling, so a C-prior who wrote
+            -- `itof(x) f+ y` on integers is told what to write instead.
+            case checkSig ctx ("operator '" ++ fltBinName op ++ "'") fltBinSig [ a, b ] of
+                Err msg ->
+                    Err
+                        (if isWordClassOperand ctx a || isWordClassOperand ctx b then
+                            { msg
+                                | hint =
+                                    Just
+                                        ("these operands are `word` — mid-c spells word arithmetic `"
+                                            ++ wordSpellingOf (fltBinName op)
+                                            ++ "` (no overloading: the class is visible at the site)"
+                                        )
+                            }
+
+                         else
+                            msg
+                        )
+
+                Ok cls ->
+                    Ok cls
 
         EFltCmp op a b ->
-            checkSig ctx ("operator '" ++ fltCmpName op ++ "'") fltCmpSig [ a, b ]
+            -- midc-converge S5's counterpart for COMPARES: a `word` operand
+            -- at a float compare names the WORD spelling, the mirror of the
+            -- EFltBin arm above.
+            case checkSig ctx ("operator '" ++ fltCmpName op ++ "'") fltCmpSig [ a, b ] of
+                Err msg ->
+                    Err
+                        (if isWordClassOperand ctx a || isWordClassOperand ctx b then
+                            { msg
+                                | hint =
+                                    Just
+                                        ("these operands are `word` — mid-c spells word compares `"
+                                            ++ wordSpellingOf (fltCmpName op)
+                                            ++ "` (no overloading: the class is visible at the site)"
+                                        )
+                            }
+
+                         else
+                            msg
+                        )
+
+                Ok cls ->
+                    Ok cls
 
         EShortAnd a b ->
             checkSig ctx "operator '&&'" shortSigOf [ a, b ]
@@ -4704,6 +4746,27 @@ checkExp ctx e =
 
         ERawCall sym args ->
             checkRawCall ctx sym args
+
+        EBareCall sym args ->
+            -- midc-converge S2: the BARE spelling of `rawcall sym(..)`.  The
+            -- judgment is J3's, unchanged (two tables, declaration first) —
+            -- plus the ONE rule the bare form needs and the spelled form
+            -- must not get: a bare head may not name a LOCAL BINDER.  The
+            -- surface does not say which table a bare name means, so a
+            -- binder that shadows a C symbol would silently change meaning;
+            -- `rawcall` sites in runtime.mid bind same-named locals
+            -- (`word write = ..`), which is why the node is separate and
+            -- this check is not on ERawCall.
+            if Dict.member sym ctx.scope then
+                Err
+                    (reject ctx "J3"
+                        ("bare call '" ++ sym ++ "(..)' names a local binder of this module, not a C symbol")
+                        |> withTitle "SHADOWED SYMBOL"
+                        |> withHint ("write `rawcall " ++ sym ++ "(..)` to name the C symbol, or rename the binder")
+                    )
+
+            else
+                checkRawCall ctx sym args
 
         EAggCall shape fnExp args ->
             checkAggCall ctx shape fnExp args
@@ -4792,6 +4855,29 @@ checkExp ctx e =
                     Err
                         (reject ctx "J13" ("deref needs a '*word' pointer, got " ++ typeStr cls)
                             |> withHint "take the pointer from a `*word` binder"
+                        )
+
+        ENeg inner ->
+            -- midc-converge S4: the class is the OPERAND's, word or float
+            -- only.  `-` is a register-class operation with no boxing row:
+            -- a `val` would have to be unboxed first, a `bool` is a 0/1
+            -- TEMP (never a binder), and a pointer has no negation (that is
+            -- J12's arithmetic firewall, one message away).
+            case checkExp ctx inner of
+                Err msg ->
+                    Err msg
+
+                Ok TWord ->
+                    Ok TWord
+
+                Ok TFloat ->
+                    Ok TFloat
+
+                Ok cls ->
+                    Err
+                        (reject ctx "J1"
+                            ("unary '-' needs a word or float operand, got " ++ typeStr cls)
+                            |> withHint "negate a `word`/`int`/`float`; a `val` has no `-` (unbox it first with `payload(..)`)"
                         )
 
 
@@ -5813,19 +5899,7 @@ checkWordBin ctx op a b =
                     )
 
             else if not (isWordish aCls) then
-                Err
-                    -- J1: both operands of a word binary operator are
-                    -- `:word` (`isWordish`: word or bool); a float/val operand
-                    -- is the class reject, and a POINTER one is J12's
-                    -- firewall above.
-                    (reject ctx "J1"
-                        ("operator '"
-                            ++ wordBinName op
-                            ++ "' needs word operands, got "
-                            ++ typeStr aCls
-                        )
-                        |> withHint "convert the operand with `payload(..)`/`[word](..)`, or operate on the class it has"
-                    )
+                Err (wordOperandReject ctx op aCls)
 
             else
                 case checkExp ctx b of
@@ -5841,18 +5915,42 @@ checkWordBin ctx op a b =
                                 )
 
                         else if not (isWordish bCls) then
-                            Err
-                                (reject ctx "J1"
-                                    ("operator '"
-                                        ++ wordBinName op
-                                        ++ "' needs word operands, got "
-                                        ++ typeStr bCls
-                                    )
-                                    |> withHint "convert the operand with `payload(..)`/`[word](..)`, or operate on the class it has"
-                                )
+                            Err (wordOperandReject ctx op bCls)
 
                         else
                             Ok TWord
+
+
+{-| J1's word-operand reject, with the FLOAT spelling named when the
+offending operand is a float (midc-converge S5's teaching reject): a
+C-prior writes `x + y` on two floats, and the message has to say what
+mid-c spells instead — the class is visible at the site, and there is no
+overloading to fall back on.  Every other class keeps the old wording
+(the hint already names the conversion).
+-}
+wordOperandReject : Ctx -> WordBinOp -> Type -> MidcError
+wordOperandReject ctx op cls =
+    let
+        base =
+            "operator '"
+                ++ wordBinName op
+                ++ "' needs word operands, got "
+                ++ typeStr cls
+    in
+    if cls == TFloat then
+        -- (the teaching half: the C spelling is what a C-prior writes, and
+        -- the class is the ONE thing this surface makes visible instead)
+        (reject ctx "J1"
+            (base
+                ++ " — mid-c spells float arithmetic `f+ f- f* f/` (no overloading: the class is visible at the site)"
+            )
+            |> withHint "write the `f` spelling (`f+` `f-` `f*` `f/` for arithmetic, `f<` `f<=` `f>` `f>=` `f==` `f!=` for compares), or convert with `[word](..)`"
+        )
+
+    else
+        (reject ctx "J1" base
+            |> withHint "convert the operand with `payload(..)`/`[word](..)`, or operate on the class it has"
+        )
 
 
 {-| B7 — the word-compare row (`== != < <= > >=`: word,word -> bool) with
@@ -5883,7 +5981,20 @@ checkWordCmp ctx op a b =
     of
         Err msg ->
             Err
-                (if isValOperand ctx a || isValOperand ctx b then
+                (if isFloatOperand ctx a || isFloatOperand ctx b then
+                    -- midc-converge S5: a FLOAT operand at a word compare gets
+                    -- the same teaching wordOperandReject gives the arithmetic
+                    -- (the class is the one thing this surface makes visible).
+                    { msg
+                        | rule =
+                            msg.rule
+                                ++ " — mid-c spells float compares `f< f<= f> f>= f== f!=` (no overloading: the class is visible at the site)"
+                        , hint =
+                            Just
+                                "write the `f` spelling (`f<` `f<=` `f>` `f>=` `f==` `f!=` for compares), or convert with `[word](..)`"
+                    }
+
+                 else if isValOperand ctx a || isValOperand ctx b then
                     { msg
                         | hint =
                             Just
@@ -5909,6 +6020,46 @@ isValOperand ctx e =
 
         _ ->
             False
+
+
+{-| Is this operand a FLOAT?  The re-check the word-compare teaching reject
+makes on its error path (midc-converge S5), the same way `isValOperand` and
+`isWordClassOperand` do it — and only on the error path, so it costs nothing
+on a good module.
+-}
+isFloatOperand : Ctx -> Exp -> Bool
+isFloatOperand ctx e =
+    case checkExp ctx e of
+        Ok TFloat ->
+            True
+
+        _ ->
+            False
+
+
+{-| Is this operand a WORD class (word/int, or a bool — `isWordish`)?  The
+re-check the EFltBin teaching reject makes on its error path, the same way
+`isValOperand` does it: a re-check rather than a look at the message, which
+costs nothing where it runs.
+-}
+isWordClassOperand : Ctx -> Exp -> Bool
+isWordClassOperand ctx e =
+    case checkExp ctx e of
+        Ok cls ->
+            isWordish cls
+
+        Err _ ->
+            False
+
+
+{-| A float operator's WORD twin, for the teaching reject (S5): `f+` -> `+`.
+The float spellings are the word ones with an `f` in front, so the twin is
+the name after that `f` — sliced from a 2-char constant, never a
+`dropLeft` of a tail (the hot-path ban).
+-}
+wordSpellingOf : String -> String
+wordSpellingOf fltName =
+    String.slice 1 (String.length fltName) fltName
 
 
 
