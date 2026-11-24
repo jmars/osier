@@ -1154,6 +1154,26 @@ transcribes):
     sanctioned reads).  Struct PARAMETERS are B6's (`&x` on a flattened
     struct param forces the stack spill copy), so there is nothing to
     take the address of there yet.
+  * `EBareCall` — `sym(..)` / `Mod.f(..)` (midc-converge S2): the C
+    spelling of a call, resolved by NAME SHAPE at parse — an
+    Uppercase-headed `Mod.f` is the `ECall "Mod.f"` key, a plain name is
+    the `ERawCall sym` symbol.  A SEPARATE node from `ERawCall` (not a
+    synonym) because the checker adds ONE judgment the `rawcall` spelling
+    must not get: a bare head that names a LOCAL BINDER is a loud reject
+    (the extern-vs-local ambiguity can only arise when the surface does
+    not say which table it means), and `rawcall` sites in `runtime.mid`
+    bind same-named locals — sharing the node would move a compiling
+    artifact.  Everything else is `ERawCall`'s: J3's two tables, the
+    same lowering (declared extern -> `RawCallExtern`, undeclared ->
+    `RawCallRaw`).
+  * `ENeg` — `-x` (midc-converge S4): unary minus on a POSTFIX expression
+    (C's rule: `-x->f` is `-(x->f)`), class = the operand's, word or
+    float ONLY (a `val`/`bool`/pointer operand is a loud reject).  It
+    lowers as the sub-with-zero of that class — `0 - x` / `0.0 f- x` —
+    so the emit is the hand-written spelling's byte-for-byte, and a
+    `-2` that touches its digits stays the negative LITERAL (T8b),
+    which is a different tree on purpose (`Rt.close` tests
+    `Lit (LNumber -2)`).
 
 -}
 type Exp
@@ -1172,6 +1192,7 @@ type Exp
     | EIfBlock Exp Block Block
     | ECall Key (List Exp)
     | ERawCall Sym (List Exp)
+    | EBareCall Sym (List Exp)
     | EAggCall AggShape Exp (List Exp)
     | EBuiltin Builtin (List Exp)
     | EWithRoots (List String) Block
@@ -1181,6 +1202,7 @@ type Exp
     | ECast Type Exp
     | ESizeof SizeTarget
     | EAddrOf Exp
+    | ENeg Exp
 
 
 {- WHERE STRUCT-VALUE STORAGE COMES FROM (B2) — the one plan premise this

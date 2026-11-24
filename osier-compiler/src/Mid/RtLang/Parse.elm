@@ -60,8 +60,15 @@ surface's only grouping rule besides parentheses):
        [T](e)  (ECast, B1 — an ATOM: the bracket in atom position is
        unambiguously a cast), sizeof(S) (ESizeof, B1), 'c' (a word
        byte, B1), &place (EAddrOf, B2 — a prefix in OPERAND position
-       only, exactly like *p, so the infix `&` of row 5 is untouched)
-       postfix: ->f and .f (the SAME EField — Terra's alias, B2), [i]
+       only, exactly like *p, so the infix `&` of row 5 is untouched),
+       -x  (ENeg, midc-converge S4 — unary minus on a POSTFIX
+       expression, so `-x->f` is `-(x->f)`; the `-` must TOUCH its
+       operand, and `--` is a loud reject), (T)e  (ECast, midc-converge
+       S3 — the C cast spelling, same target grammar as [T](e))
+       postfix: ->f and .f (the SAME EField — Terra's alias, B2), [i],
+       and the BARE CALL (midc-converge S2): `Mod.f(..)` is ECall
+       `"Mod.f"` and `sym(..)` is EBareCall, resolved by the HEAD'S
+       SHAPE (Uppercase-headed dotted = a Mid key, plain = a C symbol)
 
 THE STATEMENT LAYER gained two forms in B2 (`itemStepAt`): an
 Uppercase-leading statement is a STRUCT-VALUE binder (`S s;` /
@@ -117,14 +124,41 @@ deliberate, documented restriction):
     name's leading `f`, so `x f+ y` is a float add while `f+3` lexes as
     the variable `f` plus 3, and `f<3` is `f < 3` (a word compare).
     Spaces decide; a class confusion left over is T4's loud reject.
-  * Negative literals (T8b): a `-` IMMEDIATELY followed by digits in
-    operand position is one negative number literal (`-2` is `EInt -2`,
-    NOT `0 - 2` — `Rt.close` tests a result against `Lit (LNumber -2)` and
-    only a literal node is that tree).  A `-` in INFIX position is still
-    binary subtraction (`x - 2`), and a `-` not touching its digits is the
-    loud no-unary-minus reject (`- 2`, `-x`, a bare `-`) — the whitespace
-    rule is what keeps `x -2` (an operator followed by a positive literal)
-    and `f-3` (the variable `f` minus 3) parsing exactly as before.
+  * Negative literals (T8b) AND unary minus (midc-converge S4): a `-`
+    IMMEDIATELY followed by digits in operand position is one negative
+    number literal (`-2` is `EInt -2`, NOT `0 - 2` — `Rt.close` tests a
+    result against `Lit (LNumber -2)` and only a literal node is that
+    tree).  A `-` in INFIX position is still binary subtraction
+    (`x - 2`), and `-` touching anything ELSE is UNARY MINUS on the
+    postfix expression to its right (`ENeg`), which the lowerer emits as
+    the sub-with-zero of the operand's class.  The adjacency rule is kept
+    for both: a `-` that touches nothing (`- 2`, a bare `-`) is a loud
+    reject, and that same whitespace rule is what keeps `x -2` (an
+    operator followed by a positive literal) and `f-3` (the variable `f`
+    minus 3) parsing exactly as before.  `--` is checked BEFORE the token
+    read and is a loud reject naming the fix (`x = x - 1`): mid-c has no
+    increment/decrement, so a C-prior's `--x` must never read as a double
+    negation.
+  * Bare calls (midc-converge S2): a name followed by `(` is a CALL, and
+    the NAME SHAPE decides which: an Uppercase-headed dotted head
+    (`Mod.f(..)`) is the `call Mod.f(..)` key, a plain head (`sym(..)`) is
+    the `rawcall sym(..)` symbol.  A lowercase-headed dotted name is NOT a
+    call head (`s.f(1)` is a field selection followed by a paren, a loud
+    reject), a builtin keeps its own parens (`mknum(x)`), and `aggcall`'s
+    fn slot is exempt (`atomNoCall`) because its `(` is the ARGUMENT list.
+    The checker adds ONE rule the spelled form must not get: a bare head
+    naming a LOCAL BINDER is a loud reject (the surface does not say which
+    table it means).  Every one of these shapes was a loud reject before,
+    so no accepted parse moves.
+  * Bare casts (midc-converge S3): `(T)e` is a cast when the parens hold a
+    cast target (`castTargetType` — the SAME grammar `[T](e)` accepts) AND
+    an atom starts right after them; otherwise the parens are the grouping
+    they always were.  The operand-start gate EXCLUDES `-`, `*`, `&` and
+    `[` deliberately: those are also infix operators (or the postfix
+    index), so admitting them would re-read the ACCEPTED `(word) - 1` /
+    `(word) * p` / `(word) & p` / `(word)[0]` (a variable named `word`) as
+    a cast of a negation/deref/address-of/index.  C draws the line the
+    same way: `(T)[0]` is not a cast there either.
   * `?:` (T9b) is the VALUE JOIN in expression position — row 0, the
     loosest binding, so `a || b ? c : d` reads `(a || b) ? c : d` and a
     call argument's comma still splits `f(x ? y : z, w)` in two (the
@@ -592,6 +626,23 @@ postfixStepAt offset src =
                             (spelled "]" (succeed ()))
                         )
 
+                "(" ->
+                    -- midc-converge S2: the CALL spelling is decided at the
+                    -- ATOM (a plain name or an Uppercase-headed dotted name
+                    -- followed by `(`), so a `(` that reaches this level
+                    -- follows a VALUE — a field selection (`s.f(1)`), a
+                    -- literal, a parenthesized expression.  mid-c has no
+                    -- first-class functions, so that is a loud reject with
+                    -- the two spellings a reader can use.  COMMITTED: a bare
+                    -- `problem` here is the loop's terminator (the step's
+                    -- non-committed failure is how `1 + 2` ends at the `+`),
+                    -- which would silently end the expression and report the
+                    -- leftover `(` instead.
+                    commit
+                        (ParserFast.problem
+                            "a value is not callable — a call's head is a plain name (`sym(..)`, a C symbol) or an Uppercase module head (`Mod.f(..)`)"
+                        )
+
                 _ ->
                     ParserFast.problem "expected a postfix operator (`->`, `.` or `[`)"
 
@@ -746,14 +797,27 @@ deterministic, no oneOf races.
 -}
 atom : ParserFast.Parser Exp
 atom =
-    ParserFast.offsetSourceAndThen atomAt
+    ParserFast.offsetSourceAndThen (atomAt True)
 
 
-atomAt : Int -> String -> ParserFast.Parser Exp
-atomAt offset src =
+{-| The atom WITHOUT the bare-call arm — `aggcall`'s fn slot, whose `(` is
+the ARGUMENT list and not a call.  `aggcall ret f(a)` parsed as
+`EAggCall ret (EVar "f") [a]` before the bare-call spelling existed and
+still does; only the rest of the grammar gained `f(a)`.
+-}
+atomNoCall : ParserFast.Parser Exp
+atomNoCall =
+    ParserFast.offsetSourceAndThen (atomAt False)
+
+
+atomAt : Bool -> Int -> String -> ParserFast.Parser Exp
+atomAt allowCall offset src =
     case String.slice offset (offset + 1) src of
         "(" ->
-            parenExp
+            -- midc-converge S3: `(T)e` is a CAST when the parens hold a
+            -- cast target and an atom follows; otherwise this is the
+            -- grouping paren it always was.
+            parenOrCastExp
 
         "\"" ->
             stringLit
@@ -778,7 +842,7 @@ atomAt offset src =
 
         c ->
             if isTokenStart c then
-                tokenAtom offset src
+                tokenAtom allowCall offset src
 
             else
                 ParserFast.problem ("expected an expression, found `" ++ c ++ "`")
@@ -815,11 +879,12 @@ addrOfExp =
     ParserFast.map EAddrOf (spelled "&" postfixLevel)
 
 
+{-| `(e)` — the grouping paren.  Entered at the `(` peeked by `atomAt`;
+`expression` skips the whitespace after it, and its last token has already
+consumed the whitespace before the `)`.
+-}
 parenExp : ParserFast.Parser Exp
 parenExp =
-    -- entered at the `(` peeked by `atomAt`; `expression` skips the
-    -- whitespace after it, and its last token has already consumed the
-    -- whitespace before the `)`
     ParserFast.symbolFollowedBy "("
         (ParserFast.map2 (\e _ -> e)
             expression
@@ -827,13 +892,134 @@ parenExp =
         )
 
 
+{-| THE `(` IN ATOM POSITION (midc-converge S3): a BARE CAST `(T)e` when
+the parens hold a cast target and an atom starts right after them,
+otherwise the grouping paren it always was.
+
+The lookahead is NON-consuming and complete — `(`, the target, `)`, and
+the operand's first character — so a `(word)` that is a grouped VARIABLE
+(a binder may be named `word`) never commits to the cast arm and then
+fails: the decision is made before anything is consumed, and `parenExp`
+owns the other branch.  The operand-start gate is what makes that true:
+`(word) + 1` is grouping (`+` starts no atom), `(word)x` is a cast.
+
+The target is `castTargetType` — the SAME grammar `[T](e)` accepts — so
+the two spellings cannot drift; the operand is a POSTFIX expression (the
+C rule: `(word)x->f` is `(word)(x->f)`), exactly like the prefix `*`/`&`.
+-}
+parenOrCastExp : ParserFast.Parser Exp
+parenOrCastExp =
+    ParserFast.offsetSourceAndThen
+        (\offset src ->
+            case castParenAt offset src of
+                Just _ ->
+                    bareCastExp
+
+                Nothing ->
+                    parenExp
+        )
+
+
+{-| The lookahead's probe: `(` castTargetType `)` and then ONE peeked
+character (past the whitespace the closing paren's `spelled` skips).  Run
+over a BOUNDED slice of the source at the paren, so the scan is O(1)-ish
+per paren (the module's O(n) discipline — no `dropLeft` of the tail) and
+the answer is the parser's own, not a second transcription of the type
+grammar.
+-}
+castParenProbe : ParserFast.Parser ( Type, String )
+castParenProbe =
+    spelled "("
+        (ParserFast.map2 (\ty next -> ( ty, next ))
+            castTargetType
+            (spelled ")"
+                (ParserFast.offsetSourceAndThen
+                    (\o s ->
+                        -- the peeked character IS the answer; the rest of the
+                        -- BOUNDED slice is then consumed, because
+                        -- `ParserFast.run` refuses a parser that leaves input
+                        -- (it is a whole-string runner, MEASURED: an
+                        -- unconsumed tail answers `ExpectingEnd`).
+                        ParserFast.symbol (String.slice o (String.length s) s)
+                            (String.slice o (o + 1) s)
+                    )
+                )
+            )
+        )
+
+
+castParenAt : Int -> String -> Maybe Type
+castParenAt offset src =
+    case ParserFast.run castParenProbe (String.slice offset (offset + 64) src) of
+        Ok ( ty, next ) ->
+            if isCastOperandStart next then
+                Just ty
+
+            else
+                Nothing
+
+        Err _ ->
+            Nothing
+
+
+{-| The operand-start gate: the characters `atomAt` dispatches an atom on,
+MINUS the four that are ALSO operators/selectors in a position after `)`
+(`-`, `*`, `&`, `[`).  That exclusion is deliberate: `(word) - 1`,
+`(word) * p`, `(word) & p` and `(word)[0]` are ACCEPTED parses today (a
+variable named `word`, subtracted/multiplied/and-ed/indexed), and a gate
+that admitted them would re-read those trees as a cast of a
+negation/deref/address-of/index — a silent change of meaning the corpus
+cannot see (no such site exists in `runtime.mid`).  Spell the cast of one
+of those operands `(word)(-1)` / `(word)(*p)` / `(word)(x[0])` /
+`[word](...)`.  C agrees: `(T)[0]` is not a cast there either.
+-}
+isCastOperandStart : String -> Bool
+isCastOperandStart s =
+    case s of
+        "-" ->
+            False
+
+        "*" ->
+            False
+
+        "&" ->
+            False
+
+        "[" ->
+            False
+
+        "" ->
+            False
+
+        c ->
+            c == "(" || c == "\"" || c == "'" || isTokenStart c
+
+
+{-| `(T)e` — the bare cast, committed only after `castParenAt` said yes.
+-}
+bareCastExp : ParserFast.Parser Exp
+bareCastExp =
+    ParserFast.map2 (\ty inner -> ECast ty inner)
+        (spelled "(" (ParserFast.map2 (\ty _ -> ty) castTargetType (spelled ")" (succeed ()))))
+        postfixLevel
+
+
 {-| A token-shaped atom: number literal or name.  The token read is pure
 (`tokenAtOff` — a peek, no state advance); the chosen continuation
 re-consumes it with an exact `symbol` match, so the state advance stays
 inside the library.
+
+midc-converge S2: a name followed by `(` is the BARE CALL spelling, and
+the shape of the NAME decides which call it is — `Mod.f(..)` (an
+Uppercase-headed dotted key) is `call Mod.f(..)`, a plain `sym(..)` is
+`rawcall sym(..)`.  A lowercase-headed dotted name is NOT a call head
+(`s.f(1)` is a field selection followed by a paren — a loud reject), and
+the words `nameAtomBase` owns keep their precedence: a builtin consumes
+its own parens (`mknum(x)`), a keyword takes none (`mknil`) or its own
+(`sizeof`, `if`, `call`/`rawcall`/`aggcall`/`withroots`).
 -}
-tokenAtom : Int -> String -> ParserFast.Parser Exp
-tokenAtom offset src =
+tokenAtom : Bool -> Int -> String -> ParserFast.Parser Exp
+tokenAtom allowCall offset src =
     case tokenAtOff offset src of
         Nothing ->
             -- unreachable: `atomAt` only gets here after a token-start peek
@@ -843,8 +1029,84 @@ tokenAtom offset src =
             if isNumberToken tok then
                 numberAtom tok
 
+            else if allowCall && isBareCallHead tok && followedByParen offset tok src then
+                bareCallExp tok
+
             else
                 nameAtom tok
+
+
+{-| Is this token, followed by `(`, a BARE CALL head (S2)?  Two shapes: a
+PLAIN name (a C symbol) and an UPPERCASE-HEADED dotted name (a module
+key).  The words `nameAtomBase` dispatches by name keep their precedence —
+they either take no parens or consume their own, so a `(` after one of
+them is never this arm.
+-}
+isBareCallHead : String -> Bool
+isBareCallHead tok =
+    if hasDot tok then
+        case firstSegment tok of
+            Just base ->
+                isUpperName base
+
+            Nothing ->
+                False
+
+    else
+        isPlainName tok && not (Dict.member tok builtinTable) && not (isNonCallWord tok)
+
+
+{-| The words `nameAtomBase` owns: not call heads, whatever follows them.
+-}
+isNonCallWord : String -> Bool
+isNonCallWord tok =
+    tok
+        == "true"
+        || tok
+        == "false"
+        || tok
+        == "mknil"
+        || tok
+        == "sizeof"
+        || tok
+        == "call"
+        || tok
+        == "rawcall"
+        || tok
+        == "aggcall"
+        || tok
+        == "withroots"
+        || tok
+        == "if"
+
+
+{-| Does the token at `offset` (length `String.length tok`) have a `(`
+after it — past the whitespace and comments every token consumes?  The
+bare-call spelling's ONE lookahead.  `getpid ()` is a call too: the `(` is
+the next token, and every token before it consumed its own trailing
+whitespace.
+-}
+followedByParen : Int -> String -> String -> Bool
+followedByParen offset tok src =
+    let
+        at =
+            skipWsCommentsAt (offset + String.length tok) src
+    in
+    String.slice at (at + 1) src == "("
+
+
+{-| `sym(args)` / `Mod.name(args)` — the C call spelling (S2), committed
+after `isBareCallHead` said yes.  The argument list is the EXISTING
+`argsInParens`, so arity and classes are J2/J3's judgment, not a second
+grammar.
+-}
+bareCallExp : String -> ParserFast.Parser Exp
+bareCallExp tok =
+    if hasDot tok then
+        spelled tok (ParserFast.map (ECall tok) argsInParens)
+
+    else
+        spelled tok (ParserFast.map (EBareCall tok) argsInParens)
 
 
 numberAtom : String -> ParserFast.Parser Exp
@@ -867,31 +1129,65 @@ numberLitParser =
         (\_ n -> EInt n)
 
 
-{-| A negative number literal, entered at the `-` peeked by `atomAt`: the
-pinned rule (module header) is that `-` must IMMEDIATELY touch its
-digits — a space or a name after it is the loud no-unary-minus reject,
-never a silent `0 - x` rewrite.  `tokenAtOff` at the position after the
-`-` returns `Nothing` for both the `- 2` and bare-`-` shapes and a name
-token for `-x`; the digits path re-reads the number with the negating
-parser below.
+{-| A `-` in OPERAND position (midc-converge S4).  Three shapes, decided in
+this order — the ORDER is the correctness surface, not a style choice:
+
+  1. `--` is a LOUD reject, checked BEFORE any token read.  Without the
+     guard, `--x` would silently parse as a double negation
+     (`ENeg (ENeg x)`), which is exactly the C-prior trap the plan names
+     (C has `--`, mid-c has no increment/decrement at all).
+  2. `-` immediately followed by digits is ONE negative literal (T8b,
+     unchanged: `Rt.close` compares against `Lit (LNumber -2)`, and only
+     a literal node is that tree).
+  3. `-` touching anything else is UNARY MINUS on the postfix expression
+     to its right (C's rule: postfix binds tighter, so `-x->f` is
+     `-(x->f)`).
+
+A `-` that touches NOTHING (a space, a newline, end of input) starts no
+expression and says so: the adjacency rule the negative literal always had
+is kept for the operator too, so `- 2` stays the loud reject it was (the
+spelling is `-2` for a literal, `-x` for an operator).
 -}
 negAtom : Int -> String -> ParserFast.Parser Exp
 negAtom offset src =
-    case tokenAtOff (offset + 1) src of
-        Just ( tok, _ ) ->
-            if isNumberToken tok then
-                negNumberAtom tok
+    case String.slice offset (offset + 2) src of
+        "--" ->
+            ParserFast.problem noDoubleMinusMsg
 
-            else
-                ParserFast.problem noUnaryMinusMsg
+        _ ->
+            case String.slice (offset + 1) (offset + 2) src of
+                "" ->
+                    ParserFast.problem noUnaryMinusMsg
 
-        Nothing ->
-            ParserFast.problem noUnaryMinusMsg
+                c ->
+                    if c == " " || c == "\n" || c == "\r" then
+                        ParserFast.problem noUnaryMinusMsg
+
+                    else
+                        case tokenAtOff (offset + 1) src of
+                            Just ( tok, _ ) ->
+                                if isNumberToken tok then
+                                    negNumberAtom tok
+
+                                else
+                                    ParserFast.map ENeg (spelled "-" postfixLevel)
+
+                            Nothing ->
+                                ParserFast.map ENeg (spelled "-" postfixLevel)
 
 
 noUnaryMinusMsg : String
 noUnaryMinusMsg =
-    "`-` starts no expression — a negative literal is `-` immediately followed by digits (no unary minus; write `0 - x`)"
+    "`-` starts no expression here — it must touch its operand: `-2` is a negative literal, `-x` is unary minus, and a subtraction is written `x = x - 1`"
+
+
+{-| The `--` guard's message: mid-c has no increment/decrement operators,
+so a C-prior's `--x` must be told what to write instead, not handed a
+double negation.
+-}
+noDoubleMinusMsg : String
+noDoubleMinusMsg =
+    "mid-c has no `--`: write `x = x - 1`"
 
 
 negNumberAtom : String -> ParserFast.Parser Exp
@@ -1335,7 +1631,7 @@ aggcallAt offset src =
 aggTail : AggShape -> ParserFast.Parser Exp
 aggTail shape =
     ParserFast.map2 (\fn args -> EAggCall shape fn args)
-        atom
+        atomNoCall
         argsInParens
 
 
