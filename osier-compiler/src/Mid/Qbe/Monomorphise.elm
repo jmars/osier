@@ -64,10 +64,34 @@ module Mid.Qbe.Monomorphise exposing (Output, run)
 --
 -- (a) AND "UNTYPED" ARE NOT THE SAME FAILURE, and the counter line keeps them
 -- apart.  (a) is "sigma closed but the instantiation still mentions a
--- variable"; `untyped` is "no sigma could be derived at all" — the argument
--- positions could not type the scheme (a literal, an application, or an
--- argument whose own type is the very variable being instantiated).  Both
--- refuse; only one of them is a statement about the scheme's shape.
+-- variable"; `untyped` is "no sigma could be derived at all" — no argument
+-- position could type the scheme.  Both refuse; only one of them is a
+-- statement about the scheme's shape.
+--
+--
+-- ===================== THE OPERAND SHAPES THAT CAN TYPE A SITE =====================
+--
+-- `argTypeOf` is the ONE account of "the type of THIS operand", and it admits
+-- exactly three shapes (deny by default — everything else is `Nothing`):
+--
+--   (1) A `Var` whose binder id has a recorded type (the original shape);
+--   (2) A LITERAL: `LNumber` is `Int` and `LFloat` is `Float`, because since
+--       E2 the CONSTRUCTOR IS THE TYPE CARRIER (a token the checker typed
+--       Float arrives as `LFloat`, Mid/FromAst's flip) and `Lower` materializes
+--       each one under exactly that tag. `LNumberBig` is DENIED: its digits are
+--       exact and nothing proves they fit an i64, so it constrains nothing;
+--   (3) A SATURATED DIRECT CALL whose callee is in the type table with a
+--       GROUND result and a CHECKED unit (`Binders`, not `BindersAbsent`) —
+--       see `appResultType` for why each of those clauses is a denial.
+--
+-- What stays UNTYPED is the honest deny set: `Case`/`Let`/`If`/`PrimApp`-shaped
+-- operands, a first-class `GRef`, an under/over-application, a call to a callee
+-- whose result still mentions a variable (a polymorphic callee denies itself),
+-- a call to a defun of an unchecked unit, and an argument whose own type IS the
+-- variable being instantiated. Recovering the first group needs a
+-- `Typed Type Exp` wrapper over `Mid.Ir`, which is a named future unit — not
+-- this one. The `lit=`/`app=` counters on the report line attribute the two new
+-- arms, so a drop in `untyped` can be read against the shapes that produced it.
 --
 -- ORDER: (b) is decided by the SCHEME ALONE and is therefore checked FIRST and
 -- TOTALLY, before any derivation (see `decide` — it cannot admit a site and
@@ -174,7 +198,10 @@ type alias Ctx =
 {-| The pass's own accounting. `candidates` counts every saturated direct call
 whose head is a `GRef` to a TYPED POLYMORPHIC defun (the trigger);
 `converted` counts the sites actually retargeted at a clone. They differ by
-the refusals, which is the whole point of keeping both.
+the refusals, which is the whole point of keeping both. `lit`/`app` are an
+OPERAND census (one per argument position, at every candidate site, refusals
+included): the positions whose type came from the literal arm and from the
+saturated-ground-call arm, so a drop in `untyped` is attributable.
 -}
 type alias Counts =
     { candidates : Int
@@ -186,12 +213,14 @@ type alias Counts =
     , refusedC : Int
     , capped : Int
     , collision : Int
+    , lit : Int
+    , app : Int
     }
 
 
 zeroCounts : Counts
 zeroCounts =
-    { candidates = 0, converted = 0, clones = 0, refusedA = 0, untyped = 0, refusedB = 0, refusedC = 0, capped = 0, collision = 0 }
+    { candidates = 0, converted = 0, clones = 0, refusedA = 0, untyped = 0, refusedB = 0, refusedC = 0, capped = 0, collision = 0, lit = 0, app = 0 }
 
 
 type alias Acc =
@@ -291,6 +320,10 @@ summary c =
             ++ String.fromInt c.capped
             ++ " collision="
             ++ String.fromInt c.collision
+            ++ " lit="
+            ++ String.fromInt c.lit
+            ++ " app="
+            ++ String.fromInt c.app
 
 
 {-| The clone entries: a CLOSED MONOTYPE (what the key encodes) plus the base
@@ -437,6 +470,14 @@ key, and admit the site.
 -}
 decide : Pass -> Ctx -> Acc -> String -> Scheme -> List Exp -> ( Maybe String, Acc )
 decide pass ctx acc callee scheme args =
+    let
+        -- THE ATTRIBUTION, counted from the SAME predicate the derivation
+        -- uses (one account of "obtainable type"), so `lit`/`app` can never
+        -- disagree with what admitted or refused the site. Every candidate
+        -- site is counted, refusals included: it is an operand census.
+        acc1 =
+            List.foldl (\a c -> countOrigin (argTypeOf pass ctx.binders a) c) acc args
+    in
     if not (List.isEmpty scheme.bound) then
         -- CLAUSE (b), and it is TOTAL — checked before anything is derived,
         -- because no derivation could ever admit the site. `bound` is a
@@ -447,10 +488,10 @@ decide pass ctx acc callee scheme args =
         -- So "the instantiation contains a variable in `bound`" is decided by
         -- the scheme alone: GADT type indices and `type x a.` prefixes make a
         -- defun un-specialisable, and no argument can change that.
-        ( Nothing, bump (\c -> { c | refusedB = c.refusedB + 1 }) acc )
+        ( Nothing, bump (\c -> { c | refusedB = c.refusedB + 1 }) acc1 )
 
     else
-        case ( deriveSigma ctx.binders scheme.body args, calleeSigma pass.table acc ctx.binders callee args ) of
+        case ( deriveSigma pass ctx.binders scheme.body args, calleeSigma pass acc1 ctx.binders callee args ) of
         ( Just sigma, Just sigmaB ) ->
             let
                 instantiated =
@@ -466,38 +507,38 @@ decide pass ctx acc callee scheme args =
             in
             case refusal pass ctx scheme instantiated args closed of
                 Just RefuseC ->
-                    ( Nothing, bump (\c -> { c | refusedC = c.refusedC + 1 }) acc )
+                    ( Nothing, bump (\c -> { c | refusedC = c.refusedC + 1 }) acc1 )
 
                 Just RefuseA ->
-                    ( Nothing, bump (\c -> { c | refusedA = c.refusedA + 1 }) acc )
+                    ( Nothing, bump (\c -> { c | refusedA = c.refusedA + 1 }) acc1 )
 
                 Nothing ->
                     let
                         cloneKey =
                             callee ++ "$" ++ Rep.pretty instantiated
                     in
-                    case Dict.get cloneKey acc.keyTypes of
+                    case Dict.get cloneKey acc1.keyTypes of
                         -- THE BIJECTION CHECK: the same key MUST denote the
                         -- same monotype. A different one is a collision — two
                         -- specialisations would silently share a body.
                         Just existing ->
                             if existing == instantiated then
-                                ( Just cloneKey, bump (\c -> { c | converted = c.converted + 1 }) acc )
+                                ( Just cloneKey, bump (\c -> { c | converted = c.converted + 1 }) acc1 )
 
                             else
-                                ( Nothing, bump (\c -> { c | collision = c.collision + 1 }) acc )
+                                ( Nothing, bump (\c -> { c | collision = c.collision + 1 }) acc1 )
 
                         Nothing ->
-                            case Dict.get callee acc.perBase of
+                            case Dict.get callee acc1.perBase of
                                 Just n2 ->
                                     if n2 >= cloneCap then
-                                        ( Nothing, bump (\c -> { c | capped = c.capped + 1 }) acc )
+                                        ( Nothing, bump (\c -> { c | capped = c.capped + 1 }) acc1 )
 
                                     else
-                                        ( Just cloneKey, convertSite (create pass.table callee cloneKey sigma sigmaB instantiated acc) )
+                                        ( Just cloneKey, convertSite (create pass.table callee cloneKey sigma sigmaB instantiated acc1) )
 
                                 Nothing ->
-                                    ( Just cloneKey, convertSite (create pass.table callee cloneKey sigma sigmaB instantiated acc) )
+                                    ( Just cloneKey, convertSite (create pass.table callee cloneKey sigma sigmaB instantiated acc1) )
 
         -- NO INSTANTIATED CONTEXT: sigma (over the scheme's quantifiers) or
         -- sigmaB (over the callee's recorded ids — see `calleeSigma`) did not
@@ -506,7 +547,23 @@ decide pass ctx acc callee scheme args =
         -- all" and "typed but left a variable open" are different failures and
         -- the record must not merge them.
         _ ->
-            ( Nothing, bump (\c -> { c | untyped = c.untyped + 1 }) acc )
+            ( Nothing, bump (\c -> { c | untyped = c.untyped + 1 }) acc1 )
+
+
+{-| Attribute ONE operand position to the arm that typed it. `Var` is the
+pass's original shape and carries no counter of its own.
+-}
+countOrigin : Maybe ( Origin, Rep.Type ) -> Acc -> Acc
+countOrigin found acc =
+    case found of
+        Just ( FromLit, _ ) ->
+            bump (\c -> { c | lit = c.lit + 1 }) acc
+
+        Just ( FromApp, _ ) ->
+            bump (\c -> { c | app = c.app + 1 }) acc
+
+        _ ->
+            acc
 
 
 {-| A converted site is counted for the SITE, not for the clone: two call
@@ -557,15 +614,15 @@ So the same first-order match is run a second time, with the defun's RECORDED
 PARAMETER TYPES as the pattern. If it cannot be closed, the clone's context
 does not exist and the site is refused (clause (a), see `decide`).
 -}
-calleeSigma : QbeTypes.Table -> Acc -> Dict Int Rep.Type -> String -> List Exp -> Maybe Rep.Subst
-calleeSigma table acc callersBinders callee args =
+calleeSigma : Pass -> Acc -> Dict Int Rep.Type -> String -> List Exp -> Maybe Rep.Subst
+calleeSigma pass acc callersBinders callee args =
     case Dict.get callee acc.pristine of
         Just defun ->
             case defun.value of
                 Lam lambda ->
                     Maybe.andThen
-                        (\doms -> deriveList callersBinders doms args Rep.emptySubst)
-                        (paramTypes table callee lambda)
+                        (\doms -> deriveList pass callersBinders doms args Rep.emptySubst)
+                        (paramTypes pass.table callee lambda)
 
                 _ ->
                     Nothing
@@ -609,8 +666,16 @@ refusal pass ctx scheme instantiated args closed =
         -- every variable appearing anywhere in an argument SUBTREE (the walk
         -- that catches a refined binder inside an argument whose own type is
         -- unobtainable).
+        --
+        -- The new arms cannot change what clause (c) DOES: a literal's type
+        -- (`Int`/`Float`) and a peeled call RESULT are GROUND by admission, and
+        -- a ground type mentions no variable at all — so it can never be one of
+        -- `refinedIds`, and adding it to this list can only ever answer "no".
+        -- That is why the widened predicate needs no new clause and no new
+        -- counter: it is the same test over a larger set that is provably
+        -- disjoint from the thing being tested for.
         usedTypes =
-            List.filterMap (argTypeOf ctx.binders) args
+            List.filterMap (\a -> Maybe.map Tuple.second (argTypeOf pass ctx.binders a)) args
                 ++ List.filterMap (\v -> Dict.get v ctx.binders) (List.concatMap varsOf args)
 
         mentions ids t =
@@ -639,9 +704,9 @@ tolerated when the expected type has no variable to bind (see `matchArg`), and
 the completeness check in `decide` then refuses the instance unless every
 quantifier closed.
 -}
-deriveSigma : Dict Int Rep.Type -> Rep.Type -> List Exp -> Maybe Rep.Subst
-deriveSigma binders body args =
-    Maybe.andThen (\doms -> deriveList binders doms args Rep.emptySubst) (domainsOf body (List.length args))
+deriveSigma : Pass -> Dict Int Rep.Type -> Rep.Type -> List Exp -> Maybe Rep.Subst
+deriveSigma pass binders body args =
+    Maybe.andThen (\doms -> deriveList pass binders doms args Rep.emptySubst) (domainsOf body (List.length args))
 
 
 {-| The leading `n` domains of a function type, in parameter order. `Nothing`
@@ -662,19 +727,19 @@ domainsOf t n =
                 Nothing
 
 
-deriveList : Dict Int Rep.Type -> List Rep.Type -> List Exp -> Rep.Subst -> Maybe Rep.Subst
-deriveList binders domains args sigma =
+deriveList : Pass -> Dict Int Rep.Type -> List Rep.Type -> List Exp -> Rep.Subst -> Maybe Rep.Subst
+deriveList pass binders domains args sigma =
     case ( domains, args ) of
         ( [], [] ) ->
             Just sigma
 
         ( domain :: restDomains, arg :: restArgs ) ->
-            case matchArg binders domain arg sigma of
+            case matchArg pass binders domain arg sigma of
                 Nothing ->
                     Nothing
 
                 Just sigma1 ->
-                    deriveList binders restDomains restArgs sigma1
+                    deriveList pass binders restDomains restArgs sigma1
 
         _ ->
             Nothing
@@ -686,13 +751,14 @@ deriveList binders domains args sigma =
     type's domains, its own parameters' types read from the S2 binder map.
     The Lam's RESULT position is SKIPPED — that is where the caller's
     inference result lives, and it is not an input to the scheme;
-  * anything else contributes its own type when the binder map has one;
+  * anything else contributes its own type when `argTypeOf` obtains one (a
+    `Var`, a literal, a saturated ground-result call);
   * anything else WITHOUT a type contributes nothing, which is admitted only
     when the expected type is variable-free (nothing to leave open).
 
 -}
-matchArg : Dict Int Rep.Type -> Rep.Type -> Exp -> Rep.Subst -> Maybe Rep.Subst
-matchArg binders expected arg sigma =
+matchArg : Pass -> Dict Int Rep.Type -> Rep.Type -> Exp -> Rep.Subst -> Maybe Rep.Subst
+matchArg pass binders expected arg sigma =
     let
         -- ZONK FIRST. A position whose argument has no obtainable type is
         -- tolerated only when there is nothing left to bind, and "nothing
@@ -707,9 +773,9 @@ matchArg binders expected arg sigma =
             matchLam binders ground lambda.params sigma
 
         _ ->
-            case argTypeOf binders arg of
-                Just t ->
-                    matchInto sigma ground t
+            case argTypeOf pass binders arg of
+                Just pair ->
+                    matchInto sigma ground (Tuple.second pair)
 
                 Nothing ->
                     if List.isEmpty (freeIds ground) then
@@ -855,17 +921,159 @@ freeIds t =
     List.map .id (Env.freeVars t)
 
 
-argTypeOf : Dict Int Rep.Type -> Exp -> Maybe Rep.Type
-argTypeOf binders exp =
+{-| HOW an operand's type was obtained — the attribution the `# mono:` line
+carries. Only the two arms E3a ADDED are named: a `Var` read out of the binder
+map is the pass's original shape and needs no counter.
+-}
+type Origin
+    = FromBinder
+    | FromLit
+    | FromApp
+
+
+{-| THE type of ONE operand position — the single account of "obtainable type"
+that `matchArg`, `refusal`'s `usedTypes` and the counters all read, so the
+three can never disagree about a site.
+
+The admitted shapes are listed in the header; everything else is `Nothing`,
+which is a denial and never a guess.
+-}
+argTypeOf : Pass -> Dict Int Rep.Type -> Exp -> Maybe ( Origin, Rep.Type )
+argTypeOf pass binders exp =
     case exp of
         Var id ->
-            Dict.get id binders
+            Maybe.map (\t -> ( FromBinder, t )) (Dict.get id binders)
 
         NoTail inner ->
-            argTypeOf binders inner
+            argTypeOf pass binders inner
+
+        -- A LITERAL. The CONSTRUCTOR IS THE TYPE CARRIER: `Lower` materializes
+        -- `LNumber n` as `storew tagNumber; storel n` and `LFloat f` as
+        -- `storew tagFloat` + the double, so the tag is a fact about the value
+        -- this program emits, not an opinion about the checker. (Since E2 a
+        -- token the checker typed `Float` already ARRIVES as `LFloat`, so the
+        -- Float arm is checker-accurate rather than a default.)
+        --
+        -- `LNumberBig` is DENIED on purpose: its digits are exact and nothing
+        -- in the pipeline proves they fit an i64, so it constrains nothing.
+        Lit (LNumber _) ->
+            Just ( FromLit, TCon "Int" [] )
+
+        Lit (LFloat _) ->
+            Just ( FromLit, TCon "Float" [] )
+
+        Lit (LNumberBig _) ->
+            Nothing
+
+        -- A SATURATED DIRECT CALL, when its result is GROUND (see
+        -- `appResultType`).
+        App _ ->
+            Maybe.map (\t -> ( FromApp, t )) (appResultType pass exp)
 
         _ ->
             Nothing
+
+
+{-| The RESULT type of an operand that is a SATURATED direct call, admitted only
+when that result is GROUND. Every clause below is a denial, and each has its
+own reason:
+
+  * the head must be a `GRef` with `force = False` whose key is not an `Rt.*`
+    seat — the runtime is hand-built Mid, absent from the type table, so it has
+    no scheme (the same stated refusal `site` makes);
+  * the call must be SATURATED: `spine` counts the arguments the tree actually
+    carries, so an under- or over-application has no entry type to peel;
+  * the entry must exist AND its defun's unit must have been CHECKED
+    (`Binders`, not `BindersAbsent`): a trusted body's return tag is outside
+    the checker's argument (the S2 doctrine, Qbe.Types's header);
+  * the peeled result must be GROUND. A polymorphic callee's result mentions its
+    own quantifiers, and ANY type carrying a var id belongs to the callee's unit
+    namespace — admitting one would instantiate another unit's variable (the S2
+    per-unit var-id rule). Ground types are namespace-free, which is exactly
+    what makes them safe to carry across a unit boundary.
+
+A head that a `clone` already retargeted is NOT found here (`pass.table` is the
+table BEFORE this pass's clones), so such an operand is denied. That is a missed
+admission, never a wrong one.
+-}
+appResultType : Pass -> Exp -> Maybe Rep.Type
+appResultType pass exp =
+    let
+        ( head, args ) =
+            spine exp
+    in
+    case head of
+        GRef ref ->
+            if ref.force || isRtKey ref.key then
+                Nothing
+
+            else
+                case Dict.get ref.key pass.arities of
+                    Just n ->
+                        if List.length args == n then
+                            case Dict.get ref.key pass.table.defuns of
+                                Just entry ->
+                                    if entry.binders == QbeTypes.BindersAbsent then
+                                        Nothing
+
+                                    else
+                                        groundResult entry.defunType n
+
+                                Nothing ->
+                                    Nothing
+
+                        else
+                            Nothing
+
+                    Nothing ->
+                        Nothing
+
+        _ ->
+            Nothing
+
+
+{-| Peel a defun's recorded type by `n` domains and admit the result only when it
+is GROUND — no free var id, so it means the same thing in every namespace.
+-}
+groundResult : QbeTypes.DefunType -> Int -> Maybe Rep.Type
+groundResult defunType n =
+    let
+        body =
+            case defunType of
+                QbeTypes.Monotype t ->
+                    t
+
+                QbeTypes.Polymorphic scheme ->
+                    scheme.body
+    in
+    case resultOf body n of
+        Just t ->
+            if List.isEmpty (freeIds t) then
+                Just t
+
+            else
+                Nothing
+
+        Nothing ->
+            Nothing
+
+
+{-| The result of peeling `n` `TFun` domains — `domainsOf`'s dual, and `Nothing`
+for the same reason: a type that is not an `n`-ary function is not a shape this
+pass understands.
+-}
+resultOf : Rep.Type -> Int -> Maybe Rep.Type
+resultOf t n =
+    if n <= 0 then
+        Just t
+
+    else
+        case t of
+            TFun _ result ->
+                resultOf result (n - 1)
+
+            _ ->
+                Nothing
 
 
 {-| The variable ids appearing anywhere in an expression — the

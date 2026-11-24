@@ -490,6 +490,21 @@ intproc typelit intarg   0 '4'    ""
 intproc typelit flexlit  0 '3'    ""
 intproc typelit negfloat 0 '-3.0' ""
 intproc typelit negint   0 '-3'   ""
+# --- GAP-E E3a: THE SPECIALISER'S LITERAL OPERAND (tools/bench/monoarith.elm's
+# shape, whose header says a literal argument "constrains nothing") ---
+# MEASURED before E3a: `fibPoly : number -> number; main = fibPoly 20` left the
+# call site `untyped` (no argument position could type the scheme) and emitted
+# no clone at all.  `argTypeOf` now types a literal operand from its own
+# constructor — `LNumber` is Int — so the site derives `number := Int` and
+# `fibPoly` is cloned at `Int -> Int` (the `.ssa` carries
+# `$q_Monolit_x2efibPoly_x24Int_x20_x2d_x3e_x20Int`).  The row asserts the
+# ANSWER because a clone is the same function better typed: a wrongly derived
+# instantiation moves the fib value.  It must hold identically under
+# QBE_NOMONO=1 (a clone that changes behaviour is a wrong clone).
+#
+# WHY intproc AND NOT run: this row registers no compile group, so the
+# 159-group corpus baseline does not move; the row builds its own binary.
+intproc monolit main 0 '6765' ""
 # --- MX: terminal pure-core composed programs (main : Int / String) ---
 run mxint     main   "$(read_expected mxint)"
 run mxstring  main   "$(read_expected mxstring)"
