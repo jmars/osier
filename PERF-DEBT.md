@@ -186,7 +186,9 @@ causes went with it: there is no per-call `malloc(80)` (the `Ret` cell, its
 path at all.  A static tail call within the tcall register budget `tcall`s the
 callee directly; the generic apply chain `tcall`s
 `Rt.apply-tail → Rt.applyTailGo → rt_call2r → the closure`; every closure body
-returns the finished `:val`.  The 17-arm linear if-chain survives only in
+returns the finished value — `:val` on the val arm, the WORD (`l`) on the word
+arm since FM-1 (`d9f73bb`, see the frame-arc section at the foot of this file).
+The 17-arm linear if-chain survives only in
 `Rt.callArity` (the APPLIER seat, a different consumer).  What the tail path
 costs now is measured by `qbe-check.sh`'s `tail-perf` (6x bound against the
 frozen reference) and `clostail-big` (constant stack at 1e6 hops under an owned
@@ -356,3 +358,56 @@ magnitude past the projection. That projection was a PROJECTION; this table is M
    word-zero loop — **DONE (P1e)**: one bulk `memset`, 1.4× → 0.97×.  The only
    remaining frame-path item is the `payload(mknum(..))` value select (needs a
    word-join Lower does not have) — deferred, see the P1e note above.
+
+## The word arm's frame arc (2026-11-24) — status, and one unit REFUSED by measurement
+
+**STATUS.** The live perf front is the WORD arm's per-call frame machinery (handoff
+`handoff-framemech-plan`). Its anatomy, priced part by part against the collector's contract, is:
+the chain link/unlink of glob word 1 (load-bearing for any frame whose live count can exceed 0; FAT
+for the MEASURED 224 linked defuns that emit zero bumps), the `live=0` store (load-bearing iff
+linked), the 13/16 slot-address temps (not a collector requirement at all — QBE materialization and
+callee-saved pressure), the gap zeros (median 6; load-bearing under U-P3's prefix-coverage
+invariant), the `wm` snapshot + exit truncation (load-bearing iff the body contains a direct
+apply-family call — 753 of 5,779 defuns do, so 5,026 can drop it), the blits (emit fat inherited
+from the val arm, nothing to do with the collector), and the 3-word/24 B header (load-bearing as a
+GLOBAL constant — both walkers spell it literally). Ranked units: **FM-1 LANDED** (`d9f73bb` — the
+word arm's Value moves as a word, `:val` → `l`, int7 −10.2%); **FM-3 (wm/link elision) NEXT**;
+**FM-2 (temp-slot coalescing) after it**. Candidate (b), lazy zeroing of non-root slots, is
+**REFUSED BY PRICING**: ~0.7 stores/call ≈ 0.15 ns on the clone, inside every instrument's noise,
+bought with a new may-written analysis whose wrong direction is the missed-root class. The lever
+that actually shrinks the zeros is FM-2's fewer slots.
+
+**THE NEGATIVE RESULT — a site-local inline Int comparison does NOT pay (2026-11-24, unit W1).**
+
+*Design.* At a `<`/`<=` site whose operands are both Int-typed, emit a guarded inline fast path —
+MEASURED in the emitted SSA as `and %t0, 7; ceql; jnz @wfix_0, @wfixslow_1`, where `@wfix_0` is
+sar + compare + Boolean rebox and `@wfixslow_1` is the pre-unit `Rt.<=` call VERBATIM. A literal
+operand folds its test; a literal pair has no guard at all. The hatch rides `QbeTypes.Table`
+(`S.noWordInt`, OFF by default) because `lowerWithCensus`/`lowerArm` are already at the
+16-argument ceiling, and the inline was verified present in the specialiser's Int clone
+(`$q_MonoArith_x2efibPoly_x24Int…`).
+
+*Two instruments, both A/B on natives built with the same qbe+cc chain from the seed each side.*
+
+1. The selfhost int7 proxy (two runs each): **before 107.66 / 111.54 s, after 108.47 / 107.74 s** —
+   a wash inside the before-runs' own 3.5% spread.
+2. The mechanism-targeted user-code instrument, `tools/bench/monoarith.elm` (whose `fibPoly`
+   specialiser Int clone has exactly this shape), 3 runs each: **before 29.47 / 28.78 / 29.29 ms,
+   after 29.25 / 29.03 / 28.84 ms** — 0.5%, inside the noise.
+
+*Mechanism, stated honestly.* The `Rt.<=` call the unit removes is a cheap, well-predicted LEAF
+call. The loop's ~23 ns/call is dominated by the FRAME MACHINERY — `alloc8 128` + 13 zeroing
+stores + the `rt_glob` linked-frame push/pop + the blit — the same cost structure U-P1's −13.8%
+found.
+
+*Price.* Seed **+934,414 B (+1.34%, ~+52 s per bootstrap stage at 55.6 s/MB)** and 28/159 corpus
+artifacts moved, every one bytes-up.
+
+*Verdict.* **NO-GO — bytes up, time flat on both instruments**, which is the one-coin rule's
+refusal (the C2 lesson: +24.4% time for −19.2 MB was refused; +934 KB for 0 ms is the same coin,
+other side). **W2 (inline `+ - *`) is dead by the same measurement** — it removes the same cheap
+call class for the same guard+inline byte price; do not dispatch it. A future inline must FIRST
+show that the call it removes is EXPENSIVE. Nothing landed; the implementation is preserved as a
+648-line patch at `/tmp/w62-keep/w1-implementation.patch` (with the 7 files beside it) so a future
+variant does not re-verify the green half: the design, the IL shape, 221/0 on both gate arms,
+TestMain 1176 with 4 fail-able rows.

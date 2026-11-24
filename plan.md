@@ -72,6 +72,18 @@ A hatch is only evidence if it **reproduces the previous committed baseline byte
 committed tree — that is what makes a corpus delta *attributable*. Every re-freeze is deliberate
 and says why in the commit.
 
+**THE SEED'S FREEZE CADENCE IS CHECKPOINT-ONLY (owner, 2026-11-24; ledger #278/#279).** The seed
+(`tools/bootstrap/compiler.ssa`) is re-frozen at an **arc-batch completion**, before a **milestone**,
+or when a **pending measurement needs a current anchor** — whoever lands last freezes it. Between
+checkpoints a stale seed is a benign, self-reported state (`--status` says `exact STALE`, and it
+still bootstraps the current sources); a **marker-only refresh commit is never made**. Per landing
+the proof is the unit's **ONE gate** plus **corpus byte-identity**, plus `TestMain` **iff** the
+checker/parser/selfhost sources moved (~10 minutes, nothing else). The sweeps (`qbe-check`,
+`interp-gate`) are **MILESTONE-ONLY**, run in the background, and never block a landing; `qbe-check`
+specifically only when the bootstrap/driver/wiring surface changed. The last checkpoint is
+`362acd4` (68,822,454 B, exact FRESH, after FM-1). Why the cadence moved while the 2026-10-10
+"freezes are cheap" measurement still holds: §4's "No per-step freezing" bullet.
+
 ### 1.3 The decision rule (use this template; an explicit UNDECIDED is a valid outcome)
 
 - Instrument: `OSIER_BENCH_RUNS=7 OSIER_BENCH_STAT=median`, arms **alternated**, ≥2 sessions, plus
@@ -94,6 +106,18 @@ and says why in the commit.
   **50%** of operator sites. Two orders of magnitude apart, in the direction that matters — the
   census had appeared to close a design question and could not. (Owner direction the same day: *do
   not use the compiler corpus to conclude a user-code optimization is unnecessary.*)
+- **The word arm's own instrument is `QBE_LOWCENSUS=1`** — a MEASUREMENT hatch, off by default, which
+  prepends ONE `# lowcensus: k=v …` line to the emit carrying the lowering's own decision counts:
+  record reads split positional vs the `rg_*` denial reasons, arithmetic and comparison sites split
+  runtime route vs word, and `boxInt`. It is one line because the counters are written and NOTHING
+  reads one, so hatch OFF vs ON emit the same bytes except that line and the corpus baseline cannot
+  move. It is how a word-arm unit is re-aimed BEFORE it is built: the census that re-aimed the track
+  (`03de82c`) read record reads 4,854 → 2,495 positional (51.4%) with `rg_nodefun` 2,031 of the 2,359
+  assoc-route sites — a keying defect, fixed by `620683d` — and both-Int 891 of 1,205 arithmetic /
+  1,963 of 2,655 comparison sites. **Its cost is in the seed, not the runtime**: +628,444 B (~0.9%),
+  because the counting is unconditional (Dict bumps at four decision points — cheap to run, but
+  `Dict String Int` in a seed source is bytes); an Array-Int census would cut most of that if it ever
+  matters.
 
 ### 1.4 How work is executed
 
@@ -600,8 +624,9 @@ compiled as an ordinary Mid defun paid `:val` by-value 40-byte args, `rt_frame_e
 `rt_bounce` where pass A's purpose-built wrappers paid none. Suite 1273 → **3333 ms**.
 
 **What landed.** Every `Rt.*` defun lowers with pass A's convention: 3 pointer params (padded with
-the last real slot's address) + a count word, a **direct `:val` return** (no `:ret`, so no
-`rt_bounce` on any Rt→Rt edge), one blit to dest. The frame is chosen **per defun** from
+the last real slot's address) + a count word, a **direct value return** (`:val` on the val arm; `l`
+on the word arm since FM-1 — the class is arm-dependent, `closureRetClass`), no `:ret`, so no
+`rt_bounce` on any Rt→Rt edge, one copy to dest. The frame is chosen **per defun** from
 `Mid.Rt.allocating` (a whole-tree safepoint walker + a fixed point over `rtDeps`): `PFrame`
 (`rt_frame_enter`'s pooled ROOTED block) when the body can reach a GC safepoint, else `PAlloc` (a
 plain `alloc8` — a compile-time QBE frame slot, unzeroed and never registered as a root, sound
@@ -1250,10 +1275,16 @@ The paper's reproducible chain is `tools/osier-numbers.sh`, which prints every n
 
 - **"No per-step freezing"** (user ruling 2026-10-10, recorded on
   `handoff-osier-midruntime-result`) declared **no re-freeze epochs** and made the corpus `.ssa`
-  step **report-only**. **Superseded by measurement**: the freeze is *cheap* — seed 7–8 s, corpus
-  9.5 s — and only the `--verify` fixed point is expensive (~742 s). The tree already reflects the
-  reversal: in `tools/osier-numbers.sh` the corpus step is **gating** (`fail=1` on mismatch) and
-  only the seed-status line is report-only. Keep it that way.
+  step **report-only**. **Superseded by measurement** (2026-10-10): the freeze is *cheap* — seed
+  7–8 s, corpus 9.5 s — and only the `--verify` fixed point is expensive (~742 s). The tree already
+  reflects that reversal: in `tools/osier-numbers.sh` the corpus step is **gating** (`fail=1` on
+  mismatch) and only the seed-status line is report-only. **Then the cadence moved the other way
+  (owner, 2026-11-24; ledger #278/#279): the per-landing SEED freeze is CHECKPOINT-ONLY** — *"we are
+  spending more time on gates than work"* — with the protocol and the per-landing gate set in §1.2.
+  The two-stage lesson: the 2026-10-10 finding was about the COST of a freeze (cheap, so gate the
+  corpus per landing) and it still holds; what was retired is the CADENCE (a freeze per emit-moving
+  landing), because the corpus byte-identity check buys the same emit-regression coverage for a
+  twentieth of the time and the seed's staleness is self-reported and benign.
 - **"The flip will reach parity with A"** (its step-6 oracle) — **refuted**: 3333 ms vs 1273.
 - **"`rt_string` interning pays on the suite"** — **UNDECIDED** (no suite sites); its payoff is the
   string-heavy selfhost compiler, to be judged on churn counters, not the suite.
