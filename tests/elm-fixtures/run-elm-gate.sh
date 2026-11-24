@@ -975,6 +975,17 @@ compile_error rowgadt_fsm_narrow   "cannot be unified with {broken:a| b}"
 run rowgadt_fsm_nested main "$(read_expected rowgadt_fsm_nested)"
 compile_error rowgadt_fsm_nested_bad  "cannot be unified with {broken:a| b}"
 
+# --- A7a: LABEL VARIABLES in rows (docs/research/label-variables.md §8) ---
+# rowgadt_lvar: the acceptance program — `Here : Has l t { l : t | rho }` with
+# `l` a label VARIABLE (Here's field IS the index), so the witness type-checks
+# over the concrete row `{ x : Int }` and the render answers "(1 + x)". Before
+# A7a the same program was `missing field l`. Must compile CLEAN and RUN.
+run rowgadt_lvar main "$(read_expected rowgadt_lvar)"
+# NEGATIVE: a label variable can be UNIFIED but not PROJECTED THROUGH — a body
+# that spells the field literally cannot be tied to the witness's label index
+# (the refinement is not readable by name). Must ERR 'is rigid'.
+compile_error rowgadt_lvar_refuse          "is rigid"
+
 # ==================== EXHAUSTIVENESS + REFUTATION (Parts A/B) ====================
 # Part A pin: a `case` omitting a POSSIBLE arm used to compile clean and raise
 # `non-exhaustive case` at runtime; it must now ERROR at compile time.

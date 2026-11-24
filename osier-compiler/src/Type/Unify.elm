@@ -40,18 +40,19 @@ This module is pure Elm (elm/core + Type.Representation) and must stay free of
 -}
 
 import Set exposing (Set)
-import Type.Representation as Rep exposing (Flex(..), Kind(..), Row, RowTail(..), Subst, Type(..), VarId)
+import Type.Representation as Rep exposing (Flex(..), Kind(..), Label(..), Row, RowTail(..), Subst, Type(..), VarId)
 
 
 {-| A unification failure. `describe` renders it as a human-readable message;
 the Infer pass attaches a source range before reporting it.
 -}
 type UnifyError
-    = MissingField String
+    = MissingField Label
     | CannotUnify Type Type
     | InfiniteType VarId Type
     | FlexConflict Flex Type
     | RigidVar VarId Type
+    | UnboundLabel VarId
 
 
 {-| Unification state: the accumulated kinded substitution, the next fresh
@@ -214,7 +215,7 @@ zonk, exposes label `l`. Returns the exposed field type and the remainder
 row — WITHOUT binding anything. `Nothing` = no usable equation (the caller
 keeps its historical failure). This is the only reader of the store.
 -}
-dischargeRow : State -> VarId -> String -> Maybe ( Type, Row )
+dischargeRow : State -> VarId -> Label -> Maybe ( Type, Row )
 dischargeRow state a l =
     findEq state.eqs a
         |> Maybe.andThen
@@ -374,6 +375,15 @@ unifyGeneral branch state t1 t2 =
         ( TRecord r1, TRecord r2 ) ->
             unifyRow branch state r1 r2
 
+        ( TLabel a, TLabel b ) ->
+            -- Two KLabel variables whose bindings are both known: the label
+            -- literals must be the same label.
+            if a == b then
+                Ok state
+
+            else
+                Err (CannotUnify z1 z2)
+
         _ ->
             Err (CannotUnify z1 z2)
 
@@ -392,6 +402,19 @@ unifyList branch state ts1 ts2 =
             Err (CannotUnify (TTuple ts1) (TTuple ts2))
 
 
+{-| Which variable-KIND pairs `unifyVarVar` may identify: two value types, or
+two LABELS (a label variable's only value is `TLabel`, and the LVar ~ LVar
+alias of the label-unification rule is this very case). `KRow` pairs are
+handled by the row-variable arm before this test; every CROSS-kind pair is the
+well-formedness violation (a `KLabel` variable outside label position, or a
+`KType` variable in it) and stays an error.
+-}
+sameKindUnifiable : VarId -> VarId -> Bool
+sameKindUnifiable v1 v2 =
+    (v1.kind == KType && v2.kind == KType)
+        || (v1.kind == KLabel && v2.kind == KLabel)
+
+
 unifyVarVar : Bool -> State -> VarId -> VarId -> Result UnifyError State
 unifyVarVar branch state v1 v2 =
     if v1.id == v2.id then
@@ -408,7 +431,7 @@ unifyVarVar branch state v1 v2 =
         -- `CannotUnify`; it is in fact reachable and legitimate.
         bindRowVar branch state v1 { fields = [], tail = RVar v2 }
 
-    else if v1.kind /= KType || v2.kind /= KType then
+    else if not (sameKindUnifiable v1 v2) then
         Err (CannotUnify (TVar v1) (TVar v2))
 
     else if isRigid state v1 && isRigid state v2 then
@@ -469,7 +492,23 @@ and `Tuple` structure (e.g. `comparable ~ List a` marks `a` comparable).
 -}
 bindVar : Bool -> State -> VarId -> Type -> Result UnifyError State
 bindVar branch state v t =
-    if v.kind /= KType then
+    if v.kind == KLabel then
+        -- A label variable's ONLY value is `TLabel` (the WF analogue of
+        -- WF-VAR-TAIL). A RIGID label is a signature's skolemized `type l .`
+        -- binder: it may not be committed to a literal, which is exactly what
+        -- makes selection through a prefixed label RED.
+        case t of
+            TLabel _ ->
+                if isRigid state v then
+                    Err (RigidVar v t)
+
+                else
+                    Ok (addSubst state v t)
+
+            _ ->
+                Err (CannotUnify (TVar v) t)
+
+    else if v.kind /= KType then
         Err (CannotUnify (TVar v) t)
 
     else if isRigid state v then
@@ -498,6 +537,26 @@ bindVar branch state v t =
 
 
 
+{-| Bind a label variable to a label: a literal becomes its `TLabel` value, a
+variable becomes the alias of the label-unification rule's LVar ~ LVar case.
+Both go through the kinded guards (`bindVar`'s `KLabel` arm / `unifyVarVar`'s
+same-kind test), so a rigid label refuses here.
+-}
+bindLabel : Bool -> State -> VarId -> Label -> Result UnifyError State
+bindLabel branch state v l =
+    case l of
+        LLit name ->
+            bindVar branch state v (TLabel name)
+
+        LVar w ->
+            if w.id == v.id then
+                Ok state
+
+            else
+                unifyVarVar branch state v w
+
+
+
 -- Row unification (the paper's `uni-row` + Fig-3 rewrite).
 
 
@@ -514,6 +573,12 @@ unifyRow branch state r1 r2 =
 
                 Err (RigidRowE a) ->
                     Err (RigidVar a (TRecord r2))
+
+                Err (UnboundLabelE v) ->
+                    Err (UnboundLabel v)
+
+                Err (RigidLabelE v) ->
+                    Err (RigidVar v (TRecord r2))
 
                 Ok ( t2, s2, state1 ) ->
                     unifyGeneral branch state1 t t2
@@ -617,9 +682,11 @@ tailVar row =
 
 
 type RewriteError
-    = MissingFieldE String
-    | SharedTailE String
+    = MissingFieldE Label
+    | SharedTailE Label
     | RigidRowE VarId
+    | UnboundLabelE VarId
+    | RigidLabelE VarId
 
 
 {-| Rewrite a row to expose `l` at its head (Fig-3), returning the exposed
@@ -629,22 +696,59 @@ field type, the remainder row, and the extended state.
 reaches a row variable equal to it, instantiation is rejected (the paper's
 side condition), turning the divergent common-tail program into an error.
 -}
-rewrite : Bool -> State -> Maybe VarId -> Row -> String -> Result RewriteError ( Type, Row, State )
+rewrite : Bool -> State -> Maybe VarId -> Row -> Label -> Result RewriteError ( Type, Row, State )
 rewrite branch state forbidden row l =
     let
         zrow =
             Rep.zonkRow state.subst row
     in
-    case zrow.fields of
+    case Rep.zonkLabel state.subst l of
+        LVar v ->
+            -- The label to expose is a VARIABLE: COMMIT to the head field of
+            -- the row being rewritten (the documented commit discipline — a
+            -- label variable in a row has no most general unifier, so the
+            -- choice is made left-to-right and the ambiguity is a documented
+            -- restriction, never papered over).
+            case zrow.fields of
+                ( l2, t ) :: rest ->
+                    case bindLabel branch state v l2 of
+                        Err (RigidVar _ _) ->
+                            Err (RigidLabelE v)
+
+                        Err _ ->
+                            -- Unreachable: `v` is a label variable and `l2`
+                            -- is a label, so the kind guards cannot fire.
+                            Err (UnboundLabelE v)
+
+                        Ok st ->
+                            Ok ( t, { fields = rest, tail = zrow.tail }, st )
+
+                [] ->
+                    -- No fields to commit to. Never EXTEND a bare tail with an
+                    -- unknown label: no `Row` can express "some label v"
+                    -- (Gaster & Jones' non-empty-rows restriction).
+                    Err (UnboundLabelE v)
+
+        LLit name ->
+            rewriteLiteral branch state forbidden zrow name (zrow.fields)
+
+
+{-| The literal-label half of `rewrite` (the historical algorithm): expose the
+named field at the head of the row, bubbling it left across fields and
+extending a flex row tail when it is absent.
+-}
+rewriteLiteral : Bool -> State -> Maybe VarId -> Row -> String -> List ( Label, Type ) -> Result RewriteError ( Type, Row, State )
+rewriteLiteral branch state forbidden zrow name fields =
+    case fields of
         ( l2, t ) :: rest ->
-            if l2 == l then
+            if l2 == LLit name then
                 -- row-head: l is already first; the FIRST occurrence is the
                 -- selectable one (scoped labels).
                 Ok ( t, { fields = rest, tail = zrow.tail }, state )
 
             else
                 -- row-swap: recurse into the tail, then prepend this field back.
-                rewrite branch state forbidden { fields = rest, tail = zrow.tail } l
+                rewrite branch state forbidden { fields = rest, tail = zrow.tail } (LLit name)
                     |> Result.map
                         (\( t2, s2, st ) ->
                             ( t2, { fields = ( l2, t ) :: s2.fields, tail = s2.tail }, st )
@@ -654,13 +758,13 @@ rewrite branch state forbidden row l =
             case zrow.tail of
                 REmpty ->
                     -- tail-Empty and l absent: cannot expose l.
-                    Err (MissingFieldE l)
+                    Err (MissingFieldE (LLit name))
 
                 RVar a ->
                     if forbidden == Just a then
                         -- Paper side condition a /= tail(r): reject instantiating
                         -- the LEFT row's tail, or unification would loop.
-                        Err (SharedTailE l)
+                        Err (SharedTailE (LLit name))
 
                     else if isRigid state a then
                         -- A rigid (skolemized) row tail must not be EXTENDED
@@ -680,7 +784,7 @@ rewrite branch state forbidden row l =
                             Ok
                                 ( TVar gamma
                                 , { fields = [], tail = RVar beta }
-                                , pushEq { target = a, body = TRecord { fields = [ ( l, TVar gamma ) ], tail = RVar beta } } st2
+                                , pushEq { target = a, body = TRecord { fields = [ ( LLit name, TVar gamma ) ], tail = RVar beta } } st2
                                 )
 
                         else
@@ -697,7 +801,7 @@ rewrite branch state forbidden row l =
                         Ok
                             ( TVar gamma
                             , { fields = [], tail = RVar beta }
-                            , addSubst st2 a (TRecord { fields = [ ( l, TVar gamma ) ], tail = RVar beta })
+                            , addSubst st2 a (TRecord { fields = [ ( LLit name, TVar gamma ) ], tail = RVar beta })
                             )
 
 
@@ -857,7 +961,12 @@ describe : UnifyError -> String
 describe err =
     case err of
         MissingField l ->
-            "missing field " ++ l
+            "missing field " ++ Rep.labelName l
+
+        UnboundLabel v ->
+            "cannot determine label "
+                ++ Rep.pretty (TVar v)
+                ++ " from a row with no fields"
 
         CannotUnify t1 t2 ->
             "cannot unify " ++ Rep.pretty t1 ++ " with " ++ Rep.pretty t2
