@@ -1020,6 +1020,60 @@ checks rt rawMidText =
                 False
         )
 
+    -- A7b (the A7a review's latent kind hole): a KType variable must never be
+    -- BOUND to a label VALUE either.  No cross-kind pair reaches `bindVar`
+    -- today, so this row is the guard on the guard.
+    , check "a value variable never binds a label value (WF)"
+        (case
+            Uni.unify Uni.emptyState
+                (Rep.TVar (Rep.var 0 Rep.KType Rep.FNone))
+                (Rep.TLabel "x")
+         of
+            Err (Uni.CannotUnify _ _) ->
+                True
+
+            _ ->
+                False
+        )
+    , check "one label variable's two commits agree (double-commit)"
+        (let
+            l =
+                Rep.var 0 Rep.KLabel Rep.FNone
+
+            rowOf lit =
+                Rep.TRecord { fields = [ ( Rep.LLit lit, Rep.tInt ) ], tail = Rep.REmpty }
+         in
+         case
+            Uni.unify Uni.emptyState
+                (Rep.TRecord { fields = [ ( Rep.LVar l, Rep.tInt ) ], tail = Rep.REmpty })
+                (rowOf "x")
+         of
+            Ok state1 ->
+                -- The FIRST commit is the literal it met; the SECOND must see
+                -- that commitment (zonkLabel resolves the LVar, so the second
+                -- rewrite takes the literal path) and refuse a different row
+                -- with the committed label named, not a second commitment.
+                (Rep.lookup l state1.subst == Just (Rep.TLabel "x"))
+                    && (case
+                            Uni.unify state1
+                                (Rep.TRecord { fields = [ ( Rep.LVar l, Rep.tInt ) ], tail = Rep.REmpty })
+                                (rowOf "y")
+                        of
+                            Err err ->
+                                -- The refusal NAMES the committed label (not
+                                -- an internal id): the second rewrite sees the
+                                -- first commitment through `zonkLabel`.
+                                (err == Uni.MissingField (Rep.LLit "x"))
+                                    && (Uni.describe err == "missing field x")
+
+                            Ok _ ->
+                                False
+                       )
+
+            Err _ ->
+                False
+        )
+
     -- Type.Env: instantiation, generalization (incl. flex markers), and
     -- collection from a parsed File.
     , check "env instantiate freshens ids and keeps comparable marker"

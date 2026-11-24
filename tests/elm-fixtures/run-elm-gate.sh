@@ -509,6 +509,16 @@ stagerefuse() {
   add_check stagerefuse "$1" "" "$2" "" "" "$FIX/$1.elm" "" stagerefuse
 }
 
+# stagelabel <name> <expected>: A7b's LABEL-TERM PROOF ROW — one `--stage`
+# invocation whose generator reads a WITNESS'S LABEL at compile time through
+# `labelName` and emits it as the staged module's text, so the value the staged
+# program prints came from a label-typed value (a label term is tied to its
+# index BY CONSTRUCTION: `Label "x" : Label "x"`), not from a string literal
+# written in the stage-2 source.  The `stagehook` check does the work.
+stagelabel() {
+  add_check stagehook "$1" main "$2" "LabelGen.emit labelgen_gen" "" "$FIX/$1.elm" "" stagehook
+}
+
 # --- L1: THE STAGED-INTERPRETER DEMO (examples/research/staged-interp) ---
 #
 # THE FLAGSHIP: a GADT DSL (`StagedDsl.Expr env a`, indexed by its result type
@@ -884,8 +894,12 @@ compile_clean rowgadt_select
 compile_clean rowgadt_setx
 # NEGATIVE: selection of a field absent from the refined shape still errs.
 compile_error rowgadt_absentfield          "is rigid"
-# NEGATIVE: a refined equation needed to type the RESULT escapes its branch.
-compile_error rowgadt_escape               "escaping row equation"
+# NEGATIVE: a field named by a `type …` PREFIX label binder cannot be UPDATED
+# by name without a label TERM (A7b: `Label l` is the only way to name it), so
+# the fixture now settles at the update, BEFORE reaching the escaping-equation
+# check — a SOUND refusal, and the one A7a left this row with. The escape check
+# itself stays pinned by rowgadt_escape_launder / rowgadt_escape_wildcard.
+compile_error rowgadt_escape               "record does not have field l"
 # --- result-side discharge for classic GADTs (handoff-rowgadt-4) ---
 # rowgadt_eval: the canonical GADT evaluator — per-ctor TYPE refinements
 # (a ~ Int / a ~ Bool / a ~ (a',b')) are discharged at each branch's result,
@@ -964,6 +978,10 @@ compile_error rowgadt_dup_fewer    "cannot unify a with {x:Int|"
 # wrong-field read in one branch (Close reading rec.broken, whose from-row is
 # { open : Int }) errs — the per-branch field narrowing that OCaml's per-field
 # workaround cannot do, pinned as a negative rather than asserted.
+# A7b: the witness CARRIES ITS LABEL — `Here : Label l -> Has l t { l : t | rho }`
+# — and `read` is witness-driven (`read lbl w rec` with `getField lbl rec` under
+# the Here refinement), so the read is typed THROUGH the label and the same
+# program still answers "open:42". This row was RED between A7a and A7b.
 run rowgadt_fsm main "$(read_expected rowgadt_fsm)"
 compile_error rowgadt_fsm_bad      "missing field closed"
 compile_error rowgadt_fsm_narrow   "cannot be unified with {broken:a| b}"
@@ -985,6 +1003,17 @@ run rowgadt_lvar main "$(read_expected rowgadt_lvar)"
 # that spells the field literally cannot be tied to the witness's label index
 # (the refinement is not readable by name). Must ERR 'is rigid'.
 compile_error rowgadt_lvar_refuse          "is rigid"
+
+# --- A7b: LABEL TERMS — `Label : KLabel -> KType` and its two functions ---
+# labelget: SELECTION BY TERM. `getField lbl r` is typed through the label and
+# lowers to the existing assoc-by-label read (no new runtime); two different
+# labels over ONE record, so the read is dynamic (a static name cannot answer
+# both). Runs natively.
+run labelget main "$(read_expected labelget)"
+# labelname: THE FLAGSHIP'S PROOF ROW — the generator reads a witness's label
+# at compile time (`labelName lbl` under the `Here` refinement) and emits it as
+# the staged module's text; the staged program prints the name it was given.
+stagelabel labelname "$(read_expected labelname)"
 
 # ==================== EXHAUSTIVENESS + REFUTATION (Parts A/B) ====================
 # Part A pin: a `case` omitting a POSSIBLE arm used to compile clean and raise

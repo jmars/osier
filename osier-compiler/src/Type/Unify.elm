@@ -511,6 +511,14 @@ bindVar branch state v t =
     else if v.kind /= KType then
         Err (CannotUnify (TVar v) t)
 
+    else if isLabelValue t then
+        -- The mirror of the KLabel guard above: `TLabel` is a label's value,
+        -- and a KType variable never ranges over labels (the WF analogue).
+        -- No cross-kind PAIR reaches here today (sameKindUnifiable and the
+        -- single kind table close that door), so this is the last-line guard
+        -- that keeps a kind hole from becoming a binding.
+        Err (CannotUnify (TVar v) t)
+
     else if isRigid state v then
         -- A skolem cannot be specialized to a concrete type (e.g.
         -- `f : a -> a / f x = "hello"` binds the skolem to String). In
@@ -566,7 +574,10 @@ unifyRow branch state r1 r2 =
         ( l, t ) :: rest1 ->
             case rewrite branch state (tailVar r1) r2 l of
                 Err (MissingFieldE l2) ->
-                    Err (MissingField l2)
+                    -- Zonk the label: an uncommitted label VARIABLE would
+                    -- otherwise reach the message as an internal id
+                    -- ("missing field $42").
+                    Err (MissingField (Rep.zonkLabel state.subst l2))
 
                 Err (SharedTailE _) ->
                     Err (CannotUnify (TRecord r1) (TRecord r2))
@@ -607,7 +618,7 @@ unifyTail branch state tail r2 =
                             bindRowVar branch state b { fields = [], tail = REmpty }
 
                 ( l, _ ) :: _ ->
-                    Err (MissingField l)
+                    Err (MissingField (Rep.zonkLabel state.subst l))
 
         RVar a ->
             bindRowVar branch state a r2
@@ -938,6 +949,16 @@ isString : Type -> Bool
 isString t =
     case t of
         TCon "String" [] ->
+            True
+
+        _ ->
+            False
+
+
+isLabelValue : Type -> Bool
+isLabelValue t =
+    case t of
+        TLabel _ ->
             True
 
         _ ->

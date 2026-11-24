@@ -818,6 +818,9 @@ inferExprGo ctx (Node range expr) =
                     if isRecordRemove head args then
                         inferRecordRemove ctx range args
 
+                    else if isLabelLiteral head args then
+                        inferLabelLiteral range args
+
                     else
                         let* ft = inferExpr ctx head in
                         let* argTypes = inferExprs ctx args in
@@ -984,6 +987,31 @@ inferAppend ctx range left right =
                                 |> map (\_ -> TVar a)
                         )
             )
+
+
+{-| Is this application the magic `Label <string-literal>` surface — the label
+TERM (G&J §6.2's `Label l`)? The literal's type is `Label "x"`, the index being
+the literal ITSELF: tied by construction, no solver (Osier's answer to GHC's
+`KnownSymbol` / Scala's `ValueOf`).
+-}
+isLabelLiteral : Node Expression -> List (Node Expression) -> Bool
+isLabelLiteral head args =
+    case ( Node.value head, args ) of
+        ( FunctionOrValue [] "Label", [ Node _ (Literal _) ] ) ->
+            True
+
+        _ ->
+            False
+
+
+inferLabelLiteral : Range -> List (Node Expression) -> M Type
+inferLabelLiteral range args =
+    case args of
+        [ Node _ (Literal name) ] ->
+            ok (TCon "Label" [ TLabel name ])
+
+        _ ->
+            fail (Error.atRange range "Label expects a string literal" "")
 
 
 {-| Is this application the magic `Record.remove <lit> r` surface?
@@ -3106,7 +3134,17 @@ rewriteExprValue sites expr =
                         ]
 
                 Nothing ->
-                    Application (List.map (rewriteExpr sites) nodes)
+                    case labelLiteralArgs nodes of
+                        Just name ->
+                            -- A label TERM's run-time representation IS its
+                            -- string (`labelName` is the identity and
+                            -- `Prelude.getField` interns it to match the
+                            -- record's symbol keys), so the literal lowers to
+                            -- the plain String literal it already carries.
+                            Literal name
+
+                        Nothing ->
+                            Application (List.map (rewriteExpr sites) nodes)
 
         OperatorApplication op dir l r ->
             OperatorApplication op dir (rewriteExpr sites l) (rewriteExpr sites r)
@@ -3182,6 +3220,21 @@ rewriteExprValue sites expr =
 
         GLSLExpression s ->
             GLSLExpression s
+
+
+labelLiteralArgs : List (Node Expression) -> Maybe String
+labelLiteralArgs nodes =
+    case nodes of
+        [ headNode, labelNode ] ->
+            case ( Node.value headNode, Node.value labelNode ) of
+                ( FunctionOrValue [] "Label", Literal s ) ->
+                    Just s
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
 
 
 recordRemoveArgs : List (Node Expression) -> Maybe ( Node Expression, Node Expression )

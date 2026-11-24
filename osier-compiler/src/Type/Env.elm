@@ -461,8 +461,18 @@ signatureScheme self typeTable typeKinds gadtNames bound ann =
                 )
                 rowNames
 
+        -- The FIELD-position half (§5.2's signature case), keyed to the label
+        -- TERM: `Label l -> { l : t | rho }` makes the record's head field the
+        -- SAME label `l` the argument carries. A7a dropped this half because
+        -- without a term a prefixed field is a skolem nothing can select or
+        -- update; with `Label l` in the annotation the name has a term, so the
+        -- binder is usable — and an annotation that names no `Label` term is
+        -- untouched.
+        labelTermNames =
+            collectLabelTermNames ann []
+
         ( t, finalCtx ) =
-            convert ctx0 ann
+            convert { ctx0 | labelBinders = labelTermNames } ann
 
         -- The bound names map to their converted VarIds (a bound name MUST
         -- appear in the annotation as a generic; the filterMap silently drops
@@ -828,8 +838,16 @@ collectLabelArgNames typeTable self typeKinds ann acc =
         TA.Typed (Node _ ( modName, name )) args ->
             let
                 kinds =
-                    Maybe.withDefault []
-                        (Dict.get (qualifyTypeName typeTable self modName name) typeKinds)
+                    if List.isEmpty modName && name == "Label" && List.length args == 1 then
+                        -- The builtin label constructor's parameter is a LABEL
+                        -- (`Label : KLabel -> KType`), so a bare generic in
+                        -- that position is a label name — the same rule the
+                        -- ADT-parameter clause applies to `Has l t rho`.
+                        [ KLabel ]
+
+                    else
+                        Maybe.withDefault []
+                            (Dict.get (qualifyTypeName typeTable self modName name) typeKinds)
 
                 argAnnos =
                     List.map Node.value args
@@ -869,6 +887,62 @@ collectLabelArgNames typeTable self typeKinds ann acc =
         TA.FunctionTypeAnnotation left right ->
             collectLabelArgNames typeTable self typeKinds (Node.value left) acc
                 |> collectLabelArgNames typeTable self typeKinds (Node.value right)
+
+
+{-| Every name used as the INDEX of the builtin `Label` constructor anywhere in
+an annotation (`Label l -> { l : t | rho }` -> `l`). This is the ONE surface
+rule for a signature's FIELD position: a field name is a label VARIABLE iff the
+same annotation also carries that name as a `Label` term's index, so the field
+and the term are the same label by construction. A signature that never names a
+`Label` term keeps every field LITERAL — the pre-A7b behaviour, and the reason
+the rowgadt_select/setx/escape/fsm fixtures do not move.
+-}
+collectLabelTermNames : TA.TypeAnnotation -> List String -> List String
+collectLabelTermNames ann acc =
+    case ann of
+        TA.GenericType _ ->
+            acc
+
+        TA.Typed (Node _ ( modName, name )) args ->
+            let
+                acc2 =
+                    if List.isEmpty modName && name == "Label" && List.length args == 1 then
+                        List.foldl
+                            (\a acc3 ->
+                                case Node.value a of
+                                    TA.GenericType gname ->
+                                        if List.member gname acc3 then
+                                            acc3
+
+                                        else
+                                            acc3 ++ [ gname ]
+
+                                    _ ->
+                                        acc3
+                            )
+                            acc
+                            args
+
+                    else
+                        acc
+            in
+            List.foldl (\a acc3 -> collectLabelTermNames (Node.value a) acc3) acc2 args
+
+        TA.Unit ->
+            acc
+
+        TA.Tupled ts ->
+            List.foldl (\a acc2 -> collectLabelTermNames (Node.value a) acc2) acc ts
+
+        TA.Record fields ->
+            List.foldl (\f acc2 -> collectLabelTermNames (Node.value (Tuple.second (Node.value f))) acc2) acc fields
+
+        TA.GenericRecord (Node _ _) (Node _ recordDef) ->
+            List.foldl (\f acc2 -> collectLabelTermNames (Node.value (Tuple.second (Node.value f))) acc2) acc recordDef
+
+        TA.FunctionTypeAnnotation left right ->
+            collectLabelTermNames (Node.value left) acc
+                |> collectLabelTermNames (Node.value right)
 
 
 {-| Every generic name used as a BARE type-variable argument anywhere in an
@@ -1636,11 +1710,34 @@ convert ctx ann =
             ( TVar v, ctx2 )
 
         TA.Typed (Node _ ( modName, name )) args ->
-            let
-                ( argTs, ctx2 ) =
-                    convertList ctx args
-            in
-            ( TCon (qualifyTypeName ctx.typeTable ctx.self modName name) argTs, ctx2 )
+            case ( List.isEmpty modName && name == "Label", args ) of
+                ( True, [ arg ] ) ->
+                    -- `Label : KLabel -> KType` — the builtin label type
+                    -- constructor (G&J §6.2), recognised by its ONE-argument
+                    -- application. Its argument is a LABEL, not a value type,
+                    -- so it converts at `KLabel` (a bare generic becomes the
+                    -- label variable; a `type <name>+ .` prefix or a ctor
+                    -- result annotation has already pre-bound it, see
+                    -- `collectLabelArgNames`).
+                    --
+                    -- ARITY IS THE DISCRIMINATOR: a bare `Label` is somebody
+                    -- else's nullary type (the checker's own
+                    -- `type alias Label = LLit | LVar` is one — treating it as
+                    -- builtin broke `src/Type/Representation.elm`'s own
+                    -- `zonkLabel`, MEASURED), so only the applied form is the
+                    -- builtin.
+                    let
+                        ( t, ctx2 ) =
+                            convertLabelType ctx (Node.value arg)
+                    in
+                    ( TCon "Label" [ t ], ctx2 )
+
+                _ ->
+                    let
+                        ( argTs, ctx2 ) =
+                            convertList ctx args
+                    in
+                    ( TCon (qualifyTypeName ctx.typeTable ctx.self modName name) argTs, ctx2 )
 
         TA.Unit ->
             ( Rep.tUnit, ctx )
@@ -1678,6 +1775,24 @@ convert ctx ann =
                     convert ctx1 (Node.value right)
             in
             ( TFun lt rt, ctx2 )
+
+
+{-| Convert the ARGUMENT of the builtin `Label` constructor: a bare generic is
+a LABEL variable (`KLabel`), anything else converts normally (so a malformed
+`Label Int` is refused by the kind guard in `bindVar`, not silently accepted).
+-}
+convertLabelType : Ctx -> TA.TypeAnnotation -> ( Type, Ctx )
+convertLabelType ctx ann =
+    case ann of
+        TA.GenericType name ->
+            let
+                ( v, ctx2 ) =
+                    typeVar KLabel name ctx
+            in
+            ( TVar v, ctx2 )
+
+        _ ->
+            convert ctx ann
 
 
 convertList : Ctx -> List (Node TA.TypeAnnotation) -> ( List Type, Ctx )

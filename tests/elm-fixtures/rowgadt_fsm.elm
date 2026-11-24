@@ -36,19 +36,32 @@ count step =
             1 + count prev
 
 
+-- The witness CARRIES ITS LABEL (`Here : Label l -> …`, A7b): the label term
+-- is the only way to name the field a witness points at, so the read is
+-- witness-driven and the record's head field is the SAME label variable
+-- (`{ l : t | rho }` — a field position the signature's `Label l` names).
+--
+-- THE `There` ARM IS THE PRE-A7b SHAPE, and it is a RECORDED LIMIT: dropping
+-- the head field to recurse needs record-REMOVE through the branch's refined
+-- rigid row tail, which `Record.remove` cannot see (`restrictField` reads the
+-- ZONKED row, and a branch-captured equation is not spliced into it —
+-- MEASURED: `record does not have field k`), and no update/remove-by-term
+-- exists yet. So the chain recursion passes the record UNCHANGED, exactly as
+-- it did before A7b; the Here arm — the one that reads — is now typed through
+-- the label. `main` never builds a `There` chain, so no behaviour moves.
 type Has l t rho
-    = Here : Has l t { l : t | rho }
+    = Here : Label l -> Has l t { l : t | rho }
     | There : Has l t rho -> Has l t { k : s | rho }
 
 
-read : type l t rho. Has l t rho -> { rho | n : Int } -> t
-read w rec =
+read : type l t rho. Label l -> Has l t rho -> { l : t | rho } -> t
+read lbl w rec =
     case w of
-        Here ->
-            rec.l
+        Here _ ->
+            getField lbl rec
 
         There rest ->
-            read rest rec
+            read lbl rest rec
 
 
 readFrom : type from to. { from | n : Int } -> Event from to -> String
