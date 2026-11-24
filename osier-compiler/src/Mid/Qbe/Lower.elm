@@ -474,6 +474,7 @@ type alias PendingFunc =
     , nslots : Int
     , nparams : Int
     , ncaps : Int
+    , slotPrefix : Int -- FM-2: the RESERVED PREFIX width — result + params + captures, i.e. the value the fresh-slot counter STARTED at (`s0.slot`).  The coalescer may not renumber a slot below it, because the prologue's param/capture copies are emitted from ABI indices after the pass runs.  A FIELD, not a re-derivation: the U3b drift class (the counter moved and a hand-written `slotTmp (i + 2)` did not).
     , pro : Pro
     , rawAbi : Bool -- RtRawWord (stage 6 U2): the prologue skips the param blits — the params live in `l` registers, not frame slots
     , paramWords : Bool -- AREA 6: the incoming `l` registers ARE the VALUE WORDS (the word arm's RtGeneric ABI), so the prologue STORES each one into its slot instead of blitting from it as a pointer
@@ -4002,6 +4003,15 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                         , nslots = s1.slot
                         , nparams = nparams
                         , ncaps = ncaps
+                        , slotPrefix =
+                            resultSlotBase s1.layout
+                                + ncaps
+                                + (if ptrReadD then
+                                    0
+
+                                   else
+                                    nparams
+                                  )
                         , pro =
                             if leaf then
                                 PLeaf
@@ -15394,11 +15404,988 @@ surfaceEntry mkey =
             True
 
 
+-- ================= FM-2: TEMP-SLOT COALESCING =================
+-- Every temporary Lower hands out gets its OWN frame slot (`freshSlot`), so a
+-- defun's frame is as wide as the total number of temporaries it ever mentions
+-- (MEASURED on the seed: 236,886 slot temps, median 16 slots/defun, p90 88).
+-- This pass renumbers the TEMP TAIL — the slots the counter handed out — so two
+-- slots whose live ranges are disjoint share one index.  The reserved prefix
+-- (result + params + captures, `PendingFunc.slotPrefix`) never moves: the
+-- prologue's param/capture copies are emitted from ABI indices AFTER this pass
+-- runs, so those slots must keep the indices the prologue will write.
+--
+-- THE GC INVARIANT IS PRESERVED BY CONSTRUCTION, because the remap is a
+-- BIJECTION ON WRITES: a full-width store to `%s<k>` becomes a full-width store
+-- to `%s<pi(k)>`, so "covered" moves with the write and `liveBumpPass` (which
+-- runs on the REMAPPED body, below) stays sound.  A reused slot holding a DEAD
+-- Value is scan-safe — any full-width word is a tagged Value, so the collector
+-- keeps garbage one collection longer.  Stated, not hidden.
+--
+-- WHAT MAY BE RENUMBERED AT ALL — the soundness rule, and the one attempt 1
+-- got wrong.  A slot is COALESCIBLE only if its ADDRESS is never computed and
+-- never used as a value:
+--
+--   * its address is never an operand of a `Bin`/`Cmp`/`Unary`, never a stored
+--     value, never a call/tcall argument, never a `ret`/`jnz` operand — i.e. the
+--     only references to it are the ADDRESS operand of a `load`/`store`/`blit`;
+--   * it is not a member of an INTERIOR-ADDRESS REGION: a temp derived from a
+--     slot address (`%s9_1 =l add %s9, 8` — the emitter's staging blocks,
+--     boxed cells and payload words) means "the storage at base + 8j", so the
+--     whole interval [base, base+j] must keep its RELATIVE geometry.  A region
+--     member is therefore pinned to its own index (which keeps every derived
+--     address correct without rewriting a single one — the derivation is
+--     relative to a base that does not move).
+--
+-- Anything else is PINNED (identity, never shared, never moved).  That is
+-- deliberately blunt: the RtGeneric/lean ABIs hand slot addresses to callees
+-- (sret/out-params, the alloc seats, `Rt.con`'s staged arg array, a slot
+-- address boxed as a number payload), so a callee can write storage this
+-- analysis never sees, and a MOVED address that a program observes (the word
+-- arm boxes slot addresses as number payloads) would change an answer.  Pinning
+-- costs the win on those slots and buys the correctness argument: the pass
+-- never reasons about an address it cannot see the whole life of.
+--
+-- MEASURED on the seed (5810 defuns, 237,262 slots): 103,624 slots (43.7%) are
+-- pinned under this rule — 5 per defun median — and 133,638 are coalescible.
+--
+-- DETERMINISM: intervals are built from a total instruction order, buckets are
+-- walked by ascending index, and a bucket's slots are read in ascending slot
+-- order.  No `Set.fold` over a Dict decides an order, and the subset has no
+-- `List.sort` (the bucket walk IS the sort).
+coalesceTempsOn : Bool
+coalesceTempsOn =
+    True
+
+
+{-| THE BISECT HATCH: an allow-list of emitted defun symbols (`PendingFunc.func.name`).
+`[]` means "coalesce every defun"; a non-empty list coalesces ONLY the named
+defuns and gives every other one the identity remap, which is how a culprit
+defun is isolated one binary search at a time without moving anything else.
+-}
+coalesceOnly : List String
+coalesceOnly =
+    []
+
+
+coalescePending : RtLayout.ValLayout -> PendingFunc -> PendingFunc
+coalescePending layout pending =
+    let
+        nslots =
+            pending.nslots
+
+        valBytes =
+            layout.valSizeBytes
+    in
+    if not coalesceTempsOn || not (wordArmLayout layout) || nslots <= 0 then
+        pending
+
+    else if not (List.isEmpty coalesceOnly) && not (List.member pending.func.name coalesceOnly) then
+        pending
+
+    else
+        let
+            blocks =
+                pending.func.blocks
+
+            addr =
+                slotAddrMap valBytes nslots blocks
+
+            ( observed, regions, escaped ) =
+                slotClassify valBytes nslots addr blocks
+        in
+        if escaped then
+            -- An address outside the slot area: the frame must keep its size, or
+            -- the derived address would point past the block `alloc8` reserves.
+            pending
+
+        else
+            let
+                prefix =
+                    pending.slotPrefix
+
+                ivs =
+                    slotIntervals valBytes nslots prefix addr blocks
+
+                -- The regions as MAXIMAL RUNS of consecutive region slots, so two
+                -- derived addresses that touch move as one block.
+                runs =
+                    regionRuns nslots regions
+
+                ( pinned, units ) =
+                    slotUnits nslots prefix observed runs ivs
+
+                taken =
+                    Set.union pinned (Set.fromList (List.range 0 (prefix - 1)))
+
+                plan =
+                    colorUnits taken units
+
+                rename k =
+                    Maybe.withDefault k (Dict.get k plan)
+
+                names =
+                    Dict.fromList
+                        (List.concatMap
+                            (\u ->
+                                List.map
+                                    (\i ->
+                                        ( slotTmp (unitBase u + i)
+                                        , slotTmp (rename (unitBase u) + i)
+                                        )
+                                    )
+                                    (List.range 0 (unitWidth u - 1))
+                            )
+                            units
+                        )
+
+                mapped =
+                    List.map
+                        (\b ->
+                            { b
+                                | body = List.map (mapInstSlots names) b.body
+                                , jump = mapJumpSlots names b.jump
+                            }
+                        )
+                        blocks
+
+                top =
+                    List.foldl (\u acc -> max acc (rename (unitBase u) + unitWidth u - 1))
+                        (Dict.foldl (\_ v acc -> max acc v) (max 0 (prefix - 1)) plan)
+                        units
+
+                newN =
+                    1
+                        + List.foldl (\k acc -> max acc k) top (Set.toList pinned)
+
+                fn =
+                    pending.func
+            in
+            { pending
+                | func = { fn | blocks = mapped }
+                , nslots = newN
+            }
+
+
+-- Every temp that holds a frame address, as `temp -> byte offset from %f`.
+-- Seeded with the prologue's own slot defs (`%s<i> =l add %f, 8*i`) because the
+-- prologue is emitted AFTER the body walk, and with `%f` itself at 0.  A temp
+-- assigned two different offsets keeps the LAST one (SSA temps are assigned
+-- once, so this cannot happen for a well-formed body).
+slotAddrMap : Int -> Int -> List Block -> Dict String Int
+slotAddrMap valBytes nslots blocks =
+    let
+        step inst d =
+            case inst of
+                Bin (Just t) L Add a b ->
+                    case addOffset d a b of
+                        Just off ->
+                            Dict.insert t off d
+
+                        Nothing ->
+                            d
+
+                _ ->
+                    d
+    in
+    List.foldl (\i d -> Dict.insert (slotTmp i) (valBytes * i) d)
+        (List.foldl step (Dict.singleton "f" 0) (List.concatMap .body blocks))
+        (List.range 0 (nslots - 1))
+
+
+addOffset : Dict String Int -> Il.Arg -> Il.Arg -> Maybe Int
+addOffset d a b =
+    case ( argOffset d a, argOffset d b ) of
+        ( Just oa, Nothing ) ->
+            case b of
+                Il.Con k ->
+                    Just (oa + k)
+
+                _ ->
+                    Nothing
+
+        ( Nothing, Just ob ) ->
+            case a of
+                Il.Con k ->
+                    Just (k + ob)
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
+
+
+argOffset : Dict String Int -> Il.Arg -> Maybe Int
+argOffset d a =
+    case a of
+        Il.Tmp t ->
+            Dict.get t d
+
+        _ ->
+            Nothing
+
+
+{-| One allocatable unit: a slot, or a REGION of `width` consecutive slots that
+must keep its internal geometry.  `lo`/`hi` are the unit's live range over the
+total instruction order (`slotIntervals`).
+-}
+type alias SlotUnit =
+    { base : Int
+    , width : Int
+    , lo : Int
+    , hi : Int
+    }
+
+
+-- FIELD ACCESS GOES THROUGH NAMED FUNCTIONS, not `u.base`: the SELFHOST
+-- (Osier's own type checker, which compiles this file) infers a record from the
+-- expression that built it and answers "record does not have field base" on a
+-- field read through a lambda-bound value (MEASURED: tools/qbe-bootstrap.sh
+-- --status refused the emit at exactly such a read).  An annotation on the
+-- function is what pins it.
+unitBase : SlotUnit -> Int
+unitBase u =
+    u.base
+
+
+unitWidth : SlotUnit -> Int
+unitWidth u =
+    u.width
+
+
+unitLo : SlotUnit -> Int
+unitLo u =
+    u.lo
+
+
+unitHi : SlotUnit -> Int
+unitHi u =
+    u.hi
+
+
+setUnitBase : Int -> SlotUnit -> SlotUnit
+setUnitBase b u =
+    { base = b, width = u.width, lo = u.lo, hi = u.hi }
+
+
+{-| Which slots may be renumbered, and which may not be touched at all.
+
+`observed` is the IMMOVABLE set: a slot whose address becomes a VALUE this defun
+can see.  The word arm really does this — `reboxArg`'s payload store, and
+`%t33 =l shl %s9, 3` / `%t35 =w ceql %t34, %s9` / `Rt.boxInt(l %s9)` in the
+staged interpreter — so moving such a slot would change an answer.  Identity.
+
+`regions` are the interior-address intervals: `%s9_1 =l add %s9, 8` names the
+storage at base + 8j, so [base, base+j] must keep its RELATIVE geometry.  A
+region moves as a BLOCK or not at all, and a region containing an observed slot
+is immovable.
+
+A POINTER use (a call/tcall argument, a load/store address, a blit operand) is
+NOT an observation: the callee reads (and may write) ONE word at that address —
+the lean ABI's `payload(%a<i>, 0)` — and `slotIntervals` already marks such a
+slot live at the call, so sharing it with a value that is dead there is exactly
+as sound as sharing any other slot.  Treating a call's write as NOT a def is
+the conservative direction (the old value stays live across the call).
+-}
+slotClassify : Int -> Int -> Dict String Int -> List Block -> ( Set Int, Set Int, Bool )
+slotClassify valBytes nslots addr blocks =
+    let
+        inFrame off =
+            off >= 0 && off < valBytes * nslots
+
+        slotOfArg a =
+            case argOffset addr a of
+                Just off ->
+                    if inFrame off then
+                        Just (off // valBytes)
+
+                    else
+                        Nothing
+
+                Nothing ->
+                    Nothing
+
+        escOf esc a =
+            case argOffset addr a of
+                Just off ->
+                    if inFrame off then
+                        esc
+
+                    else
+                        True
+
+                Nothing ->
+                    esc
+
+        derivedPair a b =
+            case ( a, b ) of
+                ( Il.Tmp ta, Il.Con _ ) ->
+                    Dict.member ta addr
+
+                ( Il.Con _, Il.Tmp tb ) ->
+                    Dict.member tb addr
+
+                _ ->
+                    False
+
+        -- (operand, is it an OBSERVED value rather than a pointer use)
+        ops inst =
+            case inst of
+                Bin _ _ Add a b ->
+                    if derivedPair a b then
+                        [ ( a, False ), ( b, False ) ]
+
+                    else
+                        [ ( a, True ), ( b, True ) ]
+
+                Bin _ _ _ a b ->
+                    [ ( a, True ), ( b, True ) ]
+
+                Cmp _ _ _ a b ->
+                    [ ( a, True ), ( b, True ) ]
+
+                Unary _ _ _ a ->
+                    [ ( a, True ) ]
+
+                Load _ _ _ a ->
+                    [ ( a, False ) ]
+
+                Store _ v a ->
+                    [ ( v, True ), ( a, False ) ]
+
+                Blit s d _ ->
+                    [ ( s, False ), ( d, False ) ]
+
+                Call _ _ t args ->
+                    ( t, True ) :: List.map (\x -> ( x, False )) (List.filterMap callArgOperand args)
+
+                TailCall _ t args ->
+                    ( t, True ) :: List.map (\x -> ( x, False )) (List.filterMap callArgOperand args)
+
+                _ ->
+                    []
+
+        jumpOps j =
+            case j of
+                Jnz a _ _ ->
+                    [ ( a, True ) ]
+
+                Ret (Just a) ->
+                    [ ( a, True ) ]
+
+                _ ->
+                    []
+
+        addRegion acc baseName k =
+            case Dict.get baseName addr of
+                Just off ->
+                    if baseName == "f" then
+                        Set.insert ((off + k) // valBytes) acc
+
+                    else
+                        Set.union acc
+                            (Set.fromList
+                                (List.range (min (off // valBytes) ((off + k) // valBytes))
+                                    (max (off // valBytes) ((off + k) // valBytes))
+                                )
+                            )
+
+                Nothing ->
+                    acc
+
+        regionStep inst acc =
+            case inst of
+                Bin _ L Add a b ->
+                    case ( a, b ) of
+                        ( Il.Tmp ta, Il.Con k ) ->
+                            addRegion acc ta k
+
+                        ( Il.Con k, Il.Tmp tb ) ->
+                            addRegion acc tb k
+
+                        _ ->
+                            acc
+
+                _ ->
+                    acc
+
+        stepBlock b ( obs, esc ) =
+            List.foldl
+                (\( a, isObs ) ( o0, e0 ) ->
+                    ( if isObs then
+                        case slotOfArg a of
+                            Just k ->
+                                Set.insert k o0
+
+                            Nothing ->
+                                o0
+
+                      else
+                        o0
+                    , escOf e0 a
+                    )
+                )
+                ( obs, esc )
+                (List.concatMap ops b.body ++ jumpOps b.jump)
+    in
+    ( List.foldl stepBlock ( Set.empty, False ) blocks
+        |> Tuple.first
+    , List.foldl regionStep Set.empty (List.concatMap .body blocks)
+    , List.foldl stepBlock ( Set.empty, False ) blocks
+        |> Tuple.second
+    )
+
+
+-- The region set as MAXIMAL RUNS of consecutive slots, so two derived addresses
+-- that touch move as one block.  A run is found by walking the slot indices, so
+-- no sort is needed.
+regionRuns : Int -> Set Int -> List ( Int, Int )
+regionRuns nslots regSet =
+    let
+        go k open acc =
+            if k >= nslots then
+                case open of
+                    Just s ->
+                        ( s, nslots - 1 ) :: acc
+
+                    Nothing ->
+                        acc
+
+            else if Set.member k regSet then
+                case open of
+                    Just s ->
+                        go (k + 1) (Just s) acc
+
+                    Nothing ->
+                        go (k + 1) (Just k) acc
+
+            else
+                case open of
+                    Just s ->
+                        go (k + 1) Nothing (( s, k - 1 ) :: acc)
+
+                    Nothing ->
+                        go (k + 1) Nothing acc
+    in
+    List.reverse (go 0 Nothing [])
+
+
+{-| The allocatable units, plus the slots that stay where they are: every member
+of a region that contains an observed slot, every observed slot, and (added by
+the caller) the reserved prefix.
+-}
+slotUnits : Int -> Int -> Set Int -> List ( Int, Int ) -> Dict Int ( Int, Int ) -> ( Set Int, List SlotUnit )
+slotUnits nslots prefix observed runs ivs =
+    let
+        inRun k =
+            List.any (\( a, b ) -> k >= a && k <= b) runs
+
+        rangeIv a b =
+            List.foldl
+                (\k acc ->
+                    case Dict.get k ivs of
+                        Just ( lo, hi ) ->
+                            case acc of
+                                Just ( x, y ) ->
+                                    Just ( min x lo, max y hi )
+
+                                Nothing ->
+                                    Just ( lo, hi )
+
+                        Nothing ->
+                            acc
+                )
+                Nothing
+                (List.range a b)
+
+        -- A slot whose address is OBSERVED is pinned TOGETHER WITH EVERY SLOT
+        -- AFTER IT.  The reason is measured, not cautious: `Rt.closure(desc,
+        -- capBase, cnt)` receives `capBase` as a BOXED NUMBER whose payload is
+        -- a slot address and reads `cnt` words THERE (`Rt.closureFill`), so the
+        -- region [base, base+cnt-1] is live in the callee and `cnt` is a RUNTIME
+        -- value the IL does not spell.  `stageSlots` builds such a block out of
+        -- consecutive `freshSlot`s and passes only the base, so the extent is
+        -- invisible here; pinning the suffix keeps the layout exactly as the
+        -- emitter built it (MEASURED: coalescing clo4_Runtime_x2etaskMap2 alone
+        -- turned taskseq RED by sharing the second capture slot).
+        suffix =
+            Set.foldl (\k acc -> min acc k) nslots observed
+
+        stepRun ( a, b ) ( pin, us ) =
+            if a < prefix || b >= suffix || List.any (\k -> Set.member k observed) (List.range a b) then
+                ( Set.union pin (Set.fromList (List.range a b)), us )
+
+            else
+                case rangeIv a b of
+                    Just ( lo, hi ) ->
+                        ( pin, { base = a, width = b - a + 1, lo = lo, hi = hi } :: us )
+
+                    Nothing ->
+                        ( pin, us )
+
+        stepSlot k ( pin, us ) =
+            if inRun k then
+                ( pin, us )
+
+            else if k < prefix || k >= suffix || Set.member k observed then
+                ( Set.insert k pin, us )
+
+            else
+                case Dict.get k ivs of
+                    Just ( lo, hi ) ->
+                        ( pin, { base = k, width = 1, lo = lo, hi = hi } :: us )
+
+                    Nothing ->
+                        ( pin, us )
+
+        ( pins, units ) =
+            List.foldl stepSlot
+                (List.foldl stepRun ( Set.fromList (List.range 0 (prefix - 1)), [] ) runs)
+                (List.range 0 (nslots - 1))
+    in
+    ( pins, List.reverse units )
+
+
+{-| Live ranges as `[lo, hi]` over ONE total order: block start offsets in
+EMISSION order, instruction index within the block, and the block's END for the
+jump.  The dataflow is the ordinary backward UNION may-live fixpoint (the mirror
+of `liveBumpPass`'s forward MUST), which is what makes a WRAPPING range sound: a
+value written at the loop's tail and read at its head is live-in at the head, so
+its interval starts at the head's first index and ends at the tail's last one,
+covering the back edge that a first-mention/last-mention interval misses.
+
+The entry block's live-in is the PREFIX, not the empty set: the prologue writes
+the result, param and capture slots before the first body instruction, so those
+slots hold values from index 0.
+-}
+slotIntervals : Int -> Int -> Int -> Dict String Int -> List Block -> Dict Int ( Int, Int )
+slotIntervals valBytes nslots prefix addr blocks =
+    let
+        labels =
+            List.map .label blocks
+
+        starts =
+            Tuple.second
+                (List.foldl
+                    (\b ( i, acc ) ->
+                        ( i + List.length b.body + 1
+                        , Dict.insert b.label ( i, List.length b.body ) acc
+                        )
+                    )
+                    ( 0, Dict.empty )
+                    blocks
+                )
+
+        startOf lbl =
+            Maybe.withDefault ( 0, 0 ) (Dict.get lbl starts)
+
+        succOf b =
+            case b.jump of
+                Jmp l ->
+                    [ l ]
+
+                Jnz _ t f ->
+                    [ t, f ]
+
+                Fallthrough ->
+                    nextLabel labels b.label
+
+                Ret _ ->
+                    []
+
+                Hlt ->
+                    []
+
+        preds =
+            List.foldl
+                (\b acc ->
+                    List.foldl
+                        (\s acc2 ->
+                            Dict.insert s
+                                (b.label :: Maybe.withDefault [] (Dict.get s acc2))
+                                acc2
+                        )
+                        acc
+                        (succOf b)
+                )
+                (Dict.fromList (List.map (\b -> ( b.label, [] )) blocks))
+                blocks
+
+        firstLabel =
+            case blocks of
+                b :: _ ->
+                    b.label
+
+                [] ->
+                    ""
+
+        slotSet a =
+            case argOffset addr a of
+                Just off ->
+                    Set.singleton (off // valBytes)
+
+                Nothing ->
+                    Set.empty
+
+        slotRangeSet a n =
+            case argOffset addr a of
+                Just off ->
+                    if n <= 0 then
+                        Set.empty
+
+                    else
+                        Set.fromList (List.range (off // valBytes) ((off + n - 1) // valBytes))
+
+                Nothing ->
+                    Set.empty
+
+        argSlots t args =
+            List.foldl (\a acc -> Set.union acc (slotSet a))
+                (slotSet t)
+                (List.filterMap callArgOperand args)
+
+        uses inst =
+            case inst of
+                Load _ _ _ a ->
+                    slotSet a
+
+                Store _ v _ ->
+                    -- The ADDRESS operand is a pointer, not a read of the
+                    -- storage: a store DEFINES its slot and needs nothing of
+                    -- the old value.  Counting it as a use (as Liveness.elm
+                    -- does, for a different question) would extend every
+                    -- written slot back to its block's first instruction and
+                    -- collapse the sharing this pass exists for.
+                    slotSet v
+
+                Blit s _ n ->
+                    slotRangeSet s n
+
+                Call _ _ t args ->
+                    argSlots t args
+
+                TailCall _ t args ->
+                    argSlots t args
+
+                Bin _ _ _ a b ->
+                    Set.union (slotSet a) (slotSet b)
+
+                Cmp _ _ _ a b ->
+                    Set.union (slotSet a) (slotSet b)
+
+                Unary _ _ _ a ->
+                    slotSet a
+
+                _ ->
+                    Set.empty
+
+        defs inst =
+            case inst of
+                Store _ _ a ->
+                    slotSet a
+
+                Blit _ d n ->
+                    slotRangeSet d n
+
+                _ ->
+                    Set.empty
+
+        jumpUses j =
+            case j of
+                Jnz a _ _ ->
+                    slotSet a
+
+                Ret (Just a) ->
+                    slotSet a
+
+                _ ->
+                    Set.empty
+
+        transfer live b =
+            List.foldl
+                (\inst acc -> Set.union (Set.diff acc (defs inst)) (uses inst))
+                live
+                (List.reverse b.body)
+
+        outOf st b =
+            Set.union (jumpUses b.jump)
+                (List.foldl (\s acc -> Set.union acc (Maybe.withDefault Set.empty (Dict.get s st)))
+                    Set.empty
+                    (succOf b)
+                )
+
+        -- The ENTRY block's live-in seed: the prologue's ABI writes.  Declared
+        -- BEFORE `sweep` because OSIER'S OWN CHECKER (which compiles this file)
+        -- resolves a `let` binding only after its definition — a forward
+        -- reference at the same level answers "unknown name" (MEASURED: it
+        -- refused the selfhost emit at exactly this line).
+        seed =
+            Set.fromList (List.range 0 (prefix - 1))
+
+        -- SWEPT IN REVERSE EMISSION ORDER, because this is a BACKWARD analysis:
+        -- a block's state comes from its successors, and the successors of a
+        -- block are LATER in emission order.  Sweeping in emission order lets a
+        -- fact travel one block per sweep — MEASURED: the compiler's own emit
+        -- (4,015 defuns, some with thousands of blocks) took 4 minutes with the
+        -- hatch off and more than 45 with it, entirely in this loop.  Reverse
+        -- order is the Gauss-Seidel direction that converges in a couple of
+        -- sweeps on reducible flow.
+        --
+        -- The ENTRY block's live-in keeps the PREFIX seed on every sweep: the
+        -- prologue writes the result, param and capture slots before the first
+        -- body instruction, so those slots hold values from index 0.
+        sweep st =
+            List.foldl
+                (\b acc ->
+                    let
+                        fromBody =
+                            transfer (outOf acc b) b
+                    in
+                    Dict.insert b.label
+                        (if b.label == firstLabel then
+                            Set.union seed fromBody
+
+                         else
+                            fromBody
+                        )
+                        acc
+                )
+                st
+                (List.reverse blocks)
+
+        weight st =
+            Dict.foldl (\_ v acc -> acc + Set.size v) 0 st
+
+        settle fuel st =
+            if fuel <= 0 then
+                st
+
+            else
+                let
+                    next =
+                        sweep st
+                in
+                if weight next == weight st then
+                    st
+
+                else
+                    settle (fuel - 1) next
+
+        empty =
+            Dict.fromList (List.map (\b -> ( b.label, Set.empty )) blocks)
+
+        liveIn =
+            settle ((List.length blocks + 1) * (nslots + 2) + 8)
+                (Dict.insert firstLabel seed empty)
+
+        note k lo hi acc =
+            case Dict.get k acc of
+                Just ( a, b ) ->
+                    Dict.insert k ( min a lo, max b hi ) acc
+
+                Nothing ->
+                    Dict.insert k ( lo, hi ) acc
+
+        noteSet s lo hi acc =
+            Set.foldl (\k a -> note k lo hi a) acc s
+
+        blockIntervals b acc =
+            let
+                ( s0, len ) =
+                    startOf b.label
+
+                acc1 =
+                    List.foldl
+                        (\pair a -> noteSet (Tuple.second pair) (s0 + Tuple.first pair) (s0 + Tuple.first pair) a)
+                        acc
+                        (List.indexedMap (\i inst -> ( i, Set.union (uses inst) (defs inst) )) b.body)
+
+                acc2 =
+                    noteSet (Maybe.withDefault Set.empty (Dict.get b.label liveIn)) s0 s0 acc1
+
+                acc3 =
+                    noteSet (outOf liveIn b) (s0 + len) (s0 + len) acc2
+            in
+            acc3
+    in
+    List.foldl blockIntervals Dict.empty blocks
+
+
+{-| Greedy block colouring in ascending start order: at every program point,
+expire the units that ended before it, then give each unit starting here the
+LOWEST base whose whole `[base, base+width-1]` run is neither permanently taken
+(observed, pinned region, reserved prefix) nor held by a live unit.  Units that
+touch do not share — a slot mentioned by the same instruction twice keeps one
+index.
+-}
+colorUnits : Set Int -> List SlotUnit -> Dict Int Int
+colorUnits taken units =
+    let
+        buckets =
+            List.foldl
+                (\u d ->
+                    Dict.insert (unitLo u) (u :: Maybe.withDefault [] (Dict.get (unitLo u) d)) d
+                )
+                Dict.empty
+                units
+
+        -- THE EVENT POINTS, not every instruction index: only a point where a
+        -- unit STARTS can change the allocation, so the walk is over the
+        -- distinct `lo` values (ascending, which is what `Set.toList` gives).
+        -- Walking the whole instruction range instead is O(instructions) per
+        -- defun and made the compiler's own 68 MB emit take >44 minutes
+        -- (MEASURED; the emit is 4 minutes with the hatch off).
+        points =
+            Set.toList (Set.fromList (List.map unitLo units))
+
+        lastPoint =
+            List.foldl (\u acc -> max acc (unitLo u)) 0 units
+
+        occupies b w acc =
+            Set.union acc (Set.fromList (List.range b (b + w - 1)))
+
+        firstRun w i occ =
+            if List.all (\k -> not (Set.member k occ)) (List.range i (i + w - 1)) then
+                i
+
+            else
+                firstRun w (i + 1) occ
+
+        go ps active plan =
+            case ps of
+                [] ->
+                    plan
+
+                p :: rest ->
+                    let
+                        active1 =
+                            List.filter (\a -> unitHi a >= p) active
+
+                        ( active2, plan2 ) =
+                            List.foldl
+                                (\u ( act, pl ) ->
+                                    let
+                                        occ =
+                                            List.foldl (\a acc -> occupies (unitBase a) (unitWidth a) acc) taken act
+
+                                        idx =
+                                            firstRun (unitWidth u) 0 occ
+                                    in
+                                    ( setUnitBase idx u :: act, Dict.insert (unitBase u) idx pl )
+                                )
+                                ( active1, plan )
+                                (List.reverse (Maybe.withDefault [] (Dict.get p buckets)))
+                    in
+                    go rest active2 plan2
+    in
+    go points [] Dict.empty
+
+
+-- The uniform rewrite: EVERY slot temp in every Inst AND every Jump, so the GC
+-- invariant (`a full-width store to %s<k>` becomes one to `%s<pi(k)>`) holds by
+-- construction.  Derived names (`s9_1`) are not keys here, and they do not need
+-- to be: a derived address's base and target are both pinned, so the derivation
+-- still spells the same storage.
+mapInstSlots : Dict String String -> Inst -> Inst
+mapInstSlots names inst =
+    case inst of
+        Bin d t op a b ->
+            Bin d t op (mapArgSlots names a) (mapArgSlots names b)
+
+        Cmp d t op a b ->
+            Cmp d t op (mapArgSlots names a) (mapArgSlots names b)
+
+        Load d t op a ->
+            Load d t op (mapArgSlots names a)
+
+        Store st v a ->
+            Store st (mapArgSlots names v) (mapArgSlots names a)
+
+        Blit s d n ->
+            Blit (mapArgSlots names s) (mapArgSlots names d) n
+
+        Call d tgt t args ->
+            Call d tgt (mapArgSlots names t) (List.map (mapCallArgSlots names) args)
+
+        TailCall tgt t args ->
+            TailCall tgt (mapArgSlots names t) (List.map (mapCallArgSlots names) args)
+
+        Unary d t op a ->
+            Unary d t op (mapArgSlots names a)
+
+        Alloc n k ->
+            Alloc n k
+
+        Cmt s ->
+            Cmt s
+
+
+mapArgSlots : Dict String String -> Il.Arg -> Il.Arg
+mapArgSlots names a =
+    case a of
+        Il.Tmp t ->
+            Il.Tmp (Maybe.withDefault t (Dict.get t names))
+
+        _ ->
+            a
+
+
+callArgOperand : CallArg -> Maybe Il.Arg
+callArgOperand a =
+    case a of
+        ArgVal _ x ->
+            Just x
+
+        ArgEnv x ->
+            Just x
+
+        ArgEllipsis ->
+            Nothing
+
+
+mapCallArgSlots : Dict String String -> CallArg -> CallArg
+mapCallArgSlots names a =
+    case a of
+        ArgVal ty x ->
+            ArgVal ty (mapArgSlots names x)
+
+        ArgEnv x ->
+            ArgEnv (mapArgSlots names x)
+
+        ArgEllipsis ->
+            ArgEllipsis
+
+
+mapJumpSlots : Dict String String -> Jump -> Jump
+mapJumpSlots names j =
+    case j of
+        Jmp l ->
+            Jmp l
+
+        Jnz a t f ->
+            Jnz (mapArgSlots names a) t f
+
+        Ret (Just a) ->
+            Ret (Just (mapArgSlots names a))
+
+        Ret Nothing ->
+            Ret Nothing
+
+        Hlt ->
+            Hlt
+
+        Fallthrough ->
+            Fallthrough
+
+
 -- @start gets: %f =l call rt_frame_enter(w F); one %s<i> per slot; param
 -- blits from the %a<i> pointers; capture blits from the %env array.
 withPrologue : RtLayout.ValLayout -> PendingFunc -> Func
-withPrologue layout pending =
+withPrologue layout pending0 =
     let
+        pending =
+            coalescePending layout pending0
+
         f =
             pending.func
 

@@ -3451,7 +3451,10 @@ checks rt rawMidText =
                     -- site the seat call, is measured and not shipped; the row
                     -- below pins both of its sides at level 2.)
                     && String.contains "\tstorel 33554436, %t23\n\tstorel 1, %t24\n" wTxt
-                    && String.contains "\tstorel 8, %s4\n\tstorel 5, %lp\n\t%t26 =l call $q_Rt_x2eallocSym(l %s4, l %s4, l %s4, w 1)\n" wTxt
+                    -- FM-2: the staging slot is the LAST thing this defun writes and
+                    -- nothing is live beside it, so the coalescer packs it to slot 2
+                    -- (the bump falls 5 -> 3 with it).
+                    && String.contains "\tstorel 8, %s2\n\tstorel 3, %lp\n\t%t26 =l call $q_Rt_x2eallocSym(l %s2, l %s2, l %s2, w 1)\n" wTxt
                     && String.contains "\t%t30 =l add %t0, 0\n\tstorel $d1, %t30\n" wTxt
                     && String.contains "\t%t31 =l or %t0, 1\n" wTxt
                     && not (String.contains "add %t0, 8" wTxt)
@@ -3477,7 +3480,9 @@ checks rt rawMidText =
                 -- LEVEL 2: the string field's site is the seat call and nothing
                 -- else, and the hoist is materialized at the first INLINE site
                 -- (the record), so the defun still carries exactly one load.
-                String.contains "\tstorel 5, %lp\n\t%t0 =l call $q_Rt_x2eallocRaw(l %s4, l %s4, l %s4, w 1)\n" capTxt
+                -- FM-2: one field value is live at the capped site, so the
+                -- staging slot packs to 3 and the bump falls 5 -> 4.
+                String.contains "\tstorel 4, %lp\n\t%t0 =l call $q_Rt_x2eallocRaw(l %s3, l %s3, l %s3, w 1)\n" capTxt
                     && (List.length (String.split "loadl $rt_glob" capTxt) == 2)
                     -- THE KEEP SIDE at level 2: the code-14 header, unchanged.
                     && String.contains "\tstorel 234881030, %t31\n\tstorel 3, %t32\n" capTxt
