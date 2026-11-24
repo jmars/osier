@@ -29,6 +29,7 @@ import Mid.Module as MidModule
 import Mid.Qbe.Il as Il
 import Mid.Qbe.Liveness as Liveness
 import Mid.Qbe.Lower as QbeLower
+import Mid.Qbe.Monomorphise as QbeMono
 import Mid.Qbe.WordArmProbe as WordArmProbe
 import Mid.QbeModule as QbeModule
 import Mid.Qbe.Print as Print
@@ -13489,6 +13490,7 @@ checks rt rawMidText =
         ++ u6ParseRows
         ++ gapEJoinRows
         ++ gapELitRows
+        ++ gapEMonoRows
 
 
 {-| The Gap-E fixture both row groups share: `g = f 3` puts an INTEGER token
@@ -13666,6 +13668,219 @@ gapELitRows =
             , check "Gap-E E2 literal-flip hatch: with the hatch OFF (`QBE_NOTYPECTLIT=1` -> `withTypeCtlLit False`) the Float-typed token goes back to `Lit (LNumber 3)` — the pre-E2 bytes the corpus baseline pins, so the hatch is evidence and not a claim"
                 (argLitOf "T.g" offDefuns == Just (LNumber 3))
             ]
+
+
+{-| GAP-E E3a's rows: THE SPECIALISER'S OPERAND TYPES, proved at the clone —
+the only place the widened `argTypeOf` is visible (a site either becomes a
+clone or stays `untyped`).
+
+Four fixtures, one fact each, all of them known from the SOURCE:
+
+  (i)   `f : number -> number; main = f 3` — a LITERAL argument now types the
+        site (`lit=1`), so `f` is instantiated at Int and the clone's table
+        entry is the CLOSED monotype `Int -> Int`. Before E3a this site was
+        `untyped` and no clone existed.
+  (ii)  the DENY set: the same callee with a `let`-shaped operand stays
+        `untyped` — a `Let`/`Case`/`If` operand carries no obtainable type
+        (recovering those needs the `Typed Type Exp` wrapper, a named future
+        unit, not this one).
+  (iii) a SATURATED DIRECT CALL operand whose callee is a checked defun with a
+        GROUND result (`g : Int -> Int`) types the site (`app=1`).
+  (iv)  the same shape with a callee whose result still mentions a variable
+        (`pick : a -> a`) DENIES (`app=0` and the site stays `untyped`): a type
+        carrying a var id belongs to the callee's unit namespace, so it may
+        never cross into another unit's instantiation.
+
+FAIL-ABILITY, MEASURED (three rebuilds of this tree, each reverting one arm):
+with the `Lit (LNumber _)`/`Lit (LFloat _)` arms returning `Nothing`, row (i) is
+the ONLY red one (row (iii) stays green — its literal sits inside a
+monomorphic callee, so the App arm admits the site on its own); with the `App _`
+arm returning `Nothing`, row (iii) is the ONLY red one; both restored, all four
+are green. Nothing in the emitted `.ssa` of an Int-only program can see any of
+this, which is why the rows read the pass's own program, table and report line.
+-}
+gapEMonoRows : List String
+gapEMonoRows =
+    let
+        broken =
+            " (the fixture did not parse/infer/compile)"
+
+        litSrc =
+            "module T exposing (f, main)\n\nf : number -> number\nf n =\n    n - 1\n\nmain : Int\nmain =\n    f 3\n"
+
+        letArgSrc =
+            "module T exposing (f, main)\n\nf : number -> number\nf n =\n    n - 1\n\nmain : Int\nmain =\n    f (let x = 3 in x)\n"
+
+        appSrc =
+            "module T exposing (f, g, main)\n\ng : Int -> Int\ng x =\n    x + 1\n\nf : number -> number\nf n =\n    n - 1\n\nmain : Int\nmain =\n    f (g 3)\n"
+
+        polyAppSrc =
+            "module T exposing (f, pick, main)\n\npick : a -> a\npick x =\n    x\n\nf : number -> number\nf n =\n    n - 1\n\nmain : Int\nmain =\n    f (pick (let y = 3 in y))\n"
+
+        row src k =
+            case monoRun src of
+                Just out ->
+                    k out
+
+                Nothing ->
+                    check ("Gap-E E3a operand types: the fixture compiles through the specialiser" ++ broken) False
+
+        fieldIs key want out =
+            monoNoteField key out.note == Just want
+
+        cloneOf base out =
+            List.filter (\d -> String.startsWith (base ++ "$") d.key) out.program
+
+        cloneType base out =
+            cloneOf base out
+                |> List.head
+                |> Maybe.map .key
+                |> Maybe.andThen (\k -> Dict.get k out.table.defuns)
+                |> Maybe.map .defunType
+
+        intToInt =
+            Rep.TFun (Rep.TCon "Int" []) (Rep.TCon "Int" [])
+    in
+    [ row litSrc
+        (\out ->
+            check "Gap-E E3a operand types (i): a LITERAL argument types the site — `f : number -> number; main = f 3` yields ONE clone whose table entry is the CLOSED monotype `Int -> Int`, the counter line attributes it to the literal arm (`lit=1`) and NOTHING is left `untyped` (before E3a this site could not be typed at all)"
+                (fieldIs "lit" "1" out
+                    && fieldIs "untyped" "0" out
+                    && fieldIs "clones" "1" out
+                    && List.length (cloneOf "T.f" out)
+                    == 1
+                    && cloneType "T.f" out
+                    == Just (QbeTypes.Monotype intToInt)
+                )
+        )
+    , row letArgSrc
+        (\out ->
+            check "Gap-E E3a operand types (ii): the DENY set — the SAME callee with a `let`-shaped operand stays `untyped` (`untyped=1`, `lit=0`, `app=0`, no clone): a Let/Case/If operand carries no obtainable type, which is what the future `Typed Type Exp` wrapper would change"
+                (fieldIs "untyped" "1" out
+                    && fieldIs "lit" "0" out
+                    && fieldIs "app" "0" out
+                    && fieldIs "clones" "0" out
+                    && List.isEmpty (cloneOf "T.f" out)
+                )
+        )
+    , row appSrc
+        (\out ->
+            check "Gap-E E3a operand types (iii): a SATURATED DIRECT CALL operand types the site when its callee's result is GROUND — `main = f (g 3)` with `g : Int -> Int` yields the clone `T.f$Int`, attributed to the application arm (`app=1`), with nothing left `untyped`"
+                (fieldIs "app" "1" out
+                    && fieldIs "untyped" "0" out
+                    && fieldIs "clones" "1" out
+                    && cloneType "T.f" out
+                    == Just (QbeTypes.Monotype intToInt)
+                )
+        )
+    , row polyAppSrc
+        (\out ->
+            check "Gap-E E3a operand types (iv): an App operand whose callee's result still mentions a VARIABLE denies — `f (pick (let y = 3 in y))` with `pick : a -> a` peels to `a`, which is not ground (another unit's var id may never cross), so `app=0`, no clone of `f`, and the site is `untyped`"
+                (fieldIs "app" "0" out
+                    && fieldIs "clones" "0" out
+                    && fieldIs "untyped" "2" out
+                    && List.isEmpty (cloneOf "T.f" out)
+                )
+        )
+    ]
+
+
+{-| Run the specialiser on a single-module fixture through the SAME stages
+`lowerAll` runs before it: the unit's defuns (`compileUnitJoin`), the type table
+(`fromSchemes` + the per-defun binder join, exactly `compileAllJoin`'s), the
+completed arity table, and the unit's refined-variable set. The entry key is
+`<Module>.main`.
+-}
+monoRun : String -> Maybe QbeMono.Output
+monoRun src =
+    case ( MidModule.parseAll [ src ], inferSrc src ) of
+        ( Ok files, Ok checked ) ->
+            case MidModule.collectAll files of
+                Ok (unit :: _) ->
+                    let
+                        types =
+                            QbeTypes.nodeTypeMap checked.nodeTypes
+
+                        modName =
+                            String.join "." unit.moduleName
+                    in
+                    case MidModule.compileUnitJoin Dict.empty Dict.empty types True unit of
+                        Ok ( defuns, recorded ) ->
+                            let
+                                binderPerDefun =
+                                    List.foldl
+                                        (\d acc ->
+                                            Dict.insert d.key
+                                                (QbeTypes.joinBinders
+                                                    (Maybe.map .ranges (Dict.get d.key recorded) |> Maybe.withDefault Dict.empty)
+                                                    types
+                                                )
+                                                acc
+                                        )
+                                        Dict.empty
+                                        defuns
+
+                                table =
+                                    QbeTypes.fromSchemes (Set.fromList (List.map .key defuns)) checked.schemes
+                                        |> QbeTypes.withBinders binderPerDefun
+
+                                refined =
+                                    Dict.fromList [ ( modName, checked.refinedVars ) ]
+
+                                -- `QbeModule.completeArities` in six lines: every
+                                -- defun is a `Lam` whose arity is its param
+                                -- count (the function is not exposed).
+                                arities =
+                                    List.foldl
+                                        (\d acc ->
+                                            case d.value of
+                                                Lam lambda ->
+                                                    Dict.insert d.key (List.length lambda.params) acc
+
+                                                _ ->
+                                                    acc
+                                        )
+                                        Dict.empty
+                                        defuns
+                            in
+                            case QbeMono.run table refined arities defuns (modName ++ ".main") of
+                                Ok out ->
+                                    Just out
+
+                                Err _ ->
+                                    Nothing
+
+                        _ ->
+                            Nothing
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
+
+
+{-| One `key=value` field out of the specialiser's `# mono:` line — the same
+parse `qbe-check.sh`'s `mono_field` does, so a row asserts against the counter
+the gate reads.
+-}
+monoNoteField : String -> String -> Maybe String
+monoNoteField key note =
+    String.split " " note
+        |> List.filterMap
+            (\f ->
+                case String.split "=" f of
+                    [ k, v ] ->
+                        if k == key then
+                            Just v
+
+                        else
+                            Nothing
+
+                    _ ->
+                        Nothing
+            )
+        |> List.head
 
 
 {-| The single literal argument of a named defun's body — the flip's own seat,
