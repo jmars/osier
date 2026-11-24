@@ -131,6 +131,7 @@ compileAll flags =
                                 , entry = flags.interpretEntry
                                 , args = args
                                 , mode = flags.interpretMode
+                                , typeCtlLit = flags.qbeTypeCtlLit
                                 }
                         in
                         encodeStrings
