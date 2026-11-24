@@ -5,6 +5,7 @@ module Mid.Rt
         , Runtime
         , UserModule
         , checkLowerUserModule
+        , floatRetTable
         , load
         , loadArm
         , parseUserModule
@@ -102,6 +103,7 @@ type alias Runtime =
     , allocating : Set String
     , direct : Defun -> Bool
     , abi : Dict String (List Int)
+    , floatRet : Set String
     , hosted : Bool
     }
 
@@ -113,7 +115,7 @@ what the callee's entry copy spills).  A key ABSENT from this dict takes the
 value ABI (`:val`/lean), which is every key that was value-ABI before B6, so
 absence is the safe default.
 
-THE RULE IS THE SIGNATURE (`RtAst.allWordSig`), not a hand list — with ONE
+THE RULE IS THE SIGNATURE (`RtAst.wordAbiSig`), not a hand list — with ONE
 merge: `rawAbi` keys are INSERTED even when their signature classifies
 value-ABI.  That is not a safety net, it is load-bearing and MEASURED: three of
 the keys (`Rt.apply`, `Rt.apply-tail`, `Rt.applyTailGo`) RETURN an aggregate
@@ -130,7 +132,7 @@ abiTable decls defuns =
         bySignature =
             List.foldl
                 (\d acc ->
-                    if RtAst.allWordSig (List.map .ty d.params) d.ret then
+                    if RtAst.wordAbiSig (List.map .ty d.params) d.ret then
                         Dict.insert d.key (List.map (paramWords decls) d.params) acc
 
                     else
@@ -156,6 +158,32 @@ abiTable decls defuns =
         )
         bySignature
         rawAbi
+
+
+{-| THIS UNIT — the FLOAT-RESULT SET: the defun keys whose declared result is a
+raw `float` and whose parameters are all word-class.  Those are C's
+`double f(long)`: word-ABI parameters (`l`) and a `d` result, so the lowerer
+reads this set to give the result its `d` class in ONE place
+(`Lower.rawAbiRetSigClass`, which both the signature and the call site read)
+and to route a float-result tail/operand through `rawFltArg` rather than
+`rawWordArg`.
+
+A `val` anywhere in the parameters keeps a key OUT: that signature is not
+word-ABI, so it has no word tail for this set to classify.  (A `float`
+PARAMETER cannot appear at all — Check's J11 rejects it.)
+-}
+floatRetTable : RtAst.Program -> Set String
+floatRetTable defuns =
+    List.foldl
+        (\d acc ->
+            if List.all RtAst.wordClassTy (List.map .ty d.params) && d.ret == RtAst.TFloat then
+                Set.insert d.key acc
+
+            else
+                acc
+        )
+        Set.empty
+        defuns
 
 
 {-| One parameter's width in WORDS: a struct VALUE is its layout size (the
@@ -554,6 +582,7 @@ loadText wordVal source =
                         , allocating = allocating
                         , direct = directArm wordVal
                         , abi = abiTable module_.decls ast
+                        , floatRet = floatRetTable ast
                         , hosted = List.any (\d -> d.key == "Rt.hostRun") ast
                         }
 
@@ -812,13 +841,16 @@ runtime uses (T25's ADD arm — a user key has no DSL position).  `abi` is the
 module's B6 word-ABI table (`abiTable` over the module's own decls + defuns):
 the caller unions it into the runtime's, so a user defun with an all-word
 signature lowers with the word ABI — which is what makes a `.mid` able to
-write the collector's word helpers.
+write the collector's word helpers.  `floatRet` is the module's own
+`floatRetTable` for the same reason: a user defun that returns a raw `float`
+must reach the lowerer with its `d` class, and the caller unions that set too.
 -}
 type alias UserModule =
     { name : String
     , exports : List RtAst.Export
     , defuns : List Defun
     , abi : Dict String (List Int)
+    , floatRet : Set String
     }
 
 
@@ -967,6 +999,7 @@ checkLowerUserModule externs parsed =
                 , exports = parsed.exports
                 , defuns = defuns
                 , abi = abiTable parsed.decls parsed.ast
+                , floatRet = floatRetTable parsed.ast
                 }
             )
 

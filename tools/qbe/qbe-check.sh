@@ -730,6 +730,15 @@ run_mid user-mid UserMidRun.main tools/qbe/fixtures/user-mid.elm tools/qbe/fixtu
 # and a spelling that silently did nothing (or resolved to the wrong table)
 # moves it.
 run_mid user-mid-bare UserMidBareRun.main tools/qbe/fixtures/user-mid-bare.elm tools/qbe/fixtures/user-mid-bare.mid
+# THIS UNIT: a `-> float` DEFUN RESULT on the word ABI, end to end.  The .mid's
+# `half` is a FLAT `return <float exp>` tail and `scaled` is a final `if` with a
+# float branch on each side, each branch calling a `-> float` defun in a float
+# OPERAND position — so the row is load-bearing on the result CLASS at the
+# signature and at the call site, and on the branch join through the defun's
+# float-result slot.  The golden is BEHAVIOURAL, not a shape pin: half(5) = 2.5,
+# scaled(5) = 2.5 / 4 = 0.625 (the `n > 2` branch), + 1 = 1.625 (13/8, exact in
+# binary).  A `d` read out of rax instead of xmm0 prints garbage and moves it.
+run_mid user-mid-flt UserMidFltRun.main tools/qbe/fixtures/user-mid-flt.elm tools/qbe/fixtures/user-mid-flt.mid
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED
@@ -757,9 +766,9 @@ run_midrt user-mid-rtcall UserMidRtCall.main tools/qbe/fixtures/user-mid-rtcall.
 # result 14 (= 6 + 7 + 1) is the .mid's own behaviour made visible.
 run importmid ImportMid.main tools/qbe/fixtures/importmid.elm
 # M4 (goal 2): the LOUD class-misuse refusal — ImportBad calls Midmath's
-# `float -> val` export doubleIt with a String, so the Osier-side check against
+# `word -> val` export doubleIt with a String, so the Osier-side check against
 # the DECLARED type refuses the compile (cannot unify Float with String).
-run_importref importbad ImportBad.main tools/qbe/fixtures/importbad.elm 'cannot unify Float with String'
+run_importref importbad ImportBad.main tools/qbe/fixtures/importbad.elm 'cannot unify Word with String'
 # M4 (goal 1): the LOUD header-mismatch refusal — importmis.elm imports
 # `Mismatch`, but Mismatch.mid declares `module Othername`; the reader refuses
 # because a .mid's module header must match the import name.

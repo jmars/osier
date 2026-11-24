@@ -429,7 +429,7 @@ type alias Ctx =
     , ret : Type
     , scope : Dict String Type
     , loops : Int -- (B4) the ENCLOSING loop depth: a break/continue needs one
-    , abiWord : Bool -- (B4) is this defun's signature the WORD ABI (Ast.allWordSig)?
+    , abiWord : Bool -- (B4) is this defun's signature the WORD ABI (Ast.wordAbiSig)?
     , tailPos : Bool
       -- (U1) is the block being checked the defun's TAIL position?  TRUE for
       -- the body and inherited by an `if` arm that is itself in tail
@@ -741,7 +741,30 @@ checkExportsMidc exports arities =
 
                     Just arity ->
                         if List.length (Tuple.first (splitArrow e.sig.ty)) == arity then
-                            checkExportsMidc rest arities
+                            if project (Tuple.second (splitArrow e.sig.ty)) == TFloat then
+                                -- THIS UNIT: the import boundary has no
+                                -- `d` -> `Float` boxing.  `project` maps the
+                                -- opaque `float` atom to TFloat and every
+                                -- Osier-side `Float` to `:val`, so an export
+                                -- written `-> float` declares a callee that
+                                -- returns a `d` register while the Osier side
+                                -- reads the value as a `:val` — a silent ABI
+                                -- clash, and the only thing between it and the
+                                -- caller is the lowering's value-position
+                                -- error.  Refused here, at the declaration.
+                                Err
+                                    (bare "EXPORT"
+                                        ("key '" ++ e.key ++ "' is exported with a `float` result, and the import boundary has no `d` -> `Float` boxing yet") |> withTitle "BAD SIGNATURE"
+                                        |> withHint ("export a `val` wrapper: `defun "
+                                                        ++ e.key
+                                                        ++ "v(n : val) -> val { return mkflt("
+                                                        ++ e.key
+                                                        ++ "(payload(n, 0))); }`"
+                                                   )
+                                    )
+
+                            else
+                                checkExportsMidc rest arities
 
                         else
                             Err
@@ -2139,11 +2162,13 @@ non-pointer classes need nothing.
 validateSig : Ctx -> List Param -> Type -> Result MidcError ()
 validateSig ctx params ret =
     let
-        -- B6: the defun's ABI class, by the ONE rule (Ast.allWordSig), which
+        -- B6: the defun's ABI class, by the ONE rule (Ast.wordAbiSig), which
         -- is what decides whether a struct/bool parameter has a register to
-        -- live in at all.
+        -- live in at all.  A `-> float` result does not change the class (it
+        -- is a `d` register on the word tail), so it must not make a bool or
+        -- struct parameter illegal either.
         wordAbi =
-            Ast.allWordSig (List.map .ty params) ret
+            Ast.wordAbiSig (List.map .ty params) ret
     in
     case ret of
         TStruct sname ->
@@ -2227,6 +2252,28 @@ validateParams ctx wordAbi params =
                                 ) |> withTitle "BAD SIGNATURE"
                                 |> withHint ("make the signature all-word, or pass a '*" ++ sname ++ "'")
                             )
+
+                TFloat ->
+                    -- THIS UNIT: a `float` PARAMETER has no register class.
+                    -- The word ABI carries word-class parameters in `l`
+                    -- registers, and a `d` register in the prologue would make
+                    -- the parameter list a MIXED class list (a second
+                    -- signature/prologue pair) — its own unit.  Before this row
+                    -- the signature was ADMITTED and the declared class was a
+                    -- lie in both ABIs (MEASURED, the B6 row that used to stand
+                    -- at TestMain's "float -> NOT a WORD": `defun f(f : float)
+                    -- -> word` lowered as a VALUE-ABI defun that treated the
+                    -- `float` parameter as an `l` pointer to the caller's
+                    -- 40-byte Value), and a body that then USED the parameter
+                    -- as a float died later at the AREA 5 emit site with a
+                    -- message about raw nodes — naming neither the parameter
+                    -- nor the fix.
+                    Err
+                        (reject ctx "J11"
+                            ("parameter '" ++ p.name ++ "' is a `float` — a float parameter is not a register class of the word ABI yet")
+                            |> withTitle "BAD SIGNATURE"
+                            |> withHint "pass it through a declared `f64` extern, or compute it inside the defun"
+                        )
 
                 TArray _ _ ->
                     -- J11 RATIONALE: B6's word ABI does not open this one —
@@ -2406,7 +2453,7 @@ ctxOf env src d =
     , ret = d.ret
     , scope = paramScope d.params
     , loops = 0
-    , abiWord = Ast.allWordSig (List.map .ty d.params) d.ret
+    , abiWord = Ast.wordAbiSig (List.map .ty d.params) d.ret
     , tailPos = True
     , frameAddr = Dict.empty
     , cur = d.span
