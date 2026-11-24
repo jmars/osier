@@ -1,0 +1,59 @@
+# interior.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2's INTERIOR-POINTER NEGATIVE (the review's F1/B1, `handoff-midcval-validator-u2-review`).
+# Hand-written so the row stays RED independently of any emitter change.
+#
+# THE BUG.  `%v =l call $q_demo_cons(..)` is a Value: its word has tag 001, and
+# the collector FOLLOWS it (`gcScavPtr(v-1)`, runtime.mid:6991-6993) — that is
+# the relocation the program needs, so slot 1 is SAFE.  `%c =l add %v, 8` is an
+# INTERIOR address: it is still heap-DERIVED (tag 001 survives, so `Fact.heap`
+# holds) but it is NOT the tagged pointer.  Storing it into a scanned slot makes
+# the next scan follow `%c - 1` into the object's body and read a GARBAGE header
+# — runtime.mid:8822-8824 says so in its own words.  The `live` bump covers both
+# slots, so the chain walk scans them.
+#
+# WHY THIS FILE EXISTS.  Before the `ptr` bit (Abi.isScanSafe took `heap`), the
+# `heap ||` disjunct made R2 SILENT here: `heap` means "may be derived from", so
+# every interior address passed.  MEASURED by the review on its own reproduction
+# (/tmp/rv/interior.ssa): R2 0.  The two arms below are the whole check — a run
+# that reports slot 1 (the genuine pointer) is a regression, and one that
+# reports neither is vacuous again.
+# Expected: R2 fires ONCE, on slot 0, with the tag-1 (HEAP pointer) wording.
+# (The R1a row on `%a0` — a param is may-Value by deny-by-default — is
+# incidental, exactly as the review's reproduction had it.)
+type :val = align 8 { l }
+
+function l $q_demo_interior(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l %a0, l %a0, l %a0, w 1)
+	storel %v, %s1
+	%c =l add %v, 8
+	storel %c, %s0
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l %a0)
+	storel %z, %s1
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%r =l loadl %s1
+	ret %r
+}

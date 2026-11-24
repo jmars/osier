@@ -19,13 +19,14 @@ lean_lib RowGadtLib where
 
 /-- The mid-c .ssa translation validator (plan handoff-midc-validator-plan §4):
 `Abi` is the frame ABI + value-origin axiom set, `Ssa` the text parser,
-`Cfg`/`Liveness`/`Origin` the analyses, `Checks`/`Safepoints` the invariants
-R1/R2/R5/R3/R7, `Main` the executable, `Soundness` the theorems that never
-run.  NO dependencies: `lake-manifest.json`'s `packages: []` is part of
+`Cfg`/`Liveness`/`Origin`/`Registry` the analyses, `Checks`/`Safepoints` the
+invariants R1/R2/R5/R6/R3/R7, `Main` the executable, `Soundness` the theorems
+that never run.  NO dependencies: `lake-manifest.json`'s `packages: []` is part of
 ARTIFACT.md's `lake build` reproducibility. -/
 lean_lib MidcvalLib where
   roots := #[`Midcval.Abi, `Midcval.Ssa, `Midcval.Cfg, `Midcval.Liveness,
-    `Midcval.Origin, `Midcval.Checks, `Midcval.Safepoints, `Midcval.Soundness]
+    `Midcval.Origin, `Midcval.Registry, `Midcval.Checks, `Midcval.Safepoints,
+    `Midcval.Soundness]
 
 /-- `lake exe midcval <file.ssa>`: the .ssa translation validator. -/
 lean_exe midcval where

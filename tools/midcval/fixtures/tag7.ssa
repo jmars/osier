@@ -1,0 +1,49 @@
+# tag7.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2's POISON NEGATIVE (unit 2, plan §3 S2): the tag-set lattice must resolve a
+# stored word's tag bits and report the one the collector DIES on.
+#
+# In the discipline of tools/qbe/fixtures/lphi-const.ssa this file is written by
+# hand so the row stays RED independently of any emitter change: it pins the
+# CHECK, not the compiler.
+#
+# THE BUG.  `%w =l shl %t0, 3` is the fixnum encode `(n << 3)`: its low three
+# bits are 000, so the scan SKIPS it.  `%t =l add %w, 7` then makes them 111 —
+# tag 7 is the poisoned-forwarded-body marker, and `Rt.gcScavValue`
+# (runtime.mid:6994-7003) calls `Rt.gcVD` and DIES when it reads one.  The
+# `live` bump covers slot 0, so the chain walk scans it.
+# Expected: R2 fires once, on slot 0, with the POISON wording.
+function l $q_demo_tag7(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t0 =w and %a0, 7
+	%w =l shl %t0, 3
+	%t =l add %w, 7
+	storel %t, %s0
+	storel 1, %lp
+	%c =l call $q_demo_alloc(l %a0)
+	storel %c, %s1
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%r =l loadl %s1
+	ret %r
+}

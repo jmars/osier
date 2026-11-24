@@ -1,0 +1,62 @@
+# join-zero.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2's ZERO-ARM POSITIVE, i.e. the trap a BARE `&&` ON `ptr` falls into (the
+# delta review's B1' fix hypothesis, `handoff-midcval-validator-u2-review-delta`).
+#
+# WHY IT EXISTS.  The obvious repair for the join laundering is
+# `isScanSafe := tag ∩ {7} = ∅ ∧ ptr` — "the word must BE the pointer".  That is
+# WRONG on the emit's own contract, which is "a VAL or the constant 0"
+# (docs/mid-c.md §3 contract 1): the prologue ZEROES every slot
+# (`storel 0, %s<k>`), so under a bare conjunction every slot in the window that
+# no path has filled with a Value is flagged, and R2's signal is dominated by
+# zeroed slots.  MEASURED with `isScanSafe` set to `tag7-clear && ptr` on this
+# tree: this fixture reports slot 1 (the zeroed one), and tag1.ssa's R2 count
+# goes 1 -> 2.
+#
+# THE SHAPES BELOW:
+#   * slot 0 — the brief's diamond: a genuine Value on one arm, `storel 0` on the
+#     other.  Both are scan-safe, and the join's `tagNotPtr` is {0}, so the tag-1
+#     question is CLEAR even though `tag` is {0, 1}.  The correct predicate must
+#     NOT report it, and it is also why the fix is not a conjunction.
+#   * slot 1 — the constant 0 alone, inside the window: the contract's other safe
+#     half.  A bare `&&` on `ptr` fires here.
+# Expected: PASS (exit 0) — no row at all.
+type :val = align 8 { l }
+
+function l $q_demo_joinZero(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	%v =l call $q_demo_cons(l %f, l %f, l %f, w 1)
+	%c =w ceqw %f, 0
+	jnz %c, @genuine, @zero
+@genuine
+	storel %v, %s0
+	jmp @join
+@zero
+	storel 0, %s0
+	# (fallthrough)
+@join
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l %f)
+	%r =l loadl %s0
+	%q =l loadl %s1
+	%rr =l add %r, %q
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %rr
+}

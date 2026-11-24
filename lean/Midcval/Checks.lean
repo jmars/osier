@@ -1,29 +1,46 @@
 /-
-midcval — Checks: R1 (rooted), R2 (scan-safe), R5 (frame geometry).
+midcval — Checks: R1 (rooted), R2 (scan-safe), R5 (frame geometry), R6
+(enter/leave balance).
 
-SCOPE.  Three decidable checks over the parsed text, each returning
+SCOPE.  Four decidable checks over the parsed text, each returning
 `Violation`s with the plan's locator (defun, block, instruction index, the
 temp/slot/constant).
 
 R1 ROOTED, split into the two facts the emit's discipline actually states
 (Lower.elm:15566-15585 + docs/qbe-backend.md:137-150):
 
-  R1a  no `val`-origin TEMP is live across a call that may collect.  A QBE
+  R1a  no HEAP-DERIVED temp is live across a call that may collect.  A QBE
        register holding a pre-call pointer is stale after a scavenge even when
        the same value also sits in a scanned slot — the collector updates the
        SLOT, not the register.  This is the class docs/qbe-backend.md:139-141
        names (QBE promoting a slot store+reload into a callee-saved register).
-  R1b  every `val`-origin SLOT whose content is live across a call that may
-       collect has index < the `live` word stored before that call.  That is
-       the bump discipline: `storel N, %lp` must cover what must survive.
+  R1b  every HEAP-DERIVED slot whose content is live across a call that may
+       collect has index < the `live` word stored before that call.
 
-R2 SCAN-SAFE.  At a call that may collect, every slot `k < live` holds a
-`val`-origin value or a constant (`Abi.Origin.isScanSafe`); a COMPUTED word or
-a raw address in a scanned slot is the C1 class ("payload read on a word that
-is neither fixnum nor heap object").
+Both are keyed by DEFINITION SITE (unit 2, plan §3 S1): a message says
+`%t5#2`, the third definition of `%t5`, so a row names the value it means even
+where the emitter reuses a temp name in two arms of a diamond.
+
+R2 SCAN-SAFE.  At a call that may collect, every slot `k < live` holds a word
+the collector's scan reads correctly (`Abi.isScanSafe`): a genuine heap pointer
+(tag 1 is the tag it follows), or a word whose possible low-three-bit tags are
+neither 1 (follow) nor 7 (poison).  The word's tag set comes from
+`Origin.tagSetOp`'s reference model of `runtime.mid:6994-7003`; the message
+carries the mask and names the tag.
 
 R5 FRAME GEOMETRY.  Every `%s<k>` / `%s<k>_<j>` referenced satisfies
 `k+j < nslots`; every `live` bump is `0 ≤ N ≤ nslots`; `%lp = %f - 24` exactly.
+
+R6 ENTER/LEAVE BALANCE.  Every path from the LINK store (`storel %lp, %fg`) to
+an exit (`ret`/`tcall`/`hlt`) passes the UNLINK (`storel %fp, %fg`) — the shape
+`Lower.elm` splits at `frameExitInsts` and splices at EVERY exit site.  The
+check is post-dominance (`Cfg.pdom`): an exit block is balanced iff every path
+from it passes the unlink's block, and inside the unlink's own block iff the
+exit's instruction comes after the unlink.  A block whose body DIES (a call to
+`Rt.die`/`exit`, which never returns) is exempt — `Lower.elm:15745-15750` says
+so explicitly ("`Rt.die`/`Rt.halt` are exempt (they never return)"), and the
+emitter relies on it: every `@pbad` arm is `storel N, %lp` / `call Rt.die` /
+`hlt` with no unlink.
 
 STATUS.  The `live` word is tracked by a small constant-propagation fixpoint
 over blocks, SEEDED with the ABI's enter-time 0 and propagated across block
@@ -38,9 +55,11 @@ slots are out of the chain while the callee runs: MEASURED, 5,758 of the 5,766
 are immediately preceded by `%fp =l loadl %fna` / `storel %fp, %fg`, and the
 other 8 are in defuns whose frame is not native at all (`apply_tail`,
 `applyTailGo` are ZERO-BUMP — `alloc8` with no `%lp`/link — and `rt_call2r` has
-no `%f`).  The unlink is an R6 property (enter/leave balance), which is NOT
-checked in this unit and lands with unit 2.  Until R6 exists this is a stated
-dependency of the check, not something the check proves.
+no `%f`).  The unlink is an R6 property (enter/leave balance) and `checkR6`
+below CHECKS it: a tcall whose defun does not pass the unlink first is an R6
+row.  So this exemption is backed by a check rather than stated as a
+dependency — but it is the R6 property that is checked, not the tcall's own
+R1/R2 obligation, which remains unexamined.
 -/
 
 import Std
@@ -150,7 +169,7 @@ def liveEntry (c : Ctx) : Array (Option Nat) × Array (Option Nat) :=
 
 /-! ## R5 -/
 
-/-- Every temp an instruction mentions (used or defined), plus the jump's. -/
+/-- Every temp an instruction mentions (used or defined). -/
 def mentions (c : Ctx) (i : Inst) : List String :=
   usesTemps i ++ defsTemps i
 
@@ -181,7 +200,7 @@ def checkR5 (c : Ctx) : List Violation :=
     -- instruction `add %s<k>, 8*j` (or `add %f, 8*k`) is the fact, not the
     -- name.  This is the arm that catches a struct-field access past the last
     -- slot (the plan's ~165-addresses expectation).
-    for (t, kj) in c.slots.toArray do
+    for (t, kj) in c.slots.toList do
       if kj.1 + kj.2 >= ns then
         vs := { inv := "R5", loc := { func := fname, block := "(prologue)", idx := 0 },
                 msg := s!"%{t} derives slot {kj.1 + kj.2} but the frame has {ns} slots" } :: vs
@@ -197,6 +216,16 @@ def checkR5 (c : Ctx) : List Violation :=
     return vs
 
 /-! ## R1 / R2 -/
+
+/-- The tag wording an R2 row carries: which of the two misread tags the slot may
+hold.  `Abi.unsafeTagBits` is exactly these two bits. -/
+def tagWording (tags : Nat) : String :=
+  let one := tags.testBit 1
+  let seven := tags.testBit 7
+  if one && seven then "tag 1 (HEAP pointer) or 7 (POISON)"
+  else if seven then "tag 7 (POISON)"
+  else if one then "tag 1 (HEAP pointer)"
+  else "a tag the scan skips"
 
 def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
     (og : Origins) (m : Masks) : List Violation :=
@@ -222,39 +251,148 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
             let liveCover := (beforeLo.getD i none).getD 0
             let liveHere := (beforeHi.getD i none).getD 0
             let afterHere := after.getD (i + 1) {}
-            -- R1a: no val temp live ACROSS the call.  The call's own dst is
-            -- excluded: it is CREATED by the call, so it is live-out without
-            -- being stale.
-            let dstMask := match ins with
-              | .call (some d) _ _ _ =>
-                match c.vars.id.get? d with
-                | some id => c.vars.mask.getD id 0
-                | none => 0
-              | _ => 0
-            match firstBit ((afterHere.temps &&& m.valTemps) - ((afterHere.temps &&& m.valTemps) &&& dstMask)) with
-            | some id =>
-              let nm := c.vars.name.getD id "?"
-              vs := { inv := "R1a", loc,
-                      msg := s!"val temp %{nm} is live across a collecting call" } :: vs
+            -- The site the call CREATES: live-out without being stale.
+            let dstMask := match c.vars.defAt.getD b #[] |>.getD i none with
+              | some s => (1 : Nat) <<< s
+              | none => 0
+            -- R1a: no heap-derived temp live ACROSS the call.
+            let valLive := afterHere.temps &&& m.valTemps
+            match firstBit (valLive - (valLive &&& dstMask)) with
+            | some sid =>
+              vs := { inv := "R1", sub := "R1a", loc,
+                      msg := s!"val temp %{c.vars.label.getD sid "?"} is live across a collecting call" } :: vs
             | none => pure ()
-            -- R1b: every val slot live across the call is inside the bump.
+            -- R1b: every heap-derived slot live across the call is inside the bump.
             -- Against the SMALLEST entry `live`: the bump must cover the slot
             -- on EVERY path, so a narrower path is a violation.
             match firstBit ((afterHere.slots &&& m.valSlots) >>> liveCover) with
             | some d =>
               let k := d + liveCover
-              vs := { inv := "R1b", loc,
+              vs := { inv := "R1", sub := "R1b", loc,
                       msg := s!"val slot %s{k} is live across the call but live = {liveCover}" } :: vs
             | none => pure ()
             -- R2: every scanned slot is scan-safe, over the WIDEST window
             -- (`liveHere` = the largest entry `live`; more slots, never fewer)
             match firstBit (m.unsafeSlots &&& (((1 : Nat) <<< liveHere) - 1)) with
             | some k =>
-              let o := og.slot.getD k .val
+              let f := og.slot.getD k Fact.top
               vs := { inv := "R2", loc,
-                      msg := s!"scanned slot %s{k} holds a {repr o} (live = {liveHere})" } :: vs
+                      msg := s!"scanned slot %s{k} may carry {tagWording f.tag} (mask {f.tag}, live = {liveHere})" } :: vs
             | none => pure ()
         | _ => pure ()
+    return vs
+
+/-! ## R6 — enter/leave balance -/
+
+/-- The first index of a call that CANNOT RETURN inside a block, if any
+(`Abi.isNoReturn`: `Rt.die`/`Rt.halt`/`exit`).  Everything after it in the block
+is dead, and a frame that dies needs no unlink. -/
+def deadAt (c : Ctx) (b : Nat) : Option Nat :=
+  let body := (c.f.blocks.getD b Cfg.emptyBlock).body
+  (List.range body.size).find? (fun i => match body.getD i (.cmt "") with
+    | .call _ _ (.sym s) _ => isNoReturn s
+    | .tcall _ (.sym s) _ => isNoReturn s
+    | _ => false)
+
+/-- The first instruction index of a block that LEAVES the defun: a `tcall`.
+The block's own jump (`ret`/`hlt`) leaves at index = body.size. -/
+def tcallAt (c : Ctx) (b : Nat) : Option Nat :=
+  let body := (c.f.blocks.getD b Cfg.emptyBlock).body
+  (List.range body.size).find? (fun i => match body.getD i (.cmt "") with
+    | .tcall _ _ _ => true
+    | _ => false)
+
+/-- The blocks reachable from the entry (a block with no predecessor and no
+entry edge is dead code the emitter does not produce, but an unreachable block
+must not be reported: its post-dominator set is vacuous). -/
+def reachableFrom (c : Cfg) : Array Bool :=
+  Id.run do
+    let n := c.succs.size
+    let mut seen : Array Bool := Array.replicate n false
+    if n == 0 then return seen
+    let mut stack : Array Nat := #[0]
+    seen := seen.set! 0 true
+    while stack.size > 0 do
+      let b := stack.back!
+      stack := stack.pop
+      for s in (c.succs.getD b #[]) do
+        if s < n && !(seen.getD s false) then
+          seen := seen.set! s true
+          stack := stack.push s
+    return seen
+
+def checkR6 (c : Ctx) : List Violation :=
+  Id.run do
+    let fname := c.f.name
+    let mut vs : List Violation := []
+    -- a frame that never JOINS the chain has no leave to be balanced
+    if c.frame.kind != .native then return vs
+    let n := c.f.blocks.size
+    -- THE EMITTER SPLICES ONE UNLINK COPY PER EXIT SITE (`frameExitInsts`,
+    -- Lower.elm:15793-15816, called from the `@ret` block and every tcall
+    -- site), so the test is over the SET of unlink blocks and never a single
+    -- reference: taking the first one reports every other exit site, which is
+    -- MEASURED as 6850 false rows on the seed.
+    let mut linkAt : Option (Nat × Nat) := none
+    let mut unlinkAt : Array (Option Nat) := Array.replicate n none
+    for b in [0:n] do
+      let body := (c.f.blocks.getD b Cfg.emptyBlock).body
+      for i in [0:body.size] do
+        let ins := body.getD i (.cmt "")
+        if linkAt.isNone && isLinkStore ins then linkAt := some (b, i)
+        if (unlinkAt.getD b none).isNone && isUnlinkStore ins then
+          unlinkAt := unlinkAt.set! b (some i)
+    match linkAt with
+    | none => return vs
+    | some _ => pure ()
+    let mut unlinkMask : Nat := 0
+    for b in [0:n] do
+      if (unlinkAt.getD b none).isSome then unlinkMask := unlinkMask ||| ((1 : Nat) <<< b)
+    let pdom := c.cfg.pdom
+    let reach := reachableFrom c.cfg
+    for b in [0:n] do
+      let blk := c.f.blocks.getD b Cfg.emptyBlock
+      if reach.getD b false then
+        let dead := deadAt c b
+        let tc := tcallAt c b
+        let loc (i : Nat) : Loc := { func := fname, block := blk.label, idx := i }
+        -- every path from `b` to an exit passes a block that runs the unlink
+        -- (bit `b` is always set in `pdom b`, so a block that DOES unlink is
+        -- covered by the same test)
+        let guarded := ((pdom.getD b 0) &&& unlinkMask) != 0
+        -- …but for a TCALL that bit is `b` ITSELF, and a block holding a tcall
+        -- exits there (its successors are empty), so `pdom b` is `{b}` and
+        -- `guarded` degenerates to "the block unlinks SOMEWHERE" — which makes
+        -- the ORDER test below dead.  The tcall arm therefore masks the block's
+        -- own bit out and lets `before` decide; the jump arm keeps `guarded`
+        -- (an unlink anywhere before a `ret` is in time).
+        let ownBit := (pdom.getD b 0) &&& ((1 : Nat) <<< b)
+        let guardedOther := (((pdom.getD b 0) - ownBit) &&& unlinkMask) != 0
+        match tc with
+        | some t =>
+          -- inside `b` itself the ORDER matters: an unlink after the tcall is
+          -- too late
+          let before := match unlinkAt.getD b none with
+            | some u => u < t
+            | none => false
+          let live : Bool := match dead with
+            | some d => t < d
+            | none => true
+          if live && !before && !guardedOther then
+            vs := { inv := "R6", loc := loc t,
+                    msg := "a tcall leaves the defun without the frame unlink" } :: vs
+        | none => pure ()
+        -- the block's own jump: `ret`/`hlt` leave at the end of the body
+        let ends : Bool := match blk.jump with
+          | .ret _ => true
+          | .hlt => true
+          | _ => false
+        if ends && dead.isNone && !guarded then
+          let what := match blk.jump with
+            | .hlt => "hlt"
+            | _ => "ret"
+          vs := { inv := "R6", loc := loc blk.body.size,
+                  msg := s!"a {what} leaves the defun without the frame unlink" } :: vs
     return vs
 
 end Midcval

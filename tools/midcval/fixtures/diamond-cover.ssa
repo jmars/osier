@@ -1,0 +1,58 @@
+# diamond-cover.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1b's POSITIVE — the coverage fixture unit 1's delta review asked for
+# (`handoff-midcval-validator-core-review-delta`, should-fix [1/5]).
+#
+# WHY IT EXISTS.  After the liveEntry fix, R1b had NO positive coverage anywhere:
+# all the unit-1 fixtures printed `R1b 0` and the seed's 921 R1b rows went to 0
+# (those rows WERE the defect).  So the fixer's deliberate divergence — R1b reads
+# the MINIMUM of the predecessors' `live` (`Checks.lean`'s `liveCover`), R2 the
+# MAXIMUM (`liveHere`) — was unpinned: a regression to MAX, or an off-by-one in
+# the shift, passed every other fixture and the seed.
+#
+# THE SHAPE.  Two predecessors reach @join with DIFFERENT `live` counts (2 on
+# @wide, 1 on @narrow).  @join stores a genuine Value (a `q_*` call result:
+# heap-derived, scan-SAFE, so R2 must stay silent) into slot 1 and calls with no
+# bump of its own.  Slot 1 is covered on the @wide path only, so the bump does
+# NOT cover it on EVERY path — exactly R1b's claim — and the row exists only if
+# the check reads the MINIMUM (live = 1).  Reading the maximum (live = 2) hides
+# it.
+# Expected: R1b fires ONCE, `val slot %s1 is live across the call but live = 1`,
+# and no R2 row (a Value is scan-safe; slot 0 holds the constant 0).
+type :val = align 8 { l }
+
+function l $q_demo_diamondCover(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	%v =l call $q_demo_cons(l %f, l %f, l %f, w 1)
+	%c =w ceqw %f, 0
+	jnz %c, @wide, @narrow
+@wide
+	storel 2, %lp
+	jmp @join
+@narrow
+	storel 1, %lp
+	jmp @join
+@join
+	storel %v, %s1
+	%z =l call $q_demo_alloc(l %f)
+	%r =l loadl %s1
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %r
+}

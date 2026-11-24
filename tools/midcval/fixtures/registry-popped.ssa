@@ -1,0 +1,24 @@
+# registry-popped.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R3's NEGATIVE for the registry model (unit 2, plan §3 S3): the tripwire for a
+# POP that is not modelled.  Hand-written so the row stays RED independently of
+# any emitter change.
+#
+# THE BUG.  Identical to registry-reg-stale.ssa, except `Rt.rootPop`
+# (runtime.mid:8862-8873) runs BEFORE the collecting call.  The registry entry
+# is gone, the cell is unreachable from the collector, and `%v` — a Value read
+# through it — is held across a call that can collect: exactly the frame-free
+# hole R3 names.  A model that never kills a push roots forever and this file
+# would pass vacuously, which is why it exists.
+# Expected: R3 fires, naming %v.
+function l $q_demo_regPopped(l %a0) {
+@start
+	%cell =l call $malloc(w 8)
+	%dummy =l call $q_Rt_x2evecStoreYoung(l %cell, l 0, l 0)
+	%p =l call $q_Rt_x2erootPushValue(l %cell)
+	%q =l call $q_Rt_x2erootPop()
+	%v =l loadl %cell
+	%c =l call $q_Rt_x2econs(l %v, l 0, l 0, w 1)
+	%r =l call $q_Rt_x2econs(l %v, l 0, l 0, w 1)
+	ret %r
+}

@@ -1,0 +1,46 @@
+# noleave.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R6's NEGATIVE (unit 2, plan §3 S5): one path out of the defun skips the frame
+# UNLINK.  Hand-written so the row stays RED independently of any emitter
+# change.
+#
+# THE BUG.  The prologue runs the LINK (`storel %lp, %fg`, Lower.elm:15631-15644:
+# globals word 1 becomes this frame's header), and the `jnz` sends one arm
+# straight to `@early`, which returns WITHOUT the UNLINK (`storel %fp, %fg`,
+# the inverse `frameExitInsts` spells, Lower.elm:15800-15816).  Globals word 1
+# is then left pointing at a stack block the next `ret` invalidates, and the
+# collector's chain walk (runtime.mid:7306-7329) scans a dead frame — the
+# symptom is a poison die or a silently wrong value under churn, NOT a crash at
+# the exit (Lower.elm:15745-15750).
+# Expected: R6 fires once, on `@early`, and NOT on `@leave` (which unlinks).
+function l $q_demo_noLeave(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	storel %a0, %s0
+	jnz %a0, @leave, @early
+@leave
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%r =l loadl %s0
+	ret %r
+@early
+	%r2 =l loadl %s0
+	ret %r2
+}

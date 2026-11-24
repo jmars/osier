@@ -2,23 +2,40 @@
 midcval — Cfg: the per-defun context and the instruction-level facts every
 check reads.
 
-SCOPE.  Block successors, the slot-temp table, and the uses/defs of one
-instruction (temps and slot contents).  This is the shared vocabulary of
-`Liveness`, `Origin`, `Checks` and `Safepoints`; no invariant lives here.
+SCOPE.  Block successors, post-dominators, the slot-temp table, and the
+DEFINITION SITES the analyses are keyed by.  This is the shared vocabulary of
+`Liveness`, `Origin`, `Checks`, `Registry` and `Safepoints`; no invariant lives
+here.
 
-STATUS.  Successors are `Il.elm`'s five jumps (Il.elm:166-171): `jmp` one
-successor, `jnz` two, `ret`/`hlt` none, `Fallthrough` the next block in
-emission order.  DOMINANCE IS NOT COMPUTED: R6 (enter/leave balance) is not one
-of this unit's steps (the brief's S3/S4 name R1/R2/R5/R3/R7), and no other
-check needs a dominator set — a dominance computation with no consumer would be
-dead code.  It is R6's input when R6 lands.
+SUCCESSORS are `Il.elm`'s five jumps (Il.elm:166-171): `jmp` one successor,
+`jnz` two, `ret`/`hlt` none, `Fallthrough` the next block in emission order.
+POST-DOMINATORS (`Cfg.pdom`) are R6's input: `n` post-dominates `b` iff every
+path from `b` to an exit passes `n`, computed as the standard greatest
+fixpoint.
+
+DEFINITION SITES (unit 2, plan §3 S1 D2).  The `.ssa` is NOT SSA: a temp name
+is DEFINED in both arms of a diamond (MEASURED by the unit-1 worker), so
+name-keyed may-liveness marks a temp live on paths that never defined it.  So
+every definition becomes its own value id — a SITE — and a USE expands to the
+set of sites that may reach it:
+
+  * `Vars.label` names a site `t5#2` (the third definition of `%t5`); the
+    checks print that, so a message says WHICH definition it means.
+  * `Vars.rdIn` is the block-entry REACHING-DEFINITIONS map
+    (`name ↦ Nat bitmask of sites`), a forward must-analysis with gen/kill per
+    instruction and UNION at joins — the textbook rule, and the one R1a's
+    precision rests on.
+  * `Vars.usesAt` / `Vars.killAt` / `Vars.jumpUses` are that map EXPANDED onto
+    the instruction stream: the sites an instruction's uses may read, and the
+    sites a definition kills (every site of the name it defines — see
+    `Liveness`'s note on why the kill is the whole name and not just one site).
 
 SLOT TEMPS.  `%s<k> =l add %f, 8*k` and the struct-field chain
 `%s<k>_<j> =l add %s<k>, 8*j` both name a SLOT ADDRESS; `slotTempsOf` reads the
 pair out of the DEFINING instruction rather than out of the name, so a temp
 that merely looks like a slot (`%s9` defined some other way) is not treated as
-one.  `Abi.slotIndexOf` (the name form) is used only by R5's
-"referenced but never defined" arm.
+one.  `Abi.slotIndexOf` (the name form) is used only by R5's "referenced but
+never defined" arm.
 -/
 
 import Std
@@ -27,15 +44,39 @@ import Midcval.Ssa
 namespace Midcval
 
 /-- One violated invariant, with the locator the plan's S5 requires: the defun,
-the block, the instruction index, and a message naming the temp/slot/constant. -/
+the block, the instruction index, and a message naming the temp/slot/constant.
+
+`sub` is the fine-grained id (`R1a`/`R1b`) the counts break out.  The RENDERED
+tag is `inv` (`R1`), which is the shape `tools/midcval/run-corpus.sh` parses
+(`R<k> <count>` summary lines and `R<k> ...` violation lines, README "The
+validator's report contract"). -/
 structure Violation where
   inv : String
   loc : Loc
   msg : String
+  sub : String := ""
   deriving Repr, Inhabited
 
 def Violation.render (v : Violation) : String :=
   s!"{v.inv} {v.loc.render}: {v.msg}"
+
+/-! ## The frame's two stores (R6's markers)
+
+The LINK is `storel %lp, %fg` and the UNLINK is `storel %fp, %fg`
+(Lower.elm:15631-15644 and 15800-15816: `frameLink` / `frameExitInsts`); both
+write `globals word 1`, the chain head, through `%fg =l add $rt_glob, 8`.  They
+live here rather than in `Abi` because they are patterns over the instruction
+type, and `Abi` is imported by `Ssa`. -/
+
+/-- The frame's LINK store: globals word 1 = this frame's header. -/
+def isLinkStore : Inst → Bool
+  | .store "storel" (.tmp "lp") (.tmp "fg") => true
+  | _ => false
+
+/-- The frame's UNLINK store: globals word 1 = hdr->next. -/
+def isUnlinkStore : Inst → Bool
+  | .store "storel" (.tmp "fp") (.tmp "fg") => true
+  | _ => false
 
 /-- The CFG of one defun.  Blocks are indexed by their position in the text. -/
 structure Cfg where
@@ -105,6 +146,62 @@ def Cfg.build (f : Func) : Except String Cfg := do
           out := out.set! j ((out.getD j #[]).push i)
     return out
   return { labels, index, succs, preds }
+
+/-- Post-dominators, as a block-index bitmask per block: bit `n` of `pdom[b]`
+is set iff EVERY path from `b` to an exit passes `n`.  Exit blocks (no
+successors) are post-dominated by themselves only.
+
+A WORKLIST, not a round-robin fixpoint: this runs on every defun that keeps a
+frame, and a round-robin pass over a 1037-block defun (the seed's
+`Rt.execGo`) took ~4 s, because a block whose successors are all still at the
+initial universe never changes and so never seeds its predecessors.  Here the
+initial values are the universe and the worklist is seeded with every block in
+REVERSE order, so the acyclic part settles in ONE pass and only a change
+re-queues a predecessor. -/
+def Cfg.pdom (c : Cfg) : Array Nat :=
+  Id.run do
+    let n := c.succs.size
+    let full := (1 : Nat) <<< n - 1
+    let mut p : Array Nat := Array.replicate n 0
+    let mut stack : Array Nat := #[]
+    let mut queued : Array Bool := Array.replicate n false
+    for i in [0:n] do
+      let b := n - 1 - i
+      if (c.succs.getD b #[]).isEmpty then p := p.set! b ((1 : Nat) <<< b)
+      else p := p.set! b full
+      stack := stack.push b
+      queued := queued.set! b true
+    while stack.size > 0 do
+      let b := stack.back!
+      stack := stack.pop
+      queued := queued.set! b false
+      let s := c.succs.getD b #[]
+      if !s.isEmpty then
+        let mut inter := full
+        for x in s do inter := inter &&& p.getD x full
+        let new := ((1 : Nat) <<< b) ||| inter
+        if new != p.getD b 0 then
+          p := p.set! b new
+          for q in (c.preds.getD b #[]) do
+            if q < n && !(queued.getD q false) then
+              queued := queued.set! q true
+              stack := stack.push q
+    return p
+
+/-- The LOWEST set bit's index, if any.
+
+`n &&& (n - 1)` clears the lowest set bit, so `n ^^^ (n &&& (n - 1))` is that
+bit alone and its `log2` is its index — O(1) on a bignum, because `Nat.log2`
+reads the size.
+
+MEASURED, and this one line was the whole performance problem: the obvious
+implementation (walk `i` upward from 0 testing `n.testBit i`) is O(INDEX), and
+the masks here are over definition SITES, so a single-site mask in a 3000-site
+defun put the lowest bit at 2971 — ~3000 `testBit` calls per operand, 12 us per
+`factOfArg`, and a seed run of over ten minutes. -/
+def firstBit (n : Nat) : Option Nat :=
+  if n == 0 then none
+  else some (Nat.log2 (n ^^^ (n &&& (n - 1))))
 
 /-- The slot address a temp names, if its DEFINING instruction is a slot chain. -/
 def slotTempsOf (f : Func) : Std.HashMap String (Nat × Nat) :=
@@ -198,38 +295,301 @@ def defsSlots (slots : Std.HashMap String (Nat × Nat)) (i : Inst) : List Nat :=
   | .blit _ dst n => slotSpan slots dst (n.toNat / 8)
   | _ => []
 
-/-- A dense numbering of a defun's temps, so a live set can be a Nat BITMASK
-instead of a persistent hash set.  This is a performance decision with a
-correctness payoff: `Std.HashSet.insert` on a set with more than one owner
-copies the whole table, which made the analyses O(instructions x live-set) —
-30 s on a 2 MB artifact.  A Nat bitmask is a value: union is `|||`, erase is
-`a - (a &&& mask)`, and membership is one `&&&`. -/
+/-! ## The definition sites (plan §3 S1 D2)
+
+A live set is a Nat BITMASK over SITES.  This is both the precision device and
+the performance decision the unit-1 worker measured: `Std.HashSet.insert` on a
+set with more than one owner copies the whole table (30 s on a 2 MB artifact);
+a Nat is a value, union is `|||`, erase is `a - (a &&& mask)`, membership is
+one `&&&`.
+-/
+
+/-- The defun's site table plus the reaching-definitions fixpoint.  See the
+file header for the meaning of each field.
+
+THE FIXPOINT IS PRUNED AND ID-KEYED, and both are needed for the seed to run in
+budget (MEASURED: the naive form — a `HashMap String Nat` per block, full name
+domain, round-robin — cost 366 ms on the probe's `Rt.execGo` alone, whose
+extrapolation over 2.38M seed instructions is minutes).  Three devices:
+
+  * only names with MORE THAN ONE definition site are in the domain (`single`
+    holds the others): a name defined once cannot be reached by anything but
+    that one site, so it needs no entry at all;
+  * the domain is interned to a dense `Nat` id (`nameId`), so a map key is a
+    word, not a string;
+  * each block carries only the names RELEVANT to it (`rel`, a backward
+    "upward-exposed uses" fixpoint over name-id masks), so a block that uses
+    one name carries one entry instead of the whole domain.
+
+`rdIn` is not stored: a block's entry map is the union of its predecessors'
+`rdOut`, filtered by `rel[b]`, reconstructed on demand by `Vars.inAt` — a few
+entries, computed once per consumer. -/
 structure Vars where
-  id : Std.HashMap String Nat
+  /-- Number of definition sites. -/
+  n : Nat
+  /-- Site → `t5#2`, the name a message prints. -/
+  label : Array String
+  /-- Site → the temp name it defines. -/
+  nameOf : Array String
+  /-- Site → its own bit. -/
   mask : Array Nat
-  name : Array String
+  /-- Name → the union of its sites' bits. -/
+  nameMask : Std.HashMap String Nat
+  /-- Block → instruction → the site that instruction defines. -/
+  defAt : Array (Array (Option Nat))
+  /-- Block → instruction → the sites its USES may read. -/
+  usesAt : Array (Array Nat)
+  /-- Block → instruction → the sites its DEFS kill (every site of the name). -/
+  killAt : Array (Array Nat)
+  /-- Block → the sites its jump's uses may read. -/
+  jumpUses : Array Nat
+  /-- A name with EXACTLY ONE definition site → that site.  Such a name needs no
+  reaching-definitions entry at all (the only site that may reach a use is its
+  own), so the fixpoint's maps carry the MULTI-site names only. -/
+  single : Std.HashMap String Nat
+  /-- A MULTI-site name → its dense id. -/
+  nameId : Std.HashMap String Nat
+  /-- Param name → the mask of its ENTRY sites (defined at entry, not by an
+  instruction). -/
+  paramMask : Std.HashMap String Nat
+  /-- Block → the mask of name IDS defined anywhere in it. -/
+  defMask : Array Nat
+  /-- Block → the mask of name IDS relevant at its entry. -/
+  rel : Array Nat
+  /-- Did the RELEVANCE fixpoint converge inside its fuel bound?  Its
+  truncation is SILENT and in the UNSOUND direction (a dropped name removes a
+  use's site mask → liveness under-approximates → R1a/R1b/R3 can miss rows), so
+  a false flag makes `Main` refuse with exit 2 like the other three analyses. -/
+  relConverged : Bool
+  /-- Block → the last site per relevant name id defined in it. -/
+  genAt : Array (List (Nat × Nat))
+  /-- Block → the reaching-definitions map at its EXIT (id → site mask). -/
+  rdOut : Array (Std.HashMap Nat Nat)
   deriving Inhabited
 
-def Vars.ofFunc (f : Func) : Vars :=
+/-- The KILL mask of instruction `i` in block `b`. -/
+def Vars.killAtOf (vs : Vars) (b i : Nat) : Nat := (vs.killAt.getD b #[]).getD i 0
+
+/-- The USE mask of instruction `i` in block `b`. -/
+def Vars.usesAtOf (vs : Vars) (b i : Nat) : Nat := (vs.usesAt.getD b #[]).getD i 0
+
+/-- The entry map of a block: the union of its predecessors' exits, filtered by
+the block's relevance mask. -/
+def rdInOf (rel : Nat) (rdOut : Array (Std.HashMap Nat Nat))
+    (preds : Array Nat) : Std.HashMap Nat Nat :=
   Id.run do
-    let mut id : Std.HashMap String Nat := {}
+    let mut m : Std.HashMap Nat Nat := {}
+    for p in preds do
+      for (k, v) in (rdOut.getD p {}) do
+        if rel.testBit k then m := m.insert k (m.getD k 0 ||| v)
+    return m
+
+/-- Structural equality of two id-keyed masks.  `==` on a `Std.HashMap` is not
+trusted here: the reaching-definitions fixpoint's convergence test is the one
+place a false "changed" costs the whole fuel bound, and a false "equal" would
+silently truncate the analysis. -/
+def mapEqNat (a b : Std.HashMap Nat Nat) : Bool :=
+  a.size == b.size && a.toList.all (fun kv => b.getD kv.1 0 == kv.2)
+
+/-- The sites a use of `t` may read: its one site if it has exactly one, else
+the fixpoint's entry for its id (0 = unknown). -/
+def Vars.sitesOf (vs : Vars) (cur : Std.HashMap Nat Nat) (t : String) : Nat :=
+  match vs.single.get? t with
+  | some s => (1 : Nat) <<< s
+  | none =>
+    match vs.nameId.get? t with
+    | some id => cur.getD id 0
+    | none => 0
+
+/-- The reaching-definitions map at block `b`'s ENTRY: the union of its
+predecessors' exits, filtered by `rel[b]`.  Recomputed on demand instead of
+stored — a few entries, and only for the blocks a consumer walks. -/
+def Vars.inAt (vs : Vars) (cfg : Cfg) (b : Nat) : Std.HashMap Nat Nat :=
+  rdInOf (vs.rel.getD b 0) vs.rdOut (cfg.preds.getD b #[])
+
+def Vars.ofFunc (f : Func) (cfg : Cfg) : Vars :=
+  Id.run do
+    let nb := f.blocks.size
+    -- (1) number the sites: the params first (defined at entry), then every
+    -- instruction that writes a temp, in text order.  Every array here is a
+    -- `let mut` local so `push` is an in-place update: building the table
+    -- through a pure accumulator copies the whole array per site (MEASURED on
+    -- the probe: 0.5 s -> 13 s, the same trap as `HashSet.insert`).
+    let mut label : Array String := #[]
+    let mut nameOf : Array String := #[]
     let mut mask : Array Nat := #[]
-    let mut name : Array String := #[]
-    let mut ts : Array String := #[]
-    for blk in f.blocks do
-      for i in blk.body do
-        for t in usesTemps i do ts := ts.push t
-        for t in defsTemps i do ts := ts.push t
-      for t in usesOfJump blk.jump do ts := ts.push t
-    for p in f.params do ts := ts.push p.2
-    if f.hasEnv then ts := ts.push "env"
-    for t in frameTemps do ts := ts.push t
-    for t in ts do
-      if !id.contains t then
-        id := id.insert t mask.size
-        mask := mask.push (1 <<< mask.size)
-        name := name.push t
-    { id, mask, name }
+    let mut nameMask : Std.HashMap String Nat := {}
+    let mut ord : Std.HashMap String Nat := {}
+    let mut paramMask : Std.HashMap String Nat := {}
+    for p in f.params do
+      let t := p.2
+      let k := ord.getD t 0
+      let s := label.size
+      let bit := (1 : Nat) <<< s
+      label := label.push s!"{t}#{k}"
+      nameOf := nameOf.push t
+      mask := mask.push bit
+      nameMask := nameMask.insert t (nameMask.getD t 0 ||| bit)
+      ord := ord.insert t (k + 1)
+      paramMask := paramMask.insert t (paramMask.getD t 0 ||| bit)
+    let mut defAt : Array (Array (Option Nat)) := #[]
+    for b in [0:nb] do
+      let blk := f.blocks.getD b Cfg.emptyBlock
+      let mut row : Array (Option Nat) := #[]
+      for i in [0:blk.body.size] do
+        match defsTemps (blk.body.getD i (.cmt "")) with
+        | [d] =>
+          let k := ord.getD d 0
+          let s := label.size
+          let bit := (1 : Nat) <<< s
+          label := label.push s!"{d}#{k}"
+          nameOf := nameOf.push d
+          mask := mask.push bit
+          nameMask := nameMask.insert d (nameMask.getD d 0 ||| bit)
+          ord := ord.insert d (k + 1)
+          row := row.push (some s)
+        | _ => row := row.push none
+      defAt := defAt.push row
+    let ns := label.size
+    -- (2) the DOMAIN: a name defined once needs no entry (its one site is what
+    -- every use reads); the rest get a dense id, in name order so the numbering
+    -- is deterministic across runs.
+    let mut single : Std.HashMap String Nat := {}
+    let mut multi : List String := []
+    for (nm, m) in nameMask.toList do
+      let l := Nat.log2 m
+      if m == ((1 : Nat) <<< l) then single := single.insert nm l
+      else multi := nm :: multi
+    let multis := multi.mergeSort (fun a b => a < b)
+    let mut nameId : Std.HashMap String Nat := {}
+    for nm in multis do
+      let id := nameId.size
+      nameId := nameId.insert nm id
+    -- (3) per-block facts: the ids the block defines, the ids it needs at its
+    -- entry (a use before any definition of that name inside the block), and
+    -- the last site per defined id.
+    let mut defMask : Array Nat := #[]
+    let mut needMask : Array Nat := #[]
+    let mut genAt : Array (List (Nat × Nat)) := #[]
+    for b in [0:nb] do
+      let blk := f.blocks.getD b Cfg.emptyBlock
+      let mut dm : Nat := 0
+      let mut nm : Nat := 0
+      let mut defined : Std.HashMap String Nat := {}
+      let mut gen : Std.HashMap Nat Nat := {}
+      for i in [0:blk.body.size] do
+        let ins := blk.body.getD i (.cmt "")
+        for t in usesTemps ins do
+          match nameId.get? t with
+          | some id => if !defined.contains t then nm := nm ||| ((1 : Nat) <<< id)
+          | none => pure ()
+        for d in defsTemps ins do
+          match nameId.get? d with
+          | some id =>
+            dm := dm ||| ((1 : Nat) <<< id)
+            defined := defined.insert d id
+            match defAt.getD b #[] |>.getD i none with
+            | some s => gen := gen.insert id ((1 : Nat) <<< s)
+            | none => pure ()
+          | none => pure ()
+      defMask := defMask.push dm
+      needMask := needMask.push nm
+      genAt := genAt.push gen.toList
+    -- (4) the RELEVANCE fixpoint (backward): a block needs a name if it uses it
+    -- before defining it, or if a successor needs it and the block does not
+    -- define it.  This is what keeps a block's map to the few names that can
+    -- actually reach a use through it.
+    let mut rel : Array Nat := Array.replicate nb 0
+    let mut fuel := 4 * nb + 16
+    let mut changed := true
+    while changed && fuel > 0 do
+      changed := false
+      fuel := fuel - 1
+      for bi in [0:nb] do
+        let b := nb - 1 - bi
+        let dm := defMask.getD b 0
+        let mut r := needMask.getD b 0
+        for s in (cfg.succs.getD b #[]) do
+          -- the successor's relevance, minus the names this block DEFINES
+          -- (those are provided by the block's own gen, not by its entry)
+          let rs := rel.getD s 0
+          r := r ||| (rs - (rs &&& dm))
+        if r != rel.getD b 0 then
+          rel := rel.set! b r
+          changed := true
+    -- `changed` is false here only when a whole backward pass added nothing:
+    -- that is the convergence signal `relConverged` carries to `Main`.
+    let relConverged := !changed
+    -- (5) the reaching-definitions fixpoint, on a worklist: a block recomputes
+    -- only when a predecessor's exit map grew.
+    let mut rdOut : Array (Std.HashMap Nat Nat) := Array.replicate nb {}
+    let mut stack : Array Nat := #[]
+    let mut queued : Array Bool := Array.replicate nb false
+    for i in [0:nb] do
+      let b := nb - 1 - i
+      stack := stack.push b
+      queued := queued.set! b true
+    while stack.size > 0 do
+      let b := stack.back!
+      stack := stack.pop
+      queued := queued.set! b false
+      let inb := rdInOf (rel.getD b 0) rdOut (cfg.preds.getD b #[])
+      let mut o := inb
+      let dm := defMask.getD b 0
+      let mut dmi := dm
+      while dmi != 0 do
+        let id := (firstBit dmi).getD 0
+        dmi := dmi - (dmi &&& ((1 : Nat) <<< id))
+        o := o.erase id
+      for (id, s) in genAt.getD b [] do o := o.insert id s
+      if !(mapEqNat o (rdOut.getD b {})) then
+        rdOut := rdOut.set! b o
+        for q in (cfg.preds.getD b #[]) do
+          if q < nb && !(queued.getD q false) then
+            queued := queued.set! q true
+            stack := stack.push q
+    -- (6) expand the converged maps onto the instruction stream: the sites a
+    -- use may read, and the sites a definition kills.
+    let mut usesAt : Array (Array Nat) := #[]
+    let mut killAt : Array (Array Nat) := #[]
+    let mut jumpUses : Array Nat := #[]
+    for b in [0:nb] do
+      let blk := f.blocks.getD b Cfg.emptyBlock
+      let mut cur := rdInOf (rel.getD b 0) rdOut (cfg.preds.getD b #[])
+      let mut ua : Array Nat := #[]
+      let mut ka : Array Nat := #[]
+      for i in [0:blk.body.size] do
+        let ins := blk.body.getD i (.cmt "")
+        let mut um := 0
+        for t in usesTemps ins do
+          um := um ||| (match single.get? t with
+            | some s => (1 : Nat) <<< s
+            | none => match nameId.get? t with
+              | some id => cur.getD id 0
+              | none => 0)
+        let mut km := 0
+        for d in defsTemps ins do km := km ||| nameMask.getD d 0
+        ua := ua.push um
+        ka := ka.push km
+        match defAt.getD b #[] |>.getD i none with
+        | some s =>
+          let nm := nameOf.getD s "?"
+          match nameId.get? nm with
+          | some id => cur := cur.insert id ((1 : Nat) <<< s)
+          | none => pure ()
+        | none => pure ()
+      let mut jm := 0
+      for t in usesOfJump blk.jump do
+        jm := jm ||| (match single.get? t with
+          | some s => (1 : Nat) <<< s
+          | none => match nameId.get? t with
+            | some id => cur.getD id 0
+            | none => 0)
+      usesAt := usesAt.push ua
+      killAt := killAt.push ka
+      jumpUses := jumpUses.push jm
+    return { n := ns, label, nameOf, mask, nameMask, defAt, usesAt, killAt, jumpUses,
+             single, nameId, paramMask, defMask, rel, relConverged, genAt, rdOut }
 
 /-- Everything a check needs about one defun. -/
 structure Ctx where
@@ -243,6 +603,6 @@ structure Ctx where
 def Ctx.ofFunc (f : Func) : Except String Ctx := do
   let frame ← classify f
   let cfg ← Cfg.build f
-  pure { f := f, frame := frame, slots := slotTempsOf f, cfg := cfg, vars := Vars.ofFunc f }
+  pure { f := f, frame := frame, slots := slotTempsOf f, cfg := cfg, vars := Vars.ofFunc f cfg }
 
 end Midcval

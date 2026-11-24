@@ -1,0 +1,72 @@
+# join-interior.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2's JOIN NEGATIVE (the delta review's B1', `handoff-midcval-validator-u2-review-delta`).
+# This is the review's /tmp/w111-join.ssa, kept as a fixture so the row stays
+# RED independently of any emitter change.
+#
+# THE BUG.  `ptr` was an IS-property joined with `||`: a slot that holds a
+# genuine Value on one path and an INTERIOR tag-1 address on the other joined to
+# "IS the pointer" and was therefore scan-SAFE on BOTH paths.  That is exactly
+# the class R2 exists for (runtime.mid:6991-6993 follows `%c - 1` into the
+# object's body; :8822-8824 says the header read there is garbage), so the join
+# laundered the one violation R2 must not miss.  MEASURED on the u2 tree: R2 0,
+# exit 1 (R1 2 incidental, R6 fixture noise); the same interior store in ONE
+# block (interior.ssa) fired R2 1.
+#
+# THE FIX THIS PINS.  `Fact.tagNotPtr` — the tags a word may carry WHEN IT IS
+# NOT THE POINTER — joined with `|||` (a MAY set), and `isScanSafe` asks the
+# tag-1 question of that mask.  A bare `&&` on `ptr` would NOT do: it fires on
+# every zeroed-then-Value slot, which is what join-zero.ssa pins.
+#
+# THE SHAPES BELOW, both at once:
+#   * the SLOT join — %s0 is written from a Value in @genuine and from an
+#     interior address in @interior;
+#   * the TEMP join (the plan's D2: this .ssa is NOT SSA) — %t0 is DEFINED as a
+#     call result in @genuine and as `add %t2, 8` in @interior, so the temp's
+#     own reaching-site join launders it even without a slot.
+# %s1 holds a genuine Value on both paths: it must stay SILENT (a report on
+# slot 1 would be the false refusal the two-mask repair is supposed to avoid).
+# Expected: R2 fires ONCE, on slot 0, tag-1 (HEAP pointer) wording, live = 2.
+type :val = align 8 { l }
+
+function l $q_demo_joinInterior(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	%c =w ceqw %f, 0
+	jnz %c, @genuine, @interior
+@genuine
+	%t0 =l call $q_demo_cons(l %f, l %f, l %f, w 1)
+	storel %t0, %s0
+	%t1 =l call $q_demo_cons(l %f, l %f, l %f, w 1)
+	storel %t1, %s1
+	jmp @join
+@interior
+	%t2 =l call $q_demo_cons(l %f, l %f, l %f, w 1)
+	%t0 =l add %t2, 8
+	storel %t0, %s0
+	%t1 =l call $q_demo_cons(l %f, l %f, l %f, w 1)
+	storel %t1, %s1
+	# (fallthrough)
+@join
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l %f)
+	%r =l loadl %s1
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %r
+}
