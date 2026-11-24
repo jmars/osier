@@ -1,0 +1,86 @@
+# tag1.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2's HEAP NEGATIVE and R2's POSITIVE, in one file (unit 2, plan §3 S2).
+# Hand-written so the rows stay RED independently of any emitter change.
+#
+# THE BUG (`$q_demo_tag1`).  A word whose low three bits are 001 is FOLLOWED as
+# a heap pointer by `Rt.gcScavValue` (runtime.mid:6994-7003): the collector
+# relocates whatever `<word> - 1` points at.  `%z =l sub %a0, %a0` is the
+# emit's ZERO IDIOM (tag 000, skipped), and `%x =l or %z, 1` then sets the tag
+# to 001 — storing that into a scanned slot makes the next scan chase address
+# `0`.  Expected: R2 fires once, on slot 0, with the tag-1 (HEAP) wording.
+#
+# THE POSITIVE (`$q_demo_zero`).  The same zero idiom WITHOUT the `or`, extended
+# and stored into a scanned slot, is the C1 class's false positive: the scan
+# skips tag 000, so it is NOT a row.  The two defuns together are the check:
+# a run that reports the second is a regression, and one that reports neither is
+# vacuous.
+type :val = align 8 { l }
+
+function l $q_demo_tag1(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%z =l sub %a0, %a0
+	%x =l or %z, 1
+	storel %x, %s0
+	storel 1, %lp
+	%c =l call $q_demo_alloc(l %a0)
+	storel %c, %s1
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%r =l loadl %s1
+	ret %r
+}
+
+function l $q_demo_zero(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%z =w xor %a0, %a0
+	%e =l extsw %z
+	storel %e, %s0
+	storel 1, %lp
+	%c =l call $q_demo_alloc(l %a0)
+	storel %c, %s1
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%r =l loadl %s1
+	ret %r
+}

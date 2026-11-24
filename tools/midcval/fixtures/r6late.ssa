@@ -1,0 +1,46 @@
+# r6late.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R6's INTRA-BLOCK ORDER NEGATIVE (the review's F3/S1,
+# `handoff-midcval-validator-u2-review`).  Hand-written so the row stays RED
+# independently of any emitter change.
+#
+# THE BUG.  The prologue runs the LINK (`storel %lp, %fg`) and the block below
+# ends with a `tcall`, which leaves the defun.  The UNLINK (`storel %fp, %fg`)
+# is spliced AFTER the `tcall`, where nothing runs: globals word 1 is left
+# pointing at this frame's block, which the `ret` of the callee invalidates, and
+# the collector's chain walk (runtime.mid:7306-7329) then scans a dead frame.
+#
+# WHY THIS FILE EXISTS.  R6's post-dominance test intersected `pdom b` with the
+# unlink-block mask, and `pdom b` ALWAYS carries bit `b` (Cfg.lean:158) — so in a
+# block holding both a tcall and an unlink the "guarded" answer was true whatever
+# their order, and the intra-block `before := u < t` test was DEAD CODE.  The
+# review MEASURED it on its own reproduction (/tmp/rv/r6late.ssa): R6 0, PASS.
+# `noleave.ssa` does not cover this arm (its missing unlink is on a different
+# block), which is why the branch could rot unnoticed.
+# Expected: R6 fires ONCE, on the `tcall` in @body, and nowhere else.
+function l $q_demo_r6Late(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	storel %a0, %s0
+	tcall l $q_demo_cons(l %a0, l %a0, l %a0, w 1)
+	# qbe: native frame unlink — spliced AFTER the tcall, so it never runs
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	hlt
+}

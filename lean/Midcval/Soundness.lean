@@ -11,19 +11,35 @@ import it.  Three claims, in the plan's S7 order:
       may-live transfer's closure property.  The theorem says every set closed
       under the transfer contains `UsedOnPath` — so the LEAST closed set, which
       is what `Liveness.compute` iterates to, is a superset of it.
-  (b) ORIGIN OVER-APPROXIMATES "may hold a tagged pointer".  `val` is the TOP
-      of the may-lattice and joining preserves "may be a pointer", so a
-      fixpoint of a monotone step can never classify a possible pointer as a
-      word.  The step's monotonicity in its operands is proved for the
-      arithmetic/bitwise arm, which is the only arm that inspects its operands.
+
+  (b) THE FACTS OVER-APPROXIMATE, AND R2's PREDICATE IS SOUND.
+      What the checks read is `Origin.Fact` — three MAY bits:
+      `heap` ("may be, or be derived from, a tagged pointer", R1a/R3's
+      predicate), `tag` (the set of possible low-three-bit tags) and `ptr`
+      ("IS the tagged pointer", R2's second half).  The PROVED half is
+      `isScanSafe_spec`: `isScanSafe` true implies tag 7 impossible AND (the
+      word IS the pointer OR tag 1 impossible), i.e. the predicate never
+      accepts a word the collector would misread (runtime.mid:6988-7003).
+      The transfer's MONOTONICITY in its operands is stated and NOT proved
+      (`FactTransferMonotone`, [STATEMENT, NOT PROVED]); the tag half's
+      EXACTNESS on concrete tags is machine-checked, not proved (the `#guard`
+      at the end of `Origin.lean`).
+      The four-point `Origin` lattice (`val`/`imm`/`word`/`rawptr`,
+      `binOriginC`) is NO LONGER what R1a/R2/R3 test — unit 2 replaced it with
+      the tag-set lattice and unit 3's review with `Fact.ptr`; it survives as
+      the vocabulary `Abi.externOrigin` speaks, and its theorems below are kept
+      and MARKED as vocabulary-only.  (Unit 1's (b) cited `Origin.binOrigin`,
+      which does not exist in the tree; that citation is gone.)
+
   (c) R1 ∧ R2 ∧ R5 → the frame-local window statement.  NOT PROVED HERE: it is
       stated as a proposition and marked [STATEMENT, NOT PROVED].  It is the
       unit's named remainder (the plan allows it: "if (c) is beyond the unit's
       budget, deliver (a)+(b) complete and record (c) as the named remainder").
       There is NO `sorry` anywhere in this file.
 
-STATUS.  (a) and (b) are closed.  `#print axioms` on each lists only
-`propext`/`Quot.sound`/`Classical.choice`-class axioms — never `sorryAx`.
+STATUS.  (a), and (b)'s `isScanSafe` half, are closed.  `#print axioms` on each
+lists only `propext`/`Quot.sound`/`Classical.choice`-class axioms — never
+`sorryAx`.  (b)'s monotonicity, (b')'s monotonicity and (c) are statements.
 
 WHAT IS NOT PROVED, and must not be read into the above.  That
 `Liveness.compute` computes the LEAST closed set (it is a fuel-bounded worklist,
@@ -32,7 +48,7 @@ proved), and that `Origins.compute` computes the least fixpoint.  The theorems
 bound any set closed under the transfer; the executable's link to that set is
 tested (the `converged` refusal), not proved.  Nothing here says the collector
 is correct, that the emit came from a given source, or that a program is
-GC-safe — only that the validator's analyses cannot under-approximate the two
+GC-safe — only that the validator's analyses cannot under-approximate the
 properties they are defined over.
 -/
 
@@ -77,7 +93,15 @@ theorem usedOnPath_subset_postfix {F : Nat → Nat → Prop}
 
 end Liveness
 
-/-! ## (b) Origin -/
+/-! ## (b) The `Origin` lattice — VOCABULARY-ONLY since unit 2
+
+Nothing below is what a check tests any more.  `Origin` survives because
+`Abi.externOrigin` classifies a call result with it (`val` → `Fact.val`,
+anything else → `Fact.addr`, `Origin.lean`), so `isVal` is still load-bearing;
+the four-point order and the arithmetic arm's monotonicity are kept because
+they are true of the lattice the vocabulary names, not because R1a/R2/R3 rest
+on them.  The fact-level statement is the next section.
+-/
 
 /-- The may-lattice's order: `a ≤ b` iff `b` is at least as conservative. -/
 def Origin.le (a b : Origin) : Prop := max a b = b
@@ -105,10 +129,14 @@ theorem isVal_join {a b : Origin} (h : a.isVal = true) : (max a b).isVal = true 
 theorem isVal_of_le {a b : Origin} (h : a ≤ b) (hv : a.isVal = true) : b.isVal = true := by
   cases a <;> cases b <;> simp_all [LE.le, Origin.le, Origin.isVal, Max.max, Origin.join]
 
-/-- The arithmetic/bitwise arm, as a function of the OPERAND CLASSES.  The
-implementation (`Origin.binOrigin`) is this function composed with the operand
-lookup, plus the `x op x` zero idiom, which is `xor`/`sub` ONLY: `x and x` and
-`x or x` are `x`, not 0, so they must not be read as a constant. -/
+/-- [VOCABULARY ONLY — see the section header] The arithmetic/bitwise arm, as a
+function of the OPERAND CLASSES.  This is the arm unit 1's `Origin` analysis
+used; unit 2 replaced that analysis with `Origin.factOfDef`'s tag-set lattice,
+so no check reads this function any more.  (Unit 1's docstring claimed the
+implementation was `Origin.binOrigin` composed with the operand lookup —
+MEASURED: no such definition exists in the tree.)  The `x op x` zero idiom is
+`xor`/`sub` ONLY: `x and x` and `x or x` are `x`, not 0, so they must not be
+read as a constant (that is the arm `Origin.factOfDef` uses too). -/
 def binOriginC (sameOperand : Bool) (op : String) (a b : Origin) : Origin :=
   if sameOperand && (op == "xor" || op == "sub") then .imm
   else if op == "sar" || op == "shr" then .word
@@ -124,11 +152,12 @@ theorem max_mono {a1 b1 a2 b2 : Origin} (ha : a1 ≤ a2) (hb : b1 ≤ b2) :
   revert ha hb
   cases a1 <;> cases b1 <;> cases a2 <;> cases b2 <;> decide
 
-/-- (b) The arithmetic arm is MONOTONE in its operand classes: if a program
-change makes an operand's class more conservative, the result's class does not
-become less conservative.  So the fixpoint cannot drift below a value that may
-be a pointer.  The only value-dependent branch is the `add`/`sub`/`shl` join;
-every other branch is a constant, so the two sides land in the same branch. -/
+/-- [VOCABULARY ONLY] The arithmetic arm is MONOTONE in its operand classes:
+if an operand's class is more conservative, the result's class does not become
+less conservative.  The only value-dependent branch is the `add`/`sub`/`shl`
+join; every other branch is a constant, so the two sides land in the same
+branch.  This says nothing about the fixpoint the checks run — that one is
+`Fact`'s, and its monotonicity is the statement below. -/
 theorem binOriginC_mono (same : Bool) (op : String) {a1 b1 a2 b2 : Origin}
     (ha : a1 ≤ a2) (hb : b1 ≤ b2) :
     binOriginC same op a1 b1 ≤ binOriginC same op a2 b2 := by
@@ -149,6 +178,103 @@ theorem binOriginC_mono (same : Bool) (op : String) {a1 b1 a2 b2 : Origin}
           by_cases h4 : op == "add" || op == "sub" || op == "shl"
           · rw [if_pos h4, if_pos h4]; exact max_mono ha hb
           · rw [if_neg h4, if_neg h4]; rfl
+
+/-! ## (b') The TAG-SET lattice — [STATEMENT, NOT PROVED]
+
+Unit 2 replaced R2's word/val guess with `Origin.tagSetOp`, a reference model of
+the collector's word-arm scan rule (runtime.mid:6988-7003).  Two claims matter
+and only one of them is checked:
+
+  * EXACTNESS on concrete tags is MACHINE-CHECKED, not proved: the exhaustive
+    `#eval` at the end of `Origin.lean` walks all 5 ops x 64 tag pairs and
+    asserts `tagSetOp op {a} {b} = {(a op b) & 7}` (320 cases, and it fails the
+    build through `#guard`).
+  * MONOTONICITY — a wider tag set never yields a narrower result — is stated
+    below and NOT proved.  The implementation is a union over the pairs of set
+    bits, so it is monotone by construction; the proof is an induction over that
+    fold, and this unit's theorem budget went to the analyses' correctness.  It
+    is recorded rather than assumed silently, which is the rule unit 1 set.
+-/
+
+/-- Set inclusion of two 8-bit tag masks. -/
+def tagSubset (a b : Nat) : Prop := ∀ i, i < 8 → a.testBit i = true → b.testBit i = true
+
+/-- [STATEMENT, NOT PROVED] — `tagSetOp` is monotone in both operands. -/
+def TagSetOpMonotone : Prop :=
+  ∀ (op : String) (a a' b b' : Nat), tagSubset a a' → tagSubset b b' →
+    tagSubset (tagSetOp op a b) (tagSetOp op a' b')
+
+/-! ## (b'') The FACTS and R2's predicate
+
+`Fact` (`Origin.Fact`) is what the checks actually read: `heap`, `tag`, `ptr`.
+Two claims, one proved:
+
+  * `isScanSafe_spec` — PROVED, and the one R2 rests on: `isScanSafe` true
+    implies tag 7 is impossible AND (the word IS the tagged pointer OR tag 1 is
+    impossible).  Tag 1 is the tag the scan FOLLOWS and tag 7 the poison it DIES
+    on (runtime.mid:6988-7003), so a `true` answer is exactly "the scan reads
+    this word correctly" — and, with the `ptr` bit, an interior address is NOT
+    accepted (the review's B1: before the bit, `heap ||` accepted it).
+  * `FactTransferMonotone` — STATED, NOT PROVED: every transfer is a `||` of the
+    operands' bits plus constants, so a wider operand fact never yields a
+    narrower result.  `fact_join_mono` is the step-level half, proved; the
+    induction over `factOfDef`'s arms is the remainder, recorded rather than
+    assumed silently.
+-/
+
+/-- `a ≤ b`: `b` is at least as conservative as `a` in every field. -/
+def Fact.le (a b : Fact) : Prop :=
+  (a.heap = true → b.heap = true) ∧ tagSubset a.tag b.tag ∧ (a.ptr = true → b.ptr = true)
+
+/-- The join is monotone in both arguments: a wider pair joins to a wider
+result.  This is the step-level half of `FactTransferMonotone`. -/
+theorem fact_join_mono {a1 b1 a2 b2 : Fact} (ha : Fact.le a1 a2) (hb : Fact.le b1 b2) :
+    Fact.le (Fact.join a1 b1) (Fact.join a2 b2) := by
+  obtain ⟨h1, h2, h3⟩ := ha
+  obtain ⟨k1, k2, k3⟩ := hb
+  refine ⟨?_, ?_, ?_⟩
+  · intro h
+    simp only [Fact.join, Bool.or_eq_true] at h ⊢
+    exact h.elim (fun x => Or.inl (h1 x)) (fun x => Or.inr (k1 x))
+  · intro i hi h
+    simp only [Fact.join, Nat.testBit_or, Bool.or_eq_true] at h ⊢
+    exact h.elim (fun x => Or.inl (h2 i hi x)) (fun x => Or.inr (k2 i hi x))
+  · intro h
+    simp only [Fact.join, Bool.or_eq_true] at h ⊢
+    exact h.elim (fun x => Or.inl (h3 x)) (fun x => Or.inr (k3 x))
+
+/-- [STATEMENT, NOT PROVED] — the transfer is monotone in the operand facts: a
+wider `site` table yields a wider fact for the same instruction, so the
+fixpoint cannot classify a possible pointer as a non-pointer.  (This is the
+`Fact` analogue of unit 1's `binOriginC_mono`, which is now vocabulary-only.) -/
+def FactTransferMonotone : Prop :=
+  ∀ (c : Ctx) (rd : Std.HashMap Nat Nat) (slots : Std.HashMap Nat Fact)
+    (i : Inst) (s1 s2 : Array Fact),
+    (∀ j, j < s1.size → Fact.le (s1.getD j Fact.bot) (s2.getD j Fact.bot)) →
+    ∀ f1 f2, factOfDef c rd s1 slots i = some f1 → factOfDef c rd s2 slots i = some f2 →
+      Fact.le f1 f2
+
+/-- A mask's `i`-th bit is clear when the mask ANDed with `2^i` is 0. -/
+theorem testBit_of_land_eq_zero {m i : Nat} (h : (m &&& ((1 : Nat) <<< i)) = 0) :
+    m.testBit i = false := by
+  have h2 : (m &&& ((1 : Nat) <<< i)).testBit i = (0 : Nat).testBit i := by rw [h]
+  rw [Nat.testBit_and, Nat.one_shiftLeft, Nat.testBit_two_pow, Nat.zero_testBit] at h2
+  simpa using h2
+
+/-- (b) THE PREDICATE R2 RESTS ON: `isScanSafe` accepts a word only if the
+collector's scan reads it correctly — tag 7 (the poison) is impossible, and
+either the word IS the tagged pointer (so tag 1 is the relocation the program
+needs) or tag 1 is impossible too. -/
+theorem isScanSafe_spec (ptr : Bool) (tags : Nat) (h : isScanSafe ptr tags = true) :
+    tags.testBit 7 = false ∧ (ptr = true ∨ tags.testBit 1 = false) := by
+  simp only [isScanSafe, Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨h7, h1⟩ := h
+  refine ⟨testBit_of_land_eq_zero h7, ?_⟩
+  cases ptr with
+  | true => exact Or.inl rfl
+  | false =>
+    simp only [Bool.false_or, beq_iff_eq] at h1
+    exact Or.inr (testBit_of_land_eq_zero h1)
 
 /-! ## (c) The frame-local window statement — [STATEMENT, NOT PROVED] -/
 

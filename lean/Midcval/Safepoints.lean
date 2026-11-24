@@ -20,10 +20,20 @@ header, no link, never scanned (Lower.elm:486-506).  It is sound exactly when
 nothing that must survive a collection lives in it.  The validator checks that
 directly, from the text:
 
-  (a) no `val`-origin temp and no `val`-origin slot content is live AFTER a
+  (a) no HEAP-DERIVED temp and no heap-derived slot content is live AFTER a
       call that may collect and RETURNS (`Rt.die`/`halt` do not return, so
       their callers' roots are not needed — that is why the emitter may skip a
-      bump before `call $q_Rt_x2edie`, MEASURED in gcInit's `@pbad_9`);
+      bump before `call $q_Rt_x2edie`, MEASURED in gcInit's `@pbad_9`).  The
+      ROOT REGISTRY (`Registry.lean`) exempts the CELL — the range a live entry
+      covers — and its address temps, which is the frame-free arm's substitute
+      for a `live` word.  It does NOT exempt a REGISTER copy of the cell's
+      content: the kind-1 entry rewrites the cell IN PLACE
+      (runtime.mid:7077-7080 → :6991-6993 `wstore(c, 0, <scavenged>+1)`), so
+      `%v = loadl %cell` taken before a collection is the pre-scavenge address,
+      exactly the staleness R1a exists for.  R3's temp half is R1a's frame-free
+      twin, and exempting the copy made it vacuous for the one pattern the
+      registry model was built to clear (the review's F2, MEASURED on
+      `fixtures/registry-reg-stale.ssa`);
   (b) no call receives a FRAME-DERIVED ADDRESS (a slot temp or `%f`).  The
       emitter's own classification RELIES on this: `escapesOf` counts a call
       that passes a frame address as escaping the frame (Lower.elm:205-215),
@@ -38,6 +48,7 @@ import Std
 import Midcval.Cfg
 import Midcval.Liveness
 import Midcval.Origin
+import Midcval.Registry
 
 namespace Midcval
 
@@ -134,9 +145,10 @@ def passesFrameAddr (c : Ctx) (i : Inst) : Bool :=
     | .tmp s => s == "f" || c.slots.contains s
     | _ => false)
 
-/-- The bitmasks the checks test with: `val`-origin temps, `val`-origin slot
-contents, and slots whose class is NOT scan-safe (R2's target).  Building them
-once per defun is what makes a call site O(1) instead of O(live set). -/
+/-- The bitmasks the checks test with, over DEFINITION SITES for temps and over
+slot indices for slots: heap-derived temps, heap-derived slot contents, and
+slots whose content the scan may MISREAD (R2's target).  Building them once per
+defun is what makes a call site O(1) instead of O(live set). -/
 structure Masks where
   valTemps : Nat := 0
   valSlots : Nat := 0
@@ -146,23 +158,23 @@ structure Masks where
 def Masks.ofCtx (c : Ctx) (og : Origins) : Masks :=
   Id.run do
     let mut vt : Nat := 0
-    for (t, o) in og.temp.toArray do
-      if o.isVal then
-        match c.vars.id.get? t with
-        | some id => vt := vt ||| c.vars.mask.getD id 0
-        | none => pure ()
+    for s in [0:c.vars.n] do
+      if (og.site.getD s Fact.bot).heap then vt := vt ||| ((1 : Nat) <<< s)
     let mut vs : Nat := 0
     let mut us : Nat := 0
-    for (k, o) in og.slot.toArray do
+    for (k, f) in og.slot do
       let m := (1 : Nat) <<< k
-      if o.isVal then vs := vs ||| m
-      else if !o.isScanSafe then us := us ||| m
+      if f.heap then vs := vs ||| m
+      -- R2 is a SEPARATE question from R1b's: a slot that is heap-derived is
+      -- also scanned, and an interior address is exactly the heap-derived slot
+      -- that must not be followed.  So both masks are built for every slot.
+      if !(isScanSafe f.ptr f.tag) then us := us ||| m
     return { valTemps := vt, valSlots := vs, unsafeSlots := us }
 
 /-- R3 + R7 over one defun.  `ws` collects R7's perf findings (framed defuns
 that cannot collect); the returned violations are R3's. -/
 def checkR3R7 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
-    (og : Origins) (m : Masks) : List Violation × List String :=
+    (og : Origins) (m : Masks) (p : Pushed) : List Violation × List String :=
   let fname := c.f.name
   Id.run do
     let mut vs : List Violation := []
@@ -173,6 +185,7 @@ def checkR3R7 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
       for b in [0:c.f.blocks.size] do
         let blk := c.f.blocks.getD b Cfg.emptyBlock
         let after := Live.walk c lv b
+        let rooted := p.walkRooted c b
         for i in [0:blk.body.size] do
           let ins := blk.body.getD i (.cmt "")
           let tgt : Option Arg := match ins with
@@ -192,18 +205,21 @@ def checkR3R7 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
             if callIsSafepoint calls mc t && !noret then
               let liveTemps := (after.getD (i + 1) {}).temps
               -- the call's own dst is created by it: not stale
-              let dstMask := match ins with
-                | .call (some d) _ _ _ =>
-                  match c.vars.id.get? d with
-                  | some id => c.vars.mask.getD id 0
-                  | none => 0
-                | _ => 0
-              let bad := (liveTemps &&& m.valTemps) - ((liveTemps &&& m.valTemps) &&& dstMask)
+              let dstMask := match c.vars.defAt.getD b #[] |>.getD i none with
+                | some s => (1 : Nat) <<< s
+                | none => 0
+              -- the ROOT REGISTRY's own address temps (the pushed base and the
+              -- range's interior addresses) are rooted: exempt, by NAME (the
+              -- may-exemption is deliberately coarse — see Registry.lean).  A
+              -- REGISTER copy LOADED through the range is not in this set.
+              let mut rootedMask : Nat := 0
+              for nm in rooted.getD i [] do
+                rootedMask := rootedMask ||| c.vars.nameMask.getD nm 0
+              let bad := (liveTemps &&& m.valTemps) - ((liveTemps &&& m.valTemps) &&& (dstMask ||| rootedMask))
               match firstBit bad with
-              | some id =>
-                let nm := c.vars.name.getD id "?"
+              | some sid =>
                 vs := { inv := "R3", loc,
-                        msg := s!"unscanned defun keeps val temp %{nm} live across a collecting call" } :: vs
+                        msg := s!"unscanned defun keeps val temp %{c.vars.label.getD sid "?"} live across a collecting call" } :: vs
               | none => pure ()
     else if c.frame.kind == .native then
       if !mc.contains fname then

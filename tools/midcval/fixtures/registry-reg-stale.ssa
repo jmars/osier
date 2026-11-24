@@ -1,0 +1,35 @@
+# registry-reg-stale.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R3's REGISTRY NEGATIVE (unit 2's review, F2/B2; this file was
+# `registry-rooted.ssa`, whose header pinned the opposite and WRONG verdict).
+# Hand-written so the row stays RED independently of any emitter change.
+#
+# THE BUG.  A frame-free defun (no `%f`, no header, nothing scanned — PLeaf/
+# PAlloc, Lower.elm:486-506) allocates a one-word cell and hands the CELL's
+# address to `Rt.rootPushValue` (runtime.mid:8835-8840: `rootPush(1, slot, 0)`
+# — a by-value root).  It then reads the Value back through the cell
+# (`%v = loadl %cell`) and holds that REGISTER across two collecting calls.
+#
+# WHY THAT IS STALE.  A kind-1 entry roots the CELL and the collector rewrites
+# the cell IN PLACE: runtime.mid:7077-7080 (`kind==1 -> gcScavValue(slot)`) →
+# runtime.mid:6991-6993 (`wstore(c, 0, <scavenged>+1)`).  `%v` is a copy of the
+# word the cell held BEFORE the scavenge, so after the collection it names the
+# object's OLD address — precisely the staleness R1a exists for in framed
+# defuns (Checks.lean:12-16: "the collector updates the SLOT, not the register").
+# The registry entry is the frame-free arm's substitute for a `live` word, and a
+# `live` word exempts SLOTS (R1b), never registers (R1a stays).  Exempting `%v`
+# made R3 vacuous for the one pattern the registry model was built to clear.
+# Expected: R3 fires, naming %v, on the first collecting call.
+function l $q_demo_regRegStale(l %a0) {
+@start
+	%cell =l call $malloc(w 8)
+	%dummy =l call $q_Rt_x2evecStoreYoung(l %cell, l 0, l 0)
+	%p =l call $q_Rt_x2erootPushValue(l %cell)
+	%v =l loadl %cell
+	%c =l call $q_Rt_x2econs(l %v, l 0, l 0, w 1)
+	%r =l call $q_Rt_x2econs(l %v, l 0, l 0, w 1)
+	%q =l call $q_Rt_x2erootPop()
+	# `ret 0`, as the original file had it: `rootPop` is itself a safepoint
+	# (an extern call), so returning %r would add a SECOND, separate R3 row.
+	ret 0
+}

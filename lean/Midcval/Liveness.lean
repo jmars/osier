@@ -1,20 +1,36 @@
 /-
-midcval — Liveness: may-liveness over temps AND slot contents.
+midcval — Liveness: may-liveness over DEFINITION SITES (unit 2) and slot
+contents.
 
-SCOPE.  The backward UNION may-live fixpoint the plan's S2 asks for:
-`live := (live \ defs) ∪ uses` per instruction, the block transfer from
+SCOPE.  The backward UNION may-live fixpoint the plan's S2/S1 asks for:
+`live := (live \ kills) ∪ uses` per instruction, the block transfer from
 `liveOut`, and ranges extended across blocks so a value live-in/live-out of a
 block is live on every path through it.  An EMISSION-ORDER interval model is
 UNSOUND (the FM-2 attempt-1 defect: a range that wraps across a back edge was
 read as empty — handoff-fm2-coalesce-result obs 4), which is why this file has
 a block fixpoint and not an interval table.
 
-REPRESENTATION.  A live set is a Nat BITMASK: temps are densely numbered by
-`Cfg.Vars`, slot k is bit k.  Union is `|||`, erase is `a - (a &&& mask)`,
-membership is one `&&&`.  A persistent `Std.HashSet` was the obvious choice and
-was MEASURED at 30 s on a 2 MB artifact, because `insert` on a set with more
-than one owner copies the whole table — every insert then costs O(live set).
-A Nat is a value, so a live set costs O(words) and no copy.
+WHY SITES AND NOT NAMES.  The `.ssa` is not SSA — `%t5` is defined in both arms
+of a diamond — so a name-keyed live set marks a temp live on paths that never
+defined it (unit 1 MEASURED this as one of R1a's three causes of imprecision).
+`Cfg.Vars` numbers each DEFINITION as its own site and expands each use to the
+sites that may reach it; this file's live set is a bitmask over those sites.
+
+THE KILL IS THE WHOLE NAME.  At `d = op ...` the instruction kills every site
+of `d`'s name, not just `d`'s own site.  The soundness argument is one line: if
+a later use reads site `s' ≠ site(d)` of the same name, some path from `s'` to
+that use avoids `d`, and backward propagation along THAT path is what keeps
+`s'` live; killing `s'` at `d` only stops the propagation along the paths that
+DO pass `d`, where the use reads `d`'s site and not `s'`.  A kill that is too
+eager is the failure mode that matters (`plan §5 (ii)`): it drops a live use and
+a negative stops firing.
+
+REPRESENTATION.  A live set is a Nat BITMASK: sites are densely numbered by
+`Cfg.Vars`, slot `k` of the SLOT half is bit `k`.  Union is `|||`, erase is
+`a - (a &&& mask)`, membership is one `&&&`.  A persistent `Std.HashSet` was the
+obvious choice and was MEASURED at 30 s on a 2 MB artifact, because `insert` on
+a set with more than one owner copies the whole table — every insert then costs
+O(live set).  A Nat is a value, so a live set costs O(words) and no copy.
 
 STATUS.  May-liveness only GROWS, so the fixpoint's convergence is an exact
 comparison of the bitmasks and the loop carries a fuel bound; a defun still
@@ -32,7 +48,8 @@ import Midcval.Cfg
 
 namespace Midcval
 
-/-- The may-live sets at one program point: temps and slot contents. -/
+/-- The may-live sets at one program point: temps (over SITES) and slot
+contents (over slot indices). -/
 structure Pt where
   temps : Nat := 0
   slots : Nat := 0
@@ -43,14 +60,6 @@ def Pt.union (a b : Pt) : Pt := { temps := a.temps ||| b.temps, slots := a.slots
 
 def Pt.isEq (a b : Pt) : Bool := a.temps == b.temps && a.slots == b.slots
 
-/-- The lowest set bit's index, if any.  Fuel-bounded rather than dividing the
-mask, so the recursion is structural and the result is total. -/
-def firstBitAux (n i : Nat) : Nat → Option Nat
-  | 0 => none
-  | fuel + 1 => if n.testBit i then some i else firstBitAux n (i + 1) fuel
-
-def firstBit (n : Nat) : Option Nat := firstBitAux n 0 (Nat.log2 n + 2)
-
 /-- Per-block live-in/live-out, plus whether the fixpoint converged. -/
 structure Live where
   liveIn : Array Pt
@@ -58,35 +67,25 @@ structure Live where
   converged : Bool
   deriving Inhabited
 
-/-- The transfer: `uses ∪ (liveOut \ defs)` over a block's body and its jump. -/
+/-- The transfer: `uses ∪ (liveOut \ kills)` over a block's body and its jump.
+
+The JUMP is the block's LAST thing, so its uses are the innermost layer: they
+join liveOut BEFORE the body is folded, or a body definition would fail to kill
+them.  The body is folded from its LAST instruction to its first, because
+live-before(i) = (live-after(i) \ defs(i)) ∪ uses(i). -/
 def Live.transfer (c : Ctx) (b : Nat) (out : Pt) : Pt :=
   Id.run do
     let blk := c.f.blocks.getD b Cfg.emptyBlock
     let vs := c.vars
-    -- The JUMP is the block's LAST thing, so its uses are the innermost layer:
-    -- they join liveOut BEFORE the body is folded, or a body definition would
-    -- fail to kill them.
-    let mut p := out
-    for u in usesOfJump blk.jump do
-      match vs.id.get? u with
-      | some id => p := { p with temps := p.temps ||| vs.mask.getD id 0 }
-      | none => pure ()
-    -- BACKWARD: live-before(i) = (live-after(i) \ defs(i)) ∪ uses(i), so the
-    -- body is folded from its LAST instruction to its first.
+    let mut p : Pt := { out with temps := out.temps ||| vs.jumpUses.getD b 0 }
     for j in [0:blk.body.size] do
-      let i := blk.body.getD (blk.body.size - 1 - j) (.cmt "")
-      for d in defsTemps i do
-        match vs.id.get? d with
-        | some id => p := { p with temps := p.temps - (p.temps &&& vs.mask.getD id 0) }
-        | none => pure ()
-      for d in defsSlots c.slots i do
+      let i := blk.body.size - 1 - j
+      p := { p with temps := p.temps - (p.temps &&& vs.killAtOf b i) }
+      p := { p with temps := p.temps ||| vs.usesAtOf b i }
+      for d in defsSlots c.slots (blk.body.getD i (.cmt "")) do
         let m := (1 : Nat) <<< d
         p := { p with slots := p.slots - (p.slots &&& m) }
-      for u in usesTemps i do
-        match vs.id.get? u with
-        | some id => p := { p with temps := p.temps ||| vs.mask.getD id 0 }
-        | none => pure ()
-      for u in usesSlots c.slots i do
+      for u in usesSlots c.slots (blk.body.getD i (.cmt "")) do
         p := { p with slots := p.slots ||| ((1 : Nat) <<< u) }
     return p
 
@@ -134,27 +133,18 @@ def Live.walk (c : Ctx) (lv : Live) (b : Nat) : Array Pt :=
     let m := blk.body.size
     let mut out : Array Pt := #[]
     for _ in [0:m+1] do out := out.push {}
-    let mut cur := lv.liveOut.getD b {}
-    for u in usesOfJump blk.jump do
-      match vs.id.get? u with
-      | some id => cur := { cur with temps := cur.temps ||| vs.mask.getD id 0 }
-      | none => pure ()
+    let mut cur : Pt := { lv.liveOut.getD b {} with
+      temps := (lv.liveOut.getD b {}).temps ||| vs.jumpUses.getD b 0 }
     out := out.set! m cur
     let mut i := m
     while i > 0 do
       i := i - 1
       let ins := blk.body.getD i (.cmt "")
-      for d in defsTemps ins do
-        match vs.id.get? d with
-        | some id => cur := { cur with temps := cur.temps - (cur.temps &&& vs.mask.getD id 0) }
-        | none => pure ()
+      cur := { cur with temps := cur.temps - (cur.temps &&& vs.killAtOf b i) }
+      cur := { cur with temps := cur.temps ||| vs.usesAtOf b i }
       for d in defsSlots c.slots ins do
-        let m := (1 : Nat) <<< d
-        cur := { cur with slots := cur.slots - (cur.slots &&& m) }
-      for u in usesTemps ins do
-        match vs.id.get? u with
-        | some id => cur := { cur with temps := cur.temps ||| vs.mask.getD id 0 }
-        | none => pure ()
+        let mm := (1 : Nat) <<< d
+        cur := { cur with slots := cur.slots - (cur.slots &&& mm) }
       for u in usesSlots c.slots ins do
         cur := { cur with slots := cur.slots ||| ((1 : Nat) <<< u) }
       out := out.set! i cur

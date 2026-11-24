@@ -88,18 +88,37 @@ def Origin.isVal : Origin → Bool
   | .val => true
   | _ => false
 
-/-- May a scanned slot hold this without the scan misreading it?  R2's contract
-(docs/mid-c.md §3 contract 1 + Lower.elm:15580-15585) is "a VAL or the constant
-0"; the validator generalises "the constant 0" to "a constant from the text",
-because the emitter stores non-zero immediates into slots (MEASURED:
-`storel 48, %s1`, `storel 2, %s0` in the user-mid group) and a fixnum is exactly
-what the scan skips.  A COMPUTED word is not safe: its tag bits are unknown, so
-the scan may read a payload out of a word that is neither a fixnum nor an
-object (TODOS C1's class). -/
-def Origin.isScanSafe : Origin → Bool
-  | .val => true
-  | .imm => true
-  | _ => false
+/-- The tag bits the collector MISREADS, as a mask over `0..7`: bit 1 (a word
+FOLLOWED as a heap pointer) and bit 7 (the POISON a forwarded young body
+carries).  MEASURED, runtime.mid:6988-7003 (`Rt.gcScavValue`, the word arm):
+`tag = v & 7`; 1 → follow; 7 → `Rt.gcVD` dies; every other tag → an immediate,
+skipped. -/
+def unsafeTagBits : Nat := ((1 : Nat) <<< 1) ||| ((1 : Nat) <<< 7)
+
+/-- May a scanned slot hold this word without the collector misreading it?
+
+R2's contract (docs/mid-c.md §3 contract 1 + Lower.elm:15580-15585) is "a VAL or
+the constant 0".  The two halves are separate facts and both are safe:
+
+  * a GENUINE pointer (`ptr`: the word IS the tagged pointer, `Origin.Fact.ptr`)
+    is safe — tag 1 is the tag the scan FOLLOWS, and following it is the
+    relocation the program needs;
+  * a word whose possible tags are neither 1 nor 7 is safe — the scan SKIPS it.
+
+So the unsafe case is exactly a word that may carry tag 1 without BEING the
+tagged pointer, or that may carry the poison tag 7.  The `ptr` half is what
+separates the two: `heap` (Origin's other bit) means "may be OR BE DERIVED
+from a tagged pointer", and an interior address — `%c = add %v, 8` off a Value,
+MEASURED as R2-silent before this predicate — is heap-derived, tag 1, and NOT a
+pointer: `gcScavPtr(v-1)` reads a garbage header there (runtime.mid:8822-8824's
+own words).  The mask alone is also NOT the predicate: taken alone it flags
+every stored Value, whose own word has tag 1 (that is the tag the emit's
+`or %t5, 1` builds). -/
+def isScanSafe (ptr : Bool) (tags : Nat) : Bool :=
+  -- the POISON is a misread whatever the value is (a genuine Value never
+  -- carries it), so tag 7 is checked first and unconditionally
+  (tags &&& ((1 : Nat) <<< 7)) == 0
+    && (ptr || ((tags &&& ((1 : Nat) <<< 1)) == 0))
 
 /-! ## 2. The frame constants (each cites its source) -/
 
