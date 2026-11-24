@@ -147,26 +147,45 @@ and says why in the commit.
   13 ms, mono_int 68 ms live on i64 frame arithmetic). "Tagged vec for everything" is the change
   most likely to be regretted.
 - Boundary that holds: `string` / `lambda` / `error` / `stream` keep their shapes.
-- **Float specialization: the IR half is DONE, the monotype half is DENIED — and the fix is Gap E
-  (recorded 2026-10-12).** `S4f` already unboxes Float **locals** whose Float-ness is proven *from the
-  IR*: `LFloat` literals, and `+ - * f/` / `< <= > >= ==` on two proven-Float operands, closed under
-  the representation (`Lower.elm:2861-2905`). What is denied is trusting a Float-**parameter** type.
-  The Int half is sound because an Int-typed value is always `tagNumber` (every integer token
-  materializes `storew tagNumber; storel n`, and Int/Float do not unify). For Float, THAT SAME literal
-  materialization breaks it: an integer token the checker types Float is still emitted as `tagNumber`.
-  MEASURED on `f : Float -> Float; f x = x + 1.0; main = f 3` — the call site is `storew 0; storel 3`,
-  the VM promotes (f64 arm when either operand is `.float`) and answers 4.0, while a raw `loadd` of the
-  parameter reinterprets the i64 bits: **hand-patched, 4.0 (elmvm) vs 1.0 (native), both exit 0.**
-  `f 3` is well-typed Elm, so this is reachable from source. Hence `floatParamsOf` does not exist, gated
-  by `NoRep.floatParam` + `run norep-floatparam-i` (called with an INT argument). **THE GENERAL RULE
-  THIS INSTANTIATES: an admitted shape must yield a value the VM tags unconditionally — a fact about the
-  VM's VALUES, never a guess about the checker's types.** Unblocking the parameter half = emitting the
-  literal type-directed at a Float-typed site = knowing the type of an ARGUMENT EXPRESSION = **Gap E**.
+- **Float specialization: the IR half is DONE, Gap E's LITERAL half is LANDED, the monotype
+  (parameter) half is still DENIED — its fix is Gap E's E3c (recorded 2026-10-12; updated after
+  `f31ee20`).** `S4f` already unboxes Float **locals** whose Float-ness is proven *from the IR*:
+  `LFloat` literals, and `+ - * f/` / `< <= > >= ==` on two proven-Float operands, closed under the
+  representation (`Lower.elm:2861-2905`). The Int half is sound because an Int-typed value is always
+  `tagNumber` (every integer token materializes `storew tagNumber; storel n`, and Int/Float do not
+  unify). For Float, THAT SAME literal materialization used to break it: an integer token the checker
+  types Float was still emitted as `tagNumber`. MEASURED (pre-`f31ee20`; reproducible with
+  `QBE_NOTYPECTLIT=1`) on `f : Float -> Float; f x = x + 1.0; main = f 3` — the call site was
+  `storew 0; storel 3`, the VM promotes (f64 arm when either operand is `.float`) and answers 4.0,
+  while a raw `loadd` of the parameter reinterprets the i64 bits: **hand-patched, 4.0 (elmvm) vs 1.0
+  (native), both exit 0.** `f 3` is well-typed Elm, so this was reachable from source. **THE GENERAL
+  RULE THIS INSTANTIATES: an admitted shape must yield a value the VM tags unconditionally — a fact
+  about the VM's VALUES, never a guess about the checker's types.** `f31ee20` closes the LITERAL half
+  BY CONSTRUCTION: a token whose checker-recorded type is exactly `Float` now constructs
+  `Lit (LFloat …)` at its own range (`Mid/FromAst.elm` `floatTypedAt`, denying Int, a flex `number`, a
+  conflicted range, an absent entry and a big literal), so the value is `storew tagFloat` + the double
+  BY EMIT and the rule holds because our materialization agrees with the checker — not because the VM
+  promotes. What is still denied is trusting a Float-**parameter** type: `floatParamsOf` does not
+  exist, gated by `NoRep.floatParam` + `run norep-floatparam-i` (called with an INT argument from
+  argv, so the literal flip cannot reach it), because a call site can pass an `App` result, a
+  polymorphic body, a read or a case bind, and the callee key can flow first-class — lifting it is
+  E3c's whole-program first-class-flow census, not a literal flip.
 - **GAP E IS NOW LOAD-BEARING FOR TWO THINGS** (2026-10-12): the general operand specialization
   (typespec Unit B deferred it — its Int half uses only the binder map the tree already carries) **and**
   the Float parameter half above. And the registry corpus says Gap E is the **common** case in real
   code (~50% of top-level operator sites take an application operand, against 5 in the whole suite) —
   so the "we don't need the join key" reading is retired twice over. See `handoff-osier-typespec-plan`.
+  **STATUS (2026-10-13): E1 the range-keyed join landed as `d5f8c4d`** (record-only — the unit's
+  `nodeTypes` reaches `compileUnitJoin`, corpus byte-identical); **E2 the literal flip landed as
+  `f31ee20`** (exactly 5 of 159 corpus artifacts moved, every one a Float-typed integer token, and
+  `QBE_NOTYPECTLIT=1` reproduces the pre-E2 bytes); **E3a (specialiser operand types), E3b (operand Int
+  specialization) and E3c (`floatParamsOf`) are PENDING.** E1's census on the registry slice (the 159
+  groups; 990 Integer/Hex literal sites): checker-Float **5 (0.5%)**, Int 527 (53.2%), FLEX — an
+  unconstrained `number` var — 458 (46.3%), absent 0; **53** conflicted ranges, every one inside a
+  `lift*` fixture and 0 in real code; of 2,083 application args, App 27 (1.3%), Var 662 (31.8%),
+  literal 624 (30.0%), Case/Let/If/PrimApp-shaped 770 (37.0%). So the flip is nearly inert on this
+  instrument (its payoff is user code, `f 3`), the FLEX share is the deny it must keep making, and the
+  37% "other" bucket is the size a future `Typed Type Exp` wrapper would have to buy, not E3a's.
 
 ### 2.2 The collector
 

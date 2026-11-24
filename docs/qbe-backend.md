@@ -404,24 +404,63 @@ always escapes — meaning the `Con`/`rt_con` half is correct but cannot be exer
 
    (a) **THE FLOAT-PARAMETER HALF IS DENIED, AND THIS IS MEASURED, NOT A
    SCOPING PLEA.**  S4's Int proof has two halves; mirroring the monotype half
-   for Float produces a SILENT WRONG ANSWER on this front end.  Every integer
-   TOKEN is materialized as `storew tagNumber; storel n` (Mid/FromAst.elm) —
-   including a token the checker types FLOAT, because `3` unifies with Float.
-   The VM is tag-directed and PROMOTES (`+ - *` take the f64 arm when EITHER
-   operand is `.float`), so `f : Float -> Float; f x = x + 1.0; main = f 3` is
-   4.0 in the VM.  MEASURED: that program's call site is
+   for Float produces a SILENT WRONG ANSWER on this front end.  The measurement
+   below is the state BEFORE `f31ee20` (Gap E's literal flip), and it is
+   REPRODUCIBLE on the current tree with `QBE_NOTYPECTLIT=1`, which restores the
+   old literal materialization byte-for-byte.  Every integer TOKEN used to be
+   materialized as `storew tagNumber; storel n` (Mid/FromAst.elm) — including a
+   token the checker types FLOAT, because `3` unifies with Float.  The VM is
+   tag-directed and PROMOTES (`+ - *` take the f64 arm when EITHER operand is
+   `.float`), so `f : Float -> Float; f x = x + 1.0; main = f 3` is 4.0 in the
+   VM.  MEASURED (pre-`f31ee20`): that program's call site was
    `storew 0; storel 3` (tagNumber = 0), and hand-patching into its .ssa the
    raw `loadd` of the parameter payload — exactly what the monotype half would
-   emit — gives native `1.0` against elmvm's `4.0`, BOTH exit 0.  A raw read
-   reinterprets the i64 payload bits.  So there is no `floatParamsOf`, and a
-   Float parameter keeps its slot.  `NoRep.floatParam` is that deny control
-   (byte-identical ON/OFF, 17 slots and 3 `rt_prim` sites in both arms), run
-   BEHAVIOURALLY with an INT argument (`norep-floatparam-i`, 8.5) beside a
-   float one, and `Flt.intAtFloat` (`addF 3 1.0` = 4.0) keeps the shape in the
-   differential.  A tag-safe parameter half would need an entry-time
-   normalization (tag test + an int->f64 conversion op) or S2's per-binder
-   types; neither is in this step, and the second would not reach a
-   POLYMORPHIC body anyway.
+   emit — gave native `1.0` against elmvm's `4.0`, BOTH exit 0.  A raw read
+   reinterprets the i64 payload bits.
+
+   WHAT `f31ee20` CHANGED, AND WHY THE GENERAL RULE NOW HOLDS BY CONSTRUCTION:
+   a token whose checker-RECORDED type is exactly `Float` — unconflicted, and
+   not a big literal — constructs `Lit (LFloat …)` at its own range
+   (`Mid/FromAst.elm`'s `floatTypedAt`, read by `literalExp` and `negatedLit`),
+   and `Lower`'s `LFloat` arm emits `storew tagFloat` + the double.  So the
+   §2.1 rule — "an admitted shape must yield a value the VM tags
+   unconditionally — a fact about the VM's VALUES, never a guess about the
+   checker's types" — is satisfied BY CONSTRUCTION: our own materialization now
+   agrees with the type the checker used to ACCEPT the program, instead of
+   leaning on the VM's dynamic promote.  Exactly 5 of the corpus's 159
+   artifacts moved, every one a Float-typed integer token.
+
+   WHAT IS STILL DENIED, AND WHY: the PARAMETER half.  `floatParamsOf` still
+   does not exist, and a Float parameter keeps its slot.  The literal flip
+   settles a call site's argument only when that argument IS a token; a site
+   can also pass an `App` result, a polymorphic body's value, a record/list read
+   or a case bind, and the callee key can flow FIRST-CLASS (`GRef` as value,
+   `rt_apply` head, partial application) — so trusting the parameter needs a
+   whole-program census that no call site escapes.  That is Gap E's E3c, not a
+   literal flip.  `NoRep.floatParam` is the deny control (byte-identical
+   ON/OFF, 17 slots and 3 `rt_prim` sites in both arms), run BEHAVIOURALLY with
+   an INT argument (`norep-floatparam-i`, 8.5 — an argv argument, so the
+   literal flip cannot reach it) beside a float one, and `Flt.intAtFloat`
+   (`addF 3 1.0` = 4.0) keeps the source shape in the differential.  A tag-safe
+   parameter half would need an entry-time normalization (tag test + an
+   int->f64 conversion op) or the whole-program argument proof above; neither
+   is in this step.
+
+   GAP E STATUS (2026-10-13).  E1 the range-keyed join landed as `d5f8c4d`
+   (record-only: the unit's `nodeTypes` reaches `compileUnitJoin`, corpus
+   byte-identical); E2 the literal flip landed as `f31ee20` (the 5-artifact
+   moved set above, and `QBE_NOTYPECTLIT=1` reproduces the pre-E2 bytes);
+   E3a (specialiser operand types), E3b (operand Int specialization) and E3c
+   (`floatParamsOf`) are PENDING.  E1's census on the registry slice (the 159
+   groups; 990 Integer/Hex literal sites): checker-Float **5 (0.5%)**, Int 527
+   (53.2%), FLEX — an unconstrained `number` var — 458 (46.3%), absent 0;
+   **53** conflicted ranges, every one inside a `lift*` fixture and 0 in real
+   code; of 2,083 application args, App 27 (1.3%), Var 662 (31.8%), literal 624
+   (30.0%), Case/Let/If/PrimApp-shaped 770 (37.0%).  Read that as sizing, not
+   as a promise: the flip is nearly inert on this instrument (its payoff is
+   USER code, `f 3`), the 46.3% FLEX share is the deny it must keep making, and
+   the 37% "other" bucket is what a future `Typed Type Exp` wrapper would have
+   to buy — not E3a's.
 
    (b) **What IS proven, and why it is a fact about the VM's values** (the
    posture `isIntKnown` has): `LFloat` lowers to `storew tagFloat` + the
