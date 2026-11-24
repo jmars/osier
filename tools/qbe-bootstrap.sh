@@ -271,7 +271,11 @@ t4=$(now)
 # binary defines the same number of rt_callN symbols"), which the class does
 # not touch; pinning the old spelling made this check die on the first seed
 # regenerated after the flip.
-expect_n="$(grep -cE '^export function :(ret|val) \$rt_call[0-9]+\(' "$SEED" || true)"
+# FM-1 (d9f73bb): the bridges' class moved again, `:val` -> `l` on the word arm
+# (a Value is one word there), so the class is now matched by `:?` + any class
+# token — pinning `(ret|val)` made this check die on the first post-FM-1 seed
+# (MEASURED: "the seed exports 0, the linked compiler defines 17").
+expect_n="$(grep -cE '^export function :?[a-z]+ \$rt_call[0-9]+\(' "$SEED" || true)"
 if command -v nm >/dev/null 2>&1; then
   have_n="$(nm "$BIN" 2>/dev/null | grep -cE ' T rt_call[0-9]+$' || true)"
   say "qbe-bootstrap: rt_callN table — the seed exports $expect_n, the linked compiler defines $have_n"
