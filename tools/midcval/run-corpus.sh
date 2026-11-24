@@ -14,8 +14,14 @@
 #             `BASELINE: N of 159 match`.  A mismatch is a HARNESS failure
 #             (exit 2): the emit loop or the compiler moved, which is not a
 #             validator finding.
-#   3. CHECK  the validator on every .ssa, then (unless --no-seed) on
+#   3. CHECK  the validator on every IL `.ssa`, then (unless --no-seed) on
 #             tools/bootstrap/compiler.ssa, capturing stdout per artifact.
+#             NOT every artifact is IL: the gate's compile_error rows emit the
+#             compiler's `err ...` payload and the baseline pins those bytes
+#             too (MEASURED: 34 of 159).  Those are tallied NON-IL and never
+#             handed to the validator — they have no frame to check, and a
+#             validator that REFUSED them (exit 2) would make every corpus run
+#             a harness failure instead of a measurement.
 #   4. REPORT one table (per invariant R1/R2/R3/R5/R6/R7: corpus count, seed
 #             count), the PASS/FAIL/REFUSED tallies and the wall times, with
 #             every violation line written to <kept-dir>/midcval-report.txt.
@@ -205,7 +211,7 @@ INV="R1 R2 R3 R5 R6 R7"
 declare -A C_V=() S_V=()
 for k in $INV; do C_V[$k]=0; S_V[$k]=0; done
 C_OTHER=0; S_OTHER=0
-N_PASS=0; N_FAIL=0; N_REFUSED=0; N_MALFORMED=0
+N_PASS=0; N_FAIL=0; N_REFUSED=0; N_MALFORMED=0; N_NONIL=0
 S_STATUS=""
 
 last_line() { grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -n 1; }
@@ -250,6 +256,19 @@ t_val0=$(now_ms)
 for f in "$KEEP"/ssa/*.ssa; do
   name="$(basename "$f" .ssa)"
   out="$KEEP/logs/$name.midcval.txt"
+  # NOT every corpus artifact is IL.  A group the gate registers as a
+  # compile_error row emits the compiler's `err ...` payload, and the frozen
+  # baseline pins those bytes exactly as it pins a .ssa (MEASURED: 34 of the
+  # 159 are `err ` payloads).  Such a file has no frame to check, so it is
+  # tallied NON-IL and never handed to the validator — a validator that
+  # REFUSED it (exit 2, per its contract) would turn every corpus run into a
+  # harness failure instead of a measurement.
+  if [ "$(head -c 4 "$f")" = "err " ]; then
+    N_NONIL=$(( N_NONIL + 1 ))
+    printf '%s\n' "$(head -n 1 "$f" | cut -c1-100)" > "$out"
+    echo "[NON-IL] $name  exit=-  last=\"(compiler error payload, not IL)\"  first line: $(head -n 1 "$f" | cut -c1-100)" >> "$REPORT"
+    continue
+  fi
   run_validator "$f" > "$out" 2>&1
   rc=$?
   last="$(last_line "$out")"
@@ -315,8 +334,8 @@ fi
 # ------------------------------------------------------------------- the table
 echo
 echo "=== midcval corpus run — $n_cur artifacts$([ "$DO_SEED" -eq 1 ] && echo " + seed") ==="
-printf '  artifacts : %d   PASS %d  FAIL %d  REFUSED %d  MALFORMED %d\n' \
-  "$n_cur" "$N_PASS" "$N_FAIL" "$N_REFUSED" "$N_MALFORMED"
+printf '  artifacts : %d   PASS %d  FAIL %d  REFUSED %d  MALFORMED %d  NON-IL %d\n' \
+  "$n_cur" "$N_PASS" "$N_FAIL" "$N_REFUSED" "$N_MALFORMED" "$N_NONIL"
 printf '  seed      : %s%s\n' "$S_STATUS" \
   "$([ "$DO_SEED" -eq 1 ] && echo "" || echo "  (skipped: --no-seed)")"
 echo

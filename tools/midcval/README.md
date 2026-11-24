@@ -98,6 +98,14 @@ Exit codes:
 | **1** | at least one violation |
 | **2** | **HARNESS** failure: missing tool, baseline mismatch, an artifact REFUSED by the validator, a malformed validator report, or no validator at all. Never a corpus verdict. |
 
+**Not every artifact is IL.** The gate registers compile_error rows, and those
+groups emit the compiler's `err ...` payload — which the frozen baseline pins
+exactly as it pins a `.ssa` (**MEASURED: 34 of the 159**). They have no frame to
+check, so they are tallied **NON-IL** and never handed to the validator: a
+validator that REFUSED them (exit 2, its fail-closed rule) would turn every
+corpus run into a harness failure instead of a measurement. The invariant table
+therefore covers the **125** IL artifacts plus the seed.
+
 Where things land: `<KEEP_DIR>/ssa/*.ssa` (the artifacts), `<KEEP_DIR>/logs/`
 (per-group emit logs + per-artifact validator captures), `<KEEP_DIR>/plan.tsv`
 (the deduped plan), `<KEEP_DIR>/current.sha256` (the hashes the oracle compared),
@@ -144,9 +152,9 @@ fake violation for names matching `unrooted|scan-unsafe|framefree`, exit 2 for
 | proof | result |
 | --- | --- |
 | `--emit-only` into a fresh dir | `BASELINE: 159 of 159 match`, exit 0, emit 135.9 s |
-| `--validate-only`, stub failing 3 real names | table `PASS 156 FAIL 3`, `R1 3`, exit 1 |
-| `--validate-only`, default stub (corpus + seed) | `PASS 159`, seed `PASS`, exit 0 |
-| `MIDCVAL_BIN=/bin/false` | `MALFORMED 159`, exit 2 |
+| `--validate-only`, stub failing 3 real names | table `PASS 122 FAIL 3 NON-IL 34`, `R1 3`, exit 1 |
+| `--validate-only`, default stub (corpus + seed) | `PASS 125 NON-IL 34`, seed `PASS`, exit 0 |
+| `MIDCVAL_BIN=/bin/false` | `MALFORMED 125` (the 34 NON-IL are never invoked), exit 2 |
 | stub REFUSED on one artifact | exit 2 |
 | `--emit-only` twice, `diff -r` the two kept dirs | byte-identical, exit 0 both |
 
