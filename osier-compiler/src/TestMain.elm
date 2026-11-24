@@ -13488,6 +13488,7 @@ checks rt rawMidText =
         ++ u6ParseRows
         ++ gapEJoinRows
         ++ gapELitRows
+        ++ gapELowCensusRows rawMidText
 
 
 {-| The Gap-E fixture both row groups share: `g = f 3` puts an INTEGER token
@@ -13664,6 +13665,132 @@ gapELitRows =
                 (argLitOf "T.k" onDefuns == Just (LNumber 3))
             , check "Gap-E E2 literal-flip hatch: with the hatch OFF (`QBE_NOTYPECTLIT=1` -> `withTypeCtlLit False`) the Float-typed token goes back to `Lit (LNumber 3)` — the pre-E2 bytes the corpus baseline pins, so the hatch is evidence and not a claim"
                 (argLitOf "T.g" offDefuns == Just (LNumber 3))
+            ]
+
+
+{-| GAP-E E3's LOWCENSUS rows: the measurement hatch, proved at the TWO places
+it can be wrong — the counters themselves (a dropped increment must RED) and
+the note's assembly (hatch OFF must emit the SAME bytes minus the one line).
+
+The fixture is built to hit BOTH record-read routes from ONE entry, because
+`compileEntry` lowers only the entry-reachable graph: `r.x` is a closed-tail
+`Var` base (the positional route) and `{ x = 1, y = 2 }.x` is a non-`Var` base
+(the assoc route, `rg_nonvar` + its `other` sub-shape).  Its two `+` sites are
+the pair collapse's two interesting cases: `r.x + 1` is BOTH operands typed Int
+(the fact the word arm does not use), `(…) + {…}.x` is ONE typed (a non-`Var`
+record read carries no field type fact).  These numbers are read off the
+SOURCE, not off this compiler: a row that moved would mean the ladder moved.
+-}
+gapELowCensusSrc : String
+gapELowCensusSrc =
+    "module T exposing (f)\n\ntype alias R =\n    { x : Int, y : Int }\n\nf : R -> Int\nf r =\n    (r.x + 1) + { x = 1, y = 2 }.x\n"
+
+
+gapELowCensusRows : String -> List String
+gapELowCensusRows rawMidText =
+    let
+        flags on =
+            { flatten = True
+            , rep = True
+            , primDirect = True
+            , midRt = True
+            , midCons = True
+            , rtLean = True
+            , mono = True
+            , wordVal = True
+            , consArr = True
+            , rec = True
+            , typeSpec = True
+            , midGc = True
+            , cseLevel = 1
+            , midGcYoung = True
+            , leafFree = True
+            , eqPtrFast = True
+            , typeCensus = False
+            , typeCtlLit = True
+            , lowCensus = on
+            }
+
+        -- THE WORD ARM'S OWN SPLICE: run.js's default arm is `word`, and a
+        -- program compiled for it must be lowered against the word-arm
+        -- runtime text (`Rt.loadArm True`) — the raw file carries BOTH arms,
+        -- and the val arm's defuns are what the word arm's surface gate
+        -- refuses (MEASURED: the raw text refuses `Rt.con`).
+        emit rt on =
+            QbeModule.compileEntry rt [] [ gapELowCensusSrc ] [] "T.f" (flags on)
+
+        broken =
+            " (the fixture did not compile through QbeModule.compileEntry)"
+
+        firstLine text =
+            case String.split "\n" text of
+                first :: _ ->
+                    first
+
+                [] ->
+                    ""
+
+        rest text =
+            String.join "\n" (List.drop 1 (String.split "\n" text))
+
+        -- one key per family, so a whole family cannot vanish unnoticed
+        required =
+            [ "recget_total="
+            , "recget_pos="
+            , "recget_assoc="
+            , "rg_nonvar="
+            , "rg_nonvar_app="
+            , "rg_absent="
+            , "rg_opentail="
+            , "rg_nofield="
+            , "arith_total="
+            , "arith_both_int="
+            , "arith_shape_varunknown="
+            , "cmp_total="
+            , "cmp_eq_total="
+            , "cmp_ne_total="
+            , "cmp_lt_total="
+            , "cmp_shape_app="
+            , "boxint_total="
+            , "boxint_dyn="
+            ]
+    in
+    case ( Rt.loadArm True rawMidText, Rt.loadArm True rawMidText ) of
+        ( Ok rtOn, Ok rtOff ) ->
+            case ( emit rtOn True, emit rtOff False ) of
+                ( Ok on, Ok off ) ->
+                    let
+                        line =
+                            firstLine on
+                    in
+                    [ check "Gap-E E3 lowcensus: under the hatch the emitted .ssa OPENS with ONE `# lowcensus:` line carrying every counter family, and the fixture's own routes are the numbers the SOURCE says — 2 record reads (1 positional, 1 `rg_nonvar`+`other`), 2 arith sites (1 both-Int, 1 one-typed) on the word arm's runtime route, 0 comparisons"
+                        (String.startsWith "# lowcensus: " line
+                            && List.all (\k -> String.contains k line) required
+                            && String.contains "recget_total=2 " line
+                            && String.contains "recget_pos=1 " line
+                            && String.contains "rg_nonvar=1 " line
+                            && String.contains "rg_nonvar_other=1 " line
+                            && String.contains "arith_total=2 " line
+                            && String.contains "arith_both_int=1 " line
+                            && String.contains "arith_one_typed=1 " line
+                            && String.contains "arith_route_word=2 " line
+                            && String.contains "cmp_total=0 " line
+                        )
+                    , check "Gap-E E3 lowcensus: hatch OFF vs ON emit the SAME BYTES except that one line — the counters are written and NOTHING reads one, so the corpus baseline (`tools/osier-corpus-ssa.sh`) cannot move"
+                        (not (String.startsWith "# lowcensus: " (firstLine off))
+                            && rest on
+                            == off
+                        )
+                    ]
+
+                _ ->
+                    [ check ("Gap-E E3 lowcensus: the fixture compiles through compileEntry" ++ broken) False
+                    , check ("Gap-E E3 lowcensus: hatch OFF vs ON differ only on the note line" ++ broken) False
+                    ]
+
+        _ ->
+            [ check ("Gap-E E3 lowcensus: the word-arm runtime loads" ++ broken) False
+            , check ("Gap-E E3 lowcensus: hatch OFF vs ON differ only on the note line" ++ broken) False
             ]
 
 
