@@ -612,6 +612,12 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     -- (`QBE_TYPECENSUS === '1'`), so the seed's own emit is
                     -- unchanged by it.
                     , typeCensus = False
+                    -- Gap-E E3's LOWCENSUS hatch: OFF, matching run.js's
+                    -- default (`QBE_LOWCENSUS === '1'`).  A measurement only:
+                    -- the counters are written and nothing reads them, so the
+                    -- seed's own emit is unchanged either way — but the twin
+                    -- states it so the two drivers cannot disagree.
+                    , lowCensus = False
                     -- Gap-E E2's literal flip: ON, matching run.js's default
                     -- (`QBE_NOTYPECTLIT !== '1'`), so the seed's own emit is
                     -- what the hatch-OFF arm must reproduce.

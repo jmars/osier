@@ -69,6 +69,7 @@ type alias Flags =
     , qbeRec : Bool
     , qbeEqPtrFast : Bool
     , qbeTypeCensus : Bool
+    , qbeLowCensus : Bool
     , qbeTypeCtlLit : Bool
     , qbeTypeSpec : Bool
     , qbeMidGcYoung : Bool
@@ -223,6 +224,7 @@ toQbeFlags flags =
     , leafFree = flags.qbeLeafFree
     , eqPtrFast = flags.qbeEqPtrFast
     , typeCensus = flags.qbeTypeCensus
+    , lowCensus = flags.qbeLowCensus
     , typeCtlLit = flags.qbeTypeCtlLit
     }
 

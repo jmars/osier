@@ -158,6 +158,7 @@ type alias Flags =
     , eqPtrFast : Bool -- QBE_NOEQPTRFAST=1 -> False (the `Rt.=` pointer fast path)
     , typeCensus : Bool -- QBE_TYPECENSUS=1 -> True (report the Gap-E E1 join census as a `#` note line; a MEASUREMENT hatch, off by default so the emitted bytes cannot move)
     , typeCtlLit : Bool -- QBE_NOTYPECTLIT=1 -> False (Gap-E E2's literal flip: OFF reproduces the pre-E2 corpus byte-for-byte)
+    , lowCensus : Bool -- QBE_LOWCENSUS=1 -> True (report the lowering's record-read / arith / comparison / boxInt counters as ONE `# lowcensus:` note line; a MEASUREMENT hatch like typeCensus, off by default so the emitted bytes cannot move)
     }
 
 
@@ -1025,7 +1026,7 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                     -- collide with a runtime one (the
                                                     -- `Rt.*` namespace is reserved), so the
                                                     -- union's order cannot matter.
-                                                    QbeLower.lowerWith
+                                                    QbeLower.lowerWithCensus
                                                         -- VR3b1: THE ONE PLACE the knob
                                                         -- selects the layout INSTANCE.
                                                         -- `QBE_VALREP=word` hands
@@ -1054,8 +1055,8 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                         specialised.program
                                                         entryKey
                                                         |> Result.map
-                                                            (\il ->
-                                                                { note = noteOf flags joined.census specialised.note
+                                                            (\( il, lowCensus ) ->
+                                                                { note = noteOf flags joined.census (QbeLower.censusSummary lowCensus) specialised.note
                                                                 , il = QbePeephole.optimize il
                                                                 }
                                                             )
@@ -1066,21 +1067,31 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
 
 
 {-| The emitted note: the specialiser's report, plus — under `QBE_TYPECENSUS=1`
-ONLY — Gap-E E1's join census. Both are `#` comments, and both are EMPTY by
-default, so the corpus baseline is byte-identical with the hatch off. It is ONE
-line even when both are present: `prependNote` prefixes a single `# `, so a
-newline inside the note would emit an unprefixed line and qbe would reject it.
+ONLY — Gap-E E1's join census, plus — under `QBE_LOWCENSUS=1` ONLY — the
+lowering's own counters. All are `#` comments, and all are EMPTY by default, so
+the corpus baseline is byte-identical with the hatches off. It is ONE line even
+when all three are present: `prependNote` prefixes a single `# `, so a newline
+inside the note would emit an unprefixed line and qbe would reject it. The
+`lowcensus:` payload is the FIRST field, so a reader of a `# lowcensus: …`
+line can cut at the first `join:`/`mono:` boundary.
 -}
-noteOf : Flags -> String -> String -> String
-noteOf flags census mono =
-    if not flags.typeCensus || census == "" then
-        mono
+noteOf : Flags -> String -> String -> String -> String
+noteOf flags census lowCensus mono =
+    String.join " "
+        (List.filter (\part -> part /= "")
+            [ if flags.lowCensus then
+                lowCensus
 
-    else if mono == "" then
-        census
+              else
+                ""
+            , if flags.typeCensus then
+                census
 
-    else
-        census ++ " " ++ mono
+              else
+                ""
+            , mono
+            ]
+        )
 
 
 {-| The specialiser's ONE-LINE report, prepended to the emitted `.ssa` when

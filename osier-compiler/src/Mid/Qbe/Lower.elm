@@ -1,4 +1,4 @@
-module Mid.Qbe.Lower exposing (lower, lowerWith, regionSlots, wordArmDefunRefusals, wordArmUnported, wordSurfaceUnported, wordSurfaceUnportedWith)
+module Mid.Qbe.Lower exposing (Census, censusSummary, emptyCensus, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmUnported, wordSurfaceUnported, wordSurfaceUnportedWith)
 
 -- Mid.Qbe.Lower — Mid.Ir -> Qbe.Il (native-backend stage 1; handoff-qbe-lower).
 --
@@ -215,6 +215,7 @@ type alias S =
     , leafFree : Bool -- P5's A/B switch (QBE_NOLEAF=1 -> False = every surface defun keeps its pooled frame, i.e. the pre-P5 shape)
     , tailEmit : Bool -- Q1b: may this defun emit a real `tcall`?  TRUE only for an RtGeneric (closure-ABI) body, which is exactly the condition the backend's C4 re-checks — C4 demands the CALLEE's return class EQUAL the enclosing body's, and `closureRetClass` is the one statement of that class (`:val` on both arms)
     , pooledFrame : Bool -- (U1) does this defun hold a ROOTED frame (proKind PFrame)?  A DSL `tailcall` must see the block's own frame EXIT before it, and the two arms spell that exit differently (perf U-N2): the val arm's pooled block goes back to the pool and the CALLEE's frame-enter may pop and memset the very same block, so a tcall that skipped the leave would orphan (leak) the caller's frame per hop; the word arm's native block must be UNLINKED or the chain keeps pointing at a dead stack frame the collector then walks.  A PAlloc block (frame-free lean, rawAbi) dies with the C frame and needs no exit.
+    , census : Census -- QBE_LOWCENSUS: the measurement counters (see THE LOWCENSUS INSTRUMENT below).  Bumped at the four lowering seats and READ only by `censusSummary` (which QbeModule emits under the flag), so no lowering decision can consult one and the hatch-OFF emit is byte-identical — the E1 bar
     }
 
 
@@ -227,6 +228,237 @@ type alias LoopFrame =
     { top : String
     , exit : String
     }
+
+-- ========================= THE LOWCENSUS INSTRUMENT =========================
+-- `QBE_LOWCENSUS=1` prepends ONE `# lowcensus: k=v k=v …` line to the emitted
+-- .ssa (`QbeModule.noteOf`, gated on the flag; the same seat `# mono:` and
+-- `# join:` use).  The counters are bumped at the seats that decide a
+-- representation FROM A STATIC TYPE FACT — `lowerRecordGet`'s positional read,
+-- the proven-type fast paths and the word-arm fallthrough of `lowerArith` /
+-- `lowerCompare` / `lowerNumEq` — plus every `Rt.boxInt` the emitter writes.
+--
+-- THIS IS A MEASUREMENT, NOT A SWITCH.  Nothing reads a counter: no branch,
+-- no arity, no seed consults one, so the hatch-OFF emit is byte-identical (the
+-- E1 bar, and `tools/osier-corpus-ssa.sh`'s 159/159 is the proof).  Counting
+-- is unconditional so that ON cannot move a decision; the flag only decides
+-- whether the SUMMARY reaches the note.
+--
+-- A `Dict String Int` and not a record of eighty fields: the note's ORDER is
+-- `censusKeys` (a fixed list, so the line is stable and a reader can diff two
+-- runs), the per-defun accumulation is the ordinary `S` threading (one state
+-- flows through every defun, so no summing pass exists to get wrong), and the
+-- keys ARE the reported names — a key is never renamed silently.
+type alias Census =
+    Dict String Int
+
+
+emptyCensus : Census
+emptyCensus =
+    Dict.empty
+
+
+bump : String -> Census -> Census
+bump key c =
+    Dict.update key (\m -> Just (1 + Maybe.withDefault 0 m)) c
+
+
+{-| THE NOTE'S FIELD ORDER — the one place it is stated.  Denominators first
+(`*_total`), then the split, then the shape histograms, so a reader can always
+answer "out of how many?" without hunting.  A counter that never fires is
+printed as 0 rather than omitted: a missing field and a zero are different
+facts, and only the zero is a measurement.
+-}
+censusKeys : List String
+censusKeys =
+    [ "recget_total"
+    , "arith_total"
+    , "cmp_total"
+    , "recget_pos"
+    , "recget_pos_duplabel"
+    , "recget_assoc"
+    , "rg_norec"
+    , "rg_nonvar"
+    , "rg_nonvar_app"
+    , "rg_nonvar_recget"
+    , "rg_nonvar_case"
+    , "rg_nonvar_let"
+    , "rg_nonvar_if"
+    , "rg_nonvar_primapp"
+    , "rg_nonvar_lit"
+    , "rg_nonvar_other"
+    , "rg_nodefun"
+    , "rg_absent"
+    , "rg_notmap"
+    , "rg_notrec"
+    , "rg_opentail"
+    , "rg_nofield"
+    , "arith_route_word"
+    , "arith_fast_int"
+    , "arith_fast_float"
+    , "arith_plus"
+    , "arith_minus"
+    , "arith_mul"
+    , "arith_both_int"
+    , "arith_both_float"
+    , "arith_one_typed"
+    , "arith_none_typed"
+    , "arith_shape_lit"
+    , "arith_shape_varint"
+    , "arith_shape_varfloat"
+    , "arith_shape_varother"
+    , "arith_shape_varunknown"
+    , "arith_shape_app"
+    , "arith_shape_other"
+    , "cmp_route_word"
+    , "cmp_eq_total"
+    , "cmp_eq_both_int"
+    , "cmp_eq_both_float"
+    , "cmp_eq_one_typed"
+    , "cmp_eq_none_typed"
+    , "cmp_ne_total"
+    , "cmp_ne_both_int"
+    , "cmp_ne_both_float"
+    , "cmp_ne_one_typed"
+    , "cmp_ne_none_typed"
+    , "cmp_lt_total"
+    , "cmp_lt_both_int"
+    , "cmp_lt_both_float"
+    , "cmp_lt_one_typed"
+    , "cmp_lt_none_typed"
+    , "cmp_le_total"
+    , "cmp_le_both_int"
+    , "cmp_le_both_float"
+    , "cmp_le_one_typed"
+    , "cmp_le_none_typed"
+    , "cmp_gt_total"
+    , "cmp_gt_both_int"
+    , "cmp_gt_both_float"
+    , "cmp_gt_one_typed"
+    , "cmp_gt_none_typed"
+    , "cmp_ge_total"
+    , "cmp_ge_both_int"
+    , "cmp_ge_both_float"
+    , "cmp_ge_one_typed"
+    , "cmp_ge_none_typed"
+    , "cmp_shape_lit"
+    , "cmp_shape_varint"
+    , "cmp_shape_varfloat"
+    , "cmp_shape_varother"
+    , "cmp_shape_varunknown"
+    , "cmp_shape_app"
+    , "cmp_shape_other"
+    , "boxint_total"
+    , "boxint_const"
+    , "boxint_dyn"
+    , "boxint_biglit"
+    ]
+
+
+{-| The note's payload, WITHOUT the leading `# ` (`QbeModule.prependNote` adds
+that).  Always non-empty: a program with no measured site prints every field
+as 0, which is a measurement — "the population is empty" — not an absent one.
+-}
+censusSummary : Census -> String
+censusSummary c =
+    "lowcensus: "
+        ++ String.join " "
+            (List.map
+                (\k -> k ++ "=" ++ String.fromInt (Maybe.withDefault 0 (Dict.get k c)))
+                censusKeys
+            )
+
+
+{-| ONE OPERAND'S SHAPE, for the histograms.  `varint`/`varfloat` mean the
+binder's checker type SAYS Int/Float — the fact that exists even where the
+word arm refuses to use it (`isIntExp`/`isFloatExp` are `not (wordArm s)`), so
+these two buckets are the CEILING for "a type fact the arm could convert".
+`varother` is a binder with a type that is neither; `varunknown` is a binder
+with no type fact at all (a synthetic binder, a failed re-inference, a unit
+whose checker record was dropped).  Read through `typeOfBinder`, i.e. the
+SAME seat `isIntKnown` reads.
+-}
+opShape : S -> Exp -> String
+opShape s exp =
+    case exp of
+        Lit _ ->
+            "lit"
+
+        Var id ->
+            case typeOfBinder s id of
+                Just (Rep.TCon "Int" []) ->
+                    "varint"
+
+                Just (Rep.TCon "Float" []) ->
+                    "varfloat"
+
+                Just _ ->
+                    "varother"
+
+                Nothing ->
+                    if Set.member id s.intBinders then
+                        "varint"
+
+                    else if Dict.member id s.rawFloat then
+                        "varfloat"
+
+                    else
+                        "varunknown"
+
+        App _ ->
+            "app"
+
+        _ ->
+            "other"
+
+
+{-| Classify ONE two-operand site: the pair COLLAPSE (`both_int` / `both_float`
+/ `one_typed` / `none_typed`, by the UNGATED type facts `isIntKnown` /
+`isFloatKnown`) and — when `shapeTag` is non-empty — one bump per operand into
+the shape histogram.  `tag` names the operator class, so the caller's own key
+prefix is the only thing that varies.
+-}
+censusPair : S -> String -> String -> List Exp -> Census -> Census
+censusPair s tag shapeTag args c =
+    let
+        a =
+            first args
+
+        b =
+            second args
+
+        ai =
+            isIntKnown s a
+
+        bi =
+            isIntKnown s b
+
+        af =
+            isFloatKnown s a
+
+        bf =
+            isFloatKnown s b
+
+        c1 =
+            if ai && bi then
+                bump (tag ++ "_both_int") c
+
+            else if af && bf then
+                bump (tag ++ "_both_float") c
+
+            else if (ai || af) /= (bi || bf) then
+                bump (tag ++ "_one_typed") c
+
+            else
+                bump (tag ++ "_none_typed") c
+
+        shape k acc =
+            if shapeTag == "" then
+                acc
+
+            else
+                bump (shapeTag ++ "_" ++ k) acc
+    in
+    shape (opShape s b) (shape (opShape s a) c1)
 
 
 {-| A generated function plus the prologue facts only known completely after
@@ -500,6 +732,7 @@ mergeClosureResult : PendingFunc -> S -> S -> S
 mergeClosureResult pending sInner s5 =
     { s5
         | funcs = pending :: List.foldl (::) s5.funcs sInner.funcs
+        , census = sInner.census
         , datas = sInner.datas
         , dataKeys = sInner.dataKeys
         , dataN = sInner.dataN
@@ -1798,6 +2031,17 @@ refusal means NO IL AT ALL.
 -}
 lowerWith : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
 lowerWith layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey =
+    Result.map Tuple.first
+        (lowerWithCensus layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey)
+
+
+{-| `lowerWith` plus the run's `QBE_LOWCENSUS` counters (`Census`, empty at
+`emptyCensus` and accumulated across EVERY defun this compile lowers — the
+one `S` threads through them, so there is no separate summing pass).  The
+module is `lowerWith`'s, byte for byte: the counters are written, never read.
+-}
+lowerWithCensus : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String ( Il.Module, Census )
+lowerWithCensus layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey =
     lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey
 
 
@@ -1812,7 +2056,7 @@ LADDER HEIGHT, so the shipping state is a NUMBER a caller spells rather than a
 bit it negates: `1` is C1's hoist (`0` is the pre-C1 bytes, and a level N emit
 is the attribution window for the rung before it).
 -}
-lowerArm : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
+lowerArm : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String ( Il.Module, Census )
 lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey =
     let
         defuns =
@@ -1952,6 +2196,7 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
 
                 s0 =
                     { layout = layout
+                    , census = emptyCensus
                     , blocks = []
                     , curLabel = "start"
                     , curBody = []
@@ -2079,7 +2324,7 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                         )
                         (Ok st0)
                         keys
-                        |> Result.map (\sFinal -> finishModule sFinal keys)
+                        |> Result.map (\sFinal -> ( finishModule sFinal keys, sFinal.census ))
 
                 lowerAllKeys =
                     lowerKeys s0
@@ -2980,6 +3225,7 @@ lowerDefun runtime defun sOuter =
                                 (\( pending, sInner ) ->
                                     { sOuter
                                         | funcs = pending :: List.foldl (::) sOuter.funcs sInner.funcs
+                                        , census = sInner.census
                                         , datas = sInner.datas
                                         , dataKeys = sInner.dataKeys
                                         , dataN = sInner.dataN
@@ -2994,6 +3240,7 @@ lowerDefun runtime defun sOuter =
                         (\( pending, sInner ) ->
                             { sOuter
                                 | funcs = pending :: List.foldl (::) sOuter.funcs sInner.funcs
+                                , census = sInner.census
                                 , datas = sInner.datas
                                 , dataKeys = sInner.dataKeys
                                 , dataN = sInner.dataN
@@ -3155,6 +3402,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
 
         s0 =
             { blocks = []
+            , census = sOuter.census
             , curLabel = "start"
             , curBody = []
             , tmp = 0
@@ -4730,7 +4978,7 @@ storeWordCell code words dest s0 =
                                         ( v, s1 ) =
                                             emitExactWord n s0
                                     in
-                                    Ok (boxWordInt v dest s1)
+                                    Ok (boxWordInt "const" v dest s1)
 
                                 else if n <= 1125899906842624 && n >= -1125899906842624 then
                                     -- INSIDE i61 AND INSIDE 2^50, so `n * 8` stays
@@ -4794,7 +5042,7 @@ storeWordCell code words dest s0 =
                                         |> emit (Cmp (Just fits) L Ceq (Il.Tmp back) w)
                                         |> closeBlock (Jnz (Il.Tmp fits) okLbl boxLbl)
                                         |> startBlock boxLbl
-                                        |> (\st -> boxWordInt w dest st)
+                                        |> (\st -> boxWordInt "dyn" w dest st)
                                         |> jumpTo joinLbl
                                         |> startBlock okLbl
                                         |> storeWordWord (Il.Tmp sh) dest
@@ -5201,8 +5449,8 @@ THIS IS THE ALLOCATION THE CLASSIFIER CANNOT SEE.  It is a real safepoint, which
 is why `Mid/RtLayout.wordMkAllocSeat` answers `Just "Rt.boxInt"` for
 `tagNumber`; that table is the one statement `Mid.Rt.unsafeSafepoint` reads.
 -}
-boxWordInt : Il.Arg -> Int -> S -> S
-boxWordInt w dest s0 =
+boxWordInt : String -> Il.Arg -> Int -> S -> S
+boxWordInt prov w dest s0 =
     let
         ( vp, s1 ) =
             freshTmp s0
@@ -5210,7 +5458,12 @@ boxWordInt w dest s0 =
         ( v, s2 ) =
             freshTmp s1
     in
-    s2
+    -- QBE_LOWCENSUS: THIS is the only compiler seat that emits `Rt.boxInt`, so
+    -- `prov` names the writer that needed it — `const` (a compile-time word
+    -- outside i61), `dyn` (a runtime word whose fixnum round trip failed) or
+    -- `biglit` (a literal too large for a fixnum).  The runtime boxes from its
+    -- own `mknum` too; those sites are runtime.mid's text, not this counter.
+    { s2 | census = bump ("boxint_" ++ prov) (bump "boxint_total" s2.census) }
         |> emit (Call (Just vp) (Agg "val") (Il.Sym ("q_" ++ mangle "Rt.boxInt")) [ ArgVal (Base L) w ])
         -- The `:val` result is an ADDRESSABLE aggregate temp, so the one word
         -- is LOADED out of it rather than used directly (the same measured
@@ -9101,7 +9354,7 @@ lowerLitWord lit dest s =
                            )
 
                     else
-                        Ok (boxWordInt value dest s7)
+                        Ok (boxWordInt "biglit" value dest s7)
 
         LBoolean b ->
             Ok (emit (Store StoreL (Il.Con (if b then s.layout.tagTrue else s.layout.tagFalse)) (Il.Tmp (slotTmp dest))) s)
@@ -11521,7 +11774,7 @@ lowerNotEqual block dest s =
     in
     -- `=` here is primEq via lowerNumEq (inline i64 compare for number/number,
     -- rt_prim "=" for every other tag pair), exactly Mid.ToZinc's NotEqual.
-    lowerNumEq [ block.left, block.right ] eqSlot s0
+    lowerNumEq "cmp_ne" [ block.left, block.right ] eqSlot s0
         |> Result.andThen
             (\s1 ->
                 let
@@ -12593,35 +12846,65 @@ rankOf field names =
 -- walk (recGet/recUpd), never the positional arm.
 closedRecordNames : S -> Exp -> Maybe (List String)
 closedRecordNames s rec =
+    Tuple.first (closedRecordNamesWhy s rec)
+
+
+{-| `closedRecordNames` plus WHY: the second element is the route tag
+`QBE_LOWCENSUS` counts (`recget_pos`, `recget_pos_duplabel`, or the `rg_*`
+denial reason).  ONE ladder, so the measurement and the decision cannot drift —
+the counters are the ladder's own answers, not a second reading of it.
+
+The reasons, in the order the ladder asks them: `rg_nodefun` (this defun has no
+binder map at all — a closure body, or a unit whose re-inference failed),
+`rg_absent` (the map exists but is `BindersAbsent`), `rg_notmap` (the binder id
+is not in it), `rg_notrec` (its type is not a `TRecord`), `rg_opentail` (a
+`TRecord` with an open tail — a polymorphic row, never a positional vector),
+`rg_nonvar` (the base is not a `Var`), and `rg_nofield` (closed row, field
+absent — raised by the CALLER, which is where the field is known).
+-}
+closedRecordNamesWhy : S -> Exp -> ( Maybe (List String), String )
+closedRecordNamesWhy s rec =
     case rec of
         Var id ->
-            Dict.get s.defunKey s.table
-                |> Maybe.andThen
-                    (\entry ->
-                        case entry.binders of
-                            QbeTypes.Binders binderMap ->
-                                Dict.get id binderMap
-                                    |> Maybe.andThen
-                                        (\ty ->
-                                            case ty of
-                                                Rep.TRecord row ->
-                                                    case row.tail of
-                                                        Rep.REmpty ->
-                                                            Just (canonicalNames (List.map Tuple.first row.fields))
+            case Dict.get s.defunKey s.table of
+                Nothing ->
+                    ( Nothing, "rg_nodefun" )
 
-                                                        Rep.RVar _ ->
-                                                            Nothing
+                Just entry ->
+                    case entry.binders of
+                        QbeTypes.BindersAbsent ->
+                            ( Nothing, "rg_absent" )
 
-                                                _ ->
-                                                    Nothing
-                                        )
+                        QbeTypes.Binders binderMap ->
+                            case Dict.get id binderMap of
+                                Nothing ->
+                                    ( Nothing, "rg_notmap" )
 
-                            QbeTypes.BindersAbsent ->
-                                Nothing
-                    )
+                                Just ty ->
+                                    case ty of
+                                        Rep.TRecord row ->
+                                            case row.tail of
+                                                Rep.REmpty ->
+                                                    let
+                                                        rawNames =
+                                                            List.map Tuple.first row.fields
+                                                    in
+                                                    ( Just (canonicalNames rawNames)
+                                                    , if List.length rawNames /= List.length (dedupFirst rawNames) then
+                                                        "recget_pos_duplabel"
+
+                                                      else
+                                                        "recget_pos"
+                                                    )
+
+                                                Rep.RVar _ ->
+                                                    ( Nothing, "rg_opentail" )
+
+                                        _ ->
+                                            ( Nothing, "rg_notrec" )
 
         _ ->
-            Nothing
+            ( Nothing, "rg_nonvar" )
 
 
 {-| UNIT B item 3: the `(rank, field-type)` of a record field read, for a
@@ -12881,20 +13164,96 @@ lowerRecordLitPos setters dest s =
                         )
 
 
+{-| A record READ.  `QBE_LOWCENSUS` counts every call (the denominator) and
+which route the read takes: `recget_pos` (the positional `RawVecLoad`),
+`recget_pos_duplabel` (positional on a row whose labels COLLIDE — the value at
+runtime may still be an assoc chain, which the emitted tag test decides), or
+one of the `rg_*` denial reasons below.  The reason is `closedRecordNamesWhy`'s
+own answer, i.e. the ladder that DECIDES the route, so the counter cannot drift
+from the decision.
+-}
 lowerRecordGet : Exp -> String -> Int -> S -> Result String S
 lowerRecordGet rec field dest s =
-    if s.rec then
+    let
+        s1 =
+            { s | census = bump "recget_total" s.census }
+    in
+    if s1.rec then
         let
-            ( recB, s0 ) =
-                freshBinder s
+            ( namesM, why ) =
+                closedRecordNamesWhy s1 rec
 
             rank =
-                rankOf field (Maybe.withDefault [] (closedRecordNames s rec))
+                rankOf field (Maybe.withDefault [] namesM)
+
+            route =
+                case namesM of
+                    Just _ ->
+                        if rank == Nothing then
+                            "rg_nofield"
+
+                        else
+                            why
+
+                    Nothing ->
+                        why
+
+            c1 =
+                bump route s1.census
+
+            c2 =
+                if route == "recget_pos" || route == "recget_pos_duplabel" then
+                    c1
+
+                else
+                    bump "recget_assoc" c1
+
+            c3 =
+                if route == "rg_nonvar" then
+                    bump ("rg_nonvar_" ++ nonVarShape rec) c2
+
+                else
+                    c2
+
+            ( recB, s0 ) =
+                freshBinder { s1 | census = c3 }
         in
         lowerVal (recordAccessExp s0.layout recB rec rank field) dest s0
 
     else
-        lowerVal (buildRecordGet rec field) dest s
+        lowerVal (buildRecordGet rec field) dest
+            { s1 | census = bump "rg_norec" (bump "recget_assoc" s1.census) }
+
+
+{-| The base-shape sub-count of `rg_nonvar`: WHICH non-Var expression the record
+subexpression is.  A `Var` never reaches it (that is the route's own name).
+-}
+nonVarShape : Exp -> String
+nonVarShape exp =
+    case exp of
+        App _ ->
+            "app"
+
+        RecordGet _ _ ->
+            "recget"
+
+        Case _ ->
+            "case"
+
+        Let _ ->
+            "let"
+
+        If _ ->
+            "if"
+
+        PrimApp _ ->
+            "primapp"
+
+        Lit _ ->
+            "lit"
+
+        _ ->
+            "other"
 
 
 -- recInsert applied once per update, left to right (the walk form; no
@@ -13323,11 +13682,57 @@ lowerPrimApp app dest s =
         lowerCompare (cmpOp app.prim) app.args dest s
 
     else if List.length app.args == 2 && app.prim == "=" then
-        lowerNumEq app.args dest s
+        lowerNumEq "cmp_eq" app.args dest s
 
     else
         lowerArgsToSlots app.args s
             |> Result.andThen (\( slots, s1 ) -> rtPrimSlots app.prim slots dest s1)
+
+
+{-| The census key for a comparison operator class.  `=`/`/=` do not come
+through here (they are `lowerNumEq`'s, which passes "cmp_eq"/"cmp_ne").
+-}
+cmpCensusTag : CmpOp -> String
+cmpCensusTag op =
+    case op of
+        Cslt ->
+            "cmp_lt"
+
+        Csle ->
+            "cmp_le"
+
+        Csgt ->
+            "cmp_gt"
+
+        Csge ->
+            "cmp_ge"
+
+        -- The FLOAT classes never reach this function (they are `floatCmpOp`'s
+        -- operands, inside the proven-Float branch); they are mapped anyway so
+        -- the census key is total rather than a crash waiting for a caller.
+        Ceq ->
+            "cmp_eq"
+
+        Cne ->
+            "cmp_ne"
+
+        Ceqd ->
+            "cmp_eq"
+
+        Cned ->
+            "cmp_ne"
+
+        Cltd ->
+            "cmp_lt"
+
+        Cled ->
+            "cmp_le"
+
+        Cgtd ->
+            "cmp_gt"
+
+        Cged ->
+            "cmp_ge"
 
 
 cmpOp : String -> CmpOp
@@ -13344,6 +13749,21 @@ cmpOp prim =
 
         _ ->
             Csge
+
+
+{-| The census key for an arith prim: `+ - *` only (lowerPrimApp gates it).
+-}
+arithPrimTag : String -> String
+arithPrimTag prim =
+    case prim of
+        "+" ->
+            "plus"
+
+        "-" ->
+            "minus"
+
+        _ ->
+            "mul"
 
 
 arithOp : String -> BinOp
@@ -13400,7 +13820,14 @@ second list =
 
 
 lowerArith : String -> List Exp -> Int -> S -> Result String S
-lowerArith prim args dest s =
+lowerArith prim args dest s0 =
+    let
+        -- QBE_LOWCENSUS: the arith DENOMINATOR.  Bumped here, before any
+        -- branch, so every `+ - *` site counts exactly once whatever route it
+        -- takes; the branches below add the split.
+        s =
+            { s0 | census = bump "arith_total" s0.census }
+    in
     -- DOMAIN: `+ - *` only (`lowerPrimApp` gates it, and the else-branch below
     -- — its integer arm — is only correct for those).  `f/` has its OWN branch
     -- there for exactly that reason.
@@ -13413,7 +13840,7 @@ lowerArith prim args dest s =
     -- used to reach through a call.
     if List.length args == 2 && List.all (isFloatExp s) args then
         rawFloatBin (arithOp prim) (first args) (second args) s
-            |> Result.map (\( r, s1 ) -> reboxFloat dest r s1)
+            |> Result.map (\( r, s1 ) -> reboxFloat dest r { s1 | census = bump "arith_fast_float" s1.census })
 
     else if List.length args == 2 && List.all (isIntExp s) args then
         -- S4: both operands PROVEN Int -> the native i64 op, with neither the tag
@@ -13423,7 +13850,7 @@ lowerArith prim args dest s =
         -- pair (a Float anywhere, an unknown type, a non-2-ary app) keeps the whole
         -- existing shape.
         rawIntBin (arithOp prim) (first args) (second args) s
-            |> Result.map (\( r, s1 ) -> reboxArg dest r s1)
+            |> Result.map (\( r, s1 ) -> reboxArg dest r { s1 | census = bump "arith_fast_int" s1.census })
 
     else if wordArm s then
         -- ============ THE WORD ARM TAKES THE RUNTIME ROUTE ============
@@ -13436,7 +13863,12 @@ lowerArith prim args dest s =
         -- semantics) for every result that fits, and a result outside i61 is
         -- BOXED onto the heap by that same check's failure branch (perf
         -- word-arm-area4), so the value is never silently truncated.
-        lowerArgsToSlots args s
+        lowerArgsToSlots args
+            { s
+                | census =
+                    censusPair s "arith" "arith_shape" args
+                        (bump "arith_route_word" (bump ("arith_" ++ arithPrimTag prim) s.census))
+            }
             |> Result.andThen (\( slots, s1 ) -> rtPrimSlots prim slots dest s1)
 
     else
@@ -13523,7 +13955,19 @@ lowerArith prim args dest s =
 
 
 lowerCompare : CmpOp -> List Exp -> Int -> S -> Result String S
-lowerCompare op args dest s =
+lowerCompare op args dest s0 =
+    let
+        -- QBE_LOWCENSUS: the comparison DENOMINATOR and this OPERATOR's class
+        -- split (`cmp_lt_*`, `cmp_le_*`, `cmp_gt_*`, `cmp_ge_*`; `=` and `/=`
+        -- are `lowerNumEq`'s, which takes the same census).  Bumped before any
+        -- branch: the classification is over the OPERANDS' type facts, so it is
+        -- the same whichever route the site then takes.
+        tag =
+            cmpCensusTag op
+
+        s =
+            { s0 | census = censusPair s0 tag "cmp_shape" args (bump (tag ++ "_total") (bump "cmp_total" s0.census)) }
+    in
     -- S4f: both operands PROVEN Float -> ONE ordered IEEE compare, no tag test
     -- and no `rt_prim` call.  The VM's primLt/Le/Gt/Ge take the f64 arm as soon
     -- as one operand is a Float, and it is `asFloat a1 < asFloat a2` — the same
@@ -13591,7 +14035,7 @@ lowerCompare op args dest s =
         -- The PROVEN-FLOAT and PROVEN-STRING branches above are the ones this
         -- fork deliberately still lets run: the float one is dead (`isFloatExp`
         -- denies here) and the string one REFUSES by name.
-        lowerArgsToSlots args s
+        lowerArgsToSlots args { s | census = bump "cmp_route_word" s.census }
             |> Result.andThen (\( slots, s1 ) -> rtPrimSlots (cmpName op) slots dest s1)
 
     else
@@ -13974,8 +14418,16 @@ lowerStrLess xSlot ySlot s =
         )
 
 
-lowerNumEq : List Exp -> Int -> S -> Result String S
-lowerNumEq args dest s =
+{-| `=`'s lowering, ALSO used by `/=` (`lowerNotEqual` is this plus a
+negated Boolean), so the operator class arrives as `tag` — `QBE_LOWCENSUS`
+cannot tell the two apart from the arguments alone.  `cmp_eq`/`cmp_ne`.
+-}
+lowerNumEq : String -> List Exp -> Int -> S -> Result String S
+lowerNumEq tag args dest s0 =
+    let
+        s =
+            { s0 | census = censusPair s0 tag "cmp_shape" args (bump (tag ++ "_total") (bump "cmp_total" s0.census)) }
+    in
     -- S4f: both operands PROVEN Float -> one ordered f64 equality.  primEq on
     -- two floats is `asFloat a1 == asFloat a2` (IEEE: NaN != NaN, -0.0 == 0.0)
     -- and QBE's `ceqd` is the same compare.
@@ -14013,7 +14465,7 @@ lowerNumEq args dest s =
         -- `payload`/`veclen`/`len32`, and its record arm is the word-spliced
         -- `Rt.recEqGo` (perf word-arm-records R2), so this fork is what makes
         -- `==` on records EXECUTE instead of merely compile.
-        lowerArgsToSlots args s
+        lowerArgsToSlots args { s | census = bump "cmp_route_word" s.census }
             |> Result.andThen (\( slots, s1 ) -> rtPrimSlots "=" slots dest s1)
 
     else
