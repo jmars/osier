@@ -6,6 +6,11 @@ out/
 osier-compiler/elm-stuff/
 osier-compiler/compiler.js
 osier-compiler/test-compiler.js
+# elm 0.19.2 REWRITES the registry cache on every `elm make` (MEASURED: bytes differ
+# after a no-op build), so a tracked copy dirtied every landing. The offline ELM_HOME
+# needs only the installed packages (MEASURED: `elm make` succeeds without this file),
+# so it is untracked; the packages/elm tree below it stays tracked.
+osier-compiler/.elm-cache/0.19.2/packages/registry.dat
 
 # elm-fixtures generated output (iofile test writes this each gate run)
 tests/elm-fixtures/out/hello.out
