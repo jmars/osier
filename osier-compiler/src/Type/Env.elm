@@ -8,6 +8,7 @@ module Type.Env exposing
     , insert, insertCtor, insertAlias
     , infixImpls
     , lookupValue, lookupCtor, lookupAlias
+    , labelTermBinders
     , instantiate, instantiateRigid, instantiatePartial, instantiateExistential, expandAliases
     , generalize, generalizeAvoiding
     , freeVars, freeVarsOfScheme, freeVarsOfEnv
@@ -132,7 +133,7 @@ collectFile file =
             String.join "." (moduleNameOf file)
 
         typeTable =
-            buildTypeTable file.imports
+            buildTypeTable file.declarations file.imports
 
         -- ADT generic kinds, computed up front so a signature can kind a bare
         -- row parameter (`Has l t rho`) even when the signature never spells it
@@ -462,14 +463,21 @@ signatureScheme self typeTable typeKinds gadtNames bound ann =
                 rowNames
 
         -- The FIELD-position half (§5.2's signature case), keyed to the label
-        -- TERM: `Label l -> { l : t | rho }` makes the record's head field the
-        -- SAME label `l` the argument carries. A7a dropped this half because
-        -- without a term a prefixed field is a skolem nothing can select or
-        -- update; with `Label l` in the annotation the name has a term, so the
-        -- binder is usable — and an annotation that names no `Label` term is
-        -- untouched.
+        -- TERM: `type l. Label l -> { l : t | rho }` makes the record's head
+        -- field the SAME label `l` the argument carries. A7a dropped this half
+        -- because without a term a prefixed field is a skolem nothing can
+        -- select or update; with `Label l` in the annotation the name has a
+        -- term, so the binder is usable. BOTH halves are required
+        -- (`labelTermBinders`): the prefix binds the name, the term names it.
+        -- An annotation that names no `Label` — or whose `Label l` shares a
+        -- name with a plain field without binding it — keeps every field
+        -- LITERAL.
         labelTermNames =
-            collectLabelTermNames ann []
+            if labelBuiltinIn typeTable then
+                labelTermBinders bound ann
+
+            else
+                []
 
         ( t, finalCtx ) =
             convert { ctx0 | labelBinders = labelTermNames } ann
@@ -838,11 +846,14 @@ collectLabelArgNames typeTable self typeKinds ann acc =
         TA.Typed (Node _ ( modName, name )) args ->
             let
                 kinds =
-                    if List.isEmpty modName && name == "Label" && List.length args == 1 then
+                    if labelBuiltinIn typeTable && List.isEmpty modName && name == "Label" && List.length args == 1 then
                         -- The builtin label constructor's parameter is a LABEL
                         -- (`Label : KLabel -> KType`), so a bare generic in
                         -- that position is a label name — the same rule the
-                        -- ADT-parameter clause applies to `Has l t rho`.
+                        -- ADT-parameter clause applies to `Has l t rho`. A user
+                        -- type named `Label` shadows the builtin for the whole
+                        -- module (`labelBuiltinIn`), so its argument is kinded
+                        -- from the type table like any other ADT's.
                         [ KLabel ]
 
                     else
@@ -889,13 +900,40 @@ collectLabelArgNames typeTable self typeKinds ann acc =
                 |> collectLabelArgNames typeTable self typeKinds (Node.value right)
 
 
+{-| The names that a signature's record fields are LABEL VARIABLES by: the
+intersection of (a) the names the annotation carries as a builtin `Label`
+term's index (`Label l` -> `l`, via `collectLabelTermNames`) and (b) the names
+the signature's `type <name>+ .` prefix BINDS.
+
+(a) alone is not enough, and A7b's first rule — "a signature's field is a label
+variable iff the same annotation also names it as a `Label` term's index" — was
+MEASURED to be non-monotone and to refuse sound programs: `f : Label n -> { n :
+Int } -> Int ; f lbl r = r.n + 1` became a label VARIABLE (so the literal read
+`r.n` specialized it and the declaration was "too general"), although `n` there
+is a plain record field that merely shares its name with an unrelated label
+argument. Requiring the PREFIX as well is A7a's original field-position half,
+restored: without a term a prefixed field is a skolem nothing can select or
+update by name (§5.2), and with one the field and the term are the same label by
+construction. A name the prefix binds is RIGID, which is exactly the case where
+the field must be the label variable (a flexible label can bind to the literal
+field instead, so no program that should compile stops compiling).
+
+The binder is therefore predictable from the source: the signature says
+`type l … .` AND mentions `Label l`.
+-}
+labelTermBinders : List (Node String) -> TA.TypeAnnotation -> List String
+labelTermBinders bound ann =
+    let
+        prefixNames =
+            List.map nodeString bound
+    in
+    List.filter (\n -> List.member n prefixNames) (collectLabelTermNames ann [])
+
+
 {-| Every name used as the INDEX of the builtin `Label` constructor anywhere in
-an annotation (`Label l -> { l : t | rho }` -> `l`). This is the ONE surface
-rule for a signature's FIELD position: a field name is a label VARIABLE iff the
-same annotation also carries that name as a `Label` term's index, so the field
-and the term are the same label by construction. A signature that never names a
-`Label` term keeps every field LITERAL — the pre-A7b behaviour, and the reason
-the rowgadt_select/setx/escape/fsm fixtures do not move.
+an annotation (`Label l -> …` -> `l`). The raw half of the surface rule — see
+`labelTermBinders` for the filter that decides which of these make a FIELD a
+label variable.
 -}
 collectLabelTermNames : TA.TypeAnnotation -> List String -> List String
 collectLabelTermNames ann acc =
@@ -1629,21 +1667,62 @@ type alias Ctx =
     }
 
 
-{-| Import-derived type-name resolution: `bareTypes` maps a bare type name
-exposed by an import (`import Dict exposing (Dict)`) to its defining module's
-dotted name; `aliases` maps an import-alias spelling (`import X as Y`) to the
-real module segments.  Used by `qualifyTypeName` so unqualified/aliased type
-names resolve to the module that DEFINES them instead of self-qualifying.
+{-| Import-derived type-name resolution plus the module's OWN type names:
+`bareTypes` maps a bare type name exposed by an import (`import Dict exposing
+(Dict)`) to its defining module's dotted name; `aliases` maps an import-alias
+spelling (`import X as Y`) to the real module segments; `ownTypes` is every
+type name the module itself declares (ADT or alias). Used by `qualifyTypeName`
+so unqualified/aliased type names resolve to the module that DEFINES them
+instead of self-qualifying, and by `labelBuiltinIn` so a user declaration
+shadows the builtin `Label`.
 -}
 type alias TypeTable =
     { bareTypes : Dict String String
     , aliases : List ( String, List String )
+    , ownTypes : List String
     }
 
 
-buildTypeTable : List (Node Import.Import) -> TypeTable
-buildTypeTable imports =
-    List.foldl addImportType { bareTypes = Dict.empty, aliases = [] } imports
+buildTypeTable : List (Node Declaration) -> List (Node Import.Import) -> TypeTable
+buildTypeTable decls imports =
+    List.foldl addImportType { bareTypes = Dict.empty, aliases = [], ownTypes = ownTypeNames decls } imports
+
+
+-- Every type name this module declares, ADT or alias (`type Label a = …`,
+-- `type alias Label = …`): the module's own namespace, which shadows the
+-- builtin `Label` (see `labelBuiltinIn`).
+ownTypeNames : List (Node Declaration) -> List String
+ownTypeNames decls =
+    List.concatMap
+        (\(Node _ decl) ->
+            case decl of
+                CustomTypeDeclaration typeDecl ->
+                    [ nodeString typeDecl.name ]
+
+                AliasDeclaration aliasDecl ->
+                    [ nodeString aliasDecl.name ]
+
+                _ ->
+                    []
+        )
+        decls
+
+
+{-| Does the builtin `Label : KLabel -> KType` apply in this module? Only while
+no type of that name is in scope: a module's own `type Label a = …` (or one it
+imports exposed) shadows the builtin, exactly as a user declaration shadows any
+other name. MEASURED before this guard: `type Label a = Mk a` made a signature
+`f : Label a -> a` compile as the BUILTIN, and the call `f (Mk 5)` then failed
+`cannot unify P2c.Label a with Label a` far from the definition.
+
+The remaining limit (stated, not papered over): an `import X exposing (..)`
+does not populate `bareTypes`, so a type `Label` reached ONLY through a
+wildcard import is not seen here.
+-}
+labelBuiltinIn : TypeTable -> Bool
+labelBuiltinIn typeTable =
+    not (List.member "Label" typeTable.ownTypes)
+        && not (Dict.member "Label" typeTable.bareTypes)
 
 
 addImportType : Node Import.Import -> TypeTable -> TypeTable
@@ -1671,7 +1750,7 @@ addImportType (Node _ imp) table =
                 Nothing ->
                     table.bareTypes
     in
-    { bareTypes = bareTypes, aliases = aliases }
+    { bareTypes = bareTypes, aliases = aliases, ownTypes = table.ownTypes }
 
 
 exposeTypes : String -> Exposing -> Dict String String -> Dict String String
@@ -1710,7 +1789,7 @@ convert ctx ann =
             ( TVar v, ctx2 )
 
         TA.Typed (Node _ ( modName, name )) args ->
-            case ( List.isEmpty modName && name == "Label", args ) of
+            case ( labelBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Label", args ) of
                 ( True, [ arg ] ) ->
                     -- `Label : KLabel -> KType` — the builtin label type
                     -- constructor (G&J §6.2), recognised by its ONE-argument
@@ -1725,7 +1804,9 @@ convert ctx ann =
                     -- `type alias Label = LLit | LVar` is one — treating it as
                     -- builtin broke `src/Type/Representation.elm`'s own
                     -- `zonkLabel`, MEASURED), so only the applied form is the
-                    -- builtin.
+                    -- builtin. A USER type named `Label` shadows it for the
+                    -- whole module (`labelBuiltinIn`), so this arm cannot
+                    -- reinterpret a declaration the program wrote itself.
                     let
                         ( t, ctx2 ) =
                             convertLabelType ctx (Node.value arg)
@@ -1778,8 +1859,14 @@ convert ctx ann =
 
 
 {-| Convert the ARGUMENT of the builtin `Label` constructor: a bare generic is
-a LABEL variable (`KLabel`), anything else converts normally (so a malformed
-`Label Int` is refused by the kind guard in `bindVar`, not silently accepted).
+a LABEL variable (`KLabel`), anything else converts normally.
+
+A malformed `Label Int` is NOT caught here and NOT caught by `bindVar`'s kind
+guard: MEASURED, `f : Label Int -> Int ; f lbl = 0` is ACCEPTED as a signature
+(a phantom type with no inhabitants) and only a USE of it is refused —
+`f (Label "x")` fails `cannot unify Int with x` through the `TCon`/`TLabel`
+catch-all in `Unify.unifyGeneral`. A7b's comment claimed the kind guard
+rejected the signature; it does not.
 -}
 convertLabelType : Ctx -> TA.TypeAnnotation -> ( Type, Ctx )
 convertLabelType ctx ann =
@@ -1823,8 +1910,13 @@ convertFields ctx fields =
                 ( label, ctx1 ) =
                     fieldLabel ctx nameNode
 
+                -- A label binder reaches the RECORD's OWN fields only: a
+                -- nested record's fields are value-level types, so a
+                -- same-named field inside one stays a LITERAL (`Label l ->
+                -- { inner : { l : Int } }` must not re-type `inner.l` —
+                -- MEASURED as a refused sound program before this clear).
                 ( t, ctx2 ) =
-                    convert ctx1 (Node.value typeNode)
+                    convert { ctx1 | labelBinders = [] } (Node.value typeNode)
 
                 ( fs, ctx3 ) =
                     convertFields ctx2 rest

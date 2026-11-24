@@ -1015,6 +1015,26 @@ run labelget main "$(read_expected labelget)"
 # the staged module's text; the staged program prints the name it was given.
 stagelabel labelname "$(read_expected labelname)"
 
+# --- A7c: the A7b review's three should-fixes, one row each ---
+# labelnarrow (F1): the surface rule is NARROW — a field is a label VARIABLE
+# only when the signature BINDS the name (`type l .`) AND names it with a
+# `Label l` term. Two SOUND literal-field reads A7b refused ("annotation is too
+# general"): the same-named field of a NESTED record, and a flat field that
+# merely shares an unrelated label argument's name. Must compile CLEAN and RUN.
+run labelnarrow main "$(read_expected labelnarrow)"
+# labelrefuse (F1b): the refusal the rule DOES cause names its binder — the
+# message must say `l` is a label variable, not the unifier's
+# `type variable a is rigid` (which names nothing the programmer wrote).
+compile_error labelrefuse          "is a label variable here"
+# labeluser_type (F2): a USER type named `Label` shadows the builtin
+# `Label : KLabel -> KType` in its own module; before the fix `f (Mk 5)` failed
+# `cannot unify LabelUserType.Label a with Label a`.
+run labeluser_type main "$(read_expected labeluser_type)"
+# labeluser_ctor (F2): a user CONSTRUCTOR named `Label` shadows the builtin
+# label TERM, so one constructor no longer has two meanings by
+# literal-vs-variable (and the phase-2 rewrite leaves it alone).
+run labeluser_ctor main "$(read_expected labeluser_ctor)"
+
 # ==================== EXHAUSTIVENESS + REFUTATION (Parts A/B) ====================
 # Part A pin: a `case` omitting a POSSIBLE arm used to compile clean and raise
 # `non-exhaustive case` at runtime; it must now ERROR at compile time.

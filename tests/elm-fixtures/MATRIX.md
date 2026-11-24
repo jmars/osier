@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**285 registered checks.** Run from the repo root, the gate prints
-`PASS=285 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**289 registered checks.** Run from the repo root, the gate prints
+`PASS=289 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -205,142 +205,146 @@ fails loudly rather than letting this listing go stale.
 | 147 | `rowgadt_lvar_refuse` | `compile_error` | — | `is rigid` | — | — | `rowgadt_lvar_refuse.elm` |
 | 148 | `labelget` | `run` | `main` | `"7:hi"` | — | — | `labelget.elm` |
 | 149 | `labelname` | `stagehook` | `main` | `"x"` | `LabelGen.emit labelgen_gen` | — | `labelname.elm` |
-| 150 | `adtgaps` | `compile_error` | — | `non-exhaustive case` | — | — | `adtgaps.elm` |
-| 151 | `refutneg` | `compile_error` | — | `non-exhaustive case` | — | — | `refutneg.elm` |
-| 152 | `refutpos` | `run` | `main` | `5` | — | — | `refutpos.elm` |
-| 153 | `refutbare` | `compile_error` | — | `non-exhaustive case` | — | — | `refutbare.elm` |
-| 154 | `rowgadt_ce2_barevar` | `compile_error` | — | `cannot unify Int with String` | — | — | `rowgadt_ce2_barevar.elm` |
-| 155 | `rowgadt_ce2_plain` | `compile_error` | — | `cannot unify RowgadtCe2Plain.Expr with String` | — | — | `rowgadt_ce2_plain.elm` |
-| 156 | `rowgadt_ce3_fieldalias` | `compile_error` | — | `type variable a is rigid` | — | — | `rowgadt_ce3_fieldalias.elm` |
-| 157 | `rowgadt_ce3a_tuple` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3a_tuple.elm` |
-| 158 | `rowgadt_ce3b_prealias` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3b_prealias.elm` |
-| 159 | `rowgadt_ce3c_let` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3c_let.elm` |
-| 160 | `liftself` | `run` | `main` | `515` | — | — | `liftself.elm` |
-| 161 | `liftmutual` | `run` | `main` | `42` | — | — | `liftmutual.elm` |
-| 162 | `liftfirstclass` | `run` | `main` | `100` | — | — | `liftfirstclass.elm` |
-| 163 | `liftshadow` | `run` | `main` | `13` | — | — | `liftshadow.elm` |
-| 164 | `liftfwd` | `run` | `main` | `6` | — | — | `liftfwd.elm` |
-| 165 | `liftfwdmix` | `run` | `main` | `11` | — | — | `liftfwdmix.elm` |
-| 166 | `liftnested` | `run` | `main` | `1002` | — | — | `liftnested.elm` |
-| 167 | `liftnestedtuple` | `run` | `main` | `1003` | — | — | `liftnestedtuple.elm` |
-| 168 | `liftnestedfinal` | `run` | `main` | `1002` | — | — | `liftnestedfinal.elm` |
-| 169 | `liftnestedrec` | `run` | `main` | `100` | — | — | `liftnestedrec.elm` |
-| 170 | `liftdelegate` | `run` | `main` | `5` | — | — | `liftdelegate.elm` |
-| 171 | `liftdelegmut` | `run` | `main` | `0` | — | — | `liftdelegmut.elm` |
-| 172 | `liftprelude` | `run` | `main` | `7` | — | — | `liftprelude.elm` |
-| 173 | `liftenclosing` | `run` | `main` | `100` | — | — | `liftenclosing.elm` |
-| 174 | `liftseqcap` | `run` | `main` | `2` | — | — | `liftseqcap.elm` |
-| 175 | `liftfwdback` | `run` | `main` | `6` | — | — | `liftfwdback.elm` |
-| 176 | `liftcapconfl` | `run` | `main` | `51` | — | — | `liftcapconfl.elm` |
-| 177 | `liftcapconfl2` | `run` | `main` | `51` | — | — | `liftcapconfl2.elm` |
-| 178 | `liftmodfwd` | `run` | `main` | `999` | — | — | `liftmodfwd.elm` |
-| 179 | `liftpreludefwd` | `run` | `main` | `2` | — | — | `liftpreludefwd.elm` |
-| 180 | `liftprelfwdfn` | `run` | `main` | `1000` | — | — | `liftprelfwdfn.elm` |
-| 181 | `liftstaycall` | `run` | `main` | `702` | — | — | `liftstaycall.elm` |
-| 182 | `liftdisjoint` | `run` | `main` | `35` | — | — | `liftdisjoint.elm` |
-| 183 | `liftvaluecycle` | `compile_error` | — | `unknown name: v` | — | — | `liftvaluecycle.elm` |
-| 184 | `liftrefuse` | `compile_error` | — | `unknown name: a` | — | — | `liftrefuse.elm` |
-| 185 | `liftstayfwd` | `run` | `main` | `999` | — | — | `liftstayfwd.elm` |
-| 186 | `liftcycshadows` | `run` | `main` | `0` | — | — | `liftcycshadows.elm` |
-| 187 | `liftrelaxleak` | `run` | `main` | `999` | — | — | `liftrelaxleak.elm` |
-| 188 | `liftdisjointshadow` | `run` | `main` | `3` | — | — | `liftdisjointshadow.elm` |
-| 189 | `natcalloverflow` | `natdepth` | `main` | `500500` | `1000 20000 100000` | — | `natcalloverflow.elm` |
-| 190 | `intcorner` | `intproc` | `wrapmul` | `0\|0\|` | `1` | — | `intcorner.elm` |
-| 191 | `intcorner` | `intproc` | `truncdiv` | `0\|-3\|` | `7` | — | `intcorner.elm` |
-| 192 | `intcorner` | `intproc` | `divzero` | `1\|\|qbe-rt: division by zero: `// 0` has no i64 value` | `0` | — | `intcorner.elm` |
-| 193 | `intcorner` | `intproc` | `minbyneg` | `1\|\|qbe-rt: division overflow: `INT64_MIN // -1` is 2^63, which is not an i64` | `1` | — | `intcorner.elm` |
-| 194 | `intbig` | `intproc` | `maxi64` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
-| 195 | `intbig` | `intproc` | `mini64` | `0\|-9223372036854775808\|` | — | — | `intbig.elm` |
-| 196 | `intbig` | `intproc` | `above53` | `0\|9007199254740993\|` | — | — | `intbig.elm` |
-| 197 | `intbig` | `intproc` | `bigmul` | `0\|1152921504606846975\|` | — | — | `intbig.elm` |
-| 198 | `intbig` | `intproc` | `bigdiff` | `0\|1152921504606846976\|` | — | — | `intbig.elm` |
-| 199 | `intbig` | `intproc` | `hexmax` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
-| 200 | `intbig` | `intproc` | `patmatch` | `0\|1\|` | `9223372036854775807` | — | `intbig.elm` |
-| 201 | `intbig` | `intproc` | `patmatch` | `0\|0\|` | `5` | — | `intbig.elm` |
-| 202 | `inttoobigparse` | `intreject` | — | `parse error at row 16 column 5: integer literal `99999999999999999999` is out of range: this language's Int is a signed 64-bit integer` | — | — | `inttoobigparse.elm` |
-| 203 | `inttoobig` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobig.elm` |
-| 204 | `inttoobighex` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobighex.elm` |
-| 205 | `boxfloat` | `intproc` | `boxadd` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
-| 206 | `boxfloat` | `intproc` | `boxaddrev` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
-| 207 | `boxfloat` | `intproc` | `boxbigsum` | `0\|11152921504606847000.0\|` | — | — | `boxfloat.elm` |
-| 208 | `boxfloat` | `intproc` | `boxaddint` | `0\|2305843009213693953\|` | — | — | `boxfloat.elm` |
-| 209 | `boxfloat` | `intproc` | `boxnegint` | `0\|-2305843009213693952\|` | — | — | `boxfloat.elm` |
-| 210 | `boxfloat` | `intproc` | `boxnegbox` | `0\|-2305843009213693954\|` | — | — | `boxfloat.elm` |
-| 211 | `intpow` | `intproc` | `powsmall` | `0\|1024\|` | — | — | `intpow.elm` |
-| 212 | `intpow` | `intproc` | `powzero` | `0\|1\|` | — | — | `intpow.elm` |
-| 213 | `intpow` | `intproc` | `powwrap` | `0\|0\|` | — | — | `intpow.elm` |
-| 214 | `intpow` | `intproc` | `powbig` | `0\|4052555153018976267\|` | — | — | `intpow.elm` |
-| 215 | `intpow` | `intproc` | `powneg` | `1\|\|qbe-rt: negative exponent: `^` requires an exponent >= 0` | `1` | — | `intpow.elm` |
-| 216 | `floatkernel` | `intproc` | `sqrtt` | `0\|1.5\|` | — | — | `floatkernel.elm` |
-| 217 | `floatkernel` | `intproc` | `sqrttwo` | `0\|1.4142135623730951\|` | — | — | `floatkernel.elm` |
-| 218 | `floatkernel` | `intproc` | `logbasetwo` | `0\|10.0\|` | — | — | `floatkernel.elm` |
-| 219 | `floatkernel` | `intproc` | `logbasten` | `0\|2.9999999999999996\|` | — | — | `floatkernel.elm` |
-| 220 | `floatkernel` | `intproc` | `logbasee` | `0\|1.6094379124341003\|` | — | — | `floatkernel.elm` |
-| 221 | `floatkernel` | `intproc` | `sint` | `0\|0.8414709848078965\|` | — | — | `floatkernel.elm` |
-| 222 | `floatkernel` | `intproc` | `cost` | `0\|0.5403023058681398\|` | — | — | `floatkernel.elm` |
-| 223 | `floatkernel` | `intproc` | `tant` | `0\|1.5574077246549023\|` | — | — | `floatkernel.elm` |
-| 224 | `floatkernel` | `intproc` | `asint` | `0\|0.5235987755982989\|` | — | — | `floatkernel.elm` |
-| 225 | `floatkernel` | `intproc` | `acost` | `0\|1.0471975511965979\|` | — | — | `floatkernel.elm` |
-| 226 | `floatkernel` | `intproc` | `atant` | `0\|0.7853981633974483\|` | — | — | `floatkernel.elm` |
-| 227 | `floatkernel` | `intproc` | `atan2t` | `0\|0.4636476090008061\|` | — | — | `floatkernel.elm` |
-| 228 | `floatkernel` | `intproc` | `et` | `0\|2.718281828459045\|` | — | — | `floatkernel.elm` |
-| 229 | `floatkernel` | `intproc` | `pit` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
-| 230 | `floatkernel` | `intproc` | `degreet` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
-| 231 | `floatkernel` | `intproc` | `degreet60` | `0\|1.0471975511965976\|` | — | — | `floatkernel.elm` |
-| 232 | `floatkernel` | `intproc` | `radianst` | `0\|1.0\|` | — | — | `floatkernel.elm` |
-| 233 | `floatkernel` | `intproc` | `turnst` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
-| 234 | `floatkernel` | `intproc` | `roundt` | `0\|3\|` | — | — | `floatkernel.elm` |
-| 235 | `floatkernel` | `intproc` | `roundneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
-| 236 | `floatkernel` | `intproc` | `roundez` | `0\|0\|` | — | — | `floatkernel.elm` |
-| 237 | `floatkernel` | `intproc` | `roundhalf` | `0\|0\|` | — | — | `floatkernel.elm` |
-| 238 | `floatkernel` | `intproc` | `floort` | `0\|2\|` | — | — | `floatkernel.elm` |
-| 239 | `floatkernel` | `intproc` | `floorneg` | `0\|-3\|` | — | — | `floatkernel.elm` |
-| 240 | `floatkernel` | `intproc` | `ceilt` | `0\|3\|` | — | — | `floatkernel.elm` |
-| 241 | `floatkernel` | `intproc` | `ceilneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
-| 242 | `floatkernel` | `intproc` | `trunct` | `0\|2\|` | — | — | `floatkernel.elm` |
-| 243 | `floatkernel` | `intproc` | `truncneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
-| 244 | `floatkernel` | `intproc` | `isnansq` | `0\|1\|` | — | — | `floatkernel.elm` |
-| 245 | `floatkernel` | `intproc` | `isnanplain` | `0\|0\|` | — | — | `floatkernel.elm` |
-| 246 | `floatkernel` | `intproc` | `isnannull` | `0\|1\|` | — | — | `floatkernel.elm` |
-| 247 | `floatkernel` | `intproc` | `isinft` | `0\|1\|` | — | — | `floatkernel.elm` |
-| 248 | `floatkernel` | `intproc` | `isinfplain` | `0\|0\|` | — | — | `floatkernel.elm` |
-| 249 | `floatkernel` | `intproc` | `roundnan` | `1\|\|qbe-rt: round: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
-| 250 | `floatkernel` | `intproc` | `floorinf` | `1\|\|qbe-rt: floor: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
-| 251 | `floatkernel` | `intproc` | `ceilinf` | `1\|\|qbe-rt: ceiling: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
-| 252 | `floatkernel` | `intproc` | `truncinf` | `1\|\|qbe-rt: truncate: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
-| 253 | `letstar` | `letrow` | `main` | `42` | — | — | `letstar.elm` |
-| 254 | `letstar` | `letrow` | `andplus` | `42` | — | — | `letstar.elm` |
-| 255 | `letstar` | `letrow` | `shortcircuit` | `-1` | — | — | `letstar.elm` |
-| 256 | `letstar_res` | `letrow` | `main` | `42` | — | — | `letstar_res.elm` |
-| 257 | `letstar_res` | `letrow` | `andplus` | `42` | — | — | `letstar_res.elm` |
-| 258 | `letstar_res` | `letrow` | `shortcircuit` | `-1` | — | — | `letstar_res.elm` |
-| 259 | `letstar_nobind` | `intreject` | — | `type error at 11:5: unknown name: andThen` | — | — | `letstar_nobind.elm` |
-| 260 | `letstar_mixed` | `intreject` | — | `cannot unify Prelude.Maybe number with Prelude.Result` | — | — | `letstar_mixed.elm` |
-| 261 | `letstar_ambig` | `intreject` | — | `is imported via `exposing` from two different modules: Maybe and Result` | — | — | `letstar_ambig.elm` |
-| 262 | `letstar_three` | `intreject` | — | ``let+` takes exactly two bindings` | — | — | `letstar_three.elm` |
-| 263 | `stageemit` | `stagerow` | `main` | `"hello, world!"` | — | — | `stageemit.elm` |
-| 264 | `stagegen` | `stagerow` | `main` | `"module StageEmit exposing (main)\n\nmain : String\nmain = "hello, world!"\n"` | — | — | `stagegen.elm` |
-| 265 | `stagewords` | `stagerow` | `main` | `"dot.sep 2 and bob"` | — | — | `stagewords.elm` |
-| 266 | `stagewords` | `stagerow` | `blank` | `""` | — | — | `stagewords.elm` |
-| 267 | `stageemit` | `stagesame` | — | `stagegen.module` | — | — | `stageemit.elm` |
-| 268 | `stagenoq` | `intreject` | — | `a splice `.~e.` is only valid inside a quote` | — | — | `stagenoq.elm` |
-| 269 | `stageopen` | `intreject` | — | `unterminated quote: the template must be closed with `>.`` | — | — | `stageopen.elm` |
-| 270 | `stagensp` | `stagereject` | — | `cannot unify number with String` | — | — | `stagensp.elm` |
-| 271 | `stagehook_main` | `stagehook` | `main` | `"20:30:0"` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
-| 272 | `stagehook_main` | `stagehooktwin` | `main` | `"20:30:0"` | — | — | `stagehook_main.elm` |
-| 273 | `stagehook_main` | `stagetext` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
-| 274 | `stagehook_main` | `stagedet` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
-| 275 | `stagehook_bad` | `stagerefuse` | — | `type error at 4:1: cannot unify String with Int` | — | — | `stagehook_bad.elm` |
-| 276 | `stagehook_nomod` | `stagerefuse` | — | `declares no `module <Name>` header` | — | — | `stagehook_nomod.elm` |
-| 277 | `stagedinterp_main` | `stagedinterp` | `main` | `"3:10:3:10:104:true:512256000"` | — | — | `StagedMain.elm` |
-| 278 | `stagedinterp_main` | `stagedinterptwin` | `main` | `"3:10:3:10:104:true:512256000"` | — | — | `StagedTwin.elm` |
-| 279 | `stagedinterp_main` | `stagedinterpdet` | `main` | `StagedEmit` | — | — | `StagedMain.elm` |
-| 280 | `letstar` | `expandrow` | — | `expected/letstar.txt` | — | — | `letstar.elm` |
-| 281 | `argument` | `expandrow` | — | `expected/argument.txt` | — | — | `argument.elm` |
-| 282 | `nesting` | `expandrow` | — | `expected/nesting.txt` | — | — | `nesting.elm` |
-| 283 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
-| 284 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
-| 285 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
+| 150 | `labelnarrow` | `run` | `main` | `"7:42"` | — | — | `labelnarrow.elm` |
+| 151 | `labelrefuse` | `compile_error` | — | `is a label variable here` | — | — | `labelrefuse.elm` |
+| 152 | `labeluser_type` | `run` | `main` | `"5"` | — | — | `labeluser_type.elm` |
+| 153 | `labeluser_ctor` | `run` | `main` | `"x:y"` | — | — | `labeluser_ctor.elm` |
+| 154 | `adtgaps` | `compile_error` | — | `non-exhaustive case` | — | — | `adtgaps.elm` |
+| 155 | `refutneg` | `compile_error` | — | `non-exhaustive case` | — | — | `refutneg.elm` |
+| 156 | `refutpos` | `run` | `main` | `5` | — | — | `refutpos.elm` |
+| 157 | `refutbare` | `compile_error` | — | `non-exhaustive case` | — | — | `refutbare.elm` |
+| 158 | `rowgadt_ce2_barevar` | `compile_error` | — | `cannot unify Int with String` | — | — | `rowgadt_ce2_barevar.elm` |
+| 159 | `rowgadt_ce2_plain` | `compile_error` | — | `cannot unify RowgadtCe2Plain.Expr with String` | — | — | `rowgadt_ce2_plain.elm` |
+| 160 | `rowgadt_ce3_fieldalias` | `compile_error` | — | `type variable a is rigid` | — | — | `rowgadt_ce3_fieldalias.elm` |
+| 161 | `rowgadt_ce3a_tuple` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3a_tuple.elm` |
+| 162 | `rowgadt_ce3b_prealias` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3b_prealias.elm` |
+| 163 | `rowgadt_ce3c_let` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3c_let.elm` |
+| 164 | `liftself` | `run` | `main` | `515` | — | — | `liftself.elm` |
+| 165 | `liftmutual` | `run` | `main` | `42` | — | — | `liftmutual.elm` |
+| 166 | `liftfirstclass` | `run` | `main` | `100` | — | — | `liftfirstclass.elm` |
+| 167 | `liftshadow` | `run` | `main` | `13` | — | — | `liftshadow.elm` |
+| 168 | `liftfwd` | `run` | `main` | `6` | — | — | `liftfwd.elm` |
+| 169 | `liftfwdmix` | `run` | `main` | `11` | — | — | `liftfwdmix.elm` |
+| 170 | `liftnested` | `run` | `main` | `1002` | — | — | `liftnested.elm` |
+| 171 | `liftnestedtuple` | `run` | `main` | `1003` | — | — | `liftnestedtuple.elm` |
+| 172 | `liftnestedfinal` | `run` | `main` | `1002` | — | — | `liftnestedfinal.elm` |
+| 173 | `liftnestedrec` | `run` | `main` | `100` | — | — | `liftnestedrec.elm` |
+| 174 | `liftdelegate` | `run` | `main` | `5` | — | — | `liftdelegate.elm` |
+| 175 | `liftdelegmut` | `run` | `main` | `0` | — | — | `liftdelegmut.elm` |
+| 176 | `liftprelude` | `run` | `main` | `7` | — | — | `liftprelude.elm` |
+| 177 | `liftenclosing` | `run` | `main` | `100` | — | — | `liftenclosing.elm` |
+| 178 | `liftseqcap` | `run` | `main` | `2` | — | — | `liftseqcap.elm` |
+| 179 | `liftfwdback` | `run` | `main` | `6` | — | — | `liftfwdback.elm` |
+| 180 | `liftcapconfl` | `run` | `main` | `51` | — | — | `liftcapconfl.elm` |
+| 181 | `liftcapconfl2` | `run` | `main` | `51` | — | — | `liftcapconfl2.elm` |
+| 182 | `liftmodfwd` | `run` | `main` | `999` | — | — | `liftmodfwd.elm` |
+| 183 | `liftpreludefwd` | `run` | `main` | `2` | — | — | `liftpreludefwd.elm` |
+| 184 | `liftprelfwdfn` | `run` | `main` | `1000` | — | — | `liftprelfwdfn.elm` |
+| 185 | `liftstaycall` | `run` | `main` | `702` | — | — | `liftstaycall.elm` |
+| 186 | `liftdisjoint` | `run` | `main` | `35` | — | — | `liftdisjoint.elm` |
+| 187 | `liftvaluecycle` | `compile_error` | — | `unknown name: v` | — | — | `liftvaluecycle.elm` |
+| 188 | `liftrefuse` | `compile_error` | — | `unknown name: a` | — | — | `liftrefuse.elm` |
+| 189 | `liftstayfwd` | `run` | `main` | `999` | — | — | `liftstayfwd.elm` |
+| 190 | `liftcycshadows` | `run` | `main` | `0` | — | — | `liftcycshadows.elm` |
+| 191 | `liftrelaxleak` | `run` | `main` | `999` | — | — | `liftrelaxleak.elm` |
+| 192 | `liftdisjointshadow` | `run` | `main` | `3` | — | — | `liftdisjointshadow.elm` |
+| 193 | `natcalloverflow` | `natdepth` | `main` | `500500` | `1000 20000 100000` | — | `natcalloverflow.elm` |
+| 194 | `intcorner` | `intproc` | `wrapmul` | `0\|0\|` | `1` | — | `intcorner.elm` |
+| 195 | `intcorner` | `intproc` | `truncdiv` | `0\|-3\|` | `7` | — | `intcorner.elm` |
+| 196 | `intcorner` | `intproc` | `divzero` | `1\|\|qbe-rt: division by zero: `// 0` has no i64 value` | `0` | — | `intcorner.elm` |
+| 197 | `intcorner` | `intproc` | `minbyneg` | `1\|\|qbe-rt: division overflow: `INT64_MIN // -1` is 2^63, which is not an i64` | `1` | — | `intcorner.elm` |
+| 198 | `intbig` | `intproc` | `maxi64` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
+| 199 | `intbig` | `intproc` | `mini64` | `0\|-9223372036854775808\|` | — | — | `intbig.elm` |
+| 200 | `intbig` | `intproc` | `above53` | `0\|9007199254740993\|` | — | — | `intbig.elm` |
+| 201 | `intbig` | `intproc` | `bigmul` | `0\|1152921504606846975\|` | — | — | `intbig.elm` |
+| 202 | `intbig` | `intproc` | `bigdiff` | `0\|1152921504606846976\|` | — | — | `intbig.elm` |
+| 203 | `intbig` | `intproc` | `hexmax` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
+| 204 | `intbig` | `intproc` | `patmatch` | `0\|1\|` | `9223372036854775807` | — | `intbig.elm` |
+| 205 | `intbig` | `intproc` | `patmatch` | `0\|0\|` | `5` | — | `intbig.elm` |
+| 206 | `inttoobigparse` | `intreject` | — | `parse error at row 16 column 5: integer literal `99999999999999999999` is out of range: this language's Int is a signed 64-bit integer` | — | — | `inttoobigparse.elm` |
+| 207 | `inttoobig` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobig.elm` |
+| 208 | `inttoobighex` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobighex.elm` |
+| 209 | `boxfloat` | `intproc` | `boxadd` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
+| 210 | `boxfloat` | `intproc` | `boxaddrev` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
+| 211 | `boxfloat` | `intproc` | `boxbigsum` | `0\|11152921504606847000.0\|` | — | — | `boxfloat.elm` |
+| 212 | `boxfloat` | `intproc` | `boxaddint` | `0\|2305843009213693953\|` | — | — | `boxfloat.elm` |
+| 213 | `boxfloat` | `intproc` | `boxnegint` | `0\|-2305843009213693952\|` | — | — | `boxfloat.elm` |
+| 214 | `boxfloat` | `intproc` | `boxnegbox` | `0\|-2305843009213693954\|` | — | — | `boxfloat.elm` |
+| 215 | `intpow` | `intproc` | `powsmall` | `0\|1024\|` | — | — | `intpow.elm` |
+| 216 | `intpow` | `intproc` | `powzero` | `0\|1\|` | — | — | `intpow.elm` |
+| 217 | `intpow` | `intproc` | `powwrap` | `0\|0\|` | — | — | `intpow.elm` |
+| 218 | `intpow` | `intproc` | `powbig` | `0\|4052555153018976267\|` | — | — | `intpow.elm` |
+| 219 | `intpow` | `intproc` | `powneg` | `1\|\|qbe-rt: negative exponent: `^` requires an exponent >= 0` | `1` | — | `intpow.elm` |
+| 220 | `floatkernel` | `intproc` | `sqrtt` | `0\|1.5\|` | — | — | `floatkernel.elm` |
+| 221 | `floatkernel` | `intproc` | `sqrttwo` | `0\|1.4142135623730951\|` | — | — | `floatkernel.elm` |
+| 222 | `floatkernel` | `intproc` | `logbasetwo` | `0\|10.0\|` | — | — | `floatkernel.elm` |
+| 223 | `floatkernel` | `intproc` | `logbasten` | `0\|2.9999999999999996\|` | — | — | `floatkernel.elm` |
+| 224 | `floatkernel` | `intproc` | `logbasee` | `0\|1.6094379124341003\|` | — | — | `floatkernel.elm` |
+| 225 | `floatkernel` | `intproc` | `sint` | `0\|0.8414709848078965\|` | — | — | `floatkernel.elm` |
+| 226 | `floatkernel` | `intproc` | `cost` | `0\|0.5403023058681398\|` | — | — | `floatkernel.elm` |
+| 227 | `floatkernel` | `intproc` | `tant` | `0\|1.5574077246549023\|` | — | — | `floatkernel.elm` |
+| 228 | `floatkernel` | `intproc` | `asint` | `0\|0.5235987755982989\|` | — | — | `floatkernel.elm` |
+| 229 | `floatkernel` | `intproc` | `acost` | `0\|1.0471975511965979\|` | — | — | `floatkernel.elm` |
+| 230 | `floatkernel` | `intproc` | `atant` | `0\|0.7853981633974483\|` | — | — | `floatkernel.elm` |
+| 231 | `floatkernel` | `intproc` | `atan2t` | `0\|0.4636476090008061\|` | — | — | `floatkernel.elm` |
+| 232 | `floatkernel` | `intproc` | `et` | `0\|2.718281828459045\|` | — | — | `floatkernel.elm` |
+| 233 | `floatkernel` | `intproc` | `pit` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
+| 234 | `floatkernel` | `intproc` | `degreet` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
+| 235 | `floatkernel` | `intproc` | `degreet60` | `0\|1.0471975511965976\|` | — | — | `floatkernel.elm` |
+| 236 | `floatkernel` | `intproc` | `radianst` | `0\|1.0\|` | — | — | `floatkernel.elm` |
+| 237 | `floatkernel` | `intproc` | `turnst` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
+| 238 | `floatkernel` | `intproc` | `roundt` | `0\|3\|` | — | — | `floatkernel.elm` |
+| 239 | `floatkernel` | `intproc` | `roundneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
+| 240 | `floatkernel` | `intproc` | `roundez` | `0\|0\|` | — | — | `floatkernel.elm` |
+| 241 | `floatkernel` | `intproc` | `roundhalf` | `0\|0\|` | — | — | `floatkernel.elm` |
+| 242 | `floatkernel` | `intproc` | `floort` | `0\|2\|` | — | — | `floatkernel.elm` |
+| 243 | `floatkernel` | `intproc` | `floorneg` | `0\|-3\|` | — | — | `floatkernel.elm` |
+| 244 | `floatkernel` | `intproc` | `ceilt` | `0\|3\|` | — | — | `floatkernel.elm` |
+| 245 | `floatkernel` | `intproc` | `ceilneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
+| 246 | `floatkernel` | `intproc` | `trunct` | `0\|2\|` | — | — | `floatkernel.elm` |
+| 247 | `floatkernel` | `intproc` | `truncneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
+| 248 | `floatkernel` | `intproc` | `isnansq` | `0\|1\|` | — | — | `floatkernel.elm` |
+| 249 | `floatkernel` | `intproc` | `isnanplain` | `0\|0\|` | — | — | `floatkernel.elm` |
+| 250 | `floatkernel` | `intproc` | `isnannull` | `0\|1\|` | — | — | `floatkernel.elm` |
+| 251 | `floatkernel` | `intproc` | `isinft` | `0\|1\|` | — | — | `floatkernel.elm` |
+| 252 | `floatkernel` | `intproc` | `isinfplain` | `0\|0\|` | — | — | `floatkernel.elm` |
+| 253 | `floatkernel` | `intproc` | `roundnan` | `1\|\|qbe-rt: round: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
+| 254 | `floatkernel` | `intproc` | `floorinf` | `1\|\|qbe-rt: floor: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
+| 255 | `floatkernel` | `intproc` | `ceilinf` | `1\|\|qbe-rt: ceiling: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
+| 256 | `floatkernel` | `intproc` | `truncinf` | `1\|\|qbe-rt: truncate: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
+| 257 | `letstar` | `letrow` | `main` | `42` | — | — | `letstar.elm` |
+| 258 | `letstar` | `letrow` | `andplus` | `42` | — | — | `letstar.elm` |
+| 259 | `letstar` | `letrow` | `shortcircuit` | `-1` | — | — | `letstar.elm` |
+| 260 | `letstar_res` | `letrow` | `main` | `42` | — | — | `letstar_res.elm` |
+| 261 | `letstar_res` | `letrow` | `andplus` | `42` | — | — | `letstar_res.elm` |
+| 262 | `letstar_res` | `letrow` | `shortcircuit` | `-1` | — | — | `letstar_res.elm` |
+| 263 | `letstar_nobind` | `intreject` | — | `type error at 11:5: unknown name: andThen` | — | — | `letstar_nobind.elm` |
+| 264 | `letstar_mixed` | `intreject` | — | `cannot unify Prelude.Maybe number with Prelude.Result` | — | — | `letstar_mixed.elm` |
+| 265 | `letstar_ambig` | `intreject` | — | `is imported via `exposing` from two different modules: Maybe and Result` | — | — | `letstar_ambig.elm` |
+| 266 | `letstar_three` | `intreject` | — | ``let+` takes exactly two bindings` | — | — | `letstar_three.elm` |
+| 267 | `stageemit` | `stagerow` | `main` | `"hello, world!"` | — | — | `stageemit.elm` |
+| 268 | `stagegen` | `stagerow` | `main` | `"module StageEmit exposing (main)\n\nmain : String\nmain = "hello, world!"\n"` | — | — | `stagegen.elm` |
+| 269 | `stagewords` | `stagerow` | `main` | `"dot.sep 2 and bob"` | — | — | `stagewords.elm` |
+| 270 | `stagewords` | `stagerow` | `blank` | `""` | — | — | `stagewords.elm` |
+| 271 | `stageemit` | `stagesame` | — | `stagegen.module` | — | — | `stageemit.elm` |
+| 272 | `stagenoq` | `intreject` | — | `a splice `.~e.` is only valid inside a quote` | — | — | `stagenoq.elm` |
+| 273 | `stageopen` | `intreject` | — | `unterminated quote: the template must be closed with `>.`` | — | — | `stageopen.elm` |
+| 274 | `stagensp` | `stagereject` | — | `cannot unify number with String` | — | — | `stagensp.elm` |
+| 275 | `stagehook_main` | `stagehook` | `main` | `"20:30:0"` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
+| 276 | `stagehook_main` | `stagehooktwin` | `main` | `"20:30:0"` | — | — | `stagehook_main.elm` |
+| 277 | `stagehook_main` | `stagetext` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
+| 278 | `stagehook_main` | `stagedet` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
+| 279 | `stagehook_bad` | `stagerefuse` | — | `type error at 4:1: cannot unify String with Int` | — | — | `stagehook_bad.elm` |
+| 280 | `stagehook_nomod` | `stagerefuse` | — | `declares no `module <Name>` header` | — | — | `stagehook_nomod.elm` |
+| 281 | `stagedinterp_main` | `stagedinterp` | `main` | `"3:10:3:10:104:true:512256000"` | — | — | `StagedMain.elm` |
+| 282 | `stagedinterp_main` | `stagedinterptwin` | `main` | `"3:10:3:10:104:true:512256000"` | — | — | `StagedTwin.elm` |
+| 283 | `stagedinterp_main` | `stagedinterpdet` | `main` | `StagedEmit` | — | — | `StagedMain.elm` |
+| 284 | `letstar` | `expandrow` | — | `expected/letstar.txt` | — | — | `letstar.elm` |
+| 285 | `argument` | `expandrow` | — | `expected/argument.txt` | — | — | `argument.elm` |
+| 286 | `nesting` | `expandrow` | — | `expected/nesting.txt` | — | — | `nesting.elm` |
+| 287 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
+| 288 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
+| 289 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 285 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 289 checks.

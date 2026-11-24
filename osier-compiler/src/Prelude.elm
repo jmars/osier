@@ -659,8 +659,17 @@ getField lbl rec =
             else
                 getField lbl rest
 
+        -- UNREACHABLE while `getFieldScheme` (`Type/Builtins.elm`) requires
+        -- the record's row to have the label's index at its HEAD: a record
+        -- without the field cannot be passed here, which every route the A7b
+        -- review tried confirmed (MEASURED). Returning a value of the wrong
+        -- type would be SILENT corruption if that precondition is ever
+        -- relaxed (a `setField`, or a looser head rule), so the arm is LOUD
+        -- instead: integer division by zero traps on both lanes (SIGFPE in
+        -- the native binary, a raised error in the VM) rather than handing a
+        -- caller an empty list where a `t` is expected.
         [] ->
-            []
+            1 // 0
 
 
 

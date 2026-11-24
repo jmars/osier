@@ -1021,8 +1021,10 @@ checks rt rawMidText =
         )
 
     -- A7b (the A7a review's latent kind hole): a KType variable must never be
-    -- BOUND to a label VALUE either.  No cross-kind pair reaches `bindVar`
-    -- today, so this row is the guard on the guard.
+    -- BOUND to a label VALUE either.  THIS GUARD IS LIVE — a source program
+    -- reaches it (`f : Label a -> Box a -> Int` called with `Box 5` errors
+    -- `cannot unify number with x`), so this row is the regression check on a
+    -- guard Unify.bindVar must keep, not a check on an unreachable arm.
     , check "a value variable never binds a label value (WF)"
         (case
             Uni.unify Uni.emptyState
@@ -1071,6 +1073,22 @@ checks rt rawMidText =
                        )
 
             Err _ ->
+                False
+        )
+
+    -- A7c (the A7b review's nice-to-have 2c): two bare variables of DIFFERENT
+    -- kinds used to render as `cannot unify a with a` — a message with no
+    -- information in it. The refusal now names both kinds.
+    , check "a KLabel/KType clash NAMES both kinds (not `cannot unify a with a`)"
+        (case
+            Uni.unify Uni.emptyState
+                (Rep.TVar (Rep.var 0 Rep.KType Rep.FNone))
+                (Rep.TVar (Rep.var 1 Rep.KLabel Rep.FNone))
+         of
+            Err err ->
+                Uni.describe err == "cannot unify a with a (kind mismatch: a value type variable vs a label variable)"
+
+            Ok _ ->
                 False
         )
 

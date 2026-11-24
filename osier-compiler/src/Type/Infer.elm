@@ -149,6 +149,7 @@ inferUnit env file =
             , aliasTable = aliasTable
             , moduleAliases = LowerModule.moduleAliasTable file.imports
             , openTypeModules = LowerModule.openTypeModules file.imports
+            , labelBuiltin = not (List.member "Label" (ctorNames file.declarations))
             }
 
         refs name =
@@ -497,6 +498,7 @@ type alias Ctx =
     , aliasTable : List ( String, String )
     , moduleAliases : List ( String, String )
     , openTypeModules : List (List String)
+    , labelBuiltin : Bool
     }
 
 
@@ -818,13 +820,15 @@ inferExprGo ctx (Node range expr) =
                     if isRecordRemove head args then
                         inferRecordRemove ctx range args
 
-                    else if isLabelLiteral head args then
-                        inferLabelLiteral range args
-
                     else
-                        let* ft = inferExpr ctx head in
-                        let* argTypes = inferExprs ctx args in
-                        applyTypes range ft argTypes
+                        case labelLiteralName ctx head args of
+                            Just name ->
+                                ok (TCon "Label" [ TLabel name ])
+
+                            Nothing ->
+                                let* ft = inferExpr ctx head in
+                                let* argTypes = inferExprs ctx args in
+                                applyTypes range ft argTypes
 
         OperatorApplication op _ left right ->
             if op == "++" then
@@ -901,8 +905,14 @@ inferExprGo ctx (Node range expr) =
             -- `rho ~ {l:t|rho'}`): before failing, consult
             -- the branch's equation store and zonk
             -- through ONE matching equation (no binding).
+            --
+            -- A failure on a record whose OWN field labels are label
+            -- VARIABLES gets the named diagnostic (`labelFieldError`):
+            -- that is the one refusal the A7b surface rule causes, and the
+            -- plain unifier message says only `type variable a is rigid`.
             unifyMOrDischarge range rt field
                 (TRecord { fields = [ ( LLit field, TVar a ) ], tail = RVar beta })
+                |> orElse (\err state -> Err (labelFieldError state rt field err))
                 |> map (\_ -> TVar a)
 
         RecordAccessFunction name ->
@@ -993,25 +1003,31 @@ inferAppend ctx range left right =
 TERM (G&J §6.2's `Label l`)? The literal's type is `Label "x"`, the index being
 the literal ITSELF: tied by construction, no solver (Osier's answer to GHC's
 `KnownSymbol` / Scala's `ValueOf`).
+
+`ctx.labelBuiltin` is the SHADOWING half: when the module declares a
+constructor named `Label` (`type T = Label String`), the name is the user's and
+this returns `Nothing`, so `Label "x"` types as an ordinary application of that
+constructor. MEASURED before the guard: one constructor had two meanings by
+literal-vs-variable (`case Label "x" of Label s -> s` failed `cannot unify P2o.T
+with Label x` while `Label s` compiled), and the phase-2 rewrite turned the
+value into a bare String.
+
+Returns the label's name, so the application arm needs no second shape test: the
+shape test IS the extraction (A7b had a separate `inferLabelLiteral` whose
+"expects a string literal" arm no input could reach).
 -}
-isLabelLiteral : Node Expression -> List (Node Expression) -> Bool
-isLabelLiteral head args =
-    case ( Node.value head, args ) of
-        ( FunctionOrValue [] "Label", [ Node _ (Literal _) ] ) ->
-            True
+labelLiteralName : Ctx -> Node Expression -> List (Node Expression) -> Maybe String
+labelLiteralName ctx head args =
+    if ctx.labelBuiltin then
+        case ( Node.value head, args ) of
+            ( FunctionOrValue [] "Label", [ Node _ (Literal name) ] ) ->
+                Just name
 
-        _ ->
-            False
+            _ ->
+                Nothing
 
-
-inferLabelLiteral : Range -> List (Node Expression) -> M Type
-inferLabelLiteral range args =
-    case args of
-        [ Node _ (Literal name) ] ->
-            ok (TCon "Label" [ TLabel name ])
-
-        _ ->
-            fail (Error.atRange range "Label expects a string literal" "")
+    else
+        Nothing
 
 
 {-| Is this application the magic `Record.remove <lit> r` surface?
@@ -2859,6 +2875,17 @@ inferClause ctx fn =
 
         qualified =
             joinName (ctx.self ++ [ name ])
+
+        -- The signature's label binders (prefix AND `Label` term — see
+        -- `Env.labelTermBinders`), carried into the two refusals below so a
+        -- "too general" that the surface rule caused can NAME the binder.
+        labelBinders =
+            case fn.signature of
+                Just (Node _ sig) ->
+                    Env.labelTermBinders sig.bound (Node.value sig.typeAnnotation)
+
+                Nothing ->
+                    []
     in
     if Builtins.isTrusted qualified then
         -- Trusted body (e.g. Prelude.removeFieldImpl): skip inference AND
@@ -2896,11 +2923,11 @@ inferClause ctx fn =
                                                             |> andThen (\bodyType ->
                                                                 unifyClauseResultM (Node.range fn.declaration) bodyType resultExpected
                                                                     |> andThen (\_ ->
-                                                                        resolveAppends
+                                                                        resolveAppends ctx.labelBuiltin
                                                                             |> andThen (\siteMap ->
                                                                                 checkNoResidualAppendable (Node.range fn.declaration) (List.foldr TFun bodyType argTypes)
                                                                                     |> andThen (\_ ->
-                                                                                        annotationNotTooGeneral ctx.env (Node.range fn.declaration) scheme (List.foldr TFun bodyType argTypes)
+                                                                                        annotationNotTooGeneral ctx.env (Node.range fn.declaration) labelBinders scheme (List.foldr TFun bodyType argTypes)
                                                                                             |> andThen (\_ ->
                                                                                                 failNonExhaustive
                                                                                                     |> map
@@ -2952,11 +2979,11 @@ inferClause ctx fn =
                                                                                         -- full re-inference, so its appends
                                                                                         -- must be rewritten too) and reject a
                                                                                         -- residual appendable.
-                                                                                        resolveAppends
+                                                                                        resolveAppends ctx.labelBuiltin
                                                                                             |> andThen (\siteMap ->
                                                                                                 checkNoResidualAppendable (Node.range fn.declaration) resultExpected
                                                                                                     |> andThen (\_ ->
-                                                                                                        annotationNotTooGeneral ctx.env (Node.range fn.declaration) scheme (List.foldr TFun resultExpected argTypes)
+                                                                                                        annotationNotTooGeneral ctx.env (Node.range fn.declaration) labelBinders scheme (List.foldr TFun resultExpected argTypes)
                                                                                                             |> andThen (\_ ->
                                                                                                                 failNonExhaustive
                                                                                                                     |> map
@@ -2987,16 +3014,24 @@ inferClause ctx fn =
 -- ======================= APPENDABLE ZONK & REWRITES =======================
 
 
+{-| The phase-2 rewrite's inputs: the resolved `++` sites plus the module's
+label-term mode. `labelBuiltin` is `Ctx.labelBuiltin` carried into the rewrite
+so a module that declares its OWN `Label` constructor never has its
+applications turned into bare String literals.
+-}
 type alias SiteMap =
-    Dict NodeKey ( String, Node Expression, Node Expression )
+    { appends : Dict NodeKey ( String, Node Expression, Node Expression )
+    , labelBuiltin : Bool
+    }
 
 
-resolveAppends : M SiteMap
-resolveAppends state =
+resolveAppends : Bool -> M SiteMap
+resolveAppends labelBuiltin state =
     resolveSites state.appends Dict.empty state
+        |> Result.map (Tuple.mapFirst (\acc -> { appends = acc, labelBuiltin = labelBuiltin }))
 
 
-resolveSites : List AppendSite -> SiteMap -> InferState -> Result TypeError ( SiteMap, InferState )
+resolveSites : List AppendSite -> Dict NodeKey ( String, Node Expression, Node Expression ) -> InferState -> Result TypeError ( Dict NodeKey ( String, Node Expression, Node Expression ), InferState )
 resolveSites sites acc state =
     case sites of
         [] ->
@@ -3038,8 +3073,8 @@ scheme's quantifiers, flex-instantiate the body's generalized scheme, unify; a
 rigid-bind failure means the body specialized a variable the annotation
 promised to keep general.
 -}
-annotationNotTooGeneral : Env -> Range -> Scheme -> Type -> M ()
-annotationNotTooGeneral env range declared fullType state =
+annotationNotTooGeneral : Env -> Range -> List String -> Scheme -> Type -> M ()
+annotationNotTooGeneral env range labelBinders declared fullType state =
     let
         bodyScheme =
             Env.generalize (Rep.zonk state.uni.subst fullType)
@@ -3065,7 +3100,117 @@ annotationNotTooGeneral env range declared fullType state =
                             Ok ( (), state )
 
                         Err _ ->
-                            Err (Error.atRange range "annotation is too general: the definition specializes a type variable the annotation promises to keep general" "")
+                            Err
+                                (Error.atRange range
+                                    ("annotation is too general: the definition specializes a type variable the annotation promises to keep general"
+                                        ++ labelBinderHint labelBinders declared
+                                    )
+                                    ""
+                                )
+
+
+{-| The named half of the surface rule's refusal: when a signature's record
+field IS a label variable (`type l. Label l -> { l : t | rho }`), a body that
+treats it as the literal field `l` is refused — and the message must say so,
+because the unifier's own words (`type variable a is rigid`) name nothing the
+programmer wrote. Only a signature that actually binds a label into a field
+position gets the hint; every other "too general" keeps its message.
+-}
+labelBinderHint : List String -> Scheme -> String
+labelBinderHint binders declared =
+    if List.isEmpty binders || List.isEmpty (labelFieldVars declared.body) then
+        ""
+
+    else
+        let
+            quoted =
+                List.map (\n -> "`" ++ n ++ "`") binders
+
+            verbs =
+                if List.length binders == 1 then
+                    " is a LABEL VARIABLE"
+
+                else
+                    " are LABEL VARIABLES"
+        in
+        " — " ++ String.join ", " quoted ++ verbs ++ " here: the signature's `type … .` prefix binds the name and its `Label` term names it, so the annotation's record field of that name is the label variable, not the literal field. Rename one of the two, or read the field with `getField`"
+
+
+{-| Every label variable that occurs in a record's FIELD position (the shape
+the surface rule makes): `{ l : t | rho }` with `l` a `KLabel` variable.
+-}
+labelFieldVars : Type -> List VarId
+labelFieldVars t =
+    case t of
+        TVar _ ->
+            []
+
+        TCon _ args ->
+            List.concatMap labelFieldVars args
+
+        TFun a b ->
+            labelFieldVars a ++ labelFieldVars b
+
+        TTuple ts ->
+            List.concatMap labelFieldVars ts
+
+        TRecord row ->
+            List.filterMap
+                (\( l, _ ) ->
+                    case l of
+                        LVar v ->
+                            if v.kind == KLabel then
+                                Just v
+
+                            else
+                                Nothing
+
+                        LLit _ ->
+                            Nothing
+                )
+                row.fields
+                ++ List.concatMap (\( _, ft ) -> labelFieldVars ft) row.fields
+
+        TLabel _ ->
+            []
+
+
+{-| The named diagnostic for a literal record SELECTION that a label variable
+blocks: the record's own field labels are label VARIABLES (the surface rule
+fired), so no field is a literal name the body can select. The unifier's
+message here names nothing the programmer wrote, so it is replaced — the range
+and detail of the underlying error are kept.
+-}
+labelFieldError : InferState -> Type -> String -> TypeError -> TypeError
+labelFieldError state rt field err =
+    case Rep.zonk state.uni.subst rt of
+        TRecord row ->
+            if List.any (\( l, _ ) -> isLabelVarLabel l) row.fields then
+                { err
+                    | summary = "record field `" ++ field ++ "` is a label variable here, not a literal field"
+                    , detail =
+                        "The annotation's record field is the LABEL VARIABLE the signature's `Label "
+                            ++ field
+                            ++ "` term names (the `type … .` prefix binds it), so the body cannot select it by name. Read it with `getField lbl` and the label term, or rename the field. (unifier: "
+                            ++ err.summary
+                            ++ ")"
+                }
+
+            else
+                err
+
+        _ ->
+            err
+
+
+isLabelVarLabel : Label -> Bool
+isLabelVarLabel l =
+    case l of
+        LVar v ->
+            v.kind == KLabel
+
+        LLit _ ->
+            False
 
 
 residualAppendable : Type -> Maybe VarId
@@ -3104,7 +3249,7 @@ rewriteExpr sites (Node range expr) =
             rewriteExpr sites inner
 
         _ ->
-            case Dict.get (keyOf range) sites of
+            case Dict.get (keyOf range) sites.appends of
                 Just ( appendFn, left, right ) ->
                     Node range
                         (Application
@@ -3134,16 +3279,19 @@ rewriteExprValue sites expr =
                         ]
 
                 Nothing ->
-                    case labelLiteralArgs nodes of
-                        Just name ->
+                    case ( sites.labelBuiltin, labelLiteralArgs nodes ) of
+                        ( True, Just name ) ->
                             -- A label TERM's run-time representation IS its
                             -- string (`labelName` is the identity and
                             -- `Prelude.getField` interns it to match the
                             -- record's symbol keys), so the literal lowers to
-                            -- the plain String literal it already carries.
+                            -- the plain String literal it already carries. A
+                            -- module that declares its OWN `Label` constructor
+                            -- keeps the ordinary application (the value IS the
+                            -- constructor's).
                             Literal name
 
-                        Nothing ->
+                        _ ->
                             Application (List.map (rewriteExpr sites) nodes)
 
         OperatorApplication op dir l r ->
