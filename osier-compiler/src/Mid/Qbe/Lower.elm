@@ -847,21 +847,127 @@ type, `directCall`'s `tcall` annotation, and `directCall`'s ordinary-call
 result class all read it, so the three cannot disagree (a disagreement is a
 C4 err() at assembly or, worse, a wrong-width blit).
 
-IT IS `:val` ON BOTH ARMS, and the WORD arm is where that was decided (AREA
-6).  A closure body returns the finished Value — nothing builds a `.tail`
-request any more — so the only question was the aggregate's WIDTH: 40 bytes on
-the value arm, 8 on the word arm.  The word arm kept a 48-byte `:ret` until
-AREA 6 on the stated ground that "collapsing it would put a slot address in a
-register"; MEASURED FALSE against the vendored qbe (probe agg8.ssa): an
-8-byte aggregate return is REGISTER class and `ret %s0` still means "the value
-AT %s0", so qbe loads the word into rax and the caller's `%t =:val call` temp
-is still the ADDRESS of a materialized block.  The premise describes a
-NON-aggregate return, which nothing proposes.  With the type went its kind
-word, its result slot and every reader of its offsets.
+IT IS `:val` ON THE VALUE ARM and `l` ON THE WORD ARM (FM-1, perf framemech).
+
+The value arm's `:val` is the 40-byte aggregate: `ret %s0` means "the ADDRESS
+of the block in slot 0" and an aggregate return goes through sret.
+
+The word arm's was `:val` too — 8 bytes, AREA 6's flip — until FM-1: VR3a
+MEASURED (Il.elm:78-87, probe agg8.ssa) that an 8-byte aggregate return is
+REGISTER class, i.e. qbe already hands the word back in rax, so the aggregate
+spelling bought nothing and cost the forced memory materialization of EVERY
+call result (the caller's `%t =:val call` temp is the ADDRESS of a block qbe
+just spilled; the copy into the destination slot is then a 3-op spill pair).
+Spelled `l` the result temp IS the word: the copy is one `storel`, and the
+callee must hand over the word in slot 0 rather than slot 0's address (see
+`closeRetValue`).  The MACHINE ABI does not move (rax either way), which is what
+makes the flip safe for the C/host side (hostshims, harnesses, crt0); what
+must move together is every call site AND its callee, and a half-flip is
+rejected loudly by qbe at assembly.
 -}
 closureRetClass : S -> AbiTy
-closureRetClass _ =
-    Agg "val"
+closureRetClass s =
+    valueRetClassOf s.layout
+
+
+{-| FM-1 — THE ONE STATEMENT of the value-returning class per arm, for the
+callers that hold a LAYOUT and no `S` (the synthesized `rt_callN`/`rt_call2r`
+bridges, whose `ret` and inner call must name the same class the closure bodies
+they forward to will be emitted with).
+-}
+valueRetClassOf : RtLayout.ValLayout -> AbiTy
+valueRetClassOf layout =
+    if wordArmLayout layout then
+        Base L
+
+    else
+        Agg "val"
+
+
+{-| FM-1 — a DSL `tailcall`'s declared SHAPE as a QBE class on this arm.  The
+shape `val` is the Value result (arm-dependent, like every other value class);
+any other shape is spelled as its own aggregate, so a future shape cannot
+silently ride the value arm's answer.
+-}
+tailShapeClass : S -> String -> AbiTy
+tailShapeClass s shape =
+    if shape == "val" then
+        closureRetClass s
+
+    else
+        Agg shape
+
+
+{-| FM-1 — THE RESULT CLASS OF A `rawAbi` DEFUN ON THE ARM BEING EMITTED.
+
+`rawAbiRetClass` stays the ARM-INDEPENDENT statement of which keys return a
+VALUE at all — it is the BODY-PATH decision (`rawAbiRetIsAgg`: a value-shaped
+body lowers through `lowerTail` and hands slot 0 to sret), so it must not move
+with the arm.  This is the class the SIGNATURE spells and the call sites
+annotate.
+-}
+rawAbiRetSigClass : S -> String -> AbiTy
+rawAbiRetSigClass s key =
+    if rawAbiRetIsAgg key then
+        closureRetClass s
+
+    else
+        rawAbiRetClass key
+
+
+{-| FM-1 — the WORD a VALUE-classed call returned, as an operand.  On the word
+arm the call's result temp IS the word.  On the value arm the temp is an
+ADDRESSABLE 40-byte aggregate, so the word is LOADED out of it (the MEASURED
+trap the seat comments record: an aggregate temp used directly in an integer
+op takes its own ADDRESS).
+-}
+callResultWord : S -> String -> ( Il.Arg, S )
+callResultWord s tmp =
+    if wordArm s then
+        ( Il.Tmp tmp, s )
+
+    else
+        let
+            ( v, s1 ) =
+                freshTmp s
+        in
+        ( Il.Tmp v, emit (Load (Just v) L LoadL (Il.Tmp tmp)) s1 )
+
+
+{-| FM-1 — store a call's RESULT into slot `dest`.  The value arm copies the
+40-byte aggregate the aggregate temp addresses; the word arm stores the ONE
+word it is: one instruction, and a copy qbe's own optimizer can see and forward
+(the blit it replaces was 2 machine ops with a hidden spill pair in front).
+-}
+storeCallResult : S -> String -> Int -> S -> S
+storeCallResult s tmp dest =
+    if wordArm s then
+        emit (Store StoreL (Il.Tmp tmp) (Il.Tmp (slotTmp dest)))
+
+    else
+        emit (Blit (Il.Tmp tmp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+
+
+{-| FM-1 — CLOSE the open `@ret` block of a VALUE-returning defun.
+
+The word arm's signature is `l`, so `ret` must hand over the WORD in slot 0; a
+bare `ret %s0` would return slot 0's ADDRESS — it assembles and silently returns
+a stack pointer, which is exactly the class of bug this helper exists to make
+unrepresentable.  The value arm's aggregate return IS "the address of the block
+in slot 0", which is slot 0's address as it stands.
+-}
+closeRetValue : S -> S
+closeRetValue s =
+    if wordArm s then
+        let
+            ( t, s1 ) =
+                freshTmp s
+        in
+        emit (Load (Just t) L LoadL (Il.Tmp (slotTmp 0))) s1
+            |> closeBlock (Ret (Just (Il.Tmp t)))
+
+    else
+        closeBlock (Ret (Just (Il.Tmp (slotTmp 0)))) s
 
 
 {-| THE PER-DEFUN PRE-WALK CLASSIFIER (perf VR3b2) — which Mid.Ir constructs
@@ -3570,13 +3676,13 @@ lowerFunBody entry key qname lambda captures rt sOuter =
         retTy =
             case rt of
                 RtLeanRooted ->
-                    Agg "val"
+                    closureRetClass sOuter
 
                 RtLeanFree ->
-                    Agg "val"
+                    closureRetClass sOuter
 
                 RtRawWord ->
-                    rawAbiRetClass key
+                    rawAbiRetSigClass sOuter key
 
                 RtGeneric ->
                     -- U3a — THE CLASS FLIP.  A surface defun / closure body
@@ -3591,9 +3697,10 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                     -- Rt.apply-tail legal at abi1's C4 (the callee's class must
                     -- equal the enclosing body's).
                     --
-                    -- The `@ret` block needs no change: an aggregate return is
-                    -- "ret the ADDRESS of the block in slot 0" either way, so
-                    -- only the declared TYPE and its width move.
+                    -- The `@ret` block: an aggregate return is "ret the ADDRESS
+                    -- of the block in slot 0", a word return "ret the word IN
+                    -- slot 0" — so FM-1 moved that block too (`closeRetValue`,
+                    -- which loads the word on the word arm).
                     closureRetClass sOuter
 
         paramsList =
@@ -3732,20 +3839,22 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                             -- so there is nothing to pop — the scratch block
                             -- dies with this C frame at `ret`.
                             RtLeanFree ->
-                                startBlock "ret" s1 |> closeBlock (Ret (Just (Il.Tmp (slotTmp 0))))
+                                startBlock "ret" s1 |> closeRetValue
 
                             -- rawAbi returns the body's WORD; an aggregate
-                            -- return (stage 6 B1) hands slot 0 to sret — and
-                            -- for the 80-byte `:ret`, the body leaves
+                            -- (i.e. VALUE-shaped) return hands slot 0 to sret —
+                            -- for the 80-byte `:ret`, the body left
                             -- mknum(buf) in slot 0 (buf = the :ret the loop
                             -- built in a malloc'd buffer), so the @ret block
                             -- reads the address back out of the number's
                             -- payload word 0 and blits the 80 bytes into the
-                            -- sret area (slots 0+1).
+                            -- sret area (slots 0+1).  FM-1: on the word arm the
+                            -- value class is `l`, so slot 0 IS the word
+                            -- (`closeRetValue`).
                             RtRawWord ->
                                 case rawAbiRetClass key of
                                     Agg "val" ->
-                                        startBlock "ret" s1 |> closeBlock (Ret (Just (Il.Tmp (slotTmp 0))))
+                                        startBlock "ret" s1 |> closeRetValue
 
                                     -- U3b: NO `Agg "ret"` ARM.  It was the
                                     -- 80-byte `.tail` blit (plus the P1a
@@ -3771,7 +3880,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                     -- alloc8 block dies with this C frame at
                                     -- `ret`, exactly the lean arm's shape.
                                     startBlock "ret" s1
-                                        |> closeBlock (Ret (Just (Il.Tmp (slotTmp 0))))
+                                        |> closeRetValue
 
                                 else
                                     -- stage 6 B0 / U-N2: the frame is left here —
@@ -3782,7 +3891,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                     -- 1 on the word arm (see emitFrameExit).
                                     startBlock "ret" s1
                                         |> emitFrameExit
-                                        |> closeBlock (Ret (Just (Il.Tmp (slotTmp 0))))
+                                        |> closeRetValue
 
                     pending =
                         { func =
@@ -4597,12 +4706,12 @@ lowerRawVal node dest s =
                                     Ok
                                         (emit
                                             (Call (Just vp)
-                                                (Agg "val")
+                                                (closureRetClass s)
                                                 (Il.Sym ("q_" ++ mangle call.sym))
                                                 (padded ++ [ ArgVal (Base W) (Il.Con (List.length slots)) ])
                                             )
                                             s2
-                                            |> emit (Blit (Il.Tmp vp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+                                            |> storeCallResult s vp dest
                                         )
 
                                 else
@@ -4625,7 +4734,7 @@ lowerRawVal node dest s =
                                 -- value arm, value word on the word arm.
                                 Ok
                                     (emit (Call (Just rp) (closureRetClass s) (Il.Sym ("q_" ++ mangle call.sym)) operands) s3
-                                        |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+                                        |> storeCallResult s rp dest
                                     )
                         )
 
@@ -4715,13 +4824,14 @@ lowerRawVal node dest s =
 
         RawCallAgg call ->
             -- stage 6 A1: a rawCallAgg in VALUE position is the driver's
-            -- "sret result as a Value" shape — `Call (Just t) (Agg "val")
-            -- <callee> [word args]` then a Blit of the 40-B :val into the
+            -- "sret result as a Value" shape — `Call (Just t) <value class>
+            -- <callee> [word args]` then the copy of the result into the
             -- dest slot, EXACTLY the rtApply non-tail shape (lowerApp's
-            -- rtApply arm: `%v =:val call rt_apply(...)` + blit into dest).
-            -- This is how the driver turns rt_callN/rt_call2r's sret results
-            -- into Values.  Only shape "val"
-            -- fits a :val slot — "ret" is 80 B and cannot blit into 40.
+            -- rtApply arm: the call, then the result into dest).  This is how
+            -- the driver turns rt_callN/rt_call2r's results into Values.  Only
+            -- shape "val" fits a Value slot — "ret" is 80 B and cannot.
+            -- FM-1: the class and the copy follow the arm (`closureRetClass` /
+            -- `storeCallResult`) — the rt_callN bridges it names flip with it.
             if call.shape /= "val" then
                 Err "qbe: rawCallAgg in a VALUE position must be shape \"val\" (a 40-B :val fits the slot; \"ret\" is 80 B and cannot)"
 
@@ -4733,8 +4843,8 @@ lowerRawVal node dest s =
                                 ( t, s2 ) =
                                     freshTmp s1
                             in
-                            emit (Call (Just t) (Agg "val") fnA args) s2
-                                |> emit (Blit (Il.Tmp t) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+                            emit (Call (Just t) (closureRetClass s) fnA args) s2
+                                |> storeCallResult s t dest
                         )
 
         RawDataAddr _ ->
@@ -5442,8 +5552,9 @@ tag bits.
 function exists is that `w` does not fit the i61 fixnum, so there is no
 fixnum-shaped word to hand over.  `Rt.boxInt` therefore takes a `word` parameter
 (its own docstring states why a `val` one would be wrong) and returns the tagged
-Value through sret, exactly as `Rt.globalClosure` does — so the loaded word IS
-the Value and no untag follows.
+Value, exactly as `Rt.globalClosure` does — so the result IS the Value and no
+untag follows.  (FM-1: `l` on the word arm, the 40-byte aggregate on the value
+arm — `rawAbiRetSigClass`/`callResultWord` keep the two shapes one statement.)
 
 THIS IS THE ALLOCATION THE CLASSIFIER CANNOT SEE.  It is a real safepoint, which
 is why `Mid/RtLayout.wordMkAllocSeat` answers `Just "Rt.boxInt"` for
@@ -5455,22 +5566,24 @@ boxWordInt prov w dest s0 =
         ( vp, s1 ) =
             freshTmp s0
 
-        ( v, s2 ) =
-            freshTmp s1
+        -- FM-1: on the word arm the call's temp IS the tagged word; on the
+        -- value arm it is an ADDRESSABLE aggregate temp, so the one word is
+        -- LOADED out of it rather than used directly (the same measured trap
+        -- `midGcAllocSeat` records: an aggregate temp used in an integer op
+        -- takes its own ADDRESS).
+        sCall =
+            { s1 | census = bump ("boxint_" ++ prov) (bump "boxint_total" s1.census) }
+                |> emit (Call (Just vp) (rawAbiRetSigClass s0 "Rt.boxInt") (Il.Sym ("q_" ++ mangle "Rt.boxInt")) [ ArgVal (Base L) w ])
+
+        ( word, s2 ) =
+            callResultWord sCall vp
     in
     -- QBE_LOWCENSUS: THIS is the only compiler seat that emits `Rt.boxInt`, so
     -- `prov` names the writer that needed it — `const` (a compile-time word
     -- outside i61), `dyn` (a runtime word whose fixnum round trip failed) or
     -- `biglit` (a literal too large for a fixnum).  The runtime boxes from its
     -- own `mknum` too; those sites are runtime.mid's text, not this counter.
-    { s2 | census = bump ("boxint_" ++ prov) (bump "boxint_total" s2.census) }
-        |> emit (Call (Just vp) (Agg "val") (Il.Sym ("q_" ++ mangle "Rt.boxInt")) [ ArgVal (Base L) w ])
-        -- The `:val` result is an ADDRESSABLE aggregate temp, so the one word
-        -- is LOADED out of it rather than used directly (the same measured
-        -- trap `midGcAllocSeat` records: an aggregate temp used in an integer
-        -- op takes its own ADDRESS).
-        |> emit (Load (Just v) L LoadL (Il.Tmp vp))
-        |> storeWordWord (Il.Tmp v) dest
+    storeWordWord word dest s2
 
 
 {-| THE EXACT i64 OF A HOST `Int`, as an `l` operand — the emission a value at
@@ -6960,26 +7073,30 @@ midGcAllocSeatCall seatKey lenA s =
             -- again, i.e. eight times the address (MEASURED: the harness read a
             -- header 8x off and SEGFAULTED on the payload probe; the text pins
             -- could not see it because both spellings are one instruction).
-            ( word, s6 ) =
+            --
+            -- FM-1: the seat's class is `l` on this arm, so the call's temp IS
+            -- the fixnum word.  (It used to be the ADDRESS of an 8-byte
+            -- aggregate temp — `sar %t1, 3` then assembled to
+            -- `leaq -8(%rbp), %rax; sarq $3, %rax`, shifting the SPILL SLOT's
+            -- address, and the harness SEGFAULTED on the store: the trap
+            -- `callResultWord` states.)
+            ( body, s6 ) =
                 freshTmp s5
 
-            ( body, s7 ) =
-                freshTmp s6
+            sCall =
+                -- FM-1: the seat is a LEAN defun (3 slot pointers + a count),
+                -- so its class is the closure ABI's value class on this arm —
+                -- NOT a rawAbi key's (those are listed in `rawAbiRetClass`,
+                -- and a seat is not one of them).
+                emit (Call (Just vp) (closureRetClass s) (Il.Sym ("q_" ++ mangle seatKey)) (padded ++ [ ArgVal (Base W) (Il.Con 1) ])) s6
+
+            ( word, s7 ) =
+                callResultWord sCall vp
         in
         ( Il.Tmp body
-        , s7
-            |> emit (Call (Just vp) (Agg "val") (Il.Sym ("q_" ++ mangle seatKey)) (padded ++ [ ArgVal (Base W) (Il.Con 1) ]))
-            -- THE `:val` RESULT IS AN AGGREGATE TEMP, NOT A WORD.  QBE treats a
-            -- temp of aggregate type as ADDRESSABLE, so using it directly in an
-            -- integer op silently takes its ADDRESS (MEASURED: `sar %t1, 3`
-            -- assembled to `leaq -8(%rbp), %rax; sarq $3, %rax` - it shifted the
-            -- spill slot's address, and the harness SEGFAULTED on the store).
-            -- So the single word is LOADED out of it first; under the word arm
-            -- `:val` is `{ l }`, one word at offset 0.
-            |> emit (Load (Just word) L LoadL (Il.Tmp vp))
-            -- THE SEAT RETURNS `mknum(BODY)`, so the fixnum untag IS the body
-            -- address: `sar tagBits`, and NO header arithmetic (BLOCKER 1).
-            |> emit (Bin (Just body) L Sar (Il.Tmp word) (Il.Con s.layout.tagBits))
+        , -- THE SEAT RETURNS `mknum(BODY)`, so the fixnum untag IS the body
+          -- address: `sar tagBits`, and NO header arithmetic (BLOCKER 1).
+          emit (Bin (Just body) L Sar word (Il.Con s.layout.tagBits)) s7
         )
 
     else
@@ -10330,8 +10447,8 @@ lowerGRefValue ref dest s =
                 freshTmp s
         in
         Ok
-            (emit (Call (Just rp) (Agg "val") (Il.Sym ("q_" ++ mangle "Rt.globalClosure")) [ ArgVal (Base L) (Il.Sym (globalDescName ref.key)) ]) s1
-                |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+            (emit (Call (Just rp) (rawAbiRetSigClass s "Rt.globalClosure") (Il.Sym ("q_" ++ mangle "Rt.globalClosure")) [ ArgVal (Base L) (Il.Sym (globalDescName ref.key)) ]) s1
+                |> storeCallResult s rp dest
             )
 
 
@@ -10717,7 +10834,7 @@ directCall key args dest isTail s =
                     in
                     Ok
                         (emit (Call (Just rp) (closureRetClass s) (Il.Sym ("q_" ++ mangle key)) operands) s3
-                            |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+                            |> storeCallResult s rp dest
                             |> tailClose isTail
                         )
                 )
@@ -10757,11 +10874,10 @@ rtApply fslotTmp args dest isTail s =
         -- blit.  Deriving both from the one function makes that drift
         -- impossible.  U3b: with the `Agg "ret"` key gone there is exactly ONE
         -- aggregate answer left, so the size is simply the module's `:val`.
+        -- FM-1: the class is the ARM's (`rawAbiRetSigClass`) — and it must be,
+        -- because the tcall below demands it EQUAL the enclosing body's class.
         retCls =
-            rawAbiRetClass midKey
-
-        retSize =
-            s.layout.valSizeBytes
+            rawAbiRetSigClass s midKey
     in
     stageArgs args s
         |> Result.andThen
@@ -10898,7 +11014,7 @@ rtApply fslotTmp args dest isTail s =
                                             ]
                                         )
                                         s2
-                                        |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) retSize)
+                                        |> storeCallResult s rp dest
                                     )
                         )
             )
@@ -11243,9 +11359,17 @@ lowerRawTailCall tc s =
                             -- label and produce a duplicate — the checker
                             -- admits no such caller today, and the park makes
                             -- one a no-op instead of an unassemblable module.
+                            --
+                            -- FM-1: the tcall's CLASS is the arm's value class.
+                            -- abi1's C4 demands it EQUAL the enclosing body's,
+                            -- and on the word arm both are `l` — a `:val` here
+                            -- against a `function l` body is the half-flip qbe
+                            -- rejects by name (MEASURED on this unit's first
+                            -- fixture build: "tcall: the callee returns an
+                            -- aggregate, the enclosing function does not").
                             startBlock parked
                                 (closeBlock (Ret Nothing)
-                                    (emit (TailCall (Agg tc.shape) fnA args) s2)
+                                    (emit (TailCall (tailShapeClass s tc.shape) fnA args) s2)
                                 )
                         )
 
@@ -12589,7 +12713,7 @@ lowerCon con dest s =
                             Ok
                                 (emit
                                     (Call (Just rp)
-                                        (Agg "val")
+                                        (closureRetClass s)
                                         (Il.Sym ("q_" ++ mangle "Rt.con"))
                                         [ ArgVal (Base L) (Il.Tmp (slotTmp tagSlot))
                                         , ArgVal (Base L) (Il.Tmp (slotTmp argsPtrSlot))
@@ -12598,7 +12722,7 @@ lowerCon con dest s =
                                         ]
                                     )
                                     sD
-                                    |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+                                    |> storeCallResult s rp dest
                                 )
                         )
             )
@@ -14618,12 +14742,12 @@ rtPrimSlots prim slots dest s =
                     Ok
                         (emit
                             (Call (Just vp)
-                                (Agg "val")
+                                (closureRetClass s)
                                 (Il.Sym ("q_" ++ mangle key))
                                 (padded ++ [ ArgVal (Base W) (Il.Con (List.length slots)) ])
                             )
                             s1
-                            |> emit (Blit (Il.Tmp vp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+                            |> storeCallResult s vp dest
                         )
 
                 else
@@ -14637,8 +14761,8 @@ rtPrimSlots prim slots dest s =
                 -- U3a: same flip as the RawCall arm above — a generic-ABI
                 -- callee returns the finished `:val`.
                 Ok
-                    (emit (Call (Just rp) (Agg "val") (Il.Sym ("q_" ++ mangle key)) (List.map (\sl -> ArgVal (Base L) (Il.Tmp (slotTmp sl))) slots)) s1
-                        |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+                    (emit (Call (Just rp) (closureRetClass s) (Il.Sym ("q_" ++ mangle key)) (List.map (\sl -> ArgVal (Base L) (Il.Tmp (slotTmp sl))) slots)) s1
+                        |> storeCallResult s rp dest
                     )
 
         ( True, Err msg ) ->
@@ -14885,7 +15009,7 @@ lowerClosure lambda dest s =
                                                 in
                                                 emit
                                                     (Call (Just rp)
-                                                        (Agg "val")
+                                                        (closureRetClass s)
                                                         (Il.Sym ("q_" ++ mangle "Rt.closure"))
                                                         [ ArgVal (Base L) (Il.Tmp (slotTmp descSlot))
                                                         , ArgVal (Base L) (Il.Tmp (slotTmp capBaseSlot))
@@ -14894,7 +15018,7 @@ lowerClosure lambda dest s =
                                                         ]
                                                     )
                                                     sF
-                                                    |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+                                                    |> storeCallResult s rp dest
                                                     |> mergeClosureResult pending sInner
                                                 )
                                         )
@@ -16039,20 +16163,22 @@ rtCallFuncs layout =
             in
             { name = "rt_call" ++ String.fromInt n
             , export_ = True
-            -- U3a: the closure ABI returns the finished 40-byte Value, so
-            -- this bridge FORWARDS it — `:val` in, `:val` out, one blit — and
-            -- there is nothing left to bounce.  It deliberately does NOT
-            -- become a `tcall`: its only growing-stack consumer was
-            -- Rt.bounceGo (deleted with the trampoline), and every remaining
-            -- caller READS the returned value.
-            , ret = Agg "val"
+            -- U3a: the closure ABI returns the finished Value, so this bridge
+            -- FORWARDS it — Value in, Value out, one copy — and there is
+            -- nothing left to bounce.  It deliberately does NOT become a
+            -- `tcall`: its only growing-stack consumer was Rt.bounceGo
+            -- (deleted with the trampoline), and every remaining caller READS
+            -- the returned value.  FM-1: the class is the ARM's, and it is ONE
+            -- binding (`valueRetClassOf`) — the bridge's own `ret`, its inner
+            -- call and the closure bodies it forwards to cannot disagree.
+            , ret = valueRetClassOf layout
             , envParam = False
             , params = params
             , blocks =
                 [ { label = "start"
                   , body =
                         loadArgs
-                            ++ [ Call (Just "r") (Agg "val") (Il.Tmp "fn") callArgs ]
+                            ++ [ Call (Just "r") (valueRetClassOf layout) (Il.Tmp "fn") callArgs ]
                   , jump = Ret (Just (Il.Tmp "r"))
                   }
                 ]

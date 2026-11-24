@@ -70,6 +70,13 @@ type alias Module =
 -- VR3a: the ONE typedef that flips with the representation, so it is built
 -- from the layout INSTANCE the module was emitted with.  `:desc` below is NOT
 -- a Value and stays a constant.
+-- FM-1 (perf framemech, "the word arm's Value moves as a word"): on the WORD
+-- arm the fields are `{ l }` — ONE word — so the type is not a 40-byte MEMORY
+-- aggregate at all (an 8-byte aggregate return is REGISTER class, VR3a's
+-- probe), and the emitter no longer SPELLS a value return or a value call with
+-- it: `Lower.closureRetClass` answers `l` there.  The typedef stays emitted
+-- because the retired Zig seats' `rt_prim*` call sites still name it on the
+-- emit-only QBE_MIDZIG bisect path.
 valType : RtLayout.ValLayout -> TypeDef
 valType layout =
     { name = "val"
@@ -79,15 +86,20 @@ valType layout =
 
 
 -- `:ret` IS DELETED, AND THE WORD ARM WAS ITS LAST USER (AREA 6).  U3b
--- collapsed the `.tail` protocol and moved every closure body to `:val`; the
--- one survivor was the WORD arm's 48-byte `:ret`, kept on the stated ground
--- that collapsing it "would put a slot address in a register".  MEASURED
--- FALSE (probe agg8.ssa, vendored qbe): an 8-byte aggregate return is REGISTER
--- class and `ret %s0` still means "the value AT %s0" — qbe loads the word into
--- rax.  So the word arm's body returns `:val` too, 8 bytes wide, and NO module
--- emits a `:ret` typedef: the type, its QBE field list
+-- collapsed the `.tail` protocol and moved every closure body to a Value
+-- return; the one survivor was the WORD arm's 48-byte `:ret`, kept on the
+-- stated ground that collapsing it "would put a slot address in a register".
+-- MEASURED FALSE (probe agg8.ssa, vendored qbe): an 8-byte aggregate return is
+-- REGISTER class and `ret %s0` still means "the value AT %s0" — qbe loads the
+-- word into rax.  AREA 6 answered `:val` (8 bytes wide) for the word arm; FM-1
+-- then took the last step that probe implies and spelled the word arm's value
+-- return `l` outright, so no module emits a `:ret` typedef AND no word-arm
+-- function signature or live call site names an aggregate (the only `:val`
+-- spellings left on that arm are the retired Zig `rt_prim*` seats' call sites,
+-- which do not link — see QBE_MIDZIG): the type, its QBE field list
 -- (`RtLayout.retQbeFields`) and its kind offset (`retKindOffset`) went with
--- their last reader.  `closureRetClass` (Mid.Qbe.Lower) is now one answer.
+-- their last reader, and `closureRetClass` (Mid.Qbe.Lower) is one answer per
+-- arm.
 
 
 -- `type :desc = align 8 { l, w, w }` — a static function descriptor:
