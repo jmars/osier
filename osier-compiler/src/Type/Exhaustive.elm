@@ -36,7 +36,7 @@ import Dict exposing (Dict)
 import Elm.Syntax.Node as Node exposing (Node)
 import Elm.Syntax.Pattern as Pattern exposing (Pattern(..))
 import Type.Env as Env exposing (Env)
-import Type.Representation as Rep exposing (Flex(..), Kind(..), Row, RowTail(..), Type(..), VarId)
+import Type.Representation as Rep exposing (Flex(..), Kind(..), Label, Row, RowTail(..), Type(..), VarId)
 
 
 {-| A pattern reduced to what matters for coverage: its head. Sub-patterns are
@@ -231,6 +231,10 @@ complete env next matrix types =
 
                         TFun _ _ ->
                             -- Unreachable: a function value cannot be matched.
+                            Ok ()
+
+                        TLabel _ ->
+                            -- Unreachable: a label is never a value's type.
                             Ok ()
 
 
@@ -535,6 +539,9 @@ freshenVars next ren t =
                     in
                     ( TVar v2, next - 1, Dict.insert v.id v2 ren )
 
+        TLabel _ ->
+            ( t, next, ren )
+
         TCon n args ->
             let
                 ( args2, n2, ren2 ) =
@@ -600,7 +607,7 @@ freshenList next ren ts =
             ( t2 :: rest2, n3, ren3 )
 
 
-freshenFields : Int -> Dict Int VarId -> List ( String, Type ) -> ( List ( String, Type ), Int, Dict Int VarId )
+freshenFields : Int -> Dict Int VarId -> List ( Label, Type ) -> ( List ( Label, Type ), Int, Dict Int VarId )
 freshenFields next ren fields =
     case fields of
         [] ->
@@ -771,7 +778,7 @@ unifyTail next tail r2 =
 
 {-| Find and remove the FIRST occurrence of a field label from a row.
 -}
-removeField : String -> Row -> Maybe ( Type, Row )
+removeField : Label -> Row -> Maybe ( Type, Row )
 removeField l row =
     case row.fields of
         [] ->

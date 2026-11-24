@@ -12984,7 +12984,7 @@ closedRecordNamesWhy s rec =
                                                 Rep.REmpty ->
                                                     let
                                                         rawNames =
-                                                            List.map Tuple.first row.fields
+                                                            List.map (\f -> Rep.labelName (Tuple.first f)) row.fields
                                                     in
                                                     ( Just (canonicalNames rawNames)
                                                     , if List.length rawNames /= List.length (dedupFirst rawNames) then
@@ -13025,7 +13025,7 @@ closedRecordField s rec field =
                                     Rep.REmpty ->
                                         let
                                             names =
-                                                List.map Tuple.first row.fields
+                                                List.map (\f -> Rep.labelName (Tuple.first f)) row.fields
                                         in
                                         if List.length names /= List.length (dedupFirst names) then
                                             -- duplicate labels -> a scoped-label
@@ -13033,7 +13033,7 @@ closedRecordField s rec field =
                                             Nothing
 
                                         else
-                                            case List.filter (\( n, _ ) -> n == field) row.fields of
+                                            case List.filter (\( n, _ ) -> Rep.labelName n == field) row.fields of
                                                 ( _, ft ) :: _ ->
                                                     rankOf field (canonicalNames names)
                                                         |> Maybe.map (\r -> ( r, ft ))

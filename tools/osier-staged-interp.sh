@@ -105,8 +105,8 @@ t_fns=$(sym "$OUT/twin.ssa" '^function ')
 # ---- the two binaries --------------------------------------------------------
 "$QBE" "$OUT/staged.ssa" > "$OUT/staged.s" || fail "qbe on the staged .ssa"
 "$QBE" "$OUT/twin.ssa" > "$OUT/twin.s" || fail "qbe on the twin .ssa"
-cc "$OUT/staged.s" -o "$OUT/staged.bin" -lc || fail "cc on the staged .s"
-cc "$OUT/twin.s" -o "$OUT/twin.bin" -lc || fail "cc on the twin .s"
+cc "$OUT/staged.s" -o "$OUT/staged.bin" -lc -lm || fail "cc on the staged .s"
+cc "$OUT/twin.s" -o "$OUT/twin.bin" -lc -lm || fail "cc on the twin .s"
 
 # ---- 3. behaviour first, then time ------------------------------------------
 staged_line="$(timeout 120 "$OUT/staged.bin" StagedMain.main 2>&1)"

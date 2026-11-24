@@ -1422,6 +1422,12 @@ unification; Leijen 2004 is the proof that the naive version does not infer.
   dropped: `(·l) :: (r # l) ⇒ Rec {l : τ | r} → Label l → τ` [M]. The accurate sentence is
   that Osier *writes the GADT that the literature types with a predicate, and the checker
   refuses it* — a measurement about Osier, not a novelty claim about records.
+- **"A7a gives label-polymorphic projection."** It gives label variables that can be
+  *unified* (the witness is a GADT the checker unifies — the A3-split result, a ONE-FIELD
+  result), not *projected through*: selection would need the label as a term (G&J's
+  `Label l`), and the `type <name>+ .` prefix yields a rigid skolem, so `f : type l t rho.
+  { l : t | rho } -> t; f r = r.l` must stay refused while `hget`-style witness selection
+  stays green (label-variables.md §5.2, with the file:line chain; the review's F2).
 
 ---
 

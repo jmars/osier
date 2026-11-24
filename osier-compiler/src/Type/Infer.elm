@@ -46,7 +46,7 @@ import Lower.Resolve as LowerModule
 import Type.Builtins as Builtins
 import Type.Env as Env exposing (Scheme, Env)
 import Type.Error as Error exposing (TypeError)
-import Type.Representation as Rep exposing (Flex(..), Kind(..), Row, RowTail(..), Type(..), VarId)
+import Type.Representation as Rep exposing (Flex(..), Kind(..), Label(..), Row, RowTail(..), Type(..), VarId)
 import Type.Unify as Uni
 
 
@@ -437,7 +437,7 @@ unifyMOrDischarge range base field wanted state =
             Ok ( (), { state | uni = uni2 } )
 
         Err (Uni.RigidVar a t) ->
-            case Uni.dischargeRow state.uni a field of
+            case Uni.dischargeRow state.uni a (LLit field) of
                 Just ( t2, _ ) ->
                     -- The equation exposes the field; tie the site's fresh
                     -- element var to the discharged type instead.
@@ -818,6 +818,9 @@ inferExprGo ctx (Node range expr) =
                     if isRecordRemove head args then
                         inferRecordRemove ctx range args
 
+                    else if isLabelLiteral head args then
+                        inferLabelLiteral range args
+
                     else
                         let* ft = inferExpr ctx head in
                         let* argTypes = inferExprs ctx args in
@@ -869,7 +872,7 @@ inferExprGo ctx (Node range expr) =
             foldM
                 (\setter fields ->
                     inferExpr ctx (setterValue setter)
-                        |> map (\t -> fields ++ [ ( nodeString (setterField setter), t ) ])
+                        |> map (\t -> fields ++ [ ( LLit (nodeString (setterField setter)), t ) ])
                 )
                 []
                 setters
@@ -899,7 +902,7 @@ inferExprGo ctx (Node range expr) =
             -- the branch's equation store and zonk
             -- through ONE matching equation (no binding).
             unifyMOrDischarge range rt field
-                (TRecord { fields = [ ( field, TVar a ) ], tail = RVar beta })
+                (TRecord { fields = [ ( LLit field, TVar a ) ], tail = RVar beta })
                 |> map (\_ -> TVar a)
 
         RecordAccessFunction name ->
@@ -910,7 +913,7 @@ inferExprGo ctx (Node range expr) =
             let* a = fresh KType FNone in
             fresh KRow FNone
                 |> map (\beta ->
-                    TFun (TRecord { fields = [ ( field, TVar a ) ], tail = RVar beta }) (TVar a)
+                    TFun (TRecord { fields = [ ( LLit field, TVar a ) ], tail = RVar beta }) (TVar a)
                 )
 
         RecordUpdateExpression baseNode setters ->
@@ -986,6 +989,31 @@ inferAppend ctx range left right =
             )
 
 
+{-| Is this application the magic `Label <string-literal>` surface — the label
+TERM (G&J §6.2's `Label l`)? The literal's type is `Label "x"`, the index being
+the literal ITSELF: tied by construction, no solver (Osier's answer to GHC's
+`KnownSymbol` / Scala's `ValueOf`).
+-}
+isLabelLiteral : Node Expression -> List (Node Expression) -> Bool
+isLabelLiteral head args =
+    case ( Node.value head, args ) of
+        ( FunctionOrValue [] "Label", [ Node _ (Literal _) ] ) ->
+            True
+
+        _ ->
+            False
+
+
+inferLabelLiteral : Range -> List (Node Expression) -> M Type
+inferLabelLiteral range args =
+    case args of
+        [ Node _ (Literal name) ] ->
+            ok (TCon "Label" [ TLabel name ])
+
+        _ ->
+            fail (Error.atRange range "Label expects a string literal" "")
+
+
 {-| Is this application the magic `Record.remove <lit> r` surface?
 -}
 isRecordRemove : Node Expression -> List (Node Expression) -> Bool
@@ -1019,7 +1047,7 @@ inferRecordRemove ctx range args =
                     let* zrt = zonkM rt in
                     case zrt of
                         TRecord row ->
-                            case restrictField l row of
+                            case restrictField (LLit l) row of
                                 Nothing ->
                                     fail (Error.atNode labelNode ("record does not have field " ++ l) "")
 
@@ -1092,14 +1120,14 @@ inferSetter ctx baseType (Node r ( fieldNode, valNode )) =
 
                 Nothing ->
                     ensureRecordForInsert r zb
-                        |> map (\row -> TRecord { fields = ( f, tv ) :: row.fields, tail = row.tail })
+                        |> map (\row -> TRecord { fields = ( LLit f, tv ) :: row.fields, tail = row.tail })
 
         _ ->
             let* tv = inferExpr ctx valNode in
             let* zb = zonkM baseType in
             case zb of
                 TRecord row ->
-                    case restrictField f row of
+                    case restrictField (LLit f) row of
                         Nothing ->
                             -- R-UPD discharge: the label may
                             -- be present only through the
@@ -1111,7 +1139,7 @@ inferSetter ctx baseType (Node r ( fieldNode, valNode )) =
 
                         Just ( oldT, remainder ) ->
                             unifyM r tv oldT
-                                |> map (\_ -> TRecord { fields = ( f, tv ) :: remainder.fields, tail = remainder.tail })
+                                |> map (\_ -> TRecord { fields = ( LLit f, tv ) :: remainder.fields, tail = remainder.tail })
 
                 -- An unbound base variable is constrained to
                 -- carry the field (Elm's own behavior for
@@ -1119,11 +1147,11 @@ inferSetter ctx baseType (Node r ( fieldNode, valNode )) =
                 TVar v ->
                     let* tf = fresh KType FNone in
                     let* beta = fresh KRow FNone in
-                    unifyM r (TVar v) (TRecord { fields = [ ( f, TVar tf ) ], tail = RVar beta })
+                    unifyM r (TVar v) (TRecord { fields = [ ( LLit f, TVar tf ) ], tail = RVar beta })
                         |> andThen
                             (\_ ->
                                 unifyM r tv (TVar tf)
-                                    |> map (\_ -> TRecord { fields = [ ( f, tv ) ], tail = RVar beta })
+                                    |> map (\_ -> TRecord { fields = [ ( LLit f, tv ) ], tail = RVar beta })
                             )
 
                 _ ->
@@ -1144,14 +1172,14 @@ dischargeSetterM fieldNode r f row tv state =
     in
     case rowTailVar row of
         Just a ->
-            case Uni.dischargeRow state.uni a f of
+            case Uni.dischargeRow state.uni a (LLit f) of
                 Just ( oldT, remainder ) ->
                     case unifyM r tv oldT state of
                         Err err ->
                             Err err
 
                         Ok ( (), state2 ) ->
-                            Ok ( TRecord { fields = ( f, tv ) :: row.fields ++ remainder.fields, tail = remainder.tail }, state2 )
+                            Ok ( TRecord { fields = ( LLit f, tv ) :: row.fields ++ remainder.fields, tail = remainder.tail }, state2 )
 
                 Nothing ->
                     missing
@@ -1221,7 +1249,7 @@ returning its type and the remainder row (inner duplicates are kept).
 `Nothing` means `l` is not a concrete field (scoped labels forbid removing an
 unknown/tail-only field).
 -}
-restrictField : String -> Row -> Maybe ( Type, Row )
+restrictField : Label -> Row -> Maybe ( Type, Row )
 restrictField l row =
     case row.fields of
         [] ->
@@ -1758,9 +1786,12 @@ replaceVar id body t =
             TTuple ts ->
                 TTuple (List.map (replaceVar id body) ts)
 
+            TLabel _ ->
+                t
+
             TRecord row ->
                 TRecord
-                    { fields = List.map (\( l, ft ) -> ( l, replaceVar id body ft )) row.fields
+                    { fields = List.map (\( l, ft ) -> ( replaceLabel id body l, replaceVar id body ft )) row.fields
                     , tail =
                         case row.tail of
                             RVar v ->
@@ -1779,6 +1810,31 @@ replaceVar id body t =
 
     else
         t
+
+
+{-| Replace a label's variable through the same equation-body substitution as
+`replaceVar` (a KLabel index the branch refined: `LVar v ~ "x"`).
+-}
+replaceLabel : Int -> Type -> Label -> Label
+replaceLabel id body l =
+    case l of
+        LLit _ ->
+            l
+
+        LVar v ->
+            if v.id == id then
+                case Rep.zonk Rep.emptySubst body of
+                    TLabel name ->
+                        LLit name
+
+                    TVar w ->
+                        LVar w
+
+                    _ ->
+                        l
+
+            else
+                l
 
 
 escapesThrough : Uni.State -> VarId -> Bool
@@ -2167,7 +2223,7 @@ inferPattern branchMode ctx (Node r pat) =
                     recordNode (Node.range field) (TVar v)
                         |> map
                             (\_ ->
-                                ( fieldTypes ++ [ ( nodeString field, TVar v ) ]
+                                ( fieldTypes ++ [ ( LLit (nodeString field), TVar v ) ]
                                 , binds ++ [ ( nodeString field, Env.monoScheme (TVar v) ) ]
                                 )
                             )
@@ -3034,6 +3090,9 @@ residualAppendable t =
         TRecord row ->
             firstJust (List.map (\( _, ft ) -> residualAppendable ft) row.fields)
 
+        TLabel _ ->
+            Nothing
+
 
 {-| The phase-2 rewrite: replace resolved `++` sites, `Record.remove`
 applications, and unwrap `InsertionValue` markers (recursively).
@@ -3075,7 +3134,17 @@ rewriteExprValue sites expr =
                         ]
 
                 Nothing ->
-                    Application (List.map (rewriteExpr sites) nodes)
+                    case labelLiteralArgs nodes of
+                        Just name ->
+                            -- A label TERM's run-time representation IS its
+                            -- string (`labelName` is the identity and
+                            -- `Prelude.getField` interns it to match the
+                            -- record's symbol keys), so the literal lowers to
+                            -- the plain String literal it already carries.
+                            Literal name
+
+                        Nothing ->
+                            Application (List.map (rewriteExpr sites) nodes)
 
         OperatorApplication op dir l r ->
             OperatorApplication op dir (rewriteExpr sites l) (rewriteExpr sites r)
@@ -3151,6 +3220,21 @@ rewriteExprValue sites expr =
 
         GLSLExpression s ->
             GLSLExpression s
+
+
+labelLiteralArgs : List (Node Expression) -> Maybe String
+labelLiteralArgs nodes =
+    case nodes of
+        [ headNode, labelNode ] ->
+            case ( Node.value headNode, Node.value labelNode ) of
+                ( FunctionOrValue [] "Label", Literal s ) ->
+                    Just s
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
 
 
 recordRemoveArgs : List (Node Expression) -> Maybe ( Node Expression, Node Expression )

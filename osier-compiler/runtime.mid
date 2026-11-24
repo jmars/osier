@@ -211,6 +211,45 @@ extern strtoll(s : ptr, endptr : ptr, base : i32) -> i64;
 // fixture that proved the boundary is tools/qbe/fixtures/ffid-f64.mid (a `d`
 // argument and a `w` result in ONE call).
 extern strfromd(buf : ptr, n : i64, fmt : ptr, x : f64) -> i32;
+// THE `Basics` MATH KERNEL (float-kernel unit) — libm, declared with the C
+// prototypes' widths so each call is a `=d call` in BOTH directions: a `d`
+// argument (rawFltArg) and an `xmm` result with no extension.  Before this
+// block the runtime had exactly two `f64` externs (`strtod`, `strfromd`) and
+// every one of them crossed in ONE direction only; these ten are the first
+// `d -> d` pairs, so the probe that cleared them is
+// tools/qbe/fixtures/ffid-f64.mid's sibling run (/tmp probe, MEASURED:
+// `%t3 =d call $sqrt(d %t2)`, links ONLY with `-lm`).
+//
+// WHY libm AND NOT A PORT, the same reason the float-text pair is libc: these
+// are the C library's correctly-rounded double routines, and real Elm's
+// Elm/Kernel/Basics.js is `Math.sin`/`Math.log`/... one call each.  Mirroring
+// the JS MEANS calling the same class of routine; a hand-rolled polynomial
+// would be a cheaper analogue wearing the same name (Basics.js's own note).
+//
+// TWO SEATS ARE DELIBERATELY NOT DECLARED HERE: `isnan`/`isinf` are C
+// MACROS in <math.h>, not exported symbols, so a `rawcall isnan(..)` could
+// never link.  Rt.isNaN/Rt.isInfinite are written in IEEE arithmetic instead
+// (`x != x`, and `x - x != x - x` under a `x == x` guard) — see their block.
+//
+// `-lm` IS REQUIRED AT EVERY cc SITE, MEASURED: linking an emit that calls
+// $sqrt with `-lc` alone fails (`/usr/bin/ld: undefined reference to sqrt`),
+// so tools/qbe/qbe-mk.sh and the sibling linkers now pass `-lm` too.
+extern sqrt(x : f64) -> f64;
+extern log(x : f64) -> f64;
+extern sin(x : f64) -> f64;
+extern cos(x : f64) -> f64;
+extern tan(x : f64) -> f64;
+extern asin(x : f64) -> f64;
+extern acos(x : f64) -> f64;
+extern atan(x : f64) -> f64;
+extern atan2(y : f64, x : f64) -> f64;
+// The two ROUNDING directions the Int family needs.  `floor`/`ceil` are the
+// exactly-rounded C functions (= JS Math.floor/Math.ceil, bit for bit);
+// `round` is NOT used — see Rt.round, where Math.round's half-toward-+Infinity
+// rule is spelled in arithmetic because libm's round() rounds half AWAY from
+// zero and would answer -1 where JS answers -0.
+extern floor(x : f64) -> f64;
+extern ceil(x : f64) -> f64;
 // THE REGION LAYOUT (midlang-u5) — the name -> word-slot table.  Before this
 // struct the offsets were `wstore(base, k, ..)` constants in Rt.gcInit and
 // prose in Mid/RtGc.elm; slot 0..12 MEASURED against gcInit's writes and every
@@ -7810,6 +7849,128 @@ defun Rt.pow(b : val, e : val) -> val {
     return mknil;
   }
   return call Rt.powGo(b, e, mknum(1));
+}
+// ================== THE `Basics` FLOAT KERNEL (16 seats) ==================
+// elm/core's Basics exposes sixteen Math-backed functions and the two
+// constants `e`/`pi`, and every one is a kernel call in real Elm
+// (Elm/Kernel/Basics.js: `_Basics_sqrt = Math.sqrt`, `_Basics_round =
+// Math.round`, ...).  This tree provided NONE of them: the Prelude's
+// `basicsIsNaN` answered a constant `False` and there was no other seat, so a
+// ported module's `sqrt` was an unknown-name error.  These defuns are the
+// kernel's Osier-side half; the Elm half is Prelude.basics*, whose one-line
+// bodies type-check HONESTLY against the prim-wrapper schemes in
+// Type.Builtins (so, unlike basicsToFloat, they need no `trustedBodies`
+// entry), and the wiring is one `impls` row each in Mid.Rt.
+//
+// THE SEMANTICS ARE Basics.js's, NOT "a better C": each body mirrors the JS
+// body it replaces, and where the two differ libm loses:
+//   * `round` is `Math.round`, half toward +Infinity.  libm's round() is half
+//     AWAY from zero, so it answers -1 for `round -0.5` where JS answers -0
+//     (which prints as 0).  The body spells the JS rule in arithmetic:
+//     `f = floor(x)`, then `f + 1` iff `x - f >= 0.5`.  That is exact for
+//     every double (x - floor(x) is a Sterbenz-exact subtraction) and it
+//     keeps the trap input 0.49999999999999994 at 0 — `floor(x + 0.5)` would
+//     answer 1 there, because x + 0.5 rounds UP to 1.0 in binary.
+//   * `logBase base n` is `Math.log(n) / Math.log(base)` — divide the two
+//     logs, never `log(n)/log(base)` routed through libm's log2/pow, and the
+//     argument order is the JS F2's (base first).
+//   * `truncate` is `n | 0` (JS ToInt32, truncation toward zero), i.e. the
+//     ftoi32 node — the same node Rt.toI32 uses for the Bitwise family.
+//   * `isNaN`/`isInfinite` are IEEE arithmetic, not libm: `isnan`/`isinf` are
+//     <math.h> MACROS, not symbols, so a rawcall to either cannot link.
+//     `x != x` is NaN's definition; infinity is `x - x != x - x` (inf - inf
+//     is the only non-NaN x with this property) under an `x == x` guard.
+//
+// THE INT FAMILY REFUSES NaN/INFINITY BY NAME.  JS answers NaN from
+// Math.round/floor/ceil/truncate and then USES it as an Int, which prints as
+// "NaN" — a value the Int type cannot hold and every later arithmetic op
+// silently poisons.  That is the wrong-quiet class this runtime removes
+// elsewhere (Rt./'s divzero, Rt.pow's negative exponent), so these four halt
+// through Rt.die with a message naming the function.
+//
+// ONE KNOWN GAP, STATED: the f64 -> Int direction has exactly one node
+// (ftoi32, ToInt32), so `floor`/`ceiling`/`round`/`truncate` of a magnitude
+// beyond 2^31 land on INT32_MIN, where real Elm's Int (a JS number) keeps
+// going to 2^53 and `truncate` WRAPS at 2^32 (`n | 0`).  Inside 2^31 the two
+// agree bit for bit, which is the range the fixture pins; a wider seat needs
+// an i64 conversion node, i.e. a Lower/Il unit, not this one.
+defun Rt.sqrt(a : val) -> val {
+  return mkflt(rawcall sqrt(fload(call Rt.asF(a))));
+}
+defun Rt.log(a : val) -> val {
+  return mkflt(rawcall log(fload(call Rt.asF(a))));
+}
+defun Rt.logBase(base : val, n : val) -> val {
+  return mkflt((rawcall log(fload(call Rt.asF(n)))) f/ (rawcall log(fload(call Rt.asF(base)))));
+}
+defun Rt.sin(a : val) -> val {
+  return mkflt(rawcall sin(fload(call Rt.asF(a))));
+}
+defun Rt.cos(a : val) -> val {
+  return mkflt(rawcall cos(fload(call Rt.asF(a))));
+}
+defun Rt.tan(a : val) -> val {
+  return mkflt(rawcall tan(fload(call Rt.asF(a))));
+}
+defun Rt.asin(a : val) -> val {
+  return mkflt(rawcall asin(fload(call Rt.asF(a))));
+}
+defun Rt.acos(a : val) -> val {
+  return mkflt(rawcall acos(fload(call Rt.asF(a))));
+}
+defun Rt.atan(a : val) -> val {
+  return mkflt(rawcall atan(fload(call Rt.asF(a))));
+}
+defun Rt.atan2(y : val, x : val) -> val {
+  return mkflt(rawcall atan2(fload(call Rt.asF(y)), fload(call Rt.asF(x))));
+}
+defun Rt.round(a : val) -> val {
+  val x = call Rt.asF(a);
+  if (mkbool(fload(x) f!= fload(x)) || mkbool((fload(x) f- fload(x)) f!= (fload(x) f- fload(x)))) {
+    call Rt.die(rawstr("qbe-rt: round: NaN or Infinity has no Int value"));
+    return mknil;
+  }
+  val f = mkflt(rawcall floor(fload(x)));
+  // 0.5 and 1.0 are spelled as `[float](n)` producers: a FLOAT LITERAL is not
+  // a raw float node, so the lowering refuses one in a float-word position
+  // (MEASURED: "float-word position holds a non-raw expression"), while the
+  // cast of an int literal IS `itof` and 1/2 is exact in binary.
+  if (mkbool((fload(x) f- fload(f)) f>= ([float](1) f/ [float](2)))) {
+    return mknum(ftoi32(fload(f) f+ [float](1)));
+  }
+  return mknum(ftoi32(fload(f)));
+}
+defun Rt.floor(a : val) -> val {
+  val x = call Rt.asF(a);
+  if (mkbool(fload(x) f!= fload(x)) || mkbool((fload(x) f- fload(x)) f!= (fload(x) f- fload(x)))) {
+    call Rt.die(rawstr("qbe-rt: floor: NaN or Infinity has no Int value"));
+    return mknil;
+  }
+  return mknum(ftoi32(rawcall floor(fload(x))));
+}
+defun Rt.ceiling(a : val) -> val {
+  val x = call Rt.asF(a);
+  if (mkbool(fload(x) f!= fload(x)) || mkbool((fload(x) f- fload(x)) f!= (fload(x) f- fload(x)))) {
+    call Rt.die(rawstr("qbe-rt: ceiling: NaN or Infinity has no Int value"));
+    return mknil;
+  }
+  return mknum(ftoi32(rawcall ceil(fload(x))));
+}
+defun Rt.truncate(a : val) -> val {
+  val x = call Rt.asF(a);
+  if (mkbool(fload(x) f!= fload(x)) || mkbool((fload(x) f- fload(x)) f!= (fload(x) f- fload(x)))) {
+    call Rt.die(rawstr("qbe-rt: truncate: NaN or Infinity has no Int value"));
+    return mknil;
+  }
+  return mknum(ftoi32(fload(x)));
+}
+defun Rt.isNaN(a : val) -> val {
+  val x = call Rt.asF(a);
+  return mkbool(fload(x) f!= fload(x));
+}
+defun Rt.isInfinite(a : val) -> val {
+  val x = call Rt.asF(a);
+  return (mkbool(fload(x) f== fload(x)) && mkbool((fload(x) f- fload(x)) f!= (fload(x) f- fload(x))));
 }
 defun Rt.f/(a : val, bb : val) -> val {
   return mkflt(fload(call Rt.asF(a)) f/ fload(call Rt.asF(bb)));

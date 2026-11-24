@@ -2,15 +2,16 @@ module Type.Representation exposing
     ( Kind(..)
     , Flex(..)
     , VarId
+    , Label(..)
     , Type(..)
     , Row
     , RowTail(..)
     , Subst
     , var
     , tInt, tFloat, tBool, tChar, tString, tUnit, tNever, tList
-    , emptySubst, extend, lookup, compose, zonk, zonkRow
+    , emptySubst, extend, lookup, compose, zonk, zonkRow, zonkLabel, labelName
     , occurs, occursRow
-    , pretty, prettyRow
+    , pretty, prettyRow, renderLabel
     )
 
 {-| The type representation for the fx-ui typechecker: a Hindley-Milner type
@@ -29,6 +30,9 @@ so it can be unit-tested in isolation via `src/TestMain.elm`.
 
 `KType` is the kind of value types; `KRow` is the kind of row *tails* — a row
 variable is only ever bound to a `Row` (see `zonkRow`), never to a value type.
+`KLabel` is the kind of row LABELS: a label in `Row.fields` is either a
+literal or a `KLabel` variable (`Label = LLit String | LVar VarId`), whose only
+possible binding is `TLabel` — so a label variable never reaches lowering.
 
 
 ## Substitution
@@ -46,12 +50,19 @@ import Dict exposing (Dict)
 
 
 {-| The kind of a type variable.  `KRow` variables range over row tails (they
-only ever appear as the `RVar` tail of a `Row`); `KType` variables range over
-ordinary value types.
+only ever appear as the `RVar` tail of a `Row`); `KLabel` variables range over
+field LABELS (they only ever appear as a `Label`'s `LVar` — or as a type
+argument whose position's kind is `KLabel`, e.g. `Has l t rho`); `KType`
+variables range over ordinary value types.
+
+The well-formedness rule is the analogue of the row calculus's WF-VAR-TAIL: a
+`KLabel` variable may occur only in label position, and a `KType`/`KRow`
+variable may not (enforced at `Type.Unify.bindVar`/`unifyVarVar`).
 -}
 type Kind
     = KType
     | KRow
+    | KLabel
 
 
 {-| A flex marker on a `KType` variable, mirroring Elm 0.19's special built-in
@@ -81,9 +92,23 @@ var id kind flex =
     { id = id, kind = kind, flex = flex }
 
 
+{-| A field label: a literal name, or a `KLabel` VARIABLE — the label-variable
+form (`Has l t { l : t | rho }`).  A label is deliberately not a `Type`: most
+`Row.fields` readers only ever want the name, so `LLit` keeps them mechanical,
+and the variable form exists only where unification looks.
+
+A `KLabel` variable's only possible binding is `TLabel` (or another `KLabel`
+variable), so the binding rides the existing `Subst`.
+-}
+type Label
+    = LLit String
+    | LVar VarId
+
+
 {-| A type.  Named types (`Int`, `Float`, `Bool`, `Char`, `String`, `()`,
 `List`, `Never`, and user ADTs qualified as `"Mod.Name"`) are `TCon name args`;
-tuples are `TTuple`; rows are `TRecord`.
+tuples are `TTuple`; rows are `TRecord`; a `KLabel` variable's value is
+`TLabel` (its only binding; it is never a value type).
 -}
 type Type
     = TVar VarId
@@ -91,6 +116,7 @@ type Type
     | TFun Type Type
     | TTuple (List Type)
     | TRecord Row
+    | TLabel String
 
 
 {-| A row: fields in INSERTION order plus a tail.  Duplicate labels are legal
@@ -98,7 +124,7 @@ and retained (scoped labels); the FIRST occurrence of a label is the one
 `select`/`restrict` act on.
 -}
 type alias Row =
-    { fields : List ( String, Type )
+    { fields : List ( Label, Type )
     , tail : RowTail
     }
 
@@ -243,15 +269,19 @@ zonk s t =
                 else
                     t
 
+            TLabel _ ->
+                t
 
-{-| Zonk a row: zonk each field type, then splice a bound row tail.
+
+{-| Zonk a row: zonk each field's label and type, then splice a bound row
+tail.
 -}
 zonkRow : Subst -> Row -> Row
 zonkRow s row =
     if rowTouches s row then
         let
             fields =
-                List.map (\( n, t ) -> ( n, zonk s t )) row.fields
+                List.map (\( l, t ) -> ( zonkLabel s l, zonk s t )) row.fields
         in
         case row.tail of
             REmpty ->
@@ -278,6 +308,43 @@ zonkRow s row =
         row
 
 
+{-| Zonk a label: a `LVar` bound to `TLabel` becomes the literal; a `LVar`
+aliased to another `KLabel` variable follows the chain.  Anything else (an
+unbound label variable) is returned unchanged.
+-}
+zonkLabel : Subst -> Label -> Label
+zonkLabel s l =
+    case l of
+        LLit _ ->
+            l
+
+        LVar v ->
+            case Dict.get v.id s of
+                Just (TLabel name) ->
+                    LLit name
+
+                Just (TVar w) ->
+                    zonkLabel s (LVar w)
+
+                _ ->
+                    l
+
+
+{-| The field NAME of a label, for the sites that only ever see literal
+labels (the lowerer, the pretty-printer's row text).  An unresolved label
+variable renders as `$<id>`: a spelling no source field can have, so a
+comparison against a real field name simply never matches.
+-}
+labelName : Label -> String
+labelName l =
+    case l of
+        LLit s ->
+            s
+
+        LVar v ->
+            "$" ++ String.fromInt v.id
+
+
 -- Touch tests for the zonk short-circuit: does the substitution bind ANY
 -- variable occurring in the type/row?  Like `occurs`, these walks allocate
 -- nothing (a miss is one `Dict` branch).
@@ -301,6 +368,9 @@ typeTouches s t =
         TRecord row ->
             rowTouches s row
 
+        TLabel _ ->
+            False
+
 
 substTouches : Subst -> List Type -> Bool
 substTouches s ts =
@@ -318,7 +388,17 @@ rowTouches s row =
             -- rebuild on its own (never short-circuit past a row splice).
             Dict.member v.id s
     )
-        || List.any (\( _, t ) -> typeTouches s t) row.fields
+        || List.any (\( l, t ) -> labelTouches s l || typeTouches s t) row.fields
+
+
+labelTouches : Subst -> Label -> Bool
+labelTouches s l =
+    case l of
+        LLit _ ->
+            False
+
+        LVar v ->
+            Dict.member v.id s
 
 
 
@@ -343,11 +423,28 @@ occurs target t =
         TRecord row ->
             occursRow target row
 
+        TLabel _ ->
+            False
+
 
 occursRow : VarId -> Row -> Bool
 occursRow target row =
-    List.any (\( _, t ) -> occurs target t) row.fields
+    List.any
+        (\( l, t ) ->
+            occursLabel target l || occurs target t
+        )
+        row.fields
         || occursTail target row.tail
+
+
+occursLabel : VarId -> Label -> Bool
+occursLabel target l =
+    case l of
+        LLit _ ->
+            False
+
+        LVar v ->
+            v.id == target.id
 
 
 occursTail : VarId -> RowTail -> Bool
@@ -420,12 +517,15 @@ render names t =
         TRecord row ->
             renderRow names row
 
+        TLabel name ->
+            name
+
 
 renderRow : Dict Int String -> Row -> String
 renderRow names row =
     let
         fieldStrs =
-            List.map (\( n, t ) -> n ++ ":" ++ render names t) row.fields
+            List.map (\( l, t ) -> renderLabel names l ++ ":" ++ render names t) row.fields
 
         body =
             String.join ", " fieldStrs
@@ -439,6 +539,19 @@ renderRow names row =
                     "| " ++ varName names v
     in
     "{" ++ body ++ tailStr ++ "}"
+
+
+{-| Render a label: a literal keeps its spelling, a variable its assigned
+letter (a label variable that unification has not bound yet).
+-}
+renderLabel : Dict Int String -> Label -> String
+renderLabel names l =
+    case l of
+        LLit name ->
+            name
+
+        LVar v ->
+            varName names v
 
 
 -- Parenthesize a type only when it would otherwise change precedence as an
@@ -489,12 +602,15 @@ collectVars t acc =
         TRecord row ->
             collectVarsRow row acc
 
+        TLabel _ ->
+            acc
+
 
 collectVarsRow : Row -> List VarId -> List VarId
 collectVarsRow row acc =
     let
         accFields =
-            List.foldl (\( _, t ) a -> collectVars t a) acc row.fields
+            List.foldl (\( l, t ) a -> collectVars t (collectLabelVars l a)) acc row.fields
     in
     case row.tail of
         REmpty ->
@@ -502,6 +618,17 @@ collectVarsRow row acc =
 
         RVar v ->
             addVar v accFields
+
+
+collectLabelVars : Label -> List VarId -> List VarId
+collectLabelVars l acc =
+    case l of
+        LLit _ ->
+            acc
+
+        LVar v ->
+            addVar v acc
+
 
 
 -- Flex markers render literally, so they do not consume a letter.

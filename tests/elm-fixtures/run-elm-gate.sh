@@ -509,6 +509,16 @@ stagerefuse() {
   add_check stagerefuse "$1" "" "$2" "" "" "$FIX/$1.elm" "" stagerefuse
 }
 
+# stagelabel <name> <expected>: A7b's LABEL-TERM PROOF ROW — one `--stage`
+# invocation whose generator reads a WITNESS'S LABEL at compile time through
+# `labelName` and emits it as the staged module's text, so the value the staged
+# program prints came from a label-typed value (a label term is tied to its
+# index BY CONSTRUCTION: `Label "x" : Label "x"`), not from a string literal
+# written in the stage-2 source.  The `stagehook` check does the work.
+stagelabel() {
+  add_check stagehook "$1" main "$2" "LabelGen.emit labelgen_gen" "" "$FIX/$1.elm" "" stagehook
+}
+
 # --- L1: THE STAGED-INTERPRETER DEMO (examples/research/staged-interp) ---
 #
 # THE FLAGSHIP: a GADT DSL (`StagedDsl.Expr env a`, indexed by its result type
@@ -884,8 +894,12 @@ compile_clean rowgadt_select
 compile_clean rowgadt_setx
 # NEGATIVE: selection of a field absent from the refined shape still errs.
 compile_error rowgadt_absentfield          "is rigid"
-# NEGATIVE: a refined equation needed to type the RESULT escapes its branch.
-compile_error rowgadt_escape               "escaping row equation"
+# NEGATIVE: a field named by a `type …` PREFIX label binder cannot be UPDATED
+# by name without a label TERM (A7b: `Label l` is the only way to name it), so
+# the fixture now settles at the update, BEFORE reaching the escaping-equation
+# check — a SOUND refusal, and the one A7a left this row with. The escape check
+# itself stays pinned by rowgadt_escape_launder / rowgadt_escape_wildcard.
+compile_error rowgadt_escape               "record does not have field l"
 # --- result-side discharge for classic GADTs (handoff-rowgadt-4) ---
 # rowgadt_eval: the canonical GADT evaluator — per-ctor TYPE refinements
 # (a ~ Int / a ~ Bool / a ~ (a',b')) are discharged at each branch's result,
@@ -964,6 +978,10 @@ compile_error rowgadt_dup_fewer    "cannot unify a with {x:Int|"
 # wrong-field read in one branch (Close reading rec.broken, whose from-row is
 # { open : Int }) errs — the per-branch field narrowing that OCaml's per-field
 # workaround cannot do, pinned as a negative rather than asserted.
+# A7b: the witness CARRIES ITS LABEL — `Here : Label l -> Has l t { l : t | rho }`
+# — and `read` is witness-driven (`read lbl w rec` with `getField lbl rec` under
+# the Here refinement), so the read is typed THROUGH the label and the same
+# program still answers "open:42". This row was RED between A7a and A7b.
 run rowgadt_fsm main "$(read_expected rowgadt_fsm)"
 compile_error rowgadt_fsm_bad      "missing field closed"
 compile_error rowgadt_fsm_narrow   "cannot be unified with {broken:a| b}"
@@ -974,6 +992,28 @@ compile_error rowgadt_fsm_narrow   "cannot be unified with {broken:a| b}"
 # field its refinement does not expose still errs.
 run rowgadt_fsm_nested main "$(read_expected rowgadt_fsm_nested)"
 compile_error rowgadt_fsm_nested_bad  "cannot be unified with {broken:a| b}"
+
+# --- A7a: LABEL VARIABLES in rows (docs/research/label-variables.md §8) ---
+# rowgadt_lvar: the acceptance program — `Here : Has l t { l : t | rho }` with
+# `l` a label VARIABLE (Here's field IS the index), so the witness type-checks
+# over the concrete row `{ x : Int }` and the render answers "(1 + x)". Before
+# A7a the same program was `missing field l`. Must compile CLEAN and RUN.
+run rowgadt_lvar main "$(read_expected rowgadt_lvar)"
+# NEGATIVE: a label variable can be UNIFIED but not PROJECTED THROUGH — a body
+# that spells the field literally cannot be tied to the witness's label index
+# (the refinement is not readable by name). Must ERR 'is rigid'.
+compile_error rowgadt_lvar_refuse          "is rigid"
+
+# --- A7b: LABEL TERMS — `Label : KLabel -> KType` and its two functions ---
+# labelget: SELECTION BY TERM. `getField lbl r` is typed through the label and
+# lowers to the existing assoc-by-label read (no new runtime); two different
+# labels over ONE record, so the read is dynamic (a static name cannot answer
+# both). Runs natively.
+run labelget main "$(read_expected labelget)"
+# labelname: THE FLAGSHIP'S PROOF ROW — the generator reads a witness's label
+# at compile time (`labelName lbl` under the `Here` refinement) and emits it as
+# the staged module's text; the staged program prints the name it was given.
+stagelabel labelname "$(read_expected labelname)"
 
 # ==================== EXHAUSTIVENESS + REFUTATION (Parts A/B) ====================
 # Part A pin: a `case` omitting a POSSIBLE arm used to compile clean and raise
@@ -1330,6 +1370,66 @@ intproc intpow powzero  0 "1"     ""
 intproc intpow powwrap  0 "0"     ""
 intproc intpow powbig   0 "4052555153018976267" ""
 intproc intpow powneg   1 ""      'qbe-rt: negative exponent: `^` requires an exponent >= 0'  1
+
+# ==================== THE `Basics` FLOAT KERNEL (float-kernel unit) ====================
+#
+# elm/core's Basics exposes 14 Math functions + `e`/`pi`, and every one of them
+# is an Elm.Kernel.Basics JS call.  This tree had NONE of them (Prelude's
+# `basicsIsNaN` answered a constant `False`), so a ported module's `sqrt` was an
+# unknown name.  The sixteen runtime seats are runtime.mid's float block over
+# libm; the fifteen Elm bindings are Prelude.basics*.
+#
+# EVERY EXPECTED STRING BELOW IS NODE'S OUTPUT for the same expression
+# (Math.sqrt / Math.round / `n|0` / Math.log(n)/Math.log(b) / Math.*), computed
+# in node and pasted — never an Osier snapshot.  The float printer is
+# shortest-round-trip, so the text is the exact double; an integral double takes
+# the ".0" suffix (logbasetwo -> 10.0).
+#
+# The rows that discriminate a plausible-but-wrong body:
+#   roundez    round 0.49999999999999994 -> 0   (floor(x+0.5) answers 1)
+#   roundneg   round -2.5   -> -2               (libm round() answers -3)
+#   roundhalf  round -0.5   -> 0                (libm round() answers -1)
+#   logbasten  logBase 10 1000 -> 2.9999999999999996 (a log10/pow shortcut says 3)
+#   truncneg   truncate -2.9 -> -2              (`n|0` truncates toward zero)
+#   isnannull  isNaN (0.0/0.0) -> 1             (the constant-False stub fails)
+#   the four *nan/*inf rows: the Int seats REFUSE by name (rc 1, no stdout)
+intproc floatkernel sqrtt     0 "1.5"                 ""
+intproc floatkernel sqrttwo   0 "1.4142135623730951"  ""
+intproc floatkernel logbasetwo 0 "10.0"               ""
+intproc floatkernel logbasten 0 "2.9999999999999996"  ""
+intproc floatkernel logbasee  0 "1.6094379124341003"  ""
+intproc floatkernel sint      0 "0.8414709848078965"  ""
+intproc floatkernel cost      0 "0.5403023058681398"  ""
+intproc floatkernel tant      0 "1.5574077246549023"  ""
+intproc floatkernel asint     0 "0.5235987755982989"  ""
+intproc floatkernel acost     0 "1.0471975511965979"  ""
+intproc floatkernel atant     0 "0.7853981633974483"  ""
+intproc floatkernel atan2t    0 "0.4636476090008061"  ""
+intproc floatkernel et        0 "2.718281828459045"   ""
+intproc floatkernel pit       0 "3.141592653589793"   ""
+intproc floatkernel degreet   0 "3.141592653589793"   ""
+intproc floatkernel degreet60 0 "1.0471975511965976"  ""
+intproc floatkernel radianst  0 "1.0"                 ""
+intproc floatkernel turnst    0 "3.141592653589793"   ""
+intproc floatkernel roundt    0 "3"  ""
+intproc floatkernel roundneg  0 "-2" ""
+intproc floatkernel roundez   0 "0"  ""
+intproc floatkernel roundhalf 0 "0"  ""
+intproc floatkernel floort    0 "2"  ""
+intproc floatkernel floorneg  0 "-3" ""
+intproc floatkernel ceilt     0 "3"  ""
+intproc floatkernel ceilneg   0 "-2" ""
+intproc floatkernel trunct    0 "2"  ""
+intproc floatkernel truncneg  0 "-2" ""
+intproc floatkernel isnansq   0 "1"  ""
+intproc floatkernel isnanplain 0 "0" ""
+intproc floatkernel isnannull 0 "1"  ""
+intproc floatkernel isinft    0 "1"  ""
+intproc floatkernel isinfplain 0 "0" ""
+intproc floatkernel roundnan  1 ""   'qbe-rt: round: NaN or Infinity has no Int value'
+intproc floatkernel floorinf  1 ""   'qbe-rt: floor: NaN or Infinity has no Int value'
+intproc floatkernel ceilinf   1 ""   'qbe-rt: ceiling: NaN or Infinity has no Int value'
+intproc floatkernel truncinf  1 ""   'qbe-rt: truncate: NaN or Infinity has no Int value'
 
 # --- A1: the BINDING OPERATORS `let*` / `let+ … and+` (handoff letstar) ---
 #

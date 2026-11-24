@@ -105,10 +105,10 @@ checks rt rawMidText =
       -- apply + tail defuns + perf-gc1's Rt.gcClearClasses, after P1e deleted
       -- the frameZero loop), so an empty or truncated load turns it RED,
       -- loudly, before any vacuous row can.
-      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program (351 defuns — U3b deleted THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo — Q1b added ONE: Rt.stage-tail, the tcall staging seat, and U2 added ONE: Rt.stage-apply, the F-site staging seat — L1 added TWO: Rt.pow/Rt.powGo, the `^` prim; perf U1 added THREE — perf U1 added THREE: Rt.join/Rt.joinLen/Rt.joinFill, the linear String.join; zighost Z2/Z3 added Rt.vecStorePlain/Rt.vecStoreYoung/Rt.globalClosure (GC NURSERY added the ten scavenge-family defuns; O5 added the five string-stream registry + the nine intern-table defuns + seat 3's values-table walk) — prof-fixes unit 1 added TWO: Rt.countGo/Rt.bytesOfGo, the O(1)-stack text walkers; GC-ARC F1 added the two stats-instrument defuns Rt.gcNum/Rt.gcNumOut, stage 7A added the 27-defun Mid effect host, stage 7B its 12 leaf/deadline defuns, stage 7C its 14 fd-table/poll defuns, stage 7D its 23 exec defuns and stage 7E its SEVEN dir/stat defuns — which also DELETED Rt.hostDieUnported, so the net is +6 — stage 7 O3-fix added ONE: Rt.applyPartGo, the shared capture/args interleave, and GC ARC unit 4 added ONE: Rt.gcEnvNum, the decimal reader behind QBE_MIDGC_MAXMB) + GC ARC unit 1b added ONE: Rt.gcGrow, the growth transcript, and the String.toFloat seat added ONE: Rt.strToFloat, libc's correctly rounded strtod over a grammar-validated string"
+      check "M1 anti-empty: the loaded runtime.mid parsed to the full surface program (367 defuns — +16 for the float-kernel unit's Basics Math seats — U3b deleted THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo — Q1b added ONE: Rt.stage-tail, the tcall staging seat, and U2 added ONE: Rt.stage-apply, the F-site staging seat — L1 added TWO: Rt.pow/Rt.powGo, the `^` prim; perf U1 added THREE — perf U1 added THREE: Rt.join/Rt.joinLen/Rt.joinFill, the linear String.join; zighost Z2/Z3 added Rt.vecStorePlain/Rt.vecStoreYoung/Rt.globalClosure (GC NURSERY added the ten scavenge-family defuns; O5 added the five string-stream registry + the nine intern-table defuns + seat 3's values-table walk) — prof-fixes unit 1 added TWO: Rt.countGo/Rt.bytesOfGo, the O(1)-stack text walkers; GC-ARC F1 added the two stats-instrument defuns Rt.gcNum/Rt.gcNumOut, stage 7A added the 27-defun Mid effect host, stage 7B its 12 leaf/deadline defuns, stage 7C its 14 fd-table/poll defuns, stage 7D its 23 exec defuns and stage 7E its SEVEN dir/stat defuns — which also DELETED Rt.hostDieUnported, so the net is +6 — stage 7 O3-fix added ONE: Rt.applyPartGo, the shared capture/args interleave, and GC ARC unit 4 added ONE: Rt.gcEnvNum, the decimal reader behind QBE_MIDGC_MAXMB) + GC ARC unit 1b added ONE: Rt.gcGrow, the growth transcript, and the String.toFloat seat added ONE: Rt.strToFloat, libc's correctly rounded strtod over a grammar-validated string"
         (case rt.parsedSource of
             Ok ast ->
-                List.length ast == 351
+                List.length ast == 367
 
             Err _ ->
                 False
@@ -700,9 +700,9 @@ checks rt rawMidText =
     -- labels are not collapsed), row tails show their variable, function types
     -- parenthesize their argument.
     , check "pretty scoped row keeps duplicate labels"
-        (Rep.pretty (Rep.TRecord { fields = [ ( "x", Rep.tInt ), ( "x", Rep.tBool ) ], tail = Rep.REmpty }) == "{x:Int, x:Bool}")
+        (Rep.pretty (Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tInt ), ( Rep.LLit "x", Rep.tBool ) ], tail = Rep.REmpty }) == "{x:Int, x:Bool}")
     , check "pretty row with tail"
-        (Rep.pretty (Rep.TRecord { fields = [ ( "x", Rep.tInt ) ], tail = Rep.RVar (Rep.var 1 Rep.KRow Rep.FNone) }) == "{x:Int| a}")
+        (Rep.pretty (Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.RVar (Rep.var 1 Rep.KRow Rep.FNone) }) == "{x:Int| a}")
     , check "pretty function parenthesizes left"
         (Rep.pretty (Rep.TFun (Rep.TFun Rep.tInt Rep.tInt) Rep.tInt) == "(Int -> Int) -> Int")
     , check "pretty list of function"
@@ -716,11 +716,11 @@ checks rt rawMidText =
     , check "zonkRow splices a bound row tail"
         (Rep.zonkRow
             (Rep.extend (Rep.var 1 Rep.KRow Rep.FNone)
-                (Rep.TRecord { fields = [ ( "x", Rep.tInt ) ], tail = Rep.REmpty })
+                (Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.REmpty })
                 Rep.emptySubst
             )
-            { fields = [ ( "y", Rep.tBool ) ], tail = Rep.RVar (Rep.var 1 Rep.KRow Rep.FNone) }
-            == { fields = [ ( "y", Rep.tBool ), ( "x", Rep.tInt ) ], tail = Rep.REmpty }
+            { fields = [ ( Rep.LLit "y", Rep.tBool ) ], tail = Rep.RVar (Rep.var 1 Rep.KRow Rep.FNone) }
+            == { fields = [ ( Rep.LLit "y", Rep.tBool ), ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.REmpty }
         )
     , check "occurs finds a variable through a function"
         (Rep.occurs (Rep.var 0 Rep.KType Rep.FNone) (Rep.TFun (Rep.TVar (Rep.var 0 Rep.KType Rep.FNone)) Rep.tInt))
@@ -747,8 +747,8 @@ checks rt rawMidText =
     , check "unify swaps distinct adjacent labels"
         (case
             Uni.unify Uni.emptyState
-                (Rep.TRecord { fields = [ ( "x", Rep.tInt ), ( "y", Rep.tInt ) ], tail = Rep.REmpty })
-                (Rep.TRecord { fields = [ ( "y", Rep.tInt ), ( "x", Rep.tInt ) ], tail = Rep.REmpty })
+                (Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tInt ), ( Rep.LLit "y", Rep.tInt ) ], tail = Rep.REmpty })
+                (Rep.TRecord { fields = [ ( Rep.LLit "y", Rep.tInt ), ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.REmpty })
          of
             Ok { subst } ->
                 subst == Rep.emptySubst
@@ -759,8 +759,8 @@ checks rt rawMidText =
     , check "duplicate labels are order-sensitive (scoped)"
         (case
             Uni.unify Uni.emptyState
-                (Rep.TRecord { fields = [ ( "x", Rep.tInt ), ( "x", Rep.tBool ) ], tail = Rep.REmpty })
-                (Rep.TRecord { fields = [ ( "x", Rep.tBool ), ( "x", Rep.tInt ) ], tail = Rep.REmpty })
+                (Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tInt ), ( Rep.LLit "x", Rep.tBool ) ], tail = Rep.REmpty })
+                (Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tBool ), ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.REmpty })
          of
             Ok _ ->
                 False
@@ -777,10 +777,10 @@ checks rt rawMidText =
                 Rep.var 1 Rep.KRow Rep.FNone
 
             left =
-                Rep.TRecord { fields = [ ( "x", Rep.tInt ) ], tail = Rep.RVar alpha }
+                Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.RVar alpha }
 
             right =
-                Rep.TRecord { fields = [ ( "y", Rep.tInt ) ], tail = Rep.RVar beta }
+                Rep.TRecord { fields = [ ( Rep.LLit "y", Rep.tInt ) ], tail = Rep.RVar beta }
 
             state0 =
                 { subst = Rep.emptySubst, fresh = 100, rigid = Set.empty, eqs = [] }
@@ -794,7 +794,7 @@ checks rt rawMidText =
                     Just (Rep.TRecord bound) ->
                         case Rep.zonkRow state.subst bound of
                             { fields, tail } ->
-                                (fields == [ ( "x", Rep.tInt ) ])
+                                (fields == [ ( Rep.LLit "x", Rep.tInt ) ])
                                     && (case tail of
                                             Rep.RVar b ->
                                                 b.kind == Rep.KRow && b.id /= alpha.id && b.id /= beta.id
@@ -812,10 +812,10 @@ checks rt rawMidText =
                 Rep.var 0 Rep.KRow Rep.FNone
 
             left =
-                Rep.TRecord { fields = [ ( "x", Rep.tInt ) ], tail = Rep.RVar alpha }
+                Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.RVar alpha }
 
             right =
-                Rep.TRecord { fields = [ ( "y", Rep.tInt ) ], tail = Rep.RVar alpha }
+                Rep.TRecord { fields = [ ( Rep.LLit "y", Rep.tInt ) ], tail = Rep.RVar alpha }
          in
          case Uni.unify Uni.emptyState left right of
             Ok _ ->
@@ -913,13 +913,164 @@ checks rt rawMidText =
     , check "unify missing field reports the label"
         (case
             Uni.unify Uni.emptyState
-                (Rep.TRecord { fields = [ ( "x", Rep.tInt ) ], tail = Rep.REmpty })
+                (Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.REmpty })
                 (Rep.TRecord { fields = [], tail = Rep.REmpty })
          of
-            Err (Uni.MissingField "x") ->
+            Err (Uni.MissingField (Rep.LLit "x")) ->
                 True
 
             _ ->
+                False
+        )
+
+    -- A7a: LABEL VARIABLES (docs/research/label-variables.md §3/§4). A row
+    -- field's label is `LLit` or `LVar` (a KLabel variable); the variable's
+    -- only binding is `TLabel`, and a row with no fields cannot resolve one.
+    , check "pretty renders an unbound label variable"
+        (Rep.pretty
+            (Rep.TRecord
+                { fields = [ ( Rep.LVar (Rep.var 0 Rep.KLabel Rep.FNone), Rep.tInt ) ]
+                , tail = Rep.REmpty
+                }
+            )
+            == "{a:Int}"
+        )
+    , check "zonkLabel follows a label variable to its literal"
+        (Rep.zonkLabel
+            (Rep.extend (Rep.var 0 Rep.KLabel Rep.FNone) (Rep.TLabel "x") Rep.emptySubst)
+            (Rep.LVar (Rep.var 0 Rep.KLabel Rep.FNone))
+            == Rep.LLit "x"
+        )
+    , check "zonkRow zonks a field's label"
+        (Rep.zonkRow
+            (Rep.extend (Rep.var 0 Rep.KLabel Rep.FNone) (Rep.TLabel "x") Rep.emptySubst)
+            { fields = [ ( Rep.LVar (Rep.var 0 Rep.KLabel Rep.FNone), Rep.tInt ) ], tail = Rep.REmpty }
+            == { fields = [ ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.REmpty }
+        )
+    , check "a label variable commits to the row's head label"
+        (let
+            l =
+                Rep.var 0 Rep.KLabel Rep.FNone
+         in
+         case
+            Uni.unify Uni.emptyState
+                (Rep.TRecord { fields = [ ( Rep.LVar l, Rep.tInt ) ], tail = Rep.REmpty })
+                (Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.REmpty })
+         of
+            Ok state ->
+                Rep.lookup l state.subst == Just (Rep.TLabel "x")
+
+            Err _ ->
+                False
+        )
+    , check "a label variable cannot resolve against a row with no fields"
+        (let
+            l =
+                Rep.var 0 Rep.KLabel Rep.FNone
+         in
+         case
+            Uni.unify Uni.emptyState
+                (Rep.TRecord { fields = [ ( Rep.LVar l, Rep.tInt ) ], tail = Rep.REmpty })
+                (Rep.TRecord { fields = [], tail = Rep.REmpty })
+         of
+            Err (Uni.UnboundLabel _) ->
+                True
+
+            _ ->
+                False
+        )
+    , check "a rigid label variable is not committed by unification"
+        (let
+            l =
+                Rep.var 0 Rep.KLabel Rep.FNone
+         in
+         case
+            Uni.unify (Uni.markRigid l Uni.emptyState)
+                (Rep.TRecord { fields = [ ( Rep.LVar l, Rep.tInt ) ], tail = Rep.REmpty })
+                (Rep.TRecord { fields = [ ( Rep.LLit "x", Rep.tInt ) ], tail = Rep.REmpty })
+         of
+            Err (Uni.RigidVar _ _) ->
+                True
+
+            _ ->
+                False
+        )
+    , check "a label variable never binds a value type (WF)"
+        (case
+            Uni.unify Uni.emptyState
+                (Rep.TVar (Rep.var 0 Rep.KLabel Rep.FNone))
+                Rep.tInt
+         of
+            Err (Uni.CannotUnify _ _) ->
+                True
+
+            _ ->
+                False
+        )
+    , check "a value variable never unifies with a label variable (WF)"
+        (case
+            Uni.unify Uni.emptyState
+                (Rep.TVar (Rep.var 0 Rep.KType Rep.FNone))
+                (Rep.TVar (Rep.var 1 Rep.KLabel Rep.FNone))
+         of
+            Err (Uni.CannotUnify _ _) ->
+                True
+
+            _ ->
+                False
+        )
+
+    -- A7b (the A7a review's latent kind hole): a KType variable must never be
+    -- BOUND to a label VALUE either.  No cross-kind pair reaches `bindVar`
+    -- today, so this row is the guard on the guard.
+    , check "a value variable never binds a label value (WF)"
+        (case
+            Uni.unify Uni.emptyState
+                (Rep.TVar (Rep.var 0 Rep.KType Rep.FNone))
+                (Rep.TLabel "x")
+         of
+            Err (Uni.CannotUnify _ _) ->
+                True
+
+            _ ->
+                False
+        )
+    , check "one label variable's two commits agree (double-commit)"
+        (let
+            l =
+                Rep.var 0 Rep.KLabel Rep.FNone
+
+            rowOf lit =
+                Rep.TRecord { fields = [ ( Rep.LLit lit, Rep.tInt ) ], tail = Rep.REmpty }
+         in
+         case
+            Uni.unify Uni.emptyState
+                (Rep.TRecord { fields = [ ( Rep.LVar l, Rep.tInt ) ], tail = Rep.REmpty })
+                (rowOf "x")
+         of
+            Ok state1 ->
+                -- The FIRST commit is the literal it met; the SECOND must see
+                -- that commitment (zonkLabel resolves the LVar, so the second
+                -- rewrite takes the literal path) and refuse a different row
+                -- with the committed label named, not a second commitment.
+                (Rep.lookup l state1.subst == Just (Rep.TLabel "x"))
+                    && (case
+                            Uni.unify state1
+                                (Rep.TRecord { fields = [ ( Rep.LVar l, Rep.tInt ) ], tail = Rep.REmpty })
+                                (rowOf "y")
+                        of
+                            Err err ->
+                                -- The refusal NAMES the committed label (not
+                                -- an internal id): the second rewrite sees the
+                                -- first commitment through `zonkLabel`.
+                                (err == Uni.MissingField (Rep.LLit "x"))
+                                    && (Uni.describe err == "missing field x")
+
+                            Ok _ ->
+                                False
+                       )
+
+            Err _ ->
                 False
         )
 
@@ -1127,8 +1278,8 @@ checks rt rawMidText =
         (not (Builtins.isTrusted "Prelude.map"))
     , check "every prim-wrapper alias row has a builtin scheme"
         (Builtins.uncoveredPrimRows == [])
-    , check "38 prim-wrapper schemes registered"
-        (Dict.size Builtins.primWrapperSchemes == 38)
+    , check "54 prim-wrapper schemes registered (+16 float-kernel prims)"
+        (Dict.size Builtins.primWrapperSchemes == 54)
 
     -- Type.Infer: Algorithm W over expressions/patterns, record operations,
     -- let-generalization, top-level group, and the ++/Record.remove rewrites.
@@ -1401,7 +1552,7 @@ checks rt rawMidText =
                         Env.collectFile file
 
                     applied =
-                        Rep.TCon "Mini.Named" [ Rep.TRecord { fields = [ ( "age", Rep.tInt ) ], tail = Rep.REmpty } ]
+                        Rep.TCon "Mini.Named" [ Rep.TRecord { fields = [ ( Rep.LLit "age", Rep.tInt ) ], tail = Rep.REmpty } ]
                 in
                 case Env.expandAliases env applied Uni.emptyState of
                     Ok ( expanded, _ ) ->
@@ -1584,8 +1735,8 @@ checks rt rawMidText =
     -- added, each with a must-fail twin.  The Rt program is the runtime's
     -- Mid-side entry; the census seeds and the register-class checks are
     -- what keep "one prim end-to-end" honest.
-    , check "rt program: 311 defuns (U3b deleted THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo) (Q1b added ONE: Rt.stage-tail; U2 added ONE: Rt.stage-apply) (L1 added Rt.pow/Rt.powGo), all Rt.*; cons 2-ary, substring 3-ary, con 3-ary, open 2-ary, glob 1-ary, read-file-as-string 1-ary, exec-run 3-ary (E added the record walk/rebuild defuns; stage 5 added the ADT constructor and the closure; stage 3 GROUP 1 added the fd prims write-byte/read-byte/open/close + readFull/cStrFill; stage 3 GROUP 2 added intern/value/str + floatCopy; stage 3 GROUP 3A added getpid/getcwd/cd/getenv/setenv + cStrLenGo/cStrCopyGo; GROUP 3B added glob + its 8 helpers; GROUP 3B-2a added exec-plan + its 20 ep* decode helpers; GROUP 3B-2b added the RUN defuns execGo + its 21 helpers; GROUP 3B-3 added read-file-as-string + readFileGo/memGo — the LAST rt_prim route); GROUP 3B-2c added exec-run (the slurp+result half; the rt_exec_run seat is deleted)"
-        (List.length (rtProgram rt True True True) == 311
+    , check "rt program: 327 defuns (+16 float-kernel seats) (U3b deleted THREE: Rt.tail-known/Rt.bounce/Rt.bounceGo) (Q1b added ONE: Rt.stage-tail; U2 added ONE: Rt.stage-apply) (L1 added Rt.pow/Rt.powGo), all Rt.*; cons 2-ary, substring 3-ary, con 3-ary, open 2-ary, glob 1-ary, read-file-as-string 1-ary, exec-run 3-ary (E added the record walk/rebuild defuns; stage 5 added the ADT constructor and the closure; stage 3 GROUP 1 added the fd prims write-byte/read-byte/open/close + readFull/cStrFill; stage 3 GROUP 2 added intern/value/str + floatCopy; stage 3 GROUP 3A added getpid/getcwd/cd/getenv/setenv + cStrLenGo/cStrCopyGo; GROUP 3B added glob + its 8 helpers; GROUP 3B-2a added exec-plan + its 20 ep* decode helpers; GROUP 3B-2b added the RUN defuns execGo + its 21 helpers; GROUP 3B-3 added read-file-as-string + readFileGo/memGo — the LAST rt_prim route); GROUP 3B-2c added exec-run (the slurp+result half; the rt_exec_run seat is deleted)"
+        (List.length (rtProgram rt True True True) == 327
             && List.all (\d -> String.startsWith "Rt." d.key) (rtProgram rt True True True)
             && List.any
                 (\d ->
@@ -6973,7 +7124,7 @@ checks rt rawMidText =
                         False
          in
          List.length externs
-            == 33
+            == 44
             && has "fcntl" Ast.FI32
             && has "getrlimit" Ast.FI32
             && has "setrlimit" Ast.FI32
@@ -6994,6 +7145,20 @@ checks rt rawMidText =
             && has "strtod" Ast.FF64
             && has "strtoll" Ast.FI64
             && has "strfromd" Ast.FI32
+              -- float-kernel unit: the eleven libm seats, each declared with
+              -- the C prototype's `double` result (what makes its call a
+              -- `=d call` in BOTH directions).
+            && has "sqrt" Ast.FF64
+            && has "log" Ast.FF64
+            && has "sin" Ast.FF64
+            && has "cos" Ast.FF64
+            && has "tan" Ast.FF64
+            && has "asin" Ast.FF64
+            && has "acos" Ast.FF64
+            && has "atan" Ast.FF64
+            && has "atan2" Ast.FF64
+            && has "floor" Ast.FF64
+            && has "ceil" Ast.FF64
             && List.all
                 (\d ->
                     case d of
@@ -9874,26 +10039,26 @@ checks rt rawMidText =
             Ok s ->
                 List.sort (Dict.keys s)
                     == [ "Rt.*", "Rt.+", "Rt.-", "Rt./", "Rt.<", "Rt.<-address"
-                       , "Rt.<=", "Rt.=", "Rt.>", "Rt.>=", "Rt.@p", "Rt.absvector"
+                       , "Rt.<=", "Rt.=", "Rt.>", "Rt.>=", "Rt.@p", "Rt.absvector", "Rt.acos"
                        , "Rt.address->", "Rt.allocRaw", "Rt.allocVector", "Rt.apply", "Rt.apply-at"
                        , "Rt.apply-tail", "Rt.applyGo", "Rt.applyOneRedir", "Rt.applyPartGo", "Rt.applyRedirects", "Rt.applyTailGo"
                        , "Rt.argErrFloat", "Rt.argErrGo", "Rt.argErrInt", "Rt.argHasFloatCh", "Rt.argIsFloat", "Rt.argWs"
-                       , "Rt.argvGo", "Rt.argvInstall", "Rt.argvPush", "Rt.asF"
-                       , "Rt.assoc", "Rt.assocGo", "Rt.bitwise-and", "Rt.bitwise-not", "Rt.bitwise-or", "Rt.bitwise-shift-left"
+                       , "Rt.argvGo", "Rt.argvInstall", "Rt.argvPush", "Rt.asF", "Rt.asin"
+                       , "Rt.assoc", "Rt.assocGo", "Rt.atan", "Rt.atan2", "Rt.bitwise-and", "Rt.bitwise-not", "Rt.bitwise-or", "Rt.bitwise-shift-left"
                        , "Rt.bitwise-shift-right", "Rt.bitwise-shift-right-zf", "Rt.bitwise-xor", "Rt.bodyWriteGo", "Rt.boot"
                        , "Rt.byteCopyGo", "Rt.bytesBuild", "Rt.bytesEqGo", "Rt.bytesToStr", "Rt.c-strlen", "Rt.cStrCopyGo"
                        , "Rt.cStrEq", "Rt.cStrEqGo", "Rt.cStrEqLit", "Rt.cStrFill", "Rt.cStrLenGo", "Rt.callArity"
-                       , "Rt.cd", "Rt.char-code", "Rt.childBuiltin", "Rt.childCd", "Rt.childPwd", "Rt.close"
+                       , "Rt.cd", "Rt.ceiling", "Rt.char-code", "Rt.childBuiltin", "Rt.childCd", "Rt.childPwd", "Rt.close"
                        , "Rt.closeCmdTmpfds", "Rt.closeOthersGo", "Rt.closePipeTmpfds", "Rt.closePipesGo", "Rt.closure", "Rt.closureFill"
                        , "Rt.cn", "Rt.cn2", "Rt.collect", "Rt.con", "Rt.conFill", "Rt.cons"
-                       , "Rt.cons?", "Rt.copyWords", "Rt.copyWordsGo", "Rt.countGo", "Rt.countL", "Rt.deepEq"
+                       , "Rt.cons?", "Rt.copyWords", "Rt.copyWordsGo", "Rt.cos", "Rt.countGo", "Rt.countL", "Rt.deepEq"
                        , "Rt.die", "Rt.dieErr", "Rt.digitCount", "Rt.echoGo", "Rt.empty?", "Rt.emptylist", "Rt.envHome"
                        , "Rt.epArgvGo", "Rt.epChain", "Rt.epCmd", "Rt.epCount", "Rt.epCountStdin", "Rt.epElem"
                        , "Rt.epFreeArgv", "Rt.epFreeChains", "Rt.epFreeCmd", "Rt.epFreeCmds", "Rt.epFreeRedirs", "Rt.epNum"
                        , "Rt.epPipeGo", "Rt.epPipeline", "Rt.epProg", "Rt.epProgGo", "Rt.epRedir", "Rt.epRedirsGo"
                        , "Rt.epStr", "Rt.epSymIs", "Rt.epSymOf", "Rt.exec-plan", "Rt.exec-run", "Rt.execGo"
                        , "Rt.f/", "Rt.fDigit", "Rt.fEmit", "Rt.fEmitByte", "Rt.fExpAt", "Rt.fExpGo", "Rt.fRender"
-                       , "Rt.fShortest", "Rt.fillGo", "Rt.floatCopy", "Rt.floatText", "Rt.frame-enter", "Rt.frame-leave", "Rt.frameBlock"
+                       , "Rt.fShortest", "Rt.fillGo", "Rt.floatCopy", "Rt.floatText", "Rt.floor", "Rt.frame-enter", "Rt.frame-leave", "Rt.frameBlock"
                        , "Rt.gcAlloc", "Rt.gcAllocGo", "Rt.gcClearClasses", "Rt.gcDrain", "Rt.gcEnvNum", "Rt.gcGrow", "Rt.gcInit", "Rt.gcMarkPtr"
                        , "Rt.gcMarkRoots", "Rt.gcMarkValue", "Rt.gcMarkValuesTab", "Rt.gcNum", "Rt.gcNumOut", "Rt.gcPromoteAlloc"
                        , "Rt.gcScanValueArray", "Rt.gcScavCopyWords", "Rt.gcScavDrain", "Rt.gcScavOne", "Rt.gcScavPtr"
@@ -9916,7 +10081,7 @@ checks rt rawMidText =
                        , "Rt.hostSpawnFromCmd", "Rt.hostStatRecord", "Rt.hostStep", "Rt.hostStepAll", "Rt.hostStepAllGo", "Rt.hostStepGo"
                        , "Rt.hostWriteAll", "Rt.hostWriteFileLeaf", "Rt.hostWriteStr", "Rt.intBytesEq", "Rt.intFindGo"
                        , "Rt.intGrow", "Rt.intInsert", "Rt.intInsertAt", "Rt.intInsertGo", "Rt.intPairsCopy", "Rt.intStrCopy"
-                       , "Rt.intTab", "Rt.intern", "Rt.isChildBuiltin", "Rt.join", "Rt.joinFill", "Rt.joinLen"
+                       , "Rt.intTab", "Rt.intern", "Rt.isChildBuiltin", "Rt.isInfinite", "Rt.isNaN", "Rt.join", "Rt.joinFill", "Rt.joinLen", "Rt.log", "Rt.logBase"
                        , "Rt.main"
                        , "Rt.memGo", "Rt.metaGo", "Rt.mkTmpAt", "Rt.numFill", "Rt.numText", "Rt.number?"
                        , "Rt.open", "Rt.openBodyTmpfile", "Rt.parseArg", "Rt.parseArgsGo", "Rt.pow", "Rt.powGo", "Rt.printValue", "Rt.pvByte", "Rt.pvN"
@@ -9924,12 +10089,12 @@ checks rt rawMidText =
                        , "Rt.readFull", "Rt.recAppend", "Rt.recAppendDataGo", "Rt.recAppendFind", "Rt.recAppendNamesGo", "Rt.recGet"
                        , "Rt.recGetGo", "Rt.recInsert", "Rt.recToChain", "Rt.recToChainGo", "Rt.recUpd", "Rt.recUpdCopy"
                        , "Rt.recUpdFind", "Rt.repGo", "Rt.repeat", "Rt.revGo", "Rt.rootGrow", "Rt.rootPop"
-                       , "Rt.rootPopTo", "Rt.rootPush", "Rt.rootPushPtr", "Rt.rootPushValue", "Rt.rootPushValueArray", "Rt.rootWatermark"
+                       , "Rt.rootPopTo", "Rt.rootPush", "Rt.rootPushPtr", "Rt.rootPushValue", "Rt.rootPushValueArray", "Rt.rootWatermark", "Rt.round"
                        , "Rt.runBuiltinInprocess", "Rt.setenv"
-                       , "Rt.shen.bytes->string", "Rt.shen.str->bytes", "Rt.snd", "Rt.ssClose", "Rt.ssIn", "Rt.ssInGo"
+                       , "Rt.shen.bytes->string", "Rt.shen.str->bytes", "Rt.sin", "Rt.snd", "Rt.sqrt", "Rt.ssClose", "Rt.ssIn", "Rt.ssInGo"
                        , "Rt.ssReadbyte", "Rt.ssTab", "Rt.stage-apply", "Rt.stage-tail", "Rt.str", "Rt.strOf", "Rt.strToFloat", "Rt.string?"
-                       , "Rt.substring", "Rt.symEq", "Rt.symLess", "Rt.symToStr"
-                       , "Rt.toI32", "Rt.valEntry", "Rt.valFreeGo", "Rt.valScanGo", "Rt.valSlot", "Rt.value", "Rt.vecEq", "Rt.vecStorePlain", "Rt.vecStoreYoung", "Rt.wRaw", "Rt.wStr", "Rt.waitStatusCode"
+                       , "Rt.substring", "Rt.symEq", "Rt.symLess", "Rt.symToStr", "Rt.tan"
+                       , "Rt.toI32", "Rt.truncate", "Rt.valEntry", "Rt.valFreeGo", "Rt.valScanGo", "Rt.valSlot", "Rt.value", "Rt.vecEq", "Rt.vecStorePlain", "Rt.vecStoreYoung", "Rt.wRaw", "Rt.wStr", "Rt.waitStatusCode"
                        , "Rt.wireCmdGo", "Rt.wirePipeGo", "Rt.write-byte"
                      ]
 

@@ -307,13 +307,25 @@ What that costs, stated plainly [I]:
 A field name is a **label variable** iff the same name is a type variable of the *same
 annotation*, decided by two cases:
 
-- **In a signature** (`f : …`, the only place a `type` prefix can appear): the name is in the
-  `type <name>+ .` prefix. The prefix is authoritative and nothing else is.
 - **In a GADT constructor's result annotation** (`Here : Has l t { l : t | rho }` — there is
   no prefix to consult): the name occurs elsewhere in that same annotation as a bare
   type-variable argument of the constructor's own type. This is Leijen's constantification
   ("an identifier that is only used in label positions, is regarded as a constant label",
-  §3.1) narrowed to a single annotation [M/I].
+  §3.1) narrowed to a single annotation [M/I]. **As built in A7a** (`Env.elm`'s
+  `fieldLabel`/`labelBinders`, set from the ADT-level kind table for a ctor's result
+  annotation).
+- **In a signature**: NOT the `type <name>+ .` prefix, as A7a first specified and then
+  MEASURED to be unusable. A prefixed field is a **skolem** label, so a body that selects or
+  updates it by name cannot be typed at all — with the half in, `rowgadt_select`,
+  `rowgadt_setx`, `rowgadt_escape` and `rowgadt_fsm` all go red (4 of 32, so §5.2's "the
+  suite should stay green" was false), and without a label TERM there was no way to name the
+  field. A7a therefore dropped the half: `signatureScheme` builds `ctx0` with
+  `labelBinders = []`, and a prefix name with no annotation occurrence is silently dropped as
+  a malformed prefix. **A7b restores it keyed to the label TERM**: a signature's field name is
+  a label variable iff the SAME annotation also names that variable as a `Label` term's index
+  (`Label l -> { l : t | rho }` — `collectLabelTermNames`). An annotation that mentions no
+  `Label` is untouched, so the four fixtures above keep their literal fields and the churn is
+  zero. See §11.
 - **Otherwise** — today's behaviour, unchanged: a literal label.
 
 **The rule re-reads existing programs, and that is the unit's first risk.** The fixture
@@ -496,7 +508,7 @@ already measured [M].
 | P1 | pa1 (row `{ x : Int }`, `Here`) | **types**; `render prog` = `"(1 + x)"`. This is also the probe that catches §8.1 change 6 being skipped: without the pre-scan `Here`'s own declaration fails the kind guard, so P1 fails at the DECLARATION, not at `missing field l` |
 | P2 | pa3 (row `{ l : Int }`, `Here`) | **still types**, `"(1 + l)"` — the regression pin (today's success must not break) |
 | P3 | pa2 (bare row `rho`) | **still refused**, same rigid message — tier_R is not touched |
-| P4 | two programs, both named. (a) `f : type l t rho. { l : t \| rho } -> t` with `f r = r.l` | **REFUSED** — the prefixed `l` is a skolem label, so selection cannot commit (§5.2); if this types, §4.1(1)'s rigid guard or the `boundIds` path is not doing what the note says |
+| P4 | two programs, both named. (a) `f : type l t rho. { l : t \| rho } -> t` with `f r = r.l` | **TYPES** as built (`f { l = 5 }` answers 5): the prefix name has no annotation occurrence, so A7a drops it as a malformed prefix and the field stays the LITERAL `l` — a sound literal-field function. The spec's original REFUSED verdict was never the code's. **A7b's RED case is the witness-refinement shape instead**: `read : type l t rho. Has l t rho -> { rho \| n : Int } -> t` with `rec.l` — refused `is rigid`, pinned as `rowgadt_lvar_refuse` |
 | P4b | (b) `hget : type l t rho. Has l t rho -> HList rho -> t` — `tests/elm-fixtures/rowgadt_hget.elm:16`, whole file | **still types** — a prefixed label may STATE a shape; this is the green half that keeps P4 honest |
 | P5 | `p : { a : Int } -> a` (a field named like a type var, no prefix) | **still a literal field** — the non-breaking rule; if this regresses, §5.2's rule is wrong |
 | P6 | a program with two fields where the annotation order disagrees with the chain | types, but binds the *head* label — the documented commitment (§4.2), recorded as a known limit, **not** asserted as correct |
@@ -517,10 +529,11 @@ gated.
 - Not the carried-name tie: `Var "x" Here` type-checks even when the string says something
   else. **A7a makes the witness constructible; it does not make the environment checked.**
   That sentence belongs in any report of the unit.
-- Not selection through a prefixed label: a `type l t rho.` binder is a SKOLEM in the body, so
-  `f r = r.l` is refused (P4), even though the same prefix can state the shape `hget` needs (P4b).
-  **A label variable can be unified but not projected through without the label as a term (G&J's
-  `Label l`) — the `type` prefix yields a skolem label.**
+- Not selection through a prefixed label BY NAME: a `type l t rho.` binder is a SKOLEM in the
+  body, so a body that spells the field literally cannot be tied to it — `read … = rec.l` over
+  the witness refinement is refused (P4, pinned as `rowgadt_lvar_refuse`). Selection through a
+  label variable needs the label as a TERM; A7b adds exactly that (§11), and the term is the
+  only door. **A label variable can be unified but not projected through by NAME.**
 - Not multi-field claims until P7's second wall is diagnosed.
 - Not a *generic* `There`: its extension label is a literal, so the chain reaches only rows
   whose next field is spelled that way. A label-polymorphic extension needs the label as a
@@ -554,3 +567,103 @@ reader who knows PureScript will ask, and because the honest comparison is: `Row
    Leijen's admitted weakness. If the owner prefers explicitness, the alternative is a kind
    ascription on the binder (`type l :: Label.`), which needs a parser change but no
    heuristic.
+
+---
+
+## 11. A7b — label TERMS, as built
+
+A7a made a label variable **unifiable**; it could not be **named**. §8.4 said so in one
+sentence: *a label variable can be unified but not projected through without the label as a
+term*. A7b adds the term — Gaster & Jones §6.2's `Label l`, and the two functions that are
+its whole surface. This section is the as-built design; the tree is the authority.
+
+### 11.1 The type and the term
+
+- `Label : KLabel -> KType` is a BUILTIN type constructor (`Env.convert`'s `Label` arm): its
+  argument converts at `KLabel`, so a bare generic there is a label variable and
+  `collectLabelArgNames` pre-binds it (the same first-use-order discipline `Has l t rho`
+  needs). `Label` is deliberately not a user ADT: it has no constructors, and `TLabel` is the
+  only value a `KLabel` variable can be bound to. **The ARITY is the discriminator**: only
+  `Label <one arg>` is the builtin; a bare `Label` is somebody else's nullary type — the
+  checker's own `type alias Label = LLit | LVar` is one, and treating it as builtin broke
+  `src/Type/Representation.elm`'s `zonkLabel` on the first build (MEASURED: the selfhost emit
+  reported `cannot unify Type.Representation.Label with Label` at `zonkLabel`'s case). The
+  remaining shadowing cost is stated, not papered over: a source type named `Label` with
+  exactly one parameter cannot be written.
+- **The label TERM is `Label "x"`** — the constructor name applied to a string literal
+  (`Infer`'s `isLabelLiteral`). Its type is `TCon "Label" [TLabel "x"]`, i.e. `Label "x"`: the
+  index IS the literal, so the term and its type are tied **by construction** and no solver,
+  implicit or instance is involved. That is the one thing this design buys over GHC's
+  `KnownSymbol`, Scala's `ValueOf` and PureScript's `Cons` (all solver-provided).
+- NO PARSER CHANGE. The plan's two candidates (a backtick form, or a string literal in label
+  position) both need the tokenizer/parser touched; `Label "x"` is an ordinary application of
+  an ordinary identifier, so the dual-grammar rule (§5.1) is not even in play. It is
+  recognized in the checker like the existing magic surface `Record.remove`, and the phase-2
+  rewrite lowers it to the plain `String` literal it already carries.
+
+### 11.2 The two functions, and the runtime
+
+| surface | scheme (Type.Builtins, a `KLabel` quantifier HM cannot write in source) | at run time |
+|---|---|---|
+| `labelName : Label l -> String` | `poly [l:KLabel] (Label l -> String)` | the IDENTITY — a label value IS its string |
+| `getField : Label l -> { l : t \| rho } -> t` | `poly [l:KLabel,t:KType,rho:KRow] …` | the existing assoc-by-label read (`Prelude.getField`: `recToChain`, `intern`, `==`) — **no new runtime** |
+
+Both bodies live in `Prelude.elm` and are TRUSTED (`Type.Builtins.trustedBodies`), exactly
+like `removeFieldImpl`: they pattern-match a record as a raw assoc chain, which the
+`TRecord`-typed checker must never see. The bare names resolve through `Lower/Resolve.elm`'s
+`preludeTable`, so the checker's answer and the lowerer's resolution agree on the name and
+nothing else has to know about labels. **No `Mid/Qbe/Lower.elm` change at all** — the
+representation of a label value is settled in the checker's rewrite (a `String` literal), so
+the parallel arc's file is untouched.
+
+`getField`'s typing is the interesting half: the record's row must have the LABEL VARIABLE
+`l` at its head (`{ l : t | rho }`), which is exactly the row equation `Here`'s branch
+refinement captures — so a witness-driven read types with **no change to the unifier**:
+
+```elm
+read : type l t rho. Label l -> Has l t rho -> { l : t | rho } -> t
+read lbl w rec =
+    case w of
+        Here _ -> getField lbl rec
+```
+
+### 11.3 The `Here` census and the churn, measured
+
+`rg '\bHere\b'` over `tests/elm-fixtures` + `examples/`: **16 files write `Here` as a VALUE**
+(patterns in 15 of them, and `rowgadt_lvar.elm:41`'s `Var "x" Here` the one construction);
+the rest of the 40-odd occurrences are GADT declarations, comments and prose. A7b changes
+**exactly one** fixture's `Here` (`rowgadt_fsm.elm`, which now carries the label term) and
+`rowgadt_lvar.elm` not at all — its `Here` has no argument, so `Var "x" Here` still types. The
+plan's "every existing `Here` gains its label literal argument" was NOT done: a witness that
+never carries a term needs no term, and rewriting 16 fixtures would move 16 corpus artifacts
+for no behavioural gain (a deliberate divergence, reported).
+
+### 11.4 The FSM, restored — and the `There` wall, measured
+
+`rowgadt_fsm` is GREEN again with the SAME stdout (`"open:42"`), its read now witness-driven
+(§11.2's shape). The `There` arm is the PRE-A7b shape (`read lbl rest rec`, the record passed
+unchanged), and that is a **recorded limit, not an oversight**: dropping the head field to
+recurse needs record-REMOVE through the branch's refined rigid row tail.
+`Record.remove` EXISTS as an expression (`Infer.inferRecordRemove`, `restrictField`) but it
+reads the ZONKED row, and a branch-captured equation is not spliced into it — MEASURED, two
+probes: `read rest (Record.remove "k" rec)` → `record does not have field k`, and
+`f : type rho. { rho | k : Int } -> …` with `Record.remove "k" r` → the same refusal. So the
+chain recursion keeps the pre-A7b shape; the arm that READS is the one A7b made sound.
+
+`rowgadt_escape` settles as a **sound negative** one step earlier than before: a field named
+by a `type … .` prefix binder cannot be UPDATED by name without a label term (A7b's rule
+keys the binder to a `Label` term), so the fixture errs `record does not have field l` at
+17:19 and never reaches the escaping-equation check. That check keeps its coverage —
+`rowgadt_escape_launder` and `rowgadt_escape_wildcard` both still reach it and PASS.
+
+### 11.5 What A7b still does not deliver
+
+- Not `There`'s row-tail removal (§11.4) — that is the D2-adjacent wall.
+- Not an update-by-term (`setField`): selection is the half the FSM needed; an update needs
+  the same treatment and is not in this unit.
+- Not the carried-name TIE beyond the literal: `Var "y" Here (Label "x")` still type-checks
+  (A7a's carried-string limit is untouched — the label term ties the LABEL, not an
+  independent `String` argument).
+- Not L1b: converting `examples/research/staged-interp` to the label witness is a follow-up;
+  A7b proves the name can come from a witness (`labelname`'s `--stage` row) without moving
+  the flagship.
