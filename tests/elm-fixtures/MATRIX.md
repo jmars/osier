@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**211 registered checks.** Run from the repo root, the gate prints
-`PASS=211 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**221 registered checks.** Run from the repo root, the gate prints
+`PASS=221 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -267,6 +267,16 @@ fails loudly rather than letting this listing go stale.
 | 209 | `intpow` | `intproc` | `powwrap` | `0\|0\|` | — | — | `intpow.elm` |
 | 210 | `intpow` | `intproc` | `powbig` | `0\|4052555153018976267\|` | — | — | `intpow.elm` |
 | 211 | `intpow` | `intproc` | `powneg` | `1\|\|qbe-rt: negative exponent: `^` requires an exponent >= 0` | `1` | — | `intpow.elm` |
+| 212 | `letstar` | `letrow` | `main` | `42` | — | — | `letstar.elm` |
+| 213 | `letstar` | `letrow` | `andplus` | `42` | — | — | `letstar.elm` |
+| 214 | `letstar` | `letrow` | `shortcircuit` | `-1` | — | — | `letstar.elm` |
+| 215 | `letstar_res` | `letrow` | `main` | `42` | — | — | `letstar_res.elm` |
+| 216 | `letstar_res` | `letrow` | `andplus` | `42` | — | — | `letstar_res.elm` |
+| 217 | `letstar_res` | `letrow` | `shortcircuit` | `-1` | — | — | `letstar_res.elm` |
+| 218 | `letstar_nobind` | `intreject` | — | `type error at 11:5: unknown name: andThen` | — | — | `letstar_nobind.elm` |
+| 219 | `letstar_mixed` | `intreject` | — | `cannot unify Prelude.Maybe number with Prelude.Result` | — | — | `letstar_mixed.elm` |
+| 220 | `letstar_ambig` | `intreject` | — | `is imported via `exposing` from two different modules: Maybe and Result` | — | — | `letstar_ambig.elm` |
+| 221 | `letstar_three` | `intreject` | — | ``let+` takes exactly two bindings` | — | — | `letstar_three.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 211 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 221 checks.

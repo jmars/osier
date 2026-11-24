@@ -378,6 +378,26 @@ intreject() {
   add_check natreject "$name" "" "$exp" "" "" "$FIX/$name.elm" "" intreject
 }
 
+# letrow <name> <fn> <expected> [args...]
+#
+# THE BINDING-OPERATOR ROWS (`let*` / `let+ … and+`, handoff letstar).  The
+# construct is a PURE PRE-TYPECHECK DESUGAR in the parser (`Elm/Parser/
+# Expression.elm`), so these rows are ordinary value rows — what they pin is
+# that the desugared `andThen` / `map2` call has the RIGHT SHAPE: the callback
+# in the function position (a swapped desugar does not typecheck at all), the
+# body inside the callback (a dropped body answers a different number), and the
+# second `and+` operand actually threaded through `map2` (a `map`-only desugar
+# answers 1 on the short-circuit row instead of the marker).
+#
+# Like sigdeath/intproc it registers NO compile group (the corpus baseline pins
+# the batch artifact set at 159 groups, and these rows change no compiler
+# behaviour for any existing fixture) — the native row builds its own binary on
+# demand, and pins STDOUT against expected/<name>.txt exactly as `run` does.
+letrow() {
+  local name="$1" fn="$2" exp="$3"; shift 3
+  add_check natrun "$name" "$fn" "$exp" "$*" "" "$FIX/$name.elm" "" letrow "$FIX/$name.elm"
+}
+
 run fib        fib        "$(read_expected fib)"        10
 run rtl1       main       "$(read_expected rtl1)"
 run rtl2       main       "$(read_expected rtl2)"
@@ -1126,6 +1146,39 @@ intproc intpow powzero  0 "1"     ""
 intproc intpow powwrap  0 "0"     ""
 intproc intpow powbig   0 "4052555153018976267" ""
 intproc intpow powneg   1 ""      'qbe-rt: negative exponent: `^` requires an exponent >= 0'  1
+
+# --- A1: the BINDING OPERATORS `let*` / `let+ … and+` (handoff letstar) ---
+#
+# A pure pre-typecheck desugar in the parser: `let* p = e in b` becomes
+# `andThen (\p -> b) e` and `let+ p = e1 and+ q = e2 in b` becomes
+# `map2 (\p q -> b) e1 e2`, with `andThen`/`map2` resolving in scope as ORDINARY
+# names.  The checker and the lowerer never learn the construct, so the
+# evidence that it works is ordinary value rows plus the three refusals.
+#
+# The two POSITIVE fixtures are separate because the desugar emits bare names
+# and `Maybe`/`Result` both expose `andThen`/`map2`: one module, one monad —
+# OCaml's `( let* )`-per-scope model, enforced by the pre-existing ambiguity
+# check (letstar_ambig.elm pins that it FIRES).
+letrow letstar        main          "$(read_expected letstar)"
+letrow letstar        andplus       "$(read_expected letstar.andplus)"
+letrow letstar        shortcircuit  "$(read_expected letstar.shortcircuit)"
+letrow letstar_res    main          "$(read_expected letstar_res)"
+letrow letstar_res    andplus       "$(read_expected letstar_res.andplus)"
+letrow letstar_res    shortcircuit  "$(read_expected letstar_res.shortcircuit)"
+# No `andThen` in scope: the synthesized reference fails as any unknown name
+# does, POSITIONED AT THE `let*` KEYWORD (line 11 column 5 — the synthesized
+# node's range), which is what makes the message name the construct the user
+# wrote rather than an invented name they cannot see.
+intreject letstar_nobind 'type error at 11:5: unknown name: andThen'
+# Mixed monads: Maybe's `map2` applied to a Result value.  A TYPE error, not a
+# silent coercion.
+intreject letstar_mixed  'cannot unify Prelude.Maybe number with Prelude.Result'
+# Two modules exposing `andThen` — the ambiguity error is the FEATURE: it
+# forces the one-monad-per-module shape instead of silently picking a row.
+intreject letstar_ambig  'is imported via `exposing` from two different modules: Maybe and Result'
+# The v1 shape is TWO bindings: an n-ary `and+` chain is not right-nestable
+# with `map2` alone, so 3+ is refused by name rather than mis-desugared.
+intreject letstar_three  '`let+` takes exactly two bindings'
 
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
