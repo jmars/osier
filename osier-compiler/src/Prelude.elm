@@ -637,6 +637,33 @@ removeFieldImpl name rec =
 
 
 
+-- ==================== Label terms (A7b) ====================
+-- `labelName`/`getField` are the two functions a `Label l` value has (their
+-- call-site schemes are Type.Builtins': a `KLabel` quantifier, which HM cannot
+-- express in a source annotation). Both bodies are TRUSTED, like
+-- `removeFieldImpl` above, because they pattern-match a record as a raw assoc
+-- chain. A label VALUE is its string at run time, so `labelName` is the
+-- identity and `getField` interns the label once per step to match the
+-- record's SYMBOL keys — the same assoc read a static `r.f` emits.
+
+labelName lbl =
+    lbl
+
+
+getField lbl rec =
+    case recToChain rec of
+        ( k, v ) :: rest ->
+            if k == intern lbl then
+                v
+
+            else
+                getField lbl rest
+
+        [] ->
+            []
+
+
+
 -- ====================== List helpers (M14 selfhost shims) ======================
 -- The richer List surface the compiler's OWN source (Type/Lower/Zinc) needs:
 -- plain recursive walkers over the existing Prelude combinators, so they stay

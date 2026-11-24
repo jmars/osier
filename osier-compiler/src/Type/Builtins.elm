@@ -4,6 +4,8 @@ module Type.Builtins exposing
     , recordRemove
     , recordRemoveImpl
     , removeFieldImplScheme
+    , labelNameScheme
+    , getFieldScheme
     , isTrusted
     , primWrapperSchemes
     , uncoveredPrimRows
@@ -81,6 +83,20 @@ recordRemoveImpl =
     "Prelude.removeFieldImpl"
 
 
+{-| The trusted Prelude bodies a label term's two functions lower to:
+`labelName` (the identity on the label's string) and `getField` (the
+assoc-by-label read).
+-}
+labelNameImpl : String
+labelNameImpl =
+    "Prelude.labelName"
+
+
+getFieldImpl : String
+getFieldImpl =
+    "Prelude.getField"
+
+
 {-| The (trusted-lie) scheme for `removeFieldImpl`: `String -> a -> b` — the
 result row is not the argument row, so a precise scheme does not exist; the
 body is skipped by the checker (it is in `isTrusted`).
@@ -88,6 +104,57 @@ body is skipped by the checker (it is in `isTrusted`).
 removeFieldImplScheme : Scheme
 removeFieldImplScheme =
     poly [ a, b ] (func [ tString, TVar a ] (TVar b))
+
+
+{-| LABEL TERMS (G&J §6.2). `Label : KLabel -> KType`: a value of type `Label l`
+IS a label, and the label term `Label "x"` has type `Label "x"` — the index is
+the literal itself, tied by construction (see Infer's `isLabelLiteral`). These
+two are the only ways to touch one:
+
+  - `labelName : Label l -> String` — the label's name. At run time a label
+    value IS its string, so this is the IDENTITY.
+  - `getField : Label l -> { l : t | rho } -> t` — selection through the label
+    (G&J's `(·l)`). The record's row must have the LABEL VARIABLE `l` at its
+    head, which is exactly what `Here`'s branch refinement gives a
+    witness-driven read, so `read (Here lbl) r = getField lbl r` types. At run
+    time it is the existing assoc-by-label read (`Prelude.getField` walks the
+    chain) — NO new runtime.
+
+Both bodies live in `Prelude.elm` and are TRUSTED (they pattern-match a record
+as a raw assoc chain, which the `TRecord`-typed checker must never see), the
+same shape as `removeFieldImpl`.
+-}
+labelNameScheme : Scheme
+labelNameScheme =
+    poly [ labelVar ] (func [ TCon "Label" [ TVar labelVar ] ] tString)
+
+
+getFieldScheme : Scheme
+getFieldScheme =
+    poly [ labelVar, tVar, rhoVar ]
+        (func
+            [ TCon "Label" [ TVar labelVar ]
+            , TRecord { fields = [ ( Rep.LVar labelVar, TVar tVar ) ], tail = Rep.RVar rhoVar }
+            ]
+            (TVar tVar)
+        )
+
+
+-- The vars the two schemes quantify over: `KLabel` is what makes `Label l`'s
+-- argument a label and the row's head field a label VARIABLE, `KRow` the tail.
+labelVar : Rep.VarId
+labelVar =
+    Rep.var 0 KLabel FNone
+
+
+tVar : Rep.VarId
+tVar =
+    Rep.var 1 KType FNone
+
+
+rhoVar : Rep.VarId
+rhoVar =
+    Rep.var 2 KRow FNone
 
 
 {-| Is a qualified function name's body trusted (skipped by the checker)?
@@ -340,6 +407,13 @@ valueTable =
         removeField =
             Dict.singleton recordRemoveImpl removeFieldImplScheme
 
+        -- LABEL TERMS: the two functions a `Label l` value has.
+        labels =
+            Dict.fromList
+                [ ( labelNameImpl, labelNameScheme )
+                , ( getFieldImpl, getFieldScheme )
+                ]
+
         -- M6 stdin/stdout pseudo-globals: the lowerer rewrites these bare names
         -- to the VM stream VALUES (`Symbol "*stinput*"` / `Symbol "*stoutput*"`
         -- + `value`); the checker types them as the opaque `Stream`.
@@ -357,7 +431,10 @@ valueTable =
                 , ( "argvPrim", mono (func [ tUnit ] (tList tString)) )
                 ]
     in
-    Dict.union fromPrims (Dict.union fromAliases (Dict.union removeField pseudoGlobals))
+    Dict.union fromPrims
+        (Dict.union fromAliases
+            (Dict.union removeField (Dict.union labels pseudoGlobals))
+        )
 
 
 addAliasRow : ( String, String ) -> Dict String Scheme -> Dict String Scheme
@@ -377,6 +454,11 @@ addAliasRow ( alias, target ) acc =
 trustedBodies : List String
 trustedBodies =
     [ recordRemoveImpl
+
+    -- LABEL TERMS: both walk a record as a raw assoc chain (the same reason as
+    -- removeFieldImpl); their call-site schemes are the precise ones above.
+    , labelNameImpl
+    , getFieldImpl
 
     -- VM boundary: the body runtime-introspects uniformly-typed VM values;
     -- not expressible in HM.

@@ -729,6 +729,9 @@ collectTypeVars t =
         Rep.TRecord row ->
             List.concatMap (\( _, ft ) -> collectTypeVars ft) row.fields
 
+        Rep.TLabel _ ->
+            []
+
 
 {-| The group's user defun keys -> arity, for the merged globals table
 (`FromAst.resolveGlobal` reads it; `Lower.completeArities` re-derives the

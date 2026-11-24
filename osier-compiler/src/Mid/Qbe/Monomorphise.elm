@@ -892,6 +892,9 @@ matchInto sigma pattern concrete =
             TRecord _ ->
                 Nothing
 
+            TLabel _ ->
+                Nothing
+
 
 matchList : Rep.Subst -> List Rep.Type -> List Rep.Type -> Maybe Rep.Subst
 matchList sigma pats cons =

@@ -113,6 +113,12 @@ preludeTable : List ( String, String )
 preludeTable =
     [ -- Basics-flavored values/functions
       ( "not", "Prelude.not" )
+
+      -- LABEL TERMS (A7b): the two functions a `Label l` value has. Their
+      -- call-site schemes are Type.Builtins' (a `KLabel` quantifier), so the
+      -- checker's answer and this resolution must agree on the NAME only.
+    , ( "labelName", "Prelude.labelName" )
+    , ( "getField", "Prelude.getField" )
     , ( "identity", "Prelude.identity" )
     , ( "always", "Prelude.always" )
     , ( "min", "Prelude.min" )
