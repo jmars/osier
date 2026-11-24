@@ -527,7 +527,7 @@ run_mdgc() {
   esac
   "$ROOT/vendor/qbe/qbe" "$ssa" > "$TMP/$name.s"
   bin="$TMP/$name"
-  cc "$TMP/$name.s" -o "$bin" -lc || {
+  cc "$TMP/$name.s" -o "$bin" -lc -lm || {
     echo "FAIL $name: link"; FAIL=1; return
   }
   nat_out="$(QBE_HEAP_MB=$CHURN_MB timeout 60 "$bin" "$entry" "${cli[@]}" 2>&1)" || true
@@ -3035,7 +3035,7 @@ if true; then
       "err "*) echo "FAIL md-mutual-tail: compile failed: $(cat "$ssa")"; FAIL=1;;
       *)
         "$ROOT/vendor/qbe/qbe" "$ssa" > "$TMP/md-mutual.s"
-        if cc "$TMP/md-mutual.s" -o "$TMP/md-mutual" -lc 2>/dev/null; then
+        if cc "$TMP/md-mutual.s" -o "$TMP/md-mutual" -lc -lm 2>/dev/null; then
           md_out="$(timeout 120 "$TMP/md-mutual" Mutual.even "$md_d" 2>&1)"
           if [ "$md_out" = "1" ]; then
             echo "PASS md-mutual-tail $md_d hops: the MID bounce loop chases the chain at constant stack (golden 1)"

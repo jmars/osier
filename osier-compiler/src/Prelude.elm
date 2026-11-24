@@ -73,6 +73,25 @@ module Prelude exposing
     , charIsAlphaNum
     , basicsToFloat
     , basicsIsNaN
+    , basicsSqrt
+    , basicsLogBase
+    , basicsSin
+    , basicsCos
+    , basicsTan
+    , basicsAsin
+    , basicsAcos
+    , basicsAtan
+    , basicsAtan2
+    , basicsRound
+    , basicsFloor
+    , basicsCeiling
+    , basicsTruncate
+    , basicsIsInfinite
+    , basicsE
+    , basicsPi
+    , basicsRadians
+    , basicsDegrees
+    , basicsTurns
     , stringToFloat
     , stringIsEmpty
     , stringUncons
@@ -1382,11 +1401,138 @@ basicsToFloat n =
     n
 
 
--- A Char's byte code is never NaN; the surrogate probe in Char.Extra needs
--- the Float-typed predicate to exist, and this is its faithful byte reading.
+-- ================== elm/core's Basics MATH KERNEL ==================
+--
+-- THE GAP THIS CLOSES (MEASURED against the real package): real elm/core's
+-- Basics.elm exposes sixteen Math-backed functions plus the two constants
+-- `e`/`pi`, and every one of them is `Elm.Kernel.Basics.x` — a KERNEL call,
+-- not Elm.  This tree had NONE of them (`basicsIsNaN` answered a constant
+-- `False`; the other fifteen names did not exist), so a ported module's
+-- `sqrt`/`round`/`isNaN` was an unknown-name error while the libraries that
+-- motivate the port (elm/parser, elm/core's own Array) are written against
+-- them.  `Char/Extra.elm` was the one in-tree CALLER: its surrogate probe is
+-- `Basics.isNaN (Basics.toFloat (Char.toCode c))`, which the stub answered
+-- correctly by accident and these bindings answer for the right reason.
+--
+-- THE BINDING IS THE `stringFromFloat` SHAPE ABOVE, not a new mechanism: a
+-- one-line Elm body calling the runtime prim (`sqrtPrim f`).  Unlike
+-- stringFromFloat's, these bodies TYPE-CHECK HONESTLY — the wrapper's scheme
+-- is in Type.Builtins.primWrapperSchemes, so `sqrtPrim : Float -> Float` and
+-- no `trustedBodies` entry is needed (a wrong body would be a type error
+-- here, not a silent lie).  The runtime side is runtime.mid's sixteen-seat
+-- block, and the arithmetic is libm's because Basics.js's is Math.* — the
+-- same class of routine, so the value is the same double, not a cheaper
+-- analogue.  `logBase`/`atan2` keep Elm's argument order (base first, y
+-- first).
+--
+-- THE SEMANTICS ARE MIRRORED FROM Basics.elm, NOT IMPROVED: `round` is
+-- Math.round (half toward +Infinity), `truncate` is `n | 0`, `degrees` is
+-- `(angle * pi) / 180` and `turns` is `(2 * pi) * angle` in THAT order — the
+-- grouping changes the last bit, so it is copied rather than reassociated.
+-- The four Int-returning seats REFUSE NaN/Infinity by name (runtime.mid).
+--
+-- `e`/`pi` ARE LITERALS.  A double cannot be computed into the right bits,
+-- so these are 2.718281828459045 and 3.141592653589793: the exact doubles
+-- Math.E and Math.PI hold, written so the compiler's own float literal path
+-- stores those bits (MEASURED: the fixture prints both back).
+basicsSqrt : Float -> Float
+basicsSqrt x =
+    sqrtPrim x
+
+
+basicsLogBase : Float -> Float -> Float
+basicsLogBase base number =
+    logBasePrim base number
+
+
+basicsSin : Float -> Float
+basicsSin x =
+    sinPrim x
+
+
+basicsCos : Float -> Float
+basicsCos x =
+    cosPrim x
+
+
+basicsTan : Float -> Float
+basicsTan x =
+    tanPrim x
+
+
+basicsAsin : Float -> Float
+basicsAsin x =
+    asinPrim x
+
+
+basicsAcos : Float -> Float
+basicsAcos x =
+    acosPrim x
+
+
+basicsAtan : Float -> Float
+basicsAtan x =
+    atanPrim x
+
+
+basicsAtan2 : Float -> Float -> Float
+basicsAtan2 y x =
+    atan2Prim y x
+
+
+basicsRound : Float -> Int
+basicsRound x =
+    roundPrim x
+
+
+basicsFloor : Float -> Int
+basicsFloor x =
+    floorPrim x
+
+
+basicsCeiling : Float -> Int
+basicsCeiling x =
+    ceilingPrim x
+
+
+basicsTruncate : Float -> Int
+basicsTruncate x =
+    truncatePrim x
+
+
 basicsIsNaN : Float -> Bool
-basicsIsNaN f =
-    False
+basicsIsNaN x =
+    isNaNPrim x
+
+
+basicsIsInfinite : Float -> Bool
+basicsIsInfinite x =
+    isInfinitePrim x
+
+
+basicsE : Float
+basicsE =
+    2.718281828459045
+
+
+basicsPi : Float
+basicsPi =
+    3.141592653589793
+
+
+basicsRadians : Float -> Float
+basicsRadians angleInRadians =
+    angleInRadians
+
+
+basicsDegrees : Float -> Float
+basicsDegrees angleInDegrees =
+    (angleInDegrees * basicsPi) / 180
+
+
+basicsTurns : Float -> Float
+basicsTurns angleInTurns =
+    (2 * basicsPi) * angleInTurns
 
 
 -- ==================== elm/parser's Elm.Kernel.Parser ====================

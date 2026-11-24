@@ -132,6 +132,32 @@ preludeTable =
     -- `Basics.toFloat` row existed, and a bare name is not the dotted one.
     , ( "toFloat", "Prelude.basicsToFloat" )
 
+    -- elm/core Basics' Math kernel as BARE names (float-kernel unit): real
+    -- Elm imports Basics unqualified, so a ported module writes `sqrt x`,
+    -- `round x`, `isNaN x`, `degrees 180` with no import.  One row per
+    -- surface name; the dotted `Basics.*` spelling is the same binding
+    -- (the dottedRows block below).
+    , ( "sqrt", "Prelude.basicsSqrt" )
+    , ( "logBase", "Prelude.basicsLogBase" )
+    , ( "sin", "Prelude.basicsSin" )
+    , ( "cos", "Prelude.basicsCos" )
+    , ( "tan", "Prelude.basicsTan" )
+    , ( "asin", "Prelude.basicsAsin" )
+    , ( "acos", "Prelude.basicsAcos" )
+    , ( "atan", "Prelude.basicsAtan" )
+    , ( "atan2", "Prelude.basicsAtan2" )
+    , ( "round", "Prelude.basicsRound" )
+    , ( "floor", "Prelude.basicsFloor" )
+    , ( "ceiling", "Prelude.basicsCeiling" )
+    , ( "truncate", "Prelude.basicsTruncate" )
+    , ( "isNaN", "Prelude.basicsIsNaN" )
+    , ( "isInfinite", "Prelude.basicsIsInfinite" )
+    , ( "e", "Prelude.basicsE" )
+    , ( "pi", "Prelude.basicsPi" )
+    , ( "degrees", "Prelude.basicsDegrees" )
+    , ( "radians", "Prelude.basicsRadians" )
+    , ( "turns", "Prelude.basicsTurns" )
+
     -- Maybe / Result constructors + conveniences
     , ( "Just", "Prelude.Just" )
     , ( "Nothing", "Prelude.Nothing" )
@@ -248,6 +274,29 @@ preludeTable =
             , ( "neq", "neq" )
             , ( "toFloat", "basicsToFloat" )
             , ( "isNaN", "basicsIsNaN" )
+
+            -- THE `Basics` MATH KERNEL, dotted (float-kernel unit).  Every
+            -- row names Prelude.basics*; `isNaN` is above because it had a
+            -- (constant-False) stub before this unit and its row predates it.
+            , ( "sqrt", "basicsSqrt" )
+            , ( "logBase", "basicsLogBase" )
+            , ( "sin", "basicsSin" )
+            , ( "cos", "basicsCos" )
+            , ( "tan", "basicsTan" )
+            , ( "asin", "basicsAsin" )
+            , ( "acos", "basicsAcos" )
+            , ( "atan", "basicsAtan" )
+            , ( "atan2", "basicsAtan2" )
+            , ( "round", "basicsRound" )
+            , ( "floor", "basicsFloor" )
+            , ( "ceiling", "basicsCeiling" )
+            , ( "truncate", "basicsTruncate" )
+            , ( "isInfinite", "basicsIsInfinite" )
+            , ( "e", "basicsE" )
+            , ( "pi", "basicsPi" )
+            , ( "degrees", "basicsDegrees" )
+            , ( "radians", "basicsRadians" )
+            , ( "turns", "basicsTurns" )
             ]
 
 
@@ -359,6 +408,27 @@ streamPrimAliases =
     -- String.toFloat's conversion seat: the bare alias Prelude.stringToFloat's
     -- validated body calls (libc strtod, correctly rounded).
     , ( "strToFloatPrim", Expr.wrapperGlobalName "strToFloat" )
+
+    -- THE `Basics` FLOAT KERNEL (float-kernel unit): the bare aliases the
+    -- Prelude's TRUSTED basics* bodies call — one prim wrapper each, minted
+    -- from Expr.primWrappers/unaryPrims.  `logBasePrim`/`atan2Prim` are the
+    -- 2-arg wrappers (Elm's argument order), the rest the 1-arg ones.
+    , ( "sqrtPrim", Expr.wrapperGlobalName "sqrt" )
+    , ( "logPrim", Expr.wrapperGlobalName "log" )
+    , ( "logBasePrim", Expr.wrapperGlobalName "logBase" )
+    , ( "sinPrim", Expr.wrapperGlobalName "sin" )
+    , ( "cosPrim", Expr.wrapperGlobalName "cos" )
+    , ( "tanPrim", Expr.wrapperGlobalName "tan" )
+    , ( "asinPrim", Expr.wrapperGlobalName "asin" )
+    , ( "acosPrim", Expr.wrapperGlobalName "acos" )
+    , ( "atanPrim", Expr.wrapperGlobalName "atan" )
+    , ( "atan2Prim", Expr.wrapperGlobalName "atan2" )
+    , ( "roundPrim", Expr.wrapperGlobalName "round" )
+    , ( "floorPrim", Expr.wrapperGlobalName "floor" )
+    , ( "ceilingPrim", Expr.wrapperGlobalName "ceiling" )
+    , ( "truncatePrim", Expr.wrapperGlobalName "truncate" )
+    , ( "isNaNPrim", Expr.wrapperGlobalName "isNaN" )
+    , ( "isInfinitePrim", Expr.wrapperGlobalName "isInfinite" )
     ]
 
 

@@ -86,5 +86,5 @@ if [ "${QBE_PROF:-0}" = 1 ]; then
     echo "qbe-mk: QBE_PROF=1 but profiling shim failed to build" >&2; exit 1; }
 fi
 
-cc "$BASE.s" "${PROF_O[@]}" -o "$BASE" -lc
+cc "$BASE.s" "${PROF_O[@]}" -o "$BASE" -lc -lm
 echo "$BASE"

@@ -251,7 +251,7 @@ t3=$(now)
 # Mid runtime is IN the .ssa and the `rt_callN` dispatch table with it — so the
 # link is compiler.s + libc.  B4 had already deleted the Zig `main`, which is
 # why no objcopy strip was needed before; now there is no object to strip.
-cc "$WORK/compiler.s" -o "$BIN" -lc || die "cc failed"
+cc "$WORK/compiler.s" -o "$BIN" -lc -lm || die "cc failed"
 [ -x "$BIN" ] || die "cc produced no executable"
 t4=$(now)
 
