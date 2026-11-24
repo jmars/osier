@@ -254,7 +254,7 @@ t2=$(now)
 # ============================ 3. .s -> native compiler ============================
 say "== 3. cc selfhost.s -> $BIN"
 t3=$(now)
-cc "$WORK/selfhost.s" -o "$BIN" -lc
+cc "$WORK/selfhost.s" -o "$BIN" -lc -lm
 cc_rc=$?
 t4=$(now)
 [ "$cc_rc" = 0 ] || die "cc exited $cc_rc"

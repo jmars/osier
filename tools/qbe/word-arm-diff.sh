@@ -116,7 +116,7 @@ for src in "$HERE"/*.elm; do
       fails=$((fails + 1))
       continue
     fi
-    if ! cc "$BUILD/$name.$arm.s" -o "$BUILD/$name.$arm" -lc 2> "$BUILD/$name.$arm.cerr"; then
+    if ! cc "$BUILD/$name.$arm.s" -o "$BUILD/$name.$arm" -lc -lm 2> "$BUILD/$name.$arm.cerr"; then
       echo "FAIL $name/$arm: cc failed — $(grep -m1 'undefined reference\|error' "$BUILD/$name.$arm.cerr")"
       fails=$((fails + 1))
       continue

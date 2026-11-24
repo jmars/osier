@@ -171,7 +171,7 @@ for arm in val word; do
     printf 'BUILD-FAIL %s qbe: %s\n' "$arm" "$(head -1 "$W/bin/$name.$arm.qerr")" >> "$W/status/$name.build"
     continue
   fi
-  if ! cc "$W/bin/$name.$arm.s" -o "$W/bin/$name.$arm" -lc 2> "$W/bin/$name.$arm.cerr"; then
+  if ! cc "$W/bin/$name.$arm.s" -o "$W/bin/$name.$arm" -lc -lm 2> "$W/bin/$name.$arm.cerr"; then
     printf 'BUILD-FAIL %s cc: %s\n' "$arm" "$(grep -m1 'undefined reference\|error' "$W/bin/$name.$arm.cerr")" >> "$W/status/$name.build"
     continue
   fi
