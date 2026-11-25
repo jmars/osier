@@ -390,8 +390,8 @@ Side conditions on τ: its free variables must not include the target `a`
 (occurs) — otherwise the discharge could identify `a` with a type mentioning
 `a` [M: the occurs-guard at `Type/Infer.elm:352-354`].
 
-A second, RECORD-bodied form of the same use-discharge is **IMPLEMENTED and
-NOT MECHANIZED** — the honest boundary of this note. When the equation's body
+A second, RECORD-bodied form of the same use-discharge is **IMPLEMENTED (D4b) and
+MECHANIZED (Q1)** — the Lean constructor is `HasType.appRecordDisch`. When the equation's body
 is a record and its target is a KType variable (the branch's capture of a
 generic `env`), the same one-way re-check applies, PROVIDED every free variable
 of the body is first made RIGID:
@@ -400,14 +400,14 @@ of the body is first made RIGID:
 Γ ; Δ ; R ⊢ e₀ e₁ : t    attempted;   unify_global fails RigidVar(a, t)
 a ≐ { ℓ : t' | ρ } ∈ Δ,  a : Ty,  a ∉ fv({ ℓ : t' | ρ })
 every variable free in { ℓ : t' | ρ } is RIGID    (THE FREEZE — side condition)
-──────────────────────────────────── R-APP-RECORD-DISCH   [impl, not mechanized]
+──────────────────────────────────── R-APP-RECORD-DISCH   [impl + mechanized: `HasType.appRecordDisch`]
 Γ ; Δ ; R ⊢ e₀ e₁ : θ'[a := { ℓ : t' | ρ }](t)
 ```
 
-[M: `Unify.dischargeRecord` (`Type/Unify.elm:165-186`) — the FIRST equation on
+[M: `Unify.dischargeRecord` (`Type/Unify.elm:165-184`) — the FIRST equation on
 a KType variable whose zonked body is a `TRecord`; `unifyUseM` tries it only on
-`dischargeType = Nothing` (`Type/Infer.elm:411-437`); the re-check is
-`useDischarge` (`:447-479`), the moved verbatim type-equation recovery; the
+`dischargeType = Nothing` (`Type/Infer.elm:416-432`); the re-check is
+`useDischarge` (`:447-467`), the moved verbatim type-equation recovery; the
 freeze is `freezeBody` (`:485-487`), marking `Env.freeVars` of the body rigid.]
 
 **The freeze is load-bearing, not hygiene.** The captured body's tail is a
@@ -418,16 +418,45 @@ the equation does not name. MEASURED: without the freeze the checker ACCEPTS
 traps at run time (`qbe-rt: division by zero`, `Prelude.getField`'s loud
 missing-field arm); with it the failure is a rigid refusal.
 
-**Why it is not a Lean rule.** `HasType.appDisch` (`Typing.lean:599-606`) is
-the image of `dischargeType`, and its premise `¬ isRecordTy τ` (`:603`) is
-exactly what this rule drops — at a USE. No other rule reads a record-bodied
-`tyEq`: `selDisch`/`updDisch` read `rowEqFor` (a RowVar target), `tier_T`
-carries `hnotrow`, `tier_R` needs a `rowEq`. In the calculus a record-bodied
-`tyEq` is inert, so D4g's derivation is simply STUCK at `app`; stating this
-rule needs a new `HasType` constructor with the freeze as its side condition.
-What the implementation must NOT outrun — and does not — is the RESULT side:
-`dischargeType` keeps `¬ isRecordTy τ`, so `tier_R_forces_escape` and
-`tier_T`'s `hnotrow` are untouched; the rule is use-only.
+**The Lean rule.** `HasType.appRecordDisch` (`Typing.lean:630-637`) is the image
+of `dischargeRecord`, beside `appDisch` (`:611-618`) whose premise `¬ isRecordTy τ`
+(`:615`) is the NON-record reader `dischargeType`'s image and stays verbatim: the
+two constructors partition the use-discharge by `isRecordTy τ`, exactly as the
+two readers do. The record constructor carries `isRecordTy τ` in that premise's
+place and replaces `Unifies R` by `Unifies (Rigid.union R (rigidOfFv τ))`
+(`:636`) — THE FREEZE as a SET: `rigidOfFv` (`:586-587`) is `fvTy τ` on both
+variable kinds, so the body's field types AND its row tail join `R`. Its
+conclusion binds nothing (Δ and R are indices), so the rule is USE-ONLY, and
+`dischargeType`'s `¬ isRecordTy τ` on the RESULT side is untouched (`tier_T`'s
+`hnotrow`, `:470`): `tier_R_forces_escape` and `tier_T` are not outrun.
+
+Mechanized with the rule (`TypingStore.lean` §5b), the three facts the design
+turns on:
+* `rigidOfFv_record_tail` (`:609-611`) — the freeze does rigidify a record body's
+  tail, whatever `R` does. No axioms.
+* `determined_not_rigidified` (`:622-628`) — the seed of §2.8's third class:
+  R-EXISTS (`extsOf`, `:437-439`) rigidifies only the quantifiers NOT free in the
+  ctor result, so a determined quantifier stays flexible. No axioms.
+* `appRecordDisch_freeze_necessary` (`:649-658`) — at the ADV7 shape the
+  UNFROZEN constraint is satisfiable while the FROZEN one is refutable, so
+  dropping the freeze buys a DIFFERENT rule — provably. Axioms `[Unifies]`.
+
+THE SPLIT, stated because it is this note's honest limit: Lean proves a
+CONSTRAINT-LEVEL fact (the two premises differ), the gate measured a RUN-TIME
+fact (the paragraph above: without the freeze the checker accepts and the
+well-typed call traps), and NEITHER is a type-soundness theorem — the
+development has no operational semantics (`Typing.lean:7-8`) and `Unifies` is an
+axiom parameter (`:221`). The counterexample theorem's two hypotheses ARE the
+unifier's own U-RIGID-EXTEND laws (`Type/Unify.elm:840-876`: the flex-tail
+absorb at `:864-876`, the rigid-tail global refusal at `:840-862`), stated as
+hypotheses because the unifier is the parameter.
+
+RESIDUE, named rather than papered over: labels are `String`s
+(`Typing.lean:96-97`), so the freeze has no LABEL variable to rigidify (D4g's
+label aliasing has no Lean image); and the two unifier laws above stay hypotheses
+until a unit DEFINES `Unifies`. The weakening gains ONE arm
+(`TypingStore.lean:733-736`); `weakening_right_ty`/`_br` keep their statements
+and their axiom list `[propext, Quot.sound, Captures, Unifies]`.
 
 ```
 Γ ; Δ ; R ⊢ e : t       fresh a : Ty, β : Row
@@ -729,7 +758,11 @@ so a DETERMINED quantifier stays FLEX in the store. Any reader of such an
 equation must therefore freeze the body's free variables itself
 (R-APP-RECORD-DISCH's side condition, §2.4) instead of assuming the capture
 did. Measured: without the freeze the store's flex tail absorbs a wanted field
-the equation does not name, and a well-typed program traps.
+the equation does not name, and a well-typed program traps. **Mechanized:** this
+paragraph's seed is a theorem — `determined_not_rigidified`
+(`TypingStore.lean:622-628`) proves R-EXISTS's `extsOf` (`Typing.lean:437-439`)
+holds only the quantifiers NOT free in the ctor result, so a determined one is
+left flexible, and it holds with NO axioms.
 
 ### 2.9 R-LET and the top-level/declaration forms
 
@@ -1326,16 +1359,23 @@ affecting only completeness or diagnostics.
    was a *silent no-op* discharge — the class of defect that makes a
    mechanized proof of the implementation's discharge nontrivial even
    though the declarative rule is trivially correct.
-11. **The record-bodied use-discharge is IMPLEMENTED but NOT MECHANIZED — [U, stated].**
+11. **The record-bodied use-discharge is IMPLEMENTED and MECHANIZED — [M].**
    R-APP-RECORD-DISCH (§2.4) discharges a record-bodied `tyEq` at a USE, which
-   `appDisch`'s `¬ isRecordTy τ` refuses; its side condition — the FREEZE of the
-   body's free variables (§2.8's third class) — has no Lean image either, and the
-   label part would need a `Label` syntactic category the calculus lacks
-   (`abbrev Label := String`). The RESULT side is unchanged, so
-   `tier_R_forces_escape`, `tier_T`'s `hnotrow` and `selDisch`/`updDisch` are not
-   outrun; the gap is one site, at a use, and it is listed [U] rather than [S]
-   because a mechanization must add the constructor (and re-prove
-   `weakenTy`/`weakenBr`) before the implementation is covered by the calculus.
+   `appDisch`'s `¬ isRecordTy τ` refuses; it is now the constructor
+   `HasType.appRecordDisch` (`Typing.lean:630-637`), whose `Unifies` premise is
+   the FREEZE (`Rigid.union R (rigidOfFv τ)`, `:586-587`) and whose weakening arm
+   is `TypingStore.lean:733-736`. The three mechanized facts are
+   `rigidOfFv_record_tail` and `determined_not_rigidified` (no axioms) and
+   `appRecordDisch_freeze_necessary` (`[Unifies]`), §2.4's "The Lean rule". The
+   RESULT side is unchanged, so `tier_R_forces_escape`, `tier_T`'s `hnotrow` and
+   `selDisch`/`updDisch` are not outrun; the rule is use-only. THE RESIDUE, and
+   why this is [M] and not [S]: what is proved is CONSTRAINT-level (the frozen and
+   unfrozen premises differ), the run-time fact stays at the gate, and there is no
+   type-soundness theorem to carry either. Two residues are named: labels are
+   `String`s, so there is no label variable for the freeze to rigidify (a `Label`
+   syntactic category is still absent, D4g's territory), and the two
+   U-RIGID-EXTEND laws the counterexample theorem hypothesizes are the ticket for
+   the unit that DEFINES `Unifies`.
 
 ---
 
