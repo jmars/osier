@@ -14218,7 +14218,6 @@ typedQuoteRows =
     ]
 
 
-
 {-| The Gap-E fixture both row groups share: `g = f 3` puts an INTEGER token
 at a Float site (the `f 3` fact) and `k = h 3` is its negative control.
 -}
