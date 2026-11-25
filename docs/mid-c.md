@@ -139,7 +139,15 @@ Two differences you must internalise:
   emission. Citations: fixture `tools/qbe/fixtures/user-mid-join.mid`, whose printed 139
   takes every branch of four such defuns (a stale slot or a wrong-branch word moves it),
   `TestMain` row ``WORDTAIL (a) C's EARLY RETURN on a `-> word` defun — `if (c == 1) { return 11; } return 22;` (L6 nests the trailing return into the If's else, so the tail is a two-ret join) — now EMITS on BOTH arms: the val layout and the word layout.  Before this unit the shape was a loud word-join refusal on both``, and the
-  precision row ``WORDTAIL (d) THE PRECISION: a FLAT `return a;` defun and a ONE-SIDED SELF-TAIL join (`if (c == 1) { recur(c); } return 22; }` — a (ret, body) join, which needs no phi) reserve NO slot, so neither gains a `storel` and the flat one still `ret`s its param.  This is the row that protects every word-tail defun in runtime.mid: a slot there would move the whole corpus's emission``.
+  precision row ``WORDTAIL (d) THE PRECISION: a FLAT `return a;` defun and a ONE-SIDED SELF-TAIL join (`if (c == 1) { recur(c); } return 22; }` — a (ret, body) join, which needs no phi) reserve NO slot, so neither gains a `storel` and the flat one still `ret`s its param.  This is the row that protects every word-tail defun in runtime.mid: a slot there would move the whole corpus's emission``. A `val`-class **condition**
+  (`if (mkbool(c == 1)) { return 11; } return 22;`) lowers on BOTH arms too: on the
+  word arm a boolean is an IMMEDIATE, so the condition's slot holds the value itself
+  and there is no payload word to read — the test is the tag compare alone. Citations:
+  fixture `tools/qbe/fixtures/user-mid-valcond.mid`, whose printed 33 needs the
+  then-branch (11) AND the else-branch (22) of a `mkbool` condition, `TestMain` row
+  `VALTEST (a)` (the word arm has no payload read and ONE tag compare), row
+  `VALTEST (b)` (the val arm still reads the payload and compares twice — the fork is
+  `wordArm`-gated), and row `VALTEST (c)` (the one-sided `recur` twin).
 - `struct S { f : i32; g : u16; tab : word[3]; }` — real C layout, declaration order,
   per-field alignment from the declared width. A struct **value** binder is `S s;`
   (frame memory, memset to zero) and assignment between two struct values is a copy.
