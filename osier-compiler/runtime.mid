@@ -7975,7 +7975,42 @@ defun Rt.isInfinite(a : val) -> val {
 defun Rt.f/(a : val, bb : val) -> val {
   return mkflt(fload(call Rt.asF(a)) f/ fload(call Rt.asF(bb)));
 }
+// ============= THE COMPARISON FAMILY'S FIXNUM FAST PATH (handoff-rt1-fixnum) ========
+// `Rt.< <= > >=` each open with a fixnum fast path whose block is the slow path's
+// OWN else expression:
+//
+//   if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+//     return mkbool(payload(a, 0) < payload(bb, 0));
+//   }
+//
+// WHY THAT IS SOUND.  The guard answers TRUE only when both operands are NUMBERS
+// (`tagis(v, 0)` is the numeric predicate: the word arm's fixnum OR its code-13
+// boxed Int; the val arm's tag-word 0), and the block then evaluates EXACTLY the
+// expression the slow path's else arm evaluates for those same operands — no new
+// boxing rule, no new unbox, the same `mkbool`.  So every fixnum answer is
+// IDENTICAL by construction, and the float, string, nil and NaN arms are
+// UNTOUCHED: the guard declines them and the body below runs verbatim.
+//
+// THE ONE DIVERGENCE FROM THE BRIEF, STATED: a boxed Int (code 13) takes the FAST
+// block, not the slow path.  `tagis(v, 0)` is the only fixnum test the surface
+// language can spell (Check's J10 forbids a `val` <-> `word` cast and the word
+// arm REFUSES `tagof`), and it admits code 13 by design — `payload` then reads
+// the boxed cell's i64, which is what the slow path's else does.  The gate's
+// `cmpfast boxedlt`/`boxfix` rows pin both operands boxed and one boxed.
+//
+// WHY `Rt.+ - * =` DO NOT HAVE ONE, MEASURED RATHER THAN OMITTED: on the word arm
+// `tagis(v, 0)` is `wordNumberTagIs` — the numeric predicate, ~15 machine ops per
+// operand (the heap-kind branch and the boxed-Boolean dance) — against a
+// whole-call budget of ~40 ops that INCLUDES a ~22-op frame.  A comparison body
+// spends ~60 ops on SIX tag tests before it compares, so a 2-test guard pays
+// (-6.0% on monoarith, 30 interleaved runs, same session); `Rt.+`'s body spends ~20 on
+// TWO float-tag tests, so the same guard REPLACES a ~9-op test with a ~15-op one
+// and costs (+34.1% for the full eight, lean spelling).  `Rt.=`'s FIRST arm is
+// already this guard, so a copy of it would be pure duplication.
 defun Rt.<(a : val, bb : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+    return mkbool(payload(a, 0) < payload(bb, 0));
+  }
   if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
     if (mkbool(tagis(a, 12)) || mkbool(tagis(bb, 12))) {
       return mkbool(fload(call Rt.asF(a)) f< fload(call Rt.asF(bb)));
@@ -7987,6 +8022,9 @@ defun Rt.<(a : val, bb : val) -> val {
   }
 }
 defun Rt.<=(a : val, bb : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+    return mkbool(payload(a, 0) <= payload(bb, 0));
+  }
   if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
     if (mkbool(tagis(a, 12)) || mkbool(tagis(bb, 12))) {
       return mkbool(fload(call Rt.asF(a)) f<= fload(call Rt.asF(bb)));
@@ -7998,6 +8036,9 @@ defun Rt.<=(a : val, bb : val) -> val {
   }
 }
 defun Rt.>(a : val, bb : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+    return mkbool(payload(a, 0) > payload(bb, 0));
+  }
   if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
     if (mkbool(tagis(a, 12)) || mkbool(tagis(bb, 12))) {
       return mkbool(fload(call Rt.asF(a)) f> fload(call Rt.asF(bb)));
@@ -8009,6 +8050,9 @@ defun Rt.>(a : val, bb : val) -> val {
   }
 }
 defun Rt.>=(a : val, bb : val) -> val {
+  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+    return mkbool(payload(a, 0) >= payload(bb, 0));
+  }
   if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
     if (mkbool(tagis(a, 12)) || mkbool(tagis(bb, 12))) {
       return mkbool(fload(call Rt.asF(a)) f>= fload(call Rt.asF(bb)));

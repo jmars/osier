@@ -1432,6 +1432,54 @@ intproc boxfloat boxnegint 0 "-2305843009213693952" ""
 # silent-wrong-answer signature this row exists to catch.
 intproc boxfloat boxnegbox 0 "-2305843009213693954" ""
 
+# ========== THE COMPARISON FAMILY'S FIXNUM FAST PATH (handoff-rt1-fixnum) ==========
+# `Rt.< <= > >=` open with a fixnum fast path whose block is the slow path's own
+# else expression:
+#
+#     if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+#       return mkbool(payload(a, 0) < payload(bb, 0));
+#     }
+#
+# Every row below is therefore a pin that the guard did not change an answer,
+# one per rung of the dispatch.  The rows that DISCRIMINATE are the ones the
+# guard must DECLINE — a fast path that read a float word as a fixnum answers a
+# number where the slow path answers False:
+#
+#   ltfix/lefix/gtfix/gefix  both operands fixnums (the block the unit exists for)
+#   boolgt                   the result as a printed Boolean VALUE
+#   ltfloat                  both operands FLOATS: the guard declines, the
+#                            untouched slow path (two Rt.asF + ucomisd) answers
+#   boxedlt/boxfix           operands outside i61, i.e. code-13 BOXED Ints.
+#                            `tagis(v, 0)` is the NUMERIC predicate (fixnum OR
+#                            code-13), so these take the FAST block, and the
+#                            block's `payload(a, 0)` is the slow path's own
+#                            unbox — the identical answer by the identical
+#                            expression.  (This is the divergence from the
+#                            brief's "a boxed Int takes the slow path verbatim":
+#                            the surface's only fixnum test admits code 13.)
+#   nanlt/nanle              NaN < / <= a number: False, twice (ucomisd's
+#                            unordered answer, reached through the slow path)
+#   inflt/infge              Infinity > 3.0 and Infinity >= Infinity: True
+#
+# THE EXPECTATIONS ARE THE VAL ARM'S ORACLE, as for the AREA-4 rows above: the
+# val arm reaches the same answers through a different encoding (its fixnum is a
+# 40-byte Value with a tag word, its `tagis(v, 0)` a single tag compare), so the
+# two arms agreeing is a differential and not a tautology.  MEASURED: `1/0.0` is
+# Infinity and `sqrt(-1)` is NaN on this host's libm; the printed text is the
+# shortest-round-trip form, and a Boolean prints lowercase (`false`).
+intproc cmpfast ltfix   0 "1"     ""  1
+intproc cmpfast lefix   0 "1"     ""  1
+intproc cmpfast gtfix   0 "0"     ""  1
+intproc cmpfast gefix   0 "0"     ""  1
+intproc cmpfast boolgt  0 "false" ""  1
+intproc cmpfast ltfloat 0 "1"     ""  1
+intproc cmpfast boxedlt 0 "1"     ""  1
+intproc cmpfast boxfix  0 "1"     ""  1
+intproc cmpfast nanlt   0 "0"     ""  1
+intproc cmpfast nanle   0 "0"     ""  1
+intproc cmpfast inflt   0 "1"     ""  1
+intproc cmpfast infge   0 "1"     ""  1
+
 # ==================== L1: the `^` operator ====================
 # `^` was already in the parser (Elm's precedence 8, right-associative); what did
 # not exist was a checker row, a lowering row and a runtime prim, so every `^`

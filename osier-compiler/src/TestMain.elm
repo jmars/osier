@@ -121,6 +121,24 @@ checks rt rawMidText =
             && not (String.contains "&& call Rt.vecEq(a, bb, mknum(payload(i, 0) + 1))" runtimeMidText)
             && not (String.contains "&& call Rt.deepEq(vecload(vecbody(a), 1), vecload(vecbody(bb), 1))" runtimeMidText)
         )
+    , check "RT1 — THE FOUR COMPARISON DEFUNS OPEN WITH THE FIXNUM FAST PATH, AND THE FOUR THAT MEASURED AS LOSSES DO NOT (handoff-rt1-fixnum). The fast block is the slow path's OWN else expression, so a fixnum answer cannot change; what the row pins is that the guard is the FIRST statement (a guard placed after the float test is the unchanged slow path, i.e. the unit reverted) and that the arithmetic family was deliberately NOT given one. MEASURED on monoarith, same session, interleaved: the four comparisons -6.0% (30 interleaved runs), the same guard on Rt.+ - * = +34.1% (the full eight, lean spelling) — `tagis(v, 0)` is the word arm's NUMERIC predicate (fixnum OR code-13) at ~15 machine ops per operand against a whole-call budget of ~40 that includes a ~22-op frame, so on + - * it replaces a ~9-op float test with a ~15-op numeric test and pays. The three arithmetic rows and Rt.= are therefore ABSENT BY MEASUREMENT, not by oversight"
+        (List.all
+            (\pair ->
+                String.contains (Tuple.second pair) (defunText (Tuple.first pair) runtimeMidText)
+            )
+            [ ( "Rt.<", "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {\n    return mkbool(payload(a, 0) < payload(bb, 0));" )
+            , ( "Rt.<=", "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {\n    return mkbool(payload(a, 0) <= payload(bb, 0));" )
+            , ( "Rt.>", "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {\n    return mkbool(payload(a, 0) > payload(bb, 0));" )
+            , ( "Rt.>=", "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {\n    return mkbool(payload(a, 0) >= payload(bb, 0));" )
+            ]
+            && List.all
+                (\key ->
+                    not (String.contains "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0)))" (defunText key runtimeMidText))
+                )
+                [ "Rt.+", "Rt.-", "Rt.*" ]
+            && List.length (String.indexes "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0)))" (defunText "Rt.=" runtimeMidText))
+            == 1
+        )
     , check "AREA 3 THE ELEMENT-COUNT SITES CALL `veclen`, AND THE OLD SPELLINGS ARE GONE (perf word-arm-area3rt, added by the re-review after a SILENT REVERT). A word-arm vector's or record's count lives in its GC HEADER; `len32`/`payload32(x, 1)`/`reclen` read payload word 1, which is ELEMENT 1 on the word arm. THIS ROW ASSERTS THE SYMBOL PROPERTY, NOT THE OUTPUT — and it exists because nothing else can: the corpus is VAL-ARM and `veclen`'s val emit is instruction-identical to `payload32(v, 1)`, so byte-identity is structurally blind to which spelling a site uses (MEASURED: a commit reverted all eight call sites and every gate stayed green). It is DEFUN-SCOPED, because a bare text search cannot tell a vector site from the STRING comparators that legitimately say `len32` (`Rt.bytesEqGo`, `Rt.deepEq`'s tag-1 arm). It reads BOTH splices: `pvRec` had to be ARM-SPLICED (its val arm keeps `reclen`, whose nil factor the val emit depends on), so the val text must still say `reclen` there while the word text says `veclen`"
         (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
             ( Ok valText, Ok wordText ) ->
