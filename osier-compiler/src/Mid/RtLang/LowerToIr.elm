@@ -2847,6 +2847,21 @@ buildBuiltin b es =
                 _ ->
                     Err (internalMsg Nothing "needs (value, int-literal tag) — RawTagIs's tag is a constant")
 
+        NumIsFast ->
+            -- handoff-rt2-fixnumis: the NUMERIC predicate under a guard's own
+            -- name.  The node is `tagis(v, 0)`'s — deliberately NOT a new
+            -- `RawNumIsFast`: `Rt.<`'s body is interpreted by `Mid.Interp`,
+            -- so a node the interpreter does not know would need an arm in
+            -- Interp.elm (another unit's file), while this spelling lowers on
+            -- both arms byte-identically to `tagis(v, 0)` and needs none.  The
+            -- win is at the CALL SITE: a bare-word `if` condition, no mkbool.
+            case es of
+                [ v ] ->
+                    Ok (Unsafe (RawTagIs { value = v, tag = 0 }))
+
+                _ ->
+                    Err arityBug
+
         VecLoad ->
             build2 (\vec idx -> Unsafe (RawVecLoad { vec = vec, index = idx })) es
 
