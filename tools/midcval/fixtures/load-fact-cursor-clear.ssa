@@ -1,0 +1,73 @@
+# load-fact-cursor-clear.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE LOADED FACT, THE BYTE CURSOR (fix round 2, THE BLOCKER's own shape): a
+# byte cursor is moved into a scanned slot through a temp, the source slot is
+# cleared, and the collecting call scans the slot holding the cursor.
+#
+# WHY IT MATTERS.  This is the shape the w141 review named `s1g-cursor-clear`:
+# on the fix-round-1 binary it reported R2 0 — a SILENT PASS on the byte-cursor
+# word of ledger #315 — while the pre-unit-4 binary and unit 4 both reported
+# `R2 %s0 ... (mask 3)`.  The clear between the load and the store is the whole
+# difference from the same shape without the clear (the reviewer's `s1h`
+# control, which fired mask 2 on every binary); the flow's per-temp LOADED fact
+# (`Flow.lean:84`, `:168`, `:205-210`) is what makes the row survive the clear.
+#
+# THE SHAPE, one instruction at a time.
+#   %v =l call $q_demo_cons(..)  a Value: tag 001, the collector FOLLOWS it
+#   %c =l add %v, 8              the INTERIOR address — tag 1, and NOT the
+#                                pointer, so the scan follows `v-1` into the
+#                                middle of the object: exactly what R2 exists for
+#   storel %c, %s1               slot 1 := the cursor
+#   %t =l loadl %s1              the temp holds the cursor
+#   storel 0, %s1                THE CLEAR
+#   storel %t, %s0               slot 0 := the cursor
+#   storel 2, %lp                bump: `live = 2` scans slots 0 and 1
+#   call $q_demo_alloc(..)       R2 must fire on slot 0
+#
+# Expected: R2 1 — `%s0` of $q_probe_s1g_cursorClear, mask 2 (tag 1 only: the
+# cursor's tag set is a single bit, which is why the mask is narrower than the
+# escape rows' 255), live = 2.  FAIL 1, exit 1.
+
+type :val = align 8 { l }
+
+function l $q_demo_mut(l %a0, l %p) {
+@start
+	%c =l add %p, 8
+	storel %c, %a0
+	%z =l call $q_demo_alloc(l 0)
+	ret %z
+}
+
+function l $q_probe_s1g_cursorClear(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	%c =l add %v, 8
+	storel %c, %s1
+	%t =l loadl %s1
+	storel 0, %s1
+	storel %t, %s0
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

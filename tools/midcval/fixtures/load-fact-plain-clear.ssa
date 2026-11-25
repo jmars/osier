@@ -1,0 +1,69 @@
+# load-fact-plain-clear.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE LOADED FACT, NO ESCAPE AT ALL (fix round 2, the w141 blocker's first
+# falsifier): an `extsw`-ed tag mask is stored into slot 1, LOADED into a temp,
+# the slot is CLEARED, and the temp is stored into scanned slot 0.
+#
+# WHY IT MATTERS.  No callee is involved, so `escapeSlots` is irrelevant: the
+# only thing that makes this file silent on the fix-round-1 binary (MEASURED:
+# R2 0) is that the store read the slot at the STORE instead of the temp's word
+# at the LOAD.  This is the byte-cursor hazard class of ledger #315 in its
+# cheapest form, and it is a REGRESSION against the pre-unit-4 binary and
+# against unit 4 (both report R2 1, mask 3).
+#
+# THE SHAPE, one instruction at a time.
+#   %u =w and %a0, 7        a tag mask: {0,1,2} — bit 1 possible
+#   %u2 =l extsw %u         the same set, not a pointer (tagNotPtr keeps bit 1)
+#   storel %u2, %s1         slot 1 := an unsafe word
+#   %t =l loadl %s1         the temp holds it (recorded at the LOAD)
+#   storel 0, %s1           THE CLEAR
+#   storel %t, %s0          slot 0 := the temp
+#   storel 2, %lp           bump
+#   call $q_demo_alloc(..)  R2 must fire on slot 0, mask 3
+#
+# Expected: R2 1 — `%s0` of $q_probe_s1e_plain_clear, mask 3, live = 2.
+# FAIL 1, exit 1.
+
+type :val = align 8 { l }
+
+function l $q_demo_mut(l %a0, l %p) {
+@start
+	%c =l add %p, 8
+	storel %c, %a0
+	%z =l call $q_demo_alloc(l 0)
+	ret %z
+}
+
+function l $q_probe_s1e_plain_clear(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%u =w and %a0, 7
+	%u2 =l extsw %u
+	storel %u2, %s1
+	%t =l loadl %s1
+	storel 0, %s1
+	storel %t, %s0
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

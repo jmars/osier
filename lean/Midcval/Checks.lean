@@ -41,6 +41,9 @@ facts that need not coincide (ledger #370 measured a row of exactly that shape
 whose slot was overwritten before every collecting call).  `Flow` is the
 forward dataflow that says what the slot holds at THIS point; the defun-wide
 facts stay for R1b and R3, which read `Origins.slot`/`Origins.site` unchanged.
+A `loadl` COPIES a word, so the flow records that word's fact at the LOAD
+(`Flow`'s `St.temps`) and a store of the loaded temp reads it THERE — never the
+source slot at the store, which a clear in between would narrow.
 
 R5 FRAME GEOMETRY.  Every slot ADDRESS an instruction uses satisfies
 `k < nslots`, with the index read from the temp's DEFINING instruction (never
@@ -263,10 +266,6 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
     let mut vs : List Violation := []
     if c.frame.kind != .native then return vs
     let entry := liveEntry c
-    -- Site → the slot a `loadl` at that site reads (unit 4's fix round): the
-    -- flow's store arm resolves such a load through the slot state, so the walk
-    -- below must be given the same table the fixpoint used.
-    let loadSite := loadSlotOfSite c
     for b in [0:c.f.blocks.size] do
       let blk := c.f.blocks.getD b Cfg.emptyBlock
       -- R1b reads the SMALLEST entry `live`, R2 the LARGEST (see `liveEntry`).
@@ -276,8 +275,8 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
       -- THE SLOT STATE AT EACH POINT OF THIS BLOCK (unit 4): the flow's entry
       -- state for the block, walked forward with the same transfer the
       -- fixpoint used.  An unreached block has no entry state, and the empty
-      -- map IS "every slot TOP", so its calls read every slot as unsafe.
-      let states := (blockWalk c og loadSite b ((fl.entry.getD b none).getD {})).1
+      -- state IS "every slot TOP", so its calls read every slot as unsafe.
+      let states := (blockWalk c og b ((fl.entry.getD b none).getD {})).1
       let beforeLo := if entry.1.getD b none == eHi then beforeHi else (liveWalk c b (entry.1.getD b none)).1
       let after := Live.walk c lv b
       -- THE REACHING-DEFINITIONS SET (unit 3, item 3).  `cur` is the
@@ -340,7 +339,7 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
             let st := escapeSlots c args (states.getD i {})
             match firstBit (Flow.unsafeAt fl.dom st &&& (((1 : Nat) <<< liveHere) - 1)) with
             | some k =>
-              let f := st.getD k Fact.top
+              let f := st.slots.getD k Fact.top
               vs := { inv := "R2", loc,
                       msg := s!"scanned slot %s{k} may carry {tagWording f.tag} at the call (mask {f.tag}, live = {liveHere})" } :: vs
             | none => pure ()

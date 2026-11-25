@@ -4,13 +4,17 @@
 # unknown write through a passed slot address must not be laundered back into a
 # scanned slot by a LOAD from that slot.
 #
-# THE GAP.  `Flow.escapeSlots` erases a slot the call handed out (Flow.lean:118),
-# but the `storel` arm read the stored temp's fact from `Origins.site`, and
-# `Origin.factOfDef` gives a `loadl %s<k>` the DEFUN-WIDE `slots` fact of `k`
-# (Origin.lean:319-322) — a map with no arm for a callee's write.  So this shape
-# was R2-SILENT (MEASURED, pre-fix binary: R2 0) while its `blit` twin
-# (`%s0 := %s1` spelled as a copy) fired, which is what proves the silence was
-# the escape being bypassed and not the shape.
+# THE GAP.  `Flow.escapeSlots` erases a slot the call handed out
+# (Flow.lean:153-157), but `Origin.factOfDef` gives a `loadl %s<k>` site the
+# DEFUN-WIDE `slots` fact of `k` (Origin.lean:297-301) — a map with no arm for a
+# callee's write.  A `storel` that read that site fact directly therefore
+# re-imported the pre-call join and LAUNDERED the callee's unknown write back
+# into a scanned slot: this shape was R2-SILENT (MEASURED, pre-fix binary: R2 0)
+# while its `blit` twin (`%s0 := %s1` spelled as a copy) fired, which is what
+# proves the silence was the escape being bypassed and not the shape.  The fix
+# records the slot's content per load SITE in the flow state (Flow.lean:84, the
+# load arm Flow.lean:205-210) and the store reads THAT (Flow.lean:168), so a
+# later `storel` to the source slot cannot launder it either.
 #
 # THE SHAPE, one instruction at a time.
 #   storel %v, %s1          slot 1 := a genuine Value (tag 1, the pointer)
