@@ -28,8 +28,10 @@ neither 1 (follow) nor 7 (poison).  The word's tag set comes from
 `Origin.tagSetOp`'s reference model of `runtime.mid:6994-7003`; the message
 carries the mask and names the tag.
 
-R5 FRAME GEOMETRY.  Every `%s<k>` / `%s<k>_<j>` referenced satisfies
-`k+j < nslots`; every `live` bump is `0 ≤ N ≤ nslots`; `%lp = %f - 24` exactly.
+R5 FRAME GEOMETRY.  Every slot ADDRESS an instruction uses satisfies
+`k < nslots`, with the index read from the temp's DEFINING instruction (never
+from its name — the emitter gives derived addresses fresh counter names); every
+`live` bump is `0 ≤ N ≤ nslots`; `%lp = %f - 24` exactly.
 
 R6 ENTER/LEAVE BALANCE.  Every path from the LINK store (`storel %lp, %fg`) to
 an exit (`ret`/`tcall`/`hlt`) passes the UNLINK (`storel %fp, %fg`) — the shape
@@ -169,10 +171,30 @@ def liveEntry (c : Ctx) : Array (Option Nat) × Array (Option Nat) :=
 
 /-! ## R5 -/
 
-/-- Every temp an instruction mentions (used or defined). -/
-def mentions (c : Ctx) (i : Inst) : List String :=
-  usesTemps i ++ defsTemps i
+/-- The temps an instruction reads or writes THROUGH: a load's address, a
+store's address, both halves of a blit, and every argument a call receives.
+These are the only places a slot ADDRESS is used; a derived address that is
+computed and never used as one is not a frame-geometry fact. -/
+def addrTemps : Inst → List String
+  | .load _ _ _ a => a.temp?.toList
+  | .store _ _ addr => addr.temp?.toList
+  | .blit src dst _ => src.temp?.toList ++ dst.temp?.toList
+  | .call _ _ _ args => args.flatMap CallArg.temps
+  | .tcall _ _ args => args.flatMap CallArg.temps
+  | _ => []
 
+/-- R5: every slot ADDRESS a defun USES satisfies `k < nslots`, every `live`
+bump is `0 ≤ N ≤ nslots`, and `%lp = %f - 24` exactly.
+
+THE SLOT INDEX COMES FROM THE DEFINING INSTRUCTION, NEVER FROM THE NAME.  The
+emitter gives a derived-address temp a fresh counter name, so a name that looks
+like `%s<k>_<j>` says nothing about which slot it addresses — MEASURED on the
+merged seed: all 1,798 R5 rows were `%sN_0 names slot N but the frame has K
+slots` with N ≫ K, i.e. a fresh counter read as a slot index (`%s142_0 = add
+%s5, 0` in a 15-slot frame).  So the index comes from `Ctx.slots`
+(`Cfg.slotTempsOf`: `add %f, 8k`, `add %s<k>, 8j`, transitively), a temp whose
+definition is anything else is not a slot address, and the row is raised at the
+instruction that USES the address. -/
 def checkR5 (c : Ctx) : List Violation :=
   Id.run do
     let fname := c.f.name
@@ -183,12 +205,12 @@ def checkR5 (c : Ctx) : List Violation :=
       let locAt (i : Nat) : Loc := { func := fname, block := blk.label, idx := i }
       for i in [0:blk.body.size] do
         let ins := blk.body.getD i (.cmt "")
-        for t in mentions c ins do
-          match slotIndexOf t with
+        for t in addrTemps ins do
+          match c.slots.get? t with
           | some (k, j) =>
             if k + j >= ns then
               vs := { inv := "R5", loc := locAt i,
-                      msg := s!"%{t} names slot {k + j} but the frame has {ns} slots" } :: vs
+                      msg := s!"%{t} is used as an address for slot {k + j} but the frame has {ns} slots" } :: vs
           | none => pure ()
         match bumpValue c ins with
         | some n =>
@@ -196,14 +218,6 @@ def checkR5 (c : Ctx) : List Violation :=
             vs := { inv := "R5", loc := locAt i,
                     msg := s!"live bump {n} exceeds the frame's {ns} slots" } :: vs
         | none => pure ()
-    -- Every DERIVED slot address, whatever its temp is called: the defining
-    -- instruction `add %s<k>, 8*j` (or `add %f, 8*k`) is the fact, not the
-    -- name.  This is the arm that catches a struct-field access past the last
-    -- slot (the plan's ~165-addresses expectation).
-    for (t, kj) in c.slots.toList do
-      if kj.1 + kj.2 >= ns then
-        vs := { inv := "R5", loc := { func := fname, block := "(prologue)", idx := 0 },
-                msg := s!"%{t} derives slot {kj.1 + kj.2} but the frame has {ns} slots" } :: vs
     -- `%lp = %f - 24` exactly, once, in the prologue
     if c.frame.kind == .native then
       let blk0 := c.f.blocks.getD 0 Cfg.emptyBlock

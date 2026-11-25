@@ -34,8 +34,9 @@ SLOT TEMPS.  `%s<k> =l add %f, 8*k` and the struct-field chain
 `%s<k>_<j> =l add %s<k>, 8*j` both name a SLOT ADDRESS; `slotTempsOf` reads the
 pair out of the DEFINING instruction rather than out of the name, so a temp
 that merely looks like a slot (`%s9` defined some other way) is not treated as
-one.  `Abi.slotIndexOf` (the name form) is used only by R5's "referenced but
-never defined" arm.
+one.  This is the ONLY slot attribution in the validator: the name form
+(`Abi.slotIndexOf`) is gone, because the emitter gives derived-address temps
+fresh counter names (`%s142_0 =l add %s5, 0`), so a name is not evidence.
 -/
 
 import Std
