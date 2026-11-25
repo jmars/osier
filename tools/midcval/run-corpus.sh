@@ -16,6 +16,12 @@
 #             validator finding.
 #   3. CHECK  the validator on every IL `.ssa`, then (unless --no-seed) on
 #             tools/bootstrap/compiler.ssa, capturing stdout per artifact.
+#             THE SEED IS UNTRACKED SINCE 065d34b (it is gitignored, 68 MB), so
+#             a fresh tree has none: the seed step then SKIPS with a notice
+#             instead of exiting 2, because "the seed is not in this tree" is
+#             not a corpus verdict and every seed number on record was measured
+#             on the last TRACKED seed.  --require-seed turns the absence back
+#             into a harness failure (exit 2) for a run that must have it.
 #             NOT every artifact is IL: the gate's compile_error rows emit the
 #             compiler's `err ...` payload and the baseline pins those bytes
 #             too (MEASURED: 34 of 159).  Those are tallied NON-IL and never
@@ -67,6 +73,7 @@
 #   tools/midcval/run-corpus.sh --emit-only      # emit + baseline, no validator
 #   tools/midcval/run-corpus.sh --validate-only  # reuse MIDCVAL_KEEP_DIR
 #   tools/midcval/run-corpus.sh --no-seed        # skip the 68 MB seed
+#   tools/midcval/run-corpus.sh --require-seed   # a missing seed is exit 2
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
@@ -80,12 +87,15 @@ J="${OSIER_CORPUS_J:-8}"
 DO_EMIT=1
 DO_VALIDATE=1
 DO_SEED=1
+REQUIRE_SEED=0
+SEED_NOTE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --emit-only)     DO_VALIDATE=0 ;;
     --validate-only) DO_EMIT=0 ;;
-    --no-seed)       DO_SEED=0 ;;
-    -h|--help)       sed -n '2,69p' "$0"; exit 0 ;;
+    --no-seed)       DO_SEED=0; SEED_NOTE="  (skipped: --no-seed)" ;;
+    --require-seed)  REQUIRE_SEED=1 ;;
+    -h|--help)       sed -n '2,76p' "$0"; exit 0 ;;
     *) echo "midcval/run-corpus.sh: unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -361,8 +371,17 @@ done
 VAL_MS=$(( $(now_ms) - t_val0 ))
 
 SEED_MS=0
+if [ "$DO_SEED" -eq 1 ] && [ ! -f "$SEED" ]; then
+  # The seed is UNTRACKED since 065d34b (gitignored, 68 MB): a fresh tree has
+  # none, and that is not a corpus verdict.  Skip it with a notice and leave the
+  # exit code to the corpus; --require-seed makes the absence fatal instead.
+  [ "$REQUIRE_SEED" -eq 1 ] && die "the seed is required but absent: $SEED"
+  echo "SEED: tools/bootstrap/compiler.ssa absent (untracked since 065d34b) — skipped; --freeze locally to measure a seed"
+  S_STATUS="ABSENT"
+  SEED_NOTE="  (skipped: the seed is not in this tree)"
+  DO_SEED=0
+fi
 if [ "$DO_SEED" -eq 1 ]; then
-  [ -f "$SEED" ] || die "the seed is missing: $SEED"
   t0=$(now_ms)
   out="$KEEP/logs/SEED.compiler.midcval.txt"
   run_validator "$SEED" > "$out" 2>&1
@@ -404,8 +423,7 @@ echo
 echo "=== midcval corpus run — $n_cur artifacts$([ "$DO_SEED" -eq 1 ] && echo " + seed") ==="
 printf '  artifacts : %d   PASS %d  FAIL %d  REFUSED %d  MALFORMED %d  NON-IL %d\n' \
   "$n_cur" "$N_PASS" "$N_FAIL" "$N_REFUSED" "$N_MALFORMED" "$N_NONIL"
-printf '  seed      : %s%s\n' "$S_STATUS" \
-  "$([ "$DO_SEED" -eq 1 ] && echo "" || echo "  (skipped: --no-seed)")"
+printf '  seed      : %s%s\n' "$S_STATUS" "$SEED_NOTE"
 echo
 printf '  %-4s %10s %10s\n' "inv" "corpus" "seed"
 for k in $INV; do
