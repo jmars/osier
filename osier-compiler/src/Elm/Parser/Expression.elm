@@ -11,7 +11,8 @@ and `.~e.` (splice), desugared HERE into the `Staging.quote` application — see
 "Staging: quote and splice" below, and THIRD-PARTY.md. Hunk 6 (Osier's own, H2)
 adds the TYPED quote `.[ e ].` — the body is a parsed expression with `.~e.`
 holes and the node carries the raw route's `Staging.quote` application — see
-"the TYPED quote" below.
+"the TYPED quote" below. Hunk 7 (Osier's own, L1d U1) adds that quote's LABEL
+BINDER prefix `.[ .\( lbl ) -> e ].` — see "the LABEL BINDER" below.
 -}
 
 module Elm.Parser.Expression exposing (expression)
@@ -1403,29 +1404,119 @@ as the record access `x.y`, exactly as in a raw quote); a `.~` INSIDE a string
 literal in the body is a hole to the expression parser only if it parses as
 one — the body is one expression, so this is a parse error rather than a
 silently different emit; typed quotes do not nest into each other's pieces.
+
+THE LABEL BINDER (L1d U1) — `.[ .\( lbl ) -> e ].` — is this form's PREFIX: the
+quote BINDS the label its body's references name. `.\` cannot begin any
+expression of its own today (a `.` there starts no record field — MEASURED, so
+the two-character choice in `typedQuoteHead` is committed and no parse that does
+not spell `.\` can change), and a `.\` anywhere else stays the dead end it is.
+The binder's LABEL TERM is SITE CODE: it is parsed as an expression and carried
+on the node (`TypedQuoteNode.binder`), so the checker types it and the walks
+rewrite it; a term that is not a label term is refused by the CHECKER, by name
+(L1d U2), because a pattern would have no expression image to hand it.
 -}
 typedQuoteExpression : Parser (WithComments (Node Expression))
 typedQuoteExpression =
     ParserFast.offsetSourceAndThen
         (\_ source ->
             ParserFast.map3WithRange
-                (\range _ bodyResult _ ->
-                    { comments = bodyResult.comments
+                (\range _ headResult _ ->
+                    { comments = headResult.comments
                     , syntax =
                         Node range
                             (TypedQuote
-                                { body = bodyResult.syntax
-                                , desugared = Node range (desugarQuote range (typedQuotePieces source bodyResult.syntax))
+                                { binder = headResult.syntax.binder
+                                , body = headResult.syntax.body
+                                , desugared =
+                                    Node range
+                                        (desugarQuote range
+                                            (typedQuotePieces source range headResult.syntax)
+                                        )
                                 }
                             )
                     }
                 )
                 (ParserFast.symbol ".[" ())
-                (ParserFast.map2 (\_ bodyResult -> bodyResult)
+                (ParserFast.map2 (\_ headResult -> headResult)
                     Layout.maybeLayout
-                    expression
+                    typedQuoteHead
                 )
                 typedQuoteEnd
+        )
+
+
+{-| The typed quote's PREFIX and its body: an optional LABEL BINDER, then the
+body expression. Both are `WithComments` values, so the comments between them
+are carried in source order.
+-}
+typedQuoteHead : Parser (WithComments TypedQuoteHead)
+typedQuoteHead =
+    ParserFast.offsetSourceAndThen
+        (\offset source ->
+            if String.slice offset (offset + 2) source == ".\\" then
+                ParserFast.map2
+                    (\binderResult bodyResult ->
+                        { comments = Rope.prependTo bodyResult.comments binderResult.comments
+                        , syntax =
+                            { binder = Just binderResult.syntax
+                            , body = bodyResult.syntax
+                            }
+                        }
+                    )
+                    labelBinder
+                    (ParserFast.map2 (\_ bodyResult -> bodyResult)
+                        Layout.maybeLayout
+                        expression
+                    )
+
+            else
+                ParserFast.map
+                    (\bodyResult ->
+                        { comments = bodyResult.comments
+                        , syntax = { binder = Nothing, body = bodyResult.syntax }
+                        }
+                    )
+                    expression
+        )
+
+
+{-| The typed quote's prefix and body (see `typedQuoteExpression`).
+-}
+type alias TypedQuoteHead =
+    { binder : Maybe (Node Expression)
+    , body : Node Expression
+    }
+
+
+{-| The LABEL BINDER prefix `.\` `(` label-term `)` `->` (L1d U1).
+
+The label TERM is parsed by the ordinary expression parser — it is site code,
+not a template piece — and the surrounding layout (and any comment) is consumed
+here so `.[ .\( Label "x" ) -> …` and `.[ .\(lbl) -> …` are the same prefix.
+-}
+labelBinder : Parser (WithComments (Node Expression))
+labelBinder =
+    ParserFast.symbolFollowedBy ".\\"
+        (ParserFast.map5
+            (\_ _ termResult _ _ ->
+                { comments = termResult.comments
+                , syntax = termResult.syntax
+                }
+            )
+            Layout.maybeLayout
+            (ParserFast.symbol "(" ())
+            (ParserFast.map2 (\_ termResult -> termResult)
+                Layout.maybeLayout
+                expression
+            )
+            (ParserFast.map2 (\_ _ -> ())
+                Layout.maybeLayout
+                (ParserFast.symbol ")" ())
+            )
+            (ParserFast.map2 (\_ _ -> ())
+                Layout.maybeLayout
+                (ParserFast.symbol "->" ())
+            )
         )
 
 
@@ -1459,12 +1550,72 @@ spliceHoleExpression =
         spliceInner
 
 
-{-| The typed quote's `QuotePiece` list, in source order: the body's holes and
-the source text between them.
+{-| The typed quote's `QuotePiece` list, in source order: a LABEL BINDER's own
+pieces wrapped around the body's holes and the source text between them.
+
+The binder prefix's bytes lie BETWEEN `.[` and the body, so they are BUILT here,
+never sliced — the body's slice starts at the body node's own range, which is
+what keeps `.[ .\( Label "x" ) -> 1 ].` from emitting Osier-only syntax into the
+residual. The closing `)` is the list's last piece.
 -}
-typedQuotePieces : String -> Node Expression -> List QuotePiece
-typedQuotePieces source body =
-    quotePiecesBetween source (Node.range body).start (Node.range body).end (spliceHoles body)
+typedQuotePieces : String -> Range -> TypedQuoteHead -> List QuotePiece
+typedQuotePieces source quoteRange head =
+    let
+        bodyPieces =
+            quotePiecesBetween source (Node.range head.body).start (Node.range head.body).end (spliceHoles head.body)
+    in
+    case head.binder of
+        Nothing ->
+            bodyPieces
+
+        Just binder ->
+            binderPieces binder ++ bodyPieces ++ [ TextPiece quoteRange ")" ]
+
+
+{-| The binder's pieces: `(\`, the label's NAME, ` -> `. A LITERAL binder's name
+is pure TEXT, so real elm never sees a `Label` application in the residual; a
+VARIABLE binder's name is a SPLICE of the label VALUE, because a label value IS
+its string at run time (A7b), so the piece needs no `labelName` call — and the
+synthesized node would be rendered by its SOURCE SLICE anyway (the expander has
+no printer), which is the same text.
+-}
+binderPieces : Node Expression -> List QuotePiece
+binderPieces binder =
+    let
+        range =
+            Node.range binder
+    in
+    [ TextPiece range "(\\"
+    , binderNamePiece binder
+    , TextPiece range " -> "
+    ]
+
+
+binderNamePiece : Node Expression -> QuotePiece
+binderNamePiece binder =
+    case labelLiteralOf binder of
+        Just ( labelRange, name ) ->
+            TextPiece labelRange name
+
+        Nothing ->
+            SplicePiece (Node.range binder) binder
+
+
+{-| `Label "x"` as the binder spells it, with the literal's own range.
+-}
+labelLiteralOf : Node Expression -> Maybe ( Range, String )
+labelLiteralOf (Node _ expr) =
+    case expr of
+        Application [ headNode, labelNode ] ->
+            case ( Node.value headNode, Node.value labelNode ) of
+                ( FunctionOrValue [] "Label", Literal name ) ->
+                    Just ( Node.range labelNode, name )
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
 
 
 quotePiecesBetween : String -> Location -> Location -> List (Node Expression) -> List QuotePiece

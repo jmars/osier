@@ -51,6 +51,15 @@ layout just inside the delimiters belongs to neither body's range; and the
 body's own TEXT is carried verbatim, so a `let*` written in a template's text
 (rather than in a hole) is staged as text, exactly as the raw route carries it.
 
+THE LABEL BINDER `.[ .\( lbl ) -> e ].` (L1d U1) adds NO rendering code either.
+The parser BUILDS its pieces around the body's — `Staging.text "(\\"`, the
+label's NAME (pure text for a literal `Label "x"`; `Staging.splice lbl` for a
+variable binder, since a label value IS its string at run time), `Staging.text
+" -> "`, and the closing `)` as the last piece — so a binder quote IS the same
+`Staging.quote [ … ]` site with two more pieces, and the residual carries a real
+Elm lambda around the raw route's body bytes. The binder node is a CHILD of the
+site, so a construct inside the label term is expanded like any other site code.
+
 THE PARENTHESIZATION MATRIX is the correctness-critical half. A replacement is
 an APPLICATION (`andThen …`, `map2 …`) or a qualified call (`Staging.quote …`),
 so wherever the ORIGINAL construct sat in a function-argument or operator-
@@ -313,7 +322,14 @@ children expr =
             -- it is the `Staging.text` slice the raw route would have carried.
             -- Descending is still load-bearing: a construct inside a HOLE is a
             -- piece rendered by `renderArg`, and its site is collected here.
-            [ ( Top, quote.body ) ]
+            -- L1d U1: a LABEL BINDER is site code the parser kept on the node,
+            -- and its name is one of the pieces, so it is a child too.
+            case quote.binder of
+                Just binder ->
+                    [ ( Top, binder ), ( Top, quote.body ) ]
+
+                Nothing ->
+                    [ ( Top, quote.body ) ]
 
         SpliceHole inner ->
             [ ( Top, inner ) ]

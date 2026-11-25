@@ -1728,6 +1728,12 @@ stagereject typedquote_badbody   'cannot unify number with String'
 stagereject typedquote_badsplice 'cannot unify number with Code'
 # The type is REAL: a typed quote is `Code Int`, not the text route's `String`.
 stagereject typedquote_notstring 'cannot unify Code Int with String'
+# L1d U1: the LABEL BINDER's SURFACE exists and its RULE does not.  The prefix
+# `.\` parses (it starts no expression of its own) and the label TERM reaches
+# the checker as site code, so the refusal is BY NAME at the binder rather than
+# a silent ordinary lambda — an unchecked binder would be the hole this unit
+# must not open.  L1d U2 REPLACES this row with the rule's own rows.
+stagereject typedquote_binder_unchecked 'a label binder is not checked yet'
 
 # --- D3b: THE ADT-LEVEL KIND FIX, at the language surface ---
 #
