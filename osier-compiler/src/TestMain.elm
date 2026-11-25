@@ -22653,6 +22653,8 @@ emit1BitsetRows =
         (List.all (\n -> QbeLower.bsPopcount (QbeLower.bsAll n) == n) (List.range 0 200))
     , check "EMIT-1 B1: `bsPopcount (bsFromList 200 [ k ]) == 1` for EVERY k in 0..200 — a single bit at index 24..30 read as the EMPTY set under the shipped ladder"
         (List.all (\k -> QbeLower.bsPopcount (QbeLower.bsFromList 200 [ k ]) == 1) (List.range 0 200))
+    , check "EMIT-1 N4: `bsHighestPlus1 (bsAll n) == n` for EVERY n in 0..200 — `bsAll`'s last word used `(1 << lastBits) - 1`, which for n a multiple of 31 was -2147483649 (bit 31 set), contradicting the block's own `[0, 2^31)` invariant and answering 1 for the top slot instead of n"
+        (List.all (\n -> QbeLower.bsHighestPlus1 (QbeLower.bsAll n) == n) (List.range 0 200))
     , check "EMIT-1 S1: `colorUnits`'s occupancy covers every index first-fit can place — nslots=31, taken {0..29}, u1 (base 5, width 3, live [0,10]) and u2 (base 9, width 1, live [0,10]) plan to {5->30, 9->33}; the shipped `bsWords nslots * 31`-bit occupancy silently dropped u2's slot 31 and planned it INSIDE u1's run"
         (Dict.get 5 handPlan == Just 30 && Dict.get 9 handPlan == Just 33)
     ]

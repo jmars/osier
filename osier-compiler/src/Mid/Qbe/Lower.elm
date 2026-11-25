@@ -15995,7 +15995,11 @@ bsAll n =
             n - (words - 1) * bsWordBits
 
         lastMask =
-            (Bitwise.shiftLeftBy lastBits 1) - 1
+            if lastBits == bsWordBits then
+                bsFullWord
+
+            else
+                (Bitwise.shiftLeftBy lastBits 1) - 1
 
         go i acc =
             if i >= words then
@@ -16257,15 +16261,6 @@ lowestBit z =
         0
 
 
-bsFill : Int -> Int -> Array Int -> Array Int
-bsFill k end bs =
-    if k > end then
-        bs
-
-    else
-        bsFill (k + 1) end (bsInsert k bs)
-
-
 bsWindowFree : Int -> Int -> Array Int -> Bool
 bsWindowFree k end bs =
     if k > end then
@@ -16276,17 +16271,6 @@ bsWindowFree k end bs =
 
     else
         bsWindowFree (k + 1) end bs
-
-
--- The lowest base whose whole `[base, base+w-1]` run is free (colorUnits'
--- `firstRun`, over a bitset).
-firstFreeBs : Int -> Int -> Array Int -> Int
-firstFreeBs w i occ =
-    if bsWindowFree i (i + w - 1) occ then
-        i
-
-    else
-        firstFreeBs w (i + 1) occ
 
 
 {-| ONE defun's block graph, built ONCE and threaded to every pass that walks it
@@ -16689,10 +16673,14 @@ slots hold values from index 0.
 slotIntervals : BlockCfg -> Int -> Int -> Int -> Dict String Int -> List Block -> Dict Int ( Int, Int )
 slotIntervals cfg valBytes nslots prefix addr blocks =
     let
-        -- CAPACITY: every real slot is below `nslots`, and an index this walk
-        -- can produce that is NOT a real slot (a derived address past the frame
-        -- end) can never be a unit, so dropping it changes no decision — it only
-        -- keeps a constant term out of the convergence weight.
+        -- CAPACITY: every real slot is below `nslots`, and the only index above
+        -- it this walk can produce is a `Blit` source range's END (a range that
+        -- reaches the frame's last byte).  A derived ADDRESS past the frame end
+        -- is not in play here: `slotClassify` marks such a defun `escaped` and
+        -- the caller skips coalescing outright.  A blit-range end is never a
+        -- unit (units are built from indices below `nslots`), so dropping it
+        -- changes no decision — it only keeps a term out of the convergence
+        -- weight.
         cap =
             nslots
 
@@ -18179,7 +18167,10 @@ nothing it should not.
 
 The iteration is a decreasing chain on a finite lattice, so it terminates: each
 round either stabilises or strictly shrinks one block's state, and the total
-shrinkage is bounded by `blocks * (nslots + 1)`, which is the fuel.
+shrinkage is bounded by the total STARTING weight — `blocks * (2 * nslots + 1)`,
+since a block starts at popcount `nslots` plus level `nslots + 1`.  That is the
+fuel (see the worklist's own comment for why it is spent per step, not per
+sweep).
 
 -}
 liveBumpPass : LiveBumpOpts -> List Block -> ( List Block, List Int )
@@ -18268,8 +18259,9 @@ liveBumpPass opts blocks =
         --
         -- TERMINATION is the same argument the fuel counted, and `fuel` still
         -- counts it: every EFFECTIVE step strictly shrinks one block's state by
-        -- at least 1, and the total shrinkage is bounded by
-        -- `blocks * (nslots + 1)`.  A step that changes nothing consumes the
+        -- at least 1, and the total shrinkage is bounded by the total STARTING
+        -- weight, `blocks * (2 * nslots + 1)` (popcount `nslots` + level
+        -- `nslots + 1` per block).  A step that changes nothing consumes the
         -- queue entry instead of the fuel.
         work fuel queue sts =
             if fuel <= 0 then
@@ -18300,8 +18292,13 @@ liveBumpPass opts blocks =
 
         states =
             if List.any (\b -> List.any isCallInst b.body) blocks then
+                -- FUEL PER EFFECTIVE STEP, not per sweep: the sweep shape this
+                -- replaced spent one per FULL sweep, so the old number was a
+                -- count of sweeps.  A step is one block's state change, so the
+                -- budget is the whole starting weight (see `work`) plus one
+                -- block's worth of margin.
                 work
-                    ((List.length blocks + 1) * (opts.nslots + 2) + 8)
+                    ((List.length blocks + 1) * (2 * opts.nslots + 1) + 8)
                     (List.map .label blocks)
                     (Dict.fromList (List.map (\b -> ( b.label, ( top, opts.nslots + 1 ) )) blocks))
 
