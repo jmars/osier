@@ -456,6 +456,7 @@ censusKeys =
     , "arith_shape_app"
     , "arith_shape_other"
     , "cmp_route_word"
+    , "cmp_fast_int_w"
     , "cmp_eq_total"
     , "cmp_eq_both_int"
     , "cmp_eq_both_float"
@@ -10307,21 +10308,75 @@ isUserAdt t =
 exactly one decision: an expression is Int-known iff the pass is ON and
 `isIntKnown` proves it.  There is no second place to forget `s.c.rep`.
 
-NEVER UNDER THE WORD ARM, and the reason is measured (perf word-arm-surface).
-S4's premise is that a raw `l` operand holds the number, and every reader and
-writer of that premise is 40-byte-shaped: `rawIntOf`'s boxed `Var` reads the
-payload at `slot + 8`, and `reboxArg` writes `tagNumber` at the slot and the
-payload at `slot + 8` — i.e. SIXTEEN bytes into an EIGHT-byte slot, clobbering
-the next one.  A program with no arithmetic at all reached it: `let ( a, b ) =
-( 1, "hi" )` proved `a` an Int from its literal, held it raw, reboxed it at the
-boundary, and the word arm printed `0` for `1`.  The val arm's tag/untag is AREA
-4's worklist item, so the honest state is "this optimisation does not exist
-here", and refusing it at the ONE decision point keeps the shape it would have
-had anyway: a frame slot written by `lowerLitWord`.
+VAL ARM ONLY, and the reason it is `not (wordArm s)` is measured (perf
+word-arm-surface): S4's val-arm premise is that a raw `l` operand holds the
+number, and every reader and writer of that premise is 40-byte-shaped —
+`rawIntOf`'s boxed `Var` reads the payload at `slot + 8`, and `reboxArg` writes
+`tagNumber` at the slot and the payload at `slot + 8`, i.e. SIXTEEN bytes into
+an EIGHT-byte slot, clobbering the next one.  A program with no arithmetic at
+all reached it: `let ( a, b ) = ( 1, "hi" )` proved `a` an Int from its literal,
+held it raw, reboxed it at the boundary, and the word arm printed `0` for `1`.
+
+THE WORD ARM HAS ITS OWN FORK — `isIntWExp`, `rawIntOfW` and `rawCmpW` below
+(perf S4-w U1) — because the REPRESENTATION differs, not the type fact: on that
+arm an Int Value is ONE tagged word (a fixnum, `payload = sar w 3`, or a code-13
+heap cell, `payload = body word 0`), so the untag is a two-arm read and the
+Boolean it produces is one immediate (`storeWordCell tagBoolean`), never the
+12-byte `reboxBoolean` shape.  This predicate stays val-arm-only so the val
+arm's emit cannot move; a reader that wants "an Int the WORD arm can go raw on"
+asks `isIntWExp`, and there is exactly one such reader per operator.
+
+THE GC RULE THE WORD-ARM FORK SATISFIES: a raw operand is an INTEGER (an
+untagged i61 payload, a code-13 cell's i64, or an i64 op result).  It lives ONLY
+in QBE temps — registers, or QBE's own spill area, which the collector never
+scans.  It is never written into an Osier frame slot, never entered in
+`binderSlots`, never in the root chain, never a root, and nothing the collector
+moves can change it.  A TAGGED word lives only where it lives today: a frame
+slot, under the existing `PFrame`/`PLeaf` classes.
 -}
 isIntExp : S -> Exp -> Bool
 isIntExp s exp =
     s.c.rep && not (wordArm s) && isIntKnown s exp
+
+
+{-| THE WORD ARM'S ONE DECISION POINT for "this operand's Int value can be
+taken raw".  `isIntKnown` is the type fact (arm-agnostic, unchanged); this adds
+the pass switch, the arm, and the SHAPES the word-arm reader implements —
+exactly `rawIntOfW`'s domain, so the branch in `lowerCompare`/`lowerNumEq`
+cannot admit an operand whose reader would have to refuse (a `RecordGet`'s
+positional read is 40-byte-shaped, `LNumberBig` has no exact `Il.Con`, an `App`
+waits for E3b).  Everything excluded here routes to `Rt.<`/`Rt.=` exactly as it
+does today.
+-}
+isIntWExp : S -> Exp -> Bool
+isIntWExp s exp =
+    s.c.rep && wordArm s && isIntKnown s exp && hasRawIntWordForm exp
+
+
+{-| The SHAPE half of `isIntWExp`, kept beside `isIntKnown` so a shape added to
+one and not the other is visible in one screen.  `rawIntOfW`'s final arms are
+the loud backstop: this predicate decides the ROUTE, that reader decides the
+BYTES.
+-}
+hasRawIntWordForm : Exp -> Bool
+hasRawIntWordForm exp =
+    case exp of
+        Lit (LNumber _) ->
+            True
+
+        Var _ ->
+            True
+
+        NoTail inner ->
+            hasRawIntWordForm inner
+
+        PrimApp app ->
+            List.member app.prim [ "+", "-", "*" ]
+                && List.length app.args == 2
+                && List.all hasRawIntWordForm app.args
+
+        _ ->
+            False
 
 
 {-| Deny-by-default proof that `exp`'s VALUE is an Int.  Deliberately small:
@@ -10588,6 +10643,204 @@ rawInt2 a b s =
                 rawIntOf b s1
                     |> Result.map (\( bb, s2 ) -> ( aa, bb, s2 ))
             )
+
+
+-- ==================== S4-w U1: RAW Int COMPARES ON THE WORD ARM ====================
+-- `< <= > >=` and `=` over two operands `isIntWExp` admits lower to: untag(a),
+-- untag(b), ONE `Cmp`, then the EXISTING Boolean writer.  NO frame slot, NO
+-- call, NO boxing, NO ABI change — the result is an immediate
+-- (`storeWordCell RtLayout.tagBoolean`), and both operands live only in QBE
+-- temps (the GC rule is in `isIntExp`'s doc).
+--
+-- WHY IT IS EXACT.  A compare never overflows: the operands are i64 payloads,
+-- the compare is an i64 compare, and the VM's `Rt.<` family compares exactly
+-- those payloads (`payload(a, 0) < payload(b, 0)` after its own numeric tag
+-- test).  The intermediate `+ - *` INSIDE an operand (`i + 1 < n`) are i64 ops
+-- compared as i64 — the VM's `Rt.+` computes the same i64 and boxes only at a
+-- VALUE boundary, so an in-range chain is bit-identical and an out-of-range one
+-- wraps identically on both routes (L3's semantics).  MEASURED (`=` on the word
+-- arm): two DISTINCT code-13 cells of equal value compare equal, and a cell
+-- against the literal of its value compares equal — a raw `ceql` on the
+-- untagged payloads is the same answer `Rt.=`'s number arm gives.
+
+{-| The RAW `l`-typed operand holding `exp`'s Int value ON THE WORD ARM.
+DOMAIN: exactly `isIntWExp`'s — every admitted shape here is an admitted shape
+there, and the final arms are loud errors rather than a fallback, so a shape
+added to one and not the other cannot silently pick up a wrong representation
+(R-e).  The reader is the word arm's own: a `Var`'s slot holds the TAGGED word
+(an `Rt.*` defun's param is passed that way by value), so its payload is the
+two-arm untag below, never the val arm's `slot + 8`.
+-}
+rawIntOfW : Exp -> S -> Result String ( Il.Arg, S )
+rawIntOfW exp s =
+    case exp of
+        Lit (LNumber n) ->
+            Ok ( Il.Con n, s )
+
+        Lit (LNumberBig digits) ->
+            Err
+                ("an i64 literal above 2^53 (`"
+                    ++ digits
+                    ++ "`) has no exact `Il.Con` operand — the word arm's raw Int compare cannot carry it"
+                )
+
+        NoTail inner ->
+            rawIntOfW inner s
+
+        Var id ->
+            case Dict.get id s.c.rawInt of
+                Just raw ->
+                    Ok ( raw, s )
+
+                Nothing ->
+                    case valueBaseOf id s of
+                        Just base ->
+                            Ok (rawIntWordOf base s)
+
+                        Nothing ->
+                            Err ("qbe: raw Int operand not in scope: binder " ++ String.fromInt id ++ " (corrupt Mid tree)")
+
+        RecordGet _ _ ->
+            Err "qbe: deny-by-default violation — the word arm has no raw Int form for a RecordGet operand"
+
+        PrimApp app ->
+            case ( app.prim, app.args ) of
+                ( "+", [ a, b ] ) ->
+                    rawIntBinW Add a b s
+
+                ( "-", [ a, b ] ) ->
+                    rawIntBinW Sub a b s
+
+                ( "*", [ a, b ] ) ->
+                    rawIntBinW Mul a b s
+
+                _ ->
+                    Err ("qbe: deny-by-default violation — the word arm has no raw Int form for a PrimApp: " ++ app.prim)
+
+        _ ->
+            Err "qbe: deny-by-default violation — the word arm has no raw Int form for this expression"
+
+
+rawIntBinW : BinOp -> Exp -> Exp -> S -> Result String ( Il.Arg, S )
+rawIntBinW op a b s =
+    rawIntOfW a s
+        |> Result.andThen
+            (\( aa, s1 ) ->
+                rawIntOfW b s1
+                    |> Result.map
+                        (\( bb, s2 ) ->
+                            let
+                                ( r, s3 ) =
+                                    freshTmp s2
+                            in
+                            ( Il.Tmp r, emit (Bin (Just r) L op aa bb) s3 )
+                        )
+            )
+
+
+{-| THE TWO-ARM UNTAG of a word-arm Int: a fixnum (`...000`) shifts its payload
+down out of the tag bits, and a code-13 heap cell carries the i64 at body unit 0
+(`Rt.boxInt` writes it there; the seat-return convention makes the UNTAGGED word
+the body, so body unit 0 is at `heapBodyUnitOffset` from it).  ONE compare, two
+arms, one join — QBE has no `phi`, so the single result temp is assigned in each
+arm and read after the join.
+
+NO KIND CHECK (plan O2): the type fact says Int, so the only two shapes that can
+arrive are those two, and a `Rt.die` arm would cost code on every converted
+site.  The trust level is `Rt.+`'s own payload read.  Every number comes from
+`s.c.layout` / `RtLayout`, never spelled.
+-}
+rawIntWordOf : Il.Arg -> S -> ( Il.Arg, S )
+rawIntWordOf base s0 =
+    let
+        ( w, s1 ) =
+            wordValueWord base s0
+
+        ( t, s2 ) =
+            freshTmp s1
+
+        ( isFix, s3 ) =
+            freshTmp s2
+
+        ( fixLbl, s4 ) =
+            freshLbl "rifix" s3
+
+        ( heapLbl, s5 ) =
+            freshLbl "riheap" s4
+
+        ( joinLbl, s6 ) =
+            freshLbl "rijoin" s5
+
+        ( body, s7 ) =
+            freshTmp s6
+
+        ( addr, s8 ) =
+            freshTmp s7
+
+        ( r, s9 ) =
+            freshTmp s8
+    in
+    ( Il.Tmp r
+    , s9
+        |> emit (Bin (Just t) W And (Il.Tmp w) (Il.Con s9.c.layout.tagMask))
+        |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s9.c.layout.tagNumber))
+        |> closeBlock (Jnz (Il.Tmp isFix) fixLbl heapLbl)
+        |> startBlock heapLbl
+        |> emit (Bin (Just body) L And (Il.Tmp w) (Il.Con (RtLayout.untagMask s9.c.layout)))
+        |> emit (Bin (Just addr) L Add (Il.Tmp body) (Il.Con (RtLayout.heapBodyUnitOffset s9.c.layout 0)))
+        |> emit (Load (Just r) L LoadL (Il.Tmp addr))
+        |> jumpTo joinLbl
+        |> startBlock fixLbl
+        |> emit (Bin (Just r) L Sar (Il.Tmp w) (Il.Con s9.c.layout.tagBits))
+        |> jumpTo joinLbl
+        |> startBlock joinLbl
+    )
+
+
+{-| ONE `Cmp` over the two raw operands, then the EXISTING word-arm Boolean
+writer (`storeWordCell tagBoolean` = `tagTrue + (flag == 0)`, ONE immediate).
+
+LEFT FIRST: `PrimApp` args are in POP order, so `a` is the VM's first pop = the
+lhs, the same order `rawInt2` uses.  The census key `cmp_fast_int_w` is bumped
+here and nowhere else, so the `# lowcensus:` line attributes the conversion.
+-}
+rawCmpW : CmpOp -> List Exp -> Int -> S -> Result String S
+rawCmpW op args dest s0 =
+    case args of
+        [ a, b ] ->
+            rawIntOfW a s0
+                |> Result.andThen
+                    (\( aa, s1 ) ->
+                        rawIntOfW b s1
+                            |> Result.andThen
+                                (\( bb, s2 ) ->
+                                    let
+                                        ( c, s3 ) =
+                                            freshTmp s2
+
+                                        -- A `Cmp` defines a `w` temp, and a `w`
+                                        -- temp may not be the first operand of
+                                        -- storeWordCell's `l`-width `(flag == 0)`
+                                        -- compare (MEASURED: "invalid type for
+                                        -- first operand ... in ceql"), so the
+                                        -- flag is widened first — the same
+                                        -- `Extuw` `lowerStrCmp` does.
+                                        ( cL, s4 ) =
+                                            freshTmp s3
+
+                                        s5 =
+                                            setCensus (bump "cmp_fast_int_w" s4.c.census) s4
+                                    in
+                                    storeWordCell RtLayout.tagBoolean [ Il.Tmp cL ] dest
+                                        (emit (Unary (Just cL) L Extuw (Il.Tmp c))
+                                            (emit (Cmp (Just c) L op aa bb) s5)
+                                        )
+                                )
+                    )
+
+        _ ->
+            Err ("qbe: the word arm's raw Int compare needs exactly two operands, got " ++ String.fromInt (List.length args))
+
 
 
 {-| REBOX: write the raw `l` operand into frame slot `dest` as the tagged
@@ -14556,6 +14809,15 @@ lowerCompare op args dest s0 =
         lowerArgs2 args s
             |> Result.andThen (\( a1, a2, s1 ) -> lowerStrCmp op a1 a2 dest s1)
 
+    else if wordArm s && List.length args == 2 && List.all (isIntWExp s) args then
+        -- S4-w U1: both operands PROVEN Int ON THE WORD ARM -> untag each (the
+        -- two-arm read: fixnum `sar`, code-13 cell `loadl` body word 0), ONE
+        -- `Cmp c L op`, then the existing word-arm Boolean writer.  NO frame
+        -- slot, NO `Rt.<` call, NO boxing.  Placed AFTER the S4/S4f/string
+        -- branches and BEFORE the runtime route, so the val arm's own S4 branch
+        -- (gated `not (wordArm s)`) and this one can never both apply.
+        rawCmpW op args dest s
+
     else if wordArm s then
         -- ============ THE WORD ARM TAKES THE RUNTIME ROUTE ============
         -- (perf word-arm-arith.)  The tail below emits the 40-byte shape — the
@@ -14986,6 +15248,15 @@ lowerNumEq tag args dest s0 =
                     in
                     reboxBoolean dest (Il.Tmp c) (emit (Cmp (Just c) L Ceq aa bb) s2)
                 )
+
+    else if wordArm s && List.length args == 2 && List.all (isIntWExp s) args then
+        -- S4-w U1: both operands PROVEN Int ON THE WORD ARM -> one raw `ceql`
+        -- over the untagged payloads, then the existing word-arm Boolean
+        -- writer.  MEASURED exact: `Rt.=`'s number arm compares exactly those
+        -- payloads, and a code-13 cell's payload is its body word 0 (which
+        -- `Rt.boxInt` wrote), so a fixnum/cell pair and two distinct cells of
+        -- equal value all answer the same as the runtime.
+        rawCmpW Ceq args dest s
 
     else if wordArm s then
         -- ============ THE WORD ARM TAKES THE RUNTIME ROUTE ============
