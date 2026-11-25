@@ -355,17 +355,28 @@ def Origins.compute (c : Ctx) : Origins :=
   Id.run do
     let n := c.vars.n
     let mut site : Array Fact := Array.replicate n Fact.bot
-    -- A PARAM is defined at entry.  The ABI declares an `l` param a VALUE
-    -- (deny by default, `Fact.valueCell`), so its site starts there: NOT at
-    -- bottom (which would claim "no tag possible" and silently make every use
-    -- of a param scan-safe) and NOT at TOP (which flags every param stored into
-    -- a scanned slot — MEASURED: 9,344 such stores in the merged seed).
-    for (_, m) in c.vars.paramMask.toList do
+    -- A PARAM is defined at entry, and WHAT it is comes from its CLASS: the
+    -- ABI declares an `l` param a VALUE (deny by default, `Fact.valueCell`), so
+    -- its site starts there — NOT at bottom (which would claim "no tag
+    -- possible" and silently make every use of a param scan-safe) and NOT at
+    -- TOP (which flags every param stored into a scanned slot — MEASURED:
+    -- 9,344 such stores in the merged seed).
+    --
+    -- A `w` PARAM IS A RAW WORD, NOT A VALUE (u3 review should-fix [1]).  Its
+    -- low three bits are arbitrary, so a store of one into a slot the `live`
+    -- bump covers is exactly the word R2 exists for: seeded `valueCell` it was
+    -- scan-safe and the row was HIDDEN.  Every class that is not `l` is TOP
+    -- (deny by default) — a raw word may also be heap-derived (a masked
+    -- pointer), and claiming it is not would hide an R1a/R3 row instead.  An
+    -- `env` param is not in `params` at all (`Ssa.parseFuncHeader` keeps only
+    -- `hasEnv`), so it reaches `factOfArg` with no site and is already TOP.
+    for (nm, m) in c.vars.paramMask.toList do
+      let pf := if c.vars.paramClass.getD nm "" == "l" then Fact.valueCell else Fact.top
       let mut mm := m
       while mm != 0 do
         let i := (firstBit mm).getD 0
         mm := mm - (mm &&& ((1 : Nat) <<< i))
-        site := site.set! i Fact.valueCell
+        site := site.set! i pf
     let mut slots : Std.HashMap Nat Fact := {}
     let mut converged := false
     let mut pass := 0
