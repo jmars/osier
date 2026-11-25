@@ -24,7 +24,7 @@ typeable under the empty store becomes UNtypeable. Adding equations is NOT
 monotone for the judgment; the store has one anti-monotone reading (the `ins`
 guard) and this is the exact place. See `store_weakening_left_false`.
 
-CONTENTS (all closed; 17 theorems + 2 predicate definitions):
+CONTENTS (all closed; 32 `theorem` declarations + 2 predicate definitions):
   §1 `store_weakening_left_false` — the proposed left-append weakening is FALSE.
   §2 store lookups under `++` — the positive reading is monotone
      (`tyEqFor`/`rowEqFor` right-append preserves exactly, left-append preserves
@@ -34,6 +34,10 @@ CONTENTS (all closed; 17 theorems + 2 predicate definitions):
   §4 branch scope / no escape — VACUOUS BY CONSTRUCTION (documented, not padded).
   §5 the two escape obligations, restated at the judgment level and wired to the
      RowGadt/RowGadtEscape row algebra.
+  §5b the RECORD use-discharge's freeze — `rigidOfFv_record_tail` (the tail is
+     frozen), `determined_not_rigidified` and its `.row` twin (the third class),
+     and `appRecordDisch_freeze_necessary` (frozen and unfrozen premises differ),
+     with the unifier laws as hypotheses under their side conditions.
   §6 `weakening_right_ty`/`weakening_right_br` — the TRUE monotonicity:
      RIGHT-append weakening for the WHOLE judgment, every rule except `ins`
      (whose negative premise is discharged by `hΔ' : ∀ r, ¬ InsertionRejected Δ' r`).
@@ -575,22 +579,34 @@ it can bind only the WANTED side's fresh variables. What is proved here:
   §5b.1 `rigidOfFv_record_tail` — the freeze does what it says on a record body:
      a tail variable `R` does not rigidify IS rigid under
      `Rigid.union R (rigidOfFv τ)`. (No axioms.)
-  §5b.2 `determined_not_rigidified` — the seed of the THIRD CLASS: R-EXISTS
+  §5b.2 `determined_not_rigidified` (and its `.row` twin
+     `determined_not_rigidified_row`) — the seed of the THIRD CLASS: R-EXISTS
      rigidifies exactly the quantifiers NOT free in the ctor result (`extsOf`,
-     Typing.lean), so a DETERMINED quantifier — free in the result, as `ρ` is in
-     `Has l t { l : t | ρ }` — stays flexible. (No axioms.)
+     Typing.lean), so a DETERMINED quantifier — free in the result — stays
+     flexible. The `.row` half is the one the motivating instance needs: `ρ` in
+     `Has l t { l : t | ρ }` is a ROW variable, and the `.ty` half's antecedent
+     is unsatisfiable at it. (No axioms.)
   §5b.3 `appRecordDisch_freeze_necessary` — at the ADV7 shape the UNFROZEN
      constraint is satisfiable while the rule's FROZEN one is refutable: the two
      premises are provably DIFFERENT, so "simplifying" the rule to `Unifies R`
-     buys a different rule. Its two hypotheses ARE the implementation's
-     U-RIGID-EXTEND laws (Unify.elm:840-876: the flex-tail absorb, the rigid-tail
-     global refusal), stated as hypotheses because `Unifies` is an axiom
-     parameter (Typing.lean §3).
+     buys a different rule. Its hypotheses are read off the implementation's
+     U-RIGID-EXTEND arms (Unify.elm:840-876) and they are NOT symmetric:
+     `hrigid` IS the rigid-tail global refusal (:840-862) for EVERY rigid set,
+     while `hflex` is the flex-tail absorb (:864-876) only UNDER three side
+     conditions ON TOP OF `¬ Q.row ρ` — the wanted tail is flex (`¬ Q.row β`),
+     `β ≠ ρ` (:835-838), and `β ∉ fv(t)` (:728). Stated as hypotheses because
+     `Unifies` is an axiom parameter (Typing.lean §3); the unconditional `hflex`
+     is REFUTED by the concrete unifier at `Q := Rigid.addRow R β`, so no unit
+     can discharge it.
   §5b.4 two `example`s on the D4g store shape: a branch store may hold a
      record-bodied `tyEq` on the rigid `env` whose tail is NOT rigid, and the use
      closes under `appRecordDisch` — while `appDisch`'s `¬ isRecordTy τ` is
      refuted there. (An `example`, not a theorem: the `Unifies` premise is an
      axiom, so no concrete instance is closed.)
+  §5b.5 two one-line `example`s about the statements above: the `.row` twin at
+     the doc's own instance (`ρ` in `Has l t { l : t | ρ }`), and THE FALSIFIER —
+     `(Rigid.addRow R β).row β`, i.e. `hflex`'s first side condition fails at
+     exactly the rigid set the bare `∀ Q` form would have to be stated at.
 
 THE SPLIT THIS SECTION DOES NOT CROSS. What is proved here is a fact about
 CONSTRAINTS: the freeze changes the re-unification's proposition. That the
@@ -600,6 +616,18 @@ under `env ≐ { l : Int | ρ' }` and the well-typed call dies in `Prelude.getFi
 `// 0`). There is no operational semantics and no type-soundness theorem in this
 development (Typing.lean:7-8), so neither half can be restated in the other's
 terms.
+
+RESIDUE, named rather than papered over — two divergences of the RULE from the
+CHECKER, both permissive (the checker accepts what the calculus does not derive):
+(a) `freezeBody`'s marks are PERMANENT for the branch's remainder
+(Infer.elm:481-483), while the Lean conclusion keeps `R` unchanged (Typing.lean's
+`appRecordDisch` has `R` as an index): after a record use the checker is
+STRICTER than the derivation, so a later binding of a body variable is refused by
+the checker and permitted by the calculus. (b) `useDischarge`'s one-level
+recursion on a DIFFERENT rigid variable (Infer.elm:457-467, inheriting the FROZEN
+state) has NO Lean image in either `appDisch` or `appRecordDisch`: a nested
+discharge is accepted by the checker and has no derivation. (b) is pre-existing
+for `appDisch`; it is the same gap for the record rule, not a new one.
 -/
 
 /-- **THE FREEZE COVERS THE RECORD TAIL.** A record body's tail variable is free
@@ -627,35 +655,81 @@ theorem determined_not_rigidified (s : Scheme) (θ : Var -> Var) (tC : Ty) (q : 
   have : q' = q := hinj q' q hq' hq (by rw [← heq, ← ha])
   exact hnot (this ▸ hdet)
 
+/-- **THE `.row` TWIN — the half the motivating instance actually uses.** The
+preceding theorem concludes only the `.ty` half, and at `Has l t { l : t | ρ }`
+the determined quantifier `ρ` is a ROW variable: there the `.ty` antecedent
+(`Var.ty a = θ (Var.row ρ)`) is unsatisfiable by constructor disjointness, so
+that theorem says nothing about the instance it was written for. This is the
+same proof on the row side of `extsOf`, with the same hypotheses. -/
+theorem determined_not_rigidified_row (s : Scheme) (θ : Var -> Var) (tC : Ty) (q : Var)
+    (hq : q ∈ s.quantifiers) (hdet : fvTy tC q)
+    (hinj : ∀ q q', q ∈ s.quantifiers → q' ∈ s.quantifiers → θ q = θ q' → q = q') :
+    ∀ ρ, Var.row ρ = θ q -> ¬ (extsOf s θ tC).row ρ := by
+  intro ρ ha ⟨q', hq', hnot, heq⟩
+  have : q' = q := hinj q' q hq' hq (by rw [← heq, ← ha])
+  exact hnot (this ▸ hdet)
+
+/-- The twin at the doc's own instance: `ρ` in `Has l t { l : t | ρ }` (the ctor
+result is `{ l : Int | ρ }` here) never lands in R-EXISTS's `extsOf`. -/
+example (ρ : RowVar) :
+    ¬ (extsOf ⟨[Var.row ρ], Ty.record (Row.field "l" (Ty.tcon "Int" []) (Row.var ρ))⟩ id
+        (Ty.record (Row.field "l" (Ty.tcon "Int" []) (Row.var ρ)))).row ρ :=
+  determined_not_rigidified_row
+    ⟨[Var.row ρ], Ty.record (Row.field "l" (Ty.tcon "Int" []) (Row.var ρ))⟩ id
+    (Ty.record (Row.field "l" (Ty.tcon "Int" []) (Row.var ρ))) (Var.row ρ)
+    (by simp) (by simp [fvTy, fvRow, fvTyList])
+    (by intro q q' _ _ heq; simpa using heq) ρ rfl
+
 /-- **THE FREEZE IS NECESSARY AT THE ADV7 SHAPE** — the constraint-level half of
 D4b's run-time counterexample. Body `{ ℓ : t | ρ }` (the branch capture, `ρ` not
 rigid: the third class), wanted `{ x : t | β }` with `x ≠ ℓ`. The two hypotheses
-are the implementation's own unifier laws, read off `Unify.elm`:
+are read off the implementation's unifier (`Unify.elm`), and they are NOT
+symmetric:
 
+* `hrigid` — the RIGID-tail refusal in GLOBAL mode (Unify.elm:840-862:
+  `isRigid state a` → `Err (RigidRowE a)`), and this IS the law for EVERY rigid
+  set that rigidifies `ρ`: under the frozen set the constraint is REFUTED.
 * `hflex` — the FLEX-tail extension (Unify.elm:864-876): the rewrite reaches a
   flex row variable and BINDS it to the wanted field
   (`addSubst st2 a (TRecord { fields = [(name, TVar gamma)], tail = RVar beta })`),
   so the unfrozen constraint is satisfiable and the wanted field leaks into the
-  branch's row.
-* `hrigid` — the RIGID-tail refusal in GLOBAL mode (Unify.elm:840-862:
-  `isRigid state a` → `Err (RigidRowE a)`), so under the frozen set the same
-  constraint is REFUTED.
+  branch's row. The implementation reaches that arm only UNDER THREE SIDE
+  CONDITIONS on top of `¬ Q.row ρ`, each of which it checks and refuses on: the
+  wanted tail `β` is FLEX under `Q` (`¬ Q.row β` — a rigid `β` reaches
+  `bindRowVar`'s `isRigid` guard, :683-695, and is refused), `β ≠ ρ`
+  (`forbidden == Just a` → `SharedTailE` :835-838 → CannotUnify :642-643), and
+  `β ∉ fv(t)` (`Rep.occurs` :728). They are
+  therefore part of the hypothesis, not decoration: the concrete unifier REFUTES
+  the unconditional `∀ Q, ¬ Q.row ρ → Unifies Q …` at `Q := Rigid.addRow R β`, so
+  the bare form is NOT a law of the implementation and this theorem does not claim
+  it.
 
 They are hypotheses, not theorems, because `Unifies` is an axiom parameter
-(Typing.lean §3): a unit that DEFINES `Unifies` discharges them and this becomes
-unconditional. What it shows: a reviewer who drops the freeze has, provably, a
-different rule. What it does NOT show: that the accepted program traps — that is
-the gate's `labelenv_absorb`, and neither half is a type-soundness theorem. -/
+(Typing.lean §3). What a Stage-4 unit that DEFINES `Unifies` owes is therefore the
+CONDITIONAL form: `hrigid` as stated, and `hflex` under its three side conditions
+— never the bare `∀ Q` form, which the implementation's own unifier falsifies.
+What it shows: a reviewer who drops the freeze has, provably, a different rule.
+What it does NOT show: that the accepted program traps — that is the gate's
+`labelenv_absorb`, and neither half is a type-soundness theorem. -/
 theorem appRecordDisch_freeze_necessary
     (R : Rigid) (ℓ x : Label) (t : Ty) (ρ β : RowVar) (hρ : ¬ R.row ρ) (hx : x ≠ ℓ)
-    (hflex : ∀ Q : Rigid, ¬ Q.row ρ →
+    (hβ : ¬ R.row β) (hβρ : β ≠ ρ) (hβt : ¬ fvTy t (Var.row β))
+    (hflex : ∀ Q : Rigid, ¬ Q.row ρ → ¬ Q.row β → β ≠ ρ → ¬ fvTy t (Var.row β) →
       Unifies Q (Ty.record (Row.field x t (Row.var β))) (Ty.record (Row.field ℓ t (Row.var ρ))))
     (hrigid : ∀ Q : Rigid, Q.row ρ → x ≠ ℓ →
       ¬ Unifies Q (Ty.record (Row.field x t (Row.var β))) (Ty.record (Row.field ℓ t (Row.var ρ)))) :
     Unifies R (Ty.record (Row.field x t (Row.var β))) (Ty.record (Row.field ℓ t (Row.var ρ)))
     ∧ ¬ Unifies (Rigid.union R (rigidOfFv (Ty.record (Row.field ℓ t (Row.var ρ)))))
         (Ty.record (Row.field x t (Row.var β))) (Ty.record (Row.field ℓ t (Row.var ρ))) := by
-  exact ⟨hflex R hρ, hrigid _ (rigidOfFv_record_tail R ℓ t ρ) hx⟩
+  exact ⟨hflex R hρ hβ hβρ hβt, hrigid _ (rigidOfFv_record_tail R ℓ t ρ) hx⟩
+
+/-- **THE FALSIFIER, written down so the docs cannot promise the bare form.** At
+`Q := Rigid.addRow R β` the wanted tail `β` is RIGID, so `hflex`'s first side
+condition is FALSE at exactly the rigid set that would be needed to state the
+unconditional law: the implementation's unifier refuses that instance
+(`bindRowVar`'s `isRigid` guard), so no unit can discharge the bare
+`∀ Q, ¬ Q.row ρ → Unifies Q …`. -/
+example (R : Rigid) (β : RowVar) : (Rigid.addRow R β).row β := Or.inr rfl
 
 /-- **THE THIRD CLASS IS WRITABLE (the D4g store shape).** `Captures` is an axiom,
 so a branch store may hold `env ≐ { l : Int | ρ' }` with `env` signature-rigid and
