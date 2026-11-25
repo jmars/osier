@@ -159,13 +159,13 @@ def stEq (a b : St) : Bool :=
 
 /-! ## 2. The transfer of one instruction -/
 
-/-- A call's arguments that are FRAME-SLOT ADDRESSES: the callee may write those
-slots through the pointer, so they are TOP after the call.  A LOADED fact is not
-a slot, so the temp map is untouched. -/
+/-- A call's arguments that are FRAME-SLOT ADDRESSES: the callee may write ONE
+word through each pointer, so EVERY slot that word overlaps is TOP after the
+call (`Cfg.callArgSlots`: an unaligned `%p = add %s0, 4` hands out slots 0 and
+1).  A LOADED fact is not a slot, so the temp map is untouched. -/
 def escapeSlots (c : Ctx) (args : List CallArg) (st : St) : St :=
-  { st with slots := args.foldl (fun s a => match callArgSlot c.slots a with
-    | some k => s.erase k
-    | none => s) st.slots }
+  { st with slots := args.foldl (fun s a =>
+      (callArgSlots c.slots a).foldl (fun s k => s.erase k) s) st.slots }
 
 /-- The fact of the word a `storel` writes — and of a `blit`'s NON-SLOT source,
 which is the same question (the word the temp holds, at this point).  A temp
@@ -198,36 +198,43 @@ def valueFact (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
         return f
   | _ => factOfArg c.vars rd og.site v
 
-/-- One instruction's effect on the state.  Three shapes write a slot
-(`storel`, `blit`, and a call that receives a slot address), one records a
-LOADED fact (`loadl` from a frame slot), and everything else — a temp
-definition, a load through a cell, a comment — leaves the state alone.
+/-- One instruction's effect on the state.  Every STORE writes the slot — an
+8-aligned `storel` the stored value's fact, every narrow op (`storew`/`storeh`/
+`storeb`/`stored`) TOP, and a store through an unaligned alias TOP to EVERY slot
+it overlaps — a `blit` writes its destination slots (per-slot paired, or TOP
+when it is partial or unaligned), and a call that receives a slot address Tops
+every slot that address may hand out.  One shape records a LOADED fact (`loadl`
+from a frame slot), and everything else — a temp definition, a load through a
+cell, a comment — leaves the state alone.
 
-ONLY `storel` WRITES THE STORED VALUE'S FACT.  The collector reads the whole
-8-byte word (`runtime.mid:6991-7003`, `tag = v & 7`), so a NARROW store —
-`storew`/`storeh`/`storeb` — leaves the upper half of the slot stale and the
-result is not the stored value's word; `stored` writes 8 bytes of DOUBLE bits,
-which the text cannot call a Value either.  Those write TOP to the slot, the
-same rule `Origin.factOfStores` takes, so the defun-wide map and the flow do not
-disagree about what a store wrote.
+ONLY an 8-ALIGNED `storel` WRITES THE STORED VALUE'S FACT.  The collector reads
+the whole 8-byte word (`runtime.mid:6991-7003`, `tag = v & 7`), so a NARROW
+store — `storew`/`storeh`/`storeb` — leaves the upper half of the slot stale and
+the result is not the stored value's word; `stored` writes 8 bytes of DOUBLE
+bits, which the text cannot call a Value either.  Those write TOP to the slot,
+and a store through an unaligned alias (`%p = add %s0, 4`) writes TOP to the
+upper half of slot 0 and the lower half of slot 1 — neither slot's 8-byte word
+is the value's.  The same rules `Origin.factOfStores` takes, so the defun-wide
+map and the flow do not disagree about what a store wrote.
 
 The VALUE written reads `og.site` (the converged per-site facts) for everything
 that is flow-exact there — a site's fact is fixed by its defining instruction —
-and the FLOW for the three shapes whose value is a slot's CONTENT or a temp's
-LOADED word: a `loadl` from a frame slot (`valueFact`, from the recorded load
-fact), the SOURCE SLOT of a `blit`, and a `blit` out of a temp (also
-`valueFact`, so an escaped-then-loaded word is not laundered through the
-defun-wide site fact).  All three are the fact at THIS point, not the
-defun-wide join. -/
+and the FLOW for the shapes whose value is a slot's CONTENT or a temp's LOADED
+word: a `loadl` from a frame slot (`valueFact`, from the recorded load fact),
+the SOURCE SLOT of a `blit` (each destination slot from ITS OWN source slot —
+`Origin.blitFacts`), and a `blit` out of a temp (also `valueFact`, so an
+escaped-then-loaded word is not laundered through the defun-wide site fact).
+All of them are the fact at THIS point, not the defun-wide join. -/
 def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
     (site : Option Nat) (st : St) (i : Inst) : St :=
   match i with
   | .store op v ad =>
-    match slotOf c.slots ad with
-    | some k =>
-      let f := if op == "storel" then valueFact c og rd st v else Fact.top
-      { st with slots := setSlotFact st.slots k f }
-    | none => st
+    let f := match slotBytes c.slots ad with
+      | some (_, 0) => if op == "storel" then valueFact c og rd st v else Fact.top
+      | _ => Fact.top
+    let slots := (overlapSlots c.slots ad (storeWidth op)).foldl
+      (fun s k => setSlotFact s k f) st.slots
+    { st with slots := slots }
   | .load _ _ "loadl" ad =>
     match slotOf c.slots ad, site with
     | some k, some s =>
@@ -242,8 +249,8 @@ def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
         match src with
         | .tmp x => if c.cells.contains x then Fact.valueCell else valueFact c og rd st src
         | _ => valueFact c og rd st src
-    let slots := (slotSpan c.slots dst (n.toNat / 8)).foldl
-      (fun s k => setSlotFact s k f) st.slots
+    let slots := (blitFacts c.slots src dst n f (fun k => st.slots.getD k Fact.top)).foldl
+      (fun s (k, v) => setSlotFact s k v) st.slots
     { st with slots := slots }
   | .call _ _ _ args => escapeSlots c args st
   | .tcall _ _ args => escapeSlots c args st
@@ -549,5 +556,29 @@ def toyJTSrc (swap dominating : Bool) : String :=
 -- the control: with the load BEFORE the branch, both arms know the temp and the
 -- word it holds is the constant 0, so slot 0 is SAFE
 #guard !(toySlot0UnsafeAtJoin (toyJTSrc true true))
+
+/-! ## 8. The UNALIGNED ALIAS, machine-checked (unit 6)
+
+The copy family's central rule: a write through an alias the text resolves to a
+NON-ZERO byte offset covers more than one slot, so no single slot's 8-byte word
+is the stored value's and every slot it overlaps is TOP.  `%p = add %s0, off`
+with `off = 4` writes bytes 4..12 — the upper half of slot 0 and the lower half
+of slot 1 — so slot 0 must be UNSAFE even though the stored word is a Value.
+The `off = 0` twin is the SAME text with an ALIGNED alias: `%p` IS slot 0 and
+the value's fact lands, so a build that Tops every alias, or that stops
+resolving the aligned one, fails exactly one of the two guards. -/
+def toyAliasSrc (off : Nat) : String :=
+  "type :val = align 8 { l }\n\n" ++
+  "function l $q_toyAlias(l %a0) {\n@start\n\t%f =l alloc8 40\n\t%f =l add %f, 24\n" ++
+  "\t%s0 =l add %f, 0\n\t%s1 =l add %f, 8\n\t%lp =l sub %f, 24\n" ++
+  "\tstorel 0, %lp\n\tstorel 0, %s0\n\tstorel 0, %s1\n" ++
+  "\t%p =l add %s0, " ++ toString off ++ "\n" ++
+  "\tstorel %a0, %p\n" ++
+  "\tstorel 2, %lp\n\t%z =l call $q_toy_alloc(l %a0)\n\tret %z\n}\n"
+
+-- a `storel` through `add %s0, 4` clobbers slot 0's upper half: UNSAFE
+#guard toySlot0UnsafeAtCall (toyAliasSrc 4)
+-- the aligned twin (`add %s0, 0`) IS slot 0, so the value's fact lands: SAFE
+#guard !(toySlot0UnsafeAtCall (toyAliasSrc 0))
 
 end Midcval

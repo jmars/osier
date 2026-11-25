@@ -1,0 +1,60 @@
+# blit-partial.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE PARTIAL BLIT (unit 6, S1): a `blit` whose byte count is NOT a multiple of
+# 8 copies part of a slot, so the destination slot's 8-byte word is not the
+# source slot's word and every destination slot it touches is TOP.
+#
+# WHY.  `slotSpan` modelled a blit as `max 1 (n / 8)` WHOLE slots given the
+# source's fact, so `blit %s1, %s0, 4` — four bytes — was modelled as a
+# whole-slot write of slot 1's content into slot 0.  Slot 1 holds a genuine
+# Value, so slot 0 was accepted on that fact while its upper half still held
+# whatever was there: the same hole as the narrow STORE, one instruction over.
+#
+# THE SHAPE, one instruction at a time.
+#   %v =l call $q_demo_cons(..)  a Value: tag 1, the pointer
+#   storel %v, %s1               slot 1 holds it whole
+#   storel 0, %s0                slot 0 is scan-safe (the prologue's clear)
+#   blit %s1, %s0, 4             FOUR bytes of slot 1 into slot 0: the upper
+#                                half of slot 0 keeps its `0`, so the 8-byte
+#                                word is not `%v`
+#   storel 1, %lp                bump: `live = 1` scans slot 0
+#   call $q_demo_alloc(..)       R2 must fire on slot 0, mask 255
+#
+# Expected: R2 1 — `%s0` of $q_probe_blitPartial, mask 255 (TOP), live = 1.
+# FAIL 1, exit 1.  BEFORE the fix: PASS (exit 0) — slot 0 was given slot 1's
+# Value fact by the whole-slot model.  Slot 1 is dead before the collecting call
+# (the blit is its last use), so no R1b row is incidental.
+type :val = align 8 { l }
+
+function l $q_probe_blitPartial(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	storel %v, %s1
+	storel 0, %s0
+	blit %s1, %s0, 4
+	storel 1, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

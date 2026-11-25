@@ -37,6 +37,15 @@ that merely looks like a slot (`%s9` defined some other way) is not treated as
 one.  This is the ONLY slot attribution in the validator: the name form
 (`Abi.slotIndexOf`) is gone, because the emitter gives derived-address temps
 fresh counter names (`%s142_0 =l add %s5, 0`), so a name is not evidence.
+
+The pair carries a BYTE OFFSET as well as a slot index, because the text may
+name an address that is not 8-aligned (`%p = add %s0, 4`, unit 6).  Only the
+offset-0 pair is a slot address (`slotOf`), which is every alias the old code
+registered; the write sites ask `overlapSlots` instead, which answers the slots
+a write of a given WIDTH touches.  The emitter never produces an unaligned
+alias (MEASURED on the BigLit emit, 1,977,241 B: 6,264 `=l add %t, n` defs, 0
+of them a slot-chain alias with `n % 8 ≠ 0`), so this is soundness on arbitrary
+`.ssa`, not a row on the corpus.
 -/
 
 import Std
@@ -204,7 +213,15 @@ def firstBit (n : Nat) : Option Nat :=
   if n == 0 then none
   else some (Nat.log2 (n ^^^ (n &&& (n - 1))))
 
-/-- The slot address a temp names, if its DEFINING instruction is a slot chain. -/
+/-- The slot address a temp names, if its DEFINING instruction is a slot chain.
+
+The pair is `(slot, byteOffset)` — the SECOND component is the byte offset
+into that slot, not a second slot index.  An 8-ALIGNED chain is `(k, 0)` and is
+the only kind `slotOf` resolves (so every check that reads a slot address is
+byte-for-byte what it was); an UNALIGNED one (`%p = add %s0, 4`) is `(0, 4)`
+and a chain carries the remainder (`%q = add %p, 4` is `(1, 0)`).  The offset
+is what the write sites need: a word written through `%p` covers bytes 4..12,
+the upper half of slot 0 and the lower half of slot 1 (`overlapSlots`). -/
 def slotTempsOf (f : Func) : Std.HashMap String (Nat × Nat) :=
   Id.run do
     let mut m : Std.HashMap String (Nat × Nat) := {}
@@ -212,12 +229,14 @@ def slotTempsOf (f : Func) : Std.HashMap String (Nat × Nat) :=
       for i in b.body do
         match i with
         | .bin (some d) "l" "add" (.tmp base) (.con n) =>
-          if n >= 0 && n % 8 == 0 && d != base then
+          if n >= 0 && d != base then
             if base == "f" then
-              m := m.insert d (n.toNat / 8, 0)
+              m := m.insert d (n.toNat / 8, n.toNat % 8)
             else
               match m.get? base with
-              | some (k, j) => m := m.insert d (k + j + n.toNat / 8, 0)
+              | some (k, j) =>
+                let t := j + n.toNat
+                m := m.insert d (k + t / 8, t % 8)
               | none => pure ()
         | _ => pure ()
     return m
@@ -292,39 +311,74 @@ def usesOfJump : Jump → List String
   | .ret (some a) => a.temp?.toList
   | _ => []
 
-/-- The slot a temp's ADDRESS names, if it names one. -/
-def slotOf (slots : Std.HashMap String (Nat × Nat)) (a : Arg) : Option Nat :=
+/-- The `(slot, byteOffset)` pair a temp's ADDRESS names, if the text resolves
+it.  Unlike `slotOf`, this keeps an UNALIGNED alias: `%p = add %s0, 4` is
+`(0, 4)`, the byte 4 of slot 0. -/
+def slotBytes (slots : Std.HashMap String (Nat × Nat)) (a : Arg) : Option (Nat × Nat) :=
   match a with
-  | .tmp t => match slots.get? t with
-    | some p => some (p.1 + p.2)
-    | none => none
+  | .tmp t => slots.get? t
   | _ => none
 
-/-- The `n` slots a slot-addressed `blit` covers. -/
+/-- The slot a temp's ADDRESS names, if it names one — an 8-ALIGNED alias and
+nothing else.  An unaligned alias (`(k, off)` with `off ≠ 0`) is NOT a slot
+address: a word through it straddles two slots and no single slot's content is
+the word read or written (`overlapSlots` is the write sites' question). -/
+def slotOf (slots : Std.HashMap String (Nat × Nat)) (a : Arg) : Option Nat :=
+  match slotBytes slots a with
+  | some (k, 0) => some k
+  | _ => none
+
+/-- The byte width a store op writes: `storeb` 1, `storeh` 2, `storew` 4,
+`storel`/`stored` 8.  A `storel` is the only one whose 8 bytes are a whole slot,
+which is why the write arms key on the OP and not on "a store happened". -/
+def storeWidth : String → Nat
+  | "storeb" => 1
+  | "storeh" => 2
+  | "storew" => 4
+  | _ => 8
+
+/-- The slots a `w`-byte write through `a` covers: every slot whose bytes the
+write touches.  A `storel` through `%p = add %s0, 4` writes bytes 4..12 — the
+upper half of slot 0 and the lower half of slot 1 — so it covers both, while an
+aligned write of `w ≤ 8` covers exactly its own slot.  A temp the text does not
+resolve to an alias covers none. -/
+def overlapSlots (slots : Std.HashMap String (Nat × Nat)) (a : Arg) (w : Nat) : List Nat :=
+  match slotBytes slots a with
+  | some (k, off) => (List.range ((off + w - 1) / 8 + 1)).map (fun i => k + i)
+  | none => []
+
+/-- The `n` slots a slot-addressed `blit` covers — the READ side's question
+(`usesSlots`), and deliberately unchanged by the write-side rules: a blit reads
+its source slots whatever the byte count. -/
 def slotSpan (slots : Std.HashMap String (Nat × Nat)) (a : Arg) (n : Nat) : List Nat :=
   match slotOf slots a with
   | some s => (List.range (max 1 n)).map (fun w => s + w)
   | none => []
 
-def callArgSlot (slots : Std.HashMap String (Nat × Nat)) : CallArg → Option Nat
-  | .val _ a => slotOf slots a
-  | .env a => slotOf slots a
-  | .ellipsis => none
+/-- The slots a call's slot-addressed arguments hand to the callee.  The callee
+may write ONE word through each, so every slot that word overlaps is handed
+out: `call $q_demo_mut(l %p)` with `%p = add %s0, 4` hands out slots 0 and 1. -/
+def callArgSlots (slots : Std.HashMap String (Nat × Nat)) : CallArg → List Nat
+  | .val _ a => overlapSlots slots a 8
+  | .env a => overlapSlots slots a 8
+  | .ellipsis => []
 
 /-- The slots whose CONTENT an instruction reads. -/
 def usesSlots (slots : Std.HashMap String (Nat × Nat)) (i : Inst) : List Nat :=
   match i with
   | .load _ _ _ a => (slotOf slots a).toList
   | .blit src _ n => slotSpan slots src (n.toNat / 8)
-  | .call _ _ _ args => args.filterMap (callArgSlot slots)
-  | .tcall _ _ args => args.filterMap (callArgSlot slots)
+  | .call _ _ _ args => args.flatMap (callArgSlots slots)
+  | .tcall _ _ args => args.flatMap (callArgSlots slots)
   | _ => []
 
-/-- The slots whose CONTENT an instruction writes. -/
+/-- The slots whose CONTENT an instruction writes.  A store covers every slot
+its WIDTH touches (`overlapSlots`), so a slot written only through an unaligned
+alias or a partial blit is in `slotDomain` and R2 can name it. -/
 def defsSlots (slots : Std.HashMap String (Nat × Nat)) (i : Inst) : List Nat :=
   match i with
-  | .store _ _ addr => (slotOf slots addr).toList
-  | .blit _ dst n => slotSpan slots dst (n.toNat / 8)
+  | .store op _ addr => overlapSlots slots addr (storeWidth op)
+  | .blit _ dst n => overlapSlots slots dst n.toNat
   | _ => []
 
 /-! ## The definition sites (plan §3 S1 D2)

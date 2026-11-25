@@ -5,8 +5,8 @@
 # — in EITHER argument order.
 #
 # WHY.  A `loadl %s<k>` records the slot's content AT THE LOAD SITE in the flow
-# state (Flow.lean:205-210), and a `storel %t, %s<j>` reads that record
-# (Flow.lean:168).  When the load is in ONE arm of a diamond, the other arm's
+# state (Flow.lean:238-244), and a `storel %t, %s<j>` reads that record
+# (Flow.lean:233).  When the load is in ONE arm of a diamond, the other arm's
 # exit has no entry for that site, and a path that did not execute the load
 # leaves the temp UNDEFINED: TOP is the only sound answer.  The pre-fix join
 # started from one argument and visited only the OTHER's keys, so a site already
@@ -27,8 +27,8 @@
 # Expected: R2 2 — `%s0` of BOTH defuns, mask 255 (TOP), live = 1, and the two
 # orders agree.  FAIL 2, exit 1.  A binary that fires on only ONE of the two
 # defuns has the order-dependent join; the `loadl` moved BEFORE the branch is
-# the safe control (the toy `toyJTSrc true true` in Flow.lean:531 is that guard,
-# and Flow.lean:528/:531 are the two orders as build-time `#guard`s).
+# the safe control (the toy `toyJTSrc true true` in Flow.lean:558 is that guard,
+# and Flow.lean:552/:555 are the two orders as build-time `#guard`s).
 type :val = align 8 { l }
 
 function l $q_probe_joinTempLoadFirst(l %a0) {

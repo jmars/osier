@@ -1,0 +1,50 @@
+# misaligned-store-aligned.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE ALIGNED TWIN of misaligned-store.ssa (unit 6, S1).  Same defun, same
+# frame, same Value, same store op, same bump — the ONE difference is the alias
+# offset: `%p = add %s0, 0` instead of `+ 4`.
+#
+# WHY IT EXISTS.  It is the control that stops the unaligned-alias rule from
+# being "every alias Tops its slot": `%p` at offset 0 IS slot 0, the `storel`
+# writes the value's own fact there, and slot 0 is scan-safe.  A build that
+# Tops every store through a temp, or that stopped resolving the aligned alias
+# `slotOf` has always resolved, fails HERE (a row on slot 0) while
+# misaligned-store.ssa still fired.  The pair pins the OFFSET test in both
+# directions, and this file must also pass on the pre-fix binary — that is the
+# "no movement" half of the unit's gate.
+#
+# Expected: PASS (exit 0) — no row at all; `%v` and `%p` are dead before the
+# collecting call, so no temp is live across it either.
+type :val = align 8 { l }
+
+function l $q_probe_misalignedAligned(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	%p =l add %s0, 0
+	storel %v, %p
+	storel 1, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

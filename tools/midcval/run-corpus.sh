@@ -13,7 +13,10 @@
 #             tools/osier-corpus-baseline.ssa.sha256 and print
 #             `BASELINE: N of 159 match`.  A mismatch is a HARNESS failure
 #             (exit 2): the emit loop or the compiler moved, which is not a
-#             validator finding.
+#             validator finding.  --no-baseline SKIPS the comparison and the
+#             run's own `current.sha256` is still written: the frozen oracle is
+#             the COMPILER's regression check, and a validator run reads a
+#             CURRENT emit, so a stale oracle is not a reason to refuse one.
 #   3. CHECK  the validator on every IL `.ssa`, then (unless --no-seed) on
 #             tools/bootstrap/compiler.ssa, capturing stdout per artifact.
 #             THE SEED IS UNTRACKED SINCE 065d34b (it is gitignored, 68 MB), so
@@ -74,6 +77,7 @@
 #   tools/midcval/run-corpus.sh --validate-only  # reuse MIDCVAL_KEEP_DIR
 #   tools/midcval/run-corpus.sh --no-seed        # skip the 68 MB seed
 #   tools/midcval/run-corpus.sh --require-seed   # a missing seed is exit 2
+#   tools/midcval/run-corpus.sh --no-baseline    # do not require the frozen oracle
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
@@ -87,6 +91,7 @@ J="${OSIER_CORPUS_J:-8}"
 DO_EMIT=1
 DO_VALIDATE=1
 DO_SEED=1
+DO_BASELINE=1
 REQUIRE_SEED=0
 SEED_NOTE=""
 while [ $# -gt 0 ]; do
@@ -95,7 +100,8 @@ while [ $# -gt 0 ]; do
     --validate-only) DO_EMIT=0 ;;
     --no-seed)       DO_SEED=0; SEED_NOTE="  (skipped: --no-seed)" ;;
     --require-seed)  REQUIRE_SEED=1 ;;
-    -h|--help)       sed -n '2,76p' "$0"; exit 0 ;;
+    --no-baseline)   DO_BASELINE=0 ;;
+    -h|--help)       sed -n '2,80p' "$0"; exit 0 ;;
     *) echo "midcval/run-corpus.sh: unknown argument: $1 (see --help)" >&2; exit 2 ;;
   esac
   shift
@@ -119,7 +125,9 @@ if [ "$DO_EMIT" -eq 1 ]; then
     die "osier-compiler/run.js missing under OSIER_ROOT=$OSIER_ROOT"
   [ -x "$GATE" ] || die "the language gate is not executable: $GATE"
 fi
-[ -f "$BASELINE" ] || die "baseline missing: $BASELINE"
+if [ "$DO_BASELINE" -eq 1 ]; then
+  [ -f "$BASELINE" ] || die "baseline missing: $BASELINE"
+fi
 
 # ------------------------------------------------------------ the validator
 # MIDCVAL_BIN wins; then the built binary; then the interpreter fallback.  The
@@ -212,16 +220,25 @@ fi
 [ -d "$KEEP/ssa" ] || die "no emitted artifacts in $KEEP/ssa (run without --validate-only first)"
 
 # ------------------------------------------------------- the Lean-free oracle
+# The run's OWN sha256 file is written either way: it is the run's provenance,
+# the record of what the validator was actually handed.  The COMPARISON against
+# the frozen baseline is the compiler's regression check, and --no-baseline
+# skips it — a validator run reads a CURRENT emit, so a stale oracle is not a
+# reason to refuse one, and the skip is never a harness failure.
 t0=$(now_ms)
 n_cur=$(ls "$KEEP"/ssa/*.ssa 2>/dev/null | wc -l | tr -d ' ')
 [ "$n_cur" -gt 0 ] || die "no .ssa in $KEEP/ssa"
 ( cd "$KEEP/ssa" && for f in *.ssa; do sha256sum "$f"; done ) | sort -k2 > "$KEEP/current.sha256"
-n_base=$(wc -l < "$BASELINE" | tr -d ' ')
-n_match=$(awk 'NR==FNR { h[$2]=$1; next } ($2 in h) && h[$2]==$1 { n++ } END { print n+0 }' \
-            <(sort -k2 "$BASELINE") "$KEEP/current.sha256")
-echo "BASELINE: $n_match of $n_base match"
+if [ "$DO_BASELINE" -eq 1 ]; then
+  n_base=$(wc -l < "$BASELINE" | tr -d ' ')
+  n_match=$(awk 'NR==FNR { h[$2]=$1; next } ($2 in h) && h[$2]==$1 { n++ } END { print n+0 }' \
+              <(sort -k2 "$BASELINE") "$KEEP/current.sha256")
+  echo "BASELINE: $n_match of $n_base match"
+else
+  echo "BASELINE: skipped (--no-baseline) — the validator reads a CURRENT emit; the frozen oracle is the compiler's regression check, not the validator's"
+fi
 BASE_MS=$(( $(now_ms) - t0 ))
-if [ "$n_cur" -ne "$n_base" ] || [ "$n_match" -ne "$n_base" ]; then
+if [ "$DO_BASELINE" -eq 1 ] && { [ "$n_cur" -ne "$n_base" ] || [ "$n_match" -ne "$n_base" ]; }; then
   echo "  the emit loop or the compiler MOVED — this is a harness failure, not a finding:" >&2
   diff -u <(sort -k2 "$BASELINE") "$KEEP/current.sha256" | sed 's/^/    /' >&2
   echo "  ($n_cur artifacts emitted vs $n_base baseline entries)" >&2

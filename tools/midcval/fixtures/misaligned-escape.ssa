@@ -1,0 +1,60 @@
+# misaligned-escape.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE UNALIGNED ALIAS, ESCAPE SIDE (unit 6, S1): a call that receives an
+# UNALIGNED frame address hands the callee ONE WORD that straddles two slots, so
+# every slot that word overlaps is TOP after the call.
+#
+# WHY.  The escape rule (`Flow.escapeSlots`, `Cfg.usesSlots`' call arms) resolved
+# a call argument through `slotOf`, which answers NONE for an unaligned alias:
+# `call $q_demo_mut(l %p)` with `%p = add %s0, 4` recorded NO escape at all, so a
+# slot the callee may write kept its pre-call fact.  The callee may write a word
+# at byte 4 through the pointer, which clobbers the upper half of slot 0 and the
+# lower half of slot 1 — neither slot's 8-byte word is known afterwards.
+#
+# THE SHAPE, one instruction at a time.
+#   storel 0, %s0                 slot 0 is scan-safe (the prologue's clear)
+#   %p =l add %s0, 4              an UNALIGNED alias: byte 4 of slot 0
+#   %r =l call $q_demo_mut(l %p)  an ESCAPING collecting call at `live = 0`:
+#                                 the callee may write a word at byte 4 before
+#                                 its own first safepoint, and that GC scans
+#                                 THIS frame — so slots 0 and 1 are TOP from
+#                                 here on
+#   storel 1, %lp                 bump: `live = 1` scans slot 0
+#   %z =l call $q_demo_alloc(..)  R2 must fire on slot 0, mask 255
+#
+# Expected: R2 1 — `%s0` of $q_probe_misalignedEscape, mask 255 (TOP: nothing
+# about the word is known), live = 1.  FAIL 1, exit 1.  The escaping call itself
+# is at `live = 0`, so it reports nothing; slot 1 is outside the window.  BEFORE
+# the fix: PASS (exit 0) — the argument resolved to no slot, so nothing escaped.
+type :val = align 8 { l }
+
+function l $q_probe_misalignedEscape(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%p =l add %s0, 4
+	%r =l call $q_demo_mut(l %p)
+	storel 1, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

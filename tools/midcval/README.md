@@ -78,7 +78,13 @@ Stated once, so nobody has to guess what is assumed:
   `Liveness.frameFree`) — it recomputes them, and a disagreement is a finding.
 - The baseline oracle is **Lean-free**: `sha256sum` of every emitted `.ssa`
   against the frozen file. A mismatch means the emit loop or the compiler moved,
-  which is a HARNESS failure (exit 2), not a validator finding.
+  which is a HARNESS failure (exit 2), not a validator finding. **A validator
+  run never needs the frozen oracle**: the validator reads a CURRENT emit, and
+  the oracle exists for the compiler's own regression, so `--no-baseline` skips
+  the comparison (the run's `current.sha256` is still written, as the record of
+  what was checked) and prints `BASELINE: skipped (--no-baseline)` instead of a
+  count. A stale oracle is a compiler fact, never a reason to refuse a validator
+  run.
 
 ## The wording guard
 
@@ -117,6 +123,7 @@ Env vars:
 Flags: `--emit-only` (emit + baseline, no validator), `--validate-only` (reuse
 the kept dir; nothing is emitted), `--no-seed` (skip the 68 MB seed),
 `--require-seed` (a seed that is not in this tree is exit 2, not a skip),
+`--no-baseline` (skip the frozen-oracle comparison — see "The trust base"),
 `--help`.
 
 Exit codes:
@@ -125,7 +132,7 @@ Exit codes:
 | --- | --- |
 | **0** | every artifact PASS (and the seed PASS, unless `--no-seed`) |
 | **1** | at least one violation |
-| **2** | **HARNESS** failure: missing tool, baseline mismatch, an artifact REFUSED by the validator, a malformed validator report, no validator at all, or `--require-seed` with the seed absent. Never a corpus verdict — and an ABSENT seed is a skip, not a failure (see above). |
+| **2** | **HARNESS** failure: missing tool, baseline mismatch (only without `--no-baseline`), an artifact REFUSED by the validator, a malformed validator report, no validator at all, or `--require-seed` with the seed absent. Never a corpus verdict — and an ABSENT seed is a skip, not a failure (see above). |
 
 **Not every artifact is IL.** The gate registers compile_error rows, and those
 groups emit the compiler's `err ...` payload — which the frozen baseline pins

@@ -212,7 +212,11 @@ slots` with N ≫ K, i.e. a fresh counter read as a slot index (`%s142_0 = add
 %s5, 0` in a 15-slot frame).  So the index comes from `Ctx.slots`
 (`Cfg.slotTempsOf`: `add %f, 8k`, `add %s<k>, 8j`, transitively), a temp whose
 definition is anything else is not a slot address, and the row is raised at the
-instruction that USES the address. -/
+instruction that USES the address.
+
+The pair's SECOND component is a BYTE OFFSET (unit 6), not a second slot: the
+address lives in slot `k` at byte `j`, so the bound is `k < nslots` and `j` is
+reported, not added.  (Before unit 6 `j` was always 0 and `k + j` was `k`.) -/
 def checkR5 (c : Ctx) : List Violation :=
   Id.run do
     let fname := c.f.name
@@ -226,9 +230,9 @@ def checkR5 (c : Ctx) : List Violation :=
         for t in addrTemps ins do
           match c.slots.get? t with
           | some (k, j) =>
-            if k + j >= ns then
+            if k >= ns then
               vs := { inv := "R5", loc := locAt i,
-                      msg := s!"%{t} is used as an address for slot {k + j} but the frame has {ns} slots" } :: vs
+                      msg := s!"%{t} is used as an address for slot {k}{if j == 0 then "" else s!" + {j} bytes"} but the frame has {ns} slots" } :: vs
           | none => pure ()
         match bumpValue c ins with
         | some n =>
