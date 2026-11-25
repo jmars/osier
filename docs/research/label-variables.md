@@ -771,3 +771,330 @@ deleting that guard would let a `KType` variable be BOUND to a label value.
   that precondition is ever relaxed.
 - §11.4's `There` "recorded limit" is corrected to what the review measured: DEAD CODE, and
   `read` is uncallable (see §11.4).
+
+---
+
+## 13. D3 and D4 — the two refusals L1b recorded, diagnosed
+
+The L1b unit recorded three compiler refusals as D-items and did not patch any of them
+(`handoff-l1b-result`). D2 — `There` cannot be constructed against a concrete row — is
+analysed in §1/§11.4 and is referenced here, not redone. This section diagnoses the other
+two: **D3**, a `Let`-style constructor over an EXTENDED ROW refused as a kind mismatch, and
+**D4**, `getField` unable to sit behind a generic environment. Neither is fixed here; each
+gets its mechanism, its smallest fix shape, and the soundness question that fix raises.
+
+Provenance and method. Tree `main` @ `c1013e9`, worktree `w147`. `compiler.js` was rebuilt
+from THIS `src/` through the seam (`ELM_HOME` on a /tmp copy of `.elm-cache`) and is
+**byte-identical** to the main checkout's (MEASURED: `cmp` → no difference), so the probes
+ran on the pristine checker; `vendor/qbe` was built with `make`. Every verdict below is
+`QBE=1 QBE_ENTRY=<M>.main node run.js <f>.elm <f>.ssa` run from `osier-compiler/`, and the
+**verdict is the `.ssa` PAYLOAD, not the exit code**: `node run.js` exits **0** for a refused
+program and writes `err type error at …` into the output file (MEASURED on D3_1: exit 0,
+file begins `err type error at 15:5: …`). Probe sources are in `/tmp/d34/`; each is one
+module, and the differing line is named in the tables.
+
+### 13.1 D3 — `Let : Label k -> Expr env Int -> Expr ({ k : Int | env }) a -> Expr env a`
+
+#### 13.1.1 The programs
+
+The DSL is L1b's, reduced to what the probes need:
+
+```elm
+type Has l t rho
+    = Here : Label l -> Has l t { l : t | rho }
+
+type Expr env a
+    = Lit : Int -> Expr env Int
+    | Var : Label l -> Has l Int env -> Expr env Int
+    | Let : Label k -> Expr env Int -> Expr ({ k : Int | env }) a -> Expr env a
+```
+
+| probe | what differs | verdict (verbatim) |
+|---|---|---|
+| `D3decl` | the three declarations only, `main = 0` | **compiles** (`type :val = align 8 { l }`, no `err`) |
+| `D3_1` | `prog : Expr {} Int` / `Let (Label "y") (Lit 7) (Lit 3)` | `err type error at 15:5: cannot unify a with a (kind mismatch: a row variable vs a value type variable)` |
+| `D3_3` | the same, prefix spelling `Expr ({ env | k : Int }) a` | `err type error at 15:5: cannot unify a with a (kind mismatch: a row variable vs a value type variable)` |
+| `D3a` | `Let (Label "y") (Lit 7) (Var (Label "x") (Here (Label "x")))` over `{}` | `err type error at 15:5: cannot unify a with a (kind mismatch: a row variable vs a value type variable)` |
+| `D3b` | the same over `{ x : Int }`, body `Add (Var (Label "y") …) (Var (Label "x") …)` | `err type error at 16:5: cannot unify a with a (kind mismatch: a row variable vs a value type variable)` |
+| `D3c` | `eval`'s `case e of … Let _ n body -> eval n + eval body` | `err type error at 17:9: cannot unify a with a (kind mismatch: a value type variable vs a row variable)` |
+| `D3ctl` | **NO LABEL ANYWHERE**: `type Box rho a = One : a -> Box rho a` and `Two : Box rho a -> Box { k : Int \| rho } a`; `prog : Box {} Int` / `Two (One 5)` | `err type error at 10:5: cannot unify a with a (kind mismatch: a row variable vs a value type variable)` |
+| `K3` | **no extended row at all**: `type Expr env a = Lit : Int -> Expr env Int`; `g : Expr rho Int -> Has l Int rho -> Int`; `h w = g (Lit 7) w` | `err type error at 18:5: cannot unify a with a (kind mismatch: a row variable vs a value type variable)` |
+| `K1` | `litProg : Expr {} Int` / `Lit 7` (alone) | **compiles** |
+| `K2` | `f : { rho | n : Int } -> Expr rho Int -> Int` / `f { n = 1 } (Lit 7)` | **compiles** |
+
+Two controls carry the diagnosis. `D3ctl` removes every `Label` from the program and the
+SAME kind mismatch survives, so D3 is **not a label problem**. `K3` removes the extended
+row entirely and the SAME mismatch survives, so D3 is **not the extended row either** —
+what it needs is one `KRow`-kinded use of the parameter and one `KType`-kinded use of it,
+unified as bare variables.
+
+#### 13.1.2 The rule
+
+`ctorScheme` gives each constructor's scheme. Its `ctx0` pre-binds exactly two sets of
+names before `convert` runs: the **row-tail** names of THIS constructor's own annotations
+(`collectRowTailNames`, `Type/Env.elm:315-327`) at `KRow`, and the **label** names
+(`labelNames`, `:337-377`) at `KLabel`. Everything else falls through to first use
+(`typeVar`, `Env.elm:2056-2066`), and the DEFAULT result path kinds the ADT's generics
+`KType` (`makeGeneric`, `Env.elm:408-415`, called at `:396-404`) [M].
+
+The ADT-level kind table already exists — `collectFileTypeKinds` (`Env.elm:651-…`) walks
+EVERY constructor's annotations and records `Expr`'s parameter kinds — and `ctorScheme`
+already reads it into `paramKinds` (`:337-338`). But it uses that table for **one** thing:
+filtering the generics that are `KLabel` (`fromGenerics`, `:345-360`) [M]. A `KRow`
+parameter is never pre-bound from the table; only a record tail spelled in *this*
+constructor's own annotation can make it `KRow` [I, on the M read].
+
+#### 13.1.3 The mechanism
+
+For the DSL's `Expr env a`, `collectFileTypeKinds` records `env` as `KRow` — `Let`'s own
+result annotation has `{ k : Int | env }`, a record tail [M: `Env.elm:651-…`]. Then:
+
+- `Let`'s scheme: `ctx0` pre-binds `env` `KRow` from `rowTailNames`, so its `Expr env Int`
+  and `Expr ({ k : Int | env }) a` are `KRow` [M: `Env.elm:379-392`].
+- `Lit`'s scheme: no record tail in `Int -> Expr env Int`, no label; `env` reaches the
+  DEFAULT result and `makeGeneric` makes it `KType` [M: `Env.elm:396-415`].
+
+So **one ADT parameter has two kinds across its own constructors**. Applying `Let` to a
+`Lit` unifies `Expr env_KRow Int` (the parameter) with `Expr env_KType Int` (the argument),
+`unifyGeneral`'s `( TVar, TVar )` arm calls `unifyVarVar`, and `sameKindUnifiable`
+(`Type/Unify.elm:412-420`) admits only `KType~KType` and `KLabel~KLabel`; the `KRow~KType`
+pair is `CannotUnify`, which `kindNote` (`:1084-1101`) renders
+`cannot unify a with a (kind mismatch: a row variable vs a value type variable)` [M].
+
+The failure is **order- and shape-sensitive**, which is what made it look like a row or
+label problem:
+
+- `K1` compiles: `Lit 7 : Expr {} Int` binds the `KType` `env` to a `TRecord` — `bindVar`
+  refuses a non-`KType` variable a value of the wrong shape (`:515-521`), but a `KType`
+  variable may bind a record [M/I].
+- `K2` compiles: when a record-typed argument is unified FIRST, the `KRow` variable is
+  already zonked to a `TRecord` by the time it meets the `KType` one, so the var-var kind
+  test is never reached and `bindVar` binds the `KType` side to the record [M/I].
+- `K3` fails: nothing zonks the row first, so the two bare variables meet and the kind test
+  fires. That is the minimal reproducer, and it has no `Label`, no extended row, and no
+  GADT case.
+
+The extended row is the **trigger**, not the cause: it is the only place in this DSL where
+the ADT's row parameter appears at a record-tail position, i.e. the only reason one
+constructor's `env` is `KRow` while its siblings' is `KType`.
+
+#### 13.1.4 The fix shape, and its soundness
+
+**Smallest fix.** In `ctorScheme`, pre-bind EVERY ADT generic at its `paramKinds` kind
+before `convert` runs — the same fold `ctx0` already does for `KLabel`/`KRow`, with the
+table's `KType`/`KRow`/`KLabel` entries instead of the two hand-built lists
+(`Env.elm:337-392`). `paramKinds` is already computed and already padded to the generic
+count (`:350-357`); the change is to use it for all kinds, not only the `KLabel` filter.
+After that, `makeGeneric`'s `typeVar KType` finds the existing `KRow` variable and first-use
+wins returns it (`Env.elm:2056-2066`), so every constructor of an ADT agrees with the ADT's
+declared parameter kinds. Roughly three lines, no new abstraction, no new kind.
+
+**Does it accept the sound cases?** For `D3_1`: `Lit`'s `env` becomes `KRow`; `arg2`'s
+`Expr env_KRow Int` aliases with `Let`'s `env_KRow`; `arg3`'s `Expr env3_KRow Int` meets
+`Expr ({ k : Int | env }) a` as `( TRecord, TVar KRow )`, `bindRowVar` binds `env3` to the
+extended row, and the result `Expr env Int` meets `Expr {} Int`, binding `env := {}` — the
+construction types, with `k` still a flex label variable committed (if at all) by the
+body's actual label, exactly the §4.2 commit discipline [I, on the M rules]. For `K3` the
+two sides are then both `KRow` and alias through `bindRowVar`'s `( [], RVar b )` arm [I].
+
+**Soundness.** (a) *No label escape*: `KLabel` handling is untouched — the table's `KLabel`
+entries are what `fromGenerics` already used, and `bindVar`'s `KLabel` arm (`Unify.elm:493-513`)
+still refuses a rigid label and still refuses any non-`TLabel` value. (b) *No read through an
+unrefined row*: `KRow` is a RESTRICTION, not a licence — a `KRow` variable may only be bound
+to a `TRecord` (`bindVar`'s `v.kind /= KType` guard, `:519-521`), a rigid row tail still
+refuses specialization (`bindRowVar`, `:654-…`; `rewriteLiteral`'s rigid-tail arm,
+`:808-…`), and the kind change adds no new way to discharge a row equation, so tier_R's
+"a ROW equation never discharges" (`lean/Typing.lean:459-461`) is untouched. (c) *The real
+risk is the other direction*: the change is a **tightening**. An ADT whose parameter is used
+at a record-tail position in ANY constructor now has that parameter `KRow` in ALL of them,
+so an instantiation at a non-record type (`Expr Int Int`) becomes a kind error where today
+it type-checks by binding a `KType` variable to `Int`. That is the correct reading, but it
+is a behaviour change over the corpus and the fix unit must gate it, not assume it.
+
+**Warning for the fix unit.** Do not "fix" the probe by changing the constructors' row
+shapes. `D3ctl3` — the same DSL with `Lit : Int -> Expr ({ m : Int | env }) Int`, i.e. both
+constructors extending the row — moves the failure to row unification instead
+(`err type error at 15:5: cannot unify a with {m:Int| a}`) and is NOT evidence about the
+kind fix; the oracle is the ORIGINAL shapes (`D3_1`, `D3a`, `K3`).
+
+### 13.2 D4 — `getField : Label l -> { l : t | rho } -> t` behind a generic environment
+
+#### 13.2.1 The programs
+
+`getField`'s scheme is `poly [l:KLabel, t:KType, rho:KRow] (Label l -> { l : t | rho } -> t)`
+(`Type/Builtins.elm:134-142`): the record's HEAD field is the SAME label variable as the
+argument [M].
+
+| probe | program (the differing line) | verdict (verbatim) |
+|---|---|---|
+| `D4h` | `f : type l rho. Label l -> { l : Int | rho } -> Int` / `f lbl r = getField lbl r` | **compiles** |
+| `D4Q` | `f : type l. Label l -> { l : Int } -> Int` / `f lbl r = getField lbl r` | **compiles** |
+| `R2` | `read : type l t rho. Label l -> Has l t rho -> { l : t | rho } -> t` / `read lbl w e = getField lbl e` (§11.2) | **compiles** |
+| `D4P` | `f : type l. Label l -> { m : Int } -> Int` / `f lbl r = getField lbl r` — record head is a LITERAL | `err type error at 5:5: type variable a is rigid (from the signature) and cannot be unified with {m:Int}` |
+| `D4R` | the same without the `type l.` binder: `f : Label l -> { m : Int } -> Int` | `err type error at 4:1: annotation is too general: the definition specializes a type variable the annotation promises to keep general` |
+| `D4L` | the DSL with a CLOSED row: `eval : Expr { l : Int } Int -> { l : Int } -> Int` / `Var lbl _ -> getField lbl r` | `err type error at 19:13: type variable a is rigid (from the signature) and cannot be unified with {l:Int}` |
+| `D4M` | the same with a rigid tail: `{ l : Int | rho }` (free `rho`) | `err type error at 19:13: … cannot be unified with {l:Int| a}` |
+| `D4D` | the same as D4M but `getField (Label "l") r` — a LITERAL label | **compiles** |
+| `D4A`/`D4B` | `getField (Label "l") r` with no case / in a case | **compile** |
+| `D4d` | the twin's shape: `eval : type env a. Expr env a -> env -> a` / `Var lbl _ -> getField lbl r` | `err type error at 19:13: type variable a is rigid (from the signature) and cannot be unified with {a:b| c}` |
+| `D4g` | the witness-cased twin: `eval : type env. Expr env Int -> env -> Int` / `Var lbl w -> case w of Here _ -> getField lbl r` | `err type error at 21:21: … cannot be unified with {a:b| c}` |
+| `D4e` | `read : type env. Label l -> Has l Int env -> env -> Int` / `read lbl w e = getField lbl e` | `err type error at 8:1: cannot unify a with a (kind mismatch: a value type variable vs a row variable)` |
+| `D4b` | the same with `rho` instead of `env` and result `t` | `err type error at 8:1: cannot unify a with a (kind mismatch: a value type variable vs a row variable)` |
+
+#### 13.2.2 The rules
+
+1. **The builtin's scheme** (`Type/Builtins.elm:134-142`) makes the record's head label the
+   SAME variable as the label argument. Unifying it with a concrete record whose head field
+   is a LITERAL therefore asks `rewrite` to expose a label VARIABLE in that row
+   (`Unify.elm:764-800`), whose `LVar` arm COMMITS the variable to the head field's label
+   (`bindLabel`, `:564-580`) — the §4.2 commit discipline [M].
+2. **A rigid label may not be committed**: `bindVar`'s `KLabel` arm returns `RigidVar` when
+   the variable is rigid (`Unify.elm:493-513`). `rewrite` turns that into `RigidLabelE`, and
+   `unifyRow` re-wraps it as `RigidVar v (TRecord r2)` (`:611-612`), which `describe`
+   renders `type variable a is rigid (from the signature) and cannot be unified with {m:Int}`
+   — the record, not the label, is what the message names [M].
+3. **A rigid non-record variable may not become a record**: when the record argument's type
+   is a bare variable, `bindVar`'s rigid guard (`:529-543`) refuses, producing the same
+   message with the variable's name (`{a:b| c}` in D4d/D4g) [M].
+4. **The branch's captured row equation is not consulted at an application.** Inside a
+   `case` branch, matching `Here` captures `env ~ { l : Int | rho }` as a delayed equation
+   (`Unify.unifyBranch`, `:290-294`, capturing through `pushEq`, `:94-98`). Record SELECTION reads that store
+   (`Infer.unifyMOrDischarge`, `Infer.elm:447-473`, via `Unify.dischargeRow`, `:218-240`).
+   An APPLICATION does not: `inferApp` unifies through `unifyUseM`
+   (`Infer.elm:1079`, `:393-440`), whose `RigidVar` recovery calls `dischargeType` only —
+   and `dischargeType` deliberately returns `Nothing` for a `TRecord` body, because a row
+   equation must not discharge at a RESULT (`Unify.elm:136-160`) [M]. So the one site that
+   could licence D4g has the mechanism next door and does not use it.
+
+#### 13.2.3 The mechanism
+
+D4 is **the builtin's selection precondition meeting rigidity**, in two measured variants,
+plus one shape that only LOOKS like D4.
+
+**(i) The record's type is a bare rigid variable** (`D4d`, `D4g`; the twin's shape). `env`
+is `Expr`'s index, and `Expr`'s `env` parameter is `KType` in this DSL (`Var : Label l ->
+Has l Int env -> Expr env Int` never puts `env` at a record tail, so
+`collectFileTypeKinds` records no `KRow` for it). `getField` needs `{ l : t | rho }`; the
+argument is `TVar env` and `env` is rigid (a `type … .` binder), so `bindVar` refuses to
+turn it into a record (rule 3). The witness `Has l Int env` is a VALUE, and in the
+un-cased form (`D4d`) nothing refines `env` at all; in the cased form (`D4g`) the `Here`
+branch DOES capture `env ~ { l'' : Int | rho'' }`, but the application path never reads the
+store (rule 4). **This is the mechanism the L1b twin hit**, and it is why the twin keyed its
+run-time environment by NAME: a name is a `String` the term carries, while a field read
+needs the checker to know the row.
+
+**(ii) The record's head is a LITERAL and the label is a VARIABLE** (`D4P`, `D4L`, `D4M`,
+`D4f`). Even with a record in hand, the commit goes the wrong way: the label term's index is
+a variable (a constructor's existential, rigid inside its branch — `inferCaseClause`'s
+skolemization — or a signature's `type l.` binder) and the record's field is a literal, so
+`rewrite` must bind the rigid label to that literal, which rule 2 refuses. `D4L` shows the
+row TAIL is irrelevant (a CLOSED record fails identically), and `D4D`/`D4A` show a literal
+label is fine: the crux is the variable-vs-literal direction. With a FLEX label the commit
+succeeds but the checker then refuses the signature as `annotation is too general`
+(`D4R`) — the body specialized a variable the annotation promised to keep general.
+
+**(iii) The shape that works, and why.** `D4h`/`D4Q`/`R2` compile because the record's head
+field IS the same label variable as the argument: the §12.1 surface rule makes `{ l : Int |
+rho }`'s field a label variable when the annotation names `Label l` AND the prefix binds
+`l` (`Env.labelTermBinders`, `:924-935`; applied in `signatureScheme`, `:470-483`). Nothing
+is committed, so no rigidity is touched. §11.2's `read` is exactly this shape.
+
+**(iv) The kind mismatch at the signature** (`D4e`, `D4b`) is a SEPARATE wall and is not D4:
+a function parameter whose type is a bare `KRow` variable is refused at the declaration
+(`cannot unify a with a (kind mismatch: a value type variable vs a row variable)`, at the
+signature line), because the parameter's fresh variable is `KType` and the signature's is
+`KRow`. `f : type rho. rho -> Int` compiles when `rho` is `KType` (nothing in the annotation
+makes it a row); the moment `Has l Int env` kinds it `KRow`, the parameter cannot be
+written. A D4 fix that wants `env -> a` spelled at a row position must fix this too (see
+13.2.5).
+
+#### 13.2.4 The fix shapes, and their soundness
+
+**A. Discharge at the application (the smallest compiler change that accepts the sound
+cases).** Extend `unifyUseM`'s `RigidVar` recovery (`Infer.elm:393-440`) to try a ROW
+discharge as well as a type one: when the argument's zonked type is `TVar a` and
+`dischargeRow a <wanted label>` (`Unify.elm:218-240`) returns `(t2, _)`, retry the unify
+with the argument one-way replaced by the equation's body — the same `replaceVar` coercion
+the type-equation path already uses, and the same rule `unifyMOrDischarge` applies to
+selection. The label comparison is the crux: `dischargeRow` compares `l2 == l` on `Label`
+values, so a label VARIABLE never matches an equation whose head is a different variable —
+D4g's wanted label and the equation's head are two distinct rigid label skolems related by
+the branch's own label equation. The fix must resolve that comparison modulo the store (or
+accept the wanted label when it is FLEX, committing it to the equation's head label — the
+§4.2 discipline).
+
+**Does A accept the sound cases?** `D4g` should pass: the `Here` branch's equation says
+`env ~ { l'' : Int | rho'' }` and the wanted label is the same label the branch tied to the
+witness, so the read is licensed by the branch's own refinement. `D4d` must still FAIL (no
+`Here` case, no equation: nothing licenses the read). `D4P` must still FAIL (a rigid label
+against a literal head with no equation). `D4Q`/`D4h`/`R2` must keep passing.
+
+**Soundness of A.** The equation it reads is the branch's own GADT refinement, established
+by the constructor that the `case` matched; the discharge is branch-local (the store is
+dropped at branch end, `dropEqsFrom`), it binds nothing globally, and it can only be used
+where the equation exposes the label being read. *No label escape*: a rigid label is
+COMPARED, never committed; a flex label's commit is the documented non-principal commit
+(§4.2). *No read through an unrefined row*: no equation → the call still fails, so the
+refinement cannot be manufactured. *tier_R*: this is not a RESULT discharge — the escape
+check on a branch's result (`rowgadt_escape`, and the row-body exclusion in
+`dischargeType`) is untouched, and a row equation still never discharges at a result.
+
+**B. No compiler change: spell the row.** `D4h`/`D4Q`/`R2` are the same call with the
+record's type written `{ l : t | rho }` and the label a signature binder. For the twin that
+is a design constraint, not a workaround: the environment index would have to be a record
+type with a NAMED head label (so the label is a signature binder), rather than a bare row
+variable with the label existentially quantified by the ADT. L1b's name-keyed twin is the
+honest consequence of keeping `Expr env a` row-indexed.
+
+**C. Rejected: a bare-row scheme.** `getField : Label l -> rho -> t` with the side
+condition "`rho` exposes `l`" is not expressible in this HM: the obligation would have to
+be deferred to a predicate/solver layer, and implementing it as plain unification would
+bind the row variable to *a* record containing the label at every call — the guess the
+equation store exists to avoid, and a way to read a field the value may not have. That is
+A3/R2's terrain (§7), not a small fix.
+
+#### 13.2.5 A related finding (D4'): a bare row-variable parameter
+
+`D4e`/`D4b` measure a wall that is independent of `getField`: a function parameter whose
+type is a bare `KRow` variable is refused at the signature with a kind mismatch, because
+`Infer` gives the pattern variable a fresh `KType` variable and unifies it with the
+signature's `KRow` one. The sound shape is to convert a bare `KRow` variable in a VALUE
+position as `{ | rho }` — the record whose row is that variable, which is what a row
+variable denotes in value position. It restricts nothing (`bindRowVar`'s guards are
+unchanged) and it makes `D4b`'s signature well-kinded; the body would then report the
+honest `RigidVar`/`UnboundLabel` (the record's row has no fields), which is fix A's
+business. Worth its own unit, and not needed by D4g's shape (whose `env` is `KType`).
+
+### 13.3 The oracle list a fix unit inherits
+
+Each row is one run of `QBE=1 QBE_ENTRY=<M>.main node run.js <f>.elm <f>.ssa`, verdict read
+from the `.ssa` payload.
+
+| for | probe | expected AFTER the fix |
+|---|---|---|
+| D3 | `D3_1` | compiles (the extended-row `Let` with a `Lit` body) |
+| D3 | `D3a` | compiles (the extended-row `Let` whose body reads a variable) |
+| D3 | `K3` | compiles (`Lit`'s `env` and a signature's row variable agree) |
+| D3 | `K1`, `K2` | still compile (the record-binding shapes are unchanged) |
+| D3 | the `KLabel`/`KType` unit row (`src/TestMain.elm:1178-1188`) and a source probe `f : Label l -> l -> Int` | unchanged: `cannot unify a with a (kind mismatch: a value type variable vs a label variable)` — the fix must not weaken the kind test |
+| D3 | `D3decl` + the whole elm-fixture gate | unchanged / green: the kind tightening must not move a corpus artifact it should not |
+| D4 | `D4g` | compiles (the witness-cased read through the branch's row equation) |
+| D4 | `D4d` | STILL refused (no equation, no refinement, no read) |
+| D4 | `D4P` | STILL refused (a rigid label cannot be committed to a literal head) |
+| D4 | `D4Q`, `D4h`, `R2`, `D4A`, `D4D` | still compile |
+| D4' | `D4b`, `D4e` | compiles after the `{ | rho }` conversion (separate unit) |
+
+### 13.4 What this section does not settle
+
+- **Neither fix is implemented.** Both are scoped as their own units; the probes above are
+  their oracles, and the soundness paragraphs are arguments from the code, not proofs.
+- **The commit discipline's non-principality is unchanged.** D3's fix does not make label
+  variables principal; `D4R`'s `annotation is too general` is the same ambiguity seen from
+  the signature side, and a fix unit must decide whether that message should name the label
+  commit instead.
+- **`--interpret` and the QBE path disagreed on one probe file** (MEASURED: an earlier
+  `D3a` whose `Here` lacked its label argument printed `0` under `--interpret` while the
+  QBE path wrote `err type error at 15:30: cannot unify D3a.Has x Int a with Label a -> Has
+  a b {a:b| c}`). The corrected file reports the same error on both. Nothing here depends
+  on that difference, but the lesson is on record: **the QBE path is the authority**, and
+  `node run.js`'s exit code is not a verdict.
