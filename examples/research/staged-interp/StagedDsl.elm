@@ -2,98 +2,102 @@ module StagedDsl exposing (..)
 
 -- L1 — THE STAGED-INTERPRETER DEMO: the DSL and its GENERIC interpreter.
 --
--- The DSL is a GADT indexed by its RESULT TYPE (`Expr env a`, `a` one of Int
--- and Bool) and by a de Bruijn ENVIRONMENT (`env`, a nested type-level tuple
--- whose head is the most recently bound variable).  Two constructors carry the
--- index discipline: `If` returns whatever its branches return, and `Let` binds
--- an Int and runs its body in the extended environment, so `Var Here` is the
--- innermost binding and `Var (There Here)` the one before it.
+-- THE ENVIRONMENT IS A ROW, AND THE WITNESS CARRIES ITS LABEL TERM.  The DSL is
+-- a GADT indexed by its RESULT TYPE (`Expr env a`, `a` one of Int and Bool) and
+-- by a ROW-INDEXED environment: `env` is the record the program reads its
+-- variables from, and `Var` carries a `Label l` TERM plus a membership witness
+-- `Has l Int env` that ties the label to the row.  That tie is the whole point
+-- of the label story (ledger #222): the generator prints the variable's NAME
+-- from the label TERM (`labelName`), so the residual's variable names ARE the
+-- row labels — hygienic by construction, readable, and a pure function of the
+-- program (§9.7 determinism) instead of a `v<n>` position counter.
 --
--- THE ENVIRONMENT SHAPE IS THE PROBED ONE.  The aspirational form — a
--- row-indexed environment with LABEL-TYPED staged variables (`Var : String ->
--- Has l a rho -> Expr rho a` over `Here : Has l t { l : t | rho }`) — does not
--- clear this compiler: the witness cannot be CONSTRUCTED (MEASURED:
--- `missing field l` against a concrete row, `type variable a is rigid ... and
--- cannot be unified with {l:a| b}` against a bare one — tier_R), and even if it
--- could, the only source of the residual name would be the carried String,
--- with no singleton type tying it to `l`.  This module is therefore the
--- CLASSIC de Bruijn witness: `Idx env` is the existence proof, its value is the
--- runtime index, and the generator's environment is a plain `List String` of
--- residual names walked by that same witness.  See README.md for both
--- refusals verbatim.
+-- `There` is G&J's extension `{·:·|·} :: lab -> τ -> row -> row` with its label
+-- as a TERM.  It DECLARES clean and `There (Label "k") h` over a PARAMETER
+-- witness typechecks, but a There CHAIN CANNOT BE CONSTRUCTED against a
+-- concrete row on this compiler — MEASURED, and the same wall already on record
+-- in docs/research/label-variables.md §1 (pa4) / §11.4:
 --
--- `Var` is Int-valued BY CONSTRUCTION (`Var : Idx env -> Expr env Int`): the
--- environment only ever holds Ints (Bool appears as an index but never as a
--- binding), which is what lets the generic interpreter below use a HOMOGENEOUS
--- `List Int` for its runtime environment instead of an existential value list.
+--   prog : Expr { x : Int, y : Int } Int
+--   prog = Var (Label "y") (There (Label "x") Here)
+--     err type error at 16:22: cannot unify a with {a:b| c}
+--
+-- (There's `{ k : s | rho }` result index meets a non-empty record outside
+-- branch mode; the label-free `There Here` is refused identically, so it is the
+-- CONSTRUCTION, not the label term.)  The two-variable programs below therefore
+-- build BOTH witnesses with `Here`: a record row is unordered, so `Here`'s
+-- `{ l : t | rho }` splits at whichever field the label names (`rho` is the
+-- rest of the row).  `There` stays in the declaration because it is the shape
+-- the design is about and the refusal is a compiler finding, not a DSL choice.
+--
+-- `Let` is NOT in the DSL, and that is measured too: `Let : Label k -> Expr env
+-- Int -> Expr ({ k : Int | env }) a -> Expr env a` DECLARES, but constructing
+-- one is refused `cannot unify a with a (kind mismatch: a row variable vs a
+-- value type variable)` (both the `{ k : Int | env }` and the `{ env | k : Int
+-- }` spelling).  The de Bruijn version's shadowing program is therefore a
+-- TWO-DISTINCT-NAME program here — which is also the program the row story is
+-- about.  See README.md for the verdicts verbatim.
+--
+-- `Var` is Int-valued BY CONSTRUCTION (`Var : Label l -> Has l Int env -> Expr
+-- env Int`): the environment only ever holds Ints (Bool appears as a result
+-- index but never as a binding), which is what lets the generic interpreter
+-- below carry a homogeneous name→Int environment instead of an existential
+-- value list.  Putting the value type ON the witness (`Has l a env` with the
+-- result index `a`) is refused in `eval`: `escaping row equation: this branch's
+-- refinement of a (to Int) is needed to type the result`.
 --
 -- `eval` is the GENERIC TWIN — the ordinary interpreter, run natively, that the
--- staged version must beat (and agree with, byte for byte).
+-- staged version must beat (and agree with, byte for byte).  It reads a
+-- variable by the label's NAME (`labelName` works at run time, not only on the
+-- staged lane): the same name the residual text carries.
 
-
-type Nil
-    = Nil
-
-
--- The environment witness: `Here` is the innermost binding, `There` walks out.
--- The index type carries the env; the VALUE is the de Bruijn index the
--- interpreter walks at run time.
-type Idx env
-    = Here : Idx ( a, env )
-    | There : Idx env -> Idx ( b, env )
+-- The environment witness: `Here` is a field of the row, `There` walks past one
+-- (see the module comment for the measured construction limit).
+type Has l t rho
+    = Here : Has l t { l : t | rho }
+    | There : Label k -> Has l t rho -> Has l t { k : s | rho }
 
 
 type Expr env a
     = Lit : Int -> Expr env Int
-    | Var : Idx env -> Expr env Int
+    | Var : Label l -> Has l Int env -> Expr env Int
     | Add : Expr env Int -> Expr env Int -> Expr env Int
     | Lt : Expr env Int -> Expr env Int -> Expr env Bool
     | If : Expr env Bool -> Expr env a -> Expr env a -> Expr env a
-    | Let : Expr env Int -> Expr ( Int, env ) a -> Expr env a
 
 
-headInt : List Int -> Int
-headInt vals =
+-- The twin's run-time environment: a name→Int association list, keyed by the
+-- label's own name.  Records, not tuples (B6).
+type alias Binding =
+    { name : String, value : Int }
+
+
+lookup : String -> List Binding -> Int
+lookup name vals =
     case vals of
-        n :: rest ->
-            n
+        b :: rest ->
+            if b.name == name then
+                b.value
+
+            else
+                lookup name rest
 
         [] ->
             0
 
 
-tailInt : List Int -> List Int
-tailInt vals =
-    case vals of
-        n :: rest ->
-            rest
-
-        [] ->
-            []
-
-
-at : Idx env -> List Int -> Int
-at i vals =
-    case i of
-        Here ->
-            headInt vals
-
-        There rest ->
-            at rest (tailInt vals)
-
-
 -- THE GENERIC INTERPRETER (the twin's evaluator): a tag-dispatching walk over
 -- the static DSL value, at run time.  `type env a.` keeps the environment and
 -- the result rigid while each branch discharges its own equation (`Lit` gives
--- a ~ Int, `Lt` a ~ Bool, `If` keeps a), which is the rowgadt_eval discipline.
-eval : type env a. Expr env a -> List Int -> a
+-- a ~ Int, `Lt` a ~ Bool, `If` keeps a).
+eval : type env a. Expr env a -> List Binding -> a
 eval e vals =
     case e of
         Lit n ->
             n
 
-        Var i ->
-            at i vals
+        Var lbl _ ->
+            lookup (labelName lbl) vals
 
         Add x y ->
             eval x vals + eval y vals
@@ -107,6 +111,3 @@ eval e vals =
 
             else
                 eval f vals
-
-        Let bound body ->
-            eval body (eval bound vals :: vals)

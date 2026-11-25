@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**301 registered checks.** Run from the repo root, the gate prints
-`PASS=301 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**302 registered checks.** Run from the repo root, the gate prints
+`PASS=302 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -348,15 +348,16 @@ fails loudly rather than letting this listing go stale.
 | 290 | `stagehook_main` | `stagedet` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
 | 291 | `stagehook_bad` | `stagerefuse` | — | `type error at 4:1: cannot unify String with Int` | — | — | `stagehook_bad.elm` |
 | 292 | `stagehook_nomod` | `stagerefuse` | — | `declares no `module <Name>` header` | — | — | `stagehook_nomod.elm` |
-| 293 | `stagedinterp_main` | `stagedinterp` | `main` | `"3:10:3:10:104:true:512256000"` | — | — | `StagedMain.elm` |
-| 294 | `stagedinterp_main` | `stagedinterptwin` | `main` | `"3:10:3:10:104:true:512256000"` | — | — | `StagedTwin.elm` |
+| 293 | `stagedinterp_main` | `stagedinterp` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedMain.elm` |
+| 294 | `stagedinterp_main` | `stagedinterptwin` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTwin.elm` |
 | 295 | `stagedinterp_main` | `stagedinterpdet` | `main` | `StagedEmit` | — | — | `StagedMain.elm` |
-| 296 | `letstar` | `expandrow` | — | `expected/letstar.txt` | — | — | `letstar.elm` |
-| 297 | `argument` | `expandrow` | — | `expected/argument.txt` | — | — | `argument.elm` |
-| 298 | `nesting` | `expandrow` | — | `expected/nesting.txt` | — | — | `nesting.elm` |
-| 299 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
-| 300 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
-| 301 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
+| 296 | `stagedinterp_main` | `stageinterptext` | `main` | `StagedEmit` | `StagedEmit stagedinterp.module` | — | `StagedMain.elm` |
+| 297 | `letstar` | `expandrow` | — | `expected/letstar.txt` | — | — | `letstar.elm` |
+| 298 | `argument` | `expandrow` | — | `expected/argument.txt` | — | — | `argument.elm` |
+| 299 | `nesting` | `expandrow` | — | `expected/nesting.txt` | — | — | `nesting.elm` |
+| 300 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
+| 301 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
+| 302 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 301 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 302 checks.

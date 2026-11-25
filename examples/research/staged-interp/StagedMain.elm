@@ -7,7 +7,9 @@ module StagedMain exposing (main)
 --
 -- The printed line is the oracle's behavioural half: the corpus answers, then
 -- the timed workload's sum (`run` called once per k, so the residual is
--- evaluated afresh each time and nothing is folded away).
+-- evaluated afresh each time and nothing is folded away).  The open programs
+-- take their variables as ordinary parameters — their residual bodies name
+-- those variables by their ROW LABELS.
 --
 -- `benchIters` MUST equal StagedTwin's (the two binaries' lines are compared
 -- byte for byte).
@@ -31,11 +33,11 @@ main =
         ++ ":"
         ++ String.fromInt answer2
         ++ ":"
-        ++ String.fromInt answer3
+        ++ String.fromInt (answer3 4)
         ++ ":"
-        ++ String.fromInt answer4
+        ++ String.fromInt (answer4 4)
         ++ ":"
-        ++ String.fromInt answer5
+        ++ String.fromInt (answer5 4 5)
         ++ ":"
         ++ (if answer6 then
                 "true"

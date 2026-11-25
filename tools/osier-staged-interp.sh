@@ -5,9 +5,11 @@
 # and static programs as values of it, a STAGED INTERPRETER (`StagedGen.compile`)
 # that cases over the static value at COMPILE time and emits the residual text
 # through the `--stage` hook, and the GENERIC interpreter (`StagedDsl.eval`)
-# over the SAME values as the baseline.  The gate pins the behavioural half
-# (both paths answer the same pinned line, twice-identical residual text); THIS
-# script prints the numbers the paper cites:
+# over the SAME values as the baseline.  The residual's VARIABLE NAMES are the
+# ROW LABELS the static programs carry (`answer5 x y = (x + y)`), which the
+# gate's `stagedinterptext` row pins byte for byte; the gate also pins the
+# behavioural half (both paths answer the same pinned line, twice-identical
+# residual text).  THIS script prints the numbers the paper cites:
 #
 #   1. .ssa SIZE, staged vs twin, with the delta.  Read the caveat: both
 #      artifacts carry the whole Mid runtime (emitted INTO the .ssa since Z6),
