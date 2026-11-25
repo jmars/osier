@@ -278,6 +278,20 @@ machinery roots what is in a `val` binder or a `withroots` list; a `val` copied 
 `word` or a `rawcall`-allocated buffer is **not** rooted and may move. If you keep one
 across an allocating `call`, root it.
 
+**A FRAME-FREE DEFUN MAY NOT HOLD A REFERENCE ACROSS AN ALLOCATION.** A defun whose
+signature is all-word (`-> word`, `-> *T`, word parameters only) takes the frame-free
+`PAlloc` shape: its frame is a plain scratch block the collector never scans. That is
+sound only while nothing is live across a safepoint, so a local that is read AFTER an
+allocating `call` is a copy nothing updates when the collector moves the referent — a
+stale pointer, and only when a collection happens to run. The compiler now refuses it by
+name: ``frame-free (PAlloc) defun 'M.f' holds a live reference across an allocating call —
+slot 2 live at body:5``, with the hint that a frame-free defun cannot hold a reference
+across an allocation and you should move the reference into a rooted (`val`-ABI) defun or
+re-read it after the call. Reading the local BEFORE the allocation, or not allocating at
+all, still compiles — the check is the live set at the safepoint, not "this defun
+allocates". Fixture `tools/qbe/fixtures/user-mid-rootref.mid` (refusal row `pallocroot`),
+`TestMain` rows `PALLOC (a)`–`PALLOC (e)`.
+
 **2. IMMUTABILITY.** Osier values are immutable; mid-c has `wstore`, `vecstore` and struct
 stores. Mutation must be reachable **only through `word`/raw, never through `val`** —
 otherwise handing an Osier value to mid-c breaks the language's core assumption. (Reading

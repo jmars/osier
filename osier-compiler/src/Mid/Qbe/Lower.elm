@@ -3425,6 +3425,118 @@ lowerDefun runtime defun sOuter =
 -- second lowering.
 
 
+{-| THE FRAME-FREE ROOT REFUSE (mid-c correctness, unit B).
+
+A defun that takes the `PAlloc` shape — `proKind` is `PAlloc`, i.e. the lean and
+the raw-word ABIs — gets a plain `alloc8` scratch block that is NEVER linked
+into the root chain and NEVER scanned (see `Pro`'s note and the emit site's
+`PAlloc`/`PFrame` split).  That is sound exactly while no slot is live across a
+safepoint, which is what the LINEAR tier (`Liveness.frameFree`) answers and why
+a defun that cannot allocate at all becomes `PLeaf`.
+
+A defun that CAN allocate therefore keeps the frame-free shape only if its
+per-safepoint live sets are EMPTY: any slot live across an allocating call is a
+copy the collector will not update — a stale pointer after a moving collection,
+silently, and only when a collection happens to run.
+
+SO THE CHECK IS ON THE LIVE SET, never on "the defun allocates": an
+allocation-capable defun whose slots are all dead at every safepoint (`Rt.halt`,
+the `Rt.boxInt`-shaped seats) stays frame-free and its emit is unchanged.  The
+`PFrame` classes are untouched — they carry the per-safepoint maps already.
+
+The oracle is `Liveness.analyze` — the SAME module and the SAME options record
+the frame decision above reads, so the two tiers cannot drift.  The predicate is
+`allAcrossEmpty` (a slot live ACROSS the call, i.e. live-in ∩ live-out), NOT
+`allSitesEmpty` (live-in): live-in includes the call's OWN argument slots, which
+the lean ABIs stage in the frame and pass by address, so keying on it refuses
+`Rt.die` on `mknum(msg)`/`mknum(0)` — slots the call consumes — and moves the
+whole corpus.  MEASURED, both ways, on the corpus (see `Site`'s note).
+`allAcrossEmpty` is False for a `NotComputed` analysis BY CONSTRUCTION (a
+fixpoint that did not converge must not read as "nothing survives the call"), so
+a failed analysis refuses too.
+
+`retBytes` is the RESULT AREA's width, and it is 0 when the result does not live
+in slot 0: a rawAbi word (or `d`) result is returned in a register / the
+float-ret slot, so `@ret` never reads slot 0 and folding slot 0 into the edge
+into `@ret` would make it live everywhere the body never defines it — i.e.
+every safepoint in every such defun, which is a refuse of the whole class
+instead of the hazard.
+
+THE RUNTIME'S OWN PALLOC DEFUNS ARE OUT OF REACH, AND THAT IS A MEASUREMENT,
+NOT A PREFERENCE.  MEASURED on this tree, on the corpus, both ways: keyed on the
+live set the compiler's OWN runtime refuses — `Rt.main` carries the boxed
+`argvInstall` arguments in frame slots 55/56 across the `Rt.boxInt` that stages
+the next one, and `Rt.address->` does the same — so every corpus group moves,
+because every entry reaches `Rt.main`.  Those sites are REAL stale-read
+candidates and not false positives (a code-13 cell in an unscanned slot is not
+updated by a scavenge; it is the same class as `$q_Rt_x2ehalt`'s `%s5`), and
+fixing them is the runtime lane's: rooting the lean/raw seat is the
+`PAlloc -> PFrame` ABI change this unit's plan explicitly ruled out, and
+`runtime.mid` is not edited here.  So the refuse covers the `.mid` SURFACE lane
+— the cold author's module — and the reserved `Rt.*` namespace keeps today's
+behaviour.  The measured sites are recorded in
+`handoff-midc-correctness-b-result` (`stage=implement: FINDING`).
+-}
+pallocSlotRefusal :
+    { key : String, proKind : Pro, leaf : Bool, retInSlot0 : Bool }
+    -> S
+    -> Result String ()
+pallocSlotRefusal opts s =
+    if opts.leaf || opts.proKind /= PAlloc || isRtKey opts.key then
+        Ok ()
+
+    else
+        let
+            analysis =
+                Liveness.analyze
+                    { retBytes =
+                        if opts.retInSlot0 then
+                            s.layout.valSizeBytes
+
+                        else
+                            0
+                    , nslots = s.slot
+                    , noCollect = s.noCollect
+                    , layout = s.layout
+                    }
+                    (List.reverse s.blocks)
+        in
+        if Liveness.allAcrossEmpty analysis then
+            Ok ()
+
+        else
+            Err (pallocSlotMessage opts.key analysis)
+
+
+pallocSlotMessage : String -> Liveness.Analysis -> String
+pallocSlotMessage key analysis =
+    let
+        liveText =
+            case analysis.sites of
+                Liveness.Computed sites ->
+                    String.join ", "
+                        (List.map
+                            (\site ->
+                                "slot "
+                                    ++ String.join "/" (List.map String.fromInt (Set.toList site.across))
+                                    ++ " live at "
+                                    ++ site.block
+                                    ++ ":"
+                                    ++ String.fromInt site.pc
+                            )
+                            (List.filter (\site -> not (Set.isEmpty site.across)) sites)
+                        )
+
+                Liveness.NotComputed why ->
+                    "the live set could not be computed (" ++ why ++ ")"
+    in
+    "qbe: frame-free (PAlloc) defun '"
+        ++ key
+        ++ "' holds a live reference across an allocating call — "
+        ++ liveText
+        ++ ".  Hint: a frame-free defun cannot hold a reference across an allocation: move the reference into a rooted (`val`-ABI) defun, or re-read it after the call"
+
+
 lowerFunBody : Bool -> String -> String -> Lambda -> List Int -> RtAbi -> S -> Result String ( PendingFunc, S )
 lowerFunBody entry key qname lambda captures rt sOuter =
     let
@@ -3805,6 +3917,21 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                 _ ->
                     PFrame
 
+        -- THE RESULT AREA'S SLOT-0 USE (the frame-free refuse reads it): is
+        -- the @ret block's `slot 0` the RESULT?  It is for every value-returning
+        -- body (`closeRetValue` loads slot 0) and for an aggregate rawAbi one;
+        -- it is NOT for a rawAbi WORD or `d` result, which comes back in a
+        -- register / the float-ret slot.  `pallocSlotRefusal`'s note says why
+        -- the difference matters: folding an unused slot 0 into the edge into
+        -- `@ret` would make it live at every safepoint instead of none.
+        retInSlot0 =
+            case rt of
+                RtRawWord ->
+                    rawAbiRetIsAgg key
+
+                _ ->
+                    True
+
         rtChecks =
             case rt of
                 RtRawWord ->
@@ -3891,6 +4018,20 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                     in
                                     ( s1, Il.Tmp (slotTmp 0), leaf )
                                 )
+            )
+        |> Result.andThen
+            (\( s1, rawWordResult, leaf ) ->
+                -- THE FRAME-FREE ROOT REFUSE (unit B): a defun that keeps the
+                -- `PAlloc` shape while it CAN allocate must have an EMPTY live
+                -- set at every safepoint — see `pallocSlotRefusal`.
+                pallocSlotRefusal
+                    { key = key
+                    , proKind = proKind
+                    , leaf = leaf
+                    , retInSlot0 = retInSlot0
+                    }
+                    s1
+                    |> Result.map (\_ -> ( s1, rawWordResult, leaf ))
             )
         |> Result.map
             (\( s1, rawWordResult, leaf ) ->

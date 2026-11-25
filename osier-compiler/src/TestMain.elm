@@ -13806,6 +13806,7 @@ checks rt rawMidText =
         ++ u6ParseRows
         ++ gapEJoinRows
         ++ gapELitRows
+        ++ midcPallocRootRows rt
         ++ gapEMonoRows
         ++ midcConvergeRows rt
         ++ midcFloatRetRows rt
@@ -20680,6 +20681,113 @@ chkErrLine frag src =
 
         Ok () ->
             False
+
+
+{-| UNIT B (mid-c correctness) — THE FRAME-FREE ROOT REFUSE.  One row per claim:
+the refuse fires and NAMES the defun, the live slot and the call site; it is the
+LIVE SET that decides (both controls compile); a `NotComputed` analysis refuses;
+and the `PFrame` classes are untouched.
+
+The reproducer's shape is `tools/qbe/fixtures/user-mid-rootref.mid`: a raw-ABI
+(`word` parameters only, so `proKind` = `PAlloc`) defun that loads a `val` out of
+the caller's raw array, ALLOCATES, and reads the local afterwards.  It is a real
+hazard, not a shape: measured on the pre-fix bundle the fixture's binary prints
+`0` where the hand-computed answer is `1`, because the rooted referent was
+promoted (`midgc: scavenge s=1 copied=64 bodies=1`) and the frame-free copy was
+not updated.
+-}
+midcPallocRootRows : Rt.Runtime -> List String
+midcPallocRootRows rt =
+    [ -- ---- (a) THE REFUSE ----
+      check "PALLOC (a) a frame-free (PAlloc) defun that holds a `val` slot ACROSS an allocating call is a LOUD refuse that names the defun key, the live slot and the call site's label — and the hint names both ways out (root it in a `val`-ABI defun, or re-read after the call).  Keyed on the LIVE SET at the safepoint, never on `the defun allocates`"
+        (case emitUserSsa rt pallocRootMid of
+            Err msg ->
+                String.contains "'Upr.hold'" msg
+                    && String.contains "frame-free (PAlloc) defun" msg
+                    && String.contains "slot 2" msg
+                    && String.contains "live at body:" msg
+                    && String.contains "move the reference into a rooted (`val`-ABI) defun" msg
+
+            Ok _ ->
+                False
+        )
+
+    , -- ---- (b) CONTROL: the read is BEFORE the allocation ----
+      check "PALLOC (b) CONTROL — the SAME defun with the local read BEFORE the allocating call still COMPILES: nothing is live across the safepoint, so there is nothing to refuse.  This is what makes the rule a live-set rule and not `a frame-free defun that allocates`"
+        (case emitUserSsa rt pallocBeforeMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "function l $q_Uprb_x2ehold" ssa
+        )
+
+    , -- ---- (c) CONTROL: no allocation at all ----
+      check "PALLOC (c) CONTROL — a frame-free defun with NO allocating call still compiles (the analysis answers `Computed []`: no safepoint, so no slot can be live across one).  A refuse keyed on the frame CLASS instead of the live set would redden this row"
+        (case emitUserSsa rt pallocNoAllocMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "function l $q_Uprn_x2ehold" ssa
+        )
+
+    , -- ---- (d) NotComputed REFUSES ----
+      check "PALLOC (d) a NOT-COMPUTED analysis refuses: `Liveness.allAcrossEmpty` is False for `NotComputed` BY CONSTRUCTION (a fixpoint that did not converge has no list to misread as `nothing survives the call`), so a failed analysis cannot read as a clean one — the same sum-type guarantee `allSitesEmpty` carries"
+        (let
+            notComputed =
+                { sites = Liveness.NotComputed "liveness did not converge"
+                , escapes = [ "liveness did not converge" ]
+                }
+         in
+         not (Liveness.allAcrossEmpty notComputed)
+            && not (Liveness.allSitesEmpty notComputed)
+            && Liveness.allAcrossEmpty { sites = Liveness.Computed [], escapes = [] }
+        )
+
+    , -- ---- (e) PFrame UNTOUCHED ----
+      check "PALLOC (e) the `PFrame` classes are UNTOUCHED: the same body behind ONE `val` parameter is the value ABI (`RtGeneric` -> `PFrame`), so it still compiles and still emits its ROOTED frame (the pooled `Rt.frame-enter` on the val arm, the `rt_glob` chain link on the word arm) — the refuse is scoped to `proKind == PAlloc`, which is the frame-free shape and nothing else"
+        (case emitUserSsa rt pallocFrameMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "$q_Uprf_x2ehold" ssa
+                    && (String.contains "frame_x2denter" ssa || String.contains "rt_glob" ssa)
+        )
+    ]
+
+
+{-| The reproducer, inline (`emitUserSsa` lowers the FIRST defun, so `hold` is
+first; `churn` only has to resolve).  The `val` is loaded out of the caller's
+raw array, the call allocates, and the local is read AFTER it.
+-}
+pallocRootMid : String
+pallocRootMid =
+    "module Upr\ndefun Upr.hold(p : word) -> word {\n  *val q = [*val](p);\n  val v = q[0];\n  val junk = call Upr.churn(mknum(200));\n  return payload(v, 0);\n}\ndefun Upr.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Upr.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| CONTROL (b): the read happens BEFORE the allocating call, so the slot is
+dead at the safepoint.
+-}
+pallocBeforeMid : String
+pallocBeforeMid =
+    "module Uprb\ndefun Uprb.hold(p : word) -> word {\n  *val q = [*val](p);\n  val v = q[0];\n  word r = payload(v, 0);\n  val junk = call Uprb.churn(mknum(200));\n  return r;\n}\ndefun Uprb.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uprb.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| CONTROL (c): the same local, no allocating call anywhere.
+-}
+pallocNoAllocMid : String
+pallocNoAllocMid =
+    "module Uprn\ndefun Uprn.hold(p : word) -> word {\n  *val q = [*val](p);\n  val v = q[0];\n  return payload(v, 0);\n}"
+
+
+{-| CONTROL (e): the same body behind ONE `val` parameter — the value ABI, so a
+rooted `PFrame`, so the refuse does not apply.
+-}
+pallocFrameMid : String
+pallocFrameMid =
+    "module Uprf\ndefun Uprf.hold(p : val) -> val {\n  val v = p;\n  val junk = call Uprf.churn(mknum(200));\n  return mknum(payload(v, 0));\n}\ndefun Uprf.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uprf.churn(mknum(payload(n, 0) - 1));\n  }\n}"
 
 
 {-| THIS UNIT — a `-> float` DEFUN RESULT on the word ABI.  One row per claim:
