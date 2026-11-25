@@ -77,6 +77,14 @@ The second thing: **the negative-result theorem (§6 of the calculus doc) and th
 (§7) are pencil-only statements**; the update/insertion half is now mechanized
 (`lean/Update.lean`), the λρG⁻ unsoundness theorem is not. Do not conflate their statuses.
 
+**2026-11-25 (G15, post-L1b): the staging arc is no longer a placeholder.** The dated ADDENDUM at the
+end of this file is revised to the contribution's final form; **§5b** carries its claim → evidence
+rows (every number verbatim, with the session it was measured in); **§6** carries its honest limits;
+**Appendix A's third block** carries its do-not-claims. The pre-L1 sentences that said the flagship
+"MUST land and be measured before the claim is drafted" are corrected in place: it has, twice (the de
+Bruijn witness, then the label witness). Drafting order is unchanged (G10), and the staging block
+enters §3 as item 6 and §7 through the survey's staging block.
+
 ---
 
 ## 1. Venue and shape
@@ -198,9 +206,15 @@ story early.
 (osier-related-work.md:310-312); the restriction is Garrigue & Rémy 2012
 (osier-related-work.md:64-65) — both verbatim-verified in the survey.
 
+**G10's abstract pass has one outstanding job**: the abstract above predates contribution 6 and says
+nothing about staging. It must gain one sentence (~20 words: the pair MetaOCaml prohibits made sound
+by the store boundary, plus the ~40× specialization — the spread per the ADDENDUM's §A2) and be
+re-checked against §5b's S1/S3/S8 rows. Do not let the staging contribution enter §3 and not the
+abstract; the abstract is the one place a referee reads first.
+
 ---
 
-## 3. Contributions (5; one sentence each; evidence pointer attached)
+## 3. Contributions (6; one sentence each except item 6, the staging paragraph; evidence pointer attached)
 
 1. **The discipline for an unoccupied cell.** λρG is the first designed account of what happens
    when a *row variable* sits under a *branch-local GADT equation*: a scoped equation store that
@@ -260,10 +274,49 @@ story early.
    re-measured — **G5 DONE**: `tools/osier-recount-runTask.sh` re-counts by bisection under the
    `type x a.` binder.
 
+6. **Staging × GADT refinement, made sound where the literature prohibits it — and made to pay.**
+   The pair MetaOCaml *prohibits* inside code templates ("rejects GADTs within code templates",
+   Kiselyov, SCP 250 (2026) 103397, fn. 26) is made sound by the discipline of contributions 1–2: a
+   code template is a *store boundary* of R-CASE's kind, checked at the ambient store, so a quoted
+   payload can never carry a branch-local equation out of its branch; the residual-typing theorem
+   names `Relocates` and *proves it necessary*; the code datatype `CodeExpr : Ty -> Type` has a
+   **total** residual, and emission determinism follows as a corollary on `[propext, Quot.sound]`
+   only — residualization is name-free, so the MetaOCaml gensym problem has **no analogue in this
+   calculus** (which is not to say it is solved for MetaOCaml, and textual determinism is an
+   obligation this work *adds*: no primary states it). We do not claim the composition is new: the
+   published staging literature we surveyed has no row-polymorphism account and no sound
+   GADT-in-template account, so the claim is "**no work above**", never "first ever"; and where that
+   literature does type label variables (Gaster & Jones 1996 §6.2 first, with a `lab` kind and a
+   `Label l` constant; Leijen 2004 §3.2 for what a label variable in a row costs), Osier's
+   contribution is narrower than "label polymorphism": the witness is a GADT the checker *unifies*,
+   so no solver is needed — `Label "x"`'s index **is** the literal, tied by construction. On that
+   surface we run the flagship: a GADT DSL (lit, var, add, lt, if) with static programs as values and
+   a staged interpreter whose residual is emitted at compile time through the driver hook and
+   re-parsed and re-typechecked before it is compiled; staged and generic executions of the same
+   values answer byte-identical output over a corpus covering every constructor and both type
+   indices, two runs emit byte-identical text, and the staged artifact carries **zero** DSL symbols
+   (functions 298 vs the twin's 317) while running **~40× faster** — 41.0×, 39.6× and 40.8× across
+   three sessions on one host, reported as a spread, never as a single number. Finally,
+   **label-typed staged variables**: the DSL's variable witness is the row witness `Has l t rho`,
+   `Var` carries a `Label l` term, and the generator emits each residual name from that label, so
+   the gate pins `answer5 x y = (x + y)` byte-for-byte — a name that is a function of the *program*,
+   not of the generator's position, and two variables can never collide because their labels differ.
+   We do not claim the runtime indexes records by label: `getField` behind a generic environment is
+   refused today (§6, D4), so the generic twin looks names up in an association list — the
+   environment's *typing* is row-indexed, its *runtime* form is name-keyed, and a label variable can
+   be unified but not projected through.
+   *Evidence*: §5b's rows S1–S14 (each number verbatim, each with the session it was measured in);
+   `lean/Staging.lean`, `lean/Residual.lean`, `lean/CodeExpr.lean`, `lean/Emit.lean`; gate rows
+   `stagegen`/`stageemit`/`stagewords`/`stagehook_main`/`stagedinterp_main`/`labelname`/`labelget`;
+   `tools/osier-staged-interp.sh`; `examples/research/staged-interp/`; the survey's staging block
+   (osier-related-work.md) and `label-variables.md`.
+
 None of these rests on an item of the do-not-publish list (row-gadt.md §9, :495-565 +
-osier-related-work.md §6, :718-758; merged in Appendix A below). Contribution 3 states the
-*measured inversion*, explicitly reversing the banned guess ("witnesses lack principal types").
-Contribution 2's insertion clause is worded as a trade, per the ban.
+osier-related-work.md §6, :718-758; merged in Appendix A below, whose third block is contribution 6's
+staging bans). Contribution 3 states the *measured inversion*, explicitly reversing the banned guess
+("witnesses lack principal types"). Contribution 2's insertion clause is worded as a trade, per the
+ban. Contribution 6 is scoped by its own bans: "no work above" (never "first ever"), G&J's priority on
+label variables, and "unified, not projected through".
 
 ---
 
@@ -576,6 +629,39 @@ is volatile (`/tmp`) or reported-not-re-measured — each Thin row names its gap
 a row is Thin, either close its gap item first or cut the claim to what the durable evidence
 carries.
 
+### 5b. The staging arc's rows (G15, revised 2026-11-25 post-L1b)
+
+Legend: **GATE** = a registered row of `tests/elm-fixtures/run-elm-gate.sh` (the row's own PASS text
+is quoted); **SCRIPT** = a re-runnable `tools/` command (not a gate assertion); **LEAN** = a theorem
+in `lean/`; **NODE** = a memory node (the session record). Every number below is quoted from the row,
+the script's output, or the node — none is recomputed here, and none is rounded.
+
+| # | Claim (as the paper will word it) | Evidence | Verbatim | Session |
+|---|---|---|---|---|
+| S1 | The MetaOCaml prohibition is a mechanized **unconditional** counterexample in λρG: a quote whose payload consumes the branch equation is *derived* in naive mode, and its payload is untypeable at the ambient store — so a result-scoped escape check provably cannot catch it (`Code Int` hides no occurrences) | LEAN `staging_escape_counterexample` (Staging.lean:350) with `naive_types_the_escape` (:314), `payload_untypeable_ambient` (:325); no unification premises | "`staging_escape_counterexample` — the MetaOCaml failure mode, mechanized" (Staging.lean:343) | w34 (Lean branch 7c34334) |
+| S2 | The discipline: a code template is a **store boundary** of R-CASE's kind, checked at the ambient store; `.clean` derives no escape and splices under a refinement | LEAN `no_ill_scoped_code` (Staging.lean:480), `clean_mode_has_no_escapes` (:503), `clean_code_splices_under_refinement` (:519), `clean_rejects_escape` (:361) | "`no_ill_scoped_code` — THE INTERACTION LEMMA" (Staging.lean:468) | w34 |
+| S3 | Residual soundness, with the store premise `Relocates` **named and proved necessary**; `complete_staging_sound` unconditional; the naive negative one mode over on the same term | LEAN `residual_sound` (Residual.lean:211), `relocation_fails_for_the_branch_store` (:323), `complete_staging_sound` (:236), `naive_residual_unsound` (:302); `Relocates` defined Residual.lean:104 | "**THE STORE PREMISE IS NECESSARY**, not a proof convenience: the branch store does not relocate to the empty one" (Residual.lean:320-322) | w35 (branch eb3ea5e) |
+| S4 | The code datatype: `CodeExpr : Ty -> Type` as inert typed trees, a **total** residual (`ResidualT.exists` + `Reifies.det` — theorems, not defs: Lean forbids large elimination from the Prop-valued `SType`), holes ambient-licensed, and the data-case negative | LEAN `Reifies.det` (CodeExpr.lean:254), `ResidualT.exists` (:266), `residualT_sound` (:369), `holes_ambient_licensed` (:500), `naive_tree_untypeable_where_emitted` (:590) | "a code literal can never carry an equation from a store that does not exist where it is emitted" (the negative's reading, ledger #159) | w37 (branch 890f5b1) |
+| S5 | Emission determinism is a **corollary**: residualization is name-free, so the gensym problem has no calculus analogue; the text is mode-blind | LEAN `residual_text_deterministic` (Emit.lean:461), `mode_blind_text` (:490), `naive_escape_has_one_text` (:512), `demo_quote_text_is_unique` (:520) | "no name supply, no freshener, no freshness condition" (Emit.lean:455-456); "**ONE TERM HAS EXACTLY ONE TEXT**" (:465); axiom set `[propext, Quot.sound]` **only** — quoted from w38's `#print axioms`; **this unit did not re-run Lean** | w38 (branch e93052e) |
+| S6 | The surface is real: `.< e >.` quote and `.~e.` splice, a parser-direct desugar onto a `Staging` core-lib (`Code = String` in v1), zero new AST constructors, `Type/Infer` untouched; loud refusals for a splice outside a quote, an unterminated quote, and text that does not typecheck | GATE `stagegen`/`stageemit`/`stagewords`/`stagenoq`/`stageopen`/`stagensp` (8 rows); corpus byte-identity | `PASS=229 FAIL=0`; `PASS stagewords (native StageWords.main ) -> "dot.sep 2 and bob"`; `PASS stagenoq: err parse error at row 8 column 10: a splice \`.~e.\` is only valid inside a quote \`.< ... >.\``; corpus `BYTE-IDENTICAL (159 artifacts = 159 baseline entries)` | w64 (landed 87a6bb0) |
+| S7 | The compile-time hook: `--stage <Gen>.<entry> <gen-src…> -- <src…> <out.ssa>` runs stage 1 on the interpreter lane, writes its text as a module, and compiles it **with** the hand-written sources in one invocation — re-parse + re-typecheck is v1's whole soundness discipline; two refusals (generated text that does not typecheck fails in the checker's own words; text with no module header fails by name) | GATE rows `stagehook_main` (four: e2e, native twin, generated-text equality, determinism — dispatched by the helpers `stagehook`/`stagehooktwin`/`stagetext`/`stagedet`) and the two refusals `stagehook_bad`, `stagehook_nomod` | `PASS=241 FAIL=0`; `PASS stagehook_main (--stage StageHookGen.emit -> StageHookMain.main) -> "20:30:0"`; `PASS stagehook_bad: err type error at 4:1: cannot unify String with Int`; `PASS stagehook_nomod: err --stage: the text StageHookNomod.emit emitted declares no \`module <Name>\` header` | w78 (landed 69afb49) |
+| S8 | **The specialization pays at run time**: the staged residual and the generic interpreter twin do the same work and print the same bytes; staged is ~40× faster | SCRIPT `tools/osier-staged-interp.sh` (exit 0; `OSIER_STAGED_RUNS` sets N); NODE handoff-l1-result, handoff-l1b-result | de Bruijn: `staged median 8.75 ms (range 8454..9486 us) vs twin median 358.59 ms (range 355349..363881 us) over 7 runs a side` → `41.0x`, non-overlapping. Label witness: `median : staged 6.43 ms (6148..7189)  twin 254.87 ms (250413..258911)` / `ratio  : twin/staged = 39.6x` (N=9); landing re-run `6.36 ms vs 259.07 ms = 40.8×` (N=7) | w79 / w122 / main@0b00f20 — **three sessions, one host** |
+| S9 | Behavioural equality + determinism: staged and generic answer the **same pinned line** over a corpus covering every constructor and both type indices, and two `--stage` runs write byte-identical residual text | GATE rows `stagedinterp_main` (dispatched by `stagedinterp`, `stagedinterptwin`, `stagedinterpdet`) | `PASS stagedinterp_main (--stage StagedGen.emit -> StagedMain.main) -> "3:10:7:104:9:true:512256000"`; the twin row the same line; `PASS stagedinterp_main: two --stage runs wrote byte-identical StagedEmit.elm`; `PASS=302 FAIL=0` | w122 (gate on the branch tree; cited at landing — main's delta under the branch was inert, `git diff 2764e11..963c15b -- osier-compiler tests` = NO CHANGES) |
+| S10 | **Label-typed staged variables**: the DSL's witness is the row witness `Has l t rho`, `Var` carries a `Label l` term, and the generator emits each residual name from that label — the residual's variable names ARE the row labels, pinned byte-for-byte | GATE row `stagedinterp_main` via the `stagedinterptext` helper (a row kind created for this) against `tests/elm-fixtures/expected/stagedinterp.module.txt` (2,466 B) | `PASS stagedinterp_main: the hook's StagedEmit.elm is byte-identical to expected/stagedinterp.module.txt (the residual's variable names are the row labels)`; the pinned line `answer5 x y = (x + y)` | w122 |
+| S11 | The interpreter machinery is **gone** from the staged artifact (it ran at compile time), and the .ssa delta is small and runtime-dominated — unrolling is *not* a code-size optimisation | SCRIPT `tools/osier-staged-interp.sh` §1–2 | `staged .ssa 1953734 bytes` / `twin .ssa 2044872 bytes` / `delta (staged-twin) -91138 bytes (-4.46%)` / `generated module 2466 bytes`; `staged : StagedDsl=0 StagedPrograms=0 StagedDsl.eval=0 functions=298` vs `twin : StagedDsl=74 StagedPrograms=35 StagedDsl.eval=15 functions=317` | w122 (the de Bruijn version's same census: `0` vs `98/35/16`, .ssa `2,159,669` vs `2,220,692` B, −2.75% — w79) |
+| S12 | Label variables and label terms are implemented and **sound by two independent reviews**: `Kind = KType \| KRow \| KLabel`, `Label = LLit \| LVar`, `Label : KLabel -> KType`, `Label "x"`'s index tied by construction (no solver), `labelName`/`getField` with no new runtime, and the monotone surface rule | GATE `labelget`/`labelname`/`rowgadt_fsm`/`rowgadt_lvar`/`labelrefuse`/`labeluser_type`/`labeluser_ctor`; reviews w94 (A7a) and w98 (A7b), both NO BLOCKER; ledger #318/#320/#343 | `PASS labelget (native LabelGet.main ) -> "7:hi"`; `PASS labelname (--stage LabelGen.emit -> LabelName.main) -> "x"`; `PASS rowgadt_fsm (native RowgadtFsm.main ) -> "open:42"`; `PASS rowgadt_lvar (native RowgadtLvar.main ) -> "(1 + x)"`; `PASS=289 FAIL=0`, corpus `BYTE-IDENTICAL (166 artifacts = 166 baseline entries)`, `All 1224 assertions passed` | w89/w93 (commits 0fc095a/9df04c2), w99+w109 (landed 16a41db) |
+| S13 | The self-host **fixed point** holds: the compiler built from its own emit re-emits it byte-for-byte | SCRIPT `tools/qbe-bootstrap.sh --verify` (a checkpoint instrument, ~58 min; reads no seed) | `emit: OK 63884936 B` / `abi: sane — marker bb739cd1…; the local seed marker agrees` / `fixpoint: EXACT 63884936 B — the compiler built from emit₁ re-emits emit₁ byte-for-byte`; timings emit₁ 207.4 s, qbe+cc 33.5 s (elmc 17,402,776 B), emit₂ 3,245.2 s at `QBE_HEAP_MB=32768` | w112, measured on main @ 816078f — **NOT re-run since A7c/L1b moved the selfhost sources** (§6) |
+| S14 | Non-regression: the pre-existing corpus compiles byte-identically at every step, and the gate count only grows | SCRIPT `tools/osier-corpus-ssa.sh`; GATE counts; `node test-run.js` | `corpus .ssa: BYTE-IDENTICAL (166 artifacts = 166 baseline entries)`; gate `PASS=302 FAIL=0`; `All 1225 assertions passed.` | each unit's own session (the count chain: 229 → 241 → 244 → 248 → 289 → 302) |
+
+**Session key**: w34/w35/w37/w38 = the four stacked Lean staging branches; w64 = H1a; w78 = H4;
+w79 = L1; w122 = L1b's worker (`cnc/wt/w122-l1b`, commit 821fb33); main@0b00f20 = L1b's landing pass;
+w89 = A7a, w93 = A7b, w99 + w109 = A7c and its reconciliation; w112 = the seed unit.
+
+**How to read S8** (the honesty rule, expanded in the ADDENDUM's §A2): the three ratios are one
+property measured in three sessions on one host, and the paper prints all three — the spread is the
+result. The *direction* of the de Bruijn→label change (41.0 → 39.6) is honest; its cause is
+INTERPRETATION (the twin's environment lookup became a name walk), not an isolated measurement.
+
 ---
 
 ## 6. Honest limitations (drafted as bullets — this is the paper's §8)
@@ -626,6 +712,77 @@ submission.
 - **Evaluation is self-corpus + designed fixtures** — no comparative user study, no external
   codebase; the adversarial hunt was one pass (two counterexamples; absence of more is evidence,
   not proof). *(paper-gap: say so; future work: the FSM example is the first external datum — G4)*
+
+**The staging arc's limits** (contribution 6; the same list §5b's rows are scoped by — this is what
+§8 must state about the staging half):
+
+- **The flagship's three walls are COMPILER walls, measured on the pristine compiler before
+  the demo was rewritten and unchanged since** — each is recorded as a D-item, none is patched:
+  - **D2 — `There` cannot be CONSTRUCTED against a concrete row.** `Var (Label "y") (There
+    (Label "x") Here)` over `{ x : Int, y : Int }` errs `err type error at 16:22: cannot unify a
+    with {a:b| c}` (the second wall already on record: `label-variables.md` §1 pa4/§11.4). The
+    constructor's *definition* is fine — `There (Label "k") h` over a parameter witness typechecks —
+    so it is construction, not the label term. **The demo therefore builds both witnesses with
+    `Here`**: a record row is unordered, so `Here`'s `{ l : t | rho }` splits at whichever field the
+    label names. `There` stays declared; no program constructs one.
+  - **D3 — a `Let` over an extended row is a KIND MISMATCH.** `Let : Label k -> Expr env Int ->
+    Expr ({ k : Int | env }) a -> Expr env a` DECLARES clean; constructing one errs `err type error
+    at 21:5: cannot unify a with a (kind mismatch: a row variable vs a value type variable)`, and
+    the prefix spelling `{ env | k : Int }` fails the same way. So the DSL has **no `Let`**, and the
+    de Bruijn version's shadowing program became a **two-distinct-name** program (`p5`) — which is
+    also the program the row story is about. *(paper-gap: state; it removes the shadowing case from
+    the corpus, which is a completeness loss, not a soundness one)*
+  - **D4 — `getField` cannot sit behind a generic environment.** `eval … getField lbl env` is
+    refused both generically (`type env a. … -> env -> a`) and over a rigid row (`type l t rho a. …
+    -> { l : t | rho } -> a`): `type variable a is rigid (from the signature) and cannot be unified
+    with {l:a| b}`. The twin therefore reads a variable by its **name** (`labelName lbl` + an
+    association list) — the same name the residual carries, and `labelName` works at RUN time, not
+    only on the staged lane (MEASURED). *(paper-gap: this is the one that must be stated WHERE THE
+    CLAIM IS MADE — the environment's typing is row-indexed, its runtime form is name-keyed)*
+- **`Label Int` is accepted as a phantom signature**, and a user type `Label` reached only through
+  `import X exposing (..)` does not shadow the builtin (the M3 wildcard-import limitation). Both are
+  documented residual limits (`label-variables.md` §12), both soundness-neutral. *(paper-gap: one
+  sentence)*
+- **The selfhost lane can compute floats but not print them** — printing a float SIGSEGVs, because
+  the recursion is in the printer (`String.fromFloat` → `Rt.floatText` → `Rt.fShortest` → the arm),
+  so stage-1 generators run on the **node** lane and the native driver twin (H4b) is not built. The
+  flagship is unaffected (its generator is String-valued), but the paper must not imply the staged
+  path is self-hosted. *(paper-gap: state as the interpreter's remaining limit)*
+- **The interpreter lane's remaining B-items are future work**, and each is named so a referee can
+  check the list: B4/B5 (unit patterns — every `Platform`-shaped program dies at `config.init ()`),
+  B9 (two fixture divergences: `arraybasic` 20919 vs 20799; `dictstress` 1533355 vs 1533354), B10
+  (the interpreter's i64 division is 32-bit, so `String.fromInt` corrupts beyond ~10 digits), and
+  `compare` on mixed Int/Float tags. **B6 (the tuple Int shift) and B8 (cons-chain equality) are
+  FIXED** and gated. The flagship avoids all of the open ones by carrying records and Ints.
+  *(paper-gap: one list; the soundness claim does not rest on the lane's fidelity beyond the corpus
+  the gate pins)*
+- **The timing spread is single-host and single-shape** — 41.0× (de Bruijn, N=7), 39.6× (label
+  witness, N=9) and 40.8× (label witness, N=7, on merged main). Print all three as a spread; the
+  *direction* of the de Bruijn→label change is honest, its cause is INTERPRETATION (the twin's
+  lookup became a name walk) and was not isolated. One workload (a balanced 511-node tree, 2000
+  calls, `benchSum` 512,256,000 unchanged across both versions, so it is like-for-like). The .ssa
+  half is runtime-dominated (~2.1 MB of each artifact is the Mid runtime), so **unrolling is not a
+  code-size optimisation** — a specialized residual is O(program size) while an interpreter is O(DSL
+  size). *(paper-gap: state; `tools/osier-staged-interp.sh` is the re-runnable instrument)*
+- **The fixed point is measured on an older tree.** `--verify`'s green 63,884,936 B byte-identical
+  result is from main @ 816078f; A7c and L1b moved the selfhost sources afterwards and the check has
+  **not** been re-run (a ~58 min checkpoint instrument, ledger #352 — the next checkpoint is queued).
+  The artifact note must cite the commit it was measured on. *(paper-gap: re-run before the paper
+  freeze; this is the one limit that is a to-do, not a statement)*
+- **The `--stage` hook's unpinned branches** (stated so a referee's spot-check does not over-read
+  S7): `.mid` sources in either stage are unexercised; the stage-1 onError refusal and the
+  generator-exit-non-zero branch are implemented and were measured in development but no gate row
+  pins them; `OSIER_STAGE_DIR`'s default (`<out.ssa>.stage`) is unexercised; determinism is pinned
+  within one host/session (two runs, `cmp`), not across machines. *(paper-gap: state in the artifact
+  note, not in the paper's prose)*
+- **The staging surface is v1**: `Code = String` is a deliberate alias (H2's `Code τ` as a checker
+  type is not built); the discipline at the stage boundary is re-parse + re-typecheck of the text,
+  not the calculus's ambient-store rule; H3's AST-building translation is not built. That is why the
+  paper claims the *calculus* soundness (S1–S5) and the *implementation's* re-check separately, and
+  never conflates them. *(paper-gap: state as the gap between §4's calculus and §6's surface)*
+- **The surface's v1 syntax limits** (H1a, unchanged): quotes do not nest; `>.` and `.~` cannot
+  appear literally in template text; a splice's closing `.` must not be followed by a lower-case
+  letter; one generated module per invocation. *(paper-gap: one sentence; all completeness)*
 
 ---
 
@@ -678,6 +835,12 @@ OPTIONAL (cut in the order listed if over budget):
 - **The compiler's own effect interpreter carries per-ctor result types in source**
   (`Runtime.elm:24-44` ✎), and `runTask`'s trusted comment states the precise remaining reason
   (`Builtins.elm:365-391` ✎).
+- **The staging flagship, re-runnable** (G15; §5b S1–S14): a GADT DSL specialized at compile time
+  through the driver hook — staged and generic executions answer the same pinned line, two runs emit
+  byte-identical residual text, the residual's variable names are the row labels (`answer5 x y = (x
+  + y)`, a gate row), the staged artifact carries zero DSL symbols, and the run-time ratio is ~40×
+  (three sessions, one host). Instruments: `tools/osier-staged-interp.sh` (sizes, census, timing),
+  the gate rows named in §5b, and the Lean staging stack (`lake build` in `lean/`).
 
 ### MISSING (and what it costs the paper if not closed)
 
@@ -835,6 +998,29 @@ From osier-related-work.md §6 (:627-667):
 - Using Rémy's Π\* presence variables to claim he "almost had" refinement (they are quantified,
   not assumed — abstraction is the opposite direction).
 
+From the staging arc (G15; the reasons are in the ADDENDUM's §A3, the rows in §5b):
+
+- "**Label variables are new / no one has label polymorphism**" — Gaster & Jones 1996 §6.2 has a
+  `lab` kind, a `Label l` constant and the priority claim.
+- "**A label kind plus plain unification is enough**" for a label variable in a row — no unique
+  unifier (Leijen 2004 §3.2); Osier's head commit is sound, not complete, and order-dependent.
+- "**GHC/PureScript show it is cheap**" — both resolve with a solver (`HasField` "given special
+  treatment by the constraint solver"; PureScript's `Cons` "automatically solved").
+- "**`Here : Has l t { l : t | rho }` is Osier's invention**" — G&J's selection type with the `#`
+  premise dropped.
+- "**A label variable can be projected through**" — unified, not projected through, without the
+  label as a term.
+- "**First ever**" of the staging composition — write "no work above": the survey's staging block
+  (11 primaries) has zero row-polymorphism mentions and its one GADT encounter is the prohibition.
+- "**The gensym problem is solved**" — it has no analogue in this calculus; MetaOCaml is untouched.
+- "**Environment classifiers**" as the mechanism — retired (generated ill-scoped code).
+- "**Code as a new type-system node**" — ppx_stage's pair translation; no new node.
+- "**Textual determinism is standard**" — an ADDED obligation; no primary states it.
+- "**The runtime indexes records by label**" — D4 refuses `getField` behind a generic environment;
+  the twin's lookup is name-keyed.
+- "**The interpreter lane is faithful on the selfhost lane**" — it computes floats but cannot print
+  them; stage-1 generators run on the node lane.
+
 Also, from the memory chain (not in the doc lists but enforced): the duplicate-fewer false reject
 surfaces to the user as `CannotUnify: 'cannot unify a with {x:Int| a}'` — do not repeat the
 corrected-in-memory "infinite type via shared-tail side condition" parenthetical.
@@ -873,48 +1059,185 @@ corrected-in-memory "infinite type via shared-tail side condition" parenthetical
 
 ---
 
-## ADDENDUM (2026-11-23, post-G14): the staging arc — a new contribution and the flagship example
+## ADDENDUM (2026-11-23, post-G14; **REVISED 2026-11-25, post-L1b**): the staging arc — the contribution in final form
 
-Added AFTER the gap list was written; the drafting units (G10) must read this alongside SS3/SS5/SS6.
+**Provenance.** Written 2026-11-23, before L1, L1b, A7a/A7b/A7c and the seed fixed point existed; its
+flagship paragraph therefore said the demo "MUST land and be measured before the claim is drafted".
+It has landed twice and been measured three times, so the placeholder sentences are corrected **in
+place** (§A6 says which, and why), and the deliverables now live where the paper needs them:
 
-**NEW CONTRIBUTION (extend SS3's list; the strongest material since exhaustiveness/refutation):**
-*Staging x GADT refinement — the pair MetaOCaml prohibits as unsound ("rejects GADTs within code templates",
-Kiselyov SCP 250 (2026) 103397 fn. 26) — made sound by branch-local row refinement, mechanized end to end.*
+| deliverable | where |
+|---|---|
+| the contribution paragraph, as it stands in §3's list | **§3, item 6** |
+| the claim → evidence table (verbatim numbers, the session each was measured in) | **§5b, rows S1–S14** |
+| the consolidated do-not-claim list | **Appendix A, third block** (the reasons: §A3 below) |
+| the honest limits the paper must state | **§6, "the staging arc's limits"** |
+| the reproduce commands | **§A5 below** |
 
-**CLAIM -> EVIDENCE rows for SS5's spine (all landed on main; see the four stacked Lean branches and the merges):**
-1. The prohibition, mechanized as an UNCONDITIONAL counterexample (no unification premises; the store alone
-   decides) — lean/Staging.lean: naive_types_the_escape, payload_untypeable_ambient, staging_escape_counterexample.
-2. The discipline: a code template is a STORE BOUNDARY of R-CASE's kind (checked at the ambient store D0);
-   clean_rejects_escape, no_ill_scoped_code, clean_code_splices_under_refinement, clean_mode_has_no_escapes;
-   the implementable CodeResult gate with the measured tier_T/tier_R asymmetry (a type equation is a
-   substitution and discharges; a refinement is a store fact with no substitution image, terminal escape).
-3. Target typing: residual_sound (the store premise Relocates NAMED and PROVED NECESSARY —
-   relocation_fails_for_the_branch_store), complete_staging_sound unconditional; the naive negative
-   one mode over on the same term (naive_residual_unsound).
-4. The code datatype: CodeExpr : Ty -> Type (inert typed trees), the TOTAL residual (ResidualT.exists +
-   Reifies.det — a theorem, not a def: Lean forbids large elimination from Prop-valued SType),
-   residualT_sound, holes ambient-licensed (holes_ambient_licensed), the data-case negative
-   (naive_tree_untypeable_where_emitted).
-5. Emission determinism as a COROLLARY: the name-free bet (residualization never substitutes; Typing has no
-   term-level substitution) => the MetaOCaml gensym problem has NO calculus analogue here;
-   residual_text_deterministic on [propext, Quot.sound] ONLY. The runtime obligation reduces to
-   deterministic tree construction.
-6. The IMPLEMENTATION datum (evidence, not claim): the in-Elm Mid interpreter (--interpret, node + selfhost
-   lanes) runs stage-1 generators ~30 ms against ~2.4 s emit+qbe+cc, byte-identical to native on all fidelity
-   subjects (tools/qbe/interp-gate.sh, in-tree); the staging spike measured the loop on three lanes with a
-   lane-independent emitted-text digest.
+Nothing in this revision is a new claim. Every number is quoted from a gate row, a `tools/` script's
+output, a memory node or a ledger row, and every single-session measurement says so. Where the
+record carries two versions of a number (the de Bruijn and label-witness timings), **both are
+printed** — §A2's rule.
 
-**THE FLAGSHIP EXAMPLE (prerequisite TODOS L1 — MUST land and be measured before drafting the claim):**
-a staged interpreter over a GADT DSL with a ROW-INDEXED environment — label-typed staged variables instead of
-de Bruijn (hygiene falls out; SS9.7 makes the residual text deterministic), residualized through the
---interpret lane, byte-identical to its generic interpretation across an input corpus, with the interpreter
-overhead MEASURED REMOVED (.ssa size / allocations / timed run vs the generic twin). This is RxGxS in one
-runnable program. NOVELTY WORDING: the staging corpus (the survey's staging block, 11 primaries) has ZERO
-row-polymorphism mentions and its one GADT encounter is the prohibition — write "no work above", never
-"first ever". Also state what the do-not-claim list already guards: classifiers retired; Code-as-ADT needs
-ppx_stage's pair translation; textual determinism is an ADDED obligation no primary states.
+### A1. The contribution text: its licence, sentence by sentence
 
-**For SS6 (honest limitations):** the opaque-code interpreter (tsplice's postulated rule — the runtime's
-obligation); Relocates proved necessary but not derived from store subsumption; the stage-4 axioms
-(Unifies/Captures) carry the branch rule as before; L1's economic oracle is the honesty device — the
-specialization must measurably pay, else it is decoration.
+The text is **§3's item 6 — do not fork it**. What licenses each part of it:
+
+1. "the pair MetaOCaml *prohibits* inside code templates" → the lit pass's verbatim quote
+   (Kiselyov, SCP 250 (2026) 103397, fn. 26: "rejects GADTs within code templates"), already in the
+   survey's staging block; the calculus half is **S1** (the prohibition mechanized as an
+   *unconditional* counterexample — no unification premises).
+2. "a code template is a store boundary of R-CASE's kind, checked at the ambient store" → **S2**
+   (`no_ill_scoped_code`, `clean_mode_has_no_escapes`, `clean_code_splices_under_refinement`).
+3. "the residual-typing theorem names `Relocates` and proves it necessary" → **S3**
+   (`residual_sound` + `relocation_fails_for_the_branch_store`; `complete_staging_sound` is the
+   unconditional half, and `naive_residual_unsound` is the negative one mode over on the same term).
+4. "`CodeExpr : Ty -> Type` with a total residual, determinism as a corollary on
+   `[propext, Quot.sound]` only" → **S4**, **S5**.
+5. "no work above", the G&J/Leijen scoping and "no solver" → Appendix A's staging block and §A3;
+   the survey's staging corpus (11 primaries) has **zero** row-polymorphism mentions and its one
+   GADT encounter is the prohibition.
+6. "the flagship … byte-identical … ~40× … zero DSL symbols" → **S8–S11**; the spread is §A2's rule.
+7. "label-typed staged variables … `answer5 x y = (x + y)` … the runtime is name-keyed, not
+   label-indexed" → **S10**, **S12**, and §6's D4 bullet.
+
+**Cut order if the page budget binds** (cut from the bottom): the .ssa size numbers (S11) first —
+S11's *zero-symbol census* carries the same point without the bytes; then the seed fixed point (S13),
+which is an implementation datum, not a claim; then the interp-lane B-items (§6) down to one sentence.
+Do **not** cut S1 (the prohibition), S3 (residual soundness), S10 (the pinned residual text) or §A2's
+spread rule: those four are what makes the contribution a soundness claim rather than a demo.
+
+### A2. The evidence: how to present it (the honesty rules)
+
+- **The three-session spread IS the result, not noise.** 41.0× (de Bruijn, w79, N=7: staged median
+  8.75 ms vs twin 358.59 ms), 39.6× (label witness, w122, N=9: 6.43 ms vs 254.87 ms) and 40.8× (the
+  same demo re-measured on merged main, N=7: 6.36 ms vs 259.07 ms). Print all three and write
+  "~40× across three sessions on one host"; never print one as *the* number. Both sides ran faster
+  in the later sessions, so host load differs; the *direction* of the de Bruijn→label change (down
+  1.4×) is honest, and its cause (the twin's lookup became a name walk) is **INTERPRETATION** — it
+  was not isolated by measurement.
+- **Timing is not a gate assertion.** The gate pins behaviour, determinism and the residual text;
+  `tools/osier-staged-interp.sh` prints the sizes, the symbol census and the timing and is
+  re-runnable, but a machine's timing is not a pass/fail property and the paper must not present it
+  as one.
+- **Single-session numbers are labelled.** Every gate count in §5b is one session's run and the
+  session is named. The `PASS=302 FAIL=0` at L1b is the worker's run on its branch tree, cited at
+  landing because main's delta under the branch was inert — MEASURED by the landing pass:
+  `git diff 2764e11..963c15b -- osier-compiler tests` = NO CHANGES. The fixed point (S13) is one
+  session on 816078f and has **not** been re-run since A7c/L1b moved the selfhost sources.
+- **A gate row outranks a node.** Cite the row name and its expected text; cite the node for the
+  session and the raw ranges. Cite a theorem by name (stable across refactors), not by file:line
+  alone — §5b gives both.
+- **The axiom audit** (`[propext, Quot.sound]` on `residual_text_deterministic`) is quoted from the
+  w38 session's `#print axioms`; **this drafting unit did not re-run Lean**. Re-run it at the paper
+  freeze (one `lake build` plus `#print axioms` on the Emit theorems).
+
+### A3. The do-not-claims: the reasons behind the ban list
+
+The ban list is **Appendix A's third block**. The five load-bearing reasons:
+
+1. **G&J 1996 §6.2 had first-class labels FIRST** — a new kind `lab`, a type constant `Label l`, the
+   selection type `(·l) :: (r # l) ⇒ Rec { l : τ | r } → Label l → τ`, and the priority claim
+   itself. So "label variables are new" is false. `Here : Has l t { l : t | rho }` is that selection
+   type with the `#` premise dropped — write it as "the shape the literature types with a predicate
+   and Osier's checker refuses", never as Osier's invention.
+2. **A label kind plus plain unification is NOT enough for a label variable in a row** — Leijen 2004
+   §3.2: `f r l m = r.l + r.m` "is not typeable in a naïve extension", and "there is not always a
+   unique unifier between rows in the presence of polymorphic labels". Osier adopts an explicit
+   head-commit discipline: sound, not complete, order-dependent — and it also *rejects* a unifiable
+   program (the closed one-field case). Say "not principal"; never "solved".
+3. **GHC and PureScript resolve with a SOLVER** — `HasField` is "given special treatment by the
+   constraint solver", with the variable-label-over-a-fielded-type instance **prohibited**;
+   PureScript's `Cons` is "automatically solved". The surface is copyable, the mechanism is not.
+   Osier's contribution is the GADT-unified witness with **no solver**: `Label "x"`'s index *is* the
+   literal, tied by construction — Osier's answer to `KnownSymbol`/`ValueOf` without resolution.
+4. **"Unified, not projected through"** — a label variable can be unified but not selected through
+   without the label as a term (a `type … .` prefix makes a skolem label). The implementation's
+   version of the same limit is **D4**: `getField` behind a generic environment is refused, so the
+   flagship's *runtime* lookup is by name, not by label. This must be said where the claim is made
+   (§3 item 6 does).
+5. **The MetaOCaml gensym problem has no calculus analogue** — residualization is name-free, so
+   `residual_text_deterministic` needs no freshness premise and textual determinism is a corollary
+   *here*. That is not a fix for MetaOCaml's non-deterministic fresh names and the paper must not
+   imply it is; textual determinism is also an obligation no primary states (this work **adds** it).
+
+Plus the wording guards already in force: "no work above", never "first ever"; environment
+classifiers retired; `Code` as an ADT needs ppx_stage's pair translation (no new type-system node);
+and Appendix A's first block still bans "rows and GADTs are never combined" unqualified.
+
+### A4. The honest limits
+
+They are **§6's "staging arc's limits" bullets**: D2 (no `There` against a concrete row), D3 (no
+`Let` over an extended row), D4 (`getField` behind a generic env), `Label Int` and the M3 wildcard
+import, the selfhost lane's float printer, the interp lane's remaining B-items, the single-host
+single-shape spread, the `--stage` hook's unpinned branches, the v1 surface (`Code = String`), and
+the v1 syntax limits. Two of them are **paper-gaps** and must be closed or stated: the fixed point's
+commit (re-run `--verify` before the freeze) and D4's runtime-lookup consequence (stated in §3's
+item 6, where the claim is made).
+
+### A5. Reproduce commands
+
+Every command below is the instrument a §5b row cites. Run from the repo root unless a line says
+otherwise; `ulimit -n 16384` first on a busy host.
+
+```sh
+# ---- prerequisites: a fresh worktree has neither compiler.js nor a qbe binary ----
+ELM_HOME=/tmp/elmhome tools/elm-make-expanded.sh make osier-compiler src/Main.elm compiler.js
+make -C vendor/qbe -j8
+
+# ---- S8, S11: the economic half (prints .ssa sizes, the symbol census, and the timing) ----
+tools/osier-staged-interp.sh                        # 7 runs a side (the default)
+OSIER_STAGED_RUNS=9 tools/osier-staged-interp.sh    # the N=9 reading quoted in S8
+
+# ---- S9, S10: the flagship's own compile, by hand (from osier-compiler/) ----
+( cd osier-compiler && QBE_ENTRY=StagedMain.main node run.js --stage StagedGen.emit \
+    core-libs/Staging.elm \
+    ../examples/research/staged-interp/StagedDsl.elm \
+    ../examples/research/staged-interp/StagedPrograms.elm \
+    ../examples/research/staged-interp/StagedGen.elm \
+    -- ../examples/research/staged-interp/StagedMain.elm /tmp/staged.ssa )
+#   the staging dir (OSIER_STAGE_DIR, default <out.ssa>.stage) now holds StagedEmit.elm;
+#   cmp it against tests/elm-fixtures/expected/stagedinterp.module.txt (2,466 B) — that is S10's row.
+
+# ---- S6, S7, S9, S10, S12, S14: the gate rows, by the names they print ----
+ulimit -n 16384 && tests/elm-fixtures/run-elm-gate.sh    # ~7 min idle; --serial runs rows one at a time
+#   staging surface : stagegen stageemit stagewords stagenoq stageopen stagensp
+#   the hook        : stagehook_main (x4) stagehook_bad stagehook_nomod
+#   the flagship    : stagedinterp_main (x4: staged / twin / determinism / residual text)
+#   label variables : labelget labelname rowgadt_fsm rowgadt_lvar rowgadt_lvar_refuse
+#                     labelrefuse labeluser_type labeluser_ctor
+
+# ---- S14: the non-regression invariant ----
+tools/osier-corpus-ssa.sh          # "corpus .ssa: BYTE-IDENTICAL (166 artifacts = 166 baseline entries)"
+( cd osier-compiler && node test-run.js )        # "All 1225 assertions passed."
+
+# ---- S13: the self-host fixed point — a CHECKPOINT instrument (~58 min), never a gate ----
+tools/qbe-bootstrap.sh --verify    # three stdout lines; exit 0 iff emit OK AND fixpoint EXACT
+
+# ---- S1-S5: the metatheory (bare `lean` fails on the importing files — use lake) ----
+( cd lean && lake build )
+```
+
+### A6. The pre-L1 sentences, corrected in place
+
+- ~~"THE FLAGSHIP EXAMPLE (prerequisite TODOS L1 — **MUST land and be measured before drafting the
+  claim**): a staged interpreter over a GADT DSL with a ROW-INDEXED environment — label-typed staged
+  variables instead of de Bruijn … residualized through the --interpret lane …"~~ — **DONE, twice.**
+  L1 (the de Bruijn witness, landed `d934f6d`: 41.0×, 0 DSL symbols, .ssa −2.75%) and L1b (the label
+  witness, landed `0b00f20`: 39.6×/40.8×, the residual text pinned byte-for-byte). The row-indexed
+  environment is realized as the **type-level** row witness plus label terms; its runtime form is a
+  name-keyed association list (D4).
+- ~~"label-typed staged variables instead of de Bruijn (hygiene falls out; §9.7 makes the residual
+  text deterministic)"~~ — true as built, with one scoping the paper must keep: the name comes from
+  the label term, so it is a function of the *program* (not of the generator's position), and two
+  variables cannot collide because their labels differ; the *lookup* is by name.
+- The old claim-row 6 ("the in-Elm Mid interpreter … runs stage-1 generators ~30 ms against ~2.4 s
+  emit+qbe+cc; the staging spike measured the loop on three lanes") — a **dated implementation
+  datum** from the interpreter unit (w41), not the flagship's numbers. Kept as the loop-cost datum;
+  for the paper the numbers are S8–S11.
+- ~~"L1's economic oracle is the honesty device — the specialization must measurably pay, else it is
+  decoration."~~ — **it paid**: ~40× at run time with the interpreter machinery gone. The .ssa half is
+  small and runtime-dominated, and the paper says so (§A2, §6); the oracle stays in the paper as the
+  instrument that would have refuted the claim.
+- The old claim-rows 1–5 (the Lean spine) are unchanged in substance and now carry their theorem
+  names, their axiom audit and their sessions as **§5b S1–S5** — cite those, not this section.
