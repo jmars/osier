@@ -35,7 +35,8 @@
 #   tests/elm-fixtures/run-elm-gate.sh [--jobs N|-jN|--serial] [osier-compiler-dir] [fixtures-dir]
 #
 # ROWS RUN IN PARALLEL (handoff gatejobs).  The PHASE 3 checks run N at a time,
-# N = --jobs/-jN, defaulting to the machine's core count (nproc); --serial
+# N = --jobs/-jN, defaulting to nproc/4 (min 2 — a host-wide share, since four
+# lanes may each run a gate at once); --serial
 # (== -j1) is the pre-gatejobs behaviour, one row at a time.  The transcript is
 # DETERMINISTIC either way: every row's stdout/stderr is buffered to its own
 # file under $OUT/rows/<idx>/ and printed in REGISTRATION order once the rows
@@ -105,7 +106,12 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 if [ -z "$JOBS" ]; then
-  JOBS="$(nproc 2>/dev/null || echo 4)"
+  # The default is a HOST-WIDE sane share, not the whole box: nproc/4 (min 2).
+  # Four lanes may each run a gate at once (MEASURED 2026-11-25: loadavg 59 on
+  # 32 cores with every gate at --jobs nproc — 100+ concurrent native builds
+  # and every lane's TestMain crawled); ELM_GATE_J / --jobs override per run.
+  JOBS="$(( $(nproc 2>/dev/null || echo 8) / 4 ))"
+  [ "$JOBS" -ge 2 ] || JOBS=2
 fi
 case "$JOBS" in
   ''|*[!0-9]*) echo "error: --jobs needs a positive integer (got '$JOBS')" >&2; exit 2 ;;
