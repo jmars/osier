@@ -120,6 +120,8 @@ import Result exposing (andThen)
 import Mid.Qbe.Types as QbeTypes
 import Type.Representation as Rep
 import Char.Extra exposing (utf8ByteLength)
+import Array exposing (Array)
+import Bitwise
 
 
 -- THE LAYOUT IS DEFINED ONCE, IN Mid.RtLayout (handoff-osier-zigretire-plan
@@ -15677,8 +15679,14 @@ coalescePending layout pending =
                 prefix =
                     pending.slotPrefix
 
+                -- THE BLOCK GRAPH, BUILT ONCE for the two analyses that walk it
+                -- (this pass needs the successors, `liveBumpPass` the
+                -- predecessors); each of them used to rebuild both.
+                cfg =
+                    blockCfg blocks
+
                 ivs =
-                    slotIntervals valBytes nslots prefix addr blocks
+                    slotIntervals cfg valBytes nslots prefix addr blocks
 
                 -- The regions as MAXIMAL RUNS of consecutive region slots, so two
                 -- derived addresses that touch move as one block.
@@ -15797,6 +15805,382 @@ argOffset d a =
 
         _ ->
             Nothing
+
+
+-- ========================= SLOT BITSETS (EMIT-1) =========================
+--
+-- A SET OF SLOT INDICES is a bitset: `Array Int`, `bsWordBits` slots per word,
+-- slot `k` in word `k // bsWordBits` at bit `modBy bsWordBits k`.  The two
+-- slot analyses below merge sets once per predecessor per sweep over up to
+-- 1,733 slots (ledger #346), which is where the emit's Dict/Set tree traffic
+-- came from: a merge was one tree node per element, and now it is one word per
+-- `bsWordBits` elements.
+--
+-- 31 BITS PER WORD, NOT 64, and that is not an arbitrary number.  Elm's
+-- `Bitwise` is the 32-bit JS operators, so bit 31 is a SIGN bit: a word with it
+-- set is a negative Int, and the SELFHOST's own backend (which compiles this
+-- file) is free to implement the same operators at 64 bits.  Capping the word
+-- at 31 bits keeps every value in `[0, 2^31)` and every `and`/`or`/`xor`/shift
+-- identical under BOTH implementations.
+--
+-- CAPACITY IS AN INVARIANT: every bitset one analysis compares is built with
+-- the same capacity, and an index at or past it is DROPPED (`Array.set` out of
+-- range is a no-op).  Each analysis picks a capacity that covers every index it
+-- can produce, so nothing it can decide is dropped.
+bsWordBits : Int
+bsWordBits =
+    31
+
+
+bsWords : Int -> Int
+bsWords n =
+    (n + bsWordBits - 1) // bsWordBits
+
+
+bsEmpty : Int -> Array Int
+bsEmpty n =
+    Array.repeat (bsWords n) 0
+
+
+-- 31 bits set, the whole word.
+bsFullWord : Int
+bsFullWord =
+    2147483647
+
+
+-- EVERY member in `[0, n)`: the lattice TOP the forward MUST analysis starts
+-- from.  The last word carries only the bits that exist, so no member above
+-- `n - 1` can appear — a phantom member would make `bumpOf` name a slot that is
+-- not there.
+bsAll : Int -> Array Int
+bsAll n =
+    let
+        words =
+            bsWords n
+
+        lastBits =
+            n - (words - 1) * bsWordBits
+
+        lastMask =
+            (Bitwise.shiftLeftBy lastBits 1) - 1
+
+        go i acc =
+            if i >= words then
+                acc
+
+            else if i == words - 1 then
+                go (i + 1) (Array.set i lastMask acc)
+
+            else
+                go (i + 1) (Array.set i bsFullWord acc)
+    in
+    go 0 (bsEmpty n)
+
+
+bsMask : Int -> Int
+bsMask k =
+    Bitwise.shiftLeftBy (modBy bsWordBits k) 1
+
+
+bsMember : Int -> Array Int -> Bool
+bsMember k bs =
+    if k < 0 then
+        False
+
+    else
+        case Array.get (k // bsWordBits) bs of
+            Just w ->
+                Bitwise.and w (bsMask k) /= 0
+
+            Nothing ->
+                False
+
+
+bsInsert : Int -> Array Int -> Array Int
+bsInsert k bs =
+    if k < 0 then
+        bs
+
+    else
+        case Array.get (k // bsWordBits) bs of
+            Just w ->
+                if Bitwise.or w (bsMask k) == w then
+                    bs
+
+                else
+                    Array.set (k // bsWordBits) (Bitwise.or w (bsMask k)) bs
+
+            Nothing ->
+                bs
+
+
+bsRemove : Int -> Array Int -> Array Int
+bsRemove k bs =
+    if k < 0 then
+        bs
+
+    else
+        case Array.get (k // bsWordBits) bs of
+            Just w ->
+                if Bitwise.and w (bsMask k) == 0 then
+                    bs
+
+                else
+                    Array.set (k // bsWordBits) (Bitwise.and w (Bitwise.complement (bsMask k))) bs
+
+            Nothing ->
+                bs
+
+
+bsFromList : Int -> List Int -> Array Int
+bsFromList cap ks =
+    List.foldl (\k acc -> bsInsert k acc) (bsEmpty cap) ks
+
+
+-- Word-wise combine.  A word whose answer EQUALS the left operand's is left
+-- alone, so `bsUnion acc empty` returns `acc` itself (no allocation) and an
+-- unchanged block state is the same Array it was.  `b` is read with a 0
+-- default: the capacity invariant makes the two lengths equal, and a short `b`
+-- would mean "no bits there".
+bsZip : (Int -> Int -> Int) -> Array Int -> Array Int -> Array Int
+bsZip f a b =
+    let
+        n =
+            Array.length a
+
+        go i acc =
+            if i >= n then
+                acc
+
+            else
+                let
+                    wa =
+                        Maybe.withDefault 0 (Array.get i acc)
+
+                    wb =
+                        Maybe.withDefault 0 (Array.get i b)
+
+                    w =
+                        f wa wb
+                in
+                if w == wa then
+                    go (i + 1) acc
+
+                else
+                    go (i + 1) (Array.set i w acc)
+    in
+    go 0 a
+
+
+bsUnion : Array Int -> Array Int -> Array Int
+bsUnion a b =
+    bsZip Bitwise.or a b
+
+
+bsInter : Array Int -> Array Int -> Array Int
+bsInter a b =
+    bsZip Bitwise.and a b
+
+
+-- THE POPCOUNT, by the standard SWAR ladder over 31 bits (every intermediate
+-- stays below 2^31, so the 32-bit and 64-bit readings agree).
+bsPopcountWord : Int -> Int
+bsPopcountWord w =
+    let
+        x1 =
+            w - Bitwise.and (Bitwise.shiftRightZfBy 1 w) 1431655765
+
+        x2 =
+            Bitwise.and x1 858993459 + Bitwise.and (Bitwise.shiftRightZfBy 2 x1) 858993459
+
+        x3 =
+            Bitwise.and (x2 + Bitwise.shiftRightZfBy 4 x2) 252645135
+    in
+    Bitwise.and (x3 + Bitwise.shiftRightZfBy 8 x3 + Bitwise.shiftRightZfBy 16 x3) 63
+
+
+bsPopcount : Array Int -> Int
+bsPopcount bs =
+    let
+        n =
+            Array.length bs
+
+        go i acc =
+            if i >= n then
+                acc
+
+            else
+                go (i + 1) (acc + bsPopcountWord (Maybe.withDefault 0 (Array.get i bs)))
+    in
+    go 0 0
+
+
+bsTopBit : Int -> Int
+bsTopBit w =
+    if w >= 65536 then
+        16 + bsTopBit (Bitwise.shiftRightZfBy 16 w)
+
+    else if w >= 256 then
+        8 + bsTopBit (Bitwise.shiftRightZfBy 8 w)
+
+    else if w >= 16 then
+        4 + bsTopBit (Bitwise.shiftRightZfBy 4 w)
+
+    else if w >= 4 then
+        2 + bsTopBit (Bitwise.shiftRightZfBy 2 w)
+
+    else if w >= 2 then
+        1 + bsTopBit (Bitwise.shiftRightZfBy 1 w)
+
+    else
+        0
+
+
+-- 1 + the highest member, or 0 for the empty set (the `bumpOf` fold, without
+-- the fold).
+bsHighestPlus1 : Array Int -> Int
+bsHighestPlus1 bs =
+    let
+        go i =
+            if i < 0 then
+                0
+
+            else
+                let
+                    w =
+                        Maybe.withDefault 0 (Array.get i bs)
+                in
+                if w == 0 then
+                    go (i - 1)
+
+                else
+                    i * bsWordBits + bsTopBit w + 1
+    in
+    go (Array.length bs - 1)
+
+
+-- The members, ASCENDING (the order `Set.toList` gives, which is what the
+-- callers' `note`/order-sensitive consumers were written against).
+bsToList : Array Int -> List Int
+bsToList bs =
+    let
+        n =
+            Array.length bs
+
+        bits base w acc =
+            if w == 0 then
+                acc
+
+            else if Bitwise.and w 1 == 1 then
+                bits (base + 1) (Bitwise.shiftRightZfBy 1 w) (base :: acc)
+
+            else
+                bits (base + 1) (Bitwise.shiftRightZfBy 1 w) acc
+
+        go i acc =
+            if i >= n then
+                List.reverse acc
+
+            else
+                go (i + 1) (bits (i * bsWordBits) (Maybe.withDefault 0 (Array.get i bs)) acc)
+    in
+    go 0 []
+
+
+bsFill : Int -> Int -> Array Int -> Array Int
+bsFill k end bs =
+    if k > end then
+        bs
+
+    else
+        bsFill (k + 1) end (bsInsert k bs)
+
+
+bsWindowFree : Int -> Int -> Array Int -> Bool
+bsWindowFree k end bs =
+    if k > end then
+        True
+
+    else if bsMember k bs then
+        False
+
+    else
+        bsWindowFree (k + 1) end bs
+
+
+-- The lowest base whose whole `[base, base+w-1]` run is free (colorUnits'
+-- `firstRun`, over a bitset).
+firstFreeBs : Int -> Int -> Array Int -> Int
+firstFreeBs w i occ =
+    if bsWindowFree i (i + w - 1) occ then
+        i
+
+    else
+        firstFreeBs w (i + 1) occ
+
+
+{-| ONE defun's block graph, built ONCE and threaded to every pass that walks it
+(`slotIntervals` needs the successors, `liveBumpPass` the predecessors too).
+`first` is the entry block's label, which both analyses treat specially.
+-}
+type alias BlockCfg =
+    { succs : Dict String (List String)
+    , preds : Dict String (List String)
+    , entry : String
+    }
+
+
+blockCfg : List Block -> BlockCfg
+blockCfg blocks =
+    let
+        labels =
+            List.map .label blocks
+
+        succOf b =
+            case b.jump of
+                Jmp l ->
+                    [ l ]
+
+                Jnz _ t f ->
+                    [ t, f ]
+
+                Fallthrough ->
+                    nextLabel labels b.label
+
+                Ret _ ->
+                    []
+
+                Hlt ->
+                    []
+
+        succs =
+            Dict.fromList (List.map (\b -> ( b.label, succOf b )) blocks)
+
+        preds =
+            List.foldl
+                (\b acc ->
+                    List.foldl
+                        (\s acc2 ->
+                            Dict.insert s
+                                (b.label :: Maybe.withDefault [] (Dict.get s acc2))
+                                acc2
+                        )
+                        acc
+                        (succOf b)
+                )
+                (Dict.fromList (List.map (\b -> ( b.label, [] )) blocks))
+                blocks
+
+        entry =
+            case blocks of
+                b :: _ ->
+                    b.label
+
+                [] ->
+                    ""
+    in
+    { succs = succs, preds = preds, entry = entry }
+
 
 
 {-| One allocatable unit: a slot, or a REGION of `width` consecutive slots that
@@ -16132,11 +16516,18 @@ The entry block's live-in is the PREFIX, not the empty set: the prologue writes
 the result, param and capture slots before the first body instruction, so those
 slots hold values from index 0.
 -}
-slotIntervals : Int -> Int -> Int -> Dict String Int -> List Block -> Dict Int ( Int, Int )
-slotIntervals valBytes nslots prefix addr blocks =
+slotIntervals : BlockCfg -> Int -> Int -> Int -> Dict String Int -> List Block -> Dict Int ( Int, Int )
+slotIntervals cfg valBytes nslots prefix addr blocks =
     let
-        labels =
-            List.map .label blocks
+        -- CAPACITY: every real slot is below `nslots`, and an index this walk
+        -- can produce that is NOT a real slot (a derived address past the frame
+        -- end) can never be a unit, so dropping it changes no decision — it only
+        -- keeps a constant term out of the convergence weight.
+        cap =
+            nslots
+
+        emptyBs =
+            bsEmpty cap
 
         starts =
             Tuple.second
@@ -16153,75 +16544,36 @@ slotIntervals valBytes nslots prefix addr blocks =
         startOf lbl =
             Maybe.withDefault ( 0, 0 ) (Dict.get lbl starts)
 
-        succOf b =
-            case b.jump of
-                Jmp l ->
-                    [ l ]
-
-                Jnz _ t f ->
-                    [ t, f ]
-
-                Fallthrough ->
-                    nextLabel labels b.label
-
-                Ret _ ->
-                    []
-
-                Hlt ->
-                    []
-
-        preds =
-            List.foldl
-                (\b acc ->
-                    List.foldl
-                        (\s acc2 ->
-                            Dict.insert s
-                                (b.label :: Maybe.withDefault [] (Dict.get s acc2))
-                                acc2
-                        )
-                        acc
-                        (succOf b)
-                )
-                (Dict.fromList (List.map (\b -> ( b.label, [] )) blocks))
-                blocks
-
-        firstLabel =
-            case blocks of
-                b :: _ ->
-                    b.label
-
-                [] ->
-                    ""
-
-        slotSet a =
+        -- The slot indices an ARG names.  Possibly repeated, which is harmless:
+        -- re-inserting a member is a no-op and `note` only takes a min/max.
+        slotOf a =
             case argOffset addr a of
                 Just off ->
-                    Set.singleton (off // valBytes)
+                    [ off // valBytes ]
 
                 Nothing ->
-                    Set.empty
+                    []
 
-        slotRangeSet a n =
+        slotRange a n =
             case argOffset addr a of
                 Just off ->
                     if n <= 0 then
-                        Set.empty
+                        []
 
                     else
-                        Set.fromList (List.range (off // valBytes) ((off + n - 1) // valBytes))
+                        List.range (off // valBytes) ((off + n - 1) // valBytes)
 
                 Nothing ->
-                    Set.empty
+                    []
 
-        argSlots t args =
-            List.foldl (\a acc -> Set.union acc (slotSet a))
-                (slotSet t)
-                (List.filterMap callArgOperand args)
+        callSlots t args =
+            slotOf t
+                ++ List.concatMap slotOf (List.filterMap callArgOperand args)
 
         uses inst =
             case inst of
                 Load _ _ _ a ->
-                    slotSet a
+                    slotOf a
 
                 Store _ v _ ->
                     -- The ADDRESS operand is a pointer, not a read of the
@@ -16230,63 +16582,76 @@ slotIntervals valBytes nslots prefix addr blocks =
                     -- does, for a different question) would extend every
                     -- written slot back to its block's first instruction and
                     -- collapse the sharing this pass exists for.
-                    slotSet v
+                    slotOf v
 
                 Blit s _ n ->
-                    slotRangeSet s n
+                    slotRange s n
 
                 Call _ _ t args ->
-                    argSlots t args
+                    callSlots t args
 
                 TailCall _ t args ->
-                    argSlots t args
+                    callSlots t args
 
                 Bin _ _ _ a b ->
-                    Set.union (slotSet a) (slotSet b)
+                    slotOf a ++ slotOf b
 
                 Cmp _ _ _ a b ->
-                    Set.union (slotSet a) (slotSet b)
+                    slotOf a ++ slotOf b
 
                 Unary _ _ _ a ->
-                    slotSet a
+                    slotOf a
 
                 _ ->
-                    Set.empty
+                    []
 
         defs inst =
             case inst of
                 Store _ _ a ->
-                    slotSet a
+                    slotOf a
 
                 Blit _ d n ->
-                    slotRangeSet d n
+                    slotRange d n
 
                 _ ->
-                    Set.empty
+                    []
 
         jumpUses j =
             case j of
                 Jnz a _ _ ->
-                    slotSet a
+                    slotOf a
 
                 Ret (Just a) ->
-                    slotSet a
+                    slotOf a
 
                 _ ->
-                    Set.empty
+                    []
 
-        transfer live b =
+        -- PER-INSTRUCTION FACTS, READ OFF THE BODY ONCE.  `uses`/`defs` are two
+        -- or three `argOffset` tree walks each, and the fixpoint re-reads every
+        -- instruction of every block on every sweep; the masks never change, so
+        -- they are computed once here and the sweeps only merge them.
+        stepMap =
+            Dict.fromList
+                (List.map
+                    (\b -> ( b.label, List.map (\i -> ( defs i, uses i )) b.body ))
+                    blocks
+                )
+
+        transfer live steps =
             List.foldl
-                (\inst acc -> Set.union (Set.diff acc (defs inst)) (uses inst))
+                (\( ds, us ) acc ->
+                    List.foldl (\k a -> bsInsert k a)
+                        (List.foldl (\k a -> bsRemove k a) acc ds)
+                        us
+                )
                 live
-                (List.reverse b.body)
+                (List.reverse steps)
 
         outOf st b =
-            Set.union (jumpUses b.jump)
-                (List.foldl (\s acc -> Set.union acc (Maybe.withDefault Set.empty (Dict.get s st)))
-                    Set.empty
-                    (succOf b)
-                )
+            List.foldl (\s acc -> bsUnion acc (Maybe.withDefault emptyBs (Dict.get s st)))
+                (List.foldl (\k a -> bsInsert k a) emptyBs (jumpUses b.jump))
+                (Maybe.withDefault [] (Dict.get b.label cfg.succs))
 
         -- The ENTRY block's live-in seed: the prologue's ABI writes.  Declared
         -- BEFORE `sweep` because OSIER'S OWN CHECKER (which compiles this file)
@@ -16294,7 +16659,7 @@ slotIntervals valBytes nslots prefix addr blocks =
         -- reference at the same level answers "unknown name" (MEASURED: it
         -- refused the selfhost emit at exactly this line).
         seed =
-            Set.fromList (List.range 0 (prefix - 1))
+            List.foldl (\k a -> bsInsert k a) emptyBs (List.range 0 (prefix - 1))
 
         -- SWEPT IN REVERSE EMISSION ORDER, because this is a BACKWARD analysis:
         -- a block's state comes from its successors, and the successors of a
@@ -16313,11 +16678,11 @@ slotIntervals valBytes nslots prefix addr blocks =
                 (\b acc ->
                     let
                         fromBody =
-                            transfer (outOf acc b) b
+                            transfer (outOf acc b) (Maybe.withDefault [] (Dict.get b.label stepMap))
                     in
                     Dict.insert b.label
-                        (if b.label == firstLabel then
-                            Set.union seed fromBody
+                        (if b.label == cfg.entry then
+                            bsUnion seed fromBody
 
                          else
                             fromBody
@@ -16328,7 +16693,7 @@ slotIntervals valBytes nslots prefix addr blocks =
                 (List.reverse blocks)
 
         weight st =
-            Dict.foldl (\_ v acc -> acc + Set.size v) 0 st
+            Dict.foldl (\_ v acc -> acc + bsPopcount v) 0 st
 
         settle fuel st =
             if fuel <= 0 then
@@ -16346,11 +16711,11 @@ slotIntervals valBytes nslots prefix addr blocks =
                     settle (fuel - 1) next
 
         empty =
-            Dict.fromList (List.map (\b -> ( b.label, Set.empty )) blocks)
+            Dict.fromList (List.map (\b -> ( b.label, emptyBs )) blocks)
 
         liveIn =
             settle ((List.length blocks + 1) * (nslots + 2) + 8)
-                (Dict.insert firstLabel seed empty)
+                (Dict.insert cfg.entry seed empty)
 
         note k lo hi acc =
             case Dict.get k acc of
@@ -16360,25 +16725,30 @@ slotIntervals valBytes nslots prefix addr blocks =
                 Nothing ->
                     Dict.insert k ( lo, hi ) acc
 
-        noteSet s lo hi acc =
-            Set.foldl (\k a -> note k lo hi a) acc s
+        noteList ks lo hi acc =
+            List.foldl (\k a -> note k lo hi a) acc ks
 
         blockIntervals b acc =
             let
                 ( s0, len ) =
                     startOf b.label
 
+                steps =
+                    Maybe.withDefault [] (Dict.get b.label stepMap)
+
                 acc1 =
                     List.foldl
-                        (\pair a -> noteSet (Tuple.second pair) (s0 + Tuple.first pair) (s0 + Tuple.first pair) a)
+                        (\( i, pair ) a ->
+                            noteList (Tuple.first pair ++ Tuple.second pair) (s0 + i) (s0 + i) a
+                        )
                         acc
-                        (List.indexedMap (\i inst -> ( i, Set.union (uses inst) (defs inst) )) b.body)
+                        (List.indexedMap (\i pair -> ( i, pair )) steps)
 
                 acc2 =
-                    noteSet (Maybe.withDefault Set.empty (Dict.get b.label liveIn)) s0 s0 acc1
+                    noteList (bsToList (Maybe.withDefault emptyBs (Dict.get b.label liveIn))) s0 s0 acc1
 
                 acc3 =
-                    noteSet (outOf liveIn b) (s0 + len) (s0 + len) acc2
+                    noteList (bsToList (outOf liveIn b)) (s0 + len) (s0 + len) acc2
             in
             acc3
     in
@@ -17480,11 +17850,12 @@ isCallInst inst =
             False
 
 
--- 1 + the highest slot that definitely holds a Value, or 0 for none.  (The
--- subset's Set has no `maximum`, so the fold carries the answer.)
-bumpOf : Set Int -> Int
+-- 1 + the highest slot that definitely holds a Value, or 0 for none.  A
+-- bitset's answer is `bsHighestPlus1` (the top non-empty word, then the top bit
+-- in it), so the per-element fold this used to be is gone.
+bumpOf : Array Int -> Int
 bumpOf st =
-    Set.foldl (\k acc -> if k >= acc then k + 1 else acc) 0 st
+    bsHighestPlus1 st
 
 
 -- THE CONVERGENCE TEST, AS A WEIGHT AND NOT AS `==`.  Every step of this
@@ -17496,9 +17867,9 @@ bumpOf st =
 -- selfhost path exercises: MERGED into this unit's first staged driver, the
 -- word-arm build of the compiler reached a Mid prim's HALT arm on it (a
 -- pre-existing word-arm gap in a prim nothing else calls).
-stateWeight : Dict String ( Set Int, Int ) -> Int
-stateWeight states =
-    Dict.foldl (\_ sl acc -> acc + Set.size (Tuple.first sl) + Tuple.second sl) 0 states
+stateWeight : ( Array Int, Int ) -> Int
+stateWeight state =
+    bsPopcount (Tuple.first state) + Tuple.second state
 
 
 -- THE MUST-MERGE, BY HAND.  `Set.intersect` is core-libs' `Dict.filter`, and
@@ -17507,9 +17878,9 @@ stateWeight states =
 -- arm inside it (a pre-existing word-arm gap in a prim nothing calls, which is
 -- a finding of its own).  Set.member/insert/foldl are all exercised, so the
 -- intersection is spelled with those.
-keepBoth : Set Int -> Set Int -> Set Int
+keepBoth : Array Int -> Array Int -> Array Int
 keepBoth a b =
-    Set.foldl (\k acc -> if Set.member k b then Set.insert k acc else acc) Set.empty a
+    bsInter a b
 
 
 type alias LiveBumpOpts =
@@ -17537,51 +17908,19 @@ shrinkage is bounded by `blocks * (nslots + 1)`, which is the fuel.
 liveBumpPass : LiveBumpOpts -> List Block -> ( List Block, List Int )
 liveBumpPass opts blocks =
     let
-        labels =
-            List.map .label blocks
+        -- THE BLOCK GRAPH, BUILT ONCE (the predecessors this analysis merges
+        -- over, the successors a worklist enqueues).
+        cfg =
+            blockCfg blocks
 
-        succOf b =
-            case b.jump of
-                Jmp l ->
-                    [ l ]
+        emptyBs =
+            bsEmpty opts.nslots
 
-                Jnz _ t f ->
-                    [ t, f ]
-
-                Fallthrough ->
-                    nextLabel labels b.label
-
-                Ret _ ->
-                    []
-
-                Hlt ->
-                    []
-
-        preds =
-            List.foldl
-                (\b acc ->
-                    List.foldl
-                        (\s acc2 ->
-                            Dict.insert s
-                                (b.label :: Maybe.withDefault [] (Dict.get s acc2))
-                                acc2
-                        )
-                        acc
-                        (succOf b)
-                )
-                (Dict.fromList (List.map (\b -> ( b.label, [] )) blocks))
-                blocks
-
-        firstLabel =
-            case blocks of
-                b :: _ ->
-                    b.label
-
-                [] ->
-                    ""
+        seedBs =
+            bsFromList opts.nslots (Set.toList opts.seed)
 
         top =
-            Set.fromList (List.range 0 (opts.nslots - 1))
+            bsAll opts.nslots
 
         -- one block's transfer: bump before every call, then record the writes
         transfer ( st, ln ) body =
@@ -17605,7 +17944,7 @@ liveBumpPass opts blocks =
                     in
                     case fullSlotWrite opts.slots opts.valBytes i of
                         Just k ->
-                            ( Set.insert k s1, l1 )
+                            ( bsInsert k s1, l1 )
 
                         Nothing ->
                             ( s1, l1 )
@@ -17614,13 +17953,13 @@ liveBumpPass opts blocks =
                 body
 
         inStateOf st lbl =
-            if lbl == firstLabel then
-                ( opts.seed, 0 )
+            if lbl == cfg.entry then
+                ( seedBs, 0 )
 
             else
-                case Maybe.withDefault [] (Dict.get lbl preds) of
+                case Maybe.withDefault [] (Dict.get lbl cfg.preds) of
                     [] ->
-                        ( Set.empty, 0 )
+                        ( emptyBs, 0 )
 
                     ps ->
                         List.foldl
@@ -17639,42 +17978,60 @@ liveBumpPass opts blocks =
                             ( top, opts.nslots + 1 )
                             ps
 
-        -- ONE SWEEP IN EMISSION ORDER, updating in place (Gauss-Seidel): a
-        -- block's successor reads the block's NEW state in the same sweep, so a
-        -- straight-line chain converges in one pass instead of one hop per pass.
-        -- The order is the emission order, which is the flow order, so only back
-        -- edges (the self-tail loop) need another sweep.
-        sweep sts =
-            List.foldl
-                (\b acc -> Dict.insert b.label (transfer (inStateOf acc b.label) b.body) acc)
-                sts
-                blocks
+        byLabel =
+            Dict.fromList (List.map (\b -> ( b.label, b )) blocks)
 
-        settle fuel sts =
+        -- A WORKLIST, NOT FULL SWEEPS.  The state is a decreasing chain on a
+        -- finite lattice, so its fixpoint is UNIQUE and the iteration order is
+        -- free: a block is reprocessed only when a PREDECESSOR's state moved,
+        -- and its successors are enqueued only when its own state strictly
+        -- shrank.  The sweep shape this replaces walked every block of every
+        -- defun once per round, and the compiler's own emit has defuns with
+        -- hundreds of blocks, most of them settled long before the last round.
+        --
+        -- TERMINATION is the same argument the fuel counted, and `fuel` still
+        -- counts it: every EFFECTIVE step strictly shrinks one block's state by
+        -- at least 1, and the total shrinkage is bounded by
+        -- `blocks * (nslots + 1)`.  A step that changes nothing consumes the
+        -- queue entry instead of the fuel.
+        work fuel queue sts =
             if fuel <= 0 then
                 sts
 
             else
-                let
-                    next =
-                        sweep sts
-                in
-                if stateWeight next == stateWeight sts then
-                    sts
+                case queue of
+                    [] ->
+                        sts
 
-                else
-                    settle (fuel - 1) next
+                    lbl :: rest ->
+                        case Dict.get lbl byLabel of
+                            Just b ->
+                                let
+                                    next =
+                                        transfer (inStateOf sts lbl) b.body
+                                in
+                                if stateWeight next == stateWeight (Maybe.withDefault next (Dict.get lbl sts)) then
+                                    work fuel rest sts
+
+                                else
+                                    work (fuel - 1)
+                                        (Maybe.withDefault [] (Dict.get lbl cfg.succs) ++ rest)
+                                        (Dict.insert lbl next sts)
+
+                            Nothing ->
+                                work fuel rest sts
 
         states =
             if List.any (\b -> List.any isCallInst b.body) blocks then
-                settle
+                work
                     ((List.length blocks + 1) * (opts.nslots + 2) + 8)
+                    (List.map .label blocks)
                     (Dict.fromList (List.map (\b -> ( b.label, ( top, opts.nslots + 1 ) )) blocks))
 
             else
                 -- NO CALL, NO SAFEPOINT, nothing to bump: the common case for a
                 -- leaf defun, and the reason this pass costs nothing on one.
-                Dict.fromList (List.map (\b -> ( b.label, ( Set.empty, 0 ) )) blocks)
+                Dict.fromList (List.map (\b -> ( b.label, ( emptyBs, 0 ) )) blocks)
 
         -- the emitted pass: identical decisions to `transfer`, plus the body.
         -- The accumulator is a RECORD, not a tuple: the subset's pattern support
@@ -17705,7 +18062,7 @@ liveBumpPass opts blocks =
                                 { acc
                                     | insts = Store StoreL (Il.Con b) (Il.Tmp livePtrTmp) :: acc.insts
                                     , stored = b
-                                    , zeros = List.filter (\k -> not (Set.member k s0)) (List.range 0 (b - 1)) ++ acc.zeros
+                                    , zeros = List.filter (\k -> not (bsMember k s0)) (List.range 0 (b - 1)) ++ acc.zeros
                                 }
 
                             else
@@ -17714,7 +18071,7 @@ liveBumpPass opts blocks =
                         acc2 =
                             case fullSlotWrite opts.slots opts.valBytes i of
                                 Just k ->
-                                    { acc1 | written = Set.insert k acc1.written }
+                                    { acc1 | written = bsInsert k acc1.written }
 
                                 Nothing ->
                                     acc1
