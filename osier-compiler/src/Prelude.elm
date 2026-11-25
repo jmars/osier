@@ -673,6 +673,35 @@ getField lbl rec =
 
 
 
+-- ==================== The typed route's lifts (L1c) ====================
+-- The one-way door out of `Code τ`, and the SOUND value→text lift. Both bodies
+-- are TRUSTED (`Type/Builtins.elm`), like the label terms above: their
+-- call-site schemes carry the `Code` index, which HM cannot express as a source
+-- annotation.
+--
+-- `render` is the IDENTITY because a typed quote's runtime value already IS the
+-- text `Staging.quote` builds — H2's `TypedQuote` lowers to its `desugared` raw
+-- application, so nothing new happens at run time. It is the ONE-WAY door: the
+-- language has no `String -> Code τ` (that would be a trusted lie with no
+-- precondition at all), and `Code τ` never unifies with String, so a residual
+-- cannot be forged and then re-indexed.
+--
+-- `codeOfInt` is the SOUND lift: the text it answers IS a well-typed Int
+-- literal (the same decimal spelling the parser reads back), so a template that
+-- splices it is correct by construction and no trust is spent on the token.
+-- There is deliberately NO LABEL lift — an identifier token has no such
+-- argument (the spelling is a run-time String no type mentions); see
+-- docs/staging.md, "the Var position".
+
+render code =
+    code
+
+
+codeOfInt n =
+    fromInt n
+
+
+
 -- ====================== List helpers (M14 selfhost shims) ======================
 -- The richer List surface the compiler's OWN source (Type/Lower/Zinc) needs:
 -- plain recursive walkers over the existing Prelude combinators, so they stay

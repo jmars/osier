@@ -119,6 +119,13 @@ preludeTable =
       -- checker's answer and this resolution must agree on the NAME only.
     , ( "labelName", "Prelude.labelName" )
     , ( "getField", "Prelude.getField" )
+
+      -- THE TYPED ROUTE'S LIFTS (L1c): the exit from `Code τ` and the one sound
+      -- value→text lift. Their call-site schemes are Type.Builtins'
+      -- (`renderScheme`/`codeOfIntScheme`, which carry the `Code` index), so
+      -- the checker's answer and this resolution must agree on the NAME only.
+    , ( "render", "Prelude.render" )
+    , ( "codeOfInt", "Prelude.codeOfInt" )
     , ( "identity", "Prelude.identity" )
     , ( "always", "Prelude.always" )
     , ( "min", "Prelude.min" )

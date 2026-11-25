@@ -642,6 +642,54 @@ stagedinterptext() {
   add_check stageinterptext "$1" main "$2" "$2 $3" "" "$SI/StagedMain.elm" "" stageinterptext
 }
 
+# --- L1c: THE TYPED PATH (`.[ e ].` -> `Code τ`) ---
+#
+# The same flagship, through the TYPED staged interpreter: `StagedTypedGen`'s
+# `compile : type env a. Expr env a -> Code a` builds each residual fragment
+# from a typed quote (`.[ e ].`) and a splice (`.~e.`), so the CHECKER — not a
+# comment — keeps a `Bool` fragment out of an `Int` hole.  `render : Code a ->
+# String` is the one-way door the emit needs, `codeOfInt : Int -> Code Int` the
+# only value->text lift.  The typed route stages the CLOSED fragment (p1, p2,
+# pb) and REFUSES variables by name at stage 1 — the Var decision recorded in
+# docs/staging.md and pinned by the `open` row below.
+SI_TYPED_GEN="StagedTypedGen.emit"
+SI_TYPED_OPEN_GEN="StagedTypedOpenGen.emit"
+SI_TYPED_SRC="$CDIR/core-libs/Staging.elm $SI/StagedDsl.elm $SI/StagedPrograms.elm $SI/StagedTypedGen.elm"
+
+# stagedtyped <name> <expected>: THE TYPED END-TO-END ROW — one `--stage`
+# invocation of the typed generator, then qbe + cc + run.  The expected line is
+# the RAW route's first three fields (answer1, answer2, answer6), so a green
+# pair is the two routes agreeing on the programs the typed one covers.
+stagedtyped() {
+  add_check stagedtyped "$1" main "$2" "" "" "$SI/StagedTypedMain.elm" "" stagedtyped
+}
+
+# stagedtypedtext <name> <generated-module> <expected-basename>: THE TYPED
+# RESIDUAL ROW — the module the hook WROTE is pinned byte for byte, so the
+# typed route's TEXT is pinned and not only its values.
+stagedtypedtext() {
+  add_check stagedtyped "$1" main "$2" "text $2 $3" "" "$SI/StagedTypedMain.elm" "" stagedtypedtext
+}
+
+# stagedtypedopen <name> <expected-substring>: THE VAR-DECISION ROW — the same
+# generator driven by an OPEN program (p3) must be REFUSED at stage 1, with the
+# generator's own trap in the payload, and no residual written.  This is what
+# makes "the typed route stages no variable" a measured claim; a label lift
+# added without its trust argument reds it.
+stagedtypedopen() {
+  add_check stagedtyped "$1" "" "$2" "open $2" "" "$SI/StagedTypedMain.elm" "" stagedtypedopen
+}
+
+# stagedtypedoracle <name> <expected>: THE BYTE-IDENTITY ORACLE — a native
+# binary that runs BOTH compilers over the same static programs and compares
+# their text byte for byte (`p1=ok:p2=ok:pb=ok`).  The two routes are
+# independent by construction (concatenation vs spliced templates), so this is
+# the claim a value comparison cannot make.
+stagedtypedoracle() {
+  add_check natrun "$1" main "$2" "" "" "$SI/StagedTypedOracle.elm" "" stagedtypedoracle \
+    "$CDIR/core-libs/Staging.elm $SI/StagedDsl.elm $SI/StagedPrograms.elm $SI/StagedGen.elm $SI/StagedTypedGen.elm $SI/StagedTypedOracle.elm"
+}
+
 # expandrow <fixture-name>
 #
 # THE EXPANSION STEP'S ROWS (handoff expand): the Osier-only surface syntax
@@ -1721,6 +1769,15 @@ stagedinterpdet  stagedinterp_main StagedEmit
 # which is the claim a value comparison cannot see.
 stagedinterptext stagedinterp_main StagedEmit stagedinterp.module
 
+# THE TYPED PATH (L1c): the same flagship through `.[ e ].`/`Code τ`.  The
+# values row is the raw route's first three fields; the text row pins the typed
+# residual itself; the oracle row compares the two routes' text byte for byte;
+# the open row pins the Var decision (an open program is refused at stage 1).
+stagedtyped         stagedtyped_main "$(read_expected stagedtyped.main)"
+stagedtypedtext     stagedtyped_main StagedTypedEmit stagedtyped.module
+stagedtypedoracle   stagedtyped_oracle "$(read_expected stagedtyped.oracle)"
+stagedtypedopen     stagedtyped_open "the generator StagedTypedOpenGen.emit exited 1"
+
 # --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
 #
 # The seam that lets `src/` use the tree's own grammar while real elm still
@@ -2147,6 +2204,70 @@ dispatch() {
       else
         diff -u "$FIX/expected/$expfile.txt" "$staged" >"$ROW/$name.diff" 2>&1 || true
         echo "FAIL $name: the hook's $genmod.elm differs from expected/$expfile.txt (diff: $ROW/$name.diff)"; fail=$((fail+1))
+      fi
+      ;;
+    stagedtyped)
+      # THE TYPED PATH (L1c).  One `--stage` invocation of the TYPED generator
+      # over the same DSL and programs; $args selects the property:
+      #   (empty)              end to end: the staged module's values
+      #   text <mod> <exp>     the residual module is pinned byte for byte
+      #   open <substr>        an OPEN program is refused at stage 1, and the
+      #                        payload carries the generator's own words
+      mode="${args%% *}"
+      rest="${args#"$mode"}"; rest="${rest# }"
+      gen="$SI_TYPED_GEN"
+      srcs="$SI_TYPED_SRC"
+      if [ "$mode" = "open" ]; then
+        gen="$SI_TYPED_OPEN_GEN"
+        srcs="$srcs $SI/StagedTypedOpenGen.elm"
+      fi
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage" \
+          timeout 300 node run.js --stage "$gen" $srcs \
+            -- "$fixfile" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+      rc=$?
+      if [ "$mode" = "open" ]; then
+        got="$(cat "$ROW/$name.ssa" 2>/dev/null || true)"
+        case "$got" in
+          err*"$rest"*) echo "PASS $name: $got"; pass=$((pass+1));;
+          *) echo "FAIL $name: expected an err containing [$rest], got [$got] (exit $rc)"; fail=$((fail+1));;
+        esac
+        return
+      fi
+      if [ "$rc" -ne 0 ]; then
+        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$ROW/$name.log")"
+        fail=$((fail+1)); return
+      fi
+      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the typed staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
+      esac
+      if [ "$mode" = "text" ]; then
+        read -r genmod expfile <<< "$rest"
+        staged="$ROW/$name.stage/$genmod.elm"
+        if [ ! -f "$staged" ]; then
+          echo "FAIL $name: the hook wrote no $genmod.elm (exit $rc): $(tail -c 300 "$ROW/$name.log")"
+          fail=$((fail+1)); return
+        fi
+        if cmp -s "$staged" "$FIX/expected/$expfile.txt"; then
+          echo "PASS $name: the typed residual $genmod.elm is byte-identical to expected/$expfile.txt"; pass=$((pass+1))
+        else
+          echo "FAIL $name: the typed residual $genmod.elm differs from expected/$expfile.txt (diff: $ROW/$name.text.diff)"; fail=$((fail+1))
+          diff -u "$FIX/expected/$expfile.txt" "$staged" >"$ROW/$name.text.diff" 2>&1 || true
+        fi
+        return
+      fi
+      if ! "$ROOT/vendor/qbe/qbe" "$ROW/$name.ssa" > "$ROW/$name.s" 2>"$ROW/$name.qbeerr"; then
+        echo "FAIL $name: qbe: $(head -c 200 "$ROW/$name.qbeerr")"; fail=$((fail+1)); return
+      fi
+      if ! cc "$ROW/$name.s" -o "$ROW/$name.bin" -lc 2>"$ROW/$name.ccerr"; then
+        echo "FAIL $name: cc: $(head -c 200 "$ROW/$name.ccerr")"; fail=$((fail+1)); return
+      fi
+      got="$(timeout 120 "$ROW/$name.bin" "$qname" 2>&1)"
+      if [ "$got" = "$exp" ]; then
+        echo "PASS $name (--stage $gen -> $qname) -> $got"; pass=$((pass+1))
+      else
+        echo "FAIL $name (--stage $gen -> $qname): exp[$exp] got[$got]"; fail=$((fail+1))
       fi
       ;;
     expand)

@@ -6,6 +6,8 @@ module Type.Builtins exposing
     , removeFieldImplScheme
     , labelNameScheme
     , getFieldScheme
+    , renderScheme
+    , codeOfIntScheme
     , isTrusted
     , primWrapperSchemes
     , uncoveredPrimRows
@@ -97,6 +99,25 @@ getFieldImpl =
     "Prelude.getField"
 
 
+{-| THE TYPED ROUTE'S TWO FUNCTIONS (L1c): `render : Code a -> String` is the
+ONE-WAY door out of a typed quote, `codeOfInt : Int -> Code Int` the SOUND
+value→text lift. Both bodies are in `Prelude.elm` and TRUSTED, because the
+`Code` index is the builtin arity-1 constructor and HM cannot write it as a
+source annotation. There is deliberately NO LABEL lift: an identifier token's
+spelling is a run-time String that no type mentions, so its precondition cannot
+be discharged at the call site the way `getFieldScheme`'s is (docs/staging.md,
+"the Var position").
+-}
+renderImpl : String
+renderImpl =
+    "Prelude.render"
+
+
+codeOfIntImpl : String
+codeOfIntImpl =
+    "Prelude.codeOfInt"
+
+
 {-| The (trusted-lie) scheme for `removeFieldImpl`: `String -> a -> b` — the
 result row is not the argument row, so a precise scheme does not exist; the
 body is skipped by the checker (it is in `isTrusted`).
@@ -140,6 +161,34 @@ getFieldScheme =
             ]
             (TVar tVar)
         )
+
+
+{-| `render : Code a -> String` — the ONE-WAY door. A typed quote's run-time
+value already IS its text (H2 lowers `TypedQuote` to the raw `Staging.quote`
+application), so the body is the identity and no trust is spent: the scheme's
+only claim is that the value it receives is a `Code`, which is what makes
+`render` the sole exit from the index. There is no `String -> Code τ` in the
+table, by design.
+-}
+renderScheme : Scheme
+renderScheme =
+    poly [ tVar ] (func [ tCode (TVar tVar) ] tString)
+
+
+{-| `codeOfInt : Int -> Code Int` — the SOUND lift. The body prints the literal
+(`Prelude.fromInt`), so the text it answers re-parses as the same Int: the
+template it is spliced into is well-typed BY CONSTRUCTION, which is why this
+lift needs no precondition and no negative row of its own (an ill-typed splice
+is refused by the ordinary `Code τ'` rule).
+-}
+codeOfIntScheme : Scheme
+codeOfIntScheme =
+    mono (func [ tInt ] (tCode tInt))
+
+
+tCode : Type -> Type
+tCode t =
+    TCon "Code" [ t ]
 
 
 -- The vars the two schemes quantify over: `KLabel` is what makes `Label l`'s
@@ -416,6 +465,14 @@ valueTable =
                 , ( getFieldImpl, getFieldScheme )
                 ]
 
+        -- THE TYPED ROUTE'S LIFTS (L1c): the exit from `Code τ` and the one
+        -- sound value→text lift.
+        typedLifts =
+            Dict.fromList
+                [ ( renderImpl, renderScheme )
+                , ( codeOfIntImpl, codeOfIntScheme )
+                ]
+
         -- M6 stdin/stdout pseudo-globals: the lowerer rewrites these bare names
         -- to the VM stream VALUES (`Symbol "*stinput*"` / `Symbol "*stoutput*"`
         -- + `value`); the checker types them as the opaque `Stream`.
@@ -435,7 +492,9 @@ valueTable =
     in
     Dict.union fromPrims
         (Dict.union fromAliases
-            (Dict.union removeField (Dict.union labels pseudoGlobals))
+            (Dict.union removeField
+                (Dict.union labels (Dict.union typedLifts pseudoGlobals))
+            )
         )
 
 
@@ -461,6 +520,14 @@ trustedBodies =
     -- removeFieldImpl); their call-site schemes are the precise ones above.
     , labelNameImpl
     , getFieldImpl
+
+    -- THE TYPED ROUTE'S LIFTS (L1c): `render`'s body returns the `Code` it was
+    -- given (the runtime value IS the text) and `codeOfInt`'s returns a String
+    -- where the scheme says `Code Int`; both are the same "the index is not the
+    -- representation" lie as the label terms above, and both are discharged by
+    -- their schemes at every call site.
+    , renderImpl
+    , codeOfIntImpl
 
     -- VM boundary: the body runtime-introspects uniformly-typed VM values;
     -- not expressible in HM.
