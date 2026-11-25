@@ -16,6 +16,7 @@ import Elm.Syntax.Expression as Expression
 import Elm.Syntax.File as File
 import Elm.Syntax.Node as Node exposing (Node(..))
 import Elm.Syntax.Range as Range
+import Expand
 import Platform
 import Set
 import Char.Extra exposing (utf8ByteLength)
@@ -14001,6 +14002,7 @@ checks rt rawMidText =
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
         ++ typedQuoteRows
+        ++ expandQuoteRows
 
 
 {-| H2 — THE TYPED QUOTE `.[ e ].`: the QUOTE RULE, the SPLICE RULE and the
@@ -22501,4 +22503,85 @@ binderKeyRows rawMidText =
             && String.contains "recget_pos=1 " line
             && String.contains "rg_nodefun=0 " line
         )
+    ]
+
+
+{-| H3 — THE TYPED QUOTE `.[ … ].` THROUGH THE EXPANSION SEAM. The seam
+(`tools/elm-make-expanded.sh` → `tools/elm-expand.js` → `ExpandMain` → `Expand`)
+is what lets real elm keep building `compiler.js` while `src/` sits in Osier's
+grammar, so the typed arm is proved HERE, on SOURCE, before any `src/` module
+adopts the form (the two-step discipline).
+
+Each row is written so a plausible WRONG implementation reds it, and the
+comment says which one:
+
+  * the EMIT row: a typed quote must become the RAW route's
+    `Staging.quote [ … ]` text, built from the parser's PIECES (the body's
+    holes and the source slices between them), never re-printed. An engine that
+    leaves `.[` in place — the pre-H3 behavior, MEASURED as a real-elm syntax
+    error — reds it, and so does one that re-prints the body through an AST
+    printer (the text would differ).
+  * the IDENTITY row: the SAME module with `.< … >.` instead must expand to the
+    SAME bytes — one rendering path, not two. The two sources are one string
+    with only the delimiters replaced, so the row cannot pass by an accident of
+    a shared prefix.
+  * the PIECE row: a text piece is the PARSER's slice, not a scan. A `.~`, `].`
+    or `>` inside a string literal in the body is part of that literal's slice
+    and comes out escaped in ONE `Staging.text`; the raw route's scan reads the
+    `.~` as a hole and fails to parse (MEASURED — see the row's name).
+  * the HOLE row: a construct INSIDE a hole is expanded (`let*` → `andThen …`),
+    because a hole's expression is an ordinary piece rendered by `renderArg`.
+  * the POSITION row: the emit is an APPLICATION, so in an argument position it
+    must be parenthesized (`isAtomic (TypedQuote _)` stays False).
+  * the two NO-OP rows: a module with no construct is returned BYTE FOR BYTE
+    (that is what keeps `compiler.js` identical while `src/` has no `.[ ].`),
+    and a bare `.~e.` OUTSIDE any quote is left ALONE — the expander must not
+    invent a meaning for it (the checker refuses it first, by name).
+-}
+expandQuoteRows : List String
+expandQuoteRows =
+    let
+        typedSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nandThen : (a -> String) -> Maybe a -> String\nandThen f m =\n    case m of\n        Just x ->\n            f x\n\n        Nothing ->\n            \"\"\n\n\nbase : Maybe String\nbase =\n    Just \"a .~ b ]. c > d\"\n\n\nq : String\nq =\n    .[ f .~ let* n = base in n. g ].\n"
+
+        rawSrc =
+            String.replace ".[ f .~ let* n = base in n. g ]." ".<f .~ let* n = base in n. g>." typedSrc
+
+        literalSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq : String\nq =\n    .[ \"a .~ b ]. c > d\" ].\n"
+
+        argSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq : Int\nq =\n    String.length .[ x ].\n"
+
+        plainSrc =
+            "module T exposing (f)\n\n\nf : Int -> Int\nf x =\n    x + 1\n"
+
+        holeSrc =
+            "module T exposing (q)\n\n\nq : Int\nq =\n    .~5.\n"
+
+        expandedOf src =
+            case Expand.expand src of
+                Ok text ->
+                    text
+
+                Err err ->
+                    "<expand error: " ++ err ++ ">"
+
+        typedOut =
+            expandedOf typedSrc
+    in
+    [ check "H3 expand emit: `.[ f .~ let* n = base in n. g ].` expands to `Staging.quote [ Staging.text \"f \", Staging.splice (andThen (\\n -> n) base), Staging.text \" g\" ]` — the raw route's text, from the parser's pieces (the pre-H3 engine leaves the `.[` in place, which real elm cannot parse)"
+        (String.contains "Staging.quote [ Staging.text \"f \", Staging.splice (andThen (\\n -> n) base), Staging.text \" g\" ]" typedOut)
+    , check "H3 expand identity: the SAME module spelled `.<f .~ let* n = base in n. g>.` expands to BYTE-IDENTICAL text — the typed arm reuses the raw route's rendering instead of adding a second one"
+        (typedOut == expandedOf rawSrc && not (String.contains ".[" typedOut))
+    , check "H3 expand piece: `.[ \"a .~ b ]. c > d\" ].` emits ONE `Staging.text` holding the whole literal, escaped — the pieces are the parser's slices, so a `.~`/`].`/`>` inside a string literal is text (the raw spelling of this body is a PARSE ERROR: its scan reads the `.~` as a hole)"
+        (String.contains "Staging.quote [ Staging.text \"\\\"a .~ b ]. c > d\\\"\" ]" (expandedOf literalSrc))
+    , check "H3 expand hole: a construct INSIDE a hole is expanded — the `let*` in `.~ let* n = base in n.` becomes `Staging.splice (andThen (\\n -> n) base)` (an engine that slices the hole's raw text would emit `let*` into the output)"
+        (String.contains "Staging.splice (andThen (\\n -> n) base)" typedOut)
+    , check "H3 expand position: the emit is an APPLICATION, so a typed quote in an ARGUMENT position is parenthesized — `String.length .[ x ].` becomes `String.length (Staging.quote [ Staging.text \"x\" ])` (an `isAtomic (TypedQuote _) == True` re-associates the call)"
+        (String.contains "String.length (Staging.quote [ Staging.text \"x\" ])" (expandedOf argSrc))
+    , check "H3 expand no-op: a module holding no construct is returned BYTE FOR BYTE (the identity half — `src/` has no `.[ ].` today, which is why the seam's `compiler.js` does not move)"
+        (expandedOf plainSrc == plainSrc)
+    , check "H3 expand no-op: a bare `.~e.` OUTSIDE any quote is left ALONE — the expander does not invent a meaning for it (the checker refuses it first, by name; the source stays a real-elm syntax error)"
+        (expandedOf holeSrc == holeSrc)
     ]

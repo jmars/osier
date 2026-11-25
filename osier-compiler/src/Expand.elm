@@ -1,7 +1,7 @@
 {- THE SOURCE-EXPANSION STEP (handoff expand): rewrite the Osier-only surface
-syntax — `let*`, `let+ … and+`, and the `.< … >.` quote — out of a COPY of
-`src/`, so real elm 0.19.2 can keep building `compiler.js` from it while the
-tree's own sources sit in Osier's grammar.
+syntax — `let*`, `let+ … and+`, the raw `.< … >.` quote and the typed
+`.[ … ].` quote — out of a COPY of `src/`, so real elm 0.19.2 can keep building
+`compiler.js` from it while the tree's own sources sit in Osier's grammar.
 
 WHY A REWRITE AND NOT A PRINTER. There is no full Elm printer in this tree (H1a
 chose source-slice capture for exactly that reason), so this engine is
@@ -10,14 +10,14 @@ RANGE/SOURCE-SLICE based: it parses a module with the project's OWN front end
 replacement from the SOURCE SLICES of its sub-nodes plus a few fixed tokens.
 Nothing is ever re-printed from the AST.
 
-HOW A SITE IS IDENTIFIED — exactly, with no heuristic. Each of the three
-constructs is a PURE PARSE-TIME DESUGAR (`Elm/Parser/Expression.elm:956-1330`),
+HOW A SITE IS IDENTIFIED — exactly, with no heuristic. Each of the four
+constructs is a PURE PARSE-TIME DESUGAR (`Elm/Parser/Expression.elm:956-1520`),
 so the site is the desugared node itself, and it is recognised by BOTH of:
 
   1. the SOURCE SLICE at the node's range start spells the introducing token
-     (`let*`, `let+`, `.<`) — a real `andThen` / `map2` / `Staging.quote` call
-     can never false-positive, because the slice at a real call's range start
-     is that call's own head; and
+     (`let*`, `let+`, `.<`, `.[`) — a real `andThen` / `map2` / `Staging.quote`
+     call can never false-positive, because the slice at a real call's range
+     start is that call's own head; and
   2. the AST has the desugared SHAPE (head name, lambda arity, operand count,
      the quote's piece list). A shape the engine does not fully understand is
      NOT expanded — it is left alone and stays plain Elm, which is the safe
@@ -29,6 +29,27 @@ WHAT THE REWRITE EMITS (the reverse of the desugar, from slices):
     let* p = e in body      ==>  andThen (\p -> body) e
     let+ a = e1 and+ b = e2 in body  ==>  map2 (\a b -> body) e1 e2
     .< t .~e. u >.          ==>  Staging.quote [ Staging.text "t ", Staging.splice e, Staging.text " u" ]
+    .[ t .~e. u ].          ==>  the same `Staging.quote` text (see THE TYPED QUOTE below)
+
+THE TYPED QUOTE `.[ … ].` (H3) NEEDS NO SECOND RENDERING PATH, and no printer.
+Its node carries the raw route's DESUGARED half — `Staging.quote [ … ]` built by
+the parser from the SAME `QuotePiece` list the raw route builds, the holes being
+the body's `SpliceHole`s and the text pieces the source slices between them
+(`Elm/Parser/Expression.elm:1407-1498`) — so the site is that application,
+matched by the SAME shape test, and rendered by the SAME `Quote` arm. A hole's
+expression is an ordinary piece, so a construct INSIDE a hole is expanded by
+`renderArg` like any other argument. The text pieces are the PARSER's slices,
+never a regex over the body: a `.~`, `].` or `>` inside a string literal in the
+body is just bytes of that literal's slice, and is escaped into the emitted
+`Staging.text` by `stringLiteral`.
+
+Two consequences worth knowing, both inherited rather than new: the typed route
+emits ONE text piece per gap between holes, where the raw scan splits its text
+at every `.`/`>` (`Elm/Parser/Expression.elm:1284-1308`) — the two agree byte
+for byte only when the delimiters abut the body (`.[x].` vs `.<x>.`), since the
+layout just inside the delimiters belongs to neither body's range; and the
+body's own TEXT is carried verbatim, so a `let*` written in a template's text
+(rather than in a hole) is staged as text, exactly as the raw route carries it.
 
 THE PARENTHESIZATION MATRIX is the correctness-critical half. A replacement is
 an APPLICATION (`andThen …`, `map2 …`) or a qualified call (`Staging.quote …`),
@@ -287,12 +308,11 @@ children expr =
             []
 
         TypedQuote quote ->
-            -- H2: the typed quote's SOURCE is `.[ … ].`, which real elm cannot
-            -- parse — so a module that ADOPTS the typed form cannot be expanded
-            -- until a printer exists (H3); the two-step discipline keeps src/
-            -- off it for now. Descending into the body is what keeps an
-            -- unrelated construct inside a template expanded rather than
-            -- silently dropped.
+            -- H3: the typed site renders from the parser's PIECES (see
+            -- `constructKind`), so the body's own text is never re-rendered —
+            -- it is the `Staging.text` slice the raw route would have carried.
+            -- Descending is still load-bearing: a construct inside a HOLE is a
+            -- piece rendered by `renderArg`, and its site is collected here.
             [ ( Top, quote.body ) ]
 
         SpliceHole inner ->
@@ -342,17 +362,22 @@ constructKind src starts (Node range expr) =
                         _ ->
                             Nothing
 
-                ( Just ".<", [ head, pieces ] ) ->
-                    case quoteParts pieces of
-                        Just parts ->
-                            if isQualified [ "Staging" ] "quote" head then
-                                Just (Quote parts)
+                ( Just ".<", _ ) ->
+                    quoteKind expr
 
-                            else
-                                Nothing
+                _ ->
+                    Nothing
 
-                        Nothing ->
-                            Nothing
+        TypedQuote quote ->
+            -- H3: the typed quote's desugared half IS the raw route's
+            -- `Staging.quote [ … ]` application (the parser builds it from the
+            -- same pieces), so it passes the SAME shape test and renders
+            -- through the same `Quote` arm. The source token at the node's
+            -- start is `.[`, which no real Elm expression spells, so the token
+            -- half of the discipline holds here too.
+            case tokenAt src starts range.start of
+                Just ".[" ->
+                    quoteKind (Node.value quote.desugared)
 
                 _ ->
                     Nothing
@@ -361,9 +386,33 @@ constructKind src starts (Node range expr) =
             Nothing
 
 
+{-| The `Staging.quote [ … ]` application BOTH quote spellings desugar to, as a
+`Quote` site — head qualified, one argument, and that argument a well-formed
+piece list. Shared so the typed route cannot drift from the raw one: it is the
+same match, hence the same rendering.
+-}
+quoteKind : Expression -> Maybe Kind
+quoteKind expr =
+    case expr of
+        Application [ head, pieces ] ->
+            case quoteParts pieces of
+                Just parts ->
+                    if isQualified [ "Staging" ] "quote" head then
+                        Just (Quote parts)
+
+                    else
+                        Nothing
+
+                Nothing ->
+                    Nothing
+
+        _ ->
+            Nothing
+
+
 {-| The introducing token at a location, when the source there spells one of the
-three. Read from the SOURCE, so identification never depends on a synthesized
-node's own (keyword-shaped) range.
+constructs. Read from the SOURCE, so identification never depends on a
+synthesized node's own (keyword-shaped) range.
 -}
 tokenAt : String -> Array Int -> Location -> Maybe String
 tokenAt src starts loc =
@@ -384,6 +433,9 @@ tokenAt src starts loc =
 
     else if String.startsWith ".<" head then
         Just ".<"
+
+    else if String.startsWith ".[" head then
+        Just ".["
 
     else
         Nothing
