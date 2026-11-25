@@ -750,6 +750,16 @@ run_mid user-mid-flt UserMidFltRun.main tools/qbe/fixtures/user-mid-flt.elm tool
 # main sums them to 139.  A stale slot or a branch's word read from the wrong
 # place moves the sum.
 run_mid user-mid-join UserMidJoinRun.main tools/qbe/fixtures/user-mid-join.elm tools/qbe/fixtures/user-mid-join.mid
+# THIS UNIT: a `val`-CLASS CONDITION in a `-> word` defun's tail `if`, end to
+# end.  `pick` tests `mkbool(c == 1)` — a `val`-class cond (`condTest` ->
+# `ValTest`), whose two branches both `return` a word — and `answer` CALLS it
+# twice (11 + 22 = 33), so the value is load-bearing.  On the word arm a boolean
+# is an IMMEDIATE: the condition's slot holds no payload word, and the test is
+# the tag compare alone (`loadl` + `and tagMask`, `ceqw tagTrue`).  An arm that
+# reads the val arm's `slot+8` payload lands on the next slot (or past the
+# frame) and prints 22 — every call takes the then-branch, which is what the
+# golden catches.
+run_mid user-mid-valcond UserMidVcRun.main tools/qbe/fixtures/user-mid-valcond.elm tools/qbe/fixtures/user-mid-valcond.mid
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED
