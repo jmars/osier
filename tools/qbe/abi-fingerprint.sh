@@ -142,6 +142,8 @@ case "${1:-}" in
     {
       printf '# %s — the ABI marker + provenance for %s.\n' "$(basename "$ABI")" "$(basename "$SEED")"
       printf '# Regenerate the two together:  tools/qbe-bootstrap.sh --freeze\n'
+      printf '# A LOCAL, gitignored artifact during development; committed only at\n'
+      printf '# the release freeze (see tools/qbe-bootstrap.sh header / ARTIFACT.md §9.7).\n'
       printf '# Written by tools/qbe/abi-fingerprint.sh --write; the components are\n'
       printf '# digests of DECLARATIONS (comments/whitespace stripped), so a comment\n'
       printf '# edit in a declaration does NOT move the marker.\n'

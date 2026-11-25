@@ -88,7 +88,9 @@ gate compiles each executable row to a native binary on demand through `tools/qb
 And step 4's anchor is the QBE emit — `tools/osier-corpus-baseline.ssa.sha256`, one hash per gate
 group, written by `tools/osier-corpus-ssa.sh`. Steps 2, 3, 5, 6 and 7 are as listed. Its printed
 output additionally carries a `seed status:` line that the tag's output above does not have
-(`none — retired at P8 pending the Lua backend`, report-only by design).
+(`none — no LOCAL .ssa seed (release-time artifact; report-only, nothing gates it)`, report-only by
+design — since 2026-11-24 the seed itself is a release-time artifact, so a clean checkout
+legitimately reports `none`; see §9.7).
 
 **Scope of step 4's check — it is narrower than it looks.** The baseline is a snapshot of the
 bytes the compiler emits, and the fixed corpus (`Prelude.elm`, `Runtime.elm`, `core-libs/*`)
@@ -593,3 +595,39 @@ Also unchanged and worth repeating: the **corpus** `.ssa` baseline is a differen
 `tools/osier-corpus-ssa.sh --freeze` regenerates from the compiler's own output and never needed
 a VM, so it always had a live re-derivation route — and it is still not independent evidence
 either, for the same single-backend reason.
+
+### 9.7 The bootstrap seed is a release-time artifact (2026-11-24)
+
+*Appended after the fact. §2's `seed status:` line and §9.5's table row were written while the
+seed was still committed; this is what changed.*
+
+`tools/bootstrap/compiler.ssa` and its `.abi` marker are **not tracked any more**. The owner's
+question was the reason: *"why are we keeping frozen baselines and seeds for a compiler which is
+actively in flux?"* The seed was doing four jobs, and only one of them needs git:
+
+| job | what replaced it |
+| --- | --- |
+| a change detector ("did the emit move?") | the **corpus `.ssa` baseline** (`tools/osier-corpus-baseline.ssa.sha256`), which stays committed; a move forces an accounted re-freeze that folds into the unit's own commit |
+| the bootstrap property | `tools/qbe-bootstrap.sh --verify`, now **self-contained**: emit₁ (node lane) → build `elmc` from emit₁ → emit₂ (`elmc` compiling the same sources) → byte-compare. No seed is read |
+| the always-on invariant ("the emit succeeds and the ABI marker is sane") | `--verify`'s first two lines, printed **before** the compare, so a red there is distinguishable from a fixpoint red |
+| a known-good compiler for a fresh checkout / this artifact | **release time**: a human commits the seed deliberately at the paper freeze |
+
+`--verify` prints exactly three lines and exits 0 iff the first and the third are green (0 = the
+fixed point holds, the semantic the other gates depend on):
+
+```
+emit: OK <bytes> | emit: FAIL <the compiler's words>
+abi: sane <detail> | abi: DRIFTED <detail>
+fixpoint: EXACT <bytes> | fixpoint: DIFFERS <n1 vs n2 B> <first divergence>
+```
+
+The release step, in full, is in `tools/qbe-bootstrap.sh`'s header and in
+`tools/bootstrap/PROVENANCE.md`: `--freeze`, then `--verify` green, then
+`git add -f tools/bootstrap/compiler.ssa tools/bootstrap/compiler.ssa.abi` (both paths are in
+`.gitignore`, so the `-f` is the deliberate act). A release must carry a seed whose `--verify` is
+EXACT — a committed seed that is not a fixed point of its own tree ships a wrong answer.
+
+The cost, stated: a fresh checkout can no longer build a compiler **without node and elm**, because
+that was the seed's whole value and a checkout now has none. The two ways back are `--freeze` (needs
+node) or the release artifact. `--verify` is the instrument that makes the release-time seed
+checkable rather than trusted, and it is the one that was never run before this change.

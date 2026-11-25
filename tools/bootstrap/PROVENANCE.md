@@ -8,6 +8,23 @@ compiler they rebuild the compiler with **no node and no elm**:
 tools/qbe-bootstrap.sh            # from a clean checkout
 ```
 
+> **THIS SEED IS NOT TRACKED ANY MORE (2026-11-24).** It is a **release-time
+> artifact**: a fresh checkout has none, `tools/qbe-bootstrap.sh --freeze`
+> writes it locally, and `tools/qbe-bootstrap.sh --verify` establishes the
+> fixed point with **no seed at all** (emit₁ → elmc → emit₂ → byte-compare,
+> three lines). The paper/artifact freeze commits it deliberately:
+>
+> ```sh
+> tools/qbe-bootstrap.sh --freeze
+> tools/qbe-bootstrap.sh --verify          # all three lines green first
+> git add -f tools/bootstrap/compiler.ssa tools/bootstrap/compiler.ssa.abi
+> ```
+>
+> Both paths are in `.gitignore`, so the `-f` is the deliberate act. Read the
+> rest of this file as the documentation of the RELEASE artifact, not of a
+> file that lives in the working tree; the sizes below are provenance of a
+> past freeze, and the seed is regenerated at each release.
+
 ## What this file is, and what it is not
 
 | | |
@@ -37,6 +54,23 @@ loop), so their sizes are that HEAD's, not today's.
   that compiler --ssa (QBE_HEAP_MB=8192)
                              733.0 s  12,597,185 B  == this file, byte for byte  [53f19b6]
 ```
+
+**RE-MEASURED at the 816078f checkpoint (2026-11-24), the first time the
+elmc-via-`--verify` fixed point was ever run** — `tools/qbe-bootstrap.sh
+--verify` on `main @ 816078f` + the seed-untracking unit's tree, exit 0, its
+three lines green (`emit: OK 63884936 B`, `abi: sane`, `fixpoint: EXACT
+63884936 B`):
+
+```
+  emit₁ (stock, node)        212.3 s  63,884,936 B  == the seed on disk, byte for byte
+  vendor/qbe/qbe emit₁        36.0 s  69,877,625 B  .s -> cc -> elmc (17,402,776 B)
+  elmc --ssa (QBE_HEAP_MB=32768)
+                            3616.2 s  63,884,936 B  == emit₁, byte for byte
+```
+
+The fixed point is EXACT through the native driver, and the cost has followed
+the module: ~5x the bytes of the 53f19b6 row, ~5x the wall clock. That is why
+`--verify` is a release/checkpoint instrument and not a per-landing gate.
 
 (The native re-emit's heap is the one knob with a real bill attached: at
 `QBE_HEAP_MB=8192` the run peaked at **8.55 GiB RSS**; the GC was told to

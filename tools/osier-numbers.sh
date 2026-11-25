@@ -13,7 +13,7 @@
 #                                against tools/osier-corpus-baseline.ssa.sha256
 #                                (the corpus byte anchor since P8; see
 #                                tools/osier-corpus-ssa.sh);
-#   2c. seed status            — REPORT ONLY: is the committed bootstrap seed
+#   2c. seed status            — REPORT ONLY: is the LOCAL bootstrap seed
 #                                (the whole-compiler .ssa, tools/bootstrap/)
 #                                fresh, drifted, or ABI-stale against this
 #                                tree, and does the node-free bootstrap
@@ -38,7 +38,7 @@
 # exit 0 on the paper's build host.
 #
 # P6 (osier-ssaseed) adds step 2c's bootstrap check, which builds a compiler
-# out of the committed .ssa (rt.o + qbe + cc): MEASURED ~22 s here on a shared
+# out of a .ssa (rt.o + qbe + cc): MEASURED ~22 s here on a shared
 # host, so a clean-clone run is correspondingly longer than the figure above
 # (the figure itself is left as measured — a clean clone was not re-timed).
 #
@@ -173,12 +173,15 @@ else
 fi
 
 # --- seed status (REPORT ONLY — never a failure) -----------------------------
-# P6 (osier-ssaseed): the committed seed is the WHOLE COMPILER as one .ssa
+# P6 (osier-ssaseed): the seed is the WHOLE COMPILER as one .ssa
 # (tools/bootstrap/compiler.ssa) — the fixed point of the compiler under
 # itself, and the root of the node-free, elm-free bootstrap: that file plus
 # the vendored qbe plus cc rebuild the compiler (tools/qbe-bootstrap.sh).
-# The deleted csexp seed died with the csexp output path; this one is the seed
-# for the QBE-only tree.  TWO things are reported here and NEITHER may gate:
+# SINCE 2026-11-24 it is a RELEASE-TIME ARTIFACT and NOT tracked: a fresh
+# checkout has none, `tools/qbe-bootstrap.sh --freeze` writes one locally, and
+# `--verify` establishes the fixed point with no seed at all.  This step
+# therefore reports "none" on a clean checkout and that is CORRECT, not a
+# regression.  TWO things are reported here and NEITHER may gate:
 #
 #   * DRIFTED/FRESH.  The seed WILL drift as sources change, and that is
 #     acceptable: a stale seed still bootstraps, and the compiler it builds
@@ -199,7 +202,7 @@ SEED="tools/bootstrap/compiler.ssa"
 SEED_ABI="$SEED.abi"
 if [ -s "$SEED" ] && [ -f "$SEED_ABI" ]; then
     # THE SEED STATUS IS NOW THE EXACT CHECK: qbe-bootstrap.sh --status emits
-    # the selfhost manifest and cmp's against the committed seed (the work
+    # the selfhost manifest and cmp's against the LOCAL seed (the work
     # --freeze does minus the write).  REPORT-ONLY, but the line now TELLS THE
     # TRUTH — the old source-hash proxy reported FRESH while the emit had been
     # impossible since stage 4 (a missing manifest source made --freeze die
@@ -220,7 +223,7 @@ if [ -s "$SEED" ] && [ -f "$SEED_ABI" ]; then
         note "bootstrap (no node/elm)" "NOT RUNNABLE (exit $bs_rc, report-only) — $(printf '%s\n' "$bs_out" | grep -m1 '^qbe-bootstrap:' | cut -c1-90)"
     fi
 else
-    note "seed status" "none — no committed .ssa seed (report-only; nothing gates it)"
+    note "seed status" "none — no LOCAL .ssa seed (release-time artifact; report-only, nothing gates it)"
 fi
 
 # --- 3. TestMain -------------------------------------------------------------
