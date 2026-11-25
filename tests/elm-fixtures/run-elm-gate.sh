@@ -1681,6 +1681,22 @@ stagereject typedquote_badsplice 'cannot unify number with Code'
 # The type is REAL: a typed quote is `Code Int`, not the text route's `String`.
 stagereject typedquote_notstring 'cannot unify Code Int with String'
 
+# --- D3b: THE ADT-LEVEL KIND FIX, at the language surface ---
+#
+# `ctorScheme` pre-binds every ADT generic at the kind its own DECLARATION gives
+# it (docs/research/label-variables.md §13.1.4), so a parameter that is a row
+# tail in ONE constructor is `KRow` in ALL of them.  Before the fix `Lit`'s
+# `env` was `KType` while `Let`'s was `KRow`, and the extended-row `Let` over a
+# `Lit` body was refused `cannot unify a with a (kind mismatch: a row variable
+# vs a value type variable)`.
+#
+# `d3row` is a native row that registers NO compile group (the `letrow` shape:
+# it builds its own binary on demand, so the corpus baseline's artifact set is
+# unchanged) — it pins the ACCEPTED program and the VALUE it computes, not just
+# the absence of an error.  The refusal direction (a row parameter instantiated
+# at `Int`) is pinned in TestMain's D3b rows.
+add_check natrun d3row main "$(read_expected d3row)" "" "" "$FIX/d3row.elm" "" d3row "$FIX/d3row.elm"
+
 # --- H4: THE COMPILE-TIME STAGING HOOK (`--stage`) ---
 #
 # The three-part oracle, one row each, plus the fail-ability pair.  `stagehook`
