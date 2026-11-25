@@ -83,7 +83,22 @@ case "$MODE" in
     rm -rf "$WORK/src"
     node "$ROOT/tools/elm-expand.js" tree "$EXPAND_JS" "$CDIR/src" "$WORK/src"
     cp "$CDIR/elm.json" "$WORK/elm.json"
-    ( cd "$WORK" && "$ELM_BIN" make "$ENTRY" --output="$OUT" )
+    # --optimize IS THE DEFAULT (2026-11-25).  compiler.js was built in DEV
+    # mode, which keeps Elm's curried-call wrappers (A2/F2) and the per-call
+    # arity checks — the self-emit profile (handoff-selfemit-profile) measured
+    # those helpers as 18% of the emit and 43% of a small group's compile.
+    # MEASURED A/B (same tree, interleaved, byte-identical output BOTH times):
+    # the selfhost emit 110.0 -> 100.2 s (-9%); a gate group's compile
+    # 3.9 -> 2.2 s (-43%).  The emitted .ssa is the same Elm program's output
+    # either way — `cmp` clean on the 65 MB selfhost emit and on an int7 group.
+    # ELM_MAKE_DEV=1 opts out: the DEV build keeps function names, which
+    # `node --cpu-prof` needs (the optimized bundle is minified), and the
+    # profile's method (handoff-selfemit-profile obs 1) depends on it.
+    if [ "${ELM_MAKE_DEV:-0}" = "1" ]; then
+      ( cd "$WORK" && "$ELM_BIN" make "$ENTRY" --output="$OUT" )
+    else
+      ( cd "$WORK" && "$ELM_BIN" make "$ENTRY" --optimize --output="$OUT" )
+    fi
     ;;
 
   print)
