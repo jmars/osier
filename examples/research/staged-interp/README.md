@@ -237,6 +237,66 @@ the Bool program and the workload sum (`256 leaves × Σ1..2000`, unchanged from
 the de Bruijn version, so the workload is like-for-like); every constructor and
 both indices discriminate, so a broken residual cannot answer it.
 
+## L1c — the TYPED route: the same flagship through `.[ e ].` and `Code τ`
+
+`StagedGen.compile` answers TEXT: it concatenates (`"(" ++ compile x ++ " + " ++
+compile y ++ ")"`), and the only thing keeping a `Bool` fragment out of an `Int`
+hole is the shape of the generator.  **L1c** builds the same residual out of
+H2's TYPED QUOTES, so the CHECKER keeps the index:
+
+```elm
+compile : type env a. Expr env a -> Code a
+compile e =
+    case e of
+        Lit n      -> codeOfInt n
+        Var lbl _  -> codeOfInt (1 // 0)          -- refused: see below
+        Add x y    -> .[ (.~(compile x). + .~(compile y).) ].
+        Lt x y     -> .[ (.~(compile x). < .~(compile y).) ].
+        If c t f   -> .[ (if .~(compile c). then .~(compile t). else .~(compile f).) ].
+```
+
+Two surface functions carry it (`docs/staging.md` has the contract):
+
+| function | scheme | why it is sound |
+|---|---|---|
+| `render` | `Code a -> String` | the identity — a typed quote's value already IS its text.  The ONE-WAY door: no `String -> Code τ` exists, and `Code τ` never unifies with `String`. |
+| `codeOfInt` | `Int -> Code Int` | prints the literal, so the text IS a well-typed `Int` literal — no trust spent. |
+
+| file | what it is |
+|---|---|
+| `StagedTypedGen.elm` | the TYPED staged interpreter (`compile`) and the emit (a raw template with `render` splices) |
+| `StagedTypedMain.elm` | the stage-2 program of the typed path — imports only the generated module |
+| `StagedTypedOracle.elm` | THE BYTE-IDENTITY ORACLE: both compilers in one binary, their text compared byte for byte |
+| `StagedTypedOpenGen.elm` | the NEGATIVE control: the same generator driven by an open program (p3) |
+
+**What it covers, and what it refuses.**  The closed fragment — `p1`, `p2`,
+`pb`: every constructor except `Var`, both indices, and `If`/`Lt` over them.
+`Var` is REFUSED, by decision, not by omission: a label lift
+(`codeOfLabel : Label l -> Has l a env -> Code a`) would carry an identifier
+token whose SPELLING no type mentions, so the checker could not discharge its
+precondition at the call site the way `getField`'s head-field rule is
+discharged — the stage-2 re-typecheck catches an unbound token but not a token
+naming the wrong binder of the right type.  The `Var` arm is therefore a loud
+trap at stage 1, and `stagedtypedopen` pins the refusal.
+
+**The oracle, measured.**  `StagedTypedOracle` answers `p1=ok:p2=ok:pb=ok`:
+`render (compile p)` is BYTE-IDENTICAL to `StagedGen.compile p` for each covered
+program, and the typed residual module's three bodies are byte-identical to the
+raw module's three lines.  The staged typed program answers `3:10:true` — the
+raw route's first three fields.
+
+**Two shape constraints** (both measured, both in `StagedTypedGen`'s comment):
+
+- Every branch of a rigid-`a` typed twin must answer a CONCRETE `Code τ`.  The
+  brief's single `type env a. Expr env a -> Code a` CHECKS — but with `.[ 1 ].`
+  (a flex `number`) in one `Int`-indexed branch, the same function is refused
+  `cannot unify Bool with Int` at a later `Bool`-indexed branch.  This cost the
+  unit its first design (a per-index pair) before the probe was narrowed.
+- The template's text pieces are SOURCE SLICES, so the bytes match the raw
+  route only when the holes are NOT wrapped in their own parentheses:
+  `.[ (.~ x . + .~ y .) ].`, not `.[ (.~ x .) + (.~ y .) ].` (the latter emits
+  `(1) + (2)` where the raw route emits `(1 + 2)`).
+
 ## Boundaries and measured gotchas
 
 - **Records/Lists, not tuples, in generator data (B6).**  Stage 1 runs on the
@@ -251,9 +311,12 @@ both indices discriminate, so a broken residual cannot answer it.
   module that does not exist yet.
 - **Not claimed:** a `There` chain (refused above — a compiler wall, not a DSL
   choice); a `Let`/shadowing program (refused above); `getField` behind a
-  generic env (refused above); `Code τ` as a checker type (H2) and the
-  AST-building translation (H3) — this is the string-code v1; more than one
-  generated module per invocation.
+  generic env (refused above); more than one generated module per invocation.
+  `Code τ` IS a checker type (H2) and the expander expands a typed quote (H3);
+  what is still string-code v1 is the HOOK (stage 1 takes the generator's result
+  as text) — which is why the typed path reaches stage 2 through `render`.
+- **Not claimed by the TYPED path (L1c):** a staged VARIABLE.  See "L1c — the
+  typed route": no label lift, an open program is refused at stage 1.
 
 ## The de Bruijn predecessor, and why labels win
 

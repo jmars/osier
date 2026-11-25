@@ -1,4 +1,4 @@
-module StagedGen exposing (emit)
+module StagedGen exposing (compile, emit)
 
 -- L1 — THE STAGED INTERPRETER (stage 1 of the `--stage` hook).
 --
@@ -35,6 +35,18 @@ import Staging exposing (Code)
 -- THE STAGED INTERPRETER.  Result is monomorphic text, so no result-side
 -- refinement is needed; `type env a.` keeps the environment rigid across the
 -- `If` branch, whose result index is the program's own `a`.
+--
+-- A MONOMORPHIC RESULT IS ALSO WHAT LETS THIS ROUTE STAGE A VARIABLE: a
+-- variable's residual name is TEXT read off its label term
+-- (`Staging.text (labelName lbl)`), and the language has no `Code τ` for a
+-- label — the TYPED route (StagedTypedGen) has no label lift, by decision
+-- (docs/staging.md, "the Var position"), and refuses an open program at stage
+-- 1.  So the two routes cover different fragments on purpose, and only the
+-- CLOSED one is staged both ways.
+--
+-- `compile` is exposed for StagedTypedOracle, which compares this route's text
+-- with the typed route's byte for byte; `emit` is the pinned residual.
+
 compile : type env a. Expr env a -> Code
 compile e =
     case e of

@@ -14020,6 +14020,7 @@ checks rt rawMidText =
             == False
         )
     ]
+        ++ typedLiftRows
         ++ gapELowCensusRows rawMidText
         ++ binderKeyRows rawMidText
         ++ u3SpanRows
@@ -14036,6 +14037,97 @@ checks rt rawMidText =
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
+
+
+{-| L1c — THE TYPED ROUTE'S SURFACE: `render : Code a -> String` (the one-way
+door) and `codeOfInt : Int -> Code Int` (the sound value→text lift), plus the
+two SHAPES the flagship's typed twin had to take and the lift it deliberately
+does not have. Asserted on SOURCE, like the H2 group above — the checker's own
+judgment is the whole subject.
+
+Each row names the plausible WRONG implementation it reds:
+
+  * `render` must answer a String, and a String must not answer a `Code` — a
+    compiler with a `String -> Code a` coercion (or a `render` typed
+    `Code a -> Code a`) accepts `x : Code Int = "1"`, so rows 2 and 3 red.
+  * `codeOfInt` must be the SOUND lift: `Int -> Code Int`, so `codeOfInt "1"`
+    is a type error (row 5). A `String -> Code a`-flavoured lift would accept
+    it.
+  * the ABSENCE of a label lift is pinned by name (row 6): `codeOfLabel` is
+    `unknown name`. Adding it is a decision that must move this row (and the
+    gate's `stagedtypedopen` row), which is the point of pinning it.
+  * rows 7/8 pin the SHAPE the twin has: the brief's single rigid-`a` function
+    (`type env a. Expr env a -> Code a`) CHECKS over a multi-index GADT — every
+    branch answering a CONCRETE `Code τ` — and the SAME function with a flex
+    `number` literal in one branch is refused at a later branch. Row 8 is a
+    BOUNDARY, not a feature: delete or invert it when the discharge handles a
+    flex literal.
+-}
+typedLiftRows : List String
+typedLiftRows =
+    let
+        renderSrc =
+            "module T exposing (s)\n\n\nimport Staging\n\n\nq : Code Int\nq =\n    .[ 1 + 2 ].\n\n\ns : String\ns =\n    render q ++ \"!\"\n"
+
+        noReverseSrc =
+            "module T exposing (x)\n\n\nimport Staging\n\n\nx : Code Int\nx =\n    \"1\"\n"
+
+        noRoundTripSrc =
+            "module T exposing (x)\n\n\nimport Staging\n\n\nq : Code Int\nq =\n    .[ 1 ].\n\n\nx : Code Int\nx =\n    render q\n"
+
+        liftSrc =
+            "module T exposing (c, s)\n\n\nimport Staging\n\n\nc : Code Int\nc =\n    codeOfInt 42\n\n\ns : String\ns =\n    render c\n"
+
+        badLiftSrc =
+            "module T exposing (x)\n\n\nimport Staging\n\n\nx : Code Int\nx =\n    codeOfInt \"1\"\n"
+
+        labelLiftSrc =
+            "module T exposing (f)\n\n\nimport Staging\n\n\ntype Has l t rho\n    = Here : Has l t { l : t | rho }\n\n\nf : Label l -> Has l Int rho -> Code Int\nf lbl h =\n    codeOfLabel lbl h\n"
+
+        twinSrc =
+            "module T exposing (compile)\n\n\nimport Staging\n\n\ntype Has l t rho\n    = Here : Has l t { l : t | rho }\n\n\ntype Expr env a\n    = Lit : Int -> Expr env Int\n    | Var : Label l -> Has l Int env -> Expr env Int\n    | Add : Expr env Int -> Expr env Int -> Expr env Int\n    | Lt : Expr env Int -> Expr env Int -> Expr env Bool\n    | If : Expr env Bool -> Expr env a -> Expr env a -> Expr env a\n\n\ncompile : type env a. Expr env a -> Code a\ncompile e =\n    case e of\n        Lit n ->\n            codeOfInt n\n\n        Var lbl _ ->\n            codeOfInt (1 // 0)\n\n        Add x y ->\n            .[ (.~(compile x). + .~(compile y).) ].\n\n        Lt x y ->\n            .[ (.~(compile x). < .~(compile y).) ].\n\n        If c t f ->\n            .[ (if .~(compile c). then .~(compile t). else .~(compile f).) ].\n"
+
+        -- THE SAME function with ONE token changed: the `Var` arm answers a
+        -- NUMBER LITERAL instead of a concrete `Code Int`.
+        flexLitSrc =
+            String.replace "codeOfInt (1 // 0)" ".[ 1 ]." twinSrc
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<no error>"
+
+        schemeOf qname src =
+            case inferSrc src of
+                Ok unit ->
+                    prettyScheme qname unit
+
+                Err _ ->
+                    "<error>"
+    in
+    [ check "L1c render: `render : Code a -> String` is the ONE-WAY door — `render q ++ \"!\"` checks where a String is expected and T.s's scheme is `String` (a `render` typed `Code a -> Code a`, or one that did not exist, reds here)"
+        (inferPasses renderSrc && schemeOf "T.s" renderSrc == "String")
+    , check "L1c render: there is NO reverse — `x : Code Int = \"1\"` is refused `cannot unify String with Code Int`, so a residual cannot be forged and re-indexed (a compiler with a String→Code coercion accepts it and reds here)"
+        (String.contains "cannot unify String with Code Int" (summaryOf noReverseSrc))
+    , check "L1c render: the door does not ROUND-TRIP — `render q` is a String, so using it as a `Code Int` is the same refusal (a `render` that answered `Code a` reds here)"
+        (String.contains "cannot unify String with Code Int" (summaryOf noRoundTripSrc))
+    , check "L1c codeOfInt: the SOUND value→text lift — `c : Code Int = codeOfInt 42` checks, its scheme is `Code Int`, and `render c` is a String (the lift prints a literal, so it needs no trust)"
+        (inferPasses liftSrc
+            && schemeOf "T.c" liftSrc == "Code Int"
+            && schemeOf "T.s" liftSrc == "String"
+        )
+    , check "L1c codeOfInt: it is `Int -> Code Int`, NOT a general lift — `codeOfInt \"1\"` is refused `cannot unify Int with String` (a String→Code lift would accept it and reds here)"
+        (String.contains "cannot unify Int with String" (summaryOf badLiftSrc))
+    , check "L1c the VAR DECISION, pinned by name: there is NO label lift — `codeOfLabel lbl h` is `unknown name`, because an identifier token's SPELLING is a run-time String no type mentions, so its precondition could not be discharged at the call site the way getField's head-field rule is (adding the lift must move this row)"
+        (String.contains "unknown name: codeOfLabel" (summaryOf labelLiftSrc))
+    , check "L1c the typed twin CHECKS: `compile : type env a. Expr env a -> Code a` — ONE function over BOTH result indices, a row-indexed environment, a `Has` witness, and every branch answer a CONCRETE `Code τ` (`codeOfInt n`, a splice template) — is accepted, so the flagship's typed twin is the brief's own signature and not a per-index pair"
+        (inferPasses twinSrc)
+    , check "L1c the FLEX-LITERAL BOUNDARY (recorded, not a feature): the SAME function with `.[ 1 ].` in the `Var` arm is REFUSED `cannot unify Bool with Int` at the `Lt` arm — a `number` literal in an `Int`-indexed branch poisons a later `Bool`-indexed branch's discharge, so every branch of a rigid-`a` typed twin must answer a CONCRETE `Code τ`. DELETE OR INVERT this row when the discharge handles a flex literal"
+        (String.contains "cannot unify Bool with Int" (summaryOf flexLitSrc))
+    ]
 
 
 {-| H2 — THE TYPED QUOTE `.[ e ].`: the QUOTE RULE, the SPLICE RULE and the

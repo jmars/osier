@@ -115,12 +115,101 @@ Rules the hook depends on:
 | `stagerefuse` | text that does not typecheck fails with the checker's words |
 | `stagerefuse` | text that is not a module is refused by name |
 
+## The typed route (`.[ e ].` → `Code τ`)
+
+H2/H3's typed quotes are the same staging discipline with an INDEX: `.[ e ].`
+parses its body as an EXPRESSION, the checker types that body at the AMBIENT
+store (the store as it was before the nearest enclosing case branch), and the
+quote's type is `Code τ` with τ the body's type there.  A hole `.~e.` inside it
+is SITE code and must have type `Code τ'`; the hole then stands for a `τ'`.
+`Code τ` is a checker builtin (`TCon "Code" [τ]`): it never unifies with
+`String`, so a residual cannot be forged as text and re-indexed.
+
+At run time a typed quote's value IS the text `Staging.quote` builds (the parser
+desugars `.[ e ].` into exactly the raw route's application, and the lowerer
+sees only that), which is why the whole feature needs one runtime function:
+
+| name | scheme | why it is sound |
+| --- | --- | --- |
+| `render` | `Code a -> String` | the identity: the value already IS the text. THE ONE-WAY DOOR — there is no `String -> Code τ` in the language, and this note's gate rows pin its absence. |
+| `codeOfInt` | `Int -> Code Int` | prints the literal (`Prelude.fromInt`), so the text it answers re-parses as the SAME Int: a template it is spliced into is well-typed by construction. This is the only value→text lift. |
+
+### The Var position — NO label lift, and why
+
+A staged interpreter's variable case wants a lift
+`codeOfLabel : Label l -> Has l a env -> Code a` whose body is `labelName lbl`.
+It is NOT in the language, by the rule that a trusted constructor must carry a
+precondition the CHECKER enforces at every call (the bar `getField` sets: its
+scheme requires the record's row to have the label's index at its head, which
+the unifier discharges at the call site).
+
+- The FIRST half holds: the `Has l a env` witness proves, by unification at
+  every call, that the label is a field of the row `env` at type `a` — the
+  token's TYPE.
+- The SECOND half does not: `Code a` also claims the token's SPELLING names a
+  binder of the emitted module at that type, and the spelling is a run-time
+  `String` that no type mentions. The checker cannot discharge it at the call
+  site. The best available enforcement is the hook's stage-2 re-typecheck,
+  which catches an UNBOUND token but distinguishes neither a token bound at a
+  different type where the residual's context is polymorphic, nor a token
+  naming the WRONG binder of the right type (an emit written `answer5 y x = …`
+  against a row `{ x, y }` compiles and computes something else).
+
+So the typed route stages the CLOSED fragment and REFUSES a variable loudly:
+`StagedTypedGen`'s `Var` arm traps at stage 1 (the Prelude idiom `getField`
+already uses for an arm its scheme makes unreachable), and the gate's
+`stagedtypedopen` row pins the refusal:
+
+```
+err --stage: the generator StagedTypedOpenGen.emit exited 1: qbe-rt: division by zero: `// 0` has no i64 value
+```
+
+**What a sound label lift would need.** A BINDER-WITH-LABEL syntax —
+`.[ \ (lbl) -> … ].` — where the template's own text carries the binder, so
+the token and its binding come from ONE source expression and the checker sees
+both halves; the spelling then becomes a source-level fact instead of a run-time
+string, and the lift's precondition is as strong as `getField`'s.  (The cheaper
+alternative is to put the code in the DSL: `Var : Code Int -> …`, H2's
+`typedquote_residual` shape, which moves the obligation onto the program author
+and makes the program name its own variables in text.)
+
+### Writing a typed generator
+
+Two shape constraints, both MEASURED (`StagedTypedGen`'s module comment carries
+the reproducers):
+
+- **A rigid result index must be discharged through `Code` at every branch, so
+  every branch must answer a CONCRETE `Code τ`.**  `compile : type env a. Expr
+  env a -> Code a` over a two-index GADT CHECKS — provided no branch answers a
+  literal whose type is a flex var: with `.[ 1 ].` (a `number`) in an
+  `Int`-indexed branch, the same function is refused `cannot unify Bool with
+  Int` at a later `Bool`-indexed branch.  Answer `codeOfInt n`, not `.[ 1 ].`.
+- **The emit is a RAW quote with `render` splices.**  The module text is text,
+  so the template stays H1a's `.< … >.` and each body is
+  `.~ render (compile p) .`; the text pieces around the holes are the SOURCE
+  SLICES, so the bytes match the raw route's exactly when the template is
+  written without redundant parentheses (`.~ x . + .~ y .` inside `( … )`, not
+  `(.~ x .) + (.~ y .)`).  `StagedTypedOracle` compares the two routes' text
+  byte for byte at RUN time, one program at a time.
+
+### What the gate pins (L1c)
+
+| row | property |
+| --- | --- |
+| `stagedtyped` | end to end: the typed generator through `--stage`, qbe + cc + run, values equal to the raw route's first three fields |
+| `stagedtypedtext` | the typed residual module is byte-identical to `expected/stagedtyped.module.txt` |
+| `stagedtypedoracle` | `render (typed compile p)` == `raw compile p` byte for byte, for p1/p2/pb, in one native binary |
+| `stagedtypedopen` | an OPEN program is refused at stage 1 with the generator's own words (the Var decision, measured) |
+
 ## Not in v1 (recorded, not built)
 
 - **The selfhost/native driver twin** (`NativeMain --stage`) — H4b.  v1 is the
   node driver.
-- **`Code τ` as a checker type** (H2) and the AST-building pair translation
-  (H3).  v1's discipline is the hook's re-typecheck, which is what the record
-  planned.
+- **A `Code τ`-typed GENERATOR ENTRY.**  `Code τ` IS a checker type now (H2) and
+  the expander expands a typed quote (H3), but the hook's stage 1 takes the
+  generator's result as TEXT, so a generator's entry is still `String`/`Code`
+  and a typed quote reaches stage 2 only through `render` — which is exactly
+  what the typed route above does.
+- **A label lift** (`codeOfLabel`) — refused on purpose; see "the Var position".
 - **More than one generated module per invocation**, and generated `.mid`
   modules: the hook writes the one module the text names.
