@@ -1,4 +1,4 @@
-module Mid.Qbe.Liveness exposing (Analysis, Class, Site, Sites(..), allSitesEmpty, analyze, classify, frameFree)
+module Mid.Qbe.Liveness exposing (Analysis, Class, Site, Sites(..), allAcrossEmpty, allSitesEmpty, analyze, classify, frameFree)
 
 -- Mid.Qbe.Liveness — THE SLOT-LIVENESS PRE-PASS (perf P5; the analysis P8's
 -- per-safepoint descriptor maps are built from).
@@ -152,11 +152,21 @@ anyAllocSite ctx blocks =
 across it.  `pc` is the instruction index within its block.  P8 will key its
 descriptor's per-site map off this list; P5 reads only whether the sets are
 empty — and it no longer asks for the list at all.
+
+`live` is the LIVE-IN set (a slot that holds something when the call starts),
+which includes the call's OWN argument slots: the lean ABIs stage each argument
+in a frame slot and pass its ADDRESS.  That is not a hazard — the callee blits
+it out before it can allocate — so a consumer asking "what survives this call"
+must read `across` (live-in ∩ live-out), not `live`.  MEASURED (mid-c
+correctness unit B): keyed on `live`, `Rt.die` refuses on the slots holding
+`mknum(msg)`/`mknum(0)`, which the call itself consumes, and every corpus group
+moves; keyed on `across` it does not.
 -}
 type alias Site =
     { block : String
     , pc : Int
     , live : Set Int
+    , across : Set Int
     }
 
 
@@ -188,6 +198,22 @@ allSitesEmpty a =
     case a.sites of
         Computed sites ->
             List.all (\s -> Set.isEmpty s.live) sites
+
+        NotComputed _ ->
+            False
+
+
+{-| "No site carries a slot ACROSS it" — the predicate a consumer that must not
+hold a reference over a collection wants (`live` includes the call's own
+arguments; see `Site`).  A NOT-COMPUTED analysis is False here for the same
+reason it is False in `allSitesEmpty`: an unrun or non-convergent fixpoint has no
+list to misread as "nothing survives".
+-}
+allAcrossEmpty : Analysis -> Bool
+allAcrossEmpty a =
+    case a.sites of
+        Computed sites ->
+            List.all (\s -> Set.isEmpty s.across) sites
 
         NotComputed _ ->
             False
@@ -341,7 +367,7 @@ sitesInBlock ctx lbl liveOut body =
             in
             ( before
             , if allocCapable ctx inst then
-                { block = lbl, pc = i, live = before } :: acc
+                { block = lbl, pc = i, live = before, across = Set.intersect before live } :: acc
 
               else
                 acc
@@ -420,14 +446,32 @@ allocCapable ctx inst =
 uses : Ctx -> Inst -> Set Int
 uses ctx inst =
     case inst of
+        -- A slot used as an OPERAND is a use, including arithmetic that only
+        -- computes an ADDRESS into it: the val arm reads a field as
+        -- `%t =l add %s<i>, 8` + `loadl %t`, so that address computation is the
+        -- ONLY sign of the read on that arm.  MEASURED (mid-c correctness unit
+        -- B): without these three arms `analyze` reports the val-arm
+        -- reproducer's slot as DEAD after the allocating call, so the refuse
+        -- never fires — the word arm is covered by `Load`'s operand and hid the
+        -- gap.  `uses`/`defs` feed `analyze`'s fixpoint alone (`classify` never
+        -- calls them), so nothing else reads this.
+        Bin _ _ _ a b ->
+            Set.union (slotOf ctx a) (slotOf ctx b)
+
+        Cmp _ _ _ a b ->
+            Set.union (slotOf ctx a) (slotOf ctx b)
+
+        Unary _ _ _ a ->
+            slotOf ctx a
+
         Load _ _ _ a ->
             slotOf ctx a
 
         Blit src _ n ->
             slotRange ctx n src
 
-        Store _ _ addr ->
-            slotOf ctx addr
+        Store _ val addr ->
+            Set.union (slotOf ctx val) (slotOf ctx addr)
 
         Call _ _ _ args ->
             List.foldl (\a acc -> Set.union acc (slotOf ctx a)) Set.empty (List.filterMap callArgOperand args)

@@ -769,6 +769,16 @@ run importmid ImportMid.main tools/qbe/fixtures/importmid.elm
 # `word -> val` export doubleIt with a String, so the Osier-side check against
 # the DECLARED type refuses the compile (cannot unify Float with String).
 run_importref importbad ImportBad.main tools/qbe/fixtures/importbad.elm 'cannot unify Word with String'
+# UNIT B (mid-c correctness): THE FRAME-FREE ROOT REFUSE.  `user-mid-rootref.mid`'s
+# raw-ABI `UserMidRootref.hold` (word parameters only -> `proKind` = `PAlloc`, the
+# UNSCANNED frame-free block) loads a `val` out of the caller's raw array,
+# ALLOCATES, and reads the local AFTERWARDS — so the slot is live across a
+# safepoint and nothing updates it when the collector moves the referent.  This
+# row is NOT a golden: the fixture never compiles after the fix (it COMPILED and
+# printed `0` where the hand-computed answer is `1` on the pre-fix bundle).  The
+# expected fragment names the defun, so a row cannot pass on an unrelated
+# failure.
+run_midref pallocroot UserMidRootrefRun.main tools/qbe/fixtures/user-mid-rootref.elm tools/qbe/fixtures/user-mid-rootref.mid "frame-free (PAlloc) defun 'UserMidRootref.hold'"
 # M4 (goal 1): the LOUD header-mismatch refusal — importmis.elm imports
 # `Mismatch`, but Mismatch.mid declares `module Othername`; the reader refuses
 # because a .mid's module header must match the import name.

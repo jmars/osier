@@ -1,0 +1,69 @@
+// UNIT B (mid-c correctness) — A FRAME-FREE (PAlloc) DEFUN THAT HOLDS A SLOT
+// LIVE ACROSS AN ALLOCATING CALL.  The reproducer for the refuse in
+// Mid/Qbe/Lower.elm's `lowerFunBody`.
+//
+// `hold` is RAW-ABI (all-word params), so `proKind` is `PAlloc`; it allocates
+// (through `churn`), so `frameFree` is False and it is NOT `PLeaf`.  It takes
+// the frame-FREE `PAlloc` shape: a plain `alloc8` block that is never linked
+// into the root chain and never scanned.  Its `val v` binder is a slot in that
+// block, and `v` is READ AFTER the allocating call — so it is LIVE across a
+// safepoint, and nothing updates it when the collector moves the referent.
+// A stale pointer, silently.
+//
+// THE REFERENT IS ROOTED (in `go`'s `val keep` binder), so this is the MOVING
+// copy hazard and not the "nothing roots it" one: the object survives the
+// collection and `go`'s slot is updated to the new address; `hold`'s copy keeps
+// the OLD one, and `Rt.gcScavPtr` poisons the young original's body word 0 with
+// 15 (`wstore(ptr, 0, 15)`), so the stale read is OBSERVABLE, not theoretical.
+//
+// `mknum` is NOT an allocation on the word arm — it is an i61 fixnum — and
+// `mkvec` is refused by name (AREA 3, heap-object construction), so the
+// referent here is a STRING CELL (`allocraw` + `mkstr`), the seat runtime.mid's
+// own word-arm code uses.  Its unit 0 is its byte pointer, which is exactly the
+// word the poison overwrites.
+//
+// BEFORE the fix: this module COMPILES and prints 0 (the two reads disagree).
+// AFTER the fix: the compile REFUSES, naming `UserMidRootref.hold`, the slot
+// and the call.
+module UserMidRootref
+
+export UserMidRootref.go : val -> val
+
+// THE HAZARD.  Loads the caller's `val` element into a `val` LOCAL — a slot in
+// this defun's frame-free, UNSCANNED block — allocates, then reads it.
+defun UserMidRootref.hold(p : word) -> word {
+  *val q = [*val](p);
+  val v = q[0];
+  val junk = call UserMidRootref.churn(mknum(200000));
+  return payload(v, 0);
+}
+
+// One real heap object: a string cell whose bytes are its own body.
+defun UserMidRootref.mk() -> val {
+  word raw = allocraw(8);
+  return mkstr(raw, 8);
+}
+
+// Garbage on the GC heap until the nursery fills: `allocraw` is a real
+// allocation seat, so this is what makes the collection happen.
+defun UserMidRootref.churn(n : val) -> val {
+  if (payload(n, 0) == 0) {
+    return mknil;
+  } else {
+    allocraw(24);
+    return call UserMidRootref.churn(mknum(payload(n, 0) - 1));
+  }
+}
+
+// The caller owns the handle (`keep`, a ROOTED `val` binder — it is read AFTER
+// the call, which is what puts it in the frame's live count at the safepoint)
+// and hands the raw element's address to the frame-free helper.
+defun UserMidRootref.go(dummy : val) -> val {
+  val[1] arr;
+  val keep = call UserMidRootref.mk();
+  arr[0] = keep;
+  word aw = arr;
+  word r = call UserMidRootref.hold(aw);
+  word k = payload(keep, 0);
+  return mknum([word](r == k));
+}
