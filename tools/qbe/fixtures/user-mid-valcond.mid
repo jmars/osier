@@ -1,0 +1,30 @@
+// THIS UNIT — a `val`-CLASS CONDITION in a `-> word` DEFUN's tail `if`, end to
+// end on BOTH arms.
+//
+// `pick` is C's early return with a `mkbool(..)` condition — a `val`-class
+// cond (`condTest` -> `ValTest`) whose branches both `return` a word.  The
+// condition is not a word test, so the emission must test the CONDITION's tag,
+// and the payload read the val arm does at `slot+8` does not exist on the word
+// arm: there a slot is 8 bytes and a boolean is an IMMEDIATE (`true` is
+// `...011`, `false` is `...100`).  A word-arm emit that reads `+8` reads the
+// next slot (or past the frame) and takes the then-branch every time.
+//
+// `answer` CALLS `pick` twice off its argument's payload, so the value is
+// load-bearing: answer(0) = pick(0) + pick(1) = 22 + 11 = 33 on BOTH arms.  A
+// word arm that always takes the then-branch prints 22, and the row's golden
+// catches it.  (`payload(a, 1)` is NOT usable here: a word-arm fixnum has
+// payload word 0 only, and the runtime refuses the read loudly — MEASURED.)
+module UserMidVc
+
+export UserMidVc.answer : val -> val
+
+defun UserMidVc.pick(c : word) -> word {
+  if (mkbool(c == 1)) {
+    return 11;
+  }
+  return 22;
+}
+
+defun UserMidVc.answer(a : val) -> val {
+  return mknum(UserMidVc.pick(payload(a, 0)) + UserMidVc.pick(payload(a, 0) + 1));
+}

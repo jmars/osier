@@ -4737,6 +4737,10 @@ lowerIfWord block s =
             lowerIfWordWordCond block s
 
         ValTest ->
+            -- The condition is a `val` (`mkbool(..)`), and a boolean is an
+            -- IMMEDIATE on the word arm: the cond slot holds the value itself,
+            -- not a tag+payload pair, so the payload read below is VAL-ARM
+            -- ONLY (this is `lowerIf`'s `wordArm` fork, verbatim).
             let
                 ( cslot, s0 ) =
                     freshSlot s
@@ -4768,13 +4772,20 @@ lowerIfWord block s =
                     freshLbl "else" s8
             in
             Ok
-                (emit (Load (Just tagT) W LoadW (Il.Tmp (slotTmp cslot))) s9
-                    |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.c.layout.tagBoolean))
-                    |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp cslot)) (Il.Con 8))
-                    |> emit (Load (Just pldT) W LoadW (Il.Tmp p8T))
-                    |> emit (Cmp (Just iszT) W Ceq (Il.Tmp pldT) (Il.Con 0))
-                    |> emit (Bin (Just jfT) W And (Il.Tmp isbT) (Il.Tmp iszT))
-                    |> closeBlock (Jnz (Il.Tmp jfT) elseLbl thenLbl)
+                (if wordArm s then
+                    -- the tag alone: there is no payload word to read
+                    readTag tagT (Il.Tmp (slotTmp cslot)) s9
+                        |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.c.layout.tagTrue))
+                        |> closeBlock (Jnz (Il.Tmp isbT) thenLbl elseLbl)
+
+                 else
+                    emit (Load (Just tagT) W LoadW (Il.Tmp (slotTmp cslot))) s9
+                        |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.c.layout.tagBoolean))
+                        |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp cslot)) (Il.Con 8))
+                        |> emit (Load (Just pldT) W LoadW (Il.Tmp p8T))
+                        |> emit (Cmp (Just iszT) W Ceq (Il.Tmp pldT) (Il.Con 0))
+                        |> emit (Bin (Just jfT) W And (Il.Tmp isbT) (Il.Tmp iszT))
+                        |> closeBlock (Jnz (Il.Tmp jfT) elseLbl thenLbl)
                 )
                 |> Result.andThen (lowerTailWordBranches thenLbl elseLbl block)
 

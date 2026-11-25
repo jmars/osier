@@ -14035,6 +14035,7 @@ checks rt rawMidText =
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
         ++ midcWordTailRows rt rawMidText
+        ++ midcValTestRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
@@ -21716,6 +21717,129 @@ tailSlotNames fn =
             )
             lines
     }
+
+
+{-| VALTEST — a `val`-CLASS condition in a `-> word` defun's TAIL `if` (the
+wordtail review's should-fix 1).  `condTest` answers `ValTest` for a
+`mkbool(..)` condition, and the arm that lowered it was written for the VAL arm
+alone: it read the payload at `slot+8`.  On the WORD arm a slot is 8 bytes and a
+boolean is an IMMEDIATE (`true` is `...011`, `false` is `...100`), so that read
+is the next slot (or past the frame) and the then-branch was taken every time.
+The fix is `lowerIf`'s `wordArm` fork, and these rows pin BOTH arms so the fork
+cannot creep onto the val arm.
+-}
+midcValTestRows : Rt.Runtime -> String -> List String
+midcValTestRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "VALTEST (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — the rows below read it" False ]
+
+        Ok wordRt ->
+            valTestEmitRows rt wordRt
+
+
+valTestEmitRows : Rt.Runtime -> Rt.Runtime -> List String
+valTestEmitRows rt wordRt =
+    [ check "VALTEST (a) a `val`-CLASS CONDITION in a `-> word` tail `if` — `if (mkbool(c == 1)) { return 11; } return 22;` — emits on the WORD arm with NO payload read: the cond slot holds the boolean IMMEDIATE, so the test is the TAG compare alone (`loadl` + `and tagMask`, `ceqw tagTrue`), ONE compare.  Before the fork the arm read `slot+8` — the next slot, or past the frame — and every call took the then-branch"
+        (case wordTailFn wordRt valTestPickCtl "l $q_VtPick_x2ef(l %a0)" of
+            Just fn ->
+                not (payloadReadAfterAdd fn)
+                    && tagCompareCount fn
+                    == 1
+                    && comparesTo "and " RtLayout.wordLayout.tagMask fn
+                    && comparesTo "ceqw " RtLayout.wordLayout.tagTrue fn
+
+            Nothing ->
+                False
+        )
+
+    , check "VALTEST (b) THE VAL ARM DOES NOT MOVE: the same source's val-layout emit still reads the condition's payload (`add <slot>, 8` then `loadw`) and still compares TWICE (isBoolean, then payload == 0) — the fork is `wordArm`-gated, and this row is what reds if it stops being"
+        (case loopRetFn rt valTestPickCtl "l $q_VtPick_x2ef(l %a0)" of
+            Just fn ->
+                payloadReadAfterAdd fn
+                    && tagCompareCount fn
+                    == 2
+
+            Nothing ->
+                False
+        )
+
+    , check "VALTEST (c) the ONE-SIDED twin — `if (mkbool(c == 1)) { recur(c); } return 22;`, the reviewer's PJ shape — EMITS on the word arm with no payload read either: its `recur` branch is a (body, ret) join, which needs no slot, so the payload read was the whole defect there too (it hung at run time)"
+        (case wordTailFn wordRt valTestLoopCtl "l $q_VtLoop_x2ef(l %a0)" of
+            Just fn ->
+                not (payloadReadAfterAdd fn)
+                    && tagCompareCount fn
+                    == 1
+
+            Nothing ->
+                False
+        )
+    ]
+
+
+{-| The two-ret `mkbool` tail: the shape the end-to-end fixture
+`tools/qbe/fixtures/user-mid-valcond.mid` exercises.
+-}
+valTestPickCtl : String
+valTestPickCtl =
+    "module VtPick\ndefun VtPick.f(c : word) -> word {\n  if (mkbool(c == 1)) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| The ONE-SIDED twin — the reviewer's PJ: a `recur` branch and no slot, so the
+cond slot is the only thing the test reads.
+-}
+valTestLoopCtl : String
+valTestLoopCtl =
+    "module VtLoop\ndefun VtLoop.f(c : word) -> word {\n  if (mkbool(c == 1)) {\n    recur(c);\n  }\n  return 22;\n}"
+
+
+{-| `True` when the text loads a temp an `add .., 8` produced — the val arm's
+payload read (`add slot, 8` then `loadw`).  The word arm must never have one:
+its slot holds the condition word itself, and there is no payload word to read.
+-}
+payloadReadAfterAdd : String -> Bool
+payloadReadAfterAdd fn =
+    let
+        lines =
+            String.lines fn
+
+        added =
+            List.filterMap
+                (\l ->
+                    let
+                        t =
+                            String.trim l
+                    in
+                    if String.contains " =l add " t && String.endsWith ", 8" t then
+                        t |> String.split " =" |> List.head
+
+                    else
+                        Nothing
+                )
+                lines
+    in
+    List.any (\tmp -> List.any (String.contains ("loadw " ++ tmp)) lines) added
+
+
+{-| How many `ceqw`s one defun's text holds: the val arm's condition test is TWO
+(isBoolean, then payload == 0), the word arm's is ONE (the tag).
+-}
+tagCompareCount : String -> Int
+tagCompareCount fn =
+    String.lines fn |> List.filter (String.contains "ceqw ") |> List.length
+
+
+{-| A line comparing against the LAYOUT's constant, so a row pins the tag the
+emitter used rather than a literal that could drift from `RtLayout`.
+-}
+comparesTo : String -> Int -> String -> Bool
+comparesTo op c fn =
+    String.lines fn
+        |> List.any
+            (\l ->
+                String.contains op l
+                    && String.endsWith (", " ++ String.fromInt c) (String.trim l)
+            )
 
 
 {-| The J17 rows' door: the rejection RECORD, so a row can pin the machine TAG

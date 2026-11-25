@@ -7,8 +7,7 @@
 //   * `pick`  — C's early return, `if (c == 1) { return 11; } return 22;`.
 //     L6 nests the trailing `return` into the If's else, so the tail is a
 //     two-armed `If` whose branches BOTH `return` — the join the word tail
-//     used to refuse (`raw-abi defun tail If joins two word-returning
-//     branches`).
+//     refused before this unit (a loud `raw-abi defun tail If` error).
 //   * `tern`  — `return c == 1 ? 11 : 22;`, the same two-ret join spelled as
 //     the value form.
 //   * `nested` — an inner ONE-SIDED `if` on the else side feeding the outer
