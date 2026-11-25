@@ -482,6 +482,7 @@ type alias PendingFunc =
     , paramWidths : List Int -- B6: this defun's per-parameter word widths (a struct VALUE parameter is its layout size; the entry copy spills that many words)
     , entryKey : Maybe String -- Just key for top-level defuns (meta table)
     , allocHoist : Maybe AllocHoist -- C1: the prologue instructions this defun's sites share (Nothing = no inline site, so no cost)
+    , preFrame : Maybe PreFrame -- handoff-rt2b-preframe: this body IS a comparison-family fixnum guard (see `preFrameShape`), so `withPrologue` can put a frameless entry in front of it.  Nothing on every other defun.
     }
 
 
@@ -4170,6 +4171,23 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                             else
                                 Nothing
                         , allocHoist = sRet.allocHoist
+                        , -- THE PRE-FRAME FACT (handoff-rt2b-preframe): this body
+                          -- IS one of the four comparison-family fixnum guards, so
+                          -- `withPrologue` may put a frameless entry in front of its
+                          -- frame (`preFrameShape`).  Gated on everything the
+                          -- splice's soundness rests on: the WORD arm (the fast block
+                          -- computes `sar`/`tagTrue` arithmetic — this arm's
+                          -- encoding, and the val arm's emit must not move), a
+                          -- TOP-LEVEL defun (`entry`), and the lean POINTER param
+                          -- shape (`%a0`/`%a1` ARE the addresses of the caller's
+                          -- value words; `paramWords`/`ptrRead`/`rawAbi` are the
+                          -- three classes where that is false).
+                          preFrame =
+                            if entry && wordArm sOuter && not rawAbi && not paramWordsD && not ptrReadD then
+                                preFrameShape lambda
+
+                            else
+                                Nothing
                         }
                 in
                 ( pending, sRet )
@@ -16534,6 +16552,210 @@ mapJumpSlots names j =
             Fallthrough
 
 
+-- ============== THE PRE-FRAME ENTRY (handoff-rt2b-preframe) ==============
+{-| WHAT THIS IS.  `Rt.< <= > >=` open with a fixnum fast path whose whole
+point is to answer a comparison of two fixnums without paying the defun's
+frame.  Inside the body that is impossible: the frame's slots, the link, the
+param blits and the payload extraction are all already emitted around it, so
+the fast block costs ~76 machine ops from the function's first instruction to
+its `ret` (MEASURED, `/tmp/w146/cmpfast.s`, Rt.< on the word arm).  This fact
+is the SPLICE that puts an equivalent block IN FRONT of the frame: a new entry
+block that reads the two argument WORDS, tests them for the fixnum tag, and on
+the fast path computes `mkbool(sar(a,3) OP sar(b,3))` and returns it; every
+other operand jumps to `@slow`, which is the existing prologue + body verbatim.
+
+WHY THE FAST PATH STILL PAYS THE FUNCTION'S OWN PROLOGUE, STATED RATHER THAN
+HIDDEN: QBE emits `pushq %rbp; movq %rsp,%rbp; subq $fsz,%rsp` and the
+callee-saved pushes at FUNCTION entry, and `fn->leaf` is cleared by any `call`
+OR `tcall` (vendor/qbe/parse.c:712,739; amd64/emit.c:754), so no block of a
+body that can call `Rt.die` can be emitted before them — not as a block split
+and not as a wrapper that `tcall`s its slow body.  What the split DOES skip is
+everything this unit can control: the slot materialization, the gap zeroing,
+the two param blits, the link/watermark, the body's own guard, and the
+payload extraction's die arms.  The alternative — moving `alloc8` into the
+slow block so the guard precedes the frame's `subq` — is REFUSED, and the
+refusal is a measurement: `amd64/isel.c:894` assigns slots to the allocs of
+`fn->start` ONLY, so an `alloc8` in a later block becomes `salloc` and sets
+`fn->dynalloc`, which re-spells the alloc as a runtime `subq` at its site and
+rewrites the epilogue of EVERY `ret` in the function.  A whole-function
+codegen change to save one `subq` is not a trade this unit makes.
+
+THE MATCH IS ON THE LOWERED TREE, AND IT STATES THE SEMANTICS.  The four
+guards are ONE shape in `Mid.Ir` (RtLang/LowerToIr's `MkBool` = `RawMkValue`
+tag 3, `NumIsFast` = `RawTagIs` tag 0, `Payload` = `RawPayload` word 0):
+
+    If { cond = ShortAnd (mkbool (RawTagIs (Var a) 0)) (mkbool (RawTagIs (Var bb) 0))
+       , thenBranch = mkbool (RawCmp op (RawPayload (Var a) 0) (RawPayload (Var bb) 0))
+       }
+
+so the fact is read off the Lambda in `lowerFunBody` and carried here on a
+`PendingFunc` field.  Why not the Il block graph (which is what a "shape match
+on the lowered guard" sounds like): the guard and its fast block are EIGHTEEN
+blocks of tag-test and `&&` plumbing out of that defun's sixty, so the match
+would be an unreadable literal that rots the moment a tagis spelling moves —
+and a literal that rots silently is exactly what a compiler must not carry.
+Why not respell the four guards in `runtime.mid` so the shape is one
+instruction: a source change lands on BOTH arms, and the val arm's emit is the
+frozen differential oracle this unit may not move.
+
+SOUNDNESS, IN THE FORM THE SPLICE ACTUALLY NEEDS.  `RawTagIs v 0` is TRUE for
+every tag-0 word, and a fixnum IS a tag-0 word, so for two fixnums the body's
+guard is TRUE and the body's answer is exactly `mkbool(payload(a,0) OP
+payload(bb,0))` — the expression the fast block computes, with the word arm's
+`payload(v, 0)` = `sar v, 3` and `mkbool(w)` = `tagTrue + (w == 0)` (the same
+`storeWordWord`-adjacent encoding `RawMkValue` tag 3 emits, see the boolean
+arm of the heap-code lowering).  The frameless block is therefore a COPY of an
+answer the body already gives, not a new rule.  A boxed Int (code 13) or a
+float fails the fixnum test and takes `@slow`, where the body answers it by
+its own guard exactly as it does today.  The block allocates nothing (no frame
+⇒ no root slots ⇒ nothing a GC walk could miss), never touches the
+`rt_glob` chain, reads its operands only as WORDS, and its `ret` leaves the
+stack exactly as the function's own epilogue would.
+-}
+type alias PreFrame =
+    { op : CmpOp -- the Il compare the answer uses (Cslt/Csle/Csgt/Csge)
+    }
+
+
+{-| The four guards' shape, read off the defun's `Mid.Ir` body.  `Just` only
+when the body is EXACTLY the guard: two params, `if both numeric then return
+the payload compare`, with the compare's operands being those same two params.
+-}
+preFrameShape : Lambda -> Maybe PreFrame
+preFrameShape lambda =
+    case lambda.params of
+        [ p1, p2 ] ->
+            case lambda.body of
+                If iff ->
+                    case iff.cond of
+                        ShortAnd sa ->
+                            if numFastGuard p1.id sa.left && numFastGuard p2.id sa.right then
+                                preFrameAnswer p1.id p2.id iff.thenBranch
+
+                            else
+                                Nothing
+
+                        _ ->
+                            Nothing
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
+
+
+{-| `mkbool(numIsFast(v))` — the numeric test, as the Ir tree spells it. -}
+numFastGuard : Int -> Exp -> Bool
+numFastGuard id e =
+    case e of
+        Unsafe (RawMkValue mk) ->
+            mk.tag
+                == RtLayout.valLayout.tagBoolean
+                && (case mk.words of
+                        [ Unsafe (RawTagIs ti) ] ->
+                            ti.tag == 0 && ti.value == Var id
+
+                        _ ->
+                            False
+                   )
+
+        _ ->
+            False
+
+
+{-| `mkbool(payload(a, 0) OP payload(bb, 0))` — the answer, and the operator
+the frameless block must compute.  Only the integer compare family matches: a
+float compare or an equality would not be the expression `sar`+`cslt` means.
+-}
+preFrameAnswer : Int -> Int -> Exp -> Maybe PreFrame
+preFrameAnswer id1 id2 e =
+    case e of
+        Unsafe (RawMkValue mk) ->
+            if mk.tag /= RtLayout.valLayout.tagBoolean then
+                Nothing
+
+            else
+                case mk.words of
+                    [ Unsafe (RawCmp c) ] ->
+                        if payloadZero id1 c.a && payloadZero id2 c.b then
+                            preFrameOp c.op
+
+                        else
+                            Nothing
+
+                    _ ->
+                        Nothing
+
+        _ ->
+            Nothing
+
+
+payloadZero : Int -> Exp -> Bool
+payloadZero id e =
+    case e of
+        Unsafe (RawPayload p) ->
+            p.word == 0 && p.value == Var id
+
+        _ ->
+            False
+
+
+preFrameOp : RawCmpOp -> Maybe PreFrame
+preFrameOp op =
+    case op of
+        RClts ->
+            Just { op = Cslt }
+
+        RCles ->
+            Just { op = Csle }
+
+        RCgts ->
+            Just { op = Csgt }
+
+        RCges ->
+            Just { op = Csge }
+
+        _ ->
+            Nothing
+
+
+{-| THE GUARD, on the raw argument words.  `%a0`/`%a1` are ADDRESSES of the
+caller's value words on this arm (the lean ABI's `l` params, the prologue's
+blits read through them), so each operand costs one load.
+
+The tag test is ONE branch, not two: a word is a fixnum iff its low three bits
+are zero, and `(a | b) & 7 == 0` iff both are — an OR of the low bits is zero
+exactly when each operand's is.
+-}
+preFrameGuard : List Inst
+preFrameGuard =
+    [ Load (Just "pfa") L LoadL (Il.Tmp "a0")
+    , Load (Just "pfb") L LoadL (Il.Tmp "a1")
+    , Bin (Just "pfo") W Or (Il.Tmp "pfa") (Il.Tmp "pfb")
+    , Bin (Just "pft") W And (Il.Tmp "pfo") (Il.Con 7)
+    , Cmp (Just "pfc") W Ceq (Il.Tmp "pft") (Il.Con 0)
+    ]
+
+
+{-| THE FAST ANSWER: `mkbool(sar(a,3) OP sar(b,3))`, the exact instruction
+sequence the body's own fast block emits for the same expression on this arm
+(`%c =w csltl`, `extsw`, `%z =w ceql`, `extsw`, `add tagTrue`) — with the
+frame's slot traffic and the payload extraction's tag dispatch removed,
+because the guard has already established that both operands are fixnums.
+-}
+preFrameFast : RtLayout.ValLayout -> PreFrame -> List Inst
+preFrameFast layout pf =
+    [ Bin (Just "pfqa") L Sar (Il.Tmp "pfa") (Il.Con 3)
+    , Bin (Just "pfqb") L Sar (Il.Tmp "pfb") (Il.Con 3)
+    , Cmp (Just "pfcm") L pf.op (Il.Tmp "pfqa") (Il.Tmp "pfqb")
+    , Unary (Just "pfw") L Extsw (Il.Tmp "pfcm")
+    , Cmp (Just "pfz") L Ceq (Il.Tmp "pfw") (Il.Con 0)
+    , Unary (Just "pfzl") L Extsw (Il.Tmp "pfz")
+    , Bin (Just "pfr") L Add (Il.Tmp "pfzl") (Il.Con layout.tagTrue)
+    ]
+
+
 -- @start gets: %f =l call rt_frame_enter(w F); one %s<i> per slot; param
 -- blits from the %a<i> pointers; capture blits from the %env array.
 withPrologue : RtLayout.ValLayout -> PendingFunc -> Func
@@ -16942,28 +17164,50 @@ withPrologue layout pending0 =
                 Nothing ->
                     []
 
-        prologue =
-            case spliced of
-                b0 :: rest ->
-                    { b0
-                        | body =
-                            enterInsts
-                                ++ slotDefs
-                                ++ livePtrDef
-                                ++ liveZero
-                                ++ zeroStores
-                                ++ leafTailZero
-                                ++ paramBlits
-                                ++ capBlitsPro
-                                ++ allocHoistPro
-                                ++ frameLinkWm
-                                ++ frameLink
-                                ++ b0.body
-                    }
-                        :: rest
+        -- THE PROLOGUE'S INSTRUCTIONS AFTER `enterInsts`, in ONE list: the
+        -- pre-frame split hands `enterInsts` to the guard block (it must stay in
+        -- `fn->start`) and leaves this tail to `@slow`, and the no-split path
+        -- concatenates the two exactly as it always did.
+        prologueTail =
+            slotDefs
+                ++ livePtrDef
+                ++ liveZero
+                ++ zeroStores
+                ++ leafTailZero
+                ++ paramBlits
+                ++ capBlitsPro
+                ++ allocHoistPro
+                ++ frameLinkWm
+                ++ frameLink
 
-                [] ->
-                    []
+        prologue =
+            -- THE PRE-FRAME SPLIT (handoff-rt2b-preframe): a guard-only entry
+            -- block, a frameless fast-return block, then the prologue + body
+            -- as `@slow`.  The guard block is `fn->start` because it carries
+            -- `enterInsts` — the `alloc8` MUST stay in the first block (see the
+            -- section doc above: a later-block alloc8 becomes `dynalloc` and
+            -- rewrites the epilogue of every ret in the function).
+            case ( pending.preFrame, nativeFrame, spliced ) of
+                ( Just pf, True, b0 :: rest ) ->
+                    [ { label = "preframe"
+                      , body = enterInsts ++ preFrameGuard
+                      , jump = Jnz (Il.Tmp "pfc") "preframe_fast" "preframe_slow"
+                      }
+                    , { label = "preframe_fast"
+                      , body = preFrameFast layout pf
+                      , jump = Ret (Just (Il.Tmp "pfr"))
+                      }
+                    , { b0 | label = "preframe_slow", body = prologueTail ++ b0.body }
+                    ]
+                        ++ rest
+
+                _ ->
+                    case spliced of
+                        b0 :: rest ->
+                            { b0 | body = enterInsts ++ prologueTail ++ b0.body } :: rest
+
+                        [] ->
+                            []
     in
     { f | blocks = prologue }
 

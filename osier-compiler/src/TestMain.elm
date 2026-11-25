@@ -2729,6 +2729,104 @@ checks rt rawMidText =
                 False
         )
         )
+    -- ============ handoff-rt2b-preframe: THE PRE-FRAME ENTRY ============
+    -- The four comparison guards (`Rt.< <= > >=`) get a FRAMELESS entry block
+    -- spliced in front of their frame: the guard is evaluated on the RAW
+    -- ARGUMENT WORDS (`%a0`/`%a1` are addresses of the caller's value words on
+    -- this arm, so each operand costs one `loadl`), and the fast path returns
+    -- `mkbool(sar(a,3) OP sar(b,3))` without materializing a single slot.
+    -- Everything else jumps to `@preframe_slow` = the prologue + body verbatim.
+    --
+    -- THE THREE ROWS ARE A MATCHED SET, and each one is fail-able in a
+    -- different direction:
+    --   (1) the mechanism + the FRAMELESS property, on all four defuns;
+    --   (2) the arm gate — the val arm (the frozen differential oracle) has NO
+    --       pre-frame block at all, because the fast block computes `sar` and
+    --       `tagTrue`, which are this arm's encoding;
+    --   (3) the SHAPE gate — the same key with a different answer (`return a;`
+    --       instead of `return mkbool(payload(a,0) OP payload(bb,0))`) is NOT
+    --       spliced.  That is the row that says the fact is a match on the
+    --       lowered guard and not a hardcoded list of four defun names: a
+    --       name match would splice a fixnum answer into a body that no longer
+    --       computes one.
+    , check "PRE-FRAME ENTRY (handoff-rt2b-preframe): Rt.< <= > >= open with a guard on the RAW ARGUMENT WORDS and a frameless fast return — the entry block is @preframe (alloc8, the two argument loads, the tag test), @preframe_fast is `ret %pfr` with NO store, NO call, NO alloc and NO slot, and the prologue's slot materialization sits behind @preframe_slow"
+        (case Rt.loadArm True rawMidText of
+            Ok wordRt ->
+                let
+                    wordProg =
+                        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+                in
+                List.all
+                    (\( sym, fn ) ->
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg sym of
+                            Ok mod ->
+                                case funcByName fn mod of
+                                    Just f ->
+                                        preFrameOn f
+
+                                    Nothing ->
+                                        False
+
+                            Err _ ->
+                                False
+                    )
+                    preFrameFamily
+
+            Err _ ->
+                False
+        )
+    , check "PRE-FRAME ENTRY, THE ARM GATE: the val arm carries NO pre-frame block on any of the four defuns (the splice is word-arm-gated — `sar`+`tagTrue` is this arm's encoding, and the val arm's emit is the frozen differential oracle)"
+        (case Rt.loadArm False rawMidText of
+            Ok valRt ->
+                let
+                    valProg =
+                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
+                in
+                List.all
+                    (\( sym, fn ) ->
+                        case QbeLower.lower valRt False True True True True True True 1 False True QbeTypes.empty (rtArities valProg) valProg sym of
+                            Ok mod ->
+                                case funcByName fn mod of
+                                    Just f ->
+                                        not (List.any (\b -> String.startsWith "preframe" b.label) f.blocks)
+
+                                    Nothing ->
+                                        False
+
+                            Err _ ->
+                                False
+                    )
+                    preFrameFamily
+
+            Err _ ->
+                False
+        )
+    , check "PRE-FRAME ENTRY, THE SHAPE GATE (not the key): the SAME four defun keys with a different answer — `if both numeric then return a` instead of `return mkbool(payload(a,0) OP payload(bb,0))` — are NOT spliced, so the fact is a match on the lowered guard and not a name list"
+        (case Rt.loadArm True rawMidText of
+            Ok wordRt ->
+                let
+                    mutantProg =
+                        List.map preFrameMutant (rtProgram wordRt True True True ++ rtProgramGc wordRt True True True)
+                in
+                List.all
+                    (\( sym, fn ) ->
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities mutantProg) mutantProg sym of
+                            Ok mod ->
+                                case funcByName fn mod of
+                                    Just f ->
+                                        not (List.any (\b -> String.startsWith "preframe" b.label) f.blocks)
+
+                                    Nothing ->
+                                        False
+
+                            Err _ ->
+                                False
+                    )
+                    preFrameFamily
+
+            Err _ ->
+                False
+        )
     , check "THE WORD ARM FORKS `fload` — the double is read out of the float cell's BODY, and a word that is not a heap object REFUSES by name (perf word-arm-floats)"
         -- THE SITE THE ADMISSION EXPOSED, and the reason the float port is not
         -- one classifier arm.  `fload` read `slot + 8` unconditionally: correct
@@ -19180,6 +19278,136 @@ hasBlockPrefix prefix f =
 funcByName : String -> Il.Module -> Maybe Il.Func
 funcByName name mod =
     List.head (List.filter (\f -> f.name == name) mod.funcs)
+
+
+{-| THE FOUR, by (program key, emitted symbol) — `mangle`'s spelling (`.` = x2e,
+`<` = x3c, `=` = x3d, `>` = x3e).  The key is what a lowering is rooted at; the
+symbol is what `funcByName` finds in the module.
+-}
+preFrameFamily : List ( String, String )
+preFrameFamily =
+    [ ( "Rt.<", "q_Rt_x2e_x3c" )
+    , ( "Rt.<=", "q_Rt_x2e_x3c_x3d" )
+    , ( "Rt.>", "q_Rt_x2e_x3e" )
+    , ( "Rt.>=", "q_Rt_x2e_x3e_x3d" )
+    ]
+
+
+{-| handoff-rt2b-preframe — THE PRE-FRAME ENTRY, structurally.  The function's
+first three blocks must be exactly the splice's: `@preframe` (the frame base,
+then the two RAW-ARGUMENT loads and the tag test, closed by the one conditional
+jump), `@preframe_fast` (the answer, closed by `ret`), and `@preframe_slow` (the
+prologue, whose first instruction is slot 0's address — the materialization the
+fast path skips).
+
+The `@preframe` block is FIRST because it must be `fn->start`: `alloc8` outside
+the entry block becomes a QBE dynamic alloc and rewrites the epilogue of every
+ret in the function (vendor/qbe/amd64/isel.c "assign slots to fast allocs").
+-}
+preFrameOn : Il.Func -> Bool
+preFrameOn f =
+    case f.blocks of
+        entry :: fast :: slow :: rest ->
+            entry.label
+                == "preframe"
+                && (case entry.body of
+                        Il.Alloc _ _ :: Il.Bin (Just "f") Il.L Il.Add (Il.Tmp "f") (Il.Con _) :: Il.Load (Just "pfa") Il.L Il.LoadL (Il.Tmp "a0") :: Il.Load (Just "pfb") Il.L Il.LoadL (Il.Tmp "a1") :: _ ->
+                            True
+
+                        _ ->
+                            False
+                   )
+                && (case entry.jump of
+                        Il.Jnz (Il.Tmp "pfc") "preframe_fast" "preframe_slow" ->
+                            True
+
+                        _ ->
+                            False
+                   )
+                && fast.label
+                == "preframe_fast"
+                && (case fast.jump of
+                        Il.Ret (Just (Il.Tmp "pfr")) ->
+                            True
+
+                        _ ->
+                            False
+                   )
+                && framelessFast fast
+                && slow.label
+                == "preframe_slow"
+                && (case slow.body of
+                        Il.Bin (Just "s0") Il.L Il.Add (Il.Tmp "f") (Il.Con 0) :: _ ->
+                            True
+
+                        _ ->
+                            False
+                   )
+                && List.length rest
+                > 1
+
+        _ ->
+            False
+
+
+{-| THE FRAMELESS PROPERTY of the fast block, stated as what it must NOT
+contain: no store, no call, no alloc, no `rt_glob` (the frame chain), and no
+slot address — a frame-free block has no root slots, so an allocation there
+would be invisible to the collector's walk, and the chain must not be touched
+from a block that never entered a frame.  The two positive assertions keep the
+row from passing vacuously over an empty block.
+-}
+framelessFast : Il.Block -> Bool
+framelessFast b =
+    let
+        txt =
+            Print.print
+                { layout = RtLayout.wordLayout
+                , types = []
+                , datas = []
+                , funcs =
+                    [ { name = "preframe_probe"
+                      , export_ = False
+                      , ret = Il.Base Il.L
+                      , envParam = False
+                      , params = []
+                      , blocks = [ b ]
+                      }
+                    ]
+                }
+    in
+    String.contains "sar %pfa, 3" txt
+        && String.contains "ret %pfr" txt
+        && not (String.contains "storel" txt)
+        && not (String.contains "storew" txt)
+        && not (String.contains "call" txt)
+        && not (String.contains "alloc" txt)
+        && not (String.contains "rt_glob" txt)
+        && not (String.contains "%s" txt)
+
+
+{-| THE SHAPE GATE's mutant: the same defun key with a different ANSWER
+(`return a;` where the guard's answer was `mkbool(payload(a,0) OP
+payload(bb,0))`).  The splice must not fire — the fact is a match on the
+lowered guard, never a list of four names.
+-}
+preFrameMutant : Defun -> Defun
+preFrameMutant d =
+    if not (List.member d.key (List.map Tuple.first preFrameFamily)) then
+        d
+
+    else
+        case d.value of
+            Lam l ->
+                case ( l.params, l.body ) of
+                    ( p1 :: _, If iff ) ->
+                        { d | value = Lam { l | body = If { iff | thenBranch = Var p1.id } } }
+
+                    _ ->
+                        d
+
+            _ ->
+                d
 
 
 {-| B1 root-order: within ONE block, `q_Rt_x2erootPushPtr` must precede the
