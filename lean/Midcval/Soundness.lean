@@ -281,6 +281,15 @@ theorem isScanSafe_spec (tagNotPtr tag : Nat) (h : isScanSafe tagNotPtr tag = tr
   obtain ⟨h7, h1⟩ := h
   exact ⟨testBit_of_land_eq_zero h7, testBit_of_land_eq_zero h1⟩
 
+/-- A VALUE CELL's content (`Origin.Fact.valueCell`: a payload cell, a frame
+slot, an `l` param) is SCAN-SAFE, whatever its tag: `tag = {0,1}` (a fixnum, or
+the tagged pointer the scan follows) and `tagNotPtr = {0}` (the only tag it can
+carry while NOT being the pointer).  This is the "isV" half of R2 stated where
+the trust base can see it, and it is proved by evaluation of the two masks —
+`Origin.lean` `#guard`s the same two numbers so a widening fails the BUILD. -/
+theorem valueCell_isScanSafe :
+    isScanSafe Fact.valueCell.tagNotPtr Fact.valueCell.tag = true := by decide
+
 /-! ## (c) The frame-local window statement — [STATEMENT, NOT PROVED] -/
 
 /-- [STATEMENT, NOT PROVED] — the plan's S7(c): if R1, R2 and R5 hold of a

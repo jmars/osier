@@ -1,0 +1,56 @@
+# header-word.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2's HEADER-WORD NEGATIVE (unit 3, item 2): the negative half of the
+# payload-cell rule.
+#
+# WHY IT EXISTS.  `%cell =l and %v, -8` is the tagged pointer's cell, and the
+# word AT the cell is a Value — but an object's HEADER (its tag / forwarding
+# word) sits BELOW the cell, and the emitter reads it at a NEGATIVE offset:
+# MEASURED in the merged seed, `%t5 =l and %t0, -8` / `%t6 =l add %t5, -16` /
+# `%t7 =l loadl %t6` (19,310 sites).  That word is a raw word: its low bits are
+# a tag/forwarding marker, not a Value's, so storing it into a scanned slot is
+# exactly the class the collector misreads (tag 7 is the POISON a forwarded body
+# carries, runtime.mid:6997-7003).  A rule that cleared every load through a
+# masked pointer would be vacuous here.
+#
+# THE SHAPE.  The same cell as payload-value.ssa, loaded two words BELOW.
+# Expected: R2 fires ONCE, on slot 0, with the tag-1-or-7 (mask 255) wording —
+# the offset is negative, so the word is not a cell's content and the lattice
+# keeps the address's unknown tag.
+type :val = align 8 { l }
+
+function l $q_demo_headerWord(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	%cell =l and %v, -8
+	%h =l add %cell, -16
+	%hw =l loadl %h
+	storel %hw, %s0
+	storel 1, %lp
+	%z =l call $q_demo_alloc(l 0)
+	storel %z, %s1
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%r =l loadl %s1
+	ret %r
+}

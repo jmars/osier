@@ -1,0 +1,53 @@
+# payload-value.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2's VALUE-CELL POSITIVE (unit 3, item 2).
+#
+# WHY IT EXISTS.  R2's residual on the merged seed was 113,487 rows, dominated
+# by slots whose stored word the lattice could not type: 92,464 of them carried
+# the UNKNOWN tag mask 255.  One of the classes behind that number is a word
+# read out of an object's PAYLOAD CELL — `%cell =l and %v, -8` is the tagged
+# pointer's cell (`payload(v,0)` is `v-1` = `v & ~7`), so the word AT that
+# address is a VALUE: a fixnum or a tagged pointer, which the collector handles
+# correctly by construction (runtime.mid:6991-7003: tag 0 is skipped, tag 1 is
+# FOLLOWED and that is the relocation the program needs).
+#
+# THE SHAPE.  A Value from `$q_demo_cons`, masked to its cell, loaded, and
+# stored into slot 0, which the `live` bump puts inside the scan window.
+# Expected: PASS (exit 0) — no R2 row, and nothing else fires (the loads and the
+# mask are dead before the collecting call, so no temp is live across it).
+type :val = align 8 { l }
+
+function l $q_demo_payloadValue(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	%cell =l and %v, -8
+	%w =l loadl %cell
+	storel %w, %s0
+	storel 1, %lp
+	%z =l call $q_demo_alloc(l 0)
+	storel %z, %s1
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%r =l loadl %s1
+	ret %r
+}

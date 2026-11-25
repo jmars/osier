@@ -222,6 +222,37 @@ def slotTempsOf (f : Func) : Std.HashMap String (Nat × Nat) :=
         | _ => pure ()
     return m
 
+/-- The PAYLOAD-CELL addresses of a defun: temps whose 8-byte content is a
+VALUE (an `l` cell of a heap object).  Read off the DEFINING instruction, in
+text order and transitively, exactly as `slotTempsOf` reads a slot address:
+
+  * `%d =l and %y, -8` — the tagged pointer's CELL.  `payload(v, 0)` is `v - 1`
+    and `v & ~7` is that same address (runtime.mid:6991-6993 re-tags the cell
+    in place), so the masked pointer IS the cell that holds the value word;
+  * `%d =l add %y, 8k` — k cells on, for an 8-aligned `k >= 0`.  A NEGATIVE
+    offset is a HEADER word, not a cell: the emitter reads an object's tag word
+    at `%t6 =l add %t5, -16` (MEASURED in the seed, 19,310 sites).
+
+Anything else — a call result, an arithmetic result, a frame temp, an address
+the text does not resolve — is not a cell address.  A FRAME SLOT is one too,
+but it is `slotTempsOf`'s fact and R2 reads it from the slot's own content, so
+it is not repeated here. -/
+def cellTempsOf (f : Func) : Std.HashSet String :=
+  Id.run do
+    let mut m : Std.HashSet String := {}
+    -- three passes so a chain whose base is defined in a LATER block (a back
+    -- edge) still resolves; the chains are at most a few links deep
+    for _ in [0:3] do
+      for b in f.blocks do
+        for i in b.body do
+          match i with
+          | .bin (some d) "l" "and" (.tmp y) (.con n) =>
+            if n < 0 && n % 8 == 0 && d != y then m := m.insert d
+          | .bin (some d) "l" "add" (.tmp y) (.con n) =>
+            if n >= 0 && n % 8 == 0 && m.contains y then m := m.insert d
+          | _ => pure ()
+    return m
+
 /-! ## Uses and defs of one instruction -/
 
 def Arg.temp? : Arg → Option String
@@ -597,6 +628,9 @@ structure Ctx where
   f : Func
   frame : Frame
   slots : Std.HashMap String (Nat × Nat)
+  /-- The PAYLOAD-CELL addresses (`cellTempsOf`): a load through one reads a
+  VALUE, not an unknown word. -/
+  cells : Std.HashSet String
   cfg : Cfg
   vars : Vars
   deriving Inhabited
@@ -604,6 +638,7 @@ structure Ctx where
 def Ctx.ofFunc (f : Func) : Except String Ctx := do
   let frame ← classify f
   let cfg ← Cfg.build f
-  pure { f := f, frame := frame, slots := slotTempsOf f, cfg := cfg, vars := Vars.ofFunc f cfg }
+  pure { f := f, frame := frame, slots := slotTempsOf f, cells := cellTempsOf f,
+         cfg := cfg, vars := Vars.ofFunc f cfg }
 
 end Midcval

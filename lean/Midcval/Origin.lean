@@ -4,7 +4,7 @@ midcval — Origin: the value facts computed from the text — a ROOTING half
 definition site and per slot.
 
 SCOPE.  One forward MAY analysis per defun, keyed by the DEFINITION SITES
-`Cfg.Vars` numbers.  A fact is three independent fields:
+`Cfg.Vars` numbers.  A fact is four independent fields:
 
   heap : Bool   may this word be (or be DERIVED FROM) a TAGGED HEAP POINTER?
                 Joins by `||`.  This is R1a's and R3's predicate ("may be
@@ -13,12 +13,20 @@ SCOPE.  One forward MAY analysis per defun, keyed by the DEFINITION SITES
                 STALE across a collection, so R1a firing on it is correct.
   tag  : Nat    the SET of possible low-three-bit tags, as an 8-bit mask.
                 Joins by `|||`.
+  tagNotPtr : Nat  the tags this word may carry WHEN IT IS NOT THE TAGGED
+                POINTER (0 when it IS, `tag` otherwise).  Joins by `|||`.
+                `tag` and `tagNotPtr` together are R2's predicate
+                (`Abi.isScanSafe`): tag 7 (the poison) must be impossible, and
+                tag 1 must be impossible for a word that is not the pointer —
+                so a GENUINE Value is safe (following it is the relocation the
+                program needs) and an interior address (`%c = add %v, 8`,
+                whose `%c - 1` is not a header, runtime.mid:8822-8824) is not.
   ptr  : Bool   IS this word the TAGGED POINTER ITSELF (not a derivative)?
-                Joins by `||`.  This is R2's second predicate half: only a
-                word that IS the pointer may carry tag 1 and be followed.
-                An interior address (`%c = add %v, 8`) is `heap` but NOT
-                `ptr`, which is the case the collector misreads — `%c - 1`
-                is not a header (runtime.mid:8822-8824, MEASURED).
+                Joins by `||`.  Kept as the origin's own record and read by
+                `Soundness.Fact.le`; R2 does NOT read it — a Bool IS-property
+                joined with `||` laundered an interior tag-1 word into "is the
+                pointer, hence safe" (review B1'), which is why the predicate
+                is the two MAY masks above.
 
 THE TAG HALF IS A REFERENCE MODEL OF THE COLLECTOR (MEASURED,
 runtime.mid:6983-7003 `Rt.gcScavValue`, the WORD ARM): `tag = v & 7`; tag 1 →
@@ -44,6 +52,16 @@ end of this file — 5 ops x 64 concrete tag pairs, asserted, not inspected):
   `x op x` (xor/sub)           → {0}   the emit's ZERO IDIOM; `x and x` / `x or
                                      x` are `x`, NOT 0, so they are NOT this arm
                                      (MEASURED: 46 seed self-`or` sites)
+
+A WORD READ FROM A CELL IS A VALUE.  `loadl` through a PAYLOAD-CELL address
+(`Cfg.cellTempsOf`: `and %y, -8`, then `add %cell, 8k` for an 8-aligned k >= 0
+— an object's `l` cell) or through a frame SLOT (whose fact the load carries)
+yields the cell's CONTENT, which the emit's contract says is a VAL or the
+constant 0 (docs/mid-c.md §3 contract 1): a fixnum or a tagged pointer, i.e.
+`Fact.valueCell`.  A `blit` out of such a cell copies the same word.  An address
+the text does not resolve — a call result, a NEGATIVE offset (a HEADER word, not
+a cell), an unknown temp — stays TOP, which is what keeps a header word or a
+byte cursor a row.
 
 WHY `heap`, `tag`, `tagNotPtr` AND `ptr` ARE SEPARATE.  Taken alone, the mask
 predicate "neither 1 nor 7 possible" UNSAFE-flags every stored Value, because a
@@ -139,6 +157,31 @@ def Fact.join (a b : Fact) : Fact :=
 the one the collector follows, it IS that pointer (the scan's follow is the
 relocation the program needs), so NO tag is possible while it is not one. -/
 def Fact.val : Fact := { heap := true, tag := (1 : Nat) <<< 1, tagNotPtr := 0, ptr := true }
+
+/-- The content of a VALUE CELL — a heap object's `l` cell (a record field, a
+vector element, a registry cell) or an `l` PARAM, which the ABI declares a Value
+by deny-by-default.  Such a word is a fixnum (tag 0) or a tagged pointer (tag 1,
+which the scan FOLLOWS and that is the relocation the program needs), so it is
+SCAN-SAFE whatever its tag: `tag` is `{0, 1}` and the only tag it can carry
+while NOT being the pointer is 0, which is `Abi.isScanSafe`'s second conjunct.
+
+WHY THIS IS A FACT AND NOT AN `isV` DISJUNCT.  "This word is a Value" is a
+property of a WORD, and the fact lattice's join is a MAY-union: a `Bool` isV
+joined with `||` would say "one arm is a Value, hence the join is scan-safe",
+which is exactly the laundering review B1' blocked on (`ptr`, an IS-property,
+joined with `||`).  Encoding the same knowledge as the tag set the Value can
+carry keeps the join a set-union, so a Value joined with an arithmetic word is
+`tag = {0,1} ∪ tags(word)` and `tagNotPtr` keeps the arithmetic arm's tag 1 —
+UNSAFE, as it must be.  A Value's own fact is safe; a JOIN with one is safe only
+if every arm is.
+
+`Fact.val` narrows `tag` to `{1}` (the pointer-result shape a `q_*` result is
+usually read as); a cell's content may also be a fixnum, so this fact carries
+the full `{0,1}`.  Both have `tagNotPtr = 0` and are safe; the difference is the
+mask an R2 message prints. -/
+def Fact.valueCell : Fact :=
+  { heap := true, tag := ((1 : Nat) <<< 0) ||| ((1 : Nat) <<< 1), tagNotPtr := (1 : Nat) <<< 0,
+    ptr := true }
 
 /-- A computed word whose tag the text does not determine. -/
 def Fact.word : Fact := { heap := false, tag := 0xFF, tagNotPtr := 0xFF, ptr := false }
@@ -258,8 +301,14 @@ interior tag of a Value-derived address to `0`). -/
       | some k => some (slots.getD k Fact.top)
       | none =>
         match a with
+        | .tmp x =>
+          -- A PAYLOAD CELL: the word AT a cell address is a VALUE, so it is
+          -- scan-safe whatever its tag.  An address the text does not resolve
+          -- is TOP (deny by default) and a NEGATIVE offset is a header word,
+          -- which `cellTempsOf` never classifies as a cell.
+          if c.cells.contains x then some Fact.valueCell
+          else if frameTemps.contains x then some Fact.addr else some Fact.top
         | .sym _ => some Fact.addr
-        | .tmp x => if frameTemps.contains x then some Fact.addr else some Fact.top
         | _ => some Fact.top
     else some Fact.word
   | .alloc d _ => if frameTemps.contains d then some Fact.addr else some Fact.addr
@@ -278,10 +327,15 @@ interior tag of a Value-derived address to `0`). -/
   | .store _ v addr => (slotOf c.slots addr).map (fun k => (k, factOfArg c.vars rd site v)) |>.toList
   | .blit src dst n =>
     -- `blit %s<k>, %s<j>, 8` copies slot k's CONTENT into slot j, so the fact
-    -- written is the SOURCE SLOT's, not the source address temp's.
+    -- written is the SOURCE SLOT's, not the source address temp's.  A blit out
+    -- of a PAYLOAD CELL copies a VALUE (the same word a `loadl` through that
+    -- address would read); anything else falls back to the address's own fact.
     let f := match slotOf c.slots src with
       | some k => slots.getD k Fact.top
-      | none => factOfArg c.vars rd site src
+      | none =>
+        match src with
+        | .tmp x => if c.cells.contains x then Fact.valueCell else factOfArg c.vars rd site src
+        | _ => factOfArg c.vars rd site src
     (slotSpan c.slots dst (n.toNat / 8)).map (fun k => (k, f))
   | _ => []
 
@@ -301,15 +355,17 @@ def Origins.compute (c : Ctx) : Origins :=
   Id.run do
     let n := c.vars.n
     let mut site : Array Fact := Array.replicate n Fact.bot
-    -- A PARAM is defined at entry and the text says nothing about it: its
-    -- site starts at TOP, not bottom (bottom would claim "no tag possible" and
-    -- silently make every use of a param scan-safe).
+    -- A PARAM is defined at entry.  The ABI declares an `l` param a VALUE
+    -- (deny by default, `Fact.valueCell`), so its site starts there: NOT at
+    -- bottom (which would claim "no tag possible" and silently make every use
+    -- of a param scan-safe) and NOT at TOP (which flags every param stored into
+    -- a scanned slot — MEASURED: 9,344 such stores in the merged seed).
     for (_, m) in c.vars.paramMask.toList do
       let mut mm := m
       while mm != 0 do
         let i := (firstBit mm).getD 0
         mm := mm - (mm &&& ((1 : Nat) <<< i))
-        site := site.set! i Fact.top
+        site := site.set! i Fact.valueCell
     let mut slots : Std.HashMap Nat Fact := {}
     let mut converged := false
     let mut pass := 0
@@ -392,5 +448,16 @@ def tagTransferOK : Bool :=
           IO.println s!"TAG-TRANSFER MISMATCH (tagNotPtr) {op} {a} {b}: got {mn}, want {want}"
         n := n + 1
   IO.println s!"TAG-TRANSFER EXHAUSTIVE: {n} cases (5 ops x 64 tag pairs) x 2 masks (tag, tagNotPtr), all exact"
+
+/-! ## 7. The Value-cell fact's safety, checked at BUILD time
+
+`Fact.valueCell` is the fact a payload-cell load (or an `l` param) carries.  Its
+claim — "scan-safe whatever its tag" — is two mask facts, and both are `#guard`ed
+here so a later edit that widens the tag set fails the BUILD rather than quietly
+re-firing R2 on every stored Value.  `Soundness.valueCell_isScanSafe` is the same
+claim as a theorem. -/
+
+#guard isScanSafe Fact.valueCell.tagNotPtr Fact.valueCell.tag
+#guard Fact.valueCell.tag == 3 && Fact.valueCell.tagNotPtr == 1
 
 end Midcval
