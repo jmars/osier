@@ -1188,6 +1188,38 @@ checks rt rawMidText =
                 False
         )
 
+    -- D3b (docs/research/label-variables.md §13.1.4): THE ADT-LEVEL KIND FIX.
+    -- `ctorScheme` pre-binds every ADT generic at the kind its own DECLARATION
+    -- gives it (Type/Env.elm:337-420), because a parameter that is a row tail
+    -- in ONE constructor is `KRow` in ALL of them. The per-constructor prescan
+    -- could not see a sibling's annotation, so `Let`'s `env` was `KRow` while
+    -- `Lit`'s fell through to `makeGeneric`'s `KType`, and `Let … (Lit …)` met a
+    -- row variable with a value type variable. The rows pin the fix in BOTH
+    -- directions plus the case the table cannot speak for.
+    , check "D3b (1) the D3 program is ACCEPTED: a `Let`-style constructor over an extended row takes a `Lit` body — `Let (Label \"y\") (Lit 7) (Lit 3) : Expr {} Int` (the pristine checker refuses it: `cannot unify a with a (kind mismatch: a row variable vs a value type variable)`)"
+        (inferPasses "module D3 exposing (prog)\n\n\ntype Has l t rho\n    = Here : Label l -> Has l t { l : t | rho }\n\n\ntype Expr env a\n    = Lit : Int -> Expr env Int\n    | Var : Label l -> Has l Int env -> Expr env Int\n    | Let : Label k -> Expr env Int -> Expr ({ k : Int | env }) a -> Expr env a\n\n\nprog : Expr {} Int\nprog =\n    Let (Label \"y\") (Lit 7) (Lit 3)\n")
+    , check "D3b (2) THE TIGHTENING: a parameter that is a row tail in SOME constructor applied to `Int` is now a KIND error — `bad : Expr Int Int` with `bad = Lit 7` (the pristine checker ACCEPTS it, because `Lit`'s `env` was a value type variable then; the kind is the ADT declaration's, so no constructor may instantiate that parameter at a non-record type)"
+        (not
+            (inferPasses "module D3bad exposing (bad)\n\n\ntype Has l t rho\n    = Here : Label l -> Has l t { l : t | rho }\n\n\ntype Expr env a\n    = Lit : Int -> Expr env Int\n    | Var : Label l -> Has l Int env -> Expr env Int\n    | Let : Label k -> Expr env Int -> Expr ({ k : Int | env }) a -> Expr env a\n\n\nbad : Expr Int Int\nbad =\n    Lit 7\n")
+        )
+    , check "D3b (3) the IMPORTED case: a module using ANOTHER module's ADT has NO kind-table entry for it (the table is per-file) and still gets the declaring module's kinds — `A.Let (Label \"y\") (A.Lit 7) (A.Lit 3) : A.Expr {} Int` with the ADT declared in A"
+        (case
+            ( Elm.Parser.parseToFile "module A exposing (Expr(..))\n\n\ntype Expr env a\n    = Lit : Int -> Expr env Int\n    | Let : Label k -> Expr env Int -> Expr ({ k : Int | env }) a -> Expr env a\n"
+            , Elm.Parser.parseToFile "module B exposing (prog)\n\n\nimport A\n\n\nprog : A.Expr {} Int\nprog =\n    A.Let (Label \"y\") (A.Lit 7) (A.Lit 3)\n"
+            )
+         of
+            ( Ok aFile, Ok bFile ) ->
+                case Infer.inferUnit (Env.merge (Env.collectFile aFile) (Env.collectFile bFile)) bFile of
+                    Ok _ ->
+                        True
+
+                    Err _ ->
+                        False
+
+            _ ->
+                False
+        )
+
     -- Type.Env: instantiation, generalization (incl. flex markers), and
     -- collection from a parsed File.
     , check "env instantiate freshens ids and keeps comparable marker"

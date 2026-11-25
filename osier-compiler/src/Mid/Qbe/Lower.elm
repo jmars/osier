@@ -120,6 +120,8 @@ import Result exposing (andThen)
 import Mid.Qbe.Types as QbeTypes
 import Type.Representation as Rep
 import Char.Extra exposing (utf8ByteLength)
+import Array exposing (Array)
+import Bitwise
 
 
 -- THE LAYOUT IS DEFINED ONCE, IN Mid.RtLayout (handoff-osier-zigretire-plan
@@ -162,13 +164,27 @@ libcNoCollect =
 
 
 type alias S =
-    { layout : RtLayout.ValLayout -- VR3a: the Value layout instance this compile emits FOR (seeded from RtLayout.valLayout, carried into every closure body's fresh state); NOTHING in this module may name a layout constant directly
-    , blocks : List Block -- completed blocks, REVERSED
+    { blocks : List Block -- completed blocks, REVERSED
     , curLabel : String
     , curBody : List Il.Inst -- REVERSED
     , tmp : Int
     , lbl : Int
     , slot : Int -- next frame slot to allocate
+    , c : Cold
+    }
+
+
+{-| The part of the state a PER-INSTRUCTION step never touches.
+
+It is ONE field of `S` so that `{ s | curBody = inst :: s.curBody }` —
+the update `emit`/`freshTmp`/`closeBlock`/`startBlock` make for every
+instruction of every defun — copies SEVEN properties instead of 46.  Every
+field here is written rarely (a closure merge, a fresh data name, a census
+bump, a switch seeded once at entry), so its nested update pays the flat
+cost where that work is and never per instruction.
+-}
+type alias Cold =
+    { layout : RtLayout.ValLayout -- VR3a: the Value layout instance this compile emits FOR (seeded from RtLayout.valLayout, carried into every closure body's fresh state); NOTHING in this module may name a layout constant directly
     , binderSlots : Dict Int Int -- binder id -> frame slot
     , rawInt : Dict Int Il.Arg -- binder id -> the RAW `l` operand holding it (S4)
     , rawFloat : Dict Int Il.Arg -- binder id -> the RAW `d` operand holding it (S4f)
@@ -222,6 +238,131 @@ type alias S =
     , pooledFrame : Bool -- (U1) does this defun hold a ROOTED frame (proKind PFrame)?  A DSL `tailcall` must see the block's own frame EXIT before it, and the two arms spell that exit differently (perf U-N2): the val arm's pooled block goes back to the pool and the CALLEE's frame-enter may pop and memset the very same block, so a tcall that skipped the leave would orphan (leak) the caller's frame per hop; the word arm's native block must be UNLINKED or the chain keeps pointing at a dead stack frame the collector then walks.  A PAlloc block (frame-free lean, rawAbi) dies with the C frame and needs no exit.
     , census : Census -- QBE_LOWCENSUS: the measurement counters (see THE LOWCENSUS INSTRUMENT below).  Bumped at the four lowering seats and READ only by `censusSummary` (which QbeModule emits under the flag), so no lowering decision can consult one and the hatch-OFF emit is byte-identical — the E1 bar
     }
+
+
+{-| THE ONE WAY A COLD FIELD IS WRITTEN.
+
+The direct spelling would be `{ s | c = { s.c | f = v } }`, and the tree
+refuses it twice over: `tools/elm-expand.js` (the seam every elm-make site
+goes through) parses a record update whose base must be a NAME, so a field
+access there answers "expecting |"; and OSIER`S OWN CHECKER (which compiles
+this file) cannot type a record update through a lambda-bound parameter —
+the same wall the `unitBase`/`setUnitBase` accessors below exist for.  A
+named setter with a signature pins the record type, so every cold write is
+one of these.
+-}
+
+
+setFreshData : String -> String -> DataDef -> S -> S
+setFreshData key name dat s =
+    let
+        c0 =
+            s.c
+    in
+    { s
+        | c =
+            { c0
+                | dataN = c0.dataN + 1
+                , dataKeys = Dict.insert key name c0.dataKeys
+                , datas = dat :: c0.datas
+            }
+    }
+
+
+setRawIntBinder : Int -> Il.Arg -> S -> S
+setRawIntBinder id raw s =
+    let
+        c0 =
+            s.c
+    in
+    { s
+        | c =
+            { c0
+                | rawInt = Dict.insert id raw c0.rawInt
+                , intBinders = Set.insert id c0.intBinders
+            }
+    }
+
+
+setBinderN : Int -> S -> S
+setBinderN v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | binderN = v } }
+
+
+setFloatRetSlot : Maybe Int -> S -> S
+setFloatRetSlot v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | floatRetSlot = v } }
+
+
+setCensus : Census -> S -> S
+setCensus v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | census = v } }
+
+
+setAllocHoist : Maybe AllocHoist -> S -> S
+setAllocHoist v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | allocHoist = v } }
+
+
+setRawInt : Dict Int Il.Arg -> S -> S
+setRawInt v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | rawInt = v } }
+
+
+setRawFloat : Dict Int Il.Arg -> S -> S
+setRawFloat v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | rawFloat = v } }
+
+
+setRawWord : Dict Int Il.Arg -> S -> S
+setRawWord v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | rawWord = v } }
+
+
+setBinderSlots : Dict Int Int -> S -> S
+setBinderSlots v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | binderSlots = v } }
+
+
+setLoops : List LoopFrame -> S -> S
+setLoops v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | loops = v } }
 
 
 {-| (B4) one enclosing loop's two block labels, as the `Loop` emission built
@@ -400,10 +541,10 @@ opShape s exp =
                     "varother"
 
                 Nothing ->
-                    if Set.member id s.intBinders then
+                    if Set.member id s.c.intBinders then
                         "varint"
 
-                    else if Dict.member id s.rawFloat then
+                    else if Dict.member id s.c.rawFloat then
                         "varfloat"
 
                     else
@@ -690,8 +831,8 @@ slotTmp i =
 -- once and read through the tag test and its branches).
 freshBinder : S -> ( Binder, S )
 freshBinder s =
-    ( { id = -1 - s.binderN, name = "rec" ++ String.fromInt s.binderN }
-    , { s | binderN = s.binderN + 1 }
+    ( { id = -1 - s.c.binderN, name = "rec" ++ String.fromInt s.c.binderN }
+    , (setBinderN (s.c.binderN + 1 ) s)
     )
 
 
@@ -737,34 +878,40 @@ second setter from a fresh lambda-bound base.
 -}
 mergeClosureResult : PendingFunc -> S -> S -> S
 mergeClosureResult pending sInner s5 =
+    let
+        c0 =
+            s5.c
+
+        ci =
+            sInner.c
+    in
     { s5
-        | funcs = pending :: List.foldl (::) s5.funcs sInner.funcs
-        , census = sInner.census
-        , datas = sInner.datas
-        , dataKeys = sInner.dataKeys
-        , dataN = sInner.dataN
-        , cloN = sInner.cloN
+        | c =
+            { c0
+                | funcs = pending :: List.foldl (::) c0.funcs ci.funcs
+                , census = ci.census
+                , datas = ci.datas
+                , dataKeys = ci.dataKeys
+                , dataN = ci.dataN
+                , cloN = ci.cloN
+            }
     }
 
 
 -- Deduplicated static data: same content -> same symbol.
 freshData : String -> (String -> DataDef) -> S -> ( String, S )
 freshData key mk s =
-    case Dict.get key s.dataKeys of
+    case Dict.get key s.c.dataKeys of
         Just name ->
             ( name, s )
 
         Nothing ->
             let
                 name =
-                    "d" ++ String.fromInt s.dataN
+                    "d" ++ String.fromInt s.c.dataN
             in
             ( name
-            , { s
-                | dataN = s.dataN + 1
-                , dataKeys = Dict.insert key name s.dataKeys
-                , datas = mk name :: s.datas
-              }
+            , (setFreshData key name (mk name) s)
             )
 
 
@@ -824,7 +971,7 @@ guarding.
 -}
 wordArm : S -> Bool
 wordArm s =
-    s.layout == RtLayout.wordLayout
+    s.c.layout == RtLayout.wordLayout
 
 
 wordArmLayout : RtLayout.ValLayout -> Bool
@@ -874,7 +1021,7 @@ rejected loudly by qbe at assembly.
 -}
 closureRetClass : S -> AbiTy
 closureRetClass s =
-    valueRetClassOf s.layout
+    valueRetClassOf s.c.layout
 
 
 {-| FM-1 — THE ONE STATEMENT of the value-returning class per arm, for the
@@ -918,7 +1065,7 @@ rawAbiRetSigClass s key =
     if rawAbiRetIsAgg key then
         closureRetClass s
 
-    else if Set.member key s.floatRet then
+    else if Set.member key s.c.floatRet then
         -- THIS UNIT: a `-> float` defun with word-class parameters is C's
         -- `double f(long)` — word-ABI parameters and a `d` result.  This is
         -- the ONE place the class is spelled: the SIGNATURE (`retTy`) and the
@@ -960,7 +1107,7 @@ storeCallResult s tmp dest =
         emit (Store StoreL (Il.Tmp tmp) (Il.Tmp (slotTmp dest)))
 
     else
-        emit (Blit (Il.Tmp tmp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+        emit (Blit (Il.Tmp tmp) (Il.Tmp (slotTmp dest)) s.c.layout.valSizeBytes)
 
 
 {-| FM-1 — CLOSE the open `@ret` block of a VALUE-returning defun.
@@ -1693,7 +1840,7 @@ the runtime would build the same cell)" — and BOTH halves are now false: the
 cell exists (`storeWordFloatCell`), and `Rt.f/` is exactly `mkflt(fload(asF a)
 f/ fload(asF b))`, i.e. the two writers this unit ported.  So `f/` needs no
 emitter change at all: `lowerPrimApp`'s inline branch is already denied on this
-arm by `isFloatExp` (which is `s.rep && not (wordArm s) && ..`, the ONE place
+arm by `isFloatExp` (which is `s.c.rep && not (wordArm s) && ..`, the ONE place
 the arm is read for the raw-float pass), so the prim falls through to the
 ordinary `rtPrimSlots` route into `Rt.f/`.  MEASURED: `floatdiv` (7.0 / 2.0) and
 `floatpartial` (`((/) 7.0) 2.0`, whose refusal named the generated `/.curried`
@@ -1758,7 +1905,7 @@ readTag t base s =
         in
         s1
             |> emit (Load (Just v) L LoadL base)
-            |> emit (Bin (Just t) W And (Il.Tmp v) (Il.Con s.layout.tagMask))
+            |> emit (Bin (Just t) W And (Il.Tmp v) (Il.Con s.c.layout.tagMask))
 
     else
         emit (Load (Just t) W LoadW base) s
@@ -2346,58 +2493,60 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                         libcNoCollect
 
                 s0 =
-                    { layout = layout
-                    , census = emptyCensus
-                    , blocks = []
+                    { blocks = []
                     , curLabel = "start"
                     , curBody = []
                     , tmp = 0
                     , lbl = 0
                     , slot = 0
-                    , binderSlots = Dict.empty
-                    , rawInt = Dict.empty
-                    , rawFloat = Dict.empty
-                    , rawWord = Dict.empty
-                    , intBinders = Set.empty
-                    , table = table.defuns
-                    , rep = rep
-                    , primDirect = primDirect
-                    , midCons = midCons
-                    , rtLean = rtLean
-                    , rec = rec
-                    , consArr = consArr
-                    , typeSpec = typeSpec
-                    , midGcYoung = midGcYoung
-                    , cseLevel = cseLevel
-                    , allocHoist = Nothing
-                    , funcs = []
-                    , datas = []
-                    , dataKeys = Dict.empty
-                    , dataN = 0
-                    , cloN = 0
-                    , binderN = 0
-                    , arities = arityTable
-                    , defuns = defuns
-                    , seeded = Set.fromList keys
-                    , defunKey = ""
-                    , binderKey = ""
-                    , qname = ""
-                    , abi = runtime.abi
-                    , floatRet = runtime.floatRet
-                    , floatRetSlot = Nothing
-                    , loops = []
-                    , ptrRead = ptrReadKeys defuns arityTable
-                    , paramPtr = Dict.empty
-                    , noCollect = noCollect
-                    , leafFree = leafFree
-                    , -- Q1b: the MODULE-level seed.  False here and set per
-                      -- defun by lowerFunBody: only an RtGeneric body may emit
-                      -- a tcall, and nothing outside a defun body lowers an App.
-                      tailEmit = False
+                    , c =
+                        { layout = layout
+                        , census = emptyCensus
+                        , binderSlots = Dict.empty
+                        , rawInt = Dict.empty
+                        , rawFloat = Dict.empty
+                        , rawWord = Dict.empty
+                        , intBinders = Set.empty
+                        , table = table.defuns
+                        , rep = rep
+                        , primDirect = primDirect
+                        , midCons = midCons
+                        , rtLean = rtLean
+                        , rec = rec
+                        , consArr = consArr
+                        , typeSpec = typeSpec
+                        , midGcYoung = midGcYoung
+                        , cseLevel = cseLevel
+                        , allocHoist = Nothing
+                        , funcs = []
+                        , datas = []
+                        , dataKeys = Dict.empty
+                        , dataN = 0
+                        , cloN = 0
+                        , binderN = 0
+                        , arities = arityTable
+                        , defuns = defuns
+                        , seeded = Set.fromList keys
+                        , defunKey = ""
+                        , binderKey = ""
+                        , qname = ""
+                        , abi = runtime.abi
+                        , floatRet = runtime.floatRet
+                        , floatRetSlot = Nothing
+                        , loops = []
+                        , ptrRead = ptrReadKeys defuns arityTable
+                        , paramPtr = Dict.empty
+                        , noCollect = noCollect
+                        , leafFree = leafFree
+                         -- Q1b: the MODULE-level seed.  False here and set per
+                          -- defun by lowerFunBody: only an RtGeneric body may emit
+                          -- a tcall, and nothing outside a defun body lowers an App.
+                          , tailEmit = False
 
-                    -- U1: likewise module-level — no defun is being lowered, so
-                    -- there is no frame for a `tailcall` guard to look at.
-                    , pooledFrame = False
+                        -- U1: likewise module-level — no defun is being lowered, so
+                        -- there is no frame for a `tailcall` guard to look at.
+                        , pooledFrame = False
+                        }
                     }
 
                 -- THE MIDGC REFUSAL ARMS ARE GONE (stage 7 O2).  Two arms
@@ -2477,7 +2626,7 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                         )
                         (Ok st0)
                         keys
-                        |> Result.map (\sFinal -> ( finishModule sFinal keys, sFinal.census ))
+                        |> Result.map (\sFinal -> ( finishModule sFinal keys, sFinal.c.census ))
 
                 lowerAllKeys =
                     lowerKeys s0
@@ -3350,7 +3499,7 @@ lowerDefun runtime defun sOuter =
                     if Dict.member defun.key runtime.abi then
                         RtRawWord
 
-                    else if sOuter.rtLean && isRtKey defun.key then
+                    else if sOuter.c.rtLean && isRtKey defun.key then
                         if Set.member defun.key runtime.allocating then
                             RtLeanRooted
 
@@ -3360,8 +3509,8 @@ lowerDefun runtime defun sOuter =
                     else
                         RtGeneric
             in
-            if List.length lambda.params > sOuter.layout.maxArity then
-                Err ("qbe: defun " ++ defun.key ++ " has arity > " ++ String.fromInt sOuter.layout.maxArity ++ " (rt_callN table limit)")
+            if List.length lambda.params > sOuter.c.layout.maxArity then
+                Err ("qbe: defun " ++ defun.key ++ " has arity > " ++ String.fromInt sOuter.c.layout.maxArity ++ " (rt_callN table limit)")
 
             else if wordArm sOuter then
                 -- perf VR3b2: the per-defun belt to the per-site braces — see
@@ -3376,14 +3525,7 @@ lowerDefun runtime defun sOuter =
                         lowerFunBody True defun.key qname lambda [] rt sOuter
                             |> Result.map
                                 (\( pending, sInner ) ->
-                                    { sOuter
-                                        | funcs = pending :: List.foldl (::) sOuter.funcs sInner.funcs
-                                        , census = sInner.census
-                                        , datas = sInner.datas
-                                        , dataKeys = sInner.dataKeys
-                                        , dataN = sInner.dataN
-                                        , cloN = sInner.cloN
-                                    }
+                                    mergeClosureResult pending sInner sOuter
 
                                 )
 
@@ -3391,14 +3533,7 @@ lowerDefun runtime defun sOuter =
                 lowerFunBody True defun.key qname lambda [] rt sOuter
                     |> Result.map
                         (\( pending, sInner ) ->
-                            { sOuter
-                                | funcs = pending :: List.foldl (::) sOuter.funcs sInner.funcs
-                                , census = sInner.census
-                                , datas = sInner.datas
-                                , dataKeys = sInner.dataKeys
-                                , dataN = sInner.dataN
-                                , cloN = sInner.cloN
-                            }
+                            mergeClosureResult pending sInner sOuter
 
                         )
 
@@ -3492,13 +3627,13 @@ pallocSlotRefusal opts s =
                 Liveness.analyze
                     { retBytes =
                         if opts.retInSlot0 then
-                            s.layout.valSizeBytes
+                            s.c.layout.valSizeBytes
 
                         else
                             0
                     , nslots = s.slot
-                    , noCollect = s.noCollect
-                    , layout = s.layout
+                    , noCollect = s.c.noCollect
+                    , layout = s.c.layout
                     }
                     (List.reverse s.blocks)
         in
@@ -3552,7 +3687,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
         -- a key absent from the table takes the all-1s default so the shape
         -- below is total.
         widths =
-            case Dict.get key sOuter.abi of
+            case Dict.get key sOuter.c.abi of
                 Just ws ->
                     ws
 
@@ -3608,7 +3743,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
         -- classification COMPOSES with those three instead of second-guessing
         -- them (H5/H6).  QBE_NOLEAF=1 restores the pre-P5 shape for the A/B.
         leafOk =
-            sOuter.leafFree
+            sOuter.c.leafFree
                 && entry
                 && (case rt of
                         RtGeneric ->
@@ -3645,7 +3780,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                 && not (wordArm sOuter)
                 && not (isRtKey key)
                 && nparams > 0
-                && Set.member key sOuter.ptrRead
+                && Set.member key sOuter.c.ptrRead
 
         -- S4: the ONLY binder types the S1 table can give is the defun's own
         -- MONOTYPE, peeled in parameter order (Mid's `params` is in the
@@ -3655,19 +3790,18 @@ lowerFunBody entry key qname lambda captures rt sOuter =
         -- default. Closure bodies (entry = False) get nothing: they are
         -- separate functions with no scheme of their own.
         intParams =
-            if entry && sOuter.rep then
-                intParamsOf (Dict.get key sOuter.table) lambda.params
+            if entry && sOuter.c.rep then
+                intParamsOf (Dict.get key sOuter.c.table) lambda.params
 
             else
                 Set.empty
 
         -- U3b: the result area's width — see `resultSlotBase`.
         slotBase =
-            resultSlotBase sOuter.layout
+            resultSlotBase sOuter.c.layout
 
         s0 =
             { blocks = []
-            , census = sOuter.census
             , curLabel = "start"
             , curBody = []
             , tmp = 0
@@ -3682,148 +3816,151 @@ lowerFunBody entry key qname lambda captures rt sOuter =
 
                 else
                     slotBase + nparams + ncaps
-            , binderSlots =
-                Dict.fromList
-                    ((if rawAbi then
-                        -- rawAbi params are WORD registers, not frame slots —
-                        -- the slot counter still reserves the params' slots so
-                        -- the body's own temps get the SAME slot numbers as
-                        -- every other Rt defun (the slots are simply never
-                        -- written/read).
-                        []
-
-                      else if ptrReadD then
-                        -- VR1: not frame slots either — s.paramPtr names them,
-                        -- so an unhandled read path is a LOUD "unbound binder"
-                        -- instead of a silent read of an unwritten slot.
-                        []
-
-                      else
-                        List.indexedMap (\i p -> ( p.id, i + slotBase )) lambda.params
-                     )
-                        -- NOTE, because the two counters disagree on purpose: a
-                        -- capture is numbered ABOVE the params
-                        -- (nparams + slotBase + j) even under ptrReadD, whose
-                        -- fresh-slot counter starts at slotBase + ncaps with NO
-                        -- param reservation — so a ptrRead defun with captures
-                        -- would hand out temps that collide with these slots.
-                        -- That is unreachable, and reachable only from one place:
-                        -- lowerDefun (:1528) passes captures = [] to EVERY entry
-                        -- defun, so the capture list is always empty where
-                        -- ptrReadD can be true.  If an entry defun ever gets
-                        -- captures, the ptrRead slot base above must become
-                        -- slotBase + nparams + ncaps to match.
-                        ++ List.indexedMap (\j cid -> ( cid, nparams + slotBase + j )) captures
-                    )
-            , rawInt = Dict.empty
-            , rawFloat = Dict.empty
-            , rawWord =
-                if rawAbi then
-                    -- each rawAbi param arrives in its own `l` register (a0..);
-                    -- B6: a parameter wider than one word (a struct VALUE) is
-                    -- COPIED from its incoming register into a fresh stack
-                    -- block in the prologue, and the binder names THAT block —
-                    -- so a struct parameter is an ordinary struct value (its
-                    -- address) for the whole body.
+            , c =
+                { census = sOuter.c.census
+                , binderSlots =
                     Dict.fromList
-                        (List.map2
-                            (\base p ->
-                                ( p.id
-                                , if base.width > 1 then
-                                    Il.Tmp ("bx" ++ String.fromInt base.reg)
+                        ((if rawAbi then
+                            -- rawAbi params are WORD registers, not frame slots —
+                            -- the slot counter still reserves the params' slots so
+                            -- the body's own temps get the SAME slot numbers as
+                            -- every other Rt defun (the slots are simply never
+                            -- written/read).
+                            []
 
-                                  else
-                                    Il.Tmp ("a" ++ String.fromInt base.reg)
-                                )
-                            )
-                            bases
-                            lambda.params
+                          else if ptrReadD then
+                            -- VR1: not frame slots either — s.paramPtr names them,
+                            -- so an unhandled read path is a LOUD "unbound binder"
+                            -- instead of a silent read of an unwritten slot.
+                            []
+
+                          else
+                            List.indexedMap (\i p -> ( p.id, i + slotBase )) lambda.params
+                         )
+                            -- NOTE, because the two counters disagree on purpose: a
+                            -- capture is numbered ABOVE the params
+                            -- (nparams + slotBase + j) even under ptrReadD, whose
+                            -- fresh-slot counter starts at slotBase + ncaps with NO
+                            -- param reservation — so a ptrRead defun with captures
+                            -- would hand out temps that collide with these slots.
+                            -- That is unreachable, and reachable only from one place:
+                            -- lowerDefun (:1528) passes captures = [] to EVERY entry
+                            -- defun, so the capture list is always empty where
+                            -- ptrReadD can be true.  If an entry defun ever gets
+                            -- captures, the ptrRead slot base above must become
+                            -- slotBase + nparams + ncaps to match.
+                            ++ List.indexedMap (\j cid -> ( cid, nparams + slotBase + j )) captures
                         )
+                , rawInt = Dict.empty
+                , rawFloat = Dict.empty
+                , rawWord =
+                    if rawAbi then
+                        -- each rawAbi param arrives in its own `l` register (a0..);
+                        -- B6: a parameter wider than one word (a struct VALUE) is
+                        -- COPIED from its incoming register into a fresh stack
+                        -- block in the prologue, and the binder names THAT block —
+                        -- so a struct parameter is an ordinary struct value (its
+                        -- address) for the whole body.
+                        Dict.fromList
+                            (List.map2
+                                (\base p ->
+                                    ( p.id
+                                    , if base.width > 1 then
+                                        Il.Tmp ("bx" ++ String.fromInt base.reg)
 
-                else
-                    Dict.empty
-            , paramPtr =
-                if ptrReadD then
-                    Dict.fromList
-                        (List.indexedMap (\i p -> ( p.id, Il.Tmp ("a" ++ String.fromInt i) )) lambda.params)
+                                      else
+                                        Il.Tmp ("a" ++ String.fromInt base.reg)
+                                    )
+                                )
+                                bases
+                                lambda.params
+                            )
 
-                else
-                    Dict.empty
-            , intBinders = intParams
-            , layout = sOuter.layout
-            , table = sOuter.table
-            , rep = sOuter.rep
-            , primDirect = sOuter.primDirect
-            , midCons = sOuter.midCons
-            , rtLean = sOuter.rtLean
-            , rec = sOuter.rec
-            , consArr = sOuter.consArr
-            , typeSpec = sOuter.typeSpec
-            , midGcYoung = sOuter.midGcYoung
-            , cseLevel = sOuter.cseLevel
-            , allocHoist = Nothing
-            , funcs = []
-            , datas = sOuter.datas
-            , dataKeys = sOuter.dataKeys
-            , dataN = sOuter.dataN
-            , cloN = sOuter.cloN + 1
-            , binderN = sOuter.binderN
-            , arities = sOuter.arities
-            , defuns = sOuter.defuns
-            , seeded = sOuter.seeded
-            , defunKey =
-                -- The SELF-tail check (lowerApp) must fire only when the
-                -- function being compiled IS that defun.  A closure body
-                -- (entry = False) is a SEPARATE function: tail-calling its
-                -- enclosing defun there is a plain cross-function call, not
-                -- an in-frame loop of the closure — so it gets no self key.
-                if entry then
+                    else
+                        Dict.empty
+                , paramPtr =
+                    if ptrReadD then
+                        Dict.fromList
+                            (List.indexedMap (\i p -> ( p.id, Il.Tmp ("a" ++ String.fromInt i) )) lambda.params)
+
+                    else
+                        Dict.empty
+                , intBinders = intParams
+                , layout = sOuter.c.layout
+                , table = sOuter.c.table
+                , rep = sOuter.c.rep
+                , primDirect = sOuter.c.primDirect
+                , midCons = sOuter.c.midCons
+                , rtLean = sOuter.c.rtLean
+                , rec = sOuter.c.rec
+                , consArr = sOuter.c.consArr
+                , typeSpec = sOuter.c.typeSpec
+                , midGcYoung = sOuter.c.midGcYoung
+                , cseLevel = sOuter.c.cseLevel
+                , allocHoist = Nothing
+                , funcs = []
+                , datas = sOuter.c.datas
+                , dataKeys = sOuter.c.dataKeys
+                , dataN = sOuter.c.dataN
+                , cloN = sOuter.c.cloN + 1
+                , binderN = sOuter.c.binderN
+                , arities = sOuter.c.arities
+                , defuns = sOuter.c.defuns
+                , seeded = sOuter.c.seeded
+                , defunKey =
+                    -- The SELF-tail check (lowerApp) must fire only when the
+                    -- function being compiled IS that defun.  A closure body
+                    -- (entry = False) is a SEPARATE function: tail-calling its
+                    -- enclosing defun there is a plain cross-function call, not
+                    -- an in-frame loop of the closure — so it gets no self key.
+                    if entry then
+                        key
+
+                    else
+                        ""
+                , binderKey =
+                    -- The BINDER-MAP key is the `key` handed to lowerFunBody in
+                    -- BOTH cases: a top-level defun's own key, or — for a closure
+                    -- — its ENCLOSING defun's key (lowerClosure passes s.defunKey),
+                    -- which is exactly whose binder map holds the closure params'
+                    -- types.  A nested closure passes "" (its enclosing closure had
+                    -- no self key), so its lookups deny.
                     key
+                , qname = qname
+                , abi = sOuter.c.abi
+                , floatRet = sOuter.c.floatRet
+                , floatRetSlot = Nothing
+                , loops = sOuter.c.loops
+                , ptrRead = sOuter.c.ptrRead
+                , noCollect = sOuter.c.noCollect
+                , leafFree = sOuter.c.leafFree
+                 -- Q1b: a `tcall` is legal exactly where OUR OWN return convention is
+                  -- the one the callee must produce into — abi1 forwards OUR hidden
+                  -- sret pointer to the callee and C4 re-checks that the two
+                  -- classes agree.  That is RtGeneric — every surface defun and
+                  -- every closure body — and nothing else: a lean body returns
+                  -- `:val`, a rawAbi word body a word, and a tcall from either is
+                  -- refused by the backend's C4 check (loudly, naming the
+                  -- condition), so Mid must not emit one there.
+                  --
+                  -- U3a moved the CLASS, not this rule: an RtGeneric body's return
+                  -- is now `:val` (see retTy), so its tcalls are `tcall :val`.
+                  , tailEmit = rt == RtGeneric
+                 -- U1: the frame CLASS, as `proKind` below decides it — the one
+                  -- fact `lowerRawTailCall`'s frame-leave guard needs.  Spelled as
+                  -- the same two-constructor case so the guard cannot drift from
+                  -- the prologue the defun actually emits.
+                  , pooledFrame =
+                    case rt of
+                        RtLeanFree ->
+                            False
 
-                else
-                    ""
-            , binderKey =
-                -- The BINDER-MAP key is the `key` handed to lowerFunBody in
-                -- BOTH cases: a top-level defun's own key, or — for a closure
-                -- — its ENCLOSING defun's key (lowerClosure passes s.defunKey),
-                -- which is exactly whose binder map holds the closure params'
-                -- types.  A nested closure passes "" (its enclosing closure had
-                -- no self key), so its lookups deny.
-                key
-            , qname = qname
-            , abi = sOuter.abi
-            , floatRet = sOuter.floatRet
-            , floatRetSlot = Nothing
-            , loops = sOuter.loops
-            , ptrRead = sOuter.ptrRead
-            , noCollect = sOuter.noCollect
-            , leafFree = sOuter.leafFree
-            , -- Q1b: a `tcall` is legal exactly where OUR OWN return convention is
-              -- the one the callee must produce into — abi1 forwards OUR hidden
-              -- sret pointer to the callee and C4 re-checks that the two
-              -- classes agree.  That is RtGeneric — every surface defun and
-              -- every closure body — and nothing else: a lean body returns
-              -- `:val`, a rawAbi word body a word, and a tcall from either is
-              -- refused by the backend's C4 check (loudly, naming the
-              -- condition), so Mid must not emit one there.
-              --
-              -- U3a moved the CLASS, not this rule: an RtGeneric body's return
-              -- is now `:val` (see retTy), so its tcalls are `tcall :val`.
-              tailEmit = rt == RtGeneric
-            , -- U1: the frame CLASS, as `proKind` below decides it — the one
-              -- fact `lowerRawTailCall`'s frame-leave guard needs.  Spelled as
-              -- the same two-constructor case so the guard cannot drift from
-              -- the prologue the defun actually emits.
-              pooledFrame =
-                case rt of
-                    RtLeanFree ->
-                        False
+                        RtRawWord ->
+                            False
 
-                    RtRawWord ->
-                        False
-
-                    _ ->
-                        True
+                        _ ->
+                            True
+                }
             }
 
         -- THIS UNIT: a `-> float` defun reserves ONE slot for its result.  It
@@ -3831,12 +3968,12 @@ lowerFunBody entry key qname lambda captures rt sOuter =
         -- their `d` there and `jmp @ret`, and `@ret` loads it.  A defun that
         -- does not return a float reserves nothing (`Nothing`).
         sDefun =
-            if Set.member key sOuter.floatRet then
+            if Set.member key sOuter.c.floatRet then
                 let
                     ( slotN, s1 ) =
                         freshSlot s0
                 in
-                { s1 | floatRetSlot = Just slotN }
+                (setFloatRetSlot (Just slotN ) s1)
 
             else
                 s0
@@ -4011,8 +4148,8 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                                 && Liveness.frameFree
                                                     (Liveness.classify
                                                         { nslots = s1.slot
-                                                        , noCollect = sOuter.noCollect
-                                                        , layout = s1.layout
+                                                        , noCollect = sOuter.c.noCollect
+                                                        , layout = s1.c.layout
                                                         }
                                                         (List.reverse s1.blocks)
                                                     )
@@ -4080,7 +4217,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                         -- the defun's float-ret slot (both the
                                         -- flat leaf and the branch join write
                                         -- it), so `@ret` loads it back.
-                                        case s1.floatRetSlot of
+                                        case s1.c.floatRetSlot of
                                             Just slotN ->
                                                 let
                                                     ( rT, s2 ) =
@@ -4146,7 +4283,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                         , nparams = nparams
                         , ncaps = ncaps
                         , slotPrefix =
-                            resultSlotBase s1.layout
+                            resultSlotBase s1.c.layout
                                 + ncaps
                                 + (if ptrReadD then
                                     0
@@ -4170,7 +4307,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
 
                             else
                                 Nothing
-                        , allocHoist = sRet.allocHoist
+                        , allocHoist = sRet.c.allocHoist
                         , -- THE PRE-FRAME FACT (handoff-rt2b-preframe): this body
                           -- IS one of the four comparison-family fixnum guards, so
                           -- `withPrologue` may put a frameless entry in front of its
@@ -4261,7 +4398,7 @@ lowerTail exp s =
             -- a workload the JS compiler runs in 1.5 s: the scale wall was
             -- stack depth.  A tail call is a tail call in either host mode, and
             -- the loop is what the hatch already emitted for these same defuns.
-            if call.sym == s.defunKey then
+            if call.sym == s.c.defunKey then
                 lowerSelfTail call.args s
 
             else
@@ -4325,9 +4462,9 @@ lowerTailWord exp s =
             -- branch walkers (`lowerIfWord`/`lowerTailWordBranches`) inherit
             -- it: an `if`-terminated float defun joins its two branches at the
             -- same leaf.
-            (if Set.member s.defunKey s.floatRet then
+            (if Set.member s.c.defunKey s.c.floatRet then
                 rawFltArg exp s
-                    |> Result.map (storeFloatRetTail s.defunKey)
+                    |> Result.map (storeFloatRetTail s.c.defunKey)
 
              else
                 rawWordArg exp s
@@ -4345,8 +4482,8 @@ has `""` and must not store into its enclosing defun's slot.
 -}
 storeFloatRetTail : String -> ( Il.Arg, S ) -> ( Il.Arg, S )
 storeFloatRetTail key ( a, s ) =
-    if key /= "" && Set.member key s.floatRet then
-        case s.floatRetSlot of
+    if key /= "" && Set.member key s.c.floatRet then
+        case s.c.floatRetSlot of
             Just slotN ->
                 ( a, emit (Store StoreD a (Il.Tmp (slotTmp slotN))) s )
 
@@ -4370,7 +4507,7 @@ wordSelfTailArgs exp s =
     in
     case head of
         GRef ref ->
-            if not ref.force && ref.key == s.defunKey && Dict.get ref.key s.arities == Just (List.length args) then
+            if not ref.force && ref.key == s.c.defunKey && Dict.get ref.key s.c.arities == Just (List.length args) then
                 Just args
 
             else
@@ -4478,7 +4615,7 @@ lowerIfWord block s =
             in
             Ok
                 (emit (Load (Just tagT) W LoadW (Il.Tmp (slotTmp cslot))) s9
-                    |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagBoolean))
+                    |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.c.layout.tagBoolean))
                     |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp cslot)) (Il.Con 8))
                     |> emit (Load (Just pldT) W LoadW (Il.Tmp p8T))
                     |> emit (Cmp (Just iszT) W Ceq (Il.Tmp pldT) (Il.Con 0))
@@ -4533,7 +4670,7 @@ lowerTailWordBranches thenLbl elseLbl block s =
                                     Ok ( s_else, w, TailRet w )
 
                                 ( TailRet _, TailRet _ ) ->
-                                    if Set.member s.defunKey s.floatRet then
+                                    if Set.member s.c.defunKey s.c.floatRet then
                                         -- THIS UNIT: a `-> float` defun's two
                                         -- branches both STORED their `d` in
                                         -- the defun's float-ret slot before
@@ -4558,7 +4695,7 @@ lowerVal exp dest s =
             -- tag or byte held in a temp) is NOT a Value and cannot be read
             -- in a value position — reboxing it as, say, a number would be a
             -- silent type confusion.  Loud, like every register-class error.
-            if Dict.member id s.rawWord then
+            if Dict.member id s.c.rawWord then
                 Err ("qbe: raw word binder read in a VALUE position (binder id " ++ String.fromInt id ++ ") — raw binders are legal only inside raw node arguments")
 
             else
@@ -4654,12 +4791,12 @@ is also the total answer for a Value binder.
 -}
 valueBaseOf : Int -> S -> Maybe Il.Arg
 valueBaseOf id s =
-    case Dict.get id s.paramPtr of
+    case Dict.get id s.c.paramPtr of
         Just p ->
             Just p
 
         Nothing ->
-            Maybe.map (\slot -> Il.Tmp (slotTmp slot)) (Dict.get id s.binderSlots)
+            Maybe.map (\slot -> Il.Tmp (slotTmp slot)) (Dict.get id s.c.binderSlots)
 
 
 -- The original `Var` body (everything except the raw-word check above).
@@ -4670,7 +4807,7 @@ lowerValValue id dest s =
     -- rebox-at-every-boundary rule: call arguments, aggregate stores,
     -- returns, tail-call moves and case scrutinees all reach their
     -- binder through `lowerVal`.
-    case Dict.get id s.rawInt of
+    case Dict.get id s.c.rawInt of
         Just raw ->
             Ok (reboxArg dest raw s)
 
@@ -4678,14 +4815,14 @@ lowerValValue id dest s =
             -- S4f: the same boundary for a raw FLOAT (`tagFloat` +
             -- `stored`) — the one place a raw `d` operand is turned
             -- back into a 40-byte value.
-            case Dict.get id s.rawFloat of
+            case Dict.get id s.c.rawFloat of
                 Just raw ->
                     Ok (reboxFloat dest raw s)
 
                 Nothing ->
                     case valueBaseOf id s of
                         Just src ->
-                            Ok (emit (Blit src (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes) s)
+                            Ok (emit (Blit src (Il.Tmp (slotTmp dest)) s.c.layout.valSizeBytes) s)
 
                         Nothing ->
                             Err ("qbe: unbound binder id " ++ String.fromInt id ++ " (corrupt Mid tree)")
@@ -4751,7 +4888,7 @@ lowerRawVal node dest s =
                                         ( eT, s3 ) =
                                             elemAddr vecT idxT s2
                                     in
-                                    emit (Blit (Il.Tmp eT) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes) s3
+                                    emit (Blit (Il.Tmp eT) (Il.Tmp (slotTmp dest)) s.c.layout.valSizeBytes) s3
                                 )
                     )
 
@@ -4817,7 +4954,7 @@ lowerRawVal node dest s =
                                                 -- (the callee's param is a
                                                 -- word register, not the C
                                                 -- `int` the Zig seat took).
-                                                if s.midGcYoung then
+                                                if s.c.midGcYoung then
                                                     emit
                                                         (Call Nothing (Base W)
                                                             (Il.Sym ("q_" ++ mangle "Rt.vecStoreYoung"))
@@ -4955,13 +5092,13 @@ lowerRawVal node dest s =
             -- residual: an Rt key reached ONLY through a PRIM (a PrimApp, not
             -- a RawCall) stays seeded by Mid.Rt.seeds/rtDeps, which this arm
             -- never sees — that path is the used-prim census, unchanged.
-            if Dict.member call.sym s.abi then
+            if Dict.member call.sym s.c.abi then
                 -- stage 6 U2 / B6: a WORD-ABI defun is WORD-in/WORD-out — it
                 -- never appears in a VALUE position (its let binder is a raw
                 -- temp, via isRawWordExp/rawWordArg).
                 Err ("qbe: word-ABI call in a VALUE position (" ++ call.sym ++ ") — a word-producing defun binds to a let binder and is legal only in raw-argument/tail positions")
 
-            else if Dict.member call.sym s.defuns then
+            else if Dict.member call.sym s.c.defuns then
                 lowerArgsToSlots call.args s
                     |> Result.andThen
                         (\( slots, s1 ) ->
@@ -4975,7 +5112,7 @@ lowerRawVal node dest s =
                             -- reached a 1-:val-param callee and the built
                             -- binary SEGFAULTED), so the shape is keyed on the
                             -- callee, not on the program-wide flag alone.
-                            if s.rtLean && isRtKey call.sym then
+                            if s.c.rtLean && isRtKey call.sym then
                                 if List.length slots >= 1 && List.length slots <= maxDirectArity then
                                     let
                                         ( vp, s2 ) =
@@ -5191,7 +5328,7 @@ wordBodyOf valueWord s =
         ( b, s1 ) =
             freshTmp s
     in
-    ( b, emit (Bin (Just b) L And valueWord (Il.Con (RtLayout.untagMask s.layout))) s1 )
+    ( b, emit (Bin (Just b) L And valueWord (Il.Con (RtLayout.untagMask s.c.layout))) s1 )
 
 
 {-| The header's KIND CODE of a word-arm heap object, into a `w` temp — the ONE
@@ -5228,10 +5365,10 @@ wordKindCode valueWord s =
         -- header words precede it.  MEASURED (found by RUNNING): reading AT the
         -- untagged address saw the body's first word as a "header" (code 0) and
         -- refused a good cons; reading `block - 16` was off by a whole object.
-        |> emit (Bin (Just hdrA) L Add (Il.Tmp body) (Il.Con (RtLayout.heapHeaderOffset s.layout)))
+        |> emit (Bin (Just hdrA) L Add (Il.Tmp body) (Il.Con (RtLayout.heapHeaderOffset s.c.layout)))
         |> emit (Load (Just hdr) L LoadL (Il.Tmp hdrA))
-        |> emit (Bin (Just code) W Shr (Il.Tmp hdr) (Il.Con s.layout.heapKindShift))
-        |> emit (Bin (Just code) W And (Il.Tmp code) (Il.Con s.layout.heapKindMask))
+        |> emit (Bin (Just code) W Shr (Il.Tmp hdr) (Il.Con s.c.layout.heapKindShift))
+        |> emit (Bin (Just code) W And (Il.Tmp code) (Il.Con s.c.layout.heapKindMask))
     )
 
 
@@ -5408,7 +5545,7 @@ storeWordCell code words dest s0 =
                                         ( sh, s2 ) =
                                             freshTmp s1
                                     in
-                                    Ok (emit (Bin (Just sh) L Shl v (Il.Con s0.layout.tagBits)) s2
+                                    Ok (emit (Bin (Just sh) L Shl v (Il.Con s0.c.layout.tagBits)) s2
                                             |> (\st -> storeWordWord (Il.Tmp sh) dest st)
                                        )
 
@@ -5434,8 +5571,8 @@ storeWordCell code words dest s0 =
                                 in
                                 Ok
                                     (s6
-                                        |> emit (Bin (Just sh) L Shl w (Il.Con s0.layout.tagBits))
-                                        |> emit (Bin (Just back) L Sar (Il.Tmp sh) (Il.Con s0.layout.tagBits))
+                                        |> emit (Bin (Just sh) L Shl w (Il.Con s0.c.layout.tagBits))
+                                        |> emit (Bin (Just back) L Sar (Il.Tmp sh) (Il.Con s0.c.layout.tagBits))
                                         |> emit (Cmp (Just fits) L Ceq (Il.Tmp back) w)
                                         |> closeBlock (Jnz (Il.Tmp fits) okLbl boxLbl)
                                         |> startBlock boxLbl
@@ -5474,7 +5611,7 @@ storeWordCell code words dest s0 =
                                     -- widened before it is added.
                                     |> emit (Cmp (Just isZero) L Ceq w (Il.Con 0))
                                     |> emit (Unary (Just isZeroL) L Extsw (Il.Tmp isZero))
-                                    |> emit (Bin (Just v) L Add (Il.Tmp isZeroL) (Il.Con s0.layout.tagTrue))
+                                    |> emit (Bin (Just v) L Add (Il.Tmp isZeroL) (Il.Con s0.c.layout.tagTrue))
                                 )
                             )
 
@@ -5516,7 +5653,7 @@ storeWordCell code words dest s0 =
                         in
                         Ok
                             (s1
-                                |> emit (Bin (Just w) L Or body (Il.Con (RtLayout.heapPtrTag s1.layout)))
+                                |> emit (Bin (Just w) L Or body (Il.Con (RtLayout.heapPtrTag s1.c.layout)))
                                 |> storeWordWord (Il.Tmp w) dest
                             )
 
@@ -5527,7 +5664,7 @@ storeWordCell code words dest s0 =
                         Err
                             (wordArmUnsupported
                                 (wordArea "AREA 3 (HEAP-OBJECT CONSTRUCTION)"
-                                    ((if s0.defunKey == "" then "" else s0.defunKey ++ ": ")
+                                    ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
                                         ++ Maybe.withDefault "an unwritable heap code" (wordCellRefusal code (List.length words))
                                     )
                                 )
@@ -5582,7 +5719,7 @@ storeWordStringCell words dest s0 =
                 -- one whole object too low, and the real allocator then aborted
                 -- on the resulting body write).
                 (s3
-                    |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s3.layout)))
+                    |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s3.c.layout)))
                     |> storeWordWord (Il.Tmp taggedWord) dest
                 )
 
@@ -5603,7 +5740,7 @@ byteBaseToBody base s0 =
             freshTmp s0
     in
     ( Il.Tmp body
-    , emit (Bin (Just body) L Sub base (Il.Con (RtLayout.heapBodyUnitOffset s0.layout 2))) s1
+    , emit (Bin (Just body) L Sub base (Il.Con (RtLayout.heapBodyUnitOffset s0.c.layout 2))) s1
     )
 
 
@@ -5643,7 +5780,7 @@ storeWordStringLiteral byteSym nbytes dest s0 =
     in
     Ok
         (s5
-            |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s5.layout)))
+            |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s5.c.layout)))
             |> storeWordWord (Il.Tmp taggedWord) dest
         )
 
@@ -5703,7 +5840,7 @@ storeWordSymbolLiteral bytes dest s0 =
     in
     Ok
         (s3
-            |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s3.layout)))
+            |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s3.c.layout)))
             |> storeWordWord (Il.Tmp taggedWord) dest
         )
 
@@ -5736,7 +5873,7 @@ storeWordFloatCell words dest s0 =
                     freshTmp s1
 
                 s3 =
-                    emit (Bin (Just a) L Add bodyArg (Il.Con (RtLayout.heapBodyUnitOffset s2.layout 0))) s2
+                    emit (Bin (Just a) L Add bodyArg (Il.Con (RtLayout.heapBodyUnitOffset s2.c.layout 0))) s2
                         |> emit (Store StoreD f (Il.Tmp a))
 
                 ( taggedWord, s4 ) =
@@ -5744,7 +5881,7 @@ storeWordFloatCell words dest s0 =
             in
             Ok
                 (s4
-                    |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s4.layout)))
+                    |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s4.c.layout)))
                     |> storeWordWord (Il.Tmp taggedWord) dest
                 )
 
@@ -5800,7 +5937,7 @@ wordFloatPayload valueWord s0 =
             freshTmp s5
 
         msgText =
-            (if s0.defunKey == "" then "" else s0.defunKey ++ ": ") ++ wordFloatRefusal
+            (if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ") ++ wordFloatRefusal
 
         ( msgName, s7 ) =
             freshData ("msg:" ++ msgText)
@@ -5809,8 +5946,8 @@ wordFloatPayload valueWord s0 =
     in
     ( Il.Tmp r
     , s7
-        |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s0.layout.tagMask))
-        |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s7.layout)))
+        |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s0.c.layout.tagMask))
+        |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s7.c.layout)))
         |> closeBlock (Jnz (Il.Tmp isHeap) okLbl badLbl)
         |> startBlock badLbl
         |> emit (Call Nothing (Base L) (Il.Sym ("q_" ++ mangle "Rt.die")) [ ArgVal (Base L) (Il.Sym msgName) ])
@@ -5825,7 +5962,7 @@ wordFloatPayload valueWord s0 =
                         freshTmp s9
                 in
                 s10
-                    |> emit (Bin (Just a) L Add (Il.Tmp bodyArg) (Il.Con (RtLayout.heapBodyUnitOffset s10.layout 0)))
+                    |> emit (Bin (Just a) L Add (Il.Tmp bodyArg) (Il.Con (RtLayout.heapBodyUnitOffset s10.c.layout 0)))
                     |> emit (Load (Just r) D LoadD (Il.Tmp a))
            )
     )
@@ -5859,7 +5996,7 @@ boxWordInt prov w dest s0 =
         -- `midGcAllocSeat` records: an aggregate temp used in an integer op
         -- takes its own ADDRESS).
         sCall =
-            { s1 | census = bump ("boxint_" ++ prov) (bump "boxint_total" s1.census) }
+            (setCensus (bump ("boxint_" ++ prov) (bump "boxint_total" s1.c.census) ) s1)
                 |> emit (Call (Just vp) (rawAbiRetSigClass s0 "Rt.boxInt") (Il.Sym ("q_" ++ mangle "Rt.boxInt")) [ ArgVal (Base L) w ])
 
         ( word, s2 ) =
@@ -5982,7 +6119,7 @@ storeWordBodyWord bodyArg word value s0 =
             freshTmp s0
     in
     s1
-        |> emit (Bin (Just a) L Add bodyArg (Il.Con (RtLayout.heapBodyUnitOffset s0.layout word)))
+        |> emit (Bin (Just a) L Add bodyArg (Il.Con (RtLayout.heapBodyUnitOffset s0.c.layout word)))
         |> emit (Store StoreL value (Il.Tmp a))
 
 
@@ -6069,7 +6206,7 @@ wordPayloadField32 base word s0 =
             freshTmp s11b
 
         msgText =
-            (if s0.defunKey == "" then "" else s0.defunKey ++ ": ") ++ wordField32Refusal
+            (if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ") ++ wordField32Refusal
 
         ( msgName, s13 ) =
             freshData ("msg:" ++ msgText)
@@ -6099,11 +6236,11 @@ wordPayloadField32 base word s0 =
         -- `payload32(eq, 0)` of its own boolean.
         s14 =
             s13
-                |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s13.layout.tagMask))
+                |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s13.c.layout.tagMask))
                 |> (\st ->
                         if word == 0 then
                             st
-                                |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s13.layout.tagNumber))
+                                |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s13.c.layout.tagNumber))
                                 |> closeBlock (Jnz (Il.Tmp isFix) fixLbl chkLbl)
                                 |> startBlock chkLbl
                                 -- A BOOLEAN HAS **TWO** IMMEDIATES: `...011`
@@ -6113,8 +6250,8 @@ wordPayloadField32 base word s0 =
                                 -- `mkbool(0)` on a miss and Rt.main's
                                 -- `payload32(found, 0)` killed the first run of
                                 -- a real binary.
-                                |> emit (Cmp (Just isTrue) W Ceq (Il.Tmp t) (Il.Con s13.layout.tagTrue))
-                                |> emit (Cmp (Just isFalse) W Ceq (Il.Tmp t) (Il.Con s13.layout.tagFalse))
+                                |> emit (Cmp (Just isTrue) W Ceq (Il.Tmp t) (Il.Con s13.c.layout.tagTrue))
+                                |> emit (Cmp (Just isFalse) W Ceq (Il.Tmp t) (Il.Con s13.c.layout.tagFalse))
                                 |> emit (Bin (Just isBool) W Or (Il.Tmp isTrue) (Il.Tmp isFalse))
                                 |> closeBlock (Jnz (Il.Tmp isBool) boolLbl chk2Lbl)
                                 |> startBlock chk2Lbl
@@ -6126,7 +6263,7 @@ wordPayloadField32 base word s0 =
         -- 2. a heap object, or the loud refusal.
         s15 =
             s14
-                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s14.layout)))
+                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s14.c.layout)))
                 |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl badLbl)
                 |> startBlock badLbl
                 |> emit (Call Nothing (Base L) (Il.Sym ("q_" ++ mangle "Rt.die")) [ ArgVal (Base L) (Il.Sym msgName) ])
@@ -6146,7 +6283,7 @@ wordPayloadField32 base word s0 =
                     freshTmp sb
             in
             sc
-                |> emit (Bin (Just a) L Add (Il.Tmp bodyArg) (Il.Con (RtLayout.heapBodyUnitOffset sc.layout word)))
+                |> emit (Bin (Just a) L Add (Il.Tmp bodyArg) (Il.Con (RtLayout.heapBodyUnitOffset sc.c.layout word)))
                 |> emit (Load (Just wT) W LoadW (Il.Tmp a))
                 |> emit (Unary (Just r) L Extsw (Il.Tmp wT))
                 |> jumpTo joinLbl
@@ -6171,7 +6308,7 @@ wordPayloadField32 base word s0 =
                         freshTmp (startBlock fixLbl s16)
                 in
                 sa
-                    |> emit (Bin (Just w32) L Sar (Il.Tmp l) (Il.Con s13.layout.tagBits))
+                    |> emit (Bin (Just w32) L Sar (Il.Tmp l) (Il.Con s13.c.layout.tagBits))
                     |> emit (Bin (Just w32) W And (Il.Tmp w32) (Il.Con -1))
                     |> emit (Unary (Just r) L Extsw (Il.Tmp w32))
                     |> jumpTo joinLbl
@@ -6303,7 +6440,7 @@ wordPayloadWord base word s0 =
             freshTmp s10
 
         msgText =
-            (if s0.defunKey == "" then "" else s0.defunKey ++ ": ") ++ wordPayloadRefusal
+            (if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ") ++ wordPayloadRefusal
 
         ( msgName, s11 ) =
             freshData ("msg:" ++ msgText)
@@ -6312,12 +6449,12 @@ wordPayloadWord base word s0 =
 
         -- 1. the tag, and the FIRST branch: a fixnum (word 0 only) or not.
         s12 =
-            emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s11.layout.tagMask)) s11
+            emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s11.c.layout.tagMask)) s11
 
         s13 =
             if word == 0 then
                 s12
-                    |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s11.layout.tagNumber))
+                    |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s11.c.layout.tagNumber))
                     |> closeBlock (Jnz (Il.Tmp isFix) fixLbl chkLbl)
                     |> startBlock chkLbl
 
@@ -6337,12 +6474,12 @@ wordPayloadWord base word s0 =
         -- and still refuses by name.
         s14 =
             s13
-                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s11.layout)))
+                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s11.c.layout)))
                 |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl chk2Lbl)
                 |> startBlock chk2Lbl
-                |> emit (Cmp (Just isNil) W Ceq (Il.Tmp t) (Il.Con s11.layout.tagNil))
-                |> emit (Cmp (Just isTrue) W Ceq (Il.Tmp t) (Il.Con s11.layout.tagTrue))
-                |> emit (Cmp (Just isFalse) W Ceq (Il.Tmp t) (Il.Con s11.layout.tagFalse))
+                |> emit (Cmp (Just isNil) W Ceq (Il.Tmp t) (Il.Con s11.c.layout.tagNil))
+                |> emit (Cmp (Just isTrue) W Ceq (Il.Tmp t) (Il.Con s11.c.layout.tagTrue))
+                |> emit (Cmp (Just isFalse) W Ceq (Il.Tmp t) (Il.Con s11.c.layout.tagFalse))
                 |> emit (Bin (Just isZeroTag) W Or (Il.Tmp isNil) (Il.Tmp isTrue))
                 |> emit (Bin (Just isZeroTag) W Or (Il.Tmp isZeroTag) (Il.Tmp isFalse))
                 |> closeBlock (Jnz (Il.Tmp isZeroTag) zeroLbl badLbl)
@@ -6370,7 +6507,7 @@ wordPayloadWord base word s0 =
                     freshTmp sa
             in
             sb
-                |> emit (Bin (Just a) L Add (Il.Tmp bodyArg) (Il.Con (RtLayout.heapBodyUnitOffset sb.layout word)))
+                |> emit (Bin (Just a) L Add (Il.Tmp bodyArg) (Il.Con (RtLayout.heapBodyUnitOffset sb.c.layout word)))
                 |> emit (Load (Just r) L LoadL (Il.Tmp a))
                 |> jumpTo joinLbl
 
@@ -6379,7 +6516,7 @@ wordPayloadWord base word s0 =
             if word == 0 then
                 s15
                     |> startBlock fixLbl
-                    |> emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s11.layout.tagBits))
+                    |> emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s11.c.layout.tagBits))
                     |> jumpTo joinLbl
 
             else
@@ -6442,7 +6579,7 @@ wordVecLen base s0 =
             freshTmp s7
 
         msgText =
-            (if s0.defunKey == "" then "" else s0.defunKey ++ ": ") ++ wordVecLenRefusal
+            (if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ") ++ wordVecLenRefusal
 
         ( msgName, s9 ) =
             freshData ("msg:" ++ msgText)
@@ -6451,8 +6588,8 @@ wordVecLen base s0 =
 
         s10 =
             s9
-                |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s9.layout.tagMask))
-                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s9.layout)))
+                |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s9.c.layout.tagMask))
+                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s9.c.layout)))
                 |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl badLbl)
                 |> startBlock badLbl
                 |> emit (Call Nothing (Base L) (Il.Sym ("q_" ++ mangle "Rt.die")) [ ArgVal (Base L) (Il.Sym msgName) ])
@@ -6471,7 +6608,7 @@ wordVecLen base s0 =
                 |> emit
                     (Bin (Just a) L Add
                         (Il.Tmp bodyArg)
-                        (Il.Con (RtLayout.heapHeaderOffset sb.layout + RtLayout.wordBytes))
+                        (Il.Con (RtLayout.heapHeaderOffset sb.c.layout + RtLayout.wordBytes))
                     )
                 |> emit (Load (Just wT) W LoadW (Il.Tmp a))
                 |> emit (Unary (Just r) L Extsw (Il.Tmp wT))
@@ -6554,15 +6691,15 @@ wordVecBody base s0 =
         -- 1. the tag, and the FIRST branch: a fixnum (a base word) or not.
         s12 =
             s11
-                |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s11.layout.tagMask))
-                |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s11.layout.tagNumber))
+                |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s11.c.layout.tagMask))
+                |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s11.c.layout.tagNumber))
                 |> closeBlock (Jnz (Il.Tmp isFix) fixLbl chkLbl)
                 |> startBlock chkLbl
 
         -- 2. a heap object, or the loud refusal.
         s13 =
             s12
-                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s12.layout)))
+                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s12.c.layout)))
                 |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl badLbl)
                 |> startBlock badLbl
                 |> emit (Call Nothing (Base L) (Il.Sym ("q_" ++ mangle "Rt.die")) [ ArgVal (Base L) (Il.Sym msgName) ])
@@ -6587,14 +6724,14 @@ wordVecBody base s0 =
         -- probe set had no element read.  Both are now closed.
         s14 =
             s13
-                |> emit (Bin (Just r) L And (Il.Tmp l) (Il.Con (RtLayout.untagMask s13.layout)))
+                |> emit (Bin (Just r) L And (Il.Tmp l) (Il.Con (RtLayout.untagMask s13.c.layout)))
                 |> jumpTo joinLbl
 
         -- 4. the fixnum arm: shift the tag bits off.
         s15 =
             s14
                 |> startBlock fixLbl
-                |> emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s12.layout.tagBits))
+                |> emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s12.c.layout.tagBits))
                 |> jumpTo joinLbl
 
         s16 =
@@ -6702,8 +6839,8 @@ wordTagIs base code s0 =
                 --    small integer, so an unconditional header load would fault.
                 s12 =
                     s11
-                        |> emit (Bin (Just t) W And (Il.Tmp v) (Il.Con s11.layout.tagMask))
-                        |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s11.layout)))
+                        |> emit (Bin (Just t) W And (Il.Tmp v) (Il.Con s11.c.layout.tagMask))
+                        |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s11.c.layout)))
                         |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl notLbl)
                         |> startBlock notLbl
                         |> emit (Bin (Just isC) W Xor (Il.Tmp isHeap) (Il.Tmp isHeap))
@@ -6759,7 +6896,7 @@ wordImmediateTagIs base tags s0 =
             freshTmp s3
 
         s5 =
-            emit (Bin (Just t) W And (Il.Tmp v) (Il.Con s4.layout.tagMask)) s4
+            emit (Bin (Just t) W And (Il.Tmp v) (Il.Con s4.c.layout.tagMask)) s4
 
         s6 =
             case tags of
@@ -6860,11 +6997,11 @@ wordNumberTagIs base s0 =
         --    object, and only a heap object reads a header.
         s15 =
             s14
-                |> emit (Bin (Just t) W And (Il.Tmp v) (Il.Con s14.layout.tagMask))
-                |> emit (Cmp (Just isEither) W Ceq (Il.Tmp t) (Il.Con s14.layout.tagNumber))
+                |> emit (Bin (Just t) W And (Il.Tmp v) (Il.Con s14.c.layout.tagMask))
+                |> emit (Cmp (Just isEither) W Ceq (Il.Tmp t) (Il.Con s14.c.layout.tagNumber))
                 |> closeBlock (Jnz (Il.Tmp isEither) joinLbl notLbl)
                 |> startBlock notLbl
-                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s14.layout)))
+                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s14.c.layout)))
                 |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl zeroLbl)
                 |> startBlock zeroLbl
                 |> emit (Bin (Just isEither) W Xor (Il.Tmp isEither) (Il.Tmp isEither))
@@ -6918,7 +7055,7 @@ storeValueCell code words dest s0 =
                 s1
 
             Err _ ->
-                emit (Store StoreL (Il.Con s0.layout.tagMask) (Il.Tmp (slotTmp dest))) s0
+                emit (Store StoreL (Il.Con s0.c.layout.tagMask) (Il.Tmp (slotTmp dest))) s0
 
     else
         let
@@ -6938,7 +7075,7 @@ storeValueCell code words dest s0 =
 
                             acc2 =
                                 acc1
-                                    |> emit (Bin (Just pT) L Add (Il.Tmp (slotTmp dest)) (Il.Con (RtLayout.payloadWordOffset s0.layout i)))
+                                    |> emit (Bin (Just pT) L Add (Il.Tmp (slotTmp dest)) (Il.Con (RtLayout.payloadWordOffset s0.c.layout i)))
                                     |> emit (Store StoreL w (Il.Tmp pT))
                         in
                         go (i + 1) acc2 rest
@@ -6964,7 +7101,7 @@ storeValueWords tag words dest s0 =
                 Err
                     (wordArmUnsupported
                         (wordArea "AREA 3 (HEAP-OBJECT CONSTRUCTION)"
-                            ((if s0.defunKey == "" then "" else s0.defunKey ++ ": ") ++ why)
+                            ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ") ++ why)
                         )
                     )
 
@@ -7028,7 +7165,7 @@ storeValueWordsVal tag words dest s0 =
 
                                     st2 =
                                         st1
-                                            |> emit (Bin (Just pT) L Add (Il.Tmp (slotTmp dest)) (Il.Con (RtLayout.payloadWordOffset s0.layout i)))
+                                            |> emit (Bin (Just pT) L Add (Il.Tmp (slotTmp dest)) (Il.Con (RtLayout.payloadWordOffset s0.c.layout i)))
                                             |> emit (Store (if isFlt then StoreD else StoreL) w (Il.Tmp pT))
                                 in
                                 go (i + 1) st2 more
@@ -7253,7 +7390,7 @@ the int7 wall (see `siteCap`'s own note and handoff-c2-cap-result).
 -}
 siteCapped : WordAllocPlan -> Il.Arg -> S -> Bool
 siteCapped plan lenA s =
-    if rungOn 2 s.cseLevel then
+    if rungOn 2 s.c.cseLevel then
         case constClassOf plan lenA of
             Just pair ->
                 List.member pair siteCap
@@ -7341,7 +7478,7 @@ midGcAllocSeatCall seatKey lenA s =
             freshSlot s
 
         s2 =
-            storeValueCell s.layout.tagNumber [ lenA ] slot s1
+            storeValueCell s.c.layout.tagNumber [ lenA ] slot s1
 
         ( vp, s3 ) =
             freshTmp s2
@@ -7398,13 +7535,13 @@ midGcAllocSeatCall seatKey lenA s =
         ( Il.Tmp body
         , -- THE SEAT RETURNS `mknum(BODY)`, so the fixnum untag IS the body
           -- address: `sar tagBits`, and NO header arithmetic (BLOCKER 1).
-          emit (Bin (Just body) L Sar word (Il.Con s.layout.tagBits)) s7
+          emit (Bin (Just body) L Sar word (Il.Con s.c.layout.tagBits)) s7
         )
 
     else
         ( Il.Tmp t
         , emit (Call (Just vp) (Agg "val") (Il.Sym ("q_" ++ mangle seatKey)) (padded ++ [ ArgVal (Base W) (Il.Con 1) ])) s5
-            |> emit (Bin (Just aT) L Add (Il.Tmp vp) (Il.Con (RtLayout.payloadWordOffset s.layout 0)))
+            |> emit (Bin (Just aT) L Add (Il.Tmp vp) (Il.Con (RtLayout.payloadWordOffset s.c.layout 0)))
             |> emit (Load (Just t) L LoadL (Il.Tmp aT))
         )
 
@@ -7855,10 +7992,10 @@ wordAllocResult plan res body s0 =
     if plan.byteBase then
         let
             ( base, s1 ) =
-                binArg Add body (Il.Con (RtLayout.heapBodyUnitOffset s0.layout 2)) s0
+                binArg Add body (Il.Con (RtLayout.heapBodyUnitOffset s0.c.layout 2)) s0
 
             ( lenUnit, s2 ) =
-                binArg Add body (Il.Con (RtLayout.heapBodyUnitOffset s0.layout 1)) s1
+                binArg Add body (Il.Con (RtLayout.heapBodyUnitOffset s0.c.layout 1)) s1
         in
         s2
             |> emit (Store StoreL (Il.Tmp base) body)
@@ -7923,7 +8060,7 @@ dominates them all, so the def-use order is the IL's ordinary one.
 -}
 allocHoistFor : S -> ( AllocAddrs, S )
 allocHoistFor s =
-    case s.allocHoist of
+    case s.c.allocHoist of
         Just hoist ->
             ( hoist.addrs, s )
 
@@ -7978,7 +8115,7 @@ allocHoistFor s =
                                 ]
                     }
             in
-            ( addrs, { s7 | allocHoist = Just hoist } )
+            ( addrs, (setAllocHoist (Just hoist ) s7) )
 
 
 {-| THE INLINE YOUNG-BUMP ALLOCATION.  Emits the tests and the bump and leaves
@@ -8022,7 +8159,7 @@ midGcAllocYoung plan seatKey lenA s0 =
         -- with it).  `QBE_NOCSE=1`: the pre-C1 shape — the load and every
         -- address re-materialized HERE.
         ( regionT, hoisted, s8 ) =
-            if not (rungOn 1 s0.cseLevel) then
+            if not (rungOn 1 s0.c.cseLevel) then
                 let
                     ( r, sa ) =
                         freshTmp s7
@@ -8145,10 +8282,10 @@ midGcAllocYoung plan seatKey lenA s0 =
 
         -- THE HEADER: the two words gcAlloc writes, at -16 and -8 from the body.
         ( hdrAt, s29 ) =
-            binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s28.layout)) fastOpened
+            binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s28.c.layout)) fastOpened
 
         ( cntAt, s30 ) =
-            binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s28.layout - RtLayout.wordBytes)) s29
+            binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s28.c.layout - RtLayout.wordBytes)) s29
 
         ( bumpedT, s31 ) =
             binArg Add (Il.Tmp allocatedW) physA s30
@@ -8239,7 +8376,7 @@ rawWordArg exp s =
                 )
 
         Var id ->
-            case Dict.get id s.rawWord of
+            case Dict.get id s.c.rawWord of
                 Just a ->
                     Ok ( a, s )
 
@@ -8250,7 +8387,7 @@ rawWordArg exp s =
                     -- position (a compare, an index, `mknum(n)`), so a
                     -- READ-ONLY loop bound was unexpressible: exactly the
                     -- register the auto-cell rule promises to leave alone.
-                    case Dict.get id s.rawInt of
+                    case Dict.get id s.c.rawInt of
                         Just a ->
                             Ok ( a, s )
 
@@ -8319,7 +8456,7 @@ rawWordArg exp s =
                                     freshTmp s2
                             in
                             ( Il.Tmp t
-                            , emit (Bin (Just aT) L Add base (Il.Con (RtLayout.payloadWordOffset s.layout 0))) s3
+                            , emit (Bin (Just aT) L Add base (Il.Con (RtLayout.payloadWordOffset s.c.layout 0))) s3
                                 |> emit (Load (Just t) L LoadL (Il.Tmp aT))
                             )
                         )
@@ -8358,7 +8495,7 @@ rawWordArg exp s =
                                     freshTmp s3
                             in
                             ( Il.Tmp t
-                            , emit (Bin (Just aT) L Add base (Il.Con (RtLayout.payloadWordOffset s.layout 1))) s4
+                            , emit (Bin (Just aT) L Add base (Il.Con (RtLayout.payloadWordOffset s.c.layout 1))) s4
                                 |> emit (Load (Just wT) W LoadW (Il.Tmp aT))
                                 |> emit (Unary (Just t) L Extsw (Il.Tmp wT))
                             )
@@ -8413,7 +8550,7 @@ rawWordArg exp s =
                                     freshTmp s2
                             in
                             ( Il.Tmp t
-                            , emit (Bin (Just aT) L Add base (Il.Con (RtLayout.payloadWordOffset s.layout p.word))) s3
+                            , emit (Bin (Just aT) L Add base (Il.Con (RtLayout.payloadWordOffset s.c.layout p.word))) s3
                                 |> emit (Load (Just t) L LoadL (Il.Tmp aT))
                             )
                         )
@@ -8448,7 +8585,7 @@ rawWordArg exp s =
                                     freshTmp s3
                             in
                             ( Il.Tmp t
-                            , emit (Bin (Just aT) L Add base (Il.Con (RtLayout.payloadWordOffset s.layout p.word))) s4
+                            , emit (Bin (Just aT) L Add base (Il.Con (RtLayout.payloadWordOffset s.c.layout p.word))) s4
                                 |> emit (Load (Just wT) W LoadW (Il.Tmp aT))
                                 |> emit (Unary (Just t) L Extsw (Il.Tmp wT))
                             )
@@ -8872,8 +9009,8 @@ rawWordArg exp s =
             -- WORD result, named q_Rt_* callee.  The lean-:val RawCall lives
             -- in lowerRawVal; this arm is the raw-word twin, reached through
             -- isRawWordExp/rawWordOf when the let binder is a raw temp.
-            if Dict.member call.sym s.abi then
-                if Dict.member call.sym s.defuns then
+            if Dict.member call.sym s.c.abi then
+                if Dict.member call.sym s.c.defuns then
                     List.foldl
                         (\e acc ->
                             Result.andThen
@@ -8999,10 +9136,10 @@ rawWordArg exp s =
                                 else
                                     List.concatMap
                                         (\sn ->
-                                            [ DWord s.layout.tagSymbol
-                                            , DZero (RtLayout.abiAlign - s.layout.valueTagBytes)
+                                            [ DWord s.c.layout.tagSymbol
+                                            , DZero (RtLayout.abiAlign - s.c.layout.valueTagBytes)
                                             , DRef sn
-                                            , DZero (s.layout.valSizeBytes - s.layout.payloadBase - s.layout.wordBytes)
+                                            , DZero (s.c.layout.valSizeBytes - s.c.layout.payloadBase - s.c.layout.wordBytes)
                                             ]
                                         )
                                         (List.reverse symNamesRev)
@@ -9279,7 +9416,7 @@ rawFltArg exp s =
                 -- the loud class error, naming the callee so the reader knows
                 -- which declaration to look at.
                 RawCall call ->
-                    if Set.member call.sym s.floatRet then
+                    if Set.member call.sym s.c.floatRet then
                         rawWordArg exp s
 
                     else
@@ -9530,7 +9667,7 @@ elemAddr vecT idxT s =
     in
     ( t
     , s2
-        |> emit (Bin (Just offT) L Mul (Il.Con s.layout.valSizeBytes) idxT)
+        |> emit (Bin (Just offT) L Mul (Il.Con s.c.layout.valSizeBytes) idxT)
         |> emit (Bin (Just t) L Add vecT (Il.Tmp offT))
     )
 
@@ -9700,7 +9837,7 @@ lowerLitWord lit dest s =
                     ( sh, s2 ) =
                         freshTmp s1
                 in
-                Ok (emit (Bin (Just sh) L Shl v (Il.Con s1.layout.tagBits)) s2
+                Ok (emit (Bin (Just sh) L Shl v (Il.Con s1.c.layout.tagBits)) s2
                         |> (\st -> storeWordWord (Il.Tmp sh) dest st)
                    )
 
@@ -9781,7 +9918,7 @@ lowerLitWord lit dest s =
                             ( sh, s8 ) =
                                 freshTmp s7
                         in
-                        Ok (emit (Bin (Just sh) L Shl value (Il.Con s7.layout.tagBits)) s8
+                        Ok (emit (Bin (Just sh) L Shl value (Il.Con s7.c.layout.tagBits)) s8
                                 |> (\st -> storeWordWord (Il.Tmp sh) dest st)
                            )
 
@@ -9789,7 +9926,7 @@ lowerLitWord lit dest s =
                         Ok (boxWordInt "biglit" value dest s7)
 
         LBoolean b ->
-            Ok (emit (Store StoreL (Il.Con (if b then s.layout.tagTrue else s.layout.tagFalse)) (Il.Tmp (slotTmp dest))) s)
+            Ok (emit (Store StoreL (Il.Con (if b then s.c.layout.tagTrue else s.c.layout.tagFalse)) (Il.Tmp (slotTmp dest))) s)
 
         LFloat f ->
             -- AREA 5, THE HEAP-BOXED FLOAT LITERAL (perf word-arm-floats).  The
@@ -9874,7 +10011,7 @@ lowerLitVal lit dest s =
         LNumber n ->
             let
                 ( d8, s1 ) =
-                    afterTag (storeTag s.layout.tagNumber)
+                    afterTag (storeTag s.c.layout.tagNumber)
             in
             Ok (emit (Store StoreL (Il.Con n) (Il.Tmp d8)) s1)
 
@@ -9902,7 +10039,7 @@ lowerLitVal lit dest s =
                 Just limbs ->
                     let
                         ( d8, s1 ) =
-                            afterTag (storeTag s.layout.tagNumber)
+                            afterTag (storeTag s.c.layout.tagNumber)
 
                         ( t1, s2 ) =
                             freshTmp s1
@@ -9956,7 +10093,7 @@ lowerLitVal lit dest s =
         LBoolean b ->
             let
                 ( d8, s1 ) =
-                    afterTag (storeTag s.layout.tagBoolean)
+                    afterTag (storeTag s.c.layout.tagBoolean)
             in
             Ok (emit (Store StoreW (Il.Con (if b then 1 else 0)) (Il.Tmp d8)) s1)
 
@@ -9982,7 +10119,7 @@ lowerLitVal lit dest s =
         LSymbol name ->
             let
                 ( d8, s1 ) =
-                    afterTag (storeTag s.layout.tagSymbol)
+                    afterTag (storeTag s.c.layout.tagSymbol)
 
                 ( sname, s2 ) =
                     freshData ("sym:" ++ name)
@@ -10005,7 +10142,7 @@ lowerLitVal lit dest s =
             -- allocation was the corrected-criterion hole), so both the
             -- QBE_NOSTRINGINTERN flag AND the intern_live >= 2048 runtime
             -- fallback are unreachable.
-            Ok (storeValueCell s.layout.tagString [ Il.Sym strname, Il.Con (utf8ByteLength str) ] dest s1)
+            Ok (storeValueCell s.c.layout.tagString [ Il.Sym strname, Il.Con (utf8ByteLength str) ] dest s1)
 
 
 -- ==================== S4: UNBOXED Int LOCALS (representation v1) ====================
@@ -10137,7 +10274,7 @@ inference never ran.  NEVER a guessed type.
 -}
 typeOfBinder : S -> Int -> Maybe Rep.Type
 typeOfBinder s id =
-    Dict.get s.binderKey s.table
+    Dict.get s.c.binderKey s.c.table
         |> Maybe.andThen
             (\entry ->
                 case entry.binders of
@@ -10168,7 +10305,7 @@ isUserAdt t =
 
 {-| THE PREDICATE, with the pass switch folded in so every consumer reads
 exactly one decision: an expression is Int-known iff the pass is ON and
-`isIntKnown` proves it.  There is no second place to forget `s.rep`.
+`isIntKnown` proves it.  There is no second place to forget `s.c.rep`.
 
 NEVER UNDER THE WORD ARM, and the reason is measured (perf word-arm-surface).
 S4's premise is that a raw `l` operand holds the number, and every reader and
@@ -10184,7 +10321,7 @@ had anyway: a frame slot written by `lowerLitWord`.
 -}
 isIntExp : S -> Exp -> Bool
 isIntExp s exp =
-    s.rep && not (wordArm s) && isIntKnown s exp
+    s.c.rep && not (wordArm s) && isIntKnown s exp
 
 
 {-| Deny-by-default proof that `exp`'s VALUE is an Int.  Deliberately small:
@@ -10210,14 +10347,14 @@ isIntKnown s exp =
             False
 
         Var id ->
-            Set.member id s.intBinders
-                || (s.typeSpec && typeOfBinder s id == Just (Rep.TCon "Int" []))
+            Set.member id s.c.intBinders
+                || (s.c.typeSpec && typeOfBinder s id == Just (Rep.TCon "Int" []))
 
         RecordGet rec field ->
             -- UNIT B item 3: a closed-tail record Var whose FIELD is Int —
             -- the checker's type, not the field value's spelling.  `s.rec`
             -- because the raw positional read only exists under E's layout.
-            s.rec && s.typeSpec && closedRecordFieldType s rec field == Just (Rep.TCon "Int" [])
+            s.c.rec && s.c.typeSpec && closedRecordFieldType s rec field == Just (Rep.TCon "Int" [])
 
         NoTail inner ->
             isIntKnown s inner
@@ -10235,7 +10372,7 @@ isIntKnown s exp =
 expression is PROVEN a string Value (a Char is a 1-byte String — see the
 branch's doc) iff it is a string literal, or a binder whose checker type is
 `Char`/`String` (read through the SAME per-defun binder map `isIntKnown` reads,
-gated on `s.typeSpec` so the QBE_NOTYPESPEC=1 hatch reproduces the pre-change
+gated on `s.c.typeSpec` so the QBE_NOTYPESPEC=1 hatch reproduces the pre-change
 emission).  Deny-by-default, exactly like `isIntKnown`.
 -}
 isStrExp : S -> Exp -> Bool
@@ -10250,13 +10387,13 @@ isStrKnown s exp =
             True
 
         Var id ->
-            s.typeSpec && isStrType (typeOfBinder s id)
+            s.c.typeSpec && isStrType (typeOfBinder s id)
 
         RecordGet rec field ->
             -- a Char/String FIELD compared by ordering (the record-read result
             -- is a boxed string Value, so no `s.rec` positional gate — only the
             -- checker's field TYPE is needed, read like isIntKnown's arm).
-            s.typeSpec && isStrType (closedRecordFieldType s rec field)
+            s.c.typeSpec && isStrType (closedRecordFieldType s rec field)
 
         NoTail inner ->
             isStrKnown s inner
@@ -10302,7 +10439,7 @@ rawIntOf exp s =
             rawIntOf inner s
 
         Var id ->
-            case Dict.get id s.rawInt of
+            case Dict.get id s.c.rawInt of
                 Just raw ->
                     Ok ( raw, s )
 
@@ -10363,7 +10500,7 @@ rawIntOf exp s =
 
                                         sTest =
                                             emit (Load (Just tagT) W LoadW rbase) s5
-                                                |> emit (Cmp (Just is14T) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagRecord))
+                                                |> emit (Cmp (Just is14T) W Ceq (Il.Tmp tagT) (Il.Con s.c.layout.tagRecord))
                                                 |> closeBlock (Jnz (Il.Tmp is14T) rawLbl fallLbl)
 
                                         ( d8, s6 ) =
@@ -10378,7 +10515,7 @@ rawIntOf exp s =
                                         sRaw =
                                             emit (Bin (Just d8) L Add rbase (Il.Con 8)) (startBlock rawLbl s8)
                                                 |> emit (Load (Just d) L LoadL (Il.Tmp d8))
-                                                |> emit (Bin (Just p) L Add (Il.Tmp d) (Il.Con (s.layout.valSizeBytes * rank + 8)))
+                                                |> emit (Bin (Just p) L Add (Il.Tmp d) (Il.Con (s.c.layout.valSizeBytes * rank + 8)))
                                                 |> emit (Load (Just jt) L LoadL (Il.Tmp p))
                                                 |> jumpTo joinLbl
 
@@ -10463,7 +10600,7 @@ reboxArg dest raw s =
         ( d8, s1 ) =
             freshTmp s
     in
-    emit (Store StoreW (Il.Con s.layout.tagNumber) (Il.Tmp (slotTmp dest))) s1
+    emit (Store StoreW (Il.Con s.c.layout.tagNumber) (Il.Tmp (slotTmp dest))) s1
         |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
         |> emit (Store StoreL raw (Il.Tmp d8))
 
@@ -10495,7 +10632,7 @@ reboxBoolean dest raw s =
         ( d8, s1 ) =
             freshTmp s
     in
-    emit (Store StoreW (Il.Con s.layout.tagBoolean) (Il.Tmp (slotTmp dest))) s1
+    emit (Store StoreW (Il.Con s.c.layout.tagBoolean) (Il.Tmp (slotTmp dest))) s1
         |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
         |> emit (Store StoreW raw (Il.Tmp d8))
 
@@ -10586,14 +10723,14 @@ floatData f s =
 
 
 {-| THE PREDICATE, with the pass switch folded in exactly as `isIntExp` does:
-one decision, one place to read `s.rep` — and, for the same measured reason, one
+one decision, one place to read `s.c.rep` — and, for the same measured reason, one
 place to read the ARM.  `reboxFloat` writes a `tagFloat` word at the slot and
 the double at `slot + 8`, the 40-byte shape; a raw Float local on the word arm
 would clobber the next slot.  AREA 5 does not exist here yet.
 -}
 isFloatExp : S -> Exp -> Bool
 isFloatExp s exp =
-    s.rep && not (wordArm s) && isFloatKnown s exp
+    s.c.rep && not (wordArm s) && isFloatKnown s exp
 
 
 {-| Deny-by-default proof that `exp`'s VALUE is `tagFloat`.  Each admitted
@@ -10611,7 +10748,7 @@ isFloatKnown s exp =
         Var id ->
             -- the raw binder IS the proof: nothing else can put a binder here
             -- (no Float parameter is ever admitted, see the section header)
-            Dict.member id s.rawFloat
+            Dict.member id s.c.rawFloat
 
         NoTail inner ->
             isFloatKnown s inner
@@ -10647,7 +10784,7 @@ rawFloatOf exp s =
             rawFloatOf inner s
 
         Var id ->
-            case Dict.get id s.rawFloat of
+            case Dict.get id s.c.rawFloat of
                 Just raw ->
                     Ok ( raw, s )
 
@@ -10712,7 +10849,7 @@ reboxFloat dest raw s =
         ( d8, s1 ) =
             freshTmp s
     in
-    emit (Store StoreW (Il.Con s.layout.tagFloat) (Il.Tmp (slotTmp dest))) s1
+    emit (Store StoreW (Il.Con s.c.layout.tagFloat) (Il.Tmp (slotTmp dest))) s1
         |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
         |> emit (Store StoreD raw (Il.Tmp d8))
 
@@ -10815,13 +10952,13 @@ lowerApp exp dest isTail s =
                         rtApply (slotTmp dest) args dest isTail s1
 
             else
-                case Dict.get ref.key s.arities of
+                case Dict.get ref.key s.c.arities of
                     Nothing ->
                         Err ("qbe: no arity for global " ++ ref.key)
 
                     Just n ->
                         if List.length args == n then
-                            if isTail && ref.key == s.defunKey then
+                            if isTail && ref.key == s.c.defunKey then
                                 -- SELF-TAIL: the one tail call QBE can
                                 -- express — an in-frame loop.
                                 lowerSelfTail args s
@@ -10860,8 +10997,8 @@ lowerSelfTail args s =
     -- of them into the param slots.  The VM's appterm evaluates all args before
     -- rebinding, and an arg that reads a param (directly or nested) must see
     -- the OLD value, not one already overwritten by an earlier arg's blit.
-    if Set.member s.defunKey s.ptrRead then
-        Err ("qbe: internal — " ++ s.defunKey ++ " is a pointer-param callee and a self-tail loop (ptrReadKeys must exclude it)")
+    if Set.member s.c.defunKey s.c.ptrRead then
+        Err ("qbe: internal — " ++ s.c.defunKey ++ " is a pointer-param callee and a self-tail loop (ptrReadKeys must exclude it)")
 
     else
         lowerArgsToSlots args s
@@ -10869,7 +11006,7 @@ lowerSelfTail args s =
                 (\( slots, s1 ) ->
                     List.foldl
                         (\( slot, i ) acc ->
-                            emit (Blit (Il.Tmp (slotTmp slot)) (Il.Tmp (slotTmp (i + resultSlotBase s.layout))) s.layout.valSizeBytes) acc
+                            emit (Blit (Il.Tmp (slotTmp slot)) (Il.Tmp (slotTmp (i + resultSlotBase s.c.layout))) s.c.layout.valSizeBytes) acc
                         )
                         s1
                         (List.indexedMap (\i slot -> ( slot, i )) slots)
@@ -10940,8 +11077,8 @@ stageSlots slots s =
                     base ++ "_" ++ String.fromInt i
             in
             acc
-                |> emit (Bin (Just ptmp) L Add (Il.Tmp base) (Il.Con (s.layout.valSizeBytes * i)))
-                |> emit (Blit (Il.Tmp (slotTmp slot)) (Il.Tmp ptmp) s.layout.valSizeBytes)
+                |> emit (Bin (Just ptmp) L Add (Il.Tmp base) (Il.Con (s.c.layout.valSizeBytes * i)))
+                |> emit (Blit (Il.Tmp (slotTmp slot)) (Il.Tmp ptmp) s.c.layout.valSizeBytes)
         )
         s1
         (List.indexedMap (\i slot -> ( slot, i )) slots)
@@ -11015,7 +11152,7 @@ tailClose isTail s =
 --     the finished Value with NO bounce — U3b deleted the bounce itself.
 directCall : String -> List Exp -> Int -> Bool -> S -> Result String S
 directCall key args dest isTail s =
-    if isTail && s.tailEmit && List.length args <= maxTailCallArgs then
+    if isTail && s.c.tailEmit && List.length args <= maxTailCallArgs then
         -- ================= Q1b: A REAL TAIL CALL =================
         -- `tcall :val $q_F(l %b0, ..., l %bN)` — the callee returns straight
         -- to OUR caller (abi1 forwards fn->retr as its hidden sret argument,
@@ -11095,7 +11232,7 @@ directCall key args dest isTail s =
                                             |> (\sx ->
                                                     List.foldl
                                                         (\( ptmp, i ) acc ->
-                                                            emit (Bin (Just ptmp) L Add (Il.Tmp bp) (Il.Con (sx.layout.valSizeBytes * i))) acc
+                                                            emit (Bin (Just ptmp) L Add (Il.Tmp bp) (Il.Con (sx.c.layout.valSizeBytes * i))) acc
                                                         )
                                                         sx
                                                         argPtrs
@@ -11197,7 +11334,7 @@ rtApply fslotTmp args dest isTail s =
                 rawAbiArityAgree midKey 3
                     |> Result.andThen
                         (\_ ->
-                            if isTail && s.tailEmit then
+                            if isTail && s.c.tailEmit then
                                 -- ============ U2/U3a: A REAL TAIL CALL ============
                                 -- `tcall :val $q_Rt.apply-tail(l %buf, l %b0, l %b1, l n)`
                                 -- — the generic-apply tail site RETURNS THROUGH
@@ -11269,7 +11406,7 @@ rtApply fslotTmp args dest isTail s =
                                                     |> (\sx ->
                                                             List.foldl
                                                                 (\( ptmp, i ) acc ->
-                                                                    emit (Bin (Just ptmp) L Add (Il.Tmp bp) (Il.Con (sx.layout.valSizeBytes * i))) acc
+                                                                    emit (Bin (Just ptmp) L Add (Il.Tmp bp) (Il.Con (sx.c.layout.valSizeBytes * i))) acc
                                                                 )
                                                                 sx
                                                                 argPtrs
@@ -11306,7 +11443,7 @@ rtApply fslotTmp args dest isTail s =
                                 -- C4 if it ever fires.
                                 Err
                                     ("qbe: internal — a generic apply in TAIL position inside "
-                                        ++ s.defunKey
+                                        ++ s.c.defunKey
                                         ++ ", whose body is not RtGeneric.  A `tcall` into Rt.apply-tail is legal only where the enclosing return class EQUALS the callee's (abi1's C4 — `closureRetClass`, i.e. `:val` on the value arm), and the pre-U2 call+blit+jump lowering is deleted because it would pass the old (fslot, frame-args) convention into the new Rt.apply-tail body."
                                     )
 
@@ -11356,10 +11493,7 @@ lowerLetBinder binder s =
                 rawIntOf bind.value s
                     |> Result.map
                         (\( raw, s1 ) ->
-                            { s1
-                                | rawInt = Dict.insert bind.binder.id raw s1.rawInt
-                                , intBinders = Set.insert bind.binder.id s1.intBinders
-                            }
+                            (setRawIntBinder bind.binder.id raw s1)
                         )
 
             else if isFloatExp s bind.value then
@@ -11371,10 +11505,10 @@ lowerLetBinder binder s =
                 rawFloatOf bind.value s
                     |> Result.map
                         (\( raw, s1 ) ->
-                            { s1 | rawFloat = Dict.insert bind.binder.id raw s1.rawFloat }
+                            (setRawFloat (Dict.insert bind.binder.id raw s1.c.rawFloat ) s1)
                         )
 
-            else if isRawWordExp s.abi bind.value || isRawVarAlias s bind.value then
+            else if isRawWordExp s.c.abi bind.value || isRawVarAlias s bind.value then
                 -- Rt raw nodes (osier-consspike): a WORD-producing node binds
                 -- to a raw temp, not a frame slot — a slot IS a 40-byte Value
                 -- the collector scans, and a bare address in one is a garbage
@@ -11394,7 +11528,7 @@ lowerLetBinder binder s =
                 rawWordOf bind.value s
                     |> Result.map
                         (\( raw, s1 ) ->
-                            { s1 | rawWord = Dict.insert bind.binder.id raw s1.rawWord }
+                            (setRawWord (Dict.insert bind.binder.id raw s1.c.rawWord ) s1)
                         )
 
             else
@@ -11403,7 +11537,7 @@ lowerLetBinder binder s =
                         freshSlot s
                 in
                 lowerVal bind.value bslot s1
-                    |> Result.map (\s2 -> { s2 | binderSlots = Dict.insert bind.binder.id bslot s2.binderSlots })
+                    |> Result.map (\s2 -> (setBinderSlots (Dict.insert bind.binder.id bslot s2.c.binderSlots ) s2))
 
         LetDestruct destruct ->
             lowerLetDestruct destruct s
@@ -11516,14 +11650,14 @@ isRawWordExp abi exp =
 
 {-| B6 — is this expression a REBIND of an already-raw binder?  The one shape
 `isRawWordExp` cannot see (it is a pure node test): `Var id` where `id` is in
-`s.rawWord`.  `rawWordArg`'s `Var` arm resolves such a read, so the binding is
+`s.c.rawWord`.  `rawWordArg`'s `Var` arm resolves such a read, so the binding is
 a straight alias of the same `l` operand — no temp, no slot, no copy.
 -}
 isRawVarAlias : S -> Exp -> Bool
 isRawVarAlias s exp =
     case exp of
         Var id ->
-            Dict.member id s.rawWord
+            Dict.member id s.c.rawWord
 
         _ ->
             False
@@ -11643,10 +11777,10 @@ lowerRawTailCall tc s =
     if tc.shape /= "ret" && tc.shape /= "val" then
         Err ("qbe: rawTailCall shape \"" ++ tc.shape ++ "\" — only \"ret\" and \"val\" are legal")
 
-    else if s.pooledFrame && not (emittedFrameExit s) then
+    else if s.c.pooledFrame && not (emittedFrameExit s) then
         Err
             ("qbe: `tailcall` in "
-                ++ s.qname
+                ++ s.c.qname
                 ++ " — this defun holds a frame and the block has not exited it before the tail call.  The frame must be left FIRST: spell `call Rt.frame-leave();` (after any registry pops it must follow) immediately before the `tailcall`, and make sure Lower's own frame exit ran (the `@ret` block's leave/unlink).  Without it every hop orphans one pooled block (val arm) or leaves the frame chain pointing at a dead stack block the collector then walks (word arm) — neither is a value check"
             )
 
@@ -11695,7 +11829,7 @@ tailCallCallee : S -> TailTarget -> Result String ( Il.Arg, S )
 tailCallCallee s target =
     case target of
         TailKey key ->
-            if Dict.member key s.defuns then
+            if Dict.member key s.c.defuns then
                 Ok ( Il.Sym ("q_" ++ mangle key), s )
 
             else
@@ -11779,14 +11913,14 @@ condTest exp s =
             WordTest
 
         Var id ->
-            if Dict.member id s.rawWord then
+            if Dict.member id s.c.rawWord then
                 WordTest
 
             else
                 ValTest
 
         Unsafe node ->
-            if isWordCondNode s.abi node then
+            if isWordCondNode s.c.abi node then
                 WordTest
 
             else
@@ -11949,12 +12083,12 @@ lowerIf block dest isTail s =
                     -- branch, exactly as the val arm's
                     -- `isBool && payload == 0` does.
                     readTag tagT (Il.Tmp (slotTmp cslot)) s10
-                        |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagTrue))
+                        |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.c.layout.tagTrue))
                         |> closeBlock (Jnz (Il.Tmp isbT) thenLbl elseLbl)
 
                  else
                     emit (Load (Just tagT) W LoadW (Il.Tmp (slotTmp cslot))) s10
-                        |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagBoolean))
+                        |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.c.layout.tagBoolean))
                         |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp cslot)) (Il.Con 8))
                         |> emit (Load (Just pldT) W LoadW (Il.Tmp p8T))
                         |> emit (Cmp (Just iszT) W Ceq (Il.Tmp pldT) (Il.Con 0))
@@ -12073,13 +12207,13 @@ lowerLoop block dest s =
                     freshSlot st0
 
                 stBody =
-                    startBlock bodyLbl { st1 | loops = frame :: st1.loops }
+                    startBlock bodyLbl (setLoops (frame :: st1.c.loops ) st1)
             in
             lowerVal block.body bodySlot stBody
                 |> Result.map
                     (\st2 ->
                         storeNil dest
-                            (startBlock exitLbl (jumpTo topLbl { st2 | loops = st0.loops }))
+                            (startBlock exitLbl (jumpTo topLbl (setLoops (st0.c.loops ) st2)))
                     )
     in
     case condTest block.cond sEnter of
@@ -12113,7 +12247,7 @@ duplicate block label (invalid QBE).  Nothing ever enters the parked block.
 -}
 lowerLoopLeaf : String -> S -> Result String S
 lowerLoopLeaf which s =
-    case s.loops of
+    case s.c.loops of
         [] ->
             Err "qbe: a break/continue leaf outside any loop — the surface checker must reject this first"
 
@@ -12262,7 +12396,7 @@ lowerCase branch dest isTail s =
     in
     let* s2 = lowerVal branch.scrutinee scrutSlot s1 in
     lowerAlts branch.alts scrutSlot scrutType dest isTail
-        { s2 | binderSlots = Dict.insert branch.scrutId.id scrutSlot s2.binderSlots }
+        (setBinderSlots (Dict.insert branch.scrutId.id scrutSlot s2.c.binderSlots ) s2)
 
 
 lowerAlts : List Alt -> Int -> Maybe Rep.Type -> Int -> Bool -> S -> Result String S
@@ -12346,7 +12480,7 @@ lowerLetDestruct destruct s =
             freshLbl "lok" s3
 
         s5 =
-            { s4 | binderSlots = Dict.insert destruct.scrutId.id scrutSlot s4.binderSlots }
+            (setBinderSlots (Dict.insert destruct.scrutId.id scrutSlot s4.c.binderSlots ) s4)
     in
     let* s6 = lowerMatchTests destruct.matches scrutSlot scrutType errLbl s5 in
     lowerNonExhaustive "non-exhaustive let pattern" (jumpTo okLbl s6 |> startBlock errLbl)
@@ -12421,7 +12555,7 @@ lowerMatch match scrutSlot scrutType failLbl s =
             -- (`symbolNamePtr`: val = the payload word, word = body word 0) —
             -- the two arms' payload word means two different things, which is
             -- the rule `fieldBase`'s doc states.
-            if (s.typeSpec && steps == [ IdxStep 0 ] && (Maybe.map isUserAdt scrutType == Just True)) && not (wordArm s) then
+            if (s.c.typeSpec && steps == [ IdxStep 0 ] && (Maybe.map isUserAdt scrutType == Just True)) && not (wordArm s) then
                 lowerPtrEqMatch steps scrutSlot tag failLbl s
 
             else
@@ -12587,7 +12721,7 @@ lowerBind binder path scrutSlot s =
             freshSlot s
     in
     lowerPath path scrutSlot bslot s1
-        |> Result.map (\s2 -> { s2 | binderSlots = Dict.insert binder.id bslot s2.binderSlots })
+        |> Result.map (\s2 -> (setBinderSlots (Dict.insert binder.id bslot s2.c.binderSlots ) s2))
 
 
 lowerPath : ValuePath -> Int -> Int -> S -> Result String S
@@ -12615,10 +12749,10 @@ lowerPath path scrutSlot dest s =
                     freshBinder sRead
 
                 s3 =
-                    { s2 | binderSlots = Dict.insert recB.id p s2.binderSlots }
+                    (setBinderSlots (Dict.insert recB.id p s2.c.binderSlots ) s2)
             in
-            if s.rec then
-                lowerVal (recordAccessBody s3.layout recB Nothing field) dest s3
+            if s.c.rec then
+                lowerVal (recordAccessBody s3.c.layout recB Nothing field) dest s3
 
             else
                 let
@@ -12640,7 +12774,7 @@ readSteps : List Step -> Int -> Int -> S -> S
 readSteps steps src dst s =
     case steps of
         [] ->
-            emit (Blit (Il.Tmp (slotTmp src)) (Il.Tmp (slotTmp dst)) s.layout.valSizeBytes) s
+            emit (Blit (Il.Tmp (slotTmp src)) (Il.Tmp (slotTmp dst)) s.c.layout.valSizeBytes) s
 
         step :: rest ->
             let
@@ -12657,7 +12791,7 @@ lowerStep step src dst s =
             chaseField 0 src dst s
 
         SndStep ->
-            if s.consArr then
+            if s.c.consArr then
                 chaseCdr src dst s
 
             else
@@ -12682,8 +12816,8 @@ lowerStep step src dst s =
                 ( eT, s2 ) =
                     freshTmp s1
             in
-            emit (Bin (Just eT) L Add dataBase (Il.Con (s.layout.valSizeBytes * j))) s2
-                |> emit (Blit (Il.Tmp eT) (Il.Tmp (slotTmp dst)) s.layout.valSizeBytes)
+            emit (Bin (Just eT) L Add dataBase (Il.Con (s.c.layout.valSizeBytes * j))) s2
+                |> emit (Blit (Il.Tmp eT) (Il.Tmp (slotTmp dst)) s.c.layout.valSizeBytes)
 
 
 {-| THE BASE OF PAYLOAD WORD `n` OF THE VALUE IN SLOT `src` — the ONE statement
@@ -12730,7 +12864,7 @@ fieldBase n src s =
                 freshTmp s2
         in
         ( Il.Tmp baseT
-        , emit (Bin (Just baseT) L Add (Il.Tmp body) (Il.Con (RtLayout.payloadWordOffset s.layout n))) s3
+        , emit (Bin (Just baseT) L Add (Il.Tmp body) (Il.Con (RtLayout.payloadWordOffset s.c.layout n))) s3
         )
 
     else
@@ -12742,7 +12876,7 @@ fieldBase n src s =
                 freshTmp s1
         in
         ( Il.Tmp baseT
-        , emit (Bin (Just p8) L Add (Il.Tmp (slotTmp src)) (Il.Con (RtLayout.payloadWordOffset s.layout n))) s2
+        , emit (Bin (Just p8) L Add (Il.Tmp (slotTmp src)) (Il.Con (RtLayout.payloadWordOffset s.c.layout n))) s2
             |> emit (Load (Just baseT) L LoadL (Il.Tmp p8))
         )
 
@@ -12763,7 +12897,7 @@ chaseField n src dst s =
         ( base, s1 ) =
             fieldBase n src s
     in
-    emit (Blit base (Il.Tmp (slotTmp dst)) s1.layout.valSizeBytes) s1
+    emit (Blit base (Il.Tmp (slotTmp dst)) s1.c.layout.valSizeBytes) s1
 
 
 -- (A) the cdr of a cons: element 1 of the 2-element array `car` heads
@@ -12780,8 +12914,8 @@ chaseCdr src dst s =
         ( cdrT, s2 ) =
             freshTmp s1
     in
-    emit (Bin (Just cdrT) L Add carBase (Il.Con s.layout.valSizeBytes)) s2
-        |> emit (Blit (Il.Tmp cdrT) (Il.Tmp (slotTmp dst)) s.layout.valSizeBytes)
+    emit (Bin (Just cdrT) L Add carBase (Il.Con s.c.layout.valSizeBytes)) s2
+        |> emit (Blit (Il.Tmp cdrT) (Il.Tmp (slotTmp dst)) s.c.layout.valSizeBytes)
 
 
 -- hd/tl (prims.zig primHd/primTl): nil -> nil, else car/cdr.  The nil arm is
@@ -12806,7 +12940,7 @@ lowerHdTl isHd src dst s =
             freshLbl "hdone" s4
     in
     readTag tagT (Il.Tmp (slotTmp src)) s5
-        |> emit (Cmp (Just isnil) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagNil))
+        |> emit (Cmp (Just isnil) W Ceq (Il.Tmp tagT) (Il.Con s.c.layout.tagNil))
         |> closeBlock (Jnz (Il.Tmp isnil) nilLbl chaseLbl)
         |> startBlock nilLbl
         |> storeNil dst
@@ -12815,7 +12949,7 @@ lowerHdTl isHd src dst s =
         |> (if isHd then
                 chaseField 0 src dst
 
-            else if s.consArr then
+            else if s.c.consArr then
                 chaseCdr src dst
 
             else
@@ -12830,14 +12964,14 @@ storeNil dst s =
     if wordArm s then
         -- perf VR3b2 (area 2): nil is the `...010` IMMEDIATE and the slot IS
         -- one word, so there is no payload word to clear — one store.
-        emit (Store StoreL (Il.Con s.layout.tagNil) (Il.Tmp (slotTmp dst))) s
+        emit (Store StoreL (Il.Con s.c.layout.tagNil) (Il.Tmp (slotTmp dst))) s
 
     else
         let
             ( d8, s1 ) =
                 freshTmp s
         in
-        emit (Store StoreW (Il.Con s.layout.tagNil) (Il.Tmp (slotTmp dst))) s1
+        emit (Store StoreW (Il.Con s.c.layout.tagNil) (Il.Tmp (slotTmp dst))) s1
             |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dst)) (Il.Con 8))
             |> emit (Store StoreL (Il.Con 0) (Il.Tmp d8))
 
@@ -12888,12 +13022,12 @@ falsyJump slot falseLbl trueLbl s =
         -- pair collapses to one compare, and the branch sense is preserved:
         -- a FALSE value goes to falseLbl, everything else to trueLbl.
         readTag tagT (Il.Tmp (slotTmp slot)) s6
-            |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagFalse))
+            |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.c.layout.tagFalse))
             |> closeBlock (Jnz (Il.Tmp isbT) falseLbl trueLbl)
 
      else
         emit (Load (Just tagT) W LoadW (Il.Tmp (slotTmp slot))) s6
-            |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.layout.tagBoolean))
+            |> emit (Cmp (Just isbT) W Ceq (Il.Tmp tagT) (Il.Con s.c.layout.tagBoolean))
             |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp slot)) (Il.Con 8))
             |> emit (Load (Just pldT) W LoadW (Il.Tmp p8T))
             |> emit (Cmp (Just iszT) W Ceq (Il.Tmp pldT) (Il.Con 0))
@@ -12985,10 +13119,10 @@ lowerCon con dest s =
                         freshSlot sA
 
                     sC =
-                        storeValueCell s.layout.tagNumber [ Il.Tmp (slotTmp cbase) ] argsPtrSlot sB
+                        storeValueCell s.c.layout.tagNumber [ Il.Tmp (slotTmp cbase) ] argsPtrSlot sB
 
                     sD =
-                        storeValueCell s.layout.tagNumber [ Il.Con n ] nSlot sC
+                        storeValueCell s.c.layout.tagNumber [ Il.Con n ] nSlot sC
                 in
                 Ok
                     (emit
@@ -13274,7 +13408,7 @@ closedRecordNamesWhy : S -> Exp -> ( Maybe (List String), String )
 closedRecordNamesWhy s rec =
     case rec of
         Var id ->
-            case Dict.get s.binderKey s.table of
+            case Dict.get s.c.binderKey s.c.table of
                 Nothing ->
                     ( Nothing, "rg_nodefun" )
 
@@ -13439,7 +13573,7 @@ recordAccessExp layout recB rec rank field =
 
 lowerRecordLit : List ( String, Exp ) -> Int -> S -> Result String S
 lowerRecordLit setters dest s =
-    if s.rec then
+    if s.c.rec then
         lowerRecordLitPos setters dest s
 
     else
@@ -13567,7 +13701,7 @@ lowerRecordLitPos setters dest s =
                                             storeWordCell RtLayout.tagRecord [ dataArg ] dest s6
 
                                         else
-                                            Ok (storeValueCell s.layout.tagRecord [ dataArg, Il.Con n, namesArg ] dest s4)
+                                            Ok (storeValueCell s.c.layout.tagRecord [ dataArg, Il.Con n, namesArg ] dest s4)
                                     )
                         )
 
@@ -13584,9 +13718,9 @@ lowerRecordGet : Exp -> String -> Int -> S -> Result String S
 lowerRecordGet rec field dest s =
     let
         s1 =
-            { s | census = bump "recget_total" s.census }
+            (setCensus (bump "recget_total" s.c.census ) s)
     in
-    if s1.rec then
+    if s1.c.rec then
         let
             ( namesM, why ) =
                 closedRecordNamesWhy s1 rec
@@ -13607,7 +13741,7 @@ lowerRecordGet rec field dest s =
                         why
 
             c1 =
-                bump route s1.census
+                bump route s1.c.census
 
             c2 =
                 if route == "recget_pos" || route == "recget_pos_duplabel" then
@@ -13624,13 +13758,13 @@ lowerRecordGet rec field dest s =
                     c2
 
             ( recB, s0 ) =
-                freshBinder { s1 | census = c3 }
+                freshBinder (setCensus (c3 ) s1)
         in
-        lowerVal (recordAccessExp s0.layout recB rec rank field) dest s0
+        lowerVal (recordAccessExp s0.c.layout recB rec rank field) dest s0
 
     else
         lowerVal (buildRecordGet rec field) dest
-            { s1 | census = bump "rg_norec" (bump "recget_assoc" s1.census) }
+            (setCensus (bump "rg_norec" (bump "recget_assoc" s1.c.census) ) s1)
 
 
 {-| The base-shape sub-count of `rg_nonvar`: WHICH non-Var expression the record
@@ -13762,7 +13896,7 @@ lowerRecordUpdateClosed baseB baseNames resultNames updPairs dest s =
                     -- the update value's ROOTED slot (updB.id was mapped to it
                     -- in lowerRecordUpdate); NOT b.id itself, which is a
                     -- negative synthetic binder id.
-                    Dict.get b.id s.binderSlots
+                    Dict.get b.id s.c.binderSlots
 
                 [] ->
                     Nothing
@@ -13886,7 +14020,7 @@ lowerRecordUpdateClosed baseB baseNames resultNames updPairs dest s =
                                     (st3
                                         |> emit (Bin (Just p8T) L Add (Il.Tmp (slotTmp baseSlot)) (Il.Con 8))
                                         |> emit (Load (Just dataT) L LoadL (Il.Tmp p8T))
-                                        |> emit (Bin (Just elemT) L Add (Il.Tmp dataT) (Il.Con (s.layout.valSizeBytes * brank)))
+                                        |> emit (Bin (Just elemT) L Add (Il.Tmp dataT) (Il.Con (s.c.layout.valSizeBytes * brank)))
                                         |> emit
                                             (Call Nothing (Base W) storeSym
                                                 [ ArgVal (Base L) ndArg
@@ -13926,7 +14060,7 @@ lowerRecordUpdateClosed baseB baseNames resultNames updPairs dest s =
 
                         else
                             Ok
-                                (storeValueCell s.layout.tagRecord [ ndArg, Il.Con n, namesArg ] dest st1
+                                (storeValueCell s.c.layout.tagRecord [ ndArg, Il.Con n, namesArg ] dest st1
                                     |> jumpTo joinLbl
                                 )
                     )
@@ -13966,7 +14100,7 @@ lowerRecordUpdateClosed baseB baseNames resultNames updPairs dest s =
 
 lowerRecordUpdate : { base : Exp, updates : List ( String, Exp ) } -> Int -> S -> Result String S
 lowerRecordUpdate update dest s =
-    if s.rec then
+    if s.c.rec then
         case closedRecordNames s update.base of
             Just baseNames ->
                 -- pre-lower base and the update values into rooted slots, bind
@@ -13996,8 +14130,8 @@ lowerRecordUpdate update dest s =
 
                                 s5 =
                                     List.foldl
-                                        (\( b, slot ) st -> { st | binderSlots = Dict.insert b.id slot st.binderSlots })
-                                        { s4 | binderSlots = Dict.insert baseB.id baseSlot s4.binderSlots }
+                                        (\( b, slot ) st -> (setBinderSlots (Dict.insert b.id slot st.c.binderSlots ) st))
+                                        (setBinderSlots (Dict.insert baseB.id baseSlot s4.c.binderSlots ) s4)
                                         (List.map2 (\b slot -> ( b, slot )) updBs updSlots)
                             in
                             lowerRecordUpdateClosed baseB baseNames resultNames updPairs dest s5
@@ -14008,7 +14142,7 @@ lowerRecordUpdate update dest s =
                     ( baseB, s0 ) =
                         freshBinder s
                 in
-                lowerVal (recordUpdateWalkExp s0.layout baseB update.base update.updates) dest s0
+                lowerVal (recordUpdateWalkExp s0.c.layout baseB update.base update.updates) dest s0
 
     else
         lowerVal (buildRecordUpdate update) dest s
@@ -14222,7 +14356,7 @@ lowerArith prim args dest s0 =
         -- branch, so every `+ - *` site counts exactly once whatever route it
         -- takes; the branches below add the split.
         s =
-            { s0 | census = bump "arith_total" s0.census }
+            (setCensus (bump "arith_total" s0.c.census ) s0)
     in
     -- DOMAIN: `+ - *` only (`lowerPrimApp` gates it, and the else-branch below
     -- — its integer arm — is only correct for those).  `f/` has its OWN branch
@@ -14236,7 +14370,7 @@ lowerArith prim args dest s0 =
     -- used to reach through a call.
     if List.length args == 2 && List.all (isFloatExp s) args then
         rawFloatBin (arithOp prim) (first args) (second args) s
-            |> Result.map (\( r, s1 ) -> reboxFloat dest r { s1 | census = bump "arith_fast_float" s1.census })
+            |> Result.map (\( r, s1 ) -> reboxFloat dest r (setCensus (bump "arith_fast_float" s1.c.census ) s1))
 
     else if List.length args == 2 && List.all (isIntExp s) args then
         -- S4: both operands PROVEN Int -> the native i64 op, with neither the tag
@@ -14246,7 +14380,7 @@ lowerArith prim args dest s0 =
         -- pair (a Float anywhere, an unknown type, a non-2-ary app) keeps the whole
         -- existing shape.
         rawIntBin (arithOp prim) (first args) (second args) s
-            |> Result.map (\( r, s1 ) -> reboxArg dest r { s1 | census = bump "arith_fast_int" s1.census })
+            |> Result.map (\( r, s1 ) -> reboxArg dest r (setCensus (bump "arith_fast_int" s1.c.census ) s1))
 
     else if wordArm s then
         -- ============ THE WORD ARM TAKES THE RUNTIME ROUTE ============
@@ -14260,11 +14394,12 @@ lowerArith prim args dest s0 =
         -- BOXED onto the heap by that same check's failure branch (perf
         -- word-arm-area4), so the value is never silently truncated.
         lowerArgsToSlots args
-            { s
-                | census =
-                    censusPair s "arith" "arith_shape" args
-                        (bump "arith_route_word" (bump ("arith_" ++ arithPrimTag prim) s.census))
-            }
+            (setCensus
+                (censusPair s "arith" "arith_shape" args
+                    (bump "arith_route_word" (bump ("arith_" ++ arithPrimTag prim) s.c.census))
+                )
+                s
+            )
             |> Result.andThen (\( slots, s1 ) -> rtPrimSlots prim slots dest s1)
 
     else
@@ -14326,8 +14461,8 @@ lowerArith prim args dest s0 =
                 Ok
                     (emit (Load (Just ta) W LoadW (Il.Tmp (slotTmp a1))) s17
                         |> emit (Load (Just tb) W LoadW (Il.Tmp (slotTmp a2)))
-                        |> emit (Cmp (Just fa) W Ceq (Il.Tmp ta) (Il.Con s.layout.tagFloat))
-                        |> emit (Cmp (Just fb) W Ceq (Il.Tmp tb) (Il.Con s.layout.tagFloat))
+                        |> emit (Cmp (Just fa) W Ceq (Il.Tmp ta) (Il.Con s.c.layout.tagFloat))
+                        |> emit (Cmp (Just fb) W Ceq (Il.Tmp tb) (Il.Con s.c.layout.tagFloat))
                         |> emit (Bin (Just o1) W Or (Il.Tmp fa) (Il.Tmp fb))
                         |> emit (Bin (Just o2) W Xor (Il.Con 1) (Il.Tmp o1))
                         |> emit (Cmp (Just anyf) W Ceq (Il.Tmp o2) (Il.Con 0))
@@ -14338,7 +14473,7 @@ lowerArith prim args dest s0 =
                         |> emit (Bin (Just pb) L Add (Il.Tmp (slotTmp a2)) (Il.Con 8))
                         |> emit (Load (Just xb) L LoadL (Il.Tmp pb))
                         |> emit (Bin (Just r) L op (Il.Tmp xa) (Il.Tmp xb))
-                        |> emit (Store StoreW (Il.Con s.layout.tagNumber) (Il.Tmp (slotTmp dest)))
+                        |> emit (Store StoreW (Il.Con s.c.layout.tagNumber) (Il.Tmp (slotTmp dest)))
                         |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
                         |> emit (Store StoreL (Il.Tmp r) (Il.Tmp d8))
                         |> jumpTo jLbl
@@ -14362,7 +14497,7 @@ lowerCompare op args dest s0 =
             cmpCensusTag op
 
         s =
-            { s0 | census = censusPair s0 tag "cmp_shape" args (bump (tag ++ "_total") (bump "cmp_total" s0.census)) }
+            (setCensus (censusPair s0 tag "cmp_shape" args (bump (tag ++ "_total") (bump "cmp_total" s0.c.census)) ) s0)
     in
     -- S4f: both operands PROVEN Float -> ONE ordered IEEE compare, no tag test
     -- and no `rt_prim` call.  The VM's primLt/Le/Gt/Ge take the f64 arm as soon
@@ -14431,7 +14566,7 @@ lowerCompare op args dest s0 =
         -- The PROVEN-FLOAT and PROVEN-STRING branches above are the ones this
         -- fork deliberately still lets run: the float one is dead (`isFloatExp`
         -- denies here) and the string one REFUSES by name.
-        lowerArgsToSlots args { s | census = bump "cmp_route_word" s.census }
+        lowerArgsToSlots args (setCensus (bump "cmp_route_word" s.c.census ) s)
             |> Result.andThen (\( slots, s1 ) -> rtPrimSlots (cmpName op) slots dest s1)
 
     else
@@ -14505,11 +14640,11 @@ lowerCompare op args dest s0 =
                 Ok
                     (emit (Load (Just ta) W LoadW (Il.Tmp (slotTmp a1))) s22
                         |> emit (Load (Just tb) W LoadW (Il.Tmp (slotTmp a2)))
-                        |> emit (Cmp (Just na) W Ceq (Il.Tmp ta) (Il.Con s.layout.tagNumber))
-                        |> emit (Cmp (Just fa) W Ceq (Il.Tmp ta) (Il.Con s.layout.tagFloat))
+                        |> emit (Cmp (Just na) W Ceq (Il.Tmp ta) (Il.Con s.c.layout.tagNumber))
+                        |> emit (Cmp (Just fa) W Ceq (Il.Tmp ta) (Il.Con s.c.layout.tagFloat))
                         |> emit (Bin (Just numa) W Or (Il.Tmp na) (Il.Tmp fa))
-                        |> emit (Cmp (Just nb) W Ceq (Il.Tmp tb) (Il.Con s.layout.tagNumber))
-                        |> emit (Cmp (Just fb) W Ceq (Il.Tmp tb) (Il.Con s.layout.tagFloat))
+                        |> emit (Cmp (Just nb) W Ceq (Il.Tmp tb) (Il.Con s.c.layout.tagNumber))
+                        |> emit (Cmp (Just fb) W Ceq (Il.Tmp tb) (Il.Con s.c.layout.tagFloat))
                         |> emit (Bin (Just numb) W Or (Il.Tmp nb) (Il.Tmp fb))
                         |> emit (Bin (Just num2) W And (Il.Tmp numa) (Il.Tmp numb))
                         |> emit (Bin (Just anyf) W Or (Il.Tmp fa) (Il.Tmp fb))
@@ -14522,7 +14657,7 @@ lowerCompare op args dest s0 =
                         |> emit (Bin (Just pb) L Add (Il.Tmp (slotTmp a2)) (Il.Con 8))
                         |> emit (Load (Just xb) L LoadL (Il.Tmp pb))
                         |> emit (Cmp (Just c) L op (Il.Tmp xa) (Il.Tmp xb))
-                        |> emit (Store StoreW (Il.Con s.layout.tagBoolean) (Il.Tmp (slotTmp dest)))
+                        |> emit (Store StoreW (Il.Con s.c.layout.tagBoolean) (Il.Tmp (slotTmp dest)))
                         |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
                         |> emit (Store StoreW (Il.Tmp c) (Il.Tmp d8))
                         |> jumpTo jLbl
@@ -14822,7 +14957,7 @@ lowerNumEq : String -> List Exp -> Int -> S -> Result String S
 lowerNumEq tag args dest s0 =
     let
         s =
-            { s0 | census = censusPair s0 tag "cmp_shape" args (bump (tag ++ "_total") (bump "cmp_total" s0.census)) }
+            (setCensus (censusPair s0 tag "cmp_shape" args (bump (tag ++ "_total") (bump "cmp_total" s0.c.census)) ) s0)
     in
     -- S4f: both operands PROVEN Float -> one ordered f64 equality.  primEq on
     -- two floats is `asFloat a1 == asFloat a2` (IEEE: NaN != NaN, -0.0 == 0.0)
@@ -14861,7 +14996,7 @@ lowerNumEq tag args dest s0 =
         -- `payload`/`veclen`/`len32`, and its record arm is the word-spliced
         -- `Rt.recEqGo` (perf word-arm-records R2), so this fork is what makes
         -- `==` on records EXECUTE instead of merely compile.
-        lowerArgsToSlots args { s | census = bump "cmp_route_word" s.census }
+        lowerArgsToSlots args (setCensus (bump "cmp_route_word" s.c.census ) s)
             |> Result.andThen (\( slots, s1 ) -> rtPrimSlots "=" slots dest s1)
 
     else
@@ -14914,8 +15049,8 @@ lowerNumEq tag args dest s0 =
                 Ok
                     (emit (Load (Just ta) W LoadW (Il.Tmp (slotTmp a1))) s15
                         |> emit (Load (Just tb) W LoadW (Il.Tmp (slotTmp a2)))
-                        |> emit (Cmp (Just na) W Ceq (Il.Tmp ta) (Il.Con s.layout.tagNumber))
-                        |> emit (Cmp (Just nb) W Ceq (Il.Tmp tb) (Il.Con s.layout.tagNumber))
+                        |> emit (Cmp (Just na) W Ceq (Il.Tmp ta) (Il.Con s.c.layout.tagNumber))
+                        |> emit (Cmp (Just nb) W Ceq (Il.Tmp tb) (Il.Con s.c.layout.tagNumber))
                         |> emit (Bin (Just ok) W And (Il.Tmp na) (Il.Tmp nb))
                         |> closeBlock (Jnz (Il.Tmp ok) iLbl fLbl)
                         |> startBlock iLbl
@@ -14924,7 +15059,7 @@ lowerNumEq tag args dest s0 =
                         |> emit (Bin (Just pb) L Add (Il.Tmp (slotTmp a2)) (Il.Con 8))
                         |> emit (Load (Just xb) L LoadL (Il.Tmp pb))
                         |> emit (Cmp (Just c) L Ceq (Il.Tmp xa) (Il.Tmp xb))
-                        |> emit (Store StoreW (Il.Con s.layout.tagBoolean) (Il.Tmp (slotTmp dest)))
+                        |> emit (Store StoreW (Il.Con s.c.layout.tagBoolean) (Il.Tmp (slotTmp dest)))
                         |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
                         |> emit (Store StoreW (Il.Tmp c) (Il.Tmp d8))
                         |> jumpTo jLbl
@@ -14989,9 +15124,9 @@ rtPrimSlots prim slots dest s =
     -- pointer params read (a lean callee's prologue blits them before its
     -- first safepoint, and a frame-free callee has none).  QBE_NORTLEAN=1
     -- restores the fat generic-ABI emission for a bisect.
-    case ( s.midCons, midPrimRoute prim slots s ) of
+    case ( s.c.midCons, midPrimRoute prim slots s ) of
         ( True, Ok (Just key) ) ->
-            if s.rtLean then
+            if s.c.rtLean then
                 if List.length slots >= 1 && List.length slots <= maxDirectArity then
                     let
                         ( vp, s1 ) =
@@ -15064,10 +15199,10 @@ midPrimRoute prim slots s =
             if List.length slots /= impl.arity then
                 Ok Nothing
 
-            else if not (Dict.member impl.key s.defuns) then
+            else if not (Dict.member impl.key s.c.defuns) then
                 Ok Nothing
 
-            else if Set.member impl.key s.seeded then
+            else if Set.member impl.key s.c.seeded then
                 Ok (Just impl.key)
 
             else
@@ -15087,7 +15222,7 @@ midPrimRoute prim slots s =
 
 rtPrimSlotsZig : String -> List Int -> Int -> S -> Result String S
 rtPrimSlotsZig prim slots dest s =
-    if s.primDirect && List.length slots >= 1 && List.length slots <= maxDirectArity then
+    if s.c.primDirect && List.length slots >= 1 && List.length slots <= maxDirectArity then
         let
             ( rp, s1 ) =
                 freshTmp s
@@ -15111,7 +15246,7 @@ rtPrimSlotsZig prim slots dest s =
                     (padded ++ [ ArgVal (Base W) (Il.Con (List.length slots)) ])
                 )
                 s1
-                |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+                |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) s.c.layout.valSizeBytes)
             )
 
     else
@@ -15138,7 +15273,7 @@ rtPrimSlotsZig prim slots dest s =
                     ]
                 )
                 s2
-                |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) s.layout.valSizeBytes)
+                |> emit (Blit (Il.Tmp rp) (Il.Tmp (slotTmp dest)) s.c.layout.valSizeBytes)
             )
 
 
@@ -15202,7 +15337,7 @@ lowerClosure lambda dest s =
             freshSlots k s
 
         qname =
-            "clo" ++ String.fromInt s.cloN ++ "_" ++ mangle s.defunKey
+            "clo" ++ String.fromInt s.c.cloN ++ "_" ++ mangle s.c.defunKey
 
         ( descName, s2 ) =
             freshData ("desc:" ++ qname)
@@ -15220,11 +15355,11 @@ lowerClosure lambda dest s =
                 )
                 s1
     in
-    if List.length lambda.params > s.layout.maxArity then
-        Err ("qbe: closure has arity > " ++ String.fromInt s.layout.maxArity ++ " (rt_callN table limit)")
+    if List.length lambda.params > s.c.layout.maxArity then
+        Err ("qbe: closure has arity > " ++ String.fromInt s.c.layout.maxArity ++ " (rt_callN table limit)")
 
     else
-        lowerFunBody False s1.defunKey qname lambda captures RtGeneric s2
+        lowerFunBody False s1.c.defunKey qname lambda captures RtGeneric s2
             |> Result.andThen
                 (\( pending, sInner ) ->
                     -- blit each capture's CURRENT slot into its
@@ -15254,10 +15389,10 @@ lowerClosure lambda dest s =
                                 freshSlot sB
 
                             sD =
-                                storeValueCell s.layout.tagNumber [ Il.Sym descName ] descSlot sC
+                                storeValueCell s.c.layout.tagNumber [ Il.Sym descName ] descSlot sC
 
                             sE =
-                                storeValueCell s.layout.tagNumber
+                                storeValueCell s.c.layout.tagNumber
                                     [ if k == 0 then
                                         Il.Con 0
 
@@ -15268,7 +15403,7 @@ lowerClosure lambda dest s =
                                     sD
 
                             sF =
-                                storeValueCell s.layout.tagNumber [ Il.Con k ] kSlot sE
+                                storeValueCell s.c.layout.tagNumber [ Il.Con k ] kSlot sE
                         in
                         emit
                             (Call (Just rp)
@@ -15298,19 +15433,19 @@ captureBlits captures cbase s =
                         -- into its contiguous capture slot — the same boundary
                         -- rule as everywhere else.  Only after that does the
                         -- ordinary slot-to-slot blit apply.
-                        case Dict.get cid s1.rawInt of
+                        case Dict.get cid s1.c.rawInt of
                             Just raw ->
                                 Ok (reboxArg (cbase + i) raw s1)
 
                             Nothing ->
-                                case Dict.get cid s1.rawFloat of
+                                case Dict.get cid s1.c.rawFloat of
                                     Just raw ->
                                         Ok (reboxFloat (cbase + i) raw s1)
 
                                     Nothing ->
                                         case valueBaseOf cid s1 of
                                             Just src ->
-                                                Ok (emit (Blit src (Il.Tmp (slotTmp (cbase + i))) s.layout.valSizeBytes) s1)
+                                                Ok (emit (Blit src (Il.Tmp (slotTmp (cbase + i))) s.c.layout.valSizeBytes) s1)
 
                                             Nothing ->
                                                 Err ("qbe: capture not in scope (corrupt Mid tree): binder " ++ String.fromInt cid)
@@ -15504,11 +15639,11 @@ finishModule : S -> List String -> Il.Module
 finishModule s keys =
     let
         pendings =
-            List.reverse s.funcs
+            List.reverse s.c.funcs
 
         funcs =
-            List.map (withPrologue s.layout) pendings
-                ++ (globBlockFunc :: rtCallFuncs s.layout)
+            List.map (withPrologue s.c.layout) pendings
+                ++ (globBlockFunc :: rtCallFuncs s.c.layout)
                 -- stage 6 P1d Step B: the two-range apply bridge.  B4 closed
                 -- the hatch (the Mid route is the only route), so it is
                 -- unconditional.
@@ -15525,7 +15660,7 @@ finishModule s keys =
         globalDescs =
             List.filterMap
                 (\key ->
-                    case Dict.get key s.defuns of
+                    case Dict.get key s.c.defuns of
                         Just defun ->
                             case defun.value of
                                 Lam lambda ->
@@ -15552,10 +15687,10 @@ finishModule s keys =
         ( metaDatas, metaFuncs ) =
             metaTable (List.filter (\p -> surfaceEntry p.entryKey) pendings)
     in
-    { layout = s.layout
+    { layout = s.c.layout
     , types = []
     , datas =
-        List.reverse s.datas
+        List.reverse s.c.datas
             ++ globalDescs
             ++ metaDatas
             -- stage 6 B0: the frame machinery's freelist/frame_top globals.
@@ -15677,8 +15812,14 @@ coalescePending layout pending =
                 prefix =
                     pending.slotPrefix
 
+                -- THE BLOCK GRAPH, BUILT ONCE for the two analyses that walk it
+                -- (this pass needs the successors, `liveBumpPass` the
+                -- predecessors); each of them used to rebuild both.
+                cfg =
+                    blockCfg blocks
+
                 ivs =
-                    slotIntervals valBytes nslots prefix addr blocks
+                    slotIntervals cfg valBytes nslots prefix addr blocks
 
                 -- The regions as MAXIMAL RUNS of consecutive region slots, so two
                 -- derived addresses that touch move as one block.
@@ -15692,7 +15833,7 @@ coalescePending layout pending =
                     Set.union pinned (Set.fromList (List.range 0 (prefix - 1)))
 
                 plan =
-                    colorUnits taken units
+                    colorUnits nslots taken units
 
                 rename k =
                     Maybe.withDefault k (Dict.get k plan)
@@ -15797,6 +15938,410 @@ argOffset d a =
 
         _ ->
             Nothing
+
+
+-- ========================= SLOT BITSETS (EMIT-1) =========================
+--
+-- A SET OF SLOT INDICES is a bitset: `Array Int`, `bsWordBits` slots per word,
+-- slot `k` in word `k // bsWordBits` at bit `modBy bsWordBits k`.  The two
+-- slot analyses below merge sets once per predecessor per sweep over up to
+-- 1,733 slots (ledger #346), which is where the emit's Dict/Set tree traffic
+-- came from: a merge was one tree node per element, and now it is one word per
+-- `bsWordBits` elements.
+--
+-- 31 BITS PER WORD, NOT 64, and that is not an arbitrary number.  Elm's
+-- `Bitwise` is the 32-bit JS operators, so bit 31 is a SIGN bit: a word with it
+-- set is a negative Int, and the SELFHOST's own backend (which compiles this
+-- file) is free to implement the same operators at 64 bits.  Capping the word
+-- at 31 bits keeps every value in `[0, 2^31)` and every `and`/`or`/`xor`/shift
+-- identical under BOTH implementations.
+--
+-- CAPACITY IS AN INVARIANT: every bitset one analysis compares is built with
+-- the same capacity, and an index at or past it is DROPPED (`Array.set` out of
+-- range is a no-op).  Each analysis picks a capacity that covers every index it
+-- can produce, so nothing it can decide is dropped.
+bsWordBits : Int
+bsWordBits =
+    31
+
+
+bsWords : Int -> Int
+bsWords n =
+    (n + bsWordBits - 1) // bsWordBits
+
+
+bsEmpty : Int -> Array Int
+bsEmpty n =
+    Array.repeat (bsWords n) 0
+
+
+-- 31 bits set, the whole word.
+bsFullWord : Int
+bsFullWord =
+    2147483647
+
+
+-- EVERY member in `[0, n)`: the lattice TOP the forward MUST analysis starts
+-- from.  The last word carries only the bits that exist, so no member above
+-- `n - 1` can appear — a phantom member would make `bumpOf` name a slot that is
+-- not there.
+bsAll : Int -> Array Int
+bsAll n =
+    let
+        words =
+            bsWords n
+
+        lastBits =
+            n - (words - 1) * bsWordBits
+
+        lastMask =
+            (Bitwise.shiftLeftBy lastBits 1) - 1
+
+        go i acc =
+            if i >= words then
+                acc
+
+            else if i == words - 1 then
+                go (i + 1) (Array.set i lastMask acc)
+
+            else
+                go (i + 1) (Array.set i bsFullWord acc)
+    in
+    go 0 (bsEmpty n)
+
+
+bsMask : Int -> Int
+bsMask k =
+    Bitwise.shiftLeftBy (modBy bsWordBits k) 1
+
+
+bsMember : Int -> Array Int -> Bool
+bsMember k bs =
+    if k < 0 then
+        False
+
+    else
+        case Array.get (k // bsWordBits) bs of
+            Just w ->
+                Bitwise.and w (bsMask k) /= 0
+
+            Nothing ->
+                False
+
+
+bsInsert : Int -> Array Int -> Array Int
+bsInsert k bs =
+    if k < 0 then
+        bs
+
+    else
+        case Array.get (k // bsWordBits) bs of
+            Just w ->
+                if Bitwise.or w (bsMask k) == w then
+                    bs
+
+                else
+                    Array.set (k // bsWordBits) (Bitwise.or w (bsMask k)) bs
+
+            Nothing ->
+                bs
+
+
+bsRemove : Int -> Array Int -> Array Int
+bsRemove k bs =
+    if k < 0 then
+        bs
+
+    else
+        case Array.get (k // bsWordBits) bs of
+            Just w ->
+                if Bitwise.and w (bsMask k) == 0 then
+                    bs
+
+                else
+                    Array.set (k // bsWordBits) (Bitwise.and w (Bitwise.complement (bsMask k))) bs
+
+            Nothing ->
+                bs
+
+
+bsFromList : Int -> List Int -> Array Int
+bsFromList cap ks =
+    List.foldl (\k acc -> bsInsert k acc) (bsEmpty cap) ks
+
+
+-- Word-wise combine.  A word whose answer EQUALS the left operand's is left
+-- alone, so `bsUnion acc empty` returns `acc` itself (no allocation) and an
+-- unchanged block state is the same Array it was.  `b` is read with a 0
+-- default: the capacity invariant makes the two lengths equal, and a short `b`
+-- would mean "no bits there".
+bsZip : (Int -> Int -> Int) -> Array Int -> Array Int -> Array Int
+bsZip f a b =
+    let
+        n =
+            Array.length a
+
+        go i acc =
+            if i >= n then
+                acc
+
+            else
+                let
+                    wa =
+                        Maybe.withDefault 0 (Array.get i acc)
+
+                    wb =
+                        Maybe.withDefault 0 (Array.get i b)
+
+                    w =
+                        f wa wb
+                in
+                if w == wa then
+                    go (i + 1) acc
+
+                else
+                    go (i + 1) (Array.set i w acc)
+    in
+    go 0 a
+
+
+bsUnion : Array Int -> Array Int -> Array Int
+bsUnion a b =
+    bsZip Bitwise.or a b
+
+
+bsInter : Array Int -> Array Int -> Array Int
+bsInter a b =
+    bsZip Bitwise.and a b
+
+
+-- THE POPCOUNT, by the standard SWAR ladder over 31 bits (every intermediate
+-- stays below 2^31, so the 32-bit and 64-bit readings agree).
+bsPopcountWord : Int -> Int
+bsPopcountWord w =
+    let
+        x1 =
+            w - Bitwise.and (Bitwise.shiftRightZfBy 1 w) 1431655765
+
+        x2 =
+            Bitwise.and x1 858993459 + Bitwise.and (Bitwise.shiftRightZfBy 2 x1) 858993459
+
+        x3 =
+            Bitwise.and (x2 + Bitwise.shiftRightZfBy 4 x2) 252645135
+    in
+    Bitwise.and (x3 + Bitwise.shiftRightZfBy 8 x3 + Bitwise.shiftRightZfBy 16 x3) 63
+
+
+bsPopcount : Array Int -> Int
+bsPopcount bs =
+    let
+        n =
+            Array.length bs
+
+        go i acc =
+            if i >= n then
+                acc
+
+            else
+                go (i + 1) (acc + bsPopcountWord (Maybe.withDefault 0 (Array.get i bs)))
+    in
+    go 0 0
+
+
+bsTopBit : Int -> Int
+bsTopBit w =
+    if w >= 65536 then
+        16 + bsTopBit (Bitwise.shiftRightZfBy 16 w)
+
+    else if w >= 256 then
+        8 + bsTopBit (Bitwise.shiftRightZfBy 8 w)
+
+    else if w >= 16 then
+        4 + bsTopBit (Bitwise.shiftRightZfBy 4 w)
+
+    else if w >= 4 then
+        2 + bsTopBit (Bitwise.shiftRightZfBy 2 w)
+
+    else if w >= 2 then
+        1 + bsTopBit (Bitwise.shiftRightZfBy 1 w)
+
+    else
+        0
+
+
+-- 1 + the highest member, or 0 for the empty set (the `bumpOf` fold, without
+-- the fold).
+bsHighestPlus1 : Array Int -> Int
+bsHighestPlus1 bs =
+    let
+        go i =
+            if i < 0 then
+                0
+
+            else
+                let
+                    w =
+                        Maybe.withDefault 0 (Array.get i bs)
+                in
+                if w == 0 then
+                    go (i - 1)
+
+                else
+                    i * bsWordBits + bsTopBit w + 1
+    in
+    go (Array.length bs - 1)
+
+
+-- The members, ASCENDING (the order `Set.toList` gives, which is what the
+-- callers' `note`/order-sensitive consumers were written against).
+bsToList : Array Int -> List Int
+bsToList bs =
+    let
+        n =
+            Array.length bs
+
+        bits base w acc =
+            if w == 0 then
+                acc
+
+            else if Bitwise.and w 1 == 1 then
+                bits (base + 1) (Bitwise.shiftRightZfBy 1 w) (base :: acc)
+
+            else
+                bits (base + 1) (Bitwise.shiftRightZfBy 1 w) acc
+
+        go i acc =
+            if i >= n then
+                List.reverse acc
+
+            else
+                go (i + 1) (bits (i * bsWordBits) (Maybe.withDefault 0 (Array.get i bs)) acc)
+    in
+    go 0 []
+
+
+-- The low `bit` bits, as a value in [0, 2^31).
+lowBits : Int -> Int
+lowBits bit =
+    (Bitwise.shiftLeftBy bit 1) - 1
+
+
+-- The index of the LOWEST set bit of a NON-ZERO 31-bit word.
+lowestBit : Int -> Int
+lowestBit z =
+    if Bitwise.and z 65535 == 0 then
+        16 + lowestBit (Bitwise.shiftRightZfBy 16 z)
+
+    else if Bitwise.and z 255 == 0 then
+        8 + lowestBit (Bitwise.shiftRightZfBy 8 z)
+
+    else if Bitwise.and z 15 == 0 then
+        4 + lowestBit (Bitwise.shiftRightZfBy 4 z)
+
+    else if Bitwise.and z 3 == 0 then
+        2 + lowestBit (Bitwise.shiftRightZfBy 2 z)
+
+    else if Bitwise.and z 1 == 0 then
+        1
+
+    else
+        0
+
+
+bsFill : Int -> Int -> Array Int -> Array Int
+bsFill k end bs =
+    if k > end then
+        bs
+
+    else
+        bsFill (k + 1) end (bsInsert k bs)
+
+
+bsWindowFree : Int -> Int -> Array Int -> Bool
+bsWindowFree k end bs =
+    if k > end then
+        True
+
+    else if bsMember k bs then
+        False
+
+    else
+        bsWindowFree (k + 1) end bs
+
+
+-- The lowest base whose whole `[base, base+w-1]` run is free (colorUnits'
+-- `firstRun`, over a bitset).
+firstFreeBs : Int -> Int -> Array Int -> Int
+firstFreeBs w i occ =
+    if bsWindowFree i (i + w - 1) occ then
+        i
+
+    else
+        firstFreeBs w (i + 1) occ
+
+
+{-| ONE defun's block graph, built ONCE and threaded to every pass that walks it
+(`slotIntervals` needs the successors, `liveBumpPass` the predecessors too).
+`first` is the entry block's label, which both analyses treat specially.
+-}
+type alias BlockCfg =
+    { succs : Dict String (List String)
+    , preds : Dict String (List String)
+    , entry : String
+    }
+
+
+blockCfg : List Block -> BlockCfg
+blockCfg blocks =
+    let
+        labels =
+            List.map .label blocks
+
+        succOf b =
+            case b.jump of
+                Jmp l ->
+                    [ l ]
+
+                Jnz _ t f ->
+                    [ t, f ]
+
+                Fallthrough ->
+                    nextLabel labels b.label
+
+                Ret _ ->
+                    []
+
+                Hlt ->
+                    []
+
+        succs =
+            Dict.fromList (List.map (\b -> ( b.label, succOf b )) blocks)
+
+        preds =
+            List.foldl
+                (\b acc ->
+                    List.foldl
+                        (\s acc2 ->
+                            Dict.insert s
+                                (b.label :: Maybe.withDefault [] (Dict.get s acc2))
+                                acc2
+                        )
+                        acc
+                        (succOf b)
+                )
+                (Dict.fromList (List.map (\b -> ( b.label, [] )) blocks))
+                blocks
+
+        entry =
+            case blocks of
+                b :: _ ->
+                    b.label
+
+                [] ->
+                    ""
+    in
+    { succs = succs, preds = preds, entry = entry }
+
 
 
 {-| One allocatable unit: a slot, or a REGION of `width` consecutive slots that
@@ -16132,11 +16677,18 @@ The entry block's live-in is the PREFIX, not the empty set: the prologue writes
 the result, param and capture slots before the first body instruction, so those
 slots hold values from index 0.
 -}
-slotIntervals : Int -> Int -> Int -> Dict String Int -> List Block -> Dict Int ( Int, Int )
-slotIntervals valBytes nslots prefix addr blocks =
+slotIntervals : BlockCfg -> Int -> Int -> Int -> Dict String Int -> List Block -> Dict Int ( Int, Int )
+slotIntervals cfg valBytes nslots prefix addr blocks =
     let
-        labels =
-            List.map .label blocks
+        -- CAPACITY: every real slot is below `nslots`, and an index this walk
+        -- can produce that is NOT a real slot (a derived address past the frame
+        -- end) can never be a unit, so dropping it changes no decision — it only
+        -- keeps a constant term out of the convergence weight.
+        cap =
+            nslots
+
+        emptyBs =
+            bsEmpty cap
 
         starts =
             Tuple.second
@@ -16153,75 +16705,36 @@ slotIntervals valBytes nslots prefix addr blocks =
         startOf lbl =
             Maybe.withDefault ( 0, 0 ) (Dict.get lbl starts)
 
-        succOf b =
-            case b.jump of
-                Jmp l ->
-                    [ l ]
-
-                Jnz _ t f ->
-                    [ t, f ]
-
-                Fallthrough ->
-                    nextLabel labels b.label
-
-                Ret _ ->
-                    []
-
-                Hlt ->
-                    []
-
-        preds =
-            List.foldl
-                (\b acc ->
-                    List.foldl
-                        (\s acc2 ->
-                            Dict.insert s
-                                (b.label :: Maybe.withDefault [] (Dict.get s acc2))
-                                acc2
-                        )
-                        acc
-                        (succOf b)
-                )
-                (Dict.fromList (List.map (\b -> ( b.label, [] )) blocks))
-                blocks
-
-        firstLabel =
-            case blocks of
-                b :: _ ->
-                    b.label
-
-                [] ->
-                    ""
-
-        slotSet a =
+        -- The slot indices an ARG names.  Possibly repeated, which is harmless:
+        -- re-inserting a member is a no-op and `note` only takes a min/max.
+        slotOf a =
             case argOffset addr a of
                 Just off ->
-                    Set.singleton (off // valBytes)
+                    [ off // valBytes ]
 
                 Nothing ->
-                    Set.empty
+                    []
 
-        slotRangeSet a n =
+        slotRange a n =
             case argOffset addr a of
                 Just off ->
                     if n <= 0 then
-                        Set.empty
+                        []
 
                     else
-                        Set.fromList (List.range (off // valBytes) ((off + n - 1) // valBytes))
+                        List.range (off // valBytes) ((off + n - 1) // valBytes)
 
                 Nothing ->
-                    Set.empty
+                    []
 
-        argSlots t args =
-            List.foldl (\a acc -> Set.union acc (slotSet a))
-                (slotSet t)
-                (List.filterMap callArgOperand args)
+        callSlots t args =
+            slotOf t
+                ++ List.concatMap slotOf (List.filterMap callArgOperand args)
 
         uses inst =
             case inst of
                 Load _ _ _ a ->
-                    slotSet a
+                    slotOf a
 
                 Store _ v _ ->
                     -- The ADDRESS operand is a pointer, not a read of the
@@ -16230,63 +16743,76 @@ slotIntervals valBytes nslots prefix addr blocks =
                     -- does, for a different question) would extend every
                     -- written slot back to its block's first instruction and
                     -- collapse the sharing this pass exists for.
-                    slotSet v
+                    slotOf v
 
                 Blit s _ n ->
-                    slotRangeSet s n
+                    slotRange s n
 
                 Call _ _ t args ->
-                    argSlots t args
+                    callSlots t args
 
                 TailCall _ t args ->
-                    argSlots t args
+                    callSlots t args
 
                 Bin _ _ _ a b ->
-                    Set.union (slotSet a) (slotSet b)
+                    slotOf a ++ slotOf b
 
                 Cmp _ _ _ a b ->
-                    Set.union (slotSet a) (slotSet b)
+                    slotOf a ++ slotOf b
 
                 Unary _ _ _ a ->
-                    slotSet a
+                    slotOf a
 
                 _ ->
-                    Set.empty
+                    []
 
         defs inst =
             case inst of
                 Store _ _ a ->
-                    slotSet a
+                    slotOf a
 
                 Blit _ d n ->
-                    slotRangeSet d n
+                    slotRange d n
 
                 _ ->
-                    Set.empty
+                    []
 
         jumpUses j =
             case j of
                 Jnz a _ _ ->
-                    slotSet a
+                    slotOf a
 
                 Ret (Just a) ->
-                    slotSet a
+                    slotOf a
 
                 _ ->
-                    Set.empty
+                    []
 
-        transfer live b =
+        -- PER-INSTRUCTION FACTS, READ OFF THE BODY ONCE.  `uses`/`defs` are two
+        -- or three `argOffset` tree walks each, and the fixpoint re-reads every
+        -- instruction of every block on every sweep; the masks never change, so
+        -- they are computed once here and the sweeps only merge them.
+        stepMap =
+            Dict.fromList
+                (List.map
+                    (\b -> ( b.label, List.map (\i -> ( defs i, uses i )) b.body ))
+                    blocks
+                )
+
+        transfer live steps =
             List.foldl
-                (\inst acc -> Set.union (Set.diff acc (defs inst)) (uses inst))
+                (\( ds, us ) acc ->
+                    List.foldl (\k a -> bsInsert k a)
+                        (List.foldl (\k a -> bsRemove k a) acc ds)
+                        us
+                )
                 live
-                (List.reverse b.body)
+                (List.reverse steps)
 
         outOf st b =
-            Set.union (jumpUses b.jump)
-                (List.foldl (\s acc -> Set.union acc (Maybe.withDefault Set.empty (Dict.get s st)))
-                    Set.empty
-                    (succOf b)
-                )
+            List.foldl (\s acc -> bsUnion acc (Maybe.withDefault emptyBs (Dict.get s st)))
+                (List.foldl (\k a -> bsInsert k a) emptyBs (jumpUses b.jump))
+                (Maybe.withDefault [] (Dict.get b.label cfg.succs))
 
         -- The ENTRY block's live-in seed: the prologue's ABI writes.  Declared
         -- BEFORE `sweep` because OSIER'S OWN CHECKER (which compiles this file)
@@ -16294,7 +16820,7 @@ slotIntervals valBytes nslots prefix addr blocks =
         -- reference at the same level answers "unknown name" (MEASURED: it
         -- refused the selfhost emit at exactly this line).
         seed =
-            Set.fromList (List.range 0 (prefix - 1))
+            List.foldl (\k a -> bsInsert k a) emptyBs (List.range 0 (prefix - 1))
 
         -- SWEPT IN REVERSE EMISSION ORDER, because this is a BACKWARD analysis:
         -- a block's state comes from its successors, and the successors of a
@@ -16313,11 +16839,11 @@ slotIntervals valBytes nslots prefix addr blocks =
                 (\b acc ->
                     let
                         fromBody =
-                            transfer (outOf acc b) b
+                            transfer (outOf acc b) (Maybe.withDefault [] (Dict.get b.label stepMap))
                     in
                     Dict.insert b.label
-                        (if b.label == firstLabel then
-                            Set.union seed fromBody
+                        (if b.label == cfg.entry then
+                            bsUnion seed fromBody
 
                          else
                             fromBody
@@ -16328,7 +16854,7 @@ slotIntervals valBytes nslots prefix addr blocks =
                 (List.reverse blocks)
 
         weight st =
-            Dict.foldl (\_ v acc -> acc + Set.size v) 0 st
+            Dict.foldl (\_ v acc -> acc + bsPopcount v) 0 st
 
         settle fuel st =
             if fuel <= 0 then
@@ -16346,11 +16872,11 @@ slotIntervals valBytes nslots prefix addr blocks =
                     settle (fuel - 1) next
 
         empty =
-            Dict.fromList (List.map (\b -> ( b.label, Set.empty )) blocks)
+            Dict.fromList (List.map (\b -> ( b.label, emptyBs )) blocks)
 
         liveIn =
             settle ((List.length blocks + 1) * (nslots + 2) + 8)
-                (Dict.insert firstLabel seed empty)
+                (Dict.insert cfg.entry seed empty)
 
         note k lo hi acc =
             case Dict.get k acc of
@@ -16360,25 +16886,30 @@ slotIntervals valBytes nslots prefix addr blocks =
                 Nothing ->
                     Dict.insert k ( lo, hi ) acc
 
-        noteSet s lo hi acc =
-            Set.foldl (\k a -> note k lo hi a) acc s
+        noteList ks lo hi acc =
+            List.foldl (\k a -> note k lo hi a) acc ks
 
         blockIntervals b acc =
             let
                 ( s0, len ) =
                     startOf b.label
 
+                steps =
+                    Maybe.withDefault [] (Dict.get b.label stepMap)
+
                 acc1 =
                     List.foldl
-                        (\pair a -> noteSet (Tuple.second pair) (s0 + Tuple.first pair) (s0 + Tuple.first pair) a)
+                        (\( i, pair ) a ->
+                            noteList (Tuple.first pair ++ Tuple.second pair) (s0 + i) (s0 + i) a
+                        )
                         acc
-                        (List.indexedMap (\i inst -> ( i, Set.union (uses inst) (defs inst) )) b.body)
+                        (List.indexedMap (\i pair -> ( i, pair )) steps)
 
                 acc2 =
-                    noteSet (Maybe.withDefault Set.empty (Dict.get b.label liveIn)) s0 s0 acc1
+                    noteList (bsToList (Maybe.withDefault emptyBs (Dict.get b.label liveIn))) s0 s0 acc1
 
                 acc3 =
-                    noteSet (outOf liveIn b) (s0 + len) (s0 + len) acc2
+                    noteList (bsToList (outOf liveIn b)) (s0 + len) (s0 + len) acc2
             in
             acc3
     in
@@ -16392,8 +16923,8 @@ LOWEST base whose whole `[base, base+width-1]` run is neither permanently taken
 touch do not share — a slot mentioned by the same instruction twice keeps one
 index.
 -}
-colorUnits : Set Int -> List SlotUnit -> Dict Int Int
-colorUnits taken units =
+colorUnits : Int -> Set Int -> List SlotUnit -> Dict Int Int
+colorUnits nslots taken units =
     let
         buckets =
             List.foldl
@@ -16412,47 +16943,136 @@ colorUnits taken units =
         points =
             Set.toList (Set.fromList (List.map unitLo units))
 
-        lastPoint =
-            List.foldl (\u acc -> max acc (unitLo u)) 0 units
+        -- THE OCCUPANCY IS MAINTAINED, NOT REBUILT.  `taken` never moves; a
+        -- unit's run is SET when it is placed and CLEARED when it expires, so
+        -- the walk costs one bit write per slot of the unit it is placing
+        -- instead of re-folding every active unit into a fresh `Set` for every
+        -- unit at every point (which is where the Dict/Set tree traffic inside
+        -- this function came from).
+        --
+        -- CLEARING IS SOUND BECAUSE ACTIVE UNITS ARE PAIRWISE DISJOINT: each was
+        -- placed in a run that no live unit held (the window test saw to that)
+        -- and a `taken` member is never free, so an expiring unit's run holds no
+        -- bit another live unit or `taken` owns.
+        occ0 =
+            bsFromList nslots (Set.toList taken)
 
-        occupies b w acc =
-            Set.union acc (Set.fromList (List.range b (b + w - 1)))
+        clearRun k end occ =
+            if k > end then
+                occ
 
+            else
+                clearRun (k + 1) end (bsRemove k occ)
+
+        setRun k end occ =
+            if k > end then
+                occ
+
+            else
+                setRun (k + 1) end (bsInsert k occ)
+
+        -- THE LOWEST FREE INDEX AT OR AFTER `i`, word-wise.  Every word's unused
+        -- high bits are zero (nothing ever sets a bit at or past `nslots`), so a
+        -- fully occupied frame answers `nslots` — exactly where the old
+        -- scan-from-0 would have put the first free window.
+        lowestFreeFrom i occ =
+            let
+                nwords =
+                    Array.length occ
+
+                firstWord =
+                    i // bsWordBits
+
+                freeIn k =
+                    let
+                        all =
+                            bsFullWord - Maybe.withDefault 0 (Array.get k occ)
+                    in
+                    if k == firstWord then
+                        Bitwise.and all (Bitwise.complement (lowBits (modBy bsWordBits i)))
+
+                    else
+                        all
+
+                scan k =
+                    if k >= nwords then
+                        nwords * bsWordBits
+
+                    else
+                        let
+                            z =
+                                freeIn k
+                        in
+                        if z == 0 then
+                            scan (k + 1)
+
+                        else
+                            k * bsWordBits + lowestBit z
+            in
+            if i <= 0 then
+                scan 0
+
+            else
+                scan firstWord
+
+        -- The first index at or after the cursor whose whole run is free.  The
+        -- cursor is the LOWEST free index, and a free run's first index is free,
+        -- so nothing below it can be the answer — the scan never has to start at
+        -- 0 again.
         firstRun w i occ =
-            if List.all (\k -> not (Set.member k occ)) (List.range i (i + w - 1)) then
+            if bsWindowFree i (i + w - 1) occ then
                 i
 
             else
                 firstRun w (i + 1) occ
 
-        go ps active plan =
+        go ps active plan occ cur =
             case ps of
                 [] ->
                     plan
 
                 p :: rest ->
                     let
-                        active1 =
-                            List.filter (\a -> unitHi a >= p) active
+                        ( expiring, active1 ) =
+                            List.partition (\a -> unitHi a < p) active
 
-                        ( active2, plan2 ) =
+                        occ1 =
                             List.foldl
-                                (\u ( act, pl ) ->
-                                    let
-                                        occ =
-                                            List.foldl (\a acc -> occupies (unitBase a) (unitWidth a) acc) taken act
+                                (\a acc -> clearRun (unitBase a) (unitBase a + unitWidth a - 1) acc)
+                                occ
+                                expiring
 
+                        -- An expiring unit's base is the lowest index it frees,
+                        -- and nothing else became free, so the cursor drops to
+                        -- the lowest of those.
+                        cur1 =
+                            List.foldl (\a acc -> min acc (unitBase a)) cur expiring
+
+                        -- A RECORD, not a 4-tuple: Elm has no 4-tuples, and a
+                        -- nested tuple pattern is exactly what the subset's
+                        -- pattern support gets wrong.
+                        placed =
+                            List.foldl
+                                (\u acc ->
+                                    let
                                         idx =
-                                            firstRun (unitWidth u) 0 occ
+                                            firstRun (unitWidth u) acc.cur acc.occ
+
+                                        filled =
+                                            setRun idx (idx + unitWidth u - 1) acc.occ
                                     in
-                                    ( setUnitBase idx u :: act, Dict.insert (unitBase u) idx pl )
+                                    { act = setUnitBase idx u :: acc.act
+                                    , plan = Dict.insert (unitBase u) idx acc.plan
+                                    , occ = filled
+                                    , cur = lowestFreeFrom acc.cur filled
+                                    }
                                 )
-                                ( active1, plan )
+                                { act = active1, plan = plan, occ = occ1, cur = cur1 }
                                 (List.reverse (Maybe.withDefault [] (Dict.get p buckets)))
                     in
-                    go rest active2 plan2
+                    go rest placed.act placed.plan placed.occ placed.cur
     in
-    go points [] Dict.empty
+    go points [] Dict.empty occ0 (lowestFreeFrom 0 occ0)
 
 
 -- The uniform rewrite: EVERY slot temp in every Inst AND every Jump, so the GC
@@ -17480,11 +18100,12 @@ isCallInst inst =
             False
 
 
--- 1 + the highest slot that definitely holds a Value, or 0 for none.  (The
--- subset's Set has no `maximum`, so the fold carries the answer.)
-bumpOf : Set Int -> Int
+-- 1 + the highest slot that definitely holds a Value, or 0 for none.  A
+-- bitset's answer is `bsHighestPlus1` (the top non-empty word, then the top bit
+-- in it), so the per-element fold this used to be is gone.
+bumpOf : Array Int -> Int
 bumpOf st =
-    Set.foldl (\k acc -> if k >= acc then k + 1 else acc) 0 st
+    bsHighestPlus1 st
 
 
 -- THE CONVERGENCE TEST, AS A WEIGHT AND NOT AS `==`.  Every step of this
@@ -17496,9 +18117,9 @@ bumpOf st =
 -- selfhost path exercises: MERGED into this unit's first staged driver, the
 -- word-arm build of the compiler reached a Mid prim's HALT arm on it (a
 -- pre-existing word-arm gap in a prim nothing else calls).
-stateWeight : Dict String ( Set Int, Int ) -> Int
-stateWeight states =
-    Dict.foldl (\_ sl acc -> acc + Set.size (Tuple.first sl) + Tuple.second sl) 0 states
+stateWeight : ( Array Int, Int ) -> Int
+stateWeight state =
+    bsPopcount (Tuple.first state) + Tuple.second state
 
 
 -- THE MUST-MERGE, BY HAND.  `Set.intersect` is core-libs' `Dict.filter`, and
@@ -17507,9 +18128,9 @@ stateWeight states =
 -- arm inside it (a pre-existing word-arm gap in a prim nothing calls, which is
 -- a finding of its own).  Set.member/insert/foldl are all exercised, so the
 -- intersection is spelled with those.
-keepBoth : Set Int -> Set Int -> Set Int
+keepBoth : Array Int -> Array Int -> Array Int
 keepBoth a b =
-    Set.foldl (\k acc -> if Set.member k b then Set.insert k acc else acc) Set.empty a
+    bsInter a b
 
 
 type alias LiveBumpOpts =
@@ -17537,51 +18158,19 @@ shrinkage is bounded by `blocks * (nslots + 1)`, which is the fuel.
 liveBumpPass : LiveBumpOpts -> List Block -> ( List Block, List Int )
 liveBumpPass opts blocks =
     let
-        labels =
-            List.map .label blocks
+        -- THE BLOCK GRAPH, BUILT ONCE (the predecessors this analysis merges
+        -- over, the successors a worklist enqueues).
+        cfg =
+            blockCfg blocks
 
-        succOf b =
-            case b.jump of
-                Jmp l ->
-                    [ l ]
+        emptyBs =
+            bsEmpty opts.nslots
 
-                Jnz _ t f ->
-                    [ t, f ]
-
-                Fallthrough ->
-                    nextLabel labels b.label
-
-                Ret _ ->
-                    []
-
-                Hlt ->
-                    []
-
-        preds =
-            List.foldl
-                (\b acc ->
-                    List.foldl
-                        (\s acc2 ->
-                            Dict.insert s
-                                (b.label :: Maybe.withDefault [] (Dict.get s acc2))
-                                acc2
-                        )
-                        acc
-                        (succOf b)
-                )
-                (Dict.fromList (List.map (\b -> ( b.label, [] )) blocks))
-                blocks
-
-        firstLabel =
-            case blocks of
-                b :: _ ->
-                    b.label
-
-                [] ->
-                    ""
+        seedBs =
+            bsFromList opts.nslots (Set.toList opts.seed)
 
         top =
-            Set.fromList (List.range 0 (opts.nslots - 1))
+            bsAll opts.nslots
 
         -- one block's transfer: bump before every call, then record the writes
         transfer ( st, ln ) body =
@@ -17605,7 +18194,7 @@ liveBumpPass opts blocks =
                     in
                     case fullSlotWrite opts.slots opts.valBytes i of
                         Just k ->
-                            ( Set.insert k s1, l1 )
+                            ( bsInsert k s1, l1 )
 
                         Nothing ->
                             ( s1, l1 )
@@ -17614,13 +18203,13 @@ liveBumpPass opts blocks =
                 body
 
         inStateOf st lbl =
-            if lbl == firstLabel then
-                ( opts.seed, 0 )
+            if lbl == cfg.entry then
+                ( seedBs, 0 )
 
             else
-                case Maybe.withDefault [] (Dict.get lbl preds) of
+                case Maybe.withDefault [] (Dict.get lbl cfg.preds) of
                     [] ->
-                        ( Set.empty, 0 )
+                        ( emptyBs, 0 )
 
                     ps ->
                         List.foldl
@@ -17639,42 +18228,60 @@ liveBumpPass opts blocks =
                             ( top, opts.nslots + 1 )
                             ps
 
-        -- ONE SWEEP IN EMISSION ORDER, updating in place (Gauss-Seidel): a
-        -- block's successor reads the block's NEW state in the same sweep, so a
-        -- straight-line chain converges in one pass instead of one hop per pass.
-        -- The order is the emission order, which is the flow order, so only back
-        -- edges (the self-tail loop) need another sweep.
-        sweep sts =
-            List.foldl
-                (\b acc -> Dict.insert b.label (transfer (inStateOf acc b.label) b.body) acc)
-                sts
-                blocks
+        byLabel =
+            Dict.fromList (List.map (\b -> ( b.label, b )) blocks)
 
-        settle fuel sts =
+        -- A WORKLIST, NOT FULL SWEEPS.  The state is a decreasing chain on a
+        -- finite lattice, so its fixpoint is UNIQUE and the iteration order is
+        -- free: a block is reprocessed only when a PREDECESSOR's state moved,
+        -- and its successors are enqueued only when its own state strictly
+        -- shrank.  The sweep shape this replaces walked every block of every
+        -- defun once per round, and the compiler's own emit has defuns with
+        -- hundreds of blocks, most of them settled long before the last round.
+        --
+        -- TERMINATION is the same argument the fuel counted, and `fuel` still
+        -- counts it: every EFFECTIVE step strictly shrinks one block's state by
+        -- at least 1, and the total shrinkage is bounded by
+        -- `blocks * (nslots + 1)`.  A step that changes nothing consumes the
+        -- queue entry instead of the fuel.
+        work fuel queue sts =
             if fuel <= 0 then
                 sts
 
             else
-                let
-                    next =
-                        sweep sts
-                in
-                if stateWeight next == stateWeight sts then
-                    sts
+                case queue of
+                    [] ->
+                        sts
 
-                else
-                    settle (fuel - 1) next
+                    lbl :: rest ->
+                        case Dict.get lbl byLabel of
+                            Just b ->
+                                let
+                                    next =
+                                        transfer (inStateOf sts lbl) b.body
+                                in
+                                if stateWeight next == stateWeight (Maybe.withDefault next (Dict.get lbl sts)) then
+                                    work fuel rest sts
+
+                                else
+                                    work (fuel - 1)
+                                        (Maybe.withDefault [] (Dict.get lbl cfg.succs) ++ rest)
+                                        (Dict.insert lbl next sts)
+
+                            Nothing ->
+                                work fuel rest sts
 
         states =
             if List.any (\b -> List.any isCallInst b.body) blocks then
-                settle
+                work
                     ((List.length blocks + 1) * (opts.nslots + 2) + 8)
+                    (List.map .label blocks)
                     (Dict.fromList (List.map (\b -> ( b.label, ( top, opts.nslots + 1 ) )) blocks))
 
             else
                 -- NO CALL, NO SAFEPOINT, nothing to bump: the common case for a
                 -- leaf defun, and the reason this pass costs nothing on one.
-                Dict.fromList (List.map (\b -> ( b.label, ( Set.empty, 0 ) )) blocks)
+                Dict.fromList (List.map (\b -> ( b.label, ( emptyBs, 0 ) )) blocks)
 
         -- the emitted pass: identical decisions to `transfer`, plus the body.
         -- The accumulator is a RECORD, not a tuple: the subset's pattern support
@@ -17705,7 +18312,7 @@ liveBumpPass opts blocks =
                                 { acc
                                     | insts = Store StoreL (Il.Con b) (Il.Tmp livePtrTmp) :: acc.insts
                                     , stored = b
-                                    , zeros = List.filter (\k -> not (Set.member k s0)) (List.range 0 (b - 1)) ++ acc.zeros
+                                    , zeros = List.filter (\k -> not (bsMember k s0)) (List.range 0 (b - 1)) ++ acc.zeros
                                 }
 
                             else
@@ -17714,7 +18321,7 @@ liveBumpPass opts blocks =
                         acc2 =
                             case fullSlotWrite opts.slots opts.valBytes i of
                                 Just k ->
-                                    { acc1 | written = Set.insert k acc1.written }
+                                    { acc1 | written = bsInsert k acc1.written }
 
                                 Nothing ->
                                     acc1
@@ -17861,7 +18468,7 @@ rtCallTwoRange : S -> Func
 rtCallTwoRange s =
     let
         layout =
-            s.layout
+            s.c.layout
 
         -- U3a/AREA 6 — THE CLASS, in ONE binding.  This function's own return
         -- class and the class it `tcall`s with are the SAME value, so the hop

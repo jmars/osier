@@ -315,7 +315,26 @@ unifyGeneral branch state t1 t2 =
                 -- CannotUnify on a legal program).
                 Ok state
 
-            else if branch && v.kind == KRow then
+            else if v.kind == KRow && not (isRigid state v) then
+                -- A FLEX row variable's only value is a record, so this arm is
+                -- `bindRowVar` in BOTH modes — the mirror of the
+                -- `( t, TVar v )` arm below, which already binds a `KRow`
+                -- variable to a `TRecord` outside a branch. Keeping this arm on
+                -- `bindVar` made the pair order-dependent: `bindVar`'s
+                -- `v.kind /= KType` guard refuses a row variable bound to ANY
+                -- value type, records included, so `Lit : Int -> Expr env Int`
+                -- against `Expr {} Int` failed in the `( TVar, TRecord )` order
+                -- and succeeded in the other (MEASURED on the D3 oracle: the
+                -- ADT-level kind fix in Type/Env.elm:337-420 makes `env` `KRow`
+                -- in every constructor, and K1's `Expr {} Int` is the first
+                -- program that reaches this arm with a row variable).
+                --
+                -- A RIGID row variable deliberately stays on `bindVar`: that is
+                -- today's refusal for it (`cannot unify a with {x:Int| a}`),
+                -- which `rowgadt_dup_fewer` pins as the message of its known
+                -- false reject. Moving it here would answer `RigidVar`
+                -- instead — a different message for the same refusal, and a
+                -- blast radius this fix does not need.
                 bindRowVar branch state v row
 
             else

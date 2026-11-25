@@ -337,6 +337,25 @@ ctorScheme self typeTable typeKinds typeName generics argAnnos maybeResult =
         paramKinds =
             Maybe.withDefault [] (Dict.get (self ++ "." ++ typeName) typeKinds)
 
+        -- THE ADT'S DECLARATION IS THE AUTHORITY on its generics' kinds
+        -- (docs/research/label-variables.md §13.1.4): a generic that is a row
+        -- tail in ONE ctor is `KRow` in ALL of them, but the per-ctor prescan
+        -- below cannot see a sibling's annotation — `Let`'s `env` was `KRow`
+        -- while `Lit`'s fell through to `makeGeneric`'s `KType`, so `Let … (Lit
+        -- …)` met a row variable with a value type variable. Pre-bind EVERY
+        -- generic at the table's kind BEFORE the two prescan folds, but ONLY
+        -- when the table has THIS type's entry of the right length: with no
+        -- entry (an imported ADT, an empty table) pre-bind NOTHING and let the
+        -- prescans rule as before, because `typeVar` answers the already-bound
+        -- var — a blind `KType` fallback would kind every generic before the
+        -- row-tail prescan could speak.
+        adtKinds =
+            if List.length paramKinds == List.length generics then
+                List.map2 Tuple.pair generics paramKinds
+
+            else
+                []
+
         labelNames =
             let
                 -- (a) the ADT's own generics that collectFileTypeKinds made
@@ -378,7 +397,10 @@ ctorScheme self typeTable typeKinds typeName generics argAnnos maybeResult =
         ctx0 =
             List.foldl (\n c -> Tuple.second (typeVar KRow n c))
                 (List.foldl (\n c -> Tuple.second (typeVar KLabel n c))
-                    { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [] }
+                    (List.foldl preBindGeneric
+                        { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [] }
+                        adtKinds
+                    )
                     labelNames
                 )
                 rowTailNames
@@ -412,6 +434,15 @@ makeGeneric name ( acc, ctx ) =
             typeVar KType name ctx
     in
     ( acc ++ [ v ], ctx2 )
+
+
+-- Pre-bind one ADT generic at the kind its own declaration gives it (§13.1.4).
+-- `typeVar` is first-use-wins, so this fold runs before the ctor's own
+-- prescans as the authority they approximate; the prescans then still bind the
+-- names the ADT's generic list does not cover (existential tails and labels).
+preBindGeneric : ( String, Kind ) -> Ctx -> Ctx
+preBindGeneric ( name, kind ) ctx =
+    Tuple.second (typeVar kind name ctx)
 
 
 -- A signature scheme: every `GenericType` leaf is quantified (with `number`/
