@@ -1028,29 +1028,41 @@ inferExprGo ctx (Node range expr) =
     ill-typed, and the AMBIENT error is the one reported (that is the rule the
     program must satisfy). `tier_T` needs no arm: an equation that also holds at
     the ambient store just unifies there.
+  * A LABEL BINDER (L1d U1) is refused BY NAME for now: the parser owns the
+    surface, the checker's rule (the context split, L1d U2) does not exist yet,
+    so a binder quote is a named refusal rather than a silently unchecked one.
 -}
 inferTypedQuote : Ctx -> Range -> TypedQuoteNode -> M Type
 inferTypedQuote ctx range quote state =
-    let
-        branchStore =
-            state.uni.eqs
+    case quote.binder of
+        Just binder ->
+            Err
+                (Error.atRange (Node.range binder)
+                    "a label binder is not checked yet (L1d U2)"
+                    ""
+                )
 
-        bodyAtAmbient =
-            withQuoteStoreM (Just branchStore)
-                (withStoreM state.ambientEqs (inferExpr ctx quote.body))
-    in
-    case bodyAtAmbient state of
-        Ok ( bodyType, state2 ) ->
-            Ok ( TCon "Code" [ bodyType ], state2 )
+        Nothing ->
+            let
+                branchStore =
+                    state.uni.eqs
 
-        Err ambientError ->
-            -- Classify: does the body typecheck under the store the site sees?
-            case inferExpr ctx quote.body { state | quoteStore = Just branchStore } of
-                Ok _ ->
-                    Err (tierREscapeError range)
+                bodyAtAmbient =
+                    withQuoteStoreM (Just branchStore)
+                        (withStoreM state.ambientEqs (inferExpr ctx quote.body))
+            in
+            case bodyAtAmbient state of
+                Ok ( bodyType, state2 ) ->
+                    Ok ( TCon "Code" [ bodyType ], state2 )
 
-                Err _ ->
-                    Err ambientError
+                Err ambientError ->
+                    -- Classify: does the body typecheck under the store the site sees?
+                    case inferExpr ctx quote.body { state | quoteStore = Just branchStore } of
+                        Ok _ ->
+                            Err (tierREscapeError range)
+
+                        Err _ ->
+                            Err ambientError
 
 
 {-| THE SPLICE RULE (H2). `.~e.` inside a typed quote's body: `e` is ordinary
@@ -2912,7 +2924,14 @@ collectRefsExpr self names expr =
             collectRefs self names x
 
         TypedQuote quote ->
-            collectRefs self names quote.body
+            (case quote.binder of
+                Just binder ->
+                    collectRefs self names binder
+
+                Nothing ->
+                    []
+            )
+                ++ collectRefs self names quote.body
 
         SpliceHole x ->
             collectRefs self names x
@@ -3589,9 +3608,12 @@ rewriteExprValue sites expr =
             -- BOTH halves are rewritten: the body (site code, incl. its holes'
             -- splice expressions) and the desugared `Staging.quote` application
             -- the lowering consumes, so a `++` inside a splice is rewritten on
-            -- the tree that is actually lowered.
+            -- the tree that is actually lowered. A LABEL BINDER (L1d U1) is site
+            -- code too — a `Label "x"` literal there lowers as the string it
+            -- names, exactly as one in the body does.
             TypedQuote
-                { body = rewriteExpr sites quote.body
+                { binder = Maybe.map (rewriteExpr sites) quote.binder
+                , body = rewriteExpr sites quote.body
                 , desugared = rewriteExpr sites quote.desugared
                 }
 

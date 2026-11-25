@@ -14038,6 +14038,7 @@ checks rt rawMidText =
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
+        ++ labelBinderRows
         ++ emit1BitsetRows
 
 
@@ -23046,6 +23047,119 @@ expandQuoteRows =
         (expandedOf plainSrc == plainSrc)
     , check "H3 expand no-op: a bare `.~e.` OUTSIDE any quote is left ALONE — the expander does not invent a meaning for it (the checker refuses it first, by name; the source stays a real-elm syntax error)"
         (expandedOf holeSrc == holeSrc)
+    ]
+
+
+{-| L1d U1 — THE LABEL BINDER `.[ .\( lbl ) -> e ].` AT THE SURFACE: what the
+PARSER makes of it and what the EXPANDER emits for it.
+
+Three rows, each written so a plausible WRONG implementation reds it:
+
+  * the LITERAL-binder emit row: the pieces are `Staging.text "(\\"`, the
+    label's NAME as text, `Staging.text " -> "` and a closing `)` — so the
+    residual is `(\x -> x + 3)`, real Elm. An implementation that SLICED the
+    `.[`-to-body bytes as the quote's first text piece would emit `.\` and
+    `Label "x"` into the residual, which real elm cannot parse (loud, but only
+    at the stage-2 hook — that is what this row is for).
+  * the VARIABLE-binder emit row: the name is a SPLICE of the label value
+    (`Staging.splice lbl`), not text — the name is not known until run time.
+    Emitting `Staging.text "lbl"` instead would bind the literal name `lbl`.
+  * the PARSE row: a binder quote carries `binder = Just` the label TERM, and
+    the two neighbours keep today's parse — `.[ \( lbl ) -> 1 ].` is still an
+    ordinary LAMBDA body (no binder) and `.[ 1 ].` is still binderless. A `.\`
+    arm that leaked into the lambda case, or a binder path that swallowed the
+    plain body, reds it.
+-}
+labelBinderRows : List String
+labelBinderRows =
+    let
+        literalBinderSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq : Int\nq =\n    .[ .\\( Label \"x\" ) -> x + 3 ].\n"
+
+        variableBinderSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq : Int\nq =\n    .[ .\\( lbl ) -> 1 ].\n"
+
+        lambdaBodySrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq : Int\nq =\n    .[ \\( lbl ) -> 1 ].\n"
+
+        plainQuoteSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq : Int\nq =\n    .[ 1 ].\n"
+
+        expectedLiteral =
+            "Staging.quote [ Staging.text \"(\\\\\", Staging.text \"x\", Staging.text \" -> \", Staging.text \"x + 3\", Staging.text \")\" ]"
+
+        expectedVariable =
+            "Staging.quote [ Staging.text \"(\\\\\", Staging.splice lbl, Staging.text \" -> \", Staging.text \"1\", Staging.text \")\" ]"
+
+        expandedOf src =
+            case Expand.expand src of
+                Ok text ->
+                    text
+
+                Err err ->
+                    "<expand error: " ++ err ++ ">"
+
+        binderShapeOf src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    case bodyOf "q" file of
+                        Just (Expression.TypedQuote quote) ->
+                            case quote.binder of
+                                Just (Node _ (Expression.FunctionOrValue [] name)) ->
+                                    "var:" ++ name
+
+                                Just (Node _ (Expression.Application [ Node _ (Expression.FunctionOrValue [] "Label"), Node _ (Expression.Literal name) ])) ->
+                                    "literal:" ++ name
+
+                                Just _ ->
+                                    "other"
+
+                                Nothing ->
+                                    "none"
+
+                        _ ->
+                            "not-a-quote"
+
+                Err _ ->
+                    "parse-failed"
+
+        lambdaBodyOf src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    case bodyOf "q" file of
+                        Just (Expression.TypedQuote quote) ->
+                            case Node.value quote.body of
+                                Expression.LambdaExpression _ ->
+                                    True
+
+                                _ ->
+                                    False
+
+                        _ ->
+                            False
+
+                Err _ ->
+                    False
+    in
+    [ check "L1d U1 expand binder (literal): `.[ .\\( Label \"x\" ) -> x + 3 ].` expands to `Staging.quote [ Staging.text \"(\\\\\", Staging.text \"x\", Staging.text \" -> \", Staging.text \"x + 3\", Staging.text \")\" ]` — the binder's pieces are BUILT (`(\\`, the NAME, ` -> `, the closing `)`), so the residual is `(\\x -> x + 3)`, real Elm (an engine that sliced the prefix into the first text piece emits `.\\( Label \"x\" ) ->`, which real elm cannot parse)"
+        (String.contains expectedLiteral (expandedOf literalBinderSrc)
+            && not (String.contains ".[" (expandedOf literalBinderSrc))
+        )
+    , check "L1d U1 expand binder (variable): `.[ .\\( lbl ) -> 1 ].` emits `Staging.splice lbl` for the name — a label value IS its string at run time, so the name cannot be TEXT (emitting `Staging.text \"lbl\"` would bind the literal name `lbl`, not the label's)"
+        (String.contains expectedVariable (expandedOf variableBinderSrc)
+            && not (String.contains ".[" (expandedOf variableBinderSrc))
+        )
+    , check "L1d U1 parse: `.[ .\\( lbl ) -> 1 ].` is a TypedQuote whose `binder` is the site variable `lbl`, `.[ .\\( Label \"x\" ) -> 1 ].`'s is the `Label \"x\"` APPLICATION, and the neighbours are UNCHANGED — `.[ \\( lbl ) -> 1 ].` is still an ordinary LAMBDA body with no binder, `.[ 1 ].` still has none (a `.\\` arm that leaked into the lambda case, or a binder path that swallowed the plain body, reds this)"
+        (binderShapeOf variableBinderSrc
+            == "var:lbl"
+            && binderShapeOf literalBinderSrc
+            == "literal:x"
+            && binderShapeOf lambdaBodySrc
+            == "none"
+            && binderShapeOf plainQuoteSrc
+            == "none"
+            && lambdaBodyOf lambdaBodySrc
+        )
     ]
 
 
