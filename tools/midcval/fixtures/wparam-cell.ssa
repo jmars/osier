@@ -1,0 +1,90 @@
+# wparam-cell.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2's PARAM-CLASS POSITIVE (u3 review should-fix [1]): the value a PARAM
+# carries comes from its CLASS, and only `l` is a Value.
+#
+# THE BUG.  `Origins.compute` seeded EVERY param site with `Fact.valueCell`,
+# which is scan-safe whatever its tag — so a `w` param (a RAW word: its low
+# three bits are arbitrary) stored into a slot the `live` bump covers was
+# reported by nothing.  At the next collecting call the scan reads that word
+# (`runtime.mid:6994-7003`, the word arm): tag `...001` → FOLLOWED as a heap
+# pointer, tag `...111` → POISON die.  INERT on the current emit (MEASURED in
+# the u3 review: 0 stores/blits of any `w`-typed param in the 6,040-defun
+# seed) and one emitted store away from live.
+#
+# The two defuns differ in ONE token — the param class.  `$q_demo_wparamCell`
+# stores its raw `w %a0` into slot 1 (live = 2 covers it) and calls an extern
+# (a root, hence a safepoint) → R2 must fire ONCE, on slot 1, mask 255.
+# `$q_demo_lparamCell` stores its `l %a0` the same way and must stay SILENT:
+# an `l` param is a Value by the ABI, and that half must not regress.
+#
+# The frames are the recorded native shape (Abi.lean §2): alloc8 24+8*nslots,
+# `%f = add %f, 24`, one `%s<k> = add %f, 8k` per slot, `%lp = %f - 24`,
+# `live = 0` at enter, the LINK LAST, the UNLINK before the ret.
+#
+# Expected: R2 1 — `%s1` of $q_demo_wparamCell (mask 255, live = 2); nothing
+# from $q_demo_lparamCell; exit 1.
+function l $q_demo_wparamCell(w %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	storel %a0, %s1
+	storel 2, %lp
+	%c =l call $q_Rt_x2econs(l 0, l 0, l 0, w 2)
+	storel %c, %s0
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%r =l loadl %s0
+	ret %r
+}
+# The `l` TWIN: the same defun with the param class the ABI calls a VALUE.
+# Silent — this is the arm the fix must not disturb.
+function l $q_demo_lparamCell(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	storel %a0, %s1
+	storel 2, %lp
+	%c =l call $q_Rt_x2econs(l 0, l 0, l 0, w 2)
+	storel %c, %s0
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%r =l loadl %s0
+	ret %r
+}

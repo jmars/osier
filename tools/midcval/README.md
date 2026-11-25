@@ -19,6 +19,18 @@ every **IL** artifact (the gate's compile_error rows are not IL — see below)
 Every count it prints is counted from the run it just did; the numbers quoted
 in this file are dated measurements, and the script is the authority.
 
+**The seed is UNTRACKED** (`tools/bootstrap/compiler.ssa` is gitignored and has
+been absent from a fresh tree since `065d34b`), so a run in a fresh worktree has
+no seed to measure. That is not a corpus verdict: the seed step **skips with a
+notice** and the exit code stays the corpus's own —
+
+    SEED: tools/bootstrap/compiler.ssa absent (untracked since 065d34b) — skipped; --freeze locally to measure a seed
+
+`--require-seed` makes the absence a harness failure (exit 2) for a run that
+must have it. Every seed number on record was measured on the last **tracked**
+seed; re-freeze one locally (never in this unit — `--freeze` is 58 minutes) to
+measure a seed again.
+
 ## Status
 
     Harness:   PROVEN (stub)   — the proofs in "How this was proven" below
@@ -103,7 +115,9 @@ Env vars:
 | `OSIER_CORPUS_J` | `8` | parallel emitters. |
 
 Flags: `--emit-only` (emit + baseline, no validator), `--validate-only` (reuse
-the kept dir; nothing is emitted), `--no-seed` (skip the 68 MB seed), `--help`.
+the kept dir; nothing is emitted), `--no-seed` (skip the 68 MB seed),
+`--require-seed` (a seed that is not in this tree is exit 2, not a skip),
+`--help`.
 
 Exit codes:
 
@@ -111,7 +125,7 @@ Exit codes:
 | --- | --- |
 | **0** | every artifact PASS (and the seed PASS, unless `--no-seed`) |
 | **1** | at least one violation |
-| **2** | **HARNESS** failure: missing tool, baseline mismatch, an artifact REFUSED by the validator, a malformed validator report, or no validator at all. Never a corpus verdict. |
+| **2** | **HARNESS** failure: missing tool, baseline mismatch, an artifact REFUSED by the validator, a malformed validator report, no validator at all, or `--require-seed` with the seed absent. Never a corpus verdict — and an ABSENT seed is a skip, not a failure (see above). |
 
 **Not every artifact is IL.** The gate registers compile_error rows, and those
 groups emit the compiler's `err ...` payload — which the frozen baseline pins

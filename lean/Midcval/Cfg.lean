@@ -384,6 +384,10 @@ structure Vars where
   /-- Param name → the mask of its ENTRY sites (defined at entry, not by an
   instruction). -/
   paramMask : Std.HashMap String Nat
+  /-- Param name → its declared CLASS (`l`, `w`, `s`, `d`, `:…`).  Kept beside
+  `paramMask` because the ABI's VALUE declaration is per CLASS, not per param:
+  an `l` param is a Value, a `w` param is a RAW word.  See `Origins.compute`. -/
+  paramClass : Std.HashMap String String
   /-- Block → the mask of name IDS defined anywhere in it. -/
   defMask : Array Nat
   /-- Block → the mask of name IDS relevant at its entry. -/
@@ -457,6 +461,7 @@ def Vars.ofFunc (f : Func) (cfg : Cfg) : Vars :=
     let mut nameMask : Std.HashMap String Nat := {}
     let mut ord : Std.HashMap String Nat := {}
     let mut paramMask : Std.HashMap String Nat := {}
+    let mut paramClass : Std.HashMap String String := {}
     for p in f.params do
       let t := p.2
       let k := ord.getD t 0
@@ -468,6 +473,7 @@ def Vars.ofFunc (f : Func) (cfg : Cfg) : Vars :=
       nameMask := nameMask.insert t (nameMask.getD t 0 ||| bit)
       ord := ord.insert t (k + 1)
       paramMask := paramMask.insert t (paramMask.getD t 0 ||| bit)
+      paramClass := paramClass.insert t p.1
     let mut defAt : Array (Array (Option Nat)) := #[]
     for b in [0:nb] do
       let blk := f.blocks.getD b Cfg.emptyBlock
@@ -627,7 +633,8 @@ def Vars.ofFunc (f : Func) (cfg : Cfg) : Vars :=
       killAt := killAt.push ka
       jumpUses := jumpUses.push jm
     return { n := ns, label, nameOf, mask, nameMask, defAt, usesAt, killAt, jumpUses,
-             single, singleMask, nameId, paramMask, defMask, rel, relConverged, genAt, rdOut }
+             single, singleMask, nameId, paramMask, paramClass, defMask, rel, relConverged,
+             genAt, rdOut }
 
 /-- Everything a check needs about one defun. -/
 structure Ctx where
