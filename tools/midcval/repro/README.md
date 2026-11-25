@@ -143,3 +143,171 @@ cursor that lands outside `[youngStart, youngCursor)` is returned unchanged —
 that is exactly what a cursor derived from a FIXNUM does, MEASURED during this
 unit: the first draft of the patch used `n - 1`, a fixnum, and the patched
 binary ran clean).
+
+# ITEM D — the real defun, SEED-LESS
+
+`run-biglit-repro.sh` + `BigLitRepro.elm` ask the question the mechanism
+reproducer leaves open: **does the REAL `bigLiteralFitsFixnum`, on the REAL
+compiler's emit, ever leave its byte cursor in a scanned slot across a
+collection** — and if the run is clean, exactly why. No seed is involved: the
+compiler's own sources are compiled as a PROGRAM, so the emit contains the real
+`q_Mid_x2eRtLayout_x2ebigLiteralFitsFixnum` (no 58-minute `--freeze`).
+
+The defun is `Mid.RtLayout.bigLiteralFitsFixnum : String -> Bool`
+(`osier-compiler/src/Mid/RtLayout.elm:1458`, EXPOSED at `:23`): a LEXICAL check
+on the digit string — `String.startsWith`, `String.dropLeft`, a recursive
+`leadingZeros`, then a length + lexicographic compare. The compare's body is the
+byte loop, and the cursor is `%t141 =l add %t132, 1` with `%t132 =l loadl %s6`.
+
+## The fixture
+
+`BigLitRepro.elm` imports `Mid.RtLayout` and calls the defun twice per
+iteration, 2000 iterations, consing and consuming one cell per iteration:
+
+* `zerosDigits` — 500 leading zeros and a digit. `leadingZeros` recurses 500
+  deep and every `String.dropLeft` allocates, so **the defun owns most of the
+  allocation**, and the scavenges land inside it. MEASURED at 16 MB: a
+  prototype of this loop with 250 leading zeros collects 38 times; with 500 it
+  collects 108 — the extra 70 are the defun's own string walk.
+* `boundDigits` — 19 digits, the same length as `wordFixnumLimit`, so the
+  length test falls through to the lexicographic byte loop.
+
+The program prints the number of TRUE verdicts, so the correct answer is exactly
+`2000` (the zero-padded literal fits; 2^60 + 1 does not) and a miscompile is
+visible without a golden file.
+
+## The commands
+
+    tools/midcval/repro/run-biglit-repro.sh          # emit, premise, build, 3 arms, ~7 s
+    tools/midcval/repro/run-biglit-repro.sh --path2  # + the selfhost arm (minutes)
+
+The emit is the main checkout's compiler (read-only; `compiler.js` is gitignored
+and a fresh worktree has none) over THIS tree's `src/Mid/RtLayout.elm`:
+
+    cd <checkout with compiler.js> && QBE=1 QBE_ENTRY=BigLitRepro.main \
+      node run.js <abs>/BigLitRepro.elm <abs>/osier-compiler/src/Mid/RtLayout.elm /tmp/…/biglit.ssa
+
+then `vendor/qbe/qbe biglit.ssa > biglit.s` and `cc biglit.s -o biglit -lc -lm`
+(the gate's own line — ZIGHOST Z6 emits the runtime INTO the `.ssa`, so there is
+no runtime object to link), then the CONTROL at `QBE_HEAP_MB=64` and the arms at
+`16` and `8` with `QBE_MIDGC_STATS=1`.
+
+## The premise, MEASURED
+
+`midcval` on the emit reports **23 R2 rows** naming
+`q_Mid_x2eRtLayout_x2ebigLiteralFitsFixnum` (the whole-file totals — dominated
+by the runtime, which this program inlines — are R1 1007, R2 1379, R3 130, R5 0,
+R6 0 over 318 defuns / 60,646 instructions; the defun's 23 are the number that
+matters here). The premise holds — but read what the rows SAY:
+
+    R2 q_Mid_x2eRtLayout_x2ebigLiteralFitsFixnum @allocjoin_18 [10]: scanned slot %s0 may carry
+       tag 1 (HEAP pointer) or 7 (POISON) (mask 187, live = 6)
+    … 23 rows, ALL on slot %s0, mask 187, live = 3..8 …
+
+On this emit the rows name **`%s0` — the result slot** — not the cursor's slot
+(`%s6`). Two properties of R2 explain the shape, and both matter for reading any
+row:
+
+* the slot fact is a **flow-insensitive join over the whole defun**
+  (`lean/Midcval/Origin.lean:380-416`, `slots` threaded through the passes), so a
+  store anywhere in the defun makes the slot "may carry" that word at every
+  safepoint in the window;
+* R2 prints **one row per safepoint, the LOWEST unsafe slot in the window**
+  (`lean/Midcval/Checks.lean:312-320`, `firstBit`). MEASURED probe: rewriting
+  `%s0`'s five stores in a /tmp copy of the emit makes the next row name `%s2`
+  (mask 171) — the rows are a ladder, not a single site. So a row naming `%s0`
+  does not mean `%s6` is safe; it means `%s0` is lower.
+
+## The outcome, MEASURED 2026-11-25 (this tree, `main` @ 0b00f20 + this unit)
+
+    == run: control 64 MB, arms 16 MB and 8 MB (QBE_MIDGC_STATS=1)
+      control  same binary, 64 MB (CONTROL)   exit=0  stdout=2000  collects=26
+      arm16    same binary, 16 MB             exit=0  stdout=2000  collects=108
+      arm8     same binary, 8 MB              exit=0  stdout=2000  collects=222
+
+No die line, no POISON, no wrong answer: the REAL defun runs to the correct
+result through 108 and 222 collections. **ALL CLEAN is the finding, and the
+reason is in the emit, not in the heap pressure.**
+
+## Why it is clean — measured from the `.ssa`, not asserted
+
+The script prints the `live` window and the last store to every slot in it, for
+every collecting call in the defun. The cursor is stored at `@strnext_27`
+(`storel %t141, %s6`) — a block whose only successor is the loop header, so no
+collection can happen while it is there. The first collecting call after the
+byte loop is at `@join_24`, and it is preceded by
+
+@join_24
+	blit %s3, %s6, 8          # %s6 := a copied Value — the cursor is gone
+	blit %s2, %s7, 8
+	storel 8, %lp
+	%t199 =l call $q_Rt_x2e_x3d(l %s6, %s7, %s7, w 2)
+
+Across all 17 collecting calls in the defun (23 call sites, 6 of them `Rt.die`, which never return), every scanned slot holds one of:
+the prologue's `0`; a small tagged constant (`storel 3` / `storel 4` / `storel 8`
+— tags 3/4/0, which `Rt.gcScavValue` SKIPS); a `c_strlen` result (a fixnum, tag
+0); or a copied **Value** (tag 1 — a genuine heap pointer, which the scan is
+supposed to follow and which is rooted precisely because it sits in a scanned
+slot). **No slot in any window holds a word whose low bits are 1 or 7 while not
+being the object.** That is the whole of the clean run.
+
+## The divergence from the seed, and what it means
+
+Ledger #315's row for this defun names `%s37` with `live = 42..46` — a ~46-slot
+frame. This emit gives the defun an **8-slot** frame (`alloc8 88`, `live` 3..8)
+and puts the cursor in `%s6`, which dies before the call. INTERPRETATION: slot
+assignment moved between the seed's compiler and this tree (the seed is the last
+CHECKPOINT, and `Lower.elm` has landed units since), so the window the seed's
+row described is not the window this emit has. It also follows that the seed's
+row — a flow-insensitive slot fact like this one — was never proof that the
+cursor sat in the window at that collection.
+
+So the honest state of ITEM D is: **the premise reproduces (23 R2 rows on the
+real defun, no seed); the HAZARD does not reproduce on the current emit**, and
+the measured reason is the emit's slot assignment, not the loop's allocation
+pressure (108 and 222 collections did not change the answer). Making the loop
+allocation-heavier cannot change it: the cursor is dead at every call before the
+loop's allocation matters.
+
+## Path 2 — the real selfhost compiler (bonus arm)
+
+`--path2` runs `/workspace/out/bin/qbe-bootstrap` (the native compiler built
+from the seed the validator measured) on a generated source with `PATH2_N`
+(default 1000) big integer literals, under `QBE_HEAP_MB=16`:
+
+    ( cd <checkout> && AOTRUN_ARGV=1 QBE_HEAP_MB=16 QBE_MIDGC_STATS=1 \
+        ./out/bin/qbe-bootstrap NativeMain.main --ssa BigLitSrc.main /tmp/…/p2.manifest )
+
+The compiler reads its corpus from `osier-compiler/` RELATIVE TO ITS CWD, so it
+must run from a checkout root; it writes only the manifest's output path
+(`/tmp`). It is a multi-minute arm (the corpus is compiled once per process at
+~68 s/MB native), which is why it is opt-in.
+
+MEASURED 2026-11-25 on `/workspace/out/bin/qbe-bootstrap` (17,402,776 B,
+built 2026-11-24 23:16 from the seed the validator measured):
+
+* **`QBE_HEAP_MB=64`, 8 big literals** — exit 0 in 6m58s, **6,731 collections**,
+  `"elmc: wrote 1 outputs"`, a 1,869,598 B emit. **CLEAN**: the real compiler,
+  running the real defun on real big-literal sources under a heap 512x smaller
+  than its default (32,768 MB), produced its output with no die.
+* **`QBE_HEAP_MB=16`, 1000 big literals** — killed at the arm's 1500 s timeout
+  after **12,974 collections**, no die line, no wrong output, no emit written.
+  **INCONCLUSIVE**, and the reason is cost, not the hazard: the compiler
+  compiles its corpus once per process and at 16 MB the collector's share
+  (~60 ms per mark, 6,731 of them already at 64 MB) dominates the run. 16 MB is
+  below the practical floor for this arm; the completed tiny-heap data point is
+  64 MB.
+
+## What this does NOT show
+
+* **Not that the defun is unsafe today.** It is not, on this emit, for the
+  measured reason above. The rows that remain are the flow-insensitive slot
+  facts, and the `%s0`/`%s2` ladder is what R2's one-row-per-safepoint reporting
+  shows first.
+* **Not a claim about the seed's window.** The seed's 46-slot emit is not in
+  this tree (untracked since `065d34b`), so the seed's row cannot be re-measured
+  here; only its text is quoted.
+* **Not a heap-size sweep.** 64/16/8 MB only; a heap large enough to satisfy a
+  bogus promote would turn a die into a silent nonsense copy, untested.
+* **Not an emitter fix.** This unit measures; the fix (rooting the cursor, or
+  refusing the shape) is its own unit.
