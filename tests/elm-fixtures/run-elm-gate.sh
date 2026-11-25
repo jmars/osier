@@ -1548,6 +1548,44 @@ intproc cmpfast nanle   0 "0"     ""  1
 intproc cmpfast inflt   0 "1"     ""  1
 intproc cmpfast infge   0 "1"     ""  1
 
+# ==================== S4-w U1: RAW Int COMPARES ON THE WORD ARM ====================
+# On the word arm an Int Value is ONE tagged word (a fixnum, or a code-13 cell
+# holding the i64), so `< <= > >=` and `=` on two Int-PROVEN operands now emit
+# untag(a), untag(b), ONE `Cmp` and the tagBoolean writer instead of a call to
+# Rt.< / Rt.=. These rows are the BEHAVIOURAL half; TestMain's `cmpProbe` rows
+# are the structural half (no Rt call, the two-arm untag present).
+#
+#   main       ONE native, fourteen comparisons, one per power of ten: the
+#              printed digits NAME the cases that fired (see s4w.elm's table).
+#              `main 3` -> 11111110110101.
+#   bigLt      (2^60 - 1) < 2^60          fixnum vs CELL (the untag's two arms)
+#   bigEq      (2^60 - 1) + 1 == 2^60     CELL vs CELL, distinct cells
+#   bigEq2     2^60 == 2^59 * 2           two distinct cells, equal payload
+#   bigGe      2^60 >= 2^60 - 1           the `>=` bigint shape
+#   negBig     -2^60 - 1 < -2^60          NEGATIVE cells (signed i64 compare)
+#   wrapCmp    maxBound < maxBound + 1    pins TODAY's i64 wrap: FALSE (real
+#                                         Elm, whose Int is a JS double, says
+#                                         true — this is L3's semantics and the
+#                                         unit must not move it)
+#   regDiv     7 // -2                    -3  (unchanged route)
+#   regMod     modBy -2 7                  1  (THIS Prelude's truncating modBy,
+#                                         NOT real Elm's floored -1)
+#   regNegDiv  (0 - 7) // 2               -3  (unchanged route)
+#
+# THE GOLDENS ARE MEASURED on the pre-unit bundle (both arms agree), except
+# wrapCmp which only the compiler can answer. intproc (not `run`) because `run`
+# registers a compile group and the corpus baseline pins the artifact set.
+intproc s4w main      0 "11111110110101" "" 3
+intproc s4w bigLt     0 "true" "" 0
+intproc s4w bigEq     0 "true" "" 0
+intproc s4w bigEq2    0 "true" "" 0
+intproc s4w bigGe     0 "true" "" 0
+intproc s4w negBig    0 "true" "" 0
+intproc s4w wrapCmp   0 "false" "" 0
+intproc s4w regDiv    0 "-3" "" 0
+intproc s4w regMod    0 "1" "" 0
+intproc s4w regNegDiv 0 "-3" "" 0
+
 # ==================== L1: the `^` operator ====================
 # `^` was already in the parser (Elm's precedence 8, right-associative); what did
 # not exist was a checker row, a lowering row and a runtime prim, so every `^`

@@ -2097,6 +2097,70 @@ checks rt rawMidText =
                 False
         )
 
+    -- ============ S4-w U1: RAW Int COMPARES ON THE WORD ARM (perf s4-w) ============
+    -- The unit's claim is a SHAPE, so these rows read the shape: no `Rt.<` call,
+    -- ONE `l`-width `Cmp`, the TWO-ARM untag (`sar tagBits` for a fixnum,
+    -- `and untagMask` for a code-13 cell) and the tagBoolean writer.  The two
+    -- controls are what make them non-vacuous: with the hatch OFF the runtime
+    -- must be reached, and with no type fact it must be reached too.  The val
+    -- twin is the other direction — the val arm's own S4 shape must NOT carry a
+    -- word-arm untag, so the fork cannot leak across arms.
+    , check "S4-w U1: a `<` on two Int PROVEN params on the WORD arm calls NO Rt.< — ONE i64 Cmp over the TWO-ARM untag (sar fixnum / and untagMask + loadl cell)"
+        (case lowerCmpProbeW rawMidText True cmpProbeTable "Rt.cmpProbe" cmpProbe "q_Rt_x2ecmpProbe" of
+            Ok f ->
+                not (callsSym "q_Rt_x2e_x3c" f) && hasCmpL f && hasTagSar f && hasBodyUntag f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U1 CONTROL: the SAME probe with the pass switch OFF (rep=False) calls Rt.< — the QBE_NOREP hatch is live on this path"
+        (case lowerCmpProbeW rawMidText False cmpProbeTable "Rt.cmpProbe" cmpProbe "q_Rt_x2ecmpProbe" of
+            Ok f ->
+                callsSym "q_Rt_x2e_x3c" f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U1 CONTROL 2: the SAME probe with NO type facts (empty table) calls Rt.< — deny by default, not by accident"
+        (case lowerCmpProbeW rawMidText True QbeTypes.empty "Rt.cmpProbe" cmpProbe "q_Rt_x2ecmpProbe" of
+            Ok f ->
+                callsSym "q_Rt_x2e_x3c" f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U1: `=` on two Int PROVEN params on the WORD arm calls NO Rt.= — one i64 ceql over the two untagged payloads"
+        (case lowerCmpProbeW rawMidText True cmpProbeTable "Rt.cmpEqProbe" cmpEqProbe "q_Rt_x2ecmpEqProbe" of
+            Ok f ->
+                not (callsSym "q_Rt_x2e_x3d" f) && hasCmpL f && hasTagSar f && hasBodyUntag f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U1: a LITERAL operand is used directly — `a < 5` emits exactly ONE untag and a Cmp whose right operand is the constant 5 (no second untag, no staging)"
+        (case lowerCmpProbeW rawMidText True cmpProbeTable "Rt.cmpLitProbe" cmpLitProbe "q_Rt_x2ecmpLitProbe" of
+            Ok f ->
+                not (callsSym "q_Rt_x2e_x3c" f)
+                    && (countTagSar f == 1)
+                    && hasCmpLCon 5 f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U1 VAL-ARM TWIN: the SAME probe on the VAL arm keeps the val arm's S4 shape — no Rt.< call and NO word-arm untag (no sar tagBits, no and untagMask), because its payload read is `slot + 8`"
+        (case QbeLower.lower rt True False False True True True True 1 False True cmpProbeTable (rtArities (cmpProbe :: rtProgram rt True True True ++ rtProgramGc rt True True True)) (cmpProbe :: rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.cmpProbe" of
+            Ok mod ->
+                case funcByName "q_Rt_x2ecmpProbe" mod of
+                    Just f ->
+                        not (callsSym "q_Rt_x2e_x3c" f) && not (hasTagSar f) && not (hasBodyUntag f)
+
+                    Nothing ->
+                        False
+
+            Err _ ->
+                False
+        )
+
     -- STAGE 6 U1a: the RawCallAgg node (the aggregate call through a
     -- runtime word).  These rows pin the MECHANISM the apply port calls
     -- through.  U3b: the probe's shape is "val" — "ret" is now a LOUD
@@ -18587,6 +18651,75 @@ intLtProbe =
     }
 
 
+{-| S4-w U1's structural probes (perf s4-w): `<` and `=` on two PARAMETERS whose
+checker types are Int.  The fact source is the binder map (`QbeTypes.Binders`)
+plus the defun monotype — the two seats `isIntKnown` reads — so the probe is the
+shape the unit converts: two operand slots holding TAGGED words, one compare,
+one immediate Boolean.
+-}
+cmpProbe : Defun
+cmpProbe =
+    { key = "Rt.cmpProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "a" }, { id = 1, name = "b" } ]
+            , body = PrimApp { prim = "<", args = [ Var 0, Var 1 ] }
+            }
+    }
+
+
+cmpEqProbe : Defun
+cmpEqProbe =
+    { key = "Rt.cmpEqProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "a" }, { id = 1, name = "b" } ]
+            , body = PrimApp { prim = "=", args = [ Var 0, Var 1 ] }
+            }
+    }
+
+
+{-| ONE operand a literal: exactly ONE untag (the `Var`), and the `Cmp`'s second
+operand is the `Il.Con` — a literal never needs a read.
+-}
+cmpLitProbe : Defun
+cmpLitProbe =
+    { key = "Rt.cmpLitProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "a" } ]
+            , body = PrimApp { prim = "<", args = [ Var 0, Lit (LNumber 5) ] }
+            }
+    }
+
+
+{-| The binder map the three probes are lowered with: `{ 0: Int, 1: Int }` per
+defun, exactly as `Mid.QbeModule` fills it from the checker's per-node types.
+-}
+cmpProbeTable : QbeTypes.Table
+cmpProbeTable =
+    let
+        intEntry =
+            { defunType =
+                QbeTypes.Monotype
+                    (Rep.TFun (Rep.TCon "Int" [])
+                        (Rep.TFun (Rep.TCon "Int" []) (Rep.TCon "Bool" []))
+                    )
+            , binders =
+                QbeTypes.Binders
+                    (Dict.fromList [ ( 0, Rep.TCon "Int" [] ), ( 1, Rep.TCon "Int" [] ) ])
+            }
+    in
+    { defuns =
+        Dict.fromList
+            [ ( "Rt.cmpProbe", intEntry )
+            , ( "Rt.cmpEqProbe", intEntry )
+            , ( "Rt.cmpLitProbe", intEntry )
+            ]
+    , notes = []
+    }
+
+
 {-| THE ARITHMETIC PRIM'S EMIT (perf word-arm-arith): `x + 1` — one operand a
 PARAMETER, so no operand-type fast path can take it on either arm and the two
 emissions differ ONLY by the arm.
@@ -19364,6 +19497,104 @@ hasLoadUb f =
                 b.body
         )
         f.blocks
+
+
+-- ==================== S4-w U1's STRUCTURAL READERS ====================
+-- The word arm's raw Int compare is a SHAPE: one `l`-width `Cmp` over the two
+-- untagged payloads, the untag's fixnum arm (`sar tagBits`) and heap arm
+-- (`and untagMask` + `loadl`), and the tagBoolean writer.  These readers say
+-- whether each half is present, so a row can fail on the half that is missing
+-- instead of on the call's absence alone.
+
+{-| An `l`-width comparison — the ONE `Cmp` of the raw path (the runtime's
+comparisons live in `Rt.*`'s bodies, not in this function). -}
+hasCmpL : Il.Func -> Bool
+hasCmpL f =
+    List.any (\b -> List.any isCmpL b.body) f.blocks
+
+
+isCmpL : Il.Inst -> Bool
+isCmpL i =
+    case i of
+        Il.Cmp _ Il.L _ _ _ ->
+            True
+
+        _ ->
+            False
+
+
+{-| The `sar` that untags a FIXNUM: `sar w, tagBits`. -}
+hasTagSar : Il.Func -> Bool
+hasTagSar f =
+    anyInst isTagSar f
+
+
+isTagSar : Il.Inst -> Bool
+isTagSar i =
+    case i of
+        Il.Bin _ Il.L Il.Sar _ (Il.Con n) ->
+            n == RtLayout.wordLayout.tagBits
+
+        _ ->
+            False
+
+
+{-| How many `sar tagBits` untags a function carries (one per non-literal
+operand; a literal contributes none). -}
+countTagSar : Il.Func -> Int
+countTagSar f =
+    List.length
+        (List.filter isTagSar (List.concatMap .body f.blocks))
+
+
+{-| The `l`-width comparison whose RIGHT operand is the constant `n` — the
+literal-operand probe's pin that the literal is used directly and not staged. -}
+hasCmpLCon : Int -> Il.Func -> Bool
+hasCmpLCon n f =
+    List.any
+        (\b ->
+            List.any
+                (\i ->
+                    case i of
+                        Il.Cmp _ Il.L _ _ (Il.Con m) ->
+                            m == n
+
+                        _ ->
+                            False
+                )
+                b.body
+        )
+        f.blocks
+
+
+{-| Lower a probe on the WORD arm with a given binder map and pass switch. -}
+lowerCmpProbeW : String -> Bool -> QbeTypes.Table -> String -> Defun -> String -> Result String Il.Func
+lowerCmpProbeW rawMid rep table entryKey probe funcName =
+    case Rt.loadArm True rawMid of
+        Err e ->
+            Err e
+
+        Ok wordRt ->
+            let
+                prog =
+                    probe :: rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+            in
+            case
+                QbeLower.lowerWith RtLayout.wordLayout wordRt rep True True True True True True 1 False True table
+                    (rtArities prog)
+                    prog
+                    entryKey
+            of
+                Ok mod ->
+                    case funcByName funcName mod of
+                        Just f ->
+                            Ok f
+
+                        Nothing ->
+                            Err ("no " ++ funcName)
+
+                Err e ->
+                    Err e
 
 
 {-| Every `Rt.*` key a body RawCalls, in order (duplicates kept — the check
