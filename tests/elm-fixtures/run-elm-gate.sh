@@ -622,6 +622,17 @@ stagedinterpdet() {
   add_check stageinterpdet "$1" main "$2" "" "" "$SI/StagedMain.elm" "" stagedinterpdet
 }
 
+# stagedinterptext <name> <generated-module> <expected-basename>: THE ROW-STORY
+# ROW — the residual module the hook WROTE must be byte-identical to
+# expected/<expected-basename>.txt, so the variable NAMES in the residual are
+# pinned and not only the answers it computes.  The two-variable program's line
+# is `answer5 x y = (x + y)`: the names are the ROW LABELS the program carries,
+# so a counter (`v0`/`v1`) or a reordered row is a RED row, which is the textual
+# half of the label story.
+stagedinterptext() {
+  add_check stageinterptext "$1" main "$2" "$2 $3" "" "$SI/StagedMain.elm" "" stageinterptext
+}
+
 # expandrow <fixture-name>
 #
 # THE EXPANSION STEP'S ROWS (handoff expand): the Osier-only surface syntax
@@ -1653,6 +1664,11 @@ stagerefuse   stagehook_nomod 'declares no `module <Name>` header'
 stagedinterp     stagedinterp_main "$(read_expected stagedinterp.main)"
 stagedinterptwin stagedinterp_main "$(read_expected stagedinterp.main)"
 stagedinterpdet  stagedinterp_main StagedEmit
+# THE ROW-STORY ROW (D): the residual TEXT itself, pinned byte for byte.  The
+# corpus line above proves the two paths agree on VALUES; this row proves the
+# staged side's variable names are the row labels (`answer5 x y = (x + y)`),
+# which is the claim a value comparison cannot see.
+stagedinterptext stagedinterp_main StagedEmit stagedinterp.module
 
 # --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
 #
@@ -2052,6 +2068,34 @@ dispatch() {
         echo "PASS $name: two --stage runs wrote byte-identical $genmod.elm"; pass=$((pass+1))
       else
         echo "FAIL $name: two --stage runs DISAGREE on $genmod.elm"; fail=$((fail+1))
+      fi
+      ;;
+    stageinterptext)
+      # THE ROW-STORY ROW (see the stagedinterptext helper): the module the hook
+      # WROTE must be byte-identical to expected/<expfile>.txt.  This is the
+      # residual text itself, so a variable that stopped being named by its row
+      # label is a RED row even when both paths still agree on values.
+      read -r genmod expfile <<< "$args"
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage" \
+          timeout 300 node run.js --stage "$SI_GEN" "$CDIR/core-libs/Staging.elm" \
+            "$SI/StagedDsl.elm" "$SI/StagedPrograms.elm" "$SI/StagedGen.elm" \
+            -- "$fixfile" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+      rc=$?
+      staged="$ROW/$name.stage/$genmod.elm"
+      if [ ! -f "$staged" ]; then
+        echo "FAIL $name: the hook wrote no $genmod.elm (exit $rc): $(tail -c 300 "$ROW/$name.log")"
+        fail=$((fail+1)); return
+      fi
+      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
+      esac
+      if cmp -s "$staged" "$FIX/expected/$expfile.txt"; then
+        echo "PASS $name: the hook's $genmod.elm is byte-identical to expected/$expfile.txt (the residual's variable names are the row labels)"; pass=$((pass+1))
+      else
+        diff -u "$FIX/expected/$expfile.txt" "$staged" >"$ROW/$name.diff" 2>&1 || true
+        echo "FAIL $name: the hook's $genmod.elm differs from expected/$expfile.txt (diff: $ROW/$name.diff)"; fail=$((fail+1))
       fi
       ;;
     expand)
