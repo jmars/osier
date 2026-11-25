@@ -388,7 +388,11 @@ witness refinement, e.g. `a ~ Int` from matching `WInt`) licenses the use of
 an already-bound `x : a` at the recovered type (one-way zonk through the
 equation, never a binding; the equation still dies at branch end). This is
 the variable-USE discharge, generalising the record-selection site; nothing
-is bound, so a use can never leak the refinement out of the branch.
+is bound, so a use can never leak the refinement out of the branch. A
+RECORD-bodied equation on a TYPE variable (a branch's capture of a generic
+`env`, `env ~ { l : t | rho }`) discharges here too — its body's free
+variables are frozen rigid first (`freezeBody`), so only the wanted side's
+own fresh variables bind.
 -}
 unifyUseM : Range -> Type -> Type -> M ()
 unifyUseM range t1 t2 state =
@@ -411,31 +415,76 @@ unifyUseM range t1 t2 state =
         Err (Uni.RigidVar a t) ->
             case Uni.dischargeType state.uni a of
                 Just ( target, body ) ->
-                    if Rep.occurs target body then
-                        Err (Error.atRange range (Uni.describe (Uni.RigidVar a t)) "")
-
-                    else
-                        case Uni.unify state.uni (replaceVar target.id body zt1) (replaceVar target.id body zt2) of
-                            Ok uni2 ->
-                                Ok ( (), { state | uni = uni2 } )
-
-                            Err err2 ->
-                                case err2 of
-                                    Uni.RigidVar b2 _ ->
-                                        if b2.id /= a.id then
-                                            unifyUseM range (replaceVar target.id body zt1) (replaceVar target.id body zt2) state
-
-                                        else
-                                            Err (Error.atRange range (Uni.describe err2) "")
-
-                                    _ ->
-                                        Err (Error.atRange range (Uni.describe err2) "")
+                    useDischarge range a t target body zt1 zt2 state
 
                 Nothing ->
-                    Err (Error.atRange range (Uni.describe (Uni.RigidVar a t)) "")
+                    -- A RECORD-bodied equation on a TYPE variable is the
+                    -- branch's capture of a generic `env` (`env ~ { l : t |
+                    -- rho }`): the record's type is in the STORE, so the use is
+                    -- licensed by the same one-way re-check — with the body's
+                    -- free variables FROZEN first, so the re-unify can bind only
+                    -- the wanted side's own fresh variables.
+                    case Uni.dischargeRecord state.uni a of
+                        Just ( target, body ) ->
+                            useDischarge range a t target body zt1 zt2 (freezeBody body state)
+
+                        Nothing ->
+                            Err (Error.atRange range (Uni.describe (Uni.RigidVar a t)) "")
 
         Err err ->
             Err (Error.atRange range (Uni.describe err) "")
+
+
+{-| The recovery for a LICENSED use: re-check the two zonked sides with the
+rigid variable `a` one-way replaced by the equation's body. Nothing is bound for
+`a` and no equation is pushed — the substitution only grows by the WANTED side's
+own fresh variables (e.g. `getField`'s field type and row tail), which is what
+keeps a use from leaking the refinement out of its branch. Moved here verbatim
+from `unifyUseM`'s recovery arm, so its behaviour for TYPE equations is
+unchanged; the recursion on a DIFFERENT rigid variable inherits `state` (the
+frozen one, for the record caller).
+-}
+useDischarge : Range -> VarId -> Type -> VarId -> Type -> Type -> Type -> M ()
+useDischarge range a t target body zt1 zt2 state =
+    if Rep.occurs target body then
+        Err (Error.atRange range (Uni.describe (Uni.RigidVar a t)) "")
+
+    else
+        case Uni.unify state.uni (replaceVar target.id body zt1) (replaceVar target.id body zt2) of
+            Ok uni2 ->
+                Ok ( (), { state | uni = uni2 } )
+
+            Err err2 ->
+                case err2 of
+                    Uni.RigidVar b2 _ ->
+                        if b2.id /= a.id then
+                            unifyUseM range (replaceVar target.id body zt1) (replaceVar target.id body zt2) state
+
+                        else
+                            Err (Error.atRange range (Uni.describe err2) "")
+
+                    _ ->
+                        Err (Error.atRange range (Uni.describe err2) "")
+
+
+{-| FREEZE an equation body for a use-discharge: every variable free in it —
+the head label's variable, the field types and the ROW TAIL — is marked RIGID,
+so the re-unify cannot bind any of them. This is LOAD-BEARING, not hygiene: the
+branch's captured record `{ l : Int | rho' }` carries a flex tail (`rho'` is a
+determined quantifier the capture left free), and a GLOBAL re-unify would let
+`rewriteLiteral`'s extension arm absorb a wanted field the equation does not
+name — the checker would then accept `getField (Label "x") r` and the
+well-typed call would TRAP at run time in `Prelude.getField`
+(`qbe-rt: division by zero`). With the freeze the failure is a rigid refusal
+instead (and no `$<id>` label can leak into the message).
+
+The marks are PERMANENT for the branch's remainder: the ids are pattern-fresh
+(the constructor's `rho`/`t`), they occur only in the equation and in types the
+result rule polices, and un-marking them would re-open the hole.
+-}
+freezeBody : Type -> InferState -> InferState
+freezeBody body state =
+    { state | uni = List.foldl (\v st -> Uni.markRigid v st) state.uni (Env.freeVars body) }
 
 
 {-| Unify, but on the RIGID-ROW failure consult the branch's equation store:
