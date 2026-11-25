@@ -1158,6 +1158,9 @@ The committed seed is still REPORTED (present / matches its recorded sha256)
 but no longer decides the exit code, so it may drift harmlessly.  This is
 exactly the change that lets a backend change like the one above land without a
 false failure, which is also why it was kept when the clearing itself was not.
+*(Since 2026-11-24 the seed is not tracked at all — it is a release-time
+artifact; `tools/qbe-bootstrap.sh --verify` establishes the fixed point with no
+seed.  See ARTIFACT.md §9.7.)*
 
 ## Direct per-prim call entries — pass A (handoff osier-passa, 2026-10-10)
 
@@ -1269,6 +1272,8 @@ So the pass pays for itself on the artifact's own workload: the same
 (documented post-Peephole-fix baseline: 5.7 s).  The committed seed
 (`tools/bootstrap/compiler.ssa`, 12,597,185 B) is REPORTED as DRIFTED by
 `tools/osier-numbers.sh` — expected, report-only, and **not** re-frozen here.
+*(Since 2026-11-24 that file is not tracked: it is a release-time artifact, and
+a clean checkout reports `none`.  See ARTIFACT.md §9.7.)*
 
 The 149-group gate corpus batch (`node run.js`, J=8) is consistent: 8.04/8.06 s
 OFF vs 8.01/8.06 s ON, total emitted `.ssa` **4,547,689 -> 4,172,678 bytes

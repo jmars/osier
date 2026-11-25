@@ -2,6 +2,15 @@
 # build products (tools/qbe-bootstrap.sh, tools/qbe/qbe-selfhost.sh) land in out/.
 out/
 
+# THE BOOTSTRAP SEED IS A RELEASE-TIME ARTIFACT, not a development input
+# (tools/qbe-bootstrap.sh's header: ledger #328-era decision).  A fresh checkout
+# has no seed; `tools/qbe-bootstrap.sh --freeze` writes it locally and
+# `--verify` establishes the fixed point without it.  The paper/artifact freeze
+# commits it deliberately with `git add -f` — the -f is what these two lines
+# exist to make deliberate.
+tools/bootstrap/compiler.ssa
+tools/bootstrap/compiler.ssa.abi
+
 # osier-compiler build artifacts (regenerable via osier-compiler/build.sh)
 osier-compiler/elm-stuff/
 osier-compiler/compiler.js
