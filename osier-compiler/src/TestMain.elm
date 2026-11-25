@@ -14034,8 +14034,8 @@ checks rt rawMidText =
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
         ++ typedQuoteRows
-        ++ typedLiftRows
         ++ expandQuoteRows
+        ++ typedLiftRows
 
 
 {-| H2 — THE TYPED QUOTE `.[ e ].`: the QUOTE RULE, the SPLICE RULE and the
