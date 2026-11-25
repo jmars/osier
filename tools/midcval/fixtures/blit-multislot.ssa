@@ -1,0 +1,72 @@
+# blit-multislot.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE MULTI-SLOT BLIT (unit 6, S1): `blit %s<ks>, %s<kd>, 16` copies slot
+# `ks+w` into slot `kd+w` for each w, so each destination slot gets ITS OWN
+# source slot's content — never the FIRST source slot's fact for all of them.
+#
+# WHY.  The blit arm read ONE fact (the first source slot's) and wrote it to
+# every destination slot `slotSpan` named.  `blit %s1, %s3, 16` therefore gave
+# BOTH slot 3 and slot 4 slot 1's fact (a clean `0`), while slot 4 actually holds
+# slot 2's content — a byte cursor, tag 1 and not the pointer.  The row this
+# file pins is the one the whole-slot model erased: a destination slot that is
+# unsound is reported on its own source's fact, not on its neighbour's.
+#
+# THE SHAPE, one instruction at a time.
+#   %s1 is the prologue's clear (0) — the first source slot, scan-safe
+#   %v =l call $q_demo_cons(..)  a Value: tag 1, the pointer
+#   %c0 =l and %v, -8            the object's payload base
+#   %c1 =l add %c0, 9            a BYTE CURSOR into the body: heap-derived,
+#                                tag 1, and NOT the tagged pointer
+#   storel %c1, %s2              slot 2 holds the cursor
+#   blit %s1, %s3, 16            slot 3 := slot 1 (the clean 0)
+#                                slot 4 := slot 2 (the cursor)  <- the row
+#   storel 0, %s2                the source slot is cleaned again, so the only
+#                                unsafe slot left is slot 4
+#   storel 5, %lp                bump: `live = 5` scans slots 0..4
+#   call $q_demo_alloc(..)       R2 must fire on slot 4 with the CURSOR's mask
+#
+# Expected: R2 1 — `%s4` of $q_probe_blitMultislot, mask 2 (tag 1 possible: the
+# cursor is heap-derived and not the pointer), live = 5.  FAIL 1, exit 1.  BEFORE
+# the fix: PASS (exit 0) — both destinations got slot 1's clean-0 fact.
+type :val = align 8 { l }
+
+function l $q_probe_blitMultislot(l %a0) {
+@start
+	%f =l alloc8 64
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%s2 =l add %f, 16
+	%s3 =l add %f, 24
+	%s4 =l add %f, 32
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	storel 0, %s2
+	storel 0, %s3
+	storel 0, %s4
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	%c0 =l and %v, -8
+	%c1 =l add %c0, 9
+	storel %c1, %s2
+	blit %s1, %s3, 16
+	storel 0, %s2
+	storel 5, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

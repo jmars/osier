@@ -320,20 +320,56 @@ interior tag of a Value-derived address to `0`). -/
       | _ => some Fact.val
   | _ => none
 
+/-- The facts a `blit` writes, one pair per destination slot.
+
+A blit whose SOURCE and DESTINATION are both 8-ALIGNED slot addresses and whose
+byte count is a multiple of 8 copies slot `ks+w` into slot `kd+w`: each
+destination gets ITS OWN source slot's fact (`getSlot`), not the first one's —
+`blit %s1, %s3, 16` writes slot 3 from slot 1 and slot 4 from slot 2, and giving
+slot 4 slot 1's fact is exactly the unsound answer.  Everything else is TOP per
+covered destination slot (`Cfg.overlapSlots`): an unaligned alias on either side
+(a partial word at a non-zero offset straddles two slots), a byte count that is
+not a multiple of 8, or a source alias that is not aligned.  A source that is
+not a slot address at all (a payload cell, an `l` param) has no per-slot
+pairing: the FIRST destination slot keeps the fact the source address itself
+carries — today's answer for `blit %cell, %s0, 8` — and any further slot is TOP.
+
+Shared by `factOfStores` (defun-wide map) and `Flow.transfer` (the flow state),
+so the two analyses cannot disagree about what a blit wrote. -/
+def blitFacts (slots : Std.HashMap String (Nat × Nat)) (src dst : Arg) (n : Int)
+    (srcFact : Fact) (getSlot : Nat → Fact) : List (Nat × Fact) :=
+  let nb := n.toNat
+  match slotBytes slots src, slotBytes slots dst with
+  | some (ks, 0), some (kd, 0) =>
+    if nb % 8 == 0 then
+      (List.range (nb / 8)).map (fun w => (kd + w, getSlot (ks + w)))
+    else (overlapSlots slots dst nb).map (fun k => (k, Fact.top))
+  | some _, some _ => (overlapSlots slots dst nb).map (fun k => (k, Fact.top))
+  | _, none => []
+  | none, some (kd, 0) =>
+    (List.range (max 1 (nb / 8))).map (fun w => (kd + w, if w == 0 then srcFact else Fact.top))
+  | none, some _ => (overlapSlots slots dst nb).map (fun k => (k, Fact.top))
+
 /-- The slot writes an instruction performs, with the fact written.
 
-ONLY `storel` WRITES THE STORED VALUE'S FACT.  The collector reads the whole
-8-byte word, so a NARROW store (`storew`/`storeh`/`storeb`) leaves the upper
-half of the slot stale — a word whose low three bits are the stored value's and
-whose rest is whatever was there — and `stored` writes 8 bytes of double bits.
-Neither is a Value, so both write TOP.  This is the same rule `Flow.transfer`
-takes; the two analyses must not disagree about what a store wrote. -/
+ONLY an 8-ALIGNED `storel` WRITES THE STORED VALUE'S FACT, and only into its
+own slot.  The collector reads the whole 8-byte word, so a NARROW store
+(`storew`/`storeh`/`storeb`) leaves the upper half of the slot stale — a word
+whose low three bits are the stored value's and whose rest is whatever was
+there — and `stored` writes 8 bytes of double bits.  Neither is a Value, so both
+write TOP.  A store through an UNALIGNED alias (`%p = add %s0, 4`) writes TOP to
+EVERY slot it overlaps: bytes 4..12 of the frame clobber the upper half of slot
+0 and the lower half of slot 1, so neither slot's 8-byte word is the value's.
+This is the same rule `Flow.transfer` takes; the two analyses must not disagree
+about what a store wrote. -/
 @[inline] def factOfStores (c : Ctx) (rd : Std.HashMap Nat Nat) (site : Array Fact)
     (slots : Std.HashMap Nat Fact) (i : Inst) : List (Nat × Fact) :=
   match i with
   | .store op v addr =>
-    (slotOf c.slots addr).map (fun k =>
-      (k, if op == "storel" then factOfArg c.vars rd site v else Fact.top)) |>.toList
+    let f := match slotBytes c.slots addr with
+      | some (_, 0) => if op == "storel" then factOfArg c.vars rd site v else Fact.top
+      | _ => Fact.top
+    (overlapSlots c.slots addr (storeWidth op)).map (fun k => (k, f))
   | .blit src dst n =>
     -- `blit %s<k>, %s<j>, 8` copies slot k's CONTENT into slot j, so the fact
     -- written is the SOURCE SLOT's, not the source address temp's.  A blit out
@@ -345,7 +381,7 @@ takes; the two analyses must not disagree about what a store wrote. -/
         match src with
         | .tmp x => if c.cells.contains x then Fact.valueCell else factOfArg c.vars rd site src
         | _ => factOfArg c.vars rd site src
-    (slotSpan c.slots dst (n.toNat / 8)).map (fun k => (k, f))
+    blitFacts c.slots src dst n f (fun k => slots.getD k Fact.top)
   | _ => []
 
 /-! ## 5. The fixpoint -/
