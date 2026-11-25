@@ -80,6 +80,36 @@ runTests runtimeMidText =
             report ("FAIL runtime.mid load: " ++ msg ++ "\nFAIL runtime.mid anti-empty (the census rows could not run)")
 
 
+{-| RT2 (b)'s probe: the smallest defun that makes `tagis(v, 0)` emit — one
+`if` on the predicate, so the emitted body is the predicate and nothing else.
+-}
+numIsFastProbeMid : String
+numIsFastProbeMid =
+    "module Numisfast\ndefun Numisfast.g(v : val) -> val {\n  if (numIsFast(v)) { return mknum(1); }\n  return mknum(0);\n}"
+
+
+{-| The 0-based LINE index of the first line satisfying `pred`, or -1.  Rows
+that pin an ORDER of emitted instructions need a line number: a byte offset
+matches inside data defs and comments.
+-}
+firstLineWhere : (String -> Bool) -> String -> Int
+firstLineWhere pred s =
+    String.lines s
+        |> List.indexedMap Tuple.pair
+        |> List.filter (\( _, l ) -> pred l)
+        |> List.head
+        |> Maybe.map Tuple.first
+        |> Maybe.withDefault -1
+
+
+{-| The byte offset of the first occurrence of `sub` in `s`, or -1.  Rows that
+pin an ORDER (this before that) need a number, not a Bool.
+-}
+firstIndexOf : String -> String -> Int
+firstIndexOf sub s =
+    String.indexes sub s |> List.head |> Maybe.withDefault -1
+
+
 checks : Rt.Runtime -> String -> List String
 checks rt rawMidText =
     let
@@ -126,18 +156,65 @@ checks rt rawMidText =
             (\pair ->
                 String.contains (Tuple.second pair) (defunText (Tuple.first pair) runtimeMidText)
             )
-            [ ( "Rt.<", "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {\n    return mkbool(payload(a, 0) < payload(bb, 0));" )
-            , ( "Rt.<=", "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {\n    return mkbool(payload(a, 0) <= payload(bb, 0));" )
-            , ( "Rt.>", "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {\n    return mkbool(payload(a, 0) > payload(bb, 0));" )
-            , ( "Rt.>=", "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {\n    return mkbool(payload(a, 0) >= payload(bb, 0));" )
+            [ ( "Rt.<", "if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {\n    return mkbool(payload(a, 0) < payload(bb, 0));" )
+            , ( "Rt.<=", "if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {\n    return mkbool(payload(a, 0) <= payload(bb, 0));" )
+            , ( "Rt.>", "if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {\n    return mkbool(payload(a, 0) > payload(bb, 0));" )
+            , ( "Rt.>=", "if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {\n    return mkbool(payload(a, 0) >= payload(bb, 0));" )
             ]
             && List.all
                 (\key ->
-                    not (String.contains "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0)))" (defunText key runtimeMidText))
+                    not (String.contains "if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb)))" (defunText key runtimeMidText))
                 )
                 [ "Rt.+", "Rt.-", "Rt.*" ]
             && List.length (String.indexes "if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0)))" (defunText "Rt.=" runtimeMidText))
             == 1
+        )
+    , check "RT2 (a) — `numIsFast(v)` IS `tagis(v, 0)`: the SAME Ir node, so BOTH arms emit identically and the interpreter needs no arm (handoff-rt2-fixnumis). The prim exists for the GUARD's sake (the numeric predicate under the name a hot runtime guard asks), NOT as a second emit: `Rt.<`'s body is INTERPRETED by Mid.Interp, so a new Ir node would have required an Interp.elm arm this unit does not own. The row lowers the same defun twice — once with the prim, once with `tagis(v, 0)` — and demands the two IR trees be EQUAL: the IR is arm-agnostic, so equality here is equality on both arms, and a divergence means the prim has grown a lowering of its own, which is the second emit this row forbids."
+        (let
+            probe p =
+                "module Numisfast\ndefun Numisfast.g(v : val) -> val {\n  if (" ++ p ++ ") { return mknum(1); }\n  return mknum(0);\n}"
+         in
+         lowlModuleBody (probe "numIsFast(v)") == lowlModuleBody (probe "tagis(v, 0)")
+        )
+    , check "RT2 (b) — `tagis(v, 0)`'s WORD-ARM SHAPE IS FIXNUM-FIRST AND SHORT-CIRCUITED (handoff-rt2-fixnumis). The fixnum compare's result IS the answer, so it lands in the RESULT temp and the block jumps STRAIGHT to the join — 4 ops and one branch — and only a NON-fixnum compares the tag against the heap pointer before the (still guarded) header read. The old shape computed `isFix`, then `isHeap`, branched on the LATTER and OR'd the two at a join: 7 ops and one live value crossing two blocks, which is what made QBE spill the frame of every guard that used it (MEASURED: 88 -> 216 B). Pinned in order: the fixnum `ceqw .., 0` and its `jnz` to the join come BEFORE the heap-pointer `ceqw .., 1`, the kind-code-0 die arm is still there, and no `or` folds the two halves."
+        (case Rt.loadArm True rawMidText of
+            Err _ ->
+                False
+
+            Ok wordRt ->
+                case emitUserSsaWord wordRt numIsFastProbeMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        let
+                            body =
+                                String.split "function " ssa
+                                    |> List.filter (String.contains "$q_Numisfast_x2eg(l")
+                                    |> List.head
+                                    |> Maybe.withDefault ""
+                                    |> String.split "\n}"
+                                    |> List.head
+                                    |> Maybe.withDefault ""
+
+                            iFix =
+                                firstLineWhere (\l -> String.contains "ceqw" l && String.contains ", 0" l) body
+
+                            iJump =
+                                firstLineWhere (String.contains "jnz") body
+
+                            iHeap =
+                                firstLineWhere (\l -> String.contains "ceqw" l && String.contains ", 1" l) body
+
+                            iDie =
+                                firstLineWhere (String.contains "Rt_x2edie") body
+                        in
+                        iFix >= 0
+                            && iJump > iFix
+                            && iHeap > iJump
+                            && iDie > iJump
+                            && String.contains "jnz %t3, @njoin_6, @nnot_3" body
+                            && not (String.contains "=w or" body)
         )
     , check "AREA 3 THE ELEMENT-COUNT SITES CALL `veclen`, AND THE OLD SPELLINGS ARE GONE (perf word-arm-area3rt, added by the re-review after a SILENT REVERT). A word-arm vector's or record's count lives in its GC HEADER; `len32`/`payload32(x, 1)`/`reclen` read payload word 1, which is ELEMENT 1 on the word arm. THIS ROW ASSERTS THE SYMBOL PROPERTY, NOT THE OUTPUT — and it exists because nothing else can: the corpus is VAL-ARM and `veclen`'s val emit is instruction-identical to `payload32(v, 1)`, so byte-identity is structurally blind to which spelling a site uses (MEASURED: a commit reverted all eight call sites and every gate stayed green). It is DEFUN-SCOPED, because a bare text search cannot tell a vector site from the STRING comparators that legitimately say `len32` (`Rt.bytesEqGo`, `Rt.deepEq`'s tag-1 arm). It reads BOTH splices: `pvRec` had to be ARM-SPLICED (its val arm keeps `reclen`, whose nil factor the val emit depends on), so the val text must still say `reclen` there while the word text says `veclen`"
         (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
@@ -16097,6 +16174,51 @@ emitUserSsa rt src =
                                 True
                                 0
                                 False True
+                                QbeTypes.empty
+                                (rtArities m.defuns)
+                                m.defuns
+                                d.key
+                                |> Result.map Print.print
+
+                        [] ->
+                            Err "lower: no defuns"
+
+
+{-| RT2: the WORD-arm twin of `emitUserSsa` — the same pipeline with
+`RtLayout.wordLayout`, which is the only way a row can see a word-arm shape
+(`emitUserSsa` calls `lower`, and `lower` is `lowerWith valLayout`).  Pass a
+runtime loaded through `Rt.loadArm True`.
+-}
+emitUserSsaWord : Rt.Runtime -> String -> Result String String
+emitUserSsaWord rt src =
+    case Rt.parseUserModule src of
+        Err e ->
+            Err e
+
+        Ok parsed ->
+            case Rt.checkLowerUserModule rt.exportedTypes parsed of
+                Err e ->
+                    Err e
+
+                Ok m ->
+                    case m.defuns of
+                        d :: _ ->
+                            QbeLower.lowerWith
+                                RtLayout.wordLayout
+                                { rt
+                                    | abi = Dict.union rt.abi m.abi
+                                    , floatRet = Set.union rt.floatRet m.floatRet
+                                }
+                                True
+                                False
+                                False
+                                True
+                                True
+                                True
+                                True
+                                0
+                                False
+                                True
                                 QbeTypes.empty
                                 (rtArities m.defuns)
                                 m.defuns

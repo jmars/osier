@@ -7979,17 +7979,41 @@ defun Rt.f/(a : val, bb : val) -> val {
 // `Rt.< <= > >=` each open with a fixnum fast path whose block is the slow path's
 // OWN else expression:
 //
-//   if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+//   if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {
 //     return mkbool(payload(a, 0) < payload(bb, 0));
 //   }
 //
 // WHY THAT IS SOUND.  The guard answers TRUE only when both operands are NUMBERS
-// (`tagis(v, 0)` is the numeric predicate: the word arm's fixnum OR its code-13
-// boxed Int; the val arm's tag-word 0), and the block then evaluates EXACTLY the
-// expression the slow path's else arm evaluates for those same operands — no new
-// boxing rule, no new unbox, the same `mkbool`.  So every fixnum answer is
-// IDENTICAL by construction, and the float, string, nil and NaN arms are
-// UNTOUCHED: the guard declines them and the body below runs verbatim.
+// (`numIsFast(v)` is `tagis(v, 0)`, the numeric predicate: the word arm's fixnum
+// OR its code-13 boxed Int; the val arm's tag-word 0), and the block then
+// evaluates EXACTLY the expression the slow path's else arm evaluates for those
+// same operands — no new boxing rule, no new unbox, the same `mkbool`.  So every
+// fixnum answer is IDENTICAL by construction, and the float, string, nil and NaN
+// arms are UNTOUCHED: the guard declines them and the body below runs verbatim.
+//
+// WHY THE GUARD IS STILL BOXED, MEASURED RATHER THAN PREFERRED
+// (handoff-rt2-fixnumis).  A word guard needs no mkbool: `&` is the DSL's WORD
+// and (WBitAnd) and a word producer is a legal `if` condition (Check's J1), so
+// `if (numIsFast(a) & numIsFast(bb))` emits 11 fewer IL ops.  IT IS SLOWER, and
+// the reason is QBE's allocator, not the op count: `&` makes the first operand's
+// tag test result LIVE ACROSS the second operand's blocks, and QBE answers that
+// with spills — the emitted frame goes `subq $88` -> `$216` and the function's
+// static stack refs 50 -> 94.  MEASURED, monoarith, same session, interleaved,
+// 40 runs/side, taskset-pinned: val-`&&` guard 21.44 ms median vs word-`&` guard
+// 21.67 (+1.1%); the SAME pair under the OLD (long) tagis lowering read 20.61 vs
+// 21.44 (+4.0%).  So the boxed shape is kept: its mkbool materialises each
+// result to a slot before the next tree is evaluated, which is exactly what
+// keeps QBE's frame at 88 B.  (`word` binders and two nested `if`s were both
+// tried: the binders also read $216, and the nesting is REFUSED by J7 — a
+// mid-block `if` whose then-block falls through has no join.)
+//
+// WHAT THE UNIT DID LAND is the CHEAPER `tagis(v, 0)` under that guard: Lower's
+// `wordNumberTagIs` is now fixnum-first (the first compare's result IS the
+// answer for a fixnum, so it jumps straight to the join: 4 ops, one branch, and
+// nothing live across a block) instead of computing `isFix`, then `isHeap`,
+// branching on the latter and OR'ing the two at a join (7 ops).  MEASURED on the
+// same instrument: -1.8% median (21.44 -> 21.05).  Every caller of `tagis(v, 0)`
+// gets it, which is why the corpus moves on that spelling and not only here.
 //
 // THE ONE DIVERGENCE FROM THE BRIEF, STATED: a boxed Int (code 13) takes the FAST
 // block, not the slow path.  `tagis(v, 0)` is the only fixnum test the surface
@@ -8008,7 +8032,7 @@ defun Rt.f/(a : val, bb : val) -> val {
 // and costs (+34.1% for the full eight, lean spelling).  `Rt.=`'s FIRST arm is
 // already this guard, so a copy of it would be pure duplication.
 defun Rt.<(a : val, bb : val) -> val {
-  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+  if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {
     return mkbool(payload(a, 0) < payload(bb, 0));
   }
   if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
@@ -8022,7 +8046,7 @@ defun Rt.<(a : val, bb : val) -> val {
   }
 }
 defun Rt.<=(a : val, bb : val) -> val {
-  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+  if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {
     return mkbool(payload(a, 0) <= payload(bb, 0));
   }
   if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
@@ -8036,7 +8060,7 @@ defun Rt.<=(a : val, bb : val) -> val {
   }
 }
 defun Rt.>(a : val, bb : val) -> val {
-  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+  if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {
     return mkbool(payload(a, 0) > payload(bb, 0));
   }
   if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {
@@ -8050,7 +8074,7 @@ defun Rt.>(a : val, bb : val) -> val {
   }
 }
 defun Rt.>=(a : val, bb : val) -> val {
-  if (mkbool(tagis(a, 0)) && mkbool(tagis(bb, 0))) {
+  if (mkbool(numIsFast(a)) && mkbool(numIsFast(bb))) {
     return mkbool(payload(a, 0) >= payload(bb, 0));
   }
   if ((mkbool(tagis(a, 0)) || mkbool(tagis(a, 12))) && (mkbool(tagis(bb, 0)) || mkbool(tagis(bb, 12)))) {

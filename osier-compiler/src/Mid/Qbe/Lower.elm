@@ -6634,6 +6634,21 @@ THE HEAP HALF IS BRANCHED, for `wordTagIs`'s reason: untagging a fixnum yields a
 small integer, so an unconditional header load would fault.  A heap object that
 is NOT code 13 (a cons, a string) answers FALSE — and its header's code is read
 by the same `wordKindCode`, which is what keeps code 0 a loud refusal here too.
+
+THE SHAPE IS FIXNUM-FIRST AND SHORT-CIRCUITED (handoff-rt2-fixnumis).  The
+fixnum's answer IS the first compare's result, so it lands in the RESULT temp
+and the block jumps STRAIGHT to the join: 4 ops and one branch, and — the
+reason this unit exists — no second compare, no `or`, and nothing live across a
+block.  The first cut computed `isFix`, then `isHeap`, branched on the LATTER
+and OR'd the two at a join: 7 ops for the same truth value, with a live value
+crossing two blocks.  MEASURED on the emitted .s of the four comparison defuns:
+the long form made QBE spill (frame 88 -> 216 B, static stack refs 50 -> 94) and
+the guard that used it read +4.0% on monoarith; this form is what makes a
+word-arm guard cheap at all.
+
+ONLY A NON-FIXNUM PAYS FOR THE HEAP TEST, and the two answers a heap object can
+give are the only two the second arm produces (`code == 13` is a boxed Int;
+every other code is not a number, and code 0 still dies).
 -}
 wordNumberTagIs : Il.Arg -> S -> Result String ( Il.Arg, S )
 wordNumberTagIs base s0 =
@@ -6644,21 +6659,15 @@ wordNumberTagIs base s0 =
         ( t, s2 ) =
             freshTmp s1
 
-        ( isFix, s3 ) =
+        ( isHeap, s4 ) =
             freshTmp s2
 
-        ( isHeap, s4 ) =
-            freshTmp s3
-
-        ( isBoxed, s5 ) =
-            freshTmp s4
-
-        -- ONE result temp, assigned in BOTH arms before the join: QBE has no
-        -- phi and demands dominance, so a temp defined only in the `not` arm
-        -- and read after the join is "used undefined" (MEASURED: `%t5 is used
-        -- undefined in @nok_3` on `intbig`).
+        -- ONE result temp, assigned in EVERY arm before the join: QBE has no
+        -- phi and demands dominance, so a temp defined only in one arm and read
+        -- after the join is "used undefined" (MEASURED: `%t5 is used undefined
+        -- in @nok_3` on `intbig`).
         ( isEither, s7 ) =
-            freshTmp s5
+            freshTmp s4
 
         ( ext, s8 ) =
             freshTmp s7
@@ -6678,21 +6687,28 @@ wordNumberTagIs base s0 =
         ( joinLbl, s13 ) =
             freshLbl "njoin" s12
 
+        ( zeroLbl, s13b ) =
+            freshLbl "nnum0" s13
+
         ( msgName, s14 ) =
             freshData ("msg:" ++ wordKindZeroRefusal)
                 (\n -> { name = n, align = Just 8, items = [ DStr wordKindZeroRefusal, DByte 0 ], export_ = False })
-                s13
+                s13b
 
-        -- 1. the tag: a fixnum answers YES outright; a heap object has to be
-        --    asked about its kind; anything else is not a number.
+        -- 1. the tag, FIXNUM FIRST: the compare's result IS the answer for a
+        --    fixnum, so it is written into the result temp and the block jumps
+        --    over the rest.  Only a non-fixnum asks whether it is a heap
+        --    object, and only a heap object reads a header.
         s15 =
             s14
                 |> emit (Bin (Just t) W And (Il.Tmp v) (Il.Con s14.layout.tagMask))
-                |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s14.layout.tagNumber))
-                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s14.layout)))
-                |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl notLbl)
+                |> emit (Cmp (Just isEither) W Ceq (Il.Tmp t) (Il.Con s14.layout.tagNumber))
+                |> closeBlock (Jnz (Il.Tmp isEither) joinLbl notLbl)
                 |> startBlock notLbl
-                |> emit (Bin (Just isEither) W Or (Il.Tmp isFix) (Il.Tmp isFix))
+                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s14.layout)))
+                |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl zeroLbl)
+                |> startBlock zeroLbl
+                |> emit (Bin (Just isEither) W Xor (Il.Tmp isEither) (Il.Tmp isEither))
                 |> jumpTo joinLbl
 
         -- 2. the heap branch: a code-13 block is a boxed number, and code 0 is
@@ -6712,8 +6728,7 @@ wordNumberTagIs base s0 =
             |> emit (Call Nothing (Base L) (Il.Sym ("q_" ++ mangle "Rt.die")) [ ArgVal (Base L) (Il.Sym msgName) ])
             |> closeBlock Hlt
             |> startBlock okLbl
-            |> emit (Cmp (Just isBoxed) W Ceq (Il.Tmp hdrCode) (Il.Con RtLayout.tagBigInt))
-            |> emit (Bin (Just isEither) W Or (Il.Tmp isBoxed) (Il.Tmp isBoxed))
+            |> emit (Cmp (Just isEither) W Ceq (Il.Tmp hdrCode) (Il.Con RtLayout.tagBigInt))
             |> jumpTo joinLbl
             |> startBlock joinLbl
             |> emit (Unary (Just ext) L Extsw (Il.Tmp isEither))

@@ -1367,6 +1367,7 @@ type Builtin
     | Payload32
     | Len32
     | TagIs
+    | NumIsFast
     | VecLoad
     | VecAddr
     | VecBody
@@ -1428,6 +1429,16 @@ the DSL helper that builds the node):
     a 64-bit read of them is garbage, Mid.Ir's RawPayload32 contract)
   * Len32      `[val] -> word`        = payload32(v, 1), the i32 len field
   * TagIs      `[val,word] -> word`   RawTagIs (2nd arg: int-literal tag)
+  * NumIsFast  `[val] -> word`        RawTagIs tag 0 — the NUMERIC predicate
+    (`tagis(v, 0)`: the word arm's fixnum OR its code-13 boxed Int) under the
+    name a hot runtime guard wants, and with NO boolean boxing at the call
+    site: the result is a word an `if` branches on directly, so
+    `if (numIsFast(v))` emits the tag test and ONE branch where
+    `mkbool(tagis(v, 0))` emits the test, a mkbool, and a val-cond `jmpf`
+    (handoff-rt2-fixnumis).  It is a SPELLING, not a second emit: the node is
+    `RawTagIs` with the tag constant, so both arms lower byte-identically to
+    `tagis(v, 0)` and the interpreter needs no new arm (Rt.<'s body IS
+    interpreted — a new IR node would have stopped the unit).
   * VecLoad    `[word,word] -> val`   RawVecLoad (vec is a raw ADDRESS —
     the DSL's `wOf l` feeding carV/cdrV — and the result is a blitted VALUE)
   * VecAddr    `[word,word] -> word`  RawVecAddr
@@ -1507,6 +1518,9 @@ builtinClass b =
 
         TagIs ->
             Sig [ TVal, TWord ] TWord
+
+        NumIsFast ->
+            Sig [ TVal ] TWord
 
         VecLoad ->
             Sig [ TWord, TWord ] TVal
@@ -1621,6 +1635,9 @@ builtinName b =
 
         TagIs ->
             "tagis"
+
+        NumIsFast ->
+            "numIsFast"
 
         VecLoad ->
             "vecload"
@@ -1945,6 +1962,7 @@ allBuiltins =
     , Payload32
     , Len32
     , TagIs
+    , NumIsFast
     , VecLoad
     , VecAddr
     , VecBody
