@@ -423,6 +423,17 @@ is still a row equation, so still terminal — the label kind does not open the 
 [I]. That is a real extension of the calculus, not a re-reading of it; `row-gadt-calculus.md`
 §1.3's "`ℓ` ranges over label strings" is the sentence that would change.
 
+**One thing this file no longer has to guess at: a label binder's LICENCE is `Γ`, and that
+much is mechanized.** The L1d binder (`row-gadt-calculus.md` §9.8) carries its label as the
+residual lambda's own name and checks its body at the environment EXTENDED with that label
+(`SType.bind`, `THasCode.clam`), so a reference to a bound label is an ordinary variable
+lookup and `clam_hygienic` proves every free reference of a binder's body is that binder's
+label, an outer environment variable, or a deeper binder's — nothing else. That is the
+licence half of the question settled. The **kind** half is NOT: whether a label may be a
+type-level VARIABLE (`Label l` with `l` a kind-`Label` variable, the A7a rule) stays open, as
+the paragraph above says — the binder's label is a `String` term, and no rule here quantifies
+over labels.
+
 ---
 
 ## 7. The A3-dependence verdict

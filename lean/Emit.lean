@@ -9,8 +9,9 @@ determinism theorem — the emitted-text side of the staging arc.
 THE NAME-FREE BET, VERIFIED BEFORE ANY DESIGN (the verdict is TRUE, and it is a fact
 about the SHAPE of the definitions, not a lemma):
 
-  * Residualization never substitutes. `Reifies`/`ResidualT` have three structural clauses
-    each and the only operation is constructor rearrangement: `base e ↦ CBase τ e` (the
+  * Residualization never substitutes. `Reifies`/`ResidualT` have four structural clauses
+    each — the fourth is the label BINDER (`bind`), whose node CARRIES the label it binds —
+    and the only operation is constructor rearrangement: `base e ↦ CBase τ e` (the
     base fragment is carried VERBATIM, so every binder inside it keeps the source's own
     name), `quote e_b ↦ CQuote σ t` (a node is built around the payload's tree), and
     `splice e_c ↦ CSplice σ t` (the same, the other way). There is no term-level
@@ -40,12 +41,12 @@ WHAT IS IN THE FILE.
 
   §1  the CENSUS: one definition per sort holding exactly one instance of each of its
       constructors, and a `length` theorem per sort — 12 `Expr`, 6 `Pattern`, 2 `Var`,
-      4 `CodeExpr`, 3 `TExpr`. A constructor the printer misses is a LEAN ERROR (the match
+      5 `CodeExpr`, 3 `TExpr`. A constructor the printer misses is a LEAN ERROR (the match
       would be incomplete), so the census theorems pin the count and the build pins the
       coverage.
-  §2  the printer: 27 clauses — `emitVar` (2), `emitPattern` (6), `emitExpr` (12), `emit`
-      (4, on `CodeExpr`), `emitT` (3, on `TExpr`), plus a per-constructor coverage lemma
-      each (§2.4).
+  §2  the printer: 28 clauses — `emitVar` (2), `emitPattern` (6), `emitExpr` (12), `emit`
+      (5, on `CodeExpr` — the fifth is the label BINDER, `CLam`), `emitT` (3, on `TExpr`),
+      plus a per-constructor coverage lemma each (§2.4).
   §3  the composition: the text of a residual is given constructor by constructor THROUGH
       `ResidualT` (§3), not by unfolding a function.
   §4  DETERMINISM: `Reifies.text_det`, `ResidualT.det`, `residual_text_deterministic` (the
@@ -131,17 +132,19 @@ def allExprForms : List Expr :=
 /-- The census of `Expr` is COMPLETE: twelve constructors, twelve entries. -/
 theorem allExprForms_census : allExprForms.length = 12 := rfl
 
-/-- The census of the CODE TREE sort: one instance of each of `CodeExpr`'s four
-constructors — a base node, a hole, a nested template, and a run inside a template. -/
+/-- The census of the CODE TREE sort: one instance of each of `CodeExpr`'s five
+constructors — a base node, a hole, a nested template, a run inside a template, and a
+label BINDER around a body that refers to the bound label. -/
 def allTreeForms : List TExpr :=
   [.tcode demoInt (.CBase demoInt (.var "y")),
    .tcode demoInt (.CHole "y" demoInt),
    .tcode (Code demoInt) (.CQuote demoInt (.CBase demoInt (.var "y"))),
-   .tcode demoInt (.CSplice demoInt (.CQuote demoInt (.CBase demoInt (.var "y"))))]
+   .tcode demoInt (.CSplice demoInt (.CQuote demoInt (.CBase demoInt (.var "y")))),
+   .tcode (Ty.fn demoInt demoInt) (.CLam "x" demoInt (.CBase demoInt (.var "x")))]
 
-/-- The census of `CodeExpr` is COMPLETE: four constructors, four entries (each wrapped in
+/-- The census of `CodeExpr` is COMPLETE: five constructors, five entries (each wrapped in
 the literal that prints it, since the tree sort is type-indexed and a `List` is not). -/
-theorem allTreeForms_census : allTreeForms.length = 4 := rfl
+theorem allTreeForms_census : allTreeForms.length = 5 := rfl
 
 /-- The census of the TARGET TERM sort: one instance of each of `TExpr`'s three
 constructors (`tbase`, a code literal, a run). -/
@@ -154,7 +157,7 @@ def allTExprForms : List TExpr :=
 theorem allTExprForms_census : allTExprForms.length = 3 := rfl
 
 --------------------------------------------------------------------------------
--- 2. THE PRINTER — 27 clauses, total, name-free
+-- 2. THE PRINTER — 28 clauses, total, name-free
 --------------------------------------------------------------------------------
 
 /-! ### 2.0 The termination measure
@@ -264,7 +267,7 @@ decreasing_by
 
 /-! ### 2.3 The target's code trees and terms -/
 
-/-- **THE TREE PRINTER** `emit : CodeExpr τ → String` — the reifier. Four clauses, one per
+/-- **THE TREE PRINTER** `emit : CodeExpr τ → String` — the reifier. Five clauses, one per
 `CodeExpr` constructor:
 
   * `CBase τ e ↦ emitExpr e` — the base fragment's own text (the payload is CARRIED, not
@@ -283,6 +286,7 @@ def emit {τ : Ty} : CodeExpr τ → String
   | .CHole x _ => x
   | .CQuote _ t => ".<" ++ emit t ++ ">."
   | .CSplice _ t => ".~" ++ emit t ++ "."
+  | .CLam ℓ _ t => "(λ " ++ ℓ ++ ". " ++ emit t ++ ")"
 
 /-- **THE TARGET TERM PRINTER** `emitT : TExpr → String` — the composed text of a residual
 program. Three clauses, one per `TExpr` constructor, and each is `emit` applied to the
@@ -385,6 +389,13 @@ theorem emit_quote (σ : Ty) (t : CodeExpr σ) : emit (.CQuote σ t) = ".<" ++ e
 theorem emit_splice (σ : Ty) (t : CodeExpr (Code σ)) :
     emit (.CSplice σ t) = ".~" ++ emit t ++ "." := rfl
 
+/-- **`CLam` — a label binder prints as a lambda that NAMES THE LABEL IT CARRIES.** The
+`α` in `(λ ℓ. …)` is not printed: the binder's type is the node's index, and the label is
+the name, so the printed text is a function of the label the source wrote and nothing
+else — this is the fifth clause the hygiene theorem's rendered side rests on. -/
+theorem emit_clam (ℓ : Label) (α β : Ty) (t : CodeExpr β) :
+    emit (.CLam ℓ α t) = "(λ " ++ ℓ ++ ". " ++ emit t ++ ")" := rfl
+
 /-- `tbase` — a base target term prints as the base term. -/
 theorem emitT_base (e : Expr) : emitT (.tbase e) = emitExpr e := rfl
 
@@ -436,7 +447,7 @@ theorem Reifies.text_det {e : CExpr} {τ : Ty} {t₁ t₂ : CodeExpr τ}
     (h₁ : Reifies e t₁) (h₂ : Reifies e t₂) : emit t₁ = emit t₂ := by
   rw [Reifies.det h₁ h₂]
 
-/-- **THE RESIDUAL IS A FUNCTION OF THE TERM.** `ResidualT`'s three clauses are determined
+/-- **THE RESIDUAL IS A FUNCTION OF THE TERM.** `ResidualT`'s four clauses are determined
 by the term (`Reifies.det` for the literal's tree, the induction hypothesis for the run
 form), so the residual program is unique. This is `ResidualT.exists`'s counterpart:
 existence there, uniqueness here. -/
@@ -449,6 +460,9 @@ theorem ResidualT.det {e : CExpr} {τ : Ty} {t₁ t₂ : TExpr} :
   | .splice hr, h₂ => by
       cases h₂ with
       | splice h₂' => rw [ResidualT.det hr h₂']
+  | .bind _ _ hr, h₂ => by
+      cases h₂ with
+      | bind _ _ h₂' => rw [Reifies.det hr h₂']
 
 /-- **THE DETERMINISM THEOREM — `residual_text_deterministic`.** Two residual programs of
 the same term at the same type have the SAME TEXT. `emitT` is a function and the residual
@@ -543,5 +557,6 @@ example (e : Expr) : emit (CodeExpr.CBase demoInt e) = emitExpr e := rfl
 #eval allTExprForms.map emitT
 #eval emit (CodeExpr.CQuote demoInt (CodeExpr.CBase demoInt (Expr.var "y")))
 #eval emit (CodeExpr.CSplice demoInt (CodeExpr.CQuote demoInt (CodeExpr.CBase demoInt (Expr.var "y"))))
+#eval emit (CodeExpr.CLam "y" demoInt (CodeExpr.CHole "y" demoInt))
 
 end Target

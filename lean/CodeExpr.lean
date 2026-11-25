@@ -114,6 +114,7 @@ inductive CodeExpr : Ty → Type where
   | CHole (x : TName) (τ : Ty) : CodeExpr τ
   | CQuote (σ : Ty) (t : CodeExpr σ) : CodeExpr (Code σ)
   | CSplice (σ : Ty) (t : CodeExpr (Code σ)) : CodeExpr σ
+  | CLam {β : Ty} (ℓ : Label) (α : Ty) (t : CodeExpr β) : CodeExpr (Ty.fn α β)
 
 /-- The HOLES of a tree, in order: the environment indices an open-code template needs.
 A closed tree has none. -/
@@ -123,6 +124,7 @@ def holes {τ : Ty} (t : CodeExpr τ) : List (TName × Ty) :=
   | .CHole x τ => [(x, τ)]
   | .CQuote _ t => holes t
   | .CSplice _ t => holes t
+  | .CLam _ _ t => holes t
 
 --------------------------------------------------------------------------------
 -- 2. The target term language and the two judgments
@@ -151,16 +153,17 @@ its payload to the ambient store — the tree-level form of `SType.quote`'s
 `payloadStore` — which is why a `.clean` tree is at `(Δ₀, Δ₀)` throughout; `splice`
 keeps the pair, because running a code value inside a template happens at the template's
 own store. -/
-inductive THasCode (Γ : Ctx) (CEnv : CtorEnv) :
-    Store → Store → Rigid → (τ : Ty) → CodeExpr τ → Prop where
-  | base {τ : Ty} {e : Expr} :
+inductive THasCode : Ctx → CtorEnv → Store → Store → Rigid → (τ : Ty) → CodeExpr τ → Prop where
+  | base (Γ : Ctx) (CEnv : CtorEnv) {τ : Ty} {e : Expr} :
       HasType Γ CEnv Δ R e τ → THasCode Γ CEnv Δ₀ Δ R τ (.CBase τ e)
-  | hole {τ : Ty} {x : TName} {s : Scheme} :
+  | hole (Γ : Ctx) (CEnv : CtorEnv) {τ : Ty} {x : TName} {s : Scheme} :
       lookupVar Γ x = some s → instantiates s τ → THasCode Γ CEnv Δ₀ Δ R τ (.CHole x τ)
-  | quote {σ : Ty} {t : CodeExpr σ} :
+  | quote (Γ : Ctx) (CEnv : CtorEnv) {σ : Ty} {t : CodeExpr σ} :
       THasCode Γ CEnv Δ₀ Δ₀ R σ t → THasCode Γ CEnv Δ₀ Δ R (Code σ) (.CQuote σ t)
-  | splice {σ : Ty} {t : CodeExpr (Code σ)} :
+  | splice (Γ : Ctx) (CEnv : CtorEnv) {σ : Ty} {t : CodeExpr (Code σ)} :
       THasCode Γ CEnv Δ₀ Δ R (Code σ) t → THasCode Γ CEnv Δ₀ Δ R σ (.CSplice σ t)
+  | clam (Γ : Ctx) (CEnv : CtorEnv) {ℓ : Label} {α β : Ty} {t : CodeExpr β} :
+      THasCode ((ℓ, ⟨[], α⟩) :: Γ) CEnv Δ₀ Δ R β t → THasCode Γ CEnv Δ₀ Δ R (Ty.fn α β) (.CLam ℓ α t)
 
 /-- **THE TARGET TYPING JUDGMENT** `THasType Γ CEnv Δ R e τ` — the residual program's
 typing at the store `Δ` it is emitted into. It EMBEDS `HasType` through `tbase` (w35's
@@ -193,7 +196,7 @@ theorem THasCode.base_inversion {Γ : Ctx} {CEnv : CtorEnv} {Δ₀ Δ : Store} {
     {τ : Ty} {e : Expr} (h : THasCode Γ CEnv Δ₀ Δ R τ (.CBase τ e)) :
     HasType Γ CEnv Δ R e τ := by
   cases h with
-  | base hb => exact hb
+  | base _ _ hb => exact hb
 
 /-- The tree-typing inversion for a quote node: the payload is typed at the AMBIENT
 store, which is the tree-level form of the discipline. -/
@@ -201,7 +204,7 @@ theorem THasCode.quote_inversion {Γ : Ctx} {CEnv : CtorEnv} {Δ₀ Δ : Store} 
     {σ : Ty} {t : CodeExpr σ} (h : THasCode Γ CEnv Δ₀ Δ R (Code σ) (.CQuote σ t)) :
     THasCode Γ CEnv Δ₀ Δ₀ R σ t := by
   cases h with
-  | quote ht => exact ht
+  | quote _ _ ht => exact ht
 
 --------------------------------------------------------------------------------
 -- 3. Reification and the TOTAL residual, as relations (see the header)
@@ -216,15 +219,20 @@ inductive Reifies : CExpr → {τ : Ty} → CodeExpr τ → Prop where
       Reifies e_b t → Reifies (CExpr.quote e_b) (.CQuote σ t)
   | splice {e_c : CExpr} {σ : Ty} {t : CodeExpr (Code σ)} :
       Reifies e_c t → Reifies (CExpr.splice e_c) (.CSplice σ t)
+  | bind {e_b : CExpr} (ℓ : Label) (α : Ty) {β : Ty} {t : CodeExpr β} :
+      Reifies e_b t → Reifies (CExpr.bind ℓ α e_b) (.CQuote (Ty.fn α β) (.CLam ℓ α t))
 
 /-- **THE TOTAL RESIDUAL** `ResidualT e t` — the target program the code-aware term `e`
-compiles to. THREE structural clauses, no partiality:
+compiles to. FOUR structural clauses, no partiality:
 
   * `base e ↦ tbase e` — the base fragment is its own residual (w35's clause).
   * `quote e_b ↦ tcode σ t` where `Reifies e_b t` — an ESCAPING QUOTE IS A CODE LITERAL.
     This is boundary #1 and #3 retired: there is no term with no image.
   * `splice e_c ↦ tsplice (residual of e_c)` — running a code value is the target's run
     form applied to the residual of the code value.
+  * `bind ℓ α e_b ↦ tcode (α → β) (CLam ℓ α t)` where `Reifies e_b t` — a LABEL BINDER
+    is a code literal whose tree starts with a lambda node that names the label the term
+    carries (§9.8 of docs/research/row-gadt-calculus.md).
 
 The mode does not appear: the translation is the same in both modes (what differs is
 which derivations EXIST, which is the discipline's job and §9's subject). -/
@@ -234,6 +242,8 @@ inductive ResidualT : CExpr → TExpr → Ty → Prop where
       Reifies e_b t → ResidualT (CExpr.quote e_b) (.tcode σ t) (Code σ)
   | splice {e_c : CExpr} {t : TExpr} {σ : Ty} :
       ResidualT e_c t (Code σ) → ResidualT (CExpr.splice e_c) (.tsplice t) σ
+  | bind {e_b : CExpr} {β : Ty} (ℓ : Label) (α : Ty) {t : CodeExpr β} :
+      Reifies e_b t → ResidualT (CExpr.bind ℓ α e_b) (.tcode (Ty.fn α β) (.CLam ℓ α t)) (Code (Ty.fn α β))
 
 /-- **TOTALITY OF REIFICATION** — every code-aware term, in EITHER mode, has a tree.
 This is the statement w35 could not make: no case is left without an image. -/
@@ -241,13 +251,16 @@ theorem Reifies.exists {Γ : Ctx} {CEnv : CtorEnv} {m : Mode} {Δ₀ Δ : Store}
     {e : CExpr} {τ : Ty} (h : SType Γ CEnv m Δ₀ Δ R e τ) :
     ∃ t : CodeExpr τ, Reifies e t := by
   induction h with
-  | embed Δ' R' e' τ' _ => exact ⟨.CBase _ e', .base⟩
-  | quote Δ' R' e_b τ' hb ih =>
+  | embed Γ' CEnv' m' Δ₀' Δ' R' e' τ' hb => exact ⟨.CBase _ e', .base⟩
+  | quote Γ' CEnv' m' Δ₀' Δ' R' e_b τ' hb ih =>
       obtain ⟨t, ht⟩ := ih
       exact ⟨.CQuote _ t, .quote ht⟩
-  | splice Δ' R' e_c τ' hc ih =>
+  | splice Γ' CEnv' m' Δ₀' Δ' R' e_c τ' hc ih =>
       obtain ⟨t, ht⟩ := ih
       exact ⟨.CSplice _ t, .splice ht⟩
+  | bind Γ' CEnv' m' Δ₀' Δ' R' ℓ α e_b β hb ih =>
+      obtain ⟨t, ht⟩ := ih
+      exact ⟨.CQuote _ (.CLam ℓ α t), .bind ℓ α ht⟩
 
 /-- **DETERMINISM OF REIFICATION** — the tree is unique, so `Reifies` IS a function of
 the term (existence in `Reifies.exists`, uniqueness here). -/
@@ -260,6 +273,9 @@ theorem Reifies.det {e : CExpr} {τ : Ty} {t₁ t₂ : CodeExpr τ} :
   | .splice hr, h₂ => by
       cases h₂ with
       | splice h₂' => rw [Reifies.det hr h₂']
+  | .bind _ _ hr, h₂ => by
+      cases h₂ with
+      | bind _ _ h₂' => rw [Reifies.det hr h₂']
 
 /-- **TOTALITY OF THE RESIDUAL** — the theorem that retires boundary #1: every
 code-aware term has a residual, in either mode, escaping quotes included. -/
@@ -267,13 +283,16 @@ theorem ResidualT.exists {Γ : Ctx} {CEnv : CtorEnv} {m : Mode} {Δ₀ Δ : Stor
     {R : Rigid} {e : CExpr} {τ : Ty} (h : SType Γ CEnv m Δ₀ Δ R e τ) :
     ∃ t : TExpr, ResidualT e t τ := by
   induction h with
-  | embed Δ' R' e' τ' _ => exact ⟨.tbase e', .base⟩
-  | quote Δ' R' e_b τ' hb ih =>
+  | embed Γ' CEnv' m' Δ₀' Δ' R' e' τ' hb => exact ⟨.tbase e', .base⟩
+  | quote Γ' CEnv' m' Δ₀' Δ' R' e_b τ' hb ih =>
       obtain ⟨t, ht⟩ := Reifies.exists hb
       exact ⟨.tcode _ t, .quote ht⟩
-  | splice Δ' R' e_c τ' hc ih =>
+  | splice Γ' CEnv' m' Δ₀' Δ' R' e_c τ' hc ih =>
       obtain ⟨t, ht⟩ := ih
       exact ⟨.tsplice t, .splice ht⟩
+  | bind Γ' CEnv' m' Δ₀' Δ' R' ℓ α e_b β hb ih =>
+      obtain ⟨t, ht⟩ := Reifies.exists hb
+      exact ⟨.tcode _ (.CLam ℓ α t), ResidualT.bind ℓ α ht⟩
 
 /-- **THE TREE OF A TERM IS UNIQUE, HENCE A FUNCTION** — `Reifies.exists` (every
 derivation has a tree) and `Reifies.det` (only one) together are the total function the
@@ -296,27 +315,40 @@ theorem Reifies.typed {Γ : Ctx} {CEnv : CtorEnv} {m : Mode} {R : Rigid} {e : CE
     {τ : Ty} (h : SType Γ CEnv m Δ₀ Δ R e τ) :
     ∀ (t : CodeExpr τ), Reifies e t → Δ₀ = Δ → THasCode Γ CEnv Δ₀ Δ R τ t := by
   induction h with
-  | embed Δ' R' e' τ' hb =>
+  | embed Γ' CEnv' m' Δ₀' Δ' R' e' τ' hb =>
       intro t hr _
       cases hr with
-      | base => exact THasCode.base hb
-  | quote Δ' R' e_b τ' hb ih =>
+      | base => exact THasCode.base _ _ hb
+  | quote Γ' CEnv' m' Δ₀' Δ' R' e_b τ' hb ih =>
       intro t hr hΔ
       cases hr with
       | quote hr' =>
-          have hΔ' : Δ₀ = payloadStore m Δ₀ Δ' := by
+          have hΔ' : Δ₀' = payloadStore m' Δ₀' Δ' := by
             rw [hΔ]
-            cases m <;> rfl
+            cases m' <;> rfl
           have htree := ih _ hr' hΔ'
-          have hstore : payloadStore m Δ₀ Δ' = Δ₀ := by
+          have hstore : payloadStore m' Δ₀' Δ' = Δ₀' := by
             rw [← hΔ]
-            cases m <;> rfl
+            cases m' <;> rfl
           rw [hstore] at htree
-          exact THasCode.quote htree
-  | splice Δ' R' e_c τ' hc ih =>
+          exact THasCode.quote _ _ htree
+  | splice Γ' CEnv' m' Δ₀' Δ' R' e_c τ' hc ih =>
       intro t hr hΔ
       cases hr with
-      | splice hr' => exact THasCode.splice (ih _ hr' hΔ)
+      | splice hr' => exact THasCode.splice _ _ (ih _ hr' hΔ)
+  | bind Γ' CEnv' m' Δ₀' Δ' R' ℓ α e_b β hb ih =>
+      intro t hr hΔ
+      cases hr with
+      | bind _ _ hr' =>
+          have hΔ' : Δ₀' = payloadStore m' Δ₀' Δ' := by
+            rw [hΔ]
+            cases m' <;> rfl
+          have hcur : payloadStore m' Δ₀' Δ' = Δ₀' := by
+            rw [← hΔ]
+            cases m' <;> rfl
+          have htree := ih _ hr' hΔ'
+          rw [hcur] at htree
+          exact THasCode.quote _ _ (THasCode.clam _ _ htree)
 
 /-- The `.clean` specialization: **a disciplined derivation's tree typechecks at the
 ambient store**. This is the form §5 uses. -/
@@ -338,21 +370,37 @@ theorem residualT_sound_aux {Γ : Ctx} {CEnv : CtorEnv} {R : Rigid} {e : CExpr} 
     (h : SType Γ CEnv .clean Δ₀ Δ R e τ) :
     ∀ (t : TExpr), ResidualT e t τ → Relocates Γ CEnv Δ Δ₀ R →
       THasType Γ CEnv Δ₀ R t τ := by
+  -- The mode is a LITERAL index in the statement, and an induction over a literal
+  -- index is refused ("Index in target's type is not a variable"), so the mode is
+  -- generalized first and each case discharges the equation it carries.
+  generalize hm : (Mode.clean : Mode) = m at h
   induction h with
-  | embed Δ' R' e' τ' hb =>
+  | embed Γ' CEnv' m' Δ₀' Δ' R' e' τ' hb =>
       intro t hr hrel
       cases hr with
       | base => exact THasType.tbase (hrel _ _ hb)
-  | quote Δ' R' e_b τ' hb ih =>
+  | quote Γ' CEnv' m' Δ₀' Δ' R' e_b τ' hb ih =>
       intro t hr _
       cases hr with
       | quote hr' =>
-          have hb' : SType Γ CEnv .clean Δ₀ Δ₀ R' e_b τ' := hb
+          have hm' : m' = .clean := hm.symm
+          subst hm'
+          have hb' : SType Γ' CEnv' .clean Δ₀' Δ₀' R' e_b τ' := by
+            simpa [payloadStore] using hb
           exact THasType.tcode (Reifies.typed_clean _ hr' hb')
-  | splice Δ' R' e_c τ' hc ih =>
+  | splice Γ' CEnv' m' Δ₀' Δ' R' e_c τ' hc ih =>
       intro t hr hrel
       cases hr with
-      | splice hr' => exact THasType.tsplice (ih _ hr' hrel)
+      | splice hr' => exact THasType.tsplice (ih hm _ hr' hrel)
+  | bind Γ' CEnv' m' Δ₀' Δ' R' ℓ α e_b β hb ih =>
+      intro t hr _
+      cases hr with
+      | bind _ _ hr' =>
+          have hm' : m' = .clean := hm.symm
+          subst hm'
+          have hb' : SType ((ℓ, ⟨[], α⟩) :: Γ') CEnv' .clean Δ₀' Δ₀' R' e_b β := by
+            simpa [payloadStore] using hb
+          exact THasType.tcode (THasCode.clam _ _ (Reifies.typed_clean _ hr' hb'))
 
 /-- **RESIDUAL SOUNDNESS, TOTAL VERSION — THE MAIN THEOREM.** If a `.clean`-mode
 expression `e` has the residual `t`, then `t` is a target program of the SAME type at
@@ -409,7 +457,7 @@ theorem complete_staging_soundT {Γ : Ctx} {CEnv : CtorEnv} {Δ₀ Δ : Store} {
                       | embed =>
                           rename_i hbase
                           exact THasType.tsplice
-                            (THasType.tcode (THasCode.base hbase))
+                            (THasType.tcode (THasCode.base _ _ hbase))
 
 --------------------------------------------------------------------------------
 -- 6. THE COMMUTATION THAT HOLDS NOW
@@ -489,32 +537,126 @@ theorem clean_quote_tree_is_ambient {Γ : Ctx} {CEnv : CtorEnv} {Δ₀ Δ : Stor
     (h : SType Γ CEnv .clean Δ₀ Δ R (CExpr.quote e_b) (Code σ)) (hr : Reifies e_b t) :
     THasCode Γ CEnv Δ₀ Δ₀ R σ t := by
   cases h with
-  | quote Δ' R' e_b' τ' hb => exact Reifies.typed_clean t hr hb
+  | quote _ _ _ _ _ _ _ _ hb => exact Reifies.typed_clean t hr hb
+
+/-- The binders a tree's own `CLam` nodes introduce, outermost first: the tree's binder
+context, the target-level counterpart of the source's `Γ`. -/
+def bindersOf {τ : Ty} : CodeExpr τ → List (Label × Ty)
+  | .CBase _ _ => []
+  | .CHole _ _ => []
+  | .CQuote _ t => bindersOf t
+  | .CSplice _ t => bindersOf t
+  | .CLam ℓ α t => (ℓ, α) :: bindersOf t
+
+/-- The LABELS of `bindersOf` — the names a tree's own binders introduce, which is what a
+hole's licence is checked against. (The type component of `bindersOf` is the binder's own
+type; the licence lemmas below state the type agreement in `instantiates` form, which is
+the form the derivation carries.) -/
+def boundLabels {τ : Ty} (t : CodeExpr τ) : List Label := (bindersOf t).map Prod.fst
+
+/-- `holes` of a binder node: a binder LICENSES its body's holes, it removes none, so
+the holes of a `CLam` are its body's. -/
+theorem holes_clam {ℓ : Label} {α β : Ty} {t : CodeExpr β} :
+    holes (.CLam ℓ α t) = holes t := rfl
 
 /-- **OPEN-CODE TREES ARE BUILT ONLY FROM AMBIENT-LICENSED INDICES.** Every hole of a
-typeable tree is a variable of the environment at the type the hole is used at — the
-hole's licence is `Γ`, not any store, so no store fact can be smuggled through a hole
-and no branch equation can be carried out of a template by one. (The store-indexed part
-of the discipline is the `CBase` node, whose premise is `HasType` at the tree's current
-store; §7's theorem above is what pins that store to `Δ₀` under `.clean`.) -/
-theorem holes_ambient_licensed {Γ : Ctx} {CEnv : CtorEnv} {Δ₀ Δ : Store} {R : Rigid}
-    {τ : Ty} {t : CodeExpr τ} (h : THasCode Γ CEnv Δ₀ Δ R τ t) :
-    ∀ p ∈ holes t, ∃ s : Scheme, lookupVar Γ p.1 = some s ∧ instantiates s p.2 := by
-  induction h with
-  | base _ =>
+typeable tree is either a variable of the environment at the type the hole is used at,
+or one of the labels a `CLam` node of the tree itself introduces — the licence is `Γ`
+EXTENDED BY THE BINDERS the hole sits under, not any store, so no store fact can be
+smuggled through a hole and no branch equation can be carried out of a template by one.
+(The store-indexed part of the discipline is the `CBase` node, whose premise is
+`HasType` at the tree's current store; §7's theorem above is what pins that store to
+`Δ₀` under `.clean`.)
+
+The second disjunct is what a binder node adds, and it is not optional: as stated
+before `CLam` existed (every hole is `Γ`-licensed) the claim is FALSE under `CLam`,
+because a binder's body may refer to the label the binder introduced. The induction is
+on the TREE, so each case inverts the derivation it is given and the hypothesis at a
+`CLam` is the body's derivation at the EXTENDED `Γ` — which is exactly the hygiene
+argument. The one-binder form of it is `clam_hygienic` below. -/
+theorem holes_ambient_licensed {τ : Ty} (t : CodeExpr τ) :
+    ∀ {Γ : Ctx} {CEnv : CtorEnv} {Δ₀ Δ : Store} {R : Rigid}
+      (_h : THasCode Γ CEnv Δ₀ Δ R τ t),
+      ∀ p ∈ holes t,
+        (∃ s : Scheme, lookupVar Γ p.1 = some s ∧ instantiates s p.2) ∨
+          p.1 ∈ boundLabels t := by
+  induction t with
+  | CBase τ e =>
+      intro Γ CEnv Δ₀ Δ R h p hp
+      cases h with
+      | base _ _ _ => simp [holes] at hp
+  | CHole x τ =>
+      intro Γ CEnv Δ₀ Δ R h p hp
+      cases h with
+      | hole _ _ hlook hinst =>
+          simp only [holes, List.mem_singleton] at hp
+          obtain ⟨rfl, rfl⟩ := hp
+          exact Or.inl ⟨_, hlook, hinst⟩
+  | CQuote σ t ih =>
+      intro Γ CEnv Δ₀ Δ R h p hp
+      cases h with
+      | quote _ _ hb => exact ih hb p hp
+  | CSplice σ t ih =>
+      intro Γ CEnv Δ₀ Δ R h p hp
+      cases h with
+      | splice _ _ hb => exact ih hb p hp
+  | CLam ℓ α t ih =>
+      intro Γ CEnv Δ₀ Δ R h p hp
+      cases h with
+      | clam _ _ hb =>
+          rcases ih hb p hp with ⟨s, hlook, hinst⟩ | hbound
+          · by_cases hℓ : p.1 = ℓ
+            · -- the hole names the binder: its label is one the tree itself introduces
+              refine Or.inr ?_
+              rw [hℓ]
+              exact List.mem_map.mpr ⟨(ℓ, α), List.mem_cons_self .., rfl⟩
+            · have hne : ¬ (ℓ = p.1) := fun h => hℓ h.symm
+              exact Or.inl ⟨s, by
+                simpa [lookupVar, List.find?, hne] using hlook, hinst⟩
+          · -- a binder further in: already a label of the body's binder context
+            obtain ⟨q, hq, hfst⟩ := List.mem_map.mp hbound
+            exact Or.inr (List.mem_map.mpr ⟨q, List.mem_cons_of_mem _ hq, hfst⟩)
+
+/-- **`clam_hygienic` — THE HYGIENE THEOREM.** The residual of a label-binder body has
+its references CLOSED UNDER THE BINDER: every hole in the body of a well-typed
+`CLam ℓ α t` is either
+
+  * the BOUND LABEL `ℓ`, at a type the binder's own scheme `⟨[], α⟩` instantiates to —
+    the binder introduces this one licence, at the type it declares, and no other;
+  * or a variable licensed by the OUTER environment `Γ` (the lookup falls through the
+    binder's entry in the extended `Γ`); or
+  * a label a DEEPER `CLam` inside the body binds — the body's own binder context.
+
+So nothing else can be a free reference of the body: not a store fact, not a name the
+residual invents, not a label the binder does not declare. The type agreement is stated
+as `instantiates ⟨[], α⟩ p.2` (the scheme form the derivation carries) rather than
+syntactic equality with `α`.
+
+The proof is the binder case of `holes_ambient_licensed`, read at the extended `Γ`. -/
+theorem clam_hygienic {Γ : Ctx} {CEnv : CtorEnv} {Δ₀ Δ : Store} {R : Rigid}
+    {ℓ : Label} {α β : Ty} {t : CodeExpr β}
+    (h : THasCode Γ CEnv Δ₀ Δ R (Ty.fn α β) (.CLam ℓ α t)) :
+    ∀ p ∈ holes t, (p.1 = ℓ ∧ instantiates ⟨[], α⟩ p.2) ∨
+      (∃ s : Scheme, lookupVar Γ p.1 = some s ∧ instantiates s p.2) ∨
+        p.1 ∈ boundLabels t := by
+  cases h with
+  | clam _ _ hb =>
       intro p hp
-      simp [holes] at hp
-  | hole hlook hinst =>
-      intro p hp
-      simp only [holes, List.mem_singleton] at hp
-      obtain ⟨rfl, rfl⟩ := hp
-      exact ⟨_, hlook, hinst⟩
-  | quote _ ih =>
-      intro p hp
-      exact ih p hp
-  | splice _ ih =>
-      intro p hp
-      exact ih p hp
+      rcases holes_ambient_licensed t hb p hp with ⟨s, hlook, hinst⟩ | hbound
+      · by_cases hℓ : p.1 = ℓ
+        · -- the extension's own entry: the binder, at the scheme it declares
+          left
+          refine ⟨hℓ, ?_⟩
+          rw [lookupVar, List.find?] at hlook
+          simp only [hℓ] at hlook
+          obtain rfl : s = ⟨[], α⟩ := (Option.some.inj hlook).symm
+          exact hinst
+        · have hne : ¬ (ℓ = p.1) := fun h => hℓ h.symm
+          right; left
+          exact ⟨s, by
+            simpa [lookupVar, List.find?, hne] using hlook, hinst⟩
+      · exact Or.inr (Or.inr hbound)
+
 
 --------------------------------------------------------------------------------
 -- 8. The contrast with w35, on one and the same term
@@ -535,8 +677,8 @@ theorem demoPayloadOk_at_ambient :
 theorem demoQuoteOk :
     SType demoΓy [] .clean [] [] Rigid.empty (CExpr.quote (CExpr.base (Expr.var "y")))
       (Code demoInt) :=
-  SType.quote .clean [] [] Rigid.empty (CExpr.base (Expr.var "y")) demoInt
-    (SType.embed .clean [] [] Rigid.empty _ demoInt demoPayloadOk_at_ambient)
+  SType.quote demoΓy [] .clean [] [] Rigid.empty (CExpr.base (Expr.var "y")) demoInt
+    (SType.embed demoΓy [] .clean [] [] Rigid.empty _ demoInt demoPayloadOk_at_ambient)
 
 /-- The residual of the legitimate escape: a code literal holding the payload's tree. -/
 theorem demoQuoteOk_residual :
@@ -578,7 +720,7 @@ that is the leak, visible in the DATA: the base node's premise is `HasType` at `
 the store the branch captured. The code value is emitted into `[]`, not into `demoΔᵢ`. -/
 theorem naive_tree_typed_at_the_branch_store :
     THasCode demoΓ [] demoΔᵢ demoΔᵢ Rigid.empty (Code demoInt) demoTrees :=
-  THasCode.quote (THasCode.base demoPayload_at_branch_store)
+  THasCode.quote _ _ (THasCode.base _ _ demoPayload_at_branch_store)
 
 /-- **THE DATA-CASE NEGATIVE — THE EMITTED LITERAL DOES NOT TYPECHECK WHERE IT IS
 EMITTED.** At the ambient store `[]` the tree has no typing: its base node would have to
@@ -631,7 +773,7 @@ store at all. -/
 example (Γ : Ctx) (CEnv : CtorEnv) (Δ₀ Δ : Store) (R : Rigid) (x : TName) (s : Scheme)
     (τ : Ty) (hlook : lookupVar Γ x = some s) (hinst : instantiates s τ) :
     THasCode Γ CEnv Δ₀ Δ R τ (.CHole x τ) :=
-  THasCode.hole hlook hinst
+  THasCode.hole _ _ hlook hinst
 
 /-- A closed tree needs no environment licence: its holes list is empty. -/
 example : holes (CodeExpr.CBase demoInt (Expr.var "y")) = [] := rfl

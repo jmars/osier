@@ -124,13 +124,21 @@ when it has one.
     payload: this one clause is the splice-composition identity.
   * `splice (base _) ↦ none`, `splice (splice _) ↦ none` — running a code value
     that base code computed (or a code-of-code value) would need an interpreter
-    or a reifier the target does not have. -/
+    or a reifier the target does not have.
+  * `bind _ _ _ ↦ none` (and `splice (bind _ _ _) ↦ none`) — a LABEL BINDER is a
+    CODE value (a residual lambda, not a base term), so it has no image in a
+    translation out of `CExpr` into the base `Expr` — exactly why `quote` has
+    none. The TOTAL residual (`CodeExpr.ResidualT`) has a clause for it (§9.8);
+    no theorem in THIS file weakens, because `residual?`'s domain is the fragment
+    the base target can express and the binder is not in it. -/
 def residual? : CExpr → Option Expr
   | .base e => some e
   | .quote _ => none
   | .splice (.quote e_b) => residual? e_b
   | .splice (.base _) => none
   | .splice (.splice _) => none
+  | .splice (.bind _ _ _) => none
+  | .bind _ _ _ => none
 
 --------------------------------------------------------------------------------
 -- 3. The translation as a relation: the induction principle the proof needs
@@ -166,6 +174,8 @@ theorem residual?_Residual : ∀ (e : CExpr) (e' : Expr), residual? e = some e' 
   | .splice (.quote e_b), e', h => Residual.run (residual?_Residual e_b e' h)
   | .splice (.base _), _, h => by simp [residual?] at h
   | .splice (.splice _), _, h => by simp [residual?] at h
+  | .splice (.bind _ _ _), _, h => by simp [residual?] at h
+  | .bind _ _ _, _, h => by simp [residual?] at h
 
 --------------------------------------------------------------------------------
 -- 4. Inversion and THE MAIN THEOREM
@@ -285,7 +295,7 @@ premise is checked at the CURRENT store — the branch store. -/
 theorem naive_types_the_splice_escape :
     SType demoΓ [] .naive [] demoΔᵢ Rigid.empty
       (CExpr.splice (CExpr.quote demoPayload)) demoInt :=
-  SType.splice .naive [] demoΔᵢ Rigid.empty (CExpr.quote demoPayload) demoInt
+  SType.splice demoΓ [] .naive [] demoΔᵢ Rigid.empty (CExpr.quote demoPayload) demoInt
     naive_types_the_escape
 
 /-- The spliced program's residual: the payload itself, `r.ℓ`. -/

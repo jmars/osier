@@ -73,6 +73,19 @@ THE DESIGN, AND WHY EACH PIECE IS WHERE IT IS.
     carrying both stores as indices; the branch is a store boundary and so is
     a code template.
 
+  * THE LABEL BINDER, `CExpr.bind ℓ α e_b`, and its rule `SType.bind`. A residual
+    lambda's name is a LABEL the term carries (`Label := TName`), and its licence is
+    the ENVIRONMENT: the body is checked at `(ℓ, ⟨[], α⟩) :: Γ`, so a reference to `ℓ`
+    is an ordinary `HasType.var` lookup and nothing else has to be believed. Γ is an
+    INDEX of the judgment (not a parameter) precisely because this rule's premise is at
+    an EXTENDED context — with Γ a parameter Lean refuses the rule with "Mismatched
+    inductive type parameter". What the rule does NOT do is change the STORE: the
+    bracket's payload is still checked at `payloadStore m Δ₀ Δ`, so a binder cannot
+    launder a branch's refinement into the residual
+    (`clean_rejects_escape_through_a_binder`). The implementation's `Code ctx τ` context
+    index is the mechanization of this licence (the calculus models it as Γ; see
+    docs/research/row-gadt-calculus.md §9.8).
+
   * THE DECLARATIVE CHECK, in the two-tier rule's shape. A structural boundary
     proves the property but cannot be IMPLEMENTED (it inspects a derivation).
     `CodeResult` is the implementable gate: a verdict-indexed relation over the
@@ -94,6 +107,8 @@ WHAT IS PROVED (every theorem closed with the pin in `lean-toolchain`; no unfini
       typeable in the ambient store (`payload_untypeable_ambient`), where the
       code value is spliced.
       `clean_rejects_escape` — the disciplined mode does not derive it.
+      `clean_rejects_escape_through_a_binder` — wrapping the payload in a label binder
+      does not launder it either: the binder changes the LICENCE, not the store.
   §5  `codeTierR_forces_escape`, `demo_codeTierR_no_ok` — on that exact shape
       the declarative check is FORCED to `escape` and can never be `ok`;
       `demo_codeTierT_ok` — the structurally analogous TYPE-equation shape is
@@ -199,6 +214,12 @@ inductive CExpr where
   | quote : CExpr -> CExpr
   /-- `.~ e .` — run a code value. -/
   | splice : CExpr -> CExpr
+  /-- A LABEL BINDER: `. < \( ℓ ) -> e >.` — a residual lambda naming the label `ℓ` at
+  the type `α`, around the body `e_b`. The body is checked at the EXTENDED environment
+  `(ℓ, ⟨[], α⟩) :: Γ`, which is what licenses its references to `ℓ`; the node's type is
+  `Code (α -> β)` because the residual really is a function. The label is the term's own
+  name for the binder (a `Label` is a `TName`), so no name is invented here. -/
+  | bind : Label -> Ty -> CExpr -> CExpr
   deriving Inhabited
 
 --------------------------------------------------------------------------------
@@ -235,17 +256,19 @@ equations and `Δ₀` does not).
   * `splice` — running a code value yields its payload's type, at the current
     store (a splice is an ordinary elimination; it is `quote` that must be
     policed). -/
-inductive SType (Γ : Ctx) (CEnv : CtorEnv) :
-    Mode -> Store -> Store -> Rigid -> CExpr -> Ty -> Prop where
-  | embed (m : Mode) (Δ₀ Δ : Store) (R : Rigid) (e : Expr) (t : Ty) :
+inductive SType : Ctx -> CtorEnv -> Mode -> Store -> Store -> Rigid -> CExpr -> Ty -> Prop where
+  | embed (Γ : Ctx) (CEnv : CtorEnv) (m : Mode) (Δ₀ Δ : Store) (R : Rigid) (e : Expr) (t : Ty) :
       HasType Γ CEnv Δ R e t ->
       SType Γ CEnv m Δ₀ Δ R (CExpr.base e) t
-  | quote (m : Mode) (Δ₀ Δ : Store) (R : Rigid) (e_b : CExpr) (τ : Ty) :
+  | quote (Γ : Ctx) (CEnv : CtorEnv) (m : Mode) (Δ₀ Δ : Store) (R : Rigid) (e_b : CExpr) (τ : Ty) :
       SType Γ CEnv m Δ₀ (payloadStore m Δ₀ Δ) R e_b τ ->
       SType Γ CEnv m Δ₀ Δ R (CExpr.quote e_b) (Code τ)
-  | splice (m : Mode) (Δ₀ Δ : Store) (R : Rigid) (e_c : CExpr) (τ : Ty) :
+  | splice (Γ : Ctx) (CEnv : CtorEnv) (m : Mode) (Δ₀ Δ : Store) (R : Rigid) (e_c : CExpr) (τ : Ty) :
       SType Γ CEnv m Δ₀ Δ R e_c (Code τ) ->
       SType Γ CEnv m Δ₀ Δ R (CExpr.splice e_c) τ
+  | bind (Γ : Ctx) (CEnv : CtorEnv) (m : Mode) (Δ₀ Δ : Store) (R : Rigid) (ℓ : Label) (α : Ty) (e_b : CExpr) (β : Ty) :
+      SType ((ℓ, ⟨[], α⟩) :: Γ) CEnv m Δ₀ (payloadStore m Δ₀ Δ) R e_b β ->
+      SType Γ CEnv m Δ₀ Δ R (CExpr.bind ℓ α e_b) (Code (Ty.fn α β))
 
 /-- A code-aware derivation of a BASE term is exactly a base derivation, at the
 current store: the embedding is conservative, so every base theorem of
@@ -313,8 +336,8 @@ equation doing the work inside the template. This is the shape MetaOCaml's
 prohibition exists to stop, derived in the judgment that does not stop it. -/
 theorem naive_types_the_escape :
     SType demoΓ [] .naive [] demoΔᵢ Rigid.empty (CExpr.quote demoPayload) (Code demoInt) := by
-  refine SType.quote .naive [] demoΔᵢ Rigid.empty demoPayload demoInt ?_
-  exact SType.embed .naive [] demoΔᵢ Rigid.empty _ demoInt demoPayload_at_branch_store
+  refine SType.quote demoΓ [] .naive [] demoΔᵢ Rigid.empty demoPayload demoInt ?_
+  exact SType.embed demoΓ [] .naive [] demoΔᵢ Rigid.empty _ demoInt demoPayload_at_branch_store
 
 /-- **`payload_untypeable_ambient` — the payload cannot be re-typechecked in the
 ambient store.** `r.ℓ : Int` under the EMPTY store. Closed by the store alone:
@@ -365,6 +388,27 @@ theorem clean_rejects_escape :
   | quote =>
       rename_i hbody
       exact payload_untypeable_ambient (base_inversion (clean_quote_payload_ambient hbody))
+
+/-- **`clean_rejects_escape_through_a_binder` — a label binder does not launder the
+escape.** Wrapping the counterexample's payload in `bind demoℓ α` does not make it
+derivable in `.clean` mode. The rule extends Γ with the binder's own label — that is the
+whole of what a binder licenses — while the body is still checked at the AMBIENT store,
+where `selDisch`'s equation is absent. So the refusal is the same one
+`clean_rejects_escape` makes, one environment extension later: the binder is not a store
+boundary and cannot be used as one. -/
+theorem clean_rejects_escape_through_a_binder {α : Ty} :
+    ¬ SType demoΓ [] .clean [] demoΔᵢ Rigid.empty
+        (CExpr.bind demoℓ α demoPayload) (Code (Ty.fn α demoInt)) := by
+  intro h
+  cases h with
+  | bind =>
+      rename_i hbody
+      have hb : HasType ((demoℓ, ⟨[], α⟩) :: demoΓ) [] [] Rigid.empty
+          (Expr.sel (Expr.var "r") demoℓ) demoInt := by
+        have h' := base_inversion hbody
+        simpa [payloadStore] using h'
+      cases hb with
+      | selDisch _ _ _ _ _ _ _ _ _ _ he htail heq => simp [rowEqFor] at heq
 
 --------------------------------------------------------------------------------
 -- 5. THE DECLARATIVE CHECK, in the two-tier rule's shape
@@ -542,14 +586,38 @@ the layer is conservative. -/
 example (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (e : Expr) (t : Ty)
     (h : HasType Γ CEnv Δ R e t) :
     SType Γ CEnv .clean Δ Δ R (CExpr.base e) t :=
-  SType.embed .clean Δ Δ R e t h
+  SType.embed Γ CEnv .clean Δ Δ R e t h
 
 /-- A quote of a quote: the judgment permits nesting syntactically (`.clean`
 mode, empty store — nothing to leak). -/
 example (Γ : Ctx) (CEnv : CtorEnv) (e : CExpr) (τ : Ty)
     (h : SType Γ CEnv .clean [] [] Rigid.empty e τ) :
     SType Γ CEnv .clean [] [] Rigid.empty (CExpr.quote (CExpr.quote e)) (Code (Code τ)) :=
-  SType.quote .clean [] [] Rigid.empty (CExpr.quote e) (Code τ)
-    (SType.quote .clean [] [] Rigid.empty e τ h)
+  SType.quote Γ CEnv .clean [] [] Rigid.empty (CExpr.quote e) (Code τ)
+    (SType.quote Γ CEnv .clean [] [] Rigid.empty e τ h)
+
+/-- **THE CALCULUS ALLOWS SHADOWING, AND RESOLVES IT INNERMOST-FIRST.** Two binders on
+the same label nest, and the inner reference resolves to the INNER binder: `lookupVar` is
+`List.find?`, which takes the first matching entry of the extended `Γ`, and the inner
+binder is the head. So a binder on `x : Int` around a binder on `x : Bool` around `x` is
+well-typed, with the reference at the INNER binder's type `Bool`.
+
+The implementation's context SPLIT (`Code ctx τ` with a record index, plan U2's `N4`)
+REFUSES a duplicate binder, because a row cannot carry the same label twice — a
+CONSERVATIVE restriction, recorded here as a difference between the calculus and the
+implementation rather than hidden. -/
+example :
+    SType [] [] .clean [] [] Rigid.empty
+      (CExpr.bind "x" demoInt
+        (CExpr.bind "x" (Ty.tcon "Bool" []) (CExpr.base (Expr.var "x"))))
+      (Code (Ty.fn demoInt (Code (Ty.fn (Ty.tcon "Bool" []) (Ty.tcon "Bool" []))))) := by
+  refine SType.bind [] [] .clean [] [] Rigid.empty "x" demoInt
+    (CExpr.bind "x" (Ty.tcon "Bool" []) (CExpr.base (Expr.var "x")))
+    (Code (Ty.fn (Ty.tcon "Bool" []) (Ty.tcon "Bool" []))) ?_
+  refine SType.bind [("x", ⟨[], demoInt⟩)] [] .clean [] [] Rigid.empty "x"
+    (Ty.tcon "Bool" []) (CExpr.base (Expr.var "x")) (Ty.tcon "Bool" []) ?_
+  refine SType.embed _ [] .clean [] [] Rigid.empty _ _ ?_
+  exact HasType.var _ [] [] Rigid.empty "x" ⟨[], Ty.tcon "Bool" []⟩ (Ty.tcon "Bool" [])
+    (by simp [lookupVar]) ⟨fun v => v, by simp [substVarTy]⟩
 
 end Staging
