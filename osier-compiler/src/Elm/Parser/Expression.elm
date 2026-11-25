@@ -8,7 +8,10 @@ operators `let*` / `let+ … and+`, desugared HERE into the `andThen` / `map2`
 application the source means — see "Binding operators" below, and
 THIRD-PARTY.md. Hunk 5 (Osier's own) adds the staging surface `.< e >.` (quote)
 and `.~e.` (splice), desugared HERE into the `Staging.quote` application — see
-"Staging: quote and splice" below, and THIRD-PARTY.md.
+"Staging: quote and splice" below, and THIRD-PARTY.md. Hunk 6 (Osier's own, H2)
+adds the TYPED quote `.[ e ].` — the body is a parsed expression with `.~e.`
+holes and the node carries the raw route's `Staging.quote` application — see
+"the TYPED quote" below.
 -}
 
 module Elm.Parser.Expression exposing (expression)
@@ -65,15 +68,17 @@ subExpression =
                     if String.slice offset (offset + 2) source == ".<" then
                         quoteExpression
 
+                    else if String.slice offset (offset + 2) source == ".[" then
+                        typedQuoteExpression
+
                     else if String.slice offset (offset + 2) source == ".~" then
-                        -- A splice is a HOLE IN A TEMPLATE.  Outside a quote
-                        -- there is no text to insert into, so this is a NAMED
-                        -- refusal rather than a bare `.` error — and it is
-                        -- COMMITTED (the `.~` matched, `symbolFollowedBy`
-                        -- commits what follows) so the message is the one the
-                        -- user sees, not a far-away dead end.
-                        ParserFast.symbolFollowedBy ".~"
-                            (ParserFast.problem "a splice `.~e.` is only valid inside a quote `.< ... >.`")
+                        -- A splice is a HOLE IN A TEMPLATE: it is an expression
+                        -- node (`SpliceHole`), and the CHECKER refuses one that
+                        -- is not inside a typed quote's body (`.[ … ].`) with a
+                        -- NAMED message.  Parsing it here (rather than refusing
+                        -- at `.~`, which is where H1a refused it) is what makes
+                        -- a hole an EXPRESSION the typed quote's body can hold.
+                        spliceHoleExpression
 
                     else
                         recordAccessFunctionExpression
@@ -1307,14 +1312,23 @@ splicePiece : ParserFast.Parser QuotePiece
 splicePiece =
     ParserFast.mapWithRange
         (\range expressionResult -> SplicePiece range expressionResult.syntax)
-        (ParserFast.symbolFollowedBy ".~"
-            (ParserFast.map3 (\_ expressionResult _ -> expressionResult)
+        spliceInner
+
+
+{-| The `.~e.` body, shared by a RAW quote's splice piece and a TYPED quote's
+hole (`SpliceHole`), so the two spellings of a hole cannot drift. The closing
+`.` is left to this parser by `recordAccessStep`'s uncommitted refusal (see its
+doc), exactly as in v1.
+-}
+spliceInner : ParserFast.Parser (WithComments (Node Expression))
+spliceInner =
+    ParserFast.symbolFollowedBy ".~"
+        (ParserFast.map3 (\_ expressionResult _ -> expressionResult)
+            Layout.maybeLayout
+            expression
+            (ParserFast.map2 (\_ _ -> ())
                 Layout.maybeLayout
-                expression
-                (ParserFast.map2 (\_ _ -> ())
-                    Layout.maybeLayout
-                    (ParserFast.symbol "." ())
-                )
+                (ParserFast.symbol "." ())
             )
         )
 
@@ -1350,6 +1364,264 @@ pieceExpression piece =
                     , expressionNode
                     ]
                 )
+
+
+
+-- H2: the TYPED quote `.[ e ].` — the calculus's `⟦e⟧`
+
+
+{-| The v2 staging surface (TODOS H2), and the ONE place it differs from H1a's
+raw quote: the BODY IS A PARSED EXPRESSION, not a raw source slice.
+
+    .[ a .~x. b ].   ==>   TypedQuote { body = a <hole x> b, desugared = Staging.quote [ … ] }
+
+Why a new form at all: the checker can only apply the staging DISCIPLINE (§9.3's
+ambient store, §9.6's code-literal rule, `CodeResult`'s tiers) to a body it can
+TYPE, and a raw slice is not an expression. So `.[` parses `expression` — which
+is why `.~e.` in expression position is a `SpliceHole` NODE (see
+`subExpression`), and why the typed form needs no text scanner of its own.
+
+THE EMIT IS THE RAW ROUTE'S, BY CONSTRUCTION. `desugared` is built HERE, at
+parse time, by H1a's own `desugarQuote` from the SAME `QuotePiece` list the raw
+route builds: the splice pieces are the body's holes (in source order) and the
+text pieces are the SOURCE SLICES between them, so `Staging.quote [ … ]` is the
+node a raw quote of the same bytes would have produced. The lowering
+(`Mid/FromAst.elm`) therefore lowers `desugared` and nothing else, and the
+interpreter and the `--stage` hook see nothing new.
+
+WHY THE PIECES ARE SLICED FROM THE SOURCE (not re-printed from the AST): there
+is no Osier printer in this tree (H3), and the emitted text must be
+RE-PARSEABLE source, so the bytes between the holes are carried through
+verbatim — including comments, layout and the parentheses the author wrote.
+Consequence worth knowing: the leading/trailing layout INSIDE the delimiters is
+not part of the body node's range, so `.[  1 ].` emits `1`, where a raw quote of
+the same text would emit `  1 `.
+
+v1 LIMITS, inherited from the splice syntax and stated rather than hidden: a
+hole's closing `.` must not be followed by a lower-case letter (`.~x. y` reads
+as the record access `x.y`, exactly as in a raw quote); a `.~` INSIDE a string
+literal in the body is a hole to the expression parser only if it parses as
+one — the body is one expression, so this is a parse error rather than a
+silently different emit; typed quotes do not nest into each other's pieces.
+-}
+typedQuoteExpression : Parser (WithComments (Node Expression))
+typedQuoteExpression =
+    ParserFast.offsetSourceAndThen
+        (\_ source ->
+            ParserFast.map3WithRange
+                (\range _ bodyResult _ ->
+                    { comments = bodyResult.comments
+                    , syntax =
+                        Node range
+                            (TypedQuote
+                                { body = bodyResult.syntax
+                                , desugared = Node range (desugarQuote range (typedQuotePieces source bodyResult.syntax))
+                                }
+                            )
+                    }
+                )
+                (ParserFast.symbol ".[" ())
+                (ParserFast.map2 (\_ bodyResult -> bodyResult)
+                    Layout.maybeLayout
+                    expression
+                )
+                typedQuoteEnd
+        )
+
+
+{-| `].`, named for the same reason `quoteEnd` is: an unterminated template is
+otherwise reported at a far-away dead end.
+-}
+typedQuoteEnd : ParserFast.Parser ()
+typedQuoteEnd =
+    ParserFast.offsetSourceAndThen
+        (\offset source ->
+            if String.slice offset (offset + 2) source == "]." then
+                ParserFast.symbol "]." ()
+
+            else
+                ParserFast.problem "unterminated typed quote: the template must be closed with `].`"
+        )
+
+
+{-| A `.~e.` in EXPRESSION position: the hole of a typed quote's body. Its range
+spans the whole `.~e.`, so the piece slicing below (and the `Staging.splice`
+node the desugar builds) covers exactly the bytes the delimiters occupy.
+-}
+spliceHoleExpression : Parser (WithComments (Node Expression))
+spliceHoleExpression =
+    ParserFast.mapWithRange
+        (\range expressionResult ->
+            { comments = expressionResult.comments
+            , syntax = Node range (SpliceHole expressionResult.syntax)
+            }
+        )
+        spliceInner
+
+
+{-| The typed quote's `QuotePiece` list, in source order: the body's holes and
+the source text between them.
+-}
+typedQuotePieces : String -> Node Expression -> List QuotePiece
+typedQuotePieces source body =
+    quotePiecesBetween source (Node.range body).start (Node.range body).end (spliceHoles body)
+
+
+quotePiecesBetween : String -> Location -> Location -> List (Node Expression) -> List QuotePiece
+quotePiecesBetween source from to holes =
+    case holes of
+        [] ->
+            quoteTextPiece source from to
+
+        hole :: rest ->
+            let
+                holeRange =
+                    Node.range hole
+            in
+            quoteTextPiece source from holeRange.start
+                ++ (SplicePiece holeRange (spliceHoleOf hole) :: quotePiecesBetween source holeRange.end to rest)
+
+
+quoteTextPiece : String -> Location -> Location -> List QuotePiece
+quoteTextPiece source from to =
+    let
+        start =
+            offsetOfLocation source from
+
+        end =
+            offsetOfLocation source to
+    in
+    if end <= start then
+        []
+
+    else
+        [ TextPiece { start = from, end = to } (String.slice start end source) ]
+
+
+spliceHoleOf : Node Expression -> Node Expression
+spliceHoleOf node =
+    case Node.value node of
+        SpliceHole inner ->
+            inner
+
+        _ ->
+            node
+
+
+{-| The body's holes, in SOURCE ORDER. AST order IS source order for every
+Osier construct (application head-then-args, operators left-then-right, `let`
+declarations before the body, `case` scrutinee before branches), so no sort is
+needed. A NESTED typed quote's holes belong to the nested quote, not to this
+one, so that arm does not descend — and a hole's own body is not searched
+either (a hole is one piece, whatever it contains).
+-}
+spliceHoles : Node Expression -> List (Node Expression)
+spliceHoles ((Node _ expr) as node) =
+    case expr of
+        SpliceHole _ ->
+            [ node ]
+
+        TypedQuote _ ->
+            []
+
+        Application nodes ->
+            List.concatMap spliceHoles nodes
+
+        OperatorApplication _ _ left right ->
+            spliceHoles left ++ spliceHoles right
+
+        Negation inner ->
+            spliceHoles inner
+
+        ParenthesizedExpression inner ->
+            spliceHoles inner
+
+        IfBlock cond thenBranch elseBranch ->
+            spliceHoles cond ++ spliceHoles thenBranch ++ spliceHoles elseBranch
+
+        LambdaExpression lam ->
+            spliceHoles lam.expression
+
+        LetExpression block ->
+            List.concatMap spliceHolesLet block.declarations ++ spliceHoles block.expression
+
+        CaseExpression block ->
+            spliceHoles block.expression
+                ++ List.concatMap (\( _, branch ) -> spliceHoles branch) block.cases
+
+        RecordExpr setters ->
+            List.concatMap (\(Node _ ( _, value )) -> spliceHoles value) setters
+
+        RecordUpdateExpression _ setters ->
+            List.concatMap (\(Node _ ( _, value )) -> spliceHoles value) setters
+
+        RecordAccess inner _ ->
+            spliceHoles inner
+
+        ListExpr items ->
+            List.concatMap spliceHoles items
+
+        TupledExpression items ->
+            List.concatMap spliceHoles items
+
+        InsertionValue inner ->
+            spliceHoles inner
+
+        UnitExpr ->
+            []
+
+        FunctionOrValue _ _ ->
+            []
+
+        PrefixOperator _ ->
+            []
+
+        Operator _ ->
+            []
+
+        Integer _ ->
+            []
+
+        Hex _ ->
+            []
+
+        Floatable _ ->
+            []
+
+        Literal _ ->
+            []
+
+        CharLiteral _ ->
+            []
+
+        RecordAccessFunction _ ->
+            []
+
+        GLSLExpression _ ->
+            []
+
+
+spliceHolesLet : Node LetDeclaration -> List (Node Expression)
+spliceHolesLet (Node _ declaration) =
+    case declaration of
+        LetFunction fn ->
+            spliceHoles (fn.declaration |> Node.value |> .expression)
+
+        LetDestructuring _ value ->
+            spliceHoles value
+
+
+{-| A source position as a utf16 offset — the inverse of ParserFast's row/column
+advance (`ParserFast.elm:375-381`): rows are 1-based and counted on `'\n'`,
+columns are 1-based utf16 units WITHIN the row (so a `String.length` sum over the
+preceding lines plus `column - 1` is exact).
+-}
+offsetOfLocation : String -> Location -> Int
+offsetOfLocation source location =
+    List.foldl (\line total -> total + String.length line + 1)
+        0
+        (List.take (location.row - 1) (String.split "\n" source))
+        + (location.column - 1)
 
 
 numberExpression : Parser (WithComments (Node Expression))

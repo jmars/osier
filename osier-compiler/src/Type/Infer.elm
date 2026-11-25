@@ -35,7 +35,7 @@ import Set exposing (Set)
 import Dict exposing (Dict)
 import Type.Exhaustive as Exhaustive
 import Elm.Syntax.Declaration as Declaration exposing (Declaration(..))
-import Elm.Syntax.Expression as Expression exposing ( Expression(..), Function, Case, RecordSetter, LetDeclaration(..) )
+import Elm.Syntax.Expression as Expression exposing ( Expression(..), Function, Case, RecordSetter, LetDeclaration(..), TypedQuoteNode )
 import Elm.Syntax.File as File
 import Elm.Syntax.Module as SyntaxModule
 import Elm.Syntax.Node as Node exposing (Node(..))
@@ -162,7 +162,7 @@ inferUnit env file =
     -- each non-recursive SCC before its dependents are checked — the authentic
     -- HM/Elm treatment (a helper used at many types, like `show`, must be
     -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-    checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [] }
+    checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing }
         |> Result.map
             (\( rewritten, finalTop, finalState ) ->
                 { file = rebuildFile rewritten file
@@ -184,6 +184,17 @@ the pending `++` sites accumulated while typing the current clause body.
 `existentials` are the constructor-introduced EXISTENTIAL variable ids
 instantiated rigid by the most recent pattern(s) — the branch-scope visitor
 (see `inferCaseClause`) reads them per branch.
+
+`ambientEqs` is the AMBIENT STORE (H2, calculus §9.3): the equation list as it
+was BEFORE the nearest enclosing GADT branch — `[]` at a module's top level,
+where no branch is open. `inferCaseClause` sets it to its pre-branch snapshot for
+the branch body's duration, so a typed quote's body can be checked at the store
+the branch did not refine (the `CodeResult` tier_R rule).
+
+`quoteStore` is the branch store SAVED while a typed quote's body is being
+checked: the body runs with `uni.eqs` swapped to `ambientEqs`, and a SPLICE
+inside it is ordinary site code, so it is typed at the store the quote site sees
+— this field is that store, `Nothing` outside a typed quote's body.
 -}
 type alias InferState =
     { uni : Uni.State
@@ -195,6 +206,8 @@ type alias InferState =
     , nonExhaustive : Maybe ( Range, String )
     , nodeTypes : List ( Range, Type )
     , refinedVars : List Int
+    , ambientEqs : List Uni.Equation
+    , quoteStore : Maybe (List Uni.Equation)
     }
 
 
@@ -217,7 +230,7 @@ type alias M a =
 
 emptyInferState : InferState
 emptyInferState =
-    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [] }
+    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing }
 
 
 {-| Record one node's/binder's type (monomorphisation S2/M0b — see
@@ -945,6 +958,91 @@ inferExprGo ctx (Node range expr) =
         GLSLExpression _ ->
             fail (Error.atRange range "GLSL is not supported" "")
 
+        TypedQuote quote ->
+            inferTypedQuote ctx range quote
+
+        SpliceHole inner ->
+            inferSpliceHole ctx range inner
+
+
+{-| THE TYPED QUOTE RULE (TODOS H2; calculus §9.3, §9.6, `CodeResult`'s tiers).
+
+  * the BODY is inferred at the AMBIENT STORE — `ambientEqs`, the store as it was
+    before the nearest enclosing GADT branch, NOT the branch store live at the
+    quote site;
+  * the quote's type is `Code τ`, τ being the body's type there;
+  * THE GATE: if the body fails at the ambient store, retry it at the store the
+    site actually sees. A body that typechecks ONLY under the branch store is the
+    §9.2 counterexample — a template consuming a branch-local refinement — and is
+    refused BY NAME (`tier_R`, the terminal escape: a refinement is a store fact
+    with no substitution image). A body that fails under BOTH stores is simply
+    ill-typed, and the AMBIENT error is the one reported (that is the rule the
+    program must satisfy). `tier_T` needs no arm: an equation that also holds at
+    the ambient store just unifies there.
+-}
+inferTypedQuote : Ctx -> Range -> TypedQuoteNode -> M Type
+inferTypedQuote ctx range quote state =
+    let
+        branchStore =
+            state.uni.eqs
+
+        bodyAtAmbient =
+            withQuoteStoreM (Just branchStore)
+                (withStoreM state.ambientEqs (inferExpr ctx quote.body))
+    in
+    case bodyAtAmbient state of
+        Ok ( bodyType, state2 ) ->
+            Ok ( TCon "Code" [ bodyType ], state2 )
+
+        Err ambientError ->
+            -- Classify: does the body typecheck under the store the site sees?
+            case inferExpr ctx quote.body { state | quoteStore = Just branchStore } of
+                Ok _ ->
+                    Err (tierREscapeError range)
+
+                Err _ ->
+                    Err ambientError
+
+
+{-| THE SPLICE RULE (H2). `.~e.` inside a typed quote's body: `e` is ordinary
+SITE code — typed at the store the quote site sees (`quoteStore`), not at the
+ambient store the template's body is checked under — and must have type
+`Code τ'`; the hole then stands for a `τ'`. The hole's type is the SPLICE's, not
+a function's: there is no `Code τ -> τ` in the language.
+-}
+inferSpliceHole : Ctx -> Range -> Node Expression -> M Type
+inferSpliceHole ctx range inner =
+    let* saved = quoteStoreM in
+    case saved of
+        Nothing ->
+            fail
+                (Error.atRange range
+                    "a splice `.~e.` is only valid inside a quote: `.~e.` is a hole in a template, and only the typed quote `.[ … ].` parses its body as an expression (a raw quote `.< … >.` is scanned as text, so its splices never reach the checker)"
+                    ""
+                )
+
+        Just siteStore ->
+            -- `e` is SITE code: typed at the store the quote site sees, with
+            -- `quoteStore` cleared so a hole inside a splice is refused.
+            let* codeType = withQuoteStoreM Nothing (withStoreM siteStore (inferExpr ctx inner)) in
+            -- Back at the body's own store (`withStoreM` restored it): the hole
+            -- is a fresh τ' determined by the splice's `Code τ'` index.
+            let* holeType = fresh KType FNone in
+            unifyM range codeType (TCon "Code" [ TVar holeType ])
+                |> map (\_ -> TVar holeType)
+
+
+{-| The §9.2 counterexample, refused in-language: a typed quote whose body needs
+a fact that holds only inside a case branch. The message names the tier so the
+refusal is checkable, and names the two ways out (splice from the SITE, or move
+the quote out of the branch).
+-}
+tierREscapeError : Range -> TypeError
+tierREscapeError range =
+    Error.atRange range
+        "this template needs a branch-local refinement: the typed quote's body typechecks only under the case branch's store, and a template is checked at the AMBIENT store (the store as it was before the nearest enclosing branch) — CodeResult tier_R, the terminal escape. Splice the branch-local value into the template from the SITE instead (a splice is site code), or move the quote out of the branch"
+        ""
+
 
 inferExprs : Ctx -> List (Node Expression) -> M (List Type)
 inferExprs ctx nodes =
@@ -1449,7 +1547,7 @@ inferCaseClause ctx scrutinee0 scrutineeType resultType ( patNode, bodyNode ) =
                     |> andThen
                         (\_ ->
                             let* postPatternUni = captureUniM in
-                            inferExpr { ctx | locals = binds ++ ctx.locals } bodyNode
+                            withAmbientM snapshot (inferExpr { ctx | locals = binds ++ ctx.locals } bodyNode)
                                 |> andThen
                                     (\bt ->
                                         unifyResultM postPatternUni (Node.range bodyNode) bt resultType
@@ -2097,6 +2195,69 @@ snapshotEqsM state =
     Ok ( Uni.snapshotEqs state.uni, state )
 
 
+{-| Run an action with the AMBIENT STORE set to `eqs` — the branch body's
+duration in `inferCaseClause`, so a typed quote inside it can check its body at
+the pre-branch store (§9.3). Restored on success; a failure discards the state
+whole, exactly as the other scope visitors do.
+-}
+withAmbientM : List Uni.Equation -> M a -> M a
+withAmbientM eqs m state =
+    case m { state | ambientEqs = eqs } of
+        Err err ->
+            Err err
+
+        Ok ( a, state2 ) ->
+            Ok ( a, { state2 | ambientEqs = state.ambientEqs } )
+
+
+{-| Run an action with the branch store replaced by `eqs`, restoring the
+caller's store afterwards. This is the mechanism behind the typed quote's
+ambient-store rule: the body is inferred with `uni.eqs` swapped to the ambient
+store, and the swap is undone before the quote's own type is returned.
+-}
+withStoreM : List Uni.Equation -> M a -> M a
+withStoreM eqs m state =
+    let
+        before =
+            state.uni
+
+        swapped =
+            { before | eqs = eqs }
+    in
+    case m { state | uni = swapped } of
+        Err err ->
+            Err err
+
+        Ok ( a, state2 ) ->
+            let
+                after =
+                    state2.uni
+
+                restored =
+                    { after | eqs = state.uni.eqs }
+            in
+            Ok ( a, { state2 | uni = restored } )
+
+
+{-| Run an action with `quoteStore` replaced (and restored afterwards): the
+splice rule clears it so a hole inside a splice's own expression is refused, and
+restores it so a later sibling splice still works.
+-}
+withQuoteStoreM : Maybe (List Uni.Equation) -> M a -> M a
+withQuoteStoreM saved m state =
+    case m { state | quoteStore = saved } of
+        Err err ->
+            Err err
+
+        Ok ( a, state2 ) ->
+            Ok ( a, { state2 | quoteStore = state.quoteStore } )
+
+
+quoteStoreM : M (Maybe (List Uni.Equation))
+quoteStoreM state =
+    Ok ( state.quoteStore, state )
+
+
 restoreEqsM : List Uni.Equation -> M ()
 restoreEqsM snapshot state =
     Ok ( (), { state | uni = Uni.dropEqsFrom snapshot state.uni } )
@@ -2699,6 +2860,12 @@ collectRefsExpr self names expr =
             List.concatMap (\(Node _ ( _, v )) -> collectRefs self names v) setters
 
         InsertionValue x ->
+            collectRefs self names x
+
+        TypedQuote quote ->
+            collectRefs self names quote.body
+
+        SpliceHole x ->
             collectRefs self names x
 
         _ ->
@@ -3368,6 +3535,19 @@ rewriteExprValue sites expr =
 
         GLSLExpression s ->
             GLSLExpression s
+
+        TypedQuote quote ->
+            -- BOTH halves are rewritten: the body (site code, incl. its holes'
+            -- splice expressions) and the desugared `Staging.quote` application
+            -- the lowering consumes, so a `++` inside a splice is rewritten on
+            -- the tree that is actually lowered.
+            TypedQuote
+                { body = rewriteExpr sites quote.body
+                , desugared = rewriteExpr sites quote.desugared
+                }
+
+        SpliceHole x ->
+            SpliceHole (rewriteExpr sites x)
 
 
 labelLiteralArgs : List (Node Expression) -> Maybe String

@@ -599,6 +599,14 @@ valueTaint static oldTaint oldResult moduleFns scope (Node _ expr) walk =
         GLSLExpression _ ->
             ( False, walk )
 
+        TypedQuote quote ->
+            -- The splice expressions are the quote's only evaluated site code,
+            -- and they appear in the lowered half too, so `desugared` answers.
+            valueTaint static oldTaint oldResult moduleFns scope quote.desugared walk
+
+        SpliceHole e ->
+            valueTaint static oldTaint oldResult moduleFns scope e walk
+
 
 stepTaint : Static -> Dict Int Bool -> Dict Int Bool -> Dict String Resolved -> Scope -> Node Expression -> ( Bool, Walk ) -> ( Bool, Walk )
 stepTaint static oldTaint oldResult moduleFns scope e ( acc, walk ) =
@@ -818,6 +826,12 @@ freeVars bound (Node _ expr) =
             List.foldl (\(Node _ ( _, e )) acc -> Set.union acc (freeVars bound e)) Set.empty setters
 
         InsertionValue e ->
+            freeVars bound e
+
+        TypedQuote quote ->
+            freeVars bound quote.desugared
+
+        SpliceHole e ->
             freeVars bound e
 
         _ ->

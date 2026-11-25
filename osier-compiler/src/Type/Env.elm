@@ -1725,6 +1725,19 @@ labelBuiltinIn typeTable =
         && not (Dict.member "Label" typeTable.bareTypes)
 
 
+{-| Does the builtin `Code : KType -> KType` apply in this module? The same
+shadowing rule as `labelBuiltinIn`, for the same reason (A7c): a module's own
+`type Code a = …`, or one it imports explicitly, is the user's name and the
+builtin must not reinterpret it. ARITY is the discriminator here too — a BARE
+`Code` (arity 0) is somebody else's nullary type, which is exactly how H1a's
+`type alias Code = String` keeps working as the RAW quote's text type.
+-}
+codeBuiltinIn : TypeTable -> Bool
+codeBuiltinIn typeTable =
+    not (List.member "Code" typeTable.ownTypes)
+        && not (Dict.member "Code" typeTable.bareTypes)
+
+
 addImportType : Node Import.Import -> TypeTable -> TypeTable
 addImportType (Node _ imp) table =
     let
@@ -1789,36 +1802,57 @@ convert ctx ann =
             ( TVar v, ctx2 )
 
         TA.Typed (Node _ ( modName, name )) args ->
-            case ( labelBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Label", args ) of
+            case ( codeBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Code" && List.length args == 1, args ) of
                 ( True, [ arg ] ) ->
-                    -- `Label : KLabel -> KType` — the builtin label type
-                    -- constructor (G&J §6.2), recognised by its ONE-argument
-                    -- application. Its argument is a LABEL, not a value type,
-                    -- so it converts at `KLabel` (a bare generic becomes the
-                    -- label variable; a `type <name>+ .` prefix or a ctor
-                    -- result annotation has already pre-bound it, see
-                    -- `collectLabelArgNames`).
+                    -- `Code : KType -> KType` — the TYPED code type
+                    -- constructor (TODOS H2). Its argument is an ordinary
+                    -- VALUE type, so it converts at KType like any other
+                    -- parameter; the builtin is a PHANTOM over the text route
+                    -- (the runtime representation is the String `Staging.quote`
+                    -- returns), and it exists so a template's type is checked.
                     --
-                    -- ARITY IS THE DISCRIMINATOR: a bare `Label` is somebody
-                    -- else's nullary type (the checker's own
-                    -- `type alias Label = LLit | LVar` is one — treating it as
-                    -- builtin broke `src/Type/Representation.elm`'s own
-                    -- `zonkLabel`, MEASURED), so only the applied form is the
-                    -- builtin. A USER type named `Label` shadows it for the
-                    -- whole module (`labelBuiltinIn`), so this arm cannot
-                    -- reinterpret a declaration the program wrote itself.
+                    -- ARITY IS THE DISCRIMINATOR (the A7b `Label` trick): a
+                    -- BARE `Code` is H1a's `type alias Code = String` — the raw
+                    -- quote's text type — and must keep resolving as the
+                    -- user-level alias. A USER type named `Code` shadows the
+                    -- builtin for the whole module (`codeBuiltinIn`).
                     let
                         ( t, ctx2 ) =
-                            convertLabelType ctx (Node.value arg)
+                            convert ctx (Node.value arg)
                     in
-                    ( TCon "Label" [ t ], ctx2 )
+                    ( TCon "Code" [ t ], ctx2 )
 
                 _ ->
-                    let
-                        ( argTs, ctx2 ) =
-                            convertList ctx args
-                    in
-                    ( TCon (qualifyTypeName ctx.typeTable ctx.self modName name) argTs, ctx2 )
+                    case ( labelBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Label", args ) of
+                        ( True, [ arg ] ) ->
+                            -- `Label : KLabel -> KType` — the builtin label type
+                            -- constructor (G&J §6.2), recognised by its ONE-argument
+                            -- application. Its argument is a LABEL, not a value type,
+                            -- so it converts at `KLabel` (a bare generic becomes the
+                            -- label variable; a `type <name>+ .` prefix or a ctor
+                            -- result annotation has already pre-bound it, see
+                            -- `collectLabelArgNames`).
+                            --
+                            -- ARITY IS THE DISCRIMINATOR: a bare `Label` is somebody
+                            -- else's nullary type (the checker's own
+                            -- `type alias Label = LLit | LVar` is one — treating it as
+                            -- builtin broke `src/Type/Representation.elm`'s own
+                            -- `zonkLabel`, MEASURED), so only the applied form is the
+                            -- builtin. A USER type named `Label` shadows it for the
+                            -- whole module (`labelBuiltinIn`), so this arm cannot
+                            -- reinterpret a declaration the program wrote itself.
+                            let
+                                ( t, ctx2 ) =
+                                    convertLabelType ctx (Node.value arg)
+                            in
+                            ( TCon "Label" [ t ], ctx2 )
+
+                        _ ->
+                            let
+                                ( argTs, ctx2 ) =
+                                    convertList ctx args
+                            in
+                            ( TCon (qualifyTypeName ctx.typeTable ctx.self modName name) argTs, ctx2 )
 
         TA.Unit ->
             ( Rep.tUnit, ctx )

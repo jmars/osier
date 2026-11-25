@@ -512,6 +512,25 @@ walkExpr state bound (Node r expr) =
             in
             ( st2, Node r (InsertionValue x2) )
 
+        TypedQuote quote ->
+            -- H2: the LOWERED tree is `desugared` (FromAst lowers that node and
+            -- nothing else), so that is the half a nested recursive group must
+            -- be lifted out of. Walking the body as well would lift the same
+            -- group twice (two identical lifted copies); the body is
+            -- checker-only and its nodes were typed before this pass.
+            let
+                ( st2, newDesugared ) =
+                    walkExpr state bound quote.desugared
+            in
+            ( st2, Node r (TypedQuote { quote | desugared = newDesugared }) )
+
+        SpliceHole x ->
+            let
+                ( st2, x2 ) =
+                    walkExpr state bound x
+            in
+            ( st2, Node r (SpliceHole x2) )
+
         _ ->
             ( state, Node r expr )
 
@@ -1396,6 +1415,13 @@ rewriteGeneric hook bound (Node r expr) =
         InsertionValue x ->
             Node r (InsertionValue (rewriteGeneric hook bound x))
 
+        TypedQuote quote ->
+            -- Same rule as `walkExpr`: the lowered half is `desugared`.
+            Node r (TypedQuote { quote | desugared = rewriteGeneric hook bound quote.desugared })
+
+        SpliceHole x ->
+            Node r (SpliceHole (rewriteGeneric hook bound x))
+
         _ ->
             Node r expr
 
@@ -1524,6 +1550,15 @@ exprFreeVars bound (Node _ expr) =
             List.concatMap (\(Node _ ( _, v )) -> exprFreeVars bound v) setters
 
         InsertionValue x ->
+            exprFreeVars bound x
+
+        TypedQuote quote ->
+            -- The splice expressions are the only free variables either half
+            -- carries (the text pieces are literals and `Staging.quote` is
+            -- qualified), so the desugared half answers for both.
+            exprFreeVars bound quote.desugared
+
+        SpliceHole x ->
             exprFreeVars bound x
 
         _ ->
