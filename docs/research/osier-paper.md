@@ -8,6 +8,17 @@ the reference implementation (`osier-compiler/src/Type/`), the fixture matrix
 which reprints every number this paper cites), and the survey
 (`docs/research/osier-related-work.md`, which is the bibliography's source).*
 
+**Number freeze (2026-11-25, the G10-staging unit).** The paper-frozen hash is **`d0912eb`**.
+Every count this draft prints was re-measured on it by `tools/osier-numbers.sh` — gate
+`PASS=309 FAIL=0`; corpus `BYTE-IDENTICAL (166 artifacts = 166 baseline entries)`; `TestMain`
+`All 1268 assertions passed.`; `lake build` exit 0, **212** Lean theorems over **3** axiom
+parameters, zero `sorry`; the runTask recount reproduced at 16 of 20 — and the verbatim output is
+on the project's `handoff-g10s-result` record node. The counts this draft printed before that run
+(154 checks, 149 artifacts, 90 theorems, 95 unit assertions) were the P8-era figures and are
+corrected where they are claimed, not only here; the Appendix A correction of even date records
+the change. Every `file:line` citation in the sections this unit touched was re-grepped at
+`d0912eb`; the stale ones elsewhere are listed on the same record node rather than fixed silently.
+
 ---
 
 ## Abstract
@@ -24,8 +35,14 @@ discipline yields an operation-level answer: selection is licensed exactly by th
 branch's equations; scoped-label update is domain-preserving, hence sound by construction;
 insertion, the shape-changing dual, is rejected — a deliberate position on Rémy's extension dial,
 not a discovery. A measured principality boundary carries an inversion: the witness encoding
-*infers* where the native refinement is *checkable, not inferable*. An Elm-family checker
-implements it: the pre-existing corpus compiles byte-identically against a committed manifest, 154
+*infers* where the native refinement is *checkable, not inferable*. On that discipline we build
+the composition the staging literature prohibits: a code template is a store boundary checked at
+the ambient store, so a quoted payload cannot carry a branch-local equation out of its branch; the
+code datatype has a total residual and emission determinism is a corollary; and a staged
+interpreter over a GADT DSL with label-typed staged variables answers byte-identical output to its
+generic twin, carries zero of the interpreter's symbols in the emitted artifact, and runs ~40×
+faster (39.6×, 40.8×, 41.0× across three sessions on one host). An Elm-family checker
+implements it: the pre-existing corpus compiles byte-identically against a committed manifest, 309
 regression checks pass, and an external state machine translated from an OCaml thread now has its
 impossible match arms refuted at compile time. An adversarial hunt across three passes found five
 unsound accepts — two in the first escape check, two in the shipping checks, one in the coercion
@@ -33,10 +50,14 @@ surface — all fixed and pinned by gate fixtures, the two escape-check accepts 
 mechanized as theorems, the last closed by a class-level repair of the equation lifecycle; and
 the compiler's own effect
 interpreter checks 16 of 20 branches honestly, the four holdouts named and decomposed by kind of
-lie. Ninety Lean theorems (three explicit axioms) mechanize the row-rewrite commutation under
+lie. Two hundred and twelve Lean theorems (three explicit axioms) mechanize the row-rewrite
+commutation under
 duplicate labels — one of them corrects our own specification — the escape domain rule, the
 update theorem, and the typing judgment's row-specific obligations (the store discipline and
-record-operation preservation), with the unifier abstracted as a parameter. We do not prove
+record-operation preservation), with the unifier abstracted as a parameter; 122 further theorems
+carry the staging arc (the prohibition as a counterexample, the store-boundary discipline, the
+residual's soundness and its named necessity premise, the total residual, and textual
+determinism). We do not prove
 general soundness: progress and preservation are argued.
 
 ---
@@ -296,9 +317,10 @@ outline:
    whose result mentions it: there the native form is *checkable, not inferable*. The inversion
    is the result: the encoding does not merely model rows, it **moves the boundary to the other
    side** of the native form (Section 5, the L3 measurement).
-4. **Mechanized metatheory for the row obligations, validated by an adversarial hunt.** Ninety
-   machine-checked Lean theorems (three explicit axiom parameters; clean build, zero `sorry`)
-   cover the row-rewrite commutation under duplicate labels — including the theorem that
+4. **Mechanized metatheory for the row obligations, validated by an adversarial hunt.** Two
+   hundred and twelve machine-checked Lean theorems (three explicit axiom parameters; clean build,
+   zero `sorry`) — 90 for the row and typing arc, 122 for the staging arc of item 6 — cover the
+   row-rewrite commutation under duplicate labels — including the theorem that
    *corrected our own specification* (`h1_head_only_vs_full`: the "for every label" form holds
    only in the rigid-tail regime) — the escape rule as a *domain* rule (exact for fresh labels,
    coarse for duplicates), the update theorems, and both escape counterexamples. An adversarial
@@ -310,21 +332,55 @@ outline:
    the equation lifecycle (Section 6.2).
 5. **A working reference implementation, measured against itself and an external program.** The
    discipline runs inside an Elm-family checker: the pre-existing corpus compiles
-   *byte-identically* after the change — 149 artifacts with zero moved — and the committed
-   sha256 manifest holds 149 entries; the gate passes 154/154, and the
+   *byte-identically* after the change — 166 artifacts with zero moved — and the committed
+   sha256 manifest holds 166 entries; the gate passes 309/309, and the
    compiler's own effect interpreter checks 16 of its 20 branches
    honestly (reproducible bisection script; the four holdouts named, one of them deliberate) —
    *(Section 6)*. The external program — a state machine translated from an OCaml discussion
    thread — reads per-state fields under branch-local refinement and has its impossible match
    arms **refuted at compile time**, the thread's headline wall answered under the rigidity
    guard of Section 1.4.
+6. **Staging × GADT refinement: sound where the literature prohibits it, and measured to pay.**
+   The pair MetaOCaml *prohibits* inside code templates — "MetaOCaml rejects GADTs within code
+   templates" (Kiselyov, *Science of Computer Programming* 250 (2026) 103397, fn. 26) — is made
+   sound by the discipline of contributions 1–2: a code template is a *store boundary* of the same
+   kind as a case branch, checked at the ambient store, so a quoted payload can never carry a
+   branch-local equation out of its branch. The residual-typing theorem names the store premise
+   `Relocates` and **proves it necessary**; the code datatype `CodeExpr : Ty → Type` has a *total*
+   residual; emission determinism follows as a corollary on `[propext, Quot.sound]` only, because
+   residualization is name-free — so the MetaOCaml gensym problem has no analogue in this calculus
+   (which is not to say it is solved for MetaOCaml, and textual determinism is an obligation this
+   work *adds*: no primary states it). The composition is claimed as "**no work above**", never
+   "first ever": the staging literature we surveyed has no row-polymorphism account and no sound
+   GADT-in-template account; where it does type label variables (Gaster & Jones 1996 §6.2 first,
+   with a `lab` kind and a `Label l` constant), Osier's contribution is narrower than "label
+   polymorphism" — the witness is a GADT the checker *unifies*, so no solver is needed, `Label "x"`'s
+   index **is** the literal, tied by construction. On that surface we run the flagship — write a
+   GADT DSL and programs for it, then specialize them at compile time to remove the overhead: a
+   staged interpreter over the DSL (lit, var, add, lt, if) with static programs as values, whose
+   residual is emitted at compile time through the driver hook and re-parsed and re-typechecked
+   before it is compiled; staged and generic executions of the same values answer byte-identical
+   output over a corpus covering every constructor and both type indices, two runs emit
+   byte-identical text, and the staged artifact carries **zero** DSL symbols (functions 298 vs the
+   twin's 317) while running **~40×** faster — 41.0×, 39.6× and 40.8× across three sessions on one
+   host, reported as a spread, never as a single number. Finally, **label-typed staged variables**:
+   the DSL's variable witness is the row witness `Has l t rho`, `Var` carries a `Label l` term, and
+   the generator emits each residual name from that label, so the gate pins `answer5 x y = (x + y)`
+   byte-for-byte — a name that is a function of the *program*, not of the generator's position, and
+   two variables can never collide because their labels differ. We do not claim the runtime indexes
+   records by label: `getField` behind a generic environment is refused today, so the generic twin
+   looks names up in an association list — the environment's *typing* is row-indexed, its *runtime*
+   form is name-keyed, and a label variable can be unified but not projected through
+   (Sections 6.7, 7.6).
 
 **Scope, stated once.** We do not prove general soundness: progress and preservation are argued,
 not proved. What the mechanization *does* prove are exactly the row-specific obligations the
 argued soundness rests on — the rewrite/equation commutation (H1), the update domain theorem,
 the store discipline and escape rule of the typing judgment (`tier_R_forces_escape` and
 companions), and record-operation preservation — plus the escape counterexamples, all with the
-unifier abstracted as a parameter (Section 4.1). A paper claim we cannot trace to a theorem
+unifier abstracted as a parameter (Section 4.1); and, in a separate development over the same
+calculus, the staging arc's own spine (Section 6.7) — which is a statement about λρG's typing, not
+a strengthening of the argued operational soundness. A paper claim we cannot trace to a theorem
 name, a fixture, or a measurement is cut rather than hedged.
 
 ### 1.7 The map of the paper
@@ -334,9 +390,11 @@ set. Section 3 gives the two-tier result rule and the operation-level answer: wh
 operations survive an active refinement. Section 4 states the metatheory — mechanized, argued,
 and refuted — and the negative result that unrestricted global row refinement is unsound.
 Section 5 locates the principality boundary and its inversion. Section 6 reports the
-implementation, the measured correspondence, and the adversarial hunt. Section 7 organizes
+implementation, the measured correspondence, the adversarial hunt, and — in 6.7 — the staging
+half: the typed-quote discipline in the checker and the flagship. Section 7 organizes
 related work by the feature-pair map — the organization itself is a contribution, because it
-makes the empty cell visible. Section 8 states limitations; Section 9 concludes.
+makes the empty cell visible — and closes with the multi-stage line (7.6), the adjacent axis
+staging belongs to. Section 8 states limitations; Section 9 concludes.
 
 ---
 
@@ -670,7 +728,8 @@ novelty is being domain-preserving, not being typable at all.
 
 ## 4 Metatheory: mechanized, argued, refuted
 
-This section separates what is *proved* (machine-checked in the Lean development: 90 theorems,
+This section separates what is *proved* (machine-checked in the Lean development: 212 theorems —
+90 for the row and typing arc this section is about, 122 for the staging arc of Section 6.7 —
 zero `sorry`, three explicit axiom parameters — `Unifies`/`Captures` at `Typing.lean:221,229`,
 the unifier abstracted as a parameter of the theory, and `unifies_field_projection` at
 `Preserve.lean:213`; `lake build` clean), what is *measured* (fixtures, re-run in the gate), and
@@ -700,7 +759,7 @@ conditional on the unifier being *sound* (it must not accept inconsistent constr
 the plain-selection case, on `unifies_field_projection` (the discharged-selection and update
 cases need no unifier axiom). The row-algebra theorems (H1, the domain rule, the update theorem,
 both counterexamples) never mention the axioms. The correspondence between the abstract relation
-and the implementation's unifier is *measured*, not proved: the gate's 154 checks, the
+and the implementation's unifier is *measured*, not proved: the gate's 309 checks, the
 approximation inventory of Section 6.5, and the three-way agreement of Section 4.7 stand on the
 same boundary. Mechanizing the concrete row unifier against these axioms is future work; it
 would discharge the assumption, not change any theorem's statement.
@@ -835,9 +894,9 @@ and would crash); and the five unsound accepts of Section 6.2 are the same class
 branch equation that should not survive its branch either escaping it or dying without its occurs
 check. So: the discipline
 is **necessary** (this theorem-shaped statement, with its mechanism measured) and **sufficient
-for every program in the corpus and the designed fixtures** (125 gate checks on the typing
-surface — the gate total is 154, the other 29 being frontend lambda-lift fixtures, which do not
-exercise the escape rule; the three-pass hunt closed
+for every program in the corpus and the designed fixtures** (309 registered checks; of those, 29
+are the frontend lambda-lift fixtures and 25 the staging surface, and the typing-surface rows are
+the fixtures Table 1 in Appendix A names; the three-pass hunt closed
 all five unsound accepts, and found none
 after the final class-level repair) — sufficiency
 over *all* programs is **not** proved, and is not claimed.
@@ -966,15 +1025,15 @@ artifact needed, not as a contribution.
 
 **The non-regression invariant.** The corpus — the compiler's own eight core libraries, the
 prelude, and the runtime, as compiled artifacts — must be **byte-identical** before and after
-the change: the 149 compiled artifacts match a committed sha256 manifest entry-for-entry
+the change: the 166 compiled artifacts match a committed sha256 manifest entry-for-entry
 with zero moved (re-measured, exit 0).
 This invariant is what makes the discipline's addition safe to *adopt*, and the design pays for
 it deliberately: the historical inference path remains primary; the new machinery (branch-local
 capture, discharge, the declaration-directed retry) engages only where the historical path fails
 — so every pre-existing diagnostic is unchanged by construction. The regression gate passes
-154/154 (the designed-fixture matrix with expected outcomes is Table 1 in
+309/309 (the designed-fixture matrix with expected outcomes is Table 1 in
 Appendix A, the complete generated registry is `tests/elm-fixtures/MATRIX.md`, and the gate
-is `tests/elm-fixtures/run-elm-gate.sh`), and the unit suite passes 95/95.
+is `tests/elm-fixtures/run-elm-gate.sh`), and the unit suite passes 1268 assertions.
 
 ### 6.1 What the build surfaced: kinds
 
@@ -1255,7 +1314,67 @@ pinned outputs — `rowgadt_eval` `[cons 1 . true]`, `rowgadt_het` `"hi3"`, `row
 `5` — so the gate now *executes* the GADT path, and this arity class is a regression fixture
 rather than an invisible gap.
 
-### 6.7 Provenance: AI assistance in building this artifact
+### 6.7 The staging half: the typed-quote discipline in the checker, and the flagship
+
+Section 4's mechanization is a statement about λρG; this subsection is where the staging half
+becomes *measured*. Two routes exist, and the paper keeps them apart deliberately.
+
+**The typed route puts the discipline in the checker.** A template written `.[ e ].` is a
+`Code τ` — a builtin arity-1 type former, so `Code Int` and `Int` are different types and
+`typedquote_notstring` pins that they never unify — and its body is checked at the **ambient
+store** Δ₀: the store as it was before the nearest enclosing GADT branch. A splice `.~e.` inside
+the template is *site* code, typed at the site's own store, and must have type `Code τ'`, which
+the hole then carries. The two-store rule is exactly the calculus's, not an approximation of it:
+the store the branch built is unavailable inside the template, and if the body typechecks *only*
+under the branch's store the checker refuses it **by name** —
+`this template needs a branch-local refinement: … CodeResult tier_R, the terminal escape`
+(gate fixture `typedquote_escape`). That is the calculus's §9.2 counterexample — mechanized as
+`staging_escape_counterexample`, with `payload_untypeable_ambient` giving the other half —
+stopped at the surface rather than proved untypeable on paper, and the
+refusal is *fail-able* in both directions: with the ambient-store swap removed from
+`inferTypedQuote`, the same fixture compiles clean and emits a real artifact; restored, it is
+refused, and the two payloads differ. The gate also pins the accepting side — a template outside
+any branch, over an ambient variable, and inside a branch that does not use the refinement
+(`typedquote_clean` → `40 + 2`) — and the splice's type rule (`typedquote_badsplice`).
+
+**What the typed route does not do, stated as measured fact.** It has **no lifting**: `.[ n ].`
+yields the *text* `n`, not the value of `n`, because the template's pieces are source slices and
+v1 has no printer from values into code. So the mini typed staged interpreter *typechecks* and
+prints `(n) + ((n) + (n))` (`typedquote_mini`) — a checker result, honestly pinned as such, not a
+correct compiler; a residual carrying a `Code Int` leaf prints `(1) + ((2) + (3))`
+(`typedquote_residual`). tier_T has no arm either, so a body needing a branch-local *type*
+equation is refused as an ordinary error — **stricter** than the calculus's §9.3, which proves
+tier_T admissible; stricter is sound, and we say which direction the gap is. And a typed quote
+cannot drive the `--stage` hook at all in v1, because `Code τ` has no `String` coercion: the
+*generator* route stays the raw one below.
+
+**The flagship runs on the raw route, and it is where the economics are measured.** The DSL has
+five constructors (lit, var, add, lt, if) with static programs as ordinary values; a generator
+walks a program and emits the text of a module, which the driver compiles at build time
+(`--stage`), re-parsing and re-typechecking it as any source. Three properties are *gated*, not
+asserted: the staged and generic executions of the same program set answer the same pinned line
+(`3:10:7:104:9:true:512256000`); two `--stage` runs write byte-identical text; and the module the
+hook wrote is byte-identical to a committed 2,466 B expected file. The economy is *re-runnable*,
+not gated (`tools/osier-staged-interp.sh`): the staged artifact is 1,953,734 B against the twin's
+2,044,872 B (−91,138 B, −4.46%), carries **zero** `StagedDsl` symbols (298 functions, against the
+twin's 74/35/15 and 317) — the interpreter machinery ran at compile time and is simply gone — and
+runs at 6.4 ms against the twin's 255 ms: 39.6× in that session, 40.8× on merged main at N=7, and
+41.0× for the earlier de Bruijn variant. The spread is the result; one number is not.
+The .ssa half is *runtime-dominated* (about 2.1 MB of each artifact is the mid-level runtime), so
+this is not a code-size optimisation: a specialized residual is O(program size) and an interpreter
+is O(DSL size), and the .ssa number is the honest place to see that.
+
+**The label witness, and the one thing we do not claim.** The DSL's variable witness is the row
+witness `Has l t rho`, and `Var` carries a `Label l` term — so the generator's name source is the
+*label*, and the residual's variable names are the program's row labels, pinned byte-for-byte:
+`answer5 x y = (x + y)` is a line of that 2,466 B file. Names are therefore a function of the
+program, not of the generator's position, and two variables cannot collide because their labels
+differ. What we do **not** claim is that the runtime indexes records by label: `getField` behind a
+generic environment is refused today (the D4 wall, Section 8), so the generic twin looks names up
+in an association list — the environment's *typing* is row-indexed, its *runtime* form is
+name-keyed, and a label variable can be unified but not projected through.
+
+### 6.8 Provenance: AI assistance in building this artifact
 
 The ACM Policy on Authorship requires AI use that *conducts the research* — designing the
 methodology, implementing, testing, validating, and archiving the artifacts the conclusions
@@ -1448,6 +1567,54 @@ our boundary measures; our result lands the row-side answer next to it. **Fan, X
 implement touchability as *levels* in production checkers — useful vocabulary for the
 implementability of R (our rigid set) — with GADTs explicitly deferred.
 
+### 7.6 The multi-stage line: the adjacent axis, and the pair it prohibits
+
+Staging is not an occupant of the map's cells; it is an adjacent *axis*, and it is the one line in
+the survey that reports having **met** branch-local refinement and refused it. We cite it for
+exactly that, and we claim "**no work above**" — never "first ever" (Appendix A).
+
+**MetaOCaml is where the pair is prohibited.** Kiselyov's ten-year account states the fact we
+start from: GADTs are "unsound in the presence of staging", so "MetaOCaml rejects GADTs within code
+templates" (*Science of Computer Programming* 250 (2026) 103397, fn. 26). The prohibition is a
+consequence, not a limitation of effort: a template's payload can capture an equation that its
+scope no longer justifies. The calculus's §9.2 counterexample is that shape mechanized, and
+Section 6.7 is
+that shape refused in the checker. Three further properties of this line shape what we had to
+say. (i) The MetaOCaml line *compiles at run time* — "the run … invokes the compiler on the
+generated code fragment" (Taha & Nielsen, POPL'03) — so build-time execution, which is what our
+`--stage` hook does, is not in that line at all. (ii) Its semantics deliberately leaves names
+open: "our semantics of gensym picks a name non-deterministically" (Calcagno et al., GPCE'03),
+i.e. correctness holds for *any* choice of fresh names, so textual determinism of the emitted
+program is outside that semantics by construction. Ours is name-free, which is why determinism is
+a corollary here — and *not* a fix for MetaOCaml, whose problem is untouched. (iii) The obligations
+that line states explicitly are a **level rule**, a **cross-stage-persistence rule** and a
+**fresh-name discipline**; the one it does *not* state is byte-identity of the emitted code, and
+that is the obligation this work adds. BER MetaOCaml replaced the classifiers with a dynamic
+free-variable check, and Template Haskell's typed variant adds a parameterised `Code m a` with
+levels as a typechecker concept while its untyped form "has to be type checked when spliced".
+Environment classifiers — a new type-system node — are retired, and we do not use one. `ppx_stage` is the closest *engineering* neighbour and the one we
+follow in mechanism: each quote translates into a **pair** (the expression and an AST builder)
+"instead of modifying the typechecker", so `Code` needs no new node; Osier's `Code τ` is likewise
+an ordinary type former, with the discipline in the store rule rather than in the type.
+
+**What we do not claim, and why the label half is Gaster & Jones's.** The published staging
+literature we surveyed (eleven primaries) contains **no** row-polymorphism account — "row" occurs
+only in the English sense — and no sound GADT-in-template account; that absence is what "no work
+above" means, and a referee who names a counterexample refutes it. Where that literature does
+type labels, the priority is clear: Gaster & Jones 1996 §6.2 introduces a `lab` kind and a
+`Label l` constant and states the priority itself, so our label terms are not a new idea — our
+contribution there is narrower, that the witness is a GADT the checker *unifies*, so no solver is
+needed. Leijen 2004 §3.2 is the other half of the honesty: a label variable in a row has no
+unique unifier in general, so our head-commit discipline is sound and not complete, and we say
+"not principal", never "solved". GHC's `HasField` and PureScript's `Cons` reach the same surface
+through a *constraint solver*, which is the mechanism we do not have and do not claim.
+
+**The economic half has its own lineage.** Jones, Gomard & Sestoft's partial-evaluation account is
+the framing our economic oracle comes from — compilation *is* specializing an interpreter — and it
+also states the limit we respect: its correctness equations "state nothing about the quality of
+the target program". That is why the timing and the symbol census are reported as measurements of
+this artifact, not as a claim about specialization in general.
+
 ---
 
 ## 8 Limitations
@@ -1456,8 +1623,9 @@ We state the limitations as first-class results, not as apology: several of them
 or fixture-backed boundaries (marked), and none is silently hedged.
 
 - **No general soundness theorem** *(paper-gap: the wording is the fix)*. Progress and
-  preservation are argued, not proved. The mechanization's 90 theorems — over 3 axiom
-  parameters — are typing-judgment theorems: the row algebra, the store discipline, the escape
+  preservation are argued, not proved. The mechanization's 90 row-and-typing theorems — over 3
+  axiom parameters, in a development of 212 with the staging arc's 122 (Section 6.7) — are
+  typing-judgment theorems: the row algebra, the store discipline, the escape
   rule, the update theorem, and record-operation preservation, conditional on the unifier
   abstracted as a parameter. What they carry are exactly the two row-specific obligations the
   argued soundness rests on; the whole judgment is not covered. Later revisions must not upgrade
@@ -1511,6 +1679,63 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   see; absence of more is evidence, not proof. No performance numbers are claimed (the
   retry fires only on the failure path).
 
+**The staging half.** Contribution 6 is scoped by these facts, stated verbatim and not hedged:
+
+- **Three DSL walls are compiler walls, measured on the pristine compiler, recorded and not
+  patched.** Each is a named finding with its message, and the demo works *around* each one rather
+  than claiming past it. **D2** — `There` cannot be *constructed* against a concrete row:
+  `Var (Label "y") (There (Label "x") Here)` over `{ x : Int, y : Int }` errs
+  `cannot unify a with {a:b| c}`; the constructor's *definition* is fine (it types over a
+  parameter witness), so the demo builds both witnesses with `Here` — a record row is unordered, so
+  `Here`'s `{ l : t | rho }` splits at whichever field the label names. **D3** — a `Let` over an
+  extended row is a kind mismatch: `cannot unify a with a (kind mismatch: a row variable vs a
+  value type variable)`, because one ADT parameter carries two kinds across its own constructors
+  (diagnosed in `docs/research/label-variables.md` §13.1); the DSL therefore has no `Let`, and
+  the de Bruijn version's shadowing program became a two-distinct-name program — which is also the
+  program the row story is about (a completeness loss, not a soundness one). **D4** —
+  `getField` cannot sit behind a generic environment: `type variable a is rigid (from the
+  signature) and cannot be unified with {l:a| b}`, so the twin reads a variable by its *name*
+  (`labelName` + an association list) — the same name the residual carries. D4 is the one that
+  must be said *where the claim is made* (Section 6.7): the environment's typing is row-indexed,
+  its runtime form is name-keyed.
+- **The staging surface is v1, and the two routes carry different disciplines.** The flagship runs
+  on the *raw* route, where `Code = String` and the soundness discipline at the stage boundary is
+  re-parse plus re-typecheck of the emitted text — not the calculus's ambient-store rule. The
+  *typed* route implements the ambient-store rule (Section 6.7), but it has no lifting
+  (`.[ n ].` yields the text `n`), no `Code τ → String`, and therefore cannot drive `--stage`; the
+  AST-building translation (`CodeExpr` at the surface) is not built. That is why the paper claims
+  the *calculus* soundness (the staging arc's Lean spine) and the *implementation's* re-check
+  separately and never conflates them.
+- **`Label Int` is accepted as a phantom signature**, and a user type `Label` reached only through
+  `import X exposing (..)` does not shadow the builtin (the wildcard-import limit). Both are
+  documented residual limits, both soundness-neutral.
+- **The selfhost lane computes floats but cannot print them** (printing a float segfaults, in the
+  printer's recursion), so stage-1 generators run on the node lane and the native driver twin is
+  not built. The flagship is unaffected (its generator is String-valued), but the paper must not
+  imply the staged path is self-hosted.
+- **The stage-1 interpreter lane's remaining B-items are future work, named so a referee can check
+  the list**: B4/B5 (unit patterns — every `Platform`-shaped program dies at `config.init ()`),
+  B9 (two fixture divergences: `arraybasic` 20919 vs 20799; `dictstress` 1533355 vs 1533354), B10
+  (the interpreter's i64 division is 32-bit, so `String.fromInt` corrupts beyond ~10 digits), and
+  `compare` on mixed Int/Float tags. B6 and B8 are fixed and gated. The flagship avoids all of the
+  open ones by carrying records and Ints.
+- **The timing spread is single-host and single-shape** — 41.0×, 39.6× and 40.8× are one property
+  measured in three sessions on one host, on one workload (a balanced 511-node tree, 2000 calls,
+  `benchSum` 512,256,000 unchanged across both DSL versions). The *direction* of the de
+  Bruijn→label change is honest; its cause (the twin's lookup became a name walk) is
+  **INTERPRETATION**, not isolated by measurement. Timing is not a gate assertion.
+- **The self-host fixed point is measured on an older tree.** The byte-identical `--verify` result
+  (63,884,936 B) is from an earlier commit; later units moved the selfhost sources and the check
+  (a ~58 min instrument) has **not** been re-run. The artifact note must cite the commit it was
+  measured on. This is the one limit that is a to-do, not a statement.
+- **The `--stage` hook's unpinned branches**, stated so a referee's spot-check does not over-read
+  the gated rows: `.mid` sources in either stage are unexercised; the stage-1 onError refusal and
+  the generator-exit-non-zero branch are implemented but no gate row pins them; the
+  `OSIER_STAGE_DIR` default is unexercised; determinism is pinned within one host and session (two
+  runs, `cmp`), not across machines. The v1 *syntax* limits are the same list as before: quotes do
+  not nest; `>.` and `.~` cannot appear literally in template text; a splice's closing `.` must not
+  be followed by a lower-case letter; one generated module per invocation.
+
 ---
 
 ## 9 Conclusion
@@ -1533,14 +1758,14 @@ stated, not hidden.
 ## Appendix A: the fixture matrix (the evidence spine)
 
 Every designed program this paper cites, gate-registered and re-measured on the current tree
-(`tests/elm-fixtures/run-elm-gate.sh`, PASS=154 FAIL=0; the gate also holds the pre-existing
+(`tests/elm-fixtures/run-elm-gate.sh`, PASS=309 FAIL=0; the gate also holds the pre-existing
 corpus fixtures). The oracle is the compiler's output artifact, never the process exit code; the
 `run` rows execute the fixture natively and diff its printed value against the same pinned
 expected output (Section 6.6), while `clean`/`err` rows assert the compile outcome only.
 
 **Table 1.** The fixture matrix (the evidence spine). Source: the gate
 `tests/elm-fixtures/run-elm-gate.sh`, whose complete registry is generated as
-`tests/elm-fixtures/MATRIX.md` (154 rows, by `tools/gen-fixture-matrix.sh`; staleness check
+`tests/elm-fixtures/MATRIX.md` (309 rows, by `tools/gen-fixture-matrix.sh`; staleness check
 `tools/gen-fixture-matrix.sh --check`) — this table is the paper-cited subset, with the claim
 each row pins; where the two disagree, the registry and the gate win. The `measured` column is
 re-derived by `tools/osier-numbers.sh`.
@@ -1583,6 +1808,23 @@ re-derived by `tools/osier-numbers.sh`.
 | `refutpos` | an impossible arm is refuted, not required | run `5` |
 | `refutneg` | a possible arm is NOT refuted | err `non-exhaustive case` |
 | `refutbare` | a bare flexible index never licenses refutation | err `non-exhaustive case: missing B` |
+| `stagegen` | the raw quote/splice surface: the generator's text IS the emitted module | run `"module StageEmit exposing (main)\n\nmain : String\nmain = "hello, world!"\n"` |
+| `stagewords` | a template's text pieces are the parser's, not a regex (dots and spaces survive) | run `"dot.sep 2 and bob"` |
+| `stagenoq` | a splice outside a quote is refused by name | err ``a splice `.~e.` is only valid inside a quote`` |
+| `stageopen` | an unterminated template is refused by name | err ``unterminated quote: the template must be closed with `>.` `` |
+| `stagedinterp_main` (4 rows) | the flagship: staged and generic executions agree; two `--stage` runs are byte-identical; the residual text is pinned | run `"3:10:7:104:9:true:512256000"` (both) · `StagedEmit` twice · `StagedEmit` = `stagedinterp.module` (2,466 B) |
+| `typedquote_clean` | a typed quote outside any branch, over an ambient variable | run `"40 + 2"` |
+| `typedquote_mini` | the typed staged interpreter *typechecks*; no lifting, so the residual is the binder's name | run `"(n) + ((n) + (n))"` |
+| `typedquote_residual` | a `Code Int` leaf spliced where its index is expected | run `"(1) + ((2) + (3))"` |
+| `typedquote_escape` | the calculus's §9.2 counterexample, refused **in the checker** | err `CodeResult tier_R` |
+| `typedquote_notstring` | `Code τ` is not `String` | err `cannot unify Code Int with String` |
+| `typedquote_badbody`, `typedquote_badsplice` | the template's body and its hole obey the ordinary rules | err `cannot unify number with String` · `cannot unify number with Code` |
+| `labelname` | the generator's name source is the label term, through `--stage` | run `"x"` |
+| `labelget` | `getField` with the record's head spelled as the label variable | run `"7:hi"` |
+| `rowgadt_lvar` | a label variable in a row, carried to a residual | run `"(1 + x)"` |
+| `rowgadt_lvar_refuse` | a label variable cannot be selected through without the label as a term | err `is rigid` |
+| `labelrefuse` | the monotone surface rule | err `is a label variable here` |
+| `labeluser_type`, `labeluser_ctor` | a user `Label` type shadows the builtin | run `"5"` · `"x:y"` |
 
 Re-homed probes the paper cites (not gate-registered; reproducible from
 `examples/research/` with the documented one-liner): the typed-representation experiment
@@ -1595,8 +1837,8 @@ battery `dup-hunt/e1–e7` (six must-error escape shapes and the one exact-rebui
 
 ## Appendix B: the mechanization inventory
 
-One Lean project (`lean/`, `lake build` clean; 90 theorems, 3 axiom parameters, 0
-`sorry`/`admit`). Cited by theorem name throughout.
+One Lean project (`lean/`, `lake build` clean; 212 theorems — 90 in the row and typing arc, 122 in
+the staging arc — 3 axiom parameters, 0 `sorry`/`admit`). Cited by theorem name throughout.
 
 | file | theorems | content |
 |---|---|---|
@@ -1606,6 +1848,10 @@ One Lean project (`lean/`, `lake build` clean; 90 theorems, 3 axiom parameters, 
 | `Typing.lean` | — | the constraint-based judgment skeleton: the rule set, with `Unifies`/`Captures` as axiom parameters (no theorems by design) |
 | `TypingStore.lean` | 29 | store lemmas: weakening, monotonicity, the R-LET refined-tail exclusions, `tier_R_forces_escape`, `refinedTailVar_iff_insertionRejected` |
 | `Preserve.lean` | 18 | record-operation preservation (Section 4.6): `sel`/`selDisch`/`upd` preserves, the two-tier soundness, the first-occurrence correspondence; `unifies_field_projection` as the third axiom parameter |
+| `Staging.lean` | 22 | the staging arc's interaction: `staging_escape_counterexample` (the prohibition, unconditional), `naive_types_the_escape`, `payload_untypeable_ambient`, `clean_rejects_escape`, and `no_ill_scoped_code` with its clean-mode and splice corollaries (Section 6.7) |
+| `Residual.lean` | 19 | residual soundness with the store premise `Relocates` *named and proved necessary* (`relocation_fails_for_the_branch_store`), `complete_staging_sound` unconditional, and `naive_residual_unsound` one mode over on the same term |
+| `CodeExpr.lean` | 31 | the code datatype `CodeExpr : Ty -> Type` as inert typed trees; the **total** residual (`ResidualT.exists`, `Reifies.det` — theorems, since Lean forbids large elimination from the Prop-valued `SType`); `holes_ambient_licensed`; `naive_tree_untypeable_where_emitted` |
+| `Emit.lean` | 50 | emission determinism as a corollary: `residual_text_deterministic` on `[propext, Quot.sound]` only, `mode_blind_text`, `naive_escape_has_one_text`, `demo_quote_text_is_unique` |
 
 The three axioms are parameters, not gaps in proofs: `Unifies`/`Captures` are the unifier as a
 parameter of the theory (Section 4.1), and `unifies_field_projection` is the one property the
@@ -1854,3 +2100,48 @@ baseline, the GC-churn reruns, the structural counters, the whole-compiler `.ssa
 — are a **regression net, not a differential**. `ARTIFACT.md` sections 9.5 and 9.6 carry the
 full statement, including what a golden can and cannot be evidence for now that it has no
 second implementation to agree with.
+
+---
+
+### Appendix A correction (2026-11-25, G10-staging: the number refresh)
+
+**This correction supersedes one paragraph of the 2026-10-11 correction — its "The counts at the
+tip" — and nothing else.** That paragraph's figures were measured at P8; the tree has since grown
+the staging arc, the label-variable surface and the mid-c slices, so every count the draft printed
+was stale. All of them were re-measured on the paper-frozen hash **`d0912eb`** by
+`tools/osier-numbers.sh`, in one run, and the verbatim output is on the project's record node
+`handoff-g10s-result`. Nothing here is recomputed or rounded.
+
+| figure | what the draft printed (P8-era) | measured at `d0912eb` |
+|---|---|---|
+| the fixture gate | `PASS=154 FAIL=0` | `PASS=309 FAIL=0` |
+| the generated registry | `MATRIX.md`, 154 rows | `MATRIX.md`, 309 rows |
+| the corpus byte anchor | 149 artifacts = 149 manifest entries | `BYTE-IDENTICAL (166 artifacts = 166 baseline entries)` |
+| the unit suite | 95/95 | `All 1268 assertions passed.` |
+| Lean theorems | 90 | **212** — 90 in the row and typing arc (`RowGadt` 28, `RowGadtEscape` 4, `Update` 11, `TypingStore` 29, `Preserve` 18), 122 in the staging arc (`Staging` 22, `Residual` 19, `CodeExpr` 31, `Emit` 50) |
+| Lean axiom parameters | 3 | 3 (unchanged: `Unifies`, `Captures`, `unifies_field_projection`) |
+| Lean `sorry`/`admit` | 0 | 0 |
+| the runTask branch recount | 16 of 20 | 16 of 20 (reproduced by bisection) |
+
+**The gate's growth, by category (measured, not inferred).** Of the 309 registered checks, 29 are
+the frontend lambda-lift fixtures and 25 are the staging surface (18 raw-route rows — `stagegen`,
+`stageemit`, `stagewords` ×2, `stagenoq`, `stageopen`, `stagensp`, the four `stagehook_main` rows,
+`labelname`, and the four `stagedinterp_main` rows — plus the 7 `typedquote_*` rows). The rest are
+the typing-surface rows this paper's Appendix A names and the language/runtime slices the later
+units added. The earlier decomposition (125 typing-surface + 29 lift = 154) was complete at P8 and
+is **not** re-stated here as if it still summed to the total.
+
+**One environment artifact, recorded so the chain's own verdict is not misread.** The chain's
+`lake build` step counts *any* output as a failure; on this host the first run printed 174 bytes of
+elan's toolchain **download** chatter (a fresh toolchain install), which made the chain's final
+line read `VERDICT: FAILURES above` with every count already printed above it. `lake build -q`
+re-run immediately afterwards answers exit 0 with zero output, and no `sorry`, no axiom and no
+theorem count changed between the two runs. The chain's exit code on this host is therefore an
+artifact of first-use toolchain installation, not a red check — and it is reported here rather
+than smoothed away.
+
+**What did not move.** The corpus is byte-identical (166 = 166) — the number grew from the draft's
+149 because units added corpus programs, not because anything moved under them. The axiom set, the
+`sorry` count and the recount are unchanged. The 2026-10-11 correction's *method* statements (the
+execution model, the retired interpreter, the regression-net-not-differential argument) stand
+verbatim; only its "counts at the tip" is superseded by the table above.
