@@ -13809,6 +13809,7 @@ checks rt rawMidText =
         ++ midcPallocRootRows rt
         ++ gapEMonoRows
         ++ midcConvergeRows rt
+        ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
         ++ typedQuoteRows
 
@@ -20893,6 +20894,425 @@ midcFloatRetRows rt =
     , -- ---- the RUNTIME's set is empty ----
       check "FLTRET the RUNTIME's float-result set is EMPTY: runtime.mid declares no `-> float` defun, so the word arm's emission of every runtime defun is untouched and the corpus's byte identity rests on this (a non-empty set here would mean the corpus moved)"
         (Set.isEmpty rt.floatRet)
+    ]
+
+
+{-| The J17 rows' door: the rejection RECORD, so a row can pin the machine TAG
+and the banner TITLE as well as the rule's prose (`oneLine` carries the rule
+only).  `Nothing` means the source CHECKED — a row that expected a reject then
+fails loudly instead of passing vacuously.
+-}
+loopRetReject : String -> Maybe MidErr.MidcError
+loopRetReject src =
+    case chkModuleFlagsMidc [] src of
+        Err e ->
+            Just e
+
+        Ok () ->
+            Nothing
+
+
+loopRetIs : String -> String -> Bool
+loopRetIs src frag =
+    case loopRetReject src of
+        Just e ->
+            e.tag
+                == "J17"
+                && e.title
+                == "RETURN INSIDE A LOOP"
+                && String.contains frag (MidErr.oneLine e)
+
+        Nothing ->
+            False
+
+
+{-| The L6 control, `-> val` side: the one-sided early return outside any loop.
+This is the shape the corpus relies on (the `SIf` arm nests the continuation
+into the `If`'s else branch, so the `If` IS the block's value and the defun
+returns on the true path). -}
+loopRetValCtl : String
+loopRetValCtl =
+    "module LpCtl\ndefun LpCtl.f(c : val) -> val {\n  if (mkbool(tagis(c, 1) == 1)) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| The same control on the WORD arm.  It CHECKS (J17 reads `ctx.loops` alone),
+but its emit is refused by a PRE-EXISTING rule — `raw-abi defun tail If joins
+two word-returning branches` — not by this unit: the word tail has no phi, so a
+word early return outside a loop was never lowered (MEASURED).  The IN-loop
+word shape does lower (into a scratch slot, then the back edge) and that is
+exactly the silent continue J17 refuses. -}
+loopRetWordCtl : String
+loopRetWordCtl =
+    "module LpCw\ndefun LpCw.f(c : word) -> word {\n  if (c == 1) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| THE VALUE-BLOCK CONTROLS (review F1).  A `return` is ALSO the spelling of a
+value block's value: `EIfBlock`'s arms and `EWithRoots`'s block lower to the
+`If` join / the block's value, which the BINDER consumes (`LowerToIr`'s
+`EIfBlock` arm is position-free), so the SAME shape inside a loop body is
+legal — only the loop body's OWN value is discarded.  J17 keys on
+`Ctx.valuePos` (statement position) as well as `Ctx.loops`.
+
+The reviewer's V1/V2/V3/V6 spellings put the loop head on WORD PARAMETERS
+inside a `-> val` defun (`while (k < n)`), which does not EMIT — but for a
+PRE-EXISTING, unrelated reason: Qbe/Lower's `rawWordArg` answers "binder id N
+is not a raw word" for a word parameter read in a raw-argument position
+inside a val-ABI frame (MEASURED on a loop with no `return` in it at all:
+`while (k < n) { k = k + 1; } return mknum(0);` checks and then refuses to
+emit).  `Lower.elm` is not this unit's file and the shape has no J17
+construct in it, so the emit controls below spell the loop head in a way that
+frame allows: a `val` condition on the value ABI, and raw-ABI defuns for the
+word arm.  Row (i) keeps the reviewer's V1 verbatim as a CHECK-only row.
+-}
+loopRetV1Ctl : String
+loopRetV1Ctl =
+    "module LpV1\ndefun LpV1.f(c : val, k : word, n : word) -> val {\n  while (k < n) {\n    val v = if (mkbool(tagis(c, 1) == 1)) {\n      return mknum(1);\n    } else {\n      return mknum(2);\n    };\n    k = k + 1;\n  }\n  return mknum(0);\n}"
+
+
+{-| V1's emit control: the same value block, on a loop head this frame can
+lower (a `val` condition).  The `If`'s join feeds the loop's back edge. -}
+loopRetValBlkCtl : String
+loopRetValBlkCtl =
+    "module LpVb\ndefun LpVb.f(c : val) -> val {\n  while (mkbool(tagis(c, 1) == 1)) {\n    val v = if (mkbool(tagis(c, 1) == 1)) {\n      return mknum(11);\n    } else {\n      return mknum(22);\n    };\n  }\n  return mknum(0);\n}"
+
+
+{-| V2's control: the WORD twin, inside a raw-ABI defun (all-word params, word
+return), so the block value is a word slot and the loop head is raw. -}
+loopRetWordBlkCtl : String
+loopRetWordBlkCtl =
+    "module LpWb\ndefun LpWb.f(c : word) -> word {\n  while (c < 3) {\n    word v = if (c == 1) {\n      return 11;\n    } else {\n      return 22;\n    };\n    c = c + 1;\n  }\n  return 0;\n}"
+
+
+{-| V3's control: `withroots`'s block is a value block too. -}
+loopRetRootsBlkCtl : String
+loopRetRootsBlkCtl =
+    "module LpRb\ndefun LpRb.f(a : val, c : val) -> val {\n  while (mkbool(tagis(c, 1) == 1)) {\n    val v = withroots [a] {\n      return a;\n    };\n  }\n  return a;\n}"
+
+
+{-| V6's control: the runtime's cons idiom is a `withroots` VALUE block with
+statements and a `return mkval(..)` terminator.  Its exact spelling is not
+nameable from a user module (`allocvec` is a runtime builtin, `Rt.allocCons`
+resolves to no defun from the user lane — MEASURED J3/J2), so the row keeps
+the shape and the `mkval` terminator. -}
+loopRetConsBlkCtl : String
+loopRetConsBlkCtl =
+    "module LpCn\ndefun LpCn.f(car : val, cdr : val, c : val) -> val {\n  while (mkbool(tagis(c, 1) == 1)) {\n    val v = withroots [car, cdr] {\n      word pair = 2;\n      val w = mkval(4, pair);\n      return w;\n    };\n  }\n  return car;\n}"
+
+
+{-| The NESTED control: an `if` value block inside a `withroots` value block
+inside a loop body — the `valuePos` mark passes down through both. -}
+loopRetNestBlkCtl : String
+loopRetNestBlkCtl =
+    "module LpRn\ndefun LpRn.f(a : val, c : val) -> val {\n  while (mkbool(tagis(c, 1) == 1)) {\n    val v = withroots [a] {\n      val w = if (mkbool(tagis(c, 1) == 1)) {\n        return mknum(11);\n      } else {\n        return mknum(22);\n      };\n      return w;\n    };\n  }\n  return a;\n}"
+
+
+{-| The `?:` control: `EIf`'s branches are the form's value, so the mark
+passes down here too. -}
+loopRetTernBlkCtl : String
+loopRetTernBlkCtl =
+    "module LpTe\ndefun LpTe.f(c : word) -> word {\n  while (c < 3) {\n    word v = c == 1 ? 11 : 22;\n    c = c + 1;\n  }\n  return 0;\n}"
+
+
+{-| The hint's `-> WORD` route, measured: the flag + `break;`, the result
+assigned to a `word` variable where the early `return` was, and a plain
+`return r;` after the loop — the only word-ABI shape that EMITS (a tail
+`if`/`?:` join does not, rows (u)/(t)). -}
+loopRetWordRouteCtl : String
+loopRetWordRouteCtl =
+    "module LpWr\ndefun LpWr.f(c : word) -> word {\n  word r = 0;\n  while (c < 3) {\n    if (c == 1) {\n      r = 11;\n      break;\n    }\n    c = c + 1;\n  }\n  return r;\n}"
+
+
+{-| The `?:` terminator on the word ABI: CHECKS, and its emit is refused by the
+PRE-EXISTING tail-If rule — the measurement that keeps the hint from naming
+this spelling on `-> word`. -}
+loopRetWordTernCtl : String
+loopRetWordTernCtl =
+    "module LpQq\ndefun LpQq.f(c : word) -> word {\n  word hit = 0;\n  while (c < 3) {\n    if (c == 1) {\n      hit = 1;\n      break;\n    }\n    c = c + 1;\n  }\n  return hit == 1 ? 11 : 22;\n}"
+
+{-| The statement-position true positives the fix must KEEP (review F1's
+failure modes): an effect-position `withroots` statement, an effect-position
+block-if statement, and a loop nested inside a value block.  Each discards
+the `return`'s value, so each stays a J17 reject. -}
+loopRetEffRootsCtl : String
+loopRetEffRootsCtl =
+    "module LpEr\ndefun LpEr.f(a : val, c : val) -> val {\n  while (mkbool(tagis(c, 1) == 1)) {\n    withroots [a] {\n      return a;\n    };\n  }\n  return a;\n}"
+
+
+loopRetEffIfCtl : String
+loopRetEffIfCtl =
+    "module LpEi\ndefun LpEi.f(c : word) -> word {\n  word k = 0;\n  while (k < 3) {\n    (if (c == 1) {\n      return 11;\n    } else {\n      return 22;\n    });\n    k = k + 1;\n  }\n  return 0;\n}"
+
+
+loopRetNestedLoopCtl : String
+loopRetNestedLoopCtl =
+    "module LpNw\ndefun LpNw.f(a : val, c : val) -> val {\n  val v = withroots [a] {\n    word k = 0;\n    while (k < 3) {\n      return a;\n    }\n    return a;\n  };\n  return v;\n}"
+
+
+loopRetHintCtl : String
+loopRetHintCtl =
+    "module LpRet\ndefun LpRet.f(c : word) -> word {\n  while (c < 3) {\n    return 1;\n  }\n  return 0;\n}"
+
+
+{-| One defun's SSA text, or `Nothing` when the source does not emit at all —
+the emit rows read this so a refusal cannot pass them vacuously. -}
+loopRetFn : Rt.Runtime -> String -> String -> Maybe String
+loopRetFn rt src prefix =
+    case emitUserSsa rt src of
+        Ok ssa ->
+            ssa
+                |> String.split "function "
+                |> List.filter (String.startsWith prefix)
+                |> List.head
+
+        Err _ ->
+            Nothing
+
+
+{-| J17 — `return`/`recur` INSIDE A LOOP BODY is a LOUD REJECT (the loop
+discards the body's value and continues, so the early exit would be silently
+ignored).  The rows pin the rule from both sides: every loop SHAPE that
+increments `Ctx.loops` rejects (the body's own terminator, an `if` arm nested
+in the body, `for`, `do { } while`), the SAME early return OUTSIDE a loop
+still checks AND still emits the L6 else-nesting, `break`/`continue` stay
+legal in the same position, and `tailcall` keeps its own J16 refusal inside a
+loop (a `tailcall` is not a `return`, so J17 must not swallow that row).
+-}
+midcLoopReturnRows : Rt.Runtime -> List String
+midcLoopReturnRows rt =
+    [ -- ---- (a) the body's OWN terminator ----
+      check "LOOPRET (a) `while (c) { return 1; }` in a `-> word` defun is a J17 reject — the loop stores the body's value into a scratch slot and takes the back edge, so the return would be silently ignored"
+        (loopRetIs "module LpRet\ndefun LpRet.f(c : word) -> word {\n  while (c < 3) {\n    return 1;\n  }\n  return 0;\n}" "the loop DISCARDS the body's value and CONTINUES")
+
+    , -- ---- (b) the reviewer's exact shape: a nested `if` arm ----
+      check "LOOPRET (b) the reviewer's shape — `while (c < 3) { if (c == 2) { return 7; } }` with all-word parameters — is a J17 reject: the `loops` counter is threaded through the `if`'s arms, so the rule sees through the nesting (a row that only pinned the body terminator would not)"
+        (loopRetIs "module LpNest\ndefun LpNest.f(c : word) -> word {\n  while (c < 3) {\n    if (c == 2) {\n      return 7;\n    }\n  }\n  return 0;\n}" "the loop DISCARDS the body's value and CONTINUES")
+
+    , -- ---- (c) `recur` in a loop body ----
+      check "LOOPRET (c) `recur` inside a loop body is the SAME reject: it leaves the defun exactly as `return` does, so the back edge discards it too — and the hint names `recur` as well as `return`"
+        (loopRetIs "module LpRec\ndefun LpRec.f(c : word) -> word {\n  while (c < 3) {\n    recur(c + 1);\n  }\n  return 0;\n}" "'recur' inside a loop body")
+
+    , -- ---- (d) `for` and `do { } while` bodies ----
+      check "LOOPRET (d1) a `for` BODY is a loop body too (`SFor` increments `Ctx.loops`): a `return` as its terminator is a J17 reject"
+        (loopRetIs "module LpFor\ndefun LpFor.f(n : word) -> word {\n  for (n = 0; n < 3; n = n + 1) {\n    return 1;\n  }\n  return 0;\n}" "the loop DISCARDS the body's value and CONTINUES")
+
+    , check "LOOPRET (d2) a `do { } while` BODY behaves the same (`SDoWhile` increments `Ctx.loops` before its condition): the body's `return` is a J17 reject"
+        (loopRetIs "module LpDo\ndefun LpDo.f(n : word) -> word {\n  do {\n    return 1;\n  } while (n < 3);\n  return 0;\n}" "the loop DISCARDS the body's value and CONTINUES")
+
+    , -- ---- (e) THE CONTROL: the one-sided early return OUTSIDE a loop ----
+      check "LOOPRET (e1) THE L6 CONTROL (`-> val`): the one-sided early return OUTSIDE any loop still CHECKS and still lowers to the L6 else-nesting — the early `return mknum(11)` STORES into the defun's 40-byte return area and `jmp @ret`s, the fall-through arm stores 22 into the same area, and `@ret` is ONE `ret %s0` load of it.  This is the shape the runtime's early returns rely on and J17 does not touch it"
+        (chkModuleFlagsMidc [] loopRetValCtl
+            == Ok ()
+            && (case emitUserSsa rt loopRetValCtl of
+                    Ok ssa ->
+                        let
+                            fn =
+                                ssa
+                                    |> String.split "\nfunction "
+                                    |> List.filter (String.startsWith ":val $q_LpCtl_x2ef(l %a0)")
+                                    |> List.head
+                                    |> Maybe.withDefault ""
+                        in
+                        String.contains "storel 11, " fn
+                            && String.contains "storel 22, " fn
+                            && String.contains "jmp @ret" fn
+                            && String.contains "ret %s0" fn
+
+                    Err _ ->
+                        False
+               )
+        )
+
+    , check "LOOPRET (e2) the `-> WORD` control: the same one-sided early return outside a loop still CHECKS (J17 reads `ctx.loops` AND `Ctx.valuePos`) — its EMIT is refused by a PRE-EXISTING rule (`raw-abi defun tail If joins two word-returning branches`), NOT by this unit, so this row pins the CHECK half only and does not claim the word early return ever lowered"
+        (chkModuleFlagsMidc [] loopRetWordCtl
+            == Ok ()
+        )
+
+    , check "LOOPRET (e3) the `recur` control: a one-sided `recur` in a MID-BLOCK `if` (outside any loop) still checks — the loop counter is zero there, so a diverging `recur` arm keeps its J7 legality"
+        (chkModuleFlagsMidc [] "module LpRecC\ndefun LpRecC.f(c : word) -> word {\n  if (c == 1) {\n    recur(c);\n  }\n  return c;\n}"
+            == Ok ()
+        )
+
+    , -- ---- (f) `break`/`continue` stay legal in the same position ----
+      check "LOOPRET (f1) `break;` inside a loop still checks (J17 is a `return`/`recur` rule; the loop LEAVES are untouched)"
+        (chkModuleFlagsMidc [] "module LpBrk\ndefun LpBrk.f(k : word) -> word {\n  while (k < 3) {\n    if (k == 1) {\n      break;\n    }\n    k = k + 1;\n  }\n  return k;\n}"
+            == Ok ()
+        )
+
+    , check "LOOPRET (f2) `continue;` inside a loop still checks"
+        (chkModuleFlagsMidc [] "module LpCon\ndefun LpCon.f(k : word) -> word {\n  while (k < 3) {\n    if (k == 1) {\n      continue;\n    }\n    k = k + 1;\n  }\n  return k;\n}"
+            == Ok ()
+        )
+
+    , -- ---- (g) `tailcall` keeps J16 inside a loop ----
+      check "LOOPRET (g) `tailcall` inside a loop body is still J16 (TAIL POSITION), not J17: a `tailcall` is a TERMINATOR that produces no value, so the tail-position rule fires — the row pins the TAG, so a J17 that swallowed it would fail here"
+        (case loopRetReject "module LpTail\ndefun LpTail.go(k : word, n : val) -> val {\n  while (k < 3) {\n    tailcall val rawsym(\"rt_call2r\")(0, 1, 2, 3, 4);\n  }\n  return n;\n}" of
+            Just e ->
+                e.tag
+                    == "J16"
+                    && String.contains "'tailcall' is a TERMINATOR" (MidErr.oneLine e)
+
+            Nothing ->
+                False
+        )
+
+    , -- ---- the hint: the flag + break idiom, both routes ----
+      check "LOOPRET (h) the reject's HINT names the surface idiom (a flag + `break;`, then the result AFTER the loop) — the reject is a workaround the author can act on, not a bare refusal"
+        (case loopRetReject loopRetHintCtl of
+            Just e ->
+                case e.hint of
+                    Just h ->
+                        String.contains "set a flag and `break;`" h
+
+                    Nothing ->
+                        False
+
+            Nothing ->
+                False
+        )
+
+    , -- ---- (i)-(o) THE VALUE-BLOCK CONTROLS: review F1 ----
+      check "LOOPRET (i) the reviewer's V1 VERBATIM — `while (k < n) { val v = if (..) { return mknum(1); } else { return mknum(2); }; k = k + 1; }` in a `-> val` defun — now CHECKS: the `If`'s branch values are the binder's value, so nothing is discarded and J17 (statement position only) does not fire.  CHECK half only: this loop head (word parameters in a val-ABI frame) does not EMIT for a PRE-EXISTING reason unrelated to J17 (row (j) is the emit control)"
+        (chkModuleFlagsMidc [] loopRetV1Ctl
+            == Ok ()
+        )
+
+    , check "LOOPRET (j) THE V1 EMIT CONTROL: the same `val v = if (..) { return 11; } else { return 22; };` inside a loop CHECKS **and** EMITS — both arms store their branch value (11 / 22) into the join's slot and `jmp @join_5`, and the join feeds the loop's back edge (`jmp @loop_0`).  This is the shape F1 measured as a false refusal"
+        (chkModuleFlagsMidc [] loopRetValBlkCtl
+            == Ok ()
+            && (case loopRetFn rt loopRetValBlkCtl ":val $q_LpVb_x2ef(l %a0)" of
+                    Just fn ->
+                        String.contains "storel 11, " fn
+                            && String.contains "storel 22, " fn
+                            && String.contains "jmp @join_5" fn
+                            && String.contains "jmp @loop_0" fn
+
+                    Nothing ->
+                        False
+               )
+        )
+
+    , check "LOOPRET (k) THE V2 EMIT CONTROL (`-> word`, raw ABI): `word v = if (c == 1) { return 11; } else { return 22; };` inside a loop CHECKS and EMITS — the word value block lowers to the same join, inside a raw-ABI frame"
+        (chkModuleFlagsMidc [] loopRetWordBlkCtl
+            == Ok ()
+            && (case loopRetFn rt loopRetWordBlkCtl "l $q_LpWb_x2ef(l %a0)" of
+                    Just fn ->
+                        String.contains "storel 11, " fn
+                            && String.contains "storel 22, " fn
+                            && String.contains "jmp @join_5" fn
+                            && String.contains "jmp @loop_0" fn
+
+                    Nothing ->
+                        False
+               )
+        )
+
+    , check "LOOPRET (l) THE V3 EMIT CONTROL: `val v = withroots [a] { return a; };` inside a loop CHECKS and EMITS — the block's value is a `blit` of the root into the binder's slot inside the loop body, then the back edge"
+        (chkModuleFlagsMidc [] loopRetRootsBlkCtl
+            == Ok ()
+            && (case loopRetFn rt loopRetRootsBlkCtl ":val $q_LpRb_x2ef(l %a0, l %a1)" of
+                    Just fn ->
+                        String.contains "blit %a0, %s4, 40" fn
+                            && String.contains "jmp @loop_0" fn
+
+                    Nothing ->
+                        False
+               )
+        )
+
+    , check "LOOPRET (m) THE V6 EMIT CONTROL (the runtime's cons idiom's SHAPE): a `withroots` value block with statements and a `return mkval(4, pair)` terminator inside a loop CHECKS and EMITS — the `mkval` tag store and the block's `blit` both land in the loop body.  (The runtime's exact spelling is not nameable from a user module — `allocvec` is a runtime builtin and `Rt.allocCons` resolves to no defun on the user lane, MEASURED J3/J2 — so the row keeps the shape, not the symbols)"
+        (chkModuleFlagsMidc [] loopRetConsBlkCtl
+            == Ok ()
+            && (case loopRetFn rt loopRetConsBlkCtl ":val $q_LpCn_x2ef(l %a0, l %a1, l %a2)" of
+                    Just fn ->
+                        String.contains "storew 4, %s5" fn
+                            && String.contains "blit %s5, %s4, 40" fn
+                            && String.contains "jmp @loop_0" fn
+
+                    Nothing ->
+                        False
+               )
+        )
+
+    , check "LOOPRET (n) THE NESTED CONTROL: an `if` value block inside a `withroots` value block inside a loop CHECKS and EMITS — the `valuePos` mark is inherited through BOTH wrappers, so both `return`s are values, not exits"
+        (chkModuleFlagsMidc [] loopRetNestBlkCtl
+            == Ok ()
+            && (case loopRetFn rt loopRetNestBlkCtl ":val $q_LpRn_x2ef(l %a0, l %a1)" of
+                    Just fn ->
+                        String.contains "storel 11, " fn
+                            && String.contains "storel 22, " fn
+                            && String.contains "blit %s5, %s4, 40" fn
+
+                    Nothing ->
+                        False
+               )
+        )
+
+    , check "LOOPRET (o) THE `?:` CONTROL: `word v = c == 1 ? 11 : 22;` inside a loop CHECKS and EMITS — `EIf`'s branches are the form's value, so the mark passes down there as well (a row that only covered `EIfBlock`/`EWithRoots` would not)"
+        (chkModuleFlagsMidc [] loopRetTernBlkCtl
+            == Ok ()
+            && (case loopRetFn rt loopRetTernBlkCtl "l $q_LpTe_x2ef(l %a0)" of
+                    Just fn ->
+                        String.contains "storel 11, " fn
+                            && String.contains "storel 22, " fn
+                            && String.contains "jmp @join_5" fn
+                            && String.contains "jmp @loop_0" fn
+
+                    Nothing ->
+                        False
+               )
+        )
+
+    , -- ---- (p)-(r) THE STATEMENT-POSITION TRUE POSITIVES the fix must keep ----
+      check "LOOPRET (p) AN EFFECT-POSITION `withroots` STATEMENT inside a loop STILL refuses J17: `withroots [a] { return a; };` is an `SEffect`, whose value is bound to a dead `_eff`, so the return IS discarded — the same `EWithRoots` arm as row (l), told apart by the position, not by the node type"
+        (loopRetIs loopRetEffRootsCtl "the loop DISCARDS the body's value and CONTINUES")
+
+    , check "LOOPRET (q) AN EFFECT-POSITION BLOCK-IF STATEMENT inside a loop STILL refuses J17: `(if (c == 1) { return 11; } else { return 22; });` is an `EIfBlock` reached through `SEffect`, so its arms' values are discarded — the arm position is inherited from the form's, never assumed"
+        (loopRetIs loopRetEffIfCtl "the loop DISCARDS the body's value and CONTINUES")
+
+    , check "LOOPRET (r) a `while` NESTED INSIDE A VALUE BLOCK still refuses a `return` in its OWN body: `val v = withroots [a] { word k = 0; while (k < 3) { return a; } return a; };` — a loop body is statement position again, so the mark cannot leak past the value block's blocks"
+        (loopRetIs loopRetNestedLoopCtl "the loop DISCARDS the body's value and CONTINUES")
+
+    , -- ---- (s)-(u) the hint's two routes, MEASURED ----
+      check "LOOPRET (s) the hint names BOTH routes (review F2): on `-> val` a final `if` after the loop, on `-> word` the result assigned to a `word` variable — the old hint named only the final `if`, which does not EMIT on the word ABI"
+        (case loopRetReject loopRetHintCtl of
+            Just e ->
+                case e.hint of
+                    Just h ->
+                        String.contains "on `-> val` a final `if (flag) { return a; } else { return b; }`" h
+                            && String.contains "on `-> word` assign the result to a `word` variable" h
+
+                    Nothing ->
+                        False
+
+            Nothing ->
+                False
+        )
+
+    , check "LOOPRET (t) the hint's `-> WORD` route EMITS: the flag + `break;`, the result stored into a `word` variable inside the loop, and a plain `return r;` after it — CHECKS and EMITS (the early result store, `jmp @loopexit_1` as the break, and a `ret` of the loaded variable)"
+        (chkModuleFlagsMidc [] loopRetWordRouteCtl
+            == Ok ()
+            && (case loopRetFn rt loopRetWordRouteCtl "l $q_LpWr_x2ef(l %a0)" of
+                    Just fn ->
+                        String.contains "storel 11, " fn
+                            && String.contains "jmp @loopexit_1" fn
+                            && String.contains "ret %t" fn
+
+                    Nothing ->
+                        False
+               )
+        )
+
+    , check "LOOPRET (u) the `?:` terminator on `-> WORD` CHECKS but its EMIT is refused by the PRE-EXISTING tail-If rule (`raw-abi defun tail If joins two word-returning branches`) — the measurement that keeps the hint from naming `return flag == 1 ? a : b;` on the word ABI (Lower.elm is untouched by this unit)"
+        (chkModuleFlagsMidc [] loopRetWordTernCtl
+            == Ok ()
+            && (case emitUserSsa rt loopRetWordTernCtl of
+                    Err e ->
+                        String.contains "raw-abi defun tail If joins two word-returning branches" e
+
+                    Ok _ ->
+                        False
+               )
+        )
     ]
 
 

@@ -99,7 +99,16 @@ Two differences you must internalise:
 - **Every block has exactly one terminator**, and nothing may follow it. A loop body is
   the one relaxation: its fall-through means "next iteration", so
   `while (c) { x = x + 1; }` is legal and the parser synthesizes the `continue`
-  (`Parse.elm:289-295`).
+  (`Parse.elm:289-295`). A `return`/`recur` whose VALUE WOULD BE DISCARDED inside a loop
+  body is a J17 reject (`RETURN INSIDE A LOOP`): the loop discards the body's own value
+  and continues, so a statement-position early exit there would be silently ignored.
+  That is the body's own terminator, an arm of a statement-position `if`, and an
+  effect-position block (`withroots [a] { ..; return a; };` as a statement) — but NOT a
+  `return` inside a VALUE block: `val v = if (c) { return mknum(1); } else { return
+  mknum(2); };` and `val v = withroots [a] { return a; };` are legal inside a loop,
+  because there the `return` IS the block's value and the binder consumes it. A real
+  early exit is a flag + `break;` and a result returned after the loop — the J17 row in
+  §4 names the shape for both ABIs.
 
 ### 1.3 Declarations
 
@@ -326,6 +335,7 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | `float x = mkflt(1);` | `binder 'x' declares float, but a float word cannot be bound to a name` + hint `recompute the float expression at each use, or bind it boxed with mkflt` | recompute the float expression at the use site, or `val x = mkflt(..);` |
 | a `-> val` defun returning `1`, or a `-> word` defun returning `mknil` | `J6` return-class mismatch | box it (`mknum(1)`) or unbox it (`payload(v, 0)`), or fix the declared result class |
 | a `rawAbi` (all-word-class) defun whose tail is an `if` joining two word branches | `qbe: raw-abi defun tail If joins two word-returning branches (a word-valued join is not lowered — one branch must be a self-tail recur)` (`Mid/Qbe/Lower.elm:4376`) | give one arm a `recur` self-tail, or make the defun value-ABI by having one `val` in its signature |
+| a `return`/`recur` whose value would be DISCARDED inside a loop body (`while (c) { if (x) { return 7; } }`, the body's own terminator, `for`/`do` bodies too, and an effect-position `withroots`/block-if statement) | banner `RETURN INSIDE A LOOP`, rule ``'return' inside a loop body — the loop DISCARDS the body's value and CONTINUES, so this 'return' would be silently ignored (mid-c has no early return from a loop yet)`` + hint ``set a flag and `break;`, then return the result AFTER the loop: on `-> val` a final `if (flag) { return a; } else { return b; }` (or `return flag == 1 ? a : b;`); on `-> word` assign the result to a `word` variable where the early `return` was and `return` that variable — a tail `if`/`?:` join does not lower on the word ABI.  The same for `recur` `` / `-- M.f: J17` | set a flag, `break;` out of the loop, then return the result after it: on `-> val` a final `if (flag) { .. } else { .. }` (or the `?:`); on `-> word` store the result in a `word` variable inside the loop and `return` that variable — the two word-ABI join spellings (a final `if`, a `?:` terminator) are refused by the pre-existing tail-If rule, the row above. `TestMain` rows ``LOOPRET (j)`` (the value block review F1 measured as a false refusal now CHECKS and EMITS), ``LOOPRET (p)`` (an effect-position `withroots` statement still rejects), ``LOOPRET (r)`` (a loop nested inside a value block still rejects), ``LOOPRET (s)``/``(t)``/``(u)`` (the hint's two routes, MEASURED). A `return` inside a VALUE block is NOT this row: `val v = if (c) { return mknum(1); } else { return mknum(2); };` inside a loop is legal |
 | an Osier call to a key your `.mid` did not export | `err type error at 4:5: unknown name: T8.priv` | add the `export T8.priv : val -> val` line — an unexported defun is module-private |
 | an export naming a key with no defun | `key 'T7.pub' names no defun in the module` + hint `every export must name an existing defun — fix the key, or add the defun it claims` / `-- EXPORT` | fix the key or add the defun |
 | an export whose arrow count disagrees with the defun | `key 'X.f' declares arity 2 but the defun has arity 1` | make the arrow list match the parameters |
@@ -433,6 +443,14 @@ is a one-line answer rather than a mystery:
 - **Pointer arithmetic.** `word` binder first, or `p[i]`.
 - **`goto`.** Break/continue have exactly two targets and the IL gives them structurally
   (`Parse.elm:297-300`).
+- **Early return from a loop.** A `return`/`recur` whose value would be DISCARDED inside
+  a loop body is a J17 reject (`RETURN INSIDE A LOOP`), not a lowered early exit: the
+  loop stores the body's value in a scratch slot and takes the back edge, so a
+  statement-position return (the body's own terminator, an arm of a statement-position
+  `if`, an effect-position block) would be silently ignored. A `return` inside a VALUE
+  block is not discarded — `val v = if (c) { return a; } else { return b; };` and
+  `val v = withroots [xs] { return a; };` are legal inside a loop. Use a flag + `break;`
+  and return the result after the loop.
 - **A `float` parameter.** A `float` is a `d` register class, not a word, and the word
   ABI carries word-class parameters in `l` registers — so `defun f(k : float)` is a J11
   reject. Take a `word` and convert (`[float](n)`), or call a declared `f64` extern.
