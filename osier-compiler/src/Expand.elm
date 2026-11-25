@@ -286,6 +286,18 @@ children expr =
         GLSLExpression _ ->
             []
 
+        TypedQuote quote ->
+            -- H2: the typed quote's SOURCE is `.[ … ].`, which real elm cannot
+            -- parse — so a module that ADOPTS the typed form cannot be expanded
+            -- until a printer exists (H3); the two-step discipline keeps src/
+            -- off it for now. Descending into the body is what keeps an
+            -- unrelated construct inside a template expanded rather than
+            -- silently dropped.
+            [ ( Top, quote.body ) ]
+
+        SpliceHole inner ->
+            [ ( Top, inner ) ]
+
 
 letDeclarationChildren : Node LetDeclaration -> List ( Ctx, Node Expression )
 letDeclarationChildren (Node _ decl) =
@@ -680,6 +692,12 @@ isAtomic expr =
 
         GLSLExpression _ ->
             True
+
+        SpliceHole _ ->
+            False
+
+        TypedQuote _ ->
+            False
 
         RecordAccess inner _ ->
             isAtomic (Node.value inner)

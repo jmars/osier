@@ -7,7 +7,7 @@ THIRD-PARTY.md).
 -}
 
 module Elm.Syntax.Expression exposing
-    ( Expression(..), Lambda, LetBlock, LetDeclaration(..), RecordSetter, CaseBlock, Cases, Case, Function, FunctionImplementation
+    ( Expression(..), Lambda, LetBlock, LetDeclaration(..), RecordSetter, CaseBlock, Cases, Case, Function, FunctionImplementation, TypedQuoteNode
     , functionRange, isLambda, isLet, isIfElse, isCase, isOperatorApplication
     )
 
@@ -17,7 +17,7 @@ Although it is a easy and simple language, you can express a lot! See the `Expre
 
 ## Types
 
-@docs Expression, Lambda, LetBlock, LetDeclaration, RecordSetter, CaseBlock, Cases, Case, Function, FunctionImplementation
+@docs Expression, Lambda, LetBlock, LetDeclaration, RecordSetter, CaseBlock, Cases, Case, Function, FunctionImplementation, TypedQuoteNode
 
 
 ## Functions
@@ -137,6 +137,23 @@ type Expression
     | RecordUpdateExpression (Node String) (List (Node RecordSetter))
     | InsertionValue (Node Expression)
     | GLSLExpression String
+    | TypedQuote TypedQuoteNode
+    | SpliceHole (Node Expression)
+
+
+{-| The TYPED quote `.[ e ].` (TODOS H2): the calculus's `⟦e⟧`.
+
+Unlike H1a's RAW quote (`.< … >.`, a pre-typecheck text desugar into a
+`Staging.quote` application), this form keeps the body as a PARSED EXPRESSION
+(`body`, whose splice holes are `SpliceHole` nodes) so the checker can type it
+at the quote site, and carries the desugared `Staging.quote [ … ]` application
+(`desugared`) so the emit is byte-for-byte the raw route's — the lowering is
+`desugared`'s, unchanged.
+-}
+type alias TypedQuoteNode =
+    { body : Node Expression
+    , desugared : Node Expression
+    }
 
 
 {-| Expression for setting a record field

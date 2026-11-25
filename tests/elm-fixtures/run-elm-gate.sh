@@ -1630,6 +1630,48 @@ intreject   stageopen 'unterminated quote: the template must be closed with `>.`
 # not a silent rendering.  Needs `Staging` in scope to reach it.
 stagereject stagensp  'cannot unify number with String'
 
+# --- H2: THE TYPED QUOTE `.[ e ].` (the staging discipline in the CHECKER) ---
+#
+# The body is a PARSED EXPRESSION, not a text slice, so the checker can apply
+# the calculus's staging rule to it (§9.3): the template's body is typed at the
+# AMBIENT store (the store as it was before the nearest enclosing GADT branch),
+# the quote's type is `Code τ` (a builtin arity-1 constructor — a bare `Code` is
+# still the raw route's `type alias Code = String`, see `stagegen`/`stagewords`),
+# and a splice `.~e.` requires `e : Code τ'` at the SITE store while the hole
+# stands for a `τ'`.  The EMIT is the raw route's own `Staging.quote`
+# application, built at parse time, so these rows are ordinary value rows plus
+# the named refusals — and each row's source group carries core-libs/Staging.elm.
+#
+#   typedquote_clean      the clean cases: outside any branch, over an ambient
+#                         variable, and INSIDE a GADT branch whose body does not
+#                         need the branch's refinement.
+#   typedquote_mini       the plan's typed staged interpreter (`compile : Expr a
+#                         -> Code a` over a 2-ctor GADT DSL) — the CHECKER story
+#                         end to end: each branch's quote at the ambient store,
+#                         each splice's index typing its hole, the branch result
+#                         discharging `Code Int` against `Code a`.  Its residual
+#                         text names the `Lit` binder, which is the v1 text
+#                         route's honest limit (see the fixture).
+#   typedquote_residual   a residual SPLICED where its index type is expected,
+#                         and the emitted text RUN: `(1) + ((2) + (3))`.
+stagerow    typedquote_clean     main  "$(read_expected typedquote_clean)"
+stagerow    typedquote_mini      main  "$(read_expected typedquote_mini)"
+stagerow    typedquote_residual  main  "$(read_expected typedquote_residual)"
+# THE §9.2 COUNTEREXAMPLE, refused IN-LANGUAGE: the template's body reads a field
+# only the branch's row refinement licenses, so it fails at the ambient store and
+# succeeds under the branch store — the named tier_R escape (a refinement is a
+# store FACT with no substitution image).  MetaOCaml prohibits this shape; here
+# it is a diagnostic, and this row is what makes the refusal checkable.
+stagereject typedquote_escape    'CodeResult tier_R'
+# A body ill-typed under BOTH stores is an ORDINARY error, not the escape: the
+# gate pins the unifier's own words, so a compiler that classified every failed
+# body as tier_R would fail here.
+stagereject typedquote_badbody   'cannot unify number with String'
+# The splice rule: `.~e.` requires `e : Code τ'`; a plain number is refused.
+stagereject typedquote_badsplice 'cannot unify number with Code'
+# The type is REAL: a typed quote is `Code Int`, not the text route's `String`.
+stagereject typedquote_notstring 'cannot unify Code Int with String'
+
 # --- H4: THE COMPILE-TIME STAGING HOOK (`--stage`) ---
 #
 # The three-part oracle, one row each, plus the fail-ability pair.  `stagehook`

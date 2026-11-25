@@ -13809,6 +13809,96 @@ checks rt rawMidText =
         ++ gapEMonoRows
         ++ midcConvergeRows rt
         ++ midcFloatRetRows rt
+        ++ typedQuoteRows
+
+
+{-| H2 — THE TYPED QUOTE `.[ e ].`: the QUOTE RULE, the SPLICE RULE and the
+`CodeResult` gate, asserted on SOURCE (the checker's own judgment — no lowering,
+no gate row needed to reach it).
+
+Each row is written so that a plausible WRONG implementation reds it, and the
+comment says which one:
+
+  * `q : Code Int` with `.[ 1 + 2 ].` — the quote's type must be `Code Int`
+    (a body typed at the ambient store, `Code` as the builtin arity-1
+    constructor). A compiler that typed the quote as `String` (the text route's
+    runtime representation) answers `<String>` here.
+  * the branch rows are the §9.3 BOUNDARY in both directions: a body that needs
+    the branch's row refinement must be REFUSED by name (`tier_R`), and a body
+    that does not need it must be ACCEPTED — a rule that simply banned quotes
+    inside branches would red the clean row.
+  * the splice rows: `.~e.` requires `e : Code τ'` (a number is refused), and a
+    splice OUTSIDE a typed quote is the named refusal (the parser produces the
+    hole node; the CHECKER is where it is refused).
+  * a body ill-typed under BOTH stores is an ORDINARY error: the row asserts the
+    unifier's words and the ABSENCE of `tier_R`, so a gate that classified every
+    failure as the escape reds it.
+  * the shadowing row: a module's own `type Code a` shadows the builtin (A7c's
+    rule for `Label`, reused), so `Code Int` there is the USER type and a
+    signature/body pair over it still checks.
+-}
+typedQuoteRows : List String
+typedQuoteRows =
+    let
+        quoteSrc =
+            "module T exposing (q)\n\n\nq : Code Int\nq =\n    .[ 1 + 2 ].\n"
+
+        cleanBranchSrc =
+            "module T exposing (f)\n\n\ntype Box rho\n    = MkBox : Box { x : Int | rho }\n\n\nf : type rho. { rho | y : Int } -> Box rho -> Code Int\nf r b =\n    case b of\n        MkBox ->\n            .[ r.y ].\n"
+
+        escapeSrc =
+            "module T exposing (f)\n\n\ntype Box rho\n    = MkBox : Box { x : Int | rho }\n\n\nf : type rho. { rho | y : Int } -> Box rho -> Code Int\nf r b =\n    case b of\n        MkBox ->\n            .[ r.x ].\n"
+
+        badSpliceSrc =
+            "module T exposing (q)\n\n\nq : Code Int\nq =\n    .[ .~5. ].\n"
+
+        spliceOutSrc =
+            "module T exposing (q)\n\n\nq : Int\nq =\n    .~5.\n"
+
+        badBodySrc =
+            "module T exposing (q)\n\n\nq : Code Int\nq =\n    .[ 1 + \"x\" ].\n"
+
+        miniSrc =
+            "module T exposing (compile)\n\n\ntype Expr a\n    = Lit : Int -> Expr Int\n    | Add : Expr Int -> Expr Int -> Expr Int\n\n\ncompile : Expr a -> Code a\ncompile e =\n    case e of\n        Lit n ->\n            .[ n ].\n\n        Add x y ->\n            .[ (.~(compile x).) + (.~(compile y).) ].\n"
+
+        shadowSrc =
+            "module T exposing (f)\n\n\ntype Code a\n    = C a\n\n\nf : Code Int\nf =\n    C 1\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<no error>"
+
+        schemeOf qname src =
+            case inferSrc src of
+                Ok unit ->
+                    prettyScheme qname unit
+
+                Err _ ->
+                    "<error>"
+    in
+    [ check "H2 quote rule: a typed quote's type is `Code τ` with τ the body's type AT THE AMBIENT STORE — `q : Code Int = .[ 1 + 2 ].` checks and T.q's scheme is `Code Int` (a compiler that answered the text route's `String` reds here)"
+        (inferPasses quoteSrc && schemeOf "T.q" quoteSrc == "Code Int")
+    , check "H2 tier gate (the CLEAN direction): a typed quote INSIDE a GADT branch whose body does NOT use the branch's refinement is ACCEPTED — `.[ r.y ].` under `rho ~ { x : Int | rho' }`, `y` being in the ambient shape (a rule that banned quoting in a branch reds here)"
+        (inferPasses cleanBranchSrc)
+    , check "H2 tier gate (the §9.2 ESCAPE): a typed quote whose body needs the branch's row refinement — `.[ r.x ].`, `x` only in `{ x : Int | rho' }` — is refused BY NAME as CodeResult tier_R (an implementation that inferred the body at the branch store accepts it, reds here)"
+        (String.contains "CodeResult tier_R" (summaryOf escapeSrc))
+    , check "H2 splice rule: `.~e.` requires `e : Code τ'` — splicing a plain number is refused by the unifier (`cannot unify number with Code a`), not rendered as text"
+        (String.contains "cannot unify number with Code" (summaryOf badSpliceSrc))
+    , check "H2 splice rule: a hole OUTSIDE a typed quote's body is the NAMED refusal (the parser makes the node, the checker refuses it) — `a splice `.~e.` is only valid inside a quote`"
+        (String.contains "a splice `.~e.` is only valid inside a quote" (summaryOf spliceOutSrc))
+    , check "H2 tier gate (the ORDINARY direction): a body ill-typed under BOTH stores reports the unifier's own words and NOT tier_R — `.[ 1 + \"x\" ].` is `cannot unify number with String` (a gate that called every failed body the escape reds here)"
+        (String.contains "cannot unify number with String" (summaryOf badBodySrc)
+            && not (String.contains "tier_R" (summaryOf badBodySrc))
+        )
+    , check "H2 the typed staged interpreter CHECKS: a 2-ctor GADT DSL with `compile : Expr a -> Code a` built from typed quotes and splices — each splice's `Code τ'` index types its hole and the branch result discharges `Code Int` against `Code a`"
+        (inferPasses miniSrc)
+    , check "H2 `Code` SHADOWING (A7c's rule, reused): a module's own `type Code a` shadows the builtin arity-1 constructor, so `f : Code Int` there is the USER type and `f = C 1` checks"
+        (inferPasses shadowSrc)
+    ]
 
 
 {-| The Gap-E fixture both row groups share: `g = f 3` puts an INTEGER token

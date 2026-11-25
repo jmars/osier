@@ -696,6 +696,19 @@ fromExpressionGo ctx range expr =
             -- update (prepend-pair), so unwrap to the inner expression.
             fromExpression ctx inner
 
+        TypedQuote quote ->
+            -- H2: a typed quote lowers as the RAW quote it desugared to — the
+            -- very `Staging.quote [ … ]` application H1a's parser builds — so
+            -- the emit machinery, the interpreter and the `--stage` hook see
+            -- NOTHING new. The checker's `Code τ` is a phantom over that text.
+            fromExpression ctx quote.desugared
+
+        SpliceHole _ ->
+            -- Unreachable: a hole outside a typed quote's body is refused by the
+            -- checker (`inferSpliceHole`), and one inside it is lowered as its
+            -- desugared `Staging.splice` piece.
+            fail "a splice `.~e.` has no lowering outside a typed quote"
+
         _ ->
             fail "unsupported expression in the M1b subset (case/records/ADTs are M2)"
 
