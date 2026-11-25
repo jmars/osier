@@ -739,6 +739,17 @@ run_mid user-mid-bare UserMidBareRun.main tools/qbe/fixtures/user-mid-bare.elm t
 # scaled(5) = 2.5 / 4 = 0.625 (the `n > 2` branch), + 1 = 1.625 (13/8, exact in
 # binary).  A `d` read out of rax instead of xmm0 prints garbage and moves it.
 run_mid user-mid-flt UserMidFltRun.main tools/qbe/fixtures/user-mid-flt.elm tools/qbe/fixtures/user-mid-flt.mid
+# THIS UNIT: a CONDITIONAL TAIL on a `-> word` defun, end to end.  The .mid's
+# four word-valued defuns each end in a conditional — C's early return
+# (`pick`), the `?:` (`tern`), a nested one-sided `if` feeding the outer join
+# (`nested`), and the two-armed final `if` (`both`) — and `answer` CALLS all
+# four, so the row is load-bearing on the word tail's result slot: each
+# ret-bound leaf stores its word into ONE slot reserved at the defun's start
+# and `@ret` loads it.  The golden is BEHAVIOURAL, not a shape pin: answer(0) =
+# 22+22+7+4 = 55, answer(1) = 11+11+5+3 = 30, answer(2) = 22+22+6+4 = 54, and
+# main sums them to 139.  A stale slot or a branch's word read from the wrong
+# place moves the sum.
+run_mid user-mid-join UserMidJoinRun.main tools/qbe/fixtures/user-mid-join.elm tools/qbe/fixtures/user-mid-join.mid
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED

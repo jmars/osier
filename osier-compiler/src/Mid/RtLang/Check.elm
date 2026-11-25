@@ -3852,7 +3852,7 @@ loopReturnErr ctx what =
                 ++ "' would be silently ignored (mid-c has no early return from a loop yet)"
             )
             |> withTitle "RETURN INSIDE A LOOP"
-            |> withHint "set a flag and `break;`, then return the result AFTER the loop: on `-> val` a final `if (flag) { return a; } else { return b; }` (or `return flag == 1 ? a : b;`); on `-> word` assign the result to a `word` variable where the early `return` was and `return` that variable — a tail `if`/`?:` join does not lower on the word ABI.  The same for `recur`"
+            |> withHint "set a flag and `break;`, then return the result AFTER the loop: on `-> val` a final `if (flag) { return a; } else { return b; }` (or `return flag == 1 ? a : b;`); on `-> word` assign the result to a `word` variable where the early `return` was and `return` that variable (a tail `if`/`?:` join lowers on the word ABI too, through the defun's reserved result slot, but the variable is one store fewer).  The same for `recur`"
         )
 
 

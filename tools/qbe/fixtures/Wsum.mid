@@ -26,9 +26,9 @@
 //     bool argument arrives in an `l` register like every word-class one; the
 //     explicit cast is the J12 spelling, and the 1000 makes a lost or
 //     mis-registered bool impossible to miss in the printed number).  A
-//     two-armed `if` is NOT used here on purpose: a word-ABI defun's tail has
-//     no join (`raw-abi defun tail If joins two word-returning branches` is a
-//     loud reject), which is its own pre-existing rule and not this unit's.
+//     two-armed `if` is not used here: this fixture predates the word tail's
+//     result slot (fixture `user-mid-join.mid`), and its golden is pinned to
+//     the emission it was measured on.
 //
 // The printed number packs the four facts a bug in any of the above moves:
 //   add's result with the callee's copy mutated(1125) | a SECOND call's result

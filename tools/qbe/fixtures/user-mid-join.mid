@@ -1,0 +1,68 @@
+// THIS UNIT — a CONDITIONAL TAIL on a `-> word` DEFUN, end to end.
+//
+// Four `-> word` defuns, each ending in a conditional, and each CALLED from
+// `answer` (an unreached defun is pruned before lowering, so a shape that is
+// not reached is not a shape this row measures):
+//
+//   * `pick`  — C's early return, `if (c == 1) { return 11; } return 22;`.
+//     L6 nests the trailing `return` into the If's else, so the tail is a
+//     two-armed `If` whose branches BOTH `return` — the join the word tail
+//     used to refuse (`raw-abi defun tail If joins two word-returning
+//     branches`).
+//   * `tern`  — `return c == 1 ? 11 : 22;`, the same two-ret join spelled as
+//     the value form.
+//   * `nested` — an inner ONE-SIDED `if` on the else side feeding the outer
+//     two-ret join, so the estimator has to reduce a nested If's shape before
+//     it can answer.
+//   * `both`  — the two-armed final `if`, the `user-mid-flt` `scaled` shape
+//     that was proven on the float path and is unexercised on the word path.
+//
+// The word tail has no phi, so each ret-bound leaf STORES its word into ONE
+// frame slot reserved at the defun's start and `jmp @ret`s; `@ret` loads it.
+// THE VALUE exercises every branch of every defun: answer(0) = 22+22+7+4 = 55,
+// answer(1) = 11+11+5+3 = 30, answer(2) = 22+22+6+4 = 54, and the row's main
+// sums them to 139.  A stale slot or a branch's word read from the wrong
+// register moves the sum, which is what makes the golden a BEHAVIOURAL proof
+// and not a shape pin.
+module UserMidJoin
+
+export UserMidJoin.answer : val -> val
+
+defun UserMidJoin.pick(c : word) -> word {
+  if (c == 1) {
+    return 11;
+  }
+  return 22;
+}
+
+defun UserMidJoin.tern(c : word) -> word {
+  return c == 1 ? 11 : 22;
+}
+
+defun UserMidJoin.nested(c : word) -> word {
+  if (c == 1) {
+    return 5;
+  } else {
+    if (c == 2) {
+      return 6;
+    }
+  }
+  return 7;
+}
+
+defun UserMidJoin.both(c : word) -> word {
+  if (c == 1) {
+    return 3;
+  } else {
+    return 4;
+  }
+}
+
+defun UserMidJoin.answer(a : val) -> val {
+  word x = payload(a, 0);
+  word p = UserMidJoin.pick(x);
+  word t = UserMidJoin.tern(x);
+  word n = UserMidJoin.nested(x);
+  word b = UserMidJoin.both(x);
+  return mknum(p + t + n + b);
+}

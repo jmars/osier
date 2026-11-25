@@ -14034,6 +14034,7 @@ checks rt rawMidText =
         ++ midcConvergeRows rt
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
+        ++ midcWordTailRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
@@ -21532,6 +21533,190 @@ midcFloatRetRows rt =
     ]
 
 
+{-| THIS UNIT — a CONDITIONAL TAIL on a `-> word` defun: C's early return, the
+`?:` terminator, a nested one-sided `if`, and the two-armed final `if`.  The
+word tail has no phi, so the unit gives it the FLOAT's slot protocol: ONE frame
+slot reserved at the defun's start — and reserved ONLY when a pure estimator
+over the IL tail says the tail can actually produce a two-ret join — each
+ret-bound leaf STORES its word there before `jmp @ret`, and `@ret` loads it.
+The rows pin the emit on BOTH arms (the val layout and the word layout), the
+slot's SHAPE, and the row that protects the runtime's bytes: a defun whose tail
+does not join two rets reserves nothing.
+-}
+midcWordTailRows : Rt.Runtime -> String -> List String
+midcWordTailRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "WORDTAIL (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every WORDTAIL row below reads it, so this row is the one that says why the rest could not run"
+                False
+            ]
+
+        Ok wordRt ->
+            wordTailEmitRows rt wordRt
+
+
+wordTailEmitRows : Rt.Runtime -> Rt.Runtime -> List String
+wordTailEmitRows rt wordRt =
+    [ -- ---- (a) C's early return ----
+      check "WORDTAIL (a) C's EARLY RETURN on a `-> word` defun — `if (c == 1) { return 11; } return 22;` (L6 nests the trailing return into the If's else, so the tail is a two-ret join) — now EMITS on BOTH arms: the val layout and the word layout.  Before this unit the shape was a loud word-join refusal on both"
+        (case ( emitUserSsa rt loopRetWordCtl, emitUserSsaWord wordRt loopRetWordCtl ) of
+            ( Ok _, Ok _ ) ->
+                True
+
+            _ ->
+                False
+        )
+
+    , -- ---- (b) the `?:` terminator ----
+      check "WORDTAIL (b) the `?:` TERMINATOR on `-> word` — `return hit == 1 ? 11 : 22;` — EMITS on both arms: it is the same two-ret join spelled as the value form, so it needs no second mechanism"
+        (case ( emitUserSsa rt loopRetWordTernCtl, emitUserSsaWord wordRt loopRetWordTernCtl ) of
+            ( Ok _, Ok _ ) ->
+                True
+
+            _ ->
+                False
+        )
+
+    , -- ---- (c) THE SLOT'S SHAPE ----
+      check "WORDTAIL (c) THE SHAPE, read off the word arm: the early return's defun holds exactly TWO `storel` and they name the SAME slot, and `@ret` is ONE `loadl` of that slot followed by `ret` of the loaded temp.  The stores are what make a second path into `@ret` safe — a join that returned a branch's temp instead would `ret` an undefined one (silent stale word)"
+        (case wordTailFn wordRt loopRetWordCtl "l $q_LpCw_x2ef(l %a0)" of
+            Just fn ->
+                case (tailSlotNames fn).stores of
+                    [ s1, s2 ] ->
+                        s1
+                            == s2
+                            && (tailSlotNames fn).loads
+                            == [ s1 ]
+                            && String.contains ("storel 11, " ++ s1) fn
+                            && String.contains ("storel 22, " ++ s1) fn
+
+                    _ ->
+                        False
+
+            Nothing ->
+                False
+        )
+
+    , -- ---- (d) THE PRECISION that keeps the runtime's bytes ----
+      check "WORDTAIL (d) THE PRECISION: a FLAT `return a;` defun and a ONE-SIDED SELF-TAIL join (`if (c == 1) { recur(c); } return 22; }` — a (ret, body) join, which needs no phi) reserve NO slot, so neither gains a `storel` and the flat one still `ret`s its param.  This is the row that protects every word-tail defun in runtime.mid: a slot there would move the whole corpus's emission"
+        (case ( wordTailFn wordRt wordTailFlatCtl "l $q_WtFlat_x2ef(l %a0)", wordTailFn wordRt wordTailLoopCtl "l $q_WtLoop_x2ef(l %a0)" ) of
+            ( Just flat, Just loop ) ->
+                not (String.contains "storel " flat)
+                    && String.contains "ret %a0" flat
+                    && not (String.contains "storel " loop)
+                    && String.contains "jmp @body" loop
+
+            _ ->
+                False
+        )
+
+    , -- ---- (e) the NESTED shape ----
+      check "WORDTAIL (e) the NESTED shape emits: an inner one-sided `if` on the else side feeding the outer two-ret join (`if (c == 1) { return 5; } else { if (c == 2) { return 6; } } return 7;`) — THREE ret-bound leaves, ONE slot: three stores into the same slot and one load in `@ret` (an estimator that only looked at the outer If's own arms would not answer for the inner one)"
+        (case wordTailFn wordRt wordTailNestedCtl "l $q_WtNest_x2ef(l %a0)" of
+            Just fn ->
+                case (tailSlotNames fn).stores of
+                    [ s1, s2, s3 ] ->
+                        s1
+                            == s2
+                            && s2
+                            == s3
+                            && (tailSlotNames fn).loads
+                            == [ s1 ]
+                            && String.contains ("storel 5, " ++ s1) fn
+                            && String.contains ("storel 6, " ++ s1) fn
+                            && String.contains ("storel 7, " ++ s1) fn
+
+                    _ ->
+                        False
+
+            Nothing ->
+                False
+        )
+    ]
+
+
+{-| The FLAT word tail — no join, so no slot: the control (d) reads it. -}
+wordTailFlatCtl : String
+wordTailFlatCtl =
+    "module WtFlat\ndefun WtFlat.f(a : word) -> word {\n  return a;\n}"
+
+
+{-| The ONE-SIDED SELF-TAIL join — `(ret, body)`, which the word tail has always
+lowered, so it must gain nothing from this unit.  The self-tail arg must be the
+param register (`recur(c)`); a COMPUTED arg is refused by a pre-existing rule.
+-}
+wordTailLoopCtl : String
+wordTailLoopCtl =
+    "module WtLoop\ndefun WtLoop.f(c : word) -> word {\n  if (c == 1) {\n    recur(c);\n  }\n  return 22;\n}"
+
+
+{-| The NESTED shape: the inner one-sided `if` sits on the ELSE side, so its own
+(ret, ret) join is the one the estimator has to reach through the outer If.
+-}
+wordTailNestedCtl : String
+wordTailNestedCtl =
+    "module WtNest\ndefun WtNest.f(c : word) -> word {\n  if (c == 1) {\n    return 5;\n  } else {\n    if (c == 2) {\n      return 6;\n    }\n  }\n  return 7;\n}"
+
+
+{-| The WORD-ARM twin of `loopRetFn`: one defun's SSA text through
+`emitUserSsaWord`, `Nothing` when the source does not emit — so a shape row can
+never pass vacuously on a refusal.
+-}
+wordTailFn : Rt.Runtime -> String -> String -> Maybe String
+wordTailFn rt src prefix =
+    case emitUserSsaWord rt src of
+        Ok ssa ->
+            ssa
+                |> String.split "function "
+                |> List.filter (String.startsWith prefix)
+                |> List.head
+
+        Err _ ->
+            Nothing
+
+
+{-| The slot names one defun's text writes and loads: every `storel`'s
+destination and every `loadl`'s source.  A row compares the LISTS, so "two
+stores, one load" cannot pass when they name two different slots (a stale-slot
+join stores one and loads another — the failure the shape rows exist to catch).
+-}
+tailSlotNames : String -> { stores : List String, loads : List String }
+tailSlotNames fn =
+    let
+        lines =
+            String.lines fn
+
+        after needle line =
+            line
+                |> String.split needle
+                |> List.drop 1
+                |> List.head
+                |> Maybe.map (String.split "," >> List.head >> Maybe.withDefault "" >> String.trim)
+                |> Maybe.withDefault ""
+    in
+    { stores =
+        List.filterMap
+            (\l ->
+                if String.startsWith "storel " (String.trim l) then
+                    Just (after ", " l)
+
+                else
+                    Nothing
+            )
+            lines
+    , loads =
+        List.filterMap
+            (\l ->
+                if String.contains "loadl " l then
+                    Just (after "loadl " l)
+
+                else
+                    Nothing
+            )
+            lines
+    }
+
+
 {-| The J17 rows' door: the rejection RECORD, so a row can pin the machine TAG
 and the banner TITLE as well as the rule's prose (`oneLine` carries the rule
 only).  `Nothing` means the source CHECKED — a row that expected a reject then
@@ -21571,11 +21756,11 @@ loopRetValCtl =
 
 
 {-| The same control on the WORD arm.  It CHECKS (J17 reads `ctx.loops` alone),
-but its emit is refused by a PRE-EXISTING rule — `raw-abi defun tail If joins
-two word-returning branches` — not by this unit: the word tail has no phi, so a
-word early return outside a loop was never lowered (MEASURED).  The IN-loop
-word shape does lower (into a scratch slot, then the back edge) and that is
-exactly the silent continue J17 refuses. -}
+and its emit is the L6 else-nesting on the word ABI: the two ret-bound leaves
+join through the defun's reserved result slot (THIS UNIT — before it, the
+shape was a loud `raw-abi defun tail If joins two word-returning branches`).
+The IN-loop word shape lowers into a scratch slot, then the back edge, and that
+is exactly the silent continue J17 refuses. -}
 loopRetWordCtl : String
 loopRetWordCtl =
     "module LpCw\ndefun LpCw.f(c : word) -> word {\n  if (c == 1) {\n    return 11;\n  }\n  return 22;\n}"
@@ -21650,16 +21835,17 @@ loopRetTernBlkCtl =
 
 {-| The hint's `-> WORD` route, measured: the flag + `break;`, the result
 assigned to a `word` variable where the early `return` was, and a plain
-`return r;` after the loop — the only word-ABI shape that EMITS (a tail
-`if`/`?:` join does not, rows (u)/(t)). -}
+`return r;` after the loop.  It is still the CHEAPEST word-ABI route (no slot,
+no store), and the final `if`/`?:` join now lowers too — rows (u)/(t) measure
+both, and WORDTAIL (d) is what pins that the flat tail keeps its old bytes. -}
 loopRetWordRouteCtl : String
 loopRetWordRouteCtl =
     "module LpWr\ndefun LpWr.f(c : word) -> word {\n  word r = 0;\n  while (c < 3) {\n    if (c == 1) {\n      r = 11;\n      break;\n    }\n    c = c + 1;\n  }\n  return r;\n}"
 
 
-{-| The `?:` terminator on the word ABI: CHECKS, and its emit is refused by the
-PRE-EXISTING tail-If rule — the measurement that keeps the hint from naming
-this spelling on `-> word`. -}
+{-| The `?:` terminator on the word ABI: CHECKS, and (THIS UNIT) its emit is
+the same two-ret join through the defun's reserved result slot — so the hint
+may name this spelling on `-> word` again. -}
 loopRetWordTernCtl : String
 loopRetWordTernCtl =
     "module LpQq\ndefun LpQq.f(c : word) -> word {\n  word hit = 0;\n  while (c < 3) {\n    if (c == 1) {\n      hit = 1;\n      break;\n    }\n    c = c + 1;\n  }\n  return hit == 1 ? 11 : 22;\n}"
@@ -21757,9 +21943,16 @@ midcLoopReturnRows rt =
                )
         )
 
-    , check "LOOPRET (e2) the `-> WORD` control: the same one-sided early return outside a loop still CHECKS (J17 reads `ctx.loops` AND `Ctx.valuePos`) — its EMIT is refused by a PRE-EXISTING rule (`raw-abi defun tail If joins two word-returning branches`), NOT by this unit, so this row pins the CHECK half only and does not claim the word early return ever lowered"
+    , check "LOOPRET (e2) the `-> WORD` control: the same one-sided early return outside a loop still CHECKS (J17 reads `ctx.loops` AND `Ctx.valuePos`) AND (THIS UNIT) EMITS — the two ret-bound leaves store into the defun's reserved result slot and `@ret` loads it, so the word early return is no longer a refusal (WORDTAIL (a)-(c) pin the shape)"
         (chkModuleFlagsMidc [] loopRetWordCtl
             == Ok ()
+            && (case emitUserSsa rt loopRetWordCtl of
+                    Ok _ ->
+                        True
+
+                    Err _ ->
+                        False
+               )
         )
 
     , check "LOOPRET (e3) the `recur` control: a one-sided `recur` in a MID-BLOCK `if` (outside any loop) still checks — the loop counter is zero there, so a diverging `recur` arm keeps its J7 legality"
@@ -21937,14 +22130,14 @@ midcLoopReturnRows rt =
                )
         )
 
-    , check "LOOPRET (u) the `?:` terminator on `-> WORD` CHECKS but its EMIT is refused by the PRE-EXISTING tail-If rule (`raw-abi defun tail If joins two word-returning branches`) — the measurement that keeps the hint from naming `return flag == 1 ? a : b;` on the word ABI (Lower.elm is untouched by this unit)"
+    , check "LOOPRET (u) the `?:` terminator on `-> WORD` CHECKS **and** (THIS UNIT) EMITS — the same two-ret join through the defun's reserved result slot, which is what lets the hint name `return flag == 1 ? a : b;` on the word ABI again (WORDTAIL (b) pins it on both arms)"
         (chkModuleFlagsMidc [] loopRetWordTernCtl
             == Ok ()
             && (case emitUserSsa rt loopRetWordTernCtl of
-                    Err e ->
-                        String.contains "raw-abi defun tail If joins two word-returning branches" e
-
                     Ok _ ->
+                        True
+
+                    Err _ ->
                         False
                )
         )
