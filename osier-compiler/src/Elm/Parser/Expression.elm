@@ -1618,9 +1618,33 @@ preceding lines plus `column - 1` is exact).
 -}
 offsetOfLocation : String -> Location -> Int
 offsetOfLocation source location =
-    List.foldl (\line total -> total + String.length line + 1)
-        0
-        (List.take (location.row - 1) (String.split "\n" source))
+    -- `String.split "\n"` is NOT in this language's String surface — the
+    -- self-host front end refuses it (Mid.RtLang.Ast's `splitLines` note), and
+    -- THIS file is a self-host source, so the first spelling of this helper
+    -- (String.split + List.take + a length fold) made the whole seed un-emittable
+    -- (MEASURED 2026-11-25: `unknown name: String.split` at this line from
+    -- tools/qbe/qbe-selfhost.sh).  Walk the text instead: `need` is the number
+    -- of row terminators still to pass before the row starts, `n` the utf16
+    -- units consumed; the row's offset is the units up to and including the
+    -- last of them.  `String.toList` is in the subset (Mid.Interp uses it).
+    let
+        go : List Char -> Int -> Int -> Int
+        go chars need n =
+            if need <= 0 then
+                n
+
+            else
+                case chars of
+                    [] ->
+                        n
+
+                    '\n' :: rest ->
+                        go rest (need - 1) (n + 1)
+
+                    _ :: rest ->
+                        go rest need (n + 1)
+    in
+    go (String.toList source) (location.row - 1) 0
         + (location.column - 1)
 
 

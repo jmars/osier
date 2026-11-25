@@ -206,8 +206,14 @@ t0=$(now)
 emit_ssa() { # $1 = output path
   jq --arg out "$1" --arg entry "$ENTRY" \
      '.groups[0].output = $out | .groups[0].entry = $entry' "$MANIFEST" > "$WORK/emit.json"
+  # RUN_STACK_KB: run.js re-execs itself with --stack-size=<kb> when it is set
+  # (the same default qbe-bootstrap.sh uses).  Without it the emit dies with
+  # "RangeError: Maximum call stack size exceeded" in Mid.Audit.auditDefuns on
+  # the current seed — MEASURED 2026-11-25 (RT-2's worker), pre-existing and
+  # reproducible on the pre-unit tree; the Audit's recursion over ~6,000 defuns
+  # exceeds V8's default stack.
   ( cd "$ROOT" && \
-      node "$ROOT/osier-compiler/run.js" --batch "$WORK/emit.json" ) || return 1
+      RUN_STACK_KB="${RUN_STACK_KB:-131072}" node "$ROOT/osier-compiler/run.js" --batch "$WORK/emit.json" ) || return 1
   # run.js exits 0 on a compile error — the payload lands in the OUTPUT FILE.
   if head -c 4 "$1" | grep -q '^err '; then
     say "qbe-selfhost: emit FAILED: $(head -c 300 "$1")" >&2
