@@ -34,8 +34,9 @@ SLOT TEMPS.  `%s<k> =l add %f, 8*k` and the struct-field chain
 `%s<k>_<j> =l add %s<k>, 8*j` both name a SLOT ADDRESS; `slotTempsOf` reads the
 pair out of the DEFINING instruction rather than out of the name, so a temp
 that merely looks like a slot (`%s9` defined some other way) is not treated as
-one.  `Abi.slotIndexOf` (the name form) is used only by R5's "referenced but
-never defined" arm.
+one.  This is the ONLY slot attribution in the validator: the name form
+(`Abi.slotIndexOf`) is gone, because the emitter gives derived-address temps
+fresh counter names (`%s142_0 =l add %s5, 0`), so a name is not evidence.
 -/
 
 import Std
@@ -221,6 +222,37 @@ def slotTempsOf (f : Func) : Std.HashMap String (Nat × Nat) :=
         | _ => pure ()
     return m
 
+/-- The PAYLOAD-CELL addresses of a defun: temps whose 8-byte content is a
+VALUE (an `l` cell of a heap object).  Read off the DEFINING instruction, in
+text order and transitively, exactly as `slotTempsOf` reads a slot address:
+
+  * `%d =l and %y, -8` — the tagged pointer's CELL.  `payload(v, 0)` is `v - 1`
+    and `v & ~7` is that same address (runtime.mid:6991-6993 re-tags the cell
+    in place), so the masked pointer IS the cell that holds the value word;
+  * `%d =l add %y, 8k` — k cells on, for an 8-aligned `k >= 0`.  A NEGATIVE
+    offset is a HEADER word, not a cell: the emitter reads an object's tag word
+    at `%t6 =l add %t5, -16` (MEASURED in the seed, 19,310 sites).
+
+Anything else — a call result, an arithmetic result, a frame temp, an address
+the text does not resolve — is not a cell address.  A FRAME SLOT is one too,
+but it is `slotTempsOf`'s fact and R2 reads it from the slot's own content, so
+it is not repeated here. -/
+def cellTempsOf (f : Func) : Std.HashSet String :=
+  Id.run do
+    let mut m : Std.HashSet String := {}
+    -- three passes so a chain whose base is defined in a LATER block (a back
+    -- edge) still resolves; the chains are at most a few links deep
+    for _ in [0:3] do
+      for b in f.blocks do
+        for i in b.body do
+          match i with
+          | .bin (some d) "l" "and" (.tmp y) (.con n) =>
+            if n < 0 && n % 8 == 0 && d != y then m := m.insert d
+          | .bin (some d) "l" "add" (.tmp y) (.con n) =>
+            if n >= 0 && n % 8 == 0 && m.contains y then m := m.insert d
+          | _ => pure ()
+    return m
+
 /-! ## Uses and defs of one instruction -/
 
 def Arg.temp? : Arg → Option String
@@ -361,6 +393,10 @@ structure Vars where
   use's site mask → liveness under-approximates → R1a/R1b/R3 can miss rows), so
   a false flag makes `Main` refuse with exit 2 like the other three analyses. -/
   relConverged : Bool
+  /-- The mask of every site that is the ONLY definition of its name.  Such a
+  name has no reaching-definitions entry (`single`), so its site is what a use
+  reads; R1a's intersection (Checks) needs that set as a mask too. -/
+  singleMask : Nat
   /-- Block → the last site per relevant name id defined in it. -/
   genAt : Array (List (Nat × Nat))
   /-- Block → the reaching-definitions map at its EXIT (id → site mask). -/
@@ -460,6 +496,8 @@ def Vars.ofFunc (f : Func) (cfg : Cfg) : Vars :=
       let l := Nat.log2 m
       if m == ((1 : Nat) <<< l) then single := single.insert nm l
       else multi := nm :: multi
+    let mut singleMask : Nat := 0
+    for (_, s) in single.toList do singleMask := singleMask ||| ((1 : Nat) <<< s)
     let multis := multi.mergeSort (fun a b => a < b)
     let mut nameId : Std.HashMap String Nat := {}
     for nm in multis do
@@ -589,13 +627,16 @@ def Vars.ofFunc (f : Func) (cfg : Cfg) : Vars :=
       killAt := killAt.push ka
       jumpUses := jumpUses.push jm
     return { n := ns, label, nameOf, mask, nameMask, defAt, usesAt, killAt, jumpUses,
-             single, nameId, paramMask, defMask, rel, relConverged, genAt, rdOut }
+             single, singleMask, nameId, paramMask, defMask, rel, relConverged, genAt, rdOut }
 
 /-- Everything a check needs about one defun. -/
 structure Ctx where
   f : Func
   frame : Frame
   slots : Std.HashMap String (Nat × Nat)
+  /-- The PAYLOAD-CELL addresses (`cellTempsOf`): a load through one reads a
+  VALUE, not an unknown word. -/
+  cells : Std.HashSet String
   cfg : Cfg
   vars : Vars
   deriving Inhabited
@@ -603,6 +644,7 @@ structure Ctx where
 def Ctx.ofFunc (f : Func) : Except String Ctx := do
   let frame ← classify f
   let cfg ← Cfg.build f
-  pure { f := f, frame := frame, slots := slotTempsOf f, cfg := cfg, vars := Vars.ofFunc f cfg }
+  pure { f := f, frame := frame, slots := slotTempsOf f, cells := cellTempsOf f,
+         cfg := cfg, vars := Vars.ofFunc f cfg }
 
 end Midcval

@@ -248,38 +248,11 @@ frame temps are `f`, `lp`, `fg`, `fp`, `fna`, `fwm`, `wmv`, `fwa` and the
 struct-param blocks `bx<reg>` (Lower.elm:15380-15440). -/
 def frameTemps : List String := ["f", "lp", "fg", "fp", "fna", "fwm", "wmv", "fwa"]
 
-/-- Read a run of decimal digits from the front of `s`, returning the value and
-the rest.  Left-to-right: `"103"` is 103, not 301. -/
-def readNat (s : List Char) : Nat × List Char :=
-  let rec go (acc : Nat) (cs : List Char) : Nat × List Char :=
-    match cs with
-    | c :: rest => if c.isDigit then go (acc * 10 + (c.toNat - '0'.toNat)) rest else (acc, cs)
-    | [] => (acc, [])
-  go 0 s
-
-/-- `%s<k>` / `%s<k>_<j>`: the slot index a slot temp names, if it names one.
-`%s<k>_<j>` is `add %s<k>, 8*j` — the address of slot `k+j` (Lower.elm's
-`slotTmp` + the struct-field access chain). -/
-def slotIndexOf (t : String) : Option (Nat × Nat) :=
-  if !t.startsWith "s" then none
-  else
-    let cs := ((t.drop 1).toString).toList
-    match cs with
-    | c0 :: _ =>
-      if !c0.isDigit then none
-      else
-        let (k, rest) := readNat cs
-        match rest with
-        | [] => some (k, 0)
-        | '_' :: more =>
-          match more with
-          | c1 :: _ =>
-            if !c1.isDigit then none
-            else
-              let (j, r2) := readNat more
-              if r2.isEmpty then some (k, j) else none
-          | [] => none
-        | _ => none
-    | [] => none
+/- NO NAME-BASED SLOT ATTRIBUTION.  `%s<k>`/`%s<k>_<j>` LOOK like slot
+addresses, but the emitter gives a derived-address temp a fresh counter name
+(MEASURED on the merged seed: `%s142_0 =l add %s5, 0` in a 15-slot frame), so a
+name is not evidence of a slot index and this file carries no parser for one.
+The attribution is `Cfg.slotTempsOf`, read off the DEFINING instruction — which
+is what R5 uses (unit 3's fix, `Checks.checkR5`). -/
 
 end Midcval

@@ -1,0 +1,54 @@
+# derived-name.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R5's NAME-IS-NOT-A-SLOT POSITIVE (unit 3, item 1).
+#
+# WHY IT EXISTS.  R5 attributed a slot address by its NAME: `%s<k>_<j>` was read
+# as "slot k+j".  The emitter now gives a DERIVED-address temp a fresh counter
+# name, so the name says nothing about the slot: MEASURED on the merged seed,
+# all 1,798 R5 rows were `%sN_0 names slot N but the frame has K slots` with
+# N >> K — `%s142_0 =l add %s5, 0` in a 15-slot frame (the plan's own example,
+# from `q_clo1006_...ifFollowedByWhileValidateWithoutLinebreak @join_299`).
+#
+# THE SHAPE.  A 16-slot frame; `%s142_0 =l add %s5, 0` addresses slot 5 and is
+# used as a BLIT target, i.e. as an address.  The name says 142, the defining
+# instruction says 5, and 5 < 16: no row.  A run that reports this file has
+# gone back to reading names.
+#
+# Expected: PASS (exit 0) — no R5 row, and no other invariant fires (no `live`
+# bump, so R2's window is empty; nothing heap-derived is live across the call;
+# the epilogue unlinks the frame).
+type :val = align 8 { l }
+
+function l $q_demo_derivedName(l %a0) {
+@start
+	%f =l alloc8 152
+	%f =l add %f, 24
+	%s5 =l add %f, 40
+	%s6 =l add %f, 48
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s5
+	storel 0, %s6
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%s142_0 =l add %s5, 0
+	blit %s5, %s142_0, 8
+	%c =w ceqw %a0, 0
+	jnz %c, @call, @ret
+@call
+	%z =l call $q_demo_alloc(l %a0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%r =l loadl %s5
+	ret %r
+}

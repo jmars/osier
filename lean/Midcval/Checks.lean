@@ -14,6 +14,12 @@ R1 ROOTED, split into the two facts the emit's discipline actually states
        the same value also sits in a scanned slot — the collector updates the
        SLOT, not the register.  This is the class docs/qbe-backend.md:139-141
        names (QBE promoting a slot store+reload into a callee-saved register).
+       A site counts only if it is ALSO in the REACHING-DEFINITIONS set at the
+       call: backward may-liveness propagates a site along every predecessor
+       edge, so without the intersection a site defined in ONE arm of a diamond
+       is "live" across a call in the other arm — where it cannot be in the
+       register (unit 2 MEASURED that as R1a's zero-delta cause, unit 3 fixes
+       it; `fixtures/diamond-rd.ssa` pins it).
   R1b  every HEAP-DERIVED slot whose content is live across a call that may
        collect has index < the `live` word stored before that call.
 
@@ -28,8 +34,10 @@ neither 1 (follow) nor 7 (poison).  The word's tag set comes from
 `Origin.tagSetOp`'s reference model of `runtime.mid:6994-7003`; the message
 carries the mask and names the tag.
 
-R5 FRAME GEOMETRY.  Every `%s<k>` / `%s<k>_<j>` referenced satisfies
-`k+j < nslots`; every `live` bump is `0 ≤ N ≤ nslots`; `%lp = %f - 24` exactly.
+R5 FRAME GEOMETRY.  Every slot ADDRESS an instruction uses satisfies
+`k < nslots`, with the index read from the temp's DEFINING instruction (never
+from its name — the emitter gives derived addresses fresh counter names); every
+`live` bump is `0 ≤ N ≤ nslots`; `%lp = %f - 24` exactly.
 
 R6 ENTER/LEAVE BALANCE.  Every path from the LINK store (`storel %lp, %fg`) to
 an exit (`ret`/`tcall`/`hlt`) passes the UNLINK (`storel %fp, %fg`) — the shape
@@ -169,10 +177,30 @@ def liveEntry (c : Ctx) : Array (Option Nat) × Array (Option Nat) :=
 
 /-! ## R5 -/
 
-/-- Every temp an instruction mentions (used or defined). -/
-def mentions (c : Ctx) (i : Inst) : List String :=
-  usesTemps i ++ defsTemps i
+/-- The temps an instruction reads or writes THROUGH: a load's address, a
+store's address, both halves of a blit, and every argument a call receives.
+These are the only places a slot ADDRESS is used; a derived address that is
+computed and never used as one is not a frame-geometry fact. -/
+def addrTemps : Inst → List String
+  | .load _ _ _ a => a.temp?.toList
+  | .store _ _ addr => addr.temp?.toList
+  | .blit src dst _ => src.temp?.toList ++ dst.temp?.toList
+  | .call _ _ _ args => args.flatMap CallArg.temps
+  | .tcall _ _ args => args.flatMap CallArg.temps
+  | _ => []
 
+/-- R5: every slot ADDRESS a defun USES satisfies `k < nslots`, every `live`
+bump is `0 ≤ N ≤ nslots`, and `%lp = %f - 24` exactly.
+
+THE SLOT INDEX COMES FROM THE DEFINING INSTRUCTION, NEVER FROM THE NAME.  The
+emitter gives a derived-address temp a fresh counter name, so a name that looks
+like `%s<k>_<j>` says nothing about which slot it addresses — MEASURED on the
+merged seed: all 1,798 R5 rows were `%sN_0 names slot N but the frame has K
+slots` with N ≫ K, i.e. a fresh counter read as a slot index (`%s142_0 = add
+%s5, 0` in a 15-slot frame).  So the index comes from `Ctx.slots`
+(`Cfg.slotTempsOf`: `add %f, 8k`, `add %s<k>, 8j`, transitively), a temp whose
+definition is anything else is not a slot address, and the row is raised at the
+instruction that USES the address. -/
 def checkR5 (c : Ctx) : List Violation :=
   Id.run do
     let fname := c.f.name
@@ -183,12 +211,12 @@ def checkR5 (c : Ctx) : List Violation :=
       let locAt (i : Nat) : Loc := { func := fname, block := blk.label, idx := i }
       for i in [0:blk.body.size] do
         let ins := blk.body.getD i (.cmt "")
-        for t in mentions c ins do
-          match slotIndexOf t with
+        for t in addrTemps ins do
+          match c.slots.get? t with
           | some (k, j) =>
             if k + j >= ns then
               vs := { inv := "R5", loc := locAt i,
-                      msg := s!"%{t} names slot {k + j} but the frame has {ns} slots" } :: vs
+                      msg := s!"%{t} is used as an address for slot {k + j} but the frame has {ns} slots" } :: vs
           | none => pure ()
         match bumpValue c ins with
         | some n =>
@@ -196,14 +224,6 @@ def checkR5 (c : Ctx) : List Violation :=
             vs := { inv := "R5", loc := locAt i,
                     msg := s!"live bump {n} exceeds the frame's {ns} slots" } :: vs
         | none => pure ()
-    -- Every DERIVED slot address, whatever its temp is called: the defining
-    -- instruction `add %s<k>, 8*j` (or `add %f, 8*k`) is the fact, not the
-    -- name.  This is the arm that catches a struct-field access past the last
-    -- slot (the plan's ~165-addresses expectation).
-    for (t, kj) in c.slots.toList do
-      if kj.1 + kj.2 >= ns then
-        vs := { inv := "R5", loc := { func := fname, block := "(prologue)", idx := 0 },
-                msg := s!"%{t} derives slot {kj.1 + kj.2} but the frame has {ns} slots" } :: vs
     -- `%lp = %f - 24` exactly, once, in the prologue
     if c.frame.kind == .native then
       let blk0 := c.f.blocks.getD 0 Cfg.emptyBlock
@@ -242,6 +262,22 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
       let (beforeHi, _) := liveWalk c b eHi
       let beforeLo := if entry.1.getD b none == eHi then beforeHi else (liveWalk c b (entry.1.getD b none)).1
       let after := Live.walk c lv b
+      -- THE REACHING-DEFINITIONS SET (unit 3, item 3).  `cur` is the
+      -- site mask per multi-site NAME id at this instruction, walked forward
+      -- from the block's converged entry; `singles` is every single-site
+      -- name's own site (such a name has no `rdOut` entry).  A site that is
+      -- not in this set cannot be the value in the register at this
+      -- instruction, so R1a must not count it.
+      let mut cur := c.vars.inAt c.cfg b
+      let mut singles := c.vars.singleMask
+      -- a single-site name defined in THIS block does not reach its own
+      -- block's entry (the def below re-adds it where it is defined)
+      for i in [0:blk.body.size] do
+        match c.vars.defAt.getD b #[] |>.getD i none with
+        | some s =>
+          if (c.vars.singleMask &&& ((1 : Nat) <<< s)) != 0 then
+            singles := singles - (singles &&& ((1 : Nat) <<< s))
+        | none => pure ()
       for i in [0:blk.body.size] do
         let ins := blk.body.getD i (.cmt "")
         match ins with
@@ -255,8 +291,10 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
             let dstMask := match c.vars.defAt.getD b #[] |>.getD i none with
               | some s => (1 : Nat) <<< s
               | none => 0
-            -- R1a: no heap-derived temp live ACROSS the call.
-            let valLive := afterHere.temps &&& m.valTemps
+            -- R1a: no heap-derived temp live ACROSS the call, counted over
+            -- the sites that REACH it.
+            let reach := singles ||| (cur.fold (fun a _ v => a ||| v) 0)
+            let valLive := afterHere.temps &&& m.valTemps &&& reach
             match firstBit (valLive - (valLive &&& dstMask)) with
             | some sid =>
               vs := { inv := "R1", sub := "R1a", loc,
@@ -280,6 +318,15 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
                       msg := s!"scanned slot %s{k} may carry {tagWording f.tag} (mask {f.tag}, live = {liveHere})" } :: vs
             | none => pure ()
         | _ => pure ()
+        -- the definition this instruction performs is visible from the NEXT
+        -- instruction on: it KILLS the name's other sites
+        match c.vars.defAt.getD b #[] |>.getD i none with
+        | some s =>
+          let nm := c.vars.nameOf.getD s "?"
+          match c.vars.nameId.get? nm with
+          | some id => cur := cur.insert id ((1 : Nat) <<< s)
+          | none => singles := singles ||| ((1 : Nat) <<< s)
+        | none => pure ()
     return vs
 
 /-! ## R6 — enter/leave balance -/
