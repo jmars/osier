@@ -15700,7 +15700,7 @@ coalescePending layout pending =
                     Set.union pinned (Set.fromList (List.range 0 (prefix - 1)))
 
                 plan =
-                    colorUnits taken units
+                    colorUnits nslots taken units
 
                 rename k =
                     Maybe.withDefault k (Dict.get k plan)
@@ -16085,6 +16085,34 @@ bsToList bs =
                 go (i + 1) (bits (i * bsWordBits) (Maybe.withDefault 0 (Array.get i bs)) acc)
     in
     go 0 []
+
+
+-- The low `bit` bits, as a value in [0, 2^31).
+lowBits : Int -> Int
+lowBits bit =
+    (Bitwise.shiftLeftBy bit 1) - 1
+
+
+-- The index of the LOWEST set bit of a NON-ZERO 31-bit word.
+lowestBit : Int -> Int
+lowestBit z =
+    if Bitwise.and z 65535 == 0 then
+        16 + lowestBit (Bitwise.shiftRightZfBy 16 z)
+
+    else if Bitwise.and z 255 == 0 then
+        8 + lowestBit (Bitwise.shiftRightZfBy 8 z)
+
+    else if Bitwise.and z 15 == 0 then
+        4 + lowestBit (Bitwise.shiftRightZfBy 4 z)
+
+    else if Bitwise.and z 3 == 0 then
+        2 + lowestBit (Bitwise.shiftRightZfBy 2 z)
+
+    else if Bitwise.and z 1 == 0 then
+        1
+
+    else
+        0
 
 
 bsFill : Int -> Int -> Array Int -> Array Int
@@ -16762,8 +16790,8 @@ LOWEST base whose whole `[base, base+width-1]` run is neither permanently taken
 touch do not share — a slot mentioned by the same instruction twice keeps one
 index.
 -}
-colorUnits : Set Int -> List SlotUnit -> Dict Int Int
-colorUnits taken units =
+colorUnits : Int -> Set Int -> List SlotUnit -> Dict Int Int
+colorUnits nslots taken units =
     let
         buckets =
             List.foldl
@@ -16782,47 +16810,136 @@ colorUnits taken units =
         points =
             Set.toList (Set.fromList (List.map unitLo units))
 
-        lastPoint =
-            List.foldl (\u acc -> max acc (unitLo u)) 0 units
+        -- THE OCCUPANCY IS MAINTAINED, NOT REBUILT.  `taken` never moves; a
+        -- unit's run is SET when it is placed and CLEARED when it expires, so
+        -- the walk costs one bit write per slot of the unit it is placing
+        -- instead of re-folding every active unit into a fresh `Set` for every
+        -- unit at every point (which is where the Dict/Set tree traffic inside
+        -- this function came from).
+        --
+        -- CLEARING IS SOUND BECAUSE ACTIVE UNITS ARE PAIRWISE DISJOINT: each was
+        -- placed in a run that no live unit held (the window test saw to that)
+        -- and a `taken` member is never free, so an expiring unit's run holds no
+        -- bit another live unit or `taken` owns.
+        occ0 =
+            bsFromList nslots (Set.toList taken)
 
-        occupies b w acc =
-            Set.union acc (Set.fromList (List.range b (b + w - 1)))
+        clearRun k end occ =
+            if k > end then
+                occ
 
+            else
+                clearRun (k + 1) end (bsRemove k occ)
+
+        setRun k end occ =
+            if k > end then
+                occ
+
+            else
+                setRun (k + 1) end (bsInsert k occ)
+
+        -- THE LOWEST FREE INDEX AT OR AFTER `i`, word-wise.  Every word's unused
+        -- high bits are zero (nothing ever sets a bit at or past `nslots`), so a
+        -- fully occupied frame answers `nslots` — exactly where the old
+        -- scan-from-0 would have put the first free window.
+        lowestFreeFrom i occ =
+            let
+                nwords =
+                    Array.length occ
+
+                firstWord =
+                    i // bsWordBits
+
+                freeIn k =
+                    let
+                        all =
+                            bsFullWord - Maybe.withDefault 0 (Array.get k occ)
+                    in
+                    if k == firstWord then
+                        Bitwise.and all (Bitwise.complement (lowBits (modBy bsWordBits i)))
+
+                    else
+                        all
+
+                scan k =
+                    if k >= nwords then
+                        nwords * bsWordBits
+
+                    else
+                        let
+                            z =
+                                freeIn k
+                        in
+                        if z == 0 then
+                            scan (k + 1)
+
+                        else
+                            k * bsWordBits + lowestBit z
+            in
+            if i <= 0 then
+                scan 0
+
+            else
+                scan firstWord
+
+        -- The first index at or after the cursor whose whole run is free.  The
+        -- cursor is the LOWEST free index, and a free run's first index is free,
+        -- so nothing below it can be the answer — the scan never has to start at
+        -- 0 again.
         firstRun w i occ =
-            if List.all (\k -> not (Set.member k occ)) (List.range i (i + w - 1)) then
+            if bsWindowFree i (i + w - 1) occ then
                 i
 
             else
                 firstRun w (i + 1) occ
 
-        go ps active plan =
+        go ps active plan occ cur =
             case ps of
                 [] ->
                     plan
 
                 p :: rest ->
                     let
-                        active1 =
-                            List.filter (\a -> unitHi a >= p) active
+                        ( expiring, active1 ) =
+                            List.partition (\a -> unitHi a < p) active
 
-                        ( active2, plan2 ) =
+                        occ1 =
                             List.foldl
-                                (\u ( act, pl ) ->
-                                    let
-                                        occ =
-                                            List.foldl (\a acc -> occupies (unitBase a) (unitWidth a) acc) taken act
+                                (\a acc -> clearRun (unitBase a) (unitBase a + unitWidth a - 1) acc)
+                                occ
+                                expiring
 
+                        -- An expiring unit's base is the lowest index it frees,
+                        -- and nothing else became free, so the cursor drops to
+                        -- the lowest of those.
+                        cur1 =
+                            List.foldl (\a acc -> min acc (unitBase a)) cur expiring
+
+                        -- A RECORD, not a 4-tuple: Elm has no 4-tuples, and a
+                        -- nested tuple pattern is exactly what the subset's
+                        -- pattern support gets wrong.
+                        placed =
+                            List.foldl
+                                (\u acc ->
+                                    let
                                         idx =
-                                            firstRun (unitWidth u) 0 occ
+                                            firstRun (unitWidth u) acc.cur acc.occ
+
+                                        filled =
+                                            setRun idx (idx + unitWidth u - 1) acc.occ
                                     in
-                                    ( setUnitBase idx u :: act, Dict.insert (unitBase u) idx pl )
+                                    { act = setUnitBase idx u :: acc.act
+                                    , plan = Dict.insert (unitBase u) idx acc.plan
+                                    , occ = filled
+                                    , cur = lowestFreeFrom acc.cur filled
+                                    }
                                 )
-                                ( active1, plan )
+                                { act = active1, plan = plan, occ = occ1, cur = cur1 }
                                 (List.reverse (Maybe.withDefault [] (Dict.get p buckets)))
                     in
-                    go rest active2 plan2
+                    go rest placed.act placed.plan placed.occ placed.cur
     in
-    go points [] Dict.empty
+    go points [] Dict.empty occ0 (lowestFreeFrom 0 occ0)
 
 
 -- The uniform rewrite: EVERY slot temp in every Inst AND every Jump, so the GC
