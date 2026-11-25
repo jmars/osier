@@ -1,0 +1,101 @@
+# diamond-rd.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's REACHING-DEFINITIONS PIN (unit 3, item 3).
+#
+# WHY IT EXISTS.  Unit 2 made liveness SSA-by-site and MEASURED that R1a's row
+# set did not move: backward may-liveness propagates a SITE along every
+# predecessor edge, so a site defined in ONE arm of a diamond is "live" across a
+# call in the OTHER arm — where it cannot possibly be in the register.  The fix
+# is the intersection with the REACHING-DEFINITIONS set at the call.
+#
+# THE TWO SHAPES BELOW, and why both are here:
+#
+#  * `$q_demo_diamondRd` — THE PHANTOM.  `%t5` is defined in BOTH arms (so the
+#    name has two sites) and the collecting call in @armB comes BEFORE @armB's
+#    definition.  @join uses `%t5`, so backward liveness carries arm A's site
+#    into @armB and across that call.  Arm A's site does NOT reach it (the only
+#    definition before the call on that path is none at all), so AFTER the fix
+#    there is no row.  BEFORE it, R1a reported `%t5#0` here.
+#
+#  * `$q_demo_diamondRdReal` — THE TRUE ROW the fix must NOT remove.  Same
+#    diamond, but the collecting call comes AFTER @armB's own definition: that
+#    site DOES reach the call and IS live across it (a pre-call pointer in a
+#    register), so R1a must still fire, naming arm B's site.  A fix that
+#    silenced this one too would be a blanket silencer, not an intersection.
+#    (This is also the brief's own shape: with the call after B's definition,
+#    one row remains and it is TRUE — the phantom needs the def after the call.)
+#
+# Expected: R1a fires ONCE, in `$q_demo_diamondRdReal`, on arm B's site of %t5.
+# No R2 (no `live` bump, so the window is empty), no R6 (the unlink precedes the
+# `ret` on every path).
+type :val = align 8 { l }
+
+function l $q_demo_diamondRd(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	%c =w ceqw %f, 0
+	jnz %c, @armA, @armB
+@armA
+	%t5 =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	jmp @join
+@armB
+	%z =l call $q_demo_alloc(l 0)
+	%t5 =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	# (fallthrough)
+@join
+	storel %t5, %s0
+	%r =l loadl %s0
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %r
+}
+
+function l $q_demo_diamondRdReal(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	%c =w ceqw %f, 0
+	jnz %c, @armA, @armB
+@armA
+	%t5 =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	jmp @join
+@armB
+	%t5 =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@join
+	storel %t5, %s0
+	%r =l loadl %s0
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %r
+}

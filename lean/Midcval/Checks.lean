@@ -14,6 +14,12 @@ R1 ROOTED, split into the two facts the emit's discipline actually states
        the same value also sits in a scanned slot — the collector updates the
        SLOT, not the register.  This is the class docs/qbe-backend.md:139-141
        names (QBE promoting a slot store+reload into a callee-saved register).
+       A site counts only if it is ALSO in the REACHING-DEFINITIONS set at the
+       call: backward may-liveness propagates a site along every predecessor
+       edge, so without the intersection a site defined in ONE arm of a diamond
+       is "live" across a call in the other arm — where it cannot be in the
+       register (unit 2 MEASURED that as R1a's zero-delta cause, unit 3 fixes
+       it; `fixtures/diamond-rd.ssa` pins it).
   R1b  every HEAP-DERIVED slot whose content is live across a call that may
        collect has index < the `live` word stored before that call.
 
@@ -256,6 +262,22 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
       let (beforeHi, _) := liveWalk c b eHi
       let beforeLo := if entry.1.getD b none == eHi then beforeHi else (liveWalk c b (entry.1.getD b none)).1
       let after := Live.walk c lv b
+      -- THE REACHING-DEFINITIONS SET (unit 3, item 3).  `cur` is the
+      -- site mask per multi-site NAME id at this instruction, walked forward
+      -- from the block's converged entry; `singles` is every single-site
+      -- name's own site (such a name has no `rdOut` entry).  A site that is
+      -- not in this set cannot be the value in the register at this
+      -- instruction, so R1a must not count it.
+      let mut cur := c.vars.inAt c.cfg b
+      let mut singles := c.vars.singleMask
+      -- a single-site name defined in THIS block does not reach its own
+      -- block's entry (the def below re-adds it where it is defined)
+      for i in [0:blk.body.size] do
+        match c.vars.defAt.getD b #[] |>.getD i none with
+        | some s =>
+          if (c.vars.singleMask &&& ((1 : Nat) <<< s)) != 0 then
+            singles := singles - (singles &&& ((1 : Nat) <<< s))
+        | none => pure ()
       for i in [0:blk.body.size] do
         let ins := blk.body.getD i (.cmt "")
         match ins with
@@ -269,8 +291,10 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
             let dstMask := match c.vars.defAt.getD b #[] |>.getD i none with
               | some s => (1 : Nat) <<< s
               | none => 0
-            -- R1a: no heap-derived temp live ACROSS the call.
-            let valLive := afterHere.temps &&& m.valTemps
+            -- R1a: no heap-derived temp live ACROSS the call, counted over
+            -- the sites that REACH it.
+            let reach := singles ||| (cur.fold (fun a _ v => a ||| v) 0)
+            let valLive := afterHere.temps &&& m.valTemps &&& reach
             match firstBit (valLive - (valLive &&& dstMask)) with
             | some sid =>
               vs := { inv := "R1", sub := "R1a", loc,
@@ -294,6 +318,15 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
                       msg := s!"scanned slot %s{k} may carry {tagWording f.tag} (mask {f.tag}, live = {liveHere})" } :: vs
             | none => pure ()
         | _ => pure ()
+        -- the definition this instruction performs is visible from the NEXT
+        -- instruction on: it KILLS the name's other sites
+        match c.vars.defAt.getD b #[] |>.getD i none with
+        | some s =>
+          let nm := c.vars.nameOf.getD s "?"
+          match c.vars.nameId.get? nm with
+          | some id => cur := cur.insert id ((1 : Nat) <<< s)
+          | none => singles := singles ||| ((1 : Nat) <<< s)
+        | none => pure ()
     return vs
 
 /-! ## R6 — enter/leave balance -/

@@ -393,6 +393,10 @@ structure Vars where
   use's site mask → liveness under-approximates → R1a/R1b/R3 can miss rows), so
   a false flag makes `Main` refuse with exit 2 like the other three analyses. -/
   relConverged : Bool
+  /-- The mask of every site that is the ONLY definition of its name.  Such a
+  name has no reaching-definitions entry (`single`), so its site is what a use
+  reads; R1a's intersection (Checks) needs that set as a mask too. -/
+  singleMask : Nat
   /-- Block → the last site per relevant name id defined in it. -/
   genAt : Array (List (Nat × Nat))
   /-- Block → the reaching-definitions map at its EXIT (id → site mask). -/
@@ -492,6 +496,8 @@ def Vars.ofFunc (f : Func) (cfg : Cfg) : Vars :=
       let l := Nat.log2 m
       if m == ((1 : Nat) <<< l) then single := single.insert nm l
       else multi := nm :: multi
+    let mut singleMask : Nat := 0
+    for (_, s) in single.toList do singleMask := singleMask ||| ((1 : Nat) <<< s)
     let multis := multi.mergeSort (fun a b => a < b)
     let mut nameId : Std.HashMap String Nat := {}
     for nm in multis do
@@ -621,7 +627,7 @@ def Vars.ofFunc (f : Func) (cfg : Cfg) : Vars :=
       killAt := killAt.push ka
       jumpUses := jumpUses.push jm
     return { n := ns, label, nameOf, mask, nameMask, defAt, usesAt, killAt, jumpUses,
-             single, nameId, paramMask, defMask, rel, relConverged, genAt, rdOut }
+             single, singleMask, nameId, paramMask, defMask, rel, relConverged, genAt, rdOut }
 
 /-- Everything a check needs about one defun. -/
 structure Ctx where
