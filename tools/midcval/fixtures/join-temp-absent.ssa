@@ -1,0 +1,106 @@
+# join-temp-absent.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE JOIN-TEMPS UNION (unit 5, S2): the loaded-fact map is joined over the
+# UNION of the two key sets, with TOP on the side that does not record an entry
+# — in EITHER argument order.
+#
+# WHY.  A `loadl %s<k>` records the slot's content AT THE LOAD SITE in the flow
+# state (Flow.lean:205-210), and a `storel %t, %s<j>` reads that record
+# (Flow.lean:168).  When the load is in ONE arm of a diamond, the other arm's
+# exit has no entry for that site, and a path that did not execute the load
+# leaves the temp UNDEFINED: TOP is the only sound answer.  The pre-fix join
+# started from one argument and visited only the OTHER's keys, so a site already
+# present in the first argument kept its narrow fact — the answer depended on
+# which predecessor the worklist popped first (MEASURED by the u4 review on its
+# own probes p_c3a/p_c3b: one order fired mask 255, the other was SILENT).
+#
+# THE SHAPES.  Two defuns, identical except for the `jnz`'s target ORDER:
+#   $q_probe_joinTempLoadFirst   `jnz %c, @load, @noload` — the load arm is
+#                                pushed first and popped LAST
+#   $q_probe_joinTempLoadSecond  `jnz %c, @noload, @load` — the load arm is
+#                                popped FIRST, so its exit is the FIRST arrival
+# In both: slot 1 holds the constant 0 at the load, so the loaded word is SAFE
+# (the interesting case — the row comes from the UNDEFINED path, not from the
+# loaded word); `storel %t, %s0` in `@join` writes the temp into slot 0, and the
+# bump puts slot 0 in the scan window.
+#
+# Expected: R2 2 — `%s0` of BOTH defuns, mask 255 (TOP), live = 1, and the two
+# orders agree.  FAIL 2, exit 1.  A binary that fires on only ONE of the two
+# defuns has the order-dependent join; the `loadl` moved BEFORE the branch is
+# the safe control (the toy `toyJTSrc true true` in Flow.lean:531 is that guard,
+# and Flow.lean:528/:531 are the two orders as build-time `#guard`s).
+type :val = align 8 { l }
+
+function l $q_probe_joinTempLoadFirst(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%c =w ceqw %a0, 0
+	jnz %c, @load, @noload
+@load
+	%t =l loadl %s1
+	jmp @join
+@noload
+	jmp @join
+@join
+	storel %t, %s0
+	storel 1, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}
+
+function l $q_probe_joinTempLoadSecond(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%c =w ceqw %a0, 0
+	jnz %c, @noload, @load
+@noload
+	jmp @join
+@load
+	%t =l loadl %s1
+	jmp @join
+@join
+	storel %t, %s0
+	storel 1, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

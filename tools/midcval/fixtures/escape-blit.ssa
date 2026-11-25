@@ -1,0 +1,76 @@
+# escape-blit.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE BLIT ARM'S SOURCE (unit 5, S3): a `blit` out of a TEMP reads the temp's
+# recorded LOADED fact, not the defun-wide site fact.
+#
+# THE GAP.  `Flow.lean`'s blit arm read a non-slot source through
+# `factOfArg c.vars rd og.site src` — the source temp's DEFUN-WIDE site fact,
+# which for a `loadl %s<k>` site is `og.slots[k]` (Origin.lean:297-301), the map
+# with NO arm for a callee's write.  That is the exact read the round-1 fix
+# removed from the `.store` arm, so a `blit` was a laundering route around it:
+# the escape rule erases slot 1 from the FLOW, and the blit put the pre-call
+# defun-wide fact straight back into a scanned slot.  R2 was SILENT on this
+# shape on every binary before this unit (MEASURED by the u4 review on its own
+# probe p_e).
+#
+# THE SHAPE, one instruction at a time.
+#   %v =l call $q_demo_cons(..)  a Value: tag 1, the pointer
+#   storel %v, %s1               slot 1 := the Value
+#   call $q_demo_mut(l %s1)      an ESCAPING collecting call: the callee may
+#                                write anything through the address, so slot 1
+#                                is TOP from here on
+#   %t =l loadl %s1              the load records the UNKNOWN word
+#   storel 0, %s1                the escape's own slot is cleaned again, so the
+#                                only row is the one the blit carries
+#   blit %t, %s0, 8              the unknown word is copied into slot 0
+#   storel 2, %lp                bump: `live = 2` scans slots 0 and 1
+#   call $q_demo_alloc(..)       R2 must fire on slot 0
+#
+# Expected: R2 1 — `%s0` of $q_probe_escapeBlit, mask 255, live = 2, plus the
+# escape call's incidental R1b row (`val slot %s1 is live across the call but
+# live = 0`).  FAIL 2, exit 1.  The R2 row on `%s0` is what this file pins;
+# escape-blit-plain.ssa is the no-escape twin, whose mask pins that the arm now
+# reads the LOAD POINT (mask 2) and not the defun-wide join (mask 3).
+type :val = align 8 { l }
+
+function l $q_demo_mut(l %a0, l %p) {
+@start
+	%c =l add %p, 8
+	storel %c, %a0
+	%z =l call $q_demo_alloc(l 0)
+	ret %z
+}
+
+function l $q_probe_escapeBlit(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	storel %v, %s1
+	%r =l call $q_demo_mut(l %s1)
+	%t =l loadl %s1
+	storel 0, %s1
+	blit %t, %s0, 8
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

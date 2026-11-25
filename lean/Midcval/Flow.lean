@@ -111,19 +111,31 @@ def joinSlots (a b : Std.HashMap Nat Fact) : Std.HashMap Nat Fact :=
       | none => pure ()
     return m
 
-/-- The JOIN of two LOADED-fact maps: a site only ONE side knows is TOP on the
-other, because a path that did not execute the load leaves the temp undefined and
-TOP is the only sound answer for it.
+/-- The JOIN of two LOADED-fact maps: over the UNION of the two KEY SETS, each
+site joined with TOP on the side that does not know it — in EITHER argument
+order.  A path that did not execute the load leaves the temp undefined, and TOP
+is the only sound answer for it.
 
 That is the DUAL of `joinSlots`, and the asymmetry is the point: there an absent
 slot already IS TOP, here absent means "fall back to the defun-wide site fact",
 which is narrower than TOP — so the join must ADD the key rather than drop it.
 The key set therefore grows monotonically (bounded by the number of `loadl`-from-
 slot sites) and each value only moves up the lattice, which is what the fuel in
-`Flow.compute` bounds. -/
+`Flow.compute` bounds.
+
+WHY THE UNION AND NOT `a` EXTENDED BY `b`'s KEYS (the u4 review's should-fix 1):
+starting from `a` visits only `b`'s keys, so a site that `a` records and `b` does
+NOT kept `a`'s narrow fact — the answer depended on which predecessor the
+worklist popped first, and the docstring claimed a soundness the code had half
+of.  Walking both maps makes the result a function of the two SETS, so the
+disclosed cost is precision, not soundness: a temp loaded in one arm of a
+diamond and cleanly redefined in the other now over-fires (TOP) in both orders,
+where one order used to be precise. -/
 def joinTemps (a b : Std.HashMap Nat Fact) : Std.HashMap Nat Fact :=
   Id.run do
-    let mut m := a
+    let mut m : Std.HashMap Nat Fact := {}
+    for (k, fa) in a.toList do
+      m := setTempFact m k (Fact.join fa (b.getD k Fact.top))
     for (k, fb) in b.toList do
       m := setTempFact m k (Fact.join (a.getD k Fact.top) fb)
     return m
@@ -155,13 +167,14 @@ def escapeSlots (c : Ctx) (args : List CallArg) (st : St) : St :=
     | some k => s.erase k
     | none => s) st.slots }
 
-/-- The fact of the word a `storel` writes.  A temp whose reaching sites include a
-`loadl %s<k>` is read from the LOADED fact the flow recorded at that site (a
-property of the LOAD POINT, carried in the state — see `St`), and from `og.site`
-for every other site.  A site with no recorded load fact falls back to `og.site`,
-whose `loadl` arm is the DEFUN-WIDE `slots` fact of `k` (`Origin.lean:297-301`)
-— an over-approximation of the words that can reach the load, and the reason a
-load fact must be recorded even when it is TOP.
+/-- The fact of the word a `storel` writes — and of a `blit`'s NON-SLOT source,
+which is the same question (the word the temp holds, at this point).  A temp
+whose reaching sites include a `loadl %s<k>` is read from the LOADED fact the
+flow recorded at that site (a property of the LOAD POINT, carried in the state —
+see `St`), and from `og.site` for every other site.  A site with no recorded load
+fact falls back to `og.site`, whose `loadl` arm is the DEFUN-WIDE `slots` fact of
+`k` (`Origin.lean:297-301`) — an over-approximation of the words that can reach
+the load, and the reason a load fact must be recorded even when it is TOP.
 
 The join is the same one `Origin.factJoinOver` takes, so the answer is an
 OVER-approximation of the words that can actually reach this store. -/
@@ -190,17 +203,30 @@ def valueFact (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
 LOADED fact (`loadl` from a frame slot), and everything else — a temp
 definition, a load through a cell, a comment — leaves the state alone.
 
+ONLY `storel` WRITES THE STORED VALUE'S FACT.  The collector reads the whole
+8-byte word (`runtime.mid:6991-7003`, `tag = v & 7`), so a NARROW store —
+`storew`/`storeh`/`storeb` — leaves the upper half of the slot stale and the
+result is not the stored value's word; `stored` writes 8 bytes of DOUBLE bits,
+which the text cannot call a Value either.  Those write TOP to the slot, the
+same rule `Origin.factOfStores` takes, so the defun-wide map and the flow do not
+disagree about what a store wrote.
+
 The VALUE written reads `og.site` (the converged per-site facts) for everything
 that is flow-exact there — a site's fact is fixed by its defining instruction —
-and the FLOW for the two shapes whose value is a slot's CONTENT: a `loadl` from
-a frame slot (`valueFact`, from the recorded load fact) and the SOURCE SLOT of a
-`blit`.  Both are the fact at THIS point, not the defun-wide join. -/
+and the FLOW for the three shapes whose value is a slot's CONTENT or a temp's
+LOADED word: a `loadl` from a frame slot (`valueFact`, from the recorded load
+fact), the SOURCE SLOT of a `blit`, and a `blit` out of a temp (also
+`valueFact`, so an escaped-then-loaded word is not laundered through the
+defun-wide site fact).  All three are the fact at THIS point, not the
+defun-wide join. -/
 def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
     (site : Option Nat) (st : St) (i : Inst) : St :=
   match i with
-  | .store _ v ad =>
+  | .store op v ad =>
     match slotOf c.slots ad with
-    | some k => { st with slots := setSlotFact st.slots k (valueFact c og rd st v) }
+    | some k =>
+      let f := if op == "storel" then valueFact c og rd st v else Fact.top
+      { st with slots := setSlotFact st.slots k f }
     | none => st
   | .load _ _ "loadl" ad =>
     match slotOf c.slots ad, site with
@@ -214,8 +240,8 @@ def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
       | some j => st.slots.getD j Fact.top
       | none =>
         match src with
-        | .tmp x => if c.cells.contains x then Fact.valueCell else factOfArg c.vars rd og.site src
-        | _ => factOfArg c.vars rd og.site src
+        | .tmp x => if c.cells.contains x then Fact.valueCell else valueFact c og rd st src
+        | _ => valueFact c og rd st src
     let slots := (slotSpan c.slots dst (n.toNat / 8)).foldl
       (fun s k => setSlotFact s k f) st.slots
     { st with slots := slots }
@@ -465,5 +491,63 @@ def toySafe : String := "\tstorel 0, %s0\n"
 -- which is SAFE — so the guard above is not vacuous, and a build that read the
 -- slot at the store would fail exactly one of these two
 #guard !(toySlot0UnsafeAtCall (toyLoadSrc true))
+
+/-! ## 7. The NARROW STORE and the JOIN-TEMPS union, machine-checked (unit 5)
+
+Two rules whose failure would also be silent: a store op that is not `storel`
+must not claim the stored value's fact for the whole slot, and a join of two
+loaded-fact maps must not depend on which predecessor arrived first.  Both are
+`#guard`ed on toys, in the style of the two above. -/
+
+/-- THE NARROW-STORE toy: slot 0 is cleared and then written with a VALUE-shaped
+word (`%a0` is an `l` param, `Fact.valueCell`), and ONLY THE STORE OP decides
+what slot 0 holds.  `storew` writes 4 bytes, so the slot's upper half keeps the
+0 the clear put there and the collector's 8-byte read is NOT the value's word —
+TOP, UNSAFE.  `storel` writes all 8 bytes — the value's fact, SAFE.  Keying the
+rule on the ADDRESS, or on "a store happened", fails one of the two. -/
+def toyNarrowSrc (op : String) : String :=
+  "type :val = align 8 { l }\n\n" ++
+  "function l $q_toyNarrow(l %a0) {\n@start\n\t%f =l alloc8 40\n\t%f =l add %f, 24\n" ++
+  "\t%s0 =l add %f, 0\n\t%lp =l sub %f, 24\n\tstorel 0, %lp\n\tstorel 0, %s0\n" ++
+  "\t" ++ op ++ " %a0, %s0\n" ++
+  "\tstorel 1, %lp\n\t%z =l call $q_toy_alloc(l %a0)\n\tret %z\n}\n"
+
+-- a 4-byte store into a slot the scan reads 8 bytes of: UNSAFE
+#guard toySlot0UnsafeAtCall (toyNarrowSrc "storew")
+-- the same text with `storel`: the value's own fact, SAFE
+#guard !(toySlot0UnsafeAtCall (toyNarrowSrc "storel"))
+
+/-- THE JOIN-TEMPS toy: a diamond whose `loadl %s1` is in ONE arm, and a
+`storel %t, %s0` in `@join`.  Slot 1 holds the constant 0 at the load, so the
+loaded word is SAFE — the interesting case — while `%t` is UNDEFINED on the
+other arm.  The state at the store must be UNSAFE on slot 0: a path that did not
+execute the load leaves the temp undefined, and TOP is the only sound answer.
+`swap` puts the load's arm on the `jnz`'s SECOND target, which the worklist pops
+FIRST (the u4 review's p_c3b) — the two guards together pin that the join is a
+function of the two states, not of their order.  `dominating` moves the load
+BEFORE the branch: then both arms know the temp and the control is SAFE.
+
+`@join`'s instruction 0 is the store and 1 the `live` bump, so the state read is
+the one AFTER the store and before the collecting call. -/
+def toyJTSrc (swap dominating : Bool) : String :=
+  "type :val = align 8 { l }\n\n" ++
+  "function l $q_toyJT(l %a0) {\n@start\n\t%f =l alloc8 40\n\t%f =l add %f, 24\n" ++
+  "\t%s0 =l add %f, 0\n\t%s1 =l add %f, 8\n\t%lp =l sub %f, 24\n" ++
+  "\tstorel 0, %lp\n\tstorel 0, %s0\n\tstorel 0, %s1\n" ++
+  (if dominating then "\t%t =l loadl %s1\n" else "") ++
+  "\t%c =w ceqw %a0, 0\n" ++
+  (if swap then "\tjnz %c, @noload, @load\n" else "\tjnz %c, @load, @noload\n") ++
+  "@load\n" ++ (if dominating then "" else "\t%t =l loadl %s1\n") ++ "\tjmp @join\n" ++
+  "@noload\n\tjmp @join\n" ++
+  "@join\n\tstorel %t, %s0\n\tstorel 1, %lp\n\t%z =l call $q_toy_alloc(l %a0)\n\tret %z\n}\n"
+
+-- the load in the arm pushed first: the undefined path is the SECOND arrival
+#guard toySlot0UnsafeAtJoin (toyJTSrc false false)
+-- ... and the same program with the arms swapped, where it is the FIRST arrival:
+-- a join that kept the first predecessor's map passes one and fails the other
+#guard toySlot0UnsafeAtJoin (toyJTSrc true false)
+-- the control: with the load BEFORE the branch, both arms know the temp and the
+-- word it holds is the constant 0, so slot 0 is SAFE
+#guard !(toySlot0UnsafeAtJoin (toyJTSrc true true))
 
 end Midcval

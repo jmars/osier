@@ -216,6 +216,15 @@ mask 255 — most are the mask-170 arithmetic-built class, not the escape class.
 Read the number and the masks the script prints for YOUR tree; the CLASS of row
 is what this section is about.
 
+THE CURRENT EMIT, MEASURED 2026-11-25 (unit 5): compiler.js
+`506acfed2b25c98e42f0c6096531f412229fa34e14edf09cad818b2c3a39897d`, emit
+`be3351730efbf1f94380a5ec106990ba69496ce79faee61b9dd3877bce249fce` (1,977,241 B,
+318 defuns / 60,659 instructions) → whole file R1 1007, R2 **2123**, R3 130,
+R5 0, R6 0; the defun's **22** rows with the SAME histogram as above (14 × `%s2`
+mask 170, 3 × `%s2` mask 255, 3 × `%s3` mask 255, 2 × `%s4` mask 255). The 2129
+above and the `04629760…` compiler.js under "The outcome" are an EARLIER run of a
+different emit: 6 rows is the emit moving, not a unit.
+
 On this emit the rows name **`%s2`** — the pre-unit-4 rows named `%s0`, the
 result slot, because the whole-defun join made every slot's history visible at
 every call. Two properties of R2 explain the shape, and both matter for reading
