@@ -3709,45 +3709,61 @@ checkTerm : Ctx -> Term -> Result MidcError Type
 checkTerm ctx term =
     case term of
         TRet e ->
-            -- B4/J13: a pointer INTO THIS FRAME must not be returned.  Every
-            -- struct/array local (and every struct parameter's entry copy) is
-            -- now an `allocN` block the frame owns, so a returned `&place`
-            -- would name dead storage the moment the defun returned — where
-            -- the malloc block it replaced was merely leaked.
-            case frameAddrOf ctx e of
-                Just why ->
-                    Err
-                        -- J13 RATIONALE: a struct/array local lives in an `allocN` block
-                            -- the frame reclaims at exit, so the caller would hold a
-                            -- DANGLING pointer — and the runtime is free to reuse
-                            -- those bytes.
-                            (reject ctx "J13" ("'return " ++ why ++ "' returns the ADDRESS of this frame's own storage") |> withTitle "DANGLING POINTER"
-                                |> withHint "return a heap block (`rawcall malloc(..)`), write the result through an OUT-PARAMETER, or return the value by copy"
-                            )
+            -- J17 (mid-c correctness): a `return` reached inside a loop body is
+            -- SILENTLY IGNORED by the lowering — the loop stores the body's value
+            -- into a scratch slot and takes the back edge, and Mid.Ir has no
+            -- early-return node.  Refuse the shape by name rather than emit code
+            -- that continues the loop.
+            if ctx.loops > 0 then
+                loopReturnErr ctx "return"
 
-                Nothing ->
-                    case checkExp ctx e of
-                        Err msg ->
-                            Err msg
+            else
+                -- B4/J13: a pointer INTO THIS FRAME must not be returned.  Every
+                -- struct/array local (and every struct parameter's entry copy) is
+                -- now an `allocN` block the frame owns, so a returned `&place`
+                -- would name dead storage the moment the defun returned — where
+                -- the malloc block it replaced was merely leaked.
+                case frameAddrOf ctx e of
+                    Just why ->
+                        Err
+                            -- J13 RATIONALE: a struct/array local lives in an `allocN` block
+                                -- the frame reclaims at exit, so the caller would hold a
+                                -- DANGLING pointer — and the runtime is free to reuse
+                                -- those bytes.
+                                (reject ctx "J13" ("'return " ++ why ++ "' returns the ADDRESS of this frame's own storage") |> withTitle "DANGLING POINTER"
+                                    |> withHint "return a heap block (`rawcall malloc(..)`), write the result through an OUT-PARAMETER, or return the value by copy"
+                                )
 
-                        Ok cls ->
-                            if coerce ctx.ret cls then
-                                Ok ctx.ret
+                    Nothing ->
+                        case checkExp ctx e of
+                            Err msg ->
+                                Err msg
 
-                            else
-                                Err
-                                    (reject ctx "J6"
-                                        ("return is "
-                                            ++ typeStr cls
-                                            ++ " but '-> "
-                                            ++ typeStr ctx.ret
-                                            ++ "' is declared"
+                            Ok cls ->
+                                if coerce ctx.ret cls then
+                                    Ok ctx.ret
+
+                                else
+                                    Err
+                                        (reject ctx "J6"
+                                            ("return is "
+                                                ++ typeStr cls
+                                                ++ " but '-> "
+                                                ++ typeStr ctx.ret
+                                                ++ "' is declared"
+                                            )
+                                            |> withHint "return the declared class, or change the signature"
                                         )
-                                        |> withHint "return the declared class, or change the signature"
-                                    )
 
         TRecur args ->
-            checkRecur ctx args
+            -- J17: `recur` leaves the defun exactly as `return` does, so a
+            -- `recur` reached inside a loop body is discarded by the same back
+            -- edge.
+            if ctx.loops > 0 then
+                loopReturnErr ctx "recur"
+
+            else
+                checkRecur ctx args
 
         TTailCall tc ->
             checkTailCall ctx tc.target tc.shape tc.args
@@ -3776,6 +3792,35 @@ checkTerm ctx term =
                                 "a terminating 'if' without 'else' needs a diverging then-branch"
                                 |> withHint "add the `else`, or make the then-branch `return`/`recur`"
                             )
+
+
+{-| J17 — `return`/`recur` INSIDE A LOOP BODY.  Outside a loop the one-sided
+early return `if (c) { return a; } rest..` is CORRECT: LowerToIr's `SIf` arm
+nests the continuation into the `If`'s else branch (the L6 shape), so the `If`
+IS the block's value and the defun returns `a` on the true path.  A loop body's
+value, by contrast, is DISCARDED — `Lower.lowerLoop` lowers it into a scratch
+slot, stores nil into the loop's dest and jumps back to the top.  The IR has no
+early-return node (`Ir` has `If`/`Loop`/`Break`/`Continue`), so a `return`/
+`recur` reached only inside a loop body would silently CONTINUE the loop
+instead of leaving the defun: a wrong answer, not a slow one.
+
+The call sites are the two guards in `checkTerm` (they fire only when
+`ctx.loops > 0`, the same counter `break`/`continue` read); the message is
+built here so `return` and `recur` cannot drift apart.  The runtime has ZERO
+such sites (MEASURED), so refusing the shape moves no existing emit; the hint
+is the surface idiom until a lowering unit gives loops a real early exit.
+-}
+loopReturnErr : Ctx -> String -> Result MidcError Type
+loopReturnErr ctx what =
+    Err
+        (reject ctx "J17"
+            ("'" ++ what ++ "' inside a loop body — the loop DISCARDS the body's value and CONTINUES, so this '"
+                ++ what
+                ++ "' would be silently ignored (mid-c has no early return from a loop yet)"
+            )
+            |> withTitle "RETURN INSIDE A LOOP"
+            |> withHint "set a flag and `break;`, then make `if (flag) { return a; } else { return b; }` the block's final terminator (the same for `recur`)"
+        )
 
 
 {-| J7's divergence predicate: a block DIVERGES iff control can never

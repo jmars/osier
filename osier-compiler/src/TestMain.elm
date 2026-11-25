@@ -13809,6 +13809,7 @@ checks rt rawMidText =
         ++ gapEMonoRows
         ++ midcConvergeRows rt
         ++ midcFloatRetRows rt
+        ++ midcLoopReturnRows rt
 
 
 {-| The Gap-E fixture both row groups share: `g = f 3` puts an INTEGER token
@@ -20695,6 +20696,159 @@ midcFloatRetRows rt =
     , -- ---- the RUNTIME's set is empty ----
       check "FLTRET the RUNTIME's float-result set is EMPTY: runtime.mid declares no `-> float` defun, so the word arm's emission of every runtime defun is untouched and the corpus's byte identity rests on this (a non-empty set here would mean the corpus moved)"
         (Set.isEmpty rt.floatRet)
+    ]
+
+
+{-| The J17 rows' door: the rejection RECORD, so a row can pin the machine TAG
+and the banner TITLE as well as the rule's prose (`oneLine` carries the rule
+only).  `Nothing` means the source CHECKED — a row that expected a reject then
+fails loudly instead of passing vacuously.
+-}
+loopRetReject : String -> Maybe MidErr.MidcError
+loopRetReject src =
+    case chkModuleFlagsMidc [] src of
+        Err e ->
+            Just e
+
+        Ok () ->
+            Nothing
+
+
+loopRetIs : String -> String -> Bool
+loopRetIs src frag =
+    case loopRetReject src of
+        Just e ->
+            e.tag
+                == "J17"
+                && e.title
+                == "RETURN INSIDE A LOOP"
+                && String.contains frag (MidErr.oneLine e)
+
+        Nothing ->
+            False
+
+
+{-| The L6 control, `-> val` side: the one-sided early return outside any loop.
+This is the shape the corpus relies on (the `SIf` arm nests the continuation
+into the `If`'s else branch, so the `If` IS the block's value and the defun
+returns on the true path). -}
+loopRetValCtl : String
+loopRetValCtl =
+    "module LpCtl\ndefun LpCtl.f(c : val) -> val {\n  if (mkbool(tagis(c, 1) == 1)) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| The same control on the WORD arm.  It CHECKS (J17 reads `ctx.loops` alone),
+but its emit is refused by a PRE-EXISTING rule — `raw-abi defun tail If joins
+two word-returning branches` — not by this unit: the word tail has no phi, so a
+word early return outside a loop was never lowered (MEASURED).  The IN-loop
+word shape does lower (into a scratch slot, then the back edge) and that is
+exactly the silent continue J17 refuses. -}
+loopRetWordCtl : String
+loopRetWordCtl =
+    "module LpCw\ndefun LpCw.f(c : word) -> word {\n  if (c == 1) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| J17 — `return`/`recur` INSIDE A LOOP BODY is a LOUD REJECT (the loop
+discards the body's value and continues, so the early exit would be silently
+ignored).  The rows pin the rule from both sides: every loop SHAPE that
+increments `Ctx.loops` rejects (the body's own terminator, an `if` arm nested
+in the body, `for`, `do { } while`), the SAME early return OUTSIDE a loop
+still checks AND still emits the L6 else-nesting, `break`/`continue` stay
+legal in the same position, and `tailcall` keeps its own J16 refusal inside a
+loop (a `tailcall` is not a `return`, so J17 must not swallow that row).
+-}
+midcLoopReturnRows : Rt.Runtime -> List String
+midcLoopReturnRows rt =
+    [ -- ---- (a) the body's OWN terminator ----
+      check "LOOPRET (a) `while (c) { return 1; }` in a `-> word` defun is a J17 reject — the loop stores the body's value into a scratch slot and takes the back edge, so the return would be silently ignored"
+        (loopRetIs "module LpRet\ndefun LpRet.f(c : word) -> word {\n  while (c < 3) {\n    return 1;\n  }\n  return 0;\n}" "the loop DISCARDS the body's value and CONTINUES")
+
+    , -- ---- (b) the reviewer's exact shape: a nested `if` arm ----
+      check "LOOPRET (b) the reviewer's shape — `while (c < 3) { if (c == 2) { return 7; } }` with all-word parameters — is a J17 reject: the `loops` counter is threaded through the `if`'s arms, so the rule sees through the nesting (a row that only pinned the body terminator would not)"
+        (loopRetIs "module LpNest\ndefun LpNest.f(c : word) -> word {\n  while (c < 3) {\n    if (c == 2) {\n      return 7;\n    }\n  }\n  return 0;\n}" "the loop DISCARDS the body's value and CONTINUES")
+
+    , -- ---- (c) `recur` in a loop body ----
+      check "LOOPRET (c) `recur` inside a loop body is the SAME reject: it leaves the defun exactly as `return` does, so the back edge discards it too — and the hint names `recur` as well as `return`"
+        (loopRetIs "module LpRec\ndefun LpRec.f(c : word) -> word {\n  while (c < 3) {\n    recur(c + 1);\n  }\n  return 0;\n}" "'recur' inside a loop body")
+
+    , -- ---- (d) `for` and `do { } while` bodies ----
+      check "LOOPRET (d1) a `for` BODY is a loop body too (`SFor` increments `Ctx.loops`): a `return` as its terminator is a J17 reject"
+        (loopRetIs "module LpFor\ndefun LpFor.f(n : word) -> word {\n  for (n = 0; n < 3; n = n + 1) {\n    return 1;\n  }\n  return 0;\n}" "the loop DISCARDS the body's value and CONTINUES")
+
+    , check "LOOPRET (d2) a `do { } while` BODY behaves the same (`SDoWhile` increments `Ctx.loops` before its condition): the body's `return` is a J17 reject"
+        (loopRetIs "module LpDo\ndefun LpDo.f(n : word) -> word {\n  do {\n    return 1;\n  } while (n < 3);\n  return 0;\n}" "the loop DISCARDS the body's value and CONTINUES")
+
+    , -- ---- (e) THE CONTROL: the one-sided early return OUTSIDE a loop ----
+      check "LOOPRET (e1) THE L6 CONTROL (`-> val`): the one-sided early return OUTSIDE any loop still CHECKS and still lowers to the L6 else-nesting — the early `return mknum(11)` STORES into the defun's 40-byte return area and `jmp @ret`s, the fall-through arm stores 22 into the same area, and `@ret` is ONE `ret %s0` load of it.  This is the shape the runtime's early returns rely on and J17 does not touch it"
+        (chkModuleFlagsMidc [] loopRetValCtl
+            == Ok ()
+            && (case emitUserSsa rt loopRetValCtl of
+                    Ok ssa ->
+                        let
+                            fn =
+                                ssa
+                                    |> String.split "\nfunction "
+                                    |> List.filter (String.startsWith ":val $q_LpCtl_x2ef(l %a0)")
+                                    |> List.head
+                                    |> Maybe.withDefault ""
+                        in
+                        String.contains "storel 11, " fn
+                            && String.contains "storel 22, " fn
+                            && String.contains "jmp @ret" fn
+                            && String.contains "ret %s0" fn
+
+                    Err _ ->
+                        False
+               )
+        )
+
+    , check "LOOPRET (e2) the `-> WORD` control: the same one-sided early return outside a loop still CHECKS (J17 reads `ctx.loops` alone) — its EMIT is refused by a PRE-EXISTING rule (`raw-abi defun tail If joins two word-returning branches`), NOT by this unit, so this row pins the CHECK half only and does not claim the word early return ever lowered"
+        (chkModuleFlagsMidc [] loopRetWordCtl
+            == Ok ()
+        )
+
+    , check "LOOPRET (e3) the `recur` control: a one-sided `recur` in a MID-BLOCK `if` (outside any loop) still checks — J17 reads `Ctx.loops` alone, so a diverging `recur` arm keeps its J7 legality"
+        (chkModuleFlagsMidc [] "module LpRecC\ndefun LpRecC.f(c : word) -> word {\n  if (c == 1) {\n    recur(c);\n  }\n  return c;\n}"
+            == Ok ()
+        )
+
+    , -- ---- (f) `break`/`continue` stay legal in the same position ----
+      check "LOOPRET (f1) `break;` inside a loop still checks (J17 is a `return`/`recur` rule; the loop LEAVES are untouched)"
+        (chkModuleFlagsMidc [] "module LpBrk\ndefun LpBrk.f(k : word) -> word {\n  while (k < 3) {\n    if (k == 1) {\n      break;\n    }\n    k = k + 1;\n  }\n  return k;\n}"
+            == Ok ()
+        )
+
+    , check "LOOPRET (f2) `continue;` inside a loop still checks"
+        (chkModuleFlagsMidc [] "module LpCon\ndefun LpCon.f(k : word) -> word {\n  while (k < 3) {\n    if (k == 1) {\n      continue;\n    }\n    k = k + 1;\n  }\n  return k;\n}"
+            == Ok ()
+        )
+
+    , -- ---- (g) `tailcall` keeps J16 inside a loop ----
+      check "LOOPRET (g) `tailcall` inside a loop body is still J16 (TAIL POSITION), not J17: a `tailcall` is a TERMINATOR that produces no value, so the tail-position rule fires — the row pins the TAG, so a J17 that swallowed it would fail here"
+        (case loopRetReject "module LpTail\ndefun LpTail.go(k : word, n : val) -> val {\n  while (k < 3) {\n    tailcall val rawsym(\"rt_call2r\")(0, 1, 2, 3, 4);\n  }\n  return n;\n}" of
+            Just e ->
+                e.tag
+                    == "J16"
+                    && String.contains "'tailcall' is a TERMINATOR" (MidErr.oneLine e)
+
+            Nothing ->
+                False
+        )
+
+    , -- ---- the hint: the flag + break idiom ----
+      check "LOOPRET (h) the reject's HINT names the surface idiom (a flag + `break`, then the block's final `if`) — the reject is a workaround the author can act on, not a bare refusal"
+        (case loopRetReject "module LpRet\ndefun LpRet.f(c : word) -> word {\n  while (c < 3) {\n    return 1;\n  }\n  return 0;\n}" of
+            Just e ->
+                case e.hint of
+                    Just h ->
+                        String.contains "set a flag and `break;`" h
+
+                    Nothing ->
+                        False
+
+            Nothing ->
+                False
+        )
     ]
 
 
