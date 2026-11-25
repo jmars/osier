@@ -437,6 +437,15 @@ type alias Ctx =
       -- and a MID-BLOCK `if` arm.  Only `tailcall` reads it: a tail call is
       -- legal exactly where control leaves the defun, and nothing else in the
       -- grammar can tell the two apart (a `return` is legal anywhere).
+    , valuePos : Bool
+      -- (J17) is the VALUE of the block/expression being checked USED by its
+      -- consumer?  TRUE for the defun's body and for any OPERAND (every
+      -- `checkExp` door sets it), FALSE where a value is DISCARDED: a loop
+      -- body's own value (the loop stores it into a scratch slot and takes
+      -- the back edge) and an effect statement's expression (bound to a dead
+      -- `_eff`).  The value-transparent forms — `EIfBlock`'s arms, `EWithRoots`'s
+      -- block and the `?:` branches, whose value IS the sub-block's — pass it
+      -- down through `checkBlock`/`checkExpAt`.  Only J17 reads it.
     , frameAddr : Dict String String
       -- (B4b) J13's provenance set: binder name -> the frame PLACE whose
       -- address it holds (`*S p = &s` -> p |-> "&s").  Populated at a bind
@@ -2455,6 +2464,7 @@ ctxOf env src d =
     , loops = 0
     , abiWord = Ast.wordAbiSig (List.map .ty d.params) d.ret
     , tailPos = True
+    , valuePos = True
     , frameAddr = Dict.empty
     , cur = d.span
     , src = src
@@ -2575,7 +2585,11 @@ checkStmt ctx stmt =
                                         )
 
         SEffect e ->
-            case checkExp ctx e of
+            -- J17: an effect statement DISCARDS its expression's value
+            -- (`lowerStmt` binds it to a dead `_eff`), so a `return` reached
+            -- through a value block here is discarded too — the mark is
+            -- passed down through the block, not reset by the operand door.
+            case checkExpAt { ctx | valuePos = False } e of
                 Err msg ->
                     Err msg
 
@@ -2626,14 +2640,16 @@ checkStmt ctx stmt =
         -- Value, never a constant), then checks its body in a context one
         -- loop DEEPER, which is what makes a `break`/`continue` inside legal
         -- and one outside a reject.  A body's class is not the loop's: a
-        -- loop is a statement, so it produces no value.
+        -- loop is a statement, so it produces no value — hence
+        -- `valuePos = False` here (J17: the body's value is DISCARDED, so a
+        -- `return`/`recur` reached in statement position is ignored).
         SWhile c b ->
             case checkCond ctx c of
                 Err msg ->
                     Err msg
 
                 Ok _ ->
-                    case checkBlock { ctx | loops = ctx.loops + 1, tailPos = False } b of
+                    case checkBlock { ctx | loops = ctx.loops + 1, tailPos = False, valuePos = False } b of
                         Err msg ->
                             Err msg
 
@@ -2641,7 +2657,7 @@ checkStmt ctx stmt =
                             Ok ctx
 
         SDoWhile b c ->
-            case checkBlock { ctx | loops = ctx.loops + 1, tailPos = False } b of
+            case checkBlock { ctx | loops = ctx.loops + 1, tailPos = False, valuePos = False } b of
                 Err msg ->
                     Err msg
 
@@ -2669,7 +2685,7 @@ checkStmt ctx stmt =
                                     Err msg
 
                                 Ok () ->
-                                    case checkBlock { ctx1 | loops = ctx1.loops + 1, tailPos = False } rec.body of
+                                    case checkBlock { ctx1 | loops = ctx1.loops + 1, tailPos = False, valuePos = False } rec.body of
                                         Err msg ->
                                             Err msg
 
@@ -3709,12 +3725,14 @@ checkTerm : Ctx -> Term -> Result MidcError Type
 checkTerm ctx term =
     case term of
         TRet e ->
-            -- J17 (mid-c correctness): a `return` reached inside a loop body is
-            -- SILENTLY IGNORED by the lowering — the loop stores the body's value
-            -- into a scratch slot and takes the back edge, and Mid.Ir has no
-            -- early-return node.  Refuse the shape by name rather than emit code
-            -- that continues the loop.
-            if ctx.loops > 0 then
+            -- J17 (mid-c correctness): a `return` whose value is DISCARDED —
+            -- the loop stores the body's value into a scratch slot and takes
+            -- the back edge, and Mid.Ir has no early-return node.  The
+            -- `valuePos` conjunct is what makes the rule statement-position
+            -- only: a return inside a VALUE block (`if` expression arms,
+            -- `withroots`) inside a loop body is the block's value and lowers
+            -- correctly (the binder consumes it).
+            if ctx.loops > 0 && not ctx.valuePos then
                 loopReturnErr ctx "return"
 
             else
@@ -3757,9 +3775,9 @@ checkTerm ctx term =
 
         TRecur args ->
             -- J17: `recur` leaves the defun exactly as `return` does, so a
-            -- `recur` reached inside a loop body is discarded by the same back
-            -- edge.
-            if ctx.loops > 0 then
+            -- `recur` whose value is discarded by a loop body's back edge is
+            -- ignored the same way.
+            if ctx.loops > 0 && not ctx.valuePos then
                 loopReturnErr ctx "recur"
 
             else
@@ -3794,21 +3812,36 @@ checkTerm ctx term =
                             )
 
 
-{-| J17 — `return`/`recur` INSIDE A LOOP BODY.  Outside a loop the one-sided
-early return `if (c) { return a; } rest..` is CORRECT: LowerToIr's `SIf` arm
-nests the continuation into the `If`'s else branch (the L6 shape), so the `If`
-IS the block's value and the defun returns `a` on the true path.  A loop body's
-value, by contrast, is DISCARDED — `Lower.lowerLoop` lowers it into a scratch
-slot, stores nil into the loop's dest and jumps back to the top.  The IR has no
+{-| J17 — a `return`/`recur` whose VALUE IS DISCARDED inside a loop body.
+Outside a loop the one-sided early return `if (c) { return a; } rest..` is
+CORRECT: LowerToIr's `SIf` arm nests the continuation into the `If`'s else
+branch (the L6 shape), so the `If` IS the block's value and the defun
+returns `a` on the true path.  A loop body's value, by contrast, is
+DISCARDED — `Lower.lowerLoop` lowers it into a scratch slot, stores nil
+into the loop's dest and jumps back to the top.  The IR has no
 early-return node (`Ir` has `If`/`Loop`/`Break`/`Continue`), so a `return`/
-`recur` reached only inside a loop body would silently CONTINUE the loop
-instead of leaving the defun: a wrong answer, not a slow one.
+`recur` reached there would silently CONTINUE the loop instead of leaving
+the defun: a wrong answer, not a slow one.
 
-The call sites are the two guards in `checkTerm` (they fire only when
-`ctx.loops > 0`, the same counter `break`/`continue` read); the message is
-built here so `return` and `recur` cannot drift apart.  The runtime has ZERO
-such sites (MEASURED), so refusing the shape moves no existing emit; the hint
-is the surface idiom until a lowering unit gives loops a real early exit.
+STATEMENT POSITION, not "anywhere in a loop".  A `return` is also the
+spelling of a VALUE BLOCK's value: `EIfBlock`'s arms and `EWithRoots`'s
+block lower to the `If` join / the block's value, which the BINDER
+consumes (`LowerToIr`'s `EIfBlock` arm is position-free by construction),
+so `val v = if (c) { return mknum(1); } else { return mknum(2); };` inside
+a loop is correct code — refusing it was this rule's first, over-broad
+form (review F1).  `Ctx.valuePos` is the discriminator: FALSE for a loop
+body's own value and for an effect statement's expression (both
+discarded), inherited by the value-transparent wrappers, TRUE at every
+operand door.  So the guards fire on `loops > 0 && not valuePos`, which
+keeps an effect-position `withroots [a] { ..; return a; }` STATEMENT in a
+loop a true positive and a `while` nested inside a value block a reject
+for its own body.
+
+The call sites are the two guards in `checkTerm`; the message is built
+here so `return` and `recur` cannot drift apart.  The runtime has ZERO
+such sites (MEASURED), so refusing the shape moves no existing emit; the
+hint is the surface idiom until a lowering unit gives loops a real early
+exit.
 -}
 loopReturnErr : Ctx -> String -> Result MidcError Type
 loopReturnErr ctx what =
@@ -3819,7 +3852,7 @@ loopReturnErr ctx what =
                 ++ "' would be silently ignored (mid-c has no early return from a loop yet)"
             )
             |> withTitle "RETURN INSIDE A LOOP"
-            |> withHint "set a flag and `break;`, then make `if (flag) { return a; } else { return b; }` the block's final terminator (the same for `recur`)"
+            |> withHint "set a flag and `break;`, then return the result AFTER the loop: on `-> val` a final `if (flag) { return a; } else { return b; }` (or `return flag == 1 ? a : b;`); on `-> word` assign the result to a `word` variable where the early `return` was and `return` that variable — a tail `if`/`?:` join does not lower on the word ABI.  The same for `recur`"
         )
 
 
@@ -4678,9 +4711,21 @@ Nothing is inferred — an `EVar` IS its declared class, a literal its
 family's, a form its table row's.  The forms whose class is COMPUTED are
 `EIf` and `EIfBlock` (T23): their branches must agree (checked right
 here) and the agreed class is the form's.
+
+This is the OPERAND door: an operand's value is USED by its operator, so
+the J17 `valuePos` mark stops here.  The two callers that reach a block
+whose value is NOT used — an effect statement (`SEffect`, which discards
+its expression) — come in through `checkExpAt` instead, and the
+value-transparent forms (`EIfBlock`'s arms, `EWithRoots`'s block, `?:`'s
+branches) pass the incoming mark down rather than resetting it.
 -}
 checkExp : Ctx -> Exp -> Result MidcError Type
 checkExp ctx e =
+    checkExpAt { ctx | valuePos = True } e
+
+
+checkExpAt : Ctx -> Exp -> Result MidcError Type
+checkExpAt ctx e =
     case e of
         EInt _ ->
             Ok TWord
@@ -4781,17 +4826,19 @@ checkExp ctx e =
             checkSig ctx "operator '||'" shortSigOf [ a, b ]
 
         EIf c thn els ->
+            -- `?:` is VALUE-TRANSPARENT: the form's value IS the chosen
+            -- branch's, so the J17 `valuePos` mark passes down unchanged.
             case checkCond ctx c of
                 Err msg ->
                     Err msg
 
                 Ok _ ->
-                    case checkExp ctx thn of
+                    case checkExpAt ctx thn of
                         Err msg ->
                             Err msg
 
                         Ok thnCls ->
-                            case checkExp ctx els of
+                            case checkExpAt ctx els of
                                 Err msg ->
                                     Err msg
 
