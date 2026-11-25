@@ -1015,14 +1015,15 @@ written. A D4 fix that wants `env -> a` spelled at a row position must fix this 
 
 #### 13.2.4 The fix shapes, and their soundness
 
-**A. Discharge at the application — IMPLEMENTED as `R-APP-RECORD-DISCH`.** The rule is
-stated in `row-gadt-calculus.md` §2.4 as IMPLEMENTED + NOT MECHANIZED; this paragraph
+**A. Discharge at the application — IMPLEMENTED as `R-APP-RECORD-DISCH`, and MECHANIZED
+(Q1) as `HasType.appRecordDisch`.** The rule is
+stated in `row-gadt-calculus.md` §2.4 as IMPLEMENTED + MECHANIZED; this paragraph
 records the shape as BUILT and corrects what this section originally said about it.
 
-`unifyUseM`'s `RigidVar` recovery (`Infer.elm:393-455`) tries `Uni.dischargeRecord`
-(`Unify.elm:165-186`): the FIRST equation on a **KType** variable whose zonked body is a
+`unifyUseM`'s `RigidVar` recovery (`Infer.elm:415-432`) tries `Uni.dischargeRecord`
+(`Unify.elm:165-184`): the FIRST equation on a **KType** variable whose zonked body is a
 `TRecord`; the use is re-checked with the argument one-way replaced by that body
-(`useDischarge`, `Infer.elm:447-479`), the same `replaceVar` coercion the type-equation path
+(`useDischarge`, `Infer.elm:447-467`), the same `replaceVar` coercion the type-equation path
 already uses. Nothing is bound and no equation is pushed.
 
 **The crux this section originally stated is WRONG, corrected by measurement** (D4g's store,
