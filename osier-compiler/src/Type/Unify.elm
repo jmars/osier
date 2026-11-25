@@ -14,6 +14,7 @@ module Type.Unify exposing
     , unifyBranch
     , dischargeRow
     , dischargeType
+    , dischargeRecord
     , pendingTypeOccurs
     , typeOccursIn
     , describe
@@ -148,6 +149,39 @@ dischargeType state a =
                     body ->
                         Just ( eq.target, body )
             )
+
+
+{-| DISCHARGE (the USE-site half of the record rule, `R-APP-RECORD-DISCH`):
+consult the equation store for a RECORD-bodied equation on the (rigid) TYPE
+variable `a` — the branch's capture `a ~ { l : t | rho }`, where the record's
+type lives in the STORE and not in the substitution. Returns the equation's
+TARGET and its ZONKED body WITHOUT binding anything. `Nothing` = no usable
+equation (the caller keeps its historical failure).
+
+Mirrors `dischargeType`: the FIRST equation on `a` only, and the target must be
+KType-kinded — a ROW target's record equation is `dischargeRow`'s territory
+(the `selDisch` shape), and widening here would move the `rowgadt_*` world.
+-}
+dischargeRecord : State -> VarId -> Maybe ( VarId, Type )
+dischargeRecord state a =
+    if a.kind /= KType then
+        Nothing
+
+    else
+        findEq state.eqs a
+            |> Maybe.andThen
+                (\eq ->
+                    let
+                        body =
+                            Rep.zonk state.subst eq.body
+                    in
+                    case body of
+                        TRecord _ ->
+                            Just ( eq.target, body )
+
+                        _ ->
+                            Nothing
+                )
 
 
 {-| The equation lifecycle's occurs check: is any pending KType equation

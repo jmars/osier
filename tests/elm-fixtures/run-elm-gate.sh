@@ -1745,6 +1745,44 @@ stagereject typedquote_notstring 'cannot unify Code Int with String'
 # at `Int`) is pinned in TestMain's D3b rows.
 add_check natrun d3row main "$(read_expected d3row)" "" "" "$FIX/d3row.elm" "" d3row "$FIX/d3row.elm"
 
+# --- D4b: `getField` BEHIND A GENERIC ENV (the use-site record discharge) ---
+#
+# `eval : type env. Expr env Int -> env -> Int` with `Var lbl w -> case w of
+# Here _ -> getField lbl r`: the branch's witness refines the SIGNATURE's rigid
+# `env` (`env ~ { l : Int | rho' }`), so `r`'s record type lives in the equation
+# STORE and the use was refused `is rigid (from the signature)`. The discharge
+# re-checks the application with `env` one-way replaced by the equation's body
+# and the body's free variables FROZEN — so only the wanted side's fresh
+# variables bind and the body's flex tail cannot absorb a field the branch does
+# not license.
+#
+# `labelenvget` registers NO compile group (the `d3row` shape: it builds its own
+# binary on demand, so the corpus baseline's artifact set is unchanged) and pins
+# the ACCEPTED program and its VALUE: two different labels over ONE record, so a
+# wrong-field read moves the sum.
+add_check natrun labelenvget main "$(read_expected labelenvget)" "" "" "$FIX/labelenvget.elm" "" labelenvget "$FIX/labelenvget.elm"
+# NEGATIVE: no `Here` case -> no equation on `env` -> nothing licenses the read
+# (the historical message, unchanged).
+intreject labelenv_noeq 'is rigid (from the signature) and cannot be unified with {a:b| c}'
+# NEGATIVE (THE FREEZE — the load-bearing row): the body reads a field the
+# equation does not name. WITHOUT the freeze this COMPILES and the well-typed
+# call TRAPS (`qbe-rt: division by zero`, getField's missing-field arm).
+intreject labelenv_absorb 'cannot be unified with {a:Int| b}'
+# NEGATIVE: the refined record RETURNED at a signature row var — the RESULT
+# rule is untouched, so a use-discharge cannot become a result-discharge.
+intreject labelenv_leak 'cannot be unified with {a:Int| b}'
+# NEGATIVE: the same through a wildcard sibling and an unconstrained result.
+intreject labelenv_wildcard 'cannot be unified with {a:Int| b}'
+# NEGATIVE: two DISTINCT rigid labels over one `env` — nothing equates them, so
+# the fix must not compare labels modulo the store.
+intreject labelenv_twolabels 'cannot be unified with {a:Int| b}'
+# NEGATIVE: a KROW-target record equation at a use (`selDisch`'s territory) —
+# the KType restriction, byte-identical to today.
+intreject labelenv_krow 'cannot be unified with {y:Int| a}'
+# NEGATIVE: the typed-quote boundary — the template is checked at the AMBIENT
+# store, so the branch's refinement is not visible inside it (tier_R by name).
+stagereject labelenv_quote 'CodeResult tier_R'
+
 # --- H4: THE COMPILE-TIME STAGING HOOK (`--stage`) ---
 #
 # The three-part oracle, one row each, plus the fail-ability pair.  `stagehook`

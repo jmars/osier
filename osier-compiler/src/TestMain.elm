@@ -14035,6 +14035,7 @@ checks rt rawMidText =
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
         ++ typedQuoteRows
+        ++ d4bRows
         ++ expandQuoteRows
 
 
@@ -14215,6 +14216,149 @@ typedQuoteRows =
         (inferPasses miniSrc)
     , check "H2 `Code` SHADOWING (A7c's rule, reused): a module's own `type Code a` shadows the builtin arity-1 constructor, so `f : Code Int` there is the USER type and `f = C 1` checks"
         (inferPasses shadowSrc)
+    ]
+
+
+{-| D4b — THE USE-SITE RECORD DISCHARGE (`R-APP-RECORD-DISCH`): at a USE
+(`unifyUseM`), a RECORD-bodied equation on a rigid KType variable licenses the
+use by re-checking the two sides with the equation's body substituted ONE-WAY,
+provided every free variable of the body is FROZEN (rigid) first.
+
+Each row is written so a plausible WRONG implementation reds it:
+
+  * the accepted row — D4's program, the shape that motivated the unit. A
+    checker without the reader refuses it (`is rigid (from the signature)`).
+  * the no-equation row — the same program with the `Here` case removed. A rule
+    that licensed the read from the signature's SHAPE accepts it.
+  * the scheme row — the discharge bound nothing GLOBAL: `T.eval`'s scheme is
+    still the polymorphic `T.Expr a Int -> a -> Int` (a binding of `env` would
+    specialize it, and `ex1` would then not check). MEASURED: `Rep.pretty`
+    renders the module-local ADT qualified.
+  * the ABSORB row (the load-bearing one) — the body reads a field the equation
+    does not name. WITHOUT the freeze this module CHECKS and the well-typed call
+    TRAPS at run time (`qbe-rt: division by zero`, `getField`'s missing-field
+    arm); the freeze makes it a rigid refusal.
+  * the leak rows — the refined record returned at a signature row var / through
+    a wildcard sibling. A use-discharge that also became a RESULT-discharge (or
+    that bound the body's tail) accepts them.
+  * the two-labels row — two DISTINCT rigid labels over one `env`; nothing
+    equates them, so the fix must not compare labels modulo the store.
+  * the quote row — the template is checked at the AMBIENT store, so the
+    branch's refinement is invisible inside it: refused BY NAME, not by the
+    unifier's rigid message.
+  * the `$`-leak guard — `Rep.labelName` renders an uncommitted label variable
+    as `$<id>`; the un-frozen prototype leaked exactly that into
+    `missing field $10`. No negative may carry a `$` in its summary.
+  * the unit row — `Uni.dischargeRecord` on a hand-built store: the record body
+    for a KType target, `Nothing` for a KRow target (the kind restriction).
+-}
+d4bRows : List String
+d4bRows =
+    let
+        dsl =
+            "type Has l t rho\n    = Here : Label l -> Has l t { l : t | rho }\n\n\ntype Expr env a\n    = Lit : Int -> Expr env Int\n    | Var : Label l -> Has l Int env -> Expr env Int\n"
+
+        acceptedSrc =
+            "module T exposing (eval, ex1)\n\n\n"
+                ++ dsl
+                ++ "\n\neval : type env. Expr env Int -> env -> Int\neval e r =\n    case e of\n        Lit n ->\n            n\n\n        Var lbl w ->\n            case w of\n                Here _ ->\n                    getField lbl r\n\n\nex1 : Expr { x : Int, y : Int } Int\nex1 =\n    Var (Label \"x\") (Here (Label \"x\"))\n"
+
+        noeqSrc =
+            "module T exposing (eval)\n\n\n"
+                ++ dsl
+                ++ "\n\neval : type env a. Expr env a -> env -> a\neval e r =\n    case e of\n        Lit n ->\n            n\n\n        Var lbl _ ->\n            getField lbl r\n"
+
+        absorbSrc =
+            "module T exposing (eval, main)\n\n\n"
+                ++ dsl
+                ++ "\n\neval : type env. Expr env Int -> env -> Int\neval e r =\n    case e of\n        Lit n ->\n            n\n\n        Var lbl w ->\n            case w of\n                Here _ ->\n                    getField (Label \"x\") r\n\n\nmain : String\nmain =\n    String.fromInt (eval (Var (Label \"l\") (Here (Label \"l\"))) { l = 1 })\n"
+
+        sameTailDecl =
+            "sameTail : { x : Int | rho } -> { x : Int | rho }\nsameTail r =\n    r\n"
+
+        leakSrc =
+            "module T exposing (leak)\n\n\n"
+                ++ dsl
+                ++ "\n\n"
+                ++ sameTailDecl
+                ++ "\n\nleak : type env rho_sig. Expr env Int -> env -> { x : Int | rho_sig }\nleak e r =\n    case e of\n        Lit _ ->\n            { x = 0 }\n\n        Var lbl w ->\n            case w of\n                Here _ ->\n                    sameTail r\n"
+
+        wildcardSrc =
+            "module T exposing (leak)\n\n\n"
+                ++ dsl
+                ++ "\n\n"
+                ++ sameTailDecl
+                ++ "\n\nleak : Expr env Int -> env -> { x : Int }\nleak e r =\n    case e of\n        Lit _ ->\n            { x = 0 }\n\n        Var lbl w ->\n            case w of\n                Here _ ->\n                    sameTail r\n\n                _ ->\n                    { x = 1 }\n"
+
+        twoLabelsSrc =
+            "module T exposing (eval)\n\n\ntype Has l t rho\n    = Here : Label l -> Has l t { l : t | rho }\n\n\ntype Expr env a\n    = Lit : Int -> Expr env Int\n    | Var2 : Label l -> Has l Int env -> Has l2 Int env -> Expr env Int\n\n\neval : type env. Expr env Int -> env -> Int\neval e r =\n    case e of\n        Lit n ->\n            n\n\n        Var2 lbl w w2 ->\n            case w of\n                Here _ ->\n                    case w2 of\n                        Here _ ->\n                            getField lbl r\n"
+
+        quoteSrc =
+            "module T exposing (eval)\n\n\n"
+                ++ dsl
+                ++ "\n\neval : type env. Expr env Int -> env -> Code Int\neval e r =\n    case e of\n        Lit n ->\n            .[ n ].\n\n        Var lbl w ->\n            case w of\n                Here _ ->\n                    .[ getField lbl r ].\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<no error>"
+
+        schemeOf qname src =
+            case inferSrc src of
+                Ok unit ->
+                    prettyScheme qname unit
+
+                Err _ ->
+                    "<error>"
+
+        negatives =
+            [ noeqSrc, absorbSrc, leakSrc, wildcardSrc, twoLabelsSrc, quoteSrc ]
+    in
+    [ check "D4b (1) the USE-SITE RECORD DISCHARGE accepts D4's program: `eval : type env. Expr env Int -> env -> Int` with `Var lbl w -> case w of Here _ -> getField lbl r`, `env` refined to `{ l : Int | rho' }` by the branch — and `ex1 : Expr { x : Int, y : Int } Int` still instantiates it (the pristine checker refuses the body: `type variable a is rigid (from the signature) and cannot be unified with {a:b| c}`)"
+        (inferPasses acceptedSrc)
+    , check "D4b (2) NO EQUATION, NO LICENCE: the same program with the `Here` case REMOVED (`Var lbl _ -> getField lbl r`) is still refused `is rigid (from the signature)` — the discharge reads the branch's STORE, not the signature's shape"
+        (not (inferPasses noeqSrc) && String.contains "is rigid (from the signature)" (summaryOf noeqSrc))
+    , check "D4b (3) THE DISCHARGE BOUND NOTHING GLOBAL: `T.eval`'s scheme is still the polymorphic `T.Expr a Int -> a -> Int` (a rule that bound `env` to the branch's record would specialize the signature — and `ex1` above would then not check). MEASURED, not projected: the module-local ADT renders QUALIFIED by `Rep.pretty`"
+        (schemeOf "T.eval" acceptedSrc == "T.Expr a Int -> a -> Int")
+    , check "D4b (4) THE FREEZE IS LOAD-BEARING: a body that reads a field the equation does NOT name — `getField (Label \"x\") r` under `env ~ { l : Int | rho' }` — is REFUSED `is rigid`. WITHOUT the freeze this module CHECKS and the well-typed call `eval (Var (Label \"l\") (Here (Label \"l\"))) { l = 1 }` TRAPS (`qbe-rt: division by zero`, getField's missing-field arm), so a compiler with the bare re-unify reds here"
+        (not (inferPasses absorbSrc) && String.contains "is rigid" (summaryOf absorbSrc))
+    , check "D4b (5) THE RESULT RULE IS UNTOUCHED: the refined record RETURNED at a signature row variable (`sameTail r` under `type env rho_sig.` -> `{ x : Int | rho_sig }`) is still refused — a use-discharge must not become a result-discharge"
+        (not (inferPasses leakSrc) && String.contains "is rigid" (summaryOf leakSrc))
+    , check "D4b (6) TWO DISTINCT RIGID LABELS over one `env` (`Var2` with two `Here` witnesses) are still refused: the fix does NOT compare labels modulo the store"
+        (not (inferPasses twoLabelsSrc) && String.contains "is rigid" (summaryOf twoLabelsSrc))
+    , check "D4b (7) THE TYPED-QUOTE BOUNDARY: `.[ getField lbl r ].` inside the branch is refused BY NAME as `CodeResult tier_R` — the template is checked at the AMBIENT store, so the discharge cannot fire inside it (a reader that consulted the LIVE store there reds this row)"
+        (String.contains "CodeResult tier_R" (summaryOf quoteSrc)
+            && not (String.contains "is rigid" (summaryOf quoteSrc))
+        )
+    , check "D4b (8) NO `$<id>` LEAK: no negative's message renders an uncommitted label variable as `$<id>` (`Rep.labelName`'s spelling; the un-frozen prototype answered `missing field $10`)"
+        (List.all (\src -> not (String.contains "$" (summaryOf src))) negatives)
+    , check "D4b (9) UNIT: `Uni.dischargeRecord` returns the RECORD body for a KTYPE target and `Nothing` for a KROW target (the kind restriction — a row-target equation at a use is `selDisch`'s territory, another unit)"
+        (let
+            kt =
+                Rep.var 0 Rep.KType Rep.FNone
+
+            kr =
+                Rep.var 1 Rep.KRow Rep.FNone
+
+            body =
+                Rep.TRecord { fields = [ ( Rep.LLit "l", Rep.TCon "Int" [] ) ], tail = Rep.REmpty }
+
+            base =
+                Uni.emptyState
+
+            st =
+                { base | eqs = [ { target = kt, body = body }, { target = kr, body = body } ] }
+         in
+         case ( Uni.dischargeRecord st kt, Uni.dischargeRecord st kr ) of
+            ( Just ( _, Rep.TRecord _ ), Nothing ) ->
+                True
+
+            _ ->
+                False
+        )
     ]
 
 

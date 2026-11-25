@@ -390,6 +390,45 @@ Side conditions on τ: its free variables must not include the target `a`
 (occurs) — otherwise the discharge could identify `a` with a type mentioning
 `a` [M: the occurs-guard at `Type/Infer.elm:352-354`].
 
+A second, RECORD-bodied form of the same use-discharge is **IMPLEMENTED and
+NOT MECHANIZED** — the honest boundary of this note. When the equation's body
+is a record and its target is a KType variable (the branch's capture of a
+generic `env`), the same one-way re-check applies, PROVIDED every free variable
+of the body is first made RIGID:
+
+```
+Γ ; Δ ; R ⊢ e₀ e₁ : t    attempted;   unify_global fails RigidVar(a, t)
+a ≐ { ℓ : t' | ρ } ∈ Δ,  a : Ty,  a ∉ fv({ ℓ : t' | ρ })
+every variable free in { ℓ : t' | ρ } is RIGID    (THE FREEZE — side condition)
+──────────────────────────────────── R-APP-RECORD-DISCH   [impl, not mechanized]
+Γ ; Δ ; R ⊢ e₀ e₁ : θ'[a := { ℓ : t' | ρ }](t)
+```
+
+[M: `Unify.dischargeRecord` (`Type/Unify.elm:165-186`) — the FIRST equation on
+a KType variable whose zonked body is a `TRecord`; `unifyUseM` tries it only on
+`dischargeType = Nothing` (`Type/Infer.elm:411-437`); the re-check is
+`useDischarge` (`:447-479`), the moved verbatim type-equation recovery; the
+freeze is `freezeBody` (`:485-487`), marking `Env.freeVars` of the body rigid.]
+
+**The freeze is load-bearing, not hygiene.** The captured body's tail is a
+DETERMINED quantifier the capture left FLEX (§2.8's third class below), so a
+global re-unify would let the row rewrite's extension arm absorb a wanted field
+the equation does not name. MEASURED: without the freeze the checker ACCEPTS
+`getField (Label "x") r` under `env ≐ { ℓ : Int | ρ' }` and the well-typed call
+traps at run time (`qbe-rt: division by zero`, `Prelude.getField`'s loud
+missing-field arm); with it the failure is a rigid refusal.
+
+**Why it is not a Lean rule.** `HasType.appDisch` (`Typing.lean:599-606`) is
+the image of `dischargeType`, and its premise `¬ isRecordTy τ` (`:603`) is
+exactly what this rule drops — at a USE. No other rule reads a record-bodied
+`tyEq`: `selDisch`/`updDisch` read `rowEqFor` (a RowVar target), `tier_T`
+carries `hnotrow`, `tier_R` needs a `rowEq`. In the calculus a record-bodied
+`tyEq` is inert, so D4g's derivation is simply STUCK at `app`; stating this
+rule needs a new `HasType` constructor with the freeze as its side condition.
+What the implementation must NOT outrun — and does not — is the RESULT side:
+`dischargeType` keeps `¬ isRecordTy τ`, so `tier_R_forces_escape` and
+`tier_T`'s `hnotrow` are untouched; the rule is use-only.
+
 ```
 Γ ; Δ ; R ⊢ e : t       fresh a : Ty, β : Row
 unify_global(t ≐ { ℓ : a | β }) ⊳ …
@@ -680,6 +719,17 @@ determined)` guard; the existential ids accumulate into `state.existentials`
 touchables discipline, row-aware: the existential may be refined by an
 inner match's branch equations and discharged inside, but may not escape
 (R-RESULT step 5).
+
+**The third class the capture exposes (MEASURED, D4b).** "determined ⇒
+flexible" assumes the CAPTURE can determine the quantifier. It cannot when the
+determining position is a bare KType VARIABLE: matching
+`Here : Label l -> Has l t { l : t | ρ }` at `env : Ty` can only push
+`env ≐ { l : t | ρ' }` into Δ — it cannot bind `ρ'`, and nothing rigidifies it,
+so a DETERMINED quantifier stays FLEX in the store. Any reader of such an
+equation must therefore freeze the body's free variables itself
+(R-APP-RECORD-DISCH's side condition, §2.4) instead of assuming the capture
+did. Measured: without the freeze the store's flex tail absorbs a wanted field
+the equation does not name, and a well-typed program traps.
 
 ### 2.9 R-LET and the top-level/declaration forms
 
@@ -1276,6 +1326,16 @@ affecting only completeness or diagnostics.
    was a *silent no-op* discharge — the class of defect that makes a
    mechanized proof of the implementation's discharge nontrivial even
    though the declarative rule is trivially correct.
+11. **The record-bodied use-discharge is IMPLEMENTED but NOT MECHANIZED — [U, stated].**
+   R-APP-RECORD-DISCH (§2.4) discharges a record-bodied `tyEq` at a USE, which
+   `appDisch`'s `¬ isRecordTy τ` refuses; its side condition — the FREEZE of the
+   body's free variables (§2.8's third class) — has no Lean image either, and the
+   label part would need a `Label` syntactic category the calculus lacks
+   (`abbrev Label := String`). The RESULT side is unchanged, so
+   `tier_R_forces_escape`, `tier_T`'s `hnotrow` and `selDisch`/`updDisch` are not
+   outrun; the gap is one site, at a use, and it is listed [U] rather than [S]
+   because a mechanization must add the constructor (and re-prove
+   `weakenTy`/`weakenBr`) before the implementation is covered by the calculus.
 
 ---
 
