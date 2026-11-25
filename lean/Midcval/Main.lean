@@ -82,6 +82,7 @@ def analyse (p : Program) : Report :=
         else
           let lv := Live.compute c
           let og := Origins.compute c
+          let fl := Flow.compute c og
           let pushed := Pushed.compute c
           if !c.vars.relConverged then
             -- the FIRST analysis, and the one whose truncation would corrupt
@@ -91,12 +92,14 @@ def analyse (p : Program) : Report :=
             r := { r with refused := some s!"{f.name}: liveness did not converge" }
           else if !og.converged then
             r := { r with refused := some s!"{f.name}: origin did not converge" }
+          else if !fl.converged then
+            r := { r with refused := some s!"{f.name}: flow did not converge" }
           else if !pushed.converged then
             r := { r with refused := some s!"{f.name}: registry did not converge" }
           else
             let m := Masks.ofCtx c og
             let (r3, w) := checkR3R7 calls mc c lv og m pushed
-            r := r.add (checkR5 c) |>.add (checkR1R2 calls mc c lv og m) |>.add r3
+            r := r.add (checkR5 c) |>.add (checkR1R2 calls mc c lv og m fl) |>.add r3
               |>.add (checkR6 c)
             r := { r with warnings := r.warnings ++ w }
     -- the counts are taken ONCE here: counting them from the caller made the

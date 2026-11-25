@@ -1,0 +1,61 @@
+# cursor-in-window.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2's FLOW-SENSITIVE POSITIVE (unit 4, plan §2 S3(b)): the row that says a byte
+# CURSOR is in the scanned window AT the collecting call, not merely somewhere in
+# the defun.  Its twin `cursor-overwritten.ssa` is the same defun with one extra
+# store before the call, and it is CLEAN — the pair is the whole claim of this
+# unit, and neither half alone is evidence.
+#
+# THE HAZARD (ledger #360, MEASURED with an exact tag-0 control).  `%v =l call
+# $q_demo_cons(..)` is a Value: tag 001, and the collector FOLLOWS it — that is
+# the relocation the program needs, so slot 0 is SAFE.  `%c0 =l and %v, -8` is
+# the object's payload base and `%c1 =l add %c0, 9` is a BYTE CURSOR into the
+# body: still heap-derived, tag 001, and NOT the tagged pointer.  Stored into
+# slot 1 with the `live` bump covering it, the next scavenge reads `%c1 - 1` as
+# a header inside the object's bytes and promotes a garbage count (runtime.mid:
+# 6833-6834 dies "young promote out of memory"); the tag-0 twin of those three
+# instructions runs clean, so the cause is the TAG.
+#
+# WHAT THIS FILE PINS THAT `interior.ssa` DOES NOT.  The cursor sits in slot 1
+# with a genuine Value in slot 0, so the row must NAME slot 1 — a run that
+# reports slot 0 is a regression to "lowest unsafe slot in the defun", and a run
+# that reports neither is vacuous.  It also pins that the flow's state at the
+# call is the cursor's: the store is in the same block, before the bump, with no
+# collecting call in between (see `cursor-overwritten.ssa` for the other side).
+# Expected: R2 fires ONCE, on slot 1, tag 1 (HEAP pointer), mask 2, live = 2,
+# and nothing else (the calls take constants, so no param is live across them).
+type :val = align 8 { l }
+
+function l $q_demo_cursorInWindow(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	storel %v, %s0
+	%c0 =l and %v, -8
+	%c1 =l add %c0, 9
+	storel %c1, %s1
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

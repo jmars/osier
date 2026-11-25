@@ -48,6 +48,10 @@ import it.  Three claims, in the plan's S7 order:
 STATUS.  (a), and (b)'s `isScanSafe` half, are closed.  `#print axioms` on each
 lists only `propext`/`Quot.sound`/`Classical.choice`-class axioms — never
 `sorryAx`.  (b)'s monotonicity, (b')'s monotonicity and (c) are statements.
+(d) — unit 4's FLOW — has its step-level order lemmas PROVED (`Fact.le` is a
+preorder, `Fact.join` is an upper bound and idempotent, which is what makes a
+slot's fact only grow as the worklist runs) and its convergence stated, not
+proved (`FlowConverges`), exactly as the other fuel-bounded worklists are.
 
 WHAT IS NOT PROVED, and must not be read into the above.  That
 `Liveness.compute` computes the LEAST closed set (it is a fuel-bounded worklist,
@@ -65,6 +69,7 @@ import Midcval.Ssa
 import Midcval.Cfg
 import Midcval.Liveness
 import Midcval.Origin
+import Midcval.Flow
 
 namespace Midcval.Soundness
 
@@ -297,6 +302,59 @@ the trust base can see it, and it is proved by evaluation of the two masks —
 `Origin.lean` `#guard`s the same two numbers so a widening fails the BUILD. -/
 theorem valueCell_isScanSafe :
     isScanSafe Fact.valueCell.tagNotPtr Fact.valueCell.tag = true := by decide
+
+/-! ## (d) The FLOW (unit 4) — the order lemmas PROVED, convergence STATED
+
+`Flow.compute` is a forward worklist over the CFG whose state maps a slot to a
+`Fact`.  Its termination argument is that a slot's fact only moves UP the
+lattice: every step is a `Fact.join` of the previous fact with something, and a
+slot that leaves the sparse map leaves it as TOP, the maximum.  The three
+lemmas below are the step-level half of that (`Fact.le` a preorder, the join an
+upper bound and idempotent).  What is NOT proved is that the worklist runs out
+of iterations rather than out of FUEL: that is `FlowConverges`, stated and
+marked, and the executable's answer to it is a run-time refusal (`Main` exits 2
+with "flow did not converge") rather than a proof. -/
+
+/-- `≤` is REFLEXIVE. -/
+theorem fact_le_refl (f : Fact) : Fact.le f f := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> simp [tagSubset]
+
+/-- `≤` is TRANSITIVE: the order the monotonicity argument chains along. -/
+theorem fact_le_trans {a b c : Fact} (hab : Fact.le a b) (hbc : Fact.le b c) : Fact.le a c := by
+  obtain ⟨h1, h2, h2b, h3⟩ := hab
+  obtain ⟨k1, k2, k2b, k3⟩ := hbc
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · exact fun h => k1 (h1 h)
+  · intro i hi h
+    exact k2 i hi (h2 i hi h)
+  · intro i hi h
+    exact k2b i hi (h2b i hi h)
+  · exact fun h => k3 (h3 h)
+
+/-- The join is an UPPER BOUND of its left argument: joining never narrows a
+fact, which is the step that makes a block's entry state only grow. -/
+theorem fact_le_join_left (a b : Fact) : Fact.le a (Fact.join a b) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro h; simp [Fact.join, h]
+  · intro i hi h; simp [Fact.join, Nat.testBit_or, h]
+  · intro i hi h; simp [Fact.join, Nat.testBit_or, h]
+  · intro h; simp [Fact.join, h]
+
+/-- The join is IDEMPOTENT, so re-joining a state with itself is a no-op — the
+fixpoint test cannot be fooled into another round by a value that did not move. -/
+theorem fact_join_idem (a : Fact) : Fact.join a a = a := by
+  cases a with
+  | mk heap tag tagNotPtr ptr => simp [Fact.join]
+
+/-- [STATEMENT, NOT PROVED] — the flow's worklist CONVERGES on every defun.
+This is the unit-4 analogue of `FactTransferMonotone`: the argument is that
+`Fact`'s height is at most 18 (two 8-bit tag masks and two booleans), so each
+slot's fact can move at most that many times, and the sparse map's key set only
+shrinks as facts widen.  The proof is an induction over the worklist's fuel, and
+it is recorded here rather than assumed: the executable refuses the file (exit 2)
+if the fuel runs out, so a non-convergent run can never be reported as a clean
+one. -/
+def FlowConverges : Prop := ∀ (c : Ctx) (og : Origins), (Flow.compute c og).converged = true
 
 /-! ## (c) The frame-local window statement — [STATEMENT, NOT PROVED] -/
 
