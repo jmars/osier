@@ -216,6 +216,7 @@ type alias Cold =
     , abi : Dict String (List Int) -- B6: the WORD-ABI class table (key -> per-param word widths); MEMBERSHIP is the ABI class
     , floatRet : Set String -- THIS UNIT: the defuns whose DECLARED result is a raw `float` (Rt.floatRetTable) — the result is a `d` register on the word tail, so it is NOT a word and NOT an aggregate; read by `rawAbiRetSigClass` and the two float/word argument classifiers
     , floatRetSlot : Maybe Int -- THIS UNIT: the ONE frame slot a `-> float` defun's tail writes its `d` into, and `@ret` loads back out.  The word tail has no phi, so a two-branch tail If joins its branches HERE instead (both store, both `jmp @ret`); a flat tail stores too, so the two shapes have ONE return path.  `Nothing` for every defun that does not return a float — those emit exactly as before
+    , wordRetSlot : Maybe Int -- THIS UNIT: the same protocol for a WORD result, and reserved only when the tail CAN produce a two-ret join (`wordTailJoinsTwoRets`), so no defun that compiles today gains one — the corpus's byte identity is the proof of that estimator.  `Nothing` for every other defun, which emits exactly as before
     , loops : List LoopFrame -- (B4) the ENCLOSING loops, innermost first: what a Break/Continue leaf resolves against
     , ptrRead : Set String -- VR1: the defuns that READ their params through the incoming `l` pointer (no entry blit); see ptrReadKeys
     , paramPtr : Dict Int Il.Arg -- VR1: binder id -> the incoming `l` pointer holding that param (ptrRead defuns only)
@@ -300,6 +301,15 @@ setFloatRetSlot v s =
             s.c
     in
     { s | c = { c0 | floatRetSlot = v } }
+
+
+setWordRetSlot : Maybe Int -> S -> S
+setWordRetSlot v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | wordRetSlot = v } }
 
 
 setCensus : Census -> S -> S
@@ -2533,6 +2543,7 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                         , abi = runtime.abi
                         , floatRet = runtime.floatRet
                         , floatRetSlot = Nothing
+                        , wordRetSlot = Nothing
                         , loops = []
                         , ptrRead = ptrReadKeys defuns arityTable
                         , paramPtr = Dict.empty
@@ -3930,6 +3941,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                 , abi = sOuter.c.abi
                 , floatRet = sOuter.c.floatRet
                 , floatRetSlot = Nothing
+                , wordRetSlot = Nothing
                 , loops = sOuter.c.loops
                 , ptrRead = sOuter.c.ptrRead
                 , noCollect = sOuter.c.noCollect
@@ -3967,6 +3979,16 @@ lowerFunBody entry key qname lambda captures rt sOuter =
         -- is the join a word-valued tail If does not have: both branches store
         -- their `d` there and `jmp @ret`, and `@ret` loads it.  A defun that
         -- does not return a float reserves nothing (`Nothing`).
+        --
+        -- THE WORD TWIN, and why it is conditional: the same slot protocol is
+        -- what a two-ret WORD join needs, but a slot on EVERY word-tail defun
+        -- would move the runtime's emission (runtime.mid has many), so it is
+        -- reserved only when the pure estimator says the tail CAN produce such
+        -- a join.  An over-estimate costs a slot + a store/load on a defun that
+        -- did not need one — SAFE, but it moves bytes, so the corpus's
+        -- byte-identity is what holds the estimator to account; an
+        -- under-estimate leaves `lowerTailWordBranches`'s loud Err.  The float
+        -- arm comes first, so a float defun never takes this one.
         sDefun =
             if Set.member key sOuter.c.floatRet then
                 let
@@ -3974,6 +3996,13 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                         freshSlot s0
                 in
                 (setFloatRetSlot (Just slotN ) s1)
+
+            else if rt == RtRawWord && not (rawAbiRetIsAgg key) && wordTailJoinsTwoRets s0 lambda.body then
+                let
+                    ( slotN, s1 ) =
+                        freshSlot s0
+                in
+                (setWordRetSlot (Just slotN ) s1)
 
             else
                 s0
@@ -4227,8 +4256,28 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                                     |> emit (Load (Just rT) D LoadD (Il.Tmp (slotTmp slotN)))
                                                     |> closeBlock (Ret (Just (Il.Tmp rT)))
 
+                                            -- THIS UNIT: the WORD twin — the
+                                            -- defun reserved a slot because its
+                                            -- tail can join two `ret` branches,
+                                            -- and every one of them stored its
+                                            -- word there, so `@ret` loads it
+                                            -- (the width is the result CLASS).
                                             Nothing ->
-                                                startBlock "ret" s1 |> closeBlock (Ret (Just rawWordResult))
+                                                case s1.c.wordRetSlot of
+                                                    Just slotN ->
+                                                        let
+                                                            ( rT, s2 ) =
+                                                                freshTmp s1
+
+                                                            w =
+                                                                wordRetWidth key
+                                                        in
+                                                        startBlock "ret" s2
+                                                            |> emit (Load (Just rT) w.ty w.load (Il.Tmp (slotTmp slotN)))
+                                                            |> closeBlock (Ret (Just (Il.Tmp rT)))
+
+                                                    Nothing ->
+                                                        startBlock "ret" s1 |> closeBlock (Ret (Just rawWordResult))
 
                             _ ->
                                 if leaf then
@@ -4416,7 +4465,9 @@ the branch self-tailed (`jmp @body`).  The tail-`If` join combines THESE (a
 branch that is itself an If has ALREADY reduced its own branches to one
 shape), instead of peeking at the most-recently-closed block — which, for a
 nested If, is the INNER else and hides the branch's real tail.  A
-(TailRet,TailRet) join stays a loud Err (no phi node).
+(TailRet,TailRet) join has no phi node, so it is a loud Err UNLESS the defun
+reserved its result slot (`wordRetSlot`), in which case both branches stored
+into it and the join is the float arm's (`lowerTailWordBranches`).
 -}
 type TailShape
     = TailRet Il.Arg
@@ -4429,10 +4480,16 @@ same way; the leaf lowers through `rawWordArg` and the body block closes with
 `jmp @ret`, handing the word to the caller's @ret block.  A tail `If` is the
 word-valued branch join (`lowerIfWord`, stage 6 B0perf-2) and a tail `App` is
 the self-tail loop (`lowerSelfTailWord`) — the two arms a word loop needs,
-mirroring `lowerTail`'s handling of the same shapes.  Every OTHER tail shape
-(an unknown App, a closure, a two-word join) stays a loud Err.  The returned
-`TailShape` is the branch's OWN report (not a read of the block stack), so a
-nested word-tail If joins on what each branch actually DID.
+mirroring `lowerTail`'s handling of the same shapes.  An unknown App and a
+closure stay a loud Err.  The returned `TailShape` is the branch's OWN report
+(not a read of the block stack), so a nested word-tail If joins on what each
+branch actually DID.
+
+THIS UNIT: a two-ret join is no longer one of the refusals — a defun whose tail
+can produce one reserves `wordRetSlot` (`wordTailJoinsTwoRets`) and every leaf
+STORES its word there (`storeWordRetTail`), so `@ret` has ONE value to load.
+The join's Err is kept as the fallback for the case the estimator did not
+reserve, so an under-estimate is loud rather than silent.
 -}
 lowerTailWord : Exp -> S -> Result String ( S, Il.Arg, TailShape )
 lowerTailWord exp s =
@@ -4461,13 +4518,16 @@ lowerTailWord exp s =
             -- knows which raw nodes produce a float.  Keyed on S, so the two
             -- branch walkers (`lowerIfWord`/`lowerTailWordBranches`) inherit
             -- it: an `if`-terminated float defun joins its two branches at the
-            -- same leaf.
+            -- same leaf.  A WORD tail whose defun reserved a result slot stores
+            -- its word there first, for the same reason (see
+            -- `storeWordRetTail`).
             (if Set.member s.c.defunKey s.c.floatRet then
                 rawFltArg exp s
                     |> Result.map (storeFloatRetTail s.c.defunKey)
 
              else
                 rawWordArg exp s
+                    |> Result.map storeWordRetTail
             )
                 |> Result.map (\( a, s1 ) -> ( jumpTo "ret" s1, a, TailRet a ))
 
@@ -4492,6 +4552,98 @@ storeFloatRetTail key ( a, s ) =
 
     else
         ( a, s )
+
+
+{-| THIS UNIT — the WORD twin of `storeFloatRetTail`: where a word-tail defun
+that reserved a result slot puts the leaf's word.  The word tail returns its
+value through the `@ret` block's ARGUMENT, which only works when ONE path
+reaches `@ret`; a two-branch tail If has two, and there is no phi.  So the
+word is STORED into the defun's one `wordRetSlot` and `@ret` loads it — one
+return path for the flat tail and the branch join alike.
+
+No key test: the slot is reserved on the defun's OWN body decision
+(`rt == RtRawWord`, which a closure body never is — it is `RtGeneric`), and the
+closure's S carries `Nothing`, so a body that must not store cannot.
+-}
+storeWordRetTail : ( Il.Arg, S ) -> ( Il.Arg, S )
+storeWordRetTail ( a, s ) =
+    case s.c.wordRetSlot of
+        Just slotN ->
+            ( a, emit (Store (wordRetWidth s.c.defunKey).store a (Il.Tmp (slotTmp slotN))) s )
+
+        Nothing ->
+            ( a, s )
+
+
+{-| THIS UNIT — the WIDTH of the word result slot, read from the result CLASS
+(`rawAbiRetClass`) so the store and the load cannot disagree with the
+signature: `l` for every user defun and `w` for `Rt.main` (whose exit code is a
+`w` word).  Both are one frame word.
+-}
+wordRetWidth : String -> { ty : Ty, store : StoreTy, load : LoadOp }
+wordRetWidth key =
+    case rawAbiRetClass key of
+        Base W ->
+            { ty = W, store = StoreW, load = LoadW }
+
+        _ ->
+            { ty = L, store = StoreL, load = LoadL }
+
+
+{-| THIS UNIT — does a rawAbi WORD tail NEED the result slot?  A pure SYNTACTIC
+estimator over the IL tail, run BEFORE the body is lowered: `True` at the first
+tail-position `If` whose two branches BOTH end in `ret` — the join
+`lowerTailWordBranches` refuses (no phi node), and the one the slot is for.
+
+It mirrors the lowering arm for arm: `NoTail`/`Let` descend to their body; an
+`If`'s branch SHAPE is `TailBody` only when it is a self-tail (or an If whose
+BOTH arms are), else `TailRet` — exactly `lowerTailWord`'s leaf/self-tail arms
+and the join's `(TailBody,TailBody)` reduction; everything else is the leaf.
+A NEW ARM in `lowerTailWord` must be mirrored here.
+
+Over-estimate = a slot a defun did not need: safe, but it moves bytes, so
+`tools/osier-corpus-ssa.sh` names it.  Under-estimate = the existing loud Err.
+-}
+wordTailJoinsTwoRets : S -> Exp -> Bool
+wordTailJoinsTwoRets s exp =
+    case exp of
+        NoTail inner ->
+            wordTailJoinsTwoRets s inner
+
+        Let block ->
+            wordTailJoinsTwoRets s block.body
+
+        If block ->
+            (not (wordTailIsBody s block.thenBranch) && not (wordTailIsBody s block.elseBranch))
+                || wordTailJoinsTwoRets s block.thenBranch
+                || wordTailJoinsTwoRets s block.elseBranch
+
+        _ ->
+            False
+
+
+{-| The shape one tail BRANCH reports, as `lowerTailWord`/the join compute it:
+`TailBody` when the branch self-tails (or is an If whose both arms do), else
+`TailRet`.  A non-self App is the lowering's loud Err either way, so answering
+`TailRet` for it decides nothing.
+-}
+wordTailIsBody : S -> Exp -> Bool
+wordTailIsBody s exp =
+    case exp of
+        NoTail inner ->
+            wordTailIsBody s inner
+
+        Let block ->
+            wordTailIsBody s block.body
+
+        If block ->
+            wordTailIsBody s block.thenBranch && wordTailIsBody s block.elseBranch
+
+        App _ ->
+            wordSelfTailArgs exp s /= Nothing
+
+        _ ->
+            False
 
 
 {-| The self-tail App check shared by `lowerTailWord`'s App arm — the same
@@ -4570,11 +4722,13 @@ branch that returns a word closes with `jmp @ret`.  The CONDITION is the
 shared `condTest`: a WORD cond (`i == 0`) jumps on the raw 0/1 word directly
 (`jnz` — no box, no slot); a `:val` cond (`mkbool(i == 0)`) keeps the
 byte-identical jmpf machinery.  Exactly ONE branch may be ret-bound (the
-other must be a self-tail): a two-word join would need a phi node and is a
-LOUD Err, not a silent wrong word at @ret.  The join combines each branch's
-`TailShape` (not a read of the block stack): a branch that is ITSELF an If
-has already reduced its own arms to one shape, so a NESTED ret-bound word
-survives.
+other must be a self-tail) UNLESS the defun reserved `wordRetSlot`: then both
+branches have stored their word in it, the join needs no phi, and `@ret` loads
+the one value — which is what makes a two-armed tail `if` legal on the word
+ABI (THIS UNIT).  A two-ret join with NO slot is still a LOUD Err, never a
+silent wrong word at @ret.  The join combines each branch's `TailShape` (not a
+read of the block stack): a branch that is ITSELF an If has already reduced its
+own arms to one shape, so a NESTED ret-bound word survives.
 -}
 lowerIfWord : { cond : Exp, thenBranch : Exp, elseBranch : Exp, falseLabel : String, endLabel : String } -> S -> Result String ( S, Il.Arg, TailShape )
 lowerIfWord block s =
@@ -4676,6 +4830,16 @@ lowerTailWordBranches thenLbl elseLbl block s =
                                         -- the defun's float-ret slot before
                                         -- their `jmp @ret`, so the join needs
                                         -- no phi and `@ret` loads the slot.
+                                        Ok ( s_else, Il.Con 0, TailRet (Il.Con 0) )
+
+                                    else if s.c.wordRetSlot /= Nothing then
+                                        -- THIS UNIT: the same arm for a WORD
+                                        -- result — the estimator reserved the
+                                        -- slot for exactly this join, so both
+                                        -- branches stored their word in it and
+                                        -- `@ret` loads it.  The returned word is
+                                        -- the marker the float arm returns, and
+                                        -- nothing reads it (`@ret` loads).
                                         Ok ( s_else, Il.Con 0, TailRet (Il.Con 0) )
 
                                     else
