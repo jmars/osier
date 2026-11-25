@@ -2805,21 +2805,35 @@ checks rt rawMidText =
         (case Rt.loadArm True rawMidText of
             Ok wordRt ->
                 let
+                    wordProg =
+                        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+
                     mutantProg =
-                        List.map preFrameMutant (rtProgram wordRt True True True ++ rtProgramGc wordRt True True True)
+                        List.map preFrameMutant wordProg
                 in
                 List.all
                     (\( sym, fn ) ->
-                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities mutantProg) mutantProg sym of
-                            Ok mod ->
-                                case funcByName fn mod of
-                                    Just f ->
-                                        not (List.any (\b -> String.startsWith "preframe" b.label) f.blocks)
+                        case
+                            ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities mutantProg) mutantProg sym
+                            , QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg sym
+                            )
+                        of
+                            ( Ok mutant, Ok original ) ->
+                                -- BOTH DIRECTIONS IN ONE ROW: the mutated body is
+                                -- not spliced, and the body it was mutated FROM
+                                -- is.  Without the second half this row would
+                                -- pass vacuously against a splice that never
+                                -- fires at all.
+                                (case ( funcByName fn mutant, funcByName fn original ) of
+                                    ( Just mf, Just of_ ) ->
+                                        not (List.any (\b -> String.startsWith "preframe" b.label) mf.blocks)
+                                            && preFrameOn of_
 
-                                    Nothing ->
+                                    _ ->
                                         False
+                                )
 
-                            Err _ ->
+                            _ ->
                                 False
                     )
                     preFrameFamily
