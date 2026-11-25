@@ -960,11 +960,16 @@ argument [M].
    `case` branch, matching `Here` captures `env ~ { l : Int | rho }` as a delayed equation
    (`Unify.unifyBranch`, `:290-294`, capturing through `pushEq`, `:94-98`). Record SELECTION reads that store
    (`Infer.unifyMOrDischarge`, `Infer.elm:447-473`, via `Unify.dischargeRow`, `:218-240`).
-   An APPLICATION does not: `inferApp` unifies through `unifyUseM`
-   (`Infer.elm:1079`, `:393-440`), whose `RigidVar` recovery calls `dischargeType` only —
+   An APPLICATION did not: `inferApp` unifies through `unifyUseM`
+   (`Infer.elm:1079`, `:393-440`), whose `RigidVar` recovery called `dischargeType` only —
    and `dischargeType` deliberately returns `Nothing` for a `TRecord` body, because a row
-   equation must not discharge at a RESULT (`Unify.elm:136-160`) [M]. So the one site that
-   could licence D4g has the mechanism next door and does not use it.
+   equation must not discharge at a RESULT (`Unify.elm:136-160`) [M]. **D4's fix (this unit)
+   adds the USE-site reader**: on `dischargeType = Nothing`, `unifyUseM` tries
+   `Uni.dischargeRecord` (`Unify.elm:165-186` — the first equation on a KTYPE variable whose
+   zonked body is a `TRecord`) and re-checks the two sides with that body one-way substituted
+   (`useDischarge`, `Infer.elm:447-479`), after `freezeBody` (`:485-487`) has marked every
+   free variable of the body rigid. The RESULT rule is untouched — that is what keeps
+   `tier_R`'s seat.
 
 #### 13.2.3 The mechanism
 
@@ -1010,34 +1015,65 @@ written. A D4 fix that wants `env -> a` spelled at a row position must fix this 
 
 #### 13.2.4 The fix shapes, and their soundness
 
-**A. Discharge at the application (the smallest compiler change that accepts the sound
-cases).** Extend `unifyUseM`'s `RigidVar` recovery (`Infer.elm:393-440`) to try a ROW
-discharge as well as a type one: when the argument's zonked type is `TVar a` and
-`dischargeRow a <wanted label>` (`Unify.elm:218-240`) returns `(t2, _)`, retry the unify
-with the argument one-way replaced by the equation's body — the same `replaceVar` coercion
-the type-equation path already uses, and the same rule `unifyMOrDischarge` applies to
-selection. The label comparison is the crux: `dischargeRow` compares `l2 == l` on `Label`
-values, so a label VARIABLE never matches an equation whose head is a different variable —
-D4g's wanted label and the equation's head are two distinct rigid label skolems related by
-the branch's own label equation. The fix must resolve that comparison modulo the store (or
-accept the wanted label when it is FLEX, committing it to the equation's head label — the
-§4.2 discipline).
+**A. Discharge at the application — IMPLEMENTED as `R-APP-RECORD-DISCH`.** The rule is
+stated in `row-gadt-calculus.md` §2.4 as IMPLEMENTED + NOT MECHANIZED; this paragraph
+records the shape as BUILT and corrects what this section originally said about it.
 
-**Does A accept the sound cases?** `D4g` should pass: the `Here` branch's equation says
-`env ~ { l'' : Int | rho'' }` and the wanted label is the same label the branch tied to the
-witness, so the read is licensed by the branch's own refinement. `D4d` must still FAIL (no
-`Here` case, no equation: nothing licenses the read). `D4P` must still FAIL (a rigid label
-against a literal head with no equation). `D4Q`/`D4h`/`R2` must keep passing.
+`unifyUseM`'s `RigidVar` recovery (`Infer.elm:393-455`) tries `Uni.dischargeRecord`
+(`Unify.elm:165-186`): the FIRST equation on a **KType** variable whose zonked body is a
+`TRecord`; the use is re-checked with the argument one-way replaced by that body
+(`useDischarge`, `Infer.elm:447-479`), the same `replaceVar` coercion the type-equation path
+already uses. Nothing is bound and no equation is pushed.
+
+**The crux this section originally stated is WRONG, corrected by measurement** (D4g's store,
+instrumented copy of main @ d0912eb; the verdict unchanged, `err type error at 21:21`):
+`D4B.target: "v0T!"`, `D4B.eqs: [("v0T!","{L7!:Int|v11R}")]`, `D4B.rigid: [0,7]`,
+`D4B.reunify: "OK"` — the store holds ONE equation, target `env` (KType), body a RECORD whose
+head label `l` is rigid and whose tail `rho'` is FLEX (Here's `rho` is a DETERMINED
+quantifier the capture left free), and the wanted label IS that same variable (the first
+argument aliased `getField`'s fresh `L` to it). The forced re-unify of the two zonked sides
+is `OK` with no further obstacle. So there is NO label equation in D4g, "the label compared
+modulo the store" is NOT needed, and no label rule was added: the two-DISTINCT-rigid-labels
+shape (`ADV5`) stays refused, correctly, because nothing equates `l` and `l2`.
+
+**The bare rule is UNSOUND, and the FREEZE is what makes it sound.** Run on a global
+unifier over the equation's body, the body's FLEX tail absorbs a wanted field the branch
+does not license: `ADV7` (`getField (Label "x") r` under `env ~ { l : Int | rho' }`) was
+ACCEPTED and the well-typed call `eval (Var (Label "l") (Here (Label "l"))) { l = 1 }`
+TRAPPED at run time (`qbe-rt: division by zero: `// 0` has no i64 value`, `Prelude.getField`'s
+loud missing-field arm). The fix is `freezeBody` (`Infer.elm:485-487`): every variable free
+in the body — head label, field types, row tail (`Env.freeVars`, `Env.elm:1616`) — is marked
+RIGID before the re-unify, so only the wanted side's own fresh variables bind and the
+flex-tail extension is refused. With the freeze `ADV7` is `err … cannot be unified with
+{a:Int| b}`. The marks are PERMANENT for the branch's remainder (the ids are pattern-fresh
+and occur only in the equation).
+
+**Why the calculus does not have this shape** (`row-gadt-calculus.md` §2.8's third class):
+the captured body's tail is a DETERMINED quantifier that the capture could not determine —
+Here's `rho` is free in the constructor's result `{ l : t | rho }`, so R-EXISTS does not
+rigidify it, but the capture's determining position is the bare KType variable `env`, which
+it cannot bind. "determined ⇒ flexible" assumes the capture CAN determine.
+
+**Does A accept the sound cases?** MEASURED, all 35 `/tmp/d34/*.elm` probes before/after: the
+ONLY verdict that moves is `D4g` (refused -> compiles); `D4d` stays refused (no `Here` case,
+no equation), `D4P`/`D4L`/`D4M`/`D4f`/`D4f2`/`D4j`/`D4k`/`D4N` stay refused on the LABEL,
+`D4R` stays `annotation is too general`, `D4b`/`D4e`/`D4c` stay the signature kind mismatch,
+`D4h`/`D4Q`/`R2`/`D4D`/`D4A`/`D4B`/`D4f1`/`K1`/`K2` still compile — every other probe
+BYTE-IDENTICAL.
 
 **Soundness of A.** The equation it reads is the branch's own GADT refinement, established
-by the constructor that the `case` matched; the discharge is branch-local (the store is
-dropped at branch end, `dropEqsFrom`), it binds nothing globally, and it can only be used
-where the equation exposes the label being read. *No label escape*: a rigid label is
-COMPARED, never committed; a flex label's commit is the documented non-principal commit
-(§4.2). *No read through an unrefined row*: no equation → the call still fails, so the
-refinement cannot be manufactured. *tier_R*: this is not a RESULT discharge — the escape
-check on a branch's result (`rowgadt_escape`, and the row-body exclusion in
-`dischargeType`) is untouched, and a row equation still never discharges at a result.
+by the constructor the `case` matched; the discharge is branch-local (the store is dropped at
+branch end, `dropEqsFrom`), it binds nothing globally, and it can only be used where the
+branch's equation, with its free variables FROZEN, still re-unifies with the wanted type — a
+wanted field the body does not name is refused (`ADV7`), and a wanted label the body does not
+carry is refused (`ADV5`). *No read through an unrefined row*: no equation -> the call still
+fails. *No result escape*: this is not a RESULT discharge — the row-body exclusion in
+`dischargeType` and `unifyResultM`'s steps are untouched, so the refined record returned at a
+signature row variable (`ADV3`) or through a wildcard sibling (`ADV4`) is still refused.
+*tier_R*: the use-discharge sits BEHIND the ambient-store boundary of §9.3 — the typed
+quote's body is checked with `uni.eqs` swapped to the ambient store (`inferTypedQuote`,
+`Infer.elm:983-1004`), so the branch's equation is not visible inside a template and `ADV1`
+is refused BY NAME (`CodeResult tier_R`).
 
 **B. No compiler change: spell the row.** `D4h`/`D4Q`/`R2` are the same call with the
 record's type written `{ l : t | rho }` and the label a signature binder. For the twin that
@@ -1070,24 +1106,42 @@ business. Worth its own unit, and not needed by D4g's shape (whose `env` is `KTy
 Each row is one run of `QBE=1 QBE_ENTRY=<M>.main node run.js <f>.elm <f>.ssa`, verdict read
 from the `.ssa` payload.
 
-| for | probe | expected AFTER the fix |
+**Status 2026-11-25, main @ 7d4a109: D3's fix landed as 785c3e7 and D4's fix A landed as
+`R-APP-RECORD-DISCH` (this unit). The D3 rows below are CORRECTED from the landing's own
+measurement (handoff-d3b-result) — two of them were projections that the measurement
+refutes — and the D4 rows are this unit's before/after run over all 35 `/tmp/d34/*.elm`
+probes.**
+
+| for | probe | verdict (MEASURED at 7d4a109) |
 |---|---|---|
-| D3 | `D3_1` | compiles (the extended-row `Let` with a `Lit` body) |
-| D3 | `D3a` | compiles (the extended-row `Let` whose body reads a variable) |
-| D3 | `K3` | compiles (`Lit`'s `env` and a signature's row variable agree) |
-| D3 | `K1`, `K2` | still compile (the record-binding shapes are unchanged) |
-| D3 | the `KLabel`/`KType` unit row (`src/TestMain.elm:1178-1188`) and a source probe `f : Label l -> l -> Int` | unchanged: `cannot unify a with a (kind mismatch: a value type variable vs a label variable)` — the fix must not weaken the kind test |
-| D3 | `D3decl` + the whole elm-fixture gate | unchanged / green: the kind tightening must not move a corpus artifact it should not |
-| D4 | `D4g` | compiles (the witness-cased read through the branch's row equation) |
-| D4 | `D4d` | STILL refused (no equation, no refinement, no read) |
-| D4 | `D4P` | STILL refused (a rigid label cannot be committed to a literal head) |
-| D4 | `D4Q`, `D4h`, `R2`, `D4A`, `D4D` | still compile |
-| D4' | `D4b`, `D4e` | compiles after the `{ | rho }` conversion (separate unit) |
+| D3 | `D3_1` | compiles ✓ (the extended-row `Let` with a `Lit` body) |
+| D3 | `D3a` | **still REFUSED: `err type error at 14:1: missing field x`**, for a kind-INDEPENDENT reason — the body reads label "x" under a `Let (Label "y")` (a committed-literal clash). The y-spelling of the same shape compiles. The old "compiles" was a PROJECTION. |
+| D3 | `K3` | **still REFUSED: `err type error at 18:5: cannot unify a with a (kind mismatch: a row variable vs a value type variable)`** — K3's own file declares `Expr env a` with NO row-tail use of `env`, so the ADT table kinds it `KType`; its `KRow` comes only from the signature. The old "compiles" assumed the full DSL's table. |
+| D3 | `K1`, `K2` | still compile ✓ |
+| D3 | `D3c` | now COMPILES (the GADT `eval`) |
+| D3 | `D3ctl` | `err … missing field k` (no label term exists to commit `k` — correct) |
+| D3 | the `KLabel`/`KType` unit row (`src/TestMain.elm:1178-1188`) and a source probe `f : Label l -> l -> Int` | unchanged: `cannot unify a with a (kind mismatch: a value type variable vs a label variable)` — the fix did not weaken the kind test |
+| D3 | `D3decl` + the whole elm-fixture gate | green at the landing: `PASS=310 FAIL=0`, corpus 166/166 byte-identical |
+| D4 | `D4g` | COMPILES ✓ (the witness-cased read through the branch's row equation — the one probe whose verdict moves) |
+| D4 | `D4d` | STILL refused `is rigid (from the signature) … {a:b| c}` (no `Here` case, no equation) |
+| D4 | `D4P` | STILL refused `… {m:Int}` (a rigid label cannot be committed to a literal head) |
+| D4 | `D4L`, `D4M`, `D4N`, `D4f`, `D4f2`, `D4j`, `D4k` | STILL refused on the LABEL (`… {l:Int}`, `… {l:Int| a}`, `… {m:Int| a}`) — unchanged |
+| D4 | `D4Q`, `D4h`, `R2`, `D4A`, `D4D`, `D4B`, `D4f1`, `K1`, `K2` | still compile ✓ |
+| D4 | `D4R` | STILL refused `annotation is too general: the definition specializes a type variable the annotation promises to keep general` |
+| D4 | `ADV7` (the absorb) | STILL refused, message MOVES: `… cannot be unified with {a:Int| b}` — the freeze's refusal (§13.2.4); without the freeze the program COMPILES and TRAPS |
+| D4 | `ADV3`/`ADV4`/`ADV5` | STILL refused; messages move `{x:Int| a}`/`{a:b| c}` -> `{a:Int| b}` |
+| D4 | `ADV1` | refused BY NAME: `CodeResult tier_R` (the ambient-store boundary, §9.3) |
+| D4 | `ADV6` (the KRow twin) | unchanged `… {y:Int| a}` — the KType restriction |
+| D4' | `D4b`, `D4e`, `D4c` | still refused `cannot unify a with a (kind mismatch: a value type variable vs a row variable)` — the `{ | rho }` conversion is a separate unit |
 
 ### 13.4 What this section does not settle
 
-- **Neither fix is implemented.** Both are scoped as their own units; the probes above are
-  their oracles, and the soundness paragraphs are arguments from the code, not proofs.
+- **Both fixes are now implemented** — D3's as 785c3e7, D4's fix A as this unit
+  (`R-APP-RECORD-DISCH`, doc-stated in `row-gadt-calculus.md` §2.4, NOT mechanized). The
+  soundness paragraphs above are still arguments from the code plus the measured oracle
+  rows, not proofs; the calculus needs a new `HasType` constructor (and a `Label` syntactic
+  category) before the record-bodied use-discharge is a theorem. The freeze (§13.2.4) is the
+  implementation's side condition and the ADV7 row is its guard.
 - **The commit discipline's non-principality is unchanged.** D3's fix does not make label
   variables principal; `D4R`'s `annotation is too general` is the same ambiguity seen from
   the signature side, and a fix unit must decide whether that message should name the label
