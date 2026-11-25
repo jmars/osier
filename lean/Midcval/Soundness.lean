@@ -306,14 +306,18 @@ theorem valueCell_isScanSafe :
 /-! ## (d) The FLOW (unit 4) — the order lemmas PROVED, convergence STATED
 
 `Flow.compute` is a forward worklist over the CFG whose state maps a slot to a
-`Fact`.  Its termination argument is that a slot's fact only moves UP the
-lattice: every step is a `Fact.join` of the previous fact with something, and a
-slot that leaves the sparse map leaves it as TOP, the maximum.  The three
-lemmas below are the step-level half of that (`Fact.le` a preorder, the join an
-upper bound and idempotent).  What is NOT proved is that the worklist runs out
-of iterations rather than out of FUEL: that is `FlowConverges`, stated and
-marked, and the executable's answer to it is a run-time refusal (`Main` exits 2
-with "flow did not converge") rather than a proof. -/
+`Fact` (and, since fix round 2, records the slot content each `loadl` saw, keyed
+by the load's site).  Its termination argument is that a slot's fact only moves
+UP the lattice: every step is a `Fact.join` of the previous fact with something,
+and a slot that leaves the sparse map leaves it as TOP, the maximum.  The
+loaded-fact map is the dual: an entry it GAINS is TOP on the side that did not
+record it (`Flow.joinTemps`), so its key set only grows, bounded by the number of
+`loadl`-from-slot sites, and each of its values only widens.  The three lemmas
+below are the step-level half of that (`Fact.le` a preorder, the join an upper
+bound and idempotent).  What is NOT proved is that the worklist runs out of
+iterations rather than out of FUEL: that is `FlowConverges`, stated and marked,
+and the executable's answer to it is a run-time refusal (`Main` exits 2 with
+"flow did not converge") rather than a proof. -/
 
 /-- `≤` is REFLEXIVE. -/
 theorem fact_le_refl (f : Fact) : Fact.le f f := by
@@ -349,8 +353,10 @@ theorem fact_join_idem (a : Fact) : Fact.join a a = a := by
 /-- [STATEMENT, NOT PROVED] — the flow's worklist CONVERGES on every defun.
 This is the unit-4 analogue of `FactTransferMonotone`: the argument is that
 `Fact`'s height is at most 18 (two 8-bit tag masks and two booleans), so each
-slot's fact can move at most that many times, and the sparse map's key set only
-shrinks as facts widen.  The proof is an induction over the worklist's fuel, and
+slot's fact can move at most that many times, the slot map's key set only
+shrinks as facts widen, and the loaded-fact map's key set only grows (an entry
+one side did not record is TOP there) up to the number of `loadl`-from-slot
+sites.  The proof is an induction over the worklist's fuel, and
 it is recorded here rather than assumed: the executable refuses the file (exit 2)
 if the fuel runs out, so a non-convergent run can never be reported as a clean
 one. -/

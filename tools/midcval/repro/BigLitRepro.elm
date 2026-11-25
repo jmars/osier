@@ -4,14 +4,19 @@ module BigLitRepro exposing (main)
 --
 -- WHY THIS FIXTURE EXISTS.  The validator's first real row (ledger #315) is a
 -- byte cursor inside `Mid.RtLayout.bigLiteralFitsFixnum` (osier-compiler/src/
--- Mid/RtLayout.elm:1458, EXPOSED at :23): `%t132` is a heap byte pointer, the
--- lexicographic compare stores `%t141 = add %t132, 1` back into a slot the
--- `live` bump covers, and the word-arm scan (runtime.mid:6994-7003) reads
--- `v & 7` — tag 1 FOLLOWS it as a heap object, tag 7 POISONs.  The MECHANISM is
--- reproduced and proven by tools/midcval/repro/run-cursor-repro.sh (ledger
--- #360); this fixture asks the question that one does not: does the REAL
--- defun, on the REAL compiler's emit, ever put that cursor in a scanned slot
--- across a collection?
+-- Mid.RtLayout.elm:1458, EXPOSED at :23): on the SEED's emit `%t132` was read
+-- as a heap byte pointer, the lexicographic compare stores `%t141 = add %t132,
+-- 1` back into a slot the `live` bump covers, and the word-arm scan
+-- (runtime.mid:6994-7003) reads `v & 7` — tag 1 FOLLOWS it as a heap object,
+-- tag 7 POISONs.  ON THE CURRENT EMIT `%t132` IS A BYTE INDEX, NOT A POINTER:
+-- `%t132 =l loadl %s6` is the loop's counter (`%t141 =l add %t132, 1` is the
+-- increment, `%t136 =l add %t157, %t132` a base+index address), so this emit
+-- computes no cursor word — the seed's shape and this emit's are not the same
+-- program, which is why the script reads the slots out of the emit instead of
+-- assuming them.  The MECHANISM is reproduced and proven by
+-- tools/midcval/repro/run-cursor-repro.sh (ledger #360); this fixture asks the
+-- question that one does not: does the REAL defun, on the REAL compiler's
+-- emit, ever put a word like that in a scanned slot across a collection?
 --
 -- NO SEED IS INVOLVED.  The compiler's own sources are compiled here as a
 -- PROGRAM: this module imports `Mid.RtLayout` (a source module, passed on the

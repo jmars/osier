@@ -182,7 +182,9 @@ visible without a golden file.
     tools/midcval/repro/run-biglit-repro.sh --path2  # + the selfhost arm (minutes)
 
 The emit is the main checkout's compiler (read-only; `compiler.js` is gitignored
-and a fresh worktree has none) over THIS tree's `src/Mid/RtLayout.elm`:
+and a fresh worktree has none) over THIS tree's `src/Mid/RtLayout.elm`. Its
+PROVENANCE is the compiler.js actually used, which the script now prints as a
+sha256 (a commit id does not identify it — the file is a build artefact):
 
     cd <checkout with compiler.js> && QBE=1 QBE_ENTRY=BigLitRepro.main \
       node run.js <abs>/BigLitRepro.elm <abs>/osier-compiler/src/Mid/RtLayout.elm /tmp/…/biglit.ssa
@@ -204,21 +206,37 @@ matters here). The premise holds — but read what the rows SAY:
        tag 1 (HEAP pointer) or 7 (POISON) (mask 187, live = 6)
     … 23 rows, ALL on slot %s0, mask 187, live = 3..8 …
 
-On this emit the rows name **`%s0` — the result slot** — not the cursor's slot
-(`%s6`). Two properties of R2 explain the shape, and both matter for reading any
-row:
+THOSE NUMBERS ARE THE PRE-UNIT-4 MEASUREMENT and the counts have moved with the
+landed units: unit 4 made R2 per-CALL (the defun 23 → 18 rows, the whole file R2
+1379 → 1643) and its fix round added the escape-at-CALL class (the defun 18 → 22,
+the whole file 1643 → 2129, +486 rows all at a call that passes a frame-slot
+address). The rows' MASKS moved too: MEASURED on this emit the defun's 22 rows
+are 14 × `%s2` mask 170, 3 × `%s2` mask 255, 3 × `%s3` mask 255 and 2 × `%s4`
+mask 255 — most are the mask-170 arithmetic-built class, not the escape class.
+Read the number and the masks the script prints for YOUR tree; the CLASS of row
+is what this section is about.
 
-* the slot fact is a **flow-insensitive join over the whole defun**
-  (`lean/Midcval/Origin.lean:380-416`, `slots` threaded through the passes), so a
-  store anywhere in the defun makes the slot "may carry" that word at every
-  safepoint in the window;
+On this emit the rows name **`%s2`** — the pre-unit-4 rows named `%s0`, the
+result slot, because the whole-defun join made every slot's history visible at
+every call. Two properties of R2 explain the shape, and both matter for reading
+any row:
+
+* the slot fact is **the fact that reaches THIS call** (`lean/Midcval/Flow.lean`,
+  a forward dataflow over the CFG), including the escape rule that TOPs a slot
+  whose address was passed to the callee — not the defun-wide join unit 3 read
+  (`Origin.lean`'s `slots` is still there, for R1b/R3 only). A `loadl` COPIES a
+  word, so the copy's fact is recorded at the LOAD and travels with the state
+  (`Flow.lean`'s `St.temps`), which is why a `storel` to the source slot between
+  the load and the store does not launder it;
 * R2 prints **one row per safepoint, the LOWEST unsafe slot in the window**
-  (`lean/Midcval/Checks.lean:312-320`, `firstBit`). MEASURED probe: rewriting
-  `%s0`'s five stores in a /tmp copy of the emit makes the next row name `%s2`
-  (mask 171) — the rows are a ladder, not a single site. So a row naming `%s0`
-  does not mean `%s6` is safe; it means `%s0` is lower.
+  (`lean/Midcval/Checks.lean:340`, `firstBit`), so the rows are a LADDER: a row
+  naming `%s2` does not mean `%s6` is safe — it means `%s2` is lower. On this
+  emit 14 of the 22 rows name `%s2` with mask 170, the arithmetic-built word,
+  not the cursor.
 
-## The outcome, MEASURED 2026-11-25 (this tree, `main` @ 0b00f20 + this unit)
+## The outcome, MEASURED 2026-11-25 (this tree + the compiler.js sha256
+`046297604bd41dc1fa933d329fb9694673cac1cc75dd4f1cbfb60fcacec4a346` the script
+printed for the emit)
 
     == run: control 64 MB, arms 16 MB and 8 MB (QBE_MIDGC_STATS=1)
       control  same binary, 64 MB (CONTROL)   exit=0  stdout=2000  collects=26

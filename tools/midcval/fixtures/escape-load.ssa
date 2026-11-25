@@ -1,0 +1,80 @@
+# escape-load.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE ESCAPE RULE'S REACH, BY A `loadl` (unit 4's fix round, S1): the callee's
+# unknown write through a passed slot address must not be laundered back into a
+# scanned slot by a LOAD from that slot.
+#
+# THE GAP.  `Flow.escapeSlots` erases a slot the call handed out
+# (Flow.lean:153-157), but `Origin.factOfDef` gives a `loadl %s<k>` site the
+# DEFUN-WIDE `slots` fact of `k` (Origin.lean:297-301) — a map with no arm for a
+# callee's write.  A `storel` that read that site fact directly therefore
+# re-imported the pre-call join and LAUNDERED the callee's unknown write back
+# into a scanned slot: this shape was R2-SILENT (MEASURED, pre-fix binary: R2 0)
+# while its `blit` twin (`%s0 := %s1` spelled as a copy) fired, which is what
+# proves the silence was the escape being bypassed and not the shape.  The fix
+# records the slot's content per load SITE in the flow state (Flow.lean:84, the
+# load arm Flow.lean:205-210) and the store reads THAT (Flow.lean:168), so a
+# later `storel` to the source slot cannot launder it either.
+#
+# THE SHAPE, one instruction at a time.
+#   storel %v, %s1          slot 1 := a genuine Value (tag 1, the pointer)
+#   call $q_demo_mut(l %s1) an ESCAPING collecting call: the callee may write
+#                           anything through the address, BEFORE its own first
+#                           safepoint, and that GC scans THIS frame — so slot 1
+#                           is TOP from here on
+#   %t =l loadl %s1         the load reads that unknown word
+#   storel %t, %s0          ... into slot 0, which `live = 2` covers
+#   storel 0, %s1           (the escape's own slot is cleaned again, so the
+#                           only row is the one the load carries)
+#   storel 2, %lp           bump: the next collecting call scans slots 0 and 1
+#   call $q_demo_alloc(..)  R2 must fire on slot 0, mask 255 — the word is
+#                           unknown, so neither tag 1 nor tag 7 is excluded
+#
+# A run that reports R2 0 here has the escape rule bypassed by a load: the
+# callee's write is invisible to R2 exactly on the slots the rule exists for.
+#
+# The frames are the recorded native shape (Abi.lean §2): alloc8 24+8*nslots,
+# `%f = add %f, 24`, one `%s<k> = add %f, 8k` per slot, `%lp = %f - 24`,
+# `live = 0` at enter, the LINK LAST, the UNLINK before the ret.
+#
+# Expected: R2 1 — `%s0` of $q_demo_escapeLoad, mask 255, live = 2, at the
+# collecting call AFTER the load.  The escape call itself is at `live = 0`, so
+# it reports no R2; it does report the incidental R1b row `val slot %s1 is live
+# across the call but live = 0` (the Value is in slot 1 with no bump).  FAIL 2,
+# exit 1.  The R2 row is what this file pins.
+type :val = align 8 { l }
+
+function l $q_demo_escapeLoad(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	storel %v, %s1
+	%r =l call $q_demo_mut(l %s1)
+	%t =l loadl %s1
+	storel %t, %s0
+	storel 0, %s1
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

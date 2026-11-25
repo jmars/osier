@@ -23,12 +23,15 @@
 # 6833-6834 dies "young promote out of memory"); the tag-0 twin of those three
 # instructions runs clean, so the cause is the TAG.
 #
-# WHAT THIS FILE PINS THAT `interior.ssa` DOES NOT.  The cursor sits in slot 1
-# with a genuine Value in slot 0, so the row must NAME slot 1 — a run that
-# reports slot 0 is a regression to "lowest unsafe slot in the defun", and a run
-# that reports neither is vacuous.  It also pins that the flow's state at the
-# call is the cursor's: the store is in the same block, before the bump, with no
-# collecting call in between (see `cursor-overwritten.ssa` for the other side).
+# WHAT THIS FILE PINS — THE NEGATIVE.  The cursor store at `@body [4]`
+# (`storel %c1, %s1`) is still in the text, so a run that reports a row here has
+# read the DEFUN-WIDE slot fact, not the one at the call: the whole point of
+# flow sensitivity is that this row is GONE.  The mechanism is the KILL at
+# `@body [5]` — `storel 0, %s1`, between the cursor store and the bump — so the
+# call at `@body [7]` scans a slot holding the constant 0.  The positive twin
+# `cursor-in-window.ssa` is the same defun WITHOUT that one store: it must still
+# report the cursor (slot 1, mask 2).  Neither half alone is evidence; a run
+# that reports nothing on EITHER file is vacuous.
 # Expected: PASS — R2 0, exit 0, and no other row (the calls take constants).
 type :val = align 8 { l }
 
