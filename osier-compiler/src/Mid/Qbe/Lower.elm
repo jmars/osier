@@ -16963,8 +16963,25 @@ colorUnits nslots taken units =
         -- placed in a run that no live unit held (the window test saw to that)
         -- and a `taken` member is never free, so an expiring unit's run holds no
         -- bit another live unit or `taken` owns.
+        --
+        -- THE OCCUPANCY MUST COVER EVERY INDEX FIRST-FIT CAN PLACE, and first-fit
+        -- may legally place PAST the frame: fragmentation pushes a unit's base
+        -- above `nslots`, and the planner has always allowed that (the old
+        -- `Set`-based occupancy recorded those bits).  An `nslots`-wide bitset
+        -- is therefore NOT enough — `bsInsert` past the array is a SILENT no-op,
+        -- so the tail of such a unit goes unrecorded and the NEXT unit lands
+        -- inside it (both live -> a silent clobber).  Every index below a placed
+        -- base has an occupied bit within `maxWidth` of it, so a base is at most
+        -- `maxWidth * (|taken| + sum of widths) <= maxWidth * nslots`; this
+        -- capacity is that bound plus one whole unit of margin.
+        maxWidth =
+            List.foldl (\u m -> max m (unitWidth u)) 1 units
+
+        cap =
+            (maxWidth + 1) * nslots
+
         occ0 =
-            bsFromList nslots (Set.toList taken)
+            bsFromList cap (Set.toList taken)
 
         clearRun k end occ =
             if k > end then
@@ -16981,9 +16998,10 @@ colorUnits nslots taken units =
                 setRun (k + 1) end (bsInsert k occ)
 
         -- THE LOWEST FREE INDEX AT OR AFTER `i`, word-wise.  Every word's unused
-        -- high bits are zero (nothing ever sets a bit at or past `nslots`), so a
-        -- fully occupied frame answers `nslots` — exactly where the old
-        -- scan-from-0 would have put the first free window.
+        -- high bits are zero, so a fully occupied occupancy answers the CAPACITY
+        -- (`nwords * bsWordBits`, NOT `nslots`), which is past every base a
+        -- placement can reach — exactly where the old scan-from-0 would have put
+        -- the first free window once nothing below it is free.
         lowestFreeFrom i occ =
             let
                 nwords =
