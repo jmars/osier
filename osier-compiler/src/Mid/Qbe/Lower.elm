@@ -1,4 +1,4 @@
-module Mid.Qbe.Lower exposing (Census, censusSummary, emptyCensus, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmUnported, wordSurfaceUnported, wordSurfaceUnportedWith)
+module Mid.Qbe.Lower exposing (Census, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmUnported, wordSurfaceUnported, wordSurfaceUnportedWith)
 
 -- Mid.Qbe.Lower — Mid.Ir -> Qbe.Il (native-backend stage 1; handoff-qbe-lower).
 --
@@ -15995,7 +15995,11 @@ bsAll n =
             n - (words - 1) * bsWordBits
 
         lastMask =
-            (Bitwise.shiftLeftBy lastBits 1) - 1
+            if lastBits == bsWordBits then
+                bsFullWord
+
+            else
+                (Bitwise.shiftLeftBy lastBits 1) - 1
 
         go i acc =
             if i >= words then
@@ -16116,7 +16120,13 @@ bsInter a b =
 
 
 -- THE POPCOUNT, by the standard SWAR ladder over 31 bits (every intermediate
--- stays below 2^31, so the 32-bit and 64-bit readings agree).
+-- stays below 2^31, so the 32-bit and 64-bit readings agree).  THE LADDER IS
+-- SEQUENTIAL, and the last two folds are where that matters: each fold adds
+-- BYTE SUMS, so the 16-bit fold must read the RESULT of the 8-bit one.  Reading
+-- all three terms off `x3` sums byte0+byte1+byte2 and drops byte3 — bits 24..30
+-- of every 31-bit word, i.e. exactly the slots at index 24..30 (mod 31) — and
+-- this popcount is the ONLY convergence test of both slot fixpoints, so the
+-- undercount stops a fixpoint early instead of failing loudly.
 bsPopcountWord : Int -> Int
 bsPopcountWord w =
     let
@@ -16128,8 +16138,11 @@ bsPopcountWord w =
 
         x3 =
             Bitwise.and (x2 + Bitwise.shiftRightZfBy 4 x2) 252645135
+
+        x4 =
+            x3 + Bitwise.shiftRightZfBy 8 x3
     in
-    Bitwise.and (x3 + Bitwise.shiftRightZfBy 8 x3 + Bitwise.shiftRightZfBy 16 x3) 63
+    Bitwise.and (x4 + Bitwise.shiftRightZfBy 16 x4) 63
 
 
 bsPopcount : Array Int -> Int
@@ -16248,15 +16261,6 @@ lowestBit z =
         0
 
 
-bsFill : Int -> Int -> Array Int -> Array Int
-bsFill k end bs =
-    if k > end then
-        bs
-
-    else
-        bsFill (k + 1) end (bsInsert k bs)
-
-
 bsWindowFree : Int -> Int -> Array Int -> Bool
 bsWindowFree k end bs =
     if k > end then
@@ -16267,17 +16271,6 @@ bsWindowFree k end bs =
 
     else
         bsWindowFree (k + 1) end bs
-
-
--- The lowest base whose whole `[base, base+w-1]` run is free (colorUnits'
--- `firstRun`, over a bitset).
-firstFreeBs : Int -> Int -> Array Int -> Int
-firstFreeBs w i occ =
-    if bsWindowFree i (i + w - 1) occ then
-        i
-
-    else
-        firstFreeBs w (i + 1) occ
 
 
 {-| ONE defun's block graph, built ONCE and threaded to every pass that walks it
@@ -16680,10 +16673,14 @@ slots hold values from index 0.
 slotIntervals : BlockCfg -> Int -> Int -> Int -> Dict String Int -> List Block -> Dict Int ( Int, Int )
 slotIntervals cfg valBytes nslots prefix addr blocks =
     let
-        -- CAPACITY: every real slot is below `nslots`, and an index this walk
-        -- can produce that is NOT a real slot (a derived address past the frame
-        -- end) can never be a unit, so dropping it changes no decision — it only
-        -- keeps a constant term out of the convergence weight.
+        -- CAPACITY: every real slot is below `nslots`, and the only index above
+        -- it this walk can produce is a `Blit` source range's END (a range that
+        -- reaches the frame's last byte).  A derived ADDRESS past the frame end
+        -- is not in play here: `slotClassify` marks such a defun `escaped` and
+        -- the caller skips coalescing outright.  A blit-range end is never a
+        -- unit (units are built from indices below `nslots`), so dropping it
+        -- changes no decision — it only keeps a term out of the convergence
+        -- weight.
         cap =
             nslots
 
@@ -16954,8 +16951,25 @@ colorUnits nslots taken units =
         -- placed in a run that no live unit held (the window test saw to that)
         -- and a `taken` member is never free, so an expiring unit's run holds no
         -- bit another live unit or `taken` owns.
+        --
+        -- THE OCCUPANCY MUST COVER EVERY INDEX FIRST-FIT CAN PLACE, and first-fit
+        -- may legally place PAST the frame: fragmentation pushes a unit's base
+        -- above `nslots`, and the planner has always allowed that (the old
+        -- `Set`-based occupancy recorded those bits).  An `nslots`-wide bitset
+        -- is therefore NOT enough — `bsInsert` past the array is a SILENT no-op,
+        -- so the tail of such a unit goes unrecorded and the NEXT unit lands
+        -- inside it (both live -> a silent clobber).  Every index below a placed
+        -- base has an occupied bit within `maxWidth` of it, so a base is at most
+        -- `maxWidth * (|taken| + sum of widths) <= maxWidth * nslots`; this
+        -- capacity is that bound plus one whole unit of margin.
+        maxWidth =
+            List.foldl (\u m -> max m (unitWidth u)) 1 units
+
+        cap =
+            (maxWidth + 1) * nslots
+
         occ0 =
-            bsFromList nslots (Set.toList taken)
+            bsFromList cap (Set.toList taken)
 
         clearRun k end occ =
             if k > end then
@@ -16972,9 +16986,10 @@ colorUnits nslots taken units =
                 setRun (k + 1) end (bsInsert k occ)
 
         -- THE LOWEST FREE INDEX AT OR AFTER `i`, word-wise.  Every word's unused
-        -- high bits are zero (nothing ever sets a bit at or past `nslots`), so a
-        -- fully occupied frame answers `nslots` — exactly where the old
-        -- scan-from-0 would have put the first free window.
+        -- high bits are zero, so a fully occupied occupancy answers the CAPACITY
+        -- (`nwords * bsWordBits`, NOT `nslots`), which is past every base a
+        -- placement can reach — exactly where the old scan-from-0 would have put
+        -- the first free window once nothing below it is free.
         lowestFreeFrom i occ =
             let
                 nwords =
@@ -18152,7 +18167,10 @@ nothing it should not.
 
 The iteration is a decreasing chain on a finite lattice, so it terminates: each
 round either stabilises or strictly shrinks one block's state, and the total
-shrinkage is bounded by `blocks * (nslots + 1)`, which is the fuel.
+shrinkage is bounded by the total STARTING weight — `blocks * (2 * nslots + 1)`,
+since a block starts at popcount `nslots` plus level `nslots + 1`.  That is the
+fuel (see the worklist's own comment for why it is spent per step, not per
+sweep).
 
 -}
 liveBumpPass : LiveBumpOpts -> List Block -> ( List Block, List Int )
@@ -18241,8 +18259,9 @@ liveBumpPass opts blocks =
         --
         -- TERMINATION is the same argument the fuel counted, and `fuel` still
         -- counts it: every EFFECTIVE step strictly shrinks one block's state by
-        -- at least 1, and the total shrinkage is bounded by
-        -- `blocks * (nslots + 1)`.  A step that changes nothing consumes the
+        -- at least 1, and the total shrinkage is bounded by the total STARTING
+        -- weight, `blocks * (2 * nslots + 1)` (popcount `nslots` + level
+        -- `nslots + 1` per block).  A step that changes nothing consumes the
         -- queue entry instead of the fuel.
         work fuel queue sts =
             if fuel <= 0 then
@@ -18273,8 +18292,13 @@ liveBumpPass opts blocks =
 
         states =
             if List.any (\b -> List.any isCallInst b.body) blocks then
+                -- FUEL PER EFFECTIVE STEP, not per sweep: the sweep shape this
+                -- replaced spent one per FULL sweep, so the old number was a
+                -- count of sweeps.  A step is one block's state change, so the
+                -- budget is the whole starting weight (see `work`) plus one
+                -- block's worth of margin.
                 work
-                    ((List.length blocks + 1) * (opts.nslots + 2) + 8)
+                    ((List.length blocks + 1) * (2 * opts.nslots + 1) + 8)
                     (List.map .label blocks)
                     (Dict.fromList (List.map (\b -> ( b.label, ( top, opts.nslots + 1 ) )) blocks))
 
