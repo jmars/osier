@@ -13,20 +13,28 @@ import it.  Three claims, in the plan's S7 order:
       is what `Liveness.compute` iterates to, is a superset of it.
 
   (b) THE FACTS OVER-APPROXIMATE, AND R2's PREDICATE IS SOUND.
-      What the checks read is `Origin.Fact` — three MAY bits:
-      `heap` ("may be, or be derived from, a tagged pointer", R1a/R3's
-      predicate), `tag` (the set of possible low-three-bit tags) and `ptr`
-      ("IS the tagged pointer", R2's second half).  The PROVED half is
-      `isScanSafe_spec`: `isScanSafe` true implies tag 7 impossible AND (the
-      word IS the pointer OR tag 1 impossible), i.e. the predicate never
-      accepts a word the collector would misread (runtime.mid:6988-7003).
+      What the checks read is `Origin.Fact`: `heap` ("may be, or be derived
+      from, a tagged pointer" — R1a/R3's predicate), and the TWO MAY MASKS that
+      are R2's predicate — `tag` (the set of possible low-three-bit tags) and
+      `tagNotPtr` (the tags the word may carry WHEN IT IS NOT the tagged
+      pointer).  `ptr` ("IS the tagged pointer") is the origin's own record and
+      is read only by `Fact.le`, never by R2.  The PROVED half is
+      `isScanSafe_spec`: `isScanSafe tagNotPtr tag = true` implies tag 7 (the
+      poison) impossible AND tag 1 impossible for a word that may NOT be the
+      pointer — so the predicate never accepts a word the collector would
+      misread (runtime.mid:6988-7003), and never accepts an interior tag-1
+      address either (review B1).  `valueCell_isScanSafe` is the companion
+      claim: a VALUE cell's content (a payload cell, a frame slot, an `l` param)
+      is accepted, because its tags are {0,1} and the only tag it can carry as a
+      non-pointer is 0.
       The transfer's MONOTONICITY in its operands is stated and NOT proved
       (`FactTransferMonotone`, [STATEMENT, NOT PROVED]); the tag half's
       EXACTNESS on concrete tags is machine-checked, not proved (the `#guard`
       at the end of `Origin.lean`).
       The four-point `Origin` lattice (`val`/`imm`/`word`/`rawptr`,
       `binOriginC`) is NO LONGER what R1a/R2/R3 test — unit 2 replaced it with
-      the tag-set lattice and unit 3's review with `Fact.ptr`; it survives as
+      the tag-set lattice, and the two-mask join (`tag`/`tagNotPtr`, review
+      B1'/delta-B1) replaced the single `ptr` disjunct; it survives as
       the vocabulary `Abi.externOrigin` speaks, and its theorems below are kept
       and MARKED as vocabulary-only.  (Unit 1's (b) cited `Origin.binOrigin`,
       which does not exist in the tree; that citation is gone.)

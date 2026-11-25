@@ -2,13 +2,24 @@
 #
 # R2's DIAMOND NEGATIVE (handoff-midcval-validator-core-review, should-fix 3).
 # Two predecessors reach @join with DIFFERENT `live` counts (2 on @wide, 1 on
-# @narrow), and @join holds a word in slot 1 before a collecting call.  Slot 1
-# is inside the scan window on the @wide path only, so the row exists exactly
-# when the join reads the MAXIMUM of its predecessors' bumps — the sound
-# direction for R2 (a wider window scans MORE slots, never fewer).  A join that
-# collapses a disagreement to `live = 0` has an EMPTY window and misses it.
-# MEASURED before the fix: PASS (exit 0).  Expected: R2 fires on the call,
-# naming slot 1, live = 2.
+# @narrow), and @join stores an UNSAFE word (`%t1 =l extsw %t0`, the tag-extract
+# shape) into slot 1 before a collecting call.  Slot 1 is inside the scan window
+# on the @wide path only, so the row exists exactly when the join reads the
+# MAXIMUM of its predecessors' bumps — the sound direction for R2 (a wider window
+# scans MORE slots, never fewer).  A join that collapses a disagreement to
+# `live = 0` has an EMPTY window and misses it.
+#
+# UNIT 3 (delta2 should-fix [1/5]).  The prologue used to store `%a0` into slot
+# 0.  Under unit 2's model a PARAM carries an unknown tag, so slot 0 was itself
+# unsafe and R2 reported %s0 — it reports the FIRST unsafe slot in the window, so
+# the row this file pins (slot 1, live = 2) came out only as a side effect and
+# the MAX-versus-MIN pin was silently weakened.  That store is GONE: slot 0 is
+# never stored, so the only unsafe slot in either window is slot 1.  The epilogue
+# unlink is spelled too, so this file's only row is the R2 one (the R6 row for a
+# missing unlink was fixture noise beside it).
+#
+# MEASURED (unit 3): `liveHere := beforeHi` (MAX) -> R2 fires on %s1, live = 2;
+# `liveHere := beforeLo` (MIN) -> PASS, exit 0.
 type :val = align 8 { l }
 
 function l $q_demo_diamondLive(l %a0) {
@@ -19,7 +30,6 @@ function l $q_demo_diamondLive(l %a0) {
 	%s1 =l add %f, 8
 	%lp =l sub %f, 24
 	storel 0, %lp
-	storel %a0, %s0
 	storel 0, %s1
 	%fg =l add $rt_glob, 8
 	%fp =l loadl %fg
@@ -39,5 +49,10 @@ function l $q_demo_diamondLive(l %a0) {
 	%t1 =l extsw %t0
 	storel %t1, %s1
 	%t2 =l call $q_demo_alloc(l %a0)
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
 	ret %t2
 }
