@@ -263,6 +263,10 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
     let mut vs : List Violation := []
     if c.frame.kind != .native then return vs
     let entry := liveEntry c
+    -- Site → the slot a `loadl` at that site reads (unit 4's fix round): the
+    -- flow's store arm resolves such a load through the slot state, so the walk
+    -- below must be given the same table the fixpoint used.
+    let loadSite := loadSlotOfSite c
     for b in [0:c.f.blocks.size] do
       let blk := c.f.blocks.getD b Cfg.emptyBlock
       -- R1b reads the SMALLEST entry `live`, R2 the LARGEST (see `liveEntry`).
@@ -273,7 +277,7 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
       -- state for the block, walked forward with the same transfer the
       -- fixpoint used.  An unreached block has no entry state, and the empty
       -- map IS "every slot TOP", so its calls read every slot as unsafe.
-      let states := (blockWalk c og b ((fl.entry.getD b none).getD {})).1
+      let states := (blockWalk c og loadSite b ((fl.entry.getD b none).getD {})).1
       let beforeLo := if entry.1.getD b none == eHi then beforeHi else (liveWalk c b (entry.1.getD b none)).1
       let after := Live.walk c lv b
       -- THE REACHING-DEFINITIONS SET (unit 3, item 3).  `cur` is the
@@ -295,7 +299,7 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
       for i in [0:blk.body.size] do
         let ins := blk.body.getD i (.cmt "")
         match ins with
-        | .call _ _ target _ =>
+        | .call _ _ target args =>
           if callIsSafepoint calls mc target then
             let loc : Loc := { func := fname, block := blk.label, idx := i }
             let liveCover := (beforeLo.getD i none).getD 0
@@ -326,7 +330,14 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
             -- R2: every scanned slot holds a scan-safe word AT THIS CALL, over
             -- the WIDEST window (`liveHere` = the largest entry `live`; more
             -- slots, never fewer).  The fact is the flow's, not the defun's.
-            let st := states.getD i {}
+            --
+            -- POST-ESCAPE STATE (fix round, S2).  `states.getD i` is the state
+            -- BEFORE instruction i, and a callee that receives a slot ADDRESS
+            -- may write through it BEFORE its own first safepoint — that GC
+            -- scans THIS frame.  So an escaping collecting call reads
+            -- `escapeSlots`, the same erase the flow's transfer performs, i.e.
+            -- the state the call leaves behind.
+            let st := escapeSlots c args (states.getD i {})
             match firstBit (Flow.unsafeAt fl.dom st &&& (((1 : Nat) <<< liveHere) - 1)) with
             | some k =>
               let f := st.getD k Fact.top

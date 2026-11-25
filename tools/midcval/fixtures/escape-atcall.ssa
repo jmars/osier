@@ -1,0 +1,84 @@
+# escape-atcall.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R2 AT THE ESCAPING CALL ITSELF (unit 4's fix round, S2): a callee may write
+# through a passed slot address BEFORE its own first safepoint, and that GC
+# scans the CALLER's frame.
+#
+# THE GAP.  R2 read `states.getD i` — the state BEFORE instruction i — while
+# the flow's escape erase happens IN the call's transfer.  So at a collecting
+# call that receives a slot address, the slot was reported with its PRE-call
+# fact, and a callee that writes an interior tag-1 word through the pointer and
+# then collects left R2 silent on exactly the word it exists for (MEASURED,
+# pre-fix binary: PASS on this file).
+#
+# THE SHAPE.
+#   $q_demo_mut(l %a0, l %p)      the CALLEE, the measured convention's own
+#     %c =l add %p, 8             body: an INTERIOR address of the object %p
+#     storel %c, %a0              written through the caller's slot address
+#     %z =l call $q_demo_alloc(..) ... and THEN a collecting call: the caller's
+#                                 frame is on the scan chain with a tag-1 word
+#                                 that is not the object (gcScavPtr reads the
+#                                 object's own header as a header)
+#   $q_demo_atCall(l %a0)         the CALLER
+#     storel 0, %s1               slot 1 is scan-safe before the call
+#     storel 2, %lp               bump covers slots 0 and 1
+#     call $q_demo_mut(l %s1, l %v)  an ESCAPING collecting call
+#
+# The caller's slot 1 is a clean `0` in the pre-call state, and TOP from the
+# call on: R2 must report `%s1` with mask 255 (nothing about the word is known —
+# not its tag, not whether it is the pointer).  A run that reports R2 0 here
+# models a callee that only READS through the pointer, which no ABI promises.
+#
+# This row is the BLUNT half of the escape rule and it is deliberate: the
+# callee might only read, and then the row over-fires.  It is disclosed on the
+# corpus (849 calls in the biglit emit pass a slot address), and it is not
+# softened here.
+#
+# The frames are the recorded native shape (Abi.lean §2): alloc8 24+8*nslots,
+# `%f = add %f, 24`, one `%s<k> = add %f, 8k` per slot, `%lp = %f - 24`,
+# `live = 0` at enter, the LINK LAST, the UNLINK before the ret.  The callee has
+# no frame of its own, so it is checked as nothing (no `live` window to scan).
+#
+# Expected: R2 1 — `%s1` of $q_demo_atCall, mask 255, live = 2, at the escaping
+# collecting call; nothing else (R1 0: no heap-derived slot is live across the
+# call unbumped).  FAIL 1, exit 1.
+type :val = align 8 { l }
+
+function l $q_demo_mut(l %a0, l %p) {
+@start
+	%c =l add %p, 8
+	storel %c, %a0
+	%z =l call $q_demo_alloc(l 0)
+	ret %z
+}
+
+function l $q_demo_atCall(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	storel 0, %s1
+	storel 2, %lp
+	%z =l call $q_demo_mut(l %s1, l %v)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

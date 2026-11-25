@@ -45,7 +45,8 @@
 #       1 = a tiny-heap arm died while the control was clean (the hazard is
 #           real on the real defun);
 #       2 = HARNESS error (a missing tool, the emit failed, the premise absent,
-#           or the control not clean — no verdict is reported).
+#           an arm that TIMED OUT (exit 124 — an inconclusive run is not a
+#           verdict), or the control not clean — no verdict is reported).
 #
 # Nothing is committed and nothing is written outside $WORK (default
 # /tmp/midcval-biglit-repro); the main checkout is only READ.
@@ -99,6 +100,9 @@ mkdir -p "$WORK" || die "cannot create $WORK"
 
 # ---------------------------------------------------------------- 1. the emit
 echo "== emit: $FIXTURE ($ENTRY) + $RTLAYOUT -> $WORK/biglit.ssa"
+# The emit's PROVENANCE is the compiler.js actually used, not a commit id: the
+# file is gitignored and built from whatever tree the checkout holds.
+echo "   compiler: $COMPILER_DIR/compiler.js sha256=$(sha256sum "$COMPILER_DIR/compiler.js" | cut -d' ' -f1)"
 ( cd "$COMPILER_DIR" && QBE=1 QBE_ENTRY="$ENTRY" node run.js "$FIXTURE" "$RTLAYOUT" "$WORK/biglit.ssa" ) \
   > "$WORK/emit.log" 2>&1 || { sed 's/^/  | /' "$WORK/emit.log" >&2; die "the emit failed (see $WORK/emit.log)"; }
 [ -s "$WORK/biglit.ssa" ] || die "the emit produced no .ssa"
@@ -111,7 +115,9 @@ esac
 # the seed's rows were about, and the validator still reports R2 rows on it".
 # Without it the runtime arms would be measuring some other program.
 echo
+PREMISE=skipped
 if [ -x "$VAL" ]; then
+  PREMISE=checked
   echo "== premise: midcval on $WORK/biglit.ssa — R2 rows naming \$$DEFUN"
   "$VAL" "$WORK/biglit.ssa" > "$WORK/biglit.val" 2>&1
   N_R2="$(grep -c "^R2 $DEFUN " "$WORK/biglit.val" || true)"
@@ -122,7 +128,8 @@ if [ -x "$VAL" ]; then
 else
   echo "== premise: SKIPPED — no validator at $VAL"
   echo "   build it first: export PATH=\"\$HOME/.elan/bin:\$PATH\" && cd lean && lake build MidcvalLib midcval"
-  echo "   the runtime arms below are still meaningful, but the premise is NOT CHECKED"
+  echo "   the runtime arms below are still meaningful, but the premise is NOT CHECKED —"
+  echo "   this run therefore ends with exit 2 and NO VERDICT (see the exit contract above)"
 fi
 
 # ---------------------------------------------------------------- 3. the build
@@ -243,9 +250,13 @@ if [ "$(cat "$WORK/control.out" 2>/dev/null)" != "$EXPECT" ]; then
   exit 2
 fi
 BAD=0
+TIMEOUT=0
 for t in arm16 arm8; do
   case "$t" in arm16) rc="$A1_RC" ;; *) rc="$A2_RC" ;; esac
-  if [ "$rc" != 0 ]; then
+  if [ "$rc" = 124 ]; then
+    TIMEOUT=1
+    echo "INCONCLUSIVE: $t hit the timeout (RUN_TIMEOUT=${RUN_TIMEOUT}) (exit=124) — a timeout is not a die and not a clean run."
+  elif [ "$rc" != 0 ]; then
     BAD=1
     echo "REPRODUCED: $t died (exit=$rc) while the control was clean — the REAL defun reaches the byte-cursor hazard.  Die text above is the runtime's own."
   elif [ "$(cat "$WORK/$t.out" 2>/dev/null)" != "$EXPECT" ]; then
@@ -254,7 +265,16 @@ for t in arm16 arm8; do
   fi
 done
 if [ "$BAD" = 1 ]; then
+  [ "$TIMEOUT" = 1 ] && echo "  (the other arm is INCONCLUSIVE above; the finding stands on the arm that exited.)"
   exit 1
+fi
+if [ "$TIMEOUT" = 1 ]; then
+  echo "HARNESS: an arm timed out, so no verdict is reported — raise RUN_TIMEOUT (now ${RUN_TIMEOUT}) and re-run, or read the arm's output as a partial measurement only."
+  exit 2
+fi
+if [ "$PREMISE" != checked ]; then
+  echo "HARNESS: the PREMISE was SKIPPED (no executable validator at $VAL) — the runtime arms ran, but nothing tied them to \$$DEFUN, so no verdict is reported.  Build the validator and re-run: export PATH=\"\$HOME/.elan/bin:\$PATH\" && (cd lean && lake build MidcvalLib midcval)"
+  exit 2
 fi
 echo "VERDICT: ALL CLEAN — the real defun runs to the right answer under $(collects arm16) and $(collects arm8) collections."
 echo "  That is a FINDING, not a pass: README.md's ITEM D section says exactly why (it is the emit's slot"

@@ -90,22 +90,79 @@ def escapeSlots (c : Ctx) (args : List CallArg) (st : Std.HashMap Nat Fact) :
     | some k => s.erase k
     | none => s) st
 
+/-- Site → the frame slot its instruction LOADS from, when that instruction is
+`loadl %s<k>`: the site's value is the CONTENT of slot `k` at that point.
+
+WHY THE FLOW MUST RESOLVE IT.  `Origin.factOfDef` gives such a site the
+DEFUN-WIDE `slots` fact of `k` (`Origin.lean:319-322`), whose map has no arm for
+a write a CALLEE performs through an escaped address.  A `loadl` from a slot the
+call handed to someone else therefore re-imported the pre-call join and
+LAUNDERED the callee's unknown write back into a scanned slot (MEASURED: the
+`fixtures/escape-load.ssa` shape was R2-silent while its `blit` twin fired).  The
+flow's own state IS the slot's content at this point — `escapeSlots` erases an
+escaped slot — so the store arm reads it from here. -/
+def loadSlotOfSite (c : Ctx) : Array (Option Nat) :=
+  Id.run do
+    let mut a : Array (Option Nat) := Array.replicate c.vars.n none
+    for b in [0:c.f.blocks.size] do
+      let blk := c.f.blocks.getD b Cfg.emptyBlock
+      for i in [0:blk.body.size] do
+        match c.vars.defAt.getD b #[] |>.getD i none with
+        | some s =>
+          match blk.body.getD i (.cmt "") with
+          | .load _ _ "loadl" ad =>
+            match slotOf c.slots ad with
+            | some k => a := a.set! s (some k)
+            | none => pure ()
+          | _ => pure ()
+        | none => pure ()
+    return a
+
+/-- The fact of the word a `storel` writes.  A site that is a `loadl` from a
+frame slot is read from the FLOW (`st.getD k`, TOP when the slot is not known),
+because the load's value IS that slot's content; every other site reads
+`og.site` as before.  A temp with no reaching site keeps `factOfArg`'s answer
+(a frame temp is a proven address, anything else TOP).
+
+The join is the same one `Origin.factJoinOver` takes, so the answer is still an
+OVER-approximation — but now of the words that can actually reach this store,
+including the unknown a callee wrote through an escaped address. -/
+def valueFact (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
+    (loadSite : Array (Option Nat)) (st : Std.HashMap Nat Fact) (v : Arg) : Fact :=
+  match v with
+  | .tmp x =>
+    let m := c.vars.sitesOf rd x
+    if m == 0 then factOfArg c.vars rd og.site v
+    else
+      Id.run do
+        let mut f : Fact := Fact.bot
+        let mut m := m
+        while m != 0 do
+          let i := (firstBit m).getD 0
+          m := m - (m &&& ((1 : Nat) <<< i))
+          let fi := match loadSite.getD i none with
+            | some k => st.getD k Fact.top
+            | none => og.site.getD i Fact.top
+          f := Fact.join f fi
+        return f
+  | _ => factOfArg c.vars rd og.site v
+
 /-- One instruction's effect on the slot state.  Only three shapes write a slot
 (`storel`, `blit`, and a call that receives a slot address); everything else —
 a temp definition, a load, a comment — leaves the slots alone.
 
-The VALUE written reads `og.site` (the converged per-site facts), which is the
-same table `Origin.factOfStores` reads: a site's fact is fixed by its defining
-instruction, so it is flow-exact for temps, and where it is a join it is an
-OVER-approximation (so a slot can only be reported unsafe more often, never
-less).  The one thing that IS flow-sensitive here is the SOURCE SLOT of a
-`blit`: its fact is the one at THIS point, not the defun-wide join. -/
+The VALUE written reads `og.site` (the converged per-site facts) for everything
+that is flow-exact there — a site's fact is fixed by its defining instruction —
+and the FLOW for the two shapes whose value is a slot's CONTENT: a `loadl` from
+a frame slot (`valueFact`) and the SOURCE SLOT of a `blit`.  Both are the fact
+at THIS point, not the defun-wide join. -/
 def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
+    (loadSite : Array (Option Nat))
     (st : Std.HashMap Nat Fact) (i : Inst) : Std.HashMap Nat Fact :=
   match i with
   | .store _ v ad =>
     match slotOf c.slots ad with
-    | some k => setSlotFact st k (factOfArg c.vars rd og.site v)
+    | some k => setSlotFact st k (valueFact c og rd loadSite st v)
     | none => st
   | .blit src dst n =>
     let f := match slotOf c.slots src with
@@ -125,7 +182,8 @@ def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
 (`record = true`), and the EXIT state.  The reaching-definitions map `cur` is
 threaded exactly as `Origins.compute` threads it, because a stored value's fact
 reads the sites that reach it. -/
-def blockWalk (c : Ctx) (og : Origins) (b : Nat) (entry : Std.HashMap Nat Fact)
+def blockWalk (c : Ctx) (og : Origins) (loadSite : Array (Option Nat)) (b : Nat)
+    (entry : Std.HashMap Nat Fact)
     (record : Bool := true) : Array (Std.HashMap Nat Fact) × Std.HashMap Nat Fact :=
   Id.run do
     let blk := c.f.blocks.getD b Cfg.emptyBlock
@@ -135,7 +193,7 @@ def blockWalk (c : Ctx) (og : Origins) (b : Nat) (entry : Std.HashMap Nat Fact)
     for i in [0:blk.body.size] do
       let ins := blk.body.getD i (.cmt "")
       if record then out := out.push st
-      st := transfer c og cur st ins
+      st := transfer c og cur loadSite st ins
       match c.vars.defAt.getD b #[] |>.getD i none with
       | some s =>
         match c.vars.nameId.get? (c.vars.nameOf.getD s "?") with
@@ -190,16 +248,18 @@ TERMINATION.  Every entry state only moves UP the fact lattice: a join widens a
 slot's fact (`Fact.join` is `||`/`|||` on the fields) and a slot that leaves the
 map leaves it as TOP, the maximum.  `Fact`'s height is at most 18 (two 8-bit tag
 masks plus two booleans), so a block's entry can change at most
-`18 * (domain slots + 1)` times, and each change requeues at most its
-predecessors.  The fuel below is that bound with slack; `Soundness.flowJoin_mono`
-is the step-level half of the monotonicity argument, and — as with every other
-analysis here — the fuel is a GUARD, not the argument: running out of it sets
-`converged = false` and `Main` refuses the file (exit 2) instead of reporting a
-truncated answer. -/
+`18 * (domain slots + 1)` times, and each change requeues at most its own block,
+whose pop requeues its SUCCESSORS.  The fuel below is that bound with slack;
+`Soundness.fact_join_mono` (with `fact_le_refl`/`fact_le_trans`/
+`fact_le_join_left`/`fact_join_idem`) is the step-level half of the monotonicity
+argument, and — as with every other analysis here — the fuel is a GUARD, not the
+argument: running out of it sets `converged = false` and `Main` refuses the file
+(exit 2) instead of reporting a truncated answer. -/
 def Flow.compute (c : Ctx) (og : Origins) : Flow :=
   Id.run do
     let nb := c.f.blocks.size
     let dom := slotDomain c
+    let loadSite := loadSlotOfSite c
     let mut entry : Array (Option (Std.HashMap Nat Fact)) := Array.replicate nb none
     let mut stack : Array Nat := #[]
     let mut queued : Array Bool := Array.replicate nb false
@@ -216,7 +276,7 @@ def Flow.compute (c : Ctx) (og : Origins) : Flow :=
       queued := queued.set! b false
       passes := passes + 1
       let e := (entry.getD b none).getD {}
-      let exit := (blockWalk c og b e false).2
+      let exit := (blockWalk c og loadSite b e false).2
       for s in (c.cfg.succs.getD b #[]) do
         if s < nb then
           let prev := entry.getD s none
@@ -281,7 +341,8 @@ def toySlot0UnsafeAtJoin (src : String) : Bool :=
         let fl := Flow.compute c og
         match c.cfg.index.get? "join" with
         | some b =>
-          let st := (blockWalk c og b ((fl.entry.getD b none).getD {})).1.getD 1 {}
+          let st := (blockWalk c og (loadSlotOfSite c) b
+            ((fl.entry.getD b none).getD {})).1.getD 1 {}
           let f0 := st.getD 0 Fact.top
           !(isScanSafe f0.tagNotPtr f0.tag)
         | none => false

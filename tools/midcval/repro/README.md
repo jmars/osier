@@ -182,7 +182,9 @@ visible without a golden file.
     tools/midcval/repro/run-biglit-repro.sh --path2  # + the selfhost arm (minutes)
 
 The emit is the main checkout's compiler (read-only; `compiler.js` is gitignored
-and a fresh worktree has none) over THIS tree's `src/Mid/RtLayout.elm`:
+and a fresh worktree has none) over THIS tree's `src/Mid/RtLayout.elm`. Its
+PROVENANCE is the compiler.js actually used, which the script now prints as a
+sha256 (a commit id does not identify it — the file is a build artefact):
 
     cd <checkout with compiler.js> && QBE=1 QBE_ENTRY=BigLitRepro.main \
       node run.js <abs>/BigLitRepro.elm <abs>/osier-compiler/src/Mid/RtLayout.elm /tmp/…/biglit.ssa
@@ -204,6 +206,14 @@ matters here). The premise holds — but read what the rows SAY:
        tag 1 (HEAP pointer) or 7 (POISON) (mask 187, live = 6)
     … 23 rows, ALL on slot %s0, mask 187, live = 3..8 …
 
+THOSE NUMBERS ARE THE PRE-UNIT-4 MEASUREMENT and the counts have moved with the
+landed units: unit 4 made R2 per-CALL (the defun 23 → 18 rows, the whole file R2
+1379 → 1643) and its fix round added the escape-at-CALL class (the defun 18 → 22,
+the whole file 1643 → 2129, +486 rows all at a call that passes a frame-slot
+address). The rows' MASKS moved too (the ladder is now %s2 mask 255 / %s3). Read
+the number the script prints for YOUR tree; the CLASS of row is what this section
+is about, and it is unchanged.
+
 On this emit the rows name **`%s0` — the result slot** — not the cursor's slot
 (`%s6`). Two properties of R2 explain the shape, and both matter for reading any
 row:
@@ -218,7 +228,9 @@ row:
   (mask 171) — the rows are a ladder, not a single site. So a row naming `%s0`
   does not mean `%s6` is safe; it means `%s0` is lower.
 
-## The outcome, MEASURED 2026-11-25 (this tree, `main` @ 0b00f20 + this unit)
+## The outcome, MEASURED 2026-11-25 (this tree + the compiler.js sha256
+`046297604bd41dc1fa933d329fb9694673cac1cc75dd4f1cbfb60fcacec4a346` the script
+printed for the emit)
 
     == run: control 64 MB, arms 16 MB and 8 MB (QBE_MIDGC_STATS=1)
       control  same binary, 64 MB (CONTROL)   exit=0  stdout=2000  collects=26
