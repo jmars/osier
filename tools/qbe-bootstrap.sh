@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # qbe-bootstrap.sh — THE BOOTSTRAP: a LOCAL .ssa seed + qbe + cc, no node, no elm.
 #
-#   tools/qbe-bootstrap.sh [--out <path>] [--verify] [--check] [--status] [--freeze]
+#   tools/qbe-bootstrap.sh [--out <path>] [--verify] [--emit-check] [--check] [--status] [--freeze]
 #
 # THE SEED IS A RELEASE-TIME ARTIFACT, NOT A CURRENCY (2026-11-24).  The
 # committed seed was doing four jobs at once and only ONE of them needs it in
@@ -144,6 +144,7 @@ while [ $# -gt 0 ]; do
     --check)  MODE=check; shift;;
     --freeze) MODE=freeze; shift;;
     --status) MODE=status; shift;;
+    --emit-check) MODE=emit-check; shift;;
     *) echo "qbe-bootstrap: unknown argument '$1'" >&2; exit 2;;
   esac
 done
@@ -188,6 +189,36 @@ if [ "$MODE" = freeze ]; then
   "$ROOT/tools/qbe/abi-fingerprint.sh" --write "$ABI" "$SEED" >&2
   say "qbe-bootstrap: seed frozen — $(stat -c %s "$SEED") bytes in $(secs "$t0" "$t1") s, marker in $ABI"
   exit 0
+fi
+
+# ---- --emit-check: THE SUBSET CHECK (the emit₁ half of --verify, nothing else)
+# The Osier subset refuses library calls real elm accepts (`>>`, `String.split`,
+# …) and a src/ file that uses one is un-emittable by the self-host front end —
+# a class NO gate can see: the fixture gate, TestMain and the corpus were all
+# green when H2 landed `String.split` in Elm/Parser/Expression.elm; only the
+# selfhost emit refused it (ledger #396).  Since the seed is untracked, nothing
+# else runs that emit at landing time — so: run this in the WORKER's tree before
+# commit for any unit that touches osier-compiler/src/, and at landing.
+# ~2 min quiet / ~3.5 min loaded.  Writes nothing; reads no seed.
+#   stdout: one line — `emit: OK <bytes> B in <secs> s` | `emit: FAIL <the compiler's words>`
+#   exit:   0 OK · 3 the emit failed (a subset violation or a broken tree) · 2 tooling
+if [ "$MODE" = emit-check ]; then
+  command -v node >/dev/null 2>&1 || die "--emit-check is the node lane; node not found"
+  command -v jq   >/dev/null 2>&1 || die "jq not found (--emit-check builds the batch manifest)"
+  [ -f "$MANIFEST" ] || die "manifest missing: $MANIFEST"
+  [ -f "$ROOT/osier-compiler/compiler.js" ] || die "osier-compiler/compiler.js missing (rebuild through the seam)"
+  WORK="$(mktemp -d "${TMPDIR:-/tmp}/qbe-emit-check.XXXXXX")"
+  trap 'rm -rf "$WORK"' EXIT
+  jq --arg out "$WORK/emit.ssa" --arg entry "$ENTRY" \
+     '.groups[0].output = $out | .groups[0].entry = $entry' "$MANIFEST" > "$WORK/emit.json"
+  t0=$(now)
+  RUN_STACK_KB="${RUN_STACK_KB:-131072}" node "$ROOT/osier-compiler/run.js" --batch "$WORK/emit.json" || true
+  t1=$(now)
+  case "$(head -c 4 "$WORK/emit.ssa" 2>/dev/null)" in
+    "err "*) say "emit: FAIL $(head -c 300 "$WORK/emit.ssa")"; exit 3;;
+    *)      [ -s "$WORK/emit.ssa" ] || { say "emit: FAIL (no output)"; exit 3; }
+            say "emit: OK $(stat -c %s "$WORK/emit.ssa") B in $(secs "$t0" "$t1") s"; exit 0;;
+  esac
 fi
 
 # ---- --verify: THE SELF-CONTAINED FIXED POINT (reads NO seed) --------------
