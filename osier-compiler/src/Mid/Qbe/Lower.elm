@@ -1,4 +1,4 @@
-module Mid.Qbe.Lower exposing (Census, censusSummary, emptyCensus, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmUnported, wordSurfaceUnported, wordSurfaceUnportedWith)
+module Mid.Qbe.Lower exposing (Census, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmUnported, wordSurfaceUnported, wordSurfaceUnportedWith)
 
 -- Mid.Qbe.Lower — Mid.Ir -> Qbe.Il (native-backend stage 1; handoff-qbe-lower).
 --
@@ -16116,7 +16116,13 @@ bsInter a b =
 
 
 -- THE POPCOUNT, by the standard SWAR ladder over 31 bits (every intermediate
--- stays below 2^31, so the 32-bit and 64-bit readings agree).
+-- stays below 2^31, so the 32-bit and 64-bit readings agree).  THE LADDER IS
+-- SEQUENTIAL, and the last two folds are where that matters: each fold adds
+-- BYTE SUMS, so the 16-bit fold must read the RESULT of the 8-bit one.  Reading
+-- all three terms off `x3` sums byte0+byte1+byte2 and drops byte3 — bits 24..30
+-- of every 31-bit word, i.e. exactly the slots at index 24..30 (mod 31) — and
+-- this popcount is the ONLY convergence test of both slot fixpoints, so the
+-- undercount stops a fixpoint early instead of failing loudly.
 bsPopcountWord : Int -> Int
 bsPopcountWord w =
     let
@@ -16128,8 +16134,11 @@ bsPopcountWord w =
 
         x3 =
             Bitwise.and (x2 + Bitwise.shiftRightZfBy 4 x2) 252645135
+
+        x4 =
+            x3 + Bitwise.shiftRightZfBy 8 x3
     in
-    Bitwise.and (x3 + Bitwise.shiftRightZfBy 8 x3 + Bitwise.shiftRightZfBy 16 x3) 63
+    Bitwise.and (x4 + Bitwise.shiftRightZfBy 16 x4) 63
 
 
 bsPopcount : Array Int -> Int

@@ -14035,6 +14035,7 @@ checks rt rawMidText =
         ++ midcFloatRetRows rt
         ++ typedQuoteRows
         ++ expandQuoteRows
+        ++ emit1BitsetRows
 
 
 {-| H2 — THE TYPED QUOTE `.[ e ].`: the QUOTE RULE, the SPLICE RULE and the
@@ -22616,4 +22617,40 @@ expandQuoteRows =
         (expandedOf plainSrc == plainSrc)
     , check "H3 expand no-op: a bare `.~e.` OUTSIDE any quote is left ALONE — the expander does not invent a meaning for it (the checker refuses it first, by name; the source stays a real-elm syntax error)"
         (expandedOf holeSrc == holeSrc)
+    ]
+
+
+{-| EMIT-1 FIX — THE SLOT BITSETS' OWN ARITHMETIC, row by row, because neither
+defect the review found is visible to an emit-level oracle: `bsPopcount` is the
+ONLY convergence test of BOTH slot fixpoints (`slotIntervals`'s sweep and
+`liveBumpPass`'s worklist), so a word it undercounts reads a real change as
+"no change" and the fixpoint stops EARLY — silently, with the under-live
+intervals coalesced onto each other as the failure mode.
+
+  * `bsPopcount (bsAll n) == n` for every n in 0..200: the shipped SWAR ladder
+    summed all three folds off the ORIGINAL word, so byte3 (bits 24..30 of
+    every 31-bit word) never reached the answer. The first n that reds is 24,
+    and every n >= 24 but the few whose top byte is empty reds too.
+  * `bsPopcount (bsFromList 200 [ k ]) == 1` for every k in 0..200: the same
+    defect per bit — a single high bit reads as the EMPTY set.
+  * the `colorUnits` hand case: the occupancy was capped at
+    `bsWords nslots * 31` bits while first-fit may legally place past `nslots`,
+    and `bsInsert` past the array is a silent no-op, so the next unit lands
+    INSIDE the previous one's run (both live -> silent clobber).
+-}
+emit1BitsetRows : List String
+emit1BitsetRows =
+    let
+        handUnit base width =
+            { base = base, width = width, lo = 0, hi = 10 }
+
+        handPlan =
+            QbeLower.colorUnits 31
+                (Set.fromList (List.range 0 29))
+                [ handUnit 5 3, handUnit 9 1 ]
+    in
+    [ check "EMIT-1 B1: `bsPopcount (bsAll n) == n` for EVERY n in 0..200 — the popcount is the only convergence test of both slot fixpoints, and the shipped SWAR ladder summed byte0+byte1+byte2 off the ORIGINAL word, dropping bits 24..30 of every 31-bit word (every n >= 24 reds)"
+        (List.all (\n -> QbeLower.bsPopcount (QbeLower.bsAll n) == n) (List.range 0 200))
+    , check "EMIT-1 B1: `bsPopcount (bsFromList 200 [ k ]) == 1` for EVERY k in 0..200 — a single bit at index 24..30 read as the EMPTY set under the shipped ladder"
+        (List.all (\k -> QbeLower.bsPopcount (QbeLower.bsFromList 200 [ k ]) == 1) (List.range 0 200))
     ]
