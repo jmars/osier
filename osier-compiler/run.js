@@ -715,9 +715,109 @@ function usage() {
     'usage: QBE_ENTRY=<Mod>.<fn> node run.js <input1.elm> [input2.elm ...] <output.ssa>\n' +
     '       QBE_ENTRY=<Mod>.<fn> node run.js --stage <Gen>.<entry> <gen1.elm> [gen2.elm ...] -- <input1.elm> [input2.elm ...] <output.ssa>\n' +
     '       node run.js --interpret [--dump|--trace] <Entry.key> <src1.elm> [src2.elm ...] [-- args...]\n' +
-    '       node run.js --batch <manifest.json>'
+    '       node run.js --batch <manifest.json> [--jobs N] [--shard i/n]'
   );
   process.exit(2);
+}
+
+// ==================== the sharded batch (--jobs / --shard) ====================
+// `--jobs N` (OPT-IN, default 1) compiles one batch manifest across N node
+// processes: the process that is handed `--jobs N` becomes the PARENT, spawns
+// N children `node run.js --batch <manifest> --shard i/n`, waits for all of
+// them, and aggregates their per-group verdicts IN MANIFEST ORDER.  Default 1
+// is the pre-sharding single-process path, unchanged byte for byte — every
+// other `--batch` caller (the fixture gate before this knob existed,
+// tools/selfhost-audit.sh, tools/qbe/qbe-check.sh, tools/qbe-bootstrap.sh,
+// tools/qbe/qbe-selfhost.sh, tools/qbe/stage-spike.sh) passes no `--jobs`.
+//
+// N IS CAPPED at the caller's `--jobs` and at the number of distinct output
+// paths, so the batch never runs more processes than it was asked for and
+// never spawns a shard with no work.  The cap is the load discipline: the
+// gate's default --jobs is a host-wide SHARE (nproc/4, min 2), because four
+// lanes may each run a gate at once.
+function parseShard(spec) {
+  const m = /^(\d+)\/(\d+)$/.exec(spec || '');
+  const i = m ? parseInt(m[1], 10) : -1;
+  const n = m ? parseInt(m[2], 10) : 0;
+  if (!m || n < 1 || i < 0 || i >= n) {
+    console.error(`run.js: --shard needs i/n with 0 <= i < n (got '${spec || ''}')`);
+    process.exit(2);
+  }
+  return { i, n };
+}
+
+// The group INDICES shard `i` of `n` owns: round-robin over the FIRST
+// occurrence of each OUTPUT path.  Keyed by output rather than by raw index
+// for two reasons: (1) a manifest may register one output twice (the gate's
+// sub.ssa is registered twice, identical group) and two children writing one
+// path concurrently is a race with no upside; (2) the manifest carries no size
+// information and the gate registers groups in DECLARATION order, so
+// similar-sized rows cluster — a contiguous slice can put every large group in
+// one shard, while round-robin spreads them.
+function shardGroups(groups, i, n) {
+  const slot = new Map();
+  const keep = [];
+  for (let k = 0; k < groups.length; k++) {
+    const out = groups[k].output;
+    if (!slot.has(out)) slot.set(out, slot.size);
+    if (slot.get(out) % n === i) keep.push(k);
+  }
+  return keep;
+}
+
+// The PARENT of a sharded batch.  Each child writes its OWN groups' artifacts
+// to the same output dir (disjoint by construction), so there is no merge step
+// beyond waiting.  Children inherit stdout/stderr — the batch prints nothing on
+// success, and a child's crash diagnostic should reach the caller the way it
+// does today — and the RUN_STACK_KB re-exec marker is dropped from their
+// environment so a child of an already-re-exec'd parent still applies the
+// stack size itself.
+function runShards(manifestPath, groups, jobs) {
+  const n = Math.min(jobs, new Set(groups.map((g) => g.output)).size);
+  if (n < 1) process.exit(0); // an empty manifest has nothing to shard
+  const owner = new Array(groups.length).fill(-1);
+  for (let i = 0; i < n; i++) {
+    for (const k of shardGroups(groups, i, n)) owner[k] = i;
+  }
+  const childEnv = Object.assign({}, process.env);
+  delete childEnv.RUN_STACK_KB_DONE;
+  const shards = [];
+  for (let i = 0; i < n; i++) {
+    const child = require('child_process').spawn(
+      process.execPath,
+      [__filename, '--batch', manifestPath, '--shard', `${i}/${n}`],
+      { stdio: ['ignore', 'inherit', 'inherit'], env: childEnv }
+    );
+    shards.push({ i, child, code: null });
+  }
+  let pending = n;
+  const settle = (s, code) => {
+    if (s.code !== null) return;
+    s.code = code;
+    if (--pending > 0) return;
+    // Report in MANIFEST order, like the gate's row pool: the summary must not
+    // depend on which child finished first.
+    const byShard = new Map(shards.map((x) => [x.i, x.code]));
+    let failed = false;
+    console.error(`run.js: batch --jobs ${jobs}: ${groups.length} groups in ${n} shard${n === 1 ? '' : 's'}`);
+    for (let k = 0; k < groups.length; k++) {
+      const code = byShard.get(owner[k]);
+      if (code === 0) {
+        console.error(`run.js: batch ${groups[k].output}: ok`);
+      } else {
+        failed = true;
+        console.error(`run.js: batch ${groups[k].output}: FAILED (shard ${owner[k]}/${n} exited ${code})`);
+      }
+    }
+    process.exit(failed ? 1 : 0);
+  };
+  for (const s of shards) {
+    s.child.on('error', (e) => {
+      console.error(`run.js: batch shard ${s.i}/${n} could not start: ${e.message}`);
+      settle(s, 1);
+    });
+    s.child.on('close', (code) => settle(s, code === null ? 1 : code));
+  }
 }
 
 function main() {
@@ -872,20 +972,47 @@ function main() {
   }
 
   if (argv[0] === '--batch') {
-    if (argv.length !== 2) usage();
-    const manifest = JSON.parse(fs.readFileSync(argv[1], 'utf8'));
-    const rawGroups = manifest.groups.map((g) => ({
-      elmPaths: g.sources.filter((p) => !isMidPath(p)),
-      midPaths: g.sources.filter((p) => isMidPath(p)),
-      output: g.output,
-      entry: g.entry || '',
-    }));
-    for (const g of rawGroups) {
+    // --batch <manifest.json> [--jobs N] [--shard i/n]  (see runShards)
+    let manifestPath = '';
+    let jobs = 1;
+    let shard = null;
+    let m;
+    for (let i = 1; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === '--jobs' || a === '-j') {
+        jobs = parseInt(argv[++i], 10);
+      } else if ((m = /^--jobs=(\d+)$/.exec(a))) {
+        jobs = parseInt(m[1], 10);
+      } else if (a === '--shard') {
+        shard = parseShard(argv[++i]);
+      } else if ((m = /^--shard=(.+)$/.exec(a))) {
+        shard = parseShard(m[1]);
+      } else if (a.charAt(0) === '-' || manifestPath) {
+        usage();
+      } else {
+        manifestPath = a;
+      }
+    }
+    if (!manifestPath || !Number.isInteger(jobs) || jobs < 1) usage();
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const groups = manifest.groups;
+    for (const g of groups) {
       if (!g.entry) {
         console.error(`run.js: batch group missing "entry" for output ${g.output}`);
         process.exit(2);
       }
     }
+    if (!shard && jobs > 1) {
+      runShards(manifestPath, groups, jobs);
+      return;
+    }
+    const mine = shard ? shardGroups(groups, shard.i, shard.n) : groups.map((_, i) => i);
+    const rawGroups = mine.map((k) => ({
+      elmPaths: groups[k].sources.filter((p) => !isMidPath(p)),
+      midPaths: groups[k].sources.filter((p) => isMidPath(p)),
+      output: groups[k].output,
+      entry: groups[k].entry || '',
+    }));
     const prepared = rawGroups.map(prepareGroup);
     for (const g of prepared) {
       if (!g.ok) fs.writeFileSync(g.output, 'err ' + g.msg);

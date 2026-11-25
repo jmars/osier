@@ -52,8 +52,11 @@
 # The native BUILD phase (PHASE 2.5) also widens with --jobs (its pool is
 # max(8, --jobs), ELM_GATE_J still overrides) — that is where most of the wall
 # time is, so a row pool alone would leave the cores idle through it.  PHASE 2
-# (the one batched compile, a single node process) is NOT parallel and is
-# roughly half the gate's run time; nothing in this unit touches it.
+# (the one batched compile) passes the same --jobs through to run.js's
+# `--jobs N` (handoff shard), so ONE knob sizes all three pools: N node
+# processes each compile a round-robin shard of the manifest and write their
+# own groups' artifacts; `--serial` (--jobs 1) is the pre-sharding single
+# process, byte for byte.
 #
 # Every check this script REGISTERS is listed, generated from the registration
 # calls below, in tests/elm-fixtures/MATRIX.md
@@ -1781,7 +1784,7 @@ if [ "${ELM_GATE_MANIFEST_ONLY:-0}" = "1" ]; then
   exit 0
 fi
 
-node "$CDIR/run.js" --batch "$OUT/manifest.json" 2>/dev/null
+node "$CDIR/run.js" --batch "$OUT/manifest.json" --jobs "$JOBS" 2>/dev/null
 if [ $? -ne 0 ]; then
   echo "FAIL: node run.js --batch failed" >&2
   rm -rf "$OUT"
