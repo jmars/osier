@@ -20,9 +20,9 @@
 #   * depth (the interpreter's CALL_STACK_DEPTH cap): its native counterpart
 #     is the natdepth row (the C-stack budget guard), which stays.
 #
-# Native binaries build in PARALLEL (ELM_GATE_J jobs, default 8) in a build
-# phase between the batch compile and the checks, so the PASS/FAIL transcript
-# stays in declaration order.
+# Native binaries build in PARALLEL (ELM_GATE_J jobs, default max(8, --jobs))
+# in a build phase between the batch compile and the checks, so the PASS/FAIL
+# transcript stays in declaration order.
 #
 # Since S8 the compile step is BATCHED: the fixed corpus (Prelude + Runtime +
 # the eight core-libs) is parsed+typechecked+lowered ONCE, and every fixture
@@ -32,7 +32,27 @@
 # runs the checks in declaration order.
 #
 # Usage:
-#   tests/elm-fixtures/run-elm-gate.sh [osier-compiler-dir] [fixtures-dir]
+#   tests/elm-fixtures/run-elm-gate.sh [--jobs N|-jN|--serial] [osier-compiler-dir] [fixtures-dir]
+#
+# ROWS RUN IN PARALLEL (handoff gatejobs).  The PHASE 3 checks run N at a time,
+# N = --jobs/-jN, defaulting to the machine's core count (nproc); --serial
+# (== -j1) is the pre-gatejobs behaviour, one row at a time.  The transcript is
+# DETERMINISTIC either way: every row's stdout/stderr is buffered to its own
+# file under $OUT/rows/<idx>/ and printed in REGISTRATION order once the rows
+# have finished, so the log is byte-identical to the serial run's (the gate
+# prints no timing lines).  Each row also writes its scratch files into that
+# private directory ($ROW) instead of $OUT, so no two rows can share a path —
+# `dispatch` is the only writer.  Two kinds stay OUT of the pool (see
+# `deferred`): a `cmp` row reads a file an EARLIER row's program wrote into the
+# fixtures' out/ dir, and the `expand` rows share tools/elm-make-expanded.sh's
+# fixed scratch dir ($CDIR/.expand), which every call rebuilds.  Both run
+# sequentially after the pool, in declaration order.
+#
+# The native BUILD phase (PHASE 2.5) also widens with --jobs (its pool is
+# max(8, --jobs), ELM_GATE_J still overrides) — that is where most of the wall
+# time is, so a row pool alone would leave the cores idle through it.  PHASE 2
+# (the one batched compile, a single node process) is NOT parallel and is
+# roughly half the gate's run time; nothing in this unit touches it.
 #
 # Every check this script REGISTERS is listed, generated from the registration
 # calls below, in tests/elm-fixtures/MATRIX.md
@@ -63,8 +83,40 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 [ -n "${QBE_MIDHOST:-}" ] && export QBE_MIDHOST
 [ -n "${QBE_MIDGC:-}" ] && export QBE_MIDGC
 
-CDIR="${1:-$ROOT/osier-compiler}"
-FIX="${2:-$ROOT/tests/elm-fixtures}"
+# ---- ARGUMENTS ------------------------------------------------------------
+# --jobs N / -j N / -jN and --serial (== -j1) select the PHASE 3 row pool; the
+# two POSITIONALS are unchanged, so every existing caller (tools/osier-*.sh,
+# tools/qbe/*.sh, tools/gen-fixture-matrix.sh) keeps working with no arguments.
+JOBS=""
+pos=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --serial|-j1) JOBS=1 ;;
+    -j|--jobs)
+      opt="$1"; shift
+      [ "$#" -gt 0 ] || { echo "error: $opt needs a job count" >&2; exit 2; }
+      JOBS="$1" ;;
+    -j*) JOBS="${1#-j}" ;;
+    --jobs=*) JOBS="${1#--jobs=}" ;;
+    --) shift; pos+=("$@"); break ;;
+    -*) echo "error: unknown option '$1' (usage: run-elm-gate.sh [--jobs N|-jN|--serial] [compiler-dir] [fixtures-dir])" >&2; exit 2 ;;
+    *) pos+=("$1") ;;
+  esac
+  shift
+done
+if [ -z "$JOBS" ]; then
+  JOBS="$(nproc 2>/dev/null || echo 4)"
+fi
+case "$JOBS" in
+  ''|*[!0-9]*) echo "error: --jobs needs a positive integer (got '$JOBS')" >&2; exit 2 ;;
+esac
+if [ "$JOBS" -lt 1 ]; then
+  echo "error: --jobs needs a positive integer (got '$JOBS')" >&2
+  exit 2
+fi
+
+CDIR="${pos[0]:-$ROOT/osier-compiler}"
+FIX="${pos[1]:-$ROOT/tests/elm-fixtures}"
 # The expansion step's own fixtures: INPUT modules (which may use Osier-only
 # syntax) and the EXPECTED expanded text.  They are expanded, never compiled —
 # see the `expandrow` helper.
@@ -139,8 +191,15 @@ declare -a GOUT GSRC GENTRY
 declare -a CKIND CNAME CFN CEXP CARG CSTDIN CFIX COUT CHLP CNAT
 
 # Parallel jobs for the native builds — P7's native twins are the ONLY
-# executable rows since the interpreter retired at P8.
-NATJ="${ELM_GATE_J:-8}"
+# executable rows since the interpreter retired at P8.  ELM_GATE_J is the
+# explicit override; otherwise the pool follows --jobs (the cores the caller
+# gave the gate), floored at the pre-gatejobs 8 so --serial still builds
+# 8-wide exactly as it always did.  This is where a gatejobs run gets most of
+# its win: the batch compile is one node process (PHASE 2, ~half the wall
+# time) and the native builds are the next biggest slice, so a row pool alone
+# would leave the machine idle through both.
+NATJ="${ELM_GATE_J:-$JOBS}"
+[ "$NATJ" -ge 8 ] || NATJ=8
 
 register_group() {
   local out="$1"; shift
@@ -1658,9 +1717,15 @@ EOJ
 }
 
 # ============================ PHASE 3: checks ============================
+# dispatch <kind> <idx> — runs ONE row.  It is called in a SUBSHELL (see
+# `run_row`), so its `pass`/`fail` counters are the row's own verdict and the
+# parent never sees them; everything it WRITES goes under $ROW, the row's
+# private scratch dir, so two rows in flight cannot collide on a path.
 dispatch() {
   local kind="$1" i="$2"
+  local ROW="$OUT/rows/$i"
   local name fn exp args stdin fixfile outfile mod qname got out
+  mkdir -p "$ROW"
   name="${CNAME[$i]}"; fn="${CFN[$i]}"; exp="${CEXP[$i]}"
   args="${CARG[$i]}"; stdin="${CSTDIN[$i]}"; fixfile="${CFIX[$i]}"; outfile="${COUT[$i]}"
   case "$kind" in
@@ -1697,7 +1762,7 @@ dispatch() {
       # repo root ($fixfile is absolute here); a doubled absolute path is
       # what its node step ENOENTs on.
       rel_fix="${fixfile#"$ROOT"/}"
-      bin="$("$ROOT/tools/qbe/qbe-mk.sh" "$rel_fix" "$qname" "$OUT/$name.nat" 2>/dev/null)" || {
+      bin="$("$ROOT/tools/qbe/qbe-mk.sh" "$rel_fix" "$qname" "$ROW/$name.nat" 2>/dev/null)" || {
         echo "FAIL $name: native build failed (tools/qbe/qbe-mk.sh $rel_fix $qname)"
         fail=$((fail+1)); return
       }
@@ -1705,8 +1770,8 @@ dispatch() {
       deep_exp=$(( deep * (deep + 1) / 2 ))
       # (1) control: a legal depth under the 1 MiB budget must print the sum.
       ( ulimit -c 0; ulimit -s 1024; QBE_NO_RLIMIT=1 "$bin" "$qname" "$ctl" \
-          >"$OUT/$name.ctl.out" 2>"$OUT/$name.ctl.err" ); ctl_rc=$?
-      ctl_out="$(cat "$OUT/$name.ctl.out")"
+          >"$ROW/$name.ctl.out" 2>"$ROW/$name.ctl.err" ); ctl_rc=$?
+      ctl_out="$(cat "$ROW/$name.ctl.out")"
       if [ "$ctl_rc" -ne 0 ] || [ "$ctl_out" != "$exp" ]; then
         echo "FAIL $name $qname $ctl (native control @1MiB): exp rc=0 out[$exp], got rc=$ctl_rc out[$ctl_out]"
         fail=$((fail+1)); return
@@ -1718,21 +1783,21 @@ dispatch() {
       # would print a PID-bearing line on the SHELL's own stderr.
       ulimit -c 0 2>/dev/null || true
       exec 3>&2
-      exec 2>"$OUT/$name.past.shellstderr"
+      exec 2>"$ROW/$name.past.shellstderr"
       ( ulimit -s 1024; QBE_NO_RLIMIT=1 "$bin" "$qname" "$past" \
-          >"$OUT/$name.past.stdout" 2>"$OUT/$name.past.stderr" )
+          >"$ROW/$name.past.stdout" 2>"$ROW/$name.past.stderr" )
       past_rc=$?
       exec 2>&3 3>&-
       if [ "$past_rc" -eq 0 ]; then
-        echo "FAIL $name $qname $past (past the 1MiB stack budget): exit 0 — stdout=$(head -c 80 "$OUT/$name.past.stdout")"
+        echo "FAIL $name $qname $past (past the 1MiB stack budget): exit 0 — stdout=$(head -c 80 "$ROW/$name.past.stdout")"
         fail=$((fail+1)); return
       fi
       if [ "$past_rc" -ne 139 ]; then
-        echo "FAIL $name $qname $past (past the 1MiB stack budget): exit $past_rc, want 139 (SIGSEGV — the SEGV net that used to print [$NAT_DEPTH_MSG] is DELETED at B4): $(head -c 200 "$OUT/$name.past.stderr" | tr '\n' ' ')"
+        echo "FAIL $name $qname $past (past the 1MiB stack budget): exit $past_rc, want 139 (SIGSEGV — the SEGV net that used to print [$NAT_DEPTH_MSG] is DELETED at B4): $(head -c 200 "$ROW/$name.past.stderr" | tr '\n' ' ')"
         fail=$((fail+1)); return
       fi
-      if [ -s "$OUT/$name.past.stdout" ]; then
-        echo "FAIL $name $qname $past (past the 1MiB stack budget): exit $past_rc with a value on stdout: $(head -c 80 "$OUT/$name.past.stdout")"
+      if [ -s "$ROW/$name.past.stdout" ]; then
+        echo "FAIL $name $qname $past (past the 1MiB stack budget): exit $past_rc with a value on stdout: $(head -c 80 "$ROW/$name.past.stdout")"
         fail=$((fail+1)); return
       fi
       # (3) deep LEGAL work at the driver's RAISED limit (no QBE_NO_RLIMIT,
@@ -1740,10 +1805,10 @@ dispatch() {
       # sum — the guard must not refuse work the raise exists to allow.  This
       # arm needs the raise to actually reach 64 MiB (a hard limit below
       # $deep * 256 B fails here for a different reason than the guard).
-      "$bin" "$qname" "$deep" >"$OUT/$name.deep.out" 2>"$OUT/$name.deep.err"; deep_rc=$?
-      deep_out="$(cat "$OUT/$name.deep.out")"
+      "$bin" "$qname" "$deep" >"$ROW/$name.deep.out" 2>"$ROW/$name.deep.err"; deep_rc=$?
+      deep_out="$(cat "$ROW/$name.deep.out")"
       if [ "$deep_rc" -ne 0 ] || [ "$deep_out" != "$deep_exp" ]; then
-        echo "FAIL $name $qname $deep (raised-limit deep control): exp rc=0 out[$deep_exp], got rc=$deep_rc out[$deep_out] err[$(head -c 80 "$OUT/$name.deep.err")]"
+        echo "FAIL $name $qname $deep (raised-limit deep control): exp rc=0 out[$deep_exp], got rc=$deep_rc out[$deep_out] err[$(head -c 80 "$ROW/$name.deep.err")]"
         fail=$((fail+1)); return
       fi
       echo "PASS $name ($qname native: $ctl -> $exp @1MiB, $past -> SIGSEGV exit $past_rc, $deep -> $deep_exp @raised)"
@@ -1754,8 +1819,8 @@ dispatch() {
       # payload must be an `err ` and must contain the expected text.
       mod=$(module_name "$fixfile")
       rel_fix="${fixfile#"$ROOT"/}"
-      ( cd "$CDIR" && QBE_ENTRY="$mod.main" timeout 120 node run.js "$fixfile" "$OUT/$name.reject.ssa" >/dev/null 2>&1 )
-      got="$(cat "$OUT/$name.reject.ssa" 2>/dev/null || true)"
+      ( cd "$CDIR" && QBE_ENTRY="$mod.main" timeout 120 node run.js "$fixfile" "$ROW/$name.reject.ssa" >/dev/null 2>&1 )
+      got="$(cat "$ROW/$name.reject.ssa" 2>/dev/null || true)"
       case "$got" in
         err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
         *) echo "FAIL $name: expected err containing [$exp], got [$got]"; fail=$((fail+1));;
@@ -1766,8 +1831,8 @@ dispatch() {
       # `core-libs/Staging.elm` is compiled WITH the fixture, because the desugar
       # names `Staging.splice` and an unresolved name would mask the real error.
       mod=$(module_name "$fixfile")
-      ( cd "$CDIR" && QBE_ENTRY="$mod.main" timeout 120 node run.js "$CDIR/core-libs/Staging.elm" "$fixfile" "$OUT/$name.reject.ssa" >/dev/null 2>&1 )
-      got="$(cat "$OUT/$name.reject.ssa" 2>/dev/null || true)"
+      ( cd "$CDIR" && QBE_ENTRY="$mod.main" timeout 120 node run.js "$CDIR/core-libs/Staging.elm" "$fixfile" "$ROW/$name.reject.ssa" >/dev/null 2>&1 )
+      got="$(cat "$ROW/$name.reject.ssa" 2>/dev/null || true)"
       case "$got" in
         err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
         *) echo "FAIL $name: expected err containing [$exp], got [$got]"; fail=$((fail+1));;
@@ -1791,24 +1856,24 @@ dispatch() {
       genfix="$FIX/$genfix.elm"
       mod=$(module_name "$fixfile")
       qname="$mod.$fn"
-      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$OUT/$name.stage" \
+      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage" \
           timeout 300 node run.js --stage "$gen" "$CDIR/core-libs/Staging.elm" "$genfix" \
-            -- "$fixfile" "$OUT/$name.ssa" ) >"$OUT/$name.log" 2>&1
+            -- "$fixfile" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
       rc=$?
       if [ "$rc" -ne 0 ]; then
-        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$OUT/$name.log")"
+        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$ROW/$name.log")"
         fail=$((fail+1)); return
       fi
-      case "$(head -c 4 "$OUT/$name.ssa" 2>/dev/null)" in
-        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$OUT/$name.ssa")"; fail=$((fail+1)); return;;
+      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
       esac
-      if ! "$ROOT/vendor/qbe/qbe" "$OUT/$name.ssa" > "$OUT/$name.s" 2>"$OUT/$name.qbeerr"; then
-        echo "FAIL $name: qbe: $(head -c 200 "$OUT/$name.qbeerr")"; fail=$((fail+1)); return
+      if ! "$ROOT/vendor/qbe/qbe" "$ROW/$name.ssa" > "$ROW/$name.s" 2>"$ROW/$name.qbeerr"; then
+        echo "FAIL $name: qbe: $(head -c 200 "$ROW/$name.qbeerr")"; fail=$((fail+1)); return
       fi
-      if ! cc "$OUT/$name.s" -o "$OUT/$name.bin" -lc 2>"$OUT/$name.ccerr"; then
-        echo "FAIL $name: cc: $(head -c 200 "$OUT/$name.ccerr")"; fail=$((fail+1)); return
+      if ! cc "$ROW/$name.s" -o "$ROW/$name.bin" -lc 2>"$ROW/$name.ccerr"; then
+        echo "FAIL $name: cc: $(head -c 200 "$ROW/$name.ccerr")"; fail=$((fail+1)); return
       fi
-      got="$(timeout 60 "$OUT/$name.bin" "$qname" 2>&1)"
+      got="$(timeout 60 "$ROW/$name.bin" "$qname" 2>&1)"
       if [ "$got" = "$exp" ]; then
         echo "PASS $name (--stage $gen -> $qname) -> $got"; pass=$((pass+1))
       else
@@ -1825,23 +1890,23 @@ dispatch() {
       mod=$(module_name "$fixfile")
       qname="$mod.$fn"
       twinmod=$(module_name "$FIX/$exp.elm")
-      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$OUT/$name.stage" \
+      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage" \
           timeout 300 node run.js --stage "$gen" "$CDIR/core-libs/Staging.elm" "$genfix" \
-            -- "$fixfile" "$OUT/$name.ssa" ) >"$OUT/$name.log" 2>&1
+            -- "$fixfile" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
       rc=$?
-      staged="$OUT/$name.stage/$twinmod.elm"
+      staged="$ROW/$name.stage/$twinmod.elm"
       if [ ! -f "$staged" ]; then
-        echo "FAIL $name: the hook wrote no $twinmod.elm (exit $rc): $(tail -c 300 "$OUT/$name.log")"
+        echo "FAIL $name: the hook wrote no $twinmod.elm (exit $rc): $(tail -c 300 "$ROW/$name.log")"
         fail=$((fail+1)); return
       fi
-      case "$(head -c 4 "$OUT/$name.ssa" 2>/dev/null)" in
-        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$OUT/$name.ssa")"; fail=$((fail+1)); return;;
+      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
       esac
       if cmp -s "$staged" "$FIX/$exp.elm"; then
         echo "PASS $name: the hook's $twinmod.elm is byte-identical to $exp.elm"; pass=$((pass+1))
       else
-        diff -u "$FIX/$exp.elm" "$staged" >"$OUT/$name.diff" 2>&1 || true
-        echo "FAIL $name: the hook's $twinmod.elm differs from $exp.elm (diff: $OUT/$name.diff)"; fail=$((fail+1))
+        diff -u "$FIX/$exp.elm" "$staged" >"$ROW/$name.diff" 2>&1 || true
+        echo "FAIL $name: the hook's $twinmod.elm differs from $exp.elm (diff: $ROW/$name.diff)"; fail=$((fail+1))
       fi
       ;;
     stagedet)
@@ -1853,16 +1918,16 @@ dispatch() {
       qname="$mod.$fn"
       twinmod=$(module_name "$FIX/$exp.elm")
       for r in 1 2; do
-        ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$OUT/$name.stage$r" \
+        ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage$r" \
             timeout 300 node run.js --stage "$gen" "$CDIR/core-libs/Staging.elm" "$genfix" \
-              -- "$fixfile" "$OUT/$name.$r.ssa" ) >"$OUT/$name.$r.log" 2>&1
+              -- "$fixfile" "$ROW/$name.$r.ssa" ) >"$ROW/$name.$r.log" 2>&1
         rc=$?
-        if [ ! -f "$OUT/$name.stage$r/$twinmod.elm" ]; then
-          echo "FAIL $name: run $r wrote no $twinmod.elm (exit $rc): $(tail -c 300 "$OUT/$name.$r.log")"
+        if [ ! -f "$ROW/$name.stage$r/$twinmod.elm" ]; then
+          echo "FAIL $name: run $r wrote no $twinmod.elm (exit $rc): $(tail -c 300 "$ROW/$name.$r.log")"
           fail=$((fail+1)); return
         fi
       done
-      if cmp -s "$OUT/$name.stage1/$twinmod.elm" "$OUT/$name.stage2/$twinmod.elm"; then
+      if cmp -s "$ROW/$name.stage1/$twinmod.elm" "$ROW/$name.stage2/$twinmod.elm"; then
         echo "PASS $name: two --stage runs wrote byte-identical $twinmod.elm"; pass=$((pass+1))
       else
         echo "FAIL $name: two --stage runs DISAGREE on $twinmod.elm"; fail=$((fail+1))
@@ -1875,11 +1940,11 @@ dispatch() {
       # stagehook_plain.elm, so the only error in the group is the generated
       # text's.
       gen="$(module_name "$fixfile").emit"
-      ( cd "$CDIR" && QBE_ENTRY=StageHookPlain.main OSIER_STAGE_DIR="$OUT/$name.stage" \
+      ( cd "$CDIR" && QBE_ENTRY=StageHookPlain.main OSIER_STAGE_DIR="$ROW/$name.stage" \
           timeout 300 node run.js --stage "$gen" "$CDIR/core-libs/Staging.elm" "$fixfile" \
-            -- "$FIX/stagehook_plain.elm" "$OUT/$name.ssa" ) >"$OUT/$name.log" 2>&1
+            -- "$FIX/stagehook_plain.elm" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
       rc=$?
-      got="$(cat "$OUT/$name.ssa" 2>/dev/null || true)"
+      got="$(cat "$ROW/$name.ssa" 2>/dev/null || true)"
       case "$got" in
         err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
         *) echo "FAIL $name: expected err containing [$exp], got [$got] (exit $rc)"; fail=$((fail+1));;
@@ -1893,25 +1958,25 @@ dispatch() {
       # the generator (plus H1a's lib, which the generator imports).
       mod=$(module_name "$fixfile")
       qname="$mod.$fn"
-      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$OUT/$name.stage" \
+      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage" \
           timeout 300 node run.js --stage "$SI_GEN" "$CDIR/core-libs/Staging.elm" \
             "$SI/StagedDsl.elm" "$SI/StagedPrograms.elm" "$SI/StagedGen.elm" \
-            -- "$fixfile" "$OUT/$name.ssa" ) >"$OUT/$name.log" 2>&1
+            -- "$fixfile" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
       rc=$?
       if [ "$rc" -ne 0 ]; then
-        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$OUT/$name.log")"
+        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$ROW/$name.log")"
         fail=$((fail+1)); return
       fi
-      case "$(head -c 4 "$OUT/$name.ssa" 2>/dev/null)" in
-        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$OUT/$name.ssa")"; fail=$((fail+1)); return;;
+      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
       esac
-      if ! "$ROOT/vendor/qbe/qbe" "$OUT/$name.ssa" > "$OUT/$name.s" 2>"$OUT/$name.qbeerr"; then
-        echo "FAIL $name: qbe: $(head -c 200 "$OUT/$name.qbeerr")"; fail=$((fail+1)); return
+      if ! "$ROOT/vendor/qbe/qbe" "$ROW/$name.ssa" > "$ROW/$name.s" 2>"$ROW/$name.qbeerr"; then
+        echo "FAIL $name: qbe: $(head -c 200 "$ROW/$name.qbeerr")"; fail=$((fail+1)); return
       fi
-      if ! cc "$OUT/$name.s" -o "$OUT/$name.bin" -lc 2>"$OUT/$name.ccerr"; then
-        echo "FAIL $name: cc: $(head -c 200 "$OUT/$name.ccerr")"; fail=$((fail+1)); return
+      if ! cc "$ROW/$name.s" -o "$ROW/$name.bin" -lc 2>"$ROW/$name.ccerr"; then
+        echo "FAIL $name: cc: $(head -c 200 "$ROW/$name.ccerr")"; fail=$((fail+1)); return
       fi
-      got="$(timeout 120 "$OUT/$name.bin" "$qname" 2>&1)"
+      got="$(timeout 120 "$ROW/$name.bin" "$qname" 2>&1)"
       if [ "$got" = "$exp" ]; then
         echo "PASS $name (--stage $SI_GEN -> $qname) -> $got"; pass=$((pass+1))
       else
@@ -1925,17 +1990,17 @@ dispatch() {
       qname="$mod.$fn"
       genmod="$exp"
       for r in 1 2; do
-        ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$OUT/$name.stage$r" \
+        ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage$r" \
             timeout 300 node run.js --stage "$SI_GEN" "$CDIR/core-libs/Staging.elm" \
               "$SI/StagedDsl.elm" "$SI/StagedPrograms.elm" "$SI/StagedGen.elm" \
-              -- "$fixfile" "$OUT/$name.$r.ssa" ) >"$OUT/$name.$r.log" 2>&1
+              -- "$fixfile" "$ROW/$name.$r.ssa" ) >"$ROW/$name.$r.log" 2>&1
         rc=$?
-        if [ ! -f "$OUT/$name.stage$r/$genmod.elm" ]; then
-          echo "FAIL $name: run $r wrote no $genmod.elm (exit $rc): $(tail -c 300 "$OUT/$name.$r.log")"
+        if [ ! -f "$ROW/$name.stage$r/$genmod.elm" ]; then
+          echo "FAIL $name: run $r wrote no $genmod.elm (exit $rc): $(tail -c 300 "$ROW/$name.$r.log")"
           fail=$((fail+1)); return
         fi
       done
-      if cmp -s "$OUT/$name.stage1/$genmod.elm" "$OUT/$name.stage2/$genmod.elm"; then
+      if cmp -s "$ROW/$name.stage1/$genmod.elm" "$ROW/$name.stage2/$genmod.elm"; then
         echo "PASS $name: two --stage runs wrote byte-identical $genmod.elm"; pass=$((pass+1))
       else
         echo "FAIL $name: two --stage runs DISAGREE on $genmod.elm"; fail=$((fail+1))
@@ -1947,15 +2012,15 @@ dispatch() {
       # command substitution, because `$( )` would strip the trailing newlines
       # the byte comparison is about.
       if "$ROOT/tools/elm-make-expanded.sh" print "$CDIR" "$fixfile" \
-          >"$OUT/$name.expand.out" 2>"$OUT/$name.expand.err"; then
-        if cmp -s "$OUT/$name.expand.out" "$EXPAND_FIX/$exp"; then
+          >"$ROW/$name.expand.out" 2>"$ROW/$name.expand.err"; then
+        if cmp -s "$ROW/$name.expand.out" "$EXPAND_FIX/$exp"; then
           echo "PASS $name: $(basename "$fixfile") expands to $exp byte-identically"; pass=$((pass+1))
         else
-          echo "FAIL $name: expanded text differs from $exp (diff: $OUT/$name.expand.diff)"; fail=$((fail+1))
-          diff -u "$EXPAND_FIX/$exp" "$OUT/$name.expand.out" >"$OUT/$name.expand.diff" 2>&1 || true
+          echo "FAIL $name: expanded text differs from $exp (diff: $ROW/$name.expand.diff)"; fail=$((fail+1))
+          diff -u "$EXPAND_FIX/$exp" "$ROW/$name.expand.out" >"$ROW/$name.expand.diff" 2>&1 || true
         fi
       else
-        echo "FAIL $name: the expansion step failed: $(head -c 300 "$OUT/$name.expand.err" 2>/dev/null)"; fail=$((fail+1))
+        echo "FAIL $name: the expansion step failed: $(head -c 300 "$ROW/$name.expand.err" 2>/dev/null)"; fail=$((fail+1))
       fi
       ;;
     natproc)
@@ -1974,17 +2039,17 @@ dispatch() {
       want_err="${rest#*|}"
       ulimit -c 0 2>/dev/null || true
       exec 3>&2
-      exec 2>"$OUT/$name.shellstderr"
-      ( timeout 60 "$bin" "$qname" $args >"$OUT/$name.out" 2>"$OUT/$name.err" )
+      exec 2>"$ROW/$name.shellstderr"
+      ( timeout 60 "$bin" "$qname" $args >"$ROW/$name.out" 2>"$ROW/$name.err" )
       got_st=$?
       exec 2>&3 3>&-
-      got_out="$(cat "$OUT/$name.out")"
+      got_out="$(cat "$ROW/$name.out")"
       # timeout(1) reports the CORE-DUMP bit on ITS OWN stderr ("the monitored
       # command dumped core").  The kernel sets WCOREDUMP for any death by a
       # coredump signal even under `ulimit -c 0`, so a row that pins a signal
       # death would otherwise be comparing timeout's notice, not the program's
       # stream.  Drop exactly that one line — timeout never writes any other.
-      got_err="$(sed -e '/^timeout: the monitored command dumped core$/d' "$OUT/$name.err")"
+      got_err="$(sed -e '/^timeout: the monitored command dumped core$/d' "$ROW/$name.err")"
       if [ "$got_st" = "$want_st" ] && [ "$got_out" = "$want_out" ] && [ "$got_err" = "$want_err" ]; then
         echo "PASS $name (native $qname $args) -> rc $got_st out[$got_out] err[$got_err]"; pass=$((pass+1))
       else
@@ -2024,8 +2089,75 @@ dispatch() {
   esac
 }
 
+# run_row <idx> — one row in a SUBSHELL: its stdout/stderr buffered under its
+# own $OUT/rows/<idx>/, its verdict (its own pass/fail counters) in `status`.
+# The parent never reads a row's output as it is produced; PHASE 3's tail
+# concatenates the buffers in REGISTRATION order, which is what keeps the
+# transcript identical to the serial run's whatever the completion order was.
+run_row() {
+  local i="$1" d="$OUT/rows/$1"
+  mkdir -p "$d"
+  pass=0; fail=0
+  dispatch "${CKIND[$i]}" "$i" > "$d/stdout" 2> "$d/stderr"
+  printf '%d %d\n' "$pass" "$fail" > "$d/status"
+}
+
+# A row that must NOT run in the pool.  `cmp` compares a file an EARLIER row's
+# program wrote into the fixtures' out/ dir (iofile/progio/execfallback), so it
+# has to see that row FINISHED; `expand` rows share
+# tools/elm-make-expanded.sh's fixed scratch dir ($CDIR/.expand/), which every
+# invocation rebuilds — two of them at once would write one expand.js and one
+# elm-stuff concurrently.  Both kinds run, in declaration order, after the pool.
+deferred() {
+  case "${CKIND[$1]}" in cmp|expand) return 0;; esac
+  return 1
+}
+
+mkdir -p "$OUT/rows"
+if [ "$JOBS" -gt 1 ]; then
+  # A bounded pool: launch up to $JOBS rows, then block on `wait -n` for one to
+  # finish before launching the next.  No dependency between pooled rows can
+  # deadlock it — the only cross-row dependency there is (a `cmp` row on its
+  # producer) is in the deferred set below.
+  running=0
+  for ((i=0;i<ncheck;i++)); do
+    deferred "$i" && continue
+    run_row "$i" &
+    running=$((running+1))
+    if [ "$running" -ge "$JOBS" ]; then
+      wait -n || true
+      running=$((running-1))
+    fi
+  done
+  wait
+fi
+# Serial arm (--serial/-j1) and the deferred kinds: one row at a time, in
+# declaration order.  run_row is a subshell either way, so the counters are
+# the row's own.
 for ((i=0;i<ncheck;i++)); do
-  dispatch "${CKIND[$i]}" "$i"
+  [ -f "$OUT/rows/$i/status" ] && continue
+  ( run_row "$i" )
+done
+
+# THE TRANSCRIPT: registration order, byte-for-byte what the serial run prints.
+for ((i=0;i<ncheck;i++)); do
+  d="$OUT/rows/$i"
+  if [ ! -f "$d/status" ]; then
+    echo "FAIL ${CNAME[$i]}: the row produced no verdict"
+    fail=$((fail+1))
+    continue
+  fi
+  cat "$d/stdout"
+  [ -s "$d/stderr" ] && cat "$d/stderr" >&2
+  read -r rp rf < "$d/status"
+  if [ "$rf" -gt 0 ]; then
+    fail=$((fail+rf))
+  elif [ "$rp" -gt 0 ]; then
+    pass=$((pass+rp))
+  else
+    echo "FAIL ${CNAME[$i]}: the row produced no verdict (see $d/stderr)"
+    fail=$((fail+1))
+  fi
 done
 
 rm -rf "$OUT"
