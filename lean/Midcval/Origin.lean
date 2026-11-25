@@ -320,11 +320,20 @@ interior tag of a Value-derived address to `0`). -/
       | _ => some Fact.val
   | _ => none
 
-/-- The slot writes an instruction performs, with the fact written. -/
+/-- The slot writes an instruction performs, with the fact written.
+
+ONLY `storel` WRITES THE STORED VALUE'S FACT.  The collector reads the whole
+8-byte word, so a NARROW store (`storew`/`storeh`/`storeb`) leaves the upper
+half of the slot stale — a word whose low three bits are the stored value's and
+whose rest is whatever was there — and `stored` writes 8 bytes of double bits.
+Neither is a Value, so both write TOP.  This is the same rule `Flow.transfer`
+takes; the two analyses must not disagree about what a store wrote. -/
 @[inline] def factOfStores (c : Ctx) (rd : Std.HashMap Nat Nat) (site : Array Fact)
     (slots : Std.HashMap Nat Fact) (i : Inst) : List (Nat × Fact) :=
   match i with
-  | .store _ v addr => (slotOf c.slots addr).map (fun k => (k, factOfArg c.vars rd site v)) |>.toList
+  | .store op v addr =>
+    (slotOf c.slots addr).map (fun k =>
+      (k, if op == "storel" then factOfArg c.vars rd site v else Fact.top)) |>.toList
   | .blit src dst n =>
     -- `blit %s<k>, %s<j>, 8` copies slot k's CONTENT into slot j, so the fact
     -- written is the SOURCE SLOT's, not the source address temp's.  A blit out

@@ -1,0 +1,54 @@
+# narrow-store.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE NARROW STORE (unit 5, S1): ONLY `storel` writes the stored value's fact
+# into a frame slot; every other store op writes TOP.
+#
+# WHY.  The collector reads the whole 8-byte word (runtime.mid:6991-7003,
+# `tag = v & 7`).  `storew %v, %s0` writes 4 bytes, so the slot's upper half
+# keeps whatever was there — a word whose low three bits are `%v`'s and whose
+# rest is stale.  That word is NOT `%v`, so R2 may not accept the slot on `%v`'s
+# fact; the sound answer is TOP (mask 255).  `stored` is the same argument one
+# step further: 8 bytes of DOUBLE bits are not a Value either.  Before the fix
+# the store arm read the stored value's fact whatever the op, so this slot was
+# reported on `%v`'s fact — a scan-safe word — and the row was SILENT.
+#
+# THE SHAPE, one instruction at a time.
+#   storel 0, %s0            the prologue's clear (the emit zeroes every slot)
+#   %v =l call $q_demo_cons(..)  a Value: tag 1, the pointer the scan follows
+#   storew %v, %s0           the NARROW store: the upper half is still the 0
+#   storel 1, %lp            bump: `live = 1` scans slot 0
+#   call $q_demo_alloc(..)   R2 must fire on slot 0
+#
+# Expected: R2 1 — `%s0` of $q_probe_narrowStore, mask 255 (TOP: neither tag 1
+# nor tag 7 is excluded), live = 1.  FAIL 1, exit 1.  narrow-store-full.ssa is
+# the `storel` twin and PASSES, so the rule keys on the OP and not on "a store
+# happened".
+type :val = align 8 { l }
+
+function l $q_probe_narrowStore(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	storew %v, %s0
+	storel 1, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

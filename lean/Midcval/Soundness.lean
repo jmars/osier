@@ -310,9 +310,11 @@ theorem valueCell_isScanSafe :
 by the load's site).  Its termination argument is that a slot's fact only moves
 UP the lattice: every step is a `Fact.join` of the previous fact with something,
 and a slot that leaves the sparse map leaves it as TOP, the maximum.  The
-loaded-fact map is the dual: an entry it GAINS is TOP on the side that did not
-record it (`Flow.joinTemps`), so its key set only grows, bounded by the number of
-`loadl`-from-slot sites, and each of its values only widens.  The three lemmas
+loaded-fact map is the dual: its join is taken over the UNION of the two key
+sets, with TOP on the side that did not record an entry (`Flow.joinTemps`) — so
+an entry is TOP on EITHER side that lacks it, whatever the order of the two
+arguments, and the map's key set only grows, bounded by the number of
+`loadl`-from-slot sites, while each of its values only widens.  The three lemmas
 below are the step-level half of that (`Fact.le` a preorder, the join an upper
 bound and idempotent).  What is NOT proved is that the worklist runs out of
 iterations rather than out of FUEL: that is `FlowConverges`, stated and marked,
