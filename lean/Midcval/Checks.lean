@@ -34,6 +34,14 @@ neither 1 (follow) nor 7 (poison).  The word's tag set comes from
 `Origin.tagSetOp`'s reference model of `runtime.mid:6994-7003`; the message
 carries the mask and names the tag.
 
+UNIT 4: the fact R2 tests is the one AT THE CALL.  It used to be the defun-wide
+join of every store to the slot (`Origins.slot`), masked with the window — so a
+row meant "unsafe SOMEWHERE in the defun AND in the window at SOME call", two
+facts that need not coincide (ledger #370 measured a row of exactly that shape
+whose slot was overwritten before every collecting call).  `Flow` is the
+forward dataflow that says what the slot holds at THIS point; the defun-wide
+facts stay for R1b and R3, which read `Origins.slot`/`Origins.site` unchanged.
+
 R5 FRAME GEOMETRY.  Every slot ADDRESS an instruction uses satisfies
 `k < nslots`, with the index read from the temp's DEFINING instruction (never
 from its name — the emitter gives derived addresses fresh counter names); every
@@ -72,6 +80,7 @@ R1/R2 obligation, which remains unexamined.
 
 import Std
 import Midcval.Cfg
+import Midcval.Flow
 import Midcval.Liveness
 import Midcval.Origin
 import Midcval.Safepoints
@@ -248,7 +257,7 @@ def tagWording (tags : Nat) : String :=
   else "a tag the scan skips"
 
 def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
-    (og : Origins) (m : Masks) : List Violation :=
+    (og : Origins) (m : Masks) (fl : Flow) : List Violation :=
   Id.run do
     let fname := c.f.name
     let mut vs : List Violation := []
@@ -260,6 +269,11 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
       -- One walk when they agree, which is every block that saw no disagreement.
       let eHi := entry.2.getD b none
       let (beforeHi, _) := liveWalk c b eHi
+      -- THE SLOT STATE AT EACH POINT OF THIS BLOCK (unit 4): the flow's entry
+      -- state for the block, walked forward with the same transfer the
+      -- fixpoint used.  An unreached block has no entry state, and the empty
+      -- map IS "every slot TOP", so its calls read every slot as unsafe.
+      let states := (blockWalk c og b ((fl.entry.getD b none).getD {})).1
       let beforeLo := if entry.1.getD b none == eHi then beforeHi else (liveWalk c b (entry.1.getD b none)).1
       let after := Live.walk c lv b
       -- THE REACHING-DEFINITIONS SET (unit 3, item 3).  `cur` is the
@@ -309,13 +323,15 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
               vs := { inv := "R1", sub := "R1b", loc,
                       msg := s!"val slot %s{k} is live across the call but live = {liveCover}" } :: vs
             | none => pure ()
-            -- R2: every scanned slot is scan-safe, over the WIDEST window
-            -- (`liveHere` = the largest entry `live`; more slots, never fewer)
-            match firstBit (m.unsafeSlots &&& (((1 : Nat) <<< liveHere) - 1)) with
+            -- R2: every scanned slot holds a scan-safe word AT THIS CALL, over
+            -- the WIDEST window (`liveHere` = the largest entry `live`; more
+            -- slots, never fewer).  The fact is the flow's, not the defun's.
+            let st := states.getD i {}
+            match firstBit (Flow.unsafeAt fl.dom st &&& (((1 : Nat) <<< liveHere) - 1)) with
             | some k =>
-              let f := og.slot.getD k Fact.top
+              let f := st.getD k Fact.top
               vs := { inv := "R2", loc,
-                      msg := s!"scanned slot %s{k} may carry {tagWording f.tag} (mask {f.tag}, live = {liveHere})" } :: vs
+                      msg := s!"scanned slot %s{k} may carry {tagWording f.tag} at the call (mask {f.tag}, live = {liveHere})" } :: vs
             | none => pure ()
         | _ => pure ()
         -- the definition this instruction performs is visible from the NEXT
