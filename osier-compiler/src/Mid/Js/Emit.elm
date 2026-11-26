@@ -61,29 +61,51 @@ module Mid.Js.Emit exposing (WasmBridge, emitProgram, emitProgramWasm)
 --     are indistinguishable here).  RECORDED divergence, not fixed;
 --   * `Loop`/`Break`/`Continue` and every `Unsafe` (raw) node — they belong to
 --     the DSL/runtime lane, whose value model is the raw memory layout this
---     backend does not implement (see THE RUNTIME INJECTION note below);
+--     backend does not implement (the mid half of it is wasm's — see THE
+--     RUNTIME IS WASM'S below);
 --   * `StreamRef`, a destructuring `Let`'s failure path beyond the loud throw,
---     a prim name not in `Mid.Rt.impls` (the prim table is the gate), a prim
---     whose seat this shim does not port, and a non-0-arity entry.
+--     a prim `Mid.Rt.impls` does not name, a prim with neither a wasm seat nor a
+--     JS seat (the "declared but not ported" rows of `primTable`), and a
+--     non-0-arity entry.
 --
--- ======================== THE RUNTIME INJECTION (U2's brief) ========================
--- MEASURED, and recorded rather than faked: `Rt.main` and the `Rt.*` defuns it
--- reaches are NOT emitted here.  `Rt.main` is a word-ABI driver
--- (`runtime.mid:9291`) whose first acts are `rawsym("qbe_meta")` (a static
--- table `Mid.Qbe.Lower` GENERATES, Lower.elm:19359) and `aggcall val
--- rawsym("rt_callN")(...)` (dispatchers `Mid.Qbe.Lower` SYNTHESISES,
--- Lower.elm:1040/3754) — backend artifacts, not runtime.mid code — and every
--- `Rt.*` value defun it reaches manipulates the 40-byte `:val` layout over a
--- byte-addressed raw heap (`payload`/`mknum`/`bytestore`, the whole
--- `UnsafeNode` set).  So driving `Rt.main` would require implementing the val
--- arm's raw memory model and the QBE driver's generated tables first; that is
--- a unit of its own, not an addition to this one.  WHAT THIS BACKEND DOES
--- INSTEAD: `$printValue` below TRANSCRIBES `Rt.pvV`/`Rt.numText`/`Rt.floatText`
--- rule for rule (number digits, a string in quotes with its RAW bytes, a
--- symbol unquoted, `[cons CAR . CDR]`, `[]`, `[vector N]`, a lambda refused by
--- name, exactly as runtime.mid:2180-2290 walks them), so the prints are the
--- runtime's own printing RULES over this representation.  The per-fixture
--- diffs against `expected/*.txt` are what proves the transcription.
+-- ======================== WHAT THE WASM MODULE OWNS NOW (W6) ========================
+-- The owner's rule is "no JS copies of the runtime".  TWO of U2's transcriptions
+-- are GONE, and the rest are BLOCKED at the wasm emitter (measured, below):
+--
+--   * THE PRINTER.  U2's `$printValue` (and `$pvWalk`/`$pvPush`/`$pvByte`) was a
+--     rule-for-rule transcription of `Rt.printValue`/`pvV`/`numText`/
+--     `floatText`.  W4 made it DEAD — the driver is `$wasmEx.__boot()`, which
+--     calls the entry through the `__osier_entry` import and prints with the
+--     RUNTIME's own `Rt.printValue` lowered from runtime.mid, whose `write` is
+--     the host's `env.write` seat — and W6 deleted it.  No printing rule is
+--     written in JavaScript any more.
+--   * EQUALITY.  U2's `$eq`/`$bytesEq` (a transcription of `Rt.=`/`deepEq`) is
+--     deleted and `=` is a SERVED seat: a `Case`'s `MTagEq`/`MLitEq` test and
+--     `!=` are `$bnd("Rt.=", ..)` boundary calls, and `Mid.WasmModule`'s walk
+--     seeds that seat for exactly that reason (`matchSeats`).
+--
+-- WHAT IS STILL HERE, and why it is not a preference: the remaining prim seats
+-- (`shimNumbers`/`shimText`/`shimAggregates`/`shimPredicates`) are still JS
+-- transcriptions, because the wasm emitter cannot lower their closures yet.  The
+-- measurement is in `Mid.WasmModule.servedSeats` (the node that stops each one:
+-- `RawVecStore`, `WithRoots`, the Bitwise `RawBin` family, `RawUn RFToI32`, the
+-- condition class, then the GC ABI — `rt_glob_addr` and a closure crossing back
+-- from wasm).  Serving all 84 rows and re-running the parity sweep moved 43 of
+-- the 108 matching rows, so the shim stays until that unit lands; the sweep is
+-- what keeps it honest in the meantime.
+--
+-- `Rt.assoc`'s JS seat also STAYS, on measurement: `VField` needs it, its result
+-- is a record PAIR, a record field can hold a CLOSURE (the effect host's
+-- `{init, update, subscriptions}` is exactly that), and a closure cannot cross
+-- BACK from wasm — serving `assoc` turned 7 sweep rows into `a closure cannot
+-- cross back from wasm`.
+--
+-- U2's note on `Rt.main` is kept because it is still the reason the boot is
+-- wasm's: it is a word-ABI driver whose first acts are `rawsym("qbe_meta")` and
+-- `aggcall rawsym("rt_callN")(...)`, backend artifacts `Mid.Qbe.Lower` GENERATES
+-- (Lower.elm:19359, :1040/:3754), and whose reach manipulates the 40-byte `:val`
+-- layout over a byte-addressed raw heap.  On the wasm side both are the module's
+-- own data segment and dispatch (W4).
 --
 -- ======================== TAIL CALLS (U3, plan §4 / crux 1) ========================
 -- A SATURATED SELF-CALL IN TAIL POSITION becomes an in-frame `while` loop that
@@ -136,66 +158,68 @@ text function.
 served prim AND (W3) a user `.mid` module's defun the front end names — so the
 membership test below is the one rule that decides "boundary call", whichever
 half of the mid side the key lives in.
+
+W6: a row is `(arity, Rt key)` — the arity from `Mid.Rt.impls` — and a prim NOT
+in this table falls back to its JS seat (`emitPrimShim`).  The table is the set
+the wasm emitter can PROVE; `Mid.WasmModule.servedSeats` carries the measurement
+of what is still missing and why.
 -}
 type alias WasmBridge =
     { b64 : String
     , exports : List String
-    , seats : Dict String String
+    , seats : Dict String ( Int, String )
     , entry : String
     }
 
 
-{-| What every emitter here threads: the defun arities AND (when this program
-has a boundary) the bridge.  One record rather than a second parameter on
+{-| What every emitter here threads: the defun arities AND the boundary this
+program is emitted against.  One record rather than a second parameter on
 twenty functions.
+
+W6: the bridge is NOT optional.  Every artifact this backend emits now carries
+the wasm module (W4 made it the boot), so a program with no boundary has no
+runtime at all — which is a named refusal (`emitProgram`), not a second lane.
 -}
 type alias Ctx =
     { defuns : Dict String Int
-    , bridge : Maybe WasmBridge
+    , bridge : WasmBridge
     }
 
 
-{-| Emit ONE JavaScript program: the defuns `reach` selected (in reachability
-order — determinism is the plan's risk (iv): nothing here reads a `Dict`'s
-iteration order), then the driver line that calls the entry and prints its
-result through the runtime's printing rules.
+{-| THE JS-ONLY LANE IS GONE (W6).  U2 emitted a program with no wasm module and
+printed it with a JS transcription of `Rt.printValue`; W4 moved the boot inside
+the module and W6 deleted the transcription, so there is nothing left for this
+backend to emit without one.  Kept as the entry point `Mid.JsModule` (the
+retired JS-only driver, not in `Main.elm`'s import graph) calls, so that lane
+fails BY NAME at compile time instead of being a latent reference to a deleted
+function.
+-}
+emitProgram : List Defun -> String -> Result String String
+emitProgram _ _ =
+    Err
+        ("js: this backend has no runtime of its own any more — the printer and every prim seat are the WASM module's "
+            ++ "(W6 deleted U2's JS transcription), so a program is emitted through Mid.WasmModule's split, never without a bridge"
+        )
+
+
+{-| Emit ONE JavaScript program against its wasm module: the defuns `reach`
+selected (in reachability order — determinism is the plan's risk (iv): nothing
+here reads a `Dict`'s iteration order), the host block that instantiates the
+module, then the driver line that boots it.  A served prim lowers to a boundary
+call (`$bnd`).
 
 The result is `Err` on the FIRST construct this slice cannot lower, and no text
 is produced — a partial module would be the silent miscompile this package
 refuses.
 -}
-emitProgram : List Defun -> String -> Result String String
-emitProgram defuns entryKey =
-    emitProgramWith Nothing defuns entryKey
-
-
-{-| The same program with the JS<->wasm boundary attached: a served prim lowers
-to a boundary call (`$bnd`) instead of its JS shim, and the emitted artifact
-carries the wasm module + the host that marshals across it.  (W2's served set
-is a SUBSET of the prim table; every other prim keeps its shim until W6 deletes
-the transcription.)
--}
 emitProgramWasm : WasmBridge -> List Defun -> String -> Result String String
 emitProgramWasm bridge defuns entryKey =
-    emitProgramWith (Just bridge) defuns entryKey
-
-
-emitProgramWith : Maybe WasmBridge -> List Defun -> String -> Result String String
-emitProgramWith bridge defuns entryKey =
     let
         ctx =
             { defuns =
                 Dict.fromList (List.map (\d -> ( d.key, defunArity d )) defuns)
             , bridge = bridge
             }
-
-        host =
-            case bridge of
-                Just b ->
-                    wasmHost b
-
-                Nothing ->
-                    []
     in
     case sequence (List.map (emitDefun ctx) defuns) of
         Err msg ->
@@ -205,7 +229,7 @@ emitProgramWith bridge defuns entryKey =
             Result.map
                 (\driver ->
                     String.join "\n"
-                        (List.concat [ header defuns entryKey, shim, host, bodies, [ driver, "" ] ])
+                        (List.concat [ header defuns entryKey, shim, wasmHost bridge, bodies, [ driver, "" ] ])
                 )
                 (entryDriver ctx entryKey)
 
@@ -269,31 +293,16 @@ engineStackDiagnostic =
         ++ "self-tail becomes a loop) or raise the budget at the top of this file"
 
 
-stackDiagnostic : String
-stackDiagnostic =
-    "js: stack depth exceeded: the entry's recursion exhausted the "
-        ++ String.fromInt stackKib
-        ++ " KiB JS stack budget pinned by this program - rewrite the recursion as "
-        ++ "tail-recursive (a saturated self-tail becomes a while loop) or raise the "
-        ++ "budget at the top of this file"
-
-
-{-| The driver: call the entry (arity 0) and print its value through
-`$printValue` — the transcription of `Rt.printValue` (runtime.mid:2274), which
-writes the walk's bytes to stdout and then one newline.
+{-| The driver: the WASM module drives the boot.  There is no second driver —
+W6 deleted U2's `$printValue` lane (see this module's header).
 
 An entry that takes arguments refuses: argv staging lives in `Rt.main`
-(`Rt.parseArgsGo`, `Rt.argvInstall`), which this backend does not emit, so an
-arity-N entry has no argument source here.
+(`Rt.parseArgsGo`, `Rt.argvInstall`), which is not emitted as JS, so an arity-N
+entry has no argument source here.
 -}
 entryDriver : Ctx -> String -> Result String String
 entryDriver arities entryKey =
-    case arities.bridge of
-        Just _ ->
-            entryDriverBoot arities entryKey
-
-        Nothing ->
-            entryDriverJs arities entryKey
+    entryDriverBoot arities entryKey
 
 
 {-| W4's driver: the WASM module drives the boot.
@@ -356,61 +365,6 @@ entryDriverBoot arities entryKey =
                     ++ String.fromInt n
                     ++ " so its arguments have no source in the emitted artifact (argv staging is Rt.main's, which this backend does not emit)"
                 )
-
-
-{-| THE OLD DRIVER, kept for the no-bridge lane (`emitProgram`, the mid-entry host
-of W1): call the entry and print through the transcribed `$printValue`.
-
-The wasm-bridge driver above replaces this on every front-end artifact (W4).
--}
-entryDriverJs : Ctx -> String -> Result String String
-entryDriverJs arities entryKey =
-    case Dict.get entryKey arities.defuns of
-        Nothing ->
-            Err ("js: unknown global referenced: " ++ entryKey)
-
-        Just 0 ->
-            Ok
-                (String.join "\n"
-                    [ "// THE STACK BUDGET (U3): V8's stack cannot be raised once node has"
-                    , "// started, and a cross-defun tail call (or any non-tail recursion)"
-                    , "// grows it.  MEASURED here: the default stack runs 10453 plain frames"
-                    , "// (7378 at 3 args, 4478 through $app); the --stack-size ladder is"
-                    , "// 2048 KiB -> 20125 frames, 4096 -> 40290, 8192 -> 80620, 16384 ->"
-                    , "// SIGSEGV (139), so 8192 KiB is the pinned budget.  The program"
-                    , "// re-execs itself ONCE with it (run.js's RUN_STACK_KB mechanism),"
-                    , "// then runs the entry behind ONE named diagnostic: V8's refusal is a"
-                    , "// catchable RangeError, so the boundary names itself instead of"
-                    , "// leaking a bare trace (natdepth's shape, docs/qbe-backend.md)."
-                    , "if (process.env.OSIER_JS_STACK_DONE !== '1') {"
-                    , "  var $r = require('child_process').spawnSync(process.execPath,"
-                    , "    ['--stack-size="
-                        ++ String.fromInt stackKib
-                        ++ "', __filename].concat(process.argv.slice(2)),"
-                    , "    { stdio: 'inherit', env: Object.assign({}, process.env, { OSIER_JS_STACK_DONE: '1' }) });"
-                    , "  process.exit($r.status === null ? 1 : $r.status);"
-                    , "}"
-                    , "try {"
-                    , "  $printValue(" ++ jsName entryKey ++ "());"
-                    , "} catch ($e) {"
-                    , "  if ($e instanceof RangeError && /call stack/i.test(String($e && $e.message))) {"
-                    , "    process.stderr.write(" ++ jsString stackDiagnostic ++ " + String.fromCharCode(10));"
-                    , "    process.exit(1);"
-                    , "  }"
-                    , "  throw $e;"
-                    , "}"
-                    ]
-                )
-
-        Just n ->
-            Err
-                ("js: the driver calls only a 0-arity entry; "
-                    ++ entryKey
-                    ++ " has arity "
-                    ++ String.fromInt n
-                    ++ " (Rt.main's argv staging is not emitted — see this module's header)"
-                )
-
 
 
 -- ============================ DEFUNS ============================
@@ -730,8 +684,10 @@ emitExp arities exp =
                 (emitExp arities block.right)
 
         NotEqual block ->
+            -- W6: `!=` is the RUNTIME's `=`, across the boundary (U2 compared
+            -- with a JS transcription of Rt.=`'s deep-equality walk).
             Result.map2
-                (\l r -> "(!$eq(" ++ l ++ ", " ++ r ++ "))")
+                (\l r -> "(!$bnd(\"Rt.=\", [" ++ l ++ ", " ++ r ++ "]))")
                 (emitExp arities block.left)
                 (emitExp arities block.right)
 
@@ -956,13 +912,16 @@ emitMatch arities scrutId match =
             Result.map (\p -> "$isTag(" ++ p ++ ", 10)") (emitPath arities scrutId steps)
 
         MTagEq steps tag ->
+            -- W6: the tag test is the runtime's `=` against the tag SYMBOL, the
+            -- route `lowerEqMatch` takes (the pointer-inline `lowerPtrEqMatch` is
+            -- a QBE optimisation with the same answer).
             Result.map
-                (\p -> "$eq(" ++ p ++ ", $sym(" ++ jsString tag ++ "))")
+                (\p -> "$bnd(\"Rt.=\", [" ++ p ++ ", $sym(" ++ jsString tag ++ ")])")
                 (emitPath arities scrutId steps)
 
         MLitEq steps lit ->
             Result.map2
-                (\litText p -> "$eq(" ++ litText ++ ", " ++ p ++ ")")
+                (\litText p -> "$bnd(\"Rt.=\", [" ++ litText ++ ", " ++ p ++ "])")
                 (emitLit lit)
                 (emitPath arities scrutId steps)
 
@@ -990,7 +949,12 @@ emitValuePath arities scrutId path =
 
         VField steps field ->
             -- `Mid.Qbe.Lower.lowerPath`'s VField arm, on the assoc-chain route:
-            -- `snd (assoc (sym field) rec)`.
+            -- `snd (assoc (sym field) rec)`.  W6 leaves the `assoc` half on this
+            -- side ON PURPOSE, and it is MEASURED rather than preferred: a record
+            -- field can hold a CLOSURE (the effect host's `{init, update,
+            -- subscriptions}` is exactly that) and a closure cannot cross BACK
+            -- from wasm, so serving `assoc` turned 7 of the sweep's rows into
+            -- `js: wasm boundary: a closure cannot cross back from wasm`.
             Result.map
                 (\p ->
                     "$snd($assoc($sym("
@@ -1038,6 +1002,14 @@ stepText step soFar =
 -- buildRecordGet/buildRecordUpdate, Lower.elm:13727-13810) so both backends
 -- build the same representation from the same tree — the Ir header's rule that
 -- the representation is a LOWERING choice, made the same way twice.
+--
+-- W6 NOTE FOR WHOEVER SERVES MORE SEATS: these five emit `cons`/`@p`/
+-- `emptylist`/`assoc`/`snd` PrimApps, and `Mid.WasmModule`'s reach walks the
+-- ORIGINAL tree — so the day one of those prims becomes a wasm seat, its call is
+-- a boundary call the walk cannot see and the module is emitted without the
+-- export (MEASURED on W6's first sweep: `js: wasm boundary: the emitted module
+-- does not export Rt.emptylist`).  The walk then has to walk the DESUGARED tree
+-- through these same functions, not re-derive them.
 
 
 buildTuple : List Exp -> Exp
@@ -1104,9 +1076,11 @@ buildRecordUpdate update =
 
 -- ============================ PRIMS ============================
 -- The prim table is `Mid.Rt.impls` (Rt.elm:1251) — the single list of the prim
--- names the language has and each one's arity — so a prim this backend does not
--- implement is refused AT EMIT TIME by name, never dispatched to a missing
--- shim function at run time.
+-- names the language has, each one's arity AND the Rt defun that implements it —
+-- and it reaches this module as the bridge's `seats`.  W6: a prim is therefore
+-- ALWAYS a boundary call; there is no JS seat behind it, so a prim with no seat
+-- is refused AT EMIT TIME by name, never dispatched to a missing function at
+-- run time.
 
 
 {-| Is this key one the wasm module exports?  Such a key is NOT a JS defun, so
@@ -1114,12 +1088,7 @@ every reference to it is a boundary call.
 -}
 isMidExport : Ctx -> String -> Bool
 isMidExport ctx key =
-    case ctx.bridge of
-        Nothing ->
-            False
-
-        Just b ->
-            List.member key b.exports
+    List.member key ctx.bridge.exports
 
 
 {-| A boundary call: the host boxes every argument, calls the export, unboxes
@@ -1132,6 +1101,12 @@ bndCall key argsText =
     "$bnd(" ++ jsString key ++ ", [" ++ argsText ++ "])"
 
 
+{-| A prim: a BOUNDARY CALL when this compile's wasm module serves its seat,
+otherwise its JS seat (`emitPrimShim`) — W2's subset rule, which W6 could only
+narrow, not close: see `servedSeats` in `Mid.WasmModule` for the measured reason
+the remaining seats are still JS.  The arity is the runtime's either way, so a
+wrong-arity tree reports arity rather than being mistaken for an unknown prim.
+-}
 emitPrim : Ctx -> String -> List Exp -> Result String String
 emitPrim arities prim args =
     case servedSeat arities prim of
@@ -1153,30 +1128,12 @@ emitPrim arities prim args =
             emitPrimShim arities prim args
 
 
-{-| A prim the wasm module serves: its arity (from the prim table) and the mid
-key the boundary calls.  A prim whose seat the runtime declares but whose Rt
-defun this compile did not put in the module is NOT served — it keeps its JS
-shim, which is the W2 subset rule (W6 deletes the shim when the served set is
-complete).
+{-| A prim the wasm module serves: its arity (the runtime's, from the bridge's
+seat table) and the mid key the boundary calls.
 -}
 servedSeat : Ctx -> String -> Maybe ( Int, String )
 servedSeat ctx prim =
-    case ctx.bridge of
-        Nothing ->
-            Nothing
-
-        Just b ->
-            case Dict.get prim b.seats of
-                Nothing ->
-                    Nothing
-
-                Just key ->
-                    case Dict.get prim primTable of
-                        Just ( arity, _, _ ) ->
-                            Just ( arity, key )
-
-                        Nothing ->
-                            Just ( 0, key )
+    Dict.get prim ctx.bridge.seats
 
 
 emitPrimShim : Ctx -> String -> List Exp -> Result String String
@@ -1205,8 +1162,8 @@ emitPrimShim arities prim args =
                 Err
                     ("js: the prim '"
                         ++ prim
-                        ++ "' is declared by the runtime (Mid.Rt.impls) but its JS seat is not ported yet "
-                        ++ "(U2 ports the value core: arithmetic/comparison/cons/vector/record/string seats)"
+                        ++ "' is declared by the runtime (Mid.Rt.impls) but has no route in this compile: no wasm seat "
+                        ++ "(Mid.WasmModule.servedSeats) and no JS seat (U2 ported the value core)"
                     )
 
             else
@@ -1215,9 +1172,10 @@ emitPrimShim arities prim args =
                     (emitArgs arities args)
 
 
-{-| `(arity, shim function, ported)` for every prim `Mid.Rt.impls` names.  An
-unported row keeps its ARITY, so a wrong-arity tree still reports arity rather
-than being mistaken for an unknown name.
+{-| `(arity, shim function, ported)` for the prims that still have a JS seat.
+`=` and `assoc` are ABSENT on purpose: their seats are served on every compile,
+so their JS transcription is deleted (W6) rather than left dead — the JS half's
+own `Case` tests, `!=` and record patterns call them across the boundary.
 -}
 primSeat : String -> Maybe ( Int, String, Bool )
 primSeat prim =
@@ -1230,7 +1188,6 @@ primTable =
         [ ( "cons", ( 2, "$cons", True ) )
         , ( "@p", ( 2, "$cons", True ) )
         , ( "emptylist", ( 1, "$emptylist", True ) )
-        , ( "=", ( 2, "$eq", True ) )
         , ( "+", ( 2, "$add", True ) )
         , ( "-", ( 2, "$sub", True ) )
         , ( "*", ( 2, "$mul", True ) )
@@ -1305,6 +1262,8 @@ primTable =
         , ( "exec-plan", ( 1, "?", False ) )
         , ( "read-file-as-string", ( 1, "?", False ) )
         ]
+
+
 
 
 
@@ -1558,20 +1517,24 @@ header defuns entryKey =
     , "// functions (`.a`) applied by $app.  A saturated self-tail is an in-frame"
     , "// `while` loop; a cross-tail stays a call under the pinned 8192 KiB stack"
     , "// budget with ONE named diagnostic at the boundary (see the driver).  The"
-    , "// printer ($printValue) is a transcription of Rt.pvV; Rt.main is not emitted"
-    , "// (see Mid.Js.Emit's header)."
+    , "// runtime is the WASM module's (W6): printing is its `__boot` -> the RUNTIME's"
+    , "// own Rt.printValue lowered from runtime.mid, and every prim is a `$bnd`"
+    , "// boundary call into the export for its Mid.Rt.impls key.  No JS copy of the"
+    , "// runtime is in this file (see Mid.Js.Emit's header)."
     , ""
     ]
 
 
 
--- ============================ THE HOST SHIM ============================
--- Everything a value op, a prim seat or the printer needs from the host, inline
--- in the emitted file so `node out.js` is self-contained.  There are NO raw
--- memory nodes here: this backend has no byte-addressed heap, so no
--- `malloc`/`wload`/`payload` seat exists to host (see THE RUNTIME INJECTION in
--- this module's header).  Every function is named after the runtime defun whose
--- behaviour it TRANSCRIBES, so a divergence is checkable against runtime.mid.
+-- ============================ THE VALUE MODEL ============================
+-- What the JS HALF needs for its own literals, binders and closures, inline in
+-- the emitted file so `node out.js` is self-contained: the tagged objects of the
+-- val arm, their accessors, the closure idiom and `$die`.  W6 deleted the rest
+-- of U2's shim — the printer and the per-prim seats — because those were
+-- TRANSCRIPTIONS of runtime.mid defuns, and the runtime now runs as wasm: a prim
+-- is `$bnd`, printing is the module's `__boot`.  Nothing here decides runtime
+-- behaviour; there are NO raw memory nodes (this backend has no byte-addressed
+-- heap — the mid half's heap is the wasm module's linear memory).
 
 
 shim : List String
@@ -1580,17 +1543,19 @@ shim =
         [ shimValues
         , shimClosures
         , shimNumbers
-        , shimEquality
         , shimText
         , shimAggregates
         , shimPredicates
-        , shimPrinter
         ]
 
 
 shimValues : List String
 shimValues =
     [ "// ============ values (the val arm's tags over JS values) ============"
+    , "// W6: this block is the VALUE MODEL, not runtime behaviour.  A JS half"
+    , "// builds its own literals and destructures its own binders with these; every"
+    , "// runtime RULE (arithmetic, equality, the text path, aggregates, predicates,"
+    , "// the printer) is the wasm module's, reached by $bnd or by the boot."
     , "var $NIL = { t: 5, e: [] };"
     , "function $mkstr(b) { return { t: 1, b: b }; }"
     , "function $sym(name) { return { t: 2, e: [name] }; }"
@@ -1632,6 +1597,9 @@ shimClosures =
     , "}"
     , ""
     ]
+
+
+
 
 
 shimNumbers : List String
@@ -1679,43 +1647,6 @@ shimNumbers =
     , "function $bitShl(c, v) { return $toI32(v) << ($toI32(c) & 31); }"
     , "function $bitShr(c, v) { return $toI32(v) >> ($toI32(c) & 31); }"
     , "function $bitShrZf(c, v) { return $toI32(v) >>> ($toI32(c) & 31); }"
-    , ""
-    ]
-
-
-shimEquality : List String
-shimEquality =
-    [ "// ============ = (Rt.= + Rt.deepEq) ============"
-    , "// The runtime's arms: numbers/floats by value, strings by BYTE equality,"
-    , "// symbols by name, booleans, cons/vector/record by a depth-first walk, nil"
-    , "// only with nil, everything else false.  (Rt.='s symbol/symbol arm is a"
-    , "// pointer OR a name walk; here the name is the identity.)"
-    , "function $eq(a, b) {"
-    , "  if (a === b) { return true; }"
-    , "  if (typeof a === 'number' || typeof b === 'number') { return false; }"
-    , "  if (typeof a === 'boolean' || typeof b === 'boolean') { return false; }"
-    , "  if (typeof a !== 'object' || typeof b !== 'object') { return false; }"
-    , "  if (a === null || b === null) { return false; }"
-    , "  if (a.t !== b.t) { return false; }"
-    , "  if (a.t === 1) { return $bytesEq(a.b, b.b); }"
-    , "  if (a.t === 2) { return a.e[0] === b.e[0]; }"
-    , "  if (a.t === 5) { return true; }"
-    , "  if (a.t === 4 || a.t === 10) {"
-    , "    if (a.e.length !== b.e.length) { return false; }"
-    , "    for (var i = 0; i < a.e.length; i = i + 1) {"
-    , "      if (!$eq(a.e[i], b.e[i])) { return false; }"
-    , "    }"
-    , "    return true;"
-    , "  }"
-    , "  return false;"
-    , "}"
-    , "function $bytesEq(a, b) {"
-    , "  if (a.length !== b.length) { return false; }"
-    , "  for (var i = 0; i < a.length; i = i + 1) {"
-    , "    if (a[i] !== b[i]) { return false; }"
-    , "  }"
-    , "  return true;"
-    , "}"
     , ""
     ]
 
@@ -1822,7 +1753,7 @@ shimText =
 
 shimAggregates : List String
 shimAggregates =
-    [ "// ============ aggregates (Rt.con / assoc / snd / vectors) ============"
+    [ "// ============ aggregates (Rt.con / assoc / vectors) ============"
     , "// Rt.assocGo: the first (field . value) pair whose car NAME-equals the key,"
     , "// nil on a miss, the named halt on a non-list."
     , "function $assoc(k, l) {"
@@ -1830,7 +1761,7 @@ shimAggregates =
     , "  while (true) {"
     , "    if ($isTag(cur, 4)) {"
     , "      var pair = cur.e[0];"
-    , "      if ($isTag(pair, 4) && $eq(k, $fst(pair))) { return pair; }"
+    , "      if ($isTag(pair, 4) && $keyEq(k, $fst(pair))) { return pair; }"
     , "      cur = $snd(cur);"
     , "    } else if ($isTag(cur, 5)) {"
     , "      return $NIL;"
@@ -1838,6 +1769,17 @@ shimAggregates =
     , "      $die('qbe-rt: halt (rt_halt: assoc over a non-list)');"
     , "    }"
     , "  }"
+    , "}"
+    , "// The record KEY test — a symbol compares by NAME (the runtime's `=`'s symbol"
+    , "// arm, which is what assoc needs).  It is NOT routed through the served `=`:"
+    , "// MEASURED, a `$bnd(\"Rt.=\", ..)` here needs the module to export Rt.= for"
+    , "// programs that reach no `Case` test at all (10 record rows died on 'the"
+    , "// emitted module does not export Rt.='), and seeding that from inside a JS"
+    , "// helper is the reach/emitter drift the walk exists to avoid.  So the seat"
+    , "// stays on this side with the rest of Rt.assoc — see the VField note."
+    , "function $keyEq(a, b) {"
+    , "  if ($isTag(a, 2) && $isTag(b, 2)) { return a.e[0] === b.e[0]; }"
+    , "  return a === b;"
     , "}"
     , "// Rt.absvector: the runtime's `allocvec` ZERO-FILLS the body (gc allocArray"
     , "// zero-fills, and core-libs/JsArray.elm:27 depends on it: \"a fresh vector"
@@ -1857,55 +1799,6 @@ shimPredicates =
     , "function $stringP(a) { return $isTag(a, 1); }"
     , "function $consP(a) { return $isTag(a, 4); }"
     , "function $emptyP(a) { return $isTag(a, 5); }"
-    , ""
-    ]
-
-
-shimPrinter : List String
-shimPrinter =
-    [ "// ============ the printer: Rt.printValue / pvV, rule for rule ============"
-    , "// The walk appends BYTES into one growable buffer and writes it in one go,"
-    , "// then one newline — Rt.printValue's shape (runtime.mid:2274).  A string is"
-    , "// quoted with its RAW bytes (pvV's tag-1 arm does not escape), a symbol is"
-    , "// its name unquoted, a cons is `[cons CAR . CDR]`, nil is `[]`, a vector is"
-    , "// `[vector N]`, a lambda is refused BY NAME (printing an address could not"
-    , "// be pinned), and an unknown tag is the runtime's named halt."
-    , "function $pvPush(out, bytes) {"
-    , "  for (var i = 0; i < bytes.length; i = i + 1) { out.push(bytes[i]); }"
-    , "}"
-    , "function $pvByte(out, byte) { out.push(byte); }"
-    , "function $pvWalk(out, v) {"
-    , "  if (typeof v === 'number') { $pvPush(out, $numTextBytes(v)); return; }"
-    , "  if (typeof v === 'boolean') { $pvPush(out, $enc(v ? 'true' : 'false')); return; }"
-    , "  if (typeof v === 'function') {"
-    , "    $die('qbe-rt: printValue: a lambda prints as code/env ADDRESSES, refused by name (no golden can pin an address)');"
-    , "  }"
-    , "  if (v === null || typeof v !== 'object') { $die('qbe-rt: printValue: unknown value tag'); }"
-    , "  if (v.t === 1) { $pvByte(out, 34); $pvPush(out, v.b); $pvByte(out, 34); return; }"
-    , "  if (v.t === 2) { $pvPush(out, $enc(v.e[0])); return; }"
-    , "  if (v.t === 5) { $pvPush(out, $enc('[]')); return; }"
-    , "  if (v.t === 4) {"
-    , "    $pvPush(out, $enc('[cons '));"
-    , "    $pvWalk(out, v.e[0]);"
-    , "    $pvPush(out, $enc(' . '));"
-    , "    $pvWalk(out, v.e[1]);"
-    , "    $pvPush(out, $enc(']'));"
-    , "    return;"
-    , "  }"
-    , "  if (v.t === 10) {"
-    , "    $pvPush(out, $enc('[vector '));"
-    , "    $pvPush(out, $numTextBytes(v.e.length));"
-    , "    $pvPush(out, $enc(']'));"
-    , "    return;"
-    , "  }"
-    , "  $die('qbe-rt: printValue: unknown value tag');"
-    , "}"
-    , "function $printValue(v) {"
-    , "  var out = [];"
-    , "  $pvWalk(out, v);"
-    , "  out.push(10);"
-    , "  process.stdout.write(Buffer.from(out));"
-    , "}"
     , ""
     ]
 
