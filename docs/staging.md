@@ -272,6 +272,68 @@ legitimate alias that still unifies).
 | `stagedtypedoracle` | `render (typed …)` == the raw text's body under the binder's lambda, byte for byte, for every program, in one native binary (`p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok`) |
 | `stagedtypedopen` | an open program with NO binder is refused at stage 1 (`open code cannot be rendered: bind x first`) — the licence is the binder, measured |
 
+## The Links boilerplate as staged text (I5)
+
+`examples/research/links-staging` generates trout's **Links record** — one field
+per route, each a function from that route's payload to its URL — from the
+reified route list, through the same `--stage` seam.  It is the smallest example
+of the seam used for a LIBRARY rather than a program, and it is where the
+two-layer emission rule is written down as a rule:
+
+- **names-as-text go through the RAW layer only.**  A field's name is
+  `labelName lbl` (stage-1 text), and so is the path text the desc walk
+  produces.  A computed string CANNOT enter a typed quote: a quote's text is its
+  SOURCE SLICE, so `.[ "/" ++ labelName lbl ].` puts the literal words
+  `labelName lbl` in the residual and stage 2 refuses it.  The generated name is
+  therefore not binder-licensed; its licence is the A7b label tie (generator and
+  consumer name the same `Label` term) PLUS the stage-2 re-check.
+- **identifiers-as-code go through the BINDER.**  A field's value is `render` of
+  a binder-closed typed quote, so the residual is lambda-shaped and every free
+  identifier in it is bound by a residual lambda the generator wrote:
+
+  ```elm
+  links = { user = ((\path -> (\n -> path ++ String.fromInt n))) "/user/", … }
+  ```
+
+  `path` is the route's path text, applied at construction (the raw layer is the
+  only place a computed string can live); `n` is the caller's payload, and both
+  are `ref`-licensed inside the quote.
+
+The walls the shape is built around, each a gate row:
+
+- **the field-name licence must be FAIL-ABLE.**  A generator emitting `userz`
+  where the consumer asks `Label "user"` stops the build at stage 2
+  (`err type error at 38:5: missing field user`) — `links_mismatch`.
+  **What it does NOT catch (measured, recorded rather than hidden):** a route
+  list with two same-labelled alternatives generates a record with a DUPLICATE
+  field and stage 2 accepts it (first field wins;
+  `tests/elm-fixtures/links_dup.elm` is the reproducer).  The re-check licenses
+  a wrong name, not a duplicate one.
+- **open code cannot be rendered** — a payload fragment with no binder is
+  refused by name (`open code cannot be rendered: bind n first`),
+  `links_openrender`.
+- **a generic walk cannot consume its payload** — `type a. Desc a -> a ->
+  String` is refused (`type variable a is rigid (from the signature) and cannot
+  be unified with String`), so the bodies are per-branch at CONCRETE indices and
+  the route list's `Alt` carries a concrete `Desc Int`/`Desc String`;
+  `links_rigid`.  The same wall is why the example's generic `link` takes its
+  payload already rendered.
+- **consumption is at LITERAL labels** — a generic `getField` with the Alt
+  pattern's existential label inside `apply` is refused
+  (`… cannot be unified with {l:Int -> String| a}`, the C3 wall), so the record
+  is read at `getField (Label "user") links 42` sites.
+
+| row | property |
+| --- | --- |
+| `links_main` | end to end through `--stage`: the generated record consumed at a literal label beside the rank-2 `apply` (`/user/42\|user=/user/42=>42;search=/search/q/cat=>cat;`) |
+| `links_emit_text` | the module the hook WROTE is byte-identical to `expected/links_emit.module.txt` |
+| `links_det` | two `--stage` runs write byte-identical generated text (a pure function of the route-list value) |
+| `links_oracle` | every generated field == the hand-written twin == the generic builder, exact String, in one native binary (`user=ok:search=ok:link=ok`) |
+| `links_mismatch` | a wrong field name FAILS THE BUILD at stage 2 (`missing field user`) |
+| `links_notlist` | a value that is not a route list never reaches the emit (`cannot unify number with`) |
+| `links_openrender` | a field body without its binder is refused (`open code cannot be rendered: bind n first`) |
+| `links_rigid` | the generic payload-consuming walk is refused (`type variable a is rigid …`) |
+
 ## Not in v1 (recorded, not built)
 
 - **The selfhost/native driver twin** (`NativeMain --stage`) — H4b.  v1 is the
