@@ -783,6 +783,40 @@ linkstab() {
   add_check linksstage "$1" main "$3" "$4" "" "$2" "" linkstab
 }
 
+# --- ROUTERGEN (examples/research/router-staging) ---
+#
+# THE ROUTE TABLE AS A VALUE, and the handlers' request records as the
+# CHECKER'S OWN REPORT (M2 U1).  `Routes.routes` is a `List Route` — a label,
+# its path segments (literals plus typed params) and a handler name — and
+# `App.elm`'s handlers write their request type as an annotation hole (`_`), so
+# M1's reporting channel (OSIER_TYPES_OUT=1) is the only producer of the record
+# the router will be generated against.  U2's generator reads that report; U1's
+# rows pin the two ends it depends on:
+#
+#   `router_app`   — the handlers and the route list compile and RUN with no
+#                    generated code at all, so a red here is a handler/DSL
+#                    defect and never the generator's.
+#   `router_types` — inv 1 of the two-invocation driver: one `--stage`
+#                    invocation with the flag ON writes `<out>.ssa.types.json`
+#                    AND `$OSIER_STAGE_DIR/M1Types.elm`, both pinned byte for
+#                    byte (the `stagetypes` double pin).  A silent `[]` report
+#                    (a refused group carries one) reds HERE rather than
+#                    mysteriously inside U2's generator.
+#
+# Like the links/staged rows these register NO compile group — the corpus
+# baseline pins the batch artifact set — so each row owns its invocation.
+RSA="$ROOT/examples/research/router-staging"
+RSA_APP="$RSA/Routes.elm $RSA/App.elm"
+
+# routerstab <name> <expected> <args>
+#
+# One row of the router family; $args selects the property (see the
+# `routerstage` dispatch): `app` = plain compile + qbe + cc + run (no compile
+# group, no staging), `types` = inv 1's two byte-pinned artifacts.
+routerstab() {
+  add_check routerstage "$1" main "$2" "$3" "" "$RSA/App.elm" "" routerstab
+}
+
 # expandrow <fixture-name>
 #
 # THE EXPANSION STEP'S ROWS (handoff expand): the Osier-only surface syntax
@@ -2286,6 +2320,22 @@ linkstab     links_dup      "$FIX/links_dup.elm"      "" 'refuse a record field 
 stagereject  links_openrender 'open code cannot be rendered: bind n first'
 stagereject  links_rigid      'type variable a is rigid (from the signature) and cannot be unified with String'
 
+# --- ROUTERGEN U1 (M2): the route list as a value, the handlers' holes as the
+# checker's report ---
+#
+# `router_app` is the POSITIVE baseline: `Routes.elm` + `App.elm` compile and
+# run with no generated code and no staging, so the handlers and the DSL are
+# proven good before any generator reads them (`user 42|index|2` — the handler
+# on a literal record, the static route's handler, and the route list's length).
+# `router_types` is inv 1 of the two-invocation driver U2 will run: with
+# OSIER_TYPES_OUT=1 the group's closed annotation holes are written BOTH as
+# `<out>.ssa.types.json` and as `$OSIER_STAGE_DIR/M1Types.elm`, and both are
+# pinned byte for byte — the report the generator will parse, with exactly one
+# producer (M1's `HoleReport`).  The pinned record is `{id:Int}`: the hole, not
+# the scheme, and only the fields the body demanded.
+routerstab router_app   "$(read_expected router_app)"   app
+routerstab router_types router_types                    types
+
 
 # --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
 #
@@ -3262,6 +3312,73 @@ dispatch() {
         echo "PASS $name (--stage $gen -> $qname) -> $got"; pass=$((pass+1))
       else
         echo "FAIL $name (--stage $gen -> $qname): exp[$exp] got[$got]"; fail=$((fail+1))
+      fi
+      ;;
+    routerstage)
+      # ROUTERGEN U1 (see the routerstab helper): `Routes.routes` is a value and
+      # the handlers' request records come from the checker's report.  $args:
+      #   app    plain compile of Routes.elm + App.elm, then qbe + cc + run —
+      #          NO `--stage`, NO compile group (the corpus set stays put).
+      #   types  inv 1 of the two-invocation driver: OSIER_TYPES_OUT=1 over the
+      #          same two sources writes `<out>.ssa.types.json` AND
+      #          `$OSIER_STAGE_DIR/M1Types.elm`; both pinned byte for byte, and
+      #          the stage-2 program is the trivial stagehook_gen's twin.
+      mode="${args%% *}"
+      if [ "$mode" = "app" ]; then
+        ( cd "$CDIR" && QBE_ENTRY=App.main \
+            timeout 300 node run.js $RSA_APP "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+          echo "FAIL $name: the plain compile exited $rc: $(tail -c 300 "$ROW/$name.log")"
+          fail=$((fail+1)); return
+        fi
+        case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+          "err "*) echo "FAIL $name: the compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
+        esac
+        if ! "$ROOT/vendor/qbe/qbe" "$ROW/$name.ssa" > "$ROW/$name.s" 2>"$ROW/$name.qbeerr"; then
+          echo "FAIL $name: qbe: $(head -c 200 "$ROW/$name.qbeerr")"; fail=$((fail+1)); return
+        fi
+        if ! cc "$ROW/$name.s" -o "$ROW/$name.bin" -lc 2>"$ROW/$name.ccerr"; then
+          echo "FAIL $name: cc: $(head -c 200 "$ROW/$name.ccerr")"; fail=$((fail+1)); return
+        fi
+        got="$(timeout 120 "$ROW/$name.bin" App.main 2>&1)"
+        if [ "$got" = "$exp" ]; then
+          echo "PASS $name (App.main) -> $got"; pass=$((pass+1))
+        else
+          echo "FAIL $name (App.main): exp[$exp] got[$got]"; fail=$((fail+1))
+        fi
+        return
+      fi
+      # `types`: ONE `--stage` invocation, flag ON, its own stage dir.  The
+      # stage-1 generator is the dummy `StageHookGen.emit` (it emits an unrelated
+      # module), so the only thing this invocation is FOR is the report the
+      # stage-2 group's holes close into.
+      ( cd "$CDIR" && OSIER_TYPES_OUT=1 QBE_ENTRY=App.main OSIER_STAGE_DIR="$ROW/$name.stage" \
+          timeout 300 node run.js --stage "$STAGE_GEN" "$CDIR/core-libs/Staging.elm" "$FIX/stagehook_gen.elm" \
+            -- $RSA_APP "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+      rc=$?
+      if [ "$rc" -ne 0 ]; then
+        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$ROW/$name.log")"
+        fail=$((fail+1)); return
+      fi
+      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
+      esac
+      if [ ! -f "$ROW/$name.ssa.types.json" ]; then
+        echo "FAIL $name: OSIER_TYPES_OUT=1 wrote no $name.ssa.types.json"; fail=$((fail+1)); return
+      fi
+      if [ ! -f "$ROW/$name.stage/M1Types.elm" ]; then
+        echo "FAIL $name: the hook wrote no M1Types.elm in the stage dir"; fail=$((fail+1)); return
+      fi
+      if ! cmp -s "$ROW/$name.ssa.types.json" "$FIX/expected/$exp.types.json"; then
+        diff -u "$FIX/expected/$exp.types.json" "$ROW/$name.ssa.types.json" >"$ROW/$name.types.diff" 2>&1 || true
+        echo "FAIL $name: the sidecar differs from expected/$exp.types.json (diff: $ROW/$name.types.diff)"; fail=$((fail+1)); return
+      fi
+      if cmp -s "$ROW/$name.stage/M1Types.elm" "$FIX/expected/$exp.M1Types.elm"; then
+        echo "PASS $name: the sidecar and the stage dir's M1Types.elm are byte-identical to expected/$exp.*"; pass=$((pass+1))
+      else
+        diff -u "$FIX/expected/$exp.M1Types.elm" "$ROW/$name.stage/M1Types.elm" >"$ROW/$name.m1types.diff" 2>&1 || true
+        echo "FAIL $name: M1Types.elm differs from expected/$exp.M1Types.elm (diff: $ROW/$name.m1types.diff)"; fail=$((fail+1))
       fi
       ;;
     expand)

@@ -1,0 +1,10 @@
+[
+  {
+    "name": "App.handleUser",
+    "range": [
+      42,
+      14
+    ],
+    "type": "{id:Int}"
+  }
+]
