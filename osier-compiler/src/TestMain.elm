@@ -14185,6 +14185,7 @@ checks rt rawMidText =
         )
     ]
         ++ typedLiftRows
+        ++ letgenRows
         ++ gapELowCensusRows rawMidText
         ++ binderKeyRows rawMidText
         ++ u3SpanRows
@@ -14384,6 +14385,48 @@ typedQuoteRows =
         (inferPasses miniSrc)
     , check "H2 `Code` SHADOWING (A7c's rule, reused): a module's own `type Code a` shadows the builtin arity-1 constructor, so `f : Code Int` there is the USER type and `f = C 1` checks"
         (inferPasses shadowSrc)
+    ]
+
+
+{-| F0 — LET-GENERALIZATION MUST NOT LAUNDER A BOUND VARIABLE (rank-2 U0).
+
+The avoid-set `generalizeLet` filters by was the enclosing scope's free
+variables, read from each in-scope scheme body UN-ZONKED and never consulting
+the unifier's rigid set. A lambda-bound parameter's scheme is
+`monoScheme (TVar v)` whose `v` the unifier has bound to the parameter's type,
+so the let body named `v`'s IMAGE and the image was quantified; a `type a.`
+variable — instantiated RIGID while its body is checked — was quantified too.
+Both shapes COMPILED on main and ran the ill-typed program natively (`"7|7"`,
+`[cons "7" . false]`).
+
+Each row is the builtin-only spelling of the shape the gate's `letgen_*`
+fixtures carry (`String.fromInt` is a core-libs name the standalone `inferSrc`
+environment does not hold; `++` and `==` are builtins), checked in-process: the
+rigid one refuses in the unifier's own rigid words, the unsignatured one in the
+plain `cannot unify` words (there is no rigid variable to name). BOTH are
+accepted on main, so each row reds without the fix.
+-}
+letgenRows : List String
+letgenRows =
+    let
+        rigidSrc =
+            "module T exposing (use)\n\n\nuse : type a. a -> String\nuse x =\n    let y = x in \"|\" ++ y\n"
+
+        aliasSrc =
+            "module T exposing (use)\n\n\nuse x =\n    let y = x in ( y + 0, y == \"s\" )\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<no error>"
+    in
+    [ check "F0 (rank-2 U0): a `type a.` RIGID variable is NOT quantified by a `let` alias — `let y = x in \"|\" ++ y` is refused `type variable a is rigid (from the signature) and cannot be unified with String` (a checker that generalizes the unifier's rigid set accepts it and the native binary prints the Int where the String pointer is expected)"
+        (String.contains "is rigid (from the signature) and cannot be unified with String" (summaryOf rigidSrc))
+    , check "F0 (rank-2 U0): the UNSIGNATURED twin — the lambda parameter's variable is reached through its ZONKED image, so `let y = x in ( y + 0, y == \"s\" )` is refused `cannot unify number with String` (an avoid-set reading the scheme body un-zonked quantifies the image and accepts)"
+        (String.contains "cannot unify number with String" (summaryOf aliasSrc))
     ]
 
 
