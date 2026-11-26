@@ -662,16 +662,23 @@ the script's output, or the node — none is recomputed here, and none is rounde
 | S11 | The interpreter machinery is **gone** from the staged artifact (it ran at compile time), and the .ssa delta is small and runtime-dominated — unrolling is *not* a code-size optimisation | SCRIPT `tools/osier-staged-interp.sh` §1–2 | `staged .ssa 1956816 bytes` / `twin .ssa 2051254 bytes` / `delta (staged-twin) -94438 bytes (-4.60%)` / `generated module 2466 bytes`; `staged : StagedDsl=0 StagedPrograms=0 StagedDsl.eval=0 functions=298` vs `twin : StagedDsl=74 StagedPrograms=35 StagedDsl.eval=15 functions=318` | w182's tree, re-measured at 6981004 by this unit; the pre-U3 reading was `1,953,734` / `2,044,872` / `−91,138` (−4.46%) / `298` vs `74/35/15, 317` (w122), and the de Bruijn version's census was `0` vs `98/35/16`, .ssa `2,159,669` vs `2,220,692` B, −2.75% (w79) |
 | S12 | Label variables and label terms are implemented and **sound by two independent reviews**: `Kind = KType \| KRow \| KLabel`, `Label = LLit \| LVar`, `Label : KLabel -> KType`, `Label "x"`'s index tied by construction (no solver), `labelName`/`getField` with no new runtime, and the monotone surface rule | GATE `labelget`/`labelname`/`rowgadt_fsm`/`rowgadt_lvar`/`labelrefuse`/`labeluser_type`/`labeluser_ctor`; reviews w94 (A7a) and w98 (A7b), both NO BLOCKER; ledger #318/#320/#343 | `PASS labelget (native LabelGet.main ) -> "7:hi"`; `PASS labelname (--stage LabelGen.emit -> LabelName.main) -> "x"`; `PASS rowgadt_fsm (native RowgadtFsm.main ) -> "open:42"`; `PASS rowgadt_lvar (native RowgadtLvar.main ) -> "(1 + x)"`; `PASS=289 FAIL=0`, corpus `BYTE-IDENTICAL (166 artifacts = 166 baseline entries)`, `All 1224 assertions passed` | w89/w93 (commits 0fc095a/9df04c2), w99+w109 (landed 16a41db) |
 | S13 | The self-host **fixed point** holds: the compiler built from its own emit re-emits it byte-for-byte | SCRIPT `tools/qbe-bootstrap.sh --verify` (a checkpoint instrument, ~58 min; reads no seed) | `emit: OK 63884936 B` / `abi: sane — marker bb739cd1…; the local seed marker agrees` / `fixpoint: EXACT 63884936 B — the compiler built from emit₁ re-emits emit₁ byte-for-byte`; timings emit₁ 207.4 s, qbe+cc 33.5 s (elmc 17,402,776 B), emit₂ 3,245.2 s at `QBE_HEAP_MB=32768` | w112, measured on main @ 816078f — **NOT re-run since A7c/L1b moved the selfhost sources** (§6) |
-| S14 | Non-regression: the pre-existing corpus compiles byte-identically at every step, and the gate count only grows | SCRIPT `tools/osier-corpus-ssa.sh`; GATE counts; `node test-run.js` | `corpus .ssa: BYTE-IDENTICAL (167 artifacts = 167 baseline entries)`; gate `PASS=346 FAIL=0`; `All 1331 assertions passed.` (the current tree, 6981004) | each unit's own session (the count chain: 229 → 241 → 244 → 248 → 289 → 302 → 310 → 318 → 333 → 346) |
+| S14 | Non-regression: the pre-existing corpus compiles byte-identically at every step, and the gate count only grows | SCRIPT `tools/osier-corpus-ssa.sh`; GATE counts; `node test-run.js` | `corpus .ssa: BYTE-IDENTICAL (167 artifacts = 167 baseline entries)`; gate `PASS=404 FAIL=0`; `All 1423 assertions passed.`; Lean 224 (the current tree, `c4ebac6`, re-measured by G10-s3) | each unit's own session (the count chain: 229 → 241 → 244 → 248 → 289 → 302 → 310 → 318 → 333 → 346 → 381 → 385 → 394 → 404) |
 | S15 | The calculus's **hygiene theorem** for the label binder: every hole of a well-typed code tree is the bound label at an instantiated declared type, OR licensed by the ambient Γ, OR a label bound in the tree itself — non-vacuous at all three disjuncts, honest under shadowing — and the §9.2 counterexample stays refused under a binder | LEAN `clam_hygienic` (CodeExpr.lean:637), `holes_clam` (:560), `clean_rejects_escape_through_a_binder` (Staging.lean:399), `emit_clam` (Emit.lean:396); the binder's typing: `CExpr.bind`/`SType.bind` (Staging.lean), `CodeExpr.CLam`/`THasCode.clam` (CodeExpr.lean), `Reifies.bind`/`ResidualT.bind`, `allTreeForms_census` = 5 (Emit.lean:147) | axiom lists (`lake env lean`, this unit's hash): `clam_hygienic` → `[propext, Quot.sound, Typing.Captures, Typing.Unifies]` (the permitted set); `emit_clam` → `[propext, Quot.sound]`; `holes_clam` → none; `clean_rejects_escape_through_a_binder` → `[propext, Quot.sound, Typing.Captures, Typing.Unifies]` — none grew | w175 (L1d U4), landed ece98f0; reviewed w177 (NO BLOCKER: 1 should-fix, the §9.8 regex label) |
 | S16 | The binder at the **surface**, and the result-site hole it exposed: a variable binder must name an in-scope label value, a context is closed only by a chain of binders, and the branch-result REBUILD test runs on the **frozen** equation body — so a context a reference established (`{ x : a \| β }`) cannot escape a branch | GATE `typedquote_binder_ok`/`typedquote_ref_merge`/`typedquote_binder_alias` (positives), `typedquote_binder_branch` (the blocker's shape, refused), `typedquote_openrender`/`typedquote_binder_open`/`typedquote_binder_dup`/`typedquote_binder_wronglabel`/`typedquote_binder_escape`/`typedquote_binder_badname` (refusals by name); CODE `rebuildMatches` (Type/Infer.elm:2399) testing the frozen body, `freezeBody` (:491), the use-site record discharge `dischargeRecord` (Type/Unify.elm:165) at `Type/Infer.elm:433` | `PASS typedquote_binder_ok (native …) -> "(\x -> x + 1)"`; `PASS typedquote_ref_merge (native …) -> "(\x -> (\y -> x + y))"`; `PASS typedquote_binder_alias (native …) -> "(\q -> q)"`; `PASS typedquote_binder_branch: err … escaping row equation` — and before the fix the same shape printed `"(\q -> x)"`, a free token from a type-checked program | w181 (the review: BLOCKER), w184 (the root fix, the freeze), landed 150ed58; the acceptance pin `typedquote_binder_alias` added in w193's reconcile |
+| S17 | **Rank-2 in argument position**: one polymorphic parameter used at several instantiations, checked (not inferred) at the skolemized binder, with the escape premise; the position rule refuses every non-domain position BY NAME and the alias route into a record field is closed by re-running the rule on the converted type; **no inference and no first-class polytype** (A2b parked: the two citations that move when it lands are `rank2_aliasfield` + the alias check at TestMain.elm:14461); the trout-shaped handler and the flagship's own `compile` at four uses over three instantiations run natively | GATE `rank2_id`/`rank2_spec`/`rank2_nested`/`rank2_alpha`/`rank2_handler`/`rank2_flagship`/`rank2_render_name` (accepts), `rank2_rigid_neg`/`rank2_branch_neg`/`rank2_escape_neg`/`rank2_posrefuse`/`rank2_aliasfield`/`rank2_shadow`/`rank2_openbinder_neg` (refusals — 14 `rank2_*` rows); LEAN `HasType.appPoly` + `lamR` with `rank2_positive` (Typing.lean:782), `appPoly_escape_forbids` (:804), `lam_identity_types` (:812), `substTyVar_poly_rebind` (:772); CODE `Env.polyPositionsOk` (:1432) + `firstBadPolyPosition`, `Infer.checkPolyArg`; DOC row-gadt-calculus.md §2.4 (R-APP-POLY + the fidelity note) | `PASS rank2_handler -> "/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"`; `PASS rank2_flagship -> "(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\x -> (x + 3))"`; `PASS rank2_id -> "1\|x"`; `rank2_posrefuse` err `a `type` binder is allowed only in a function's argument position`; probes (M, at `c4ebac6`): the rank-1 twin errs `cannot unify Int with String` at 5:36, the unsignatured shape errs `cannot unify number with String` at 3:14 | w212 (U2, 2943aaa) + w217 (the fix, 65c6086) + w221 (U3, bcd7ee1) + w226 (render-name, 92cc43b) + w220 (Lean, 29a76d2); landed 691b12c/2b1e5d5/71f2f36/365fe2e; U0 = w203 (f81e5f6, landed f8a9351) |
+| S18 | **A library as staged text**: the trout Links record is generated at stage 1 and re-typechecked at stage 2 — "the Links boilerplate is generated as text the compiler then typechecks", with BOTH qualifiers (field NAMES = label-index + a FAIL-ABLE stage-2 re-check; field VALUES = binder-closed typed quotes, `clam_hygienic` at the surface), the determinism corollary (text is a pure function of the route list; no name supply) and the C3 wall (consumption at literal labels); the duplicate-field gap (#550) is a NAMED LIMITATION, not a scoping sentence | GATE `links_main`/`links_det`/`links_emit_text`/`links_oracle` (accepts) + `links_mismatch`/`links_notlist`/`links_openrender`/`links_rigid` (8 `links_*` rows); the generated module pinned at `tests/elm-fixtures/expected/links_emit.module.txt` (674 B); DOC docs/staging.md §"The Links boilerplate as staged text (I5)"; LEDGER #550 | `PASS links_oracle -> "user=ok:search=ok:link=ok"`; `PASS links_main -> "/user/42\|user=/user/42=>42;search=/search/q/cat=>cat;"`; `links_mismatch` refuse `missing field user`; the reproducer `tests/elm-fixtures/links_dup.elm` (deliberately no green row) | w231 (c801186, landed 00e9563) + w234's reconcile c9527e5; review w235 NO BLOCKER, one pre-existing finding (#550/#547) |
+| S19 | **A hole is filled by search, committed, re-checked**: expression-position `_` fills by bounded type-directed search (depth 3; atom defaults 0/0.0/""/' '; ADT ctors pruned by the refutation rule in a rigid-aware sandbox; tuples/records/λ structural; in-scope values last), the synthesized term is RE-INFERRED (no new typing rule, Lean untouched), and failure is a NAMED error listing the candidates — never a bottom, never a loop (termination path-by-path over the depth bound); v1's four limits (PolyTarget defensive; let-generalized body → `undetermined`; branch-refined GADT index → rigid; no OSIER_SHOW_HOLES); the Djinn comparison (cited to its package page, the tool NOT run) | GATE `hole_synth_adt`/`hole_synth_record`/`hole_synth_fun`/`hole_synth_deep`/`hole_synth_value` (accepts) + `hole_unchecked`/`hole_undetermined`/`hole_rigid`/`hole_toodeep`/`hole_never`/`hole_quote` (11 `hole_*` rows); CODE `Type/Synthesize.elm` (the search); SURVEY the fourth adjacent line (Djinn + valid hole fits) | `PASS hole_synth_adt -> "red"`; `PASS hole_synth_deep -> "0\|0"`; `hole_toodeep` err `cannot synthesize a term of type HoleToodeep.L1 after depth 3 - candidates tried: MkL1/1`; `hole_never` err `… candidates tried: (none)` | w232 (U1, a57a61e) + w236 (U2, fd67a9d) + w240's reconcile 735c7a9, landed 743e703 / d02da7c; review w239 NO BLOCKER, 0 should-fix |
+
 
 **Session key**: w34/w35/w37/w38 = the four stacked Lean staging branches; w64 = H1a; w78 = H4;
 w79 = L1; w122 = L1b's worker (`cnc/wt/w122-l1b`, commit 821fb33); main@0b00f20 = L1b's landing pass;
 w89 = A7a, w93 = A7b, w99 + w109 = A7c and its reconciliation; w112 = the seed unit; w168 = Q1 (the
 record rule mechanized); w175 = L1d U4 (the binder); w181/w184 = the U2 review and its root fix;
 w182 = L1d U3 (the typed route); w193 = U3's reconcile; **w199 = G10-s2**, the unit that re-measured
-every number in this table at `6981004` and rewrote S4/S10/S10′/S11/S14 and added S15/S16.
+every number in this table at `6981004` and rewrote S4/S10/S10′/S11/S14 and added S15/S16;
+w203 = U0 (the F0 fix); w212/w217 = rank-2 U2 and its fix; w220 = U4 (Lean); w221 = U3 (the
+examples); w226 = the render-name fix; w231 = links-via-staging; w232/w236 = holesynth U1/U2;
+**w243 = G10-s3**, the unit that re-measured every number at `c4ebac6` and added S17/S18/S19.
 
 **How to read S8** (the honesty rule, expanded in the ADDENDUM's §A2): the three ratios are one
 property measured in three sessions on one host, and the paper prints all three — the spread is the
@@ -695,11 +702,31 @@ submission.
   arc: 90 theorems) but not the operational semantics and not a full typing soundness proof or the operational semantics. T1's new obligation
   reduces to T2's SELECT clause; T2's two row clauses are what H1 and the update theorem carry.
   *(paper-gap — the wording IS the fix; do not let a later draft upgrade "argued" to "proved")*
-- **Rank-2 / higher-rank types are absent** — no quantifier node inside `Type`, so the general
-  handler signature (a polymorphic continuation) cannot be stated; effect operations with
-  polymorphic argument types cannot be declared. Deliberate: orthogonal to the row×GADT claim,
-  and landing it would move the evidence baseline under the paper. *(future work;
-  annotation-directed checking, not inference)*
+- ~~Rank-2 / higher-rank types are absent~~ — **NOW LANDED IN ARGUMENT POSITION ONLY** (A2; landed
+  U2 `691b12c`, U4 `2b1e5d5`, U3 `71f2f36`). State exactly what is there: a nested `type` binder as
+  a function's argument domain, CHECKED at the skolem with an escape premise, per-use fres
+  instantiation, the unifier never decomposing a polytype; the general handler signature can now be
+  stated and both examples run natively. State exactly what is NOT: **no inference** (a rank-2 type
+  is never a definition's inferred type — the walls are §5.4's), **no first-class polymorphism** —
+  field, result and let-bound polytypes are refused BY NAME, parked as A2b (the two citations that
+  move when A2b lands: `rank2_aliasfield` + TestMain.elm:14461's alias check), and **no shadowing**
+  inside one annotation. Do not let "rank-2" become "higher-rank": there is no System F here.
+  *(the A2b parking is the future work; the refusals are sound and over-refusing)*
+- **The let-generalization hole was real, pre-existing, and is fixed** — a `let` alias generalized a
+  lambda-bound (even rigid) type variable, so an ill-typed program compiled and ran (the `(a -> a)`
+  variant increments a String pointer). Fixed as U0 before the rank-2 checker landed, red-first via
+  `letgen_rigid_launder`/`letgen_alias_launder`, at the cost of re-freezing 31 of 167 corpus
+  artifacts (14 census-comment-only, 17 mono-clones; no pinned value moved). State it as a
+  soundness finding the plan's own wall-measurement surfaced — never as a rank-2 consequence, and
+  never as "a bug introduced by this work".
+- **Hole synthesis is sound but not complete, and has no notion of intent** — the four v1 limits
+  (§6.9): PolyTarget refused defensively, a hole in a `let`-generalized body is `undetermined`, a
+  branch-refined GADT index refuses as rigid, `OSIER_SHOW_HOLES` unwired. A hole never leaves a
+  bottom, but it can leave `0` where a reader wanted another `0`.
+- **The Links licence is exactly the checker's licence, and the checker has a duplicate-field hole**
+  — #550: stage 2 licenses a wrong field NAME (fail-ably) but not a duplicate one, and plain source
+  accepts `{ user = 1, user = 2 }` with the first silently winning (`links_dup.elm`, no green row).
+  The C3 wall (consumption at literal labels) is the other stated boundary of that feature.
 - ~~No exhaustiveness or refutation checking~~ — **NOW IMPLEMENTED** (commit 36b93d0). A missing
   POSSIBLE arm is a COMPILE error; an IMPOSSIBLE arm is refuted under the branch equations. This
   **answers** the external thread's wall rather than missing it. Caveats to state: refutation fires
@@ -1068,6 +1095,29 @@ From the staging arc (G15; the reasons are in the ADDENDUM's §A3, the rows in �
 - "**The interpreter lane is faithful on the selfhost lane**" — it computes floats but cannot print
   them; stage-1 generators run on the node lane.
 
+From the rank-2 / links / holes arc (G10-s3; the rows are S17–S19, the paper's sections §5.4 and
+§6.8–6.9):
+
+- "**Rank-2 / higher-rank types are supported**" without the position and the direction — argument
+  position ONLY, CHECKED and never inferred, no first-class polymorphism (A2b parked), no shadowing
+  inside one annotation. Never "higher-rank": no System F, no impredicativity, and a flex variable
+  is never bound to a polytype.
+- "**The checker refuses <position> by name**" for the *unparenthesized* record-field spelling
+  `{ f : type a. a -> a }` — that one is a PARSE error (`expected `(``); the named refusal is
+  measured on the parenthesized spelling. Cite the spelling you measured.
+- "**Rank-2 fixed a soundness bug**" — the let-generalization hole (F0) was PRE-EXISTING, found
+  while measuring rank-2's walls, and fixed as its own unit (U0) BEFORE the checker landed.
+- "**A hole finds the term you meant**" — it finds *a* term; soundness is ordinary checking
+  soundness and intent is not modelled (the `0` where a reader wanted another `0`).
+- "**Djinn loops / returns bottoms**" — unmeasured here (the tool was not run). The claim is about
+  where the obligation stops: Djinn's co-domain is Haskell (no totality obligation in its own
+  description); Osier COMMITS the term and re-infers it, so a failure is a named refusal with the
+  candidates attached. Cite the package page, not a remembered paper: there is no peer-reviewed
+  Djinn paper to cite.
+- "**The Links field name is licensed by the binder**" — it is NOT: a computed name cannot enter a
+  typed quote at all. Its licence is the label tie + a FAIL-ABLE stage-2 re-check (`missing field
+  user`), and stage 2 does not refuse a duplicate field (#550, a named limitation).
+
 Also, from the memory chain (not in the doc lists but enforced): the duplicate-fewer false reject
 surfaces to the user as `CannotUnify: 'cannot unify a with {x:Int| a}'` — do not repeat the
 corrected-in-memory "infinite type via shared-tail side condition" parenthetical.
@@ -1081,7 +1131,8 @@ corrected-in-memory "infinite type via shared-tail side condition" parenthetical
 | §3 | row-gadt-calculus.md §2.4-2.7, §6, §7 | lean/Update.lean; SURVEY §2 (Rémy) |
 | §4 | lean/*.lean (theorem statements); row-gadt-calculus.md §4-§5 (status paragraphs REWRITTEN per §0); §4.1's record rule = row-gadt-calculus.md §2.4's "The Lean rule" (`HasType.appRecordDisch`, the SPLIT, the RESIDUE) | meta node B; handoff-q1-lean-result |
 | §5 | fixtures l3i/l3ii/l3iii/hget; row-gadt.md §5, §7.4 | meta node principality |
-| §6 | row-gadt.md §6; calculus §8; memory (hunt, domain fix); §6.7 = this plan's §5b (S1–S16), `docs/staging.md`, `examples/research/staged-interp/README.md` | gate + corpus scripts; `tools/osier-staged-interp.sh` |
+| §6 | row-gadt.md §6; calculus §8; memory (hunt, domain fix); §6.7 = this plan's §5b (S1–S16), `docs/staging.md`, `examples/research/staged-interp/README.md`; §6.8 = S17, `examples/research/rank2-handler/README.md`; §6.9 = S18/S19, `docs/staging.md` §Links, `examples/research/links-staging/README.md`, the survey's fourth adjacent line (§1/§2) | gate + corpus scripts; `tools/osier-staged-interp.sh` |
+| §5.4 | S17 + the assertion fixtures (the survey's rank-2 rows are NOT used here — no retrieved work measures a row×rank-2 cell) | `tools/osier-numbers.sh`'s gate count; the probes in S17's verbatim cell |
 | §7 | osier-related-work.md (whole) | quote bank URLs → bibliography |
 | §8 | this plan's §6 | calculus §8.4-8.7 |
 
@@ -1281,6 +1332,39 @@ ulimit -n 16384 && tests/elm-fixtures/run-elm-gate.sh    # ~7 min idle; --serial
 #                     labelrefuse labeluser_type labeluser_ctor
 #   the record rule : labelenvget labelenv_noeq labelenv_absorb labelenv_leak labelenv_wildcard
 #                     labelenv_twolabels labelenv_krow labelenv_quote d3row
+
+# ---- S17: rank-2 by hand — the trout-shaped handler and the flagship's own positive ----
+#   qbe-mk.sh is the gate's own pipeline (node run.js -> vendor/qbe/qbe -> cc) and prints the binary's
+#   path; the binary is run with the MODULE-QUALIFIED entry as its argument. Both lines below were run
+#   at c4ebac6 and answered the gate rows' lines verbatim.
+tools/qbe/qbe-mk.sh examples/research/rank2-handler/Handler.elm Handler.main /tmp/r2h \
+  && /tmp/r2h/Handler Handler.main
+#   -> "/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"          (gate row rank2_handler)
+#   the flagship's rank-2 positive, as the gate compiles it (one source GROUP, five files):
+tools/qbe/qbe-mk.sh osier-compiler/core-libs/Staging.elm \
+    examples/research/staged-interp/StagedDsl.elm examples/research/staged-interp/StagedPrograms.elm \
+    examples/research/staged-interp/StagedTypedGen.elm examples/research/staged-interp/StagedRank2.elm \
+    StagedRank2.main /tmp/r2f && /tmp/r2f/StagedRank2 StagedRank2.main
+#   -> "(1 + 2)|(if (1 < 2) then 10 else 20)|((1 + 2) < 4)|(\x -> (x + 3))"   (rank2_flagship)
+
+# ---- S18: the Links record as generated text (the `--stage` hook) ----
+( cd osier-compiler && QBE_ENTRY=LinksMain.main node run.js --stage LinksGen.emit \
+    core-libs/Staging.elm \
+    ../examples/research/links-staging/LinksDsl.elm \
+    ../examples/research/links-staging/LinksGen.elm \
+    -- ../examples/research/links-staging/LinksMain.elm /tmp/links.ssa )
+#   the staging dir now holds LinksEmit.elm; cmp it against
+#   tests/elm-fixtures/expected/links_emit.module.txt (674 B) — that is S18's pin (links_emit_text).
+
+# ---- S19: a hole, by hand (the search, then a failure) ----
+#   the positive, exactly as the gate builds it (run at c4ebac6; printed "red"):
+tools/qbe/qbe-mk.sh tests/elm-fixtures/hole_synth_adt.elm HoleSynthAdt.main /tmp/hole \
+  && /tmp/hole/hole_synth_adt HoleSynthAdt.main
+#   -> "red"                                                 (gate row hole_synth_adt)
+#   a FAILURE is visible without building: the checker writes its diagnostic INTO the .ssa argument,
+#   so head -c 200 the output file of a refused compile (measured shape, at 5:36 on a rank-1 probe):
+#   ( cd osier-compiler && QBE_ENTRY=X.main node run.js /tmp/x.elm /tmp/x.ssa ) ; head -c 200 /tmp/x.ssa
+#   -> err type error at L:C: cannot synthesize a term …    (hole_rigid/hole_undetermined/hole_toodeep)
 
 # ---- S14: the non-regression invariant ----
 tools/osier-corpus-ssa.sh          # "corpus .ssa: BYTE-IDENTICAL (167 artifacts = 167 baseline entries)"

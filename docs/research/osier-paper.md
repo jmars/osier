@@ -8,26 +8,36 @@ the reference implementation (`osier-compiler/src/Type/`), the fixture matrix
 which reprints every number this paper cites), and the survey
 (`docs/research/osier-related-work.md`, which is the bibliography's source).*
 
-**Number freeze (2026-11-26, the G10-s2 unit).** The paper-frozen hash is **`6981004`**. Every
-count this draft prints was re-measured on it by `tools/osier-numbers.sh`, in one run, and the
-verbatim output is on the project's `handoff-g10s2-result` record node — gate `PASS=346 FAIL=0`;
-corpus `BYTE-IDENTICAL (167 artifacts = 167 baseline entries)`; `TestMain`
-`All 1331 assertions passed.`; `lake build` exit 0 with zero output, **220** Lean theorems over
-**3** axiom parameters, zero `sorry`/`admit`; the runTask recount reproduced at 16 of 20. The
-theorem count is the chain's own (`rg -c '^\s*theorem\b'`, which also matches theorems declared
-inside `mutual` blocks and four doc-comment sentences that begin with the word); a column-0
-`^(theorem|lemma)` count answers **205**. Both numbers are printed here so that a referee's own
-count matches one of them, and the paper quotes 220 throughout — the chain's figure, so that the
-paper and the reproducibility script cannot drift. The staging half's economic figures were
-re-measured on the same hash by `tools/osier-staged-interp.sh` (§6.7). The counts the previous
-freeze printed (309 checks, 166 artifacts, 1268 assertions, 212 theorems) are superseded by this
-note; the 2026-11-25 correction's table is left standing as the record of what that unit measured.
-Two artifacts of the chain itself are recorded so its output is not misread: its hash line prints
-`osier-numbers @ no-git`, because a shell `git` is refused in this environment and the script
-cannot read `HEAD` (the hash above comes from the git tool), and its `lean axioms` step counts
-four *lines* because a doc-comment sentence at `TypingStore.lean:605` begins with the word — the
-axioms are three. Every `file:line` citation in the sections this unit touched was re-grepped at
-`6981004`; the stale ones elsewhere are listed on the same record node rather than fixed silently.
+**Number freeze (2026-11-26, the G10-s3 unit — the post-rank-2 / links / holes refresh).** The
+paper-frozen hash is **`c4ebac6`**. Every count this draft prints was re-measured on it by
+`tools/osier-numbers.sh`, in one run, and the verbatim output is on the project's
+`handoff-g10s3-result` record node — gate `PASS=404 FAIL=0`; corpus `BYTE-IDENTICAL (167 artifacts
+= 167 baseline entries)`; `TestMain` `All 1423 assertions passed.`; `lake build` exit 0 with zero
+output, **224** Lean theorems over **3** axiom parameters, zero `sorry`/`admit`; the runTask recount
+reproduced at 16 of 20. The theorem count is the chain's own (`rg -c '^\s*theorem\b'`, which also
+matches theorems declared inside `mutual` blocks and four doc-comment sentences that begin with the
+word); a column-0 `^(theorem|lemma)` count answers **208**. Both numbers are printed here so that a
+referee's own count matches one of them, and the paper quotes 224 throughout — the chain's figure,
+so that the paper and the reproducibility script cannot drift. Three artifacts of the chain itself
+are recorded so its output is not misread: its hash line prints `osier-numbers @ no-git`, because a
+shell `git` is refused in this environment and the script cannot read `HEAD` (the hash above comes
+from the git tool); its `lean axioms` step counts four *lines* because a doc-comment sentence at
+`TypingStore.lean:611` begins with the word — the axioms are three (`Unifies`, `Captures`,
+`unifies_field_projection`); and its `seed status` line reads `none`, which is correct for a fresh
+checkout since the seed became a release-time artifact.
+
+**What moved since the previous freeze, and what did not.** The counts are **unchanged** from the
+2026-11-26 post-holes freeze at `d02da7c` (404 · 167 · 1423 · 224): the four units that landed
+between them — rank-2's examples and the render-name fix, links-via-staging, hole-synthesis — are
+already *in* those figures, and the wasm unit after them (`c4ebac6`) added no fixture row. What this
+unit adds is not a number but the *content*: §2.4's R-APP-POLY and with it `∀ B. t` in Figure 2,
+§5.4's rank-2 boundary row, §6.3's let-generalization finding and fix, §6.8–6.9 (rank-2 at the
+surface; the two djinn-style features), the §8 rows A2b / holes / #550 / C3, and the Appendix A
+rows `rank2_*` (14), `links_*` (8) and `hole_*` (11). The counts the previous freeze printed are
+superseded by this note only where they appear as *claims about the tree*; its method statements
+(the theorem count's two figures, the axiom artifact, the no-git artifact) stand and are repeated
+here verbatim. Every `file:line` citation in the sections this unit touched was re-grepped at
+`c4ebac6`; the stale ones elsewhere are listed on the same record node rather than fixed silently.
 
 ---
 
@@ -58,7 +68,7 @@ generic twin — staged both as emitted text and through typed quotes — carrie
 interpreter's symbols in the emitted artifact, and the raw route runs ~40×
 faster (39.6×, 40.8×, 41.0× across three sessions on one host; the typed route's timing is
 unmeasured). An Elm-family checker
-implements it: the pre-existing corpus compiles byte-identically against a committed manifest, 346
+implements it: the pre-existing corpus compiles byte-identically against a committed manifest, 404
 regression checks pass, and an external state machine translated from an OCaml thread now has its
 impossible match arms refuted at compile time. An adversarial hunt across three passes found five
 unsound accepts — two in the first escape check, two in the shipping checks, one in the coercion
@@ -66,7 +76,7 @@ surface — all fixed and pinned by gate fixtures, the two escape-check accepts 
 mechanized as theorems, the last closed by a class-level repair of the equation lifecycle; and
 the compiler's own effect
 interpreter checks 16 of 20 branches honestly, the four holdouts named and decomposed by kind of
-lie. Two hundred and twenty Lean theorems (three explicit axioms) mechanize the row-rewrite
+lie. Two hundred and twenty-four Lean theorems (three explicit axioms) mechanize the row-rewrite
 commutation under
 duplicate labels — one of them corrects our own specification — the escape domain rule, the
 update theorem, and the typing judgment's row-specific obligations (the store discipline, the
@@ -336,8 +346,9 @@ outline:
    is the result: the encoding does not merely model rows, it **moves the boundary to the other
    side** of the native form (Section 5, the L3 measurement).
 4. **Mechanized metatheory for the row obligations, validated by an adversarial hunt.** Two
-   hundred and twenty machine-checked Lean theorems (three explicit axiom parameters; clean build,
-   zero `sorry`) — 94 for the row and typing arc, 126 for the staging arc of item 6 — cover the
+   hundred and twenty-four machine-checked Lean theorems (three explicit axiom parameters; clean
+   build, zero `sorry`) — 98 for the row and typing arc, 126 for the staging arc of item 6 — cover
+the
    row-rewrite commutation under duplicate labels — including the theorem that
    *corrected our own specification* (`h1_head_only_vs_full`: the "for every label" form holds
    only in the rigid-tail regime) — the escape rule as a *domain* rule (exact for fresh labels,
@@ -352,7 +363,7 @@ outline:
 5. **A working reference implementation, measured against itself and an external program.** The
    discipline runs inside an Elm-family checker: the pre-existing corpus compiles
    *byte-identically* after the change — 167 artifacts with zero moved — and the committed
-   sha256 manifest holds 167 entries; the gate passes 346/346, and the
+   sha256 manifest holds 167 entries; the gate passes 404/404, and the
    compiler's own effect interpreter checks 16 of its 20 branches
    honestly (reproducible bisection script; the four holdouts named, one of them deliberate) —
    *(Section 6)*. The external program — a state machine translated from an OCaml discussion
@@ -418,12 +429,15 @@ Section 2 presents λρG: syntax with explicit row kinds, the two unification mo
 set. Section 3 gives the two-tier result rule and the operation-level answer: which record
 operations survive an active refinement. Section 4 states the metatheory — mechanized, argued,
 and refuted — and the negative result that unrestricted global row refinement is unsound.
-Section 5 locates the principality boundary and its inversion. Section 6 reports the
+Section 5 locates the principality boundary and its inversion, and 5.4 adds a second boundary of
+the same shape (rank-2: checkable, never inferable). Section 6 reports the
 implementation, the measured correspondence, the adversarial hunt, and — in 6.7 — the staging
-half: the typed-quote discipline in the checker and the flagship. Section 7 organizes
+half: the typed-quote discipline in the checker and the flagship; 6.8 is the rank-2 surface and its
+two native examples, 6.9 the two djinn-style features (a library generated as text, holes filled by
+search), and 6.10 the provenance of the artifact. Section 7 organizes
 related work by the feature-pair map — the organization itself is a contribution, because it
 makes the empty cell visible — and closes with the multi-stage line (7.6), the adjacent axis
-staging belongs to. Section 8 states limitations; Section 9 concludes.
+staging belongs to, and the synthesis line (7.7). Section 8 states limitations; Section 9 concludes.
 
 ---
 
@@ -440,7 +454,7 @@ store discipline, and the rule inventory (Figures 2 and 3).
 k    ::=  Ty | Row                            kinds
 x̂    ::=  (id, k, φ)                          variables: id, kind, flex marker
 φ    ::=  none | number | comparable | appendable
-t    ::=  a  |  T t⃗  |  t → t  |  (t⃗)  |  { r }        types
+t    ::=  a  |  T t⃗  |  t → t  |  (t⃗)  |  { r }  |  ∀ B. t   types
 r    ::=  ε  |  ℓ : t | r  |  ρ                rows: fields in source order + tail
 s    ::=  ∀ B; x̂⃗. t                           schemes with a bound subset B
 ```
@@ -448,6 +462,13 @@ s    ::=  ∀ B; x̂⃗. t                           schemes with a bound subset
 **Figure 2.** Syntax and kinds — kinds, variables with flex markers, types and rows,
 and schemes with a bound subset. Source: `docs/research/row-gadt-calculus.md` §1.1–1.4
 (compressed).
+
+The last type former, `∀ B. t`, is the **rank-2 polytype** (§2.4's R-APP-POLY): `B` is a list of
+variables of *either* kind, **bound** in `t` — so `fv(∀ B. t) = fv(t) \ B`, and substitution is
+capture-avoiding under a binder that rebinds its target (in the mechanization the constructor is
+`Ty.poly`, because `forall` is a Lean keyword; the guard is `substTyVar_poly_rebind`, and with the
+naive arm the preservation theorem `substTyVar_fixes` is *unproved*, not merely inelegant). The
+implementation admits the form only where the rule can consume it — a function's argument position.
 
 Labels ℓ are surface strings (there are no type-level labels). Duplicate labels are legal and
 retained; the **first occurrence** of a label is the one selection, restriction, and update act
@@ -539,6 +560,18 @@ Figure 3:
   (`labelenv_noeq`, `labelenv_absorb`, `labelenv_leak`, `labelenv_wildcard`, `labelenv_twolabels`,
   `labelenv_krow`). Nothing is bound, and Δ is unchanged in the conclusion: the equation is read,
   never consumed.
+- **R-APP-POLY** is the rank-2 application — the argument **checked**, not inferred. A nested
+  `type` binder is admitted in a function's *argument* position only (§2.1's grammar:
+  `t ::= … | ∀ B. t`), and an application whose callee's domain is such a polytype **checks** its
+  argument at the skolemized binder: `B`'s variables become rigid for the argument, and the result
+  may not mention them (the *escape premise*). Nothing is inferred from the argument's shape and
+  nothing is bound, so Δ stays an index and the branch-local discipline is untouched. Its
+  implementation is `HasType.appPoly` and the checking mode at the application's argument seat;
+  the **fidelity note** is stated with the rule: the implementation is *stricter* than this
+  declarative form in two ways — it refuses every non-domain position of `∀ B. t` by name ("a
+  `type` binder is allowed only in a function's argument position"), and it offers **no
+  inference** at all: a rank-2 type is checkable where the signature puts it and is never the
+  inferred type of a definition (§5.4).
 - **R-SEL** selects: unify the record with `{ ℓ : a | β }`; on a rigid-tail failure explained by
   Δ (**R-SEL-DISCH**) — some equation on ρ zonks to a row whose *head* is ℓ — the selection is
   licensed and returns the equation's exposed type. **An equation whose head label differs from
@@ -603,6 +636,12 @@ a ≐ τ ∈ Δ,  a : Ty,  τ not a row,  a ∉ fv(τ)  (occurs-guard)
 a ≐ τ ∈ Δ,  a : Ty,  τ = { r }  (a RECORD, zonked once; the store's capture)
 ──────────────────────────────────── R-APP-RECORD-DISCH
 Γ ; Δ ; R ⊢ e₀ e₁ : θ'[a := τ](t)   (re-check under R ∪ fv(τ) — the FREEZE; no binding)
+
+Γ ; Δ ; R ⊢ e₀ : (∀ B. t₁) -> t₂        (§2.1's polytype; ARGUMENT position only)
+Γ ; Δ ; R ∪ rigidOfVars(B) ⊢ e₁ : t₁    (the argument is CHECKED at the skolemized binder)
+∀ v ∈ B, v ∉ fv(t₂)                     (THE ESCAPE PREMISE)
+────────────────────────────────────── R-APP-POLY
+Γ ; Δ ; R ⊢ e₀ e₁ : t₂
 
 Γ ; Δ ; R ⊢ e : t       fresh a : Ty, β : Row
 unify_global(t ≐ { ℓ : a | β }) ⊳ …
@@ -711,11 +750,11 @@ The full decision procedure at a branch result, in order (Figure 4):
 
 **Figure 4.** The branch-result decision procedure. Source:
 `docs/research/row-gadt-calculus.md` §2.7 and the code — `unifyResultM`
-(`osier-compiler/src/Type/Infer.elm:1969`): unify first (`:1980`), then on success the three gates
-`dropIntroduced` (`:1982`), `refinedTargetAliasedBy` (`:1986`), `pendingTypeOccurs` (`:1997`);
-on rigid failure `rebuildMatches` (`:2005`) and the Tier-T discharge (`:2013`). Helpers:
-`tailReachesHead` (`:2317`), `dropIntroduced` (`:2341`), `rebuildMatches` (`:2399`),
-`refinedTargetAliasedBy` (`:2208`), `pendingTypeOccurs` (`Type/Unify.elm:196`). The rebuild test of
+(`osier-compiler/src/Type/Infer.elm:2624`): unify first (`:2635`), then on success the three gates
+`dropIntroduced` (`:2637`), `refinedTargetAliasedBy` (`:2641`), `pendingTypeOccurs` (`:2652`);
+on rigid failure `rebuildMatches` (`:2660`) and the Tier-T discharge (`:2668`). Helpers:
+`tailReachesHead` (`:2986`), `dropIntroduced` (`:3010`), `rebuildMatches` (`:3068`),
+`refinedTargetAliasedBy` (`:2877`), `pendingTypeOccurs` (`Type/Unify.elm:198`). The rebuild test of
 step 3 is run against the equation's body **frozen** — the body's free variables marked rigid — so
 a re-check against a captured record body can bind only the body's own fresh variables
 (Section 6.7's record lesson; `typedquote_binder_branch` pins the refusal, `typedquote_binder_alias`
@@ -776,11 +815,11 @@ novelty is being domain-preserving, not being typable at all.
 
 ## 4 Metatheory: mechanized, argued, refuted
 
-This section separates what is *proved* (machine-checked in the Lean development: 220 theorems —
-94 for the row and typing arc this section is about, 126 for the staging arc of Section 6.7 —
-zero `sorry`, three explicit axiom parameters — `Unifies`/`Captures` at `Typing.lean:221,229`,
+This section separates what is *proved* (machine-checked in the Lean development: 224 theorems —
+98 for the row and typing arc this section is about, 126 for the staging arc of Section 6.7 —
+zero `sorry`, three explicit axiom parameters — `Unifies`/`Captures` at `Typing.lean:230,238`,
 the unifier abstracted as a parameter of the theory, and `unifies_field_projection` at
-`Preserve.lean:213`; `lake build` clean), what is *measured* (fixtures, re-run in the gate), and
+`Preserve.lean:214`; `lake build` clean), what is *measured* (fixtures, re-run in the gate), and
 what is *argued* (stated with its mechanism, not proved). The negative result is *stated, not
 proved*; it is the necessity direction, and its mechanism is measured.
 
@@ -807,22 +846,22 @@ conditional on the unifier being *sound* (it must not accept inconsistent constr
 the plain-selection case, on `unifies_field_projection` (the discharged-selection and update
 cases need no unifier axiom). The row-algebra theorems (H1, the domain rule, the update theorem,
 both counterexamples) never mention the axioms. The correspondence between the abstract relation
-and the implementation's unifier is *measured*, not proved: the gate's 346 checks, the
+and the implementation's unifier is *measured*, not proved: the gate's 404 checks, the
 approximation inventory of Section 6.5, and the three-way agreement of Section 4.7 stand on the
 same boundary. Mechanizing the concrete row unifier against these axioms is future work; it
 would discharge the assumption, not change any theorem's statement.
 
 **The record rule, and the split it forces.** One rule of the judgment was *implemented* before it
-was mechanized: the use-site **record** discharge (`appRecordDisch`, `Typing.lean:630`), the
+was mechanized: the use-site **record** discharge (`appRecordDisch`, `Typing.lean:671`), the
 record-bodied twin of `appDisch`, whose re-unification runs under `Rigid.union R (rigidOfFv τ)`
 rather than under bare `R`. The development pins it twice. `appRecordDisch_freeze_necessary`
-(`TypingStore.lean:714`) shows the freeze is *load-bearing*: without the union the conclusion
+(`TypingStore.lean:720`) shows the freeze is *load-bearing*: without the union the conclusion
 fails, and the falsifier is written down as a checked `example` — the implementation's own unifier
 refuses the bare `∀ Q` form at the rigid set that form would need, so no unit can ever discharge
-it. And the two readers partition the store exactly: `dischargeType` (`Type/Unify.elm:137`) returns
+it. And the two readers partition the store exactly: `dischargeType` (`Type/Unify.elm:139`) returns
 `Nothing` precisely when the first equation's zonked body is a record, which is `dischargeRecord`'s
-(`Type/Unify.elm:165`) case; the one matching site is the rule's only consumer
-(`Type/Infer.elm:433`). The **split** the paper must state here, once: the Lean rule is the
+(`Type/Unify.elm:167`) case; the one matching site is the rule's only consumer
+(`Type/Infer.elm:448`). The **split** the paper must state here, once: the Lean rule is the
 *constraint-level* fact, and the gate is the *run-time* fact — `labelenvget` compiles **and runs**
 to `52`, so the checker accepts the program and its emitted code reads the right field. Neither is
 a type-soundness theorem, because the development has no operational semantics; and what the
@@ -831,7 +870,7 @@ the gate's `labelenv_absorb`, the refusal that keeps the freeze honest. Two resi
 rather than papered over: the freeze's marks are **permanent** for the branch's remainder (a later
 binding of a frozen variable is refused, while the Lean conclusion leaves R unchanged — permissive,
 and deliberate), and `useDischarge`'s one-level recursion on a *different* rigid variable
-(`Type/Infer.elm:453`) has no Lean image in either `appDisch` or `appRecordDisch`, so a nested
+(`Type/Infer.elm:512`) has no Lean image in either `appDisch` or `appRecordDisch`, so a nested
 discharge has a derivation the calculus does not give it. Both divergences run in the permissive
 direction only.
 
@@ -965,7 +1004,7 @@ and would crash); and the five unsound accepts of Section 6.2 are the same class
 branch equation that should not survive its branch either escaping it or dying without its occurs
 check. So: the discipline
 is **necessary** (this theorem-shaped statement, with its mechanism measured) and **sufficient
-for every program in the corpus and the designed fixtures** (346 registered checks; of those, 42
+for every program in the corpus and the designed fixtures** (404 registered checks; of those, 42
 carry a staging name — `stage*` and `typedquote_*`: the raw hook, the typed quotes, the binder rows
 and both flagship routes — and the typing-surface rows are
 the fixtures Table 1 in Appendix A names; the three-pass hunt closed
@@ -1060,6 +1099,39 @@ whose result mentions it — and the narrow delta (bare `hget` checkable, rigidi
 rather than per-branch) is the *structural* value of the change: it closes the
 should-be-rigid-treated-as-solvable bug class at its root instead of per case.
 
+### 5.4 A second row of the same shape: rank-2 is checkable, never inferable
+
+The boundary above is about a *row*. The rank-2 surface added since the previous freeze puts a
+second row of the same shape beside it, and the paper states it as the same kind of result rather
+than as a feature note: **a polytype is checkable where a signature puts it and is never the
+inferred type of a definition.** The measurement is four probes, and three of them are walls:
+
+| shape | outcome | measured |
+|---|---|---|
+| one parameter used at two instantiations, the binder supplied by the callee's signature (`use : (type a. a -> a) -> String`, `main = use (\x -> x)`) | **accepted, and it runs** — `g 1` and `g "x"` both type, because each use site instantiates the binder freshly | gate row `rank2_id` → `"1\|x"` |
+| the same two uses at rank 1 — `use : (a -> a) -> String`, body `String.fromInt (g 1) ++ "\|" ++ g "x"` | rejected: one monomorphic parameter cannot be both | `err type error at 5:36: cannot unify Int with String` **[M, probe at this draft's hash]** |
+| the same, with **no** signature — `f g = ( g 1, g "x" )` | rejected, and by *inference's* own words, not by a rigid guard | `err type error at 3:14: cannot unify number with String` **[M, probe]** |
+| a rank-2 argument that selects a record field, at a call made **inside** a GADT branch | refused by the row unifier: the skolem has no equation, and accepting it would let the callee read a field that need not exist | gate row `rank2_branch_neg` → `is rigid (from the signature) and cannot be unified with {x:a\| b}` |
+
+The second and third rows are the honest control: without them, "one parameter at two
+instantiations" could be a claim about a program that never *needs* two. The pre-A2 tree could not
+even spell the accepted row's signature — `(type a. a -> a) -> String` was `err parse error …
+expected '('` (the implementation note's wall P8, measured before the A2 units landed) — and what
+survives is the *inference* wall, which is exactly the shape of Section 5's result: a
+type-directed rigidity is what makes a program checkable under conflicting demands, and no amount
+of inference recovers it. What rank-2 does **not** move is the P/Q line itself: `rowgadt_l3ii` is
+still rejected, because a position rule on arrows cannot reach an *unsignatured* definition whose
+two sibling branches refine a row. The two boundaries are independent, and both are located.
+
+Position, stated once here because §8 refers to it: the binder is admitted **only** as a
+function's argument domain. A result-position polytype (`Int -> (type a. a -> a)`), a record field
+(`{ g : (type a. a -> a) -> Int }`) and a tuple element (`( (type a. a -> a), Int )`) are each
+refused **by name** — "a `type` binder is allowed only in a function's argument position" —
+measured at 3:12, 3:5 and 3:7 respectively at this hash, and pinned as gate rows by
+`rank2_posrefuse` and `rank2_aliasfield`. Those are the parked A2b positions (§8), not oversights:
+a first-class polytype is a different feature, and the checker says so rather than silently
+dropping the binder to a monotype.
+
 ---
 
 ## 6 Implementation and measured correspondence
@@ -1103,9 +1175,9 @@ This invariant is what makes the discipline's addition safe to *adopt*, and the 
 it deliberately: the historical inference path remains primary; the new machinery (branch-local
 capture, discharge, the declaration-directed retry) engages only where the historical path fails
 — so every pre-existing diagnostic is unchanged by construction. The regression gate passes
-346/346 (the designed-fixture matrix with expected outcomes is Table 1 in
+404/404 (the designed-fixture matrix with expected outcomes is Table 1 in
 Appendix A, the complete generated registry is `tests/elm-fixtures/MATRIX.md`, and the gate
-is `tests/elm-fixtures/run-elm-gate.sh`), and the unit suite passes 1331 assertions.
+is `tests/elm-fixtures/run-elm-gate.sh`), and the unit suite passes 1423 assertions.
 
 ### 6.1 What the build surfaced: kinds
 
@@ -1281,6 +1353,39 @@ move (`rowgadt_l3ii` is an *unsignatured* definition, which a signature-directed
 reach). The value of the change is structural — it closes the recurring "should-be-rigid variable
 treated as solvable" bug class at its root, and it is what makes the refutation guard of
 Section 1.4 sound at a *bare* index (`refutbare`).
+
+**The let-generalization hole, found by a probe and fixed before the feature landed.** R-LET as
+this paper states it (§2.4) generalizes "the free variables of the bound type not free in the
+environment". The checker did not do that, and the gap was *unsound*, not merely imprecise: a
+`let` alias laundered a lambda-bound parameter's type variable — **including a rigid
+`type a.`-bound one** — out of the environment's free-variable set, so this compiled:
+
+```
+use : type a. a -> String
+use x = let y = x in String.fromInt (y + 0) ++ "|" ++ y
+main = use 7        -- printed "7|7": one rigid `a`, used as a number AND a String
+```
+
+and the `(a -> a)` variant printed `"2|94909591433569"` — the `+ 1` applied to a String pointer,
+an ill-typed program accepted at native speed. The mechanism was two lines: the let's avoid-set
+(`scopeFreeVars`) read each in-scope scheme body **un-zonked**, and a lambda parameter's scheme is
+`monoScheme (TVar v)`, whose substitution image hides the signature's variable; and
+`generalizeLet` filtered by that list alone, never consulting the unifier's rigid set. The
+controls are what made it a finding rather than a guess: the *same* body without the `let` refused
+with `cannot unify Int with String`.
+
+The fix was its own unit (U0), landed before the rank-2 checker for a reason the paper can state:
+rank-2's skolem-escape argument rests on that same path. Two lines of defence went in — the rigid
+set joins the avoid-set, and the avoid-set becomes alias-aware (one zonk level) — with two
+red-first negatives (`letgen_rigid_launder` → `cannot unify number with a`;
+`letgen_alias_launder` → `cannot unify Int with String`). The honest cost, measured: the
+corpus baseline was re-frozen because the fix's own restriction changed **31 of 167** artifacts —
+14 census-comment-only (equal body hashes) and 17 *mono-clones* (a formerly over-generalized
+`let` is now monomorphic, so the specialiser clones an instruction-identical body under a new
+symbol name) — with every one of those 31 rows green and no pinned value moved. This is the one
+place in the paper where a *soundness* bug was found in the corpus's own compiler rather than in
+a designed fixture, and the discipline that surfaced it was the rank-2 planner's re-measurement of
+its own walls.
 
 ### 6.4 The compiler's own effect interpreter
 
@@ -1492,7 +1597,168 @@ environment too — `labelenvget` → `52`), while the twin's environment is a l
 bindings read by the label's own name: the environment's *typing* is row-indexed, its *runtime*
 form is name-keyed, and we say which is which.
 
-### 6.8 Provenance: AI assistance in building this artifact
+### 6.8 Rank-2 at the surface: the checker, the two examples, and a name-based door
+
+Section 5.4 states the boundary; this subsection is where it is *built*. The surface reuses `type`:
+`(type a. a -> a) -> String` is a nested `type` binder inside a parenthesized **argument** type —
+not `forall`, because `forall` is already a keyword of the compiler's other front end (the Mid
+runtime language's `otype` grammar) and would suggest an impredicativity the checker does not offer.
+The representation gains one type former (`∀ B. t`, Figure 2), the parser admits the spelling
+anywhere a parenthesized type is allowed, and **the checker owns the positions**: a
+`type`-binder is admitted only on a function's arrow spine, every other position refused by name
+(§5.4 measured three: result, record field, tuple element), and a nested binder may not reuse a name
+from the same annotation (no shadowing; `rank2_shadow`).
+
+The checking discipline is four rules, each with its seat: (i) a **use site** of a polytyped
+callee instantiates the binder with fresh flexible variables — that is what makes `g 1` and
+`g "x"` legal in one body, and sharing one instantiation instead is exactly the rank-1 wall, so
+the accept is the *proof* of per-use freshening; (ii) an **argument position** checks, rather than
+infers, its argument at the skolemized binder — a lambda's parameter meets a rigid variable, never
+a fresh flex one, so `use (\x -> x + 1)` is refused (`rank2_rigid_neg`: `cannot unify number with
+a`) while `use (\x -> x)` checks; (iii) the **escape check** refuses a result or a substitution
+entry that mentions the argument's binder (`the polymorphic argument's type variable escapes its
+argument`, `rank2_escape_neg`); (iv) the **unifier never decomposes a polytype** — a flex variable
+is never bound to one, so there is no impredicativity and no silent monotype.
+
+**The two examples are the feature's evidence, and both are gate rows.** The trout-shaped handler
+(`examples/research/rank2-handler/Handler.elm`) takes a `type a. Desc a -> String` argument and
+uses it at `Desc Int` in one alternative and `Desc String` in another, passing it along on the
+recursion; the native binary prints `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` (`rank2_handler`)
+— the two halves are the two differently-typed payloads, `3` an Int sum and `hi!` a String
+concatenation, so a checker that picked one instantiation could not produce both. The flagship's own
+rank-2 positive (`examples/research/staged-interp/StagedRank2.elm`) calls
+`apply : (type env a. Expr env a -> Code env a) -> String` with `StagedTypedGen.compile` at four
+uses over three instantiations — `{} Int` twice, `{} Bool`, and the **open** `{ x : Int } Int` row
+through its quote binder — and prints `"(1 + 2)|(if (1 < 2) then 10 else 20)|((1 + 2) < 4)|(\x -> (x + 3))"`
+(`rank2_flagship`). The last of those four is the important one for this paper: rank-2 did **not**
+weaken the staging discipline, so open code is still refused unless a binder closes it
+(`rank2_openbinder_neg`: `open code cannot render: bind x first`) — the L1c door is unchanged, and
+the row that pins it is a neighbour of the row that celebrates the new type.
+
+| row | property (measured text) |
+|---|---|
+| `rank2_id` | one parameter at two instantiations: `"1\|x"` |
+| `rank2_spec` | the SPEC shape — a value with its own `type a.` signature passed as the argument: `"1\|x"` |
+| `rank2_nested` | a domain that *contains* a polytype (`((type a. a -> a) -> Int)`), so the argument must be checked against it rather than inferred: `2` |
+| `rank2_alpha` | two **independent** annotations may use the same binder name (α-equivalence; the no-shadowing rule's false-positive guard): `1` |
+| `rank2_rigid_neg` | the argument is checked, not inferred: `cannot unify number with a` |
+| `rank2_branch_neg` | a field-select on the skolem inside a GADT branch stays red: `is rigid (from the signature) and cannot be unified with {x:a\| b}` |
+| `rank2_escape_neg` | the escape premise: `the polymorphic argument's type variable escapes its argument` |
+| `rank2_posrefuse` | a result-position polytype, refused by name |
+| `rank2_aliasfield` | the same, composed **through an alias** into a record field, refused by name |
+| `rank2_shadow` | no shadowing inside one annotation: "a nested `type` binder may not reuse a name …" |
+| `rank2_handler` | the trout-shaped handler, native: `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` |
+| `rank2_flagship` | the flagship's `compile` at four instantiations, native: `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\x -> (x + 3))"` |
+| `rank2_openbinder_neg` | open code still needs its binder: `open code cannot be rendered: bind x first` |
+| `rank2_render_name` | a rank-2 parameter *named* `render` compiles: `"2;1;0\|<hi>"` (see below) |
+
+**What is parked, and what moves when it lands (A2b).** A first-class polytype is not this feature:
+field, result and let-bound polytypes are refused *by name* today, which is sound and
+over-refusing. Two rows move when A2b lands, and nothing else: `rank2_aliasfield` (the alias route
+into a record field) and the alias check in the unit suite (`TestMain.elm:14461`, which asserts the
+alias-composed field is refused). The ledger's parked-feature row names both, so a later unit
+cannot land A2b and leave the paper claiming a refusal that no longer fires.
+
+**A name-based door, found by an example and fixed.** The flagship's handler initially named its
+rank-2 parameter `render` — and was refused. The cause was not rank-2: the checker's "`render` of
+open code" door was keyed on the **surface name** (`isRenderRef`), so any local binding called
+`render` inherited the builtin's refusal and reached a code path with no polytype arm. The fix
+answers by *resolution* — a bare `render` is the builtin only when nothing shadows it and the
+alias row names the builtin — and the row `rank2_render_name` pins the accepted program. It is
+recorded here because it is a class of defect the paper's own methodology keeps producing: a door
+identified by a name instead of a binding is measured wrong by exactly the program that renames it,
+and an example, not a fixture, is what surfaced this one.
+
+### 6.9 Two djinn-style features: a library as staged text, and holes filled by search
+
+Both features below were built for the same practical question — *how much boilerplate can the
+checker licence rather than the programmer spell?* — and both are measured the same way: an oracle
+against a hand-written twin, a determinism pin, and a named failure. Neither adds a typing rule; the
+Lean development is untouched by either.
+
+**A library's boilerplate, generated as text the compiler then typechecks.** The trout route
+library's Links record — one field per route, each a function from that route's payload to its URL —
+is produced at stage 1 from the reified route list and spliced as a module by the `--stage` hook
+(`examples/research/links-staging/`). The sentence the paper claims is exactly this: *the Links
+boilerplate is generated as text the compiler then typechecks* — and it carries **two qualifiers**,
+because the two layers are licensed differently:
+
+- **Field NAMES are computed text, and their licence is not a binder.** A field's name is
+  `labelName lbl`, a stage-1 string; a computed string cannot enter a typed quote at all (a quote's
+  text is its source slice, so splicing `labelName lbl` would put the literal words in the
+  residual). The name's licence is therefore the label tie (generator and consumer name the same
+  `Label` term) **plus a re-check that fails**: a generator emitting `userz` where the consumer
+  asks `Label "user"` stops the build at stage 2 with `missing field user` (`links_mismatch`).
+- **Field VALUES are binder-closed typed quotes.** Every identifier in a generated value is bound by
+  a residual lambda the generator wrote (`links = { user = ((\path -> (\n -> path ++
+  String.fromInt n))) "/user/", … }`), which is the `clam_hygienic` discipline read at the surface:
+  the licence is the binder, not the name.
+
+Three properties are pinned rather than asserted: the generated module is byte-identical to a
+committed 674 B expected file (`links_emit_text`); two runs write byte-identical text
+(`links_det`), which is the determinism corollary — the text is a pure function of the route list,
+so there is no name supply and no freshener; and an **oracle** compares every generated field with
+the hand-written twin *and* a generic builder in one native binary (`links_oracle` →
+`user=ok:search=ok:link=ok`), so "the same" is measured per field, not sampled.
+
+Two walls shape the example, and both are gate rows. **C3** — a generic `getField` cannot be handed
+the `Alt` pattern's existential label: inside `apply` the label is rigid and `getField` must commit
+it, refused (`… cannot be unified with {l:Int -> String| a}`), so consumption happens at **literal**
+labels (`getField (Label "user") links 42`). And **the duplicate-field gap (#550)**, recorded
+rather than hidden: a route list with two same-labelled alternatives generates a record with a
+duplicate field and **stage 2 accepts it** — the re-check licenses a wrong field *name*, not a
+duplicate one, and plain source has the same gap (`{ user = 1, user = 2 }` compiles and the first
+field silently wins; `tests/elm-fixtures/links_dup.elm` is the reproducer, deliberately with no
+green row). That is a **named limitation** of this half, not a scoping sentence: the feature is
+exactly as sound as the checker it leans on, and the checker's duplicate-field hole is a checker
+unit's work.
+
+| row | property (measured text) |
+|---|---|
+| `links_main` | end to end through `--stage`, consumed at a literal label beside the rank-2 `apply`: `"/user/42\|user=/user/42=>42;search=/search/q/cat=>cat;"` |
+| `links_emit_text` | the module the hook WROTE is byte-identical to the 674 B pin |
+| `links_det` | two runs write byte-identical generated text |
+| `links_oracle` | every generated field == the hand-written twin: `user=ok:search=ok:link=ok` |
+| `links_mismatch` | a wrong field name fails the build at stage 2: `missing field user` |
+| `links_notlist` | a non-route-list never reaches the emit: `cannot unify number with` |
+| `links_openrender` | a field body without its binder: `open code cannot be rendered: bind n first` |
+| `links_rigid` | the generic payload-consuming walk: `type variable a is rigid (from the signature) and cannot be unified with String` |
+
+**A hole is filled by search, committed, and re-checked.** An expression-position `_` is filled by a
+bounded type-directed search in the checker: depth 3; atoms are the default literals `0`/`0.0`/`""`/
+`' '` (the owner's scoping decision: a hole yields a *spellable* term, not a proof term); algebraic
+constructors are enumerated from the same table the refutation rule uses and pruned by unifying them
+on a copy of the live state — so the branch-local rigid set is in force and a skolem is never
+satisfied by a constructor it cannot have; tuples, records and lambdas are structural; and in-scope
+values are the last resort. The synthesized term is then **re-inferred and unified** like any other
+expression: no new typing rule, and the Lean development says nothing about it because it says
+nothing new. Failure is a **named** error that lists what was tried — `cannot synthesize a term of
+type HoleToodeep.L1 after depth 3 - candidates tried: MkL1/1` — never a bottom and never a loop; the
+termination argument is path-by-path over the depth bound, checked by the unit's review rather than
+proved.
+
+Measured end to end, natively: `main : Color; main = _` prints `"red"`; a record hole fills to
+`{ name = "", age = 0 }`; a two-level one to `Wrap (Pair 0 0)`; and the negatives refuse by name —
+an undetermined hole (`hole_undetermined`), a hole at a rigid variable (`hole_rigid`), a hole whose
+only term is deeper than the bound (`hole_toodeep`, with candidates), a type with no constructors
+(`hole_never`: `candidates tried: (none)`), and a hole inside a typed quote (`hole_quote`). The
+documented v1 limits are four, and they are limits rather than defects: a polytype target is refused
+defensively (`PolyTarget`); a hole in a `let`-generalized body is honestly `undetermined`; a
+branch-refined GADT index refuses as rigid (the same discipline as `rank2_branch_neg`); and
+`OSIER_SHOW_HOLES` is not wired, so the candidate list is a diagnostic string only.
+
+**The Djinn comparison, and what it is worth.** Djinn (Augustsson's tool; the citable source is its
+package page, https://hackage.haskell.org/package/djinn — the synopsis: "Djinn uses an theorem
+prover for intuitionistic propositional logic to generate a Haskell expression when given a type")
+is the ancestor of this half, and the difference is one step of obligation: Djinn's contract ends
+when a proof of the type exists, so a term of the right type may still diverge (the co-domain is
+Haskell) and the *programmer* decides whether to keep it. Osier's `_` **commits** the term and
+re-infers it in the live constraint state, which is why its failure mode has to be a named refusal
+with the candidates attached rather than a ranked suggestion. We did not run Djinn, and the paper
+does not claim it loops on these inputs; the comparison is about where each system's obligation
+stops, which is a difference in the rules, not in a measurement.
+
+### 6.10 Provenance: AI assistance in building this artifact
 
 The ACM Policy on Authorship requires AI use that *conducts the research* — designing the
 methodology, implementing, testing, validating, and archiving the artifacts the conclusions
@@ -1735,6 +2001,23 @@ also states the limit we respect: its correctness equations "state nothing about
 the target program". That is why the timing and the symbol census are reported as measurements of
 this artifact, not as a claim about specialization in general.
 
+### 7.7 The synthesis line: Djinn, and where its obligation ends
+
+Two features of Section 6.9 are *type-directed synthesis*, and the prior work there is a single
+tool: **Djinn** [Augustsson; package page, M], the ancestor of "generate a program from its type"
+in the Haskell world. Its contract is stated in its own synopsis — intuitionistic propositional
+logic, a proof, therefore an expression — and that contract ends where the proof does: the co-domain
+is Haskell, so nothing in the tool's description obliges the emitted term to terminate. The line
+continues in GHC's **valid hole fits** [Gissurarson 2018, SECOND-HAND], where a hole is a
+*diagnostic*: candidates are drawn from the environment and ranked, and the programmer decides. Our
+two features sit past both ends of that line: the generated Links record is not suggested but
+*compiled*, so stage 2 either typechecks it or fails the build; and a hole `_` is not ranked but
+*committed* — one synthesized term, re-inferred in the live constraint state, with a named refusal
+listing the candidates when no term exists. What this costs us, and what it does not buy: no
+metatheory about synthesis (there is nothing new to prove — the term is checked by the ordinary
+rules), no claim about intent (Section 8), and no claim about Djinn's behaviour on our inputs,
+which we did not run.
+
 ---
 
 ## 8 Limitations
@@ -1743,8 +2026,8 @@ We state the limitations as first-class results, not as apology: several of them
 or fixture-backed boundaries (marked), and none is silently hedged.
 
 - **No general soundness theorem** *(paper-gap: the wording is the fix)*. Progress and
-  preservation are argued, not proved. The mechanization's 94 row-and-typing theorems — over 3
-  axiom parameters, in a development of 220 with the staging arc's 126 (Section 6.7) — are
+  preservation are argued, not proved. The mechanization's 98 row-and-typing theorems — over 3
+  axiom parameters, in a development of 224 with the staging arc's 126 (Section 6.7) — are
   typing-judgment theorems: the row algebra, the store discipline, the escape
   rule, the update theorem, and record-operation preservation, conditional on the unifier
   abstracted as a parameter. What they carry are exactly the two row-specific obligations the
@@ -1771,10 +2054,34 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   so a cross-file bare row parameter could kind as a type variable — a soundness-relevant
   approximation, unexercised by the corpus and fixtures. The declarative spec states kinds;
   the elaboration is a front-end concern.
-- **Rank-2 / higher-rank types are absent** — the type representation has no quantifier node,
-  so the general handler signature (a polymorphic continuation) cannot be stated. Deliberate:
-  orthogonal to the row×GADT claim, and landing it would move the evidence baseline under the
-  paper.
+- **Rank-2 types are checkable in argument position only, and never inferable** *(the parked
+  positions are A2b)*. A nested `type` binder is admitted as a function's argument domain and
+  refused **by name** everywhere else — result position, record field, tuple element, and a
+  let-bound polytype (§5.4's three measured refusals; `rank2_posrefuse`, `rank2_aliasfield`). The
+  refusal is sound and over-refusing, and it is stated as the feature's boundary rather than as a
+  defect: first-class polymorphism is a different feature, and the checker says so instead of
+  silently dropping the binder to a monotype. **When A2b lands, exactly two citations move** —
+  `rank2_aliasfield` and the alias check in the unit suite (`TestMain.elm:14461`) — and the ledger's
+  parked-feature row names both so the claim cannot outlive the refusal.
+- **A hole may be filled by a term that is sound but not the one you meant** *(holesynth v1's four
+  limits)*. Synthesis is a *search* whose result is re-inferred, so soundness is the ordinary
+  checking soundness; what it does not offer is completeness or taste: a polytype target is refused
+  defensively, a hole under a `let`-generalized body is honestly `undetermined`, a branch-refined
+  GADT index refuses as rigid, and the candidate list is a diagnostic (no `OSIER_SHOW_HOLES`). A
+  hole therefore never leaves a bottom in a program, but it can leave `0` where a reader wanted a
+  different `0`.
+- **The Links licence is the checker's licence, and the checker has a hole** *(#550: duplicate
+  record fields are accepted and the first silently wins)*. Stage 2 licenses a wrong field **name**
+  (`missing field user`) but not a duplicate one, so a route list with two same-labelled alternatives
+  generates a record whose second field never wins (`links_dup.elm` is the reproducer, deliberately
+  without a green gate row). Plain source has the same gap — `{ user = 1, user = 2 }` compiles — which is why this is
+  recorded as a limitation of the feature and a defect of the checker, not smoothed into a scoping
+  sentence. The feature's soundness is exactly the checker's.
+- **The label is consumed at literal labels, not through the route pattern** *(C3)*. Inside the
+  Links example's `apply`, a generic `getField` cannot be handed the `Alt` pattern's existential
+  label — the label is rigid and `getField` must commit it (`… cannot be unified with {l:Int ->
+  String| a}`), so the record is read at `getField (Label "user") links 42` sites. That is the same
+  one-field discipline the label arc states elsewhere, measured again where a *library* uses it.
 - **Surface gaps** *(all completeness, not soundness)*: no type-level strings (labels are
   surface strings; `Has "x" t ρ` is inexpressible, so the example fixes `l` by the record's
   signature instead); record literals are closed (an open row can only be *named*, never
@@ -1906,14 +2213,14 @@ stated, not hidden.
 ## Appendix A: the fixture matrix (the evidence spine)
 
 Every designed program this paper cites, gate-registered and re-measured on the current tree
-(`tests/elm-fixtures/run-elm-gate.sh`, PASS=346 FAIL=0; the gate also holds the pre-existing
+(`tests/elm-fixtures/run-elm-gate.sh`, PASS=404 FAIL=0; the gate also holds the pre-existing
 corpus fixtures). The oracle is the compiler's output artifact, never the process exit code; the
 `run` rows execute the fixture natively and diff its printed value against the same pinned
 expected output (Section 6.6), while `clean`/`err` rows assert the compile outcome only.
 
 **Table 1.** The fixture matrix (the evidence spine). Source: the gate
 `tests/elm-fixtures/run-elm-gate.sh`, whose complete registry is generated as
-`tests/elm-fixtures/MATRIX.md` (346 rows, by `tools/gen-fixture-matrix.sh`; staleness check
+`tests/elm-fixtures/MATRIX.md` (404 rows, by `tools/gen-fixture-matrix.sh`; staleness check
 `tools/gen-fixture-matrix.sh --check`) — this table is the paper-cited subset, with the claim
 each row pins; where the two disagree, the registry and the gate win. The `measured` column is
 re-derived by `tools/osier-numbers.sh`.
@@ -1981,6 +2288,20 @@ re-derived by `tools/osier-numbers.sh`.
 | `d3row` | D3's wall, fixed at the declaration: a nested extended-row `Let` under a GADT evaluator type-checks **and runs** | run `15` |
 | `labelenvget` | D4's wall, fixed and mechanized: `getField` behind a generic environment, two labels over one record | run `"52"` |
 | `labelenv_noeq`, `labelenv_absorb`, `labelenv_leak`, `labelenv_wildcard`, `labelenv_twolabels`, `labelenv_krow` | the record discharge's six refusals, each by name (no equation; the body absorbed; the field leaked; a wildcard; two labels; a row target) | err `is rigid (from the signature) and cannot be unified with {a:b\| c}` · `cannot be unified with {a:Int\| b}` (×4) · `cannot be unified with {y:Int\| a}` |
+| `rank2_id`, `rank2_spec`, `rank2_nested` | rank-2's accepts: one parameter at two instantiations; the SPEC shape (a value with its own `type a.` head); a domain that *contains* a polytype | run `"1\|x"` · `"1\|x"` · `2` |
+| `rank2_alpha` | α-equivalence: two **independent** annotations may reuse a binder name (the no-shadowing rule's false-positive guard) | run `1` |
+| `rank2_handler` | the trout-shaped handler: one polymorphic argument at `Desc Int` and `Desc String`, passed along the recursion | run `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` |
+| `rank2_flagship` | the flagship's `compile` at four uses over three instantiations, incl. the open row through its quote binder | run `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\\x -> (x + 3))"` |
+| `rank2_render_name` | a rank-2 parameter *named* `render` compiles (the resolution-based door) | run `"2;1;0\|<hi>"` |
+| `rank2_rigid_neg`, `rank2_branch_neg`, `rank2_escape_neg` | rank-2's three sound refusals: the argument is checked not inferred; a field-select on the skolem inside a GADT branch; the escape premise | err `cannot unify number with a` · `is rigid (from the signature) and cannot be unified with {x:a\| b}` · `the polymorphic argument's type variable escapes its argument` |
+| `rank2_posrefuse`, `rank2_aliasfield`, `rank2_shadow` | the position rule and its alias closure, by name (result position; the alias-composed record field; a reused binder name) | err `a `type` binder is allowed only in a function's argument position` (×2) · `a nested `type` binder may not reuse a name …` |
+| `rank2_openbinder_neg` | the L1c staging door unchanged by rank-2: open code still needs its binder | err `open code cannot be rendered: bind x first` |
+| `links_main`, `links_det`, `links_emit_text` | the Links record generated as text the compiler then typechecks: end to end; two runs byte-identical; the generated module == the 674 B pin | run `"/user/42\|user=/user/42=>42;search=/search/q/cat=>cat;"` · `LinksEmit` twice · `LinksEmit` = `links_emit.module` (674 B) |
+| `links_oracle` | every generated field == the hand-written twin == the generic builder, exact String, in one native binary | run `"user=ok:search=ok:link=ok"` |
+| `links_mismatch`, `links_notlist`, `links_openrender`, `links_rigid` | the licence's fail-ability and the three walls the shape is built around | `missing field user` · `cannot unify number with` · `open code cannot be rendered: bind n first` · `type variable a is rigid (from the signature) and cannot be unified with String` |
+| `hole_synth_adt`, `hole_synth_record`, `hole_synth_fun`, `hole_synth_deep`, `hole_synth_value` | hole synthesis's accepts: an ADT ctor, a record with defaults, a function, a two-level type, an in-scope value | run `"red"` · `"\|0"` · `0` · `"0\|0"` · `0` |
+| `hole_unchecked`, `hole_undetermined`, `hole_rigid`, `hole_toodeep`, `hole_never`, `hole_quote` | hole synthesis's six refusals, each named: undetermined (two spellings), at a rigid variable, deeper than the bound (candidates listed), no constructors, inside a typed quote | err `cannot synthesize a term for a hole whose type is not determined by its context` (×2) · `cannot synthesize a term at the rigid type variable` · `… after depth 3 - candidates tried: MkL1/1` · `… candidates tried: (none)` · `a synthesis hole inside a quote is not supported yet (holesynth U2)` |
+| `letgen_rigid_launder`, `letgen_alias_launder` | the F0 laundering, red-first and now closed: a `let` alias may not generalize a rigid/lambda-bound variable (§6.3) | intreject `cannot unify number with a` · `cannot unify Int with String` |
 
 Re-homed probes the paper cites (not gate-registered; reproducible from
 `examples/research/` with the documented one-liner): the typed-representation experiment
@@ -1993,9 +2314,9 @@ battery `dup-hunt/e1–e7` (six must-error escape shapes and the one exact-rebui
 
 ## Appendix B: the mechanization inventory
 
-One Lean project (`lean/`, `lake build` clean; 220 theorems — 94 in the row and typing arc, 126 in
+One Lean project (`lean/`, `lake build` clean; 224 theorems — 98 in the row and typing arc, 126 in
 the staging arc — 3 axiom parameters, 0 `sorry`/`admit`; the count is the reproducibility chain's,
-and a column-0 `^(theorem|lemma)` count answers 205, see the freeze note). Cited by theorem name
+and a column-0 `^(theorem|lemma)` count answers 208, see the freeze note). Cited by theorem name
 throughout.
 
 | file | theorems | content |
@@ -2003,7 +2324,7 @@ throughout.
 | `RowGadt.lean` | 28 | the row algebra; H1 (five theorems, Section 4.2); H2-a truncation; H2-b domain rule, exactness, over-approximation, alias/counterexample lemmas |
 | `RowGadtEscape.lean` | 4 | the two hunt counterexamples mechanized: `H2b_no_quantify_refined_tail`, `H2b_wildcard_leak_shape`, plus the generalization lemmas |
 | `Update.lean` | 11 | the update theorem and its insertion dual (Section 4.5) |
-| `Typing.lean` | — | the constraint-based judgment skeleton: the rule set, with `Unifies`/`Captures` as axiom parameters (no theorems by design), including `appRecordDisch` (the use-site record discharge, `Rigid.union R (rigidOfFv τ)` as its `Unifies` premise) and `rigidOfFv` |
+| `Typing.lean` | 4 | the constraint-based judgment skeleton: the rule set, with `Unifies`/`Captures` as axiom parameters, including `appRecordDisch` (the use-site record discharge, `Rigid.union R (rigidOfFv τ)` as its `Unifies` premise), `rigidOfFv`, the rank-2 pair `appPoly` + `lamR` (§6.8), and its four theorems — `rank2_positive` (the derivation through a *variable* argument, expressible without `lamR`), `appPoly_escape_forbids` (the inverted escape premise), `lam_identity_types` (the λ instance), and `substTyVar_poly_rebind` (the capture guard, Section 2.1) |
 | `TypingStore.lean` | 33 | store lemmas: weakening, monotonicity, the R-LET refined-tail exclusions, `tier_R_forces_escape`, `refinedTailVar_iff_insertionRejected`; the record rule's four theorems — `rigidOfFv_record_tail`, `determined_not_rigidified` and its `.row` twin (the third class: R-EXISTS does not rigidify a determined row quantifier), and `appRecordDisch_freeze_necessary` with its falsifier written down as a checked `example` |
 | `Preserve.lean` | 18 | record-operation preservation (Section 4.6): `sel`/`selDisch`/`upd` preserves, the two-tier soundness, the first-occurrence correspondence; `unifies_field_projection` as the third axiom parameter |
 | `Staging.lean` | 23 | the staging arc's interaction: `staging_escape_counterexample` (the prohibition, unconditional), `naive_types_the_escape`, `payload_untypeable_ambient`, `clean_rejects_escape`, `clean_rejects_escape_through_a_binder` (the same refusal under a binder), and `no_ill_scoped_code` with its clean-mode and splice corollaries (Section 6.7) |
@@ -2034,6 +2355,12 @@ dates for the forum and tracker entries. It read nothing the survey had not read
 provenance markers are unchanged: a work the survey carries as [SECOND-HAND] stays
 [SECOND-HAND] even where its URL was located, because locating a work is not reading it.
 
+- **Augustsson, L. — Djinn.** *Generate Haskell code from a type* (the `djinn` package): an
+  intuitionistic-propositional proof search whose proofs are emitted as Haskell expressions.
+  BSD-3-Clause; versions 2008.1.18 … 2025.2.21, current release uploaded 2025-02-21; source repo
+  github.com/augustss/djinn. https://hackage.haskell.org/package/djinn [M — the package page and
+  repo read 2026-11-26; there is no peer-reviewed paper by the author on the tool to cite, and the
+  entry says so rather than inventing one]
 - **Castagna & Peyrot (2025).** *Polymorphic Records for Dynamic Languages* — presence
   polymorphism over optional fields in a set-theoretic type system. OOPSLA'25 (Proc. ACM Program.
   Lang. 9, OOPSLA1, pp. 1464–1491). arXiv:2404.00338. https://arxiv.org/abs/2404.00338 [M, lit]
@@ -2058,6 +2385,10 @@ provenance markers are unchanged: a work the survey carries as [SECOND-HAND] sta
 - **GHC.** User's Guide, the `HasField` extension — class-triggered unification on record GADTs
   (`HasField unGadt (Gadt t) b` reduces by unifying `t ~ [v]` and `b ~ Maybe v`).
   https://downloads.haskell.org/ghc/latest/docs/users_guide/exts/hasfield.html [M, lit]
+- **Gissurarson, M. P. (2018).** *Suggesting Valid Hole Fits for Typed-Holes in Haskell* — MSc
+  thesis, Chalmers; hole fits as ranked *suggestions* for a typed hole, and its account of Djinn as
+  a hole-fit tool. [SECOND-HAND — search snippet only; the PDF did not convert in this
+  environment, so nothing is quoted from it]
 - **hdgarrood (2019).** Post in the PureScript discussion forum (Discourse), thread 707,
   "Thoughts on future additions of type-level features" (2019-04-03): "I think we should commit
   to not adding GADTs." https://discourse.purescript.org/t/707 [M — quote verified in the survey]
@@ -2337,3 +2668,47 @@ chain's figure) and prints both.
 because anything moved under it. The staging half's spread (41.0×, 39.6×, 40.8×) is unchanged as a
 claim: the fresh reading on this tree (38.3×) is printed *apart* from it in §6.7 and §8, because the
 twin's own workload moved when the typed route landed.
+
+---
+
+### Appendix A correction (2026-11-26, G10-s3: rank-2, links, holes — a refresh that confirms)
+
+**This correction supersedes nothing in the two corrections above; it extends their row lists and
+re-measures their counts at a later hash.** Between the G10-s2 freeze (`6981004`) and this unit's
+freeze (`c4ebac6`) the rank-2 arc landed end to end (U0 the let-generalization fix, U2 the checker,
+U3 the examples, U4 the Lean half, the render-name fix), links-via-staging landed, and
+hole-synthesis landed. Every count below was re-measured in one run of `tools/osier-numbers.sh` at
+`c4ebac6`; the verbatim output is on the record node `handoff-g10s3-result`.
+
+| figure | printed at `6981004` | measured at `c4ebac6` |
+|---|---|---|
+| the fixture gate | `PASS=346 FAIL=0` | `PASS=404 FAIL=0` |
+| the generated registry | `MATRIX.md`, 346 rows | `MATRIX.md`, 404 rows |
+| the corpus byte anchor | `BYTE-IDENTICAL (167 artifacts = 167 baseline entries)` | `BYTE-IDENTICAL (167 artifacts = 167 baseline entries)` |
+| the unit suite | `All 1331 assertions passed.` | `All 1423 assertions passed.` |
+| Lean theorems | **220** — 94 row-and-typing (`TypingStore` 33), 126 staging | **224** — 98 row-and-typing (`Typing.lean` 4, `TypingStore` 33, `RowGadt` 28, `RowGadtEscape` 4, `Update` 11, `Preserve` 18), 126 staging (`Staging` 23, `Residual` 19, `CodeExpr` 33, `Emit` 51) |
+| Lean axiom parameters | 3 | 3 (unchanged: `Unifies`, `Captures`, `unifies_field_projection`) |
+| Lean `sorry`/`admit` | 0 | 0 |
+| the runTask branch recount | 16 of 20 | 16 of 20 (reproduced by bisection) |
+
+**The gate's growth, by the unit that registered the row (measured from the registry, not inferred).**
++14 `rank2_*` rows (the checker unit's ten — two of them added by its own fix round — the examples
+unit's three, the render-name unit's one), +8 `links_*` rows (links-via-staging U1), +11 `hole_*`
+rows (holesynth U1's refusal and U2's search), and 25 rows from units between the two freezes that
+this paper does not cite — that last figure by subtraction (404 − 346 − 33), not by reading each
+row's commit. The corpus did **not** grow: 167 at both
+hashes, so nothing in the corpus relied on the F0 over-generalization the U0 fix removed — the
+baseline was re-frozen for that fix's *emit* consequence (31 artifacts: 14 census-comment-only, 17
+mono-clones), and this refresh is the check that it stayed fixed.
+
+**Table 1's additions** are the rows §6.8/§6.9 cite and §5.4 measures: `rank2_id`/`_spec`/`_nested`/
+`_alpha`/`_handler`/`_flagship`/`_render_name` (accepts), `rank2_rigid_neg`/`_branch_neg`/
+`_escape_neg`/`_posrefuse`/`_aliasfield`/`_shadow`/`_openbinder_neg` (refusals), `links_main`/
+`_det`/`_emit_text`/`_oracle`/`_mismatch`/`_notlist`/`_openrender`/`_rigid`, `hole_synth_*` (five
+accepts) and `hole_unchecked`/`_undetermined`/`_rigid`/`_toodeep`/`_never`/`_quote` (six refusals),
+plus the two `letgen_*` rows that pin the §6.3 finding red-first.
+
+**What did not move.** The corpus byte-identity *invariant* (167 = 167), the axiom set, the
+`sorry` count and the recount are unchanged. The staging half's economic spread is unchanged as a
+claim and is not re-measured here: no unit between the freezes touched the raw route's instrument,
+and this unit ran no timing.
