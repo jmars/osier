@@ -801,18 +801,32 @@ linkstab() {
 #                    AND `$OSIER_STAGE_DIR/M1Types.elm`, both pinned byte for
 #                    byte (the `stagetypes` double pin).  A silent `[]` report
 #                    (a refused group carries one) reds HERE rather than
-#                    mysteriously inside U2's generator.
+#                    mysteriously inside the generator.
+#
+# U2 adds the generator itself (`RouterGen.emit`) and its two rows, both driven
+# by the TWO-INVOCATION driver (one invocation is MEASURED impossible: M1Types
+# is written after stage 1 has typechecked its source list):
+#
+#   `router_main`      — inv 1 (the report) then inv 2 (RouterGen over it, the
+#                        generated module re-parsed and re-typechecked beside
+#                        Routes/App/RouterMain), then qbe + cc + run.
+#   `router_emit_text` — the same driver, the generated module pinned BYTE FOR
+#                        BYTE, so the dispatch text is the driver's real output
+#                        and not a plausible reconstruction.
 #
 # Like the links/staged rows these register NO compile group — the corpus
-# baseline pins the batch artifact set — so each row owns its invocation.
+# baseline pins the batch artifact set — so each row owns its invocations.
 RSA="$ROOT/examples/research/router-staging"
 RSA_APP="$RSA/Routes.elm $RSA/App.elm"
+RSA_GEN="RouterGen.emit"
 
 # routerstab <name> <expected> <args>
 #
 # One row of the router family; $args selects the property (see the
 # `routerstage` dispatch): `app` = plain compile + qbe + cc + run (no compile
-# group, no staging), `types` = inv 1's two byte-pinned artifacts.
+# group, no staging), `types` = inv 1's two byte-pinned artifacts,
+# `main` = the two-invocation driver end to end, `text <mod> <exp>` = the same
+# driver with the generated module pinned byte for byte.
 routerstab() {
   add_check routerstage "$1" main "$2" "$3" "" "$RSA/App.elm" "" routerstab
 }
@@ -2379,6 +2393,25 @@ stagereject  links_rigid      'type variable a is rigid (from the signature) and
 routerstab router_app   "$(read_expected router_app)"   app
 routerstab router_types router_types                    types
 
+# --- ROUTERGEN U2 (M2): the generated dispatch, end to end and byte-pinned ---
+#
+# `router_main` is the END-TO-END row of the two-invocation driver: invocation 1
+# writes the report (`$name.s1/M1Types.elm`), invocation 2 runs `RouterGen.emit`
+# over it with the flag OFF and stage 2 compiles the generated module WITH
+# Routes.elm + App.elm + RouterMain.elm — so the re-parse and re-typecheck of
+# the generated text is part of the row, not a comment about it.  The line it
+# prints is the dispatch's whole contract: the param'd route
+# (`user 42`), the miss (`404`) and the generated table read at a LITERAL label
+# (`getField (Label "user") table "42"`, the same `user 42`).
+#
+# `router_emit_text` pins the module the hook WROTE, byte for byte: the case
+# arms, the record construction, the table and its annotation, and the two
+# hand-rolled helpers.  A generator whose text is merely plausible reds here.
+#
+# Both rows drive the SAME two invocations; neither registers a compile group.
+routerstab router_main      "$(read_expected router_main)" main
+routerstab router_emit_text main "text RouterEmit router_emit.module"
+
 
 # --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
 #
@@ -3366,7 +3399,11 @@ dispatch() {
       #          same two sources writes `<out>.ssa.types.json` AND
       #          `$OSIER_STAGE_DIR/M1Types.elm`; both pinned byte for byte, and
       #          the stage-2 program is the trivial stagehook_gen's twin.
+      #   main   BOTH invocations, then qbe + cc + run (U2's end-to-end row).
+      #   text <mod> <exp>  both invocations, then the generated module pinned
+      #          byte for byte against expected/<exp>.txt.
       mode="${args%% *}"
+      rest="${args#"$mode"}"; rest="${rest# }"
       if [ "$mode" = "app" ]; then
         ( cd "$CDIR" && QBE_ENTRY=App.main \
             timeout 300 node run.js $RSA_APP "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
@@ -3389,6 +3426,68 @@ dispatch() {
           echo "PASS $name (App.main) -> $got"; pass=$((pass+1))
         else
           echo "FAIL $name (App.main): exp[$exp] got[$got]"; fail=$((fail+1))
+        fi
+        return
+      fi
+      if [ "$mode" = "main" ] || [ "$mode" = "text" ]; then
+        # THE TWO-INVOCATION DRIVER (D3), and the reason it is two: M1Types.elm
+        # is written AFTER stage 1 has typechecked its source list, so importing
+        # it in the invocation that produces it is refused.  Invocation 1 writes
+        # the report with the dummy generator and the flag ON; invocation 2 runs
+        # RouterGen.emit over that report with the flag OFF, and its stage 2
+        # re-parses and re-typechecks the generated module beside the consumer.
+        ( cd "$CDIR" && OSIER_TYPES_OUT=1 QBE_ENTRY=App.main OSIER_STAGE_DIR="$ROW/$name.s1" \
+            timeout 300 node run.js --stage "$STAGE_GEN" "$CDIR/core-libs/Staging.elm" "$FIX/stagehook_gen.elm" \
+              -- $RSA_APP "$ROW/$name.inv1.ssa" ) >"$ROW/$name.inv1.log" 2>&1
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+          echo "FAIL $name: invocation 1 (the report) exited $rc: $(tail -c 300 "$ROW/$name.inv1.log")"
+          fail=$((fail+1)); return
+        fi
+        case "$(head -c 4 "$ROW/$name.inv1.ssa" 2>/dev/null)" in
+          "err "*) echo "FAIL $name: the report invocation refused: $(cat "$ROW/$name.inv1.ssa")"; fail=$((fail+1)); return;;
+        esac
+        if [ ! -f "$ROW/$name.s1/M1Types.elm" ]; then
+          echo "FAIL $name: invocation 1 wrote no M1Types.elm"; fail=$((fail+1)); return
+        fi
+        ( cd "$CDIR" && QBE_ENTRY=RouterMain.main OSIER_STAGE_DIR="$ROW/$name.s2" \
+            timeout 300 node run.js --stage "$RSA_GEN" "$CDIR/core-libs/Staging.elm" "$ROW/$name.s1/M1Types.elm" \
+              "$RSA/Routes.elm" "$RSA/RouterGen.elm" \
+              -- "$RSA/Routes.elm" "$RSA/App.elm" "$RSA/RouterMain.elm" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+          echo "FAIL $name: invocation 2 exited $rc: $(tail -c 300 "$ROW/$name.log")"
+          fail=$((fail+1)); return
+        fi
+        case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+          "err "*) echo "FAIL $name: the generated module was refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
+        esac
+        if [ "$mode" = "text" ]; then
+          read -r genmod expfile <<< "$rest"
+          staged="$ROW/$name.s2/$genmod.elm"
+          if [ ! -f "$staged" ]; then
+            echo "FAIL $name: the hook wrote no $genmod.elm: $(tail -c 300 "$ROW/$name.log")"
+            fail=$((fail+1)); return
+          fi
+          if cmp -s "$staged" "$FIX/expected/$expfile.txt"; then
+            echo "PASS $name: the generated $genmod.elm is byte-identical to expected/$expfile.txt"; pass=$((pass+1))
+          else
+            diff -u "$FIX/expected/$expfile.txt" "$staged" >"$ROW/$name.text.diff" 2>&1 || true
+            echo "FAIL $name: the generated $genmod.elm differs from expected/$expfile.txt (diff: $ROW/$name.text.diff)"; fail=$((fail+1))
+          fi
+          return
+        fi
+        if ! "$ROOT/vendor/qbe/qbe" "$ROW/$name.ssa" > "$ROW/$name.s" 2>"$ROW/$name.qbeerr"; then
+          echo "FAIL $name: qbe: $(head -c 200 "$ROW/$name.qbeerr")"; fail=$((fail+1)); return
+        fi
+        if ! cc "$ROW/$name.s" -o "$ROW/$name.bin" -lc 2>"$ROW/$name.ccerr"; then
+          echo "FAIL $name: cc: $(head -c 200 "$ROW/$name.ccerr")"; fail=$((fail+1)); return
+        fi
+        got="$(timeout 120 "$ROW/$name.bin" RouterMain.main 2>&1)"
+        if [ "$got" = "$exp" ]; then
+          echo "PASS $name (--stage $RSA_GEN -> RouterMain.main) -> $got"; pass=$((pass+1))
+        else
+          echo "FAIL $name (--stage $RSA_GEN -> RouterMain.main): exp[$exp] got[$got]"; fail=$((fail+1))
         fi
         return
       fi
