@@ -1,0 +1,19 @@
+# HANDOVER (ledger #550, w248) — the STAGING twin of `dupfield.elm`, and the
+# row the whole unit exists for: `links_dup.elm` is the N3 case, two route
+# alternatives carrying the same `Label "user"`.
+#
+# The generated module is stage-1 text, so its shape is the generator's:
+#
+#   links : { user : Int -> String, user : String -> String }
+#   links = { user = (…), user = (…) }
+#
+# and the refusal lands in the GENERATED module's own literal at 4:74 — the
+# second `user` of its `links = { … }`. Before this unit stage 2 ACCEPTED that
+# module and the first route's field answered for both routes.
+#
+# The gate row is `linkstab links_dup … 'refuse …'` (the links family's staged
+# `node run.js --stage …` door), which requires the payload to be an `err ` and
+# to contain the line below.
+#
+# MEASURED on cnc/wt/w248-dupfield with compiler.js rebuilt through the seam.
+a record field label must be defined once: `user` is defined twice
