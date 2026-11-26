@@ -23180,6 +23180,15 @@ labelBinderRows =
         codeShadowSrc =
             "module T exposing (f)\n\n\ntype Code ctx a\n    = MkCode\n\n\nf : Code {} Int\nf =\n    MkCode\n"
 
+        branchRebuildSrc =
+            "module T exposing (f)\n\n\nimport Staging\n\n\ntype Has l t env\n    = Here : Label l -> Has l t { l : t | rho }\n\n\nf : type env. Has l Int env -> Code env Int\nf w =\n    case w of\n        Here _ ->\n            .[ .~(Label \"x\"). ].\n"
+
+        unannotatedBinderSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq lbl =\n    .[ .\\( lbl ) -> .~(Label \"x\"). + 1 ].\n"
+
+        rigidCtxRenderSrc =
+            "module T exposing (f)\n\n\nimport Staging\n\n\nf : type c a. Code c a -> String\nf q =\n    render q\n"
+
         varBinderSrc =
             "module T exposing (q)\n\n\nimport Staging\n\n\nq : Label l -> Code (Int -> Int)\nq lbl =\n    .[ .\\( lbl ) -> .~lbl. + 1 ].\n"
 
@@ -23249,6 +23258,16 @@ labelBinderRows =
         (inferPasses codeShadowSrc)
     , check "L1d U2 the VARIABLE binder names a label already in scope: `q : Label l -> Code (Int -> Int)` with `.[ .\\( lbl ) -> .~lbl. + 1 ].` checks and its scheme is `Label a -> Code {} (Int -> Int)` — the binder reuses the in-scope `Label l` (so the split removes THAT label) and the reference's hole is its type; a binder that always bound a FRESH label would answer a scheme whose context is still open and red this"
         (schemeOf "T.q" varBinderSrc == "Label a -> Code {} (Int -> Int)")
+    , check "L1d U2-fix a REFERENCE-established context (`{ x : a | b }` — a field and a FLEX tail) cannot escape a branch RESULT as the signature's rigid `env`: refused by the ESCAPE rule (`escaping row equation`), not by the reference. The result-site rebuild must test the equation body FROZEN — with an unfrozen body the row unifier pushes `x` into the equation's tail, the rebuild \"matches\", and the program renders `(\\q -> x)` with `x` bound by nothing (MEASURED on a432915, /tmp/l1du2rev/u1_lie.elm)"
+        (String.contains "escaping row equation" (summaryOf branchRebuildSrc)
+            && not (String.contains "a label reference needs" (summaryOf branchRebuildSrc))
+        )
+    , check "L1d U2-fix an UNANNOTATED binder parameter is refused with the right cause (`a label binder's name is not yet known to be a label — annotate it`), not `must be a label term`: `q lbl = .[ .\\( lbl ) -> … ].` has `lbl` in scope, its type merely still FLEX when the binder is checked (the body is inferred after it) — annotating `q : Label l -> …` makes the same body compile, so a message telling the programmer their term is not a label term names a rule they did not break (the review's h6)"
+        (String.contains "not yet known to be a label — annotate it" (summaryOf unannotatedBinderSrc))
+    , check "L1d U2-fix the `render` refusal does NOT fire for a RIGID context: `f : type c a. Code c a -> String; f q = render q` reports the UNIFIER's words (`type variable a is rigid (from the signature) and cannot be unified with {}`) — no binder can remove a label from a context that is not a record, so the named message's advice would be false (the review's h3)"
+        (String.contains "is rigid (from the signature)" (summaryOf rigidCtxRenderSrc)
+            && not (String.contains "open code cannot be rendered" (summaryOf rigidCtxRenderSrc))
+        )
     ]
 
 

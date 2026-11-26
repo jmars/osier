@@ -1151,12 +1151,30 @@ inferBinderLabel ctx binder state =
         FunctionOrValue [] name ->
             case resolveValue ctx (Node.range binder) [] name state of
                 Ok ( t, state2 ) ->
-                    case labelOfZonked (Rep.zonk state2.uni.subst t) of
+                    let
+                        zt =
+                            Rep.zonk state2.uni.subst t
+                    in
+                    case labelOfZonked zt of
                         Just l ->
                             Ok ( ( l, ctx ), state2 )
 
                         Nothing ->
-                            Err (binderNameError binder)
+                            -- A name in scope whose type is STILL FLEX is the
+                            -- unannotated parameter (`q lbl = .[ .\( lbl ) -> … ].`):
+                            -- the body that would pin `lbl : Label l` is inferred
+                            -- AFTER the binder, so "must be a label term" is the
+                            -- wrong rule — annotate the parameter and it compiles.
+                            case zt of
+                                TVar v ->
+                                    if Uni.isRigid state2.uni v then
+                                        Err (binderNameError binder)
+
+                                    else
+                                        Err (binderUnannotatedError binder name)
+
+                                _ ->
+                                    Err (binderNameError binder)
 
                 Err _ ->
                     Err (binderScopeError binder name)
@@ -2356,6 +2374,17 @@ equation itself, not a domain change. Accept without binding anything (the
 rigid head stays unbound). A row that does NOT unify with the equation body
 (a different label, a wrong field type, a tail that is not the equation's) is
 a domain change and falls through to the escape error.
+
+The equation body is FROZEN for the test (`freezeBody`, the same discipline
+`unifyUseM` applies to a discharged body): the body's free variables — the
+field types and the ROW TAIL — are marked rigid, so the test cannot bind any
+of them. Without the freeze a body with a FLEX tail (`a ~ { x : a | b }`, the
+shape a label REFERENCE establishes) absorbs a FOREIGN label by extending that
+tail, and the rebuild "matches" a row that is not the equation's: the branch
+result then carries the declared context while its residual text needs a label
+the context does not record (MEASURED: `.[ .\( Label "q" ) -> .~( g (Here
+(Label "q")) ). ].` rendered `(\q -> x)` with `x` bound by nothing). The
+freeze turns that into the rigid refusal the escape error reports.
 -}
 rebuildMatches : InferState -> VarId -> Type -> Bool
 rebuildMatches state a t =
@@ -2370,7 +2399,9 @@ rebuildMatches state a t =
             TRecord _ ->
                 case findEquation state.uni a of
                     Just body ->
-                        case Uni.unify state.uni t body of
+                        -- FROZEN: the equation's tail must not absorb a foreign
+                        -- label (see the doc comment above).
+                        case Uni.unify (freezeBody body state).uni t body of
                             Ok _ ->
                                 True
 
@@ -3665,6 +3696,24 @@ binderNameError binder =
         "`.[ .\\( lbl ) -> e ].` binds a LABEL: write a literal `Label \"x\"`, or a variable already in scope at type `Label l`. A binder names the label its body's references use, so it cannot be an arbitrary expression."
 
 
+{-| THE UNANNOTATED-BINDER REFUSAL (L1d U2-fix, Q-BIND's diagnostic). A binder
+variable that IS in scope but whose type is still an unconstrained variable at
+the moment the binder is checked: the quote's body — which would have pinned it
+to `Label l` — is inferred afterwards, so the rule "must be a label term" names
+the wrong cause. Annotating the parameter is the whole fix (MEASURED: h6
+`q lbl = .[ .\\( lbl ) -> .~(Label \"x\"). + 1 ].` -> `7:12 must be a label term`;
+with `q : Label l -> …` the same body compiles and renders).
+-}
+binderUnannotatedError : Node Expression -> String -> TypeError
+binderUnannotatedError binder name =
+    Error.atRange (Node.range binder)
+        "a label binder's name is not yet known to be a label — annotate it"
+        ("`"
+            ++ name
+            ++ "` is in scope, but its type is not determined yet when the binder is checked (the quote's body is inferred after it), so it is not yet known to be a label. Give the parameter a signature that says so (`q : Label l -> …`) and the binder reuses that label, or write a literal binder (`.[ .\\( Label \"x\" ) -> e ].`)."
+        )
+
+
 {-| THE LABEL BINDER'S SCOPE REFUSAL (L1d U2, Q-BIND). A binder's VARIABLE is the
 residual's NAME, and the lowering builds that name from the label's run-time
 VALUE (`Staging.splice lbl`) — so a name nothing binds has no value to print.
@@ -3695,7 +3744,7 @@ openCodeError state head fnType argTypes err =
     if isRenderRef head then
         case ( Rep.zonk state.uni.subst fnType, List.map (Rep.zonk state.uni.subst) argTypes ) of
             ( TFun (TCon "Code" [ wantedCtx, _ ]) _, [ TCon "Code" [ argCtx, _ ] ] ) ->
-                if isClosedContext wantedCtx && not (isClosedContext argCtx) then
+                if isClosedContext wantedCtx && isRecordContext argCtx && not (isClosedContext argCtx) then
                     { err
                         | summary = openCodeSummary argCtx
                         , detail =
@@ -3738,6 +3787,21 @@ isClosedContext t =
                         RVar _ ->
                             False
                    )
+
+        _ ->
+            False
+
+
+{-| Can a BINDER help? Only a RECORD context can lose a label: `Code c a` with a
+RIGID `c` (`type c a. Code c a -> String`) has no field to bind, so the named
+`render` refusal's advice ("bind each label the context holds") is false there —
+the unifier's own words stand instead (L1d U2-fix, the review's h3).
+-}
+isRecordContext : Type -> Bool
+isRecordContext t =
+    case t of
+        TRecord _ ->
+            True
 
         _ ->
             False

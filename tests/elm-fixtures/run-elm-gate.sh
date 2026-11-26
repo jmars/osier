@@ -1758,13 +1758,23 @@ stagereject typedquote_binder_unchecked 'cannot unify a -> number with Int'
 #                              spelling (the brief's design (A) would accept it).
 #   typedquote_binder_wronglabel  the split is at the BODY's context: a binder
 #                              naming a label it does not have is refused.
-#   typedquote_binder_dup      a label is bound ONCE: the inner binder removed
-#                              `x`, so the outer split has nothing to remove.
+#   typedquote_binder_dup      a binder must FIND its label: the inner binder
+#                              removed `x`, so the outer split has nothing to
+#                              remove. (NOT "bound once" — a flex inner tail
+#                              accepts a second, vacuous binder.)
 #   typedquote_binder_open     one binder does not close a two-label context.
 #   typedquote_binder_escape   the §9.2 counterexample THROUGH a binder: the
 #                              split resolves through the branch equation at the
 #                              SITE store, so the result carries a branch-local
 #                              tail and the escape rule still refuses.
+#   typedquote_binder_branch   THE REVIEW'S BLOCKER: a REFERENCE-established
+#                              context (`{ x : a | b }`, a field + a FLEX tail)
+#                              returned at a branch RESULT whose declared type
+#                              is the signature's rigid `env`. The rebuild test
+#                              must see the equation body FROZEN — unfrozen, the
+#                              row unifier pushes `x` into the equation's tail
+#                              and the program renders `(\q -> x)`, a free token
+#                              from a type-checked program.
 #   typedquote_binder_badname  the parser accepts a superset; the checker owns
 #                              "not a label term".
 #   typedquote_binder_ok       THE RESIDUAL: `(\x -> x + 1)` from a running
@@ -1780,6 +1790,7 @@ stagereject typedquote_binder_wronglabel 'a label binder must name a label the c
 stagereject typedquote_binder_dup       'a label binder must name a label the code'
 stagereject typedquote_binder_open      'open code cannot be rendered: bind y first'
 stagereject typedquote_binder_escape    'escaping row equation'
+stagereject typedquote_binder_branch    'escaping row equation'
 stagereject typedquote_binder_badname   'a label binder'
 stagerow    typedquote_binder_ok        main  "$(read_expected typedquote_binder_ok)"
 stagerow    typedquote_ref_merge        main  "$(read_expected typedquote_ref_merge)"
