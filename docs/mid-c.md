@@ -110,6 +110,28 @@ Two differences you must internalise:
   early exit is a flag + `break;` and a result returned after the loop — the J17 row in
   §4 names the shape for both ABIs.
 
+**A condition's class.** `if`, the `?:`, and `while`/`do`/`for` share ONE condition
+judgment: a `word` PRODUCER (a compare, `tagis`, a word builtin/`rawcall`) branches
+directly on the word, a `bool` branches on its 0/1 temp, and a `val` condition must be
+a **KNOWN BOOL** — a `mkbool(..)`, a value-transparent join
+(`if (..) { return mkbool(1); } else { return mkbool(0); }`) whose every branch is
+known, or a `val` binder whose EVERY declaration in the defun is known (the set is per
+defun and flow-insensitive: a shadowing re-declaration demotes the name). Anything else
+— a `val` binder holding `mknum(..)`, a `val` PARAMETER, a `call` returning `-> val`, a
+bare `payload(..)` — is a J1 reject (`BAD CONDITION`), because the two arms disagree
+about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is FALSY) and
+the val arm jumps on `isBool && payload == 0` (TRUTHY), so `val x = mknum(5); if (x)
+{ return 11; } return 22;` printed `22` on one arm and `11` on the other. Citations:
+`TestMain` rows `BOOLCOND (a)` (the reject names the binder), `(b)` (a `mkbool` binder
+compiles), `(c)` (a shadowing re-declaration demotes the name), `(d)` (a `val`
+parameter is unknown), `(e)` (an alias chain is transitive), `(f)` (a join of known
+bools), `(g)` (a `-> val` call is unknown), `(h)` (`while` takes the same door), `(i)`
+(the runtime path and the string door keep the old rule), `(j)` (the rendered message),
+`(k)` (no emit moves — the shipped `mkbool` fixture still compiles on both arms). The
+RUNTIME (`runtime.mid`'s own 21 `if (<val binder>)` sites) and the string door are
+deliberately exempt: the rule is the USER-module path's, and no "this val is a bool"
+spelling exists yet to rewrite the runtime with.
+
 ### 1.3 Declarations
 
 - A module header is `module Name` (one plain identifier, no dots).
@@ -147,7 +169,10 @@ Two differences you must internalise:
   then-branch (11) AND the else-branch (22) of a `mkbool` condition, `TestMain` row
   `VALTEST (a)` (the word arm has no payload read and ONE tag compare), row
   `VALTEST (b)` (the val arm still reads the payload and compares twice — the fork is
-  `wordArm`-gated), and row `VALTEST (c)` (the one-sided `recur` twin).
+  `wordArm`-gated), and row `VALTEST (c)` (the one-sided `recur` twin). `mkbool(..)` is
+  also a KNOWN BOOL under §1.2's condition rule, so this fixture keeps compiling on
+  both arms (row `BOOLCOND (k)`); a `val` binder holding `mknum(..)` in the same place
+  is the J1 reject `BOOLCOND (a)` pins.
 - `struct S { f : i32; g : u16; tab : word[3]; }` — real C layout, declaration order,
   per-field alignment from the declared width. A struct **value** binder is `S s;`
   (frame memory, memset to zero) and assignment between two struct values is a copy.
@@ -258,6 +283,7 @@ and which are the kind that corrupts the heap.
 | 10 | **J12: no pointer arithmetic** | `p + 1`, `p[i]` scaling | Address math must happen on a `word` binder, so no context-dependent scaling exists anywhere. See §2.1 for the exact rule. |
 | 11 | `val` is not let-bindable as a `float` | `double x = ...` | A float word is not a nameable value in the lowering: `float x = ..;` is a J1 reject ("recompute the float expression at each use, or bind it boxed with `mkflt`"). A float **parameter** is NOT fine: a `d` register in the parameter list is a second register class in the signature/prologue pair, so it is a J11 reject — a float RESULT is the one that landed (`-> float`, §1.3). |
 | 12 | spaces, never tabs | tabs are fine | The whitespace set is space, `\n`, `\r`; a tab is a loud parse reject. |
+| 13 | a `val` **condition** must be a KNOWN BOOL | `if (x)` on any scalar | The two arms disagree about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is falsy) and the val arm jumps on `isBool && payload == 0` (truthy), so the same source branches differently per arm — silently. The checker therefore admits only a `mkbool(..)`, a join whose branches are all known, or a `val` binder whose every declaration is known, and rejects the rest (`BAD CONDITION`, naming the binder). §1.2 states the rule; `TestMain` rows `BOOLCOND (a)`…`(k)` pin it. The runtime's own 21 `if (<val binder>)` sites are exempt (the rule is the user-module path's), and no `[bool](..)` cast exists — `bool` is a binder CLASS only. |
 
 ### 2.1 The J12 pointer rule, exactly as the checker states it
 
@@ -358,6 +384,7 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | an export whose arrow count disagrees with the defun | `key 'X.f' declares arity 2 but the defun has arity 1` | make the arrow list match the parameters |
 | `defun M.f(k : float) -> word` | banner `BAD SIGNATURE`, rule ``parameter 'k' is a `float` — a float parameter is not a register class of the word ABI yet`` + hint ``pass it through a declared `f64` extern, or compute it inside the defun`` / `-- M.f: J11` | take the value as a `word` and convert inside (`[float](n)`), or declare the `f64` extern that takes it — a `d` register in the PARAMETER list is a second register class, and it is its own unit |
 | `export M.half : word -> float` on a `-> float` defun | banner `BAD SIGNATURE`, rule ``key 'M.half' is exported with a `float` result, and the import boundary has no `d` -> `Float` boxing yet`` + hint ``export a `val` wrapper: `defun M.halfv(n : val) -> val { return mkflt(M.half(payload(n, 0))); }``` / `-- EXPORT` | export the `val` wrapper. The `.mid` defun itself is fine — it is the IMPORT boundary that has no `d` -> `Float` step, so an Osier caller would read the `d` as a `:val` |
+| `val x = mknum(5); if (x) { return 11; } return 22;` — and the same shape as a `while`/`?:` condition, a `val` PARAMETER, or a `call` returning `-> val` | banner `BAD CONDITION`, rule ``'if' condition is the `val` binder 'x', which the checker cannot establish as a BOOLEAN`` (the parameter form says `the `val` PARAMETER 'flag'`; a call says `the result of `call M.g``) + hint ``bind it from `mkbool(..)` and never reassign it, declare the binder (or the parameter) `bool`, or write the compare inline`` / `-- M.f: J1`, caret under the `if` line. The source was arm-dependent and SILENT before the rule: `22` on the word arm, `11` on the val arm | bind it from `mkbool(..)` and never reassign it (`val x = mkbool(n == 5);`), declare the binder/parameter `bool`, or write the compare inline (`if (n == 5) { .. }`). Those are the only three: there is no `[bool](..)` cast — `bool` is a binder CLASS, and a `val` local cannot be reassigned at all (`'x' is a val, and a `val` local cannot be assigned`). Rows: `BOOLCOND (a)`/`(j)` (the message and the hint), `(b)`/`(e)`/`(f)` (the three admitted origins), `(c)`/`(d)`/`(g)`/`(h)` (the rejects) |
 | `--x` | `` `mid-c has no `--`: write `x = x - 1` `` | `x = x - 1;` — and `-x` alone IS unary minus now (`TestMain` row ``S4 `--x` REJECTS naming the fix (`x = x - 1`): the guard runs BEFORE the token read, so a C-prior's decrement can never silently read as a double negation``) |
 | `x++` | a syntax problem at the `+` (there is no `++` token; `+` is a binary operator) | `x = x + 1;` |
 | `p + 1` on a pointer | `J12: pointer arithmetic on '+': address math must happen on a word binder` + hint `bind word w = p; first — struct-scaled math happens only through p[i]` | `word w = [word](p); ... w + 1` or `p[i]` |
