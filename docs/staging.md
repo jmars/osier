@@ -334,6 +334,57 @@ The walls the shape is built around, each a gate row:
 | `links_openrender` | a field body without its binder is refused (`open code cannot be rendered: bind n first`) |
 | `links_rigid` | the generic payload-consuming walk is refused (`type variable a is rigid …`) |
 
+## Reading the checker's inferred types (`OSIER_TYPES_OUT=1`, M1 U3)
+
+A generator that wants to render text from the types the CHECKER inferred — the
+route generator's case — reads them through the reporting channel, off by
+default:
+
+```sh
+OSIER_TYPES_OUT=1 QBE_ENTRY=<Mod>.<fn> node run.js --stage <Gen>.<entry> <gen-src…> -- <src…> <out.ssa>
+```
+
+With the flag ON, `Main.elm`'s emit payload is `{bundles, types}` instead of the
+bare per-group array, `types[i]` being group i's report as JSON TEXT, and the
+driver writes, per group, `<out>.ssa.types.json` beside the output — and in the
+`--stage` lane also `$OSIER_STAGE_DIR/M1Types.elm`
+(`module M1Types exposing (typesJson)`, `typesJson : String`).  The report is
+one entry per CLOSED annotation hole (M1's `handle : _ -> String`), in
+declaration order:
+
+```json
+[
+  {
+    "name": "M1Stage.handle",
+    "range": [24, 10],
+    "type": "{user:String, role:String}"
+  }
+]
+```
+
+`range` is the `_` node's own start position and `type` is the closed HOLE type
+(the request record), rendered by `Type.Synthesize.renderType` — the renderer
+the diagnostics use, so the reported type cannot drift from the checker's.  The
+bytes have ONE producer (`HoleReport.json`; run.js writes the text it is handed
+rather than re-serializing), which is why the gate's `stagetypes` row can pin
+both artifacts byte for byte.
+
+DEFAULT OFF, and the OFF path is byte-identical: the payload stays the array, no
+sidecar is written, and the corpus gate (167 artifacts) runs with it off.  A
+group that refused carries `[]` — no hole was reported, which is the honest
+answer rather than a missing file.  The `--interpret` lane keeps its own payload
+shape: the flag is a compile-group lane.
+
+**Reading `M1Types.elm` is a SECOND invocation's business.**  The module is
+written after the stage-2 compile of the invocation that produced it, so it is
+not in that invocation's source list — a stage-2 source that says
+`import M1Types` is refused (`unknown name: M1Types.typesJson`, MEASURED).  The
+pattern is: run 1 compiles the handlers with `OSIER_TYPES_OUT=1` (the report
+lands in the stage dir), run 2 hands `M1Types.elm` to the generator as one of its
+OWN sources.  A same-invocation consumption would need the driver to write the
+module before compiling the group — not wired, and not needed by the route
+generator, which reads the report to decide what to emit.
+
 ## Not in v1 (recorded, not built)
 
 - **The selfhost/native driver twin** (`NativeMain --stage`) — H4b.  v1 is the

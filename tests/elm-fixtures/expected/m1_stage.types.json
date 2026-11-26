@@ -1,0 +1,10 @@
+[
+  {
+    "name": "M1Stage.handle",
+    "range": [
+      24,
+      10
+    ],
+    "type": "{user:String, role:String}"
+  }
+]

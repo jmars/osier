@@ -589,6 +589,18 @@ stagerefuse() {
   add_check stagerefuse "$1" "" "$2" "" "" "$FIX/$1.elm" "" stagerefuse
 }
 
+# stagetypes <name> <expected-stem>: M1 U3's REPORTING ROW — one `--stage`
+# invocation with OSIER_TYPES_OUT=1, then TWO byte comparisons: the driver must
+# have written `<out>.ssa.types.json` (the group's closed annotation holes) and
+# `$OSIER_STAGE_DIR/M1Types.elm` (`module M1Types exposing (typesJson)`), and
+# both must equal `expected/<stem>.types.json` / `expected/<stem>.M1Types.elm`.
+# The stage-2 fixture carries an annotation hole, so an empty report, a report
+# rendered from the scheme instead of the hole, or a second renderer on the JS
+# side each reds here. Like the other stage rows it registers NO compile group.
+stagetypes() {
+  add_check stagetypes "$1" main "$2" "$STAGE_GEN stagehook_gen" "" "$FIX/$1.elm" "" stagetypes
+}
+
 # stagelabel <name> <expected>: A7b's LABEL-TERM PROOF ROW — one `--stage`
 # invocation whose generator reads a WITNESS'S LABEL at compile time through
 # `labelName` and emits it as the staged module's text, so the value the staged
@@ -2177,6 +2189,10 @@ stagerefuse   stagehook_bad 'type error at 4:1: cannot unify String with Int'
 # Text that is not a module has no name to be written under and none for the
 # checker to resolve, so the driver refuses it by name instead of guessing one.
 stagerefuse   stagehook_nomod 'declares no `module <Name>` header'
+# M1 U3: the reporting channel's stage lane. The stage-2 program's hole closes,
+# so the driver must write BOTH artifacts, byte-identical to the pinned
+# expected files.
+stagetypes    m1_stage m1_stage
 
 # --- L1: THE STAGED-INTERPRETER DEMO ---
 #
@@ -2719,6 +2735,42 @@ dispatch() {
         err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
         *) echo "FAIL $name: expected err containing [$exp], got [$got] (exit $rc)"; fail=$((fail+1));;
       esac
+      ;;
+    stagetypes)
+      # THE REPORTING ROW (see the stagetypes helper): one `--stage` invocation
+      # with the flag ON writes the sidecar AND the stage dir's M1Types.elm; both
+      # are pinned byte for byte, so the JSON text has exactly one producer.
+      read -r gen genfix <<< "$args"
+      genfix="$FIX/$genfix.elm"
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      ( cd "$CDIR" && OSIER_TYPES_OUT=1 QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage" \
+          timeout 300 node run.js --stage "$gen" "$CDIR/core-libs/Staging.elm" "$genfix" \
+            -- "$fixfile" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+      rc=$?
+      if [ "$rc" -ne 0 ]; then
+        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$ROW/$name.log")"
+        fail=$((fail+1)); return
+      fi
+      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
+      esac
+      if [ ! -f "$ROW/$name.ssa.types.json" ]; then
+        echo "FAIL $name: OSIER_TYPES_OUT=1 wrote no $name.ssa.types.json"; fail=$((fail+1)); return
+      fi
+      if [ ! -f "$ROW/$name.stage/M1Types.elm" ]; then
+        echo "FAIL $name: the hook wrote no M1Types.elm in the stage dir"; fail=$((fail+1)); return
+      fi
+      if ! cmp -s "$ROW/$name.ssa.types.json" "$FIX/expected/$exp.types.json"; then
+        diff -u "$FIX/expected/$exp.types.json" "$ROW/$name.ssa.types.json" >"$ROW/$name.types.diff" 2>&1 || true
+        echo "FAIL $name: the sidecar differs from expected/$exp.types.json (diff: $ROW/$name.types.diff)"; fail=$((fail+1)); return
+      fi
+      if cmp -s "$ROW/$name.stage/M1Types.elm" "$FIX/expected/$exp.M1Types.elm"; then
+        echo "PASS $name: the sidecar and the stage dir's M1Types.elm are byte-identical to expected/$exp.*"; pass=$((pass+1))
+      else
+        diff -u "$FIX/expected/$exp.M1Types.elm" "$ROW/$name.stage/M1Types.elm" >"$ROW/$name.m1types.diff" 2>&1 || true
+        echo "FAIL $name: M1Types.elm differs from expected/$exp.M1Types.elm (diff: $ROW/$name.m1types.diff)"; fail=$((fail+1))
+      fi
       ;;
     stageinterp)
       # THE STAGED PATH END TO END (see the stagedinterp helper): one `--stage`
