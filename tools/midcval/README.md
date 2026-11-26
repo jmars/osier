@@ -96,13 +96,16 @@ sites (`Origin.lean` §5, run after the fixpoint converges, before `Masks.ofCtx`
 It never adopts the program's view of a word **as an address**: an untagged
 interior pointer into a moving heap object held across a collecting call is the
 byte-cursor hazard, so an address use — or a name an address is DERIVED from:
-any operand of a bin op whose result the program then reads as a value or an
+a TEMP operand of a bin op whose result the program then reads as a value or an
 address (`add %t8, 8`, then a `loadl`; and the IL's copy, `or %v, 0`, or
 `or %v, %z` where `%z` is a temp that is 0 at run time, or `mul %v, %u` with
 `%u` = 1) — blocks the refinement even when the name has integer uses too. The
-derivation edge is recorded for every TEMP operand of every bin op, and it is
-the RESULT's use that decides, so a copy is not a place the backward closure
-may stop. Nor does it adopt a tagged-word use: a mask that
+derivation edge is recorded for a bin op's TEMP operands (both, when both are
+temps) and for an identity constant's copied operand, and it is the RESULT's
+use that decides, so a copy is not a place the backward closure may stop. A
+NON-identity constant operand (`div %t74, 1048576`) records no edge: that
+result is a scale the pass already reads as an integer use. Nor does it adopt a
+tagged-word use: a mask that
 clears high bits (`and x, 7`, `and x, -8`), the re-tag `or x, 1`, the untag
 `sub x, 1`, an `l`-class call argument, an `env` argument, an indirect call
 target, `ret` or a `storel` of the word all keep the row. The mask list is not
@@ -130,14 +133,22 @@ emit's three-way unbox JOIN — `extsw` | `loadl` | `sar` — copied through
 collecting call: both were HOLES before unit 8 and both report the row now).
 The fixture set is **50 files** under
 `tools/midcval/fixtures/`, 42 of them from units 1–6 and byte-identical across
-these changes. Widening the derivation edge to every operand (unit 8) turned no
-row through the identity-constant class: those shapes number 27 (BigLitRepro) /
-28 (the full emit), 10 of each with a `loadl`-origin operand, and none of their
-results is followed by a value or an address use. Its measured cost is the
-two-temp class it necessarily covers — BigLitRepro's R1a went 989 → 993 (4 rows,
-on `q_Rt_x2egcAlloc` %t74 and `q_Rt_x2eintGrow` %t6) with R2/R3 unmoved — and
-that is the safe direction: a wider edge can only block a refinement, never
-grant one.
+these changes. The derivation edge is scoped to the shapes that are genuinely a
+copy or a derivation through temps (unit 8): `add`/`sub` record both operands
+whatever their shapes; every other op records both operands when BOTH are
+temps, plus the copied operand of an identity constant. The identity-constant
+class costs nothing: those shapes number 27 (BigLitRepro) / 28 (the full emit),
+10 of each with a `loadl`-origin operand, and none of their results is followed
+by a value or an address use. The temp-on-temp class it does cover moves no
+BigLitRepro row (R1a stays 989, row-for-row identical) and 2 full-emit rows
+(1019 → 1021, both `q_Rt_x2elogBase` %t7, from `%t16 =d div %t7, %t15` — a
+float `div`, which the pass reads like any other `div` because `.bin` ignores
+the result type; the baseline already carries 8 rows on `=d` temps). Recording
+EVERY temp operand of every bin op is the safe direction (a wider edge can only
+block a refinement, never grant one) but it also blocks a scaled word on its
+CONSTANT scale — the rows on `q_Rt_x2egcAlloc` %t74 (`div %t74, 1048576`) and
+`q_Rt_x2eintGrow` %t6, which this rule does not add — words the program never
+follows as pointers, which is why the rule is the narrow one.
 
 ## The wording guard
 

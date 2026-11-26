@@ -28,8 +28,8 @@ R1 ROOTED, split into the two facts the emit's discipline actually states
        a `load`/`store`/`blit` address, an `l`/`env` argument, an indirect call
        target, a `storel`/`stored`, a `ret`, a tag idiom (`and x, 7`, `or x, 1`,
        `sub x, 1`) and any op outside the integer vocabulary — keeps its row,
-       among others, and the derivation is closed BACKWARD through every temp
-       operand of every bin op (`Origin.lean` §5).
+       among others, and the derivation is closed BACKWARD through the copies
+       and temp-on-temp derivations of a bin op (`Origin.lean` §5).
   R1b  every HEAP-DERIVED slot whose content is live across a call that may
        collect has index < the `live` word stored before that call.
 
