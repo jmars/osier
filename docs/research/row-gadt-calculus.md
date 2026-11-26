@@ -85,8 +85,9 @@ r  ::=  ε                                       empty tail (closed row)
 
 The polytype `∀ B. t` is the rank-2 constructor (§2.4's R-APP-POLY): `B`'s
 variables are **bound** in `t` (`B` is a list of variables of EITHER kind —
-`Ty.poly : List Var -> Ty -> Ty` — the row twin of the guard below exists
-because a row variable can occur in `B`), so `fv(∀ B. t) = fv(t) \ B`, and
+`Ty.poly : List Var -> Ty -> Ty`; the row-variable guard on `substRowVar`,
+`:275`, exists exactly because a row variable can occur in `B`), so
+`fv(∀ B. t) = fv(t) \ B`, and
 substitution is capture-avoiding under a binder that REBINDS its target (the
 capture guard, §2.4). [M: `Typing.lean:126` `Ty.poly`; the guarded
 `substTyVar`/`substRowVar` arms at `:257`/`:275`; the renaming guard on
