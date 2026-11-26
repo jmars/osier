@@ -14298,6 +14298,24 @@ rank2Rows =
         shadowSrc =
             header ++ "use : (type a. a -> a) -> a -> a\nuse g x =\n    x\n\n\nmain : Int\nmain =\n    0\n"
 
+        -- RANK-2 U2-FIX: two INDEPENDENT binders reusing one name, with a body
+        -- that typechecks (`f 1` instantiates the polytype VALUE `f`, which is
+        -- legal at every use).
+        alphaSrc =
+            header ++ "use : (type a. a -> a) -> (type a. a -> a) -> Int\nuse f g =\n    g (f 1)\n\n\nmain : Int\nmain =\n    use (\\x -> x) (\\y -> y)\n"
+
+        -- RANK-2 U2-FIX: the alias route. `F` alone and at an ARGUMENT position
+        -- are legal; composing it into a record field (and into a `List`
+        -- argument) is the parked A2b position the syntactic walk cannot see.
+        aliasLegalSrc =
+            header ++ "type alias F =\n    (type a. a -> a) -> Int\n\n\nuse : F -> Int\nuse f =\n    f (\\x -> x)\n\n\nmain : Int\nmain =\n    use (\\h -> 1)\n"
+
+        aliasFieldSrc =
+            header ++ "type alias F =\n    (type a. a -> a) -> Int\n\n\ntype alias R =\n    { g : F }\n\n\nuse : R -> Int\nuse r =\n    0\n\n\nmain : Int\nmain =\n    0\n"
+
+        aliasListSrc =
+            header ++ "type alias F =\n    (type a. a -> a) -> Int\n\n\ntype alias L =\n    List F\n\n\nmain : Int\nmain =\n    0\n"
+
         letLaunderSrc =
             header ++ "use : (type a. a -> Int) -> Int\nuse g =\n    g 0\n\n\nmain : Int\nmain =\n    use (\\x -> let y = \\z -> x z in y 1)\n"
 
@@ -14342,8 +14360,15 @@ rank2Rows =
             && String.contains positionMsg (summaryOf fieldPosSrc)
             && String.contains positionMsg (summaryOf tuplePosSrc)
         )
-    , check "RANK-2 U2 negative — NO SHADOWING, by name: `(type a. a -> a) -> a -> a` reuses the binder's name for the enclosing annotation's variable, which the converter's first-use-wins name map cannot tell apart; converting it would equate the binder with the argument's type. Refused rather than silently re-scoped"
+    , check "RANK-2 U2 negative — NO SHADOWING, by name: `(type a. a -> a) -> a -> a` reuses the binder's name for a variable of the ENCLOSING annotation. The converter can keep the two apart (a binder's names get fresh variables and the outer map is restored), but then the same spelling denotes two DIFFERENT variables — the reader's `a` is not the checker's `a` — so the rule refuses the spelling rather than silently re-scoping it. The U2-FIX rows below are the other side: two INDEPENDENT binders reusing a name are legal"
         (String.contains shadowMsg (summaryOf shadowSrc))
+    , check "RANK-2 U2-FIX — ALPHA-EQUIVALENCE, the no-shadowing rule's measured FALSE POSITIVE: two INDEPENDENT argument-position binders reusing one name (`(type a. a -> a) -> (type a. a -> a) -> Int`) CHECK. U2 counted name OCCURRENCES annotation-wide, so the second binder refused the first; the rule is now scope-aware (`Env.shadowingBinder`: a name an ENCLOSING binder binds, or a FREE occurrence outside the binder's body). A rule that still counts occurrences reds here; the row above is what must stay red"
+        (inferPasses alphaSrc)
+    , check "RANK-2 U2-FIX — THE ALIAS BYPASS, closed by name: `type alias F = (type a. a -> a) -> Int` is LEGAL on its own and at an ARGUMENT position (`use : F -> Int` CHECKS, the alias expanding to an argument-position polytype), but `type alias R = { g : F }` composes it into a RECORD FIELD and `type alias L = List F` into a constructor argument — the parked A2b positions a syntactic walk cannot see through a NAME. `Env.firstBadPolyPosition` re-runs the position rule on the CONVERTED type after alias expansion at every scheme boundary. A tree that walks annotations only COMPILES both (MEASURED at U2: the record-field composed program ran natively) and reds here"
+        (String.contains positionMsg (summaryOf aliasFieldSrc)
+            && String.contains positionMsg (summaryOf aliasListSrc)
+            && inferPasses aliasLegalSrc
+        )
     , check "RANK-2 U2 negative — THE `let`-LAUNDERING SHAPE the plan named (`use (\\x -> let y = \\z -> x z in y 1)`) is REFUSED, pinned to the message it produces. HONEST SCOPE: the refusal comes from APPLYING the opaque skolem (`x z`), so the shape is red with or without the let-avoid-set and CANNOT on its own distinguish F0's hole at rank 2. The avoid-set's real protection here is that the skolems are in `state.uni.rigid` while the argument is checked — which U0's own rows measure — so this row is belt-and-braces and says so"
         (String.contains "is rigid (from the signature) and cannot be unified with a -> b" (summaryOf letLaunderSrc))
     , check "RANK-2 U2 negative — NOTHING INSTANTIATES THE PATTERN VAR AWAY (§8-vi): `pass : (type a. a -> a) -> (Int -> Int)` with `pass g = g` REFUSES — returning the polytype at a monotype is a first-class-polytype use, which this checker does not have (D2: the binder is an argument position only). A checker that let the clause result unify a polytype with a function type would accept it"

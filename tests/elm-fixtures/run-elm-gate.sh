@@ -1975,6 +1975,21 @@ elmerr rank2_escape_neg 'the polymorphic argument'"'"'s type variable escapes it
 elmerr rank2_posrefuse 'a `type` binder is allowed only in a function'"'"'s argument position'
 # No shadowing, by name.
 elmerr rank2_shadow 'a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)'
+# --- RANK-2 U2-FIX: THE TWO SOUNDNESS-REVIEW SHOULD-FIXES ---
+#
+# `rank2_alpha` is the no-shadowing rule's FALSE POSITIVE: two INDEPENDENT
+# argument-position binders reusing one name are alpha-equivalent to distinct
+# names and must COMPILE (the U2 rule counted occurrences annotation-wide and
+# refused it; `rank2_shadow` above stays red, which is the other side).
+#
+# `rank2_aliasfield` is the position rule's ALIAS BYPASS: `F` is legal on its
+# own, and `type alias R = { g : F }` used to compose it into a RECORD FIELD
+# with no named refusal (U2: this program COMPILED end-to-end). The refusal is
+# now the position rule's name, at the alias body.
+#
+# Both register NO compile group, like the rows above.
+add_check natrun rank2_alpha main "$(read_expected rank2_alpha)" "" "" "$FIX/rank2_alpha.elm" "" rank2_alpha "$FIX/rank2_alpha.elm"
+elmerr rank2_aliasfield 'a `type` binder is allowed only in a function'"'"'s argument position'
 
 # --- F0 (rank-2 U0): LET-GENERALIZATION MUST NOT LAUNDER A BOUND VARIABLE ---
 #

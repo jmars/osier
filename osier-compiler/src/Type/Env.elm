@@ -10,6 +10,7 @@ module Type.Env exposing
     , lookupValue, lookupCtor, lookupAlias
     , labelTermBinders
     , firstBadBinder
+    , firstBadPolyPosition
     , instantiate, instantiateRigid, instantiatePartial, instantiateExistential, expandAliases
     , skolemise, instantiatePoly
     , generalize, generalizeAvoiding
@@ -1122,10 +1123,12 @@ TWO RULES, both by name (the plan's §2/D2):
    chain). Every other position is refused: the result, a record field, a tuple
    element, a type-constructor argument. A binder in one of those would be a
    first-class polytype, which this unit does not check (parked as A2b).
-2. NO SHADOWING — a binder's name may not be used again anywhere else in the
-   same annotation. The converter's name map is first-use-wins and global
-   (`Ctx.vars`), so it cannot tell a shadowed `a` from the outer `a`; refusing
-   the spelling is what keeps the conversion honest.
+2. NO SHADOWING — a binder's name may not COLLIDE with another occurrence of
+   the same name that the converter cannot tell it apart from: a name an
+   enclosing binder already binds, or a FREE occurrence elsewhere in the
+   annotation (`shadowingBinder`). A sibling binder reusing the name is legal
+   (each occurrence is inside a binder that binds it), which is what makes the
+   rule agree with alpha-equivalence.
 
 The seat is here rather than in `convert` for the reason U1 measured:
 `convert : Ctx -> TA.TypeAnnotation -> ( Type, Ctx )` is PURE (no error channel,
@@ -1255,97 +1258,134 @@ fieldMispositioned field =
     mispositioned False (Tuple.second (Node.value field))
 
 
-{-| The no-shadowing walk: the first binder any of whose names also occurs as a
-generic name OUTSIDE its own body (or in a sibling binder's names).
+{-| The no-shadowing walk, SCOPE-AWARE: a binder is refused only where its name
+cannot be told apart from another occurrence — exactly what the converter's name
+map cannot express.
+
+`bindBinderNames` makes a binder's scope real: it binds the names to fresh
+variables for the body, and the `TA.Bound` arm of `convert` RESTORES the outer
+map afterwards, so two INDEPENDENT binders reusing one name get distinct
+variables. The map is still first-use-wins and global, so a name BOUND in one
+place and used FREE in another is one key. Two clauses, both by name:
+
+1. an ENCLOSING binder already binds the name (true shadowing);
+2. the name occurs as a generic OUTSIDE the binder's body where NO enclosing
+   binder binds it — the `rank2_shadow` shape `(type a. a -> a) -> a -> a`,
+   whose result `a` the reader and the converter would disagree about.
+
+Sibling binders reusing a name (`(type a. a -> a) -> (type a. a -> a) -> Int`)
+break neither clause — every occurrence is inside a binder that binds it — so
+that spelling is alpha-equivalent to the distinct-names one and is LEGAL. The
+pre-U2-fix rule counted NAME OCCURRENCES annotation-wide and refused it.
 -}
 shadowingBinder : Node TA.TypeAnnotation -> Maybe (Node TA.TypeAnnotation)
-shadowingBinder node =
-    firstFound (List.map (leakingBinder node) (binderNodes node))
+shadowingBinder whole =
+    let
+        scan =
+            shadowScan [] whole
+    in
+    case scan.refused of
+        Just binder ->
+            Just binder
+
+        Nothing ->
+            firstFound
+                (List.map
+                    (\( names, binderNode ) ->
+                        if List.any (\name -> List.member name scan.free) names then
+                            Just binderNode
+
+                        else
+                            Nothing
+                    )
+                    scan.binders
+                )
 
 
-leakingBinder : Node TA.TypeAnnotation -> ( Node TA.TypeAnnotation, List String, Node TA.TypeAnnotation ) -> Maybe (Node TA.TypeAnnotation)
-leakingBinder whole ( binderNode, names, innerNode ) =
-    if List.any (\name -> countName name whole > countName name innerNode) names then
-        Just binderNode
-
-    else
-        Nothing
-
-
-{-| Every `Bound` in an annotation with its names and its inner node.
+{-| What a scope-aware no-shadowing walk found: every binder in pre-order with
+the names it binds, every occurrence of a name that NO enclosing binder binds (a
+FREE occurrence), and the first binder that rebinds an enclosing one's name.
 -}
-binderNodes : Node TA.TypeAnnotation -> List ( Node TA.TypeAnnotation, List String, Node TA.TypeAnnotation )
-binderNodes node =
+type alias ShadowScan =
+    { binders : List ( List String, Node TA.TypeAnnotation )
+    , free : List String
+    , refused : Maybe (Node TA.TypeAnnotation)
+    }
+
+
+shadowScan : List String -> Node TA.TypeAnnotation -> ShadowScan
+shadowScan enclosing node =
     case Node.value node of
         TA.Bound names inner ->
-            ( node, List.map Node.value names, inner ) :: binderNodes inner
+            let
+                bound =
+                    List.map Node.value names
+
+                innerScan =
+                    shadowScan (bound ++ enclosing) inner
+            in
+            { binders = ( bound, node ) :: innerScan.binders
+            , free = innerScan.free
+            , refused =
+                if List.any (\name -> List.member name enclosing) bound then
+                    Just node
+
+                else
+                    innerScan.refused
+            }
+
+        TA.GenericType name ->
+            freeUse enclosing name
 
         TA.FunctionTypeAnnotation left right ->
-            binderNodes left ++ binderNodes right
+            mergeScans [ shadowScan enclosing left, shadowScan enclosing right ]
 
         TA.Typed _ args ->
-            List.concatMap binderNodes args
+            mergeScans (List.map (shadowScan enclosing) args)
 
         TA.Tupled ts ->
-            List.concatMap binderNodes ts
+            mergeScans (List.map (shadowScan enclosing) ts)
 
         TA.Record fields ->
-            List.concatMap fieldBinderNodes fields
-
-        TA.GenericRecord _ (Node _ recordDef) ->
-            List.concatMap fieldBinderNodes recordDef
-
-        TA.Unit ->
-            []
-
-        TA.GenericType _ ->
-            []
-
-
-fieldBinderNodes : Node TA.RecordField -> List ( Node TA.TypeAnnotation, List String, Node TA.TypeAnnotation )
-fieldBinderNodes field =
-    binderNodes (Tuple.second (Node.value field))
-
-
-{-| How many times a name is used as a generic in an annotation (`a`, or a
-generic RECORD's tail name).
--}
-countName : String -> Node TA.TypeAnnotation -> Int
-countName name node =
-    case Node.value node of
-        TA.GenericType other ->
-            if other == name then
-                1
-
-            else
-                0
+            shadowScanFields enclosing fields
 
         TA.GenericRecord (Node _ tailName) (Node _ recordDef) ->
-            (if tailName == name then
-                1
-
-             else
-                0
-            )
-                + List.sum (List.map (\field -> countName name (Tuple.second (Node.value field))) recordDef)
-
-        TA.FunctionTypeAnnotation left right ->
-            countName name left + countName name right
-
-        TA.Typed _ args ->
-            List.sum (List.map (countName name) args)
-
-        TA.Tupled ts ->
-            List.sum (List.map (countName name) ts)
-
-        TA.Record fields ->
-            List.sum (List.map (\field -> countName name (Tuple.second (Node.value field))) fields)
-
-        TA.Bound _ inner ->
-            countName name inner
+            -- The tail name is a USE of a type variable, not a binder.
+            mergeScans [ freeUse enclosing tailName, shadowScanFields enclosing recordDef ]
 
         TA.Unit ->
-            0
+            emptyScan
+
+
+shadowScanFields : List String -> List (Node TA.RecordField) -> ShadowScan
+shadowScanFields enclosing fields =
+    mergeScans (List.map (\field -> shadowScan enclosing (Tuple.second (Node.value field))) fields)
+
+
+freeUse : List String -> String -> ShadowScan
+freeUse enclosing name =
+    if List.member name enclosing then
+        emptyScan
+
+    else
+        -- Spelled out rather than `{ emptyScan | free = ... }`: the tree's
+        -- checker requires a record-update base to be a LOCAL variable and
+        -- `emptyScan` is a top-level value (MEASURED: `--emit-check` refuses
+        -- `record update base must be a local variable`).
+        { binders = [], free = [ name ], refused = Nothing }
+
+
+mergeScans : List ShadowScan -> ShadowScan
+mergeScans scans =
+    { binders = List.concatMap .binders scans
+    , free = List.concatMap .free scans
+    , refused = firstFound (List.map .refused scans)
+    }
+
+
+emptyScan : ShadowScan
+emptyScan =
+    { binders = [], free = [], refused = Nothing }
 
 
 firstFound : List (Maybe a) -> Maybe a
@@ -1355,6 +1395,194 @@ firstFound items =
             Just found
 
         [] ->
+            Nothing
+
+
+
+-- ================= THE POSITION RULE AT THE CONVERTED TYPE =================
+
+
+{-| The POSITION rule re-run on the CONVERTED type, AFTER alias expansion, at
+every scheme boundary — the half the syntactic walk (`mispositioned`) cannot do.
+
+`mispositioned` reads the annotation the program WROTE, where an alias is just a
+name. So `type alias F = (type a. a -> a) -> Int` is legal on its own (the
+binder is F's own arrow domain), but `type alias R = { g : F }` then composes
+that polytype into a RECORD FIELD — a parked A2b position — with no named
+refusal: MEASURED before this walk, `mk : F` / `use : R -> Int` /
+`main = use { g = mk }` COMPILED end-to-end. Same bypass through `List F`.
+
+THE RULE, on the expanded type: a `TForall` may sit only on the scheme's own
+arrow SPINE — the domain of the top `TFun` and, transitively, the domain of any
+`TFun` found on that spine (`τ -> (type a. …) -> r`). Everywhere else — a
+result, a record field, a tuple element, a constructor argument, and, the case
+the syntactic walk misses, INSIDE a `TFun` that is itself in one of those
+positions — it is refused with the position rule's message.
+
+The two flags say which of the three states a position is in:
+
+  - `onSpine` — we are still on the scheme's arrow spine, so a `TFun` HERE opens
+    a fresh domain (`inDomain` becomes True for its left side);
+  - `inDomain` — a binder is ALLOWED exactly here.
+
+The top of a scheme type is `( True, False )`: on the spine but not a domain, so
+a `TForall` wrapping the whole type (an alias body `(type a. a -> a)` with
+nothing outside it) is still refused.
+-}
+polyPositionsOk : Bool -> Bool -> Type -> Maybe Type
+polyPositionsOk onSpine inDomain t =
+    case t of
+        TVar _ ->
+            Nothing
+
+        TLabel _ ->
+            Nothing
+
+        TForall _ body ->
+            if inDomain then
+                polyPositionsOk True True body
+
+            else
+                Just t
+
+        TFun a b ->
+            -- The domain of a `TFun` ON THE SPINE is an argument position; the
+            -- result side keeps the spine (a function returning a function is
+            -- still one arrow chain) but is not itself a domain, so a binder
+            -- there is refused while a `TFun` there opens its own domain.
+            case polyPositionsOk onSpine onSpine a of
+                Just bad ->
+                    Just bad
+
+                Nothing ->
+                    polyPositionsOk onSpine False b
+
+        TCon _ args ->
+            firstFound (List.map (polyPositionsOk False False) args)
+
+        TTuple ts ->
+            firstFound (List.map (polyPositionsOk False False) ts)
+
+        TRecord row ->
+            firstFound (List.map (\( _, ft ) -> polyPositionsOk False False ft) row.fields)
+
+
+{-| The CONVERTED half of `firstBadBinder`: the first declaration whose expanded
+type puts a `TForall` off the arrow spine, with the position rule's message.
+Run at the unit's door beside the syntactic walk, which keeps the precise node
+for every annotation the program spells out and this one closes the alias route.
+
+A signature/constructor is read from the merged environment (it already holds
+this unit's own converted schemes); an alias body and a port signature are
+converted here, since `collectFile` stores an alias's body but no port's.
+-}
+firstBadPolyPosition : Env -> File.File -> Maybe ( Node TA.TypeAnnotation, String )
+firstBadPolyPosition env file =
+    let
+        self =
+            String.join "." (moduleNameOf file)
+
+        -- Ports are not collected into the Env (see `collectFile`), so their
+        -- annotation is converted here. The row/label kind prescans
+        -- `signatureScheme` runs do not matter to a POSITION walk.
+        portCtx =
+            { self = self
+            , typeTable = buildTypeTable file.declarations file.imports
+            , vars = Dict.empty
+            , next = 0
+            , step = 1
+            , labelBinders = []
+            , binders = 0
+            }
+    in
+    firstFound (List.map (declarationBadPolyPosition env self portCtx) file.declarations)
+
+
+declarationBadPolyPosition : Env -> String -> Ctx -> Node Declaration -> Maybe ( Node TA.TypeAnnotation, String )
+declarationBadPolyPosition env self portCtx decl =
+    case Node.value decl of
+        FunctionDeclaration fn ->
+            case fn.signature of
+                Just (Node _ sig) ->
+                    schemeBadPolyPosition env sig.typeAnnotation env.values (self ++ "." ++ nodeString sig.name)
+
+                Nothing ->
+                    Nothing
+
+        AliasDeclaration aliasDecl ->
+            case Dict.get (self ++ "." ++ nodeString aliasDecl.name) env.aliases of
+                Just alias ->
+                    typeBadPolyPosition env aliasDecl.typeAnnotation alias.body
+
+                Nothing ->
+                    Nothing
+
+        CustomTypeDeclaration custom ->
+            firstFound (List.map (ctorBadPolyPosition env self) custom.constructors)
+
+        PortDeclaration sig ->
+            let
+                ( t, _ ) =
+                    convert portCtx (Node.value sig.typeAnnotation)
+            in
+            typeBadPolyPosition env sig.typeAnnotation t
+
+        InfixDeclaration _ ->
+            Nothing
+
+        Destructuring _ _ ->
+            Nothing
+
+
+ctorBadPolyPosition : Env -> String -> Node SyntaxType.ValueConstructor -> Maybe ( Node TA.TypeAnnotation, String )
+ctorBadPolyPosition env self ctor =
+    let
+        valueConstructor =
+            Node.value ctor
+
+        -- The ctor scheme is its arguments folded into the result, so the
+        -- ARGUMENTS are arrow domains (legal) and the result is not. The
+        -- refusal is reported at the first annotation the ctor does spell.
+        annNode =
+            case valueConstructor.arguments of
+                first :: _ ->
+                    Just first
+
+                [] ->
+                    valueConstructor.result
+    in
+    case annNode of
+        Just ann ->
+            schemeBadPolyPosition env ann env.ctors (self ++ "." ++ nodeString valueConstructor.name)
+
+        Nothing ->
+            Nothing
+
+
+schemeBadPolyPosition : Env -> Node TA.TypeAnnotation -> Dict String Scheme -> String -> Maybe ( Node TA.TypeAnnotation, String )
+schemeBadPolyPosition env ann table qname =
+    case Dict.get qname table of
+        Just scheme ->
+            typeBadPolyPosition env ann scheme.body
+
+        Nothing ->
+            Nothing
+
+
+typeBadPolyPosition : Env -> Node TA.TypeAnnotation -> Type -> Maybe ( Node TA.TypeAnnotation, String )
+typeBadPolyPosition env ann t =
+    case expandAliases env t Uni.emptyState of
+        Ok ( expanded, _ ) ->
+            case polyPositionsOk True False expanded of
+                Just _ ->
+                    Just ( ann, positionMessage )
+
+                Nothing ->
+                    Nothing
+
+        -- A malformed alias application is the INSTANTIATION site's error (it
+        -- has the use site's range); a position walk must not report it.
+        Err _ ->
             Nothing
 
 
@@ -1470,9 +1698,17 @@ flex, and that fresh variable is marked RIGID, so the argument's body cannot
 specialize it. Returns the skolems themselves — the caller runs the escape check
 on them and un-marks them afterwards (`Infer.checkPolyArg`).
 
-A skolem is a fresh id, never an equation target: the enclosing branch's
-equations are about the CALLER's outer rigid variables, and `Unify.dischargeRow`
-/`dischargeType` find nothing on an id created here.
+A skolem is a fresh id, so the equations of any branch already open when the
+ARGUMENT CHECK began are about the CALLER's outer rigid variables, and
+`Unify.dischargeRow`/`dischargeType` find nothing on an id created here. A
+NESTED `case` inside the argument's OWN body DOES push an equation on the
+skolem: its pattern-vs-scrutinee unify runs in BRANCH mode while the skolem is
+rigid, so `Unify.bindVar`/`unifyVarVar` push one (MEASURED shape:
+`use : (type a. Box2 a -> Int) -> Int` with
+`use (\b -> case b of MkBox -> 1)` compiles). That is SOUND, not a leak: the
+equation is a true fact under the branch witness, it is branch-local, and it is
+dropped (`dropEqsFrom`) at that branch's end — before `Infer.checkPolyArg` runs
+`escapeCheck` — so it cannot outlive the branch.
 -}
 skolemise : List VarId -> Type -> Uni.State -> ( List VarId, Type, Uni.State )
 skolemise qs body state =
