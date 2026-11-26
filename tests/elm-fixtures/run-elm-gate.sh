@@ -2186,6 +2186,18 @@ expandrow letplus
 expandrow quotes
 expandrow noedits
 
+# --- HOLESYNTH U1: THE SYNTHESIS HOLE'S SURFACE ---
+#
+# The bare `_` in expression position PARSES to a `HoleExpr` and the CHECKER
+# refuses it by name (`a hole is not synthesized yet (holesynth U2)`) — the
+# bounded search that fills it is U2's, so this unit's whole proof of the
+# surface is that the refusal is the one that fires (not a parse error, not a
+# crash in a walk that forgot the node).  The row registers NO compile group
+# (the `labelenvget` shape: it owns its compile), so the corpus baseline's
+# artifact set stays at 167 — no pre-existing program spells `_` in expression
+# position, because it was a parse error before this unit.
+elmerr hole_unchecked 'a hole is not synthesized yet (holesynth U2)'
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any

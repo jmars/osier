@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**385 registered checks.** Run from the repo root, the gate prints
-`PASS=385 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**386 registered checks.** Run from the repo root, the gate prints
+`PASS=386 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -441,6 +441,7 @@ fails loudly rather than letting this listing go stale.
 | 383 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
 | 384 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
 | 385 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
+| 386 | `hole_unchecked` | `elmerr` | — | `a hole is not synthesized yet (holesynth U2)` | — | — | `hole_unchecked.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 385 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 386 checks.
