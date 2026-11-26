@@ -593,6 +593,13 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     , midCons = True
                     , rtLean = True
                     , mono = True
+                    -- DEFUNCTIONALIZE v1 (defunc, `QBE_NODEFUNC=0` off): ON,
+                    -- matching run.js's default.  It is word-arm only
+                    -- (`wordVal = True` above), so this twin states the
+                    -- default of a pass that DOES move the seed's bytes — the
+                    -- seed is this file's own emit, so a twin left off would
+                    -- stop the .ssa fixed point closing on its first run.
+                    , defunc = True
                     -- (VR3d) THE FLIP: run.js's default is the WORD arm now
                     -- (`QBE_VALREP !== 'val'`), so this twin says True.  It is
                     -- not cosmetic — the seed is this file's own emit, and a

@@ -28,6 +28,7 @@ import ParserFast
 import Mid.Ir exposing (Alt, AltKind(..), Binder, Defun, Exp(..), FfiWidth(..), LetBinder(..), Lit(..), Match(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), Step(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
 import Mid.FromAst as FromAst
 import Mid.Module as MidModule
+import Mid.Qbe.Defunc as QbeDefunc
 import Mid.Qbe.Il as Il
 import Mid.Qbe.Liveness as Liveness
 import Mid.Qbe.Lower as QbeLower
@@ -736,6 +737,63 @@ checks rt rawMidText =
 
             _ ->
                 False
+        )
+    , check "DEFUNC U1 RULE A — a let-bound lambda used exactly once as the head of a SATURATED App is LIFTED: the emitted module carries the `defunc$Probe.f$0` defun (its own param + the capture = arity 2), the entry calls it DIRECTLY, and NO `rt_apply` dispatch is left at that site"
+        (case defuncLowerings rawMidText of
+            ( Ok liftedMod, _ ) ->
+                case ( funcByName "q_Probe_x2ef" liftedMod, funcByName "q_defunc_x24Probe_x2ef_x240" liftedMod ) of
+                    ( Just caller, Just callee ) ->
+                        callsSymPrefix "q_defunc_x24Probe_x2ef_x240" caller
+                            && not (callsSymPrefix "q_Rt_x2eapply" caller)
+                            && List.length callee.params == 2
+
+                    _ ->
+                        False
+
+            _ ->
+                False
+        )
+    , check "DEFUNC U1 the knob is FAIL-ABLE, not decorative — with the pass OFF the SAME program has no `defunc$` defun at all and still dispatches through `q_Rt_x2eapply`, so the structural row above cannot pass by the pass being inert"
+        (case defuncLowerings rawMidText of
+            ( _, Ok baseMod ) ->
+                case funcByName "q_Probe_x2ef" baseMod of
+                    Just caller ->
+                        callsSymPrefix "q_Rt_x2eapply" caller
+                            && not (List.any (\f -> String.startsWith "q_defunc_x24" f.name) baseMod.funcs)
+
+                    Nothing ->
+                        False
+
+            _ ->
+                False
+        )
+    , check "DEFUNC U1 the ABI is the one `Lower.lowerClosure` already captures in — the lifted defun's params are the lambda's OWN followed by one fresh id per capture in ASCENDING binder-id order (here `[ 2, 3 ]`: id 2 is `y`, id 3 is the fresh id above this defun's highest binder id), and the counters say 1 rewritten"
+        (let
+            out =
+                QbeDefunc.run [ defuncProbe ]
+         in
+         case List.filter (\d -> String.startsWith "defunc$" d.key) out.program of
+            [ lifted ] ->
+                case lifted.value of
+                    Lam lam ->
+                        List.map .id lam.params == [ 2, 3 ]
+                            && out.counts.rewritten == 1
+                            && out.counts.lamBinders == 1
+
+                    _ ->
+                        False
+
+            _ ->
+                False
+        )
+    , check "DEFUNC U1 the DENY side — the same lambda used TWICE is not lifted: the counters say `rewritten=0, deniedMultiUse=1` and the program comes back UNCHANGED, so a multi-candidate site keeps its closure and its `rt_apply` (rule A rewrites one shape, and only that shape)"
+        (let
+            out =
+                QbeDefunc.run [ defuncProbeTwice ]
+         in
+         out.counts.rewritten == 0
+            && out.counts.deniedMultiUse == 1
+            && out.program == [ defuncProbeTwice ]
         )
     , check "THE WORD ARM NO LONGER REFUSES ANYTHING BY DEFUN NAME — the audit list is EMPTY, and the seat is still LIVE (perf word-arm-hostpath)"
         -- ITS LAST ENTRY WAS `Runtime.program`, THE HOST PROGRAM PATH — the first
@@ -18890,6 +18948,88 @@ leafProbe =
     }
 
 
+{-| DEFUNC U1's PROBE: `\x -> let k = \y -> x in k 0`.  One `LetBind` whose
+value is a `Lam`, used EXACTLY ONCE, as the head of a SATURATED `App` — rule A's
+whole subject.  The lambda's body reads the ENCLOSING parameter (`x`, id 0), so
+the lift has one capture to pass; `y` (id 2) is its own parameter and stays
+first.  The lifted defun must therefore take `[ 2, 3 ]` — the lambda's own
+parameter and the fresh capture id allocated above this defun's highest binder
+id (2) — and the call site must pass two arguments.
+-}
+defuncProbe : Defun
+defuncProbe =
+    { key = "Probe.f"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "k" }
+                            , value =
+                                Lam
+                                    { params = [ { id = 2, name = "y" } ]
+                                    , body = Var 0
+                                    }
+                            }
+                        ]
+                    , body = App { fn = Var 1, args = [ Var 0 ] }
+                    }
+            }
+    }
+
+
+{-| The DENY side's probe: the SAME lambda, now used TWICE (the outer `App`'s
+argument is another call of it).  Rule A must refuse, leaving the closure and
+its `rt_apply` dispatch exactly as they were.
+-}
+defuncProbeTwice : Defun
+defuncProbeTwice =
+    { key = "Probe.g"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "k" }
+                            , value =
+                                Lam
+                                    { params = [ { id = 2, name = "y" } ]
+                                    , body = Var 0
+                                    }
+                            }
+                        ]
+                    , body = App { fn = Var 1, args = [ App { fn = Var 1, args = [ Var 0 ] } ] }
+                    }
+            }
+    }
+
+
+{-| DEFUNC U1's two lowerings of `defuncProbe`, both on the WORD arm: the
+program AS THE PASS LEAVES IT, and the program with the pass OFF (the knob-off
+control).  The knob is a real A/B, so the structural rows below cannot pass by
+the pass being inert.
+-}
+defuncLowerings : String -> ( Result String Il.Module, Result String Il.Module )
+defuncLowerings rawMidText =
+    let
+        lifted =
+            QbeDefunc.run [ defuncProbe ]
+
+        lower program =
+            case Rt.loadArm True rawMidText of
+                Ok wordRt ->
+                    QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities program) program "Probe.f"
+
+                Err _ ->
+                    Err "no word-arm runtime"
+    in
+    ( lower lifted.program, lower [ defuncProbe ] )
+
+
 {-| perf word-arm-letdestr — THE DESTRUCTURING PROBE: `\p -> let ( h :: _ ) = p in h`.
 One cons match, one head bind.  Its twin below is the SAME pattern written as a
 one-alt `case`, which is what lets the row assert that the two lowerings carry the
@@ -20605,6 +20745,33 @@ callsSym sym f =
                     case i of
                         Il.Call _ _ (Il.Sym s) _ ->
                             s == sym
+
+                        _ ->
+                            False
+                )
+                b.body
+        )
+        f.blocks
+
+
+{-| DEFUNC U1: does the function call ANY symbol whose name starts with `prefix`,
+`Call` and `TailCall` ALIKE?  `callsSym` above matches the non-tail form only, and
+a tail site is exactly where a rewritten one-use call lands (its arity is inside
+`maxTailCallArgs`), so a row built on `callsSym` alone would read a `tcall` as
+"no call at all".
+-}
+callsSymPrefix : String -> Il.Func -> Bool
+callsSymPrefix prefix f =
+    List.any
+        (\b ->
+            List.any
+                (\i ->
+                    case i of
+                        Il.Call _ _ (Il.Sym s) _ ->
+                            String.startsWith prefix s
+
+                        Il.TailCall _ (Il.Sym s) _ ->
+                            String.startsWith prefix s
 
                         _ ->
                             False
@@ -24813,6 +24980,11 @@ gapELowCensusRows rawMidText =
             , midCons = True
             , rtLean = True
             , mono = True
+            -- DEFUNC: OFF here.  These rows pin the LOW CENSUS / binder-key
+            -- emission (numbers read off the source), so the defunctionaliser
+            -- stays out of them; its own rows below cover it, and the gate
+            -- exercises it on the word arm through the drivers' default (ON).
+            , defunc = False
             , wordVal = True
             , consArr = True
             , rec = True
@@ -24937,6 +25109,11 @@ binderKeyRows rawMidText =
             , midCons = True
             , rtLean = True
             , mono = True
+            -- DEFUNC: OFF here.  These rows pin the LOW CENSUS / binder-key
+            -- emission (numbers read off the source), so the defunctionaliser
+            -- stays out of them; its own rows below cover it, and the gate
+            -- exercises it on the word arm through the drivers' default (ON).
+            , defunc = False
             , wordVal = True
             , consArr = True
             , rec = True

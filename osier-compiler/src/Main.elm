@@ -75,6 +75,7 @@ type alias Flags =
     , qbeMidCons : Bool
     , qbeRtLean : Bool
     , qbeMono : Bool
+    , qbeDefunc : Bool
     , qbeConsArr : Bool
     , qbeRec : Bool
     , qbeEqPtrFast : Bool
@@ -241,6 +242,7 @@ toQbeFlags flags =
     , midCons = flags.qbeMidCons
     , rtLean = flags.qbeRtLean
     , mono = flags.qbeMono
+    , defunc = flags.qbeDefunc
     , wordVal = flags.qbeWordVal
     , consArr = flags.qbeConsArr
     , rec = flags.qbeRec
