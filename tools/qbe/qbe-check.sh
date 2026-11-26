@@ -760,6 +760,21 @@ run_mid user-mid-join UserMidJoinRun.main tools/qbe/fixtures/user-mid-join.elm t
 # frame) and prints 22 — every call takes the then-branch, which is what the
 # golden catches.
 run_mid user-mid-valcond UserMidVcRun.main tools/qbe/fixtures/user-mid-valcond.elm tools/qbe/fixtures/user-mid-valcond.mid
+# THIS UNIT: THE ARM-BOUNDARY SCOPE — a name RE-DECLARED inside an `if` arm (or a
+# loop body) and read AFTER the construct.  The checker is block-scoped
+# (Check.checkIf checks both arms from the PRE-statement ctx and threads neither
+# arm's env), but the lowerer's `St.scope`/`St.types` are name-keyed and used to
+# thread ONE state through the arm, so the arm decided what the later read
+# lowered to.  Every shape in user-mid-shadow.mid re-declares the `bool`
+# PARAMETER and then reads it, so the golden's slots are the PARAMETER's
+# answers: a leaked binder moves them.  MEASURED before the fix — the word arm
+# printed [22,22,11,11,22,11,2,11,11] and the val arm
+# [22,22,22,22,22,11,2,22,22] for this same source, where the golden is
+# [22,11,22,11,22,11,2,22,22].  The TWO rows are the same program on the two
+# arms and their goldens are the same bytes: an answer that depends on the arm
+# moves exactly one of them, which is the contract this unit restores.
+run_mid user-mid-shadow UserMidShadowRun.main tools/qbe/fixtures/user-mid-shadow.elm tools/qbe/fixtures/user-mid-shadow.mid
+QBE_VALREP=val run_mid user-mid-shadow-val UserMidShadowRun.main tools/qbe/fixtures/user-mid-shadow.elm tools/qbe/fixtures/user-mid-shadow.mid
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED

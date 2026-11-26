@@ -110,6 +110,31 @@ Two differences you must internalise:
   early exit is a flag + `break;` and a result returned after the loop — the J17 row in
   §4 names the shape for both ABIs.
 
+**Scope is the BLOCK's, at every arm boundary.** A name declared inside an `if` arm (or
+a loop body) is visible only to the REST of that arm: the sibling arm, the continuation
+after the whole construct, and the continuation spliced into a falling arm all see the
+OUTER binder of that name, and a read there is judged against the outer one. That is
+what the checker does — `checkIf` deliberates the condition and BOTH arms from the
+PRE-statement context and threads neither arm's environment, and a block's statements
+accumulate only within the block — and since the arm-boundary unit the LOWERER matches it
+exactly: the name tables are restored at every arm boundary and the spliced continuation
+is lowered under the enclosing block's names (only the binder-id/label counters flow out
+of an arm). Before that fix the lowerer threaded ONE name-keyed state through an arm, so
+an arm's re-declaration LEAKED: MEASURED, `if (c == 1) { val x = mkbool(1); if (c == 9) {
+return 3; } } else { return 5; } if (x) { return 22; } return 11;` — with `x` a `bool`
+PARAMETER — printed `22` for `x = false` on both arms, and the `word x = 5;` twin printed
+`11` on the word arm and `22` on the val arm for the SAME `x = true` source. `TestMain`
+rows `ARMBIND (a)`…`(e)` pin the shapes on BOTH arms: `(a)` the `val` re-declaration,
+`(b)` the `word` twin, `(c)` the LOOP-BODY control (`lowerLoopStmt` already restored —
+it must stay green), `(d)` arm-internal visibility (a name IS visible in its own arm),
+`(e)` the two-copy splice (a both-arms-falling terminator lowers the continuation twice
+and EACH copy must read the parameter), `(f)` the EIfBlock/EIf EXPRESSION arm (a
+block-branch `if` expression whose arm re-declares the name — it emits on both arms, so
+it is a reachable path). The end-to-end rows are `user-mid-shadow` (word
+arm) and `user-mid-shadow-val` (val arm) over
+`tools/qbe/fixtures/user-mid-shadow.{mid,elm}` — the same program twice, two goldens of
+the same bytes, so an arm-dependent answer moves exactly one.
+
 **A condition's class.** `if`, the `?:`, and `while`/`do`/`for` share ONE condition
 judgment: a `word` PRODUCER (a compare, `tagis`, a word builtin/`rawcall`) branches
 directly on the word, a `bool` branches on its 0/1 temp, and a `val` condition must be
@@ -143,10 +168,13 @@ unknown by construction, and it stays unknown even when a local of the same name
 the opposite: it is one more declaration too, so it JOINS the known set before the
 per-defun fixed point runs (which is what makes the one-step alias `val b = a;` over a
 `bool` parameter provable), and a re-declaration of its name with a non-bool class
-DEMOTES it — and the demotion also refuses a `bool`-typed read of that name, because the
-LOWERING's binder table is keyed by name and a declaration inside a diverging arm
-reaches the continuation (rows `(ae)`…`(ag)`; MEASURED: the demoted spelling printed
-`2222` on the word arm and `1111` on the val arm). Anything else
+DEMOTES it — and the demotion also refuses a `bool`-typed read of that name. That second
+half was written when the LOWERING's binder table was keyed by name and a declaration
+inside a diverging arm reached the continuation (rows `(ae)`…`(ag)`; MEASURED then: the
+demoted spelling printed `2222` on the word arm and `1111` on the val arm); the arm
+boundary now restores those tables (`ARMBIND (a)`…`(f)`, which is the fix this sentence's
+reason named), so the demotion is retained as a checker rule while the miscompile it
+guarded against is gone — it is now conservative rather than load-bearing. Anything else
 — a `val` binder holding `mknum(..)`, a `val` PARAMETER, a `call` returning `-> val`, a
 bare `payload(..)` — is a J1 reject (`BAD CONDITION`), because the two arms disagree
 about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is FALSY) and
@@ -328,7 +356,7 @@ and which are the kind that corrupts the heap.
 | 10 | **J12: no pointer arithmetic** | `p + 1`, `p[i]` scaling | Address math must happen on a `word` binder, so no context-dependent scaling exists anywhere. See §2.1 for the exact rule. |
 | 11 | `val` is not let-bindable as a `float` | `double x = ...` | A float word is not a nameable value in the lowering: `float x = ..;` is a J1 reject ("recompute the float expression at each use, or bind it boxed with `mkflt`"). A float **parameter** is NOT fine: a `d` register in the parameter list is a second register class in the signature/prologue pair, so it is a J11 reject — a float RESULT is the one that landed (`-> float`, §1.3). |
 | 12 | spaces, never tabs | tabs are fine | The whitespace set is space, `\n`, `\r`; a tab is a loud parse reject. |
-| 13 | a `val` **condition** must be a KNOWN BOOL | `if (x)` on any scalar | The two arms disagree about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is falsy) and the val arm jumps on `isBool && payload == 0` (truthy), so the same source branches differently per arm — silently. The checker therefore admits only a `mkbool(..)`, a join whose branches are all known, a `&&`/`||` whose both operands are known, a `val` binder whose every declaration is known (including BOTH arms of every statement-`if` in a value block, each by its terminator spine), or a `bool` origin (a `bool` binder/parameter and the bool shapes the lowering boxes: `true`/`false`, `[val](b)`, `[bool](w)`), and rejects the rest (`BAD CONDITION`, naming the binder). §1.2 states the rule; `TestMain` rows `BOOLCOND (a)`…`(aj)` pin it — `(n)`/`(o)`/`(p)`/`(q)` are the nested-statement-arm rejects and `(y)`…`(ad)` the FALLING-arm (terminator-spine) twins of them, `(r)`/`(ae)`/`(af)`/`(ag)` the parameter cases (`val` shadowed, `bool` demoted in the body / in an arm / in a loop body), `(s)`/`(t)`/`(u)`/`(v)`/`(w)`/`(x)`/`(ah)`/`(ai)`/`(aj)` the bool origins. The runtime's own 21 `if (<val binder>)` sites are exempt (the rule is the user-module path's). There is no cast from a `val` to anything branchable: `[bool]` takes a WORD or a bool, and `[val](b)` only BOXES a bool. |
+| 13 | a `val` **condition** must be a KNOWN BOOL | `if (x)` on any scalar | The two arms disagree about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is falsy) and the val arm jumps on `isBool && payload == 0` (truthy), so the same source branches differently per arm — silently. The checker therefore admits only a `mkbool(..)`, a join whose branches are all known, a `&&`/`||` whose both operands are known, a `val` binder whose every declaration is known (including BOTH arms of every statement-`if` in a value block, each by its terminator spine), or a `bool` origin (a `bool` binder/parameter and the bool shapes the lowering boxes: `true`/`false`, `[val](b)`, `[bool](w)`), and rejects the rest (`BAD CONDITION`, naming the binder). §1.2 states the rule; `TestMain` rows `BOOLCOND (a)`…`(aj)` pin it — `(n)`/`(o)`/`(p)`/`(q)` are the nested-statement-arm rejects and `(y)`…`(ad)` the FALLING-arm (terminator-spine) twins of them, `(r)`/`(ae)`/`(af)`/`(ag)` the parameter cases (`val` shadowed, `bool` demoted in the body / in an arm / in a loop body), `(s)`/`(t)`/`(u)`/`(v)`/`(w)`/`(x)`/`(ah)`/`(ai)`/`(aj)` the bool origins. The runtime's own 21 `if (<val binder>)` sites are exempt (the rule is the user-module path's). There is no cast from a `val` to anything branchable: `[bool]` takes a WORD or a bool, and `[val](b)` only BOXES a bool. The SCOPE half of the same arm-dependence — a name re-declared inside an arm leaking to the sibling arm and to the continuation — is §1.2's **Scope is the BLOCK's** rule, fixed in the LOWERER and pinned by `TestMain` rows `ARMBIND (a)`…`(f)` on both arms (the checker was already block-scoped, so no check changed). |
 
 ### 2.1 The J12 pointer rule, exactly as the checker states it
 

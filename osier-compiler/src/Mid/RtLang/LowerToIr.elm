@@ -187,6 +187,23 @@ fresh name st =
     )
 
 
+{-| ARMBIND — the BLOCK-SCOPED name tables.  `Check.checkIf` (:4529) checks the
+condition and BOTH arms from the PRE-statement `ctx` and returns `Ok tCls`
+without threading either arm's env, and `checkBlock`/`stmtsFold` (:2564)
+accumulate only WITHIN a block — so a name declared in an arm (or in a
+`withroots`-style expression block) is NOT visible to the sibling arm, to the
+continuation spliced inside a falling arm, or after the construct.  The lowerer
+carries its name tables in `St`, so every arm boundary hands the arm a state
+whose `scope`/`types` are the PRE-statement ones and hands the enclosing
+continuation a state restored the same way.  Only the id/label counters flow
+out of an arm (binder ids stay unique across the whole defun, plan fact F1).
+`lowerLoopStmt` :1279 is the same rule for a loop body, stated inline.
+-}
+restoreScope : St -> St -> St
+restoreScope pre st =
+    { st | scope = pre.scope, types = pre.types }
+
+
 {-| The label pair an `If`/`ShortAnd`/`ShortOr` node carries.  The backend
 INVENTS its own labels (plan fact F1) and never reads these strings.
 -}
@@ -899,6 +916,23 @@ lowerStmt st stmt cont =
 
                 Ok ( st1, c1 ) ->
                     let
+                        -- ARMBIND, the two halves of the checker's block scope
+                        -- (`Check.checkIf` :4529): (1) each ARM is lowered from
+                        -- a base whose names are the PRE-STATEMENT ones (the
+                        -- post-condition counters are kept so binder ids stay
+                        -- unique), so a declaration in one arm never reaches the
+                        -- sibling; (2) the CONTINUATION belongs to the enclosing
+                        -- block, not to the arm it is spliced into — the
+                        -- checker judged it under the pre-statement ctx — so it
+                        -- is wrapped to restore those names however deep the
+                        -- splice sits (an arm's own bindings stay visible to the
+                        -- arm's own statements and terminator, and stop there).
+                        armBase =
+                            restoreScope st st1
+
+                        spliced =
+                            \stN -> cont (restoreScope st stN)
+
                         thenDiv =
                             diverges t
 
@@ -909,14 +943,14 @@ lowerStmt st stmt cont =
                         -- L6 else-nesting: the then-branch is a dead end (it
                         -- always diverges), so the continuation IS the false
                         -- path.  Lowered in reading order: then, else.
-                        case lowerBlock st1 t of
+                        case lowerBlock armBase t of
                             Err msg ->
                                 Err msg
 
                             Ok ( st2, t1 ) ->
                                 case me of
                                     Just eb ->
-                                        case lowerBranch st2 eb cont of
+                                        case lowerBranch (restoreScope st st2) eb spliced of
                                             Err msg ->
                                                 Err msg
 
@@ -925,10 +959,10 @@ lowerStmt st stmt cont =
                                                     ( ie, stF ) =
                                                         mkIf st3 c1 t1 e1
                                                 in
-                                                Ok ( stF, ie )
+                                                Ok ( restoreScope st stF, ie )
 
                                     Nothing ->
-                                        case cont st2 of
+                                        case spliced st2 of
                                             Err msg ->
                                                 Err msg
 
@@ -937,7 +971,7 @@ lowerStmt st stmt cont =
                                                     ( ie, stF ) =
                                                         mkIf st3 c1 t1 e1
                                                 in
-                                                Ok ( stF, ie )
+                                                Ok ( restoreScope st stF, ie )
 
                     else if elseDiv && not thenDiv then
                         -- Symmetric: the else-branch is a dead end and the
@@ -946,12 +980,12 @@ lowerStmt st stmt cont =
                         -- a nested one-sided if's false path).
                         case me of
                             Just eb ->
-                                case lowerBlock st1 eb of
+                                case lowerBlock armBase eb of
                                     Err msg ->
                                         Err msg
 
                                     Ok ( st2, e1 ) ->
-                                        case lowerBranch st2 t cont of
+                                        case lowerBranch (restoreScope st st2) t spliced of
                                             Err msg ->
                                                 Err msg
 
@@ -960,7 +994,7 @@ lowerStmt st stmt cont =
                                                     ( ie, stF ) =
                                                         mkIf st3 c1 t1 e1
                                                 in
-                                                Ok ( stF, ie )
+                                                Ok ( restoreScope st stF, ie )
 
                             Nothing ->
                                 Err (internal st "SIf" "a diverging else cannot be missing")
@@ -992,12 +1026,12 @@ lowerStmt st stmt cont =
                         -- above is its own idiom.
                         case me of
                             Just eb ->
-                                case lowerBlock st1 t of
+                                case lowerBlock armBase t of
                                     Err msg ->
                                         Err msg
 
                                     Ok ( st2, t1 ) ->
-                                        case lowerBlock st2 eb of
+                                        case lowerBlock (restoreScope st st2) eb of
                                             Err msg ->
                                                 Err msg
 
@@ -1006,7 +1040,7 @@ lowerStmt st stmt cont =
                                                     ( ie, stF ) =
                                                         mkIf st3 c1 t1 e1
                                                 in
-                                                Ok ( stF, ie )
+                                                Ok ( restoreScope st stF, ie )
 
                             Nothing ->
                                 Err (internal st "SIf" "both branches diverge but there is no else block")
@@ -1450,14 +1484,14 @@ lowerTerm st term =
                     Err msg
 
                 Ok ( st1, c1 ) ->
-                    case lowerBlock st1 t of
+                    case lowerBlock (restoreScope st st1) t of
                         Err msg ->
                             Err msg
 
                         Ok ( st2, t1 ) ->
                             case me of
                                 Just eb ->
-                                    case lowerBlock st2 eb of
+                                    case lowerBlock (restoreScope st st2) eb of
                                         Err msg ->
                                             Err msg
 
@@ -1466,7 +1500,7 @@ lowerTerm st term =
                                                 ( ie, stF ) =
                                                     mkIf st3 c1 t1 e1
                                             in
-                                            Ok ( stF, ie )
+                                            Ok ( restoreScope st stF, ie )
 
                                 Nothing ->
                                     if diverges t then
@@ -1478,7 +1512,7 @@ lowerTerm st term =
                                             ( ie, stF ) =
                                                 mkIf st2 c1 t1 mkNilExp
                                         in
-                                        Ok ( stF, ie )
+                                        Ok ( restoreScope st stF, ie )
 
                                     else
                                         Err
@@ -1580,6 +1614,18 @@ lowerBranchTerm st term cont =
 
                 Ok ( st1, c1 ) ->
                     let
+                        -- ARMBIND: the ARM base and the SPLICED continuation,
+                        -- exactly as in `lowerStmt`'s SIf — the continuation is
+                        -- the enclosing block's, so it is wrapped to restore the
+                        -- pre-terminator names at every splice depth, and the
+                        -- sibling arm is lowered from the restored base (never
+                        -- from the first arm's result state).
+                        armBase =
+                            restoreScope st st1
+
+                        spliced =
+                            \stN -> cont (restoreScope st stN)
+
                         thenDiv =
                             diverges t
 
@@ -1587,14 +1633,14 @@ lowerBranchTerm st term cont =
                             divergesMaybe me
                     in
                     if thenDiv && not elseDiv then
-                        case lowerBlock st1 t of
+                        case lowerBlock armBase t of
                             Err msg ->
                                 Err msg
 
                             Ok ( st2, t1 ) ->
                                 case me of
                                     Just eb ->
-                                        case lowerBranch st2 eb cont of
+                                        case lowerBranch (restoreScope st st2) eb spliced of
                                             Err msg ->
                                                 Err msg
 
@@ -1603,12 +1649,12 @@ lowerBranchTerm st term cont =
                                                     ( ie, stF ) =
                                                         mkIf st3 c1 t1 e1
                                                 in
-                                                Ok ( stF, ie )
+                                                Ok ( restoreScope st stF, ie )
 
                                     Nothing ->
                                         -- The missing else IS the fall-through
                                         -- slot: splice the continuation there.
-                                        case cont st2 of
+                                        case spliced st2 of
                                             Err msg ->
                                                 Err msg
 
@@ -1617,15 +1663,15 @@ lowerBranchTerm st term cont =
                                                     ( ie, stF ) =
                                                         mkIf st3 c1 t1 e1
                                                 in
-                                                Ok ( stF, ie )
+                                                Ok ( restoreScope st stF, ie )
 
                     else if elseDiv && not thenDiv then
-                        case lowerBlock st1 (maybeElse term me) of
+                        case lowerBlock armBase (maybeElse term me) of
                             Err msg ->
                                 Err msg
 
                             Ok ( st2, e1 ) ->
-                                case lowerBranch st2 t cont of
+                                case lowerBranch (restoreScope st st2) t spliced of
                                     Err msg ->
                                         Err msg
 
@@ -1634,19 +1680,19 @@ lowerBranchTerm st term cont =
                                             ( ie, stF ) =
                                                 mkIf st3 c1 t1 e1
                                         in
-                                        Ok ( stF, ie )
+                                        Ok ( restoreScope st stF, ie )
 
                     else if thenDiv && elseDiv then
                         -- Both arms diverge: the inner if is a dead end and
                         -- the continuation is unreachable from here.
-                        case lowerBlock st1 t of
+                        case lowerBlock armBase t of
                             Err msg ->
                                 Err msg
 
                             Ok ( st2, t1 ) ->
                                 case me of
                                     Just eb ->
-                                        case lowerBlock st2 eb of
+                                        case lowerBlock (restoreScope st st2) eb of
                                             Err msg ->
                                                 Err msg
 
@@ -1655,22 +1701,25 @@ lowerBranchTerm st term cont =
                                                     ( ie, stF ) =
                                                         mkIf st3 c1 t1 e1
                                                 in
-                                                Ok ( stF, ie )
+                                                Ok ( restoreScope st stF, ie )
 
                                     Nothing ->
                                         Err (internal st "TIf" "both branches diverge but there is no else block")
 
                     else
                         -- Both arms fall: the continuation splices into BOTH
-                        -- (the duplication documented above).
-                        case lowerBranch st1 t cont of
+                        -- (the duplication documented above), and EACH copy
+                        -- reads the enclosing block's names — `spliced` restores
+                        -- them, so the second copy is never lowered from the
+                        -- first arm's state.
+                        case lowerBranch armBase t spliced of
                             Err msg ->
                                 Err msg
 
                             Ok ( st2, t1 ) ->
                                 case me of
                                     Just eb ->
-                                        case lowerBranch st2 eb cont of
+                                        case lowerBranch (restoreScope st st2) eb spliced of
                                             Err msg ->
                                                 Err msg
 
@@ -1679,7 +1728,7 @@ lowerBranchTerm st term cont =
                                                     ( ie, stF ) =
                                                         mkIf st3 c1 t1 e1
                                                 in
-                                                Ok ( stF, ie )
+                                                Ok ( restoreScope st stF, ie )
 
                                     Nothing ->
                                         Err
@@ -1910,12 +1959,12 @@ lowerExp st e =
                     Err msg
 
                 Ok ( st1, c1 ) ->
-                    case lowerExp st1 thn of
+                    case lowerExp (restoreScope st st1) thn of
                         Err msg ->
                             Err msg
 
                         Ok ( st2, t1 ) ->
-                            case lowerExp st2 els of
+                            case lowerExp (restoreScope st st2) els of
                                 Err msg ->
                                     Err msg
 
@@ -1944,7 +1993,7 @@ lowerExp st e =
                                         ( ie, stF ) =
                                             mkIf st3 c1 t2 e2
                                     in
-                                    Ok ( stF, ie )
+                                    Ok ( restoreScope st stF, ie )
 
         Ast.EIfBlock c thn els ->
             -- T23: the BLOCK-BRANCH if EXPRESSION — the TERM `if`'s own
@@ -1968,12 +2017,12 @@ lowerExp st e =
                     Err msg
 
                 Ok ( st1, c1 ) ->
-                    case lowerBlock st1 thn of
+                    case lowerBlock (restoreScope st st1) thn of
                         Err msg ->
                             Err msg
 
                         Ok ( st2, t1 ) ->
-                            case lowerBlock st2 els of
+                            case lowerBlock (restoreScope st st2) els of
                                 Err msg ->
                                     Err msg
 
@@ -1982,7 +2031,7 @@ lowerExp st e =
                                         ( ie, stF ) =
                                             mkIf st3 c1 t1 e1
                                     in
-                                    Ok ( stF, ie )
+                                    Ok ( restoreScope st stF, ie )
 
         Ast.ECall key args ->
             lowerCall st args (\es s -> ( Unsafe (RawCall { sym = key, args = es }), s ))
