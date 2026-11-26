@@ -1,4 +1,4 @@
-module Mid.Js.Emit exposing (emitProgram)
+module Mid.Js.Emit exposing (WasmBridge, emitProgram, emitProgramWasm)
 
 -- Mid.Js.Emit — `Mid.Ir` -> JavaScript text (JS backend, U2:
 -- handoff-jsbackend-u2).
@@ -125,6 +125,29 @@ import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(
 -- ============================ ENTRY ============================
 
 
+{-| THE JS<->WASM BOUNDARY (W2, handoff-jsbackend-w2-ctx): the wasm module the
+compiler emitted for this program, the mid keys it exports, and the prims it
+serves.  Passed IN by `Mid.WasmModule` (this module does not compute it — the
+split and its reach are the driver's), so `Mid.Js.Emit` stays a pure tree ->
+text function.
+-}
+type alias WasmBridge =
+    { b64 : String
+    , exports : List String
+    , seats : Dict String String
+    }
+
+
+{-| What every emitter here threads: the defun arities AND (when this program
+has a boundary) the bridge.  One record rather than a second parameter on
+twenty functions.
+-}
+type alias Ctx =
+    { defuns : Dict String Int
+    , bridge : Maybe WasmBridge
+    }
+
+
 {-| Emit ONE JavaScript program: the defuns `reach` selected (in reachability
 order — determinism is the plan's risk (iv): nothing here reads a `Dict`'s
 iteration order), then the driver line that calls the entry and prints its
@@ -136,11 +159,38 @@ refuses.
 -}
 emitProgram : List Defun -> String -> Result String String
 emitProgram defuns entryKey =
+    emitProgramWith Nothing defuns entryKey
+
+
+{-| The same program with the JS<->wasm boundary attached: a served prim lowers
+to a boundary call (`$bnd`) instead of its JS shim, and the emitted artifact
+carries the wasm module + the host that marshals across it.  (W2's served set
+is a SUBSET of the prim table; every other prim keeps its shim until W6 deletes
+the transcription.)
+-}
+emitProgramWasm : WasmBridge -> List Defun -> String -> Result String String
+emitProgramWasm bridge defuns entryKey =
+    emitProgramWith (Just bridge) defuns entryKey
+
+
+emitProgramWith : Maybe WasmBridge -> List Defun -> String -> Result String String
+emitProgramWith bridge defuns entryKey =
     let
-        arities =
-            Dict.fromList (List.map (\d -> ( d.key, defunArity d )) defuns)
+        ctx =
+            { defuns =
+                Dict.fromList (List.map (\d -> ( d.key, defunArity d )) defuns)
+            , bridge = bridge
+            }
+
+        host =
+            case bridge of
+                Just b ->
+                    wasmHost b
+
+                Nothing ->
+                    []
     in
-    case sequence (List.map (emitDefun arities) defuns) of
+    case sequence (List.map (emitDefun ctx) defuns) of
         Err msg ->
             Err msg
 
@@ -148,9 +198,9 @@ emitProgram defuns entryKey =
             Result.map
                 (\driver ->
                     String.join "\n"
-                        (List.concat [ header defuns entryKey, shim, bodies, [ driver, "" ] ])
+                        (List.concat [ header defuns entryKey, shim, host, bodies, [ driver, "" ] ])
                 )
-                (entryDriver arities entryKey)
+                (entryDriver ctx entryKey)
 
 
 defunArity : Defun -> Int
@@ -198,9 +248,9 @@ An entry that takes arguments refuses: argv staging lives in `Rt.main`
 (`Rt.parseArgsGo`, `Rt.argvInstall`), which this backend does not emit, so an
 arity-N entry has no argument source here.
 -}
-entryDriver : Dict String Int -> String -> Result String String
+entryDriver : Ctx -> String -> Result String String
 entryDriver arities entryKey =
-    case Dict.get entryKey arities of
+    case Dict.get entryKey arities.defuns of
         Nothing ->
             Err ("js: unknown global referenced: " ++ entryKey)
 
@@ -251,7 +301,7 @@ entryDriver arities entryKey =
 -- ============================ DEFUNS ============================
 
 
-emitDefun : Dict String Int -> Defun -> Result String String
+emitDefun : Ctx -> Defun -> Result String String
 emitDefun arities d =
     case d.value of
         Lam l ->
@@ -295,7 +345,7 @@ paramName b =
 -- a `continue` cannot cross).
 
 
-emitTail : Dict String Int -> String -> List Binder -> List Int -> Exp -> Result String String
+emitTail : Ctx -> String -> List Binder -> List Int -> Exp -> Result String String
 emitTail arities self params path exp =
     case exp of
         NoTail inner ->
@@ -367,7 +417,7 @@ may read a parameter the previous assignment already overwrote), then blit the
 temps into the parameter slots and `continue` — `lowerSelfTail`'s "stage args,
 blit to the param slots, jump @body".
 -}
-emitSelfTail : Dict String Int -> List Binder -> List Exp -> Result String String
+emitSelfTail : Ctx -> List Binder -> List Exp -> Result String String
 emitSelfTail arities params args =
     case sequence (List.indexedMap (\i a -> Result.map (Tuple.pair i) (emitExp arities a)) args) of
         Err msg ->
@@ -392,7 +442,7 @@ emitSelfTail arities params args =
 
 
 emitTailCase :
-    Dict String Int
+    Ctx
     -> String
     -> List Binder
     -> List Int
@@ -419,7 +469,7 @@ emitTailCase arities self params path branch =
 
 
 emitTailAlts :
-    Dict String Int
+    Ctx
     -> Binder
     -> String
     -> List Binder
@@ -431,7 +481,7 @@ emitTailAlts arities scrutId self params path alts =
         (sequence (List.map (\( i, alt ) -> emitTailAlt arities scrutId self params (path ++ [ i ]) alt) alts))
 
 
-emitTailAlt : Dict String Int -> Binder -> String -> List Binder -> List Int -> Alt -> Result String String
+emitTailAlt : Ctx -> Binder -> String -> List Binder -> List Int -> Alt -> Result String String
 emitTailAlt arities scrutId self params labelPath alt =
     let
         label =
@@ -455,7 +505,7 @@ emitTailAlt arities scrutId self params labelPath alt =
 -- module header).
 
 
-emitExp : Dict String Int -> Exp -> Result String String
+emitExp : Ctx -> Exp -> Result String String
 emitExp arities exp =
     case exp of
         Lit lit ->
@@ -469,7 +519,18 @@ emitExp arities exp =
             -- marks a global whose arity is 0 that way, and the value is the
             -- defun APPLIED (Qbe.Lower.lowerGRefValue: "0-arg thunk: apply it
             -- for its value").  An unforced one is the closure itself.
-            if Dict.member ref.key arities then
+            if isMidExport arities ref.key then
+                if ref.force then
+                    Ok (bndCall ref.key "")
+
+                else
+                    Err
+                        ("js: the mid defun "
+                            ++ ref.key
+                            ++ " is a wasm export; a BARE reference would need a closure value across the boundary (W2 crosses calls and values, not closures — plan §2 D3(iii) is W4)"
+                        )
+
+            else if Dict.member ref.key arities.defuns then
                 if ref.force then
                     Ok (jsName ref.key ++ "()")
 
@@ -500,13 +561,16 @@ emitExp arities exp =
                         -- `$app`'s `f.a === 0` arm and the spine args apply to
                         -- the result (Qbe.Lower.lowerApp).
                         GRef ref ->
-                            if (not ref.force) && Dict.get ref.key arities == Just (List.length app.args) then
+                            if isMidExport arities ref.key then
+                                Ok (bndCall ref.key argsText)
+
+                            else if (not ref.force) && Dict.get ref.key arities.defuns == Just (List.length app.args) then
                                 Ok (jsName ref.key ++ "(" ++ argsText ++ ")")
 
                             else if ref.force && List.isEmpty app.args then
                                 Ok (jsName ref.key ++ "()")
 
-                            else if Dict.member ref.key arities then
+                            else if Dict.member ref.key arities.defuns then
                                 Ok ("$app(" ++ jsName ref.key ++ ", [" ++ argsText ++ "])")
 
                             else
@@ -593,12 +657,12 @@ emitExp arities exp =
                 )
 
 
-emitArgs : Dict String Int -> List Exp -> Result String String
+emitArgs : Ctx -> List Exp -> Result String String
 emitArgs arities args =
     Result.map (String.join ", ") (sequence (List.map (emitExp arities) args))
 
 
-emitLam : Dict String Int -> Lambda -> Result String String
+emitLam : Ctx -> Lambda -> Result String String
 emitLam arities l =
     Result.map
         (\body ->
@@ -613,7 +677,7 @@ emitLam arities l =
         (emitExp arities l.body)
 
 
-emitLet : Dict String Int -> List LetBinder -> Exp -> Result String String
+emitLet : Ctx -> List LetBinder -> Exp -> Result String String
 emitLet arities binders body =
     case sequence (List.map (letLine arities) binders) of
         Err msg ->
@@ -625,7 +689,7 @@ emitLet arities binders body =
                 (emitExp arities body)
 
 
-letLine : Dict String Int -> LetBinder -> Result String String
+letLine : Ctx -> LetBinder -> Result String String
 letLine arities binder =
     case binder of
         LetBind b ->
@@ -647,7 +711,7 @@ throw), then the pattern binds.  Sequential, so a later `let` binder sees these
 binders — Elm 0.19 `let`s are sequential.
 -}
 emitLetDestruct :
-    Dict String Int
+    Ctx
     ->
         { scrutId : Binder
         , value : Exp
@@ -687,7 +751,7 @@ emitLetDestruct arities d =
 -- name from the tree, no Dict order.
 
 
-emitCase : Dict String Int -> { scrutinee : Exp, scrutId : Binder, alts : List Alt, endLabel : String } -> Result String String
+emitCase : Ctx -> { scrutinee : Exp, scrutId : Binder, alts : List Alt, endLabel : String } -> Result String String
 emitCase arities branch =
     Result.map2
         (\scrutText altsText ->
@@ -703,13 +767,13 @@ emitCase arities branch =
         (emitAlts arities branch.scrutId (List.indexedMap Tuple.pair branch.alts))
 
 
-emitAlts : Dict String Int -> Binder -> List ( Int, Alt ) -> Result String String
+emitAlts : Ctx -> Binder -> List ( Int, Alt ) -> Result String String
 emitAlts arities scrutId alts =
     Result.map (String.join " ")
         (sequence (List.map (emitAlt arities scrutId) alts))
 
 
-emitAlt : Dict String Int -> Binder -> ( Int, Alt ) -> Result String String
+emitAlt : Ctx -> Binder -> ( Int, Alt ) -> Result String String
 emitAlt arities scrutId ( index, alt ) =
     let
         label =
@@ -734,7 +798,7 @@ emitAlt arities scrutId ( index, alt ) =
 path expression sits INSIDE its own `if`, so a failed earlier test means a later
 path is never read (its shape is not known to be the right one).
 -}
-emitGuardedTests : Dict String Int -> Binder -> List Match -> String -> Result String String
+emitGuardedTests : Ctx -> Binder -> List Match -> String -> Result String String
 emitGuardedTests arities scrutId matches label =
     Result.map
         (\tests ->
@@ -744,7 +808,7 @@ emitGuardedTests arities scrutId matches label =
         (sequence (List.map (emitMatch arities scrutId) matches))
 
 
-emitTests : Dict String Int -> Binder -> List Match -> Result String String
+emitTests : Ctx -> Binder -> List Match -> Result String String
 emitTests arities scrutId matches =
     if List.isEmpty matches then
         -- No test at all (a nested tuple/record pattern whose bindings are
@@ -764,7 +828,7 @@ emitTests arities scrutId matches =
     optimisation with the same answer, and this representation has no pointer);
   * `MLitEq` — the runtime's `=` against the literal.
 -}
-emitMatch : Dict String Int -> Binder -> Match -> Result String String
+emitMatch : Ctx -> Binder -> Match -> Result String String
 emitMatch arities scrutId match =
     case match of
         MCons steps ->
@@ -788,7 +852,7 @@ emitMatch arities scrutId match =
                 (emitPath arities scrutId steps)
 
 
-emitBinds : Dict String Int -> Binder -> List ( Binder, ValuePath ) -> Result String String
+emitBinds : Ctx -> Binder -> List ( Binder, ValuePath ) -> Result String String
 emitBinds arities scrutId binds =
     Result.map (String.concat)
         (sequence
@@ -803,7 +867,7 @@ emitBinds arities scrutId binds =
         )
 
 
-emitValuePath : Dict String Int -> Binder -> ValuePath -> Result String String
+emitValuePath : Ctx -> Binder -> ValuePath -> Result String String
 emitValuePath arities scrutId path =
     case path of
         VPath steps ->
@@ -829,7 +893,7 @@ step is the val arm's payload read (`Mid.Qbe.Lower.lowerStep`/`chaseField`):
 flag, which `Mid.JsModule` passes TRUE) and `TlStep` are payload word 1, and
 `IdxStep j` is element j of the vector body.
 -}
-emitPath : Dict String Int -> Binder -> List Step -> Result String String
+emitPath : Ctx -> Binder -> List Step -> Result String String
 emitPath _ scrutId steps =
     Ok (List.foldl stepText (paramName scrutId) steps)
 
@@ -930,8 +994,78 @@ buildRecordUpdate update =
 -- shim function at run time.
 
 
-emitPrim : Dict String Int -> String -> List Exp -> Result String String
+{-| Is this key one the wasm module exports?  Such a key is NOT a JS defun, so
+every reference to it is a boundary call.
+-}
+isMidExport : Ctx -> String -> Bool
+isMidExport ctx key =
+    case ctx.bridge of
+        Nothing ->
+            False
+
+        Just b ->
+            List.member key b.exports
+
+
+{-| A boundary call: the host boxes every argument, calls the export, unboxes
+the result and resets the box arena (§2 D3's box-call-unbox-within-one-call
+rooting rule).  One host function, so the emitted text never repeats the
+marshalling.
+-}
+bndCall : String -> String -> String
+bndCall key argsText =
+    "$bnd(" ++ jsString key ++ ", [" ++ argsText ++ "])"
+
+
+emitPrim : Ctx -> String -> List Exp -> Result String String
 emitPrim arities prim args =
+    case servedSeat arities prim of
+        Just ( arity, key ) ->
+            if arity /= List.length args then
+                Err
+                    ("js: PrimApp '"
+                        ++ prim
+                        ++ "' takes "
+                        ++ String.fromInt arity
+                        ++ " args, the tree has "
+                        ++ String.fromInt (List.length args)
+                    )
+
+            else
+                Result.map (\argsText -> bndCall key argsText) (emitArgs arities args)
+
+        Nothing ->
+            emitPrimShim arities prim args
+
+
+{-| A prim the wasm module serves: its arity (from the prim table) and the mid
+key the boundary calls.  A prim whose seat the runtime declares but whose Rt
+defun this compile did not put in the module is NOT served — it keeps its JS
+shim, which is the W2 subset rule (W6 deletes the shim when the served set is
+complete).
+-}
+servedSeat : Ctx -> String -> Maybe ( Int, String )
+servedSeat ctx prim =
+    case ctx.bridge of
+        Nothing ->
+            Nothing
+
+        Just b ->
+            case Dict.get prim b.seats of
+                Nothing ->
+                    Nothing
+
+                Just key ->
+                    case Dict.get prim primTable of
+                        Just ( arity, _, _ ) ->
+                            Just ( arity, key )
+
+                        Nothing ->
+                            Just ( 0, key )
+
+
+emitPrimShim : Ctx -> String -> List Exp -> Result String String
+emitPrimShim arities prim args =
     case primSeat prim of
         Nothing ->
             Err
@@ -1656,6 +1790,157 @@ shimPrinter =
     , "  $pvWalk(out, v);"
     , "  out.push(10);"
     , "  process.stdout.write(Buffer.from(out));"
+    , "}"
+    , ""
+    ]
+
+
+-- ============================ THE WASM HOST (W2) ============================
+-- The generated JS half of the boundary: it decodes the embedded module,
+-- instantiates it SYNCHRONOUSLY (the driver calls the entry at the top level,
+-- so the async `instantiate` W1's probe host used would be too late), provides
+-- the import seats, and marshals every value through the module's own
+-- box/unbox exports.  `$bnd` is the ONE call the emitted tree makes.
+
+
+wasmHost : WasmBridge -> List String
+wasmHost bridge =
+    [ "// ==================== THE WASM HALF (plan §2 D3, W2) ===================="
+    , "// The compiler emitted the WebAssembly module below (Mid.Wasm.Emit): the mid"
+    , "// defuns this program reached across the JS<->wasm boundary, exported by key,"
+    , "// plus the box/unbox helpers and the bump heap those calls marshal through."
+    , "//"
+    , "// THE ROOTING RULE (§2 D3, plan §8 Q4): box-call-unbox WITHIN ONE boundary"
+    , "// call.  $bnd boxes every argument, calls the export, unboxes the result and"
+    , "// resets the arena, so no boxed value is ever live across two calls and no GC"
+    , "// is needed on this side (the Mid GC is W4's)."
+    , "var $wasmB64 = " ++ jsString bridge.b64 ++ ";"
+    , "var $wasmBytes = Uint8Array.from(atob($wasmB64), function ($c) { return $c.charCodeAt(0); });"
+    , "if (!WebAssembly.validate($wasmBytes)) {"
+    , "  process.stderr.write(\"wasm: the compiler-emitted module does not validate\" + String.fromCharCode(10));"
+    , "  process.exit(1);"
+    , "}"
+    , "// THE IMPORT SEATS (§2 D3(ii)): the rawcall seats are wasm IMPORTS this host"
+    , "// provides over node.  Only the seats whose behaviour is unambiguous are here;"
+    , "// a module that calls a seat this table lacks fails to INSTANTIATE and the"
+    , "// catch below names it, so a missing seat is a loud link error, never a stub."
+    , "var $wasmEnv = {"
+    , "  getpid: function () { return BigInt(process.pid); },"
+    , "  write: function ($fd, $ptr, $len) {"
+    , "    var $b = $wasmRead($ptr, $len);"
+    , "    require('fs').writeSync(Number($fd), Buffer.from($b));"
+    , "    return BigInt($b.length);"
+    , "  },"
+    , "  exit: function ($code) { process.exit(Number($code)); return 0n; },"
+    , "  rt_halt: function () { process.exit(1); return 0n; }"
+    , "};"
+    , "var $wasmEx;"
+    , "try {"
+    , "  $wasmEx = new WebAssembly.Instance(new WebAssembly.Module($wasmBytes), { env: $wasmEnv }).exports;"
+    , "} catch ($e) {"
+    , "  process.stderr.write(\"wasm: instantiate failed (a missing or mistyped import seat is named here): \" + String($e) + String.fromCharCode(10));"
+    , "  process.exit(1);"
+    , "}"
+    , "[" ++ String.join "," (List.map jsString bridge.exports) ++ "].forEach(function ($k) {"
+    , "  if (typeof $wasmEx[$k] !== \"function\") {"
+    , "    process.stderr.write(\"wasm: the emitted module does not export \" + $k + String.fromCharCode(10));"
+    , "    process.exit(1);"
+    , "  }"
+    , "});"
+    , "// MEMORY ACCESS: the arena GROWS, so the view is rebuilt when the buffer moves."
+    , "var $wasmBuf = null;"
+    , "var $wasmView = null;"
+    , "function $wasmMem() {"
+    , "  var b = $wasmEx.memory.buffer;"
+    , "  if (b !== $wasmBuf) { $wasmBuf = b; $wasmView = new DataView(b); }"
+    , "  return $wasmView;"
+    , "}"
+    , "function $wasmRead(ptr, len) {"
+    , "  var v = $wasmMem();"
+    , "  var n = Number(len);"
+    , "  var out = new Uint8Array(n);"
+    , "  for (var i = 0; i < n; i = i + 1) { out[i] = v.getUint8(Number(ptr) + i); }"
+    , "  return out;"
+    , "}"
+    , "function $wasmStage(bytes) {"
+    , "  var n = bytes.length === 0 ? 1 : bytes.length;"
+    , "  var p = $wasmEx.__alloc(BigInt(n));"
+    , "  var v = $wasmMem();"
+    , "  for (var i = 0; i < bytes.length; i = i + 1) { v.setUint8(Number(p) + i, bytes[i]); }"
+    , "  return p;"
+    , "}"
+    , "function $wasmF64Bits(x) {"
+    , "  var d = new DataView(new ArrayBuffer(8));"
+    , "  d.setFloat64(0, x, true);"
+    , "  return d.getBigInt64(0, true);"
+    , "}"
+    , "function $wasmBitsF64(bits) {"
+    , "  var d = new DataView(new ArrayBuffer(8));"
+    , "  d.setBigInt64(0, BigInt.asIntN(64, bits), true);"
+    , "  return d.getFloat64(0, true);"
+    , "}"
+    , "// BOXING: a JS-native osier value -> a :val cell in the wasm heap, through the"
+    , "// module's OWN __box_* exports (the wasm side owns the heap)."
+    , "// Int and Float are ONE JS type (the recorded F1 gap), so an INTEGRAL number"
+    , "// boxes as an Int.  The served predicates answer the same for both (number?"
+    , "// tests tags 0 AND 12), and a float keeps its tag at the boundary when it is"
+    , "// non-integral or when it is a vector element (see the fixtures)."
+    , "function $boxVal(v) {"
+    , "  if (v === true) { return $wasmEx.__box_bool(1n); }"
+    , "  if (v === false) { return $wasmEx.__box_bool(0n); }"
+    , "  if (typeof v === \"number\") {"
+    , "    if (Number.isInteger(v) && Math.abs(v) <= 9007199254740992) { return $wasmEx.__box_int(BigInt(v)); }"
+    , "    return $wasmEx.__box_float($wasmF64Bits(v));"
+    , "  }"
+    , "  if (typeof v === \"string\") { var sb = $enc(v); return $wasmEx.__box_string($wasmStage(sb), BigInt(sb.length)); }"
+    , "  if (typeof v === \"function\") {"
+    , "    $die(\"js: wasm boundary: a closure cannot cross yet (plan §2 D3(iii) is W4+)\");"
+    , "  }"
+    , "  if (v === null || typeof v !== \"object\") { $die(\"js: wasm boundary: cannot box a \" + typeof v); }"
+    , "  if (v.t === 1) { return $wasmEx.__box_string($wasmStage(v.b), BigInt(v.b.length)); }"
+    , "  if (v.t === 2) { var nb = $enc(v.e[0]); return $wasmEx.__box_symbol($wasmStage(nb), BigInt(nb.length)); }"
+    , "  if (v.t === 4) { return $wasmEx.__box_cons($boxVal(v.e[0]), $boxVal(v.e[1])); }"
+    , "  if (v.t === 5) { return $wasmEx.__box_nil(); }"
+    , "  if (v.t === 10) {"
+    , "    var n = v.e.length;"
+    , "    var ps = [];"
+    , "    for (var i = 0; i < n; i = i + 1) { ps.push($boxVal(v.e[i])); }"
+    , "    var arr = $wasmEx.__alloc(BigInt(8 * (n === 0 ? 1 : n)));"
+    , "    var mv = $wasmMem();"
+    , "    for (var j = 0; j < n; j = j + 1) { mv.setBigInt64(Number(arr) + 8 * j, ps[j], true); }"
+    , "    return $wasmEx.__box_vector(BigInt(n), arr);"
+    , "  }"
+    , "  $die(\"js: wasm boundary: cannot box value tag \" + v.t);"
+    , "}"
+    , "// UNBOXING: a :val cell -> the JS-native osier value, dispatched on its TAG."
+    , "function $unboxVal(p) {"
+    , "  var tag = Number($wasmEx.__unbox_tag(p));"
+    , "  if (tag === 0) { return Number($wasmEx.__unbox_int(p)); }"
+    , "  if (tag === 12) { return $wasmBitsF64($wasmEx.__unbox_float(p)); }"
+    , "  if (tag === 3) { return Number($wasmEx.__unbox_bool(p)) !== 0; }"
+    , "  if (tag === 1) { return { t: 1, b: $wasmRead($wasmEx.__unbox_data(p), $wasmEx.__unbox_len(p)) }; }"
+    , "  if (tag === 2) { return { t: 2, e: [new TextDecoder().decode($wasmRead($wasmEx.__unbox_data(p), $wasmEx.__unbox_len(p)))] }; }"
+    , "  if (tag === 4) { return { t: 4, e: [$unboxVal($wasmEx.__vec_get(p, 0n)), $unboxVal($wasmEx.__vec_get(p, 1n))] }; }"
+    , "  if (tag === 5) { return $NIL; }"
+    , "  if (tag === 10) {"
+    , "    var n = Number($wasmEx.__unbox_len(p));"
+    , "    var out = [];"
+    , "    for (var i = 0; i < n; i = i + 1) { out.push($unboxVal($wasmEx.__vec_get(p, BigInt(i)))); }"
+    , "    return { t: 10, e: out };"
+    , "  }"
+    , "  $die(\"js: wasm boundary: cannot unbox value tag \" + tag);"
+    , "}"
+    , "// THE BOUNDARY CALL: box every argument, call the export, unbox, reset."
+    , "function $bnd(key, args) {"
+    , "  var f = $wasmEx[key];"
+    , "  if (typeof f !== \"function\") {"
+    , "    $die(\"js: wasm boundary: the emitted module does not export \" + key);"
+    , "  }"
+    , "  var ps = [];"
+    , "  for (var i = 0; i < args.length; i = i + 1) { ps.push($boxVal(args[i])); }"
+    , "  var out = $unboxVal(f.apply(null, ps));"
+    , "  $wasmEx.__reset();"
+    , "  return out;"
     , "}"
     , ""
     ]
