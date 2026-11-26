@@ -1855,6 +1855,11 @@ stagereject typedquote_binder_unchecked 'cannot unify a -> number with Int'
 #                              unifier (no label-set index could), and the
 #                              splice carries the context out: `(\x -> (\y ->
 #                              x + y))`.
+#   typedquote_binder_alias    THE ACCEPTANCE HALF of the branch-result rule:
+#                              a flex alias of the equation's body (the tail
+#                              still `rho`) must still unify through `Code`.
+#                              Green on both trees, so it pins a future
+#                              OVER-freeze, not this fix.
 stagereject typedquote_openrender       'open code cannot be rendered: bind x first'
 stagereject typedquote_labelref_rigid   'a label reference needs its label in the code'
 stagereject typedquote_binder_wronglabel 'a label binder must name a label the code'
@@ -1865,6 +1870,7 @@ stagereject typedquote_binder_branch    'escaping row equation'
 stagereject typedquote_binder_badname   'a label binder'
 stagerow    typedquote_binder_ok        main  "$(read_expected typedquote_binder_ok)"
 stagerow    typedquote_ref_merge        main  "$(read_expected typedquote_ref_merge)"
+stagerow    typedquote_binder_alias     main  "$(read_expected typedquote_binder_alias)"
 
 # --- D3b: THE ADT-LEVEL KIND FIX, at the language surface ---
 #
@@ -2433,13 +2439,9 @@ dispatch() {
         esac
         return
       fi
-      if [ "$rc" -ne 0 ]; then
-        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$ROW/$name.log")"
-        fail=$((fail+1)); return
-      fi
-      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
-        "err "*) echo "FAIL $name: the typed staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
-      esac
+      # `det` comes BEFORE the rc/`.ssa` checks: it made no unconditional run,
+      # so neither `rc` nor `$name.ssa` exists for it (and `set -u` would take
+      # the row out with no verdict at all).
       if [ "$mode" = "det" ]; then
         read -r genmod <<< "$rest"
         for r in 1 2; do
@@ -2459,6 +2461,13 @@ dispatch() {
         fi
         return
       fi
+      if [ "$rc" -ne 0 ]; then
+        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$ROW/$name.log")"
+        fail=$((fail+1)); return
+      fi
+      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the typed staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
+      esac
       if [ "$mode" = "text" ]; then
         read -r genmod expfile <<< "$rest"
         staged="$ROW/$name.stage/$genmod.elm"
