@@ -90,6 +90,20 @@ subExpression =
                 "'" ->
                     charLiteralExpression
 
+                "_" ->
+                    -- holesynth U1: the bare `_` in EXPRESSION position is a
+                    -- SYNTHESIS HOLE (`HoleExpr`). Exactly the bare underscore:
+                    -- a `_` that starts a longer token (`_x`) keeps today's
+                    -- parse — the fall-through to the reference parser, which
+                    -- refuses it (`_` begins no name: a function name starts
+                    -- with a lower-case letter) — so the hole arm cannot
+                    -- swallow an identifier that used to fail.
+                    if startsHoleName offset source then
+                        referenceOrNumberExpression
+
+                    else
+                        holeExpression
+
                 "a" ->
                     if String.slice offset (offset + 4) source == "and+" then
                         -- `and+` is a RESERVED TOKEN (the binding-operator
@@ -1550,6 +1564,45 @@ spliceHoleExpression =
         spliceInner
 
 
+{-| THE SYNTHESIS HOLE (holesynth U1): the BARE `_` in expression position
+parses to `HoleExpr`, a node that carries nothing — its term is the CHECKER's to
+synthesise from context (holesynth U2), and until that search exists the checker
+refuses the node BY NAME (`a hole is not synthesized yet (holesynth U2)`).
+
+Two spellings must stay distinct, and both are already in the tree: `SpliceHole`
+is a `.~e.` — a hole in a TYPED QUOTE's template, which CARRIES the expression
+the splice names — and the PATTERN `_` (`AllPattern`, `Patterns.elm`) is only
+ever parsed by the pattern parser, not here. This arm adds no meaning to `_`
+anywhere else.
+
+Only the bare underscore is admitted: `subExpression` sends a `_` that starts a
+longer token (`_x`, `_1`) to the reference parser, which refuses it exactly as
+it did before this arm existed (a name cannot begin with `_`). The corpus is the
+detector for that (`tools/osier-corpus-ssa.sh`): every pre-existing program
+spelling `_` in expression position was a PARSE ERROR, so no live parse may move.
+-}
+holeExpression : Parser (WithComments (Node Expression))
+holeExpression =
+    ParserFast.mapWithRange
+        (\range _ ->
+            { comments = Rope.empty
+            , syntax = Node range HoleExpr
+            }
+        )
+        (ParserFast.symbol "_" ())
+
+
+{-| Does a `_` at `offset` start a LONGER token (so it is not a bare hole)? The
+continuation set is exactly `Tokens.functionName`'s own
+(`unicodeIsAlphaNumOrUnderscoreFast`), so the split between `_` and `_x` cannot
+drift from what a name would have consumed.
+-}
+startsHoleName : Int -> String -> Bool
+startsHoleName offset source =
+    String.any Char.Extra.unicodeIsAlphaNumOrUnderscoreFast (String.slice (offset + 1) (offset + 2) source)
+
+
+
 {-| The typed quote's `QuotePiece` list, in source order: a LABEL BINDER's own
 pieces wrapped around the body's holes and the source text between them.
 
@@ -1717,6 +1770,11 @@ spliceHoles ((Node _ expr) as node) =
 
         InsertionValue inner ->
             spliceHoles inner
+
+        -- A synthesis hole carries no expression, so it holds no splice holes
+        -- (holesynth U1; the arm exists because this match is exhaustive).
+        HoleExpr ->
+            []
 
         UnitExpr ->
             []

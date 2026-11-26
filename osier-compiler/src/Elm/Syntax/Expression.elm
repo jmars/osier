@@ -109,6 +109,15 @@ type alias FunctionImplementation =
   - `RecordAccessFunction`: `.name`
   - `RecordUpdateExpression`: `{ a | name = "text" }`
   - `GLSLExpression`: `[glsl| ... |]`
+  - `HoleExpr`: `_` in expression position — a SYNTHESIS HOLE
+
+`HoleExpr` is Osier-only surface (holesynth U1): the bare underscore in
+expression position, whose term the checker must synthesise from context. It is
+NOT `SpliceHole` (the typed quote's `.~e.` piece, a different construct that
+this node must never be confused with): a `SpliceHole` carries the expression
+the splice names, a `HoleExpr` carries nothing. The parser admits exactly the
+bare `_` (never `_x`); the checker refuses the node BY NAME until holesynth U2
+implements the search, so no `HoleExpr` reaches the lowering.
 
 -}
 type Expression
@@ -139,6 +148,10 @@ type Expression
     | GLSLExpression String
     | TypedQuote TypedQuoteNode
     | SpliceHole (Node Expression)
+
+    -- The bare `_` in expression position (holesynth U1): a hole the checker
+    -- fills from context, not a `SpliceHole` (which carries its expression).
+    | HoleExpr
 
 
 {-| The TYPED quote `.[ e ].` (TODOS H2): the calculus's `⟦e⟧`.

@@ -1087,6 +1087,15 @@ inferExprGo ctx (Node range expr) =
         SpliceHole inner ->
             inferSpliceHole ctx range inner
 
+        HoleExpr ->
+            -- holesynth U1: the SURFACE only. A hole's term is synthesised from
+            -- its context by a bounded search (U2), which does not exist yet, so
+            -- every hole is refused BY NAME at its own range. This is the one
+            -- seat the whole surface rests on: with the arm present a `_` can
+            -- never reach the lowering (a missing arm would crash the pattern
+            -- match, not report anything).
+            fail (Error.atRange range "a hole is not synthesized yet (holesynth U2)" "")
+
 
 {-| THE TYPED QUOTE RULE (TODOS H2; calculus §9.3, §9.6, `CodeResult`'s tiers;
 L1d U2 adds the CONTEXT index and the LABEL BINDER).
@@ -4490,6 +4499,12 @@ rewriteExprValue sites expr =
 
         SpliceHole x ->
             SpliceHole (rewriteExpr sites x)
+
+        -- holesynth U1: a hole carries nothing to rewrite, and the checker
+        -- refuses every HoleExpr before this phase runs; the arm keeps the
+        -- match total (U2 replaces the node here instead).
+        HoleExpr ->
+            HoleExpr
 
 
 labelLiteralArgs : List (Node Expression) -> Maybe String
