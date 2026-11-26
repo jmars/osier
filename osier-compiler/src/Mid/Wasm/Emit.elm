@@ -67,6 +67,13 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule)
 --   * `Unsafe (RawVecLoad {vec,index})` — the element ADDRESS, 40-byte stride
 --     (the value is that cell; the host unboxes it);
 --   * `Unsafe (RawCallRaw {sym,args})` — a call to a declared wasm IMPORT.
+--   * `Unsafe (RawCall {sym,args})` [W3] — a call to a PROGRAM defun of this
+--     compile (a user `.mid` module's `call`, or `call Rt.<exported>`): a
+--     direct wasm `call` by the callee's function index, plus the reach edge
+--     `Mid.WasmModule.grefs` takes from the same node;
+--   * `Unsafe (RawCmp {op,a,b})` [W3] — the mid lane's raw word comparison; all
+--     six ops are one signed i64 instruction plus the 0/1 widening;
+--   * `RawBin RSub` [W3] — the second arithmetic op (unary minus is `0 - w`).
 --
 -- ======================== THE HEAP (plan §5 item 1, R7) ========================
 -- THE ROOTING RULE IS ENFORCED BY CONSTRUCTION HERE, not by the runtime's GC:
@@ -90,7 +97,7 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule)
 -- refusal below.
 
 import Dict exposing (Dict)
-import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), RawBinOp(..), UnsafeNode(..))
+import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), UnsafeNode(..))
 import Mid.RtLayout as RtLayout
 import Mid.Wasm.Bin as Bin exposing (Bytes)
 
@@ -161,6 +168,16 @@ emitWith boundary defuns keys =
                             , imports =
                                 Dict.fromList
                                     (List.indexedMap (\i ( sym, _ ) -> ( sym, i )) imports)
+                            , funcs =
+                                -- W3: the PROGRAM defuns' function indices, so a
+                                -- mid defun's `RawCall` to another defun of this
+                                -- compile is a direct wasm `call` (both halves are
+                                -- in ONE module — that is the split's point).
+                                Dict.fromList
+                                    (List.indexedMap
+                                        (\i d -> ( d.key, importCount + List.length helperNames + i ))
+                                        picked
+                                    )
                             }
                     in
                     case sequence (List.map (helperFunc fx) helperNames) of
@@ -461,6 +478,12 @@ collectUnsafe node =
     case node of
         RawCallRaw { sym, args } ->
             ( sym, List.length args ) :: List.concatMap collectIn args
+
+        RawCall r ->
+            List.concatMap collectIn r.args
+
+        RawCmp r ->
+            collectIn r.a ++ collectIn r.b
 
         RawMkValue mk ->
             List.concatMap collectIn mk.words
@@ -816,6 +839,7 @@ type alias Fx =
     { alloc : Maybe Int
     , helpers : Dict String Int
     , imports : Dict String Int
+    , funcs : Dict String Int
     }
 
 
@@ -919,9 +943,20 @@ emitExp st exp =
             refuse (expLabel other)
 
 
-{-| `if` over a BOOLEAN `:val`: the val arm tests `tag==3 && payload==0` for
-false (MEASURED, Rt.number?'s val-arm .ssa), so the pointer is teed into a
-fresh local and the test is the two loads + and.
+{-| `if` over a CONDITION this emitter can classify.  There are two classes in
+the mid tree and `Mid.Ir` does not annotate them, so the classification is
+STRUCTURAL and anything it cannot decide is refused by name rather than guessed:
+
+  * a BOXED BOOLEAN — `RawMkValue` at the layout's boolean tag, the val arm's
+    `mkbool(..)` sugar — is tested `tag==3 && payload==0` (MEASURED in
+    Rt.number?'s val-arm .ssa);
+  * a RAW WORD TEST — `RawCmp` / `RawTagIs`, both of which answer a 0/1 word —
+    is tested against zero.
+
+A condition that is neither (a `Var`, a call result, …) MIGHT be either class:
+`Mid.Ir` erases the distinction, so lowering one as the other would be a silent
+miscompile.  It is a loud refusal (the plan's §5 item 3 rule: loud is
+acceptable, silent is not).
 -}
 emitIf : St -> { cond : Exp, thenBranch : Exp, elseBranch : Exp, falseLabel : String, endLabel : String } -> Result String ( Bytes, St )
 emitIf st block =
@@ -929,28 +964,83 @@ emitIf st block =
         slot =
             st.next
     in
-    emitExp st block.cond
-        |> Result.andThen
-            (\( condBytes, st1 ) ->
-                emitExp { st1 | next = slot + 1 } block.thenBranch
-                    |> Result.andThen
-                        (\( thenBytes, st2 ) ->
-                            emitExp st2 block.elseBranch
-                                |> Result.map
-                                    (\( elseBytes, st3 ) ->
-                                        ( condBytes
-                                            ++ lset slot
-                                            ++ isFalse slot
-                                            ++ [ 0x04, 0x7E ]
-                                            ++ elseBytes
-                                            ++ [ 0x05 ]
-                                            ++ thenBytes
-                                            ++ [ 0x0B ]
-                                        , st3
-                                        )
-                                    )
-                        )
-            )
+    case condClass block.cond of
+        CondUnknown ->
+            refuse "a condition whose class this emitter cannot tell (a boxed boolean vs a raw word test — Mid.Ir erases the difference, so the tree has to say it structurally)"
+
+        CondBoxedBool ->
+            emitExp st block.cond
+                |> Result.andThen
+                    (\( condBytes, st1 ) ->
+                        emitExp { st1 | next = slot + 1 } block.thenBranch
+                            |> Result.andThen
+                                (\( thenBytes, st2 ) ->
+                                    emitExp st2 block.elseBranch
+                                        |> Result.map
+                                            (\( elseBytes, st3 ) ->
+                                                ( condBytes
+                                                    ++ lset slot
+                                                    ++ isFalse slot
+                                                    ++ ifShape elseBytes thenBytes
+                                                , st3
+                                                )
+                                            )
+                                )
+                    )
+
+        CondWordTest ->
+            emitExp st block.cond
+                |> Result.andThen
+                    (\( condBytes, st1 ) ->
+                        emitExp { st1 | next = slot + 1 } block.thenBranch
+                            |> Result.andThen
+                                (\( thenBytes, st2 ) ->
+                                    emitExp st2 block.elseBranch
+                                        |> Result.map
+                                            (\( elseBytes, st3 ) ->
+                                                -- `i64.eqz` -> an i32 "is the test
+                                                -- false", the same shape the boxed
+                                                -- arm feeds the `if`.
+                                                ( condBytes ++ [ 0x50 ] ++ ifShape elseBytes thenBytes
+                                                , st3
+                                                )
+                                            )
+                                )
+                    )
+
+
+{-| The `if` block both arm shapes share: `(if (false?) then <source-else>
+else <source-then>)`, an i64 result.
+-}
+ifShape : Bytes -> Bytes -> Bytes
+ifShape elseBytes thenBytes =
+    [ 0x04, 0x7E ] ++ elseBytes ++ [ 0x05 ] ++ thenBytes ++ [ 0x0B ]
+
+
+type CondClass
+    = CondBoxedBool
+    | CondWordTest
+    | CondUnknown
+
+
+condClass : Exp -> CondClass
+condClass exp =
+    case exp of
+        Unsafe (RawMkValue mk) ->
+            if mk.tag == RtLayout.valLayout.tagBoolean then
+                CondBoxedBool
+
+            else
+                CondUnknown
+
+        Unsafe (RawCmp _) ->
+            CondWordTest
+
+        Unsafe (RawTagIs _) ->
+            CondWordTest
+
+        _ ->
+            CondUnknown
 
 
 {-| `left || right` over boolean values: if `left` is false, evaluate `right`
@@ -1184,6 +1274,93 @@ emitUnsafe st node =
                                 ( List.concat argBytes ++ callIdx idx, st1 )
                             )
 
+        -- W3: a mid defun's `call X` (mid-c's `call`, a bare cross-module call,
+        -- or `call Rt.<exported>`) is a call to a PROGRAM defun — an
+        -- INTRA-module wasm call by key, not a boundary import.  The reach
+        -- already put the callee in this module (`Mid.WasmModule.grefs`), so a
+        -- key with no function index here is a dangling reference and is
+        -- refused by name.
+        RawCall r ->
+            case Dict.get r.sym st.fx.funcs of
+                Nothing ->
+                    refuse
+                        ("the call to "
+                            ++ r.sym
+                            ++ " (not a defun of the emitted module — the reach and the RawCall edge disagree)"
+                        )
+
+                Just idx ->
+                    emitExps st r.args
+                        |> Result.map
+                            (\( argBytes, st1 ) ->
+                                ( List.concat argBytes ++ callIdx idx, st1 )
+                            )
+
+        RawCmp r ->
+            emitExp st r.a
+                |> Result.andThen
+                    (\( aBytes, st1 ) ->
+                        emitExp st1 r.b
+                            |> Result.map
+                                (\( bBytes, st2 ) ->
+                                    -- the opcode answers an i32 0/1; the node's
+                                    -- value is a WORD, so it is widened back.
+                                    ( aBytes ++ bBytes ++ [ rawCmpOpcode r.op, 0xAD ], st2 )
+                                )
+                    )
+
+        -- W3: THE FLOAT WORD.  A "float word" in the mid lane is an i64 holding
+        -- an f64's BITS (the val arm's `mkflt` stores exactly that in the cell's
+        -- payload), so the arithmetic is reinterpret -> f64 op -> reinterpret
+        -- back and nothing about the value layout changes.
+        RawIToF e ->
+            emitExp st e
+                |> Result.map
+                    (\( bytes, st1 ) ->
+                        ( bytes ++ [ 0xB9, 0xBD ], st1 )
+                    )
+
+        RawFltBin r ->
+            emitExp st r.a
+                |> Result.andThen
+                    (\( aBytes, st1 ) ->
+                        emitExp st1 r.b
+                            |> Result.map
+                                (\( bBytes, st2 ) ->
+                                    ( aBytes
+                                        ++ [ 0xBF ]
+                                        ++ bBytes
+                                        ++ [ 0xBF ]
+                                        ++ [ rawFltBinOpcode r.op, 0xBD ]
+                                    , st2
+                                    )
+                                )
+                    )
+
+        RawFltCmp r ->
+            emitExp st r.a
+                |> Result.andThen
+                    (\( aBytes, st1 ) ->
+                        emitExp st1 r.b
+                            |> Result.map
+                                (\( bBytes, st2 ) ->
+                                    ( aBytes
+                                        ++ [ 0xBF ]
+                                        ++ bBytes
+                                        ++ [ 0xBF ]
+                                        ++ [ rawFltCmpOpcode r.op, 0xAD ]
+                                    , st2
+                                    )
+                                )
+                    )
+
+        RawLoadFlt e ->
+            emitExp st e
+                |> Result.map
+                    (\( bytes, st1 ) ->
+                        ( w32 bytes ++ [ 0x2B, 0x03, 0x00 ], st1 )
+                    )
+
         other ->
             refuse ("the raw node " ++ unsafeLabel other)
 
@@ -1224,11 +1401,80 @@ rawBinOpcode op =
         RAdd ->
             Just 0x7C
 
+        RSub ->
+            Just 0x7D
+
         RMul ->
             Just 0x7E
 
         _ ->
             Nothing
+
+
+{-| The SIGNED i64 comparison opcodes.  Every `RawCmpOp` is ported: a comparison
+is one instruction and a word's class is already the emitter's only word class,
+so unlike the arithmetic family there is no shape it cannot carry.  The result
+is the raw word 0/1 (`i64.extend_i32`), which is what the mid lane's own
+`c == 1` produces and what `emitIf`'s word test consumes.
+-}
+rawCmpOpcode : RawCmpOp -> Int
+rawCmpOpcode op =
+    case op of
+        RCeq ->
+            0x51
+
+        RCne ->
+            0x52
+
+        RClts ->
+            0x53
+
+        RCgts ->
+            0x55
+
+        RCles ->
+            0x57
+
+        RCges ->
+            0x59
+
+
+rawFltBinOpcode : RawFltBinOp -> Int
+rawFltBinOpcode op =
+    case op of
+        RFAdd ->
+            0xA0
+
+        RFSub ->
+            0xA1
+
+        RFMul ->
+            0xA2
+
+        RFDiv ->
+            0xA3
+
+
+rawFltCmpOpcode : RawFltCmpOp -> Int
+rawFltCmpOpcode op =
+    case op of
+        RFEq ->
+            0x61
+
+        RFNe ->
+            0x62
+
+        RFLt ->
+            0x63
+
+        RFGt ->
+            0x64
+
+        RFLe ->
+            0x65
+
+        RFGe ->
+            0x66
 
 
 rawBinLabel : RawBinOp -> String
@@ -1584,7 +1830,7 @@ refuse what =
     Err
         ("wasm: "
             ++ what
-            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word literals, binders, let, if, ShortOr, the RawBin RAdd/RMul + RawWordLoad/RawWordStore + RawTagIs + RawPayload/RawPayload32 + RawMkValue + RawVecBody/RawVecLoad + RawCallRaw(rawcall import) raw nodes, and the boundary box/unbox helpers)"
+            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word literals, binders, let, a classifiable if, ShortOr, the RawBin RAdd/RSub/RMul + RawCmp + RawWordLoad/RawWordStore + RawTagIs + RawPayload/RawPayload32 + RawMkValue + RawVecBody/RawVecLoad + RawCall (program defun) + RawCallRaw(rawcall import) raw nodes, and the boundary box/unbox helpers)"
         )
 
 

@@ -130,6 +130,11 @@ compiler emitted for this program, the mid keys it exports, and the prims it
 serves.  Passed IN by `Mid.WasmModule` (this module does not compute it — the
 split and its reach are the driver's), so `Mid.Js.Emit` stays a pure tree ->
 text function.
+
+`exports` is EVERY mid key the module carries — an Rt seat reached through a
+served prim AND (W3) a user `.mid` module's defun the front end names — so the
+membership test below is the one rule that decides "boundary call", whichever
+half of the mid side the key lives in.
 -}
 type alias WasmBridge =
     { b64 : String
