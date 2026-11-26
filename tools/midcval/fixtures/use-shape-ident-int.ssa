@@ -1,0 +1,73 @@
+# use-shape-ident-int.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's IDENTITY-COPY CONTROL (fix round S1, the no-over-block arm): an identity
+# op on a word the defun only ever treats as an INTEGER must still refine.
+#
+# THE SHAPE.  use-shape-unbox.ssa's three-way unbox (`%t8` = `extsw %t9` |
+# `loadl %t11` of a payload cell | `sar %t0, 3`), so the JOIN carries `heap` on
+# the strength of the `loadl` arm and R1a would report `%t8` before the pass.
+# Here `%t8` is COPIED through `%q = and %t8, -1` — a full-width mask, a
+# zero/sign extension, hence an INTEGER use (`clearsHighBits`) — and every use
+# of `%q` is arithmetic (`add %q, 1`, then a compare).  So the new derivation
+# edge `%q -> %t8` never fires: the copy is not read as a value or an address,
+# and `%t8` (like `%q`) is refined.  This is the arm that pins the FIX against
+# the reviewer's other suggestion — classifying the identity constants as VALUE
+# uses — which would keep the row on a genuine integer (over-block).
+#
+# Expected: R1 0 on BOTH sides of the fix (exit 0) — the same reading as
+# use-shape-unbox.ssa, with one identity copy added.  Nothing else fires
+# (R2 0, R3 0, R5 0, R6 0).
+function l $q_demo_useShapeIdentInt(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t0 =l loadl %s1
+	%t1 =w and %t0, 7
+	jnz %t1, @pfix, @pchk
+@pchk
+	%t2 =w ceqw %t1, 1
+	jnz %t2, @pheap, @pzero
+@pzero
+	%t9 =w xor %t1, %t1
+	%t8 =l extsw %t9
+	jmp @pjoin
+@pheap
+	%t10 =l and %t0, -8
+	%t11 =l add %t10, 0
+	%t8 =l loadl %t11
+	jmp @pjoin
+@pfix
+	%t8 =l sar %t0, 3
+	jmp @pjoin
+@pjoin
+	%q =l and %t8, -1
+	storel 1, %lp
+	%c =l call $q_demo_alloc(l 0)
+	%t20 =l add %q, 1
+	%t21 =w ceql %t20, 0
+	jnz %t21, @l1, @l2
+@l1
+	jmp @ret
+@l2
+	jmp @ret
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}

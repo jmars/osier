@@ -406,15 +406,24 @@ name in any of them is never refined:
     positive low-bit mask (`or x, 1` the re-tag, `xor x, c` for `0 < c < 8`),
     `sub x, 1` (the untag), an `l`-class call argument, an `env` argument, an
     indirect call target, `ret`, a `storel`/`stored` of the word, and every op
-    outside the integer vocabulary below (deny by default).
+    outside the integer vocabulary below (deny by default).  The mask list is
+    NOT exhaustive of `and`: the two FULL-WIDTH masks `and x, -1` and
+    `and x, 4294967295` are zero/sign extensions and stay INTEGER uses
+    (`clearsHighBits`), so they block nothing by themselves — but the copy they
+    make carries `x`'s word, so a dereference of the RESULT blocks `x` (below).
   ADDRESS uses (`UseInfo.addrs`) — the word IS an address: the operand of a
     `load`, the address of a `store`, either side of a `blit`.
-  DERIVED-FROM-A-NON-INTEGER uses — the word is an operand of an `add`/`sub`
+  DERIVED-FROM-A-NON-INTEGER uses — the word is an operand of an `add`/`sub`,
+    or the copied operand of an IDENTITY op (`and x, -1`/`4294967295`,
+    `or x, 0`, `xor x, 0`, `mul`/`div`/`udiv x, 1`, `shl`/`shr`/`sar x, 0`),
     whose RESULT is a value or an address use (`%p = add %t8, 8`, then
-    `loadl %p`).  This is the arm D1 requires and the reason `add %t8, 24` is
-    not by itself proof of an integer: the same op computes the interior
-    address, so the closure is BACKWARD over the derivation edges
-    (`UseInfo.edges`).
+    `loadl %p`; `%p = or %v, 0`, then `loadl %p`).  This is the arm D1
+    requires and the reason `add %t8, 24` is not by itself proof of an
+    integer: the same op computes the interior address, so the closure is
+    BACKWARD over the derivation edges (`UseInfo.edges`, `binEdges`).  The
+    identity constants are in the edge set because a COPY is not a
+    derivation the closure may stop at (fix round S1: before it, a pointer
+    copied through `or x, 0` and then dereferenced lost its row).
 
 INTEGER uses (`UseInfo.ints`, `UseInfo.cands`) — the word is treated as an
 integer: an operand of `sar`/`shr`/`shl`/`mul`/`div`/`rem`/`udiv`/`urem`, of a
@@ -454,7 +463,8 @@ structure UseInfo where
   ints : List String := []
   /-- candidate integer uses: the name, and its other operand (`none` = const) -/
   cands : List (String × Option String) := []
-  /-- `(result, operand)` of an `add`/`sub` -/
+  /-- `(result, operand)` derivation pairs: both operands of an `add`/`sub`, and
+  the copied operand of an identity op (`x OP C`) -/
   edges : List (String × String) := []
   deriving Inhabited
 
@@ -473,6 +483,24 @@ def clearsHighBits (n : Int) : Bool := n != -1 && n != 4294967295
 /-- `or`/`xor` with a small positive constant: the re-tag `or x, 1` and its
 kind, which read `x` as a tagged word. -/
 def lowBitMask (n : Int) : Bool := 0 < n && n < 8
+
+/-- `x OP C` with `C` the IDENTITY of `OP` — `and x, -1` / `and x, 4294967295`
+(zero/sign extension), `or x, 0` / `xor x, 0`, `mul x, 1` / `div x, 1` /
+`udiv x, 1`, `shl x, 0` / `shr x, 0` / `sar x, 0` — is a COPY: the result is
+`x`'s word, so the result DERIVES from `x` exactly as an `add` result does
+(fix round S1).  `add`/`sub` are absent because `binEdges` records both of their
+operands whatever the shapes, which already covers `add x, 0` / `sub x, 0`. -/
+def identityOperand (op : String) (n : Int) : Bool :=
+  match op with
+  | "and" => n == -1 || n == 4294967295
+  | "or" | "xor" => n == 0
+  | "mul" | "div" | "udiv" => n == 1
+  | "shl" | "shr" | "sar" => n == 0
+  | _ => false
+
+/-- `x OP C` and `C OP x` are the same copy for these. -/
+def commutes (op : String) : Bool :=
+  op == "and" || op == "or" || op == "xor" || op == "mul"
 
 /-- The CONSTANT-operand arm of `binOperand`.  A mask that clears high bits, the
 re-tag `or x, 1` (and `xor x, c` for `0 < c < 8`) and the untag `sub x, 1` read
@@ -500,18 +528,27 @@ def binOperand (op : String) (other x : Arg) : UseInfo :=
     else { values := [t] }
   | _ => {}
 
-/-- One `bin`.  The `add`/`sub` edges are recorded whatever the operand shapes:
-a result that turns out to be a value or an address blocks its operands. -/
-def binInfo (d : Option String) (op : String) (a b : Arg) : UseInfo :=
-  let ua := binOperand op b a
-  let ub := binOperand op a b
-  let edge (x : Arg) : List (String × String) :=
-    if op == "add" || op == "sub" then
-      match d, x with
-      | some dd, .tmp t => [(dd, t)]
+/-- The DERIVATION edges of one `bin`: `(result, operand)` pairs the backward
+closure walks.  `add`/`sub` derive from both operands whatever the shapes — a
+result that turns out to be a value or an address blocks its operands.  Every
+other op derives only through an IDENTITY constant: `x OP C` is a COPY, so the
+result carries `x`'s word and a dereference of it blocks `x` (fix round S1). -/
+def binEdges (d : Option String) (op : String) (a b : Arg) : List (String × String) :=
+  match d with
+  | none => []
+  | some dd =>
+    let one (x other : Arg) : List (String × String) :=
+      match x, other with
+      | .tmp t, .con n => if identityOperand op n then [(dd, t)] else []
       | _, _ => []
-    else []
-  { ua.merge ub with edges := edge a ++ edge b }
+    if op == "add" || op == "sub" then
+      [a, b].filterMap (fun x => x.temp?.map (fun t => (dd, t)))
+    else if commutes op then one a b ++ one b a
+    else one a b
+
+/-- One `bin`. -/
+def binInfo (d : Option String) (op : String) (a b : Arg) : UseInfo :=
+  { (binOperand op b a).merge (binOperand op a b) with edges := binEdges d op a b }
 
 /-- The shape of a call's reads.  An `l` argument is a Value, a `w` argument an
 integer, and an indirect target (a code address) is neither refined nor an
