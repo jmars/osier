@@ -2499,31 +2499,16 @@ retargets it per statement (see `checkBlock`/`stmtsFold`).
 ctxOf : Env -> String -> Bool -> Defun -> Ctx
 ctxOf env src strictValCond d =
     let
+        -- (BOOLCOND FIX ROUND 2, delta review blocker 2) the PARAMETERS are fed
+        -- to `valBoolSet` so they are part of the fixed point's SEED — a `val`
+        -- parameter removes its name (nothing in the defun says what the caller
+        -- passes) and a `bool` parameter joins it (a raw 0/1 temp).  Folding
+        -- them in AFTER the iteration, as the first fix round did, resurrected a
+        -- name the body had demoted (`bool x` param + `val x = mknum(c)` and
+        -- `if (x)` was admitted: 2222 word / 1111 val) and demoted a name it
+        -- should have kept (`bool a` param + `val b = a` was rejected).
         bools =
-            valBoolSet d.body
-
-        -- (BOOLCOND FIX ROUND, review finding 2) a `val` PARAMETER is one more
-        -- DECLARATION of its name and nothing says what the caller passes, so
-        -- the name must not inherit a LOCAL's known-ness: `SBind` has no
-        -- duplicate check against params (MEASURED — P32's first `if (x)`
-        -- tested the parameter but the later `val x = mkbool(..)` put the name
-        -- in the set, so it printed 12 on the word arm and 11 on the val arm).
-        -- A `bool` PARAMETER is the opposite case: a raw 0/1 temp, the same
-        -- judgment the `TBool` condition arm already makes, so it joins.
-        knownBools =
-            List.foldl
-                (\p acc ->
-                    if p.ty == TBool then
-                        Dict.insert p.name () acc
-
-                    else if p.ty == TVal then
-                        Dict.remove p.name acc
-
-                    else
-                        acc
-                )
-                bools.known
-                d.params
+            valBoolSet d.params d.body
     in
     { env = env
     , key = d.key
@@ -2536,7 +2521,7 @@ ctxOf env src strictValCond d =
     , valuePos = True
     , frameAddr = Dict.empty
     , strictValCond = strictValCond
-    , knownBools = knownBools
+    , knownBools = bools.known
     , demotedBools = bools.demoted
     , cur = d.span
     , src = src
@@ -4648,6 +4633,31 @@ checkCond ctx door c =
                         |> withHint "a constant branch is not a test — write the compare inline"
                     )
 
+            else if ctx.strictValCond && demotedCondVar ctx c then
+                Err
+                    -- BOOLCOND (FIX ROUND 2, delta review blocker 2's arm/loop
+                    -- twins B2b/B2c).  A `bool`-typed name is branchable, but
+                    -- only while its class is unambiguous: the LOWERING's binder
+                    -- table is keyed by NAME and threads one state through an
+                    -- `if` statement's arms, so a declaration inside a DIVERGING
+                    -- arm reaches the continuation and changes how every later
+                    -- read of the name is lowered.  MEASURED: `bool t = c == 1;
+                    -- if (c == 0) { val t = mknum(5); return 0; } if (t) { .. }`
+                    -- lowers the second test as a TAG test and prints 22 on the
+                    -- word arm and 11 on the val arm.  The name-keyed set
+                    -- already demotes such a name (`demotedBools`); this arm is
+                    -- where a `bool`-typed read consults it.
+                    (reject ctx "J1"
+                        ("'"
+                            ++ door
+                            ++ "' condition is "
+                            ++ valCondWhat ctx c
+                            ++ ", so the lowering cannot keep its class fixed"
+                        )
+                        |> withTitle "BAD CONDITION"
+                        |> withHint "rename one of the two declarations — the lowering's binder table is keyed by NAME, so a re-declaration with another class changes every later read of it"
+                    )
+
             else
                 Ok TBool
 
@@ -4891,8 +4901,9 @@ knownBoolWith set e =
 
 {-| A value block's value is its TERMINATOR's — a `return` of a known bool, or an
 `if` whose both arms are (a one-sided term `if` falls through, so it is not a
-value here — deny) — AND the value of every DIVERGING ARM of every mid-block
-`if` STATEMENT in the block (see `knownBoolStmtWith`).
+value here — deny) — AND the value paths of every mid-block `if` STATEMENT in
+the block: BOTH arms, each judged by its own terminator spine (`armValueKnown`),
+not only the arms that diverge.
 -}
 knownBoolBlockWith : Dict String () -> Block -> Bool
 knownBoolBlockWith set b =
@@ -4913,13 +4924,15 @@ knownBoolTermWith set term =
             False
 
 
-{-| (BOOLCOND FIX ROUND, review finding 1 — the BLOCKER) a mid-block `if`
-STATEMENT is a VALUE PATH out of the block: L6 else-nesting lowers a DIVERGING
-arm with the enclosing continuation and makes that arm's value the `if`'s value
-(`LowerToIr.elm:895-925`, `mkIf c t1 e1`), and when BOTH arms diverge the taken
-arm's value is the block's.  A NON-diverging arm falls through into the rest of
-the block, so its own value is never the block's — only `diverges` arms count.
-Any statement that is not an `SIf` contributes no value path.
+{-| (BOOLCOND FIX ROUND, review finding 1 — the BLOCKER; ROUND 2 reworded it) a
+mid-block `if` STATEMENT is a VALUE PATH out of the block: L6 else-nesting lowers
+a DIVERGING arm with the enclosing continuation and makes that arm's value the
+`if`'s value (`LowerToIr.elm:895-925`, `mkIf c t1 e1`), and when BOTH arms
+diverge the taken arm's value is the block's.  A falling arm hands the
+CONTINUATION out instead — but only at its FALL-THROUGH points, so its own
+terminator spine and statements are value paths too (`armValueKnown`, which is
+why the first fix round's `diverges`-only reading was unsound).  Any statement
+that is not an `SIf` contributes no value path.
 
 MEASURED before this arm existed: `val b = if (c == 1) { if (c == 2) {
 return mknum(5); } return mkbool(0); } else { return mkbool(0); }; if (b)`
@@ -4943,11 +4956,50 @@ knownBoolStmtWith set stmt =
             True
 
 
-{-| An arm carries the block's value only when it DIVERGES; a fall-through arm
-continues into the rest of the block. -}
+{-| (BOOLCOND FIX ROUND 2, delta review BLOCKER 1) An arm's VALUE PATHS, given
+that the block's CONTINUATION is itself a known bool (that half is the enclosing
+block's own terminator, judged separately).
+
+The first fix round asked `diverges arm` and skipped a falling arm.  That is
+wrong because every block ENDS IN A TERMINATOR: a falling arm's terminator is a
+one-sided (or two-armed, one side falling) `TIf`, and `lowerBranchTerm` threads
+the continuation only at the FALL-THROUGH points — so a DIVERGING sub-arm of
+that terminator hands its own value out as the value of the `if` that owns it,
+and from there out of the block.  MEASURED (review, probes A6/A7/A8/A13): an arm
+falling into `if (c == 1) { return mknum(5); }` printed 2222 on the word arm and
+2211 on the val arm.
+
+So an arm is judged by its whole TERMINATOR SPINE: its statements (a nested
+statement `if`'s arms, recursively) and, recursively, every sub-arm of its own
+terminator.  `TRet` IS the value; a falling sub-arm hands the continuation out
+(known by assumption) but its own statements and sub-arms are still walked; any
+other terminator (`recur`, `tailcall`, `break`, `continue`) hands out no boolean
+value, so it stays denied (deny by default).
+-}
 armValueKnown : Dict String () -> Block -> Bool
 armValueKnown set arm =
-    not (diverges arm) || knownBoolBlockWith set arm
+    List.all (\s -> knownBoolStmtWith set s.node) arm.stmts
+        && armTermKnown set arm.term.node
+
+
+armTermKnown : Dict String () -> Term -> Bool
+armTermKnown set term =
+    case term of
+        TRet e ->
+            knownBoolWith set e
+
+        TIf _ thn me ->
+            armValueKnown set thn
+                && (case me of
+                        Nothing ->
+                            True
+
+                        Just els ->
+                            armValueKnown set els
+                   )
+
+        _ ->
+            False
 
 
 {-| BOOLCOND — THE PER-DEFUN KNOWN SET: every NAME whose every DECLARATION in
@@ -4982,14 +5034,26 @@ not a `Ctx`), so a declaration in one cannot be the binder a condition outside
 it reads; collecting it would merge two scopes and demote a name the user never
 shadowed.  Mid has no closure form, so there is no third scope to merge either.
 -}
-valBoolSet : Block -> { known : Dict String (), demoted : Dict String () }
-valBoolSet body =
+valBoolSet : List Param -> Block -> { known : Dict String (), demoted : Dict String () }
+valBoolSet params body =
     let
         decls =
             boolDeclsInBlock body
 
+        -- (FIX ROUND 2, delta review blocker 2) A PARAMETER is one more
+        -- DECLARATION of its name, so it belongs in the SEED, before the
+        -- iteration: a `val` parameter is unknown by construction and REMOVES
+        -- the name from the greatest set (the step below only ever removes, so
+        -- taking it out of the seed is permanent), and a `bool` parameter is a
+        -- raw 0/1 temp that JOINS it.  Folding the parameters in after the
+        -- fixed point, as the first fix round did, ran the body's `val x =
+        -- mknum(c)` against a set that had no `x` yet and then re-inserted the
+        -- name from the parameter (B2) — and the same ordering made `val b = a`
+        -- over a `bool` parameter unprovable (C15).
         seed =
-            List.foldl (\( name, _ ) acc -> Dict.insert name () acc) Dict.empty decls
+            List.foldl seedParam
+                (List.foldl (\( name, _ ) acc -> Dict.insert name () acc) Dict.empty decls)
+                params
 
         step set =
             List.foldl
@@ -5044,8 +5108,35 @@ valBoolSet body =
                 )
                 Dict.empty
                 decls
+                |> \acc ->
+                    -- a PARAMETER that did not survive is a declaration the
+                    -- re-declaration demoted, so the message can say so (B2's
+                    -- `bool x` parameter is unknown only because of the
+                    -- `val x = mknum(c)`).
+                    List.foldl
+                        (\p a ->
+                            if (p.ty == TBool || p.ty == TVal) && not (Dict.member p.name known) then
+                                Dict.insert p.name () a
+
+                            else
+                                a
+                        )
+                        acc
+                        params
     in
     { known = known, demoted = demoted }
+
+
+seedParam : Param -> Dict String () -> Dict String ()
+seedParam p acc =
+    if p.ty == TBool then
+        Dict.insert p.name () acc
+
+    else if p.ty == TVal then
+        Dict.remove p.name acc
+
+    else
+        acc
 
 
 {-| Every declaration that can make a NAME a known bool, in walk order: a `val`
@@ -5087,6 +5178,21 @@ boolDeclsInStmt stmt =
             []
 
 
+{-| (FIX ROUND 2) the ONE shape the `TBool` arm has to consult the known set
+for: a bare NAME whose every declaration is not a known bool.  Only the name
+matters — a compound bool expression (`a && b`, a compare) has no binder table
+entry of its own.
+-}
+demotedCondVar : Ctx -> Exp -> Bool
+demotedCondVar ctx c =
+    case c of
+        EVar x ->
+            Dict.member x ctx.demotedBools
+
+        _ ->
+            False
+
+
 {-| What the reject CALLS the condition: the binder (or parameter) by name when
 there is one, so the reader is pointed at the declaration to fix, and the form
 otherwise.  A DEMOTED name (`demotedBools`) says what made it unknown — a
@@ -5102,7 +5208,12 @@ valCondWhat ctx c =
                 "the `val` PARAMETER '" ++ x ++ "'"
 
             else if Dict.member x ctx.demotedBools then
-                "the `val` binder '"
+                (if List.any (\p -> p.name == x && p.ty == TBool) ctx.params then
+                    "the `bool` PARAMETER '"
+
+                 else
+                    "the `val` binder '"
+                )
                     ++ x
                     ++ "' (a re-declaration of '"
                     ++ x

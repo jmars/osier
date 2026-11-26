@@ -22314,6 +22314,107 @@ midcBoolCondRows rt rawMidText =
             Err _ ->
                 False
         )
+    , check "BOOLCOND (y) FIX ROUND 2 (delta review BLOCKER 1, probe A6): a mid-block `if`'s NON-DIVERGING arm is a value path TOO. Every block ends in a terminator, so a falling arm ends in a one-sided `TIf` whose TAKEN sub-arm hands its own value out through L6's splice (`LowerToIr`'s `lowerBranchTerm` threads the continuation only at fall-through points), so `val b = if (c == 1) { if (c == 1) { if (c == 1) { return mknum(5); } } else { return mkbool(0); } return mkbool(0); } else { return mkbool(0); }; if (b)` is a J1 reject naming 'b' (MEASURED before this fix: 2222 on the word arm, 2211 on the val arm)"
+        (case emitUserSsa rt boolCondNonDivThenArm of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (z) FIX ROUND 2 (BLOCKER 1, probe A7): the same hole with a TWO-armed `TIf` terminator under the falling arm (then `return mknum(5)`, else falls through) — the walking rule reads the arm's whole TERMINATOR SPINE, so the mknum arm is judged wherever it sits"
+        (case emitUserSsa rt boolCondNonDivTwoArmed of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (aa) FIX ROUND 2 (BLOCKER 1, probe A8): a NON-diverging arm containing an internal BOTH-diverging `if` that returns `mknum(5)` — the arm's own statements are walked even when the arm falls through"
+        (case emitUserSsa rt boolCondNonDivInnerBoth of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ab) FIX ROUND 2 (BLOCKER 1, probe A9): the A6 shape as the value block of a `withroots` EXPRESSION — `EWithRoots` checks its block with the same spine walk (MEASURED before: 244442 on the word arm, 133331 on the val arm)"
+        (case emitUserSsa rt boolCondNonDivWithRoots of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ac) FIX ROUND 2 (BLOCKER 1, probe A10): the A6 shape as a block-if EXPRESSION used directly as the condition — the `EIfBlock` arm's falling statement-`if` is the same path, and the reject names the FORM (a `val` expression), not a binder (MEASURED before: door-Ok)"
+        (case emitUserSsa rt boolCondNonDivCondBlock of
+            Err msg ->
+                String.contains "J1" msg && String.contains "`val` expression" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ad) FIX ROUND 2 (BLOCKER 1, probe A13): the hole in the ELSE position (then returns `mkbool(0)`, else is a statement `if` whose taken sub-arm returns `mknum(5)`) — the walk is position-blind (MEASURED before: 2222 word vs 2211 val)"
+        (case emitUserSsa rt boolCondNonDivElseHole of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ae) FIX ROUND 2 (delta review BLOCKER 2, probe B2): a `bool` PARAMETER whose name the body re-declares `val x = mknum(c)` is DEMOTED — the parameter is seeded into the fixed point as ONE declaration of the name and the re-declaration removes it, so `defun P.f(x : bool, c : word) -> word { val x = mknum(c); if (x) { return 11; } return 22; }` is a J1 reject naming 'x' and the re-declaration (MEASURED before: door-Ok, 2222 on the word arm and 1111 on the val arm)"
+        (case emitUserSsa rt boolCondBoolParamDemoted of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg && String.contains "re-declaration" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (af) FIX ROUND 2 (BLOCKER 2, probe B2b): the same demotion when the re-declaration sits inside an ARM — the collector walks statement blocks (arms and loop bodies), so the name is unknown at the later `if (x)`"
+        (case emitUserSsa rt boolCondBoolParamDemotedArm of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg && String.contains "re-declaration" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ag) FIX ROUND 2 (BLOCKER 2, probe B2c): the same demotion when the re-declaration sits inside a LOOP body"
+        (case emitUserSsa rt boolCondBoolParamDemotedLoop of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg && String.contains "re-declaration" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ah) FIX ROUND 2 (delta review SHOULD-FIX (a), probe C15): the parameter joins the known set BEFORE the fixed point runs, so the one-step alias over a `bool` PARAMETER compiles — `defun P.f(a : bool, c : word) { val b = a; if (b) { .. } }` was REJECTED while the local-binder twin (row (v)) was Ok"
+        (case emitUserSsa rt boolCondBoolParamAlias of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+    , check "BOOLCOND (ai) FIX ROUND 2 (delta review SHOULD-FIX (b), probe C11): the `[bool](..)` cast origin is PINNED — `val b = [bool](call P.g(p)); if (b)` compiles: `[bool]` of a word is `RawCmp WCne w 0` and the `:val` slot boxes it (`isBoolExp`); the `ECast TBool` arm was live but no row reddened when it was turned False"
+        (case emitUserSsa rt boolCondCastBoolCall of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+    , check "BOOLCOND (aj) FIX ROUND 2 (SHOULD-FIX (b), probe C12): `val b = [bool](p); if (b)` is Ok on the USER DOOR — the same origin over a word parameter, the second half of the `ECast TBool` pin.  The row asserts the DOOR (`checkLowerUserModule`) rather than the full emit because the probe's exact spelling (`-> val` defun, `word` param) hits a PRE-EXISTING, LOUD emit gap unrelated to this rule (`qbe: binder id 1 is not a raw word` — MEASURED; the e2e twin with `payload(v0, 0)` emits and prints 10011 on both arms)"
+        (case Rt.parseUserModule boolCondCastBoolWord of
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.exportedTypes parsed of
+                    Ok _ ->
+                        True
+
+                    Err _ ->
+                        False
+
+            Err _ ->
+                False
+        )
     ]
 
 
@@ -22475,6 +22576,90 @@ boolCondBoolLit =
 boolCondExplicitBox : String
 boolCondExplicitBox =
     "module P\ndefun P.f(c : word) -> word {\n  bool a = c == 1;\n  val b = [val](a);\n  if (b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (y) — the reviewer's probe A6.
+-}
+boolCondNonDivThenArm : String
+boolCondNonDivThenArm =
+    "module P\ndefun P.f(c : word) -> val {\n  val b = if (c == 1) {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (z) — probe A7.
+-}
+boolCondNonDivTwoArmed : String
+boolCondNonDivTwoArmed =
+    "module P\ndefun P.f(c : word) -> val {\n  val b = if (c == 1) {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      } else {\n        if (c == 0) {\n          return mkbool(0);\n        }\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (aa) — probe A8.
+-}
+boolCondNonDivInnerBoth : String
+boolCondNonDivInnerBoth =
+    "module P\ndefun P.f(c : word) -> val {\n  val b = if (c == 1) {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      } else {\n        return mkbool(0);\n      }\n      if (c == 0) {\n        return mkbool(1);\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (ab) — probe A9.
+-}
+boolCondNonDivWithRoots : String
+boolCondNonDivWithRoots =
+    "module P\ndefun P.f(r : val, c : word) -> val {\n  val b = withroots [r] {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (ac) — probe A10.
+-}
+boolCondNonDivCondBlock : String
+boolCondNonDivCondBlock =
+    "module P\ndefun P.f(c : word) -> val {\n  if (if (c == 1) {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  }) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (ad) — probe A13.
+-}
+boolCondNonDivElseHole : String
+boolCondNonDivElseHole =
+    "module P\ndefun P.f(c : word) -> val {\n  val b = if (c == 0) {\n    return mkbool(0);\n  } else {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (ae) — probe B2.
+-}
+boolCondBoolParamDemoted : String
+boolCondBoolParamDemoted =
+    "module P\ndefun P.f(x : bool, c : word) -> word {\n  val x = mknum(c);\n  if (x) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (af) — probe B2b.
+-}
+boolCondBoolParamDemotedArm : String
+boolCondBoolParamDemotedArm =
+    "module P\ndefun P.f(x : bool, c : word) -> word {\n  if (c == 0) {\n    val x = mknum(5);\n    return 0;\n  }\n  if (x) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (ag) — probe B2c.
+-}
+boolCondBoolParamDemotedLoop : String
+boolCondBoolParamDemotedLoop =
+    "module P\ndefun P.f(x : bool, c : word) -> word {\n  while (c < 3) {\n    val x = mknum(5);\n    c = 0;\n  }\n  if (x) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (ah) — probe C15 (SHOULD-FIX (a) of the delta review).
+-}
+boolCondBoolParamAlias : String
+boolCondBoolParamAlias =
+    "module P\ndefun P.inner(a : bool) -> word {\n  val b = a;\n  if (b) {\n    return 1;\n  }\n  return 0;\n}\ndefun P.f(p : word, q : word) -> val {\n  bool t = p == 1;\n  return mknum(P.inner(t));\n}"
+
+
+{-| (ai) — probe C11 (SHOULD-FIX (b): the `ECast TBool` pin).
+-}
+boolCondCastBoolCall : String
+boolCondCastBoolCall =
+    "module P\ndefun P.g(c : word) -> word {\n  return c;\n}\ndefun P.f(p : word, q : word) -> val {\n  val b = [bool](call P.g(p));\n  if (b) {\n    return mknum(1);\n  }\n  return mknum(0);\n}"
+
+
+{-| (aj) — probe C12.
+-}
+boolCondCastBoolWord : String
+boolCondCastBoolWord =
+    "module P\ndefun P.f(p : word, q : word) -> val {\n  val b = [bool](p);\n  if (b) {\n    return mknum(1);\n  }\n  return mknum(0);\n}"
 
 
 {-| `True` when the text loads a temp an `add .., 8` produced — the val arm's
