@@ -721,6 +721,16 @@ function compileGroups(groups) {
       process.exit(1);
     }
     for (let i = 0; i < groups.length; i++) {
+      // THE JS BACKEND'S REFUSAL IS A PROCESS FAILURE, never an artifact: a
+      // `.js` output file holding "err <msg>" would be a broken program that
+      // `node out.js` reports as a SyntaxError, far from the compiler error
+      // that caused it.  The QBE lane keeps writing its own error text into the
+      // .ssa (the corpus artifacts and the compile_error rows are read that
+      // way), so this branch is the JS arm only.
+      if (OSIER_BACKEND === 'js' && typeof bundles[i] === 'string' && bundles[i].startsWith('err ')) {
+        console.error(bundles[i].slice(4));
+        process.exit(1);
+      }
       fs.writeFileSync(groups[i].output, bundles[i]);
     }
     process.exit(0);
