@@ -19,9 +19,10 @@
 // group's OWN `entry` names the defun the QBE backend roots reachability
 // from (the single-fixture CLI's QBE_ENTRY, per group).
 //
-// P8 (osier-delete-zinc): this driver is QBE-ONLY.  The ZINC-csexp output
-// paths (MIDTIER=0 direct lowering and the MIDTIER=1 middle-tier driver) are
-// deleted with the interpreter; every compile emits QBE IL (.ssa).
+// P8 (osier-delete-zinc): this driver's OUTPUT is QBE, by default.  The
+// ZINC-csexp output paths (MIDTIER=0 direct lowering and the MIDTIER=1
+// middle-tier driver) are deleted with the interpreter; every compile emits
+// QBE IL (.ssa) unless OSIER_BACKEND=js selects the JS backend below.
 //
 // Main.elm emits synchronously inside init, but Elm's kernel delivers port
 // Cmd messages asynchronously (on the next tick), so we wait for the emit
@@ -422,6 +423,27 @@ if (process.env.QBE_VALREP !== undefined && !['word', 'val'].includes(process.en
   console.error(`run.js: QBE_VALREP='${process.env.QBE_VALREP}' is not an arm (expected 'word' or 'val')`);
   process.exit(2);
 }
+// OSIER_BACKEND=js selects THE JS BACKEND (handoff-jsbackend U1): the same
+// front end, `Mid.JsModule`/`Mid.Js.Emit` instead of `Mid.QbeModule`, so the
+// group's output file holds JavaScript text rather than QBE IL.  Unset (or
+// "qbe") is the QBE arm, and this switch does not touch its path.
+const OSIER_BACKEND = process.env.OSIER_BACKEND || 'qbe';
+if (!['qbe', 'js'].includes(OSIER_BACKEND)) {
+  console.error(`run.js: OSIER_BACKEND='${OSIER_BACKEND}' is not a backend (expected 'qbe' or 'js')`);
+  process.exit(2);
+}
+// THE JS BACKEND IS VAL-ARM ONLY, and it says so BEFORE any compile work
+// (plan F1/F6).  An unset QBE_VALREP is the WORD arm, so a js run must name
+// `QBE_VALREP=val` explicitly: the word arm's i61 does not fit a JS double,
+// and the emitter has no word-arm instance at all.  Refusing here keeps a
+// word-arm request from silently compiling the other representation.
+if (OSIER_BACKEND === 'js' && process.env.QBE_VALREP !== 'val') {
+  console.error(
+    'run.js: OSIER_BACKEND=js is VAL-ARM ONLY — set QBE_VALREP=val (the word arm\'s i61 ' +
+    'exceeds a JS double; mapping it to BigInt is a parked unit)'
+  );
+  process.exit(2);
+}
 // QBE_NOCONSARR=1 RESTORES the pre-(A) two-word cons representation (cons as
 // two interior pointers into a 2-element array, the old fused-pair shape).
 // It is the corpus attribution hatch for (A): QBE_NOCONSARR=1 must reproduce
@@ -595,6 +617,7 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       interpretEntry: entry,
       interpretMode: mode,
       interpretArgsJson: JSON.stringify(args),
+      backend: OSIER_BACKEND,
     },
   });
 
@@ -678,6 +701,7 @@ function compileGroups(groups) {
       interpretEntry: '',
       interpretMode: '',
       interpretArgsJson: '[]',
+      backend: OSIER_BACKEND,
     },
   });
 
@@ -713,6 +737,7 @@ function compileGroups(groups) {
 function usage() {
   console.error(
     'usage: QBE_ENTRY=<Mod>.<fn> node run.js <input1.elm> [input2.elm ...] <output.ssa>\n' +
+    '       OSIER_BACKEND=js QBE_VALREP=val QBE_ENTRY=<Mod>.<fn> node run.js <input1.elm> [input2.elm ...] <output.js>\n' +
     '       QBE_ENTRY=<Mod>.<fn> node run.js --stage <Gen>.<entry> <gen1.elm> [gen2.elm ...] -- <input1.elm> [input2.elm ...] <output.ssa>\n' +
     '       node run.js --interpret [--dump|--trace] <Entry.key> <src1.elm> [src2.elm ...] [-- args...]\n' +
     '       node run.js --batch <manifest.json> [--jobs N] [--shard i/n]'

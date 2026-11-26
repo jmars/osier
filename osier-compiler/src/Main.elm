@@ -22,11 +22,18 @@ port module Main exposing (main)
 --     word arm at all, because every real program stops at the runtime
 --     (AREA 6).  Empty = the ordinary compile path.
 --
--- P8 (osier-delete-zinc): this driver is QBE-ONLY.  The ZINC-csexp output
--- paths (the direct AST lowerer `Lower.Module` and the middle-tier driver
--- `Mid.ToZinc.compileBatch` behind the MIDTIER switch) are deleted; every
--- compile lowers through `Mid.QbeModule.compileEntry` and emits QBE IL text
--- (.ssa) per group, or "err <msg>".
+-- P8 (osier-delete-zinc): this driver's OUTPUT is QBE, by default.  The
+-- ZINC-csexp output paths (the direct AST lowerer `Lower.Module` and the
+-- middle-tier driver `Mid.ToZinc.compileBatch` behind the MIDTIER switch) are
+-- deleted; every compile lowers through `Mid.QbeModule.compileEntry` and emits
+-- QBE IL text (.ssa) per group, or "err <msg>".
+--
+-- {backend} — `OSIER_BACKEND` (handoff-jsbackend U1): "js" routes the SAME
+-- front end's tree through `Mid.JsModule.compileEntry` / `Mid.Js.Emit` and
+-- emits JavaScript instead; anything else (the default, "qbe") is the path
+-- above, byte-untouched.  One record FIELD rather than a positional flag: the
+-- record is what keeps this list under the language's 16-parameter ceiling
+-- (see `toQbeFlags`).
 --
 -- Lower.Module.compileBatch / Mid.ToZinc.compileBatch used to turn the flags
 -- into ONE bundle text per group (the corpus bundle entries reused across
@@ -39,6 +46,7 @@ import Dict
 import Json.Decode as JD
 import Json.Encode as JE
 import Mid.Interp as Interp
+import Mid.JsModule as JsModule
 import Mid.Qbe.Lower as QbeLower
 import Mid.Qbe.Print as QbePrint
 import Mid.Qbe.Types as QbeTypes
@@ -80,6 +88,7 @@ type alias Flags =
     , interpretEntry : String
     , interpretMode : String
     , interpretArgsJson : String
+    , backend : String
     }
 
 
@@ -181,12 +190,25 @@ compileAllEmit flags =
                         encodeStrings
                             (List.map3
                                 (\groupSources groupMids entry ->
-                                    case QbeModule.compileEntry rt corpusSources groupSources groupMids entry (toQbeFlags flags) of
-                                        Ok ssa ->
-                                            ssa
+                                    if flags.backend == "js" then
+                                        -- THE JS BACKEND (handoff-jsbackend U1):
+                                        -- the SAME front end, `Mid.Js.Emit`
+                                        -- instead of Lower/Print.  The QBE arm
+                                        -- below is byte-untouched.
+                                        case JsModule.compileEntry rt corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
+                                            Ok js ->
+                                                js
 
-                                        Err msg ->
-                                            "err " ++ msg
+                                            Err msg ->
+                                                "err " ++ msg
+
+                                    else
+                                        case QbeModule.compileEntry rt corpusSources groupSources groupMids entry (toQbeFlags flags) of
+                                            Ok ssa ->
+                                                ssa
+
+                                            Err msg ->
+                                                "err " ++ msg
                                 )
                                 groups
                                 mids
