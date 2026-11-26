@@ -1,0 +1,50 @@
+# use-shape-ident.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's IDENTITY-COPY ARM (fix round S1): a pointer copied through an identity
+# op and then DEREFERENCED is still read as an ADDRESS, so the copy's source
+# keeps its row.
+#
+# THE SHAPE.  `%v` is a call result — a real tagged heap pointer, live across
+# the next collecting call.  `%p = or %v, 0` is a COPY: `or x, 0` leaves the
+# word unchanged, so `%p` holds the same pointer.  `%x = loadl %p` then follows
+# it as an ADDRESS, after the call.  The unit-7 closure recorded derivation
+# edges for `add`/`sub` only, so the copy hid `%v` (reviewer's falsifier p12;
+# also p2 `and %v, -1`, p13 `xor %v, 0`, p14 `mul %v, 1`, p15 `shl %v, 0`).
+# `identityOperand`/`binEdges` now record the edge, and the backward closure
+# carries the address use back to `%v` exactly as it does one `add` hop deep.
+#
+# Expected: BEFORE the fix — no rows (exit 0), the hole.  AFTER — R1 1,
+# `val temp %v#0 is live across a collecting call` (exit 1).  Nothing else
+# fires: the frame is the native shape (R5 0, R6 0), `live = 1` covers slot 0
+# only and both slots hold the constant 0 (R2 0, R1b 0), and the defun is
+# framed (R3 0).
+function l $q_demo_useShapeIdent(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_alloc(l 0)
+	%c =l call $q_demo_alloc(l 0)
+	%p =l or %v, 0
+	%x =l loadl %p
+	jmp @ret
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}

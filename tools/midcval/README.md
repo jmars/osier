@@ -47,7 +47,7 @@ Each row is decidable on the `.ssa` text alone. Paths are repo-relative;
 
 | id | invariant | contract it encodes |
 | --- | --- | --- |
-| **R1** | **ROOTED** — at every safepoint of a framed defun, every VAL-origin temp live AFTER the call was stored into a slot `%s<k>` with `k <` the live constant stored before the call, and every post-call use is a `loadl` from such a slot, never the pre-call `%t`. | `runtime.mid:449-454`, `docs/qbe-backend.md:137-150`, `Lower.elm:7151` |
+| **R1** | **ROOTED** — at every safepoint of a framed defun, every VAL-origin temp live AFTER the call was stored into a slot `%s<k>` with `k <` the live constant stored before the call, and every post-call use is a `loadl` from such a slot, never the pre-call `%t`. R1a reports a heap-derived temp the program ever READS AS A POINTER (a `load`/`store` address, an `l`/`env` argument, a `storel`, a `ret`); a use that is only an integer, or a copy through an identity op that is never followed, refines it away (the use-shape pass). | `runtime.mid:449-454`, `docs/qbe-backend.md:137-150`, `Lower.elm:7151` |
 | **R2** | **SCAN-SAFE** — every slot `k < live` at a safepoint holds a VAL-origin or the constant `0`, never WORD/RAWPTR. | `Lower.elm:15580-15585`, `docs/qbe-backend.md:165` |
 | **R3** | **FRAME-FREE SOUND** — a defun with no frame prologue reaches no safepoint under the validator's OWN call-graph fixpoint (roots = the `Rt.alloc*` seats + externs + every indirect/unknown target, **deny by default**) AND passes no frame-derived address to a call. | P5, `Lower.elm:205-215`; `PLeaf/PAlloc` `Lower.elm:490-506`; deny-by-default `Lower.elm:149` |
 | **R4** | **NO INTERFERENCE** — no two VALs with overlapping may-live ranges share a slot; an OBSERVED slot address pins its suffix. | **unit 2, not checked by v1** (the FM-2 oracle) |
@@ -96,20 +96,31 @@ sites (`Origin.lean` §5, run after the fixpoint converges, before `Masks.ofCtx`
 It never adopts the program's view of a word **as an address**: an untagged
 interior pointer into a moving heap object held across a collecting call is the
 byte-cursor hazard, so an address use — or a name derived through `add`/`sub`
-into one — blocks the refinement even when the name has integer uses too. Nor
-does it adopt a tagged-word use: a mask that clears high bits (`and x, 7`,
-`and x, -8`), the re-tag `or x, 1`, the untag `sub x, 1`, an `l`-class call
-argument, an `env` argument, an indirect call target, `ret` or a `storel` of the
-word all keep the row. The pass only ever NARROWS (`Soundness.refine_narrows`,
+into one, or a pointer COPIED through an identity op (`or x, 0`, `and x, -1`,
+`mul x, 1`) whose result is dereferenced — blocks the refinement even when the
+name has integer uses too. Nor does it adopt a tagged-word use: a mask that
+clears high bits (`and x, 7`, `and x, -8`), the re-tag `or x, 1`, the untag
+`sub x, 1`, an `l`-class call argument, an `env` argument, an indirect call
+target, `ret` or a `storel` of the word all keep the row. The mask list is not
+exhaustive of `and`: the two FULL-WIDTH masks `and x, -1` and
+`and x, 4294967295` are zero/sign extensions, hence integer uses — what blocks
+there is the copy they make, not the mask. **In one line, R1a now means "no
+heap-derived temp that is ever READ AS A POINTER is live across a collecting
+call"**: a word the program only compares, branches on, passes as `w`, stores
+narrowly or copies through an identity op and never follows is not reported.
+The pass only ever NARROWS (`Soundness.refine_narrows`,
 proved), so it cannot invent a row; the step from "the text only treats it as an
 integer" to "it is not a pointer" is the typechecker's guarantee and is recorded
 as an ASSUMPTION, not a theorem (`Soundness.lean` (b''')). Each arm is pinned by
 a fixture: `use-shape-unbox.ssa` (all uses integer → the row goes),
 `use-shape-tag.ssa` (one `and %t8, 7` → it stays), `use-shape-arg.ssa` (one
 `l %t8` argument → it stays), `use-shape-addr.ssa` (a base address, plus a dead
-integer use → it stays). The fixture set is **46 files** under
+integer use → it stays), `use-shape-ident.ssa` (a pointer copied through
+`or %v, 0` and then dereferenced → it stays) and `use-shape-ident-int.ssa` (an
+identity copy of a `sar`-unboxed int, used only in arithmetic → the row goes,
+no over-block). The fixture set is **48 files** under
 `tools/midcval/fixtures/`, 42 of them from units 1–6 and byte-identical across
-this change.
+these changes.
 
 ## The wording guard
 
