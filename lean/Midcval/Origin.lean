@@ -423,9 +423,16 @@ name in any of them is never refined:
     the interior address, so the closure is BACKWARD over the derivation edges
     (`UseInfo.edges`, `binEdges`).  The edge set is the COPIES and the
     derivations through TEMPS: `add`/`sub` record both operands whatever their
-    shapes, every other op records both operands when BOTH are temps, and a
-    temp operand of an IDENTITY constant (`and x, -1`, `or x, 0`, `mul x, 1`,
-    `shl x, 0`, …) makes an edge too.  A copy is not a derivation the closure
+    shapes and whatever the result class, every other op records both operands
+    when BOTH are temps, and a temp operand of an IDENTITY constant (`and x,
+    -1`, `or x, 0`, `mul x, 1`, `shl x, 0`, …) makes an edge too — but the
+    non-`add`/`sub` arms only for a WORD-class (`=l`) destination.  A `=d`
+    (float64) or `=w` (32-bit) result is not a pointer: the IL has no pointer
+    of either class, so nothing pointer-shaped can be DERIVED through such a
+    bin (`%t16 =d div %t7, %t15` then `stored %t16` does not make `%t7` an
+    address; it is a float).  A DIRECT use of a `=d`/`=w` result is still a
+    value or an address use of THAT result, and the arms above record it.
+    A copy is not a derivation the closure
     may stop at (fix round S1: before it, a pointer copied through `or x, 0`
     and then dereferenced lost its row) and the IL has no `copy` mnemonic, so
     a copy spelled through a TEMP (`%p = or %v, %z` with `%z` a temp that is 0
@@ -478,8 +485,8 @@ structure UseInfo where
   cands : List (String × Option String) := []
   /-- `(result, operand)` derivation pairs: both operands of an `add`/`sub`, both
   operands of any other bin op when both are temps, and the copied operand of an
-  identity op (`x OP C`) — walked BACKWARD when the result is read as a value or
-  an address -/
+  identity op (`x OP C`) — the last two only for a WORD-class (`=l`) result —
+  walked BACKWARD when the result is read as a value or an address -/
   edges : List (String × String) := []
   deriving Inhabited
 
@@ -544,16 +551,20 @@ def binOperand (op : String) (other x : Arg) : UseInfo :=
   | _ => {}
 
 /-- The DERIVATION edges of one `bin`: `(result, operand)` pairs the backward
-closure walks.  `add`/`sub` derive from both operands whatever the shapes — a
-result that turns out to be a value or an address blocks its operands.  Every
-other op derives from its TEMP operands (both of them, when both are temps: a
-copy through a temp, `%p = or %v, %z` with `%z` 0 at run time, is a derivation
-the pass must not stop at) and through an IDENTITY constant: `x OP C` is a COPY,
-so the result carries `x`'s word and a dereference of it blocks `x` (fix round
-S1).  A NON-identity constant operand (`div x, 1048576`) records NO edge: that
-result is a scale the pass already reads as an integer use, and blocking `x` on
-it would cost a row for a word the program never follows (fix round N1''). -/
-def binEdges (d : Option String) (op : String) (a b : Arg) : List (String × String) :=
+closure walks.  `add`/`sub` derive from both operands whatever the shapes and
+whatever the class — a result that turns out to be a value or an address blocks
+its operands.  Every other op derives from its TEMP operands (both of them,
+when both are temps: a copy through a temp, `%p = or %v, %z` with `%z` 0 at run
+time, is a derivation the pass must not stop at) and through an IDENTITY
+constant: `x OP C` is a COPY, so the result carries `x`'s word and a dereference
+of it blocks `x` (fix round S1) — but ONLY for a WORD-class (`l`) destination:
+a `=d` (float64) or `=w` (32-bit) result is not a pointer, so nothing
+pointer-shaped is derived through it (a direct use of that result blocks the
+result, in `binOperand`/`useInfo`'s other arms).  A NON-identity constant
+operand (`div x, 1048576`) records NO edge: that result is a scale the pass
+already reads as an integer use, and blocking `x` on it would cost a row for a
+word the program never follows (fix round N1''). -/
+def binEdges (d : Option String) (cls : String) (op : String) (a b : Arg) : List (String × String) :=
   match d with
   | none => []
   | some dd =>
@@ -564,14 +575,16 @@ def binEdges (d : Option String) (op : String) (a b : Arg) : List (String × Str
       | _, _ => []
     if op == "add" || op == "sub" then
       [a, b].filterMap edgeOf
+    else if cls != "l" then
+      []
     else
       match a, b with
       | .tmp _, .tmp _ => [a, b].filterMap edgeOf
       | _, _ => if commutes op then copy a b ++ copy b a else copy a b
 
 /-- One `bin`. -/
-def binInfo (d : Option String) (op : String) (a b : Arg) : UseInfo :=
-  { (binOperand op b a).merge (binOperand op a b) with edges := binEdges d op a b }
+def binInfo (d : Option String) (cls : String) (op : String) (a b : Arg) : UseInfo :=
+  { (binOperand op b a).merge (binOperand op a b) with edges := binEdges d cls op a b }
 
 /-- The shape of a call's reads.  An `l` argument is a Value, a `w` argument an
 integer, and an indirect target (a code address) is neither refined nor an
@@ -592,7 +605,7 @@ def callInfo (target : Arg) (args : List CallArg) : UseInfo :=
 /-- The shape of one instruction's reads. -/
 def useInfo (i : Inst) : UseInfo :=
   match i with
-  | .bin d _ op a b => binInfo d op a b
+  | .bin d cls op a b => binInfo d cls op a b
   | .cmp _ _ _ a b =>
     -- a comparison reads both words as integers
     { ints := [a, b].filterMap (fun x => x.temp?) }
