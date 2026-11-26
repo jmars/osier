@@ -1,0 +1,1 @@
+wasm: Rt.vecStorePlain ret=0 elem=1104 words=11,22,33,44,55

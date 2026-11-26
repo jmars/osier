@@ -29,11 +29,13 @@ port module Main exposing (main)
 -- QBE IL text (.ssa) per group, or "err <msg>".
 --
 -- {backend} — `OSIER_BACKEND` (handoff-jsbackend U1): "js" routes the SAME
--- front end's tree through `Mid.JsModule.compileEntry` / `Mid.Js.Emit` and
--- emits JavaScript instead; anything else (the default, "qbe") is the path
--- above, byte-untouched.  One record FIELD rather than a positional flag: the
--- record is what keeps this list under the language's 16-parameter ceiling
--- (see `toQbeFlags`).
+-- front end's tree through `Mid.WasmModule.compileEntry` and emits the
+-- osier/mid SPLIT's artifact instead — JavaScript for the front end's half,
+-- a compiler-emitted WASM BINARY (base64-embedded in that same text) for the
+-- reached mid half (handoff-jsbackend-wasm-plan §2 D1/D2, W1); anything else
+-- (the default, "qbe") is the path above, byte-untouched.  One record FIELD
+-- rather than a positional flag: the record is what keeps this list under the
+-- language's 16-parameter ceiling (see `toQbeFlags`).
 --
 -- Lower.Module.compileBatch / Mid.ToZinc.compileBatch used to turn the flags
 -- into ONE bundle text per group (the corpus bundle entries reused across
@@ -46,7 +48,6 @@ import Dict
 import Json.Decode as JD
 import Json.Encode as JE
 import Mid.Interp as Interp
-import Mid.JsModule as JsModule
 import Mid.Qbe.Lower as QbeLower
 import Mid.Qbe.Print as QbePrint
 import Mid.Qbe.Types as QbeTypes
@@ -54,6 +55,7 @@ import Mid.Qbe.WordArmProbe as WordArmProbe
 import Mid.QbeModule as QbeModule
 import Mid.Rt as MidRt
 import Mid.RtLayout as RtLayout
+import Mid.WasmModule as WasmModule
 import Platform
 
 
@@ -191,11 +193,14 @@ compileAllEmit flags =
                             (List.map3
                                 (\groupSources groupMids entry ->
                                     if flags.backend == "js" then
-                                        -- THE JS BACKEND (handoff-jsbackend U1):
-                                        -- the SAME front end, `Mid.Js.Emit`
-                                        -- instead of Lower/Print.  The QBE arm
-                                        -- below is byte-untouched.
-                                        case JsModule.compileEntry rt corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
+                                        -- THE JS BACKEND (handoff-jsbackend U1),
+                                        -- now the osier/mid SPLIT's driver
+                                        -- (W1): the SAME front end, the front
+                                        -- end's half through `Mid.Js.Emit` and
+                                        -- the mid half through `Mid.Wasm.Emit`
+                                        -- as an embedded wasm binary.  The QBE
+                                        -- arm below is byte-untouched.
+                                        case WasmModule.compileEntry rt corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
                                             Ok js ->
                                                 js
 

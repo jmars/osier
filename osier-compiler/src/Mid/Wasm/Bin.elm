@@ -1,0 +1,241 @@
+module Mid.Wasm.Bin exposing
+    ( Bytes
+    , base64
+    , moduleBytes
+    , s64
+    , section
+    , u32
+    , utf8
+    , vec
+    )
+
+-- Mid.Wasm.Bin — the WebAssembly BINARY format's byte writers (W1 of the
+-- wasm plan, handoff-jsbackend-wasm-plan §2 D1).
+--
+-- WHY THE COMPILER WRITES THE BYTES ITSELF: no assembler exists in this image
+-- (MEASURED at plan time: no wat2wasm/wasm2wat/binaryen) and the plan's D1
+-- decision is that the compiler emits the binary, so the format's encoding
+-- lives here instead of in a tool the build cannot reach.  The alternative
+-- (`emit .wat text and assemble`) was rejected for the same reason, and a
+-- base64 STRING inside the generated JS is how the bytes reach the host
+-- (Main.elm's emit port is a list of strings — see §2 D1).
+--
+-- A `Bytes` is a `List Int` of byte values 0..255.  That is the whole
+-- representation: a section is written once, in order, by the emitter that
+-- knows the module's shape, so no mutable buffer and no builder monad.  It is
+-- O(n) per `++` at each site, which is why the assembler below always APPENDS
+-- a whole section at a time (one `++` per section, not one per byte); a
+-- chunked builder is the W4 scale step if the whole-runtime module makes emit
+-- time visible.
+--
+-- LEB128 is written with `//` and `modBy` only, never `Bitwise`: the Osier
+-- subset this tree's new modules stay inside has no bitwise primitives
+-- (handoff-jsbackend-wasm-plan's invariants list; `List.sortBy` was the
+-- precedent that caught a subset violation at --emit-check).  Both encoders
+-- rely on `x - modBy 128 x` being an exact multiple of 128, so `//` (which
+-- truncates toward zero) agrees with an arithmetic shift for negative x.
+--
+-- WHAT IS DELIBERATELY NOT HERE (recorded, not faked): the f32/f64 bit
+-- encoders (W1's word-class slice has no float constants — a float literal is
+-- a LOUD refusal in Mid.Wasm.Emit, not a silently-misencoded double), the
+-- `data` section (no static tables in W1; the boot's `qbe_meta` analog is W4),
+-- and the `import` section (W1's module imports nothing — the host seats in
+-- §2 D3(iii) are W2+).
+
+
+{-| A byte string: values 0..255, in file order.
+-}
+type alias Bytes =
+    List Int
+
+
+-- ============================ THE MODULE ============================
+
+
+{-| The 8-byte preamble plus the sections, in the order the caller lists them.
+The section ORDER is the caller's (the format requires increasing section ids,
+and `Mid.Wasm.Emit` emits them in that order); this function only writes the
+magic and the version.
+-}
+moduleBytes : List Bytes -> Bytes
+moduleBytes sections =
+    [ 0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00 ] ++ List.concat sections
+
+
+{-| One section: id byte, then its byte length as u32, then the content.
+-}
+section : Int -> Bytes -> Bytes
+section ident body =
+    ident :: (u32 (List.length body) ++ body)
+
+
+-- ============================ LEB128 ============================
+
+
+{-| Unsigned LEB128 — section/vector lengths, indices, memory offsets.  `0`
+encodes as one zero byte, never as the empty list.
+-}
+u32 : Int -> Bytes
+u32 n =
+    if n < 0 then
+        -- A negative length/index is a compiler bug, not an input: encode it
+        -- as 0 rather than emit a wrong-width stream that a wasm engine would
+        -- read as a different number.
+        [ 0x00 ]
+
+    else
+        u32Go n []
+
+
+u32Go : Int -> Bytes -> Bytes
+u32Go n acc =
+    let
+        low =
+            modBy 128 n
+
+        rest =
+            n // 128
+    in
+    if rest == 0 then
+        List.reverse (low :: acc)
+
+    else
+        u32Go rest ((low + 128) :: acc)
+
+
+{-| Signed LEB128 — `i64.const`'s operand.  The termination rule is the
+format's: stop when the remaining bits are all sign bits AND the byte's own
+sign bit (0x40) agrees with them.
+-}
+s64 : Int -> Bytes
+s64 n =
+    s64Go n []
+
+
+s64Go : Int -> Bytes -> Bytes
+s64Go n acc =
+    let
+        low =
+            modBy 128 n
+
+        rest =
+            (n - low) // 128
+    in
+    if (rest == 0 && low < 64) || (rest == -1 && low >= 64) then
+        List.reverse (low :: acc)
+
+    else
+        s64Go rest ((low + 128) :: acc)
+
+
+-- ============================ STRUCTURES ============================
+
+
+{-| A vector: its length as u32, then the elements' bytes in order.
+-}
+vec : List Bytes -> Bytes
+vec items =
+    u32 (List.length items) ++ List.concat items
+
+
+{-| A name: its UTF-8 BYTE length as u32, then the bytes.  Export names and
+local/global names use this shape.  UTF-8 is spelled out rather than assumed
+ASCII because an export name is a `Mid.Ir` defun key (a source identifier,
+which the language allows to be non-ASCII) — a silent truncation here would
+export a different name.
+-}
+utf8 : String -> Bytes
+utf8 s =
+    let
+        codes =
+            List.map Char.toCode (String.toList s)
+    in
+    u32 (List.sum (List.map utf8Width codes)) ++ List.concatMap utf8Char codes
+
+
+{-| The byte count a code point occupies.  Kept as its own function so the
+length and the bytes cannot disagree.
+-}
+utf8Width : Int -> Int
+utf8Width code =
+    if code < 0x80 then
+        1
+
+    else if code < 0x800 then
+        2
+
+    else if code < 0x10000 then
+        3
+
+    else
+        4
+
+
+utf8Char : Int -> Bytes
+utf8Char code =
+    if code < 0x80 then
+        [ code ]
+
+    else if code < 0x800 then
+        [ 0xC0 + code // 64, 0x80 + modBy 64 code ]
+
+    else if code < 0x10000 then
+        [ 0xE0 + code // 4096
+        , 0x80 + modBy 64 (code // 64)
+        , 0x80 + modBy 64 code
+        ]
+
+    else
+        [ 0xF0 + code // 262144
+        , 0x80 + modBy 64 (code // 4096)
+        , 0x80 + modBy 64 (code // 64)
+        , 0x80 + modBy 64 code
+        ]
+
+
+-- ============================ BASE64 ============================
+-- The artifact's transport (§2 D1): the wasm bytes travel inside the emitted
+-- JS as a base64 STRING, so the emit port (`List String`) and run.js need no
+-- change.  Standard alphabet with `=` padding — `atob` decodes exactly this.
+
+
+base64 : Bytes -> String
+base64 bytes =
+    String.join "" (base64Chunks bytes)
+
+
+base64Chunks : Bytes -> List String
+base64Chunks bytes =
+    case bytes of
+        [] ->
+            []
+
+        b0 :: rest0 ->
+            case rest0 of
+                [] ->
+                    [ b64Char (b0 // 4)
+                    , b64Char (modBy 4 b0 * 16)
+                    , "="
+                    , "="
+                    ]
+
+                b1 :: rest1 ->
+                    case rest1 of
+                        [] ->
+                            [ b64Char (b0 // 4)
+                            , b64Char (modBy 4 b0 * 16 + b1 // 16)
+                            , b64Char (modBy 16 b1 * 4)
+                            , "="
+                            ]
+
+                        b2 :: rest2 ->
+                            b64Char (b0 // 4)
+                                :: b64Char (modBy 4 b0 * 16 + b1 // 16)
+                                :: b64Char (modBy 16 b1 * 4 + b2 // 64)
+                                :: b64Char (modBy 64 b2)
+                                :: base64Chunks rest2
+
+
+b64Char : Int -> String
+b64Char i =
+    String.slice (modBy 64 i) (modBy 64 i + 1) "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
