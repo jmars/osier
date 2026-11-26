@@ -1813,7 +1813,10 @@ that begin `theorem`):
 `Staging` 21 → 22 (`clean_rejects_escape_through_a_binder`), `CodeExpr` 31 → 33
 (`clam_hygienic`, `holes_clam`; `holes_ambient_licensed` generalized, not added), `Emit`
 49 → 50 (`emit_clam`), 197 → 201 overall. The paper's method (`^\s*theorem\b`, summed over
-`lean/*.lean`) 212 → 216. Axiom audit: `clam_hygienic` is
+`lean/*.lean`) 212 → 216. Those are THIS section's delta, measured against the tree the
+binder landed on; on a tree that also carries Q1's four `TypingStore` theorems the two
+methods read 201 → 205 and 216 → 220 (`TypingStore` 24 → 28 strict, 29 → 33 by the
+paper's method; every other file's count is the one above). Axiom audit: `clam_hygienic` is
 `[propext, Quot.sound, Typing.Captures, Typing.Unifies]` — the permitted set or fewer — and
 every must-keep theorem's list is byte-identical to the pre-change tree
 (`tier_R_forces_escape` `[propext, Quot.sound, Typing.Unifies]`,
