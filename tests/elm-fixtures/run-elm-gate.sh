@@ -814,6 +814,49 @@ run closure    main       "$(read_expected closure)"
 run letread     main       "$(read_expected letread)"
 run letclosure  main       "$(read_expected letclosure)"
 run letdeeprec  main       "$(read_expected letdeeprec)"
+# ==================== DEFUNC U2: THE VALUE HALF OF RULE A ====================
+# `tests/elm-fixtures/defuncv.elm` — one function per boundary of the
+# defunctionaliser (src/Mid/Qbe/Defunc.elm, rule A: a one-def one-use saturated
+# let-lambda becomes a direct `defunc$` call).  THE GOLDENS ARE THE KNOB-OFF
+# ANSWERS: each value below was measured twice, with the pass ON (the default
+# word-arm compile) and with QBE_NODEFUNC=0, and the two runs agree — the pass
+# must not change what a program MEANS.  Structural assertions (which symbol the
+# call site emits, whether the raw capture is reboxed) live in TestMain's
+# DEFUNC U2 rows; these rows are the differential.
+#
+# These are `run` rows (natrun + a compile group) because the unit is the
+# compiler's DEFAULT path, not an opt-in: a row that bypassed the group would
+# stop proving the default compile.  Each row names its own ENTRY, so the group
+# output (shared, like `sub`'s two rows) does not carry the verdict — PHASE 2.5
+# rebuilds every native from the row's own sources and entry.
+#
+#   main         tailSite 3 + overapp 3 + nested 3 = 4 + 6 + 5
+#   tailSite     one-use saturated lambda, TAIL site, arity 2 -> real `tcall`
+#   nonTailSite  the same lift at a NON-TAIL site -> ordinary call
+#   twoUse       used TWICE: stays dynamic, both `rt_apply` dispatches
+#   strCap       a String capture
+#   listCap      a LIST capture (a heap object crossing into the lifted defun)
+#   recCap       a RECORD capture
+#   recSelf      a RECURSIVE enclosing defun: the self-call is untouched
+#   overapp      OVER-APPLIED (one param, two args): not saturated, dynamic
+#   nested       a one-use lambda INSIDE the lifted body: rule A does not
+#                recurse — the inner lambda is never even examined (it is not
+#                counted by any deny counter) and keeps its closure
+#   multiCap     TWO captures (arity 3, still inside the tcall budget)
+#   rawCap       the capture is an Int local held UNBOXED (S4-w): the call site
+#                reboxes it, and the row is green under QBE_HEAP_MB=16 churn
+run defuncv    main       "15"
+run defuncv    tailSite   "4"                3
+run defuncv    nonTailSite "90"              5
+run defuncv    twoUse     "9"                3
+run defuncv    strCap     '"ab!"'
+run defuncv    listCap    "13"               1
+run defuncv    recCap     "6"                3
+run defuncv    recSelf    "3"                3
+run defuncv    overapp    "6"                3
+run defuncv    nested     "5"                3
+run defuncv    multiCap   "211"              1 2
+run defuncv    rawCap     "14"               3
 # Self-tail INSIDE a lex frame: rebuilds lex[] in place at the tail, the path
 # that carries the whole lex[] win (the hot list loops are self-tail recursive).
 run lexselftail main       "$(read_expected lexselftail)"
