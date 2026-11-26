@@ -2128,8 +2128,22 @@ inferSetter ctx baseType (Node r ( fieldNode, valNode )) =
                     )
 
                 Nothing ->
-                    ensureRecordForInsert r zb
-                        |> map (\row -> TRecord { fields = ( LLit f, tv ) :: row.fields, tail = row.tail })
+                    let* row = ensureRecordForInsert r zb in
+                    -- INSERTION IS NOT A DUPLICATE DOOR (ledger #550): the free
+                    -- extension appends, so inserting a label the base ALREADY
+                    -- carries leaves the old pair unreachable behind the new
+                    -- one — `{ base | x <- 9 }` on a base with `x` builds a row
+                    -- with two `x`s, the second read of it dies in the word arm
+                    -- (`(Record.remove "x" r).x` -> "element base of a word that
+                    -- is neither a fixnum nor a heap object"), and nothing was
+                    -- said at compile time. Overwriting is the update setter's
+                    -- job (`{ r | x = v }` below); this refusal is the same one
+                    -- the literal and pattern seats raise.
+                    if List.any (\( l, _ ) -> l == LLit f) row.fields then
+                        fail (duplicateFieldError (Node.range fieldNode) f)
+
+                    else
+                        ok (TRecord { fields = ( LLit f, tv ) :: row.fields, tail = row.tail })
 
         _ ->
             let* tv = inferExpr ctx valNode in

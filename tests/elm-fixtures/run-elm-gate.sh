@@ -2333,6 +2333,15 @@ stagereject hole_quote   'a synthesis hole inside a quote is not supported yet (
 # that accepted the program would pin the shadowing this unit closes; the
 # expected text is `expected/dupfield.txt`.
 elmerr dupfield 'a record field label must be defined once: `user` is defined twice'
+# THE THIRD DOOR to the same duplicate (w254): the free extension `{ base | x
+# <- 9 }` on a base that ALREADY carries `x`.  It used to compile and then die
+# at run time in the word arm (`(Record.remove "x" r).x` -> "element base of a
+# word that is neither a fixnum nor a heap object"), so this row is what makes
+# the duplicate refuse at COMPILE time through every door the surface has
+# (literal + pattern + insertion).  Overwriting stays legal: the update setter
+# (`{ r | x = v }`) is the row that must not move — `insrec` pins it.  The
+# expected text is `expected/dupinsert.txt`.
+elmerr dupinsert 'a record field label must be defined once: `x` is defined twice'
 
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
