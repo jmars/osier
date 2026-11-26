@@ -440,8 +440,10 @@ mutual
         by simpa [substVarTy, fvTy] using (substVarRow_preserves_fv θ v hid r h)
     | Ty.poly B t, h =>
         by
-          simp [substVarTy, fvTy] at *
-          exact ⟨substVarTy_preserves_fv θ v hid t h.1, h.2⟩
+          by_cases hfix : B.map θ = B
+          · simp [substVarTy, fvTy, hfix] at h ⊢
+            exact ⟨substVarTy_preserves_fv θ v hid t h.1, h.2⟩
+          · simpa [substVarTy, fvTy, hfix] using h
 
   theorem substVarRow_preserves_fv (θ : Var -> Var) (v : Var) (hid : θ v = v) :
       ∀ (r : Row), fvRow r v -> fvRow (substVarRow θ r) v

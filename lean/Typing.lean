@@ -284,7 +284,14 @@ mutual
   /-- Variable-substitution `θ : Var -> Var` (scheme instantiation: each
   quantifier is replaced by a fresh variable). Sort-respecting by convention: a
   well-formed `θ` maps `Var.ty` to `Var.ty` and `Var.row` to `Var.row`; the
-  fallback arm (returning the variable unchanged) is unreachable for such a θ. -/
+  fallback arm (returning the variable unchanged) is unreachable for such a θ.
+  **THE CAPTURE GUARD FOR RENAMING** (§2.4): the `poly B t` arm descends only
+  when θ FIXES every variable of `B` (`B.map θ = B` — pointwise, by list
+  equality). A θ that moves a binder variable would rename the bound occurrences
+  WITHOUT renaming the binder (`θ = (a ↦ b)` sent `∀[a]. a` to `∀[a]. b`, a
+  BOUND variable made FREE). Renaming the binder instead (`Ty.poly (B.map θ)
+  (substVarTy θ t)`) is NOT the fix: under a NON-INJECTIVE θ it captures the
+  other way and falsifies `instantiates_preserves_free_outside_quantifiers`. -/
   def substVarTy (θ : Var -> Var) : Ty -> Ty
     | Ty.tvar a => match θ (Var.ty a) with
         | Var.ty a' => Ty.tvar a'
@@ -293,7 +300,7 @@ mutual
     | Ty.fn a b => Ty.fn (substVarTy θ a) (substVarTy θ b)
     | Ty.tup ts => Ty.tup (ts.map (substVarTy θ))
     | Ty.record r => Ty.record (substVarRow θ r)
-    | Ty.poly B t => Ty.poly B (substVarTy θ t)
+    | Ty.poly B t => if B.map θ = B then Ty.poly B (substVarTy θ t) else Ty.poly B t
 
   def substVarRow (θ : Var -> Var) : Row -> Row
     | Row.empty => Row.empty
