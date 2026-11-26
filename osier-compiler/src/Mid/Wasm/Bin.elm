@@ -6,6 +6,7 @@ module Mid.Wasm.Bin exposing
     , section
     , u32
     , utf8
+    , utf8Bytes
     , vec
     )
 
@@ -153,6 +154,15 @@ utf8 s =
     u32 (List.sum (List.map utf8Width codes)) ++ List.concatMap utf8Char codes
 
 
+{-| The same bytes WITHOUT the length prefix — the `data` section's content
+form (W4: a `rawstr`'s bytes, NUL-terminated by the caller).  Kept beside
+`utf8` so the two spellings of "this character's bytes" cannot disagree.
+-}
+utf8Bytes : String -> Bytes
+utf8Bytes s =
+    List.concatMap utf8Char (List.map Char.toCode (String.toList s))
+
+
 {-| The byte count a code point occupies.  Kept as its own function so the
 length and the bytes cannot disagree.
 -}
@@ -201,7 +211,23 @@ utf8Char code =
 
 base64 : Bytes -> String
 base64 bytes =
-    String.join "" (base64Chunks bytes)
+    -- W4: BLOCKED, not one recursion per 3 bytes.  The whole-runtime module this
+    -- unit emits is tens of KB, and a per-triple recursion is one JS frame per
+    -- triple — MEASURED here as `RangeError: Maximum call stack size exceeded`
+    -- inside `base64Chunks` when the printer's closure joined the module.  A
+    -- 3072-byte block keeps each recursion's depth at ~1 KiB of frames and the
+    -- outer walk at n/3072 frames.
+    String.concat (base64Blocks bytes)
+
+
+base64Blocks : Bytes -> List String
+base64Blocks bytes =
+    if List.isEmpty bytes then
+        []
+
+    else
+        String.join "" (base64Chunks (List.take 3072 bytes))
+            :: base64Blocks (List.drop 3072 bytes)
 
 
 base64Chunks : Bytes -> List String

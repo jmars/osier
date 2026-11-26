@@ -211,7 +211,14 @@ emitSplit program entryKey =
 
 
 {-| THE FRONT-END ENTRY: the front half's reach, the wasm seeds its edges name,
-and the emission.  With NO seeds the artifact is W1's — the JS text alone.
+and the emission.
+
+W4: the artifact ALWAYS carries a wasm module now, because the wasm module drives
+the boot (plan §2 D4, option A) — `Rt.printValue` and the defuns it reaches are
+seeded here, so the print of the entry's value is the RUNTIME's own printer
+lowered to wasm, not the JS transcription.  The edges the front end names are
+seeded after it, so a program that also calls a mid defun gets one module with
+both.
 -}
 emitFront : Program -> String -> Result String String
 emitFront program entryKey =
@@ -224,29 +231,40 @@ emitFront program entryKey =
                 frontDefuns =
                     List.filterMap (\k -> Dict.get k program.defuns) (List.reverse keys)
             in
-            if List.isEmpty seeds then
-                JsEmit.emitProgram frontDefuns entryKey
+            reachSeeds program (List.reverse (bootSeeds ++ seeds)) []
+                |> Result.andThen
+                    (\reached ->
+                        let
+                            ordered =
+                                List.reverse reached
+                        in
+                        WasmEmit.emitBoundaryModule program.defuns ordered
+                            |> Result.andThen
+                                (\bytes ->
+                                    JsEmit.emitProgramWasm
+                                        { b64 = WasmBin.base64 bytes
+                                        , exports = "__boot" :: ordered
+                                        , seats = Dict.fromList servedSeats
+                                        , entry = entryKey
+                                        }
+                                        frontDefuns
+                                        entryKey
+                                )
+                    )
 
-            else
-                reachSeeds program (List.reverse seeds) []
-                    |> Result.andThen
-                        (\reached ->
-                            let
-                                ordered =
-                                    List.reverse reached
-                            in
-                            WasmEmit.emitBoundaryModule program.defuns ordered
-                                |> Result.andThen
-                                    (\bytes ->
-                                        JsEmit.emitProgramWasm
-                                            { b64 = WasmBin.base64 bytes
-                                            , exports = ordered
-                                            , seats = Dict.fromList servedSeats
-                                            }
-                                            frontDefuns
-                                            entryKey
-                                    )
-                        )
+
+{-| THE BOOT'S SEEDS: the runtime's printer, which the wasm-side boot calls after
+it has the entry's value from the `__osier_entry` import.  Its own reach is the
+printer's closure (pvV/pvRec/pvS/pvZ/pvN/pvByte/pvNeed + numText/digitCount/
+numFill + floatText/fShortest/fRender/fExpAt/fExpGo/fDigit/fEmitByte/fEmit +
+cStrLenGo/byteCopyGo/copyWords/copyWordsGo + die) — MEASURED, 24 defuns, and no
+allocator: the only allocations on the print path are `allocraw` (a node the
+emitter maps to the bump heap) and the libc `malloc`/`free` the buffer state
+block uses, which are host seats.
+-}
+bootSeeds : List String
+bootSeeds =
+    [ "Rt.printValue" ]
 
 
 {-| The wasm half: the reached mid defuns as a module (exported by key) and the
