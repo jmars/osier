@@ -1996,14 +1996,59 @@ intreject labelenv_krow 'cannot be unified with {y:Int| a}'
 # store, so the branch's refinement is not visible inside it (tier_R by name).
 stagereject labelenv_quote 'CodeResult tier_R'
 
-# RANK-2 U1 — THE NESTED `type` BINDER, REFUSED BY NAME.  The fixture's
-# signature spells `(type a. a -> a) -> Int`, which PARSES as of this unit (a
-# nested binder inside a parenthesized type) and is not CHECKED yet: `Type` has
-# no quantifier constructor until rank-2 U2.  The row pins that the surface is
-# not silently typed at the binder-dropped monotype — the payload must carry the
-# message naming the next unit, which is what makes "the parser accepts a
-# superset, the checker refuses by name" a measured claim instead of a comment.
-elmerr rank2_surface_unchecked 'a `type` binder inside a type is not checked yet (A2 U2)'
+# --- RANK-2 U2: THE CHECKER (`TForall` in argument position) ---
+#
+# U1's `rank2_surface_unchecked` row is RETIRED HERE, not edited: it pinned the
+# blanket `a \`type\` binder inside a type is not checked yet (A2 U2)` refusal,
+# which was U1's placeholder for exactly the work this unit does — the message
+# no longer exists in the compiler and U1's fixture (`use : (type a. a -> a) ->
+# Int` with `use (\x -> x)`) now CHECKS, so the fixture is deleted with the row.
+# Two rows carry the handover instead: TestMain's `rank2SurfaceRows` (the
+# argument spelling checks, the tuple and record-field spellings are refused by
+# the POSITION rule's name) and this section's `rank2_posrefuse`.
+#
+# Three native rows (one parameter used at two
+# types, the SPEC value argument, the nested argument position) and five
+# refusals, one per rule: rigidity, the skolem's rigid-row unselectability, the
+# escape check, the position rule and no-shadowing.
+#
+# Every row registers NO compile group (the `labelenvget` shape: they own their
+# compile), so the corpus baseline's artifact set stays at 167 and the
+# byte-identity check keeps proving that no existing program's emit moved (no
+# existing program writes a `TForall`).
+add_check natrun rank2_id main "$(read_expected rank2_id)" "" "" "$FIX/rank2_id.elm" "" rank2_id "$FIX/rank2_id.elm"
+add_check natrun rank2_spec main "$(read_expected rank2_spec)" "" "" "$FIX/rank2_spec.elm" "" rank2_spec "$FIX/rank2_spec.elm"
+add_check natrun rank2_nested main "$(read_expected rank2_nested)" "" "" "$FIX/rank2_nested.elm" "" rank2_nested "$FIX/rank2_nested.elm"
+# The rank-1 wall, reproduced INSIDE a rank-2 callee: the argument is checked
+# against a SKOLEM, so `+`'s flex `number` meets a rigid variable.
+elmerr rank2_rigid_neg 'cannot unify number with a'
+# STAYS RED: the callee may instantiate the binder at a row WITHOUT `x`, so the
+# `Here` witness must not license the selection on the skolem.
+elmerr rank2_branch_neg 'is rigid (from the signature) and cannot be unified with {x:a| b}'
+# The escape check: the skolem reached a variable IN SCOPE that outlives the
+# argument (an enclosing lambda's parameter).
+elmerr rank2_escape_neg 'the polymorphic argument'"'"'s type variable escapes its argument'
+# The position rule, by name (the RESULT position; A2b's territory).
+elmerr rank2_posrefuse 'a `type` binder is allowed only in a function'"'"'s argument position'
+# No shadowing, by name.
+elmerr rank2_shadow 'a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)'
+# --- RANK-2 U2-FIX: THE TWO SOUNDNESS-REVIEW SHOULD-FIXES ---
+#
+# `rank2_alpha` is the no-shadowing rule's FALSE POSITIVE: two INDEPENDENT
+# argument-position binders reusing one name are alpha-equivalent to distinct
+# names and must COMPILE (the U2 rule counted occurrences annotation-wide and
+# refused it; `rank2_shadow` above stays red, which is the other side).
+#
+# `rank2_aliasfield` is the position rule's ALIAS BYPASS: `F` is legal on its
+# own, and `type alias R = { g : F }` used to compose it into a RECORD FIELD
+# with no named refusal (U2: this program COMPILED end-to-end). The refusal is
+# now the position rule's name, at the alias body.
+#
+# Both register NO compile group, like the rows above.  The merged registry's
+# arithmetic is 372 (main @ 0a7adac) - 1 (U1's row retired above) + 8 (U2's) +
+# 2 (the fix's) = 381.
+add_check natrun rank2_alpha main "$(read_expected rank2_alpha)" "" "" "$FIX/rank2_alpha.elm" "" rank2_alpha "$FIX/rank2_alpha.elm"
+elmerr rank2_aliasfield 'a `type` binder is allowed only in a function'"'"'s argument position'
 
 # --- F0 (rank-2 U0): LET-GENERALIZATION MUST NOT LAUNDER A BOUND VARIABLE ---
 #

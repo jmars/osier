@@ -14299,6 +14299,194 @@ checks rt rawMidText =
         ++ labelBinderRows
         ++ emit1BitsetRows
         ++ rank2SurfaceRows
+        ++ rank2Rows
+
+
+{-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
+at the application, skolems and the escape check.
+
+Every row names the plausible WRONG implementation it reds, and the eight
+`tests/elm-fixtures/rank2_*` rows are the same judgments end to end (three
+native values, five refusals); these rows pin the JUDGMENT on source, including
+the shapes the fixtures cannot spell because the standalone `inferSrc`
+environment has no core libraries.
+
+THE SPELLINGS ARE STRING LITERALS, never written in `src/`: `type` inside a type
+is Osier-only (the L1d U1 two-grammar rule), so `src/` keeps zero such
+signatures and the parser file stays bootstrap floor.
+-}
+rank2Rows : List String
+rank2Rows =
+    let
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        -- The one-parameter-two-types body needs no library: `g` answers a
+        -- String at both instantiations, so `++` joins them. The DECLARATION is
+        -- kept separate from the module header so a row can compose several
+        -- declarations into one module (a concatenated second header is a parse
+        -- error — MEASURED on the first draft of these rows).
+        useDecls =
+            "use : (type a. a -> String) -> String\nuse g =\n    g 1 ++ g \"x\"\n"
+
+        header =
+            "module T exposing (main)\n\n\n"
+
+        flagshipSrc =
+            header ++ useDecls ++ "\n\nmain : String\nmain =\n    use (\\x -> \"y\")\n"
+
+        plainSrc =
+            header ++ "use : (a -> String) -> String\nuse g =\n    g 1 ++ g \"x\"\n\n\nmain : String\nmain =\n    use (\\x -> \"y\")\n"
+
+        specSrc =
+            header
+                ++ "poly : type a. a -> String\npoly x =\n    \"y\"\n\n\n"
+                ++ useDecls
+                ++ "\n\nmain : String\nmain =\n    use poly\n"
+
+        nestedSrc =
+            header ++ "apply : ((type a. a -> a) -> Int) -> Int\napply f =\n    f (\\x -> x)\n\n\nmain : Int\nmain =\n    apply (\\g -> if g 0 == g 0 then 1 else 2)\n"
+
+        ridesSrc =
+            header
+                ++ useDecls
+                ++ "\n\nouter : (type a. a -> String) -> String\nouter g =\n    use g\n\n\nmain : String\nmain =\n    outer (\\x -> \"y\")\n"
+
+        rigidSrc =
+            header ++ useDecls ++ "\n\nmain : String\nmain =\n    use (\\x -> x + 1)\n"
+
+        branchSrc =
+            header
+                ++ "type Has l t rho\n    = Here : Label l -> Has l t { l : t | rho }\n\n\n"
+                ++ useDecls
+                ++ "\n\nmain : String\nmain =\n    case Here (Label \"x\") of\n        Here _ ->\n            use (\\s -> s.x)\n"
+
+        escapeSrc =
+            header
+                ++ useDecls
+                ++ "\n\nmain : String\nmain =\n    (\\y -> use (\\z -> y z)) (\\x -> x)\n"
+
+        escapeKeySrc =
+            header
+                ++ useDecls
+                ++ "\n\nmain : String\nmain =\n    (\\y -> if True then use (\\z -> y z) else (\\v -> v) 1 ++ \"\")\n"
+
+        resultPosSrc =
+            header ++ "use : Int -> (type a. a -> a)\nuse n =\n    \\x -> x\n\n\nmain : Int\nmain =\n    0\n"
+
+        fieldPosSrc =
+            header ++ "type alias Box =\n    { f : (type a. a -> a) }\n\n\nuse : Box -> Int\nuse b =\n    0\n\n\nmain : Int\nmain =\n    0\n"
+
+        tuplePosSrc =
+            header ++ "use : ( (type a. a -> a), Int ) -> Int\nuse p =\n    0\n\n\nmain : Int\nmain =\n    0\n"
+
+        shadowSrc =
+            header ++ "use : (type a. a -> a) -> a -> a\nuse g x =\n    x\n\n\nmain : Int\nmain =\n    0\n"
+
+        -- RANK-2 U2-FIX: two INDEPENDENT binders reusing one name, with a body
+        -- that typechecks (`f 1` instantiates the polytype VALUE `f`, which is
+        -- legal at every use).
+        alphaSrc =
+            header ++ "use : (type a. a -> a) -> (type a. a -> a) -> Int\nuse f g =\n    g (f 1)\n\n\nmain : Int\nmain =\n    use (\\x -> x) (\\y -> y)\n"
+
+        -- RANK-2 U2-FIX: the alias route. `F` alone and at an ARGUMENT position
+        -- are legal; composing it into a record field (and into a `List`
+        -- argument) is the parked A2b position the syntactic walk cannot see.
+        aliasLegalSrc =
+            header ++ "type alias F =\n    (type a. a -> a) -> Int\n\n\nuse : F -> Int\nuse f =\n    f (\\x -> x)\n\n\nmain : Int\nmain =\n    use (\\h -> 1)\n"
+
+        aliasFieldSrc =
+            header ++ "type alias F =\n    (type a. a -> a) -> Int\n\n\ntype alias R =\n    { g : F }\n\n\nuse : R -> Int\nuse r =\n    0\n\n\nmain : Int\nmain =\n    0\n"
+
+        aliasListSrc =
+            header ++ "type alias F =\n    (type a. a -> a) -> Int\n\n\ntype alias L =\n    List F\n\n\nmain : Int\nmain =\n    0\n"
+
+        letLaunderSrc =
+            header ++ "use : (type a. a -> Int) -> Int\nuse g =\n    g 0\n\n\nmain : Int\nmain =\n    use (\\x -> let y = \\z -> x z in y 1)\n"
+
+        passSrc =
+            header ++ "pass : (type a. a -> a) -> (Int -> Int)\npass g =\n    g\n\n\nmain : Int\nmain =\n    pass (\\x -> x) 1\n"
+
+        v0 =
+            Rep.var 0 Rep.KType Rep.FNone
+
+        v1 =
+            Rep.var 1 Rep.KType Rep.FNone
+
+        polyAA =
+            Rep.TForall [ v0 ] (Rep.TFun (Rep.TVar v0) (Rep.TVar v0))
+
+        positionMsg =
+            "a `type` binder is allowed only in a function's argument position"
+
+        shadowMsg =
+            "a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)"
+    in
+    [ check "RANK-2 U2 accept + PER-USE FLEX INSTANTIATION: `use : (type a. a -> String) -> String` with `use g = g 1 ++ g \"x\"` CHECKS, and the same definition WITHOUT the nested binder still refuses — the nested binder is what admits two instantiations. A checker that freshens the binder ONCE and shares the variables across both uses refuses this row with the rank-1 wall"
+        (inferPasses flagshipSrc
+            && String.contains "cannot unify" (summaryOf plainSrc)
+        )
+    , check "RANK-2 U2 accept — THE SPEC: `main = use poly` where `poly : type a. a -> String` (a value, not a lambda). Its call-site type is the ordinary rank-1 instantiation `b -> String`, so the argument check unifies a FREE variable with the skolem — `∀b. b -> String` is an instance of `∀a. a -> String`. A checker that only handles syntactic lambdas reds here"
+        (inferPasses specSrc)
+    , check "RANK-2 U2 accept — THE NESTED ARGUMENT POSITION: `apply : ((type a. a -> a) -> Int) -> Int` checked against `\\g -> if g 0 == g 0 then 1 else 2`. The domain CONTAINS a binder, so the argument is CHECKED (its pattern `g` meets the polytype before the body is inferred); inferring the body first leaves `g` a `Int -> Int` and the refusal is `a polymorphic type may not be unified`"
+        (inferPasses nestedSrc)
+    , check "RANK-2 U2 accept — THE CALLEE'S PATTERN VAR RIDES BY IDENTITY (§8-vi): `outer g = use g`, where `g`'s fresh variable was BOUND to the signature's `Rep.TForall` by `unifyEach`. Nothing may treat that variable as instantiable at a monotype and unify it away; a checker that refuses to bind a flex variable to a polytype reds here (the same bind is what makes EVERY rank-2 definition checkable)"
+        (inferPasses ridesSrc)
+    , check "RANK-2 U2 negative — RIGIDITY: `use (\\x -> x + 1)` refuses with the unifier's own words `cannot unify number with a`. The argument is checked against a SKOLEM, so `+`'s flex `number` meets a rigid variable; a checker that binds the skolem (or that infers the lambda first and accepts the generalized `number -> number`) reds"
+        (String.contains "cannot unify number with a" (summaryOf rigidSrc))
+    , check "RANK-2 U2 negative — THE SKOLEM IS NO EQUATION TARGET (§8-ii): `use (\\s -> s.x)` inside a `Here` branch STAYS RED. The `Here` witness licenses a record refinement on the SIGNATURE's variables; the skolem is a fresh id created at the argument check, so `dischargeRow` finds no equation on it and the row unifier refuses. Accepting this would let the callee instantiate `a` at a row that has no `x`"
+        (String.contains "is rigid (from the signature) and cannot be unified with {x:a| b}" (summaryOf branchSrc))
+    , check "RANK-2 U2 negative — THE ESCAPE CHECK, scope half (§8-iii): `(\\y -> use (\\z -> y z)) (\\x -> x)` refuses — the enclosing lambda's parameter `y` is a MONOMORPHIC variable in scope, and unifying it with the skolem would store the skolem in a binding that outlives the argument. Nothing at the check itself fails: the refusal is the escape check's, and a checker without it accepts and runs the program"
+        (String.contains "the polymorphic argument's type variable escapes its argument" (summaryOf escapeSrc))
+    , check "RANK-2 U2 negative — THE ESCAPE CHECK, substitution half (§8-iii): the same leak where the outer variable is ALREADY a substitution KEY (bound to a function type by an earlier use) refuses the same way. This is the half the brief's `let y = \\z -> x z` row exercises; without it a skolem reaches an outer binding and the failure surfaces later, in someone else's error"
+        (String.contains "escapes its argument" (summaryOf escapeKeySrc))
+    , check "RANK-2 U2 negative — THE POSITION RULE runs on EVERY annotation site (§8-v), by name: the RESULT position `Int -> (type a. a -> a)`, the RECORD FIELD position and the TUPLE position are each refused with `a `type` binder is allowed only in a function's argument position`. The field and tuple spellings PARSE (U1's superset) and a converter-only refusal would silently type them at the binder-dropped monotype"
+        (String.contains positionMsg (summaryOf resultPosSrc)
+            && String.contains positionMsg (summaryOf fieldPosSrc)
+            && String.contains positionMsg (summaryOf tuplePosSrc)
+        )
+    , check "RANK-2 U2 negative — NO SHADOWING, by name: `(type a. a -> a) -> a -> a` reuses the binder's name for a variable of the ENCLOSING annotation. The converter can keep the two apart (a binder's names get fresh variables and the outer map is restored), but then the same spelling denotes two DIFFERENT variables — the reader's `a` is not the checker's `a` — so the rule refuses the spelling rather than silently re-scoping it. The U2-FIX rows below are the other side: two INDEPENDENT binders reusing a name are legal"
+        (String.contains shadowMsg (summaryOf shadowSrc))
+    , check "RANK-2 U2-FIX — ALPHA-EQUIVALENCE, the no-shadowing rule's measured FALSE POSITIVE: two INDEPENDENT argument-position binders reusing one name (`(type a. a -> a) -> (type a. a -> a) -> Int`) CHECK. U2 counted name OCCURRENCES annotation-wide, so the second binder refused the first; the rule is now scope-aware (`Env.shadowingBinder`: a name an ENCLOSING binder binds, or a FREE occurrence outside the binder's body). A rule that still counts occurrences reds here; the row above is what must stay red"
+        (inferPasses alphaSrc)
+    , check "RANK-2 U2-FIX — THE ALIAS BYPASS, closed by name: `type alias F = (type a. a -> a) -> Int` is LEGAL on its own and at an ARGUMENT position (`use : F -> Int` CHECKS, the alias expanding to an argument-position polytype), but `type alias R = { g : F }` composes it into a RECORD FIELD and `type alias L = List F` into a constructor argument — the parked A2b positions a syntactic walk cannot see through a NAME. `Env.firstBadPolyPosition` re-runs the position rule on the CONVERTED type after alias expansion at every scheme boundary. A tree that walks annotations only COMPILES both (MEASURED at U2: the record-field composed program ran natively) and reds here"
+        (String.contains positionMsg (summaryOf aliasFieldSrc)
+            && String.contains positionMsg (summaryOf aliasListSrc)
+            && inferPasses aliasLegalSrc
+        )
+    , check "RANK-2 U2 negative — THE `let`-LAUNDERING SHAPE the plan named (`use (\\x -> let y = \\z -> x z in y 1)`) is REFUSED, pinned to the message it produces. HONEST SCOPE: the refusal comes from APPLYING the opaque skolem (`x z`), so the shape is red with or without the let-avoid-set and CANNOT on its own distinguish F0's hole at rank 2. The avoid-set's real protection here is that the skolems are in `state.uni.rigid` while the argument is checked — which U0's own rows measure — so this row is belt-and-braces and says so"
+        (String.contains "is rigid (from the signature) and cannot be unified with a -> b" (summaryOf letLaunderSrc))
+    , check "RANK-2 U2 negative — NOTHING INSTANTIATES THE PATTERN VAR AWAY (§8-vi): `pass : (type a. a -> a) -> (Int -> Int)` with `pass g = g` REFUSES — returning the polytype at a monotype is a first-class-polytype use, which this checker does not have (D2: the binder is an argument position only). A checker that let the clause result unify a polytype with a function type would accept it"
+        (String.contains "a polymorphic type may not be unified" (summaryOf passSrc))
+    , check "RANK-2 U2 unifier — TWO POLYTYPES COMPARE ALPHA-EQUIVALENTLY and nothing else decomposes: `(type a. a -> a)` unifies with itself written over DIFFERENT variable ids (the shape the `annotation is too general` police compares, where the two annotations were converted separately), and refuses `Int -> Int` and a different binder arity by name. The refusal's text names the rule"
+        (case ( Uni.unify Uni.emptyState polyAA polyAA, Uni.unify Uni.emptyState polyAA (Rep.TFun Rep.tInt Rep.tInt), Uni.describe (Uni.PolyUnify polyAA Rep.tInt) ) of
+            ( Ok _, Err _, msg ) ->
+                String.contains "a polymorphic type may not be unified" msg
+
+            _ ->
+                False
+        )
+    , check "RANK-2 U2 capture guard, seat one (§8-i): `Rep.occurs` does NOT see a binder's own variable — `occurs v (Rep.TForall [v] (v -> v))` is False, while the same walk on the body alone is True and a DIFFERENT variable still occurs. The unguarded answer is `True`, and then `bindVar` refuses a legal bind; the worse direction is the one MEASURED while building this unit: an id shared between a binder and a free variable made `occurs` answer False for a type that CONTAINS the variable, `bindVar` bound it, and `zonk` diverged"
+        (Rep.occurs v0 (Rep.TForall [ v0 ] (Rep.TFun (Rep.TVar v0) (Rep.TVar v0)))
+            == False
+            && Rep.occurs v0 (Rep.TFun (Rep.TVar v0) (Rep.TVar v0))
+            && Rep.occurs v1 (Rep.TForall [ v0 ] (Rep.TFun (Rep.TVar v1) (Rep.TVar v1)))
+        )
+    , check "RANK-2 U2 capture guard, seat one continued (§8-i): `Rep.zonk` does not substitute under a binder that rebinds its target — `zonk {0 := Int} (type a. a)` keeps the binder's variable, and `zonk {1 := Int}` reaches INSIDE (the binder does not hide an unrelated variable). A zonk that recursed blindly would rewrite a bound variable to a concrete type"
+        (Rep.zonk (Dict.fromList [ ( 0, Rep.tInt ) ]) (Rep.TForall [ v0 ] (Rep.TVar v0))
+            == Rep.TForall [ v0 ] (Rep.TVar v0)
+            && Rep.zonk (Dict.fromList [ ( 1, Rep.tInt ) ]) (Rep.TForall [ v0 ] (Rep.TFun (Rep.TVar v0) (Rep.TVar v1)))
+            == Rep.TForall [ v0 ] (Rep.TFun (Rep.TVar v0) Rep.tInt)
+        )
+    , check "RANK-2 U2 rendering: a `Rep.TForall` prints in the surface's own spelling — `(type a. a -> a)` — with the binder's letter assigned FIRST and its body's occurrences sharing it. A printer that renders the raw id (`t-1000000`) or that omits the prefix reds here, and this text is what a refusal quoting the polytype (`<t1> vs <t2>`) shows the programmer"
+        (Rep.pretty polyAA == "(type a. a -> a)")
+    ]
+
 
 
 {-| L1c — THE TYPED ROUTE'S SURFACE: `render : Code a -> String` (the one-way
@@ -25120,12 +25308,13 @@ Three assertions, each written so a plausible WRONG implementation reds it:
   * the SIGNATURE-HEAD prefix is UNCHANGED: `use : type a. a -> a` still parses
     with the names in `bound`, and its annotation is NOT a `Bound` — the head
     prefix is the pre-existing spelling and must not move.
-  * the REFUSAL is by NAME, at every walked annotation site: the argument, the
-    tuple and the record-field spellings are each refused with
-    `a \`type\` binder inside a type is not checked yet (A2 U2)`. The two that
-    are NOT argument positions are why the refusal cannot be a signature-only
-    test — a parser-only surface with a signature-only refusal would silently
-    type them with the binder dropped.
+  * the POSITION RULE, by name: the tuple and the record-field spellings are
+    refused with `a \`type\` binder is allowed only in a function's argument
+    position` (rank-2 U2 replaced U1's blanket `not checked yet` refusal with the
+    rule), while the ARGUMENT spelling now CHECKS. The two that are NOT argument
+    positions are why the refusal cannot be a signature-only test — a
+    parser-only surface with a signature-only refusal would silently type them
+    with the binder dropped.
 
 THE SPELLINGS ARE STRING LITERALS, never written in `src/`: `type` inside a type
 is Osier-only (real elm cannot parse it — the two-grammar rule), so `src/` keeps
@@ -25212,7 +25401,7 @@ rank2SurfaceRows =
                     "<accepted>"
 
         refusal =
-            "a `type` binder inside a type is not checked yet (A2 U2)"
+            "a `type` binder is allowed only in a function's argument position"
     in
     [ check "RANK-2 U1 parse: the nested `type` binder PARSES in all three positions — argument `(type a. a -> a) -> Int`, tuple `( (type a. a -> a), Int ) -> Int`, record field `{ f : (type a. a -> a) }` — and the argument position's DOMAIN is a `Bound` carrying exactly `a` (a parser that still answers `expected '('` at `type` reds on the first; one that ate the prefix and returned the bare inner annotation reds on the tree)"
         (parses argPosSrc
@@ -25227,8 +25416,8 @@ rank2SurfaceRows =
             && argumentDomainOf headPrefixSrc
             == "unbound"
         )
-    , check "RANK-2 U1 refusal BY NAME, at every position the surface admits: the argument, tuple and record-field spellings are each refused with `a `type` binder inside a type is not checked yet (A2 U2)` — the two non-argument positions are the ones a signature-only refusal would silently ACCEPT with the binder dropped"
-        (String.contains refusal (summaryOf argPosSrc)
+    , check "RANK-2 U2 moves this row: the ARGUMENT position now CHECKS (the blanket `a `type` binder inside a type is not checked yet (A2 U2)` refusal this group pinned is GONE), while the tuple and record-field spellings are still refused — now by the POSITION rule's name. The two rows together are the handover: the surface's refusal moved from `not checked yet` to a rule, and the argument position is the one that stopped refusing"
+        (inferPasses argPosSrc
             && String.contains refusal (summaryOf tuplePosSrc)
             && String.contains refusal (summaryOf fieldPosSrc)
         )

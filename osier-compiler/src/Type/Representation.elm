@@ -109,6 +109,13 @@ type Label
 `List`, `Never`, and user ADTs qualified as `"Mod.Name"`) are `TCon name args`;
 tuples are `TTuple`; rows are `TRecord`; a `KLabel` variable's value is
 `TLabel` (its only binding; it is never a value type).
+
+A NESTED `type` binder (rank-2, A2) is `TForall qs body` — the `qs` are BOUND
+in `body`, not free variables: `occurs` and the free-variable walks SKIP them
+(the capture guard: a substitution must never act under a binder that rebinds
+its target), every READ of the polytype freshens it (skolemised at an
+argument check, flex-instantiated at an application head), and the unifier
+never decomposes one (`Type.Unify.unifyGeneral`'s explicit refusal).
 -}
 type Type
     = TVar VarId
@@ -117,6 +124,7 @@ type Type
     | TTuple (List Type)
     | TRecord Row
     | TLabel String
+    | TForall (List VarId) Type
 
 
 {-| A row: fields in INSERTION order plus a tail.  Duplicate labels are legal
@@ -272,6 +280,24 @@ zonk s t =
             TLabel _ ->
                 t
 
+            TForall qs body ->
+                -- THE CAPTURE GUARD (§8-i, seat one): a substitution must never
+                -- act under a binder that REBINDS its target, so the binder's
+                -- ids are REMOVED from the substitution for the body's zonk.
+                -- Nested binder ids live in a private id range
+                -- (`Env.binderVarBase`), so nothing binds one today; the guard
+                -- is what keeps that true if a future allocator shares the
+                -- space (the Lean `substTyVar_fixes` lesson, MEASURED there).
+                let
+                    s2 =
+                        List.foldl (\q d -> Dict.remove q.id d) s qs
+                in
+                if typeTouches s2 body then
+                    TForall qs (zonk s2 body)
+
+                else
+                    t
+
 
 {-| Zonk a row: zonk each field's label and type, then splice a bound row
 tail.
@@ -371,6 +397,9 @@ typeTouches s t =
         TLabel _ ->
             False
 
+        TForall qs body ->
+            typeTouches (List.foldl (\q d -> Dict.remove q.id d) s qs) body
+
 
 substTouches : Subst -> List Type -> Bool
 substTouches s ts =
@@ -425,6 +454,16 @@ occurs target t =
 
         TLabel _ ->
             False
+
+        TForall qs body ->
+            -- THE CAPTURE GUARD: a binder that REBINDS the target hides it —
+            -- the occurrences inside `body` are the binder's own variable, not
+            -- the one being asked about (the Lean `substTyVar_fixes` lesson).
+            if List.any (\q -> q.id == target.id) qs then
+                False
+
+            else
+                occurs target body
 
 
 occursRow : VarId -> Row -> Bool
@@ -520,6 +559,13 @@ render names t =
         TLabel name ->
             name
 
+        TForall qs body ->
+            "(type "
+                ++ String.join " " (List.map (varName names) qs)
+                ++ ". "
+                ++ render names body
+                ++ ")"
+
 
 renderRow : Dict Int String -> Row -> String
 renderRow names row =
@@ -604,6 +650,12 @@ collectVars t acc =
 
         TLabel _ ->
             acc
+
+        TForall qs body ->
+            -- The BINDER's ids are collected FIRST so they take the first
+            -- letters (the body's occurrences of them are deduped away), and
+            -- the body's OTHER free variables follow.
+            collectVars body (List.foldl (\q a -> addVar q a) acc qs)
 
 
 collectVarsRow : Row -> List VarId -> List VarId

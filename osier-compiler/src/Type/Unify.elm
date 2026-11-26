@@ -40,6 +40,7 @@ This module is pure Elm (elm/core + Type.Representation) and must stay free of
 
 -}
 
+import Dict exposing (Dict)
 import Set exposing (Set)
 import Type.Representation as Rep exposing (Flex(..), Kind(..), Label(..), Row, RowTail(..), Subst, Type(..), VarId)
 
@@ -54,6 +55,7 @@ type UnifyError
     | FlexConflict Flex Type
     | RigidVar VarId Type
     | UnboundLabel VarId
+    | PolyUnify Type Type
 
 
 {-| Unification state: the accumulated kinded substitution, the next fresh
@@ -437,8 +439,103 @@ unifyGeneral branch state t1 t2 =
             else
                 Err (CannotUnify z1 z2)
 
+        ( TForall qs1 body1, TForall qs2 body2 ) ->
+            -- TWO POLYTYPES are compared ALPHA-EQUIVALENTLY: their bodies are
+            -- renamed onto ONE common set of fresh RIGID variables and unified
+            -- there. This is the only sound reading available — the checker has
+            -- no subsumption — and it is what the "annotation is too general"
+            -- police needs (a signatured definition's declared type and its
+            -- inferred body type are the SAME polytype, sometimes with
+            -- different binder ids because the two annotations were converted
+            -- separately). A different binder ARITY is a refusal.
+            if List.length qs1 /= List.length qs2 then
+                Err (PolyUnify z1 z2)
+
+            else
+                unifyPolyBodies branch state qs1 body1 qs2 body2
+
+        ( TForall _ _, _ ) ->
+            -- THE UNIFIER NEVER DECOMPOSES A POLYTYPE (rank-2, A2). A nested
+            -- `type` binder is not a monotype: matching one against a function,
+            -- a constructor, a tuple or a record would be an impredicative
+            -- instantiation, and this checker does not have one. The refusal is
+            -- BY NAME because the unifier's own words ("cannot unify (type a. a
+            -- -> a) with Int -> Int") do not say what to do about it.
+            --
+            -- The TVar arms ABOVE are the deliberate exception, and they are
+            -- the reason this arm sits here: a FLEX variable may be bound to a
+            -- polytype (that is how a callee's pattern variable and a `let`
+            -- alias carry one — `use g = ...` binds `g`'s fresh variable to the
+            -- signature's `TForall`), and a RIGID one refuses through
+            -- `bindVar`'s skolem guard. Both leave the polytype INTACT, so a
+            -- later use still instantiates it (`Infer.applyTypes`) instead of
+            -- unifying it away at a monotype.
+            Err (PolyUnify z1 z2)
+
+        ( _, TForall _ _ ) ->
+            Err (PolyUnify z1 z2)
+
         _ ->
             Err (CannotUnify z1 z2)
+
+
+{-| The body comparison behind `unifyGeneral`'s two-polytype arm: allocate one
+common fresh variable per binder position, mark them all RIGID, rename both
+bodies onto them (`Rep.zonk` with a substitution built from the binder ids, so
+a nested binder's own ids are still skipped) and unify.
+
+The rigid marks are PERMANENT, like `Infer.freezeBody`'s: the ids are fresh, so
+nothing else can reach them, and un-marking would re-open the hole the
+comparison exists to close.
+-}
+unifyPolyBodies : Bool -> State -> List VarId -> Type -> List VarId -> Type -> Result UnifyError State
+unifyPolyBodies branch state qs1 body1 qs2 body2 =
+    let
+        avoid =
+            List.map .id qs1 ++ List.map .id qs2
+
+        ( pairs, st1 ) =
+            List.foldl
+                (\q ( acc, st ) ->
+                    let
+                        ( f, stFresh ) =
+                            freshAvoiding avoid q.kind q.flex st
+                    in
+                    ( acc ++ [ ( q, f ) ], stFresh )
+                )
+                ( [], state )
+                qs1
+
+        st2 =
+            List.foldl (\v st -> markRigid v st) st1 (List.map Tuple.second pairs)
+
+        substFor qs =
+            Dict.fromList (List.map2 (\q ( _, f ) -> ( q.id, TVar f )) qs pairs)
+    in
+    unifyGeneral branch st2 (Rep.zonk (substFor qs1) body1) (Rep.zonk (substFor qs2) body2)
+
+
+{-| A fresh variable whose id is NOT in `avoid` — the ids of the binders being
+renamed onto it. `freshVar` allocates from the state's counter, which in this
+tree's live id space cannot collide with a nested binder's (they live in
+`Env.binderVarBase`'s private range), so the loop is normally one iteration.
+It is here because the collision IS a divergence, MEASURED: a common variable
+whose id equalled a binder's made the binder's `zonk` substitution
+self-referential (`0 -> TVar 0`) and the compiler hung on the simplest
+synthetic polytype. A test row and any future allocator that shares the space
+must not be able to rebuild that.
+-}
+freshAvoiding : List Int -> Kind -> Flex -> State -> ( VarId, State )
+freshAvoiding avoid kind flex state =
+    let
+        ( v, st ) =
+            freshVar kind flex state
+    in
+    if List.member v.id avoid then
+        freshAvoiding avoid kind flex st
+
+    else
+        ( v, st )
 
 
 unifyList : Bool -> State -> List Type -> List Type -> Result UnifyError State
@@ -1060,6 +1157,13 @@ describe err =
 
         RigidVar v t ->
             "type variable " ++ Rep.pretty (TVar v) ++ " is rigid (from the signature) and cannot be unified with " ++ Rep.pretty t
+
+        PolyUnify t1 t2 ->
+            "a polymorphic type may not be unified — annotate the argument ("
+                ++ Rep.pretty t1
+                ++ " vs "
+                ++ Rep.pretty t2
+                ++ ")" 
 
 
 flexName : Flex -> String
