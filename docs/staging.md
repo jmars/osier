@@ -253,7 +253,12 @@ the typed route has its own pin and the raw route's pin
 (`answer5 x y = (x + y)`) stays untouched as the economic measurement.  The
 hygiene sentence the route earns is the binder's: every free identifier in the
 typed residual is bound by a residual lambda of the same name, because `render`
-takes closed code and only a chain of binders can close a context.
+takes closed code and only a chain of binders can close a context — and the
+context index a binder closes over is faithful because the branch-result REBUILD
+test (`rebuildMatches`) freezes the equation body (field types and row tail
+rigid), so a foreign label cannot be pushed into its tail (§3 above;
+`typedquote_binder_branch` pins the refusal, `typedquote_binder_alias` the
+legitimate alias that still unifies).
 
 | row | property |
 | --- | --- |

@@ -335,9 +335,18 @@ needs (`Code ctx τ`), and `render` takes only `Code {} a`, so text is produced
 only by a chain of binders that removed every label the context held.  By
 induction on that chain, every free identifier in the rendered text is bound by
 a residual lambda of the same name — hygiene by construction, not by re-check.
-The reference's spelling is the label's run-time value (a label IS its string,
-A7b), which is exactly the name the binder emits.  Minting the token INSIDE
-`compile` is refused (MEASURED): the quote's fresh context is bound by the
+The induction's step is a CHECKER rule, so the context index is only as good as
+that rule: the index is faithful because the branch-result REBUILD test
+(`rebuildMatches`) freezes the branch equation's body — its field types and its
+row TAIL marked rigid — so a foreign label cannot be pushed into the equation's
+tail by the row unifier.  Unfrozen, a reference-established context
+(`{ x : a | b }`) "rebuilt" a declared rigid `env` and
+`.[ .\( Label "q" ) -> .~( g (Here (Label "q")) ). ].` printed `(\q -> x)`, a
+free token from a type-checked program (MEASURED; `typedquote_binder_branch`
+pins the refusal, `typedquote_binder_alias` the legitimate alias that still
+unifies).  The reference's spelling is the label's run-time value (a label IS
+its string, A7b), which is exactly the name the binder emits.  Minting the token
+INSIDE `compile` is refused (MEASURED): the quote's fresh context is bound by the
 reference before the signature's rigid `env` arrives, which is why the PROGRAM
 supplies the token.
 
