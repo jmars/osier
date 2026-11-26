@@ -796,6 +796,207 @@ checks rt rawMidText =
             && out.counts.deniedMultiUse == 1
             && out.program == [ defuncProbeTwice ]
         )
+    -- ============ DEFUNC U2: THE EDGES (rule A's boundary, measured) ============
+    -- Every row here is RED if its rule is broken, not merely green when the
+    -- pass is inert: the probe is lowered twice (pass ON / pass OFF) and the
+    -- two shapes are asserted to DIFFER in the way the rule says.
+    , check "DEFUNC U2 RAW CAPTURE (the churn row): a lifted lambda capturing an Int local the WORD ARM HOLDS UNBOXED (S4-w's `isIntWExp` chain) REBOXES it at the call site — the caller emits the fixnum writer AND its `Rt.boxInt` overflow arm, so a raw word never crosses into the callee's value slot (the scavenge would read it as a tagged word). Lowered with the runtime AND its GC half in the program (the gc-probe pattern)"
+        (case defuncLowerU2 rawMidText True True defuncIntTable [ defuncRawCapProbe ] "U2raw.f" of
+            Ok ( mod, counts ) ->
+                case ( funcByName "q_U2raw_x2ef" mod, funcByName "q_defunc_x24U2raw_x2ef_x240" mod ) of
+                    ( Just caller, Just callee ) ->
+                        counts.rewritten == 1
+                            && callsSymPrefix "q_defunc_x24U2raw_x2ef_x240" caller
+                            && callsSym "q_Rt_x2eboxInt" caller
+                            && List.length callee.params == 2
+
+                    _ ->
+                        False
+
+            Err _ ->
+                False
+        )
+    , check "DEFUNC U2 RAW CAPTURE CONTROL: with the pass OFF the same probe has NO `defunc$` defun and dispatches through `rt_apply` — so the row above cannot pass by the pass being inert"
+        (case defuncLowerU2Base rawMidText True [ defuncRawCapProbe ] "U2raw.f" of
+            Ok mod ->
+                case funcByName "q_U2raw_x2ef" mod of
+                    Just caller ->
+                        callsSymPrefix "q_Rt_x2eapply" caller
+                            && not (List.any (\f -> String.startsWith "q_defunc_x24" f.name) mod.funcs)
+
+                    Nothing ->
+                        False
+
+            Err _ ->
+                False
+        )
+    , check "DEFUNC U2 ARITY CEILING (the pre-check is load-bearing): a lambda whose params + captures exceed `RtLayout.maxArity` (16) is NOT lifted — the counters say `deniedArity=1, rewritten=0`, the program comes back UNCHANGED, and the site still dispatches through `rt_apply` with NO `defunc$` defun. FAIL-ABILITY: delete the pre-check and the lift makes a 17-parameter defun that `Lower` refuses outright (`qbe: defun ... has arity > 16`), so the Ok arm below stops matching"
+        (let
+            out =
+                QbeDefunc.run [ defuncArityProbe ]
+         in
+         out.counts.deniedArity
+            == 1
+            && out.counts.rewritten
+            == 0
+            && out.program
+            == [ defuncArityProbe ]
+            && (case defuncLowerU2 rawMidText False False QbeTypes.empty [ defuncArityProbe ] "U2arity.f" of
+                    Ok ( mod, _ ) ->
+                        case funcByName "q_U2arity_x2ef" mod of
+                            Just caller ->
+                                callsSymPrefix "q_Rt_x2eapply" caller
+                                    && not (List.any (\f -> String.startsWith "q_defunc_x24" f.name) mod.funcs)
+
+                            Nothing ->
+                                False
+
+                    Err _ ->
+                        False
+               )
+        )
+    , check "DEFUNC U2 TAIL-SITE BUDGET (inside it): a rewritten site in TAIL position whose total arity (param + capture = 2) fits `maxTailCallArgs` (4) is a REAL `tcall` to the lifted defun — not an ordinary call, and not an `rt_apply`"
+        (case defuncLowerU2 rawMidText False False QbeTypes.empty [ defuncProbe ] "Probe.f" of
+            Ok ( mod, _ ) ->
+                case funcByName "q_Probe_x2ef" mod of
+                    Just caller ->
+                        tailCallsSymPrefix "q_defunc_x24Probe_x2ef_x240" caller
+                            && not (callsSym "q_defunc_x24Probe_x2ef_x240" caller)
+                            && not (callsSymPrefix "q_Rt_x2eapply" caller)
+
+                    Nothing ->
+                        False
+
+            Err _ ->
+                False
+        )
+    , check "DEFUNC U2 TAIL-SITE BUDGET (over it): the SAME tail position at total arity 5 (4 params + 1 capture) becomes an ORDINARY call to the lifted defun — one frame per hop, correct, and still NO `rt_apply`. The lifted defun exists with 5 parameters"
+        (case defuncLowerU2 rawMidText False False QbeTypes.empty [ defuncTail5Probe ] "U2tail5.f" of
+            Ok ( mod, counts ) ->
+                case ( funcByName "q_U2tail5_x2ef" mod, funcByName "q_defunc_x24U2tail5_x2ef_x240" mod ) of
+                    ( Just caller, Just callee ) ->
+                        counts.rewritten
+                            == 1
+                            && callsSym "q_defunc_x24U2tail5_x2ef_x240" caller
+                            && not (tailCallsSymPrefix "q_defunc_x24U2tail5_x2ef_x240" caller)
+                            && not (callsSymPrefix "q_Rt_x2eapply" caller)
+                            && List.length callee.params
+                            == 5
+
+                    _ ->
+                        False
+
+            Err _ ->
+                False
+        )
+    , check "DEFUNC U2 MULTI-CANDIDATE (two uses): a let-lambda applied at TWO saturated sites is NOT lifted — `deniedMultiUse=1`, NO `defunc$` defun is emitted, and BOTH sites still dispatch through `rt_apply`"
+        (case defuncLowerU2 rawMidText False False QbeTypes.empty [ defuncMultiUseProbe ] "U2multi.f" of
+            Ok ( mod, counts ) ->
+                case funcByName "q_U2multi_x2ef" mod of
+                    Just caller ->
+                        counts.deniedMultiUse
+                            == 1
+                            && (countCallsSymPrefix "q_Rt_x2eapply" caller >= 2)
+                            && not (List.any (\f -> String.startsWith "q_defunc_x24" f.name) mod.funcs)
+
+                    Nothing ->
+                        False
+
+            Err _ ->
+                False
+        )
+    , check "DEFUNC U2 CASE-BOUND LAMBDA: a lambda bound by a CASE ALT (never a `let`) is not a candidate at all — `lamBinders=0, rewritten=0`, the program is unchanged, and the site still dispatches through `rt_apply` with NO `defunc$` defun"
+        (let
+            out =
+                QbeDefunc.run [ defuncCaseProbe ]
+         in
+         out.counts.lamBinders
+            == 0
+            && out.counts.rewritten
+            == 0
+            && out.program
+            == [ defuncCaseProbe ]
+            && (case defuncLowerU2 rawMidText False False QbeTypes.empty [ defuncCaseProbe ] "U2case.f" of
+                    Ok ( mod, _ ) ->
+                        case funcByName "q_U2case_x2ef" mod of
+                            Just caller ->
+                                callsSymPrefix "q_Rt_x2eapply" caller
+                                    && not (List.any (\f -> String.startsWith "q_defunc_x24" f.name) mod.funcs)
+
+                            Nothing ->
+                                False
+
+                    Err _ ->
+                        False
+               )
+        )
+    , check "DEFUNC U2 NESTED ONE-USE LAMBDA — rule A does NOT recurse, it does not even LOOK: a one-use lambda inside the lifted lambda's body is INVISIBLE to the pass (the rewrite moves the body verbatim and never re-walks it), so the counters are `lamBinders=1, rewritten=1, deniedNested=0` — the inner lambda is neither lifted nor counted — exactly ONE `defunc$` defun is emitted (the outer), and the INNER lambda still creates its closure (`Rt.closure`) inside the lifted defun"
+        (let
+            out =
+                QbeDefunc.run [ defuncNestedProbe ]
+
+            liftedKeys =
+                List.filterMap
+                    (\d ->
+                        if String.startsWith "defunc$" d.key then
+                            Just d.key
+
+                        else
+                            Nothing
+                    )
+                    out.program
+         in
+         out.counts.rewritten
+            == 1
+            && out.counts.lamBinders
+            == 1
+            && out.counts.deniedNested
+            == 0
+            && List.length liftedKeys
+            == 1
+            && (case liftedKeys of
+                    [ _ ] ->
+                        case defuncLowerU2 rawMidText False False QbeTypes.empty [ defuncNestedProbe ] "U2nested.f" of
+                            Ok ( mod, _ ) ->
+                                case funcByName "q_defunc_x24U2nested_x2ef_x240" mod of
+                                    Just lifted ->
+                                        callsSym "q_Rt_x2eclosure" lifted
+
+                                    Nothing ->
+                                        False
+
+                            Err _ ->
+                                False
+
+                    _ ->
+                        False
+               )
+        )
+    , check "DEFUNC U2 THE DEPTH RULE (`deniedNested`'s shape, which is a DIFFERENT one): a let-lambda whose single use sits INSIDE a sibling nested lambda is refused — `deniedNested=1` — while the SIBLING is lifted, capturing it. The two counters measure different things and this row is the one that keeps `deniedNested` from being dead code"
+        (let
+            out =
+                QbeDefunc.run [ defuncDepthProbe ]
+         in
+         out.counts.rewritten
+            == 1
+            && out.counts.deniedNested
+            == 1
+            && (case defuncLowerU2 rawMidText False False QbeTypes.empty [ defuncDepthProbe ] "U2depth.f" of
+                    Ok ( mod, _ ) ->
+                        case ( funcByName "q_U2depth_x2ef" mod, funcByName "q_defunc_x24U2depth_x2ef_x240" mod ) of
+                            ( Just caller, Just lifted ) ->
+                                -- the LIFTED defun captured the refused closure
+                                -- and dispatches it dynamically
+                                callsSymPrefix "q_Rt_x2eapply" lifted
+                                    && not (List.any (\f -> String.startsWith "q_defunc_x24U2depth_x2ef_x241" f.name) mod.funcs)
+
+                            _ ->
+                                False
+
+                    Err _ ->
+                        False
+               )
+        )
     , check "THE WORD ARM NO LONGER REFUSES ANYTHING BY DEFUN NAME — the audit list is EMPTY, and the seat is still LIVE (perf word-arm-hostpath)"
         -- ITS LAST ENTRY WAS `Runtime.program`, THE HOST PROGRAM PATH — the first
         -- entry that was not a construct: every node inside the defun was already
@@ -19034,6 +19235,331 @@ defuncLowerings rawMidText =
     ( lower lifted.program, lower [ defuncProbe ] )
 
 
+-- ==================== DEFUNC U2: THE EDGE PROBES ====================
+-- One probe per boundary rule.  Each is keyed OUTSIDE the `Rt.*` namespace on
+-- purpose: `QbeDefunc.defunStep` SKIPS that namespace (the runtime is not this
+-- pass's business), so an `Rt.`-keyed probe would measure the skip, not the
+-- rule.
+
+
+{-| U2 (a) THE RAW CAPTURE: `\x -> let n = x + 1 in let k = \y -> n + y in k 10`.
+
+`n` is an Int LOCAL, and on the word arm S4-w holds such a local UNBOXED
+(`isIntWExp` proves the `x + 1` chain from the type table).  `k` captures it.
+The lifted defun has NO type-table entry, so its capture parameter is BOXED —
+the call site must run `reboxArg`, i.e. the fixnum writer plus its `Rt.boxInt`
+overflow arm.  A raw word reaching the callee's value slot is a GC misread (the
+scavenge would read an untagged payload as a header tag), which is why this row
+asserts the boxing POSITIVELY instead of inferring it from a value row.
+-}
+defuncRawCapProbe : Defun
+defuncRawCapProbe =
+    { key = "U2raw.f"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "n" }
+                            , value = PrimApp { prim = "+", args = [ Var 0, Lit (LNumber 1) ] }
+                            }
+                        , LetBind
+                            { binder = { id = 2, name = "k" }
+                            , value =
+                                Lam
+                                    { params = [ { id = 3, name = "y" } ]
+                                    , body = PrimApp { prim = "+", args = [ Var 1, Var 3 ] }
+                                    }
+                            }
+                        ]
+                    , body = App { fn = Var 2, args = [ Lit (LNumber 10) ] }
+                    }
+            }
+    }
+
+
+{-| The type facts that make `n` raw: `x` (binder 0) is `Int`, exactly as
+`Mid.QbeModule` fills the table from the checker for an annotated parameter.
+-}
+defuncIntTable : QbeTypes.Table
+defuncIntTable =
+    let
+        entry =
+            { defunType =
+                QbeTypes.Monotype
+                    (Rep.TFun (Rep.TCon "Int" []) (Rep.TCon "Int" []))
+            , binders =
+                QbeTypes.Binders (Dict.fromList [ ( 0, Rep.TCon "Int" [] ) ])
+            }
+    in
+    { defuns = Dict.fromList [ ( "U2raw.f", entry ) ], notes = [] }
+
+
+{-| U2 (b) THE ARITY CEILING: 16 lambda parameters plus ONE capture = 17, one
+over `RtLayout.maxArity`.  The closure is legal (16 parameters), so the only
+thing that can keep this program compilable is rule A's own pre-check.
+-}
+defuncArityProbe : Defun
+defuncArityProbe =
+    let
+        ps =
+            List.indexedMap
+                (\i _ -> { id = i + 1, name = "p" ++ String.fromInt i })
+                (List.range 1 16)
+    in
+    { key = "U2arity.f"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 17, name = "k" }
+                            , value = Lam { params = ps, body = Var 0 }
+                            }
+                        ]
+                    , body = App { fn = Var 17, args = List.map (\_ -> Lit (LNumber 0)) ps }
+                    }
+            }
+    }
+
+
+{-| U2 (c) THE TAIL BUDGET, over it: 4 parameters + 1 capture = 5, one over
+`maxTailCallArgs` (4).  The site is in TAIL position, so the ONLY reason it is
+an ordinary call is the budget.
+-}
+defuncTail5Probe : Defun
+defuncTail5Probe =
+    { key = "U2tail5.f"
+    , value =
+        Lam
+            { params =
+                [ { id = 0, name = "a" }
+                , { id = 1, name = "b" }
+                , { id = 2, name = "c" }
+                , { id = 3, name = "d" }
+                ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 4, name = "k" }
+                            , value =
+                                Lam
+                                    { params =
+                                        [ { id = 5, name = "p" }
+                                        , { id = 6, name = "q" }
+                                        , { id = 7, name = "r" }
+                                        , { id = 8, name = "s" }
+                                        ]
+                                    , body = PrimApp { prim = "+", args = [ Var 0, Var 5 ] }
+                                    }
+                            }
+                        ]
+                    , body =
+                        App
+                            { fn = Var 4
+                            , args = [ Lit (LNumber 1), Lit (LNumber 2), Lit (LNumber 3), Lit (LNumber 4) ]
+                            }
+                    }
+            }
+    }
+
+
+{-| U2 (d) MULTI-CANDIDATE: the same lambda at TWO saturated sites.
+-}
+defuncMultiUseProbe : Defun
+defuncMultiUseProbe =
+    { key = "U2multi.f"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "k" }
+                            , value =
+                                Lam
+                                    { params = [ { id = 2, name = "y" } ]
+                                    , body = PrimApp { prim = "+", args = [ Var 0, Var 2 ] }
+                                    }
+                            }
+                        ]
+                    , body =
+                        PrimApp
+                            { prim = "+"
+                            , args =
+                                [ App { fn = Var 1, args = [ Lit (LNumber 1) ] }
+                                , App { fn = Var 1, args = [ Lit (LNumber 2) ] }
+                                ]
+                            }
+                    }
+            }
+    }
+
+
+{-| U2 (d) CASE-BOUND: `\xs -> case xs of (k :: _) -> k 1` — the lambda is not
+bound by a `let` at all, so rule A's subject (a `LetBind` whose value is a `Lam`)
+never exists.  The `k` here is an ALT binder.
+-}
+defuncCaseProbe : Defun
+defuncCaseProbe =
+    { key = "U2case.f"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "xs" } ]
+            , body =
+                Case
+                    { scrutinee = Var 0
+                    , scrutId = { id = 1, name = "$case" }
+                    , alts =
+                        [ { kind = AltOther
+                          , matches = [ MCons [ HdStep ] ]
+                          , binds = [ ( { id = 2, name = "k" }, VPath [ HdStep ] ) ]
+                          , body = App { fn = Var 2, args = [ Lit (LNumber 1) ] }
+                          , nextLabel = "n1"
+                          }
+                        ]
+                    , endLabel = "e1"
+                    }
+            }
+    }
+
+
+{-| U2 (nested): `\x -> let k = \y -> (let j = \z -> z + 1 in j y + x) in k 1`.
+The OUTER `k` is a rule-A candidate; the inner `j`'s single use sits at depth 1,
+inside the lifted body, which rule A never re-walks — so it is `deniedNested`
+and keeps its own closure.
+-}
+defuncNestedProbe : Defun
+defuncNestedProbe =
+    { key = "U2nested.f"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "k" }
+                            , value =
+                                Lam
+                                    { params = [ { id = 2, name = "y" } ]
+                                    , body =
+                                        Let
+                                            { binders =
+                                                [ LetBind
+                                                    { binder = { id = 3, name = "j" }
+                                                    , value =
+                                                        Lam
+                                                            { params = [ { id = 4, name = "z" } ]
+                                                            , body = PrimApp { prim = "+", args = [ Var 4, Lit (LNumber 1) ] }
+                                                            }
+                                                    }
+                                                ]
+                                            , body =
+                                                PrimApp
+                                                    { prim = "+"
+                                                    , args = [ App { fn = Var 3, args = [ Var 2 ] }, Var 0 ]
+                                                    }
+                                            }
+                                    }
+                            }
+                        ]
+                    , body = App { fn = Var 1, args = [ Lit (LNumber 1) ] }
+                    }
+            }
+    }
+
+
+{-| U2 (depth): `\x -> let k = \y -> y + x in let g = \z -> k z in g 1`.
+`k`'s single use sits INSIDE the sibling lambda `g`'s body, i.e. at depth 1, so
+`k` is `deniedNested`; `g` itself is a plain candidate and is lifted, taking `k`
+as its capture.  This is the shape `deniedNested` actually counts — NOT the
+lambda nested inside an already-lifted body, which the pass never visits.
+-}
+defuncDepthProbe : Defun
+defuncDepthProbe =
+    { key = "U2depth.f"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "k" }
+                            , value =
+                                Lam
+                                    { params = [ { id = 2, name = "y" } ]
+                                    , body = PrimApp { prim = "+", args = [ Var 2, Var 0 ] }
+                                    }
+                            }
+                        , LetBind
+                            { binder = { id = 3, name = "g" }
+                            , value =
+                                Lam
+                                    { params = [ { id = 4, name = "z" } ]
+                                    , body = App { fn = Var 1, args = [ Var 4 ] }
+                                    }
+                            }
+                        ]
+                    , body = App { fn = Var 3, args = [ Lit (LNumber 1) ] }
+                    }
+            }
+    }
+
+
+{-| U2's lowering helper: run the pass over `probes` (and, when `withRt`, over
+the word-arm runtime AND its GC half — the gc-probe pattern the churn row
+needs), then lower the result exactly as `QbeModule` does.  `rep` is a
+parameter because the raw-capture row needs the word arm's S4-w path ON; every
+other row lowers with it OFF, which is what U1's `defuncLowerings` does.
+-}
+defuncLowerU2 : String -> Bool -> Bool -> QbeTypes.Table -> List Defun -> String -> Result String ( Il.Module, QbeDefunc.Counts )
+defuncLowerU2 rawMidText rep withRt table probes entryKey =
+    case Rt.loadArm True rawMidText of
+        Err e ->
+            Err e
+
+        Ok wordRt ->
+            let
+                out =
+                    QbeDefunc.run (defuncU2Program wordRt withRt probes)
+            in
+            QbeLower.lowerWith RtLayout.wordLayout wordRt rep True True True True True True 1 False True table (rtArities out.program) out.program entryKey
+                |> Result.map (\mod -> ( mod, out.counts ))
+
+
+{-| The knob-off control: the SAME program, the pass NOT run.
+-}
+defuncLowerU2Base : String -> Bool -> List Defun -> String -> Result String Il.Module
+defuncLowerU2Base rawMidText withRt probes entryKey =
+    case Rt.loadArm True rawMidText of
+        Err e ->
+            Err e
+
+        Ok wordRt ->
+            let
+                prog =
+                    defuncU2Program wordRt withRt probes
+            in
+            QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities prog) prog entryKey
+
+
+defuncU2Program : Rt.Runtime -> Bool -> List Defun -> List Defun
+defuncU2Program wordRt withRt probes =
+    if withRt then
+        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True ++ probes
+
+    else
+        probes
+
+
 {-| perf word-arm-letdestr — THE DESTRUCTURING PROBE: `\p -> let ( h :: _ ) = p in h`.
 One cons match, one head bind.  Its twin below is the SAME pattern written as a
 one-alt `case`, which is what lets the row assert that the two lowerings carry the
@@ -20782,6 +21308,64 @@ callsSymPrefix prefix f =
                 )
                 b.body
         )
+        f.blocks
+
+
+{-| DEFUNC U2: the TAIL form only.  The budget row has to tell a real `tcall`
+from the ordinary call the same site takes over the budget, and
+`callsSymPrefix` deliberately matches both.
+-}
+tailCallsSymPrefix : String -> Il.Func -> Bool
+tailCallsSymPrefix prefix f =
+    List.any
+        (\b ->
+            List.any
+                (\i ->
+                    case i of
+                        Il.TailCall _ (Il.Sym s) _ ->
+                            String.startsWith prefix s
+
+                        _ ->
+                            False
+                )
+                b.body
+        )
+        f.blocks
+
+
+{-| DEFUNC U2: how many dispatch entries one function has to `prefix`, both
+forms counted — the multi-candidate row asserts BOTH of a two-use lambda's
+sites survive.
+-}
+countCallsSymPrefix : String -> Il.Func -> Int
+countCallsSymPrefix prefix f =
+    List.foldl
+        (\b n ->
+            n
+                + List.foldl
+                    (\i k ->
+                        case i of
+                            Il.Call _ _ (Il.Sym s) _ ->
+                                if String.startsWith prefix s then
+                                    k + 1
+
+                                else
+                                    k
+
+                            Il.TailCall _ (Il.Sym s) _ ->
+                                if String.startsWith prefix s then
+                                    k + 1
+
+                                else
+                                    k
+
+                            _ ->
+                                k
+                    )
+                    0
+                    b.body
+        )
+        0
         f.blocks
 
 
