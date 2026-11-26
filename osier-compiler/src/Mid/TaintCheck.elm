@@ -607,6 +607,11 @@ valueTaint static oldTaint oldResult moduleFns scope (Node _ expr) walk =
         SpliceHole e ->
             valueTaint static oldTaint oldResult moduleFns scope e walk
 
+        -- holesynth U1: a hole is refused by the checker, so no HoleExpr reaches
+        -- this pass; it contributes no taint. The arm keeps the walk total.
+        HoleExpr ->
+            ( False, walk )
+
 
 stepTaint : Static -> Dict Int Bool -> Dict Int Bool -> Dict String Resolved -> Scope -> Node Expression -> ( Bool, Walk ) -> ( Bool, Walk )
 stepTaint static oldTaint oldResult moduleFns scope e ( acc, walk ) =

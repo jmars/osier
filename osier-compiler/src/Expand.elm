@@ -334,6 +334,12 @@ children expr =
         SpliceHole inner ->
             [ ( Top, inner ) ]
 
+        -- holesynth U1: a synthesis hole has no expression children, and `src/`
+        -- never spells one (the two-grammar rule), so the arm is only here to
+        -- keep the walk total.
+        HoleExpr ->
+            []
+
 
 letDeclarationChildren : Node LetDeclaration -> List ( Ctx, Node Expression )
 letDeclarationChildren (Node _ decl) =
@@ -795,6 +801,11 @@ isAtomic expr =
             False
 
         Operator _ ->
+            False
+
+        -- holesynth U1: a hole is never a rendered piece (`src/` never spells
+        -- one), so it is not atomic; the arm keeps `isAtomic` total.
+        HoleExpr ->
             False
 
 

@@ -14300,6 +14300,7 @@ checks rt rawMidText =
         ++ emit1BitsetRows
         ++ rank2SurfaceRows
         ++ rank2Rows
+        ++ holeSurfaceRows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -25420,5 +25421,166 @@ rank2SurfaceRows =
         (inferPasses argPosSrc
             && String.contains refusal (summaryOf tuplePosSrc)
             && String.contains refusal (summaryOf fieldPosSrc)
+        )
+    ]
+
+
+{-| HOLESYNTH U1 — THE SURFACE. Expression-position `_` parses to `HoleExpr`;
+the CHECKER refuses it by name (`a hole is not synthesized yet (holesynth U2)`)
+and the bounded search is U2's. Four rows, each written so a plausible WRONG
+implementation reds it:
+
+  * THE PARSE ROW. `main = _`'s body IS the node, `main = id _`'s is an
+    APPLICATION whose argument is the node — and `_x` is STILL A PARSE ERROR,
+    with the same words main answered before this arm (`unexpected character`
+    at the `_`; a name cannot begin with `_`). That last half is the parser
+    LEAK check (plan R-b) at the unit level: an arm that admitted `_x` as a hole
+    would change what a pre-existing program parses, and the corpus
+    (`tools/osier-corpus-ssa.sh`) is the same check over every live artifact.
+  * THE PATTERN ROW. The pattern `_` (`f _ = 1`, `AllPattern`) is untouched: it
+    is the PATTERN parser's spelling and this arm must not swallow it. A parser
+    that routed the whole `_` prefix to the expression atom reds here.
+  * THE REFUSAL ROW. A hole is refused BY NAME at the HOLE's OWN range (11:5 in
+    the signed source, not the clause's), in an annotated clause as well as a
+    bare one: the refusal is what keeps a `HoleExpr` out of the lowering, so a
+    checker that answered a fresh flex variable (U2's arm, landed early) would
+    accept these sources and red the row.
+  * THE EXPANDER ROW. The seam's expander returns the module BYTE FOR BYTE: `_`
+    is Osier-only surface with NO expander arm (src/ never spells it — the
+    two-grammar rule), so the residual real-elm text cannot be reached with a
+    hole in it; the CHECKER is what refuses it.
+
+THE SPELLINGS ARE STRING LITERALS, never written in `src/`: `_` in expression
+position is not real-elm-parseable, so `src/` keeps zero of them and the parser
+stays bootstrap floor (the same rule rank-2 U1's `type`-in-a-type follows).
+-}
+holeSurfaceRows : List String
+holeSurfaceRows =
+    let
+        holeSrc =
+            "module T exposing (main)\n\n\nmain = _\n"
+
+        argSrc =
+            "module T exposing (main)\n\n\nid : Int -> Int\nid n =\n    n\n\n\nmain =\n    id _\n"
+
+        nameSrc =
+            "module T exposing (main)\n\n\nmain = _x\n"
+
+        wildcardSrc =
+            "module T exposing (f)\n\n\nf : Int -> Int\nf _ =\n    1\n"
+
+        signedSrc =
+            "module T exposing (pick)\n\n\ntype Color\n    = Red\n    | Green\n\n\npick : Color\npick =\n    _\n"
+
+        bodyNodeOf name src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    List.filterMap
+                        (\decl ->
+                            case Node.value decl of
+                                Declaration.FunctionDeclaration fn ->
+                                    if (fn.declaration |> Node.value |> .name |> Node.value) == name then
+                                        Just (fn.declaration |> Node.value |> .expression)
+
+                                    else
+                                        Nothing
+
+                                _ ->
+                                    Nothing
+                        )
+                        file.declarations
+                        |> List.head
+
+                Err _ ->
+                    Nothing
+
+        -- The body's SHAPE as a word: `hole` (the node itself), `hole-arg`
+        -- (an application whose last argument is the node), `other`,
+        -- `no-body`, or `parse-error`.
+        bodyShapeOf name src =
+            case bodyNodeOf name src of
+                Just (Node _ Expression.HoleExpr) ->
+                    "hole"
+
+                Just (Node _ (Expression.Application [ _, Node _ Expression.HoleExpr ])) ->
+                    "hole-arg"
+
+                Just _ ->
+                    "other"
+
+                Nothing ->
+                    if parses src then
+                        "no-body"
+
+                    else
+                        "parse-error"
+
+        parses src =
+            case Elm.Parser.parseToFile src of
+                Ok _ ->
+                    True
+
+                Err _ ->
+                    False
+
+        holeStartOf name src =
+            case bodyNodeOf name src of
+                Just (Node range Expression.HoleExpr) ->
+                    "hole at "
+                        ++ String.fromInt range.start.row
+                        ++ ":"
+                        ++ String.fromInt range.start.column
+
+                Just _ ->
+                    "not-a-hole"
+
+                Nothing ->
+                    "no-body"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        expandedOf src =
+            case Expand.expand src of
+                Ok text ->
+                    text
+
+                Err err ->
+                    "<expand error: " ++ err ++ ">"
+
+        refusal =
+            "a hole is not synthesized yet (holesynth U2)"
+    in
+    [ check "HOLESYNTH U1 parse: the bare `_` in expression position is a `HoleExpr` — `main = _`'s body IS the node and `main = id _`'s is an APPLICATION whose argument is it — while `_x` is STILL A PARSE ERROR (a name cannot begin with `_`, so the `_` starts nothing and the reference parser refuses it exactly as before this arm). WOULD FAIL: main's pre-unit state (every `_` a parse error), an arm that routed `_x` through the hole, or one that answered a `FunctionOrValue \"_\"` — the corpus is the same leak check over every live artifact"
+        (bodyShapeOf "main" holeSrc
+            == "hole"
+            && bodyShapeOf "main" argSrc
+            == "hole-arg"
+            && bodyShapeOf "main" nameSrc
+            == "parse-error"
+        )
+    , check "HOLESYNTH U1 the PATTERN `_` is untouched: `f _ = 1` still checks as the wildcard pattern (`AllPattern`, the PATTERN parser's spelling), so the expression arm did not swallow it — a parser that routed the `_` prefix to the expression atom, or a grammar that read a wildcard argument as a hole, reds here"
+        (inferPasses wildcardSrc
+            && bodyShapeOf "f" wildcardSrc
+            == "other"
+        )
+    , check "HOLESYNTH U1 refusal: a hole is refused BY NAME (`a hole is not synthesized yet (holesynth U2)`) at the HOLE's OWN range — 11:5 in the signed source, not the clause's `pick =` line — in an annotated clause as well as a bare `main = _`. A checker that answered a fresh flex variable (U2's arm landed early) would accept both and let a `HoleExpr` reach the lowering; a refusal that replied at the clause's range would point the programmer at the wrong line"
+        (bodyShapeOf "pick" signedSrc
+            == "hole"
+            && holeStartOf "pick" signedSrc
+            == "hole at 11:5"
+            && String.contains refusal (summaryOf signedSrc)
+            && String.contains refusal (summaryOf holeSrc)
+        )
+    , check "HOLESYNTH U1 the seam's EXPANDER is a NO-OP on it: a module spelling `_` in expression position comes back BYTE FOR BYTE, so no expander arm invents a meaning for it and the residual real-elm text can never carry a hole — the CHECKER refuses the source first. WOULD FAIL: an expander arm that rewrote or dropped the `_` (the residual would then be a different program from the one the checker saw)"
+        (expandedOf holeSrc
+            == holeSrc
+            && expandedOf signedSrc
+            == signedSrc
         )
     ]
