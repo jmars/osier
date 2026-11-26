@@ -283,12 +283,12 @@ fails loudly rather than letting this listing go stale.
 | 225 | `cmpfast` | `intproc` | `inflt` | `0\|1\|` | `1` | — | `cmpfast.elm` |
 | 226 | `cmpfast` | `intproc` | `infge` | `0\|1\|` | `1` | — | `cmpfast.elm` |
 | 227 | `s4w` | `intproc` | `main` | `0\|11111110110101\|` | `3` | — | `s4w.elm` |
-| 228 | `s4w` | `intproc` | `bigLt` | `0\|true\|` | `0` | — | `s4w.elm` |
-| 229 | `s4w` | `intproc` | `bigEq` | `0\|true\|` | `0` | — | `s4w.elm` |
-| 230 | `s4w` | `intproc` | `bigEq2` | `0\|true\|` | `0` | — | `s4w.elm` |
-| 231 | `s4w` | `intproc` | `bigGe` | `0\|true\|` | `0` | — | `s4w.elm` |
-| 232 | `s4w` | `intproc` | `negBig` | `0\|true\|` | `0` | — | `s4w.elm` |
-| 233 | `s4w` | `intproc` | `wrapCmp` | `0\|false\|` | `0` | — | `s4w.elm` |
+| 228 | `s4w` | `intproc` | `bigLt` | `0\|true\|` | `1152921504606846976` | — | `s4w.elm` |
+| 229 | `s4w` | `intproc` | `bigEq` | `0\|true\|` | `1152921504606846976` | — | `s4w.elm` |
+| 230 | `s4w` | `intproc` | `bigEq2` | `0\|true\|` | `1152921504606846976 1152921504606846976` | — | `s4w.elm` |
+| 231 | `s4w` | `intproc` | `bigGe` | `0\|true\|` | `1152921504606846976` | — | `s4w.elm` |
+| 232 | `s4w` | `intproc` | `negBig` | `0\|true\|` | `-1152921504606846977` | — | `s4w.elm` |
+| 233 | `s4w` | `intproc` | `wrapCmp` | `0\|false\|` | `9223372036854775807` | — | `s4w.elm` |
 | 234 | `s4w` | `intproc` | `regDiv` | `0\|-3\|` | `0` | — | `s4w.elm` |
 | 235 | `s4w` | `intproc` | `regMod` | `0\|1\|` | `0` | — | `s4w.elm` |
 | 236 | `s4w` | `intproc` | `regNegDiv` | `0\|-3\|` | `0` | — | `s4w.elm` |

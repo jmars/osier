@@ -13,7 +13,7 @@ module S4w exposing (main, bigLt, bigEq, bigEq2, bigGe, negBig, wrapCmp, regDiv,
 -- corpus baseline's pinned artifact set (the gate's own `intproc` helper says
 -- exactly this).  `intproc` builds the row's native on demand and pins the
 -- PROCESS — exit status plus each stream — which is strictly stronger than
--- `run`'s stdout diff.  Every row here is `intproc s4w <fn> 0 "<value>" "" <arg>`.
+-- `run`'s stdout diff.  Every row here is `intproc s4w <fn> 0 "<value>" "" <args>`.
 --
 -- THE COMPOSITE (`main`) is ONE native for fourteen comparisons, one per power
 -- of ten, so a wrong case changes a DIGIT instead of needing its own build:
@@ -36,24 +36,32 @@ module S4w exposing (main, bigLt, bigEq, bigEq2, bigGe, negBig, wrapCmp, regDiv,
 --
 --   expected: 11111110110101
 --
--- The individual rows are the BIGINT cases, where a fixnum meets a code-13 cell
--- (or two distinct cells of equal value meet): those are the shapes a reader
--- that dropped the heap arm of the untag would answer WRONGLY while every
--- fixnum-only row stayed green.
+-- THE BIGINT ROWS NEED A CELL, AND A CELL CAN ONLY ARRIVE AS A PARAMETER.
+-- This is the measurement that shaped them (the unit's own fail-ability probe
+-- found it): `isIntKnown` admits `+ - *` chains, so `(2^60 - 1) + 1` written
+-- inline is a RAW chain — computed as an i64, never boxed, never read through
+-- the untag's heap arm.  A `let` binder gets no type fact (measured: its `Var`
+-- is denied), so it keeps its `Rt.*` route.  What is left is an Int-typed
+-- PARAMETER, and the runtime's argv parser is EXACT for i64 (measured: 2^60,
+-- 2^60+1, 2^63-1 and -2^60-1 all round-trip through a native's `Int -> Int`),
+-- so a row passes an out-of-i61 argument and the parameter's slot holds a real
+-- code-13 cell.
 --
--- NO LITERAL ABOVE 2^53: the front end cannot spell one (intcorner's rule), so
--- every big constant here is an arithmetic chain of literals.  `p60` below is
--- `1024^6 = 2^60`, the first value OUTSIDE the i61 fixnum range; `p62` is
--- `2^62`.  A top-level `p60 : Int` would be a GRef — a shape the predicate
--- DENIES by design (an `App`/`GRef` operand keeps its `Rt.<` call) — so the
--- chains are written INLINE at each site, which is also what makes the row
--- exercise the `PrimApp` arm of the operand reader.
+-- THAT IS ALSO WHAT MAKES THE ROWS FAIL-ABLE.  An operand read through the
+-- wrong arm answers `sar(pointer, 3)` — a heap ADDRESS, i.e. ~2^44-2^47, which
+-- is positive but far BELOW 2^60.  So an equality, a compare against a 2^60
+-- constant, and the `maxBound` wrap all FLIP, while two such reads compared to
+-- each other can coincide.  MEASURED with the heap arm deliberately removed:
+-- bigEq, bigEq2, bigGe and wrapCmp go RED; bigLt, negBig and the composite
+-- (fixnum-only) stay green — which is exactly why the composite alone is not
+-- the oracle for this class.
 --
--- THE GOLDENS ARE MEASURED, NOT GUESSED, and `wrapCmp` is the one that MUST be:
--- Osier's Int is an i64, so `maxBound + 1` wraps to `minBound` and
--- `maxBound < maxBound + 1` is False — real Elm on a JS double answers True.
--- The other bigint rows are exact-arithmetic answers that the SHIPPING compiler
--- already gives (measured on the pre-unit bundle, both arms).
+-- THE GOLDENS ARE MEASURED on the pre-unit bundle (the `Rt.*` route), and every
+-- one of them also agrees with exact i64 arithmetic.  `wrapCmp` is the row that
+-- only the compiler can answer: Osier's Int is an i64, so `maxBound + 1` wraps
+-- to `minBound` and `maxBound < maxBound + 1` is False, where real Elm on a JS
+-- double answers True.  Pinning it here is what says the unit did not move L3's
+-- wrap semantics.
 
 
 {-| The composite.  Fourteen comparisons, one per power of ten; the printed
@@ -77,57 +85,57 @@ main x =
         + (if (x * 3) >= (x + 6) then 10000000000000 else 0)
 
 
-{-| FIXNUM vs CELL: `2^60 - 1` is an i61 fixnum, `2^60` is a code-13 cell, so the
-two operands take DIFFERENT arms of the untag and the compare must still be
-`1152921504606846975 < 1152921504606846976`.
+{-| FIXNUM vs CELL: with `n = 2^60` the RIGHT operand is a boxed cell and
+`n - 1` (a raw chain over the same parameter) is the i61 fixnum `2^60 - 1`, so
+the two operands take DIFFERENT arms of the untag.
 -}
 bigLt : Int -> Bool
-bigLt x =
-    (x + 1024 * 1024 * 1024 * 1024 * 1024 * 1024 - 1) < (x + 1024 * 1024 * 1024 * 1024 * 1024 * 1024)
+bigLt n =
+    (n - 1) < n
 
 
-{-| CELL vs CELL, one built by arithmetic and one already a cell:
-`(2^60 - 1) + 1 == 2^60` — the LHS boxes at the `+`, so two DISTINCT cells of
-equal value must compare equal.
+{-| CELL vs a RAW CONSTANT of the same value: the left operand is the parameter
+(a cell), the right is the literal chain computed as an i64 in place.  A reader
+that `sar`'d the cell would compare a heap address against `2^60` and answer
+False.
 -}
 bigEq : Int -> Bool
-bigEq x =
-    (x + 1024 * 1024 * 1024 * 1024 * 1024 * 1024 - 1) + 1 == (x + 1024 * 1024 * 1024 * 1024 * 1024 * 1024)
+bigEq n =
+    n == 1024 * 1024 * 1024 * 1024 * 1024 * 1024
 
 
-{-| TWO DISTINCT CELLS of equal value built two different ways (`2^60` and
-`2^59 * 2`): payload equality, not pointer identity.
+{-| TWO DISTINCT CELLS of equal value (two argv arguments of the same value are
+two separately boxed cells): payload equality, not pointer identity.
 -}
-bigEq2 : Int -> Bool
-bigEq2 x =
-    (x + 1024 * 1024 * 1024 * 1024 * 1024 * 1024) == (x + 1024 * 1024 * 1024 * 1024 * 1024 * 512 * 2)
+bigEq2 : Int -> Int -> Bool
+bigEq2 x y =
+    x == y
 
 
-{-| CELL >= FIXNUM, the `>=` operator's bigint shape.
+{-| The `>=` bigint shape with the CELL on the left: `n >= 2^60` at `n = 2^60`.
 -}
 bigGe : Int -> Bool
-bigGe x =
-    (x + 1024 * 1024 * 1024 * 1024 * 1024 * 1024) >= (x + 1024 * 1024 * 1024 * 1024 * 1024 * 1024 - 1)
+bigGe n =
+    n >= 1024 * 1024 * 1024 * 1024 * 1024 * 1024
 
 
-{-| NEGATIVE CELLS: `-2^60 - 1 < -2^60`.  Both operands are outside i61 (a
-negative boxed value's payload is the signed i64), so the heap arm's signed
-compare is what this pins.
+{-| NEGATIVE CELLS: at `n = -2^60 - 1` (a boxed cell whose payload is the signed
+i64) `n < n + 1` is `-2^60 - 1 < -2^60`, i.e. True — the signed compare of two
+boxed payloads, the shape a `sar`-of-a-pointer read cannot answer.
 -}
 negBig : Int -> Bool
-negBig x =
-    (x - 1024 * 1024 * 1024 * 1024 * 1024 * 1024 - 1) < (x - 1024 * 1024 * 1024 * 1024 * 1024 * 1024)
+negBig n =
+    n < n + 1
 
 
 {-| THE i64 WRAP, PINNED AS IT BEHAVES TODAY (L3's semantics, unchanged by this
-unit): `2^63 - 1` is the largest i64 and `(2^63 - 1) + 1` wraps to `-2^63`, so
+unit): at `n = 2^63 - 1` the raw chain `n + 1` wraps to `-2^63`, so
 `maxBound < maxBound + 1` is FALSE on an i64 and TRUE in real Elm (whose Int is
-a JS double).  `2^63 - 1` is built as `(2^62 - 1) * 2 + 1` — every intermediate
-is inside i64 — and `2^62` as `1024^6 * 4`.
+a JS double).
 -}
 wrapCmp : Int -> Bool
-wrapCmp x =
-    (x + (1024 * 1024 * 1024 * 1024 * 1024 * 1024 * 4 - 1) * 2 + 1) < (x + (1024 * 1024 * 1024 * 1024 * 1024 * 1024 * 4 - 1) * 2 + 1 + 1)
+wrapCmp n =
+    n < n + 1
 
 
 -- ==================== REGRESSION: the UNCHANGED division routes ====================
@@ -144,7 +152,8 @@ regDiv x =
 
 {-| `modBy -2 7` on THIS Prelude (truncating): `7 - (7 // -2) * -2` = 1.  Real
 Elm's floored `modBy -2 7` is -1; the two differ because Osier's `modBy` is the
-truncating remainder (see Prelude.elm's `modBy`). -}
+truncating remainder (see Prelude.elm's `modBy`).
+-}
 regMod : Int -> Int
 regMod x =
     modBy (0 - 2) (7 + x)
