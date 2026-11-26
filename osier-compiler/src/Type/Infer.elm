@@ -195,6 +195,12 @@ the branch did not refine (the `CodeResult` tier_R rule).
 checked: the body runs with `uni.eqs` swapped to `ambientEqs`, and a SPLICE
 inside it is ordinary site code, so it is typed at the store the quote site sees
 — this field is that store, `Nothing` outside a typed quote's body.
+
+It also carries the quote's CONTEXT VARIABLE (L1d U2): the `Code ctx τ` index of
+the quote whose body is being checked. A SPLICE consults it — a `Code` splice is
+checked against it (Q-SPLICE) and a LABEL splice is licensed by it (Q-REF) — and
+a LABEL BINDER splits it (Q-BIND). The context is a RECORD type, so two
+references' contexts MERGE through the row unifier for free.
 -}
 type alias InferState =
     { uni : Uni.State
@@ -207,7 +213,7 @@ type alias InferState =
     , nodeTypes : List ( Range, Type )
     , refinedVars : List Int
     , ambientEqs : List Uni.Equation
-    , quoteStore : Maybe (List Uni.Equation)
+    , quoteStore : Maybe ( VarId, List Uni.Equation )
     }
 
 
@@ -492,15 +498,19 @@ if some equation explains the base row (zonked through ONCE) as exposing the
 wanted label, the selection is licensed by the branch's local refinement —
 return the discharged element type instead of failing. This is the row
 discharge rule; nothing is bound.
+
+The label is a `Label`, not a `String` (L1d U2): a label REFERENCE's field is
+the label term's own index, which may be a label VARIABLE (`.[ .\( lbl ) -> .~lbl. ].`),
+so the membership test cannot assume a literal spelling.
 -}
-unifyMOrDischarge : Range -> Type -> String -> Type -> M ()
+unifyMOrDischarge : Range -> Type -> Label -> Type -> M ()
 unifyMOrDischarge range base field wanted state =
     case Uni.unify state.uni base wanted of
         Ok uni2 ->
             Ok ( (), { state | uni = uni2 } )
 
         Err (Uni.RigidVar a t) ->
-            case Uni.dischargeRow state.uni a (LLit field) of
+            case Uni.dischargeRow state.uni a field of
                 Just ( t2, _ ) ->
                     -- The equation exposes the field; tie the site's fresh
                     -- element var to the discharged type instead.
@@ -891,6 +901,7 @@ inferExprGo ctx (Node range expr) =
                                 let* ft = inferExpr ctx head in
                                 let* argTypes = inferExprs ctx args in
                                 applyTypes range ft argTypes
+                                    |> orElse (\err state2 -> Err (openCodeError state2 head ft argTypes err))
 
         OperatorApplication op _ left right ->
             if op == "++" then
@@ -972,7 +983,7 @@ inferExprGo ctx (Node range expr) =
             -- VARIABLES gets the named diagnostic (`labelFieldError`):
             -- that is the one refusal the A7b surface rule causes, and the
             -- plain unifier message says only `type variable a is rigid`.
-            unifyMOrDischarge range rt field
+            unifyMOrDischarge range rt (LLit field)
                 (TRecord { fields = [ ( LLit field, TVar a ) ], tail = RVar beta })
                 |> orElse (\err state -> Err (labelFieldError state rt field err))
                 |> map (\_ -> TVar a)
@@ -1014,12 +1025,15 @@ inferExprGo ctx (Node range expr) =
             inferSpliceHole ctx range inner
 
 
-{-| THE TYPED QUOTE RULE (TODOS H2; calculus §9.3, §9.6, `CodeResult`'s tiers).
+{-| THE TYPED QUOTE RULE (TODOS H2; calculus §9.3, §9.6, `CodeResult`'s tiers;
+L1d U2 adds the CONTEXT index and the LABEL BINDER).
 
   * the BODY is inferred at the AMBIENT STORE — `ambientEqs`, the store as it was
     before the nearest enclosing GADT branch, NOT the branch store live at the
     quote site;
-  * the quote's type is `Code τ`, τ being the body's type there;
+  * the quote's type is `Code Λ τ`, Λ a FRESH context variable (a record type)
+    and τ the body's type there. A closed body leaves Λ unconstrained, so the
+    quote generalizes to `∀Λ. Code Λ τ` — closed code lives under any context;
   * THE GATE: if the body fails at the ambient store, retry it at the store the
     site actually sees. A body that typechecks ONLY under the branch store is the
     §9.2 counterexample — a template consuming a branch-local refinement — and is
@@ -1028,48 +1042,148 @@ inferExprGo ctx (Node range expr) =
     ill-typed, and the AMBIENT error is the one reported (that is the rule the
     program must satisfy). `tier_T` needs no arm: an equation that also holds at
     the ambient store just unifies there.
-  * A LABEL BINDER (L1d U1) is refused BY NAME for now: the parser owns the
-    surface, the checker's rule (the context split, L1d U2) does not exist yet,
-    so a binder quote is a named refusal rather than a silently unchecked one.
+  * A LABEL BINDER `.[ .\( lbl ) -> e ].` (Q-BIND) is the prefix that REMOVES a
+    label from the context: the body is checked exactly as above with Γ extended
+    by the binder's label term, and the context is then SPLIT at that label —
+    `Λ ~ { l : a | Λ' }` — at the SITE store, so a context that only resolves
+    through the branch's equation makes the result carry a branch-local tail and
+    the existing escape rule refuses it. The answer is `Code Λ' (a -> τ)`: the
+    function type is REAL (the lowering is a residual lambda), and the context
+    index says which labels the residual still needs.
 -}
 inferTypedQuote : Ctx -> Range -> TypedQuoteNode -> M Type
-inferTypedQuote ctx range quote state =
+inferTypedQuote ctx range quote =
+    let* branchStore = snapshotEqsM in
     case quote.binder of
-        Just binder ->
-            Err
-                (Error.atRange (Node.range binder)
-                    "a label binder is not checked yet (L1d U2)"
-                    ""
-                )
-
         Nothing ->
-            let
-                branchStore =
-                    state.uni.eqs
+            let* ctxVar = fresh KType FNone in
+            inferQuoteBody ctx range branchStore ctxVar quote.body
+                |> map (\bodyType -> TCon "Code" [ TVar ctxVar, bodyType ])
 
-                bodyAtAmbient =
-                    withQuoteStoreM (Just branchStore)
-                        (withStoreM state.ambientEqs (inferExpr ctx quote.body))
-            in
-            case bodyAtAmbient state of
-                Ok ( bodyType, state2 ) ->
-                    Ok ( TCon "Code" [ bodyType ], state2 )
+        Just binder ->
+            inferBinderLabel ctx binder
+                |> andThen
+                    (\( label, ctx2 ) ->
+                        let* ctxVar = fresh KType FNone in
+                        let* bodyType = inferQuoteBody ctx2 range branchStore ctxVar quote.body in
+                        let* fieldType = fresh KType FNone in
+                        let* rest = fresh KRow FNone in
+                        unifyUseM range
+                            (TVar ctxVar)
+                            (TRecord { fields = [ ( label, TVar fieldType ) ], tail = RVar rest })
+                            |> orElse (\err state2 -> Err (binderSplitError state2 (TVar ctxVar) label err))
+                            |> map
+                                (\_ ->
+                                    TCon "Code"
+                                        [ TRecord { fields = [], tail = RVar rest }
+                                        , TFun (TVar fieldType) bodyType
+                                        ]
+                                )
+                    )
 
-                Err ambientError ->
-                    -- Classify: does the body typecheck under the store the site sees?
-                    case inferExpr ctx quote.body { state | quoteStore = Just branchStore } of
-                        Ok _ ->
-                            Err (tierREscapeError range)
 
-                        Err _ ->
-                            Err ambientError
+{-| A typed quote's BODY at the ambient store, with the quote's context var in
+`quoteStore` so its holes are licensed. The tier_R gate is H2's, unchanged: a
+body that fails at the ambient store and succeeds at the site's store is the
+escape, and a body that fails at both reports the ambient error.
+-}
+inferQuoteBody : Ctx -> Range -> List Uni.Equation -> VarId -> Node Expression -> M Type
+inferQuoteBody ctx range branchStore ctxVar body state =
+    let
+        store =
+            Just ( ctxVar, branchStore )
+
+        bodyAtAmbient =
+            withQuoteStoreM store
+                (withStoreM state.ambientEqs (inferExpr ctx body))
+    in
+    case bodyAtAmbient state of
+        Ok ( bodyType, state2 ) ->
+            Ok ( bodyType, state2 )
+
+        Err ambientError ->
+            -- Classify: does the body typecheck under the store the site sees?
+            case inferExpr ctx body { state | quoteStore = store } of
+                Ok _ ->
+                    Err (tierREscapeError range)
+
+                Err _ ->
+                    Err ambientError
 
 
-{-| THE SPLICE RULE (H2). `.~e.` inside a typed quote's body: `e` is ordinary
-SITE code — typed at the store the quote site sees (`quoteStore`), not at the
-ambient store the template's body is checked under — and must have type
-`Code τ'`; the hole then stands for a `τ'`. The hole's type is the SPLICE's, not
-a function's: there is no `Code τ -> τ` in the language.
+{-| Q-BIND's LABEL TERM (L1d U2): what a `.[ .\( … ) -> e ].` prefix names.
+
+  * `Label "x"` is the literal label — the index IS the literal, tied by
+    construction (A7b), and the residual's name is static text;
+  * a VARIABLE must be a `Label l` ALREADY IN SCOPE, and the binder reuses that
+    `l`. That is the useful shape (a program parameterized by its label, where the
+    binder's name and the context index are the same variable) and it is the ONLY
+    variable shape the lowering can honour: the residual's name piece is the label
+    VALUE (`Staging.splice lbl`), so a name nothing binds is a value nothing can
+    print — MEASURED, an unbound `.[ .\( lbl ) -> .~lbl. + 1 ].` typechecks if the
+    checker binds it fresh and then FAILS AT LOWERING with `unknown name: lbl`.
+    The checker and the lowerer must agree, so this is refused by name instead.
+    (The plan's Q-BIND said "a variable binds `v : Label l` with l fresh"; the
+    LOWERING is the arbiter, and its piece is the value, so a fresh binder has no
+    text. A literal binder is how a program introduces a name that is not already
+    a value.)
+  * anything else — a term that is not a label term, or a name in scope at
+    another type (`.[ .\( 1 + 2 ) -> e ].`, `.[ .\( x ) -> e ].` with `x : Int`)
+    — is refused BY NAME: the parser accepts a superset (U1) and this is the rule
+    that makes it a label binder.
+-}
+inferBinderLabel : Ctx -> Node Expression -> M ( Label, Ctx )
+inferBinderLabel ctx binder state =
+    case Node.value binder of
+        Application nodes ->
+            case nodes of
+                head :: args ->
+                    case labelLiteralName ctx head args of
+                        Just name ->
+                            Ok ( ( LLit name, ctx ), state )
+
+                        Nothing ->
+                            Err (binderNameError binder)
+
+                [] ->
+                    Err (binderNameError binder)
+
+        FunctionOrValue [] name ->
+            case resolveValue ctx (Node.range binder) [] name state of
+                Ok ( t, state2 ) ->
+                    case labelOfZonked (Rep.zonk state2.uni.subst t) of
+                        Just l ->
+                            Ok ( ( l, ctx ), state2 )
+
+                        Nothing ->
+                            Err (binderNameError binder)
+
+                Err _ ->
+                    Err (binderScopeError binder name)
+
+        _ ->
+            Err (binderNameError binder)
+
+
+{-| THE SPLICE RULE (H2; Q-SPLICE / Q-REF in L1d U2). `.~e.` inside a typed
+quote's body: `e` is ordinary SITE code — typed at the store the quote site sees
+(`quoteStore`), not at the ambient store the template's body is checked under.
+
+The hole's meaning is decided by the SITE expression's ZONKED type, which is the
+whole discrimination:
+
+  * `e : Label l` — a LABEL REFERENCE (Q-REF). The quote's context must HAVE
+    that label at the hole's type: `Λ ~ { l : a | β }` is unified at the BODY
+    store. A flex Λ is BOUND by it (the reference is what establishes the
+    quote's context), a concrete context is CHECKED for membership, and a rigid
+    context with a branch equation discharges like a selection. The hole stands
+    for `a`. This is how a staged variable's token is minted from a label the
+    residual's binder will name — and it is why `render` must take closed code:
+    a reference leaves its label in the context.
+  * anything else — the H2 SPLICE: it must have type `Code Λ τ'` (the SAME
+    context as the quote it is spliced into, which is what keeps a spliced
+    quote's free labels in the outer quote's context), and the hole stands for
+    `τ'`. The failure for a non-`Code` is the unifier's own words.
 -}
 inferSpliceHole : Ctx -> Range -> Node Expression -> M Type
 inferSpliceHole ctx range inner =
@@ -1082,15 +1196,61 @@ inferSpliceHole ctx range inner =
                     ""
                 )
 
-        Just siteStore ->
+        Just ( ctxVar, siteStore ) ->
             -- `e` is SITE code: typed at the store the quote site sees, with
             -- `quoteStore` cleared so a hole inside a splice is refused.
-            let* codeType = withQuoteStoreM Nothing (withStoreM siteStore (inferExpr ctx inner)) in
-            -- Back at the body's own store (`withStoreM` restored it): the hole
-            -- is a fresh τ' determined by the splice's `Code τ'` index.
-            let* holeType = fresh KType FNone in
-            unifyM range codeType (TCon "Code" [ TVar holeType ])
-                |> map (\_ -> TVar holeType)
+            let* siteType = withQuoteStoreM Nothing (withStoreM siteStore (inferExpr ctx inner)) in
+            -- Back at the body's own store (`withStoreM` restored it).
+            let* zt = zonkM siteType in
+            case labelOfZonked zt of
+                Just label ->
+                    let* fieldType = fresh KType FNone in
+                    let* rest = fresh KRow FNone in
+                    unifyMOrDischarge range
+                        (TVar ctxVar)
+                        label
+                        (TRecord { fields = [ ( label, TVar fieldType ) ], tail = RVar rest })
+                        |> orElse (\err state2 -> Err (labelRefError state2 (TVar ctxVar) label err))
+                        |> map (\_ -> TVar fieldType)
+
+                Nothing ->
+                    let* holeType = fresh KType FNone in
+                    unifyM range siteType (TCon "Code" [ TVar ctxVar, TVar holeType ])
+                        |> map (\_ -> TVar holeType)
+
+
+{-| Is this type a LABEL TERM's index — `Label "x"` or a label VARIABLE — and if
+so which label? The index is a TYPE (`TLabel` for a literal, a `KLabel`-kinded
+`TVar` for a variable), so it is not the `Label` a record field carries; this is
+the bridge between the two, and it is what Q-REF and Q-BIND discriminate on. A
+flex `KType` variable is NOT a label: `.~x.` with `x : a` is a splice whose
+expression is not a `Code`, which is the unifier's error to report.
+-}
+labelOfZonked : Type -> Maybe Label
+labelOfZonked t =
+    case t of
+        TCon "Label" [ index ] ->
+            labelOfIndex index
+
+        _ ->
+            Nothing
+
+
+labelOfIndex : Type -> Maybe Label
+labelOfIndex index =
+    case index of
+        TLabel name ->
+            Just (LLit name)
+
+        TVar v ->
+            if v.kind == KLabel then
+                Just (LVar v)
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
 
 
 {-| The §9.2 counterexample, refused in-language: a typed quote whose body needs
@@ -2304,7 +2464,7 @@ withStoreM eqs m state =
 splice rule clears it so a hole inside a splice's own expression is refused, and
 restores it so a later sibling splice still works.
 -}
-withQuoteStoreM : Maybe (List Uni.Equation) -> M a -> M a
+withQuoteStoreM : Maybe ( VarId, List Uni.Equation ) -> M a -> M a
 withQuoteStoreM saved m state =
     case m { state | quoteStore = saved } of
         Err err ->
@@ -2314,7 +2474,7 @@ withQuoteStoreM saved m state =
             Ok ( a, { state2 | quoteStore = state.quoteStore } )
 
 
-quoteStoreM : M (Maybe (List Uni.Equation))
+quoteStoreM : M (Maybe ( VarId, List Uni.Equation ))
 quoteStoreM state =
     Ok ( state.quoteStore, state )
 
@@ -3446,6 +3606,176 @@ isLabelVarLabel l =
 
         LLit _ ->
             False
+
+
+{-| THE LABEL REFERENCE'S NAMED REFUSAL (L1d U2, Q-REF). The context a quote
+carries is a record type; a reference `.~lbl.` is licensed only when that record
+HAS `lbl` at the hole's type. The plain unifier message names the row's shape but
+not the rule the programmer broke, so it is replaced (the underlying error's
+range and detail are kept).
+-}
+labelRefError : InferState -> Type -> Label -> TypeError -> TypeError
+labelRefError state ctx label err =
+    { err
+        | summary = "a label reference needs its label in the code's context"
+        , detail =
+            "The quote's context is "
+                ++ Rep.pretty (Rep.zonk state.uni.subst ctx)
+                ++ ", which has no field "
+                ++ labelSpelling label
+                ++ ". `.~lbl.` stands for the label's TYPE and is licensed only when the quote's `Code ctx τ` records that label; splice a `Code` value instead (a quote is `.~code.`), or let a binder name it: `.[ .\\( "
+                ++ labelSpelling label
+                ++ " ) -> e ].` removes one label from the context of its body. (unifier: "
+                ++ err.summary
+                ++ ")"
+    }
+
+
+{-| THE LABEL BINDER'S SPLIT REFUSAL (L1d U2, Q-BIND). The binder removes its
+label from the quote's context, so the context must HAVE it: a context that does
+not (the body never needed the label, or an earlier binder already removed it)
+is refused here rather than silently producing a lambda nothing needs.
+-}
+binderSplitError : InferState -> Type -> Label -> TypeError -> TypeError
+binderSplitError state ctx label err =
+    { err
+        | summary = "a label binder must name a label the code's context has"
+        , detail =
+            "The body's context is "
+                ++ Rep.pretty (Rep.zonk state.uni.subst ctx)
+                ++ ", which has no field "
+                ++ labelSpelling label
+                ++ ". A binder `.[ .\\( "
+                ++ labelSpelling label
+                ++ " ) -> e ].` removes ITS label from the context the body's code needs, so the label must be there: name one the code references, or drop the binder. (unifier: "
+                ++ err.summary
+                ++ ")"
+    }
+
+
+{-| THE LABEL BINDER'S NAME REFUSAL (L1d U2, Q-BIND). The parser accepts any
+expression between the binder's parens (U1: a PATTERN would have no expression
+image to hand the checker), so this is the rule that makes the prefix a LABEL
+binder: a literal `Label "x"` or a variable that is (or becomes) a label term.
+-}
+binderNameError : Node Expression -> TypeError
+binderNameError binder =
+    Error.atRange (Node.range binder)
+        "a label binder's name must be a label term"
+        "`.[ .\\( lbl ) -> e ].` binds a LABEL: write a literal `Label \"x\"`, or a variable already in scope at type `Label l`. A binder names the label its body's references use, so it cannot be an arbitrary expression."
+
+
+{-| THE LABEL BINDER'S SCOPE REFUSAL (L1d U2, Q-BIND). A binder's VARIABLE is the
+residual's NAME, and the lowering builds that name from the label's run-time
+VALUE (`Staging.splice lbl`) — so a name nothing binds has no value to print.
+The plan's Q-BIND said a variable binder binds a FRESH label; the lowering is the
+arbiter and it cannot honour that, so the checker refuses it here instead of
+accepting a program that fails one pass later (MEASURED before this rule:
+`.[ .\\( lbl ) -> .~lbl. + 1 ].` typechecked and the lowering answered
+`unknown name: lbl`). A literal binder is how a program introduces a name.
+-}
+binderScopeError : Node Expression -> String -> TypeError
+binderScopeError binder name =
+    Error.atRange (Node.range binder)
+        "a label binder must name a label value in scope"
+        ("`"
+            ++ name
+            ++ "` is not in scope. A binder's variable is the identifier the residual prints, and the residual's text is built from the label VALUE at run time (a label IS its string, A7b), so the name must be a `Label l` the program already has: take the label as a parameter (`q : Label l -> …`) or write a literal binder (`.[ .\\( Label \"x\" ) -> e ].`)."
+        )
+
+
+{-| THE `render` REFUSAL'S NAME (L1d U2, Q-RENDER). `render : Code {} a -> String`
+takes CLOSED code, so an open quote's context cannot unify with `{}` — the
+unifier's message is about a row, not about the rule. Named here, at the
+application, because that is where the door is: the value being rendered still
+needs labels no binder has removed.
+-}
+openCodeError : InferState -> Node Expression -> Type -> List Type -> TypeError -> TypeError
+openCodeError state head fnType argTypes err =
+    if isRenderRef head then
+        case ( Rep.zonk state.uni.subst fnType, List.map (Rep.zonk state.uni.subst) argTypes ) of
+            ( TFun (TCon "Code" [ wantedCtx, _ ]) _, [ TCon "Code" [ argCtx, _ ] ] ) ->
+                if isClosedContext wantedCtx && not (isClosedContext argCtx) then
+                    { err
+                        | summary = openCodeSummary argCtx
+                        , detail =
+                            "The value's context is "
+                                ++ Rep.pretty argCtx
+                                ++ ", and `render` takes `Code {} a` — CLOSED code only. Wrap the quote in a binder that names each label the context holds (`.[ .\\( lbl ) -> … ].`), so every free identifier in the rendered text is bound by a residual lambda of the same name. (unifier: "
+                                ++ err.summary
+                                ++ ")"
+                    }
+
+                else
+                    err
+
+            _ ->
+                err
+
+    else
+        err
+
+
+isRenderRef : Node Expression -> Bool
+isRenderRef node =
+    case Node.value node of
+        FunctionOrValue modName name ->
+            (name == "render") && (List.isEmpty modName || modName == [ "Prelude" ])
+
+        _ ->
+            False
+
+
+isClosedContext : Type -> Bool
+isClosedContext t =
+    case t of
+        TRecord row ->
+            List.isEmpty row.fields
+                && (case row.tail of
+                        REmpty ->
+                            True
+
+                        RVar _ ->
+                            False
+                   )
+
+        _ ->
+            False
+
+
+openCodeSummary : Type -> String
+openCodeSummary ctx =
+    case ctx of
+        TRecord row ->
+            case List.filterMap (\( l, _ ) -> literalLabelName l) row.fields of
+                [ one ] ->
+                    "open code cannot be rendered: bind " ++ one ++ " first"
+
+                _ ->
+                    "open code cannot be rendered: bind its free labels first"
+
+        _ ->
+            "open code cannot be rendered: bind its free labels first"
+
+
+literalLabelName : Label -> Maybe String
+literalLabelName l =
+    case l of
+        LLit name ->
+            Just name
+
+        LVar _ ->
+            Nothing
+
+
+labelSpelling : Label -> String
+labelSpelling l =
+    case l of
+        LLit name ->
+            "`" ++ name ++ "`"
+
+        LVar _ ->
+            "a label variable"
 
 
 residualAppendable : Type -> Maybe VarId

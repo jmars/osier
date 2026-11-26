@@ -45,7 +45,7 @@ the shared Lower.Module alias tables).
 
 import Dict exposing (Dict)
 import Lower.Resolve as LowerModule
-import Type.Env exposing (Scheme)
+import Type.Env exposing (Scheme, closedCodeContext)
 import Type.Representation as Rep exposing (Flex(..), Kind(..), Type(..))
 
 
@@ -163,19 +163,27 @@ getFieldScheme =
         )
 
 
-{-| `render : Code a -> String` — the ONE-WAY door. A typed quote's run-time
+{-| `render : Code {} a -> String` — the ONE-WAY door. A typed quote's run-time
 value already IS its text (H2 lowers `TypedQuote` to the raw `Staging.quote`
 application), so the body is the identity and no trust is spent: the scheme's
 only claim is that the value it receives is a `Code`, which is what makes
 `render` the sole exit from the index. There is no `String -> Code τ` in the
 table, by design.
+
+THE CONTEXT IS `{}` (L1d U2): `render` takes CLOSED code only, so an open
+quote — one whose context records a label a reference named — cannot reach text
+until a binder has removed every label the context holds. That is the whole
+soundness claim of the binder, expressed where it can be checked: the unifier's
+refusal, not a convention.
 -}
 renderScheme : Scheme
 renderScheme =
-    poly [ tVar ] (func [ tCode (TVar tVar) ] tString)
+    poly [ tVar ] (func [ tCode closedCodeContext (TVar tVar) ] tString)
 
 
-{-| `codeOfInt : Int -> Code Int` — the SOUND lift. The body prints the literal
+{-| `codeOfInt : Int -> Code ρ Int` — the SOUND lift, POLY in the context
+(L1d U2): a printed literal needs no label from anywhere, so the same value
+lives under any context a quote happens to carry. The body prints the literal
 (`Prelude.fromInt`), so the text it answers re-parses as the same Int: the
 template it is spliced into is well-typed BY CONSTRUCTION, which is why this
 lift needs no precondition and no negative row of its own (an ill-typed splice
@@ -183,16 +191,17 @@ is refused by the ordinary `Code τ'` rule).
 -}
 codeOfIntScheme : Scheme
 codeOfIntScheme =
-    mono (func [ tInt ] (tCode tInt))
+    poly [ ctxVar ] (func [ tInt ] (tCode (TVar ctxVar) tInt))
 
 
-tCode : Type -> Type
-tCode t =
-    TCon "Code" [ t ]
+tCode : Type -> Type -> Type
+tCode ctx t =
+    TCon "Code" [ ctx, t ]
 
 
 -- The vars the two schemes quantify over: `KLabel` is what makes `Label l`'s
--- argument a label and the row's head field a label VARIABLE, `KRow` the tail.
+-- argument a label and the row's head field a label VARIABLE, `KRow` the tail,
+-- `KType` the ordinary value type (and a `Code`'s CONTEXT index).
 labelVar : Rep.VarId
 labelVar =
     Rep.var 0 KLabel FNone
@@ -206,6 +215,11 @@ tVar =
 rhoVar : Rep.VarId
 rhoVar =
     Rep.var 2 KRow FNone
+
+
+ctxVar : Rep.VarId
+ctxVar =
+    Rep.var 3 KType FNone
 
 
 {-| Is a qualified function name's body trusted (skipped by the checker)?

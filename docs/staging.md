@@ -115,15 +115,38 @@ Rules the hook depends on:
 | `stagerefuse` | text that does not typecheck fails with the checker's words |
 | `stagerefuse` | text that is not a module is refused by name |
 
-## The typed route (`.[ e ].` → `Code τ`)
+## The typed route (`.[ e ].` → `Code ctx τ`)
 
-H2/H3's typed quotes are the same staging discipline with an INDEX: `.[ e ].`
-parses its body as an EXPRESSION, the checker types that body at the AMBIENT
-store (the store as it was before the nearest enclosing case branch), and the
-quote's type is `Code τ` with τ the body's type there.  A hole `.~e.` inside it
-is SITE code and must have type `Code τ'`; the hole then stands for a `τ'`.
-`Code τ` is a checker builtin (`TCon "Code" [τ]`): it never unifies with
+H2/H3's typed quotes are the same staging discipline with TWO indices (L1d U2):
+`.[ e ].` parses its body as an EXPRESSION, the checker types that body at the
+AMBIENT store (the store as it was before the nearest enclosing case branch), and
+the quote's type is `Code ctx τ` — τ the body's type there, and `ctx` a RECORD
+TYPE recording the labels the body's code still needs, `{}` when it needs none.
+`Code τ` (one argument) is the sugar for `Code {} τ`, the same
+`TRecord { fields = [], tail = REmpty }`, so the two spellings cannot drift.
+`Code` is a checker builtin (`TCon "Code" [ ctx; τ ]`) and never unifies with
 `String`, so a residual cannot be forged as text and re-indexed.
+
+A hole `.~e.` inside the body is SITE code, and its ZONKED type decides what the
+hole means:
+
+| the site expression's type | the hole | the rule |
+| --- | --- | --- |
+| `Label l` | a LABEL REFERENCE: it stands for the label's TYPE `a` | Q-REF: the quote's context must HAVE the label — `ctx ~ { l : a \| β }` is unified at the body's store, so a flex context is BOUND by the reference, and a concrete or rigid one is CHECKED (a rigid context with a branch equation discharges like a selection) |
+| `Code ctx τ'` | a splice: it stands for a `τ'` | Q-SPLICE: the context must be the SAME `ctx` as the quote it is spliced into, which is what carries a spliced quote's free labels into the outer one |
+
+and the LABEL BINDER `.[ .\( lbl ) -> e ].` is the prefix that REMOVES one
+label from the context: the body is checked as above with Γ extended by the label
+term, and the context is then SPLIT — `ctx ~ { l : a | ctx' }` — at the SITE
+store (so a context that only resolves through a branch equation leaves a
+branch-local tail in the result, and the existing escape rule refuses it). The
+answer is `Code ctx' (a -> τ)`: the function type is REAL (the lowering is a
+residual lambda `(\name -> body)`), and the remaining context says which labels
+the residual still needs. A label TERM is a literal `Label "x"` or a variable
+already in scope at `Label l`; anything else is refused by name — in particular a
+binder cannot INTRODUCE a name, because the residual's name is the label's
+run-time value (a label is its string, A7b), so a name nothing binds has nothing
+to print.
 
 At run time a typed quote's value IS the text `Staging.quote` builds (the parser
 desugars `.[ e ].` into exactly the raw route's application, and the lowerer
@@ -131,47 +154,55 @@ sees only that), which is why the whole feature needs one runtime function:
 
 | name | scheme | why it is sound |
 | --- | --- | --- |
-| `render` | `Code a -> String` | the identity: the value already IS the text. THE ONE-WAY DOOR — there is no `String -> Code τ` in the language, and this note's gate rows pin its absence. |
-| `codeOfInt` | `Int -> Code Int` | prints the literal (`Prelude.fromInt`), so the text it answers re-parses as the SAME Int: a template it is spliced into is well-typed by construction. This is the only value→text lift. |
+| `render` | `Code {} a -> String` | the identity: the value already IS the text. THE ONE-WAY DOOR, and it takes CLOSED code only — an open quote's context cannot unify with `{}`, so open code reaches text only through binders that name every label it holds. There is no `String -> Code τ` in the language, and this note's gate rows pin its absence. |
+| `codeOfInt` | `Int -> Code ρ Int` | prints the literal (`Prelude.fromInt`), so the text it answers re-parses as the SAME Int: a template it is spliced into is well-typed by construction. POLY in the context — a printed literal needs no label, so it lives under any context. This is the only value→text lift. |
 
-### The Var position — NO label lift, and why
+### The binder position — the reference, and what it buys
 
-A staged interpreter's variable case wants a lift
-`codeOfLabel : Label l -> Has l a env -> Code a` whose body is `labelName lbl`.
-It is NOT in the language, by the rule that a trusted constructor must carry a
-precondition the CHECKER enforces at every call (the bar `getField` sets: its
-scheme requires the record's row to have the label's index at its head, which
-the unifier discharges at the call site).
+A staged interpreter's variable case wants a TOKEN: a `Code` value whose text
+names a binder of the emitted module at the type the program's `env` row records
+for it. L1c refused that with `codeOfLabel` — a trusted function whose
+precondition (the token's SPELLING names a binder of that type) is a run-time
+`String` no type mentions, so the checker could not discharge it at the call
+site. The binder position replaces the lift with THREE RULES, none of them
+trusted:
 
-- The FIRST half holds: the `Has l a env` witness proves, by unification at
-  every call, that the label is a field of the row `env` at type `a` — the
-  token's TYPE.
-- The SECOND half does not: `Code a` also claims the token's SPELLING names a
-  binder of the emitted module at that type, and the spelling is a run-time
-  `String` that no type mentions. The checker cannot discharge it at the call
-  site. The best available enforcement is the hook's stage-2 re-typecheck,
-  which catches an UNBOUND token but distinguishes neither a token bound at a
-  different type where the residual's context is polymorphic, nor a token
-  naming the WRONG binder of the right type (an emit written `answer5 y x = …`
-  against a row `{ x, y }` compiles and computes something else).
+1. THE REFERENCE `.~lbl.` mints the token, and its licence is the quote's
+   context: the reference binds `ctx ~ { l : a | β }`, so the value's type
+   records the label it names. The label term's index is the literal itself
+   (A7b: tied by construction, no solver).
+2. THE BINDER `.[ .\( lbl ) -> e ].` consumes one label from that context, so a
+   `Code` value whose context still holds `l` cannot be rendered — only a quote
+   inside a binder naming `l` can be.
+3. `render` takes `Code {} a`, so text is produced only by a chain of binders
+   that removed every label the context held. By induction on the chain, every
+   free identifier in the rendered text is bound by a residual lambda of the same
+   name, at the type the context recorded for it.
 
-So the typed route stages the CLOSED fragment and REFUSES a variable loudly:
-`StagedTypedGen`'s `Var` arm traps at stage 1 (the Prelude idiom `getField`
-already uses for an arm its scheme makes unreachable), and the gate's
-`stagedtypedopen` row pins the refusal:
+That is the whole claim, and the gate pins it in both directions: the positives
+`typedquote_binder_ok` (the residual `(\x -> x + 1)` from a running program) and
+`typedquote_ref_merge` (two references' contexts merge, `(\x -> (\y -> x + y))`);
+the refusals `typedquote_openrender`, `typedquote_labelref_rigid`,
+`typedquote_binder_wronglabel`, `typedquote_binder_dup`,
+`typedquote_binder_open`, `typedquote_binder_escape` and
+`typedquote_binder_badname`, each by name.
 
-```
-err --stage: the generator StagedTypedOpenGen.emit exited 1: qbe-rt: division by zero: `// 0` has no i64 value
-```
+**What it does NOT guarantee**, said where the claim is made: the ORDER of two
+binders whose types are equal. A context is an unordered ROW, so a program whose
+two labels have the same type typechecks in either binder order; the emit writes
+the binders in the program's reading order and the residual's BEHAVIOUR is what
+pins the result. Two further limits are the parser's, not this rule's: a typed
+quote written directly inside another typed quote's BODY (not spliced) has its
+source text sliced into the residual and is refused at stage 2 — splice the inner
+quote instead — and the reference's spelling is the label's run-time string,
+which is exactly what makes it the same name the binder emits.
 
-**What a sound label lift would need.** A BINDER-WITH-LABEL syntax —
-`.[ \ (lbl) -> … ].` — where the template's own text carries the binder, so
-the token and its binding come from ONE source expression and the checker sees
-both halves; the spelling then becomes a source-level fact instead of a run-time
-string, and the lift's precondition is as strong as `getField`'s.  (The cheaper
-alternative is to put the code in the DSL: `Var : Code Int -> …`, H2's
-`typedquote_residual` shape, which moves the obligation onto the program author
-and makes the program name its own variables in text.)
+**The DSL's `Var` carries its token** (`Var : Label l -> Code env Int -> Has l
+Int env -> Expr env Int`, L1d U3): a program is a function of the code values it
+will be staged with, and `compile`'s `Var` arm answers the token. A reference
+INSIDE `compile` cannot work: the quote's fresh context is bound before the
+signature's rigid `env` arrives (MEASURED), so the token must be SUPPLIED by the
+program, not minted by the compiler.
 
 ### Writing a typed generator
 
@@ -210,6 +241,6 @@ the reproducers):
   generator's result as TEXT, so a generator's entry is still `String`/`Code`
   and a typed quote reaches stage 2 only through `render` — which is exactly
   what the typed route above does.
-- **A label lift** (`codeOfLabel`) — refused on purpose; see "the Var position".
+- **A label lift** (`codeOfLabel`) — still absent on purpose: the REFERENCE is a checker rule on a splice, not a trusted function; see "the binder position".
 - **More than one generated module per invocation**, and generated `.mid`
   modules: the hook writes the one module the text names.
