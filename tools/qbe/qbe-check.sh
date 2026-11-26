@@ -2367,11 +2367,14 @@ mono_field() {
 }
 mono_clones() {
   # U3a: a clone is a SURFACE defun, so its result class is whatever the
-  # closure ABI uses — `:ret` before the flip, `:val` after it.  The row's
-  # claim is "the pass emitted a clone", not the class, so the pattern is
-  # class-agnostic on purpose: pinning one spelling here made three mono rows
-  # go red for an ABI change that did not touch the pass at all (MEASURED).
-  grep -cE '^function :(ret|val) \$[A-Za-z0-9_]*_x24' "$1" || true
+  # closure ABI uses — `:ret` before the flip, `:val` after it, and `l` since
+  # FM-1 made the `:val` class `Base L` (every header in a current emit is
+  # `function l $…`: MEASURED on monorefuse.elm, 280 of 280).  The row's
+  # claim is "the pass emitted a clone", not the class, so the pattern takes
+  # ANY class word (or none) before the `$`: pinning one spelling here made
+  # three mono rows go red for an ABI change that did not touch the pass at
+  # all (MEASURED twice — `:(ret|val)` and then FM-1's `l`).
+  grep -cE '^function [^$]*\$[A-Za-z0-9_]*_x24' "$1" || true
 }
 # num <str>: a counter as an INTEGER. An empty or non-numeric capture becomes
 # 0 so a comparison can never pass just because a helper failed (an empty
