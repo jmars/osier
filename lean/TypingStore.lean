@@ -438,6 +438,12 @@ mutual
         by simpa [substVarTy, fvTy] using (substVarTyList_preserves_fv θ v hid ts h)
     | Ty.record r, h =>
         by simpa [substVarTy, fvTy] using (substVarRow_preserves_fv θ v hid r h)
+    | Ty.poly B t, h =>
+        by
+          by_cases hfix : B.map θ = B
+          · simp [substVarTy, fvTy, hfix] at h ⊢
+            exact ⟨substVarTy_preserves_fv θ v hid t h.1, h.2⟩
+          · simpa [substVarTy, fvTy, hfix] using h
 
   theorem substVarRow_preserves_fv (θ : Var -> Var) (v : Var) (hid : θ v = v) :
       ∀ (r : Row), fvRow r v -> fvRow (substVarRow θ r) v
@@ -837,6 +843,12 @@ mutual
           (weakenTy Δ' hΔ' he₁) hgen
           (generalizesRespectsRefined_append_right Δ Δ' Γ t₁ s hΔ' hgen')
           (weakenTy Δ' hΔ' he₂)
+    | HasType.appPoly _ _ _ _ e₀ e₁ B t₁ t₂ hf ha hesc =>
+        HasType.appPoly Γ CEnv (Δ ++ Δ') R e₀ e₁ B t₁ t₂
+          (weakenTy Δ' hΔ' hf) (weakenTy Δ' hΔ' ha) hesc
+    | HasType.lamR _ _ _ _ p e t_p binds exts t_b hpat hbody =>
+        HasType.lamR Γ CEnv (Δ ++ Δ') R p e t_p binds exts t_b hpat
+          (weakenTy Δ' hΔ' hbody)
 
   theorem weakenBr {Γ : Ctx} {CEnv : CtorEnv} {Δ : Store} {R : Rigid} {t_s t_r : Ty}
       {branches : List (Pattern × Expr)}

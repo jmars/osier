@@ -76,11 +76,25 @@ t  ::=  x̂:Ty                                   type variable
      |  t₁ -> t₂                                function
      |  (t₁, …, tₙ)                             tuple (n ≥ 0; () is the unit)
      |  { r }                                   record (r a row)
+     |  ∀ B. t                                  polytype (B ⊆ {x̂, ρ} bound; rank-2)
 
 r  ::=  ε                                       empty tail (closed row)
      |  ℓ : t | r                               field ℓ : t, then r
      |  ρ                                       row-tail variable (ρ : Row)
 ```
+
+The polytype `∀ B. t` is the rank-2 constructor (§2.4's R-APP-POLY): `B`'s
+variables are **bound** in `t` (`B` is a list of variables of EITHER kind —
+`Ty.poly : List Var -> Ty -> Ty`; the row-variable guard on `substRowVar`,
+`:275`, exists exactly because a row variable can occur in `B`), so
+`fv(∀ B. t) = fv(t) \ B`, and
+substitution is capture-avoiding under a binder that REBINDS its target (the
+capture guard, §2.4). [M: `Typing.lean:126` `Ty.poly`; the guarded
+`substTyVar`/`substRowVar` arms at `:257`/`:275`; the renaming guard on
+`substVarTy` at `:303`; the guard as a theorem, `substTyVar_poly_rebind`,
+`:772-774`.] The implementation admits the form only in a function's ARGUMENT
+position — the calculus states the constructor where the rule needs it and does
+not police the other positions (§2.4's fidelity note).
 
 `ℓ` ranges over label *strings* (the surface has no type-level labels). A row
 is a finite field list in source order plus a tail; **duplicate labels are
@@ -418,17 +432,17 @@ the equation does not name. MEASURED: without the freeze the checker ACCEPTS
 traps at run time (`qbe-rt: division by zero`, `Prelude.getField`'s loud
 missing-field arm); with it the failure is a rigid refusal.
 
-**The Lean rule.** `HasType.appRecordDisch` (`Typing.lean:630-637`) is the image
+**The Lean rule.** `HasType.appRecordDisch` (`Typing.lean:671-678`) is the image
 of `dischargeRecord`, beside `appDisch` (`:611-618`) whose premise `¬ isRecordTy τ`
 (`:615`) is the NON-record reader `dischargeType`'s image and stays verbatim: the
 two constructors partition the use-discharge by `isRecordTy τ`, exactly as the
 two readers do. The record constructor carries `isRecordTy τ` in that premise's
 place and replaces `Unifies R` by `Unifies (Rigid.union R (rigidOfFv τ))`
-(`:636`) — THE FREEZE as a SET: `rigidOfFv` (`:586-587`) is `fvTy τ` on both
+(`:677`) — THE FREEZE as a SET: `rigidOfFv` (`:609-610`) is `fvTy τ` on both
 variable kinds, so the body's field types AND its row tail join `R`. Its
 conclusion binds nothing (Δ and R are indices), so the rule is USE-ONLY, and
 `dischargeType`'s `¬ isRecordTy τ` on the RESULT side is untouched (`tier_T`'s
-`hnotrow`, `:470`): `tier_R_forces_escape` and `tier_T` are not outrun.
+`hnotrow`, `:493`): `tier_R_forces_escape` and `tier_T` are not outrun.
 
 Mechanized with the rule (`TypingStore.lean` §5b), the five facts the design
 turns on:
@@ -436,7 +450,7 @@ turns on:
   tail, whatever `R` does. No axioms.
 * `determined_not_rigidified` (`:650-656`) and its `.row` twin
   `determined_not_rigidified_row` (`:664-670`) — the seed of §2.8's third class:
-  R-EXISTS (`extsOf`, `Typing.lean:437-439`) rigidifies only the quantifiers NOT
+  R-EXISTS (`extsOf`, `Typing.lean:460-462`) rigidifies only the quantifiers NOT
   free in the ctor result, so a determined quantifier stays flexible. The `.row`
   half is the one §2.8's instance needs: `ρ` in `Has l t { l : t | ρ }` is a ROW
   variable, and the `.ty` half's antecedent is unsatisfiable there. No axioms.
@@ -468,7 +482,7 @@ implementation's unifier REFUSES, so the unconditional
 states the conditional form because that is the form the unifier obeys.
 
 RESIDUE, named rather than papered over: labels are `String`s
-(`Typing.lean:96-97`), so the freeze has no LABEL variable to rigidify (D4g's
+(`Typing.lean:98`), so the freeze has no LABEL variable to rigidify (D4g's
 label aliasing has no Lean image); the two unifier laws above stay hypotheses
 until a unit DEFINES `Unifies`, and that unit owes `hflex` in its CONDITIONAL form
 only, since the bare form is refuted at `Q := Rigid.addRow R β`; and two
@@ -480,9 +494,87 @@ one-level recursion on a DIFFERENT rigid variable (`:457-467`, inheriting the
 FROZEN state) — a nested discharge is accepted by the checker and has NO
 derivation, which is the gap the type rule already had (named at §2.4's
 re-unification paragraph above, for `appDisch`; `appRecordDisch` inherits it).
-The weakening gains ONE arm (`TypingStore.lean:807-810`);
+The weakening gains ONE arm for the record discharge (`TypingStore.lean:813-816`);
 `weakening_right_ty`/`_br` keep their statements and their axiom list
-`[propext, Quot.sound, Captures, Unifies]`.
+`[propext, Quot.sound, Captures, Unifies]`. (The rank-2 rule below adds two more
+arms — `appPoly` and `lamR`, `TypingStore.lean:846-851` — with the same shape and
+the same axiom list.)
+
+**R-APP-POLY — the rank-2 application rule (the argument CHECK).** A nested
+`type` binder is admitted in a FUNCTION ARGUMENT position (§1.3's `∀ B. t`), and
+the application rule that consumes it checks its argument at the skolemized
+binder rather than unifying the polytype away:
+
+```
+Γ ; Δ ; R ⊢ e₀ : (∀ B. t₁) -> t₂
+Γ ; Δ ; R ∪ rigidOfVars(B) ⊢ e₁ : t₁
+∀ v ∈ B, v ∉ fv(t₂)                        (THE ESCAPE PREMISE)
+──────────────────────────────────── R-APP-POLY   [impl + mechanized: `HasType.appPoly`]
+Γ ; Δ ; R ⊢ e₀ e₁ : t₂
+```
+
+`B` is the argument's own binder (`Ty.poly B t₁` in Lean — `forall` is a Lean
+keyword, so the constructor is `Ty.poly`, `Typing.lean:126`). The second premise
+checks the argument with `B`'s variables RIGID — the same rigidity a signature
+`type` prefix gives (§2.5) — so a lambda argument's parameter and body are
+checked against a SKOLEM, never a fresh flex variable. The third premise is the
+rule's ESCAPE condition: the result may not mention the argument's binder, so a
+skolem cannot leak into the application's type. Both premises keep `Δ` an index
+(no store is written), so the branch-local discipline of §2.6 is unchanged by
+rank-2.
+
+Mechanized with the rule (`Typing.lean` §13): the constructor `HasType.appPoly`
+(`:655-659`); the standard λ rule `lamR` (`:634-638`), added with this unit so the
+argument check is statable for a LAMBDA argument at all; the positive derivation
+`rank2_positive` (`:782-795`), a VARIABLE argument (`use g` with
+`use : (∀[a]. a -> a) -> Int`, `g : ∀[a]. a -> a`, typed at `Int` — expressible
+without `lamR`); the inverted-escape negative `appPoly_escape_forbids`
+(`:804-806`); and the λ instance `lam_identity_types` (`:812-823`). The
+`appPoly`/`lamR` weakening arms are `TypingStore.lean:846-851`.
+
+**THE CAPTURE GUARD.** `substTyVar`/`substRowVar` must NOT act under a nested
+binder that rebinds their target — `if Var.ty a ∈ B then poly B t else poly B
+(substTyVar a τ t)` (`Typing.lean:257`, `:275`). MEASURED load-bearing: with the
+naive arm `Preserve.substTyVar_fixes` is UNSOLVED (`Preserve.lean:399`); with
+the guard it is proved, and the four touched theorems stay axiom-clean
+(`[propext, Quot.sound]`-or-fewer). Mechanized as
+`substTyVar_poly_rebind` (`Typing.lean:772-774`). The same skip is owed by the
+implementation's `replaceVar`/`occurs`/`rename` (converter ids are
+per-annotation-local, so a Tier-T discharge target id can textually equal an
+unrelated annotation's binder id — §8 item 10's `replaceVar`).
+
+**THE RENAMING GUARD (`substVarTy`).** A SIMULTANEOUS renaming `θ : Var -> Var`
+needs the same discipline in a stronger form, because it can move every variable
+of `B` at once: the arm is `if B.map θ = B then poly B (substVarTy θ t) else
+poly B t` (`Typing.lean:303`) — descend only when θ FIXES every variable of `B`
+(list equality is elementwise, so `B.map θ = B` IS pointwise fixation).
+MEASURED (the review's probe, re-run on a /tmp throwaway): the unguarded arm
+sent `∀[a]. a` under `θ = (a ↦ b)` to `∀[a]. b` — a BOUND variable became FREE,
+and `fv` of the output at `b` was TRUE while the input had no free `b`. The
+obvious repair, renaming the binder with it — `poly (B.map θ) (substVarTy θ t)` —
+is WRONG and was measured to be wrong: under a NON-INJECTIVE θ it captures in
+the other direction, and it FALSIFIES `instantiates_preserves_free_outside_
+quantifiers` (`TypingStore.lean:482-488`): the scheme `∀ a. ∀[a]. b` instanced at
+`∀[b]. b` by `θ = (a ↦ b)` satisfies all three of that theorem's hypotheses
+while losing the free `b` the theorem promises to keep. So renaming under a
+moved binder is REFUSED rather than repaired, and the property that buys is
+`substVarTy_preserves_fv` (`TypingStore.lean:422-446`), which is unchanged and
+still proved. Consequence, stated as a limit: `instantiates` cannot rename a
+scheme quantifier that occurs free inside a nested polytype whose binder θ moves
+— the safe direction (fewer typings, no unsound one) and not reachable on any
+scheme in the mechanization today.
+
+**FIDELITY NOTE — the implementation is STRICTER than the declarative rule.**
+(i) NON-DOMAIN POSITIONS are refused: the implementation's validator admits a
+nested `type` only as the domain of a function chain and refuses a field, result,
+tuple or `let`-bound polytype BY NAME; the calculus states the constructor where
+the rule needs it and does not police the other positions (those positions are
+A2b's, not this rule's). (ii) NO INFERENCE: rank-2 types are CHECKABLE in
+argument position, NEVER inferable — the implementation's argument check runs
+only when the expected domain zonks to a polytype, and its use-site
+instantiation is per-use FLEX (the `⟦s⟧` of §2.4's notation is that flex
+instantiation; no rule SYNTHESIZES a `∀ B. t`). Both restrictions are the
+design's honesty about what rank-2 buys (§8), not gaps in the rule.
 
 ```
 Γ ; Δ ; R ⊢ e : t       fresh a : Ty, β : Row
@@ -786,10 +878,10 @@ equation must therefore freeze the body's free variables itself
 did. Measured: without the freeze the store's flex tail absorbs a wanted field
 the equation does not name, and a well-typed program traps. **Mechanized:** this
 paragraph's seed is a theorem — `determined_not_rigidified_row`
-(`TypingStore.lean:664-670`) is the half this instance needs, because `ρ` in
+(`TypingStore.lean:666-672`) is the half this instance needs, because `ρ` in
 `Has l t { l : t | ρ }` is a ROW variable (its `.ty` twin,
 `determined_not_rigidified`, `:650-656`, has an unsatisfiable antecedent there):
-both prove that R-EXISTS's `extsOf` (`Typing.lean:437-439`) holds only the
+both prove that R-EXISTS's `extsOf` (`Typing.lean:460-462`) holds only the
 quantifiers NOT free in the ctor result, so a determined one is left flexible,
 and both hold with NO axioms.
 
@@ -1391,9 +1483,9 @@ affecting only completeness or diagnostics.
 11. **The record-bodied use-discharge is IMPLEMENTED and MECHANIZED — [M].**
    R-APP-RECORD-DISCH (§2.4) discharges a record-bodied `tyEq` at a USE, which
    `appDisch`'s `¬ isRecordTy τ` refuses; it is now the constructor
-   `HasType.appRecordDisch` (`Typing.lean:630-637`), whose `Unifies` premise is
-   the FREEZE (`Rigid.union R (rigidOfFv τ)`, `:586-587`) and whose weakening arm
-   is `TypingStore.lean:807-810`. The four mechanized facts are
+   `HasType.appRecordDisch` (`Typing.lean:671-678`), whose `Unifies` premise is
+   the FREEZE (`Rigid.union R (rigidOfFv τ)`, `:609-610`) and whose weakening arm
+   is `TypingStore.lean:813-816`. The four mechanized facts are
    `rigidOfFv_record_tail`, `determined_not_rigidified` and its `.row` twin
    `determined_not_rigidified_row` (no axioms) and
    `appRecordDisch_freeze_necessary` (`[Unifies]`), §2.4's "The Lean rule". The
@@ -1521,6 +1613,17 @@ substitution, so it has no image under which a code value could carry it.
    different one, but not the same object. The `Label`-kind question
    (`label-variables.md` §6: a label as a type-level variable) is untouched by
    either.
+6. **Rank-2's escape premise is a rule SHAPE, not a mechanized theorem.** R-APP-POLY
+   (§2.4) carries `∀ v ∈ B, v ∉ fv(t₂)` as a premise of the constructor
+   `HasType.appPoly` (`Typing.lean:655-659`) — the conclusion's type cannot
+   mention the argument's binder, and `appPoly_escape_forbids` (`:797-799`) is
+   that premise INVERTED, not a proof of the checker. The implementation's
+   checking-mode escape check (the result type AND every pre-existing substitution
+   entry must be skolem-free) is enforced at run time; here the FRESHNESS of the
+   skolem ids and the ABSENCE-OF-EQUATIONS side conditions on them stay
+   metavariable-level, the skeleton's standing gap (the "fresh variables are
+   existential, freshness left to the soundness stage" note, `Typing.lean:71-72`).
+   The zonk-the-substitution half of the checker's escape check has no Lean image.
 
 ### 9.5 The target-typing relation: the residual
 
@@ -1739,7 +1842,7 @@ source-level variable is — and at the SAME payload store: `SType.bind`'s premi
 launder a branch's refinement into the residual, which is the theorem
 `clean_rejects_escape_through_a_binder`: the §9.2 counterexample wrapped in a binder is
 still underivable in `.clean` mode, refused by the same store argument one environment
-extension later. (`Label` and `TName` are both `String` — `Typing.lean:97,100`, two
+extension later. (`Label` and `TName` are both `String` — `Typing.lean:98,101`, two
 independent abbreviations of it — so the extension is well-formed without a label kind;
 the `Label`-kind question stays open, `label-variables.md` §6.)
 
