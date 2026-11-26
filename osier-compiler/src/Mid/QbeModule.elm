@@ -1,4 +1,4 @@
-module Mid.QbeModule exposing (Emitted, Flags, compileEntry, compileEntryIl, exportScheme, loadUserMids, userCollisions)
+module Mid.QbeModule exposing (Emitted, Flags, compileEntry, compileEntryIl, exportScheme, injectUserSchemes, loadUserMids, userArities, userCollisions, userSurface)
 
 -- Mid.QbeModule — the NATIVE-backend driver: sources -> Mid.Ir -> QBE IL
 -- text (.ssa) for ONE entry key (native-backend stage 1; handoff-qbe-lower).

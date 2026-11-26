@@ -61,21 +61,30 @@ module Mid.WasmModule exposing (compileEntry)
 -- validate is a loud compile-side failure at run time, never a trap deep in a
 -- call), instantiates with `WebAssembly.instantiate` and calls the export.
 --
--- ======================== WHAT W1 DOES NOT DO ========================
--- The JS<->wasm BOUNDARY for osier values (box/unbox; W2), user `.mid` modules
--- (W3, refused below by the same name `Mid.JsModule` uses), `Rt.main`'s boot
--- synthesis and printing inside wasm (W4), the wasm2js fallback (W5), and the
--- deletion of the JS-side runtime transcription (W6).
+-- ======================== WHAT W3 ADDS ========================
+-- USER-WRITTEN `.mid` MODULES (plan §2 D5): the group's `groupMids` are loaded
+-- through the QBE lane's own two-phase loader (`Mid.QbeModule.loadUserMids`),
+-- their export schemes join the checker's env (so an Osier source may name a
+-- mid key by qualified name), their defuns are spliced into the MID half by
+-- the runtime's own `MidRt.spliceSurface`, and a front-end reference to such a
+-- key seeds the wasm reach exactly as an Rt key does — `Mid.Js.Emit` lowers it
+-- to the W2 boundary call.  A mid defun's `RawCall` to another defun of this
+-- compile is a reach edge (`grefs`), so the callee lands in the module.
+--
+-- ======================== WHAT W3 DOES NOT DO ========================
+-- `Rt.main`'s boot synthesis and printing inside wasm (W4), the wasm2js
+-- fallback (W5), and the deletion of the JS-side runtime transcription (W6).
 
 import Dict exposing (Dict)
 import Elm.Syntax.File as File
 import Elm.Syntax.Range exposing (Range)
 import Frontend.Lift as Lift
 import Mid.Audit as Audit
-import Mid.Ir exposing (Defun, Exp(..), LetBinder(..))
+import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), TailTarget(..), UnsafeNode(..))
 import Mid.Js.Emit as JsEmit
 import Mid.Module as MidModule
 import Mid.Qbe.Types as QbeTypes
+import Mid.QbeModule as QbeModule
 import Mid.Rt as MidRt
 import Mid.RtLayout as RtLayout
 import Mid.TaintCheck as TaintCheck
@@ -97,7 +106,17 @@ type alias Program =
     { defuns : Dict String Defun
     , frontKeys : Set String
     , rtKeys : Set String
+    , userKeys : Set String
     }
+
+
+{-| The MID half's key set: the runtime's two halves UNION the group's user
+`.mid` defuns (W3).  An entry key, a seed and a mid-walk step are all tested
+against this — `rtKeys` alone would refuse a user module's own key.
+-}
+midKeys : Program -> Set String
+midKeys program =
+    Set.union program.rtKeys program.userKeys
 
 
 {-| Compile ONE group to the split artifact: JavaScript text for a front-end
@@ -108,38 +127,46 @@ lowers exactly the tree the QBE and JS lanes do for the same flags.
 -}
 compileEntry : MidRt.Runtime -> List String -> List String -> List String -> String -> Bool -> Result String String
 compileEntry rt corpusSources groupSources groupMids entryKey typeCtlLit =
-    if not (List.isEmpty groupMids) then
-        Err "js backend: user .mid modules are not supported yet (W1 scope: plain Elm sources; W3 lowers them)"
+    -- W3: the group's user `.mid` modules are loaded FIRST, through the QBE
+    -- lane's own two-phase loader (`Mid.QbeModule.loadUserMids`: parse all,
+    -- then check+lower each against the runtime's exported keys UNION every
+    -- user module's export) — the same door `Mid.QbeModule.compileGroup`
+    -- opens, so a `.mid` the native lane accepts is accepted here and a
+    -- refusal is the lane's own rendered message, not a second wording.
+    case QbeModule.loadUserMids rt groupMids of
+        Err msg ->
+            Err msg
 
-    else
-        MidModule.parseAll corpusSources
-            |> Result.andThen
-                (\corpusFiles ->
-                    MidModule.collectAll corpusFiles
-                        |> Result.andThen
-                            (\_ ->
-                                Check.checkBuiltins corpusFiles
-                                    |> Result.andThen
-                                        (\builtins ->
-                                            MidModule.collectAll builtins.files
-                                                |> Result.andThen
-                                                    (\corpusUnits ->
-                                                        MidModule.mergedGlobals corpusUnits
-                                                            |> Result.andThen
-                                                                (\corpusGlobals ->
-                                                                    groupProgram rt
-                                                                        builtins.env
-                                                                        builtins.nodeTypes
-                                                                        corpusUnits
-                                                                        corpusGlobals
-                                                                        typeCtlLit
-                                                                        groupSources
-                                                                        |> Result.andThen (\program -> emitSplit program entryKey)
-                                                                )
-                                                    )
-                                        )
-                            )
-                )
+        Ok userModules ->
+            MidModule.parseAll corpusSources
+                |> Result.andThen
+                    (\corpusFiles ->
+                        MidModule.collectAll corpusFiles
+                            |> Result.andThen
+                                (\_ ->
+                                    Check.checkBuiltins corpusFiles
+                                        |> Result.andThen
+                                            (\builtins ->
+                                                MidModule.collectAll builtins.files
+                                                    |> Result.andThen
+                                                        (\corpusUnits ->
+                                                            MidModule.mergedGlobals corpusUnits
+                                                                |> Result.andThen
+                                                                    (\corpusGlobals ->
+                                                                        groupProgram rt
+                                                                            builtins.env
+                                                                            builtins.nodeTypes
+                                                                            corpusUnits
+                                                                            corpusGlobals
+                                                                            typeCtlLit
+                                                                            userModules
+                                                                            groupSources
+                                                                            |> Result.andThen (\program -> emitSplit program entryKey)
+                                                                    )
+                                                        )
+                                            )
+                                )
+                    )
 
 
 {-| THE SERVED SEATS (plan §3 W2): the prims whose `Mid.Rt` seats this compile
@@ -174,8 +201,8 @@ emitSplit program entryKey =
     if Set.member entryKey program.frontKeys then
         emitFront program entryKey
 
-    else if Set.member entryKey program.rtKeys then
-        reach program program.rtKeys entryKey []
+    else if Set.member entryKey (midKeys program) then
+        reach program (midKeys program) entryKey []
             |> Result.map List.reverse
             |> Result.andThen (emitWasm program entryKey)
 
@@ -203,10 +230,10 @@ emitFront program entryKey =
             else
                 reachSeeds program (List.reverse seeds) []
                     |> Result.andThen
-                        (\midKeys ->
+                        (\reached ->
                             let
                                 ordered =
-                                    List.reverse midKeys
+                                    List.reverse reached
                             in
                             WasmEmit.emitBoundaryModule program.defuns ordered
                                 |> Result.andThen
@@ -413,19 +440,40 @@ groupProgram :
     -> List MidModule.Unit
     -> Dict String Int
     -> Bool
+    -> List MidRt.UserModule
     -> List String
     -> Result String Program
-groupProgram rt env corpusNodeTypes corpusUnits corpusGlobals typeCtlLit groupSources =
+groupProgram rt env corpusNodeTypes corpusUnits corpusGlobals typeCtlLit userModules groupSources =
+    let
+        -- W3: the user `.mid` exports' schemes join the checker's env BEFORE
+        -- the Elm sources are checked, so an Osier module may name a mid key
+        -- by qualified name — the same `injectUserSchemes` the native lane
+        -- runs (M4's declared-type check; `word` stays the opaque `Word`).
+        envWithMids =
+            QbeModule.injectUserSchemes env userModules
+
+        -- CONTRACT 4: `!taint` export keys, the user exports UNION the
+        -- runtime's — with no user modules this IS `runtimeTainted`.
+        taintedKeys =
+            Set.union
+                (Set.fromList
+                    (List.filterMap
+                        (\e -> if e.sig.taint then Just e.key else Nothing)
+                        (List.concatMap .exports userModules)
+                    )
+                )
+                (runtimeTainted rt)
+    in
     MidModule.parseAll groupSources
         |> Result.andThen
             (\groupFiles ->
                 MidModule.collectAll groupFiles
                     |> Result.andThen
                         (\groupUnits0 ->
-                            Check.checkUserGroup env (List.map .file groupUnits0)
+                            Check.checkUserGroup envWithMids (List.map .file groupUnits0)
                                 |> Result.andThen
                                     (\checked ->
-                                        TaintCheck.checkGroup (runtimeTainted rt) groupFiles
+                                        TaintCheck.checkGroup taintedKeys groupFiles
                                             |> Result.andThen
                                                 (\() ->
                                                     MidModule.collectAll checked
@@ -433,12 +481,18 @@ groupProgram rt env corpusNodeTypes corpusUnits corpusGlobals typeCtlLit groupSo
                                                             (\groupUnits ->
                                                                 MidModule.mergedGlobals (corpusUnits ++ groupUnits)
                                                                     |> Result.andThen
-                                                                        (\globals ->
-                                                                            lowerUnits rt
-                                                                                globals
-                                                                                (Dict.union (groupNodeTypes env groupUnits0) corpusNodeTypes)
-                                                                                typeCtlLit
-                                                                                (corpusUnits ++ groupUnits)
+                                                                        (\globals0 ->
+                                                                            case QbeModule.userCollisions globals0 userModules of
+                                                                                Err msg ->
+                                                                                    Err msg
+
+                                                                                Ok () ->
+                                                                                    lowerUnits rt
+                                                                                        (Dict.union (QbeModule.userArities userModules) globals0)
+                                                                                        (Dict.union (groupNodeTypes envWithMids groupUnits0) corpusNodeTypes)
+                                                                                        typeCtlLit
+                                                                                        userModules
+                                                                                        (corpusUnits ++ groupUnits)
                                                                         )
                                                             )
                                                 )
@@ -466,9 +520,10 @@ lowerUnits :
     -> Dict String Int
     -> Dict String (List ( Range, Type ))
     -> Bool
+    -> List MidRt.UserModule
     -> List MidModule.Unit
     -> Result String Program
-lowerUnits rt globals nodeTypesByModule typeCtlLit units =
+lowerUnits rt globals nodeTypesByModule typeCtlLit userModules units =
     let
         infixes =
             MidModule.infixTableOf units
@@ -497,16 +552,29 @@ lowerUnits rt globals nodeTypesByModule typeCtlLit units =
                 Audit.run (List.concat front)
                     |> Result.andThen
                         (\audited ->
-                            rt.programPair True True True
-                                |> Result.map
-                                    (\( primHalf, gcHalf ) ->
-                                        { defuns =
-                                            Dict.fromList
-                                                (List.map (\d -> ( d.key, d )) (audited ++ primHalf ++ gcHalf))
-                                        , frontKeys = Set.fromList (List.map .key audited)
-                                        , rtKeys = Set.fromList (List.map .key (primHalf ++ gcHalf))
-                                        }
-                                    )
+                            Result.map2
+                                (\halves userProgram ->
+                                    let
+                                        ( primHalf, gcHalf ) =
+                                            halves
+                                    in
+                                    { defuns =
+                                        Dict.fromList
+                                            (List.map (\d -> ( d.key, d ))
+                                                (audited ++ primHalf ++ gcHalf ++ userProgram)
+                                            )
+                                    , frontKeys = Set.fromList (List.map .key audited)
+                                    , rtKeys = Set.fromList (List.map .key (primHalf ++ gcHalf))
+                                    , userKeys = Set.fromList (List.map .key userProgram)
+                                    }
+                                )
+                                (rt.programPair True True True)
+                                -- W3: the group's user `.mid` defuns join through
+                                -- the SAME splice the runtime's own surface uses
+                                -- (`spliceSurface`'s ADD arm, ascending by key) —
+                                -- one merge path, and with no user modules this is
+                                -- `Ok []`, so the split is W2's byte for byte.
+                                (MidRt.spliceSurface (QbeModule.userSurface userModules) [])
                         )
             )
 
@@ -570,10 +638,10 @@ reach program allowed key seen =
                     List.foldl
                         (\k acc -> Result.andThen (\s -> reach program allowed k s) acc)
                         (Ok (key :: seen))
-                        (grefs defun.value)
+                        (grefs program.defuns defun.value)
 
                 else
-                    Err ("wasm: " ++ key ++ " is not a mid defun of this compile (the seed walk is confined to rt.programPair's two halves)")
+                    Err ("wasm: " ++ key ++ " is not a mid defun of this compile (the seed walk is confined to rt.programPair's two halves and the group's user .mid modules)")
 
 
 {-| The FRONT half's walk: it collects the front-end keys it visits AND the mid
@@ -606,7 +674,7 @@ walkEdge : Program -> ( String, Maybe String ) -> ( List String, List String ) -
 walkEdge program ( key, primKey ) state =
     case primKey of
         Just midKey ->
-            if Set.member midKey program.rtKeys then
+            if Set.member midKey (midKeys program) then
                 Ok ( Tuple.first state, addSeed midKey (Tuple.second state) )
 
             else
@@ -622,7 +690,10 @@ walkEdge program ( key, primKey ) state =
             if Set.member key program.frontKeys then
                 reachFront program key (Tuple.first state) (Tuple.second state)
 
-            else if Set.member key program.rtKeys then
+            else if Set.member key (midKeys program) then
+                -- W3: a user `.mid` key is a mid defun exactly as an Rt key is
+                -- — the front end's reference to it becomes a boundary call
+                -- (`Mid.Js.Emit`'s `$bnd`) and seeds the wasm reach here.
                 Ok ( Tuple.first state, addSeed key (Tuple.second state) )
 
             else
@@ -647,7 +718,7 @@ reachSeeds program seeds seen =
             Ok seen
 
         seed :: rest ->
-            reach program program.rtKeys seed seen
+            reach program (midKeys program) seed seen
                 |> Result.andThen (\next -> reachSeeds program rest next)
 
 
@@ -745,15 +816,23 @@ servedKey prim =
 
 
 {-| `Mid.Qbe.Lower.grefsOf`, constructor for constructor, copied from
-`Mid.JsModule`.
+`Mid.JsModule` — with W3's one difference: the `Unsafe` family is walked the way
+the NATIVE lane walks it (`Mid.Qbe.Lower.rawCallEdges`), because a mid defun's
+`RawCall` names a PROGRAM defun and that is a reach edge exactly as `GRef` is.
 
-THE `Unsafe` ARM GRefs NOTHING, and it is sound HERE for the same reason: the
-wasm emitter refuses every raw node it does not port LOUDLY, so a program whose
-reachable set contains one produces NO module.  A unit that ports a raw node
-must extend this arm to that node's operands at the same time.
+WHY THE OPERANDS TOO (the native lane's M-GREF-OPERAND lesson): a call can be an
+OPERAND of another raw node — `payload(call A.f(k), 0)` is
+`RawPayload { value = RawCall .. }` — so an arm that reported only the node's
+OWN edge would miss every callee in an operand position and the module would be
+emitted without it.  Every operand is therefore walked, and a call's own args
+with it.
+
+A call to a key that names NO defun of this program stays invisible here, so the
+emitter's `RawCall` arm (not reachability) is what names it — the native lane's
+rule.
 -}
-grefs : Exp -> List String
-grefs exp =
+grefs : Dict String Defun -> Exp -> List String
+grefs defuns exp =
     case exp of
         Lit _ ->
             []
@@ -768,57 +847,57 @@ grefs exp =
             []
 
         Lam lambda ->
-            grefs lambda.body
+            grefs defuns lambda.body
 
         NoTail inner ->
-            grefs inner
+            grefs defuns inner
 
         App app ->
-            grefs app.fn ++ List.concatMap grefs app.args
+            grefs defuns app.fn ++ List.concatMap (grefs defuns) app.args
 
         PrimApp app ->
-            List.concatMap grefs app.args
+            List.concatMap (grefs defuns) app.args
 
         Let block ->
-            List.concatMap grefs (letValues block.binders) ++ grefs block.body
+            List.concatMap (grefs defuns) (letValues block.binders) ++ grefs defuns block.body
 
         Case branch ->
-            grefs branch.scrutinee
-                ++ List.concatMap (\a -> grefs a.body) branch.alts
+            grefs defuns branch.scrutinee
+                ++ List.concatMap (\a -> grefs defuns a.body) branch.alts
 
         Con con ->
-            List.concatMap grefs con.args
+            List.concatMap (grefs defuns) con.args
 
         Tup es ->
-            List.concatMap grefs es
+            List.concatMap (grefs defuns) es
 
         RecordLit setters ->
-            List.concatMap (\p -> grefs (Tuple.second p)) setters
+            List.concatMap (\p -> grefs defuns (Tuple.second p)) setters
 
         RecordGet rec _ ->
-            grefs rec
+            grefs defuns rec
 
         RecordUpdate update ->
-            grefs update.base
-                ++ List.concatMap (\p -> grefs (Tuple.second p)) update.updates
+            grefs defuns update.base
+                ++ List.concatMap (\p -> grefs defuns (Tuple.second p)) update.updates
 
         ListLit es ->
-            List.concatMap grefs es
+            List.concatMap (grefs defuns) es
 
         If block ->
-            grefs block.cond ++ grefs block.thenBranch ++ grefs block.elseBranch
+            grefs defuns block.cond ++ grefs defuns block.thenBranch ++ grefs defuns block.elseBranch
 
         ShortAnd block ->
-            grefs block.left ++ grefs block.right
+            grefs defuns block.left ++ grefs defuns block.right
 
         ShortOr block ->
-            grefs block.left ++ grefs block.right
+            grefs defuns block.left ++ grefs defuns block.right
 
         NotEqual block ->
-            grefs block.left ++ grefs block.right
+            grefs defuns block.left ++ grefs defuns block.right
 
         Loop block ->
-            grefs block.cond ++ grefs block.body
+            grefs defuns block.cond ++ grefs defuns block.body
 
         Break ->
             []
@@ -826,7 +905,152 @@ grefs exp =
         Continue ->
             []
 
-        Unsafe _ ->
+        Unsafe node ->
+            rawCallEdges defuns node
+
+
+{-| ONE raw node's call edges: its OWN edge when it is a call to a defun of this
+program, plus the edges of every operand (a copy of
+`Mid.Qbe.Lower.rawCallEdges`/`rawOperands`, constructor for constructor — the
+exhaustiveness check is what keeps the two from drifting).
+-}
+rawCallEdges : Dict String Defun -> UnsafeNode -> List String
+rawCallEdges defuns node =
+    (case node of
+        RawCall call ->
+            if Dict.member call.sym defuns then
+                [ call.sym ]
+
+            else
+                []
+
+        RawTailCall tc ->
+            case tc.target of
+                TailKey key ->
+                    if Dict.member key defuns then
+                        [ key ]
+
+                    else
+                        []
+
+                TailSym _ ->
+                    []
+
+        _ ->
+            []
+    )
+        ++ List.concatMap (grefs defuns) (rawOperands node)
+
+
+rawOperands : UnsafeNode -> List Exp
+rawOperands node =
+    case node of
+        RawCall call ->
+            call.args
+
+        RawTagOf e ->
+            [ e ]
+
+        RawPayload r ->
+            [ r.value ]
+
+        RawMkValue r ->
+            r.words
+
+        RawAllocVector e ->
+            [ e ]
+
+        RawVecLoad r ->
+            [ r.vec, r.index ]
+
+        RawVecAddr r ->
+            [ r.vec, r.index ]
+
+        RawVecBody r ->
+            [ r.value ]
+
+        RawVecLen r ->
+            [ r.value ]
+
+        RawVecStore r ->
+            [ r.vec, r.index, r.value ]
+
+        RawStrByte r ->
+            [ r.str, r.index ]
+
+        WithRoots r ->
+            [ r.body ]
+
+        RawPayload32 r ->
+            [ r.value ]
+
+        RawTagIs r ->
+            [ r.value ]
+
+        RawBin r ->
+            [ r.a, r.b ]
+
+        RawUn r ->
+            [ r.v ]
+
+        RawCmp r ->
+            [ r.a, r.b ]
+
+        RawFltBin r ->
+            [ r.a, r.b ]
+
+        RawFltCmp r ->
+            [ r.a, r.b ]
+
+        RawIToF e ->
+            [ e ]
+
+        RawLoadFlt e ->
+            [ e ]
+
+        RawAllocRaw e ->
+            [ e ]
+
+        RawByteLoad r ->
+            [ r.ptr, r.index ]
+
+        RawByteStore r ->
+            [ r.ptr, r.index, r.value ]
+
+        RawWordLoad r ->
+            [ r.ptr, r.index ]
+
+        RawWordStore r ->
+            [ r.ptr, r.index, r.value ]
+
+        RawMemLoad r ->
+            [ r.ptr ]
+
+        RawMemStore r ->
+            [ r.ptr, r.value ]
+
+        RawCallRaw call ->
+            call.args
+
+        RawTailCall tc ->
+            tc.args
+
+        RawCallExtern call ->
+            call.args
+
+        RawCallAgg call ->
+            call.fn :: call.args
+
+        RawDataAddr _ ->
+            []
+
+        RawCStr _ ->
+            []
+
+        RawSym _ ->
+            []
+
+        RawAllocN _ ->
             []
 
 
