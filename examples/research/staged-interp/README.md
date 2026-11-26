@@ -305,6 +305,7 @@ binder and the reference the token needs:
 | `StagedTypedMain.elm` | the stage-2 program of the typed path — imports only the generated module, prints StagedMain's FULL line |
 | `StagedTypedOracle.elm` | THE BYTE-IDENTITY ORACLE: both compilers in one binary, their text compared byte for byte |
 | `StagedTypedOpenGen.elm` | the NEGATIVE control: the same generator driven by an open program (p3) with NO binder |
+| `StagedRank2.elm` | RANK-2 U3's positive: `compile` passed as a rank-2 ARGUMENT (`(type env a. Expr env a -> Code env a) -> String`) and used at four `Expr env a` instantiations — `{} Int` (p1, p2), `{} Bool` (pb) and the open `{ x : Int } Int` row (p3) through its binder.  Not staged: it runs the generator at start-up and prints the fragments' rendered text, so the row pins the SPELLING A2 unlocked (P8's parse wall) and the per-use freshening |
 
 **What it covers now.**  EVERYTHING: `p1`, `p2`, `pb` (closed), `p3`/`p4` (one
 variable), `p5` (the two-variable row story) and `benchProg` (the 511-node
