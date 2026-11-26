@@ -12,7 +12,9 @@ module Type.Env exposing
     , firstBadBinder
     , firstBadPolyPosition
     , firstAnnotationHole
-    , instantiate, instantiateRigid, instantiatePartial, instantiateExistential, expandAliases
+    , firstUnclosableHole
+    , lookupHoles
+    , instantiate, instantiateRigid, instantiatePartial, instantiatePartialRenaming, instantiateRigidExcept, instantiateExistential, expandAliases
     , skolemise, instantiatePoly
     , generalize, generalizeAvoiding
     , freeVars, freeVarsOfScheme, freeVarsOfEnv
@@ -52,6 +54,7 @@ import Elm.Syntax.File as File
 import Elm.Syntax.Import as Import
 import Elm.Syntax.Module as SyntaxModule
 import Elm.Syntax.Node as Node exposing (Node(..))
+import Elm.Syntax.Range exposing (Range)
 import Elm.Syntax.Signature as Signature
 import Elm.Syntax.Type as SyntaxType
 import Elm.Syntax.TypeAlias as TypeAlias
@@ -105,12 +108,22 @@ type alias Alias =
 {-| The merged type environment. Value (function) schemes and constructor
 schemes live in separate tables but are both keyed by qualified `"Mod.name"`;
 aliases are keyed the same way. `lookupValue` checks values then constructors.
+
+`holes` is the ANNOTATION-HOLE side table (M1 U2): for a signature that spells
+a `_`, the `(range, annotation-variable)` pair of every hole, in source order —
+the annotation-side ids the signature's SCHEME quantifies. It is a SIDE table
+and not a `Scheme` field on purpose: `Scheme` is constructed across
+Lower/Mid, and the hole list is read by exactly one seat (the checker's close,
+which pairs each id with the per-clause FRESH instantiation the body's demands
+constrain). `Ctx.holes` in `signatureScheme` is the accumulator this is
+collected from.
 -}
 type alias Env =
     { values : Dict String Scheme
     , ctors : Dict String Scheme
     , aliases : Dict String Alias
     , infixes : Dict String (List String)
+    , holes : Dict String (List ( Range, VarId ))
     }
 
 
@@ -120,6 +133,7 @@ empty =
     , ctors = Dict.empty
     , aliases = Dict.empty
     , infixes = Dict.empty
+    , holes = Dict.empty
     }
 
 
@@ -174,10 +188,21 @@ collectDecl self typeTable typeKinds gadtNames node env =
                     let
                         name =
                             nodeString sig.name
+
+                        qualified =
+                            self ++ "." ++ name
+
+                        ( scheme, holes ) =
+                            signatureScheme self typeTable typeKinds gadtNames sig.bound sig.typeAnnotation
                     in
-                    insert (self ++ "." ++ name)
-                        (signatureScheme self typeTable typeKinds gadtNames sig.bound (Node.value sig.typeAnnotation))
-                        env
+                    insert qualified scheme env
+                        |> (\e ->
+                                if List.isEmpty holes then
+                                    e
+
+                                else
+                                    { e | holes = Dict.insert qualified holes e.holes }
+                           )
 
                 Nothing ->
                     env
@@ -461,9 +486,12 @@ preBindGeneric ( name, kind ) ctx =
 -- binds nothing — a GADT index must never be specialized by unification, so it
 -- is rigid exactly like a locally abstract type. Variables of PLAIN
 -- constructors (`List a`, `Maybe a`) stay flexible.
-signatureScheme : String -> TypeTable -> Dict String (List Kind) -> List String -> List (Node String) -> TA.TypeAnnotation -> Scheme
-signatureScheme self typeTable typeKinds gadtNames bound ann =
+signatureScheme : String -> TypeTable -> Dict String (List Kind) -> List String -> List (Node String) -> Node TA.TypeAnnotation -> ( Scheme, List ( Range, VarId ) )
+signatureScheme self typeTable typeKinds gadtNames bound annNode =
     let
+        ann =
+            Node.value annNode
+
         -- Kinds are inferred from FIRST USE, but a generic mentioned at BOTH
         -- a type position (`Has l t rho`) and a record-tail position
         -- (`{ rho | m : t }`) is a ROW variable: the tail use is
@@ -539,7 +567,50 @@ signatureScheme self typeTable typeKinds gadtNames bound ann =
                 boundIds
                 (gadtIndexVars gadtNames t)
     in
-    { quantifiers = freeVars t, body = t, bound = rigidIds }
+    ( { quantifiers = freeVars t, body = t, bound = rigidIds }
+    , -- THE ANNOTATION HOLES (M1 U2), paired with their own `_` NODES: `convert`
+      -- conses each hole's variable onto `Ctx.holes` in allocation order, and
+      -- allocation order IS the annotation's structural left-to-right order
+      -- (`convert` walks left-before-right everywhere: the arrow's domain then
+      -- result, list/field order, a record's fields in source order), which is
+      -- the same order `holeRangesIn` walks. So the two lists correspond
+      -- element-for-element and `List.map2` is exact, not a guess.
+      List.map2 Tuple.pair (holeRangesIn annNode) (List.reverse finalCtx.holes)
+    )
+
+
+{-| Every `_` node's RANGE under one annotation, pre-order — the same order
+`convert` allocates the hole variables in (see `signatureScheme`'s `map2`).
+-}
+holeRangesIn : Node TA.TypeAnnotation -> List Range
+holeRangesIn node =
+    case Node.value node of
+        TA.HoleType ->
+            [ Node.range node ]
+
+        TA.Typed _ args ->
+            List.concatMap holeRangesIn args
+
+        TA.Tupled ts ->
+            List.concatMap holeRangesIn ts
+
+        TA.Record fields ->
+            List.concatMap (\( _, t ) -> holeRangesIn t) (List.map Node.value fields)
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            List.concatMap (\( _, t ) -> holeRangesIn t) (List.map Node.value recordDef)
+
+        TA.FunctionTypeAnnotation left right ->
+            holeRangesIn left ++ holeRangesIn right
+
+        TA.Bound _ inner ->
+            holeRangesIn inner
+
+        TA.GenericType _ ->
+            []
+
+        TA.Unit ->
+            []
 
 
 {-| The quantified variables of a signature type that sit at a DIRECT argument
@@ -1174,6 +1245,40 @@ firstAnnotationHole decls =
     firstFound (List.map declarationHole decls)
 
 
+{-| The first `_` (`HoleType`) node in an annotation the CLOSE does not cover
+(M1 U2): a type alias's body, a constructor's argument or result, a port's
+type. A FUNCTION SIGNATURE's hole is closed at the clause (it has a body whose
+demands determine it); these positions have no clause to close at, so the
+unit's door still refuses them BY NAME rather than letting a hole variable leak
+into an alias body or a constructor scheme.
+-}
+firstUnclosableHole : List (Node Declaration) -> Maybe (Node TA.TypeAnnotation)
+firstUnclosableHole decls =
+    firstFound (List.map unclosableHole decls)
+
+
+unclosableHole : Node Declaration -> Maybe (Node TA.TypeAnnotation)
+unclosableHole decl =
+    case Node.value decl of
+        FunctionDeclaration _ ->
+            Nothing
+
+        AliasDeclaration alias ->
+            firstHoleIn alias.typeAnnotation
+
+        CustomTypeDeclaration custom ->
+            firstFound (List.map constructorHole custom.constructors)
+
+        PortDeclaration sig ->
+            firstHoleIn sig.typeAnnotation
+
+        InfixDeclaration _ ->
+            Nothing
+
+        Destructuring _ _ ->
+            Nothing
+
+
 declarationHole : Node Declaration -> Maybe (Node TA.TypeAnnotation)
 declarationHole decl =
     case Node.value decl of
@@ -1722,6 +1827,7 @@ merge a b =
     , ctors = Dict.union a.ctors b.ctors
     , aliases = Dict.union a.aliases b.aliases
     , infixes = mergeInfixes a.infixes b.infixes
+    , holes = Dict.union a.holes b.holes
     }
 
 
@@ -1762,6 +1868,15 @@ insertCtor name scheme env =
 insertAlias : String -> Alias -> Env -> Env
 insertAlias name alias env =
     { env | aliases = Dict.insert name alias env.aliases }
+
+
+{-| The annotation holes of one signatured name, in source order: the pairs
+`signatureScheme` recorded (M1 U2's close reads them to pair each hole's
+annotation-side variable with the per-clause FRESH one the body constrains).
+-}
+lookupHoles : String -> Env -> List ( Range, VarId )
+lookupHoles name env =
+    Maybe.withDefault [] (Dict.get name env.holes)
 
 
 lookupValue : String -> Env -> Maybe Scheme
@@ -1941,6 +2056,50 @@ instantiatePartial scheme state =
             List.foldl (freshPartial scheme.bound) ( Dict.empty, state ) scheme.quantifiers
     in
     ( rename renames scheme.body, st )
+
+
+{-| `instantiatePartial` WITH ITS RENAME MAP (M1 U2): the same freshening, but
+the caller also learns which fresh variable each quantified id became. The
+checker's annotation-hole close needs exactly that — the hole's annotation-side
+id is what the SCHEME quantifies (and what the scheme rewrite at SCC end
+replaces), while the FRESH id is the variable the clause's body demands
+constrained.
+-}
+instantiatePartialRenaming : Scheme -> Uni.State -> ( Type, Dict Int VarId, Uni.State )
+instantiatePartialRenaming scheme state =
+    let
+        ( renames, st ) =
+            List.foldl (freshPartial scheme.bound) ( Dict.empty, state ) scheme.quantifiers
+    in
+    ( rename renames scheme.body, renames, st )
+
+
+{-| `instantiateRigid` with a PINNED SUBSET (M1 U2): the quantifiers named in
+the first argument are replaced by the given closed type instead of being
+skolemized, and every other quantifier behaves exactly as `instantiateRigid`
+does. This is the "annotation is too general" check's hole exemption — the
+closed record IS what the annotation now means, so skolemizing the hole would
+report every positive as too general.
+-}
+instantiateRigidExcept : List ( VarId, Type ) -> Scheme -> Uni.State -> ( Type, Uni.State )
+instantiateRigidExcept pinned scheme state =
+    let
+        ( renames, st ) =
+            List.foldl (freshRigidExcept pinned) ( Dict.empty, state ) scheme.quantifiers
+
+        fixSubst =
+            List.foldl (\pair acc -> Rep.extend (Tuple.first pair) (Tuple.second pair) acc) Rep.emptySubst pinned
+    in
+    ( rename renames (Rep.zonk fixSubst scheme.body), st )
+
+
+freshRigidExcept : List ( VarId, Type ) -> VarId -> ( Dict Int VarId, Uni.State ) -> ( Dict Int VarId, Uni.State )
+freshRigidExcept pinned q ( renames, state ) =
+    if List.any (\pair -> (Tuple.first pair).id == q.id) pinned then
+        ( renames, state )
+
+    else
+        freshRigid q ( renames, state )
 
 
 freshPartial : List VarId -> VarId -> ( Dict Int VarId, Uni.State ) -> ( Dict Int VarId, Uni.State )

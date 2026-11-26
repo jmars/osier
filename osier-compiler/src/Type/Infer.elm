@@ -80,7 +80,61 @@ type alias CheckedUnit =
     , schemes : List ( String, Scheme )
     , nodeTypes : List ( Range, Type )
     , refinedVars : List Int
+    , inferredHoles : List ( String, Range, Type )
     }
+
+
+{-| M1 U2 — `CheckedUnit.inferredHoles`: one entry per CLOSED annotation hole,
+in DECLARATION order (the range sort below), each `(qualified name, the `_`
+node's own range, the closed record)`. This is the reporting surface M2's route
+generator consumes (in-process here; U3 adds the `.types.json` sidecar). The
+type is the closed record the SCHEME now carries — the same value the clause's
+body was checked against, zonked against the unit's final substitution, so a
+consumer cannot see a shape the checker did not use.
+-}
+inferredHolesOf : String -> InferState -> List ( String, Range, Type )
+inferredHolesOf selfStr finalState =
+    List.map
+        (\hole ->
+            ( selfStr ++ "." ++ hole.name
+            , hole.range
+            , Rep.zonk finalState.uni.subst hole.closed
+            )
+        )
+        (sortByRange finalState.closedTypeHoles)
+
+
+{-| Declaration order for the report: a stable insertion sort on the hole's
+range. `List.sortBy` is NOT in the selfhost subset (MEASURED in the holesynth
+unit: `unknown name: List.sortBy`), and the input is tiny (one entry per hole),
+so the hand-written stable sort is both legal and cheap.
+-}
+sortByRange : List ClosedTypeHole -> List ClosedTypeHole
+sortByRange holes =
+    List.foldl insertByRange [] holes
+
+
+insertByRange : ClosedTypeHole -> List ClosedTypeHole -> List ClosedTypeHole
+insertByRange hole sorted =
+    case sorted of
+        [] ->
+            [ hole ]
+
+        first :: rest ->
+            if rangeBefore hole.range first.range then
+                hole :: sorted
+
+            else
+                first :: insertByRange hole rest
+
+
+rangeBefore : Range -> Range -> Bool
+rangeBefore a b =
+    if a.start.row /= b.start.row then
+        a.start.row < b.start.row
+
+    else
+        a.start.column < b.start.column
 
 
 {-| S5/M2 (monomorphisation) — the `refinedVars` field's value: the VARIABLES
@@ -190,15 +244,19 @@ inferUnit env file =
             Err (Error.atNode binder message "")
 
         Nothing ->
-            case Env.firstAnnotationHole file.declarations of
+            case Env.firstUnclosableHole file.declarations of
                 Just hole ->
-                    -- M1 U1: an ANNOTATION HOLE (`_`) parses (`Env.convert`
-                    -- gives it a fresh variable, `Ctx.holes`) and the CLOSE that
-                    -- turns the body's demands into the closed record is M1 U2's
-                    -- — so until then every `_` is refused BY NAME here, the same
-                    -- seat and for the same reason as the binder rule above.
-                    -- Refusing the UNIT rather than the clause is what keeps a
-                    -- half-allowed hole out of the lowering.
+                    -- M1 U2: a FUNCTION SIGNATURE's `_` is CLOSED at the clause
+                    -- (the body's demands determine it), so the door no longer
+                    -- refuses it. Every OTHER annotation position — a type
+                    -- alias's body, a constructor's argument or result, a port's
+                    -- type — has no clause to close at: a hole there would leak
+                    -- a free variable into an alias body or a constructor scheme
+                    -- (and, unlike the signature's quantifier, nothing would ever
+                    -- rewrite it away), so it is still refused BY NAME here, at
+                    -- the same seat and for the same reason as the binder rule
+                    -- above. Refusing the UNIT rather than the clause is what
+                    -- keeps a half-allowed hole out of the lowering.
                     Err (Error.atNode hole "an annotation hole `_` is not closed yet (M1 U2)" "")
 
                 Nothing ->
@@ -206,7 +264,7 @@ inferUnit env file =
                     -- each non-recursive SCC before its dependents are checked — the authentic
                     -- HM/Elm treatment (a helper used at many types, like `show`, must be
                     -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-                    checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [] }
+                    checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [] }
                         |> Result.map
                             (\( rewritten, finalTop, finalState ) ->
                                 { file = rebuildFile rewritten file
@@ -215,6 +273,7 @@ inferUnit env file =
                                 , nodeTypes =
                                     List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
                                 , refinedVars = refinedVarsOf finalState
+                                , inferredHoles = inferredHolesOf selfStr finalState
                                 }
                             )
 
@@ -259,6 +318,36 @@ type alias InferState =
     , ambientEqs : List Uni.Equation
     , quoteStore : Maybe ( VarId, List Uni.Equation )
     , pendingHoles : List PendingHole
+    , pendingTypeHoles : List PendingTypeHole
+    , closedTypeHoles : List ClosedTypeHole
+    }
+
+
+{-| ONE ANNOTATION HOLE OF THE CLAUSE BEING CHECKED (M1 U2). `annVar` is the
+SIGNATURE SCHEME's id (what the scheme rewrite at SCC end replaces, and what
+`annotationNotTooGeneral` pins to the closed type); `freshVar` is THIS clause's
+instantiation of it — the variable the body's demands actually constrain, and
+therefore the one the close must read (plan §12-i: zonk the annotation id
+instead and every hole reads "undetermined").
+-}
+type alias PendingTypeHole =
+    { range : Range
+    , annVar : VarId
+    , freshVar : VarId
+    }
+
+
+{-| ONE CLOSED ANNOTATION HOLE (M1 U2), accumulated for the scheme rewrite and
+the report. `name` is the BARE top-level name (`Ctx.top`/`finalTop` are keyed
+bare); `closed` is the closed record, a GROUND shape w.r.t. the annotation's
+own quantifiers (any variable it still carries is quantified by the rewrite, so
+nothing escapes the scheme).
+-}
+type alias ClosedTypeHole =
+    { name : String
+    , annVar : VarId
+    , range : Range
+    , closed : Type
     }
 
 
@@ -293,7 +382,7 @@ type alias M a =
 
 emptyInferState : InferState
 emptyInferState =
-    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [] }
+    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [] }
 
 
 {-| Record one node's/binder's type (monomorphisation S2/M0b — see
@@ -428,6 +517,53 @@ instantiatePartial env range scheme state =
         Ok ( expanded, uni3 ) ->
             Ok ( expanded, { state | uni = uni3 } )
 
+
+{-| M1 U2 — `instantiatePartial` WITH THE RENAME MAP: the same clause freshening,
+plus the annotation-side id -> fresh id map. The annotation-hole close needs
+both halves of that pair (the fresh variable is what the body constrained; the
+annotation id is what the signature scheme quantifies and what the SCC-end
+rewrite replaces).
+-}
+instantiatePartialWith : Env -> Range -> Scheme -> M ( Type, Dict Int VarId )
+instantiatePartialWith env range scheme state =
+    let
+        ( t, renames, uni2 ) =
+            Env.instantiatePartialRenaming scheme state.uni
+    in
+    case Env.expandAliases env t uni2 of
+        Err msg ->
+            Err (Error.atRange range msg "")
+
+        Ok ( expanded, uni3 ) ->
+            Ok ( ( expanded, renames ), { state | uni = uni3 } )
+
+
+{-| M1 U2 — pair each annotation hole with THIS clause's fresh instantiation of
+it. A hole the scheme does not quantify is dropped: that cannot happen for a
+function signature (every hole is a free variable of its annotation, hence a
+quantifier), and every other annotation position is refused at the unit's door
+before a clause is ever checked.
+-}
+typeHolesOf : Dict Int VarId -> List ( Range, VarId ) -> List PendingTypeHole
+typeHolesOf renames pairs =
+    List.filterMap
+        (\( range, annVar ) ->
+            case Dict.get annVar.id renames of
+                Just freshVar ->
+                    Just { range = range, annVar = annVar, freshVar = freshVar }
+
+                Nothing ->
+                    Nothing
+        )
+        pairs
+
+
+{-| Record the clause's annotation holes. Set (not consed): the list is
+PER-CLAUSE, exactly like `pendingHoles`, and the close clears it.
+-}
+setPendingTypeHoles : List PendingTypeHole -> M ()
+setPendingTypeHoles holes state =
+    Ok ( (), { state | pendingTypeHoles = holes } )
 
 zonkM : Type -> M Type
 zonkM t state =
@@ -1174,6 +1310,124 @@ holeArm range state =
                 )
 
 
+{-| M1 U2 — THE CLOSE, at the clause tail. For each annotation hole this clause
+instantiated, in ANNOTATION SOURCE ORDER (plan §7-e: holes close in source
+order, so two holes that interact refuse deterministically):
+
+  1. zonk the clause's FRESH variable — the one the body's demands constrained
+     (`Uni.unify` binds it through the ordinary `RecordAccess` seat);
+  2. classify the zonked shape (`Synth.closeRow`) — a bare flex var is
+     undetermined, a rigid one is refused, a non-record is refused, and a row
+     tail that is ANOTHER pending hole is refused;
+  3. BIND by unifying the zonked shape with the closed type `closeRow` returned
+     — the ordinary flex bind, performed by the one substitution writer in the
+     tree (`Type.Unify`), never by a hand-built substitution here;
+  4. record `(annotation id, closed type)` for the scheme rewrite and the
+     report. A MULTI-CLAUSE function closes the same annotation quantifier once
+     per clause, so a later clause's close is unified with the earlier one: two
+     clauses demanding different fields are a type error, not a silent pick.
+
+The list is cleared here (per-clause, the `synthesizeHoles` discipline).
+-}
+closeTypeHoles : String -> M (List ( VarId, Type ))
+closeTypeHoles name state =
+    closeTypeHolesGo name (List.map .freshVar state.pendingTypeHoles) state.pendingTypeHoles [] { state | pendingTypeHoles = [] }
+
+
+closeTypeHolesGo : String -> List VarId -> List PendingTypeHole -> List ( VarId, Type ) -> M ( List ( VarId, Type ) )
+closeTypeHolesGo name allHoles remaining acc state =
+    case remaining of
+        [] ->
+            Ok ( List.reverse acc, state )
+
+        hole :: rest ->
+            case closeOneTypeHole name allHoles hole state of
+                Err err ->
+                    Err err
+
+                Ok ( fixed, s2 ) ->
+                    closeTypeHolesGo name allHoles rest (fixed :: acc) s2
+
+
+closeOneTypeHole : String -> List VarId -> PendingTypeHole -> M ( VarId, Type )
+closeOneTypeHole name allHoles hole state =
+    let
+        others =
+            List.filter (\v -> v.id /= hole.freshVar.id) allHoles
+
+        zoned =
+            Rep.zonk state.uni.subst (TVar hole.freshVar)
+    in
+    case Synth.closeRow state.uni others zoned of
+        Err block ->
+            Err (typeHoleRefusal hole.range block)
+
+        Ok closed ->
+            case Uni.unify state.uni zoned closed of
+                Err err ->
+                    Err (Error.atRange hole.range (Uni.describe err) "")
+
+                Ok uni2 ->
+                    let
+                        st2 =
+                            { state | uni = uni2 }
+
+                        earlier =
+                            List.filter
+                                (\h -> h.name == name && h.annVar.id == hole.annVar.id)
+                                state.closedTypeHoles
+                    in
+                    case earlier of
+                        [] ->
+                            Ok
+                                ( ( hole.annVar, closed )
+                                , { st2
+                                    | closedTypeHoles =
+                                        { name = name
+                                        , annVar = hole.annVar
+                                        , range = hole.range
+                                        , closed = closed
+                                        }
+                                            :: st2.closedTypeHoles
+                                  }
+                                )
+
+                        first :: _ ->
+                            case Uni.unify st2.uni closed first.closed of
+                                Err err ->
+                                    Err (Error.atRange hole.range (Uni.describe err) "")
+
+                                Ok uni3 ->
+                                    Ok ( ( hole.annVar, Rep.zonk uni3.subst first.closed ), { st2 | uni = uni3 } )
+
+
+{-| The four named close refusals, each a DIFFERENT sentence (a reader must be
+able to tell them apart), each at the `_`'s own range.
+-}
+typeHoleRefusal : Range -> Synth.CloseBlock -> TypeError
+typeHoleRefusal range block =
+    case block of
+        Synth.CloseUndetermined ->
+            Error.atRange range
+                "an annotation hole `_` is not determined by its definition's demands"
+                "The hole is still a bare type variable: nothing in this clause's body demanded a field of it, so there is no record to close. Select a field of the hole in the body, or annotate the parameter or result concretely."
+
+        Synth.CloseRigid ->
+            Error.atRange range
+                "an annotation hole `_` cannot be closed over a shape containing a rigid type variable"
+                "The demand that reached this hole also mentions a variable the annotation must keep general (a `type <name> .` binder, a GADT index, or another skolem), and closing the record would specialize it. Name that position concretely instead of asking the hole to absorb it."
+
+        Synth.CloseNonRow ->
+            Error.atRange range
+                "an annotation hole `_` was constrained to a type that is not a record row"
+                "The body's demands bound the hole to a non-record type (a `number`/`comparable` variable, a function, an ADT), so there is no row to close: an annotation hole closes into a RECORD of the fields the body selects."
+
+        Synth.CloseShared ->
+            Error.atRange range
+                "two annotation holes `_` would share a row; the interaction is refused"
+                "This hole's row tail (or the hole itself) is another `_` of the same annotation. Holes close independently, in source order, so two that share a row cannot both be closed without deciding a shape for both — name one of them concretely."
+
+
 {-| THE CLAUSE-END SWEEP (holesynth U2) — the one place a hole becomes a term.
 
 It runs at `inferClause`'s tail, ONCE per clause and AFTER
@@ -1196,6 +1450,7 @@ it (plan §7-iii). For each pending hole, in source order:
 The pending list is CLEARED here (§7-viii): a hole belongs to the clause that
 spelled it, and a leaked one would be searched against the next clause's store.
 -}
+
 synthesizeHoles : Ctx -> String -> M (Dict NodeKey (Node Expression))
 synthesizeHoles ctx clauseName state =
     fillHoles ctx clauseName (List.reverse state.pendingHoles) Dict.empty
@@ -3924,11 +4179,59 @@ checkSccs ctx unsig groups sccs state =
                     (\( dict, s2 ) ->
                         let
                             ctx2 =
-                                { ctx | top = generalizeScc scc unsig ctx.top s2.uni }
+                                { ctx
+                                    | top =
+                                        applyClosedTypeHoles s2.closedTypeHoles
+                                            (generalizeScc scc unsig ctx.top s2.uni)
+                                }
                         in
                         checkSccs ctx2 unsig groups rest s2
                             |> Result.map (\( dict2, finalTop, s3 ) -> ( Dict.union dict dict2, finalTop, s3 ))
                     )
+
+
+{-| M1 U2 — THE SCHEME REWRITE, at SCC end. For every annotation hole closed
+while this SCC was checked, replace the signature scheme's hole QUANTIFIER by
+the closed record and DROP it from `quantifiers` AND `bound` (plan §12-iii: a
+leftover quantifier re-freshens a flex variable at every use, which is the
+leak-across-bindings hazard the whole unit exists to remove).
+
+WHY PER-SCC AND NOT AT UNIT END: the rewrite must be visible to LATER SCCs, or
+a caller's extra field would still be accepted (m1_extra_field is the row that
+would go red). Every SCC re-applies the whole accumulated list; the fold is
+idempotent because a name whose hole quantifier is already gone is skipped.
+
+ANY VARIABLE THE CLOSED RECORD STILL CARRIES is added to the scheme's
+quantifiers. That is the ordinary generalization of an unconstrained body
+variable (`f : _ -> String; f r = r.n` leaves `n`'s type free) and it is what
+keeps the closed type from escaping the scheme as a unit-local free variable.
+-}
+applyClosedTypeHoles : List ClosedTypeHole -> Dict String Scheme -> Dict String Scheme
+applyClosedTypeHoles holes top =
+    List.foldl applyClosedTypeHole top holes
+
+
+applyClosedTypeHole : ClosedTypeHole -> Dict String Scheme -> Dict String Scheme
+applyClosedTypeHole hole dict =
+    case Dict.get hole.name dict of
+        Nothing ->
+            dict
+
+        Just scheme ->
+            if List.any (\q -> q.id == hole.annVar.id) scheme.quantifiers then
+                Dict.insert hole.name
+                    { quantifiers =
+                        List.filter (\q -> q.id /= hole.annVar.id) scheme.quantifiers
+                            ++ List.filter
+                                (\v -> not (List.any (\q -> q.id == v.id) scheme.quantifiers))
+                                (Env.freeVars hole.closed)
+                    , body = Rep.zonk (Rep.extend hole.annVar hole.closed Rep.emptySubst) scheme.body
+                    , bound = List.filter (\q -> q.id /= hole.annVar.id) scheme.bound
+                    }
+                    dict
+
+            else
+                dict
 
 
 checkScc : Ctx -> List String -> List ( String, List (Node Declaration) ) -> InferState -> Result TypeError ( Dict NodeKey Function, InferState )
@@ -4052,8 +4355,18 @@ inferClause ctx fn =
                 fail (Error.atRange (Node.range fn.declaration) ("internal: unseeded top-level name " ++ name) "")
 
             Just scheme ->
-                instantiatePartial ctx.env (Node.range fn.declaration) scheme
-                    |> andThen (\expected ->
+                instantiatePartialWith ctx.env (Node.range fn.declaration) scheme
+                    |> andThen (\( expected, renames ) ->
+                        let
+                            -- M1 U2: THIS CLAUSE's annotation holes. The signature
+                            -- scheme quantifies each hole's ANNOTATION-side id; this
+                            -- clause's freshening renames it to the variable the
+                            -- body's demands actually constrain, so the close reads
+                            -- the fresh id and the scheme rewrite keeps the
+                            -- annotation-side one (plan §12-i).
+                            clauseTypeHoles =
+                                typeHolesOf renames (Env.lookupHoles qualified ctx.env)
+                        in
                         inferPatterns False ctx impl.arguments
                             |> andThen (\( argTypes, binds ) ->
                                 peelArity (Node.range fn.declaration) expected (List.length argTypes)
@@ -4071,85 +4384,32 @@ inferClause ctx fn =
                                                 in
                                                 resetAppends
                                                     |> andThen (\_ ->
-                                                        inferExpr ctx2 impl.expression
-                                                            |> andThen (\bodyType ->
-                                                                unifyClauseResultM (Node.range fn.declaration) bodyType resultExpected
-                                                                    |> andThen (\_ ->
-                                                                        -- HOLESYNTH U2: the holes this clause recorded are
-                                                                        -- searched HERE, after the result unify and before the
-                                                                        -- rewrite, so the synthesized nodes are the ones the
-                                                                        -- AST carries out of the checker.
-                                                                        synthesizeHoles ctx2 name
-                                                                            |> andThen (\holes ->
-                                                                                resolveAppends ctx.labelBuiltin
-                                                                                    |> andThen (\siteMap ->
-                                                                                        checkNoResidualAppendable (Node.range fn.declaration) (List.foldr TFun bodyType argTypes)
-                                                                                            |> andThen (\_ ->
-                                                                                                annotationNotTooGeneral ctx.env (Node.range fn.declaration) labelBinders scheme (List.foldr TFun bodyType argTypes)
-                                                                                                    |> andThen (\_ ->
-                                                                                                        failNonExhaustive
-                                                                                                            |> map
-                                                                                                                (\_ ->
-                                                                                                                    { fn
-                                                                                                                        | declaration =
-                                                                                                                            Node (Node.range fn.declaration)
-                                                                                                                                { impl | expression = rewriteExpr { siteMap | holes = holes } impl.expression }
-                                                                                                                    }
-                                                                                                                )
-                                                                                                    )
-                                                                                            )
-                                                                                    )
-                                                                            )
-                                                                    )
-                                                            )
-                                                            |> orElse
-                                                                (\plainErr ->
-                                                                    -- R-RESULT-DISCHARGE (classic GADTs): the
-                                                                    -- plain path cannot join a GADT case's
-                                                                    -- branches bottom-up (each branch refines
-                                                                    -- the result index differently), so when
-                                                                    -- the body IS a case and the plain path
-                                                                    -- failed, re-check it DECLARATION-DIRECTED:
-                                                                    -- each branch body checks against the
-                                                                    -- declared result type, with the branch's
-                                                                    -- own equations discharged at its result
-                                                                    -- (see unifyResultM). Non-GADT programs
-                                                                    -- never reach here (plain succeeds), and
-                                                                    -- if the retry also fails the HISTORICAL
-                                                                    -- error is reported — every pre-existing
-                                                                    -- diagnostic is unchanged.
-                                                                    case Node.value impl.expression of
-                                                                        CaseExpression block2 ->
-                                                                            (inferExpr ctx2 block2.expression
-                                                                                |> andThen (\st2 ->
-                                                                                    zonkM st2
-                                                                                        |> andThen (\stZ20 ->
-                                                                                            mapM (inferCaseClause ctx2 stZ20 st2 resultExpected) block2.cases
-                                                                                                |> andThen (\pts2 ->
-                                                                                                    requireExhaustive ctx2 (Node.range impl.expression) st2 pts2 (List.map Tuple.first block2.cases)
-                                                                                                )
-                                                                                        )
-                                                                                )
-                                                                            )
-                                                                                |> andThen
-                                                                                    (\_ ->
-                                                                                        -- Same tail as the plain path: resolve
-                                                                                        -- the retry's `++` sites (the retry is a
-                                                                                        -- full re-inference, so its appends
-                                                                                        -- must be rewritten too) and reject a
-                                                                                        -- residual appendable.
-                                                                                        -- HOLESYNTH U2: the retry is a FULL
-                                                                                        -- re-inference, so it recorded this
-                                                                                        -- clause's holes again; they are swept
-                                                                                        -- here for the same reason the plain
-                                                                                        -- path sweeps them at its own tail.
+                                                        setPendingTypeHoles clauseTypeHoles
+                                                            |> andThen (\_ ->
+                                                                inferExpr ctx2 impl.expression
+                                                                    |> andThen (\bodyType ->
+                                                                        unifyClauseResultM (Node.range fn.declaration) bodyType resultExpected
+                                                                            |> andThen (\_ ->
+                                                                                -- M1 U2: the annotation holes are CLOSED
+                                                                                -- here, at the clause tail, immediately
+                                                                                -- after the result unify — the zonk must
+                                                                                -- see exactly the ambient demands, and the
+                                                                                -- closed record must be in the scheme
+                                                                                -- before this clause's
+                                                                                -- `annotationNotTooGeneral` reads it.
+                                                                                closeTypeHoles name
+                                                                                    |> andThen (\typeFixes ->
+                                                                                        -- HOLESYNTH U2: the holes this clause recorded are
+                                                                                        -- searched HERE, after the result unify and before the
+                                                                                        -- rewrite, so the synthesized nodes are the ones the
+                                                                                        -- AST carries out of the checker.
                                                                                         synthesizeHoles ctx2 name
                                                                                             |> andThen (\holes ->
                                                                                                 resolveAppends ctx.labelBuiltin
                                                                                                     |> andThen (\siteMap ->
-                                                                                                        checkNoResidualAppendable (Node.range fn.declaration) resultExpected
+                                                                                                        checkNoResidualAppendable (Node.range fn.declaration) (List.foldr TFun bodyType argTypes)
                                                                                                             |> andThen (\_ ->
-                                                                                                                annotationNotTooGeneral ctx.env (Node.range fn.declaration) labelBinders scheme (List.foldr TFun resultExpected argTypes)
+                                                                                                                annotationNotTooGeneral ctx.env (Node.range fn.declaration) labelBinders typeFixes scheme (List.foldr TFun bodyType argTypes)
                                                                                                                     |> andThen (\_ ->
                                                                                                                         failNonExhaustive
                                                                                                                             |> map
@@ -4165,10 +4425,79 @@ inferClause ctx fn =
                                                                                                     )
                                                                                             )
                                                                                     )
-                                                                                |> orElse (\_ -> fail plainErr)
+                                                                            )
+                                                                    )
+                                                                    |> orElse
+                                                                        (\plainErr ->
+                                                                            -- R-RESULT-DISCHARGE (classic GADTs): the
+                                                                            -- plain path cannot join a GADT case's
+                                                                            -- branches bottom-up (each branch refines
+                                                                            -- the result index differently), so when
+                                                                            -- the body IS a case and the plain path
+                                                                            -- failed, re-check it DECLARATION-DIRECTED:
+                                                                            -- each branch body checks against the
+                                                                            -- declared result type, with the branch's
+                                                                            -- own equations discharged at its result
+                                                                            -- (see unifyResultM). Non-GADT programs
+                                                                            -- never reach here (plain succeeds), and
+                                                                            -- if the retry also fails the HISTORICAL
+                                                                            -- error is reported — every pre-existing
+                                                                            -- diagnostic is unchanged.
+                                                                            case Node.value impl.expression of
+                                                                                CaseExpression block2 ->
+                                                                                    (inferExpr ctx2 block2.expression
+                                                                                        |> andThen (\st2 ->
+                                                                                            zonkM st2
+                                                                                                |> andThen (\stZ20 ->
+                                                                                                    mapM (inferCaseClause ctx2 stZ20 st2 resultExpected) block2.cases
+                                                                                                        |> andThen (\pts2 ->
+                                                                                                            requireExhaustive ctx2 (Node.range impl.expression) st2 pts2 (List.map Tuple.first block2.cases)
+                                                                                                        )
+                                                                                                )
+                                                                                        )
+                                                                                    )
+                                                                                        |> andThen
+                                                                                            (\_ ->
+                                                                                                -- Same tail as the plain path: resolve
+                                                                                                -- the retry's `++` sites (the retry is a
+                                                                                                -- full re-inference, so its appends
+                                                                                                -- must be rewritten too) and reject a
+                                                                                                -- residual appendable.
+                                                                                                -- M1 U2 + HOLESYNTH U2: the retry is a
+                                                                                                -- FULL re-inference, so it recorded this
+                                                                                                -- clause's annotation AND expression holes
+                                                                                                -- again; both sweeps run here for the same
+                                                                                                -- reason they run on the plain path.
+                                                                                                closeTypeHoles name
+                                                                                                    |> andThen (\typeFixes ->
+                                                                                                        synthesizeHoles ctx2 name
+                                                                                                            |> andThen (\holes ->
+                                                                                                                resolveAppends ctx.labelBuiltin
+                                                                                                                    |> andThen (\siteMap ->
+                                                                                                                        checkNoResidualAppendable (Node.range fn.declaration) resultExpected
+                                                                                                                            |> andThen (\_ ->
+                                                                                                                                annotationNotTooGeneral ctx.env (Node.range fn.declaration) labelBinders typeFixes scheme (List.foldr TFun resultExpected argTypes)
+                                                                                                                                    |> andThen (\_ ->
+                                                                                                                                        failNonExhaustive
+                                                                                                                                            |> map
+                                                                                                                                                (\_ ->
+                                                                                                                                                    { fn
+                                                                                                                                                        | declaration =
+                                                                                                                                                            Node (Node.range fn.declaration)
+                                                                                                                                                                { impl | expression = rewriteExpr { siteMap | holes = holes } impl.expression }
+                                                                                                                                                    }
+                                                                                                                                                )
+                                                                                                                                    )
+                                                                                                                            )
+                                                                                                                    )
+                                                                                                            )
+                                                                                                    )
+                                                                                            )
+                                                                                        |> orElse (\_ -> fail plainErr)
 
-                                                                        _ ->
-                                                                            fail plainErr
+                                                                                _ ->
+                                                                                    fail plainErr
+                                                                        )
                                                                 )
                                                     )
                                             )
@@ -4241,14 +4570,22 @@ scheme's quantifiers, flex-instantiate the body's generalized scheme, unify; a
 rigid-bind failure means the body specialized a variable the annotation
 promised to keep general.
 -}
-annotationNotTooGeneral : Env -> Range -> List String -> Scheme -> Type -> M ()
-annotationNotTooGeneral env range labelBinders declared fullType state =
+annotationNotTooGeneral : Env -> Range -> List String -> List ( VarId, Type ) -> Scheme -> Type -> M ()
+annotationNotTooGeneral env range labelBinders typeFixes declared fullType state =
     let
         bodyScheme =
             Env.generalize (Rep.zonk state.uni.subst fullType)
 
+        -- M1 U2 — THE HOLE EXEMPTION, scoped to the hole ids of THIS clause and
+        -- nothing else (plan §12-ii). A closed annotation hole is PINNED to its
+        -- closed record instead of being skolemized: the annotation now MEANS
+        -- that record, and the body was checked against it, so skolemizing the
+        -- hole would report every positive as "too general". Every OTHER
+        -- quantifier is still skolemized exactly as before, which is what keeps
+        -- P17b's silent-specialization refusal alive (the TestMain row that
+        -- pins a NON-hole signature variable still firing is the detector).
         ( rigidDeclared, st1 ) =
-            Env.instantiateRigid declared state.uni
+            Env.instantiateRigidExcept typeFixes declared state.uni
 
         ( flexBody, st2 ) =
             Env.instantiate bodyScheme st1

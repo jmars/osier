@@ -14328,6 +14328,7 @@ checks rt rawMidText =
         ++ holeSurfaceRows
         ++ holeSynthRows
         ++ m1TypeHoleRows
+        ++ m1TypeCloseRows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -25621,8 +25622,8 @@ holeSurfaceRows =
 
 
 {-| M1 U1 — THE ANNOTATION HOLE'S SURFACE. `_` in a TYPE ANNOTATION parses to
-`HoleType`, converts to a FRESH type variable (never a name-keyed one), and is
-refused BY NAME at the unit's door until the close (M1 U2) exists. Three rows,
+`HoleType`, converts to a FRESH type variable (never a name-keyed one), and the
+unit's door refuses the positions the CLOSE (M1 U2) cannot reach. Three rows,
 each written so a plausible WRONG implementation reds it:
 
   * THE PARSE ROW. The bare `_` is a `HoleType` node at every annotation
@@ -25635,9 +25636,12 @@ each written so a plausible WRONG implementation reds it:
   * THE CONVERT ROW. Two `_` in one annotation get DISTINCT variables: a
     converter that keyed the hole by name (through `typeVar`'s map) would give
     them one id, and the two holes could then never be told apart (plan R-g).
-  * THE DOOR ROW. The unit is refused by NAME, at the HOLE's OWN range (not the
-    declaration's), until M1 U2 closes it — a checker that silently allocated
-    the variable and went on would accept the source and red this row.
+  * THE DOOR ROW (MOVED IN M1 U2). A `_` in a position with NO clause to close
+    at (a type alias's body) is refused by NAME at the HOLE's OWN range, not the
+    declaration's; the SAME `_` in a FUNCTION SIGNATURE is now ACCEPTED, because
+    U2 closes it at the clause (`m1TypeCloseRows`). A door that admitted every
+    position would leak a free variable into the alias; a door that still
+    refused signature holes would red every `m1_*` positive.
 
 THE SPELLINGS ARE STRING LITERALS, never written in `src/`: `_` in an
 annotation is not real-elm-parseable, so `src/` keeps zero of them and the
@@ -25658,6 +25662,10 @@ m1TypeHoleRows =
 
         nameSrc =
             "module T exposing (f)\n\n\nf : _x -> String\nf y =\n    \"s\"\n"
+
+        -- The MOVED row's subject: a hole with no clause to close at.
+        aliasHoleSrc =
+            "module T exposing (main)\n\ntype alias Req =\n    { user : _ }\n\n\nmain : String\nmain =\n    \"x\"\n"
 
         parses src =
             case Elm.Parser.parseToFile src of
@@ -25816,13 +25824,250 @@ m1TypeHoleRows =
             && pairQuantified
             == 2
         )
-    , check "M1 U1 door: an annotation hole PARSES and is refused BY NAME at the HOLE's OWN range (`an annotation hole `_` is not closed yet (M1 U2)` at 4:10, not the declaration's range) — until M1 U2 closes it. WOULD FAIL: a unit door that let the source through (the converter allocates the variable happily), or a refusal that reported the declaration's node"
+    -- THIS ROW MOVES (M1 U2): the unit door no longer refuses a FUNCTION
+    -- SIGNATURE's hole — U2 closes it at the clause — so the U1 row's subject
+    -- is gone. What replaces it: (a) a hole in a position with NO clause to
+    -- close at is STILL refused at the hole's own range (the narrowed door,
+    -- pinned end-to-end by the gate's moved `m1_unchecked` row), and (b) the
+    -- U1 source shape is now ACCEPTED (the positive half lives in
+    -- `m1TypeCloseRows`, which also reads the closed type).
+    , check "M1 U2 door (MOVED): a hole in an ANNOTATION POSITION WITH NO CLAUSE TO CLOSE AT (a type alias's body) is still refused BY NAME at the HOLE's OWN range (`an annotation hole `_` is not closed yet (M1 U2)` at 4:14, not the declaration's range), while the SAME `_` in a FUNCTION SIGNATURE is accepted. WOULD FAIL: a door that admitted every annotation position (the alias's hole would leak a free variable into the alias body and every expansion of it), and a door that still refused signature holes (U2's close could never run)"
+        (summaryOf aliasHoleSrc
+            == "an annotation hole `_` is not closed yet (M1 U2)"
+            && rangeOf aliasHoleSrc
+            == "4:14"
+            && summaryOf handleSrc
+            == "<accepted>"
+        )
+    ]
+
+
+{-| M1 U2 — THE CLOSE. The annotation hole is closed at the clause tail and the
+signature's scheme is rewritten at SCC end, so these rows read the CHECKER's
+own answers: the rewritten scheme (`prettyScheme`), the reported hole
+(`CheckedUnit.inferredHoles`, rendered by `Synth.renderType` — the renderer the
+diagnostics use, one rendering and no drift), and the four named refusals.
+
+Every row names the plausible WRONG implementation it reds:
+
+  * THE CLOSE SEAT AND THE RENAME (plan §12-i). The rows read `T.handle`'s
+    SCHEME: zonking the ANNOTATION-side id instead of the clause's fresh one
+    leaves the hole undetermined, so the row would refuse instead of reporting
+    `{user:String}`; closing at unit end instead of the clause tail does the
+    same.
+  * THE SCHEME REWRITE (plan §12-iii). `quantifiers` must be EMPTY after the
+    rewrite — a leftover quantifier re-freshens a flex variable at every use
+    (the leak-across-bindings hazard), and `m1_extra_field`'s row is the one
+    that reds if the rewrite is not visible to a LATER SCC.
+  * THE NESTED CLOSE. `req.a.b` must close BOTH rows: the row pins
+    `{a:{b:String}}`, so a close that only handled the outermost tail answers
+    `{a:{b:String|r}}` and reds.
+  * THE FOUR REFUSALS, each distinguishable by its sentence AND its range
+    (undetermined / rigid / non-row / shared), plus the ordinary unifier's
+    words for conflicting demands.
+  * THE HOLE EXEMPTION'S SCOPE (plan §12-ii). The last row pins that a
+    NON-hole signature variable still triggers "annotation is too general" —
+    an over-broad exemption re-opens P17b's silent specialization.
+
+THE SPELLINGS ARE STRING LITERALS, never written in `src/`: `_` in an
+annotation is not real-elm-parseable, so `src/` keeps zero of them and the
+parser stays bootstrap floor (the `m1TypeHoleRows` rule).
+-}
+m1TypeCloseRows : List String
+m1TypeCloseRows =
+    let
+        handleSrc =
+            "module T exposing (main)\n\n\nhandle : _ -> String\nhandle req =\n    req.user\n\n\nmain : String\nmain =\n    handle { user = \"x\" }\n"
+
+        multiSrc =
+            "module T exposing (main)\n\n\nmulti : _ -> String\nmulti req =\n    req.first ++ req.last\n\n\nmain : String\nmain =\n    multi { first = \"a\", last = \"b\" }\n"
+
+        nestedSrc =
+            "module T exposing (main)\n\n\nnested : _ -> String\nnested req =\n    req.a.b\n\n\nmain : String\nmain =\n    nested { a = { b = \"deep\" } }\n"
+
+        undeterminedSrc =
+            "module T exposing (main)\n\n\nf : _ -> String\nf x =\n    \"s\"\n\n\nmain : String\nmain =\n    f 1\n"
+
+        rigidSrc =
+            "module T exposing (main)\n\n\nf : type a. a -> _\nf x =\n    { n = x }\n\n\nmain : { n : Int }\nmain =\n    f 1\n"
+
+        nonrowSrc =
+            "module T exposing (main)\n\n\nf : _ -> Int\nf x =\n    x + 1\n\n\nmain : Int\nmain =\n    f 1\n"
+
+        twoholeSrc =
+            "module T exposing (main)\n\n\npair : _ -> _\npair a =\n    a\n\n\nmain : String\nmain =\n    pair \"x\"\n"
+
+        conflictingSrc =
+            "module T exposing (main)\n\n\nf : _ -> String\nf x =\n    (x.n + 1) ++ x.n\n\n\nmain : String\nmain =\n    f { n = 1 }\n"
+
+        extraFieldSrc =
+            "module T exposing (main)\n\n\nhandle : _ -> String\nhandle req =\n    req.user\n\n\nmain : String\nmain =\n    handle { user = \"x\", extra = 1 }\n"
+
+        tooGeneralSrc =
+            "module T exposing (main)\n\n\nf : a -> a\nf x =\n    1\n\n\nmain : String\nmain =\n    \"x\"\n"
+
+        unitOf src =
+            case inferSrc src of
+                Ok unit ->
+                    Just unit
+
+                Err _ ->
+                    Nothing
+
+        schemeText src name =
+            case unitOf src of
+                Just unit ->
+                    prettyScheme name unit
+
+                Nothing ->
+                    "<no-unit>"
+
+        quantifierCount src name =
+            case unitOf src of
+                Just unit ->
+                    case schemeFor name unit of
+                        Just scheme ->
+                            List.length scheme.quantifiers
+
+                        Nothing ->
+                            -1
+
+                Nothing ->
+                    -1
+
+        -- One entry per closed hole: `T.handle @4:10 = {user:String}`.
+        holesOf src =
+            case unitOf src of
+                Just unit ->
+                    List.map
+                        (\( n, r, t ) ->
+                            n
+                                ++ " @"
+                                ++ String.fromInt r.start.row
+                                ++ ":"
+                                ++ String.fromInt r.start.column
+                                ++ " = "
+                                ++ Synth.renderType t
+                        )
+                        unit.inferredHoles
+
+                Nothing ->
+                    [ "<no-unit>" ]
+
+        -- The whole unit's rendering, for the determinism row: every scheme
+        -- (body + quantifier count) and every reported hole.
+        renderAll src =
+            case unitOf src of
+                Just unit ->
+                    String.join "|"
+                        (List.map
+                            (\( n, s ) ->
+                                n ++ "=" ++ Rep.pretty s.body ++ "/" ++ String.fromInt (List.length s.quantifiers)
+                            )
+                            unit.schemes
+                        )
+                        ++ "#"
+                        ++ String.join "|" (holesOf src)
+
+                Nothing ->
+                    "<no-unit>"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        rangeOf src =
+            case inferSrc src of
+                Err e ->
+                    String.fromInt e.range.start.row ++ ":" ++ String.fromInt e.range.start.column
+
+                Ok _ ->
+                    "<none>"
+    in
+    [ check "M1 U2 close: `handle : _ -> String` is ACCEPTED and its SCHEME is the closed record `{user:String} -> String` with ZERO quantifiers, and `CheckedUnit.inferredHoles` reports the hole at its OWN range (4:10) with the SAME closed type. WOULD FAIL: a close that zonked the annotation-side id instead of the clause's fresh variable (the hole stays undetermined and the unit is REFUSED — plan §12-i), a close at unit end rather than the clause tail (same), a scheme rewrite that left the hole quantified (quantifiers /= 0 — the leak-across-bindings hazard, plan §12-iii), and a report whose range or rendering disagrees with the scheme (two renderings drifting apart)"
         (summaryOf handleSrc
-            == "an annotation hole `_` is not closed yet (M1 U2)"
-            && rangeOf handleSrc
-            == "4:10"
-            && summaryOf fieldSrc
-            == "an annotation hole `_` is not closed yet (M1 U2)"
+            == "<accepted>"
+            && schemeText handleSrc "T.handle"
+            == "{user:String} -> String"
+            && quantifierCount handleSrc "T.handle"
+            == 0
+            && holesOf handleSrc
+            == [ "T.handle @4:10 = {user:String}" ]
+        )
+    , check "M1 U2 multifield: TWO selectors close into ONE row with TWO fields, in demand order — `{first:String, last:String} -> String`, reported identically. WOULD FAIL: a close that kept only the last demanded field (the row unifier would have dropped `first`), a field order that disagrees with the demand order, and a report that renders the fields differently from the scheme"
+        (schemeText multiSrc "T.multi"
+            == "{first:String, last:String} -> String"
+            && holesOf multiSrc
+            == [ "T.multi @4:9 = {first:String, last:String}" ]
+        )
+    , check "M1 U2 nested: `req.a.b` closes BOTH rows — `{a:{b:String}} -> String`, with the inner tail `REmpty` too. WOULD FAIL: a close that only narrowed the OUTERMOST row tail (the reported type keeps `| r` on the inner record, and a caller with an extra inner field is accepted)"
+        (schemeText nestedSrc "T.nested"
+            == "{a:{b:String}} -> String"
+            && holesOf nestedSrc
+            == [ "T.nested @4:10 = {a:{b:String}}" ]
+        )
+    , check "M1 U2 undetermined: nothing in the body demands a field of the hole, so it is still a BARE flexible variable and the close REFUSES BY NAME at the `_` (4:5) — never an empty closed record. WOULD FAIL: a close that defaulted to `{}` (the program would be accepted and any caller could pass any record), and a refusal that reported the declaration's range instead of the hole's"
+        (summaryOf undeterminedSrc
+            == "an annotation hole `_` is not determined by its definition's demands"
+            && rangeOf undeterminedSrc
+            == "4:5"
+        )
+    , check "M1 U2 rigid: the hole's shape contains the `type a.`-bound skolem (`{n : a}`), so the close REFUSES at the `_` (4:18) — closing would specialize a variable the annotation keeps general. WOULD FAIL: a close without the rigid-membership guard (it would accept the program and quantify a skolem into the scheme)"
+        (summaryOf rigidSrc
+            == "an annotation hole `_` cannot be closed over a shape containing a rigid type variable"
+            && rangeOf rigidSrc
+            == "4:18"
+        )
+    -- The `_` here is demanded by `+` (`number`) rather than by a field
+    -- selection, which is what makes it a NON-row: the close has no row to
+    -- narrow. The fixture twin is m1_nonrow (it reaches the same refusal
+    -- through `String.fromInt`; `inferSrc` has NO corpus, so a source that
+    -- needs a Prelude name would fail on the name instead — MEASURED:
+    -- `unknown name: String.fromInt`).
+    , check "M1 U2 non-row: `+` demands `number` of the hole, so the demands bound it to a NON-record and the close refuses at the `_` (4:5) with its OWN sentence — distinguishable from the undetermined one. WOULD FAIL: a close that treated any non-rigid variable as closable (it would bind the number variable to `{}`), and one that answered the undetermined message here"
+        (summaryOf nonrowSrc
+            == "an annotation hole `_` was constrained to a type that is not a record row"
+            && rangeOf nonrowSrc
+            == "4:5"
+        )
+    , check "M1 U2 two holes: `pair : _ -> _` with the body `a` makes the two holes ONE variable, so they share a row; the close refuses at the FIRST hole (4:8) instead of picking a shape for both. WOULD FAIL: a close that closed each hole over what it saw (the first would close to an empty record because the second is still bare), and a converter that keyed `_` by name so the two were one variable from the start"
+        (summaryOf twoholeSrc
+            == "two annotation holes `_` would share a row; the interaction is refused"
+            && rangeOf twoholeSrc
+            == "4:8"
+        )
+    -- The two demands are `(x.n + 1)` (`n` is `number`) and `++` (the same
+    -- `n` must be `appendable`). The refusal is the ORDINARY unifier's; the
+    -- close never runs because the body's unify fails first.
+    , check "M1 U2 conflicting: one field demanded as `number` (by `+`) and as `appendable` (by `++`) is the ORDINARY unifier's refusal, at the offending selection (6:5) — no bespoke close message, and the close never runs because the body's unify fails first. WOULD FAIL: a close that absorbed the second demand by reopening the field (accepting a program with no single type), and a bespoke message here (the ordinary unifier's words are the honest ones)"
+        (summaryOf conflictingSrc
+            == "cannot unify number with appendable"
+            && rangeOf conflictingSrc
+            == "6:5"
+        )
+    , check "M1 U2 extra field: the CLOSED record NARROWS at a caller in a LATER SCC — `handle { user = \"x\", extra = 1 }` refuses `missing field extra` at the argument (11:5), because `main` instantiates the REWRITTEN scheme. WOULD FAIL: a rewrite applied only at unit end (the caller would still see the open row and ACCEPT), and an open-row close"
+        (summaryOf extraFieldSrc
+            == "missing field extra"
+            && rangeOf extraFieldSrc
+            == "11:5"
+        )
+    , check "M1 U2 hole exemption is SCOPED (plan §12-ii): a NON-hole signature variable still earns `annotation is too general` — `f : a -> a` with the body `1` specializes `a`, and the exemption must not reach it. WOULD FAIL: an exemption applied to every quantifier (P17b's silent specialization comes back and this row answers `<accepted>`), and an exemption that never fired (every `m1_*` positive would refuse as too general)"
+        (summaryOf tooGeneralSrc
+            == "annotation is too general: the definition specializes a type variable the annotation promises to keep general"
+            && summaryOf handleSrc
+            == "<accepted>"
+        )
+    , check "M1 U2 determinism: inferring the SAME source twice in one process gives the same schemes AND the same reported holes (ids are per-unit, so a leaked id supply or a shared counter would move a rendering). The byte-level half is the double compile of m1_handler in the gate (identical .ssa), recorded in the result node"
+        (renderAll handleSrc
+            == renderAll handleSrc
+            && renderAll nestedSrc
+            == renderAll nestedSrc
+            && renderAll handleSrc
+            /= "<no-unit>"
         )
     ]
 

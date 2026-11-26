@@ -1,28 +1,29 @@
 module M1Unchecked exposing (main)
 
--- NEGATIVE (M1 U1) — THE ANNOTATION HOLE'S SURFACE WITHOUT THE CLOSE.
+-- NEGATIVE (M1 U2) — THE HOLE THE CLOSE CANNOT REACH, STILL REFUSED BY NAME.
 --
--- The bare `_` in a TYPE ANNOTATION now PARSES (it is a `HoleType`), and the
--- CHECKER refuses it by name until M1 U2 closes the hole over the body's
--- demands. This fixture pins the refusal, not the feature: a checker that
--- allocated the fresh variable and went on (U2's arm landed early) would accept
--- the program — `handle`'s selector prevents nothing here, it is the DEMAND the
--- close will use — and this row would go red.
+-- THIS FIXTURE MOVED (it is the M1 U1 door row, and U2 narrowed the door). A
+-- `_` in a FUNCTION SIGNATURE is now CLOSED at the clause (m1_handler is that
+-- positive), so the door no longer refuses it. The positions with NO clause to
+-- close at — a type alias's body, a constructor's argument or result, a port's
+-- type — are still refused at the unit's door with the same sentence:
 --
--- The row is `elmerr`, so the fixture has to PARSE: a parse-level reject would
--- contain the words by accident and prove nothing about the checker. It also
--- registers NO compile group (the `labelenvget` shape: it owns its compile), so
--- the corpus baseline's artifact set stays at 167 — no pre-existing program
--- spells `_` in an annotation, because it was a parse error before this unit.
+--     an annotation hole `_` is not closed yet (M1 U2)
 --
--- Pinned substring: `an annotation hole `_` is not closed yet (M1 U2)`.
+-- A hole there would put a free variable into an alias body or a constructor
+-- scheme that nothing ever rewrites away, so the refusal is the guard behind
+-- the rule. The row is `elmerr` and registers NO compile group, so the corpus
+-- baseline's artifact set stays at 167.
+--
+-- WOULD FAIL: a door that admitted every position (the alias's hole would leak
+-- into every expansion), and a door that still refused SIGNATURE holes (every
+-- `m1_*` positive would go red).
 
 
-handle : _ -> String
-handle req =
-    req.user
+type alias Req =
+    { user : _ }
 
 
 main : String
 main =
-    handle { user = "x" }
+    "x"
