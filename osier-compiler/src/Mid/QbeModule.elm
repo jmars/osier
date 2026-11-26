@@ -79,6 +79,7 @@ import Mid.Audit as Audit
 import Mid.FromAst as FromAst
 import Mid.Ir exposing (Defun)
 import Mid.Module as MidModule
+import Mid.Qbe.Defunc as QbeDefunc
 import Mid.Qbe.Flatten as QbeFlatten
 import Mid.Qbe.Il as QbeIl
 import Mid.Qbe.Lower as QbeLower
@@ -147,6 +148,7 @@ type alias Flags =
     , midCons : Bool -- QBE_MIDZIG=1 -> False (the flipped prim route)
     , rtLean : Bool -- QBE_NORTLEAN=1 -> False (the Rt lean ABI)
     , mono : Bool -- QBE_NOMONO=1 -> False (the S5/M2 specialiser)
+    , defunc : Bool -- QBE_NODEFUNC=0 -> False (defunctionalize v1, rule A: a one-use saturated let-lambda becomes a direct call; WORD ARM ONLY — see Mid/Qbe/Defunc.elm)
     , wordVal : Bool -- QBE_VALREP=word -> True (THE WORD ARM, VR3b1: Lower stops loudly, no IL)
     , consArr : Bool -- QBE_NOCONSARR=1 -> False (the pre-(A) 2-word cons)
     , rec : Bool -- QBE_NOREC=1 -> False (the pre-(E) assoc-chain records)
@@ -1066,6 +1068,26 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                         )
                                             |> Result.andThen
                                                 (\specialised ->
+                                                    -- DEFUNCTIONALIZE v1 (U1): the pass runs
+                                                    -- BETWEEN the specialiser and the emitter —
+                                                    -- post-Mono, pre-Lower.  Post-Mono means it
+                                                    -- creates no clone candidate (Mono has
+                                                    -- finished, `cloneCap` is never consulted),
+                                                    -- and pre-Lower means the arity table below is
+                                                    -- recomputed from ITS output, so a lifted
+                                                    -- `defunc$…` defun gets its dispatch entry for
+                                                    -- free.  Gated on `wordVal` AS WELL AS its own
+                                                    -- knob: under `QBE_VALREP=val` the program is
+                                                    -- untouched, which is what makes the val arm
+                                                    -- byte-identical by construction.
+                                                    let
+                                                        defunced =
+                                                            if flags.wordVal && flags.defunc then
+                                                                QbeDefunc.run specialised.program
+
+                                                            else
+                                                                { program = specialised.program, counts = QbeDefunc.zeroCounts }
+                                                    in
                                                     -- B6: the ABI class table is the RUNTIME's
                                                     -- (signature-derived, merged with
                                                     -- Mid.Rt.rawAbi) UNION every group user
@@ -1103,8 +1125,8 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                         flags.midGcYoung
                                                         flags.leafFree
                                                         specialised.table
-                                                        (completeArities globals specialised.program)
-                                                        specialised.program
+                                                        (completeArities globals defunced.program)
+                                                        defunced.program
                                                         entryKey
                                                         |> Result.map
                                                             (\( il, lowCensus ) ->

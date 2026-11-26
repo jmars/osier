@@ -392,6 +392,17 @@ const QBE_RTLEAN = process.env.QBE_NORTLEAN !== '1';
 // committed baseline byte-for-byte), and the structural gate's off arm.
 // Default ON.
 const QBE_MONO = process.env.QBE_NOMONO !== '1';
+// QBE_NODEFUNC=0 DISABLES the DEFUNCTIONALISER (Mid/Qbe/Defunc.elm, rule A): a
+// `let`-bound lambda used exactly once as the head of a saturated application
+// keeps its closure and its `rt_apply` dispatch instead of becoming a direct
+// call to a lifted `defunc$…` defun.  Same purpose as QBE_NOMONO: it exists so
+// the pass can be A/B'd on the SAME source — knob off must reproduce the base
+// emission byte for byte, which is what makes the structural probes
+// fail-able.  It is the ROLLBACK hatch, so the DEFAULT IS ON and the spelling
+// is `=0` (a truthy-style `=1` would have inverted it).  WORD ARM ONLY: the
+// pass is gated on `wordVal` too, so under `QBE_VALREP=val` this flag cannot
+// move a byte.  Default ON.
+const QBE_DEFUNC = process.env.QBE_NODEFUNC !== '0';
 // THE VALUE REPRESENTATION (perf VR3b/VR3d): the WORD arm is the DEFAULT —
 // ONE 8-byte tagged word per value instead of the 40-byte {tag, payload}
 // struct (Mid.RtLayout.wordLayout; the tag lives in the low 3 bits, body
@@ -611,6 +622,7 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       qbeMidCons: QBE_MIDCONS,
       qbeRtLean: QBE_RTLEAN,
       qbeMono: QBE_MONO,
+      qbeDefunc: QBE_DEFUNC,
       qbeConsArr: QBE_CONSARR,
       qbeRec: QBE_REC,
       qbeEqPtrFast: QBE_EQPTRFAST,
@@ -705,6 +717,7 @@ function compileGroups(groups, opts) {
       qbeMidCons: QBE_MIDCONS,
       qbeRtLean: QBE_RTLEAN,
       qbeMono: QBE_MONO,
+      qbeDefunc: QBE_DEFUNC,
       qbeConsArr: QBE_CONSARR,
       qbeRec: QBE_REC,
       qbeEqPtrFast: QBE_EQPTRFAST,
