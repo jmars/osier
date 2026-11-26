@@ -438,11 +438,11 @@ of `dischargeRecord`, beside `appDisch` (`:611-618`) whose premise `¬ isRecordT
 two constructors partition the use-discharge by `isRecordTy τ`, exactly as the
 two readers do. The record constructor carries `isRecordTy τ` in that premise's
 place and replaces `Unifies R` by `Unifies (Rigid.union R (rigidOfFv τ))`
-(`:636`) — THE FREEZE as a SET: `rigidOfFv` (`:586-587`) is `fvTy τ` on both
+(`:677`) — THE FREEZE as a SET: `rigidOfFv` (`:609-610`) is `fvTy τ` on both
 variable kinds, so the body's field types AND its row tail join `R`. Its
 conclusion binds nothing (Δ and R are indices), so the rule is USE-ONLY, and
 `dischargeType`'s `¬ isRecordTy τ` on the RESULT side is untouched (`tier_T`'s
-`hnotrow`, `:470`): `tier_R_forces_escape` and `tier_T` are not outrun.
+`hnotrow`, `:493`): `tier_R_forces_escape` and `tier_T` are not outrun.
 
 Mechanized with the rule (`TypingStore.lean` §5b), the five facts the design
 turns on:
@@ -494,7 +494,7 @@ one-level recursion on a DIFFERENT rigid variable (`:457-467`, inheriting the
 FROZEN state) — a nested discharge is accepted by the checker and has NO
 derivation, which is the gap the type rule already had (named at §2.4's
 re-unification paragraph above, for `appDisch`; `appRecordDisch` inherits it).
-The weakening gains ONE arm for the record discharge (`TypingStore.lean:809-812`);
+The weakening gains ONE arm for the record discharge (`TypingStore.lean:813-816`);
 `weakening_right_ty`/`_br` keep their statements and their axiom list
 `[propext, Quot.sound, Captures, Unifies]`. (The rank-2 rule below adds two more
 arms — `appPoly` and `lamR`, `TypingStore.lean:846-851` — with the same shape and
@@ -554,7 +554,7 @@ and `fv` of the output at `b` was TRUE while the input had no free `b`. The
 obvious repair, renaming the binder with it — `poly (B.map θ) (substVarTy θ t)` —
 is WRONG and was measured to be wrong: under a NON-INJECTIVE θ it captures in
 the other direction, and it FALSIFIES `instantiates_preserves_free_outside_
-quantifiers` (`TypingStore.lean:482-486`): the scheme `∀ a. ∀[a]. b` instanced at
+quantifiers` (`TypingStore.lean:482-488`): the scheme `∀ a. ∀[a]. b` instanced at
 `∀[b]. b` by `θ = (a ↦ b)` satisfies all three of that theorem's hypotheses
 while losing the free `b` the theorem promises to keep. So renaming under a
 moved binder is REFUSED rather than repaired, and the property that buys is
@@ -1484,8 +1484,8 @@ affecting only completeness or diagnostics.
    R-APP-RECORD-DISCH (§2.4) discharges a record-bodied `tyEq` at a USE, which
    `appDisch`'s `¬ isRecordTy τ` refuses; it is now the constructor
    `HasType.appRecordDisch` (`Typing.lean:671-678`), whose `Unifies` premise is
-   the FREEZE (`Rigid.union R (rigidOfFv τ)`, `:586-587`) and whose weakening arm
-   is `TypingStore.lean:809-812`. The four mechanized facts are
+   the FREEZE (`Rigid.union R (rigidOfFv τ)`, `:609-610`) and whose weakening arm
+   is `TypingStore.lean:813-816`. The four mechanized facts are
    `rigidOfFv_record_tail`, `determined_not_rigidified` and its `.row` twin
    `determined_not_rigidified_row` (no axioms) and
    `appRecordDisch_freeze_necessary` (`[Unifies]`), §2.4's "The Lean rule". The
