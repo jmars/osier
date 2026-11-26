@@ -16,6 +16,7 @@ import Elm.Syntax.Expression as Expression
 import Elm.Syntax.File as File
 import Elm.Syntax.Node as Node exposing (Node(..))
 import Elm.Syntax.Range as Range
+import Elm.Syntax.TypeAnnotation as TypeAnnotation
 import Expand
 import Platform
 import Set
@@ -14205,6 +14206,7 @@ checks rt rawMidText =
         ++ expandQuoteRows
         ++ labelBinderRows
         ++ emit1BitsetRows
+        ++ rank2SurfaceRows
 
 
 {-| L1c — THE TYPED ROUTE'S SURFACE: `render : Code a -> String` (the one-way
@@ -23851,4 +23853,133 @@ emit1BitsetRows =
         (List.all (\n -> QbeLower.bsHighestPlus1 (QbeLower.bsAll n) == n) (List.range 0 200))
     , check "EMIT-1 S1: `colorUnits`'s occupancy covers every index first-fit can place — nslots=31, taken {0..29}, u1 (base 5, width 3, live [0,10]) and u2 (base 9, width 1, live [0,10]) plan to {5->30, 9->33}; the shipped `bsWords nslots * 31`-bit occupancy silently dropped u2's slot 31 and planned it INSIDE u1's run"
         (Dict.get 5 handPlan == Just 30 && Dict.get 9 handPlan == Just 33)
+    ]
+
+
+{-| RANK-2 U1 — THE SURFACE: `( type a. a -> a )` parses and the checker
+refuses it BY NAME.
+
+Three assertions, each written so a plausible WRONG implementation reds it:
+
+  * the THREE POSITIONS parse — an argument (`(type a. a -> a) -> Int`), a tuple
+    element and a record field — and the argument position's DOMAIN is the
+    `Bound` node carrying the prefix's name. A parser that left `type` inside a
+    type a parse error (main's state before this unit) reds on the first; one
+    that consumed the prefix and answered the bare inner annotation (dropping
+    the binder) reds on the tree check.
+  * the SIGNATURE-HEAD prefix is UNCHANGED: `use : type a. a -> a` still parses
+    with the names in `bound`, and its annotation is NOT a `Bound` — the head
+    prefix is the pre-existing spelling and must not move.
+  * the REFUSAL is by NAME, at every walked annotation site: the argument, the
+    tuple and the record-field spellings are each refused with
+    `a \`type\` binder inside a type is not checked yet (A2 U2)`. The two that
+    are NOT argument positions are why the refusal cannot be a signature-only
+    test — a parser-only surface with a signature-only refusal would silently
+    type them with the binder dropped.
+
+THE SPELLINGS ARE STRING LITERALS, never written in `src/`: `type` inside a type
+is Osier-only (real elm cannot parse it — the two-grammar rule), so `src/` keeps
+zero such signatures and the parser file stays bootstrap floor.
+-}
+rank2SurfaceRows : List String
+rank2SurfaceRows =
+    let
+        argPosSrc =
+            "module T exposing (use)\n\n\nuse : (type a. a -> a) -> Int\nuse g =\n    g 0\n"
+
+        tuplePosSrc =
+            "module T exposing (use)\n\n\nuse : ( (type a. a -> a), Int ) -> Int\nuse p =\n    0\n"
+
+        fieldPosSrc =
+            "module T exposing (use)\n\n\ntype alias Box =\n    { f : (type a. a -> a) }\n\n\nuse : Box -> Int\nuse b =\n    0\n"
+
+        headPrefixSrc =
+            "module T exposing (use)\n\n\nuse : type a. a -> a\nuse x =\n    x\n"
+
+        parses src =
+            case Elm.Parser.parseToFile src of
+                Ok _ ->
+                    True
+
+                Err _ ->
+                    False
+
+        signatureOf src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    List.filterMap
+                        (\decl ->
+                            case Node.value decl of
+                                Declaration.FunctionDeclaration fn ->
+                                    fn.signature
+
+                                _ ->
+                                    Nothing
+                        )
+                        file.declarations
+                        |> List.head
+
+                Err _ ->
+                    Nothing
+
+        -- The signature's DOMAIN of its first arrow: `bound:a` when the parser
+        -- produced the nested binder (with that name list), `unbound` when the
+        -- domain is anything else. This is the tree-level half of the surface.
+        argumentDomainOf src =
+            case signatureOf src of
+                Just (Node _ sig) ->
+                    case Node.value sig.typeAnnotation of
+                        TypeAnnotation.FunctionTypeAnnotation (Node _ domain) _ ->
+                            case domain of
+                                TypeAnnotation.Bound names _ ->
+                                    "bound:" ++ String.join "," (List.map Node.value names)
+
+                                _ ->
+                                    "unbound"
+
+                        _ ->
+                            "not-a-function"
+
+                Nothing ->
+                    "no-signature"
+
+        -- The HEAD prefix's names, from `bound` — the spelling that existed
+        -- before this unit and must keep parsing exactly as it did.
+        headBoundOf src =
+            case signatureOf src of
+                Just (Node _ sig) ->
+                    String.join "," (List.map Node.value sig.bound)
+
+                Nothing ->
+                    "no-signature"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        refusal =
+            "a `type` binder inside a type is not checked yet (A2 U2)"
+    in
+    [ check "RANK-2 U1 parse: the nested `type` binder PARSES in all three positions — argument `(type a. a -> a) -> Int`, tuple `( (type a. a -> a), Int ) -> Int`, record field `{ f : (type a. a -> a) }` — and the argument position's DOMAIN is a `Bound` carrying exactly `a` (a parser that still answers `expected '('` at `type` reds on the first; one that ate the prefix and returned the bare inner annotation reds on the tree)"
+        (parses argPosSrc
+            && argumentDomainOf argPosSrc
+            == "bound:a"
+            && parses tuplePosSrc
+            && parses fieldPosSrc
+        )
+    , check "RANK-2 U1 parse: the SIGNATURE-HEAD prefix is UNTOUCHED — `use : type a. a -> a` parses with `bound = [a]` and its annotation is NOT a `Bound` (the head spelling is the pre-existing one: a parser that began wrapping the head in the nested constructor, or that moved the names out of `bound`, reds here)"
+        (headBoundOf headPrefixSrc
+            == "a"
+            && argumentDomainOf headPrefixSrc
+            == "unbound"
+        )
+    , check "RANK-2 U1 refusal BY NAME, at every position the surface admits: the argument, tuple and record-field spellings are each refused with `a `type` binder inside a type is not checked yet (A2 U2)` — the two non-argument positions are the ones a signature-only refusal would silently ACCEPT with the binder dropped"
+        (String.contains refusal (summaryOf argPosSrc)
+            && String.contains refusal (summaryOf tuplePosSrc)
+            && String.contains refusal (summaryOf fieldPosSrc)
+        )
     ]
