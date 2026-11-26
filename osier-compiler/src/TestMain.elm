@@ -16,6 +16,7 @@ import Elm.Syntax.Expression as Expression
 import Elm.Syntax.File as File
 import Elm.Syntax.Node as Node exposing (Node(..))
 import Elm.Syntax.Range as Range
+import Elm.Syntax.TypeAnnotation as TypeAnnotation
 import Expand
 import Platform
 import Set
@@ -14274,6 +14275,7 @@ checks rt rawMidText =
         )
     ]
         ++ typedLiftRows
+        ++ letgenRows
         ++ gapELowCensusRows rawMidText
         ++ binderKeyRows rawMidText
         ++ u3SpanRows
@@ -14290,11 +14292,13 @@ checks rt rawMidText =
         ++ midcFloatRetRows rt
         ++ midcWordTailRows rt rawMidText
         ++ midcValTestRows rt rawMidText
+        ++ midcBoolCondRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
         ++ labelBinderRows
         ++ emit1BitsetRows
+        ++ rank2SurfaceRows
 
 
 {-| L1c — THE TYPED ROUTE'S SURFACE: `render : Code a -> String` (the one-way
@@ -14474,6 +14478,48 @@ typedQuoteRows =
         (inferPasses miniSrc)
     , check "H2 `Code` SHADOWING (A7c's rule, reused): a module's own `type Code a` shadows the builtin arity-1 constructor, so `f : Code Int` there is the USER type and `f = C 1` checks"
         (inferPasses shadowSrc)
+    ]
+
+
+{-| F0 — LET-GENERALIZATION MUST NOT LAUNDER A BOUND VARIABLE (rank-2 U0).
+
+The avoid-set `generalizeLet` filters by was the enclosing scope's free
+variables, read from each in-scope scheme body UN-ZONKED and never consulting
+the unifier's rigid set. A lambda-bound parameter's scheme is
+`monoScheme (TVar v)` whose `v` the unifier has bound to the parameter's type,
+so the let body named `v`'s IMAGE and the image was quantified; a `type a.`
+variable — instantiated RIGID while its body is checked — was quantified too.
+Both shapes COMPILED on main and ran the ill-typed program natively (`"7|7"`,
+`[cons "7" . false]`).
+
+Each row is the builtin-only spelling of the shape the gate's `letgen_*`
+fixtures carry (`String.fromInt` is a core-libs name the standalone `inferSrc`
+environment does not hold; `++` and `==` are builtins), checked in-process: the
+rigid one refuses in the unifier's own rigid words, the unsignatured one in the
+plain `cannot unify` words (there is no rigid variable to name). BOTH are
+accepted on main, so each row reds without the fix.
+-}
+letgenRows : List String
+letgenRows =
+    let
+        rigidSrc =
+            "module T exposing (use)\n\n\nuse : type a. a -> String\nuse x =\n    let y = x in \"|\" ++ y\n"
+
+        aliasSrc =
+            "module T exposing (use)\n\n\nuse x =\n    let y = x in ( y + 0, y == \"s\" )\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<no error>"
+    in
+    [ check "F0 (rank-2 U0): a `type a.` RIGID variable is NOT quantified by a `let` alias — `let y = x in \"|\" ++ y` is refused `type variable a is rigid (from the signature) and cannot be unified with String` (a checker that generalizes the unifier's rigid set accepts it and the native binary prints the Int where the String pointer is expected)"
+        (String.contains "is rigid (from the signature) and cannot be unified with String" (summaryOf rigidSrc))
+    , check "F0 (rank-2 U0): the UNSIGNATURED twin — the lambda parameter's variable is reached through its ZONKED image, so `let y = x in ( y + 0, y == \"s\" )` is refused `cannot unify number with String` (an avoid-set reading the scheme body un-zonked quantifies the image and accepts)"
+        (String.contains "cannot unify number with String" (summaryOf aliasSrc))
     ]
 
 
@@ -16556,7 +16602,7 @@ chkModuleFlagsMidc flags src =
             -- U7: `chkModuleFlags` reads `oneLine`, for `chkFlags`' reason —
             -- the row pins a prose fragment of ONE line.  `Check.checkModule`
             -- (the rendered door) is exercised by the qbe-mk probe instead.
-            Check.checkModuleMidc Dict.empty flags module_
+            Check.checkModuleMidc Dict.empty flags False module_
 
         Err e ->
             Err { tag = "PARSE", title = MidErr.titleFor "PARSE", rule = "parse: " ++ e, hint = Nothing, key = Nothing, span = Nothing }
@@ -22819,6 +22865,605 @@ valTestLoopCtl =
     "module VtLoop\ndefun VtLoop.f(c : word) -> word {\n  if (mkbool(c == 1)) {\n    recur(c);\n  }\n  return 22;\n}"
 
 
+{-| BOOLCOND — the KNOWN-BOOL condition rule, on the USER-MODULE path only.
+
+A `val`-class condition was arm-dependent and SILENT before this unit:
+`val x = mknum(5); if (x) { return 11; } return 22;` printed `22` on the word
+arm (the fork tests `tag == tagTrue`, so a non-boolean is falsy) and `11` on the
+val arm (`isBool && payload == 0`, jumped on as truthy).  The owner's rule: in a
+USER `.mid` module every condition of class `val` must be a KNOWN BOOL — a
+`mkbool(..)`, a value-transparent join whose branches are all known, or a `val`
+binder whose every declaration in the defun is known — and anything else is a
+J1 reject naming the binder and the ways out.  The runtime path and the string
+door pass `strictValCond = False` and keep today's rule, because runtime.mid's
+own 21 `if (<val binder>)` sites depend on it.
+
+Every row below goes through the USER door (`Rt.parseUserModule` +
+`Rt.checkLowerUserModule`, the way `emitUserSsa` does) except (i), which pins the
+STRING door staying `Ok ()` — the runtime's rule is unmoved.
+
+MEASURED before these rows were written: `val` REASSIGNMENT is illegal
+(`checkVarStore`'s `TVal` arm is a J1 reject — "'x' is a val, and a `val` local
+cannot be assigned"), so the plan's "a later non-bool assignment" row cannot be
+written as a reassignment.  Row (c) is the SHADOWING re-declaration instead: a
+`val b = mknum(1);` inside an arm must not let the outer `mkbool` binder's
+known-ness survive (the set is keyed by NAME and requires every declaration of
+that name to be known).
+-}
+midcBoolCondRows : Rt.Runtime -> String -> List String
+midcBoolCondRows rt rawMidText =
+    [ check "BOOLCOND (a) a `val` binder that is not a known bool is a J1 reject at the condition, NAMING the binder — `val x = mknum(5); if (x) { return 11; } return 22;` was arm-dependent and SILENT (`22` on the word arm, `11` on the val arm) before this rule"
+        (case emitUserSsa rt boolCondNumBind of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg && String.contains "mkbool" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (b) the same shape with a `mkbool(..)` initialiser still compiles on the user door — a known bool is exactly what the rule admits"
+        (case emitUserSsa rt boolCondMkBool of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (c) a SHADOWING re-declaration demotes the NAME: `val b = mkbool(c == 1);` then `val b = mknum(1);` inside an arm makes EVERY `if (b)` in the defun a J1 reject naming 'b' — the set is keyed by name and requires every declaration of it to be known (`val` reassignment is illegal, so shadowing is the only way a name can hold two classes)"
+        (case emitUserSsa rt boolCondShadow of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (d) a `val` PARAMETER is unknown by construction — `defun P.f(flag : val) -> word { if (flag) { .. } }` is a J1 reject naming 'flag': nothing in the defun declares what the caller will pass"
+        (case emitUserSsa rt boolCondParam of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'flag'" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (e) the known-ness is TRANSITIVE through an alias: `val b = mkbool(c == 1); val d = b; if (d)` compiles — `d`'s only initialiser is a known `val` binder"
+        (case emitUserSsa rt boolCondAlias of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (f) a value-transparent JOIN of known bools is known: `val b = if (mkbool(..)) { return mkbool(1); } else { return mkbool(0); }; if (b)` compiles — every branch's block value is a known bool (the `EIfBlock` shape runtime.mid:3846 uses)"
+        (case emitUserSsa rt boolCondJoin of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (g) a CALL whose result is `-> val` is NOT known — `if (BcG.g(mknum(c)))` is a J1 reject: a callee's declared `val` result says nothing about whether it is a boolean"
+        (case emitUserSsa rt boolCondCall of
+            Err msg ->
+                String.contains "J1" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (h) the rule lands on EVERY condition door, not just `if`: `while (x)` over an unknown `val` is the same J1 reject"
+        (case emitUserSsa rt boolCondWhile of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (i) THE STRING DOOR IS UNMOVED: the same source as (a) through `chkModuleFlagsMidc []` (the `Check.checkModuleMidc` the string door and the runtime lane call) is still `Ok ()` — the strict rule is the USER path's, and runtime.mid's own 21 `if (<val binder>)` sites depend on it"
+        (case chkModuleFlagsMidc [] boolCondNumBind of
+            Ok () ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (j) the RENDERED rejection a user sees: the banner names the module's own file (`BcA.mid`) and the Hint line names the true ways out — bind it from `mkbool(..)` and never reassign it, declare the binder `bool`, or write the compare inline"
+        (case emitUserSsa rt boolCondNumBind of
+            Err msg ->
+                String.contains "BcA.mid" msg
+                    && String.contains "Hint:" msg
+                    && String.contains "mkbool" msg
+                    && String.contains "never reassign" msg
+                    && String.contains "inline" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (k) NO EMIT MOVES: the shipped fixture shape `if (mkbool(c == 1)) { return 11; } return 22;` still compiles through the user door on BOTH layouts (val arm and the word arm `Rt.loadArm True`)"
+        (case ( emitUserSsa rt valTestPickCtl, Rt.loadArm True rawMidText ) of
+            ( Ok _, Ok wordRt ) ->
+                case emitUserSsa wordRt valTestPickCtl of
+                    Ok _ ->
+                        True
+
+                    Err _ ->
+                        False
+
+            _ ->
+                False
+        )
+
+    , check "BOOLCOND (l) `&&`/`||` of KNOWN bools is known — `if (mkbool(c == 1) && mkbool(c == 2))` compiles: the short-circuit's value is the right operand's or a boolean literal, and both operand tests are the boolean test"
+        (case emitUserSsa rt boolCondAndOr of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (m) `&&` does NOT launder an unknown operand — `if (x && mkbool(1))` with `val x = mknum(5)` is a J1 reject: the LEFT operand's own test is the same arm-dependent one (word arm falsy / val arm truthy), so a known right operand is not enough"
+        (case emitUserSsa rt boolCondAndBad of
+            Err msg ->
+                String.contains "J1" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (n) FIX ROUND (review finding 1, the BLOCKER): a value block's value ALSO comes from a nested MID-BLOCK `if` STATEMENT's diverging arm (L6 else-nesting threads that arm's `return` as the block's value), so `val b = if (c == 1) { if (c == 2) { return mknum(5); } return mkbool(0); } else { return mkbool(0); }` is a J1 reject naming 'b' — the terminator alone is not the block's value (MEASURED before this fix: 22 on the word arm, 11 on the val arm)"
+        (case emitUserSsa rt boolCondBlockIfHole of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (o) FIX ROUND (finding 1, the withroots twin): the same nested-statement `if` inside a `withroots` block value is the same J1 reject — `knownBoolBlockWith` reads the arms of every `SIf` in the block, not just the terminator"
+        (case emitUserSsa rt boolCondWithRootsHole of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (p) FIX ROUND (finding 1, the EIfBlock-as-condition twin): `if (if (c == 1) { if (c == 2) { return mknum(5); } return mkbool(0); } else { return mkbool(0); })` is the same J1 reject"
+        (case emitUserSsa rt boolCondEIfBlockHole of
+            Err msg ->
+                String.contains "J1" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (q) FIX ROUND (finding 1, the call-return arm): the diverging arm's value may be a `call` returning `-> val`, which is unknown — `val b = if (c == 1) { if (c == 2) { return call P.g(mknum(1)); } return mkbool(0); } else { return mkbool(0); }` is a J1 reject"
+        (case emitUserSsa rt boolCondCallArmHole of
+            Err msg ->
+                String.contains "J1" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (r) FIX ROUND (review finding 2): a `val` PARAMETER shadowed by a known local is NOT promoted — `defun P.f(x : val, c : word) { if (x) {..} val x = mkbool(c == 1); if (x) {..} }` is a J1 reject naming 'x' and calling it the `val` PARAMETER: a parameter is one more declaration of the name and nothing says what the caller passes (MEASURED before this fix: 12 on the word arm, 11 on the val arm)"
+        (case emitUserSsa rt boolCondParamShadow of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg && String.contains "PARAMETER" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (s) FIX ROUND (review finding 3, P14): a `bool` origin IS a known bool wherever the lowering boxes it — `bool a = c == 1; val b = mkbool(c == 2); if (a && b)` compiles: `&&` boxes each bool operand (`LowerToIr`'s `boxIfValBool`), so the value is a real boolean"
+        (case emitUserSsa rt boolCondBoolAndVal of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (t) FIX ROUND (finding 3, P15): `bool && bool` compiles — both operands are raw 0/1 temps the lowering boxes, and the short-circuit's value is the right operand's or a boolean literal"
+        (case emitUserSsa rt boolCondBoolAndBool of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (u) FIX ROUND (finding 3, P17): a `bool` PARAMETER is a known bool — `defun P.f(a : bool, c : word) { if (a && mkbool(c == 1)) }` compiles (the checker already branches on a bool parameter directly; `&&` only adds the box the lowering performs)"
+        (case emitUserSsa rt boolCondBoolParamAnd of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (v) FIX ROUND (finding 3, P24): `val b = <bool binder>` compiles — a bool at a `:val` slot is BOXED by the lowering (`boolToVal` for an `SBind TVal`), so `b` holds a real boolean"
+        (case emitUserSsa rt boolCondValFromBool of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (w) FIX ROUND (finding 3, the literal): `val b = true;` compiles — a bool LITERAL at a `:val` slot is the same box, so `if (b)` tests a real boolean"
+        (case emitUserSsa rt boolCondBoolLit of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (x) FIX ROUND (finding 3, the explicit box): `val b = [val](a);` with `a : bool` compiles — the cast matrix's `[val]` of bool IS `RawMkValue tagBoolean` (`LowerToIr.lowerCast`), the same value `mkbool` builds"
+        (case emitUserSsa rt boolCondExplicitBox of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+    , check "BOOLCOND (y) FIX ROUND 2 (delta review BLOCKER 1, probe A6): a mid-block `if`'s NON-DIVERGING arm is a value path TOO. Every block ends in a terminator, so a falling arm ends in a one-sided `TIf` whose TAKEN sub-arm hands its own value out through L6's splice (`LowerToIr`'s `lowerBranchTerm` threads the continuation only at fall-through points), so `val b = if (c == 1) { if (c == 1) { if (c == 1) { return mknum(5); } } else { return mkbool(0); } return mkbool(0); } else { return mkbool(0); }; if (b)` is a J1 reject naming 'b' (MEASURED before this fix: 2222 on the word arm, 2211 on the val arm)"
+        (case emitUserSsa rt boolCondNonDivThenArm of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (z) FIX ROUND 2 (BLOCKER 1, probe A7): the same hole with a TWO-armed `TIf` terminator under the falling arm (then `return mknum(5)`, else falls through) — the walking rule reads the arm's whole TERMINATOR SPINE, so the mknum arm is judged wherever it sits"
+        (case emitUserSsa rt boolCondNonDivTwoArmed of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (aa) FIX ROUND 2 (BLOCKER 1, probe A8): a NON-diverging arm containing an internal BOTH-diverging `if` that returns `mknum(5)` — the arm's own statements are walked even when the arm falls through"
+        (case emitUserSsa rt boolCondNonDivInnerBoth of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ab) FIX ROUND 2 (BLOCKER 1, probe A9): the A6 shape as the value block of a `withroots` EXPRESSION — `EWithRoots` checks its block with the same spine walk (MEASURED before: 244442 on the word arm, 133331 on the val arm)"
+        (case emitUserSsa rt boolCondNonDivWithRoots of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ac) FIX ROUND 2 (BLOCKER 1, probe A10): the A6 shape as a block-if EXPRESSION used directly as the condition — the `EIfBlock` arm's falling statement-`if` is the same path, and the reject names the FORM (a `val` expression), not a binder (MEASURED before: door-Ok)"
+        (case emitUserSsa rt boolCondNonDivCondBlock of
+            Err msg ->
+                String.contains "J1" msg && String.contains "`val` expression" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ad) FIX ROUND 2 (BLOCKER 1, probe A13): the hole in the ELSE position (then returns `mkbool(0)`, else is a statement `if` whose taken sub-arm returns `mknum(5)`) — the walk is position-blind (MEASURED before: 2222 word vs 2211 val)"
+        (case emitUserSsa rt boolCondNonDivElseHole of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ae) FIX ROUND 2 (delta review BLOCKER 2, probe B2): a `bool` PARAMETER whose name the body re-declares `val x = mknum(c)` is DEMOTED — the parameter is seeded into the fixed point as ONE declaration of the name and the re-declaration removes it, so `defun P.f(x : bool, c : word) -> word { val x = mknum(c); if (x) { return 11; } return 22; }` is a J1 reject naming 'x' and the re-declaration (MEASURED before: door-Ok, 2222 on the word arm and 1111 on the val arm)"
+        (case emitUserSsa rt boolCondBoolParamDemoted of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg && String.contains "re-declaration" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (af) FIX ROUND 2 (BLOCKER 2, probe B2b): the same demotion when the re-declaration sits inside an ARM — the collector walks statement blocks (arms and loop bodies), so the name is unknown at the later `if (x)`"
+        (case emitUserSsa rt boolCondBoolParamDemotedArm of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg && String.contains "re-declaration" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ag) FIX ROUND 2 (BLOCKER 2, probe B2c): the same demotion when the re-declaration sits inside a LOOP body"
+        (case emitUserSsa rt boolCondBoolParamDemotedLoop of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg && String.contains "re-declaration" msg
+
+            Ok _ ->
+                False
+        )
+    , check "BOOLCOND (ah) FIX ROUND 2 (delta review SHOULD-FIX (a), probe C15): the parameter joins the known set BEFORE the fixed point runs, so the one-step alias over a `bool` PARAMETER compiles — `defun P.f(a : bool, c : word) { val b = a; if (b) { .. } }` was REJECTED while the local-binder twin (row (v)) was Ok"
+        (case emitUserSsa rt boolCondBoolParamAlias of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+    , check "BOOLCOND (ai) FIX ROUND 2 (delta review SHOULD-FIX (b), probe C11): the `[bool](..)` cast origin is PINNED — `val b = [bool](call P.g(p)); if (b)` compiles: `[bool]` of a word is `RawCmp WCne w 0` and the `:val` slot boxes it (`isBoolExp`); the `ECast TBool` arm was live but no row reddened when it was turned False"
+        (case emitUserSsa rt boolCondCastBoolCall of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+    , check "BOOLCOND (aj) FIX ROUND 2 (SHOULD-FIX (b), probe C12): `val b = [bool](p); if (b)` is Ok on the USER DOOR — the same origin over a word parameter, the second half of the `ECast TBool` pin.  The row asserts the DOOR (`checkLowerUserModule`) rather than the full emit because the probe's exact spelling (`-> val` defun, `word` param) hits a PRE-EXISTING, LOUD emit gap unrelated to this rule (`qbe: binder id 1 is not a raw word` — MEASURED; the e2e twin with `payload(v0, 0)` emits and prints 10011 on both arms)"
+        (case Rt.parseUserModule boolCondCastBoolWord of
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.exportedTypes parsed of
+                    Ok _ ->
+                        True
+
+                    Err _ ->
+                        False
+
+            Err _ ->
+                False
+        )
+    ]
+
+
+{-| (a)/(j): the reviewer's probe — `22` on the word arm, `11` on the val arm.
+-}
+boolCondNumBind : String
+boolCondNumBind =
+    "module BcA\nexport BcA.f : word -> word\n\ndefun BcA.f(c : word) -> word {\n  val x = mknum(5);\n  if (x) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (b): the admitted spelling.
+-}
+boolCondMkBool : String
+boolCondMkBool =
+    "module BcB\nexport BcB.f : word -> word\n\ndefun BcB.f(c : word) -> word {\n  val b = mkbool(c == 1);\n  if (b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (c): the shadow.  The OUTER `if (b)` is the one that must reject — the inner
+`val b = mknum(1)` is what makes the NAME unknown, and the walk reaches the
+outer condition first.
+-}
+boolCondShadow : String
+boolCondShadow =
+    "module BcC\nexport BcC.f : word -> word\n\ndefun BcC.f(c : word) -> word {\n  val b = mkbool(c == 1);\n  if (b) {\n    val b = mknum(1);\n    if (b) {\n      return 11;\n    }\n    return 12;\n  }\n  return 22;\n}"
+
+
+{-| (d): a `val` parameter.
+-}
+boolCondParam : String
+boolCondParam =
+    "module BcD\nexport BcD.f : val -> word\n\ndefun BcD.f(flag : val) -> word {\n  if (flag) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (e): the alias chain.
+-}
+boolCondAlias : String
+boolCondAlias =
+    "module BcE\nexport BcE.f : word -> word\n\ndefun BcE.f(c : word) -> word {\n  val b = mkbool(c == 1);\n  val d = b;\n  if (d) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (f): the join.  The enclosing defun returns `val` because both branch blocks
+`return` a `val` (a `-> word` defun's returns are pinned to word by J6).
+-}
+boolCondJoin : String
+boolCondJoin =
+    "module BcF\nexport BcF.f : val -> val\n\ndefun BcF.f(a : val) -> val {\n  val b = if (mkbool(payload(a, 0) == 1)) {\n    return mkbool(1);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (g): a `-> val` callee.
+-}
+boolCondCall : String
+boolCondCall =
+    "module BcG\nexport BcG.f : word -> word\n\ndefun BcG.g(a : val) -> val {\n  return mkbool(payload(a, 0) == 1);\n}\n\ndefun BcG.f(c : word) -> word {\n  if (BcG.g(mknum(c))) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (h): the loop door.
+-}
+boolCondWhile : String
+boolCondWhile =
+    "module BcH\nexport BcH.f : word -> word\n\ndefun BcH.f(c : word) -> word {\n  val x = mknum(5);\n  while (x) {\n    c = c + 1;\n  }\n  return c;\n}"
+
+
+{-| (l): the short-circuit of known bools.
+-}
+boolCondAndOr : String
+boolCondAndOr =
+    "module BcL\nexport BcL.f : word -> word\n\ndefun BcL.f(c : word) -> word {\n  if (mkbool(c == 1) && mkbool(c == 2)) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (m): the short-circuit with an UNKNOWN left operand — the case the
+right-operand value alone would launder.
+-}
+boolCondAndBad : String
+boolCondAndBad =
+    "module BcM\nexport BcM.f : word -> word\n\ndefun BcM.f(c : word) -> word {\n  val x = mknum(5);\n  if (x && mkbool(c == 1)) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (n) — the reviewer's P30 verbatim (probe source `BcHole1.mid`, MEASURED
+`22` on the word arm and `11` on the val arm through the real user door).  The
+then-block's TERMINATOR is `return mkbool(0)`, but its first STATEMENT is a
+mid-block `if` whose then-arm `return mknum(5)` IS the block's value on that
+path (L6 else-nesting), so the terminator alone is not the value.
+-}
+boolCondBlockIfHole : String
+boolCondBlockIfHole =
+    "module P\ndefun P.f(c : word) -> val {\n  val b = if (c == 1) {\n    if (c == 2) {\n      return mknum(5);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (o) — the reviewer's P33: the same hole inside a `withroots` block value.
+-}
+boolCondWithRootsHole : String
+boolCondWithRootsHole =
+    "module P\ndefun P.f(c : word) -> val {\n  val r = mknum(0);\n  val b = withroots [r] {\n    if (c == 2) {\n      return mknum(5);\n    }\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (p) — the reviewer's P34: the hole reached with the `EIfBlock` itself as
+the condition.
+-}
+boolCondEIfBlockHole : String
+boolCondEIfBlockHole =
+    "module P\ndefun P.f(c : word) -> val {\n  if (if (c == 1) {\n    if (c == 2) {\n      return mknum(5);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  }) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (q) — the reviewer's P35: the diverging arm's value is a `call` returning
+`-> val` (unknown), not a literal.
+-}
+boolCondCallArmHole : String
+boolCondCallArmHole =
+    "module P\ndefun P.g(a : val) -> val {\n  return mknum(5);\n}\n\ndefun P.f(c : word) -> val {\n  val b = if (c == 1) {\n    if (c == 2) {\n      return call P.g(mknum(1));\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (r) — the reviewer's P32: the `val` PARAMETER `x` is the FIRST condition's
+subject, but a later `val x = mkbool(..)` put the NAME in the known set, so the
+parameter test was admitted (MEASURED `12` word / `11` val).
+-}
+boolCondParamShadow : String
+boolCondParamShadow =
+    "module P\ndefun P.f(x : val, c : word) -> word {\n  if (x) {\n    return 11;\n  }\n  val x = mkbool(c == 1);\n  if (x) {\n    return 12;\n  }\n  return 22;\n}"
+
+
+{-| (s) — the reviewer's P14: `bool && val`.
+-}
+boolCondBoolAndVal : String
+boolCondBoolAndVal =
+    "module P\ndefun P.f(c : word) -> word {\n  bool a = c == 1;\n  val b = mkbool(c == 2);\n  if (a && b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (t) — the reviewer's P15: `bool && bool`.
+-}
+boolCondBoolAndBool : String
+boolCondBoolAndBool =
+    "module P\ndefun P.f(c : word) -> word {\n  bool a = c == 1;\n  bool b = c == 2;\n  if (a && b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (u) — the reviewer's P17: a `bool` PARAMETER as a `&&` operand.  No `export`
+line: `bool` is a BINDER class, and the export surface does not spell it.
+-}
+boolCondBoolParamAnd : String
+boolCondBoolParamAnd =
+    "module P\ndefun P.f(a : bool, c : word) -> word {\n  if (a && mkbool(c == 1)) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (v) — the reviewer's P24: a `bool` binder at a `:val` slot.
+-}
+boolCondValFromBool : String
+boolCondValFromBool =
+    "module P\ndefun P.f(c : word) -> word {\n  bool a = c == 1;\n  val b = a;\n  if (b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (w) — a bool LITERAL at a `:val` slot (`coerce`'s `val <- bool` row).
+-}
+boolCondBoolLit : String
+boolCondBoolLit =
+    "module P\ndefun P.f(c : word) -> word {\n  val b = true;\n  if (b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (x) — the EXPLICIT box, `[val](a)` over a bool binder.
+-}
+boolCondExplicitBox : String
+boolCondExplicitBox =
+    "module P\ndefun P.f(c : word) -> word {\n  bool a = c == 1;\n  val b = [val](a);\n  if (b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (y) — the reviewer's probe A6.
+-}
+boolCondNonDivThenArm : String
+boolCondNonDivThenArm =
+    "module P\ndefun P.f(c : word) -> val {\n  val b = if (c == 1) {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (z) — probe A7.
+-}
+boolCondNonDivTwoArmed : String
+boolCondNonDivTwoArmed =
+    "module P\ndefun P.f(c : word) -> val {\n  val b = if (c == 1) {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      } else {\n        if (c == 0) {\n          return mkbool(0);\n        }\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (aa) — probe A8.
+-}
+boolCondNonDivInnerBoth : String
+boolCondNonDivInnerBoth =
+    "module P\ndefun P.f(c : word) -> val {\n  val b = if (c == 1) {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      } else {\n        return mkbool(0);\n      }\n      if (c == 0) {\n        return mkbool(1);\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (ab) — probe A9.
+-}
+boolCondNonDivWithRoots : String
+boolCondNonDivWithRoots =
+    "module P\ndefun P.f(r : val, c : word) -> val {\n  val b = withroots [r] {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (ac) — probe A10.
+-}
+boolCondNonDivCondBlock : String
+boolCondNonDivCondBlock =
+    "module P\ndefun P.f(c : word) -> val {\n  if (if (c == 1) {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  }) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (ad) — probe A13.
+-}
+boolCondNonDivElseHole : String
+boolCondNonDivElseHole =
+    "module P\ndefun P.f(c : word) -> val {\n  val b = if (c == 0) {\n    return mkbool(0);\n  } else {\n    if (c == 1) {\n      if (c == 1) {\n        return mknum(5);\n      }\n    } else {\n      return mkbool(0);\n    }\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (ae) — probe B2.
+-}
+boolCondBoolParamDemoted : String
+boolCondBoolParamDemoted =
+    "module P\ndefun P.f(x : bool, c : word) -> word {\n  val x = mknum(c);\n  if (x) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (af) — probe B2b.
+-}
+boolCondBoolParamDemotedArm : String
+boolCondBoolParamDemotedArm =
+    "module P\ndefun P.f(x : bool, c : word) -> word {\n  if (c == 0) {\n    val x = mknum(5);\n    return 0;\n  }\n  if (x) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (ag) — probe B2c.
+-}
+boolCondBoolParamDemotedLoop : String
+boolCondBoolParamDemotedLoop =
+    "module P\ndefun P.f(x : bool, c : word) -> word {\n  while (c < 3) {\n    val x = mknum(5);\n    c = 0;\n  }\n  if (x) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (ah) — probe C15 (SHOULD-FIX (a) of the delta review).
+-}
+boolCondBoolParamAlias : String
+boolCondBoolParamAlias =
+    "module P\ndefun P.inner(a : bool) -> word {\n  val b = a;\n  if (b) {\n    return 1;\n  }\n  return 0;\n}\ndefun P.f(p : word, q : word) -> val {\n  bool t = p == 1;\n  return mknum(P.inner(t));\n}"
+
+
+{-| (ai) — probe C11 (SHOULD-FIX (b): the `ECast TBool` pin).
+-}
+boolCondCastBoolCall : String
+boolCondCastBoolCall =
+    "module P\ndefun P.g(c : word) -> word {\n  return c;\n}\ndefun P.f(p : word, q : word) -> val {\n  val b = [bool](call P.g(p));\n  if (b) {\n    return mknum(1);\n  }\n  return mknum(0);\n}"
+
+
+{-| (aj) — probe C12.
+-}
+boolCondCastBoolWord : String
+boolCondCastBoolWord =
+    "module P\ndefun P.f(p : word, q : word) -> val {\n  val b = [bool](p);\n  if (b) {\n    return mknum(1);\n  }\n  return mknum(0);\n}"
+
+
 {-| `True` when the text loads a temp an `add .., 8` produced — the val arm's
 payload read (`add slot, 8` then `loadw`).  The word arm must never have one:
 its slot holds the condition word itself, and there is no payload word to read.
@@ -24460,3 +25105,131 @@ emit1BitsetRows =
         (Dict.get 5 handPlan == Just 30 && Dict.get 9 handPlan == Just 33)
     ]
 
+
+{-| RANK-2 U1 — THE SURFACE: `( type a. a -> a )` parses and the checker
+refuses it BY NAME.
+
+Three assertions, each written so a plausible WRONG implementation reds it:
+
+  * the THREE POSITIONS parse — an argument (`(type a. a -> a) -> Int`), a tuple
+    element and a record field — and the argument position's DOMAIN is the
+    `Bound` node carrying the prefix's name. A parser that left `type` inside a
+    type a parse error (main's state before this unit) reds on the first; one
+    that consumed the prefix and answered the bare inner annotation (dropping
+    the binder) reds on the tree check.
+  * the SIGNATURE-HEAD prefix is UNCHANGED: `use : type a. a -> a` still parses
+    with the names in `bound`, and its annotation is NOT a `Bound` — the head
+    prefix is the pre-existing spelling and must not move.
+  * the REFUSAL is by NAME, at every walked annotation site: the argument, the
+    tuple and the record-field spellings are each refused with
+    `a \`type\` binder inside a type is not checked yet (A2 U2)`. The two that
+    are NOT argument positions are why the refusal cannot be a signature-only
+    test — a parser-only surface with a signature-only refusal would silently
+    type them with the binder dropped.
+
+THE SPELLINGS ARE STRING LITERALS, never written in `src/`: `type` inside a type
+is Osier-only (real elm cannot parse it — the two-grammar rule), so `src/` keeps
+zero such signatures and the parser file stays bootstrap floor.
+-}
+rank2SurfaceRows : List String
+rank2SurfaceRows =
+    let
+        argPosSrc =
+            "module T exposing (use)\n\n\nuse : (type a. a -> a) -> Int\nuse g =\n    g 0\n"
+
+        tuplePosSrc =
+            "module T exposing (use)\n\n\nuse : ( (type a. a -> a), Int ) -> Int\nuse p =\n    0\n"
+
+        fieldPosSrc =
+            "module T exposing (use)\n\n\ntype alias Box =\n    { f : (type a. a -> a) }\n\n\nuse : Box -> Int\nuse b =\n    0\n"
+
+        headPrefixSrc =
+            "module T exposing (use)\n\n\nuse : type a. a -> a\nuse x =\n    x\n"
+
+        parses src =
+            case Elm.Parser.parseToFile src of
+                Ok _ ->
+                    True
+
+                Err _ ->
+                    False
+
+        signatureOf src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    List.filterMap
+                        (\decl ->
+                            case Node.value decl of
+                                Declaration.FunctionDeclaration fn ->
+                                    fn.signature
+
+                                _ ->
+                                    Nothing
+                        )
+                        file.declarations
+                        |> List.head
+
+                Err _ ->
+                    Nothing
+
+        -- The signature's DOMAIN of its first arrow: `bound:a` when the parser
+        -- produced the nested binder (with that name list), `unbound` when the
+        -- domain is anything else. This is the tree-level half of the surface.
+        argumentDomainOf src =
+            case signatureOf src of
+                Just (Node _ sig) ->
+                    case Node.value sig.typeAnnotation of
+                        TypeAnnotation.FunctionTypeAnnotation (Node _ domain) _ ->
+                            case domain of
+                                TypeAnnotation.Bound names _ ->
+                                    "bound:" ++ String.join "," (List.map Node.value names)
+
+                                _ ->
+                                    "unbound"
+
+                        _ ->
+                            "not-a-function"
+
+                Nothing ->
+                    "no-signature"
+
+        -- The HEAD prefix's names, from `bound` — the spelling that existed
+        -- before this unit and must keep parsing exactly as it did.
+        headBoundOf src =
+            case signatureOf src of
+                Just (Node _ sig) ->
+                    String.join "," (List.map Node.value sig.bound)
+
+                Nothing ->
+                    "no-signature"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        refusal =
+            "a `type` binder inside a type is not checked yet (A2 U2)"
+    in
+    [ check "RANK-2 U1 parse: the nested `type` binder PARSES in all three positions — argument `(type a. a -> a) -> Int`, tuple `( (type a. a -> a), Int ) -> Int`, record field `{ f : (type a. a -> a) }` — and the argument position's DOMAIN is a `Bound` carrying exactly `a` (a parser that still answers `expected '('` at `type` reds on the first; one that ate the prefix and returned the bare inner annotation reds on the tree)"
+        (parses argPosSrc
+            && argumentDomainOf argPosSrc
+            == "bound:a"
+            && parses tuplePosSrc
+            && parses fieldPosSrc
+        )
+    , check "RANK-2 U1 parse: the SIGNATURE-HEAD prefix is UNTOUCHED — `use : type a. a -> a` parses with `bound = [a]` and its annotation is NOT a `Bound` (the head spelling is the pre-existing one: a parser that began wrapping the head in the nested constructor, or that moved the names out of `bound`, reds here)"
+        (headBoundOf headPrefixSrc
+            == "a"
+            && argumentDomainOf headPrefixSrc
+            == "unbound"
+        )
+    , check "RANK-2 U1 refusal BY NAME, at every position the surface admits: the argument, tuple and record-field spellings are each refused with `a `type` binder inside a type is not checked yet (A2 U2)` — the two non-argument positions are the ones a signature-only refusal would silently ACCEPT with the binder dropped"
+        (String.contains refusal (summaryOf argPosSrc)
+            && String.contains refusal (summaryOf tuplePosSrc)
+            && String.contains refusal (summaryOf fieldPosSrc)
+        )
+    ]
