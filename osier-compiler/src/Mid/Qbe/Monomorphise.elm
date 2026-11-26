@@ -600,6 +600,15 @@ sigma over the SCHEME's ids while the binder types carry the INSTANTIATION's
 ids, so every nested site — including the clone's own self-call — would be
 refused as unclosed and the clone would tail-call the still-polymorphic
 original: duplicated code with a call added, which is worse than not cloning.
+
+THE OTHER HALF OF THAT PROMISE IS `argTypeOf`'s `PrimApp` ARM (U2). This
+docstring's claim — "the clone's own self-call is derivable" — is only true if
+the self-call's ARGUMENT has a type at all, and the shape a recursive loop
+actually passes (`n - 1`) is a `PrimApp`, which no arm admitted before U2. So a
+clone whose binder context is correct still called the original, exactly the
+"duplicated code with a call added" this paragraph exists to prevent. The arm
+admits `+ - *` over two Int operands, which is what makes `fibPoly (n - 1)`
+inside the `$Int` clone derive `number := Int` and name the CLONE's key.
 -}
 create : QbeTypes.Table -> String -> String -> Rep.Subst -> Rep.Subst -> Rep.Type -> Acc -> Acc
 create table callee cloneKey sigma sigmaB instantiated acc =
