@@ -450,6 +450,7 @@ censusKeys =
     , "rg_nofield"
     , "arith_route_word"
     , "arith_fast_int"
+    , "arith_fast_int_w"
     , "arith_fast_float"
     , "arith_plus"
     , "arith_minus"
@@ -4985,7 +4986,7 @@ lowerValValue id dest s =
     -- binder through `lowerVal`.
     case Dict.get id s.c.rawInt of
         Just raw ->
-            Ok (reboxArg dest raw s)
+            reboxArg dest raw s
 
         Nothing ->
             -- S4f: the same boundary for a raw FLOAT (`tagFloat` +
@@ -10519,19 +10520,103 @@ taken raw".  `isIntKnown` is the type fact (arm-agnostic, unchanged); this adds
 the pass switch, the arm, and the SHAPES the word-arm reader implements —
 exactly `rawIntOfW`'s domain, so the branch in `lowerCompare`/`lowerNumEq`
 cannot admit an operand whose reader would have to refuse (a `RecordGet`'s
-positional read is 40-byte-shaped, `LNumberBig` has no exact `Il.Con`, an `App`
-waits for E3b).  Everything excluded here routes to `Rt.<`/`Rt.=` exactly as it
-does today.
+positional read is 40-byte-shaped, `LNumberBig` has no exact `Il.Con`).
+Everything excluded here routes to `Rt.<`/`Rt.=`/`Rt.+` exactly as it does
+today.
+
+E3b IS THE SECOND DISJUNCT, and it is the only shape whose Int-ness is not
+`isIntKnown`'s: a saturated direct call the TABLE types as returning `Int`
+(`isIntAppW`).  It lives HERE and not in `isIntKnown` so the val arm's emit
+cannot move — the val arm's App fact is a separate, already-named unit.
 -}
 isIntWExp : S -> Exp -> Bool
 isIntWExp s exp =
-    s.c.rep && wordArm s && isIntKnown s exp && hasRawIntWordForm exp
+    s.c.rep
+        && wordArm s
+        && ((isIntKnown s exp && hasRawIntWordForm exp) || isIntAppW s exp)
 
 
-{-| The SHAPE half of `isIntWExp`, kept beside `isIntKnown` so a shape added to
-one and not the other is visible in one screen.  `rawIntOfW`'s final arms are
-the loud backstop: this predicate decides the ROUTE, that reader decides the
-BYTES.
+{-| E3b: the SHAPE whose VALUE is an `Int` because the checker's table says the
+CALL returns one — a saturated direct application of a closed monotype whose
+peeled result at the call's arity is `Int`.  The reading is `Monomorphise`'s
+`appResultType`/`groundResult` (Monomorphise.elm:1065/1104) without its `Pass`:
+
+  * an unforced, non-`Rt` `GRef` head — the runtime is hand-built Mid, absent
+    from the table, so it has no scheme;
+  * `spine`-saturated at the recorded arity (an under-/over-application has no
+    entry type to peel);
+  * the entry's unit was CHECKED (`Binders`, not `BindersAbsent` — a trusted
+    body's return type is outside the checker's argument);
+  * the defun's type is `Monotype` — closed, so its peeled result is GROUND by
+    construction and carries no var id from another unit's namespace.  A
+    polymorphic entry is DENIED even when its body peels to `Int`: that is the
+    `g : a -> a` control, and widening it is not this unit.
+
+The CALLEE boxes at its own boundary, so what the call leaves in its slot is a
+TAGGED word; `rawIntOfW`'s `App` arm untags it once.
+-}
+isIntAppW : S -> Exp -> Bool
+isIntAppW s exp =
+    case exp of
+        NoTail inner ->
+            isIntAppW s inner
+
+        App _ ->
+            let
+                ( head, args ) =
+                    spine exp
+            in
+            case head of
+                GRef ref ->
+                    if ref.force || isRtKey ref.key then
+                        False
+
+                    else
+                        case ( Dict.get ref.key s.c.arities, Dict.get ref.key s.c.table ) of
+                            ( Just n, Just entry ) ->
+                                List.length args == n && entryResultIsInt entry n
+
+                            _ ->
+                                False
+
+                _ ->
+                    False
+
+        _ ->
+            False
+
+
+{-| The table half of `isIntAppW`: peel `n` `TFun` domains off the entry's
+recorded type and ask whether what is left is `Int`.
+-}
+entryResultIsInt : QbeTypes.Entry -> Int -> Bool
+entryResultIsInt entry n =
+    case ( entry.binders, entry.defunType ) of
+        ( QbeTypes.Binders _, QbeTypes.Monotype t ) ->
+            Maybe.withDefault False (Maybe.map isIntType (peelFun t n))
+
+        _ ->
+            False
+
+
+peelFun : Rep.Type -> Int -> Maybe Rep.Type
+peelFun t n =
+    if n <= 0 then
+        Just t
+
+    else
+        case t of
+            Rep.TFun _ res ->
+                peelFun res (n - 1)
+
+            _ ->
+                Nothing
+
+
+{-| The SHAPE half of `isIntWExp`'s `isIntKnown` disjunct, kept beside
+`isIntKnown` so a shape added to one and not the other is visible in one
+screen.  `rawIntOfW`'s final arms are the loud backstop: this predicate decides
+the ROUTE, that reader decides the BYTES.
 -}
 hasRawIntWordForm : Exp -> Bool
 hasRawIntWordForm exp =
@@ -10892,6 +10977,25 @@ rawIntOfW exp s =
                 _ ->
                     Err ("qbe: deny-by-default violation — the word arm has no raw Int form for a PrimApp: " ++ app.prim)
 
+        App _ ->
+            -- E3b: the callee boxed its result at ITS boundary (one overflow
+            -- check per value boundary, never per op), so the slot holds a
+            -- TAGGED word and ONE untag here is the whole cost of the call.
+            -- The slot is a real frame slot — a call is a safepoint, so the
+            -- tagged word must be rooted while it is the only copy; the raw
+            -- operand that comes out of it is an integer and lives only in
+            -- QBE temps (the GC rule).
+            if isIntAppW s exp then
+                let
+                    ( slot, s1 ) =
+                        freshSlot s
+                in
+                lowerApp exp slot False s1
+                    |> Result.map (\s2 -> rawIntWordOf (Il.Tmp (slotTmp slot)) s2)
+
+            else
+                Err "qbe: deny-by-default violation — the word arm has no raw Int form for an App the table does not type Int"
+
         _ ->
             Err "qbe: deny-by-default violation — the word arm has no raw Int form for this expression"
 
@@ -11018,19 +11122,38 @@ rawCmpW op args dest s0 =
 
 
 
-{-| REBOX: write the raw `l` operand into frame slot `dest` as the tagged
-40-byte Value it would have been — `tagNumber` at offset 0, the payload at
-offset 8, the exact shape `lowerLit`'s `LNumber` arm produces.
+{-| REBOX: write the raw `l` operand into frame slot `dest` as the tagged Value
+it would have been.
+
+THE TWO ARMS WRITE DIFFERENT SHAPES, so this is the ONE fork.  The val arm's
+below is 40 bytes — `tagNumber` at offset 0, the payload at offset 8, exactly
+`lowerLit`'s `LNumber` arm.  Under the WORD arm those same two stores are
+TWELVE bytes into an EIGHT-byte slot: the tag lands in the value word and the
+payload in THE NEXT SLOT, which is the clobbering defect class perf
+word-arm-surface found here (R-b).  So the word arm writes ONE word through
+`storeWordCell RtLayout.tagNumber` — the fixnum shift, the round-trip overflow
+check and the `Rt.boxInt` arm, i.e. the boundary writer that already exists —
+and spells no layout number itself.
+
+It answers `Result` because that writer does (it refuses a heap code whose body
+it would have to lay out); `tagNumber` is an immediate, so the word arm's
+answer is always `Ok`, and the type is what keeps a future code honest.
 -}
-reboxArg : Int -> Il.Arg -> S -> S
+reboxArg : Int -> Il.Arg -> S -> Result String S
 reboxArg dest raw s =
-    let
-        ( d8, s1 ) =
-            freshTmp s
-    in
-    emit (Store StoreW (Il.Con s.c.layout.tagNumber) (Il.Tmp (slotTmp dest))) s1
-        |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
-        |> emit (Store StoreL raw (Il.Tmp d8))
+    if wordArm s then
+        storeWordCell RtLayout.tagNumber [ raw ] dest s
+
+    else
+        let
+            ( d8, s1 ) =
+                freshTmp s
+        in
+        Ok
+            (emit (Store StoreW (Il.Con s.c.layout.tagNumber) (Il.Tmp (slotTmp dest))) s1
+                |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
+                |> emit (Store StoreL raw (Il.Tmp d8))
+            )
 
 
 {-| REBOX a `w`-typed comparison result as a tagged Boolean Value.  The VM's
@@ -11913,11 +12036,23 @@ lowerLetBinder : LetBinder -> S -> Result String S
 lowerLetBinder binder s =
     case binder of
         LetBind bind ->
-            -- S4: an Int local gets NO FRAME SLOT AT ALL — it is held as a raw
-            -- `l` operand and reboxed only where it escapes.  The slot counter
-            -- does not advance, which is the structural half of this step's
-            -- measurement.
-            if isIntExp s bind.value then
+            -- S4-w U3: the WORD arm's half of the same rule — an Int local
+            -- proven from the IR is held as a raw `l` operand with NO FRAME
+            -- SLOT and the slot counter does NOT advance (the structural half
+            -- of the measurement).  `rawIntOfW` reads a raw binder's operand
+            -- directly (`s.c.rawInt`), so a chain of such binders stays raw;
+            -- every place one ESCAPES goes through `reboxArg`, which forks to
+            -- the word arm's one-word writer.
+            if isIntWExp s bind.value then
+                rawIntOfW bind.value s
+                    |> Result.map
+                        (\( raw, s1 ) ->
+                            setRawIntBinder bind.binder.id raw s1
+                        )
+
+            else if isIntExp s bind.value then
+                -- S4 (the val arm): an Int local gets NO FRAME SLOT AT ALL — a
+                -- raw `l` operand, reboxed only where it escapes.
                 rawIntOf bind.value s
                     |> Result.map
                         (\( raw, s1 ) ->
@@ -14808,7 +14943,22 @@ lowerArith prim args dest s0 =
         -- pair (a Float anywhere, an unknown type, a non-2-ary app) keeps the whole
         -- existing shape.
         rawIntBin (arithOp prim) (first args) (second args) s
-            |> Result.map (\( r, s1 ) -> reboxArg dest r (setCensus (bump "arith_fast_int" s1.c.census ) s1))
+            |> Result.andThen (\( r, s1 ) -> reboxArg dest r (setCensus (bump "arith_fast_int" s1.c.census ) s1))
+
+    else if List.length args == 2 && List.all (isIntWExp s) args then
+        -- S4-w U3: BOTH OPERANDS PROVEN INT ON THE WORD ARM -> the raw i64 op,
+        -- then ONE rebox at the value boundary through `storeWordCell
+        -- tagNumber` (whose fixnum arm IS `mknum`: `w << 3 >> 3 == w`, and the
+        -- failure branch is the `Rt.boxInt` seat).  That round trip is the ONE
+        -- overflow check per VALUE, not per op: the intermediates of
+        -- `a + b + c` stay raw, and only the value that becomes a Value is
+        -- checked.  No second writer, no per-op test, no call on the fast path.
+        rawIntBinW (arithOp prim) (first args) (second args) s
+            |> Result.andThen
+                (\( r, s1 ) ->
+                    storeWordCell RtLayout.tagNumber [ r ] dest
+                        (setCensus (bump "arith_fast_int_w" s1.c.census) s1)
+                )
 
     else if wordArm s then
         -- ============ THE WORD ARM TAKES THE RUNTIME ROUTE ============
@@ -15881,7 +16031,7 @@ captureBlits captures cbase s =
                         -- ordinary slot-to-slot blit apply.
                         case Dict.get cid s1.c.rawInt of
                             Just raw ->
-                                Ok (reboxArg (cbase + i) raw s1)
+                                reboxArg (cbase + i) raw s1
 
                             Nothing ->
                                 case Dict.get cid s1.c.rawFloat of

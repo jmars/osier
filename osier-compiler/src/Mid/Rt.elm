@@ -434,7 +434,7 @@ loadText wordVal source =
                     -- door) renders the same record as `Rt.mid` — runtime.mid's
                     -- HEADER name, which is all the checker knows about a file
                     -- — so the lane takes the record and names the file itself.
-                    case RtCheck.checkModuleMidc externTypes flags module_ of
+                    case RtCheck.checkModuleMidc externTypes flags False module_ of
                         Err e ->
                             Err (renderRuntime module_.source e)
 
@@ -990,7 +990,7 @@ checkLowerUserModule externs parsed =
         |> Result.mapError renderErr
         |> Result.andThen
             (\_ ->
-                RtCheck.checkModuleMidc externs [] module_ |> Result.mapError renderErr
+                RtCheck.checkModuleMidc externs [] True module_ |> Result.mapError renderErr
             )
         |> Result.andThen (\_ -> Mid.RtLang.LowerToIr.lowerModule module_ |> Result.mapError renderErr)
         |> Result.map
