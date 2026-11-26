@@ -450,6 +450,18 @@ intreject() {
   add_check natreject "$name" "" "$exp" "" "" "$FIX/$name.elm" "" intreject
 }
 
+# elmerr <name> <expected-substring>
+#
+# THE ELM-SURFACE REFUSAL ROW (rank-2 U1): the fixture has to PARSE (so the row
+# cannot pass on a parse failure that happens to contain the words) and be
+# refused by the type checker with <expected-substring> in the payload.  Same
+# mechanism as `intreject` — it registers NO compile group, so the corpus
+# baseline's artifact set is unchanged, and it owns its own compile.
+elmerr() {
+  local name="$1" exp="$2"
+  add_check natreject "$name" "" "$exp" "" "" "$FIX/$name.elm" "" elmerr
+}
+
 # letrow <name> <fn> <expected> [args...]
 #
 # THE BINDING-OPERATOR ROWS (`let*` / `let+ … and+`, handoff letstar).  The
@@ -1925,6 +1937,15 @@ intreject labelenv_krow 'cannot be unified with {y:Int| a}'
 # NEGATIVE: the typed-quote boundary — the template is checked at the AMBIENT
 # store, so the branch's refinement is not visible inside it (tier_R by name).
 stagereject labelenv_quote 'CodeResult tier_R'
+
+# RANK-2 U1 — THE NESTED `type` BINDER, REFUSED BY NAME.  The fixture's
+# signature spells `(type a. a -> a) -> Int`, which PARSES as of this unit (a
+# nested binder inside a parenthesized type) and is not CHECKED yet: `Type` has
+# no quantifier constructor until rank-2 U2.  The row pins that the surface is
+# not silently typed at the binder-dropped monotype — the payload must carry the
+# message naming the next unit, which is what makes "the parser accepts a
+# superset, the checker refuses by name" a measured claim instead of a comment.
+elmerr rank2_surface_unchecked 'a `type` binder inside a type is not checked yet (A2 U2)'
 
 # --- F0 (rank-2 U0): LET-GENERALIZATION MUST NOT LAUNDER A BOUND VARIABLE ---
 #
