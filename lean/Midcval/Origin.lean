@@ -411,19 +411,32 @@ name in any of them is never refined:
     `and x, 4294967295` are zero/sign extensions and stay INTEGER uses
     (`clearsHighBits`), so they block nothing by themselves — but the copy they
     make carries `x`'s word, so a dereference of the RESULT blocks `x` (below).
+    The `4294967295` mask is a 32-bit TRUNCATION of an `l` (an `l` word that
+    fits in 32 bits is unchanged, any other is not), so reading it as an
+    integer is conservative exactly where it can matter.
   ADDRESS uses (`UseInfo.addrs`) — the word IS an address: the operand of a
     `load`, the address of a `store`, either side of a `blit`.
-  DERIVED-FROM-A-NON-INTEGER uses — the word is an operand of an `add`/`sub`,
-    or the copied operand of an IDENTITY op (`and x, -1`/`4294967295`,
-    `or x, 0`, `xor x, 0`, `mul`/`div`/`udiv x, 1`, `shl`/`shr`/`sar x, 0`),
-    whose RESULT is a value or an address use (`%p = add %t8, 8`, then
-    `loadl %p`; `%p = or %v, 0`, then `loadl %p`).  This is the arm D1
-    requires and the reason `add %t8, 24` is not by itself proof of an
-    integer: the same op computes the interior address, so the closure is
-    BACKWARD over the derivation edges (`UseInfo.edges`, `binEdges`).  The
-    identity constants are in the edge set because a COPY is not a
-    derivation the closure may stop at (fix round S1: before it, a pointer
-    copied through `or x, 0` and then dereferenced lost its row).
+  DERIVED-FROM-A-NON-INTEGER uses — the word is an operand whose RESULT is a
+    value or an address use (`%p = add %t8, 8`, then `loadl %p`; `%p = or %v,
+    %z`, then `loadl %p`).  This is the arm D1 requires and the reason
+    `add %t8, 24` is not by itself proof of an integer: the same op computes
+    the interior address, so the closure is BACKWARD over the derivation edges
+    (`UseInfo.edges`, `binEdges`).  The edge set is the COPIES and the
+    derivations through TEMPS: `add`/`sub` record both operands whatever their
+    shapes, every other op records both operands when BOTH are temps, and a
+    temp operand of an IDENTITY constant (`and x, -1`, `or x, 0`, `mul x, 1`,
+    `shl x, 0`, …) makes an edge too.  A copy is not a derivation the closure
+    may stop at (fix round S1: before it, a pointer copied through `or x, 0`
+    and then dereferenced lost its row) and the IL has no `copy` mnemonic, so
+    a copy spelled through a TEMP (`%p = or %v, %z` with `%z` a temp that is 0
+    at run time) must make an edge as well (fix round N1': only identity
+    CONSTANTS did).  A NON-identity constant operand (`div x, 1048576`) records
+    NO edge: that result is a scale the pass already reads as an integer use,
+    and blocking `x` on it would cost a row for a word the program never
+    follows as a pointer — the uniform "every temp operand" rule added 4
+    BigLitRepro and 6 full-emit rows that way, and only the full emit's
+    `q_Rt_x2elogBase` pair is the temp-on-temp class this rule keeps, so N1'
+    is scoped to copies and temp-on-temp derivations.
 
 INTEGER uses (`UseInfo.ints`, `UseInfo.cands`) — the word is treated as an
 integer: an operand of `sar`/`shr`/`shl`/`mul`/`div`/`rem`/`udiv`/`urem`, of a
@@ -463,8 +476,10 @@ structure UseInfo where
   ints : List String := []
   /-- candidate integer uses: the name, and its other operand (`none` = const) -/
   cands : List (String × Option String) := []
-  /-- `(result, operand)` derivation pairs: both operands of an `add`/`sub`, and
-  the copied operand of an identity op (`x OP C`) -/
+  /-- `(result, operand)` derivation pairs: both operands of an `add`/`sub`, both
+  operands of any other bin op when both are temps, and the copied operand of an
+  identity op (`x OP C`) — walked BACKWARD when the result is read as a value or
+  an address -/
   edges : List (String × String) := []
   deriving Inhabited
 
@@ -531,20 +546,28 @@ def binOperand (op : String) (other x : Arg) : UseInfo :=
 /-- The DERIVATION edges of one `bin`: `(result, operand)` pairs the backward
 closure walks.  `add`/`sub` derive from both operands whatever the shapes — a
 result that turns out to be a value or an address blocks its operands.  Every
-other op derives only through an IDENTITY constant: `x OP C` is a COPY, so the
-result carries `x`'s word and a dereference of it blocks `x` (fix round S1). -/
+other op derives from its TEMP operands (both of them, when both are temps: a
+copy through a temp, `%p = or %v, %z` with `%z` 0 at run time, is a derivation
+the pass must not stop at) and through an IDENTITY constant: `x OP C` is a COPY,
+so the result carries `x`'s word and a dereference of it blocks `x` (fix round
+S1).  A NON-identity constant operand (`div x, 1048576`) records NO edge: that
+result is a scale the pass already reads as an integer use, and blocking `x` on
+it would cost a row for a word the program never follows (fix round N1''). -/
 def binEdges (d : Option String) (op : String) (a b : Arg) : List (String × String) :=
   match d with
   | none => []
   | some dd =>
-    let one (x other : Arg) : List (String × String) :=
+    let edgeOf (x : Arg) : Option (String × String) := x.temp?.map (fun t => (dd, t))
+    let copy (x other : Arg) : List (String × String) :=
       match x, other with
       | .tmp t, .con n => if identityOperand op n then [(dd, t)] else []
       | _, _ => []
     if op == "add" || op == "sub" then
-      [a, b].filterMap (fun x => x.temp?.map (fun t => (dd, t)))
-    else if commutes op then one a b ++ one b a
-    else one a b
+      [a, b].filterMap edgeOf
+    else
+      match a, b with
+      | .tmp _, .tmp _ => [a, b].filterMap edgeOf
+      | _, _ => if commutes op then copy a b ++ copy b a else copy a b
 
 /-- One `bin`. -/
 def binInfo (d : Option String) (op : String) (a b : Arg) : UseInfo :=

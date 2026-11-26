@@ -47,7 +47,7 @@ Each row is decidable on the `.ssa` text alone. Paths are repo-relative;
 
 | id | invariant | contract it encodes |
 | --- | --- | --- |
-| **R1** | **ROOTED** — at every safepoint of a framed defun, every VAL-origin temp live AFTER the call was stored into a slot `%s<k>` with `k <` the live constant stored before the call, and every post-call use is a `loadl` from such a slot, never the pre-call `%t`. R1a reports a heap-derived temp the program ever READS AS A POINTER (a `load`/`store` address, an `l`/`env` argument, a `storel`, a `ret`); a use that is only an integer, or a copy through an identity op that is never followed, refines it away (the use-shape pass). | `runtime.mid:449-454`, `docs/qbe-backend.md:137-150`, `Lower.elm:7151` |
+| **R1** | **ROOTED** — at every safepoint of a framed defun, every VAL-origin temp live AFTER the call was stored into a slot `%s<k>` with `k <` the live constant stored before the call, and every post-call use is a `loadl` from such a slot, never the pre-call `%t`. R1a reports a heap-derived temp the program ever READS AS A POINTER (a `load`/`store`/`blit` address, an `l`/`env` argument, an indirect call target, a `storel`/`stored`, a `ret`, a tag idiom such as `and x, 7`, `or x, 1` or `sub x, 1`, and any op outside the integer vocabulary — deny by default, among others); a name whose uses are only integer uses, and which no FOLLOWED bin op derives, refines away (the use-shape pass). | `runtime.mid:449-454`, `docs/qbe-backend.md:137-150`, `Lower.elm:7151` |
 | **R2** | **SCAN-SAFE** — every slot `k < live` at a safepoint holds a VAL-origin or the constant `0`, never WORD/RAWPTR. | `Lower.elm:15580-15585`, `docs/qbe-backend.md:165` |
 | **R3** | **FRAME-FREE SOUND** — a defun with no frame prologue reaches no safepoint under the validator's OWN call-graph fixpoint (roots = the `Rt.alloc*` seats + externs + every indirect/unknown target, **deny by default**) AND passes no frame-derived address to a call. | P5, `Lower.elm:205-215`; `PLeaf/PAlloc` `Lower.elm:490-506`; deny-by-default `Lower.elm:149` |
 | **R4** | **NO INTERFERENCE** — no two VALs with overlapping may-live ranges share a slot; an OBSERVED slot address pins its suffix. | **unit 2, not checked by v1** (the FM-2 oracle) |
@@ -95,19 +95,28 @@ integer** when every use of it is integer arithmetic, and clears `heap` on its
 sites (`Origin.lean` §5, run after the fixpoint converges, before `Masks.ofCtx`).
 It never adopts the program's view of a word **as an address**: an untagged
 interior pointer into a moving heap object held across a collecting call is the
-byte-cursor hazard, so an address use — or a name derived through `add`/`sub`
-into one, or a pointer COPIED through an identity op (`or x, 0`, `and x, -1`,
-`mul x, 1`) whose result is dereferenced — blocks the refinement even when the
-name has integer uses too. Nor does it adopt a tagged-word use: a mask that
+byte-cursor hazard, so an address use — or a name an address is DERIVED from:
+a TEMP operand of a bin op whose result the program then reads as a value or an
+address (`add %t8, 8`, then a `loadl`; and the IL's copy, `or %v, 0`, or
+`or %v, %z` where `%z` is a temp that is 0 at run time, or `mul %v, %u` with
+`%u` = 1) — blocks the refinement even when the name has integer uses too. The
+derivation edge is recorded for a bin op's TEMP operands (both, when both are
+temps) and for an identity constant's copied operand, and it is the RESULT's
+use that decides, so a copy is not a place the backward closure may stop. A
+NON-identity constant operand (`div %t74, 1048576`) records no edge: that
+result is a scale the pass already reads as an integer use. Nor does it adopt a
+tagged-word use: a mask that
 clears high bits (`and x, 7`, `and x, -8`), the re-tag `or x, 1`, the untag
 `sub x, 1`, an `l`-class call argument, an `env` argument, an indirect call
 target, `ret` or a `storel` of the word all keep the row. The mask list is not
 exhaustive of `and`: the two FULL-WIDTH masks `and x, -1` and
 `and x, 4294967295` are zero/sign extensions, hence integer uses — what blocks
-there is the copy they make, not the mask. **In one line, R1a now means "no
+there is the copy they make, not the mask; and the 32-bit one is a truncation
+of an `l`, so reading it as an integer is conservative exactly where it can
+matter (a pointer that fits in 32 bits). **In one line, R1a now means "no
 heap-derived temp that is ever READ AS A POINTER is live across a collecting
 call"**: a word the program only compares, branches on, passes as `w`, stores
-narrowly or copies through an identity op and never follows is not reported.
+narrowly or copies and never follows is not reported.
 The pass only ever NARROWS (`Soundness.refine_narrows`,
 proved), so it cannot invent a row; the step from "the text only treats it as an
 integer" to "it is not a pointer" is the typechecker's guarantee and is recorded
@@ -116,11 +125,30 @@ a fixture: `use-shape-unbox.ssa` (all uses integer → the row goes),
 `use-shape-tag.ssa` (one `and %t8, 7` → it stays), `use-shape-arg.ssa` (one
 `l %t8` argument → it stays), `use-shape-addr.ssa` (a base address, plus a dead
 integer use → it stays), `use-shape-ident.ssa` (a pointer copied through
-`or %v, 0` and then dereferenced → it stays) and `use-shape-ident-int.ssa` (an
-identity copy of a `sar`-unboxed int, used only in arithmetic → the row goes,
-no over-block). The fixture set is **48 files** under
+`or %v, 0` and then dereferenced → it stays), `use-shape-ident-int.ssa` (the
+emit's three-way unbox JOIN — `extsw` | `loadl` | `sar` — copied through
+`and %t8, -1` and then used only in arithmetic → the row goes, no over-block),
+`n2-ortemp.ssa` and `n2-multemp.ssa` (the same copy spelled with a TEMP that is
+0 or 1 at run time, `or %v, %z` / `mul %v, %u`, then a `loadl` after a
+collecting call: both were HOLES before unit 8 and both report the row now).
+The fixture set is **50 files** under
 `tools/midcval/fixtures/`, 42 of them from units 1–6 and byte-identical across
-these changes.
+these changes. The derivation edge is scoped to the shapes that are genuinely a
+copy or a derivation through temps (unit 8): `add`/`sub` record both operands
+whatever their shapes; every other op records both operands when BOTH are
+temps, plus the copied operand of an identity constant. The identity-constant
+class costs nothing: those shapes number 27 (BigLitRepro) / 28 (the full emit),
+10 of each with a `loadl`-origin operand, and none of their results is followed
+by a value or an address use. The temp-on-temp class it does cover moves no
+BigLitRepro row (R1a stays 989, row-for-row identical) and 2 full-emit rows
+(1019 → 1021, both `q_Rt_x2elogBase` %t7, from `%t16 =d div %t7, %t15` — a
+float `div`, which the pass reads like any other `div` because `.bin` ignores
+the result type; the baseline already carries 8 rows on `=d` temps). Recording
+EVERY temp operand of every bin op is the safe direction (a wider edge can only
+block a refinement, never grant one) but it also blocks a scaled word on its
+CONSTANT scale — the rows on `q_Rt_x2egcAlloc` %t74 (`div %t74, 1048576`) and
+`q_Rt_x2eintGrow` %t6, which this rule does not add — words the program never
+follows as pointers, which is why the rule is the narrow one.
 
 ## The wording guard
 
