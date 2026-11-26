@@ -1,0 +1,72 @@
+# use-shape-arg.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's INTEGER USE-SHAPE NEGATIVE (unit 7, plan §2 D3): an `l`-class call
+# argument is a VALUE use, so it blocks the refinement.
+#
+# THE SHAPE.  use-shape-unbox.ssa's three-way unbox with ONE token added:
+# `%c2 =l call $q_demo_cons(l %t8)` after the arithmetic.  An `l` argument is the
+# ABI's word for "a Value" — the callee may store it into a scanned slot or
+# return it — so the pass never refines `%t8`, and R1a still reports it at the
+# earlier collecting call (which `%t8` is live across, because the `cons` call is
+# still to come).  The `cons` call itself reports nothing: `%t8` is not live
+# AFTER it, and a call's own destination is exempt.
+#
+# Expected: R1 1 on BOTH sides of the pass — `val temp %t8#1 is live across a
+# collecting call` (exit 1).  Nothing else fires (R2 0, R3 0, R5 0, R6 0).
+function l $q_demo_useShapeArg(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t0 =l loadl %s1
+	%t1 =w and %t0, 7
+	jnz %t1, @pfix, @pchk
+@pchk
+	%t2 =w ceqw %t1, 1
+	jnz %t2, @pheap, @pzero
+@pzero
+	%t9 =w xor %t1, %t1
+	%t8 =l extsw %t9
+	jmp @pjoin
+@pheap
+	%t10 =l and %t0, -8
+	%t11 =l add %t10, 0
+	%t8 =l loadl %t11
+	jmp @pjoin
+@pfix
+	%t8 =l sar %t0, 3
+	jmp @pjoin
+@pjoin
+	%t20 =l add %t8, 24
+	storel 1, %lp
+	%c =l call $q_demo_alloc(l 0)
+	%t21 =l add %t8, %t20
+	%t22 =w ceql %t21, 0
+	jnz %t22, @l1, @l2
+@l1
+	jmp @argblk
+@l2
+	jmp @argblk
+@argblk
+	%c2 =l call $q_demo_cons(l %t8)
+	jmp @ret
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}

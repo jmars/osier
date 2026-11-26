@@ -1,0 +1,71 @@
+# use-shape-tag.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's INTEGER USE-SHAPE NEGATIVE (unit 7, plan §2 D3): ONE tag idiom keeps the
+# whole name a val temp.
+#
+# THE SHAPE.  use-shape-unbox.ssa's three-way unbox — `%t8` joined from
+# `extsw %t9` | `loadl %t11` (a payload cell) | `sar %t0, 3` — with ONE token
+# added: `%t23 =w and %t8, 7` after the join.  `and x, C` for a mask that CLEARS
+# high bits reads `x` as a TAGGED WORD: the result cannot be a pointer, so the
+# operand was one.  The pass therefore never refines `%t8`, and R1a still reports
+# it at the collecting call.  This is the fixture that fails if a later edit
+# widens D3's integer set to cover the tag idioms.
+#
+# Expected: R1 1 on BOTH sides of the pass — `val temp %t8#1 is live across a
+# collecting call` (exit 1).  Nothing else fires (R2 0, R3 0, R5 0, R6 0: the
+# frame is native, `live = 1` covers slot 0 only, both slots hold 0).
+function l $q_demo_useShapeTag(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t0 =l loadl %s1
+	%t1 =w and %t0, 7
+	jnz %t1, @pfix, @pchk
+@pchk
+	%t2 =w ceqw %t1, 1
+	jnz %t2, @pheap, @pzero
+@pzero
+	%t9 =w xor %t1, %t1
+	%t8 =l extsw %t9
+	jmp @pjoin
+@pheap
+	%t10 =l and %t0, -8
+	%t11 =l add %t10, 0
+	%t8 =l loadl %t11
+	jmp @pjoin
+@pfix
+	%t8 =l sar %t0, 3
+	jmp @pjoin
+@pjoin
+	%t20 =l add %t8, 24
+	%t23 =w and %t8, 7
+	storel 1, %lp
+	%c =l call $q_demo_alloc(l 0)
+	%t21 =l add %t8, %t20
+	%t22 =w ceql %t21, 0
+	jnz %t22, @l1, @l2
+@l1
+	jmp @ret
+@l2
+	jmp @ret
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}

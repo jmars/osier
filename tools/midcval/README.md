@@ -86,6 +86,31 @@ Stated once, so nobody has to guess what is assumed:
   count. A stale oracle is a compiler fact, never a reason to refuse a validator
   run.
 
+**The integer use-shape rule (unit 7).** R1a and R3 ask "may this word be, or be
+derived from, a tagged heap pointer" (`Origin.Fact.heap`), and a name whose
+DEFINITION SITES disagree — the emit's three-way unbox, `extsw` | `loadl` of a
+payload cell | `sar` — carries that bit on the strength of the `loadl` arm alone.
+The validator therefore adopts the program's view of such a word **as an
+integer** when every use of it is integer arithmetic, and clears `heap` on its
+sites (`Origin.lean` §5, run after the fixpoint converges, before `Masks.ofCtx`).
+It never adopts the program's view of a word **as an address**: an untagged
+interior pointer into a moving heap object held across a collecting call is the
+byte-cursor hazard, so an address use — or a name derived through `add`/`sub`
+into one — blocks the refinement even when the name has integer uses too. Nor
+does it adopt a tagged-word use: a mask that clears high bits (`and x, 7`,
+`and x, -8`), the re-tag `or x, 1`, the untag `sub x, 1`, an `l`-class call
+argument, an `env` argument, an indirect call target, `ret` or a `storel` of the
+word all keep the row. The pass only ever NARROWS (`Soundness.refine_narrows`,
+proved), so it cannot invent a row; the step from "the text only treats it as an
+integer" to "it is not a pointer" is the typechecker's guarantee and is recorded
+as an ASSUMPTION, not a theorem (`Soundness.lean` (b''')). Each arm is pinned by
+a fixture: `use-shape-unbox.ssa` (all uses integer → the row goes),
+`use-shape-tag.ssa` (one `and %t8, 7` → it stays), `use-shape-arg.ssa` (one
+`l %t8` argument → it stays), `use-shape-addr.ssa` (a base address, plus a dead
+integer use → it stays). The fixture set is **46 files** under
+`tools/midcval/fixtures/`, 42 of them from units 1–6 and byte-identical across
+this change.
+
 ## The wording guard
 
 Stated here so no later sentence can drift:
