@@ -108,6 +108,14 @@ THE JUDGMENTS ENFORCED HERE (T5 adds J7-J10):
         value test is false only for a boolean with payload 0 and TRUE for
         every other tag — so `if (mknum(0))` takes the then-branch.  See
         `unboxedValCond` and Ast's `val`-bridge rules (plan Q11);
+      - (BOOLCOND) on the USER-MODULE path (`strictValCond`, True only from
+        `Rt.checkLowerUserModule`) that sliver is not enough: a `val` binder
+        or call whose bool-ness the checker cannot establish is
+        ARM-DEPENDENT (word arm: `tag == tagTrue`, a non-boolean is falsy;
+        val arm: `isBool && payload == 0`, truthy), so it is a J1 reject.
+        The known set is per defun and flow-insensitive — see `valBoolSet`
+        and `knownBool`; the runtime lane and the string door keep B7's rule
+        (runtime.mid has 21 `if (<val binder>)` sites);
       - a LOCAL binder may not declare `:float` — float words are not
         let-bindable (MEASURED, Lower's rawFltArg: "A Var never appears —
         recompute"), so `float x = ..;` is a J1 reject: recompute the
@@ -453,6 +461,22 @@ type alias Ctx =
       -- REMOVES it (a `word`/`*T` binder may be reassigned by the auto-cell,
       -- so an alias cannot be assumed to survive a store).  Read only by the
       -- escape rule — it never affects typing.
+    , strictValCond : Bool
+      -- (BOOLCOND) is the USER-MODULE path's KNOWN-BOOL condition rule on?
+      -- TRUE only from `Rt.checkLowerUserModule` (Rt.elm:993); the runtime lane
+      -- (`Rt`'s `surf`, Rt.elm:437) and the string door (`checkModule`,
+      -- `checkProgram`, TestMain's `chkModuleFlagsMidc`) pass FALSE and keep
+      -- today's rule — runtime.mid's own 21 `if (<val binder>)` sites depend on
+      -- it and no "this val is a bool" spelling exists to rewrite them with.
+      -- Read only by `checkCond`'s `Ok TVal` arm.
+    , knownBools : Dict String ()
+      -- (BOOLCOND) the defun's KNOWN-BOOL binder set — every `val` binder
+      -- whose EVERY declaration in this defun has a known-bool initialiser
+      -- (a greatest fixed point, computed ONCE in `ctxOf` before the walk, so
+      -- a condition sees the same answer wherever it stands).  Keyed by NAME
+      -- because this language's scope is one flat Dict per defun: a shadowing
+      -- re-declaration replaces the name, so it must demote it too.  Read only
+      -- by `knownBool`, and only when `strictValCond` is on.
     , cur : Ast.Span
       -- THE POSITION SEAT (see the POSITIONS note in the header): the span
       -- of the ENCLOSING located node — the `Located Stmt` or `Located Term`
@@ -589,7 +613,7 @@ caller that needs the tag as a machine field — TestMain's row drivers read
 -}
 checkProgram : Dict Key ExportSig -> List Flag -> Program -> Result MidcError ()
 checkProgram externs flags program =
-    checkModuleMidc externs flags
+    checkModuleMidc externs flags False
         { header = { name = Nothing, exports = [] }
         , decls = []
         , defuns = program
@@ -630,7 +654,7 @@ checkModule : Dict Key ExportSig -> List Flag -> Module -> Result String ()
 checkModule externs flags module_ =
     Result.mapError
         (MidErr.render { source = module_.source, path = modulePath module_ })
-        (checkModuleMidc externs flags module_)
+        (checkModuleMidc externs flags False module_)
 
 
 {-| The banner's path slot: `<HeaderName>.mid`, the plan's spelling for a user
@@ -660,9 +684,14 @@ pipeline `Rt.load` runs (the runtime.mid lane).  The file-scoped `decls` build
 the struct/enum tables (J11/J14) BEFORE the defuns walk, and the tables ride in
 `Env` for the field/index/deref/store and coercion judgments.  `checkProgram`
 is the headerless, decl-less delegate the defun-only rows call.
+
+`strictValCond` (BOOLCOND) is the USER-MODULE path's KNOWN-BOOL condition rule:
+True from `Rt.checkLowerUserModule` only, False from the runtime lane
+(`Rt`'s `surf`), `checkModule`/`checkProgram` and TestMain's string-door
+helpers, which must behave exactly as they did before the rule existed.
 -}
-checkModuleMidc : Dict Key ExportSig -> List Flag -> Module -> Result MidcError ()
-checkModuleMidc externs flags module_ =
+checkModuleMidc : Dict Key ExportSig -> List Flag -> Bool -> Module -> Result MidcError ()
+checkModuleMidc externs flags strictValCond module_ =
     case keyCheck module_.defuns of
         Err msg ->
             Err msg
@@ -681,6 +710,7 @@ checkModuleMidc externs flags module_ =
                             checkAll
                                 (envOf externs flags module_.defuns module_.decls tables)
                                 module_.source
+                                strictValCond
                                 module_.defuns
 
 
@@ -987,19 +1017,19 @@ sameFlag a b =
                     False
 
 
-checkAll : Env -> String -> Program -> Result MidcError ()
-checkAll env src program =
+checkAll : Env -> String -> Bool -> Program -> Result MidcError ()
+checkAll env src strictValCond program =
     case program of
         [] ->
             Ok ()
 
         d :: rest ->
-            case checkDefun env src d of
+            case checkDefun env src strictValCond d of
                 Err msg ->
                     Err msg
 
                 Ok () ->
-                    checkAll env src rest
+                    checkAll env src strictValCond rest
 
 
 envOf : Dict Key ExportSig -> List Flag -> Program -> List Decl -> ( StructTable, EnumTable ) -> Env
@@ -2135,8 +2165,8 @@ surfacesOf flags program =
         program
 
 
-checkDefun : Env -> String -> Defun -> Result MidcError ()
-checkDefun env src d =
+checkDefun : Env -> String -> Bool -> Defun -> Result MidcError ()
+checkDefun env src strictValCond d =
     case duplicateParam d.params of
         Just name ->
             -- J5: `paramScope` is a Dict, so a repeated name would silently
@@ -2150,12 +2180,12 @@ checkDefun env src d =
                 )
 
         Nothing ->
-            case validateSig (ctxOf env src d) d.params d.ret of
+            case validateSig (ctxOf env src strictValCond d) d.params d.ret of
                 Err msg ->
                     Err msg
 
                 Ok () ->
-                    case checkBlock (ctxOf env src d) d.body of
+                    case checkBlock (ctxOf env src strictValCond d) d.body of
                         Err msg ->
                             Err msg
 
@@ -2454,8 +2484,8 @@ defun HEADER span — which is what the signature judgments (J5's duplicate
 parameter, `validateSig`, `validateParams`) report against; the body walk
 retargets it per statement (see `checkBlock`/`stmtsFold`).
 -}
-ctxOf : Env -> String -> Defun -> Ctx
-ctxOf env src d =
+ctxOf : Env -> String -> Bool -> Defun -> Ctx
+ctxOf env src strictValCond d =
     { env = env
     , key = d.key
     , params = d.params
@@ -2466,6 +2496,8 @@ ctxOf env src d =
     , tailPos = True
     , valuePos = True
     , frameAddr = Dict.empty
+    , strictValCond = strictValCond
+    , knownBools = valBoolSet d.body
     , cur = d.span
     , src = src
     }
@@ -4463,6 +4495,9 @@ tagis/builtin/rawcall branches directly on the word, no `mkbool` needed;
 the old boxed spelling stays legal and byte-identical).  A word LITERAL,
 a bare word VARIABLE and a word-VALUED join are rejects — see
 `checkCond`.
+A `val` condition is B7's sliver plus, on the USER-MODULE path only
+(`strictValCond`), BOOLCOND's known-bool rule — see `checkCond`'s `Ok TVal`
+arm and `knownBool`.
 The divergence rules around it are J7's — checked by the SIf arm of
 `checkStmt` and the `TIf` arm of `checkTerm`, not here.
 -}
@@ -4526,7 +4561,26 @@ checkCond ctx c =
                         )
 
                 Nothing ->
-                    Ok TVal
+                    if ctx.strictValCond && not (knownBool ctx c) then
+                        Err
+                            -- BOOLCOND (D-a): a `val` condition whose origin the
+                            -- checker cannot establish is ARM-DEPENDENT — the
+                            -- word arm tests `tag == tagTrue` (a non-boolean is
+                            -- falsy) and the val arm jumps on `isBool &&
+                            -- payload == 0` (truthy) — so it is a silent wrong
+                            -- branch, not a test.  USER-MODULE path only
+                            -- (`strictValCond`): the runtime's own 21 sites.
+                            (reject ctx "J1"
+                                ("'if' condition is "
+                                    ++ valCondWhat ctx c
+                                    ++ ", which the checker cannot establish as a BOOLEAN"
+                                )
+                                |> withTitle "BAD CONDITION"
+                                |> withHint "bind it from `mkbool(..)` and never reassign it, declare the binder (or the parameter) `bool`, or write the compare inline"
+                            )
+
+                    else
+                        Ok TVal
 
         Ok TBool ->
             -- B1: a BOOL condition is branchable — a bool expression IS a
@@ -4700,6 +4754,184 @@ unboxedValCond c =
 
         _ ->
             Nothing
+
+
+{-| BOOLCOND — the USER-MODULE path's KNOWN-BOOL rule (plan `handoff-midc-
+boolcond-plan` D-a).  A `val` condition is legal there only when its origin is
+a STATIC fact this checker can establish, because the two arms disagree about
+everything else (see `checkCond`'s reject).  Three admitted origins:
+
+  * `mkbool(..)` — the boolean builder itself;
+  * a VALUE-TRANSPARENT JOIN (`EIf`'s branches, an `EIfBlock`'s branch blocks,
+    an `EWithRoots` block) whose every branch value is known;
+  * a `val` binder in the defun's known set (`valBoolSet`).
+
+Everything else answers False — a `call`/`rawcall`/bare-call result, `payload`,
+any other builtin, a `val` PARAMETER, `mkval(..)` (its tag is an arbitrary
+expression).  DENY BY DEFAULT is the point: `knownBool` is the rule's only
+oracle, so a constructor nobody thought about is refused rather than admitted.
+
+The join arms read the branch VALUE, not the condition — a join's own condition
+is a separate judgment `checkCond` makes when it walks that expression.
+-}
+knownBool : Ctx -> Exp -> Bool
+knownBool ctx e =
+    knownBoolWith ctx.knownBools e
+
+
+knownBoolWith : Dict String () -> Exp -> Bool
+knownBoolWith set e =
+    case e of
+        EBuiltin MkBool _ ->
+            True
+
+        EVar x ->
+            Dict.member x set
+
+        EIf _ thn els ->
+            knownBoolWith set thn && knownBoolWith set els
+
+        EIfBlock _ thn els ->
+            knownBoolBlockWith set thn && knownBoolBlockWith set els
+
+        EWithRoots _ block ->
+            knownBoolBlockWith set block
+
+        _ ->
+            False
+
+
+{-| A value block's value is its TERMINATOR's: a `return` of a known bool, or an
+`if` whose both arms are (a one-sided term `if` falls through, so it is not a
+value here — deny).
+-}
+knownBoolBlockWith : Dict String () -> Block -> Bool
+knownBoolBlockWith set b =
+    case b.term.node of
+        TRet e ->
+            knownBoolWith set e
+
+        TIf _ thn (Just els) ->
+            knownBoolBlockWith set thn && knownBoolBlockWith set els
+
+        _ ->
+            False
+
+
+{-| BOOLCOND — THE PER-DEFUN KNOWN SET: every `val` binder whose EVERY
+declaration in the defun has a known-bool initialiser, as a GREATEST fixed
+point (start from every `val`-declared name, drop the ones whose initialisers
+are not known under the set being computed, repeat until it stops shrinking).
+
+WHY A FIXED POINT AND NOT A SINGLE PASS.  The set must not depend on the order
+the walk happens to visit declarations in: `val b = mkbool(..); val d = b;` is
+known either way, and `val d = b; val b = mknum(1);` (a shadowing re-declaration
+LATER in the defun) must demote `b` even though the earlier `if (b)` was walked
+first.  A greatest fixed point is the conservative reading of "every assignment
+is known": dropping a name can only make another name's initialiser less known,
+so the iteration is monotone and terminates in at most one pass per name.
+
+`val` REASSIGNMENT does not exist (`checkVarStore`'s `TVal` arm is a J1 reject),
+so the "every assignment" half of D-a collapses to "every DECLARATION", and the
+only way one name holds two initialisers is a shadowing re-declaration — which
+is exactly the case the name-keyed set demotes.
+
+THE COLLECTOR WALKS STATEMENT BLOCKS ONLY.  A block inside an EXPRESSION
+(`EIfBlock`'s arms, `EWithRoots`' block) is checked against the enclosing `Ctx`
+and its binders never enter the defun's `scope` (a `checkExp` returns a Type,
+not a `Ctx`), so a declaration in one cannot be the binder a condition outside
+it reads; collecting it would merge two scopes and demote a name the user never
+shadowed.  Mid has no closure form, so there is no third scope to merge either.
+-}
+valBoolSet : Block -> Dict String ()
+valBoolSet body =
+    let
+        decls =
+            valDeclsInBlock body
+
+        step set =
+            List.foldl
+                (\( name, e ) acc ->
+                    if knownBoolWith set e then
+                        acc
+
+                    else
+                        Dict.remove name acc
+                )
+                set
+                decls
+
+        fix set =
+            let
+                next =
+                    step set
+            in
+            if Dict.size next == Dict.size set then
+                set
+
+            else
+                fix next
+    in
+    fix (List.foldl (\( name, _ ) acc -> Dict.insert name () acc) Dict.empty decls)
+
+
+valDeclsInBlock : Block -> List ( String, Exp )
+valDeclsInBlock b =
+    List.concatMap (\s -> valDeclsInStmt s.node) b.stmts
+
+
+valDeclsInStmt : Stmt -> List ( String, Exp )
+valDeclsInStmt stmt =
+    case stmt of
+        SBind TVal name e ->
+            [ ( name, e ) ]
+
+        SIf _ thn els ->
+            valDeclsInBlock thn ++ Maybe.withDefault [] (Maybe.map valDeclsInBlock els)
+
+        SWhile _ b ->
+            valDeclsInBlock b
+
+        SDoWhile b _ ->
+            valDeclsInBlock b
+
+        SFor rec ->
+            Maybe.withDefault [] (Maybe.map (\s -> valDeclsInStmt s.node) rec.init)
+                ++ valDeclsInBlock rec.body
+                ++ Maybe.withDefault [] (Maybe.map (\s -> valDeclsInStmt s.node) rec.step)
+
+        _ ->
+            []
+
+
+{-| What the reject CALLS the condition: the binder (or parameter) by name when
+there is one, so the reader is pointed at the declaration to fix, and the form
+otherwise.
+-}
+valCondWhat : Ctx -> Exp -> String
+valCondWhat ctx c =
+    case c of
+        EVar x ->
+            if List.any (\p -> p.name == x && p.ty == TVal) ctx.params then
+                "the `val` PARAMETER '" ++ x ++ "'"
+
+            else
+                "the `val` binder '" ++ x ++ "'"
+
+        ECall key _ ->
+            "the result of `call " ++ key ++ "`"
+
+        ERawCall sym _ ->
+            "the result of `rawcall " ++ sym ++ "`"
+
+        EBareCall sym _ ->
+            "the result of the bare call `" ++ sym ++ "`"
+
+        EAggCall _ _ _ ->
+            "an `aggcall` result"
+
+        _ ->
+            "a `val` expression"
 
 
 

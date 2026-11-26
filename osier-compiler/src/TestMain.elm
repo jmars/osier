@@ -14116,6 +14116,7 @@ checks rt rawMidText =
         ++ midcFloatRetRows rt
         ++ midcWordTailRows rt rawMidText
         ++ midcValTestRows rt rawMidText
+        ++ midcBoolCondRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
@@ -16150,7 +16151,7 @@ chkModuleFlagsMidc flags src =
             -- U7: `chkModuleFlags` reads `oneLine`, for `chkFlags`' reason —
             -- the row pins a prose fragment of ONE line.  `Check.checkModule`
             -- (the rendered door) is exercised by the qbe-mk probe instead.
-            Check.checkModuleMidc Dict.empty flags module_
+            Check.checkModuleMidc Dict.empty flags False module_
 
         Err e ->
             Err { tag = "PARSE", title = MidErr.titleFor "PARSE", rule = "parse: " ++ e, hint = Nothing, key = Nothing, span = Nothing }
@@ -22060,6 +22061,202 @@ cond slot is the only thing the test reads.
 valTestLoopCtl : String
 valTestLoopCtl =
     "module VtLoop\ndefun VtLoop.f(c : word) -> word {\n  if (mkbool(c == 1)) {\n    recur(c);\n  }\n  return 22;\n}"
+
+
+{-| BOOLCOND — the KNOWN-BOOL condition rule, on the USER-MODULE path only.
+
+A `val`-class condition was arm-dependent and SILENT before this unit:
+`val x = mknum(5); if (x) { return 11; } return 22;` printed `22` on the word
+arm (the fork tests `tag == tagTrue`, so a non-boolean is falsy) and `11` on the
+val arm (`isBool && payload == 0`, jumped on as truthy).  The owner's rule: in a
+USER `.mid` module every condition of class `val` must be a KNOWN BOOL — a
+`mkbool(..)`, a value-transparent join whose branches are all known, or a `val`
+binder whose every declaration in the defun is known — and anything else is a
+J1 reject naming the binder and the ways out.  The runtime path and the string
+door pass `strictValCond = False` and keep today's rule, because runtime.mid's
+own 21 `if (<val binder>)` sites depend on it.
+
+Every row below goes through the USER door (`Rt.parseUserModule` +
+`Rt.checkLowerUserModule`, the way `emitUserSsa` does) except (i), which pins the
+STRING door staying `Ok ()` — the runtime's rule is unmoved.
+
+MEASURED before these rows were written: `val` REASSIGNMENT is illegal
+(`checkVarStore`'s `TVal` arm is a J1 reject — "'x' is a val, and a `val` local
+cannot be assigned"), so the plan's "a later non-bool assignment" row cannot be
+written as a reassignment.  Row (c) is the SHADOWING re-declaration instead: a
+`val b = mknum(1);` inside an arm must not let the outer `mkbool` binder's
+known-ness survive (the set is keyed by NAME and requires every declaration of
+that name to be known).
+-}
+midcBoolCondRows : Rt.Runtime -> String -> List String
+midcBoolCondRows rt rawMidText =
+    [ check "BOOLCOND (a) a `val` binder that is not a known bool is a J1 reject at the condition, NAMING the binder — `val x = mknum(5); if (x) { return 11; } return 22;` was arm-dependent and SILENT (`22` on the word arm, `11` on the val arm) before this rule"
+        (case emitUserSsa rt boolCondNumBind of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg && String.contains "mkbool" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (b) the same shape with a `mkbool(..)` initialiser still compiles on the user door — a known bool is exactly what the rule admits"
+        (case emitUserSsa rt boolCondMkBool of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (c) a SHADOWING re-declaration demotes the NAME: `val b = mkbool(c == 1);` then `val b = mknum(1);` inside an arm makes EVERY `if (b)` in the defun a J1 reject naming 'b' — the set is keyed by name and requires every declaration of it to be known (`val` reassignment is illegal, so shadowing is the only way a name can hold two classes)"
+        (case emitUserSsa rt boolCondShadow of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (d) a `val` PARAMETER is unknown by construction — `defun P.f(flag : val) -> word { if (flag) { .. } }` is a J1 reject naming 'flag': nothing in the defun declares what the caller will pass"
+        (case emitUserSsa rt boolCondParam of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'flag'" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (e) the known-ness is TRANSITIVE through an alias: `val b = mkbool(c == 1); val d = b; if (d)` compiles — `d`'s only initialiser is a known `val` binder"
+        (case emitUserSsa rt boolCondAlias of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (f) a value-transparent JOIN of known bools is known: `val b = if (mkbool(..)) { return mkbool(1); } else { return mkbool(0); }; if (b)` compiles — every branch's block value is a known bool (the `EIfBlock` shape runtime.mid:3846 uses)"
+        (case emitUserSsa rt boolCondJoin of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (g) a CALL whose result is `-> val` is NOT known — `if (BcG.g(mknum(c)))` is a J1 reject: a callee's declared `val` result says nothing about whether it is a boolean"
+        (case emitUserSsa rt boolCondCall of
+            Err msg ->
+                String.contains "J1" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (h) the rule lands on EVERY condition door, not just `if`: `while (x)` over an unknown `val` is the same J1 reject"
+        (case emitUserSsa rt boolCondWhile of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (i) THE STRING DOOR IS UNMOVED: the same source as (a) through `chkModuleFlagsMidc []` (the `Check.checkModuleMidc` the string door and the runtime lane call) is still `Ok ()` — the strict rule is the USER path's, and runtime.mid's own 21 `if (<val binder>)` sites depend on it"
+        (case chkModuleFlagsMidc [] boolCondNumBind of
+            Ok () ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (j) the RENDERED rejection a user sees: the banner names the module's own file (`BcA.mid`) and the Hint line names the true ways out — bind it from `mkbool(..)` and never reassign it, declare the binder `bool`, or write the compare inline"
+        (case emitUserSsa rt boolCondNumBind of
+            Err msg ->
+                String.contains "BcA.mid" msg
+                    && String.contains "Hint:" msg
+                    && String.contains "mkbool" msg
+                    && String.contains "never reassign" msg
+                    && String.contains "inline" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (k) NO EMIT MOVES: the shipped fixture shape `if (mkbool(c == 1)) { return 11; } return 22;` still compiles through the user door on BOTH layouts (val arm and the word arm `Rt.loadArm True`)"
+        (case ( emitUserSsa rt valTestPickCtl, Rt.loadArm True rawMidText ) of
+            ( Ok _, Ok wordRt ) ->
+                case emitUserSsa wordRt valTestPickCtl of
+                    Ok _ ->
+                        True
+
+                    Err _ ->
+                        False
+
+            _ ->
+                False
+        )
+    ]
+
+
+{-| (a)/(j): the reviewer's probe — `22` on the word arm, `11` on the val arm.
+-}
+boolCondNumBind : String
+boolCondNumBind =
+    "module BcA\nexport BcA.f : word -> word\n\ndefun BcA.f(c : word) -> word {\n  val x = mknum(5);\n  if (x) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (b): the admitted spelling.
+-}
+boolCondMkBool : String
+boolCondMkBool =
+    "module BcB\nexport BcB.f : word -> word\n\ndefun BcB.f(c : word) -> word {\n  val b = mkbool(c == 1);\n  if (b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (c): the shadow.  The OUTER `if (b)` is the one that must reject — the inner
+`val b = mknum(1)` is what makes the NAME unknown, and the walk reaches the
+outer condition first.
+-}
+boolCondShadow : String
+boolCondShadow =
+    "module BcC\nexport BcC.f : word -> word\n\ndefun BcC.f(c : word) -> word {\n  val b = mkbool(c == 1);\n  if (b) {\n    val b = mknum(1);\n    if (b) {\n      return 11;\n    }\n    return 12;\n  }\n  return 22;\n}"
+
+
+{-| (d): a `val` parameter.
+-}
+boolCondParam : String
+boolCondParam =
+    "module BcD\nexport BcD.f : val -> word\n\ndefun BcD.f(flag : val) -> word {\n  if (flag) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (e): the alias chain.
+-}
+boolCondAlias : String
+boolCondAlias =
+    "module BcE\nexport BcE.f : word -> word\n\ndefun BcE.f(c : word) -> word {\n  val b = mkbool(c == 1);\n  val d = b;\n  if (d) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (f): the join.  The enclosing defun returns `val` because both branch blocks
+`return` a `val` (a `-> word` defun's returns are pinned to word by J6).
+-}
+boolCondJoin : String
+boolCondJoin =
+    "module BcF\nexport BcF.f : val -> val\n\ndefun BcF.f(a : val) -> val {\n  val b = if (mkbool(payload(a, 0) == 1)) {\n    return mkbool(1);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (g): a `-> val` callee.
+-}
+boolCondCall : String
+boolCondCall =
+    "module BcG\nexport BcG.f : word -> word\n\ndefun BcG.g(a : val) -> val {\n  return mkbool(payload(a, 0) == 1);\n}\n\ndefun BcG.f(c : word) -> word {\n  if (BcG.g(mknum(c))) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (h): the loop door.
+-}
+boolCondWhile : String
+boolCondWhile =
+    "module BcH\nexport BcH.f : word -> word\n\ndefun BcH.f(c : word) -> word {\n  val x = mknum(5);\n  while (x) {\n    c = c + 1;\n  }\n  return c;\n}"
 
 
 {-| `True` when the text loads a temp an `add .., 8` produced — the val arm's
