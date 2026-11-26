@@ -80,7 +80,7 @@ import Elm.Syntax.File as File
 import Elm.Syntax.Range exposing (Range)
 import Frontend.Lift as Lift
 import Mid.Audit as Audit
-import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), TailTarget(..), UnsafeNode(..))
+import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Match(..), TailTarget(..), UnsafeNode(..))
 import Mid.Js.Emit as JsEmit
 import Mid.Module as MidModule
 import Mid.Qbe.Types as QbeTypes
@@ -169,28 +169,53 @@ compileEntry rt corpusSources groupSources groupMids entryKey typeCtlLit =
                     )
 
 
-{-| THE SERVED SEATS (plan §3 W2): the prims whose `Mid.Rt` seats this compile
-lowers INTO WASM and calls across the boundary.  Each row is
-`(prim name, Rt key)`, and the Rt key must be a prim `Mid.Rt.impls` names (a
-row whose key the runtime does not have is refused by `walkEdge`).
+{-| THE SERVED SEATS: the prims whose `Mid.Rt` seats this compile lowers INTO
+WASM and calls across the boundary.  Each row names the prim, and its `(arity,
+Rt key)` comes from `Mid.Rt.impls` — the runtime's one prim table — so a row can
+never disagree with the runtime about either.
 
-WHY THIS SET: each body is small enough for `Mid.Wasm.Emit`'s ported node set
-(the tag predicates are tag tests and a boxed boolean; `c-strlen` is one
-payload load; `<-address` is the element address; `getpid` is ONE rawcall, so it
-is what exercises the IMPORT seats §2 D3(ii) adds).  The set is a SUBSET on
-purpose — the prims whose bodies allocate vectors, call the GC or run loops are
-W3/W4's, and until then their JS shims still run (W6 deletes the shim).
+THE SET IS THE PROVEN SET, and that is the W6 finding, MEASURED rather than
+assumed.  W6's goal was the WHOLE table (U2's JS seat per prim deleted); the
+measurement says the wasm emitter cannot lower most of it, because its raw-node
+coverage is the PRINTER's closure (W4), not the prim surface.  Serving all 84
+rows and re-running the 148-row parity sweep moved 43 of the 108 matching rows
+(measured, in this worktree: 71 MATCH / 75 REFUSE), each refusal naming the node
+that stops it:
+
+  * `RawVecStore` (59 rows) — `Rt.vecStorePlain`'s write barrier;
+  * `WithRoots` (30) — the GC rooting discipline;
+  * `RawUn RFToI32` (6) — wasm's trunc TRAPS where the native lane's sentinel
+    does not, a semantic decision;
+  * a condition whose class the emitter cannot tell (13);
+  * then, past those, `rt_glob_addr` (the GC's globals, 7 rows) and a closure
+    crossing BACK from wasm (6 rows) — the GC ABI, not a lowering detail.
+
+So W6 serves the seats it can PROVE with the language gate's own sweep — the W2
+seven plus `=`, which the JS half's own `Case` tests and `!=` call (`matchSeats`
+below), so that `Rt.=`'s JS transcription is deleted and every equality the
+emitted program performs is the runtime's own — and every other prim keeps its
+U2 JS seat until the emitter covers its closure.  `assoc` was in this set and was
+TAKEN BACK OUT on measurement: its result is a record PAIR, a record field can
+hold a closure, and a closure cannot cross back from wasm, so serving it turned 7
+sweep rows into `a closure cannot cross back from wasm`.  The subset is a NAMED,
+measured blocker on `handoff-jsbackend-w6-result`, not a silent choice.
 -}
-servedSeats : List ( String, String )
+servedSeats : Dict String ( Int, String )
 servedSeats =
-    [ ( "number?", "Rt.number?" )
-    , ( "string?", "Rt.string?" )
-    , ( "cons?", "Rt.cons?" )
-    , ( "empty?", "Rt.empty?" )
-    , ( "c-strlen", "Rt.c-strlen" )
-    , ( "<-address", "Rt.<-address" )
-    , ( "getpid", "Rt.getpid" )
-    ]
+    List.filterMap
+        (\prim ->
+            Maybe.map (\impl -> ( prim, ( impl.arity, impl.key ) )) (MidRt.primImpl prim)
+        )
+        [ "number?"
+        , "string?"
+        , "cons?"
+        , "empty?"
+        , "c-strlen"
+        , "<-address"
+        , "getpid"
+        , "="
+        ]
+        |> Dict.fromList
 
 
 {-| THE SPLIT ITSELF: which half owns the entry, that half's reach from it, and
@@ -244,7 +269,7 @@ emitFront program entryKey =
                                     JsEmit.emitProgramWasm
                                         { b64 = WasmBin.base64 bytes
                                         , exports = "__boot" :: ordered
-                                        , seats = Dict.fromList servedSeats
+                                        , seats = servedSeats
                                         , entry = entryKey
                                         }
                                         frontDefuns
@@ -742,7 +767,16 @@ reachSeeds program seeds seen =
 
 {-| Every edge of a front-end defun, in tree order: a `GRef` key (with no prim)
 or a `PrimApp` whose prim the served set serves (with its Rt key).  A prim the
-served set does not name contributes NO edge — it stays a JS shim.
+served set does not name contributes NO edge — it keeps its JS seat.
+
+W6 adds the edge the JS half's OWN constructs call across the boundary
+(`matchSeats` below): a `Case` test and `!=` are the runtime's `=`.  They are not
+`PrimApp`s in the tree, so without this the module would not export the seat the
+emitted text calls — a loud run-time failure (`$bnd` names the missing export),
+never a silent one, but the walk is what makes the boundary complete.  (Same
+reason, same shape: if a future unit serves a seat that a JS HELPER calls, that
+helper's construct needs its edge here too — the walk is the only thing that
+seeds the module.)
 -}
 edges : Exp -> List ( String, Maybe String )
 edges exp =
@@ -777,11 +811,11 @@ edges exp =
                     List.concatMap edges app.args
 
         Let block ->
-            List.concatMap edges (letValues block.binders) ++ edges block.body
+            List.concatMap letBinderEdges block.binders ++ edges block.body
 
         Case branch ->
             edges branch.scrutinee
-                ++ List.concatMap (\a -> edges a.body) branch.alts
+                ++ List.concatMap altEdges branch.alts
 
         Con con ->
             List.concatMap edges con.args
@@ -812,7 +846,7 @@ edges exp =
             edges block.left ++ edges block.right
 
         NotEqual block ->
-            edges block.left ++ edges block.right
+            eqSeat ++ edges block.left ++ edges block.right
 
         Loop block ->
             edges block.cond ++ edges block.body
@@ -827,10 +861,59 @@ edges exp =
             []
 
 
+{-| One `let` binder: its value's edges, plus the seat edges of a DESTRUCTURING
+binder's tests (`matches`).  The pattern BINDINGS are payload reads on this side
+(`VField` keeps its JS `assoc`), so they add no seat.
+-}
+letBinderEdges : LetBinder -> List ( String, Maybe String )
+letBinderEdges binder =
+    case binder of
+        LetBind x ->
+            edges x.value
+
+        LetDestruct x ->
+            edges x.value
+                ++ List.concatMap matchSeats x.matches
+
+
+{-| One `case` alt: its tests, then its body.
+-}
+altEdges : Mid.Ir.Alt -> List ( String, Maybe String )
+altEdges alt =
+    List.concatMap matchSeats alt.matches ++ edges alt.body
+
+
+{-| A pattern test's seat: `MTagEq`/`MLitEq` are the runtime's `=`
+(`Mid.Js.Emit.emitMatch`).  The tag tests are the representation's own
+discriminants and call nothing.
+-}
+matchSeats : Match -> List ( String, Maybe String )
+matchSeats match =
+    case match of
+        MTagEq _ _ ->
+            eqSeat
+
+        MLitEq _ _ ->
+            eqSeat
+
+        MCons _ ->
+            []
+
+        MEmpty _ ->
+            []
+
+        MVector _ ->
+            []
+
+
+eqSeat : List ( String, Maybe String )
+eqSeat =
+    [ ( "=", Just "Rt.=" ) ]
+
+
 servedKey : String -> Maybe String
 servedKey prim =
-    List.filterMap (\( p, k ) -> if p == prim then Just k else Nothing) servedSeats
-        |> List.head
+    Maybe.map Tuple.second (Dict.get prim servedSeats)
 
 
 {-| `Mid.Qbe.Lower.grefsOf`, constructor for constructor, copied from
