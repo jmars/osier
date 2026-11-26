@@ -74,16 +74,16 @@ THE DESIGN, AND WHY EACH PIECE IS WHERE IT IS.
     a code template.
 
   * THE LABEL BINDER, `CExpr.bind ℓ α e_b`, and its rule `SType.bind`. A residual
-    lambda's name is a LABEL the term carries (`Label := TName`), and its licence is
-    the ENVIRONMENT: the body is checked at `(ℓ, ⟨[], α⟩) :: Γ`, so a reference to `ℓ`
-    is an ordinary `HasType.var` lookup and nothing else has to be believed. Γ is an
-    INDEX of the judgment (not a parameter) precisely because this rule's premise is at
-    an EXTENDED context — with Γ a parameter Lean refuses the rule with "Mismatched
-    inductive type parameter". What the rule does NOT do is change the STORE: the
-    bracket's payload is still checked at `payloadStore m Δ₀ Δ`, so a binder cannot
-    launder a branch's refinement into the residual
-    (`clean_rejects_escape_through_a_binder`). The implementation's `Code ctx τ` context
-    index is the mechanization of this licence (the calculus models it as Γ; see
+    lambda's name is a LABEL the term carries (`Label` and `TName` are both `String`,
+    `Typing.lean:97,100`), and its licence is the ENVIRONMENT: the body is checked at
+    `(ℓ, ⟨[], α⟩) :: Γ`, so a reference to `ℓ` is an ordinary `HasType.var` lookup and
+    nothing else has to be believed. Γ is an INDEX of the judgment (not a parameter)
+    precisely because this rule's premise is at an EXTENDED context — with Γ a parameter
+    Lean refuses the rule with "Mismatched inductive type parameter". What the rule does
+    NOT do is change the STORE: the bracket's payload is still checked at
+    `payloadStore m Δ₀ Δ`, so a binder cannot launder a branch's refinement into the
+    residual (`clean_rejects_escape_through_a_binder`). The implementation's `Code ctx τ`
+    context index is the mechanization of this licence (the calculus models it as Γ; see
     docs/research/row-gadt-calculus.md §9.8).
 
   * THE DECLARATIVE CHECK, in the two-tier rule's shape. A structural boundary

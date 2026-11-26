@@ -116,8 +116,9 @@ inductive CodeExpr : Ty → Type where
   | CSplice (σ : Ty) (t : CodeExpr (Code σ)) : CodeExpr σ
   | CLam {β : Ty} (ℓ : Label) (α : Ty) (t : CodeExpr β) : CodeExpr (Ty.fn α β)
 
-/-- The HOLES of a tree, in order: the environment indices an open-code template needs.
-A closed tree has none. -/
+/-- The HOLES of a tree, in order: the environment indices an open-code template needs —
+every `CHole` node, bound or not (`CLam` removes no hole); `holes_ambient_licensed`
+classifies them. -/
 def holes {τ : Ty} (t : CodeExpr τ) : List (TName × Ty) :=
   match t with
   | .CBase _ _ => []

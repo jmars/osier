@@ -1666,9 +1666,9 @@ source-level variable is — and at the SAME payload store: `SType.bind`'s premi
 launder a branch's refinement into the residual, which is the theorem
 `clean_rejects_escape_through_a_binder`: the §9.2 counterexample wrapped in a binder is
 still underivable in `.clean` mode, refused by the same store argument one environment
-extension later. (`Label := TName` in `Typing.lean`, so a label is a term name and the
-extension is well-formed without a label kind — the `Label`-kind question stays open,
-`label-variables.md` §6.)
+extension later. (`Label` and `TName` are both `String` — `Typing.lean:97,100`, two
+independent abbreviations of it — so the extension is well-formed without a label kind;
+the `Label`-kind question stays open, `label-variables.md` §6.)
 
 **`Γ` had to become an INDEX of both inductives, and that is measured.** With `Γ` a
 PARAMETER of `SType`/`THasCode`, the binder rules are refused by the kernel: *"Mismatched
@@ -1708,6 +1708,14 @@ syntactic equality with `α`, which would need a substitution-identity lemma thi
 does not have. Neither changes what the theorem is FOR: nothing can be a free reference of a
 binder's body except the binder's own label, an outer variable, or a deeper binder.
 
+The third disjunct reads "bound SOMEWHERE in the tree", which is the same set as "bound
+by an ENCLOSING binder" for this datatype: every `CodeExpr` constructor has at most one
+`CodeExpr` child, so a tree is a CHAIN, every hole is its leaf and every entry of
+`bindersOf t` is an ancestor of it; and by `THasCode.clam`'s shape the only way a label
+enters a hole's `Γ` is through an ancestor `clam`, so a hole cannot reference a
+non-enclosing binder. A future node with two code children (an application) would make
+the two readings differ, and the statement would then have to name the binder prefix.
+
 **The calculus ALLOWS shadowing; the implementation refuses it.** `lookupVar` is
 `List.find?`, which takes the first matching entry of the extended `Γ` — the innermost
 binder is the head — so `CLam "x" Int (CLam "x" Bool (CBase Bool (var "x")))` is well-typed
@@ -1725,7 +1733,10 @@ took. The name-free bet (§9.7) holds at the clause that introduces a binder for
 it held everywhere else: the name printed is the label the NODE CARRIES, not one the printer
 invents — so a binder adds a clause, not a name supply.
 
-**Counting, as measured on the tree.** Strict method (`^\s*(theorem|lemma)`):
+**Counting, as measured on the tree.** Strict method (`^(theorem|lemma)`, anchored at
+column 0 — `^\s*` gives 217 instead, because it also matches the 14 theorems indented
+inside `mutual` blocks (`TypingStore` 5, `RowGadt` 6, `Preserve` 3) and 2 comment lines
+that begin `theorem`):
 `Staging` 21 → 22 (`clean_rejects_escape_through_a_binder`), `CodeExpr` 31 → 33
 (`clam_hygienic`, `holes_clam`; `holes_ambient_licensed` generalized, not added), `Emit`
 49 → 50 (`emit_clam`), 197 → 201 overall. The paper's method (`^\s*theorem\b`, summed over
