@@ -237,6 +237,12 @@ complete env next matrix types =
                             -- Unreachable: a label is never a value's type.
                             Ok ()
 
+                        TForall _ _ ->
+                            -- Unreachable: a polytype is never a value's type
+                            -- (rank-2 types live in argument position only), so
+                            -- nothing can be matched against one.
+                            Ok ()
+
 
 completeCon : Env -> Int -> Type -> Matrix -> List Type -> Result String ()
 completeCon env next tau matrix rest =
@@ -541,6 +547,16 @@ freshenVars next ren t =
 
         TLabel _ ->
             ( t, next, ren )
+
+        TForall qs body ->
+            -- Unreachable by the argument-position rule; kept total. The
+            -- binder is pinned to identity so a freshening pass cannot rename
+            -- the binder's own occurrences.
+            let
+                ( body2, n2, ren2 ) =
+                    freshenVars next (List.foldl (\q d -> Dict.insert q.id q d) ren qs) body
+            in
+            ( TForall qs body2, n2, ren2 )
 
         TCon n args ->
             let

@@ -158,17 +158,18 @@ inferUnit env file =
         sccs =
             sccOrder names refs
     in
-    case Env.firstNestedBinder file.declarations of
-        Just binder ->
-            -- RANK-2 U1: the nested `type <names>+ .` binder PARSES
-            -- (`Elm.Parser.TypeAnnotation.parensTypeAnnotation`) and is not
-            -- CONVERTED yet — `Type.Representation` has no quantifier
-            -- constructor until rank-2 U2. The refusal is by NAME and it fires
-            -- here, at the unit's door, because `Env.convert` is pure (no error
-            -- channel) and this is the first seat that has one; every
-            -- annotation site `Env.firstNestedBinder` walks is therefore
-            -- refused, not silently typed with the binder dropped.
-            Err (Error.atNode binder "a `type` binder inside a type is not checked yet (A2 U2)" "")
+    case Env.firstBadBinder file.declarations of
+        Just ( binder, message ) ->
+            -- RANK-2 (A2 U2): the nested `type <names>+ .` binder PARSES (U1)
+            -- and `Env.convert` now turns it into a `TForall` — but only where
+            -- the checker can honour it: a function's ARGUMENT position, and
+            -- never as a shadowing name. Every other position is refused BY
+            -- NAME here, at the unit's door, because `Env.convert` is pure (no
+            -- error channel) and this is the first seat that has one; the walk
+            -- (`Env.firstBadBinder`) covers every annotation site — signature,
+            -- constructor argument and result, alias body, port — so a binder
+            -- in a field or a result cannot slip through unconverted.
+            Err (Error.atNode binder message "")
 
         Nothing ->
             -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
@@ -929,9 +930,19 @@ inferExprGo ctx (Node range expr) =
 
                             Nothing ->
                                 let* ft = inferExpr ctx head in
-                                let* argTypes = inferExprs ctx args in
-                                applyTypes range ft argTypes
-                                    |> orElse (\err state2 -> Err (openCodeError state2 head ft argTypes err))
+                                if isRenderRef head then
+                                    -- `render` is the ONE application whose
+                                    -- REFUSAL names the rule (`openCodeError`
+                                    -- needs the argument TYPES, which only the
+                                    -- plain path has). Its domain is `Code {} a`
+                                    -- — never a polytype — so routing it here
+                                    -- cannot skip a rank-2 check.
+                                    let* argTypes = inferExprs ctx args in
+                                    applyTypesPlain range ft argTypes
+                                        |> orElse (\err state2 -> Err (openCodeError state2 head ft argTypes err))
+
+                                else
+                                    applyTypes ctx range ft args
 
         OperatorApplication op _ left right ->
             if op == "++" then
@@ -939,9 +950,7 @@ inferExprGo ctx (Node range expr) =
 
             else
                 let* opType = resolveOperator ctx range op in
-                let* lt = inferExpr ctx left in
-                let* rt = inferExpr ctx right in
-                applyTypes range opType [ lt, rt ]
+                applyTypes ctx range opType [ left, right ]
 
         IfBlock c t e ->
             let* ct = inferExpr ctx c in
@@ -1318,13 +1327,19 @@ inferExprs ctx nodes =
     mapM (inferExpr ctx) nodes
 
 
-{-| Apply a function type to argument types by peeling one `TFun` per argument
+{-| Apply a function type to ARGUMENT TYPES by peeling one `TFun` per argument
 (with a fresh result variable between steps).  Applying a CONCRETE non-function
 to an argument is the arity error; a type variable still unifies against a
 fresh `TFun` (an occurs check rejects the infinite `5 3` case).
+
+THIS IS THE PLAIN PATH and it is unchanged by rank-2: the arguments are already
+inferred, in source order, before any of them is applied (`inferExprs` in the
+Application arm) — so every pre-existing diagnostic keeps its position (risk
+R-d). `applyTypes` below routes here for every program that writes no nested
+`type` binder, which is the whole corpus.
 -}
-applyTypes : Range -> Type -> List Type -> M Type
-applyTypes range fn args =
+applyTypesPlain : Range -> Type -> List Type -> M Type
+applyTypesPlain range fn args =
     case args of
         [] ->
             ok fn
@@ -1346,7 +1361,318 @@ applyStep : Range -> Type -> Type -> List Type -> M Type
 applyStep range fn a rest =
     let* res = fresh KType FNone in
     unifyUseM range fn (TFun a (TVar res))
-        |> andThen (\_ -> applyTypes range (TVar res) rest)
+        |> andThen (\_ -> applyTypesPlain range (TVar res) rest)
+
+
+{-| Apply a function type to ARGUMENT NODES (rank-2 A2 threads the nodes in: a
+polymorphic domain must CHECK its argument, and checking needs the syntax).
+
+THE DISPATCH IS A PREDICATE over the zonked type, so the pre-existing path is
+untouched: with no `TForall` in the arrow chain this is exactly
+`applyTypesPlain`'s behaviour (arguments inferred first, in source order).
+Only a program that WRITES a nested `type` binder takes the one-at-a-time
+checking path, where each argument meets its expected type before the next one
+is inferred.
+-}
+applyTypes : Ctx -> Range -> Type -> List (Node Expression) -> M Type
+applyTypes ctx range fn args =
+    let* zfn = zonkM fn in
+    if hasPolyDomain zfn args then
+        applyPolyArgs ctx range zfn args
+
+    else
+        let* argTypes = inferExprs ctx args in
+        applyTypesPlain range fn argTypes
+
+
+{-| Does the arrow chain have a `TForall` where an argument will meet it? True
+when a head is itself a polytype (the use-site instantiation arm) or when a
+domain IS or CONTAINS a nested binder. Pure over the ZONKED type: it peels the
+`TFun` structure and binds nothing.
+-}
+hasPolyDomain : Type -> List (Node Expression) -> Bool
+hasPolyDomain t args =
+    case args of
+        [] ->
+            False
+
+        _ :: rest ->
+            case t of
+                TForall _ _ ->
+                    True
+
+                TFun dom cod ->
+                    if containsForall dom then
+                        True
+
+                    else
+                        hasPolyDomain cod rest
+
+                _ ->
+                    False
+
+
+{-| Does a type mention a nested `type` binder anywhere? A domain that CONTAINS
+one (the nested argument position, `((type a. a -> a) -> Int) -> Int`) has to
+reach the argument's pattern variables before its body is inferred, so the
+argument is checked against it rather than inferred and unified.
+-}
+containsForall : Type -> Bool
+containsForall t =
+    case t of
+        TForall _ _ ->
+            True
+
+        TCon _ args ->
+            List.any containsForall args
+
+        TFun a b ->
+            containsForall a || containsForall b
+
+        TTuple ts ->
+            List.any containsForall ts
+
+        TRecord row ->
+            List.any (\( _, ft ) -> containsForall ft) row.fields
+
+        TVar _ ->
+            False
+
+        TLabel _ ->
+            False
+
+
+{-| The checking-mode application (rank-2 A2), one argument at a time:
+
+  - a head that ZONKS to a `TForall` is INSTANTIATED, freshly and FLEXIBLY, on
+    every use (`g 1` and `g "x"` each get their own instantiation — sharing one
+    would collapse back to P5's `cannot unify Int with String`);
+  - a domain that IS a `TForall` is the ARGUMENT CHECK (`checkPolyArg`:
+    skolemise, check, escape, unmark);
+  - a domain that CONTAINS one is checked too, without skolems;
+  - anything else is the ordinary infer-then-unify step.
+-}
+applyPolyArgs : Ctx -> Range -> Type -> List (Node Expression) -> M Type
+applyPolyArgs ctx range fn args =
+    case args of
+        [] ->
+            ok fn
+
+        argNode :: rest ->
+            let* zfn = zonkM fn in
+            case zfn of
+                TForall qs body ->
+                    instantiateUse qs body
+                        |> andThen (\inst -> applyPolyArgs ctx range inst args)
+
+                TFun dom cod ->
+                    let* zdom = zonkM dom in
+                    case zdom of
+                        TForall qs body ->
+                            checkPolyArg ctx range qs body cod argNode
+                                |> andThen (\_ -> applyPolyArgs ctx range cod rest)
+
+                        _ ->
+                            if containsForall zdom then
+                                checkAgainst ctx range zdom argNode
+                                    |> andThen (\_ -> applyPolyArgs ctx range cod rest)
+
+                            else
+                                applyOneArg ctx range zfn argNode rest
+
+                _ ->
+                    applyOneArg ctx range zfn argNode rest
+
+
+applyOneArg : Ctx -> Range -> Type -> Node Expression -> List (Node Expression) -> M Type
+applyOneArg ctx range fn argNode rest =
+    let* at = inferExpr ctx argNode in
+    let* res = fresh KType FNone in
+    unifyUseM range fn (TFun at (TVar res))
+        |> andThen (\_ -> applyPolyArgs ctx range (TVar res) rest)
+
+
+{-| THE ARGUMENT CHECK (rank-2 A2, the unit's soundness seat). The expected
+domain zonks to `TForall qs body`, so:
+
+  1. SNAPSHOT the substitution's keys (the escape check's substitution half);
+  2. SKOLEMISE `qs` — fresh RIGID ids, never an equation target — and
+     substitute them into `body`;
+  3. CHECK the argument against the skolemised body (`checkAgainst`: a lambda
+     gets its patterns and body checked, anything else is inferred and — if it
+     is itself a polytype — flex-instantiated first, the SPEC case);
+  4. THE ESCAPE CHECK — no skolem may reach the application's result, an outer
+     substitution entry, or the type of a variable in scope;
+  5. UN-MARK the skolems.
+
+The skolems are RIGID in the unifier for the check's duration, and they are in
+`state.uni.rigid`, which `generalizationRigid` already consults (U0's F0 fix) —
+so a `let` inside the argument cannot quantify one (the `let y = \z -> s z`
+laundering shape, F0's rank-2 twin).
+-}
+checkPolyArg : Ctx -> Range -> List VarId -> Type -> Type -> Node Expression -> M ()
+checkPolyArg ctx range qs body cod argNode =
+    let* preKeys = substKeys in
+    skolemiseM qs body
+        |> andThen
+            (\( skolems, skBody ) ->
+                checkAgainst ctx range skBody argNode
+                    |> andThen (\_ -> escapeCheck ctx range skolems cod preKeys)
+                    |> andThen (\_ -> unmarkSkolems skolems)
+            )
+
+
+{-| Check an argument against an EXPECTED type: a lambda is checked
+annotation-directed (patterns first, then the body against the peeled
+codomain), anything else is inferred and unified. This is `inferClause`'s
+discipline applied at the argument, which is what makes the polytype reach the
+lambda's own pattern variables before its body is inferred.
+-}
+checkAgainst : Ctx -> Range -> Type -> Node Expression -> M ()
+checkAgainst ctx range expected argNode =
+    case Node.value argNode of
+        LambdaExpression lam ->
+            inferPatterns False ctx lam.args
+                |> andThen
+                    (\( argTypes, binds ) ->
+                        peelArity range expected (List.length lam.args)
+                            |> andThen
+                                (\( domains, codomain ) ->
+                                    unifyEach range argTypes domains
+                                        |> andThen
+                                            (\_ ->
+                                                inferExpr { ctx | locals = binds ++ ctx.locals } lam.expression
+                                                    |> andThen (\bt -> unifyUseM range bt codomain)
+                                            )
+                                )
+                    )
+
+        ParenthesizedExpression inner ->
+            -- `(\x -> ...)` is how a lambda is SPELLED as an argument: the
+            -- parens must not hide the checking mode (without this arm the
+            -- argument is inferred first and its pattern variable is already
+            -- a function type when the skolem meets it).
+            checkAgainst ctx range expected inner
+
+        _ ->
+            checkInferredArg ctx range expected argNode
+
+
+{-| The non-lambda argument: infer it, and if the result is ITSELF a polytype,
+instantiate it flexibly before unifying (`use poly`, or a rank-2 parameter
+passed along: `∀b. b -> b ⊑ ∀a. a -> a` is an instantiation, not a unification
+of two polytypes — the unifier refuses the latter by name).
+-}
+checkInferredArg : Ctx -> Range -> Type -> Node Expression -> M ()
+checkInferredArg ctx range expected argNode =
+    inferExpr ctx argNode
+        |> andThen
+            (\at ->
+                let* zat = zonkM at in
+                case zat of
+                    TForall qs2 body2 ->
+                        instantiateUse qs2 body2
+                            |> andThen (\inst -> unifyUseM range inst expected)
+
+                    _ ->
+                        unifyUseM range zat expected
+            )
+
+
+{-| THE ESCAPE CHECK (§8-iii). A skolem is an ARGUMENT-LOCAL universal, so it
+must appear in none of:
+
+  - the application's RESULT (the callee arrow's codomain);
+  - the zonked value of every substitution entry whose KEY pre-dates the check —
+    an outer variable that now HOLDS a skolem would let the argument's type
+    variable outlive the argument, and the failure would surface later, in
+    someone else's error message;
+  - the zonked type of every variable IN SCOPE (`ctx.locals` and the unit's
+    top-level seeds): the second half of the same rule, and the half that
+    catches an outer variable that was UNBOUND at the snapshot and only became a
+    substitution key during the check.
+
+`Rep.occurs` is the test, so a skolem that shares an id with an unrelated
+annotation's nested binder is not miscounted (the capture guard).
+-}
+escapeCheck : Ctx -> Range -> List VarId -> Type -> List Int -> M ()
+escapeCheck ctx range skolems resultType preKeys state =
+    let
+        subst =
+            state.uni.subst
+
+        mentions t =
+            List.any (\v -> Rep.occurs v (Rep.zonk subst t)) skolems
+
+        leakedEntry key =
+            case Dict.get key subst of
+                Just val ->
+                    mentions val
+
+                Nothing ->
+                    False
+
+        scopeSchemes =
+            List.map Tuple.second ctx.locals ++ Dict.values ctx.top
+
+        leakedScope =
+            List.any
+                (\scheme ->
+                    List.any (\v -> mentions (TVar v)) (Env.freeVarsOfScheme scheme)
+                )
+                scopeSchemes
+    in
+    if mentions resultType || List.any leakedEntry preKeys || leakedScope then
+        Err (skolemEscapeError range)
+
+    else
+        Ok ( (), state )
+
+
+{-| THE ESCAPE CHECK's refusal (rank-2 A2).
+-}
+skolemEscapeError : Range -> TypeError
+skolemEscapeError range =
+    Error.atRange range
+        "the polymorphic argument's type variable escapes its argument"
+        ("The argument was checked at a `type`-bound variable, and that variable then "
+            ++ "reached a type OUTSIDE the argument (the application's result, or a variable "
+            ++ "in scope). A rank-2 argument's type variable is universal for the argument "
+            ++ "only: pass a LAMBDA (`use (\\x -> x)`) or a value with its own `type a.` "
+            ++ "signature, not a monomorphic value that would have to be specialized."
+        )
+
+
+substKeys : M (List Int)
+substKeys state =
+    Ok ( Dict.keys state.uni.subst, state )
+
+
+{-| Instantiate a nested binder's variables FRESHLY and FLEXIBLY — the
+use-site read of a polytype. `Env.instantiate` is exactly this (a scheme whose
+quantifiers are the binder's ids and whose body is the binder's body).
+-}
+instantiateUse : List VarId -> Type -> M Type
+instantiateUse qs body state =
+    let
+        ( t, uni2 ) =
+            Env.instantiatePoly qs body state.uni
+    in
+    Ok ( t, { state | uni = uni2 } )
+
+
+skolemiseM : List VarId -> Type -> M ( List VarId, Type )
+skolemiseM qs body state =
+    let
+        ( skolems, t, uni2 ) =
+            Env.skolemise qs body state.uni
+    in
+    Ok ( ( skolems, t ), { state | uni = uni2 } )
+
+
+unmarkSkolems : List VarId -> M ()
+unmarkSkolems skolems state =
+    Ok ( (), { state | uni = List.foldl (\v st -> Uni.unmarkRigid v st) state.uni skolems } )
 
 
 inferAppend : Ctx -> Range -> Node Expression -> Node Expression -> M Type
@@ -2203,6 +2529,20 @@ replaceVar id body t =
                             REmpty ->
                                 row.tail
                     }
+
+            TForall qs inner ->
+                -- THE CAPTURE GUARD (§8-i, the third seat): a discharge
+                -- substitution must never act under a nested binder that
+                -- REBINDS its target. Converter ids are per-annotation-local
+                -- (`Ctx.next` restarts per signature), so a discharge target id
+                -- CAN textually equal an unrelated annotation's binder id; the
+                -- unguarded arm would rewrite the polytype's bound variable
+                -- with the branch's equation body and corrupt it silently.
+                if List.any (\q -> q.id == id) qs then
+                    t
+
+                else
+                    TForall qs (replaceVar id body inner)
 
     else
         t
@@ -3653,6 +3993,11 @@ labelFieldVars t =
         TLabel _ ->
             []
 
+        TForall qs inner ->
+            -- Unreachable (a polytype is never a value's type); kept total. The
+            -- binder is opaque: its ids are bound inside.
+            List.filter (\v -> not (List.any (\q -> q.id == v.id) qs)) (labelFieldVars inner)
+
 
 {-| The named diagnostic for a literal record SELECTION that a label variable
 blocks: the record's own field labels are label VARIABLES (the surface rule
@@ -3919,6 +4264,12 @@ residualAppendable t =
 
         TLabel _ ->
             Nothing
+
+        TForall _ inner ->
+            -- Unreachable (an `appendable` is resolved at its `++` site before
+            -- a polytype could hold one); kept total, and recursing keeps a
+            -- future surface honest.
+            residualAppendable inner
 
 
 {-| The phase-2 rewrite: replace resolved `++` sites, `Record.remove`

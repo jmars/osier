@@ -732,6 +732,11 @@ collectTypeVars t =
         Rep.TLabel _ ->
             []
 
+        Rep.TForall qs body ->
+            -- A binder's ids are BOUND in its body, so they are not free
+            -- variables of the type (the same skip `Env.collect` makes).
+            List.filter (\v -> not (List.any (\q -> q.id == v.id) qs)) (collectTypeVars body)
+
 
 {-| The group's user defun keys -> arity, for the merged globals table
 (`FromAst.resolveGlobal` reads it; `Lower.completeArities` re-derives the

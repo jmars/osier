@@ -922,6 +922,13 @@ matchInto sigma pattern concrete =
             TLabel _ ->
                 Nothing
 
+            -- A POLYTYPE IS NEVER SPECIALIZED (rank-2, A2): a `TForall` has no
+            -- runtime representation of its own — the value is the ORIGINAL
+            -- generic closure (CLONE, DO NOT REPLACE) — so the monomorphiser
+            -- denies it by default rather than matching into its body.
+            TForall _ _ ->
+                Nothing
+
 
 matchList : Rep.Subst -> List Rep.Type -> List Rep.Type -> Maybe Rep.Subst
 matchList sigma pats cons =

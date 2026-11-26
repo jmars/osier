@@ -9,8 +9,9 @@ module Type.Env exposing
     , infixImpls
     , lookupValue, lookupCtor, lookupAlias
     , labelTermBinders
-    , firstNestedBinder
+    , firstBadBinder
     , instantiate, instantiateRigid, instantiatePartial, instantiateExistential, expandAliases
+    , skolemise, instantiatePoly
     , generalize, generalizeAvoiding
     , freeVars, freeVarsOfScheme, freeVarsOfEnv
     , monoScheme
@@ -293,7 +294,7 @@ convertAliasBody : String -> TypeTable -> TA.TypeAnnotation -> ( Type, Dict Stri
 convertAliasBody self typeTable ann =
     let
         ( body, ctx1 ) =
-            convert { self = self, typeTable = typeTable, vars = Dict.empty, next = -1, step = -1, labelBinders = [] } ann
+            convert { self = self, typeTable = typeTable, vars = Dict.empty, next = -1, step = -1, labelBinders = [], binders = 0 } ann
     in
     ( body, ctx1.vars )
 
@@ -400,7 +401,7 @@ ctorScheme self typeTable typeKinds typeName generics argAnnos maybeResult =
             List.foldl (\n c -> Tuple.second (typeVar KRow n c))
                 (List.foldl (\n c -> Tuple.second (typeVar KLabel n c))
                     (List.foldl preBindGeneric
-                        { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [] }
+                        { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0 }
                         adtKinds
                     )
                     labelNames
@@ -490,7 +491,7 @@ signatureScheme self typeTable typeKinds gadtNames bound ann =
         ctx0 =
             List.foldl (\n c -> Tuple.second (typeVar KRow n c))
                 (List.foldl (\n c -> Tuple.second (typeVar KLabel n c))
-                    { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [] }
+                    { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0 }
                     labelNames
                 )
                 rowNames
@@ -574,6 +575,12 @@ gadtIndexVars gadtNames t =
 
         TLabel _ ->
             []
+
+        TForall qs body ->
+            -- A binder's own variables are NOT quantified at the scheme level:
+            -- an occurrence of one at a GADT index position belongs to the
+            -- binder, so it must not be added to `bound`.
+            List.filter (\v -> not (memberById v.id qs)) (gadtIndexVars gadtNames body)
 
 
 isTVarId : Type -> Maybe VarId
@@ -1086,25 +1093,51 @@ collectBareArgNames ann acc =
             collectBareArgNames (Node.value inner) acc
 
 
--- ======================= THE NESTED BINDER'S REFUSAL SEAT =======================
+-- ======================= THE NESTED BINDER'S VALIDATION =======================
+
+
+{-| THE POSITION RULE's name (A2's D2: argument position only).
+-}
+positionMessage : String
+positionMessage =
+    "a `type` binder is allowed only in a function's argument position"
+
+
+{-| THE NO-SHADOWING RULE's name.
+-}
+shadowMessage : String
+shadowMessage =
+    "a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)"
 
 
 {-| The first nested `type <names>+ .` binder (`TypeAnnotation.Bound`) in a
-declaration list's ANNOTATIONS — a function or port signature, a constructor's
-argument or result type, or an alias body.
+declaration list's ANNOTATIONS that the checker must REFUSE, with the message
+naming the rule it broke. The annotation sites walked are a function or port
+signature, a constructor's argument or result type, and an alias body.
 
-RANK-2 U1 PARSES the form and does not convert it: `Type.Representation` has no
-quantifier constructor until rank-2 U2, and `convert` cannot refuse BY NAME — it
-is a pure `( Type, Ctx )` function with no error channel (`collectFile : File ->
-Env`). So the refusal's seat is the first caller that HAS one:
-`Type.Infer.inferUnit` runs this walk on the unit's own declarations and fails
-with the named message before any inference. That is what makes "the parser
-accepts a superset, the checker refuses by name" hold for EVERY annotation site
-walked here, not only for signatures.
+TWO RULES, both by name (the plan's §2/D2):
+
+1. POSITION — a binder may appear only as the domain of a `TFun` chain,
+   transitively (`t -> (type a. ...) -> r`, and a domain that is itself such a
+   chain). Every other position is refused: the result, a record field, a tuple
+   element, a type-constructor argument. A binder in one of those would be a
+   first-class polytype, which this unit does not check (parked as A2b).
+2. NO SHADOWING — a binder's name may not be used again anywhere else in the
+   same annotation. The converter's name map is first-use-wins and global
+   (`Ctx.vars`), so it cannot tell a shadowed `a` from the outer `a`; refusing
+   the spelling is what keeps the conversion honest.
+
+The seat is here rather than in `convert` for the reason U1 measured:
+`convert : Ctx -> TA.TypeAnnotation -> ( Type, Ctx )` is PURE (no error channel,
+and `collectFile : File -> Env` is pure too), so the refusal has to live in the
+first caller that HAS one — `Type.Infer.inferUnit`, which runs this walk on the
+unit's own declarations and fails before any inference. That is what makes "the
+parser accepts a superset, the checker refuses by name" hold for EVERY
+annotation site walked here, not only for signatures.
 -}
-firstNestedBinder : List (Node Declaration) -> Maybe (Node TA.TypeAnnotation)
-firstNestedBinder decls =
-    case List.filterMap declarationNestedBinder decls of
+firstBadBinder : List (Node Declaration) -> Maybe ( Node TA.TypeAnnotation, String )
+firstBadBinder decls =
+    case List.filterMap declarationBadBinder decls of
         found :: _ ->
             Just found
 
@@ -1112,25 +1145,25 @@ firstNestedBinder decls =
             Nothing
 
 
-declarationNestedBinder : Node Declaration -> Maybe (Node TA.TypeAnnotation)
-declarationNestedBinder decl =
+declarationBadBinder : Node Declaration -> Maybe ( Node TA.TypeAnnotation, String )
+declarationBadBinder decl =
     case Node.value decl of
         FunctionDeclaration fn ->
             case fn.signature of
                 Just (Node _ sig) ->
-                    nestedBinderOf sig.typeAnnotation
+                    annotationBadBinder sig.typeAnnotation
 
                 Nothing ->
                     Nothing
 
         AliasDeclaration alias ->
-            nestedBinderOf alias.typeAnnotation
+            annotationBadBinder alias.typeAnnotation
 
         CustomTypeDeclaration custom ->
-            firstFound (List.map constructorNestedBinder custom.constructors)
+            firstFound (List.map constructorBadBinder custom.constructors)
 
         PortDeclaration sig ->
-            nestedBinderOf sig.typeAnnotation
+            annotationBadBinder sig.typeAnnotation
 
         InfixDeclaration _ ->
             Nothing
@@ -1139,64 +1172,183 @@ declarationNestedBinder decl =
             Nothing
 
 
-constructorNestedBinder : Node SyntaxType.ValueConstructor -> Maybe (Node TA.TypeAnnotation)
-constructorNestedBinder ctor =
+constructorBadBinder : Node SyntaxType.ValueConstructor -> Maybe ( Node TA.TypeAnnotation, String )
+constructorBadBinder ctor =
     let
         valueConstructor =
             Node.value ctor
     in
-    case firstFound (List.map nestedBinderOf valueConstructor.arguments) of
+    case firstFound (List.map annotationBadBinder valueConstructor.arguments) of
         Just found ->
             Just found
 
         Nothing ->
             case valueConstructor.result of
                 Just result ->
-                    nestedBinderOf result
+                    annotationBadBinder result
 
                 Nothing ->
                     Nothing
 
 
-nestedBinderOf : Node TA.TypeAnnotation -> Maybe (Node TA.TypeAnnotation)
-nestedBinderOf node =
+annotationBadBinder : Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+annotationBadBinder node =
+    case mispositioned False node of
+        Just binder ->
+            Just ( binder, positionMessage )
+
+        Nothing ->
+            case shadowingBinder node of
+                Just binder ->
+                    Just ( binder, shadowMessage )
+
+                Nothing ->
+                    Nothing
+
+
+{-| The position walk. `inDomain` is True exactly when the node sits in the
+argument position of an arrow chain: the DOMAIN of any arrow is a domain
+position, and an arrow's RESULT side is one only because the chain continues
+there (the recursion re-enters with `inDomain = False`, and the arrow's own
+domain is walked with True). Everything inside a type constructor, tuple or
+record is NOT a domain position, even under a domain.
+-}
+mispositioned : Bool -> Node TA.TypeAnnotation -> Maybe (Node TA.TypeAnnotation)
+mispositioned inDomain node =
     case Node.value node of
-        TA.Bound _ _ ->
-            Just node
+        TA.Bound _ inner ->
+            if inDomain then
+                mispositioned True inner
 
-        TA.GenericType _ ->
-            Nothing
-
-        TA.Unit ->
-            Nothing
-
-        TA.Typed _ args ->
-            firstFound (List.map nestedBinderOf args)
-
-        TA.Tupled ts ->
-            firstFound (List.map nestedBinderOf ts)
-
-        TA.Record fields ->
-            firstFound (List.map fieldNestedBinder fields)
-
-        TA.GenericRecord _ (Node _ recordDef) ->
-            firstFound (List.map fieldNestedBinder recordDef)
+            else
+                Just node
 
         TA.FunctionTypeAnnotation left right ->
-            case nestedBinderOf left of
+            case mispositioned True left of
                 Just found ->
                     Just found
 
                 Nothing ->
-                    nestedBinderOf right
+                    mispositioned False right
+
+        TA.Typed _ args ->
+            firstFound (List.map (mispositioned False) args)
+
+        TA.Tupled ts ->
+            firstFound (List.map (mispositioned False) ts)
+
+        TA.Record fields ->
+            firstFound (List.map fieldMispositioned fields)
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            firstFound (List.map fieldMispositioned recordDef)
+
+        TA.Unit ->
+            Nothing
+
+        TA.GenericType _ ->
+            Nothing
 
 
-fieldNestedBinder : Node TA.RecordField -> Maybe (Node TA.TypeAnnotation)
-fieldNestedBinder field =
-    nestedBinderOf (Tuple.second (Node.value field))
+fieldMispositioned : Node TA.RecordField -> Maybe (Node TA.TypeAnnotation)
+fieldMispositioned field =
+    mispositioned False (Tuple.second (Node.value field))
 
 
-firstFound : List (Maybe (Node TA.TypeAnnotation)) -> Maybe (Node TA.TypeAnnotation)
+{-| The no-shadowing walk: the first binder any of whose names also occurs as a
+generic name OUTSIDE its own body (or in a sibling binder's names).
+-}
+shadowingBinder : Node TA.TypeAnnotation -> Maybe (Node TA.TypeAnnotation)
+shadowingBinder node =
+    firstFound (List.map (leakingBinder node) (binderNodes node))
+
+
+leakingBinder : Node TA.TypeAnnotation -> ( Node TA.TypeAnnotation, List String, Node TA.TypeAnnotation ) -> Maybe (Node TA.TypeAnnotation)
+leakingBinder whole ( binderNode, names, innerNode ) =
+    if List.any (\name -> countName name whole > countName name innerNode) names then
+        Just binderNode
+
+    else
+        Nothing
+
+
+{-| Every `Bound` in an annotation with its names and its inner node.
+-}
+binderNodes : Node TA.TypeAnnotation -> List ( Node TA.TypeAnnotation, List String, Node TA.TypeAnnotation )
+binderNodes node =
+    case Node.value node of
+        TA.Bound names inner ->
+            ( node, List.map Node.value names, inner ) :: binderNodes inner
+
+        TA.FunctionTypeAnnotation left right ->
+            binderNodes left ++ binderNodes right
+
+        TA.Typed _ args ->
+            List.concatMap binderNodes args
+
+        TA.Tupled ts ->
+            List.concatMap binderNodes ts
+
+        TA.Record fields ->
+            List.concatMap fieldBinderNodes fields
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            List.concatMap fieldBinderNodes recordDef
+
+        TA.Unit ->
+            []
+
+        TA.GenericType _ ->
+            []
+
+
+fieldBinderNodes : Node TA.RecordField -> List ( Node TA.TypeAnnotation, List String, Node TA.TypeAnnotation )
+fieldBinderNodes field =
+    binderNodes (Tuple.second (Node.value field))
+
+
+{-| How many times a name is used as a generic in an annotation (`a`, or a
+generic RECORD's tail name).
+-}
+countName : String -> Node TA.TypeAnnotation -> Int
+countName name node =
+    case Node.value node of
+        TA.GenericType other ->
+            if other == name then
+                1
+
+            else
+                0
+
+        TA.GenericRecord (Node _ tailName) (Node _ recordDef) ->
+            (if tailName == name then
+                1
+
+             else
+                0
+            )
+                + List.sum (List.map (\field -> countName name (Tuple.second (Node.value field))) recordDef)
+
+        TA.FunctionTypeAnnotation left right ->
+            countName name left + countName name right
+
+        TA.Typed _ args ->
+            List.sum (List.map (countName name) args)
+
+        TA.Tupled ts ->
+            List.sum (List.map (countName name) ts)
+
+        TA.Record fields ->
+            List.sum (List.map (\field -> countName name (Tuple.second (Node.value field))) fields)
+
+        TA.Bound _ inner ->
+            countName name inner
+
+        TA.Unit ->
+            0
+
+
+firstFound : List (Maybe a) -> Maybe a
 firstFound items =
     case List.filterMap identity items of
         found :: _ ->
@@ -1310,6 +1462,77 @@ freshQuant q ( renames, state ) =
             Uni.freshVar q.kind q.flex state
     in
     ( Dict.insert q.id f renames, st )
+
+
+{-| SKOLEMISE a nested `type` binder's variables for an ARGUMENT CHECK (rank-2,
+A2): each quantified id is replaced by a FRESH variable of the same kind and
+flex, and that fresh variable is marked RIGID, so the argument's body cannot
+specialize it. Returns the skolems themselves — the caller runs the escape check
+on them and un-marks them afterwards (`Infer.checkPolyArg`).
+
+A skolem is a fresh id, never an equation target: the enclosing branch's
+equations are about the CALLER's outer rigid variables, and `Unify.dischargeRow`
+/`dischargeType` find nothing on an id created here.
+-}
+skolemise : List VarId -> Type -> Uni.State -> ( List VarId, Type, Uni.State )
+skolemise qs body state =
+    let
+        ( renames, st ) =
+            List.foldl (freshBinder (List.map .id qs)) ( Dict.empty, state ) qs
+    in
+    ( List.filterMap (\q -> Dict.get q.id renames) qs, rename renames body, st )
+
+
+{-| Instantiate a nested binder's variables FRESHLY and FLEXIBLY — the use-site
+read of a polytype (rank-2, A2). `skolemise` without the rigid marks.
+-}
+instantiatePoly : List VarId -> Type -> Uni.State -> ( Type, Uni.State )
+instantiatePoly qs body state =
+    let
+        ( renames, st ) =
+            List.foldl (freshPoly (List.map .id qs)) ( Dict.empty, state ) qs
+    in
+    ( rename renames body, st )
+
+
+{-| A fresh FLEXIBLE variable for a binder position (the use-site read): the
+mirror of `freshBinder` WITHOUT the rigid mark, which would make every
+instantiation of a rank-2 value unusable (`g 1` would meet a skolem).
+-}
+freshPoly : List Int -> VarId -> ( Dict Int VarId, Uni.State ) -> ( Dict Int VarId, Uni.State )
+freshPoly avoid q ( renames, state ) =
+    let
+        ( f, st ) =
+            freshBinderVar avoid q.kind q.flex state
+    in
+    ( Dict.insert q.id f renames, st )
+
+
+{-| A fresh variable for a binder position, NEVER one of the binder's own ids:
+the ids are avoided because `rename` maps id -> id silently, and a "fresh"
+variable that IS a binder variable would let the binder reach the substitution
+(the divergence `Unify.freshAvoiding` documents).
+-}
+freshBinder : List Int -> VarId -> ( Dict Int VarId, Uni.State ) -> ( Dict Int VarId, Uni.State )
+freshBinder avoid q ( renames, state ) =
+    let
+        ( f, st ) =
+            freshBinderVar avoid q.kind q.flex state
+    in
+    ( Dict.insert q.id f renames, Uni.markRigid f st )
+
+
+freshBinderVar : List Int -> Kind -> Flex -> Uni.State -> ( VarId, Uni.State )
+freshBinderVar avoid kind flex state =
+    let
+        ( v, st ) =
+            Uni.freshVar kind flex state
+    in
+    if List.member v.id avoid then
+        freshBinderVar avoid kind flex st
+
+    else
+        ( v, st )
 
 
 {-| Instantiate a scheme with EVERY `FNone` quantifier (both `KType` and
@@ -1490,6 +1713,12 @@ expandAliases env t state =
         TLabel name ->
             Ok ( TLabel name, state )
 
+        TForall qs body ->
+            -- The binder is opaque to alias expansion: only the body's aliases
+            -- are expanded, and `qs` are carried through untouched.
+            expandAliases env body state
+                |> Result.map (\( body2, st ) -> ( TForall qs body2, st ))
+
 
 expandAliasesList : Env -> List Type -> Uni.State -> Result String ( List Type, Uni.State )
 expandAliasesList env ts state =
@@ -1624,6 +1853,17 @@ freshen renames t state =
 
         TLabel _ ->
             ( t, renames, state )
+
+        TForall qs body ->
+            -- The binder's ids are BOUND inside: they are pinned to themselves
+            -- in the rename map so a negative-id binder variable (an alias body
+            -- converted with the sentinel counter) is not mistaken for a
+            -- sentinel and freshened out from under the binder.
+            let
+                ( body2, r2, st2 ) =
+                    freshen (List.foldl (\q m -> Dict.insert q.id q m) renames qs) body state
+            in
+            ( TForall qs body2, r2, st2 )
 
         TRecord row ->
             let
@@ -1795,6 +2035,13 @@ collect t acc =
         TLabel _ ->
             acc
 
+        TForall qs body ->
+            -- A binder's ids are BOUND in its body: not free variables of the
+            -- type (the scheme's `quantifiers` are `freeVars body`, and a nested
+            -- binder's variable must never be quantified at the outer level, or
+            -- one instantiation would share it with another).
+            List.filter (\v -> not (memberById v.id qs)) (collect body acc)
+
 
 collectRow : Row -> List VarId -> List VarId
 collectRow row acc =
@@ -1839,6 +2086,7 @@ type alias Ctx =
     , step : Int
     , typeTable : TypeTable
     , labelBinders : List String
+    , binders : Int
     }
 
 
@@ -2099,15 +2347,87 @@ convert ctx ann =
             in
             ( TFun lt rt, ctx2 )
 
-        TA.Bound _ inner ->
-            -- The nested `type <names>+ .` binder (rank-2 U1) has no TYPE yet:
-            -- `Type` has no quantifier constructor until rank-2 U2 adds
-            -- `TForall`, so the binder is DROPPED here (the names it binds stay
-            -- ordinary signature variables) and every program that spells one
-            -- is refused by name before it is checked (`firstNestedBinder`,
-            -- raised in `Type.Infer.inferUnit`) — this arm is never reached by
-            -- a program the checker accepts.
-            convert ctx (Node.value inner)
+        TA.Bound names inner ->
+            -- RANK-2 (A2 U2): the nested `type <names>+ .` binder becomes a
+            -- `TForall`. The names are bound to FRESH vars for the inner
+            -- conversion and the outer name map is RESTORED afterwards: the
+            -- converter's `vars` map is first-use-wins and GLOBAL, so it cannot
+            -- express two scopes, and a binder whose name is used again outside
+            -- it would silently capture the outer occurrence. That shape is
+            -- refused by name before conversion (`firstBadBinder`), so the
+            -- restore is the guard behind the rule, not the rule.
+            let
+                ( qs, ctx1 ) =
+                    bindBinderNames names (Node.value inner) ctx
+
+                ( t, ctx2 ) =
+                    convert ctx1 (Node.value inner)
+            in
+            ( TForall qs t, { ctx2 | vars = ctx.vars } )
+
+
+{-| THE PRIVATE ID RANGE for a nested `type` binder's variables. It must be
+disjoint from BOTH other id spaces, and this is not cosmetic:
+
+  - a signature's generic ids are `Ctx.next` (0, 1, 2, …) and a SCHEME
+    INSTANTIATION renames a quantifier to a fresh id from `Uni.State.fresh`
+    (also 0, 1, 2, …), so an annotation id and a fresh id collide routinely —
+    harmless while every annotation variable is renamed at every read, which is
+    the existing design;
+  - a nested binder's ids are NOT renamed at a scheme instantiation (`rename`
+    pins them), so if they shared either space, `rename` could rename an outer
+    quantifier ONTO a binder's id, and `Unify.bindVar` could bind that id —
+    MEASURED: a `TVar v` whose id equals a binder id made `Rep.occurs` answer
+    "not free" (the capture guard) and `bindVar` bind the id to the polytype
+    that CONTAINS it, an infinite type and a `zonk` that diverges (a real
+    RangeError from the compiler, on the simplest rank-2 program);
+  - the alias sentinel space is -1, -2, … (one per alias generic), so the
+    binder space starts far below it.
+-}
+binderVarBase : Int
+binderVarBase =
+    -1000000
+
+
+{-| Bind a nested binder's names to variables in the private binder range for
+the inner conversion. The kind is inferred from the inner annotation's
+record-TAIL positions (the same prescan `signatureScheme` runs at the head,
+restricted to the binder's body): a name used as a row tail is `KRow`,
+everything else `KType`. The name is REMOVED from the context first so a
+shadowing binder gets a distinct variable even if the name was already bound,
+and `binders` advances so two binders in one annotation never share an id.
+-}
+bindBinderNames : List (Node String) -> TA.TypeAnnotation -> Ctx -> ( List VarId, Ctx )
+bindBinderNames names inner ctx =
+    let
+        rowNames =
+            collectRowTailNames inner []
+
+        ( qs, nextBinder ) =
+            List.foldl
+                (\(Node _ name) ( acc, n ) ->
+                    ( acc
+                        ++ [ Rep.var (binderVarBase - n)
+                                (if List.member name rowNames then
+                                    KRow
+
+                                 else
+                                    KType
+                                )
+                                (specialFlex name)
+                           ]
+                    , n + 1
+                    )
+                )
+                ( [], ctx.binders )
+                names
+
+        vars2 =
+            List.foldl (\( Node _ name, q ) m -> Dict.insert name q m)
+                ctx.vars
+                (List.map2 Tuple.pair names qs)
+    in
+    ( qs, { ctx | vars = vars2, binders = nextBinder } )
 
 
 {-| Convert the ARGUMENT of the builtin `Label` constructor: a bare generic is
@@ -2333,6 +2653,14 @@ rename m t =
 
         TLabel _ ->
             t
+
+        TForall qs body ->
+            -- The binder is not instantiated here: a nested binder's variables
+            -- are not scheme quantifiers, so `rename` must leave them bound
+            -- (the map is pinned to identity for them, so an id collision with
+            -- an OUTER quantifier — the capture guard's case — cannot rename a
+            -- binder's own occurrences).
+            TForall qs (rename (List.foldl (\q d -> Dict.insert q.id q d) m qs) body)
 
 
 renameRow : Dict Int VarId -> Row -> Row
