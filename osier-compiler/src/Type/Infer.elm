@@ -944,16 +944,26 @@ inferExprGo ctx (Node range expr) =
 
                             Nothing ->
                                 let* ft = inferExpr ctx head in
-                                if isRenderRef head then
-                                    -- `render` is the ONE application whose
-                                    -- REFUSAL names the rule (`openCodeError`
-                                    -- needs the argument TYPES, which only the
-                                    -- plain path has). Its domain is `Code {} a`
-                                    -- — never a polytype — so routing it here
+                                if isRenderRef ctx head then
+                                    -- The BUILTIN `render` is the ONE
+                                    -- application whose REFUSAL names the rule
+                                    -- (`openCodeError` needs the argument
+                                    -- TYPES, which only the plain path has).
+                                    -- Its domain is `Code {} a` — never a
+                                    -- polytype — so routing the BUILTIN here
                                     -- cannot skip a rank-2 check.
+                                    -- `isRenderRef` answers by RESOLUTION, not
+                                    -- by the surface name: a parameter or
+                                    -- top-level binding that happens to be
+                                    -- named `render` is an ordinary variable and
+                                    -- takes `applyTypes`, the only path with the
+                                    -- `TForall` head arm (a rank-2 parameter
+                                    -- named `render` used to be refused
+                                    -- `cannot apply (type a. … -> String) to an
+                                    -- argument` — it landed here instead).
                                     let* argTypes = inferExprs ctx args in
                                     applyTypesPlain range ft argTypes
-                                        |> orElse (\err state2 -> Err (openCodeError state2 head ft argTypes err))
+                                        |> orElse (\err state2 -> Err (openCodeError ctx state2 head ft argTypes err))
 
                                 else
                                     applyTypes ctx range ft args
@@ -4161,9 +4171,9 @@ unifier's message is about a row, not about the rule. Named here, at the
 application, because that is where the door is: the value being rendered still
 needs labels no binder has removed.
 -}
-openCodeError : InferState -> Node Expression -> Type -> List Type -> TypeError -> TypeError
-openCodeError state head fnType argTypes err =
-    if isRenderRef head then
+openCodeError : Ctx -> InferState -> Node Expression -> Type -> List Type -> TypeError -> TypeError
+openCodeError ctx state head fnType argTypes err =
+    if isRenderRef ctx head then
         case ( Rep.zonk state.uni.subst fnType, List.map (Rep.zonk state.uni.subst) argTypes ) of
             ( TFun (TCon "Code" [ wantedCtx, _ ]) _, [ TCon "Code" [ argCtx, _ ] ] ) ->
                 if isClosedContext wantedCtx && isRecordContext argCtx && not (isClosedContext argCtx) then
@@ -4187,14 +4197,53 @@ openCodeError state head fnType argTypes err =
         err
 
 
-isRenderRef : Node Expression -> Bool
-isRenderRef node =
+{-| Is this application the BUILTIN `render` — the one-way door out of a
+`Code {} a`? Answered by RESOLUTION, not by the surface name.
+
+A bare `render` is the builtin only when nothing nearer binds the name, in the
+order `resolveScheme` walks (a local, the unit's own top level, then the alias
+table — whose `render` row `Lower.Resolve`'s prelude table points at
+`Prelude.render`, the key `Type.Builtins` registers the scheme under). A
+parameter or top-level function named `render` is an ordinary variable: the
+name-based test used to route ITS applications to `applyTypesPlain`, which has
+no `TForall` head arm, so a rank-2 parameter named `render` was refused
+(`cannot apply (type a. … -> String) to an argument`) while the same program
+with the parameter renamed compiled.
+-}
+isRenderRef : Ctx -> Node Expression -> Bool
+isRenderRef ctx node =
     case Node.value node of
         FunctionOrValue modName name ->
-            (name == "render") && (List.isEmpty modName || modName == [ "Prelude" ])
+            (name == "render")
+                && (if List.isEmpty modName then
+                        bareRenderIsBuiltin ctx
+
+                    else
+                        modName == [ "Prelude" ]
+                   )
 
         _ ->
             False
+
+
+bareRenderIsBuiltin : Ctx -> Bool
+bareRenderIsBuiltin ctx =
+    case lookupLocal "render" ctx.locals of
+        Just _ ->
+            False
+
+        Nothing ->
+            case Dict.get "render" ctx.top of
+                Just _ ->
+                    False
+
+                Nothing ->
+                    case resolveImport "render" ctx.aliasTable of
+                        Just key ->
+                            key == Builtins.renderImpl
+
+                        Nothing ->
+                            True
 
 
 isClosedContext : Type -> Bool

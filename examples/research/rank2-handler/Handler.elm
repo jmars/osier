@@ -38,16 +38,19 @@ module Handler exposing (main)
 -- the next call's skolems.  A checker that only handled the first use would
 -- refuse the second alternative.
 --
--- WHY THE PARAMETER IS NOT NAMED `render` (a measured compiler finding, U3):
--- the Application arm routes every call whose head is SYNTACTICALLY named
--- `render` through the PLAIN path (`isRenderRef`, src/Type/Infer.elm:947), and
+-- THE PARAMETER'S NAME — A FIXED COMPILER FINDING (kept as the record).  When
+-- this example was written the Application arm routed every call whose head was
+-- SYNTACTICALLY named `render` through the PLAIN path (`isRenderRef`), and
 -- `applyTypesPlain` has no rank-2 head arm — so naming this parameter `render`
--- refuses the sound program with `err type error at 109:29: apply non-function
+-- REFUSED the sound program with `err type error at 109:29: apply non-function
 -- / cannot apply (type a. Handler.Desc a -> String) to an argument`, while the
--- same program with the parameter renamed COMPILES.  The check is
--- name-based, not resolution-based, so a local binding shadows the rule's
--- target.  Reported to the rank-2 owner; not worked around in the checker
--- (this unit owns examples and fixtures only).
+-- same program with the parameter renamed COMPILED.  The check is now
+-- RESOLUTION-based (a local or top-level binding named `render` is an ordinary
+-- variable; only the BUILTIN `Prelude.render` takes the plain path), and
+-- `tests/elm-fixtures/rank2_render_name.elm` pins the `render` spelling
+-- compiling and running natively.  This example still says `renderAt`: the
+-- fixture is the row that would move if the rule regressed, and keeping the
+-- example's spelling puts no weight on it.
 
 
 -- THE ROUTE GRAMMAR: `Desc a` is a description of a payload of type `a`.

@@ -50,23 +50,28 @@ The two halves are the two differently-typed payloads: `(1 + 2)` rendered as
 concatenated to `hi!`.  The gate row `rank2_handler` pins that line
 (`tests/elm-fixtures/expected/rank2_handler.txt`).
 
-## A measured compiler finding (reported, not worked around)
+## A measured compiler finding, since fixed
 
-The handler's parameter is **not** named `render`, and that is deliberate.  The
-Application arm routes every call whose head is *syntactically* named `render`
-through the plain application path (`isRenderRef`, `src/Type/Infer.elm:947`),
-and `applyTypesPlain` has no rank-2 head arm.  So the same program with the
-parameter named `render` is refused:
+The handler's parameter is named `renderAt` rather than `render`.  When this
+example was written that name mattered: the Application arm routed every call
+whose head was *syntactically* named `render` through the plain application path
+(`isRenderRef`), and `applyTypesPlain` has no rank-2 head arm, so the same
+program with the parameter named `render` was refused:
 
 ```
 err type error at 109:29: apply non-function
 cannot apply (type a. Handler.Desc a -> String) to an argument
 ```
 
-while the renamed parameter compiles.  The check is name-based, not
-resolution-based, so a local binding shadows the named rule's target.  This unit
-owns examples and fixtures, so the checker is unchanged; the finding is in the
-unit's result node and in `TODOS.md`.
+while the renamed parameter compiled.  The check asked the SURFACE name, so a
+local binding inherited the builtin `render`'s door.  `isRenderRef` now answers
+by RESOLUTION — a local or top-level binding named `render` is an ordinary
+variable, and only the BUILTIN `Prelude.render` takes the plain path —
+`tests/elm-fixtures/rank2_render_name.elm` pins the `render` spelling compiling
+and running natively (gate row `rank2_render_name`), and the builtin's
+open-code door is still pinned red by `rank2_openbinder_neg` and
+`typedquote_openrender`.  This example keeps `renderAt` so the row above it is
+the only thing standing on the rule.
 
 ## Build and run
 
