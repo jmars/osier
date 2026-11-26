@@ -13,6 +13,7 @@
         "osier-compiler/src/Type/Unify.elm",
         "osier-compiler/src/Type/Error.elm",
         "osier-compiler/src/Type/Exhaustive.elm",
+        "osier-compiler/src/Type/Synthesize.elm",
         "osier-compiler/src/Type/Infer.elm",
         "osier-compiler/src/Frontend/Lift.elm",
         "osier-compiler/src/Type/Check.elm",

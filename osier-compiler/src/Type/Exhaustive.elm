@@ -1,4 +1,4 @@
-module Type.Exhaustive exposing (check, resolveScrutinee)
+module Type.Exhaustive exposing (Ctor, check, ctorsOf, resolveScrutinee)
 
 {-| Exhaustiveness AND refutation checking for `case` expressions: the
 usefulness/coverage algorithm over the pattern matrix (Maranget-style), with
