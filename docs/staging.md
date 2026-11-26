@@ -106,14 +106,14 @@ Rules the hook depends on:
 `tests/elm-fixtures/run-elm-gate.sh`, one row per property (fixtures
 `stagehook_gen.elm` / `stagehook_main.elm` / `stagehookspec.elm`):
 
-| row | property |
+| row (as the gate prints it) | property |
 | --- | --- |
-| `stagehook` | end-to-end: one `--stage` invocation, then qbe + cc + run; stdout is the pinned value |
-| `stagehooktwin` | the HAND-WRITTEN twin pair compiles and answers the same value |
-| `stagetext` | the module the hook WROTE is byte-identical to the twin |
-| `stagedet` | two runs write byte-identical text |
-| `stagerefuse` | text that does not typecheck fails with the checker's words |
-| `stagerefuse` | text that is not a module is refused by name |
+| `stagehook_main` | end-to-end: one `--stage` invocation, then qbe + cc + run; stdout is the pinned value |
+| `stagehook_main` | the HAND-WRITTEN twin pair compiles and answers the same value |
+| `stagehook_main` | the module the hook WROTE is byte-identical to the twin |
+| `stagehook_main` | two runs write byte-identical text |
+| `stagehook_bad` | text that does not typecheck fails with the checker's words |
+| `stagehook_nomod` | text that is not a module is refused by name |
 
 ## The typed route (`.[ e ].` → `Code ctx τ`)
 
