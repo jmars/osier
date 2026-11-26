@@ -1561,12 +1561,12 @@ checks rt rawMidText =
             Err _ ->
                 False
         )
-    , check "infer record ops: duplicate-label shadow + remove"
-        (case inferSrc "module Main exposing (..)\n\na =\n    { x = 1, x = True }\n\nb =\n    a.x\n\nc =\n    Record.remove \"x\" a\n\nd =\n    c.x\n" of
+    , check "infer record ops: remove + access"
+        (case inferSrc "module Main exposing (..)\n\na =\n    { x = 1, y = True }\n\nb =\n    a.x\n\nc =\n    Record.remove \"x\" a\n\nd =\n    c.y\n" of
             Ok unit ->
-                (prettyScheme "Main.a" unit == "{x:number, x:Bool}")
+                (prettyScheme "Main.a" unit == "{x:number, y:Bool}")
                     && (prettyScheme "Main.b" unit == "number")
-                    && (prettyScheme "Main.c" unit == "{x:Bool}")
+                    && (prettyScheme "Main.c" unit == "{y:Bool}")
                     && (prettyScheme "Main.d" unit == "Bool")
                     && (case bodyOf "c" unit.file of
                             Just e ->
@@ -1577,6 +1577,29 @@ checks rt rawMidText =
                        )
 
             Err _ ->
+                False
+        )
+    -- ledger #550: this used to be the row above's other half — `{ x = 1, x =
+    -- True }` was ACCEPTED and pinned as `{x:number, x:Bool}`, i.e. the gate
+    -- held the FIRST field winning. The duplicate is now refused by name, so
+    -- that assertion is replaced by the refusal it licensed.
+    , check "infer record: a duplicate field label is REFUSED BY NAME (ledger #550)"
+        (case inferSrc "module Main exposing (..)\n\na =\n    { user = 1, user = 2 }\n" of
+            Err err ->
+                String.contains "a record field label must be defined once: `user` is defined twice" err.summary
+
+            Ok _ ->
+                False
+        )
+    -- The SECOND seat (the same refusal, one fold later): a record PATTERN's
+    -- repeated field binds the name twice and destructures one field, so it is
+    -- refused by the same rule rather than shadowing.
+    , check "infer record PATTERN: a duplicate field label is REFUSED BY NAME (ledger #550)"
+        (case inferSrc "module Main exposing (..)\n\nmain r =\n    case r of\n        { user, user } ->\n            user\n" of
+            Err err ->
+                String.contains "a record field label must be defined once: `user` is defined twice" err.summary
+
+            Ok _ ->
                 False
         )
     -- ===== L3-U1: the exact (i64) literal lane =====

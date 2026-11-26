@@ -1,0 +1,9 @@
+# HANDOVER (ledger #550, w248) — the EXACT refusal `dupfield.elm` must produce.
+# The gate row is `elmerr dupfield '…'`, which requires the payload to be an
+# `err ` AND to contain the line below, so the row cannot pass on a parse
+# failure that happens to carry the words.
+#
+# MEASURED on cnc/wt/w248-dupfield with compiler.js rebuilt through the seam
+# (ELM_HOME on a /tmp copy of the workspace .elm-cache), at 18:17 — the SECOND
+# `user`, in source order, which is the occurrence the range points at.
+a record field label must be defined once: `user` is defined twice

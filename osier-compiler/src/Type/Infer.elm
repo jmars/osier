@@ -1026,10 +1026,24 @@ inferExprGo ctx (Node range expr) =
                 |> map (\_ -> TVar resultVar)
 
         RecordExpr setters ->
+            -- A RECORD'S FIELD LABELS ARE ITS ACCESSORS, so a repeated label
+            -- would leave one field unreachable (`r.user` reads the FIRST). The
+            -- parser accepts the repetition, so the refusal is HERE, where the
+            -- label list is built, and it names the label the programmer wrote
+            -- (ledger #550; the staging path's duplicate route label reaches the
+            -- same door through the generated module's own literal).
             foldM
                 (\setter fields ->
-                    inferExpr ctx (setterValue setter)
-                        |> map (\t -> fields ++ [ ( LLit (nodeString (setterField setter)), t ) ])
+                    let
+                        label =
+                            nodeString (setterField setter)
+                    in
+                    if List.any (\( l, _ ) -> l == LLit label) fields then
+                        fail (duplicateFieldError (Node.range (setterField setter)) label)
+
+                    else
+                        inferExpr ctx (setterValue setter)
+                            |> map (\t -> fields ++ [ ( LLit label, t ) ])
                 )
                 []
                 setters
@@ -3325,16 +3339,23 @@ inferPattern branchMode ctx (Node r pat) =
 
         RecordPattern fields ->
             let* tail = fresh KRow FNone in
+            -- The same duplicate-label rule as `RecordExpr` (one refusal, two
+            -- seats): a pattern's repeated field would bind the name twice and
+            -- destructure one field.
             foldM
                 (\field ( fieldTypes, binds ) ->
-                    let* v = fresh KType FNone in
-                    recordNode (Node.range field) (TVar v)
-                        |> map
-                            (\_ ->
-                                ( fieldTypes ++ [ ( LLit (nodeString field), TVar v ) ]
-                                , binds ++ [ ( nodeString field, Env.monoScheme (TVar v) ) ]
+                    if List.any (\( l, _ ) -> l == LLit (nodeString field)) fieldTypes then
+                        fail (duplicateFieldError (Node.range field) (nodeString field))
+
+                    else
+                        let* v = fresh KType FNone in
+                        recordNode (Node.range field) (TVar v)
+                            |> map
+                                (\_ ->
+                                    ( fieldTypes ++ [ ( LLit (nodeString field), TVar v ) ]
+                                    , binds ++ [ ( nodeString field, Env.monoScheme (TVar v) ) ]
+                                    )
                                 )
-                            )
                 )
                 ( [], [] )
                 fields
@@ -4299,6 +4320,27 @@ labelFieldVars t =
             -- Unreachable (a polytype is never a value's type); kept total. The
             -- binder is opaque: its ids are bound inside.
             List.filter (\v -> not (List.any (\q -> q.id == v.id) qs)) (labelFieldVars inner)
+
+
+{-| THE DUPLICATE RECORD FIELD'S NAMED REFUSAL (ledger #550). A record's field
+labels are its ACCESSORS, so two fields with the same label leave one of them
+unreachable (`r.user` reads the first), and the unifier has nothing to say about
+it — a row with a repeated label unifies happily. The refusal therefore lives at
+the two seats that BUILD a row from source text (a record literal and a record
+pattern), where the label list is still in hand and the message can name the
+label the programmer wrote. The offending occurrence is the SECOND one, so the
+range points at the repeat, not at the definition it duplicates.
+-}
+duplicateFieldError : Range -> String -> TypeError
+duplicateFieldError range label =
+    Error.atRange range
+        ("a record field label must be defined once: `" ++ label ++ "` is defined twice")
+        ("`"
+            ++ label
+            ++ "` appears more than once in this record's field list. A record's fields are its accessors, so a repeat would leave one of them unreachable (`r."
+            ++ label
+            ++ "` reads the FIRST); rename one field, or drop the repeat."
+        )
 
 
 {-| The named diagnostic for a literal record SELECTION that a label variable
