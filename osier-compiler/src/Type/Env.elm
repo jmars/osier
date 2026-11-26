@@ -11,6 +11,7 @@ module Type.Env exposing
     , labelTermBinders
     , firstBadBinder
     , firstBadPolyPosition
+    , firstAnnotationHole
     , instantiate, instantiateRigid, instantiatePartial, instantiateExistential, expandAliases
     , skolemise, instantiatePoly
     , generalize, generalizeAvoiding
@@ -295,7 +296,7 @@ convertAliasBody : String -> TypeTable -> TA.TypeAnnotation -> ( Type, Dict Stri
 convertAliasBody self typeTable ann =
     let
         ( body, ctx1 ) =
-            convert { self = self, typeTable = typeTable, vars = Dict.empty, next = -1, step = -1, labelBinders = [], binders = 0 } ann
+            convert { self = self, typeTable = typeTable, vars = Dict.empty, next = -1, step = -1, labelBinders = [], binders = 0, holes = [] } ann
     in
     ( body, ctx1.vars )
 
@@ -402,7 +403,7 @@ ctorScheme self typeTable typeKinds typeName generics argAnnos maybeResult =
             List.foldl (\n c -> Tuple.second (typeVar KRow n c))
                 (List.foldl (\n c -> Tuple.second (typeVar KLabel n c))
                     (List.foldl preBindGeneric
-                        { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0 }
+                        { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0, holes = [] }
                         adtKinds
                     )
                     labelNames
@@ -492,7 +493,7 @@ signatureScheme self typeTable typeKinds gadtNames bound ann =
         ctx0 =
             List.foldl (\n c -> Tuple.second (typeVar KRow n c))
                 (List.foldl (\n c -> Tuple.second (typeVar KLabel n c))
-                    { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0 }
+                    { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0, holes = [] }
                     labelNames
                 )
                 rowNames
@@ -655,6 +656,11 @@ collectRowNames typeTable self typeKinds ann acc =
         TA.FunctionTypeAnnotation left right ->
             collectRowNames typeTable self typeKinds (Node.value left) acc
                 |> collectRowNames typeTable self typeKinds (Node.value right)
+
+        -- An annotation hole (`_`, M1 U1) contributes no NAME to any prescan:
+        -- it is a fresh variable, not a generic the surface spelled.
+        TA.HoleType ->
+            acc
 
         -- The nested `type <names>+ .` binder (rank-2 U1): the walk descends
         -- into the annotation the binder wraps, so a name the prefix binds is
@@ -829,6 +835,9 @@ collectRowTailNames ann acc =
             collectRowTailNames (Node.value left) acc
                 |> collectRowTailNames (Node.value right)
 
+        TA.HoleType ->
+            acc
+
         TA.Bound _ inner ->
             collectRowTailNames (Node.value inner) acc
 
@@ -863,6 +872,9 @@ collectLabelNames accept ann acc =
         TA.FunctionTypeAnnotation left right ->
             collectLabelNames accept (Node.value left) acc
                 |> collectLabelNames accept (Node.value right)
+
+        TA.HoleType ->
+            acc
 
         TA.Bound _ inner ->
             collectLabelNames accept (Node.value inner) acc
@@ -953,6 +965,9 @@ collectLabelArgNames typeTable self typeKinds ann acc =
             collectLabelArgNames typeTable self typeKinds (Node.value left) acc
                 |> collectLabelArgNames typeTable self typeKinds (Node.value right)
 
+        TA.HoleType ->
+            acc
+
         TA.Bound _ inner ->
             collectLabelArgNames typeTable self typeKinds (Node.value inner) acc
 
@@ -1039,6 +1054,9 @@ collectLabelTermNames ann acc =
             collectLabelTermNames (Node.value left) acc
                 |> collectLabelTermNames (Node.value right)
 
+        TA.HoleType ->
+            acc
+
         TA.Bound _ inner ->
             collectLabelTermNames (Node.value inner) acc
 
@@ -1089,6 +1107,9 @@ collectBareArgNames ann acc =
         TA.FunctionTypeAnnotation left right ->
             collectBareArgNames (Node.value left) acc
                 |> collectBareArgNames (Node.value right)
+
+        TA.HoleType ->
+            acc
 
         TA.Bound _ inner ->
             collectBareArgNames (Node.value inner) acc
@@ -1146,6 +1167,97 @@ firstBadBinder decls =
 
         [] ->
             Nothing
+
+
+firstAnnotationHole : List (Node Declaration) -> Maybe (Node TA.TypeAnnotation)
+firstAnnotationHole decls =
+    firstFound (List.map declarationHole decls)
+
+
+declarationHole : Node Declaration -> Maybe (Node TA.TypeAnnotation)
+declarationHole decl =
+    case Node.value decl of
+        FunctionDeclaration fn ->
+            case fn.signature of
+                Just (Node _ sig) ->
+                    firstHoleIn sig.typeAnnotation
+
+                Nothing ->
+                    Nothing
+
+        AliasDeclaration alias ->
+            firstHoleIn alias.typeAnnotation
+
+        CustomTypeDeclaration custom ->
+            firstFound (List.map constructorHole custom.constructors)
+
+        PortDeclaration sig ->
+            firstHoleIn sig.typeAnnotation
+
+        InfixDeclaration _ ->
+            Nothing
+
+        Destructuring _ _ ->
+            Nothing
+
+
+constructorHole : Node SyntaxType.ValueConstructor -> Maybe (Node TA.TypeAnnotation)
+constructorHole ctor =
+    let
+        valueConstructor =
+            Node.value ctor
+    in
+    case firstFound (List.map firstHoleIn valueConstructor.arguments) of
+        Just found ->
+            Just found
+
+        Nothing ->
+            case valueConstructor.result of
+                Just result ->
+                    firstHoleIn result
+
+                Nothing ->
+                    Nothing
+
+
+{-| The first `_` (`HoleType`) node in an annotation, pre-order: the node the
+unit's door reports, so the refusal carries the HOLE's own range rather than
+the declaration's.
+-}
+firstHoleIn : Node TA.TypeAnnotation -> Maybe (Node TA.TypeAnnotation)
+firstHoleIn node =
+    case Node.value node of
+        TA.HoleType ->
+            Just node
+
+        TA.Typed _ args ->
+            firstFound (List.map firstHoleIn args)
+
+        TA.Tupled ts ->
+            firstFound (List.map firstHoleIn ts)
+
+        TA.Record fields ->
+            firstHoleInFields fields
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            firstHoleInFields recordDef
+
+        TA.FunctionTypeAnnotation left right ->
+            firstFound [ firstHoleIn left, firstHoleIn right ]
+
+        TA.Bound _ inner ->
+            firstHoleIn inner
+
+        TA.GenericType _ ->
+            Nothing
+
+        TA.Unit ->
+            Nothing
+
+
+firstHoleInFields : List (Node TA.RecordField) -> Maybe (Node TA.TypeAnnotation)
+firstHoleInFields fields =
+    firstFound (List.map (\field -> firstHoleIn (Tuple.second (Node.value field))) fields)
 
 
 declarationBadBinder : Node Declaration -> Maybe ( Node TA.TypeAnnotation, String )
@@ -1252,6 +1364,9 @@ mispositioned inDomain node =
         TA.GenericType _ ->
             Nothing
 
+        TA.HoleType ->
+            Nothing
+
 
 fieldMispositioned : Node TA.RecordField -> Maybe (Node TA.TypeAnnotation)
 fieldMispositioned field =
@@ -1354,6 +1469,9 @@ shadowScan enclosing node =
             mergeScans [ freeUse enclosing tailName, shadowScanFields enclosing recordDef ]
 
         TA.Unit ->
+            emptyScan
+
+        TA.HoleType ->
             emptyScan
 
 
@@ -1493,6 +1611,7 @@ firstBadPolyPosition env file =
             , step = 1
             , labelBinders = []
             , binders = 0
+            , holes = []
             }
     in
     firstFound (List.map (declarationBadPolyPosition env self portCtx) file.declarations)
@@ -2315,6 +2434,13 @@ collectLabelVar l acc =
 -- qualification, the generic-name -> var mapping (lazily built), the next
 -- fresh var id (ids reflect first-appearance order), and the import-derived
 -- type-resolution table (bare type names + module aliases).
+--
+-- `holes` is the ANNOTATION-HOLE accumulator (M1 U1): every `_` converts to a
+-- fresh `KType` variable and is CONSED here, in allocation order (newest
+-- first). It is per-SIGNATURE because `signatureScheme` starts from a fresh
+-- record, and the order is the annotation's structural left-to-right order —
+-- the same order a range walk over the annotation yields, which is how the
+-- close (M1 U2) pairs each variable with its `_` node's own range.
 type alias Ctx =
     { self : String
     , vars : Dict String VarId
@@ -2323,6 +2449,7 @@ type alias Ctx =
     , typeTable : TypeTable
     , labelBinders : List String
     , binders : Int
+    , holes : List VarId
     }
 
 
@@ -2600,6 +2727,21 @@ convert ctx ann =
                     convert ctx1 (Node.value inner)
             in
             ( TForall qs t, { ctx2 | vars = ctx.vars } )
+
+        TA.HoleType ->
+            -- THE ANNOTATION HOLE (M1 U1): `_` is a FRESH type variable, never
+            -- a name-keyed one — `typeVar`'s map would make two `_` share an id
+            -- (they are distinct holes), so the id comes straight from
+            -- `ctx.next`. The demands the body places on it arrive through the
+            -- ordinary unifier at the clause's FRESH instantiation of this
+            -- quantifier; the close and the per-clause rename are M1 U2's. The
+            -- var is consed onto `ctx.holes` so a single conversion can say
+            -- which holes it allocated, in source order.
+            let
+                v =
+                    Rep.var ctx.next KType FNone
+            in
+            ( TVar v, { ctx | next = ctx.next + ctx.step, holes = v :: ctx.holes } )
 
 
 {-| THE PRIVATE ID RANGE for a nested `type` binder's variables. It must be

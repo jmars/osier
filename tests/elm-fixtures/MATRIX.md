@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**404 registered checks.** Run from the repo root, the gate prints
-`PASS=404 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**405 registered checks.** Run from the repo root, the gate prints
+`PASS=405 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -460,6 +460,7 @@ fails loudly rather than letting this listing go stale.
 | 402 | `hole_toodeep` | `elmerr` | — | `cannot synthesize a term of type HoleToodeep.L1 after depth 3 - candidates tried: MkL1/1` | — | — | `hole_toodeep.elm` |
 | 403 | `hole_never` | `elmerr` | — | `cannot synthesize a term of type Never after depth 3 - candidates tried: (none)` | — | — | `hole_never.elm` |
 | 404 | `hole_quote` | `stagereject` | — | `a synthesis hole inside a quote is not supported yet (holesynth U2)` | — | — | `hole_quote.elm` |
+| 405 | `m1_unchecked` | `elmerr` | — | `an annotation hole `_` is not closed yet (M1 U2)` | — | — | `m1_unchecked.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 404 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 405 checks.

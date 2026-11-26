@@ -6,6 +6,7 @@ record syntax parse (see THIRD-PARTY.md).
 
 module Elm.Parser.TypeAnnotation exposing (typeAnnotation, typeAnnotationNoFnExcludingTypedWithArguments, typeAnnotationWithBinders)
 
+import Char.Extra
 import Elm.Parser.Layout as Layout
 import Elm.Parser.Tokens as Tokens
 import Elm.Syntax.ModuleName exposing (ModuleName)
@@ -137,20 +138,22 @@ typeAnnotationWithBinders =
 
 typeAnnotationNoFnExcludingTypedWithArguments : Parser (WithComments (Node TypeAnnotation))
 typeAnnotationNoFnExcludingTypedWithArguments =
-    ParserFast.oneOf4
+    ParserFast.oneOf5
         parensTypeAnnotation
         typedTypeAnnotationWithoutArguments
         genericTypeAnnotation
         recordTypeAnnotation
+        holeTypeAnnotation
 
 
 typeAnnotationNoFnIncludingTypedWithArguments : Parser (WithComments (Node TypeAnnotation))
 typeAnnotationNoFnIncludingTypedWithArguments =
-    ParserFast.oneOf4
+    ParserFast.oneOf5
         parensTypeAnnotation
         typedTypeAnnotationWithArgumentsOptimisticLayout
         genericTypeAnnotation
         recordTypeAnnotation
+        holeTypeAnnotation
 
 
 parensTypeAnnotation : Parser (WithComments (Node TypeAnnotation))
@@ -297,6 +300,50 @@ genericTypeAnnotation =
                 Node range (TypeAnnotation.GenericType var)
             }
         )
+
+
+{-| THE ANNOTATION HOLE (M1 U1): the BARE `_` in a type annotation parses to
+`HoleType`, a node that carries nothing — its type is the CHECKER's to
+allocate from the body's demands (M1 U2), and until that close exists the
+checker refuses the node BY NAME at the unit's door.
+
+Exactly the bare underscore is admitted. `genericTypeAnnotation` cannot match
+a leading `_` (`Tokens.functionName` requires a LOWERCASE first character), so
+before this arm every `_` in an annotation was a parse error — MEASURED on the
+pre-unit compiler: `handle : _ -> String` answered `expected '('`. A `_` that
+STARTS A LONGER TOKEN (`_x`, `_1`) is not a hole: answering `problem` makes
+this arm backtrack without consuming, exactly as the `HoleExpr` arm in
+`Elm/Parser/Expression.elm` routes `_x` away from the hole, so what such a
+token parses to is unchanged (`_` begins no type variable either, so it stays
+a parse error). The corpus is the detector for that:
+`tools/osier-corpus-ssa.sh` proves no live artifact moved.
+
+-}
+holeTypeAnnotation : Parser (WithComments (Node TypeAnnotation))
+holeTypeAnnotation =
+    ParserFast.offsetSourceAndThen
+        (\offset source ->
+            if startsHoleName offset source then
+                ParserFast.problem "a type hole is exactly `_`"
+
+            else
+                ParserFast.mapWithRange
+                    (\range _ ->
+                        { comments = Rope.empty
+                        , syntax = Node range TypeAnnotation.HoleType
+                        }
+                    )
+                    (ParserFast.symbol "_" ())
+        )
+
+
+{-| Does the `_` at `offset` start a LONGER token (so it is not a bare hole)?
+The continuation set is `Tokens.functionName`'s own, so the split between `_`
+and `_x` cannot drift from what a name would have consumed.
+-}
+startsHoleName : Int -> String -> Bool
+startsHoleName offset source =
+    String.any Char.Extra.unicodeIsAlphaNumOrUnderscoreFast (String.slice (offset + 1) (offset + 2) source)
 
 
 recordTypeAnnotation : Parser (WithComments (Node TypeAnnotation))

@@ -35,6 +35,7 @@ import Elm.Syntax.Node as Node exposing (Node)
   - `GenericRecord`: `{ a | name : String}`
   - `FunctionTypeAnnotation`: `Int -> String`
   - `Bound`: `(type a. a -> a)` — the nested `type` binder (rank-2, A2)
+  - `HoleType`: `_` — an annotation hole (M1 U1)
 
 THE NESTED `type` BINDER (A2, rank-2): `Bound names inner` is the SAME
 `type <names>+ .` prefix a signature HEAD already carries (`type a. a -> a`,
@@ -46,6 +47,13 @@ means — and whether this becomes a `TForall` in `Type.Representation` — is t
 converter's and the checker's business (rank-2 U2), and a `Bound` in a position
 that is not a function's argument is refused there by name.
 
+`HoleType` is the TYPE hole (M1, the magic-codegen arc's surface unit): the
+BARE `_` in a type annotation.  It carries nothing — the checker allocates a
+fresh variable for it and the body's demands constrain that variable; until the
+close (M1 U2) lands, the checker refuses every `HoleType` BY NAME at the unit's
+door.  Exactly the bare underscore is admitted (`_x` in an annotation stays a
+parse error, the `HoleExpr` precedent in `Elm/Parser/Expression.elm`).
+
 -}
 type TypeAnnotation
     = GenericType String
@@ -56,6 +64,7 @@ type TypeAnnotation
     | GenericRecord (Node String) (Node RecordDefinition)
     | FunctionTypeAnnotation (Node TypeAnnotation) (Node TypeAnnotation)
     | Bound (List (Node String)) (Node TypeAnnotation)
+    | HoleType
 
 
 {-| A list of fields in-order of a record type annotation.

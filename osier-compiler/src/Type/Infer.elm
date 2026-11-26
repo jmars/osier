@@ -190,21 +190,33 @@ inferUnit env file =
             Err (Error.atNode binder message "")
 
         Nothing ->
-            -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
-            -- each non-recursive SCC before its dependents are checked — the authentic
-            -- HM/Elm treatment (a helper used at many types, like `show`, must be
-            -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-            checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [] }
-                |> Result.map
-                    (\( rewritten, finalTop, finalState ) ->
-                        { file = rebuildFile rewritten file
-                        , schemes =
-                            List.map (\( n, s ) -> ( selfStr ++ "." ++ n, s )) (Dict.toList finalTop)
-                        , nodeTypes =
-                            List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
-                        , refinedVars = refinedVarsOf finalState
-                        }
-                    )
+            case Env.firstAnnotationHole file.declarations of
+                Just hole ->
+                    -- M1 U1: an ANNOTATION HOLE (`_`) parses (`Env.convert`
+                    -- gives it a fresh variable, `Ctx.holes`) and the CLOSE that
+                    -- turns the body's demands into the closed record is M1 U2's
+                    -- — so until then every `_` is refused BY NAME here, the same
+                    -- seat and for the same reason as the binder rule above.
+                    -- Refusing the UNIT rather than the clause is what keeps a
+                    -- half-allowed hole out of the lowering.
+                    Err (Error.atNode hole "an annotation hole `_` is not closed yet (M1 U2)" "")
+
+                Nothing ->
+                    -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
+                    -- each non-recursive SCC before its dependents are checked — the authentic
+                    -- HM/Elm treatment (a helper used at many types, like `show`, must be
+                    -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
+                    checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [] }
+                        |> Result.map
+                            (\( rewritten, finalTop, finalState ) ->
+                                { file = rebuildFile rewritten file
+                                , schemes =
+                                    List.map (\( n, s ) -> ( selfStr ++ "." ++ n, s )) (Dict.toList finalTop)
+                                , nodeTypes =
+                                    List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
+                                , refinedVars = refinedVarsOf finalState
+                                }
+                            )
 
 
 
