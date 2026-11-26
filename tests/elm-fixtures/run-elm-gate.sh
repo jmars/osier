@@ -1631,7 +1631,8 @@ intproc s4w regNegDiv 0 "-3" "" 0
 # because `Rt.+`'s own `mknum` is the writer this unit reuses.  Where real Elm
 # (a JS double) would differ, the row's comment says so.
 #
-#   addp/subp/mulp    a + b / a - b / a * b on Int PARAMS, incl. negatives
+#   addp/subp/mulp    a + b / a - b / a * b on Int PARAMS — each appears TWICE,
+#                     once with positives and once with a negative operand
 #   chain3            a + b + c           ONE raw tree, no intermediate box
 #   mixed             (a + b) * (c - d)   two raw sub-trees, one raw multiply
 #   letTwice          let s = a + b in s + s        a raw binder used TWICE
@@ -1639,6 +1640,7 @@ intproc s4w regNegDiv 0 "-3" "" 0
 #   letList           let s = a + b in sum [s, s]   a LIST ELEMENT
 #   letCapture        let s = a + b in (\_ -> s) 0  a CLOSURE CAPTURE
 #   letCase           case a + b of 1 -> .. ; _ -> ..  a CASE SCRUTINEE
+#                     (two rows: the 1 arm and the _ arm)
 #   appArm            dbl a + dbl b with dbl : Int -> Int   E3b's App arm
 #   appCtl            ident a + ident b with ident : a -> a  THE CONTROL: a
 #                     polymorphic entry is DENIED, so this keeps Rt.+
@@ -1652,19 +1654,19 @@ intproc s4w regNegDiv 0 "-3" "" 0
 #                     but never a VALUE, so nothing boxes and the answer is n
 #   wrapAddCmp        n + 1 < 0 at maxBound: a U3 raw chain under U1's raw compare
 intproc s4w addp       0 "8"  "" 3 5
-intproc s4w addpNeg    0 "-1" "" -4 3
+intproc s4w addp       0 "-1" "" -4 3
 intproc s4w subp       0 "-2" "" 3 5
-intproc s4w subpNeg    0 "-1" "" -4 -3
+intproc s4w subp       0 "-1" "" -4 -3
 intproc s4w mulp       0 "42" "" 6 7
-intproc s4w mulpNeg    0 "-12" "" -3 4
+intproc s4w mulp       0 "-12" "" -3 4
 intproc s4w chain3     0 "6"  "" 1 2 3
 intproc s4w mixed      0 "15" "" 2 3 4 1
 intproc s4w letTwice   0 "14" "" 3 4
 intproc s4w letCall    0 "21" "" 3 4
 intproc s4w letList    0 "14" "" 3 4
 intproc s4w letCapture 0 "7"  "" 3 4
-intproc s4w letCaseHit  0 "10" "" 1 0
-intproc s4w letCaseMiss 0 "20" "" 2 0
+intproc s4w letCase    0 "10" "" 1 0
+intproc s4w letCase    0 "20" "" 2 0
 intproc s4w appArm     0 "14" "" 3 4
 intproc s4w appCtl     0 "7"  "" 3 4
 intproc s4w ovAdd      0 "1152921504606846976"   "" 1152921504606846975
