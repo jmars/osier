@@ -126,6 +126,15 @@ checks rt rawMidText =
         -- same splice and reports the failure instead of calling `checks`.)
         runtimeMidText =
             Result.withDefault rawMidText (Rt.spliceArm False rawMidText)
+
+        u3Alloc8 =
+            \n rep ->
+                case lowerAddProbeW rawMidText rep addProbeTable "Rt.letChainProbe" (letChainProbe n) "q_Rt_x2eletChainProbe" of
+                    Ok f ->
+                        alloc8Size f
+
+                    Err _ ->
+                        -1
     in
     [ -- M1 ANTI-EMPTY: the census rows below read `rt` (the once-per-process
       -- load of runtime.mid).  If test-run.js (or run.js) ever stops reading
@@ -2174,6 +2183,86 @@ checks rt rawMidText =
                         False
 
             Err _ ->
+                False
+        )
+
+    -- ============ S4-w U3: ARITHMETIC, ONE BOXING BOUNDARY (perf s4-w) ============
+    -- The unit's claim is a SHAPE, so these rows read the shape: no `Rt.+` call,
+    -- ONE `l`-width `Bin Add`, the TWO-ARM untag of each operand AND — the half
+    -- that must never go missing — the `Rt.boxInt` call in the fixnum writer's
+    -- overflow arm.  A missing box arm is a SILENT TRUNCATION (the value is
+    -- shifted and stored as if it fit), so `callsSym "q_Rt_x2eboxInt"` is
+    -- asserted positively, not inferred from the gate's value rows.
+    , check "S4-w U3: `a + b` on two Int PROVEN params on the WORD arm calls NO Rt.+ — ONE i64 Add over the TWO-ARM untag of both operands, the fixnum round trip (shl/sar/ceql) AND the Rt.boxInt overflow arm PRESENT"
+        (case
+            ( lowerAddProbeW rawMidText True addProbeTable "Rt.addProbe" addProbe "q_Rt_x2eaddProbe"
+            , lowerAddProbeW rawMidText False addProbeTable "Rt.addProbe" addProbe "q_Rt_x2eaddProbe"
+            )
+         of
+            ( Ok f, Ok g ) ->
+                not (callsSym "q_Rt_x2e_x2b" f)
+                    && hasBinLAdd f
+                    && hasTagSar f
+                    && hasBodyUntag f
+                    && callsSym "q_Rt_x2eboxInt" f
+                    && hasShlTag f
+                    && (countBlitInst f < countBlitInst g)
+
+            _ ->
+                False
+        )
+    , check "S4-w U3 CONTROL: the SAME add probe with the pass switch OFF (rep=False) calls Rt.+ — the QBE_NOREP hatch is live on this path"
+        (case lowerAddProbeW rawMidText False addProbeTable "Rt.addProbe" addProbe "q_Rt_x2eaddProbe" of
+            Ok f ->
+                callsSym "q_Rt_x2e_x2b" f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U3 CONTROL 2: the SAME add probe with NO type facts (empty table) calls Rt.+ — deny by default, not by accident"
+        (case lowerAddProbeW rawMidText True QbeTypes.empty "Rt.addProbe" addProbe "q_Rt_x2eaddProbe" of
+            Ok f ->
+                callsSym "q_Rt_x2e_x2b" f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U3 E3b: `callee a + callee b` with callee : Int -> Int calls the CALLEE and NO Rt.+ — the call result is untagged once (heap arm and fixnum arm both present) and the add stays raw"
+        (case lowerAddProbeW rawMidText True appProbeTable "Rt.appProbe" appProbe "q_Rt_x2eappProbe" of
+            Ok f ->
+                not (callsSym "q_Rt_x2e_x2b" f)
+                    && callsSym "q_App_x2ecallee" f
+                    && hasBinLAdd f
+                    && hasTagSar f
+                    && hasBodyUntag f
+                    && callsSym "q_Rt_x2eboxInt" f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U3 E3b CONTROL: `poly a + poly b` with poly : a -> a (a POLYMORPHIC entry) still calls Rt.+ — the App fact is a CLOSED MONOTYPE only"
+        (case lowerAddProbeW rawMidText True appProbeTable "Rt.polyProbe" polyProbe "q_Rt_x2epolyProbe" of
+            Ok f ->
+                callsSym "q_Rt_x2e_x2b" f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U3 frame count: THREE Int lets on the WORD arm take NO frame slot — the frame block does not GROW (the same 24 bytes with 0 lets and with 3), while the same probe with the pass switch OFF grows to 40.  The delta is not 8*N because EMIT-1's slot colouring collapses the DEAD lets (MEASURED, N=1..4 all answer 24 vs 40); the claim is that a raw binder adds no slot AT ALL"
+        (u3Alloc8 3 True == u3Alloc8 0 True && u3Alloc8 3 False > u3Alloc8 0 False)
+    , check "S4-w U3 GC: a SURFACE defun whose ONLY call is the box arm is classified PFrame — its frame is LINKED, so the post-pass classification SEES the boundary call (ledger #350's lesson); the control is a body with NO call at all, which is frame-free"
+        (case
+            ( lowerAddProbeW rawMidText True ovProbeTable "Surf.ovProbe" ovProbe "q_Surf_x2eovProbe"
+            , lowerAddProbeW rawMidText True ovProbeTable "Id.f" idProbe "q_Id_x2ef"
+            )
+         of
+            ( Ok f, Ok g ) ->
+                callsSym "q_Rt_x2eboxInt" f
+                    && wordFrameNative f
+                    && not (callsSym "q_Rt_x2eboxInt" g)
+                    && not (wordFrameNative g)
+
+            _ ->
                 False
         )
 
@@ -19056,6 +19145,291 @@ cmpProbeTable =
     }
 
 
+-- ==================== S4-w U3 PROBES: ARITHMETIC, ONE BOXING BOUNDARY ====================
+
+{-| `a + b` on two Int PROVEN params — the shape the unit exists for. -}
+addProbe : Defun
+addProbe =
+    { key = "Rt.addProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "a" }, { id = 1, name = "b" } ]
+            , body = PrimApp { prim = "+", args = [ Var 0, Var 1 ] }
+            }
+    }
+
+
+{-| E3b: `callee a + callee b` with `callee : Int -> Int` — a saturated direct
+call whose table entry is a closed monotype returning Int. -}
+appProbe : Defun
+appProbe =
+    { key = "Rt.appProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "a" }, { id = 1, name = "b" } ]
+            , body =
+                PrimApp
+                    { prim = "+"
+                    , args =
+                        [ App { fn = GRef { key = "App.callee", force = False }, args = [ Var 0 ] }
+                        , App { fn = GRef { key = "App.callee", force = False }, args = [ Var 1 ] }
+                        ]
+                    }
+            }
+    }
+
+
+{-| E3b's CONTROL: the same shape against `poly : a -> a`, whose entry is
+POLYMORPHIC — denied, so the add keeps the `Rt.+` route. -}
+polyProbe : Defun
+polyProbe =
+    { key = "Rt.polyProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "a" }, { id = 1, name = "b" } ]
+            , body =
+                PrimApp
+                    { prim = "+"
+                    , args =
+                        [ App { fn = GRef { key = "App.poly", force = False }, args = [ Var 0 ] }
+                        , App { fn = GRef { key = "App.poly", force = False }, args = [ Var 1 ] }
+                        ]
+                    }
+            }
+    }
+
+
+{-| The two callees the App probes call (their ARITY is what `isIntAppW` reads
+from `s.c.arities`, so they must be in the program). -}
+u3Callee : Defun
+u3Callee =
+    { key = "App.callee"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body = Var 0
+            }
+    }
+
+
+polyCallee : Defun
+polyCallee =
+    { key = "App.poly"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body = Var 0
+            }
+    }
+
+
+{-| N Int lets, each `a + b`, the body reading the LAST one.  The slot count is
+the claim: a raw binder takes no slot. -}
+letChainProbe : Int -> Defun
+letChainProbe n =
+    { key = "Rt.letChainProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "a" }, { id = 1, name = "b" } ]
+            , body =
+                if n <= 0 then
+                    Var 0
+
+                else
+                    Let
+                        { binders =
+                            List.map
+                                (\i ->
+                                    LetBind
+                                        { binder = { id = 100 + i, name = "s" ++ String.fromInt i }
+                                        , value = PrimApp { prim = "+", args = [ Var 0, Var 1 ] }
+                                        }
+                                )
+                                (List.range 0 (n - 1))
+                        , body = Var (100 + n - 1)
+                        }
+            }
+    }
+
+
+{-| `n + 1` with `n` an Int PARAM: a dynamic raw word, so the fixnum writer's
+round trip is a RUNTIME test and its failure arm is a real `Rt.boxInt` call —
+the only call this body makes. -}
+ovProbe : Defun
+ovProbe =
+    { key = "Surf.ovProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "n" } ]
+            , body = PrimApp { prim = "+", args = [ Var 0, Lit (LNumber 1) ] }
+            }
+    }
+
+
+addProbeTable : QbeTypes.Table
+addProbeTable =
+    { defuns =
+        Dict.fromList
+            [ ( "Rt.addProbe", intPairEntry )
+            , ( "Rt.letChainProbe", intPairEntry )
+            ]
+    , notes = []
+    }
+
+
+{-| The E3b table: the probes carry the pair type, and the two callees carry the
+entries that DECIDE — a closed `Monotype (Int -> Int)` and a `Polymorphic`
+`a -> a`. -}
+appProbeTable : QbeTypes.Table
+appProbeTable =
+    let
+        intFun =
+            { defunType = QbeTypes.Monotype (Rep.TFun (Rep.TCon "Int" []) (Rep.TCon "Int" []))
+            , binders = QbeTypes.Binders (Dict.fromList [ ( 0, Rep.TCon "Int" [] ) ])
+            }
+
+        polyFun =
+            { defunType =
+                QbeTypes.Polymorphic
+                    { quantifiers = [ Rep.var 0 Rep.KType Rep.FNone ]
+                    , body =
+                        Rep.TFun
+                            (Rep.TVar (Rep.var 0 Rep.KType Rep.FNone))
+                            (Rep.TVar (Rep.var 0 Rep.KType Rep.FNone))
+                    , bound = []
+                    }
+            , binders =
+                QbeTypes.Binders
+                    (Dict.fromList [ ( 0, Rep.TVar (Rep.var 0 Rep.KType Rep.FNone) ) ])
+            }
+    in
+    { defuns =
+        Dict.fromList
+            [ ( "Rt.appProbe", intPairEntry )
+            , ( "Rt.polyProbe", intPairEntry )
+            , ( "App.callee", intFun )
+            , ( "App.poly", polyFun )
+            ]
+    , notes = []
+    }
+
+
+ovProbeTable : QbeTypes.Table
+ovProbeTable =
+    { defuns =
+        Dict.fromList
+            [ ( "Surf.ovProbe"
+              , { defunType = QbeTypes.Monotype (Rep.TFun (Rep.TCon "Int" []) (Rep.TCon "Int" []))
+                , binders = QbeTypes.Binders (Dict.fromList [ ( 0, Rep.TCon "Int" [] ) ])
+                }
+              )
+            ]
+    , notes = []
+    }
+
+
+{-| The pair entry the arith probes share: `Int -> Int -> Int` with both params
+typed Int. -}
+intPairEntry : QbeTypes.Entry
+intPairEntry =
+    { defunType =
+        QbeTypes.Monotype
+            (Rep.TFun (Rep.TCon "Int" [])
+                (Rep.TFun (Rep.TCon "Int" []) (Rep.TCon "Int" []))
+            )
+    , binders =
+        QbeTypes.Binders
+            (Dict.fromList [ ( 0, Rep.TCon "Int" [] ), ( 1, Rep.TCon "Int" [] ) ])
+    }
+
+
+{-| Lower an arith probe on the WORD arm with a given table and pass switch.
+The two App callees ride along in every program so their ARITIES exist; they
+are inert for the probes that do not call them. -}
+lowerAddProbeW : String -> Bool -> QbeTypes.Table -> String -> Defun -> String -> Result String Il.Func
+lowerAddProbeW rawMid rep table entryKey probe funcName =
+    case Rt.loadArm True rawMid of
+        Err e ->
+            Err e
+
+        Ok wordRt ->
+            let
+                prog =
+                    probe :: [ u3Callee, polyCallee ] ++ rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+            in
+            case
+                QbeLower.lowerWith RtLayout.wordLayout wordRt rep True True True True True True 1 False True table
+                    (rtArities prog)
+                    prog
+                    entryKey
+            of
+                Ok mod ->
+                    case funcByName funcName mod of
+                        Just f ->
+                            Ok f
+
+                        Nothing ->
+                            Err ("no " ++ funcName)
+
+                Err e ->
+                    Err e
+
+
+{-| An `l`-width ADD — the raw arithmetic op (the runtime's own adds live in
+`Rt.+`'s body, not in this function). -}
+hasBinLAdd : Il.Func -> Bool
+hasBinLAdd f =
+    anyInst
+        (\i ->
+            case i of
+                Il.Bin _ Il.L Il.Add _ _ ->
+                    True
+
+                _ ->
+                    False
+        )
+        f
+
+
+{-| The fixnum writer's SHIFT-UP (`shl w, tagBits`) — the other half of the
+round trip `hasTagSar` reads, so a row can tell "the writer is here" from "some
+other `sar` is here". -}
+hasShlTag : Il.Func -> Bool
+hasShlTag f =
+    anyInst
+        (\i ->
+            case i of
+                Il.Bin _ Il.L Il.Shl _ (Il.Con n) ->
+                    n == RtLayout.wordLayout.tagBits
+
+                _ ->
+                    False
+        )
+        f
+
+
+{-| The size of the frame block the defun allocates (`alloc8 N`) — the slot
+count, in bytes, which is what a raw binder must shrink. -}
+alloc8Size : Il.Func -> Int
+alloc8Size f =
+    List.foldl
+        (\b acc ->
+            List.foldl
+                (\i a ->
+                    case i of
+                        Il.Alloc _ n ->
+                            max a n
+
+                        _ ->
+                            a
+                )
+                acc
+                b.body
+        )
+        0
+        f.blocks
+
+
 {-| THE ARITHMETIC PRIM'S EMIT (perf word-arm-arith): `x + 1` — one operand a
 PARAMETER, so no operand-type fast path can take it on either arm and the two
 emissions differ ONLY by the arm.
@@ -24085,3 +24459,4 @@ emit1BitsetRows =
     , check "EMIT-1 S1: `colorUnits`'s occupancy covers every index first-fit can place — nslots=31, taken {0..29}, u1 (base 5, width 3, live [0,10]) and u2 (base 9, width 1, live [0,10]) plan to {5->30, 9->33}; the shipped `bsWords nslots * 31`-bit occupancy silently dropped u2's slot 31 and planned it INSIDE u1's run"
         (Dict.get 5 handPlan == Just 30 && Dict.get 9 handPlan == Just 33)
     ]
+
