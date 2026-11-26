@@ -85,8 +85,38 @@ module Mid.Js.Emit exposing (emitProgram)
 -- runtime's own printing RULES over this representation.  The per-fixture
 -- diffs against `expected/*.txt` are what proves the transcription.
 --
--- TAIL CALLS ARE NOT PORTED (plan §4, U3): a tail call is an ordinary JS call
--- here, so a deep self-tail grows the JS stack.
+-- ======================== TAIL CALLS (U3, plan §4 / crux 1) ========================
+-- A SATURATED SELF-CALL IN TAIL POSITION becomes an in-frame `while` loop that
+-- rewrites the parameter bindings and `continue`s — the elm-crib idiom
+-- (`compiler.js`'s while loops) and the same in-frame loop `Mid.Qbe.Lower`
+-- emits for its self-tail (`lowerApp`: stage the args, blit them into the param
+-- slots, jump the body).  Every defun body is therefore emitted inside
+-- `while (true)`, and `emitTail` is the ONE place that knows where a tail
+-- position is.  Its rules MIRROR `lowerTail` (Lower.elm:4402) exactly:
+--
+--   * a `Let` body, both `If` arms and every `Case` alt inherit the position;
+--   * `NoTail` is TRANSPARENT — `lowerTail` strips it, so a NoTail'd tail App
+--     IS a tail call in the native lane (Lower.elm:3056) and is a loop here;
+--   * a `Lam` body is a NEW function (`Qbe.Lower`'s paramFacts sets self to ""
+--     for a closure body), so a tail call to the enclosing defun from INSIDE a
+--     lambda is a cross-tail, not a loop;
+--   * an UNDER-/OVER-applied self-call is not saturated, so it keeps the `$app`
+--     route (`callFacts`: only `nargs == arity` is a tail call).  An
+--     under-application RETURNS a partial closure; an over-application needs
+--     the call's result to continue — neither is a tail call in either lane.
+--
+-- CROSS-DEFUN tail calls (and non-tail recursion) stay ordinary JS calls: V8
+-- has no proper tail calls, so they grow the stack.  The emitted program owns a
+-- BUDGET for that growth and ONE named diagnostic at its boundary (see
+-- `entryDriver`), which is natdepth's shape (docs/qbe-backend.md): a loud
+-- failure at the real resource boundary, never a silent wrong answer.
+--
+-- MEASURED on this host (node v26.13.1, default flags, plain recursive probe):
+-- 10453 frames before V8's catchable RangeError (7378 at 3 args, 4478 through
+-- `$app`).  `--stack-size` ladder, same probe: 2048 KiB -> 20125 frames, 4096
+-- -> 40290, 8192 -> 80620, 16384 -> SIGSEGV (139).  So the pinned budget is
+-- 8192 KiB — the largest measured-safe rung, 4x the 20000-frame non-tail
+-- fixture a 1 MiB default stack cannot run.
 
 import Dict exposing (Dict)
 import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..), Match(..), Step(..), ValuePath(..))
@@ -133,6 +163,33 @@ defunArity d =
             0
 
 
+{-| THE PINNED V8 STACK BUDGET, in KiB — ONE number, MEASURED (the ladder is in
+the module header): the default ~1 MiB stack runs 10453 plain frames and dies
+before the 20000-frame non-tail fixture can finish; 8192 KiB runs 80620 plain
+frames and 16384 KiB SIGSEGVs on this host, so 8192 is the largest
+measured-safe rung.  The emitted program re-execs itself once with it (run.js's
+RUN_STACK_KB mechanism), and the diagnostic below names it.
+-}
+stackKib : Int
+stackKib =
+    8192
+
+
+{-| THE ONE DIAGNOSTIC for the stack boundary — natdepth's shape: a named
+failure at the real resource boundary, never a silent wrong answer.  Deliberately
+distinct from the native arm's "native stack depth exceeded" and the
+interpreter's "call stack depth exceeded" so no arm's grep can match another
+backend's message.
+-}
+stackDiagnostic : String
+stackDiagnostic =
+    "js: stack depth exceeded: the entry's recursion exhausted the "
+        ++ String.fromInt stackKib
+        ++ " KiB JS stack budget pinned by this program - rewrite the recursion as "
+        ++ "tail-recursive (a saturated self-tail becomes a while loop) or raise the "
+        ++ "budget at the top of this file"
+
+
 {-| The driver: call the entry (arity 0) and print its value through
 `$printValue` — the transcription of `Rt.printValue` (runtime.mid:2274), which
 writes the walk's bytes to stdout and then one newline.
@@ -149,11 +206,35 @@ entryDriver arities entryKey =
 
         Just 0 ->
             Ok
-                ("// the driver: call the entry (arity 0) and print its value through\n"
-                    ++ "// $printValue, the transcription of Rt.printValue.\n"
-                    ++ "$printValue("
-                    ++ jsName entryKey
-                    ++ "());"
+                (String.join "\n"
+                    [ "// THE STACK BUDGET (U3): V8's stack cannot be raised once node has"
+                    , "// started, and a cross-defun tail call (or any non-tail recursion)"
+                    , "// grows it.  MEASURED here: the default stack runs 10453 plain frames"
+                    , "// (7378 at 3 args, 4478 through $app); the --stack-size ladder is"
+                    , "// 2048 KiB -> 20125 frames, 4096 -> 40290, 8192 -> 80620, 16384 ->"
+                    , "// SIGSEGV (139), so 8192 KiB is the pinned budget.  The program"
+                    , "// re-execs itself ONCE with it (run.js's RUN_STACK_KB mechanism),"
+                    , "// then runs the entry behind ONE named diagnostic: V8's refusal is a"
+                    , "// catchable RangeError, so the boundary names itself instead of"
+                    , "// leaking a bare trace (natdepth's shape, docs/qbe-backend.md)."
+                    , "if (process.env.OSIER_JS_STACK_DONE !== '1') {"
+                    , "  var $r = require('child_process').spawnSync(process.execPath,"
+                    , "    ['--stack-size="
+                        ++ String.fromInt stackKib
+                        ++ "', __filename].concat(process.argv.slice(2)),"
+                    , "    { stdio: 'inherit', env: Object.assign({}, process.env, { OSIER_JS_STACK_DONE: '1' }) });"
+                    , "  process.exit($r.status === null ? 1 : $r.status);"
+                    , "}"
+                    , "try {"
+                    , "  $printValue(" ++ jsName entryKey ++ "());"
+                    , "} catch ($e) {"
+                    , "  if ($e instanceof RangeError && /call stack/i.test(String($e && $e.message))) {"
+                    , "    process.stderr.write(" ++ jsString stackDiagnostic ++ " + String.fromCharCode(10));"
+                    , "    process.exit(1);"
+                    , "  }"
+                    , "  throw $e;"
+                    , "}"
+                    ]
                 )
 
         Just n ->
@@ -174,21 +255,25 @@ emitDefun : Dict String Int -> Defun -> Result String String
 emitDefun arities d =
     case d.value of
         Lam l ->
+            -- EVERY defun body runs inside `while (true)`: the loop is what a
+            -- saturated self-tail `continue`s (emitTail), so the wrap is
+            -- unconditional and no "does it recurse" pass can drift from the
+            -- emitter's own notion of a tail position.
             Result.map
                 (\body ->
                     "function "
                         ++ jsName d.key
                         ++ "("
                         ++ String.join ", " (List.map paramName l.params)
-                        ++ ") {\n  return "
+                        ++ ") {\n  while (true) {\n"
                         ++ body
-                        ++ ";\n}\n"
+                        ++ "\n  }\n}\n"
                         ++ jsName d.key
                         ++ ".a = "
                         ++ String.fromInt (List.length l.params)
                         ++ ";"
                 )
-                (emitExp arities l.body)
+                (emitTail arities d.key l.params [] l.body)
 
         _ ->
             Err ("js: defun " ++ d.key ++ " is not a Lam")
@@ -199,13 +284,175 @@ paramName b =
     "v" ++ String.fromInt b.id
 
 
+-- ============================ TAIL POSITION ============================
+-- The statement form: every path ENDS in `return <value>;` or, for a saturated
+-- self-tail, rewrites the parameters and `continue`s the defun's loop.  See the
+-- module header for the rules this mirrors (Mid.Qbe.Lower.lowerTail).
+--
+-- `path` is the nesting path of the enclosing `Case` alt, and it is what makes
+-- the alt labels unique: nested labelled blocks cannot share a label in JS, and
+-- a nested case IS emitted as labelled blocks here (it used to be an IIFE, which
+-- a `continue` cannot cross).
+
+
+emitTail : Dict String Int -> String -> List Binder -> List Int -> Exp -> Result String String
+emitTail arities self params path exp =
+    case exp of
+        NoTail inner ->
+            -- Transparent, exactly as lowerTail strips it (Lower.elm:3056).
+            emitTail arities self params path inner
+
+        App app ->
+            case selfTail app.fn app.args self (List.length params) of
+                Just args ->
+                    emitSelfTail arities params args
+
+                Nothing ->
+                    Result.map (\e -> "return " ++ e ++ ";") (emitExp arities exp)
+
+        If block ->
+            Result.map3
+                (\c t e ->
+                    "if (("
+                        ++ c
+                        ++ ") === true) { "
+                        ++ t
+                        ++ " } else { "
+                        ++ e
+                        ++ " }"
+                )
+                (emitExp arities block.cond)
+                (emitTail arities self params path block.thenBranch)
+                (emitTail arities self params path block.elseBranch)
+
+        Let block ->
+            case sequence (List.map (letLine arities) block.binders) of
+                Err msg ->
+                    Err msg
+
+                Ok lines ->
+                    Result.map
+                        (\b -> String.join "" lines ++ b)
+                        (emitTail arities self params path block.body)
+
+        Case branch ->
+            emitTailCase arities self params path branch
+
+        _ ->
+            Result.map (\e -> "return " ++ e ++ ";") (emitExp arities exp)
+
+
+{-| Is this `App` a SATURATED self-call (the one shape that becomes a loop)?
+The test is `Mid.Qbe.Lower.callFacts`'s: a `GRef` head that is not a 0-arity
+force, whose arg count is exactly the defun's arity.  Anything else — a
+lambda-headed app, a forced thunk, under/over-application — is a value
+expression and keeps the ordinary call.
+-}
+selfTail : Exp -> List Exp -> String -> Int -> Maybe (List Exp)
+selfTail fn args self arity =
+    case fn of
+        GRef ref ->
+            if (not ref.force) && ref.key == self && List.length args == arity then
+                Just args
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
+
+
+{-| The in-frame loop step: stage every argument into a temp FIRST (an argument
+may read a parameter the previous assignment already overwrote), then blit the
+temps into the parameter slots and `continue` — `lowerSelfTail`'s "stage args,
+blit to the param slots, jump @body".
+-}
+emitSelfTail : Dict String Int -> List Binder -> List Exp -> Result String String
+emitSelfTail arities params args =
+    case sequence (List.indexedMap (\i a -> Result.map (Tuple.pair i) (emitExp arities a)) args) of
+        Err msg ->
+            Err msg
+
+        Ok pairs ->
+            Ok
+                ("{ "
+                    ++ String.concat
+                        (List.map
+                            (\( i, a ) -> "var $t" ++ String.fromInt i ++ " = " ++ a ++ "; ")
+                            pairs
+                        )
+                    ++ String.concat
+                        (List.map2
+                            (\b ( i, _ ) -> paramName b ++ " = $t" ++ String.fromInt i ++ "; ")
+                            params
+                            pairs
+                        )
+                    ++ "continue; }"
+                )
+
+
+emitTailCase :
+    Dict String Int
+    -> String
+    -> List Binder
+    -> List Int
+    ->
+        { scrutinee : Exp
+        , scrutId : Binder
+        , alts : List Alt
+        , endLabel : String
+        }
+    -> Result String String
+emitTailCase arities self params path branch =
+    Result.map2
+        (\scrutText altsText ->
+            "var "
+                ++ paramName branch.scrutId
+                ++ " = "
+                ++ scrutText
+                ++ "; "
+                ++ altsText
+                ++ "throw new Error('js: non-exhaustive case'); "
+        )
+        (emitExp arities branch.scrutinee)
+        (emitTailAlts arities branch.scrutId self params path (List.indexedMap Tuple.pair branch.alts))
+
+
+emitTailAlts :
+    Dict String Int
+    -> Binder
+    -> String
+    -> List Binder
+    -> List Int
+    -> List ( Int, Alt )
+    -> Result String String
+emitTailAlts arities scrutId self params path alts =
+    Result.map (String.join " ")
+        (sequence (List.map (\( i, alt ) -> emitTailAlt arities scrutId self params (path ++ [ i ]) alt) alts))
+
+
+emitTailAlt : Dict String Int -> Binder -> String -> List Binder -> List Int -> Alt -> Result String String
+emitTailAlt arities scrutId self params labelPath alt =
+    let
+        label =
+            "$c" ++ String.join "_" (List.map String.fromInt labelPath)
+    in
+    Result.map3
+        (\tests binds body -> label ++ ": { " ++ tests ++ binds ++ body ++ " }")
+        (emitGuardedTests arities scrutId alt.matches label)
+        (emitBinds arities scrutId alt.binds)
+        (emitTail arities self params labelPath alt.body)
+
+
 
 -- ============================ EXPRESSIONS ============================
 -- Every expression is emitted as a JS EXPRESSION.  Control flow that needs
 -- STATEMENTS (`If`, `Let`, `Case`) becomes an immediately invoked function
--- expression, so no emission position has to be tracked here: there is no
--- tail-call machinery in U2 for a position to matter to, so `NoTail` is
--- transparent.
+-- expression here, so a VALUE position never has to know where the enclosing
+-- function's tail is; the tail positions are `emitTail`'s alone.  `NoTail` is
+-- transparent (lowerTail strips it), and a `Lam` emits its own body through the
+-- VALUE path — a lambda body is its own function, whose self key is "" (see the
+-- module header).
 
 
 emitExp : Dict String Int -> Exp -> Result String String
@@ -1059,9 +1306,11 @@ header defuns entryKey =
     , "// BYTE-addressed, so String.length is a byte count.  Symbol is {t:2, e:[name]};"
     , "// Bool is a JS boolean; a list cell is {t:4, e:[car,cdr]}, nil {t:5}, an"
     , "// ADT/vector {t:10, e:[tagSym, args..]}.  Closures are arity-tagged JS"
-    , "// functions (`.a`) applied by $app.  Tail calls are NOT ported yet (a deep"
-    , "// self-tail grows the JS stack — U3).  The printer ($printValue) is a"
-    , "// transcription of Rt.pvV; Rt.main is not emitted (see Mid.Js.Emit's header)."
+    , "// functions (`.a`) applied by $app.  A saturated self-tail is an in-frame"
+    , "// `while` loop; a cross-tail stays a call under the pinned 8192 KiB stack"
+    , "// budget with ONE named diagnostic at the boundary (see the driver).  The"
+    , "// printer ($printValue) is a transcription of Rt.pvV; Rt.main is not emitted"
+    , "// (see Mid.Js.Emit's header)."
     , ""
     ]
 
