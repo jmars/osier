@@ -354,7 +354,11 @@ supplies the token.
 binders whose types are equal (a context is an unordered ROW, so a program whose
 two labels have the same type typechecks in either binder order; the emit writes
 them in the program's reading order and the residual's BEHAVIOUR is what pins the
-result — the raw route has the same hole on its LHS).
+result — the raw route has the same hole on its LHS).  Nor does it guarantee
+anything about the TYPED route's TIMING: the economic numbers above are the RAW
+route's only (`tools/osier-staged-interp.sh` compiles `StagedGen`/`StagedMain`),
+so the typed route's speed and `.ssa` size are UNMEASURED — do not read the
+~40× as the typed path's.
 
 **The oracle, measured.**  `StagedTypedOracle` answers
 `p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok`: for the closed programs
@@ -394,9 +398,11 @@ binder emits — `(\x -> ` ++ raw ++ `)`, two wrappers for `p5`.
   what is still string-code v1 is the HOOK (stage 1 takes the generator's result
   as text) — which is why the typed path reaches stage 2 through `render`.
 - **Not claimed by the TYPED path:** the ORDER of two equal-typed binders (see
-  the L1c/L1d section), and a typed quote written directly inside another typed
+  the L1c/L1d section); a typed quote written directly inside another typed
   quote's BODY (not spliced) — the parser slices its source text into the
-  residual; splice the inner quote instead.
+  residual; splice the inner quote instead; and the typed route's TIMING and
+  `.ssa` size, which are UNMEASURED (the economic numbers above are the raw
+  route's — `tools/osier-staged-interp.sh` never compiles `StagedTypedGen`).
 
 ## The de Bruijn predecessor, and why labels win
 
