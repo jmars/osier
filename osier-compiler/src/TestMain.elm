@@ -14195,6 +14195,7 @@ checks rt rawMidText =
         ++ gapELitRows
         ++ midcPallocRootRows rt
         ++ gapEMonoRows
+        ++ u2MonoRows
         ++ midcConvergeRows rt
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
@@ -14820,6 +14821,238 @@ gapEMonoRows =
                 )
         )
     ]
+
+
+{-| U2's rows: THE SPECIALISER'S `PrimApp` OPERAND, and the property it exists
+for — THE CLONE'S RECURSION STAYS IN THE CLONE.
+
+The defect these rows pin (MEASURED on `tools/bench/monoarith.elm` by the S4-w
+planner): a recursive polymorphic defun passes `n - 1` to itself, `argTypeOf`
+admitted only `Var`/`NoTail`/`Lit`/`App`, so the site was `untyped` and the
+`$Int` clone was INSTRUCTION-IDENTICAL to its base with BOTH recursive calls
+naming the base — a clone that pays for its own body and then runs the generic
+loop. With the PrimApp arm the clone's self-call derives the SAME instantiation
+the clone itself was built at, so its key equals the clone's own key and the
+recursion stays in.
+
+Four facts, one fixture each, all of them visible in the pass's own output
+(the program and the `# mono:` line), which is why the rows read the pass and
+not an `.ssa`:
+
+  (1) ONE clone, and its table entry is the closed monotype `Int -> Int`;
+  (2) the CLONE's body calls the CLONE (its own key) in both recursive
+      positions;
+  (3) the ORIGINAL's body still calls the ORIGINAL — clone-don't-replace: its
+      `n` is still the scheme's `number`, so its two sites stay `untyped`;
+  (4) the operand census moved: `untyped` counts only the original's two sites
+      and the two converted ones are attributed to `prim=2` (with the arm
+      disabled the same fixture reads `untyped=4 prim=0` — see the fail-ability
+      note);
+  (5) controls — a `PrimApp` in a non-Int instantiation (`f 1.5`, the clone's
+      `n - 1` with `n : Float`) stays `untyped` with `prim=0`, a big-literal
+      operand stays `untyped` with `prim=0`, and a fixture with NO candidate
+      still reports nothing at all (`note == ""`), which is the pass-level half
+      of the `QBE_NOMONO=1` byte-identity property.
+
+FAIL-ABILITY, MEASURED (this tree, the arm disabled -> `PrimApp` returns
+`Nothing`, rebuilt): rows (1), (2), (4) and (5) are RED — `fibSrc` then reads
+`clones=0 converted=0 untyped=3 prim=0`, so the clone and its self-calls do not
+exist at all. Row (3) stays GREEN by design and that is the point of it: it is
+the clone-don't-replace invariant, which a bug that rewrote the ORIGINAL's sites
+would red and which disabling the arm must NOT red. The three controls also stay
+green, which is what makes them controls and not a second copy of the property.
+Restored, all eight are green. `QBE_NOMONO=1` byte-identity for a fixture the pass does NOT touch is
+the existing corpus/gate attribution and is not re-proved here.
+-}
+u2MonoRows : List String
+u2MonoRows =
+    let
+        broken =
+            " (the fixture did not parse/infer/compile)"
+
+        fibSrc =
+            "module T exposing (fibPoly, fibAt, main)\n\nfibPoly : number -> number\nfibPoly n =\n    if n < 2 then\n        n\n\n    else\n        fibPoly (n - 1) + fibPoly (n - 2)\n\n\nfibAt : Int -> Int\nfibAt n =\n    fibPoly (n - 1)\n\n\nmain : Int\nmain =\n    fibAt 5\n"
+
+        nestedSrc =
+            "module T exposing (f, main)\n\nf : number -> number\nf n =\n    if n < 2 then\n        n\n\n    else\n        f ((n - 1) - 1)\n\n\nmain : Int\nmain =\n    f 5\n"
+
+        floatSrc =
+            "module T exposing (f, main)\n\nf : number -> number\nf n =\n    if n < 2 then\n        n\n\n    else\n        f (n - 1)\n\n\nmain : Float\nmain =\n    f 1.5\n"
+
+        bigLitSrc =
+            "module T exposing (f, main)\n\nf : number -> number\nf n =\n    if n < 2 then\n        n\n\n    else\n        f (n - 1152921504606846976)\n\n\nmain : Int\nmain =\n    f 5\n"
+
+        inertSrc =
+            "module T exposing (g, main)\n\ng : Int -> Int\ng x =\n    x + 1\n\n\nmain : Int\nmain =\n    g 3\n"
+
+        row src k =
+            case monoRun src of
+                Just out ->
+                    k out
+
+                Nothing ->
+                    check ("U2 PrimApp operand: the fixture compiles through the specialiser" ++ broken) False
+
+        fieldIs key want out =
+            monoNoteField key out.note == Just want
+
+        cloneOf base out =
+            List.filter (\d -> String.startsWith (base ++ "$") d.key) out.program
+
+        defunOf key out =
+            List.filter (\d -> d.key == key) out.program |> List.head
+
+        intToInt =
+            Rep.TFun (Rep.TCon "Int" []) (Rep.TCon "Int" [])
+
+        cloneType base out =
+            cloneOf base out
+                |> List.head
+                |> Maybe.andThen (\d -> Dict.get d.key out.table.defuns)
+                |> Maybe.map .defunType
+    in
+    [ row fibSrc
+        (\out ->
+            check "U2 PrimApp operand (1): a `PrimApp` argument CREATES the clone — `fibAt : Int -> Int` calls `fibPoly (n - 1)` with `n : Int`, so the site types, `T.fibPoly` is instantiated at Int and there is exactly ONE clone, whose table entry is the CLOSED monotype `Int -> Int`. With the arm disabled this fixture reads `clones=0`: the only sites it has are the `n - 1` operands, so before U2 nothing here could be specialised at all"
+                (fieldIs "clones" "1" out
+                    && fieldIs "candidates" "5" out
+                    && List.length (cloneOf "T.fibPoly" out)
+                    == 1
+                    && cloneType "T.fibPoly" out
+                    == Just (QbeTypes.Monotype intToInt)
+                )
+        )
+    , row fibSrc
+        (\out ->
+            let
+                cloneCalls =
+                    List.concatMap (\d -> recursiveCallees d) (cloneOf "T.fibPoly" out)
+            in
+            check "U2 PrimApp operand (2): the CLONE'S OWN RECURSION STAYS IN THE CLONE — both of the clone body's recursive calls name the clone's own key (`T.fibPoly$Int -> Int`), not the generic original (measured defect on tools/bench/monoarith.elm: before U2 both named the original, so the clone ran the polymorphic loop once and the specialisation paid for nothing)"
+                (case List.map .key (cloneOf "T.fibPoly" out) of
+                    [ k ] ->
+                        cloneCalls == [ k, k ]
+
+                    _ ->
+                        False
+                )
+        )
+    , row fibSrc
+        (\out ->
+            let
+                origCalls =
+                    List.concatMap recursiveCallees (List.filter (\d -> d.key == "T.fibPoly") out.program)
+            in
+            check "U2 PrimApp operand (3): CLONE, DO NOT REPLACE — the ORIGINAL's body is untouched: both of ITS recursive calls still name `T.fibPoly`, whose `n` is the scheme's `number` variable (its two sites stay `untyped`, which row 4 counts)"
+                (origCalls == [ "T.fibPoly", "T.fibPoly" ])
+        )
+    , row fibSrc
+        (\out ->
+            check "U2 PrimApp operand (4): THE OPERAND CENSUS MOVED — `untyped=2` counts ONLY the original's two sites, and the three converted ones (the entry's `fibPoly (n - 1)` and the clone's two) are attributed to the new `prim=` counter (`prim=3`). With the arm disabled the same fixture reads `clones=0 converted=0 untyped=3 prim=0`, so the counter and the drop have one cause"
+                (fieldIs "untyped" "2" out
+                    && fieldIs "prim" "3" out
+                    && fieldIs "converted" "3" out
+                    && fieldIs "lit" "0" out
+                    && fieldIs "app" "0" out
+                )
+        )
+    , row nestedSrc
+        (\out ->
+            check "U2 PrimApp operand (5): the arm is RECURSIVE — `f ((n - 1) - 1)` types its left operand through the SAME arm (both of ITS operands are Int), so the site converts (`prim=1`) and the clone's self-call is its own key (`converted=2`: the outer `f 5` and the clone's recursion). A non-recursive guard would leave this `untyped`"
+                (fieldIs "prim" "1" out
+                    && fieldIs "converted" "2" out
+                    && fieldIs "untyped" "1" out
+                    && List.length (cloneOf "T.f" out)
+                    == 1
+                )
+        )
+    , row floatSrc
+        (\out ->
+            check "U2 PrimApp operand (6) CONTROL: a non-Int operand STAYS UNTYPED — `main = f 1.5` clones `f` at Float (the literal arm), but inside that clone `n : Float`, so `n - 1` does not type: `prim=0`, both self-calls `untyped`, and NO recursion is converted. The arm admits Int, not \"both operands have SOME type\""
+                (fieldIs "prim" "0" out
+                    && fieldIs "clones" "1" out
+                    && fieldIs "converted" "1" out
+                    && fieldIs "untyped" "2" out
+                    && fieldIs "lit" "1" out
+                )
+        )
+    , row bigLitSrc
+        (\out ->
+            check "U2 PrimApp operand (7) CONTROL: a `LNumberBig` operand is still denied — `f (n - 1152921504606846976)` reads as `prim=0` and the self-calls stay `untyped`, because the operand reader is `argTypeOf` and ITS big-literal arm is a denial (nothing proves those digits fit an i64). An arm that typed its operands itself would convert this site"
+                (fieldIs "prim" "0" out
+                    && fieldIs "untyped" "2" out
+                    && fieldIs "converted" "1" out
+                )
+        )
+    , row inertSrc
+        (\out ->
+            check "U2 PrimApp operand (8) CONTROL: a fixture with NO candidate still reports NOTHING (`note == \"\"`) and the pass ADDS nothing — no clone key in the returned program and the unit's own defuns unchanged. That is the pass-level half of the `QBE_NOMONO=1` byte-identity property the corpus freeze rides on: the new arm cannot make an untouched fixture start carrying a `# mono:` line"
+                (out.note
+                    == ""
+                    && List.all (\d -> not (String.contains "$" d.key)) out.program
+                    && List.sort (List.filter (\k -> String.startsWith "T." k) (List.map .key out.program))
+                    == [ "T.g", "T.main" ]
+                )
+        )
+    ]
+
+
+{-| The GRef keys of the U2 fixture's two RECURSIVE calls: the fixture's body is
+an `If` (NoTail-stripped) whose else branch is the `+`, and each of the `+`'s
+two arguments must be a DIRECT call. The shape is FIXED by the fixture, so
+anything else reads as a sentinel string — a body the pass rewrote into another
+shape is a RED, never a silent skip.
+-}
+recursiveCallees : Defun -> List String
+recursiveCallees d =
+    let
+        body =
+            case d.value of
+                Lam lambda ->
+                    stripWrappers lambda.body
+
+                other ->
+                    stripWrappers other
+
+        elseBranch =
+            case body of
+                If block ->
+                    stripWrappers block.elseBranch
+
+                other ->
+                    other
+
+        plusArgs =
+            case elseBranch of
+                PrimApp { prim, args } ->
+                    if prim == "+" then
+                        args
+
+                    else
+                        []
+
+                _ ->
+                    []
+    in
+    List.map appCallee plusArgs
+
+
+{-| The key of a direct call's head, or a sentinel naming what was there
+instead.
+-}
+appCallee : Exp -> String
+appCallee exp =
+    case stripWrappers exp of
+        App app ->
+            case app.fn of
+                GRef ref ->
+                    ref.key
+
+                _ ->
+                    "<not-a-direct-call>"
+
+        _ ->
+            "<not-a-call>"
 
 
 {-| Run the specialiser on a single-module fixture through the SAME stages
