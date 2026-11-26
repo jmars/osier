@@ -119,6 +119,7 @@ module Mid.Js.Emit exposing (WasmBridge, emitProgram, emitProgramWasm)
 -- fixture a 1 MiB default stack cannot run.
 
 import Dict exposing (Dict)
+import Mid.Wasm.Emit as WasmEmit
 import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..), Match(..), Step(..), ValuePath(..))
 
 
@@ -140,6 +141,7 @@ type alias WasmBridge =
     { b64 : String
     , exports : List String
     , seats : Dict String String
+    , entry : String
     }
 
 
@@ -236,6 +238,37 @@ distinct from the native arm's "native stack depth exceeded" and the
 interpreter's "call stack depth exceeded" so no arm's grep can match another
 backend's message.
 -}
+wasmStackDiagnostic : String
+wasmStackDiagnostic =
+    "wasm: stack depth exceeded: a non-tail call ran past the "
+        ++ String.fromInt WasmEmit.stackLimit
+        ++ "-frame wasm budget pinned by this program - rewrite the recursion as "
+        ++ "tail-recursive (a saturated self-tail becomes a loop: node has no wasm "
+        ++ "PTC) or raise the pinned bound at the top of this file"
+
+
+{-| A trap out of the wasm half that is NOT a stack check: named as the engine's
+own trap (with the pinned bound offered as the likely cause) rather than guessed
+as one.
+-}
+wasmTrapDiagnostic : String
+wasmTrapDiagnostic =
+    "wasm: the boot trapped in wasm (" ++ String.fromInt WasmEmit.stackLimit ++ "-frame pinned bound, or a trap this lane does not name): "
+
+
+{-| A `RangeError` out of the wasm half: node reports an ENGINE stack overflow the
+same way it reports the JS one (MEASURED at 96,000 nested wasm frames), so the
+message names both budgets rather than claiming the JS one.
+-}
+engineStackDiagnostic : String
+engineStackDiagnostic =
+    "js/wasm: stack depth exceeded: the recursion exhausted node's stack (the "
+        ++ String.fromInt stackKib
+        ++ " KiB JS budget THIS program pins, or the wasm stack, which node reports "
+        ++ "with the same RangeError) - rewrite it tail-recursively (a saturated "
+        ++ "self-tail becomes a loop) or raise the budget at the top of this file"
+
+
 stackDiagnostic : String
 stackDiagnostic =
     "js: stack depth exceeded: the entry's recursion exhausted the "
@@ -255,6 +288,81 @@ arity-N entry has no argument source here.
 -}
 entryDriver : Ctx -> String -> Result String String
 entryDriver arities entryKey =
+    case arities.bridge of
+        Just _ ->
+            entryDriverBoot arities entryKey
+
+        Nothing ->
+            entryDriverJs arities entryKey
+
+
+{-| W4's driver: the WASM module drives the boot.
+-}
+entryDriverBoot : Ctx -> String -> Result String String
+entryDriverBoot arities entryKey =
+    case Dict.get entryKey arities.defuns of
+        Nothing ->
+            Err ("js: unknown global referenced: " ++ entryKey)
+
+        Just 0 ->
+            Ok
+                (String.join "\n"
+                    (List.concat
+                        [ [ "// THE BOOT (W4): the WASM module drives the run.  Its `__boot` export"
+                          , "// calls the entry through the __osier_entry import (the JS half below"
+                          , "// evaluates the osier entry and boxes the value), then prints it with"
+                          , "// the RUNTIME's own Rt.printValue — lowered from runtime.mid into wasm,"
+                          , "// whose write is the env.write import.  No JS copy of the printer is"
+                          , "// on this path."
+                          ]
+                        , [ "if (process.env.OSIER_JS_STACK_DONE !== '1') {"
+                          , "  var $r = require('child_process').spawnSync(process.execPath,"
+                          , "    ['--stack-size="
+                                ++ String.fromInt stackKib
+                                ++ "', __filename].concat(process.argv.slice(2)),"
+                          , "    { stdio: 'inherit', env: Object.assign({}, process.env, { OSIER_JS_STACK_DONE: '1' }) });"
+                          , "  process.exit($r.status === null ? 1 : $r.status);"
+                          , "}"
+                          ]
+                        , [ "try {"
+                          , "  $wasmEx.__boot();"
+                          , "} catch ($e) {"
+                          , "  if ($e instanceof WebAssembly.RuntimeError) {"
+                          , "    process.stderr.write("
+                                ++ jsString wasmTrapDiagnostic
+                                ++ " + String($e) + String.fromCharCode(10));"
+                          , "    process.exit(1);"
+                          , "  }"
+                          , "  if ($e instanceof RangeError && /call stack/i.test(String($e && $e.message))) {"
+                          , "    process.stderr.write("
+                                ++ jsString engineStackDiagnostic
+                                ++ " + String.fromCharCode(10));"
+                          , "    process.exit(1);"
+                          , "  }"
+                          , "  throw $e;"
+                          , "}"
+                          ]
+                        ]
+                    )
+                )
+
+        Just n ->
+            Err
+                ("js: the driver calls only a 0-arity entry; "
+                    ++ entryKey
+                    ++ " has arity "
+                    ++ String.fromInt n
+                    ++ " so its arguments have no source in the emitted artifact (argv staging is Rt.main's, which this backend does not emit)"
+                )
+
+
+{-| THE OLD DRIVER, kept for the no-bridge lane (`emitProgram`, the mid-entry host
+of W1): call the entry and print through the transcribed `$printValue`.
+
+The wasm-bridge driver above replaces this on every front-end artifact (W4).
+-}
+entryDriverJs : Ctx -> String -> Result String String
+entryDriverJs arities entryKey =
     case Dict.get entryKey arities.defuns of
         Nothing ->
             Err ("js: unknown global referenced: " ++ entryKey)
@@ -1829,7 +1937,17 @@ wasmHost bridge =
     , "// provides over node.  Only the seats whose behaviour is unambiguous are here;"
     , "// a module that calls a seat this table lacks fails to INSTANTIATE and the"
     , "// catch below names it, so a missing seat is a loud link error, never a stub."
+    , "// THE ENTRY CALLBACK (plan §2 D4): the wasm boot calls this to obtain the"
+    , "// osier entry's value, boxed into the wasm heap.  The JS function it calls is"
+    , "// the SPLIT's other half — the front-end defuns — so the osier program is"
+    , "// still JS; what is wasm is the runtime (Rt.printValue and friends)."
+    , "function $wasmEntry() { return $boxVal(" ++ jsName bridge.entry ++ "()); }"
     , "var $wasmEnv = {"
+    , "  __osier_entry: function () { return $wasmEntry(); },"
+    , "  osier_stack_overflow: function () {"
+    , "    process.stderr.write(" ++ jsString wasmStackDiagnostic ++ " + String.fromCharCode(10));"
+    , "    process.exit(1); return 0n;"
+    , "  },"
     , "  getpid: function () { return BigInt(process.pid); },"
     , "  write: function ($fd, $ptr, $len) {"
     , "    var $b = $wasmRead($ptr, $len);"
@@ -1837,7 +1955,65 @@ wasmHost bridge =
     , "    return BigInt($b.length);"
     , "  },"
     , "  exit: function ($code) { process.exit(Number($code)); return 0n; },"
-    , "  rt_halt: function () { process.exit(1); return 0n; }"
+    , "  rt_halt: function () { process.exit(1); return 0n; },"
+    , "  // THE LIBC SEATS the reached runtime calls.  `malloc`/`free` come out of the"
+    , "  // SAME linear memory the mid heap uses (`__alloc`, a bump pointer), so a"
+    , "  // buffer malloc'd here is byte-addressable by mid code and reachable by"
+    , "  // `env.write`; free is a no-op because nothing in the print path's lifetime"
+    , "  // returns memory (the arena is reset at boot, not during a print)."
+    , "  malloc: function ($n) { return $wasmEx.__alloc(BigInt.asIntN(64, $n)); },"
+    , "  free: function ($p) { return 0n; },"
+    , "  // `strtod`/`strfromd` are LIBC, not runtime behaviour: the runtime's own"
+    , "  // Rt.fShortest searches p upward, rendering with strfromd and reading back"
+    , "  // with strtod until the round trip closes.  Both are hosted over the same"
+    , "  // linear memory, and the rendering is glibc's shape (`d.dddde±XX`)."
+    , "  strtod: function ($p, $end) {"
+    , "    var sv = $wasmMem();"
+    , "    var s0 = \"\";"
+    , "    var i0 = Number($p);"
+    , "    while (true) { var c = sv.getUint8(i0); if (c === 0) { break; } s0 += String.fromCharCode(c); i0 = i0 + 1; }"
+    , "    var d = Number(s0);"
+    , "    if (s0.indexOf('n') >= 0 || s0.indexOf('N') >= 0) { d = NaN; }"
+    , "    return $wasmF64Bits(d);"
+    , "  },"
+    , "  strfromd: function ($dst, $size, $fmt, $bits) {"
+    , "    var fv = $wasmMem();"
+    , "    var fp = Number($fmt);"
+    , "    var prec = 0;"
+    , "    var seenDot = false;"
+    , "    var fi = fp + 1;"
+    , "    while (true) {"
+    , "      var fc = fv.getUint8(fi);"
+    , "      if (fc === 0) { break; }"
+    , "      if (seenDot && fc >= 48 && fc <= 57) { prec = prec * 10 + (fc - 48); }"
+    , "      if (fc === 46) { seenDot = true; }"
+    , "      fi = fi + 1;"
+    , "    }"
+    , "    var x = $wasmBitsF64($bits);"
+    , "    var text;"
+    , "    var negZero = (x === 0 && 1 / x < 0);"
+    , "    if (x !== x) { text = \"nan\"; }"
+    , "    else if (x === Infinity) { text = \"inf\"; }"
+    , "    else if (x === -Infinity) { text = \"-inf\"; }"
+    , "    else {"
+    , "      var neg = (x < 0 || negZero) ? '-' : '';"
+    , "      var mant = Math.abs(x).toExponential(prec);"
+    , "      var eAt = mant.indexOf('e');"
+    , "      var m = mant.slice(0, eAt);"
+    , "      var ex = mant.slice(eAt + 1);"
+    , "      var esign = ex.charAt(0) === '-' ? '-' : '+';"
+    , "      var edig = ex.charAt(0) === '-' || ex.charAt(0) === '+' ? ex.slice(1) : ex;"
+    , "      if (edig.length < 2) { edig = '0' + edig; }"
+    , "      text = neg + m + 'e' + esign + edig;"
+    , "    }"
+    , "    var cap = Number($size) - 1;"
+    , "    if (text.length < cap) { cap = text.length; }"
+    , "    var dv = $wasmMem();"
+    , "    var dp = Number($dst);"
+    , "    for (var j = 0; j < cap; j = j + 1) { dv.setUint8(dp + j, text.charCodeAt(j)); }"
+    , "    dv.setUint8(dp + cap, 0);"
+    , "    return BigInt(cap);"
+    , "  }"
     , "};"
     , "var $wasmEx;"
     , "try {"
@@ -1899,7 +2075,11 @@ wasmHost bridge =
     , "  }"
     , "  if (typeof v === \"string\") { var sb = $enc(v); return $wasmEx.__box_string($wasmStage(sb), BigInt(sb.length)); }"
     , "  if (typeof v === \"function\") {"
-    , "    $die(\"js: wasm boundary: a closure cannot cross yet (plan §2 D3(iii) is W4+)\");"
+    , "    // A closure crosses as the runtime's LAMBDA cell (tag 6, no code"
+    , "    // pointer).  It is inert in wasm — this emitter cannot call a value — and"
+    , "    // the printer names it with the runtime's own message, exactly as the"
+    , "    // native arm's `Rt.pvV` does for a lambda result."
+    , "    return $wasmEx.__box_lambda();"
     , "  }"
     , "  if (v === null || typeof v !== \"object\") { $die(\"js: wasm boundary: cannot box a \" + typeof v); }"
     , "  if (v.t === 1) { return $wasmEx.__box_string($wasmStage(v.b), BigInt(v.b.length)); }"
@@ -1933,6 +2113,7 @@ wasmHost bridge =
     , "    for (var i = 0; i < n; i = i + 1) { out.push($unboxVal($wasmEx.__vec_get(p, BigInt(i)))); }"
     , "    return { t: 10, e: out };"
     , "  }"
+    , "  if (tag === 6) { $die(\"js: wasm boundary: a closure cannot cross back from wasm (it has no JS function behind it)\"); }"
     , "  $die(\"js: wasm boundary: cannot unbox value tag \" + tag);"
     , "}"
     , "// THE BOUNDARY CALL: box every argument, call the export, unbox, reset."

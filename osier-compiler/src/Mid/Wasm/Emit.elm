@@ -1,4 +1,4 @@
-module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule)
+module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
 
 -- Mid.Wasm.Emit — `Mid.Ir` -> a WebAssembly BINARY module (W1 of the wasm
 -- plan: handoff-jsbackend-wasm-plan §2 D6/D7, §3 W1; the JS<->wasm BOUNDARY is
@@ -90,11 +90,34 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule)
 -- (deduplicated, never sorted by a Dict walk): nothing here reads a `Dict`'s
 -- iteration order.  Two compiles of one program emit BYTE-IDENTICAL modules.
 --
--- WHAT IS DELIBERATELY NOT HERE: the data section (W4's `qbe_meta` analog),
--- calls between defuns (`GRef`/`RawCall`), closures/lambdas, `Case`, the
--- aggregate builders (`Con`/`Tup`/`RecordLit`/...), `Loop`/`Break`/`Continue`,
--- the float-word nodes and the rest of the raw node set.  Each is a NAMED
--- refusal below.
+-- ======================== W4: THE BOOT (plan §2 D4) ========================
+-- The module now DRIVES the run instead of being called into: `__boot` calls the
+-- entry through the `__osier_entry` import and then prints the value with the
+-- RUNTIME's own `Rt.printValue` — the same runtime.mid defun the native arm runs,
+-- lowered here like any other tree (pvV/pvRec/pvS/pvZ/pvN/pvByte/pvNeed,
+-- numText/digitCount/numFill, floatText/fShortest/fRender/fExpAt/fExpGo/fDigit/
+-- fEmitByte/fEmit, cStrLenGo/byteCopyGo/copyWords/copyWordsGo, die).  Its
+-- `write` is the host's `env.write` seat, so NO JS copy of the printer sits on
+-- this path; the entry itself is still the JS half (the split's other side), and
+-- what crosses back is one boxed value.
+--
+-- TWO SYNTHESIZED ARTIFACTS come with it, both previously the QBE lane's:
+--   * the DATA SEGMENT (`layoutStatics`) — every `rawstr`/string/symbol literal,
+--     content-keyed, NUL-terminated, at a fixed base: the analog of the
+--     `qbe_meta` static table Mid.Qbe.Lower generates;
+--   * the SELF-TAIL LOOP (`emitSelfTail`/`hasSelfTail`) — node has no wasm PTC
+--     (`return_call` does not validate, MEASURED at plan time), so a saturated
+--     self-call in TAIL position rewrites the parameters and `br`s back into the
+--     function's `loop`; and the DEPTH GUARD (`guardBody`, `stackLimit`) which
+--     turns non-tail stack exhaustion into a named diagnostic.
+--
+-- WHAT IS DELIBERATELY NOT HERE, each a NAMED refusal below: closures/lambdas as
+-- VALUES (`Lam`, an under-applied `App`, a bare `GRef`), `Case`, the aggregate
+-- builders (`Con`/`Tup`/`RecordLit`/...), `Loop`/`Break`/`Continue`,
+-- `RawCallAgg`/`RawSym`/`RawAllocN` (a wasm code pointer is a `call_indirect`
+-- TABLE index and nothing reached takes one — the boot's entry is the import, not
+-- a pointer), `RawMemLoad`/`RawMemStore`, `RawUn`, and `LFloat` (an f64 constant
+-- would need a compile-time bit encoder).
 
 import Dict exposing (Dict)
 import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), UnsafeNode(..))
@@ -129,12 +152,35 @@ emitWith boundary defuns keys =
 
         Ok picked ->
             let
+                -- W4: the boot's two IMPORTS are unconditional in boundary
+                -- mode — the entry CALLBACK the wasm side calls and the depth
+                -- guard's diagnostic — so they are declared before the
+                -- module's own rawcall seats and every later index shifts by
+                -- two (the import list, not a constant, is the source of the
+                -- indices).
                 imports =
                     if boundary then
-                        collectImports picked
+                        ("__osier_entry", 0) :: ("osier_stack_overflow", 0) :: collectImports picked
 
                     else
                         []
+
+                -- W4: the DATA SEGMENT — every `rawstr` in the picked defuns,
+                -- content-keyed and laid out at a fixed base, which is the
+                -- wasm analog of the `qbe_meta` static table the QBE lane
+                -- generates (Lower.elm:19359).  The arena starts after it.
+                statics =
+                    if boundary then
+                        layoutStatics picked
+
+                    else
+                        []
+
+                staticEnd =
+                    List.foldl (\( _, addr, bs ) m -> max m (addr + List.length bs)) staticBase statics
+
+                arena =
+                    alignUp staticEnd
             in
             case checkImports imports of
                 Err msg ->
@@ -178,6 +224,17 @@ emitWith boundary defuns keys =
                                         (\i d -> ( d.key, importCount + List.length helperNames + i ))
                                         picked
                                     )
+                            , arities =
+                                Dict.fromList (List.map (\d -> ( d.key, arityOfDefun d )) picked)
+                            , statics =
+                                Dict.fromList (List.map (\( s, addr, _ ) -> ( s, addr )) statics)
+                            , arena = arena
+                            , depth =
+                                if boundary then
+                                    Just 1
+
+                                else
+                                    Nothing
                             }
                     in
                     case sequence (List.map (helperFunc fx) helperNames) of
@@ -196,7 +253,10 @@ emitWith boundary defuns keys =
                                             helpers
                                             funcs
                                             picked
+                                            statics
+                                            arena
                                         )
+
 
 
 type alias Helper =
@@ -213,8 +273,10 @@ assemble :
     -> List Helper
     -> List ( Int, Bytes )
     -> List Defun
+    -> List ( String, Int, List Int )
+    -> Int
     -> Bytes
-assemble boundary imports helpers funcs picked =
+assemble boundary imports helpers funcs picked statics arena =
     let
         typeKey params results =
             params * 2 + results
@@ -285,12 +347,39 @@ assemble boundary imports helpers funcs picked =
             if boundary then
                 [ Bin.section 6
                     (Bin.vec
-                        [ [ 0x7E, 0x01 ] ++ i64c arenaBase ++ [ 0x0B ] ]
+                        [ [ 0x7E, 0x01 ] ++ i64c arena ++ [ 0x0B ]
+                        , -- the depth counter the guard increments (W4's pinned
+                          -- stack bound); a mutable i64 global, index 1.
+                          [ 0x7E, 0x01 ] ++ i64c 0 ++ [ 0x0B ]
+                        ]
                     )
                 ]
 
             else
                 []
+
+        -- W4: the data segment — one ACTIVE segment per static string at its
+        -- fixed address (flags 0x00, then the offset expression).  Content-keyed
+        -- by `layoutStatics`, in first-encounter order, so two compiles emit the
+        -- same bytes (plan §6 R8).
+        dataSection =
+            if List.isEmpty statics then
+                []
+
+            else
+                [ Bin.section 11
+                    (Bin.vec
+                        (List.map
+                            (\( _, addr, bs ) ->
+                                [ 0x00 ] ++ i32c addr ++ [ 0x0B ] ++ Bin.u32 (List.length bs) ++ bs
+                            )
+                            statics
+                        )
+                    )
+                ]
+
+        pages =
+            max 1 ((arena + 65535) // 65536)
 
         importSection =
             if List.isEmpty imports then
@@ -306,31 +395,256 @@ assemble boundary imports helpers funcs picked =
             , [ Bin.section 3
                     (Bin.vec (List.map (\k -> Bin.u32 (typeIndex k)) allKeys))
               ]
-            , [ Bin.section 5 (Bin.vec [ [ 0x00 ] ++ Bin.u32 memoryPages ]) ]
+            , [ Bin.section 5 (Bin.vec [ [ 0x00 ] ++ Bin.u32 pages ]) ]
             , globalSection
             , [ Bin.section 7
                     (Bin.vec (memoryExport :: (helperExports ++ funcExports)))
               ]
             , [ Bin.section 10 (Bin.vec (helperCodes ++ funcCodes)) ]
+            , dataSection
             ]
         )
 
 
-{-| ONE memory: the minimum page count.  With no maximum, `memory.grow` stays
-available to the boundary heap (§2 D7, §8 Q5).
+{-| Where the static data segment starts: above page 0's low KiB (the host
+stages its string bytes through the arena, not here) and 8-aligned so a word
+load of a static is aligned.
 -}
-memoryPages : Int
-memoryPages =
-    1
-
-
-{-| The bump heap starts here — above the host's staging area (the generated
-host stages string bytes and pointer arrays in the first KiB) and inside the
-minimum page (64 KiB), so a small boundary call never grows memory.
--}
-arenaBase : Int
-arenaBase =
+staticBase : Int
+staticBase =
     4096
+
+
+alignUp : Int -> Int
+alignUp n =
+    ((n + 7) // 8) * 8
+
+
+{-| The data segment's layout: every `rawstr` in the picked defuns, NUL-
+terminated, content-keyed (the SAME string is one segment, the QBE lane's
+`freshData` dedup) and placed back to back from `staticBase` in
+FIRST-ENCOUNTER order — a caller's order, never a `Dict`'s.
+-}
+layoutStatics : List Defun -> List ( String, Int, List Int )
+layoutStatics defuns =
+    layoutStaticsGo staticBase [] (List.concatMap (\d -> collectStatics d.value) defuns)
+
+
+layoutStaticsGo : Int -> List String -> List String -> List ( String, Int, List Int )
+layoutStaticsGo addr seen strings =
+    case strings of
+        [] ->
+            []
+
+        s :: rest ->
+            if List.member s seen then
+                layoutStaticsGo addr seen rest
+
+            else
+                let
+                    bs =
+                        Bin.utf8Bytes s ++ [ 0 ]
+
+                    here =
+                        alignUp addr
+                in
+                ( s, here, bs ) :: layoutStaticsGo (here + List.length bs) (s :: seen) rest
+
+
+collectStatics : Exp -> List String
+collectStatics exp =
+    case exp of
+        Lit (LString s) ->
+            [ s ]
+
+        Lit (LSymbol s) ->
+            [ s ]
+
+        Lit _ ->
+            []
+
+        Var _ ->
+            []
+
+        GRef _ ->
+            []
+
+        StreamRef _ ->
+            []
+
+        Lam l ->
+            collectStatics l.body
+
+        NoTail inner ->
+            collectStatics inner
+
+        App app ->
+            collectStatics app.fn ++ List.concatMap collectStatics app.args
+
+        PrimApp app ->
+            List.concatMap collectStatics app.args
+
+        Let block ->
+            List.concatMap collectStatics (letValues block.binders) ++ collectStatics block.body
+
+        Case branch ->
+            collectStatics branch.scrutinee
+                ++ List.concatMap (\a -> collectStatics a.body) branch.alts
+
+        Con con ->
+            List.concatMap collectStatics con.args
+
+        Tup es ->
+            List.concatMap collectStatics es
+
+        RecordLit setters ->
+            List.concatMap (\p -> collectStatics (Tuple.second p)) setters
+
+        RecordGet rec _ ->
+            collectStatics rec
+
+        RecordUpdate update ->
+            collectStatics update.base
+                ++ List.concatMap (\p -> collectStatics (Tuple.second p)) update.updates
+
+        ListLit es ->
+            List.concatMap collectStatics es
+
+        If block ->
+            collectStatics block.cond ++ collectStatics block.thenBranch ++ collectStatics block.elseBranch
+
+        ShortAnd block ->
+            collectStatics block.left ++ collectStatics block.right
+
+        ShortOr block ->
+            collectStatics block.left ++ collectStatics block.right
+
+        NotEqual block ->
+            collectStatics block.left ++ collectStatics block.right
+
+        Loop block ->
+            collectStatics block.cond ++ collectStatics block.body
+
+        Break ->
+            []
+
+        Continue ->
+            []
+
+        Unsafe node ->
+            collectStaticsUnsafe node
+
+
+collectStaticsUnsafe : UnsafeNode -> List String
+collectStaticsUnsafe node =
+    case node of
+        RawCStr s ->
+            [ s ]
+
+        RawCall r ->
+            List.concatMap collectStatics r.args
+
+        RawCallRaw r ->
+            List.concatMap collectStatics r.args
+
+        RawCmp r ->
+            collectStatics r.a ++ collectStatics r.b
+
+        RawMkValue mk ->
+            List.concatMap collectStatics mk.words
+
+        RawTagIs r ->
+            collectStatics r.value
+
+        RawPayload r ->
+            collectStatics r.value
+
+        RawPayload32 r ->
+            collectStatics r.value
+
+        RawVecBody body ->
+            collectStatics body.value
+
+        RawVecLoad r ->
+            collectStatics r.vec ++ collectStatics r.index
+
+        RawVecLen r ->
+            collectStatics r.value
+
+        RawStrByte r ->
+            collectStatics r.str ++ collectStatics r.index
+
+        RawByteLoad r ->
+            collectStatics r.ptr ++ collectStatics r.index
+
+        RawByteStore r ->
+            collectStatics r.ptr ++ collectStatics r.index ++ collectStatics r.value
+
+        RawBin r ->
+            collectStatics r.a ++ collectStatics r.b
+
+        RawWordLoad r ->
+            collectStatics r.ptr ++ collectStatics r.index
+
+        RawWordStore r ->
+            collectStatics r.ptr ++ collectStatics r.index ++ collectStatics r.value
+
+        RawAllocRaw e ->
+            collectStatics e
+
+        RawAllocVector e ->
+            collectStatics e
+
+        RawLoadFlt e ->
+            collectStatics e
+
+        RawIToF e ->
+            collectStatics e
+
+        RawTagOf e ->
+            collectStatics e
+
+        RawUn r ->
+            collectStatics r.v
+
+        RawFltBin r ->
+            collectStatics r.a ++ collectStatics r.b
+
+        RawFltCmp r ->
+            collectStatics r.a ++ collectStatics r.b
+
+        RawVecAddr r ->
+            collectStatics r.vec ++ collectStatics r.index
+
+        RawVecStore r ->
+            collectStatics r.vec ++ collectStatics r.index ++ collectStatics r.value
+
+        RawCallAgg r ->
+            collectStatics r.fn ++ List.concatMap collectStatics r.args
+
+        RawTailCall r ->
+            List.concatMap collectStatics r.args
+
+        RawCallExtern r ->
+            List.concatMap collectStatics r.args
+
+        RawMemLoad r ->
+            collectStatics r.ptr
+
+        RawMemStore r ->
+            collectStatics r.ptr ++ collectStatics r.value
+
+        WithRoots r ->
+            collectStatics r.body
+
+        RawAllocN _ ->
+            []
+
+        RawDataAddr _ ->
+            []
+
+        RawSym _ ->
+            []
 
 
 memoryExport : Bytes
@@ -479,7 +793,16 @@ collectUnsafe node =
         RawCallRaw { sym, args } ->
             ( sym, List.length args ) :: List.concatMap collectIn args
 
+        RawCallExtern r ->
+            ( r.sym, List.length r.args ) :: List.concatMap collectIn r.args
+
         RawCall r ->
+            List.concatMap collectIn r.args
+
+        RawCallAgg r ->
+            collectIn r.fn ++ List.concatMap collectIn r.args
+
+        RawTailCall r ->
             List.concatMap collectIn r.args
 
         RawCmp r ->
@@ -490,6 +813,9 @@ collectUnsafe node =
 
         RawTagIs r ->
             collectIn r.value
+
+        RawTagOf e ->
+            collectIn e
 
         RawPayload r ->
             collectIn r.value
@@ -503,7 +829,31 @@ collectUnsafe node =
         RawVecLoad r ->
             collectIn r.vec ++ collectIn r.index
 
+        RawVecAddr r ->
+            collectIn r.vec ++ collectIn r.index
+
+        RawVecStore r ->
+            collectIn r.vec ++ collectIn r.index ++ collectIn r.value
+
+        RawVecLen r ->
+            collectIn r.value
+
+        RawStrByte r ->
+            collectIn r.str ++ collectIn r.index
+
+        WithRoots r ->
+            collectIn r.body
+
         RawBin r ->
+            collectIn r.a ++ collectIn r.b
+
+        RawUn r ->
+            collectIn r.v
+
+        RawFltBin r ->
+            collectIn r.a ++ collectIn r.b
+
+        RawFltCmp r ->
             collectIn r.a ++ collectIn r.b
 
         RawWordLoad r ->
@@ -512,7 +862,40 @@ collectUnsafe node =
         RawWordStore r ->
             collectIn r.ptr ++ collectIn r.index ++ collectIn r.value
 
-        _ ->
+        RawByteLoad r ->
+            collectIn r.ptr ++ collectIn r.index
+
+        RawByteStore r ->
+            collectIn r.ptr ++ collectIn r.index ++ collectIn r.value
+
+        RawMemLoad r ->
+            collectIn r.ptr
+
+        RawMemStore r ->
+            collectIn r.ptr ++ collectIn r.value
+
+        RawAllocRaw e ->
+            collectIn e
+
+        RawAllocVector e ->
+            collectIn e
+
+        RawLoadFlt e ->
+            collectIn e
+
+        RawIToF e ->
+            collectIn e
+
+        RawAllocN _ ->
+            []
+
+        RawDataAddr _ ->
+            []
+
+        RawCStr _ ->
+            []
+
+        RawSym _ ->
             []
 
 
@@ -560,10 +943,13 @@ checkImports pairs =
 boundaryHelpers : List String
 boundaryHelpers =
     [ "__alloc"
+    , "__allocVector"
+    , "__boot"
     , "__box_int"
     , "__box_bool"
     , "__box_float"
     , "__box_nil"
+    , "__box_lambda"
     , "__box_string"
     , "__box_symbol"
     , "__box_cons"
@@ -605,6 +991,52 @@ helperFunc fx name =
                         }
                     )
 
+        "__allocVector" ->
+            allocCall
+                |> Result.map
+                    (\a ->
+                        { name = name
+                        , arity = 1
+                        , results = 1
+                        , body = localGroups [ 3 ] ++ allocVectorBody a ++ [ 0x0B ]
+                        }
+                    )
+
+        "__boot" ->
+            -- THE BOOT ANALOG (plan §2 D4, option A).  The wasm side drives the
+            -- run: call the entry through the `__osier_entry` import (the JS
+            -- half evaluates the osier entry and boxes its value), then print it
+            -- with the RUNTIME's own `Rt.printValue` — lowered from runtime.mid
+            -- like any other defun, whose `write` is the host's `env.write`
+            -- seat.  Nothing on this path is a JS copy of runtime behaviour.
+            case ( Dict.get "__osier_entry" fx.imports, Dict.get "Rt.printValue" fx.funcs ) of
+                ( Just entryIdx, Just pvIdx ) ->
+                    Ok
+                        { name = name
+                        , arity = 0
+                        , results = 1
+                        , body = localGroups [] ++ callIdx entryIdx ++ callIdx pvIdx ++ [ 0x0B ]
+                        }
+
+                _ ->
+                    Err
+                        ("wasm: the boot export needs the __osier_entry import and the Rt.printValue defun (got "
+                            ++ (if Dict.member "__osier_entry" fx.imports then
+                                    "the import"
+
+                                else
+                                    "NO import"
+                               )
+                            ++ " and "
+                            ++ (if Dict.member "Rt.printValue" fx.funcs then
+                                    "the printer"
+
+                                else
+                                    "NO printer — the reach did not seed it"
+                               )
+                            ++ ")"
+                        )
+
         "__box_int" ->
             allocCall
                 |> Result.map (\a -> { name = name, arity = 1, results = 1, body = localGroups [ 1 ] ++ boxCell a 1 0 [ lget 0 ] ++ [ 0x0B ] })
@@ -620,6 +1052,15 @@ helperFunc fx name =
         "__box_nil" ->
             allocCall
                 |> Result.map (\a -> { name = name, arity = 0, results = 1, body = localGroups [ 1 ] ++ boxCell a 0 5 [] ++ [ 0x0B ] })
+
+        "__box_lambda" ->
+            -- W4: a JS closure's cell on the wasm side.  It carries NO code
+            -- pointer (a wasm call needs a `call_indirect` table this emitter
+            -- does not build), so the cell is INERT: `Rt.pvV`'s tag-6 arm names
+            -- it ("a lambda prints as code/env ADDRESSES, refused by name" —
+            -- the runtime's own words), and nothing in this IR can call a value.
+            allocCall
+                |> Result.map (\a -> { name = name, arity = 0, results = 1, body = localGroups [ 1 ] ++ boxCell a 0 6 [] ++ [ 0x0B ] })
 
         "__box_string" ->
             allocCall
@@ -659,7 +1100,7 @@ helperFunc fx name =
             Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) (payloadBase + wordWidth)) ++ [ 0x0B ] }
 
         _ ->
-            Ok { name = name, arity = 0, results = 0, body = localGroups [] ++ i64c arenaBase ++ gset 0 ++ [ 0x0B ] }
+            Ok { name = name, arity = 0, results = 0, body = localGroups [] ++ i64c fx.arena ++ gset 0 ++ [ 0x0B ] }
 
 
 {-| `__alloc(n)`: align n up to 8, take the bump pointer, grow memory by whole
@@ -691,6 +1132,43 @@ allocBody =
         , [ 0x80, 0xA7, 0x40, 0x00, 0x1A, 0x0B ]
         , lget 2
         , gset 0
+        , lget 1
+        ]
+
+
+{-| `__allocVector(count)`: the ELEMENT BODY of a vector — `count` 40-byte cells,
+ZERO-FILLED (the runtime's `Rt.allocVector` memsets the body: "a vector body is
+zero at birth on both arms", runtime.mid:5792).  The result is the body address,
+which is what `RawAllocVector` means on the val arm (Mid.Qbe.Lower's
+`midGcAllocSeatCall` loads payload word 0 of the seat's result).
+
+Locals: 1 = p, 2 = i, 3 = end.
+-}
+allocVectorBody : Bytes -> Bytes
+allocVectorBody allocCall =
+    List.concat
+        [ lget 0
+        , i64c valSize
+        , [ 0x7E ]
+        , allocCall
+        , lset 1
+        , lget 1
+        , lget 0
+        , i64c valSize
+        , [ 0x7E, 0x7C ]
+        , lset 3
+        , lget 1
+        , lset 2
+        , [ 0x02, 0x40, 0x03, 0x40 ]
+        , lget 2
+        , lget 3
+        , [ 0x5A, 0x0D, 0x01 ]
+        , store64 (lget 2) (i64c 0)
+        , lget 2
+        , i64c wordWidth
+        , [ 0x7C ]
+        , lset 2
+        , [ 0x0C, 0x00, 0x0B, 0x0B ]
         , lget 1
         ]
 
@@ -840,6 +1318,10 @@ type alias Fx =
     , helpers : Dict String Int
     , imports : Dict String Int
     , funcs : Dict String Int
+    , arities : Dict String Int
+    , statics : Dict String Int
+    , arena : Int
+    , depth : Maybe Int
     }
 
 
@@ -847,12 +1329,32 @@ type alias St =
     { next : Int
     , index : Dict Int Int
     , fx : Fx
+    , -- W4: is this expression in TAIL position (Mid.Ir marks a non-tail
+      -- occurrence with `NoTail`)?  Only a tail self-call becomes a `br`, so the
+      -- flag is the difference between the loop and a real wasm call.
+      tail : Bool
+    , -- the number of enclosing wasm BLOCKS (`if` bodies) between this site and
+      -- the function's `loop` — the label depth a `br` needs.
+      blocks : Int
+    , selfKey : String
+    , selfArity : Int
     }
 
 
 {-| One defun -> its arity and its CODE BODY (the local declarations, the
 expression, and the closing `end`; the enclosing code entry's length prefix is
 the caller's).
+
+W4 adds two wrappers, both in BOUNDARY mode only:
+
+  * THE SELF-TAIL LOOP — node v26 has no wasm PTC (the tail-call opcode does not
+    validate, MEASURED at plan time), so a saturated self-call in TAIL position
+    re-enters a `loop` with the parameters rewritten instead of growing the
+    stack.  A defun with no such call is emitted exactly as before: no loop, no
+    extra bytes;
+  * THE DEPTH GUARD — every entry bumps a global counter, and passing the pinned
+    bound (`stackLimit`) calls a named diagnostic instead of dying in an engine
+    trap.
 -}
 emitFunc : Fx -> Defun -> Result String ( Int, Bytes )
 emitFunc fx defun =
@@ -866,14 +1368,47 @@ emitFunc fx defun =
                     { next = arity
                     , index = Dict.fromList (List.indexedMap (\i b -> ( b.id, i )) lambda.params)
                     , fx = fx
+                    , tail = True
+                    , blocks = 0
+                    , selfKey = defun.key
+                    , selfArity = arity
                     }
             in
             emitExp st0 lambda.body
                 |> Result.map
                     (\( bodyBytes, st1 ) ->
                         let
+                            loops =
+                                hasSelfTail defun.key lambda.body
+
+                            core =
+                                if loops then
+                                    [ 0x03, 0x7E ] ++ bodyBytes ++ [ 0x0B ]
+
+                                else
+                                    bodyBytes
+
+                            ( extra, wrapped ) =
+                                case fx.depth of
+                                    Nothing ->
+                                        ( 0, core ++ [ 0x0B ] )
+
+                                    Just depthIdx ->
+                                        ( 1
+                                        , guardBody fx depthIdx
+                                            ++ core
+                                            ++ lset st1.next
+                                            ++ [ 0x23 ]
+                                            ++ Bin.u32 depthIdx
+                                            ++ i64c 1
+                                            ++ [ 0x7D, 0x24 ]
+                                            ++ Bin.u32 depthIdx
+                                            ++ lget st1.next
+                                            ++ [ 0x0B ]
+                                        )
+
                             locals =
-                                st1.next - arity
+                                st1.next - arity + extra
                         in
                         ( arity
                         , localGroups
@@ -883,13 +1418,94 @@ emitFunc fx defun =
                              else
                                 [ locals ]
                             )
-                            ++ bodyBytes
-                            ++ [ 0x0B ]
+                            ++ wrapped
                         )
                     )
 
         _ ->
             Err ("wasm: defun " ++ defun.key ++ " is not a Lam (every program defun is one — Mid.Ir's header)")
+
+
+{-| The entry half of the depth guard: `depth = depth + 1`, and if the counter
+passed the pinned bound, call the named diagnostic (an import that writes to
+stderr and exits).  `emitFunc` decrements it on the normal exit path; a `br`
+back to a self-tail loop does not decrement, which is right — the frame is still
+live.
+-}
+guardBody : Fx -> Int -> Bytes
+guardBody fx depthIdx =
+    case Dict.get "osier_stack_overflow" fx.imports of
+        Nothing ->
+            []
+
+        Just diagIdx ->
+            [ 0x23 ]
+                ++ Bin.u32 depthIdx
+                ++ i64c 1
+                ++ [ 0x7C, 0x24 ]
+                ++ Bin.u32 depthIdx
+                ++ [ 0x23 ]
+                ++ Bin.u32 depthIdx
+                ++ i64c stackLimit
+                ++ [ 0x55, 0x04, 0x40 ]
+                ++ callIdx diagIdx
+                ++ [ 0x1A, 0x0B ]
+
+
+{-| THE PINNED WASM STACK BOUND, in nested wasm frames — ONE number, MEASURED on
+this host (node v26.13.1), laddered three ways:
+
+  * a hand-built module with a THIN frame (1 param, no locals): returns at
+    13,906 nested frames and traps at 13,937;
+  * a hand-built module with a FAT frame (3 params + 20 i64 locals): returns at
+    4,031 and traps at 4,062 — the frame size is what moves the ceiling, by
+    about 4x between these two shapes;
+  * the EMITTED code: a user `.mid` defun recursing non-tail (`Deep.count`,
+    1 param, a few temps) returns at 64,000 and dies at 96,000, where node
+    reports the overflow as the SAME catchable `RangeError` the JS arm's budget
+    produces — so the failure is loud either way, but the depth is not a number
+    the language can promise.
+
+The pin is therefore set at HALF the fattest measured ceiling: any emitted frame
+shape gets a NAMED diagnostic well before the engine's own check, which is the
+whole point (an unpinned guard cannot tell a loud failure from a correct answer).
+WHAT IT BOUNDS: NON-TAIL recursion only — a self-tail call is a `loop` and
+consumes no frames (MEASURED: `Deep.tailsum` at 1,000 iterations, and the
+printer's own pvNeed/pvRec/fEmit chains, all loops).
+-}
+stackLimit : Int
+stackLimit =
+    2000
+
+
+{-| Does this body contain a saturated SELF call in TAIL position?  `NoTail`
+marks a non-tail occurrence (and anything inside an argument/operand is not a
+tail position by construction), so the walk stops at `NoTail` and descends only
+through the forms whose body IS the tail: `Let`'s body and both `If` branches.
+-}
+hasSelfTail : String -> Exp -> Bool
+hasSelfTail key exp =
+    case exp of
+        NoTail _ ->
+            False
+
+        Let block ->
+            hasSelfTail key block.body
+
+        If block ->
+            hasSelfTail key block.thenBranch || hasSelfTail key block.elseBranch
+
+        App app ->
+            case app.fn of
+                GRef ref ->
+                    ref.key == key
+
+                _ ->
+                    False
+
+        _ ->
+            False
+
 
 
 {-| Local declarations: one group of `n` i64 locals per entry (every local in
@@ -909,8 +1525,41 @@ emitExp st exp =
         Lit (LNumber n) ->
             Ok ( i64c n, st )
 
+        -- W4: a STRING/SYMBOL literal is a static byte sequence plus a heap cell
+        -- that points at it — the QBE lane's `storeValueCell` cell over a
+        -- content-keyed `str:` data def (Mid.Qbe.Lower:10308).  The bytes live
+        -- in this module's data segment (`layoutStatics`), so nothing is copied
+        -- and nothing can move.
+        Lit (LString s) ->
+            emitStaticCell st RtLayout.valLayout.tagString s (List.length (Bin.utf8Bytes s))
+
+        Lit (LSymbol s) ->
+            emitStaticCell st RtLayout.valLayout.tagSymbol s 0
+
+        -- W4: a boolean literal is a canonical boxed boolean (`reboxBoolean`'s
+        -- shape: tag 3, payload 1/0).
+        Lit (LBoolean b) ->
+            case st.fx.alloc of
+                Nothing ->
+                    refuse "a boolean literal (the heap — this module was emitted without the boundary helpers)"
+
+                Just allocIdx ->
+                    let
+                        cell =
+                            st.next
+                    in
+                    Ok
+                        ( i64c valSize
+                            ++ callIdx allocIdx
+                            ++ lset cell
+                            ++ store32 (lget cell) (i32c RtLayout.valLayout.tagBoolean)
+                            ++ store64 (off (lget cell) payloadBase) (i64c (if b then 1 else 0))
+                            ++ lget cell
+                        , { st | next = cell + 1 }
+                        )
+
         Lit lit ->
-            refuse ("the literal " ++ litLabel lit ++ " (this emitter lowers word literals only)")
+            refuse ("the literal " ++ litLabel lit ++ " (this emitter lowers word and static string/symbol literals only)")
 
         Var id ->
             case Dict.get id st.index of
@@ -925,7 +1574,11 @@ emitExp st exp =
                         )
 
         NoTail inner ->
-            emitExp st inner
+            -- `NoTail` is Mid.Ir's "this occurrence is NOT a tail call" marker
+            -- (the `recur` form's non-tail spellings).  The flag is what keeps a
+            -- self call from being rewritten into a `br` that would skip the
+            -- code after it.
+            emitExp { st | tail = False } inner
 
         Let block ->
             emitLet st block.binders block.body
@@ -936,11 +1589,162 @@ emitExp st exp =
         ShortOr block ->
             emitShortOr st block
 
+        ShortAnd block ->
+            emitShortAnd st block
+
+        App app ->
+            emitApp st app
+
         Unsafe node ->
-            emitUnsafe st node
+            emitUnsafe { st | tail = False } node
 
         other ->
             refuse (expLabel other)
+
+
+{-| A static byte sequence's `:val` cell: tag, the DATA SEGMENT address, and
+(for a string) the byte length — the val arm's `[byte pointer, length]` payload.
+-}
+emitStaticCell : St -> Int -> String -> Int -> Result String ( Bytes, St )
+emitStaticCell st tag str len =
+    case ( st.fx.alloc, Dict.get str st.fx.statics ) of
+        ( Just allocIdx, Just addr ) ->
+            let
+                cell =
+                    st.next
+            in
+            Ok
+                ( i64c valSize
+                    ++ callIdx allocIdx
+                    ++ lset cell
+                    ++ store32 (lget cell) (i32c tag)
+                    ++ store64 (off (lget cell) payloadBase) (i64c addr)
+                    ++ store64 (off (lget cell) (payloadBase + wordWidth)) (i64c len)
+                    ++ lget cell
+                , { st | next = cell + 1 }
+                )
+
+        ( Nothing, _ ) ->
+            refuse "a static string literal (the heap — this module was emitted without the boundary helpers)"
+
+        ( _, Nothing ) ->
+            refuse
+                ("the static string \""
+                    ++ str
+                    ++ "\" (it is not in this module's data segment — the data layout and the tree disagree)"
+                )
+
+
+{-| `fn args`: a saturated application.  Two shapes are lowered:
+  * a SELF call in tail position -> `br` to the defun's `loop` with the
+    parameters rewritten (the `recur` idiom, W4's PTC substitute);
+  * any other saturated call to a defun of THIS module -> a direct wasm `call`
+    (the callee is in `fx.funcs` by construction: the reach put it there).
+An under-applied application would need a closure, and a call to a key this
+compile did not emit is a dangling reference; both are refused by name.
+-}
+emitApp : St -> { fn : Exp, args : List Exp } -> Result String ( Bytes, St )
+emitApp st app =
+    case app.fn of
+        GRef ref ->
+            if List.length app.args /= arityOf st ref.key then
+                refuse
+                    ("the under- or over-applied call to "
+                        ++ ref.key
+                        ++ " (a closure value — plan §2 D3(iii) is not ported)"
+                    )
+
+            else if ref.key == st.selfKey && st.tail then
+                emitSelfTail st app.args
+
+            else
+                case Dict.get ref.key st.fx.funcs of
+                    Nothing ->
+                        refuse
+                            ("the call to "
+                                ++ ref.key
+                                ++ " (not a defun of the emitted module — the reach and the App edge disagree)"
+                            )
+
+                    Just idx ->
+                        emitExps { st | tail = False } app.args
+                            |> Result.map
+                                (\( argBytes, st1 ) ->
+                                    ( List.concat argBytes ++ callIdx idx, st1 )
+                                )
+
+        _ ->
+            refuse "an application whose callee is not a GRef (a computed function value — plan §2 D3(iii))"
+
+
+arityOf : St -> String -> Int
+arityOf st key =
+    case Dict.get key st.fx.arities of
+        Just n ->
+            n
+
+        Nothing ->
+            -1
+
+
+{-| A defun's parameter count (every program defun is a `Lam`).
+-}
+arityOfDefun : Defun -> Int
+arityOfDefun defun =
+    case defun.value of
+        Lam lambda ->
+            List.length lambda.params
+
+        _ ->
+            0
+
+
+{-| The self-tail rewrite: evaluate every argument into a FRESH local (so an
+argument may read a parameter's old value), assign the parameters, and branch
+back to the `loop`.  The branch's label depth is the number of `if` blocks the
+site sits inside (`st.blocks`), because the loop is the function's outermost
+block.
+-}
+emitSelfTail : St -> List Exp -> Result String ( Bytes, St )
+emitSelfTail st args =
+    let
+        slots =
+            List.indexedMap (\i _ -> st.next + i) args
+    in
+    emitExpsInto st slots args
+        |> Result.map
+            (\( argBytes, st1 ) ->
+                ( argBytes
+                    ++ List.concat
+                        (List.indexedMap
+                            (\i slot -> lget slot ++ lset i)
+                            slots
+                        )
+                    ++ [ 0x0C ]
+                    ++ Bin.u32 st.blocks
+                , st1
+                )
+            )
+
+
+{-| Emit each expression into its OWN pre-assigned local, in order.
+-}
+emitExpsInto : St -> List Int -> List Exp -> Result String ( Bytes, St )
+emitExpsInto st slots exps =
+    case ( slots, exps ) of
+        ( slot :: moreSlots, e :: moreExps ) ->
+            emitExp { st | tail = False }
+                e
+                |> Result.andThen
+                    (\( bytes, st1 ) ->
+                        emitExpsInto { st1 | next = max st1.next (slot + 1) } moreSlots moreExps
+                            |> Result.map
+                                (\( rest, st2 ) -> ( bytes ++ lset slot ++ rest, st2 ))
+                    )
+
+        _ ->
+            Ok ( [], st )
+
 
 
 {-| `if` over a CONDITION this emitter can classify.  There are two classes in
@@ -969,13 +1773,13 @@ emitIf st block =
             refuse "a condition whose class this emitter cannot tell (a boxed boolean vs a raw word test — Mid.Ir erases the difference, so the tree has to say it structurally)"
 
         CondBoxedBool ->
-            emitExp st block.cond
+            emitExp { st | tail = False } block.cond
                 |> Result.andThen
                     (\( condBytes, st1 ) ->
-                        emitExp { st1 | next = slot + 1 } block.thenBranch
+                        emitExp { st1 | next = slot + 1, blocks = st.blocks + 1, tail = st.tail } block.thenBranch
                             |> Result.andThen
                                 (\( thenBytes, st2 ) ->
-                                    emitExp st2 block.elseBranch
+                                    emitExp { st2 | blocks = st.blocks + 1, tail = st.tail } block.elseBranch
                                         |> Result.map
                                             (\( elseBytes, st3 ) ->
                                                 ( condBytes
@@ -989,13 +1793,13 @@ emitIf st block =
                     )
 
         CondWordTest ->
-            emitExp st block.cond
+            emitExp { st | tail = False } block.cond
                 |> Result.andThen
                     (\( condBytes, st1 ) ->
-                        emitExp { st1 | next = slot + 1 } block.thenBranch
+                        emitExp { st1 | next = slot + 1, blocks = st.blocks + 1, tail = st.tail } block.thenBranch
                             |> Result.andThen
                                 (\( thenBytes, st2 ) ->
-                                    emitExp st2 block.elseBranch
+                                    emitExp { st2 | blocks = st.blocks + 1, tail = st.tail } block.elseBranch
                                         |> Result.map
                                             (\( elseBytes, st3 ) ->
                                                 -- `i64.eqz` -> an i32 "is the test
@@ -1026,6 +1830,22 @@ type CondClass
 condClass : Exp -> CondClass
 condClass exp =
     case exp of
+        -- W4: `left || right` answers a CANONICAL boxed boolean (`emitShortOr`
+        -- builds one from __box_bool), so it is a boxed-boolean condition — the
+        -- runtime's overflow/NaN tests in Rt.fShortest are exactly this shape.
+        ShortOr _ ->
+            CondBoxedBool
+
+        -- W4: `if (mkbool(..))` is what `Mid.RtLang` emits for a bool-typed
+        -- condition; the box is a `RawMkValue` at the boolean tag, which the
+        -- arm below already classifies — the case here is the ShortAnd/NotEqual
+        -- pair, whose value is also a canonical box.
+        ShortAnd _ ->
+            CondBoxedBool
+
+        NotEqual _ ->
+            CondBoxedBool
+
         Unsafe (RawMkValue mk) ->
             if mk.tag == RtLayout.valLayout.tagBoolean then
                 CondBoxedBool
@@ -1055,10 +1875,10 @@ emitShortOr st block =
         rslot =
             st.next + 1
     in
-    emitExp { st | next = lslot + 1 } block.left
+    emitExp { st | next = lslot + 1, tail = False } block.left
         |> Result.andThen
             (\( lBytes, st1 ) ->
-                emitExp { st1 | next = rslot + 1 } block.right
+                emitExp { st1 | next = rslot + 1, tail = False } block.right
                     |> Result.map
                         (\( rBytes, st2 ) ->
                             ( lBytes
@@ -1075,6 +1895,46 @@ emitShortOr st block =
                                 ++ [ 0x0B ]
                                 ++ [ 0x05 ]
                                 ++ boxBool st.fx 1
+                                ++ [ 0x0B ]
+                            , st2
+                            )
+                        )
+            )
+
+
+{-| `left && right` over boolean values: if `left` is FALSE the answer is a
+canonical boxed false; otherwise `right`'s truth decides.  The mirror of
+`emitShortOr` (the QBE val arm's @andf/@andt shape).
+-}
+emitShortAnd : St -> { left : Exp, right : Exp, falseLabel : String, endLabel : String } -> Result String ( Bytes, St )
+emitShortAnd st block =
+    let
+        lslot =
+            st.next
+
+        rslot =
+            st.next + 1
+    in
+    emitExp { st | next = lslot + 1, tail = False } block.left
+        |> Result.andThen
+            (\( lBytes, st1 ) ->
+                emitExp { st1 | next = rslot + 1, tail = False } block.right
+                    |> Result.map
+                        (\( rBytes, st2 ) ->
+                            ( lBytes
+                                ++ lset lslot
+                                ++ isFalse lslot
+                                ++ [ 0x04, 0x7E ]
+                                ++ boxBool st.fx 0
+                                ++ [ 0x05 ]
+                                ++ rBytes
+                                ++ lset rslot
+                                ++ isFalse rslot
+                                ++ [ 0x04, 0x7E ]
+                                ++ boxBool st.fx 0
+                                ++ [ 0x05 ]
+                                ++ boxBool st.fx 1
+                                ++ [ 0x0B ]
                                 ++ [ 0x0B ]
                             , st2
                             )
@@ -1117,7 +1977,7 @@ emitLet st binders body =
                     refuse "a destructuring Let (LetDestruct) — its failure path is a Case, which this emitter does not lower"
 
                 LetBind bind ->
-                    emitExp st bind.value
+                    emitExp { st | tail = False } bind.value
                         |> Result.andThen
                             (\( valueBytes, st1 ) ->
                                 let
@@ -1125,7 +1985,7 @@ emitLet st binders body =
                                         st1.next
 
                                     st2 =
-                                        { st1 | next = idx + 1, index = Dict.insert bind.binder.id idx st1.index }
+                                        { st1 | next = idx + 1, index = Dict.insert bind.binder.id idx st1.index, tail = st.tail }
                                 in
                                 emitLet st2 rest body
                                     |> Result.map
@@ -1262,6 +2122,129 @@ emitUnsafe st node =
                                 )
                     )
 
+        -- W4: `rawstr("...")` — the address of a NUL-terminated static in the
+        -- DATA SEGMENT (`layoutStatics`).  This is the wasm analog of the QBE
+        -- lane's content-keyed `$d` data defs, and the reason the data section
+        -- exists at all: the printer's fixed pieces ("[cons ", "true", …) are
+        -- static bytes, not allocations.
+        RawCStr str ->
+            case Dict.get str st.fx.statics of
+                Just addr ->
+                    Ok ( i64c addr, st )
+
+                Nothing ->
+                    refuse
+                        ("the static string "
+                            ++ "\""
+                            ++ str
+                            ++ "\" (it is not in this module's data segment — the data layout and the tree disagree)"
+                        )
+
+        -- W4: `rawstr`'s FUNCTION-symbol twin.  A wasm function pointer is a
+        -- TABLE index (call_indirect), and nothing in the reached runtime takes
+        -- one: the boot drives the entry through the `__osier_entry` import, not
+        -- through a code pointer.  A named refusal, not a guessed index.
+        RawSym sym ->
+            refuse
+                ("the function symbol rawSym \""
+                    ++ sym
+                    ++ "\" (a wasm code pointer is a table index and no reached code takes one — the boot's entry is the __osier_entry import, plan §2 D4)"
+                )
+
+        -- W4: `allocraw(n)` — n RAW BYTES from the bump heap.  The runtime's
+        -- `Rt.allocRaw` returns a `:val` whose payload word 0 is the body, and
+        -- every caller reads exactly that (`payload(v, 0)`), so the cell is not
+        -- built here: the node's value IS the body address.
+        RawAllocRaw len ->
+            case st.fx.alloc of
+                Nothing ->
+                    refuse "RawAllocRaw (the heap — this module was emitted without the boundary helpers)"
+
+                Just allocIdx ->
+                    emitExp st len
+                        |> Result.map (\( bytes, st1 ) -> ( bytes ++ callIdx allocIdx, st1 ))
+
+        -- W4: `allocvec(n)` — the element body of an n-element vector
+        -- (`__allocVector`), zero-filled exactly as `Rt.allocVector` memsets it.
+        RawAllocVector count ->
+            case Dict.get "__allocVector" st.fx.helpers of
+                Nothing ->
+                    refuse "RawAllocVector (the vector body helper — this module was emitted without the boundary helpers)"
+
+                Just idx ->
+                    emitExp st count
+                        |> Result.map (\( bytes, st1 ) -> ( bytes ++ callIdx idx, st1 ))
+
+        -- W4: a byte of a RAW buffer: load8_u, zero-extended to the word class.
+        RawByteLoad r ->
+            emitExp st r.ptr
+                |> Result.andThen
+                    (\( p, st1 ) ->
+                        emitExp st1 r.index
+                            |> Result.map
+                                (\( i, st2 ) ->
+                                    ( w32 (p ++ i ++ [ 0x7C ]) ++ [ 0x2D, 0x00, 0x00, 0xAD ], st2 )
+                                )
+                    )
+
+        -- W4: store one byte into a raw buffer (no barrier: raw bytes hold no
+        -- GC pointers by construction — Mid.Ir's node contract).
+        RawByteStore r ->
+            emitExp st r.ptr
+                |> Result.andThen
+                    (\( p, st1 ) ->
+                        emitExp st1 r.index
+                            |> Result.andThen
+                                (\( i, st2 ) ->
+                                    emitExp st2 r.value
+                                        |> Result.map
+                                            (\( v, st3 ) ->
+                                                ( w32 (p ++ i ++ [ 0x7C ])
+                                                    ++ w32 v
+                                                    ++ [ 0x3A, 0x00, 0x00 ]
+                                                    ++ i64c 0
+                                                , st3
+                                                )
+                                            )
+                                )
+                    )
+
+        -- W4: byte i of a STRING value's bytes (`strbyte`): the data pointer is
+        -- payload word 0, exactly as `pvS`/`cStrLenGo` read it.
+        RawStrByte r ->
+            emitExp st r.str
+                |> Result.andThen
+                    (\( s, st1 ) ->
+                        emitExp st1 r.index
+                            |> Result.map
+                                (\( i, st2 ) ->
+                                    ( w32 (load64 (off s payloadBase) ++ i ++ [ 0x7C ])
+                                        ++ [ 0x2D, 0x00, 0x00, 0xAD ]
+                                    , st2
+                                    )
+                                )
+                    )
+
+        -- W4: the ELEMENT COUNT of a vector/record — `payload32(v, 1)` on the val
+        -- arm (Mid.Ir's RawVecLen contract), sign-extended into the word class.
+        RawVecLen r ->
+            emitExp st r.value
+                |> Result.map
+                    (\( v, st1 ) ->
+                        ( load32 (off v (payloadBase + wordWidth)) ++ [ 0xAC ], st1 )
+                    )
+
+        -- W4: the ADDRESS of element `index` of a body base — the same
+        -- `base + 40*i` RawVecLoad answers; the two nodes differ only in whether
+        -- the element is then read as a value.
+        RawVecAddr r ->
+            emitExp st r.vec
+                |> Result.andThen
+                    (\( v, st1 ) ->
+                        emitExp st1 r.index
+                            |> Result.map (\( i, st2 ) -> ( elemAddr v i, st2 ))
+                    )
+
         RawCallRaw r ->
             case Dict.get r.sym st.fx.imports of
                 Nothing ->
@@ -1354,12 +2337,67 @@ emitUnsafe st node =
                                 )
                     )
 
+        -- W4: `fload(v)` reads payload word 0 — the f64 BITS — as a WORD.  The
+        -- mid lane's float-word convention is "an i64 holding the bits" (see
+        -- RawFltBin/RawIToF below, which reinterpret at the operand), so this is
+        -- a WORD load, not an `f64.load`: W3 emitted `f64.load` here and no
+        -- fixture reached it (it was recorded as ported-and-unexercised); the
+        -- float printer is the first code that does, and `f64.load` would leave
+        -- an f64 on the stack where the surrounding emitter expects an i64.
         RawLoadFlt e ->
             emitExp st e
                 |> Result.map
                     (\( bytes, st1 ) ->
-                        ( w32 bytes ++ [ 0x2B, 0x03, 0x00 ], st1 )
+                        ( load64 (off bytes payloadBase), st1 )
                     )
+
+        -- W4: a DECLARED-C-SEAT call (`extern` in the .mid header): an import,
+        -- exactly like `rawcall`, with the DECLARATION's widths deciding the
+        -- register normalisation.  The boundary's import ABI is i64 in and i64
+        -- out, so a C `int` (32-bit) argument is truncated and re-extended to
+        -- its own signedness and a 32-bit result is read through its own
+        -- extension — the width fix the QBE lane's `RawCallExtern` exists for.
+        -- A float-width (FF64) argument or result is i64 BITS here, which is
+        -- this emitter's float-word convention, so it needs no conversion.
+        RawCallExtern r ->
+            case Dict.get r.sym st.fx.imports of
+                Nothing ->
+                    refuse ("the extern seat " ++ r.sym ++ " (no wasm import was declared for it)")
+
+                Just idx ->
+                    emitExps st r.args
+                        |> Result.map
+                            (\( argBytes, st1 ) ->
+                                ( List.concat
+                                    (List.map2
+                                        (\width bytes ->
+                                            case width of
+                                                Mid.Ir.FW32S ->
+                                                    bytes ++ [ 0xA7, 0xAC ]
+
+                                                Mid.Ir.FW32U ->
+                                                    bytes ++ [ 0xA7, 0xAD ]
+
+                                                _ ->
+                                                    bytes
+                                        )
+                                        r.argWidths
+                                        argBytes
+                                    )
+                                    ++ callIdx idx
+                                    ++ (case r.result of
+                                            Mid.Ir.FW32S ->
+                                                [ 0xA7, 0xAC ]
+
+                                            Mid.Ir.FW32U ->
+                                                [ 0xA7, 0xAD ]
+
+                                            _ ->
+                                                []
+                                       )
+                                , st1
+                                )
+                            )
 
         other ->
             refuse ("the raw node " ++ unsafeLabel other)
@@ -1374,7 +2412,7 @@ emitExps st exps =
             Ok ( [], st )
 
         e :: rest ->
-            emitExp st e
+            emitExp { st | tail = False } e
                 |> Result.andThen
                     (\( bytes, st1 ) ->
                         emitExps st1 rest
@@ -1406,6 +2444,11 @@ rawBinOpcode op =
 
         RMul ->
             Just 0x7E
+
+        RDiv ->
+            -- W4: `i64.div_s` — the runtime's own signed division (numFill's
+            -- digit split, floatText's `(dot + 7) / 8`).
+            Just 0x7F
 
         _ ->
             Nothing
@@ -1830,7 +2873,7 @@ refuse what =
     Err
         ("wasm: "
             ++ what
-            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word literals, binders, let, a classifiable if, ShortOr, the RawBin RAdd/RSub/RMul + RawCmp + RawWordLoad/RawWordStore + RawTagIs + RawPayload/RawPayload32 + RawMkValue + RawVecBody/RawVecLoad + RawCall (program defun) + RawCallRaw(rawcall import) raw nodes, and the boundary box/unbox helpers)"
+            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word/string/symbol/bool literals, binders, let, a classifiable if, ShortOr/ShortAnd, App/GRef (a saturated self-tail becomes a loop, any other saturated call a direct wasm call), the RawBin RAdd/RSub/RMul/RDiv, RawCmp, the word/byte load-store family, RawTagIs/RawPayload/RawPayload32/RawMkValue/RawVecBody/RawVecLoad/RawVecAddr/RawVecLen/RawStrByte/RawCStr, RawAllocRaw/RawAllocVector (the bump heap), RawCall (program defun), RawCallRaw/RawCallExtern (import seats), RawFltBin/RawFltCmp/RawIToF/RawLoadFlt, and the boundary helpers)"
         )
 
 
