@@ -1,0 +1,13 @@
+# HANDOVER (ledger #550, w254) — the EXACT refusal `dupinsert.elm` must produce.
+# The gate row is `elmerr dupinsert '…'`, which requires the payload to be an
+# `err ` AND to contain the line below, so the row cannot pass on a parse
+# failure that happens to carry the words.
+#
+# THIS ROW CLOSES THE INSERTION DOOR: the same refusal family as the literal
+# (`dupfield`) and the pattern seat, reached through the free extension
+# `{ base | x <- 9 }` where `base` already carries `x`.
+#
+# MEASURED on cnc/wt/w254-dupland with compiler.js rebuilt through the seam
+# (ELM_HOME on a /tmp copy of the workspace .elm-cache), at 34:22 — the label
+# the setter INSERTED, which is the occurrence the range points at.
+a record field label must be defined once: `x` is defined twice

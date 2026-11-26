@@ -1,0 +1,47 @@
+# float-add-edge.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's CLASS SCOPING IS THE NON-`add`/`sub` ARMS ONLY: `add`/`sub` keep both
+# operands whatever the destination class, because the same op computes an
+# interior address for a word.
+#
+# THE SHAPE.  Identical to `float-div-edge.ssa` except that the `=d` bin is
+# `%t16 =d add %t7, %t15`.  `add`/`sub` are UNSCOPED (their base-address
+# derivation stays conservative for every class), so the edge is recorded and
+# `%t7` keeps its row on BOTH binaries — the boundary pin for unit 9.
+#
+# Expected: BEFORE and AFTER unit 9 — R1 1, `val temp %t7#0 is live across a
+# collecting call` (exit 1).  Nothing else fires: `%t15` is `sltof` of a
+# constant, `%t16` is dead before the call, `live` is 0 (R2 0, R1b 0), the
+# frame is the native shape (R5 0, R6 0), and the defun is framed (R3 0).
+function l $q_demo_floatAddEdge(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t7 =d call $q_demo_log(d 0)
+	%t15 =d sltof 0
+	%t16 =d add %t7, %t15
+	stored %t16, %s0
+	%c =l call $q_demo_alloc(l 0)
+	%t20 =d add %t7, %t15
+	jmp @ret
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}

@@ -47,7 +47,7 @@ Each row is decidable on the `.ssa` text alone. Paths are repo-relative;
 
 | id | invariant | contract it encodes |
 | --- | --- | --- |
-| **R1** | **ROOTED** — at every safepoint of a framed defun, every VAL-origin temp live AFTER the call was stored into a slot `%s<k>` with `k <` the live constant stored before the call, and every post-call use is a `loadl` from such a slot, never the pre-call `%t`. R1a reports a heap-derived temp the program ever READS AS A POINTER (a `load`/`store`/`blit` address, an `l`/`env` argument, an indirect call target, a `storel`/`stored`, a `ret`, a tag idiom such as `and x, 7`, `or x, 1` or `sub x, 1`, and any op outside the integer vocabulary — deny by default, among others); a name whose uses are only integer uses, and which no FOLLOWED bin op derives, refines away (the use-shape pass). | `runtime.mid:449-454`, `docs/qbe-backend.md:137-150`, `Lower.elm:7151` |
+| **R1** | **ROOTED** — at every safepoint of a framed defun, every VAL-origin temp live AFTER the call was stored into a slot `%s<k>` with `k <` the live constant stored before the call, and every post-call use is a `loadl` from such a slot, never the pre-call `%t`. R1a reports a heap-derived temp the program ever READS AS A POINTER (a `load`/`store`/`blit` address, an `l`/`env` argument, an indirect call target, a `storel`/`stored`, a `ret`, a tag idiom such as `and x, 7`, `or x, 1` or `sub x, 1`, and any op outside the integer vocabulary — deny by default, among others); a name whose uses are only integer uses, and which no FOLLOWED WORD-class (`=l`) bin op derives, refines away (the use-shape pass). | `runtime.mid:449-454`, `docs/qbe-backend.md:137-150`, `Lower.elm:7151` |
 | **R2** | **SCAN-SAFE** — every slot `k < live` at a safepoint holds a VAL-origin or the constant `0`, never WORD/RAWPTR. | `Lower.elm:15580-15585`, `docs/qbe-backend.md:165` |
 | **R3** | **FRAME-FREE SOUND** — a defun with no frame prologue reaches no safepoint under the validator's OWN call-graph fixpoint (roots = the `Rt.alloc*` seats + externs + every indirect/unknown target, **deny by default**) AND passes no frame-derived address to a call. | P5, `Lower.elm:205-215`; `PLeaf/PAlloc` `Lower.elm:490-506`; deny-by-default `Lower.elm:149` |
 | **R4** | **NO INTERFERENCE** — no two VALs with overlapping may-live ranges share a slot; an OBSERVED slot address pins its suffix. | **unit 2, not checked by v1** (the FM-2 oracle) |
@@ -101,11 +101,15 @@ address (`add %t8, 8`, then a `loadl`; and the IL's copy, `or %v, 0`, or
 `or %v, %z` where `%z` is a temp that is 0 at run time, or `mul %v, %u` with
 `%u` = 1) — blocks the refinement even when the name has integer uses too. The
 derivation edge is recorded for a bin op's TEMP operands (both, when both are
-temps) and for an identity constant's copied operand, and it is the RESULT's
-use that decides, so a copy is not a place the backward closure may stop. A
-NON-identity constant operand (`div %t74, 1048576`) records no edge: that
-result is a scale the pass already reads as an integer use. Nor does it adopt a
-tagged-word use: a mask that
+temps) and for an identity constant's copied operand — the non-`add`/`sub` arms
+only for a WORD-class (`=l`) destination, since a `=d` (float64) or `=w`
+(32-bit) result is not a pointer and nothing pointer-shaped is derived through
+it (a DIRECT use of that result — `stored %t16`, a `ret`, an `l` argument —
+still blocks the result, and `add`/`sub` stay unscoped for every class) — and it
+is the RESULT's use that decides, so a copy is not a place the backward closure
+may stop. A NON-identity constant operand (`div %t74, 1048576`) records no edge:
+that result is a scale the pass already reads as an integer use. Nor does it
+adopt a tagged-word use: a mask that
 clears high bits (`and x, 7`, `and x, -8`), the re-tag `or x, 1`, the untag
 `sub x, 1`, an `l`-class call argument, an `env` argument, an indirect call
 target, `ret` or a `storel` of the word all keep the row. The mask list is not
@@ -130,20 +134,33 @@ emit's three-way unbox JOIN — `extsw` | `loadl` | `sar` — copied through
 `and %t8, -1` and then used only in arithmetic → the row goes, no over-block),
 `n2-ortemp.ssa` and `n2-multemp.ssa` (the same copy spelled with a TEMP that is
 0 or 1 at run time, `or %v, %z` / `mul %v, %u`, then a `loadl` after a
-collecting call: both were HOLES before unit 8 and both report the row now).
-The fixture set is **50 files** under
+collecting call: both were HOLES before unit 8 and both report the row now),
+`float-div-edge.ssa` (a `=d` temp-on-temp `div` whose float result is `stored`:
+the store used to come back through the result and block the operand, so the
+operand carried a row it must not — no row now), `float-add-edge.ssa` (the same
+bin spelled `add`: the edge is unscoped, so the row stays on both binaries) and
+`word-div-edge.ssa` (the same `div` with a `=l` destination: a word-class edge,
+so the row stays on both binaries).
+The fixture set is **53 files** under
 `tools/midcval/fixtures/`, 42 of them from units 1–6 and byte-identical across
 these changes. The derivation edge is scoped to the shapes that are genuinely a
 copy or a derivation through temps (unit 8): `add`/`sub` record both operands
 whatever their shapes; every other op records both operands when BOTH are
-temps, plus the copied operand of an identity constant. The identity-constant
+temps, plus the copied operand of an identity constant — for a WORD-class (`=l`)
+destination only (unit 9): a `=d` (float64) or `=w` (32-bit) result is not a
+pointer, so nothing pointer-shaped is derived through it, while a DIRECT use of
+that result still blocks the result. The identity-constant
 class costs nothing: those shapes number 27 (BigLitRepro) / 28 (the full emit),
 10 of each with a `loadl`-origin operand, and none of their results is followed
-by a value or an address use. The temp-on-temp class it does cover moves no
-BigLitRepro row (R1a stays 989, row-for-row identical) and 2 full-emit rows
-(1019 → 1021, both `q_Rt_x2elogBase` %t7, from `%t16 =d div %t7, %t15` — a
-float `div`, which the pass reads like any other `div` because `.bin` ignores
-the result type; the baseline already carries 8 rows on `=d` temps). Recording
+by a value or an address use. The temp-on-temp class added 2 full-emit rows and
+no BigLitRepro row (R1a stayed 989, row-for-row identical); unit 9 removed the
+2 again: both were `q_Rt_x2elogBase` %t7 rows reached through `%t16 =d div %t7,
+%t15`, a float `div` whose `=d` result the pass used to read like any other
+`div` because `.bin` ignored the destination class. The class scoping is
+MEASURED cost 0 on both oracles — BigLitRepro R1a 989 and the full emit 1019,
+row-for-row, R2/R3 identical on each, and no `=w` row moves on either — and the
+baseline's 8 rows on `=d` temps stay: each is a DIRECT use (`stored %t7, ...`)
+of a float call result, which this rule does not touch. Recording
 EVERY temp operand of every bin op is the safe direction (a wider edge can only
 block a refinement, never grant one) but it also blocks a scaled word on its
 CONSTANT scale — the rows on `q_Rt_x2egcAlloc` %t74 (`div %t74, 1048576`) and

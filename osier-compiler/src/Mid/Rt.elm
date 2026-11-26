@@ -2191,10 +2191,19 @@ the val arm for every program that looks a symbol up (MEASURED: the corpus moved
 seeded HERE, where the seed exists only under `layout.heapTagIsKind`.  MEASURED
 without it: `taskpure`/`taskseq` died at LINK, `undefined reference to
 q_Rt_x2esymToStr`.
+
+THE ALLOCATION CENSUS'S FIVE (QBE_ALLOC_CENSUS): `Rt.censInit`/`censBump`/
+`censTick`/`censKind`/`censDump` are word-arm-only defuns CALLED FROM SHARED
+ones (gcInit, gcAlloc, Rt.apply, Rt.apply-tail, Rt.main), so — the
+`Rt.con -> Rt.allocKind` case above — no `rtDeps` edge may name them: an edge
+on a shared defun is followed on both arms and the val arm would go "unknown
+global".  Same failure class, same remedy: roots here.  They have no `rtDeps`
+rows of their own because everything they call (`Rt.gcNumOut`/`Rt.gcNum`) is
+already emitted on every arm.
 -}
 wordArmSeeds : List String
 wordArmSeeds =
-    keepRtDependencies [ "Rt.allocKind", "Rt.allocCons", "Rt.allocFloat", "Rt.allocSym", "Rt.allocRecord", "Rt.boxInt", "Rt.recEqGo", "Rt.kindHdr", "Rt.mkStream", "Rt.symToStr" ]
+    keepRtDependencies [ "Rt.allocKind", "Rt.allocCons", "Rt.allocFloat", "Rt.allocSym", "Rt.allocRecord", "Rt.boxInt", "Rt.recEqGo", "Rt.kindHdr", "Rt.mkStream", "Rt.symToStr", "Rt.censInit", "Rt.censBump", "Rt.censTick", "Rt.censKind", "Rt.censDump" ]
 
 
 {-| THE SEATS LOWER NAMES DIRECTLY (zighost Z2/Z3): the plain vec-store writer

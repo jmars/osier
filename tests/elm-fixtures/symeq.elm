@@ -17,9 +17,17 @@ WHAT IT COVERS (the three arms changed in Rt.=`):
   * symbol/symbol, same name DIFFERENT pointers (intern vs static) — `Record.
     remove "x"` lowers to `Prelude.removeFieldImpl`, whose trusted body does
     `k == intern "x"`: `k` is the STATIC `sym:"x"` key, `intern "x"` is a
-    runtime-interned symbol with a DIFFERENT pointer.  The byte-walk FALLBACK
-    must return True (same name) or the outer x is not removed and `r.x` reads
-    1 instead of 2.  A pointer-only fast path (no fallback) breaks this -> RED.
+    runtime-interned symbol with a DIFFERENT pointer, so `removeProbe` EXECUTES
+    the pointer-miss -> byte-walk FALLBACK arm on every run.  What a BROKEN
+    fallback then does is no longer visible from this fixture's surface: the
+    duplicate row that made a missed removal observable (`{ x = 1, x = 2 }`,
+    remove x -> `.x` reads 2) is refused by name at the literal seat (ledger
+    #550), and on a single-occurrence row a missed removal leaves a pair that no
+    read in this program selects.  The fallback's own soundness is pinned at the
+    EMISSION level by TestMain's `rt = symbol fast path` row (the emit must keep
+    `call Rt.symEq`; the QBE_NOEQPTRFAST hatch must drop it), and removal on a
+    legal row's RESULT by `remrec` (the surviving field) and `rmprobe`
+    (arithmetic on a `{ n : Int }`-typed remove result).
   * symbol/prim and prim/symbol — UNREACHABLE from compiled Elm (no surface
     spelling builds a prim Value), so they are NOT executable here; their
     soundness rests on the same word-0-name-pointer layout argument, and the
@@ -55,13 +63,10 @@ match c =
 removeProbe : Int
 removeProbe =
     let
-        dup =
-            { x = 1, x = 2 }
-
         r =
-            Record.remove "x" dup
+            Record.remove "x" { x = 1, y = 2 }
     in
-    r.x
+    r.y
 
 
 main : Int
