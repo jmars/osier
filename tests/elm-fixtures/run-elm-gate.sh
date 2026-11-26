@@ -2241,8 +2241,18 @@ linkstab links_oracle    "$LS/LinksOracle.elm" "$(read_expected links.oracle)" "
 # code cannot be rendered (a field body reaches the residual only inside its
 # binder) and a generic walk cannot consume its payload (hence per-branch
 # helpers at concrete indices).
+#
+# `links_dup` is the licence's THIRD door and the reason ledger #550 was open:
+# two routes with the SAME label generate a record with two fields of that name,
+# and stage 2 used to accept it (the first field answered for both routes).  The
+# refusal is the checker's duplicate-field one — the same message plain source
+# gets — so this row is what makes the staging path's field-name licence hold for
+# a DUPLICATE and not only for an absent name.  MEASURED refusal, with the
+# generated module's source and the row's expected text, in
+# expected/links_dup.txt (the payload is `err type error at 4:74: …`).
 linkstab     links_mismatch "$FIX/links_mismatch.elm" "" "refuse missing field user"
 linkstab     links_notlist  "$FIX/links_notlist.elm"  "" "refuse cannot unify number with"
+linkstab     links_dup      "$FIX/links_dup.elm"      "" 'refuse a record field label must be defined once: `user` is defined twice'
 stagereject  links_openrender 'open code cannot be rendered: bind n first'
 stagereject  links_rigid      'type variable a is rigid (from the signature) and cannot be unified with String'
 
@@ -2317,20 +2327,21 @@ elmerr hole_never        'cannot synthesize a term of type Never after depth 3 -
 # resolve, exactly like every other typed-quote refusal row.)
 stagereject hole_quote   'a synthesis hole inside a quote is not supported yet (holesynth U2)'
 
-# --- M1 U1: THE ANNOTATION HOLE'S SURFACE ---
-#
-# The bare `_` in a TYPE ANNOTATION now PARSES (`HoleType`, one arm in both
-# `typeAnnotationNoFn*` oneOf lists), and the CHECKER refuses it BY NAME at the
-# unit's door until M1 U2 closes the hole over the body's demands:
-#
-#     an annotation hole `_` is not closed yet (M1 U2)
-#
-# This row is the placeholder U1 owns; like the holesynth block above it
-# registers NO compile group (`elmerr` owns its compile), so the corpus
-# baseline's artifact set stays at 167 BYTE-IDENTICAL groups — no pre-existing
-# program spells `_` in an annotation, because it was a parse error before this
-# unit (MEASURED on main: `handle : _ -> String` answered `expected '('`).
-elmerr m1_unchecked 'an annotation hole `_` is not closed yet (M1 U2)'
+# THE DUPLICATE RECORD FIELD (ledger #550) — a plain negative row: `{ user = 1,
+# user = 2 }` on its own, no staging involved, refused by the checker's
+# record-literal fold by NAME (the staging twin is `links_dup` above). A row
+# that accepted the program would pin the shadowing this unit closes; the
+# expected text is `expected/dupfield.txt`.
+elmerr dupfield 'a record field label must be defined once: `user` is defined twice'
+# THE THIRD DOOR to the same duplicate (w254): the free extension `{ base | x
+# <- 9 }` on a base that ALREADY carries `x`.  It used to compile and then die
+# at run time in the word arm (`(Record.remove "x" r).x` -> "element base of a
+# word that is neither a fixnum nor a heap object"), so this row is what makes
+# the duplicate refuse at COMPILE time through every door the surface has
+# (literal + pattern + insertion).  Overwriting stays legal: the update setter
+# (`{ r | x = v }`) is the row that must not move — `insrec` pins it.  The
+# expected text is `expected/dupinsert.txt`.
+elmerr dupinsert 'a record field label must be defined once: `x` is defined twice'
 
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
