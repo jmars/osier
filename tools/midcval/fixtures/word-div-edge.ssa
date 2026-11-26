@@ -1,0 +1,48 @@
+# word-div-edge.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's CLASS SCOPING KEEPS THE WORD: a `=l` destination is pointer-capable, so
+# a temp-on-temp bin of a word goes on recording the derivation edge.
+#
+# THE SHAPE.  `%t7` is a `=l` call result — a real tagged heap pointer, live
+# across the next collecting call.  `%t16 =l div %t7, %t15` is the same
+# temp-on-temp bin as `float-div-edge.ssa`, but with the WORD class, and
+# `storel %t16, %s0` reads the result as a value.  Unit 9 removes the edge only
+# for a non-`l` destination, so this one still blocks `%t7` and the row stays.
+#
+# Expected: BEFORE and AFTER unit 9 — R1 1, `val temp %t7#0 is live across a
+# collecting call` (exit 1).  Nothing else fires: `%t15` is a `loadl` of slot 1
+# (the constant 0 stored by the prologue, so not heap-derived), `%t16` is dead
+# before the call, `live` is 0 (R2 0, R1b 0), the frame is the native shape
+# (R5 0, R6 0), and the defun is framed (R3 0).
+function l $q_demo_wordDivEdge(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t7 =l call $q_demo_alloc(l 0)
+	%t15 =l loadl %s1
+	%t16 =l div %t7, %t15
+	storel %t16, %s0
+	%c =l call $q_demo_alloc(l 0)
+	%t20 =l div %t7, 2
+	jmp @ret
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}

@@ -1,0 +1,53 @@
+# float-div-edge.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's CLASS-SCOPED derivation arm: a `=d` (float64) bin's result is not a
+# pointer, so nothing pointer-shaped is DERIVED through it — the `=d`
+# result's own use blocks the RESULT, not its operands.
+#
+# THE SHAPE.  `%t7` is a call result — heap-derived by deny-by-default, a
+# float64 in the text, live across the next collecting call.  `%t16 =d div
+# %t7, %t15` is a TEMP-ON-TEMP `=d` bin, and `stored %t16, %s0` reads the
+# RESULT as a value.  Unit 8's rule recorded a derivation edge for a
+# temp-on-temp bin whatever the destination class, so the `stored` came back
+# through `%t16` and blocked `%t7` — a float `div` made a float operand "read
+# as a pointer".  The class is the IL's own type (`Ssa.lean` `parseAssignTy`:
+# `=d` is a double), so the edge is now recorded only for a WORD-class (`=l`)
+# destination (unit 9).
+#
+# Expected: BEFORE unit 9 — R1 1, `val temp %t7#0 is live across a collecting
+# call` (exit 1).  AFTER — no rows (exit 0).  Nothing else fires: `%t15` is
+# `sltof` of a constant (not heap-derived), `%t16` is dead before the call,
+# `live` is 0 so no slot is in the scan window (R2 0, R1b 0), the frame is the
+# native shape (R5 0, R6 0), and the defun is framed (R3 0).
+function l $q_demo_floatDivEdge(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t7 =d call $q_demo_log(d 0)
+	%t15 =d sltof 0
+	%t16 =d div %t7, %t15
+	stored %t16, %s0
+	%c =l call $q_demo_alloc(l 0)
+	%t20 =d div %t7, 2
+	jmp @ret
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}
