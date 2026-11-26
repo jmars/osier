@@ -59,12 +59,13 @@ DOC DIVERGENCES (per-rule, also reported to the orchestrator):
   * R-UPD-INS is a REJECTION, so it is a constructor of a rejection predicate
     `InsertionRejected`, not of `HasType` (which concludes typing success).
   * Application is BINARY; the doc's n-ary `e a₁…aₙ` desugars to nesting.
-  * The STANDARD (uninteresting) typing rules for `λ`, record literals,
-    constructor application, and restriction are OMITTED: those forms are in
-    the syntax (§1.5, goal 1) but only the refinement-discipline rules in the
-    brief's list are given constructors, so those forms are untypeable in this
-    skeleton. Insertion gets BOTH: the allowed rule R-INS and the rejection
-    R-UPD-INS.
+  * The STANDARD (uninteresting) typing rules for record literals, constructor
+    application, and restriction are OMITTED: those forms are in the syntax
+    (§1.5, goal 1) but only the refinement-discipline rules in the brief's list
+    are given constructors, so those forms are untypeable in this skeleton.
+    Insertion gets BOTH: the allowed rule R-INS and the rejection R-UPD-INS.
+    `λ` WAS omitted too; the rank-2 unit adds R-LAM (`lamR`) so the argument
+    CHECK is statable for a lambda argument (the plan's §5 U4 recommendation).
   * Flex markers (none/number/comparable/appendable, §1.2) are ELIDED; they
     only change R-EXISTS's rigidity guard.
   * "Fresh" variables are existentially quantified in the rule premises, with
@@ -108,13 +109,21 @@ inductive Var where
 
 mutual
   /-- Types (§1.3): type variable, named type `T t₁ … tₙ`, function, tuple,
-  record `{ r }`. -/
+  record `{ r }`, and — added by the rank-2 unit — the polytype `∀ B. t`
+  (`poly B t`, the nested `type` binder of R-APP-POLY). -/
   inductive Ty where
     | tvar : TyVar -> Ty
     | tcon : TName -> List Ty -> Ty
     | fn : Ty -> Ty -> Ty
     | tup : List Ty -> Ty
     | record : Row -> Ty
+    /-- The POLYTYPE `∀ B. t` — the rank-2 constructor. `B` is the nested
+    `type`-binder's quantifiers (a mixed `Var` list, §1.4); they are BOUND in
+    `t`, so `fvTy` skips them and substitution skips a REBINDING binder (the
+    capture guard — see `substTyVar`). A polytype may appear only in a
+    function's argument position (the implementation's validator); the
+    calculus states it where the rule needs it. -/
+    | poly : List Var -> Ty -> Ty
 
   /-- Rows (§1.3): empty tail (closed row), field `ℓ : t | r`, row-tail
   variable. Duplicate labels are legal and retained (scoped labels); the FIRST
@@ -235,13 +244,17 @@ axiom Captures : Rigid -> Ty -> Ty -> Store -> Prop
 mutual
   /-- Type-variable substitution `t[a := τ]` (capture-avoiding at the
   metavariable level: the `τ` here is a bare type, no binder model). Used by the
-  Tier-T discharge of R-RESULT and R-APP-DISCH. -/
+  Tier-T discharge of R-RESULT and R-APP-DISCH. **THE CAPTURE GUARD** (measured
+  load-bearing: without it `Preserve.substTyVar_fixes` is unprovable): the
+  `poly B t` arm does nothing when `a` is one of `B` — a substitution must never
+  act under a nested binder that REBINDS its target. -/
   def substTyVar (a : TyVar) (τ : Ty) : Ty -> Ty
     | Ty.tvar b => if b = a then τ else Ty.tvar b
     | Ty.tcon n ts => Ty.tcon n (ts.map (substTyVar a τ))
     | Ty.fn s t => Ty.fn (substTyVar a τ s) (substTyVar a τ t)
     | Ty.tup ts => Ty.tup (ts.map (substTyVar a τ))
     | Ty.record r => Ty.record (substTyVarRow a τ r)
+    | Ty.poly B t => if Var.ty a ∈ B then Ty.poly B t else Ty.poly B (substTyVar a τ t)
 
   def substTyVarRow (a : TyVar) (τ : Ty) : Row -> Row
     | Row.empty => Row.empty
@@ -259,6 +272,7 @@ mutual
     | Ty.fn a b => Ty.fn (substRowVar ρ s a) (substRowVar ρ s b)
     | Ty.tup ts => Ty.tup (ts.map (substRowVar ρ s))
     | Ty.record r => Ty.record (substRowVarRow ρ s r)
+    | Ty.poly B t => if Var.row ρ ∈ B then Ty.poly B t else Ty.poly B (substRowVar ρ s t)
 
   def substRowVarRow (ρ : RowVar) (s : Row) : Row -> Row
     | Row.empty => Row.empty
@@ -279,6 +293,7 @@ mutual
     | Ty.fn a b => Ty.fn (substVarTy θ a) (substVarTy θ b)
     | Ty.tup ts => Ty.tup (ts.map (substVarTy θ))
     | Ty.record r => Ty.record (substVarRow θ r)
+    | Ty.poly B t => Ty.poly B (substVarTy θ t)
 
   def substVarRow (θ : Var -> Var) : Row -> Row
     | Row.empty => Row.empty
@@ -321,6 +336,7 @@ mutual
     | Ty.fn a b, v => fvTy a v ∨ fvTy b v
     | Ty.tup ts, v => fvTyList ts v
     | Ty.record r, v => fvRow r v
+    | Ty.poly B t, v => (fvTy t v ∧ v ∉ B)
 
   /-- `v` occurs free in row `r` (in a field type, or as the tail). -/
   def fvRow : Row -> Var -> Prop
@@ -602,6 +618,18 @@ mutual
         HasType Γ CEnv Δ (Rigid.union R (rigidOfVars B)) e t ->
         HasType Γ CEnv Δ R (Expr.typebind B e) t
 
+    /-- **R-LAM — the standard λ rule.** The skeleton OMITTED it (header); the
+    rank-2 unit adds it so the argument CHECK can be stated for a LAMBDA argument
+    at all (`use (\x -> x)`), not only for a variable argument. The parameter's
+    pattern is typed by the R-EXISTS machinery, the body under the pattern's
+    bindings and existentials. No store is written: Δ and R are indices on both
+    premises and the conclusion. -/
+    | lamR (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (p : Pattern) (e : Expr)
+        (t_p : Ty) (binds : Ctx) (exts : Rigid) (t_b : Ty) :
+        HasTypePat Γ CEnv p t_p binds exts ->
+        HasType (Γ ++ binds) CEnv Δ (Rigid.union R exts) e t_b ->
+        HasType Γ CEnv Δ R (Expr.lam p e) (Ty.fn t_p t_b)
+
     | app (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (e₀ e₁ : Expr) (t₁ t₂ t₁' : Ty) :
         HasType Γ CEnv Δ R e₀ (Ty.fn t₁ t₂) ->
         HasType Γ CEnv Δ R e₁ t₁' ->
@@ -616,6 +644,12 @@ mutual
         ¬ fvTy τ (Var.ty a) ->
         Unifies R (substTyVar a τ t₁) (substTyVar a τ t₁') ->
         HasType Γ CEnv Δ R (Expr.app e₀ e₁) (substTyVar a τ t₂)
+
+    | appPoly (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (e₀ e₁ : Expr) (B : List Var) (t₁ t₂ : Ty) :
+        HasType Γ CEnv Δ R e₀ (Ty.fn (Ty.poly B t₁) t₂) ->
+        HasType Γ CEnv Δ (Rigid.union R (rigidOfVars B)) e₁ t₁ ->
+        (∀ v ∈ B, ¬ fvTy t₂ v) ->
+        HasType Γ CEnv Δ R (Expr.app e₀ e₁) t₂
 
     /-- **R-APP-RECORD-DISCH — the use-site RECORD discharge, with the FREEZE as
     a premise.** The record-bodied twin of `appDisch`, for the branch capture
@@ -724,5 +758,61 @@ Stage 4 instantiates the parameter.) -/
 example (Δ : Store) (R : Rigid) (t_b t_r : Ty) (h : Unifies R t_b t_r) :
     Result Δ R t_b t_r Verdict.ok :=
   Result.tier_plain h
+
+/-- **THE CAPTURE GUARD, AS A THEOREM.** `substTyVar` does NOT act under a
+nested binder that REBINDS its target — the measured load-bearing fact (§4: the
+naive arm leaves `Preserve.substTyVar_fixes` unprovable). -/
+theorem substTyVar_poly_rebind (a : TyVar) (τ : Ty) (B : List Var) (t : Ty)
+    (ha : Var.ty a ∈ B) : substTyVar a τ (Ty.poly B t) = Ty.poly B t := by
+  simp [substTyVar, ha]
+
+/-- **THE RANK-2 POSITIVE — a VARIABLE argument (no λ needed).** With
+`use : (∀[a]. a -> a) -> Int` and `g : ∀[a]. a -> a` in Γ, the application
+`use g` types at `Int` through `appPoly`: `g` is checked at the RIGID set
+`R ∪ {a}` and the result `Int` mentions no skolem. This is the plan's
+obligation (2) — the rank-2 shape stated in the calculus, without the λ rule
+(the argument is a variable, so R-VAR suffices). -/
+theorem rank2_positive (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (a : TyVar)
+    (huse : lookupVar Γ "use" =
+      some ⟨[], Ty.fn (Ty.poly [Var.ty a] (Ty.fn (Ty.tvar a) (Ty.tvar a))) (Ty.tcon "Int" [])⟩)
+    (hg : lookupVar Γ "g" = some ⟨[Var.ty a], Ty.fn (Ty.tvar a) (Ty.tvar a)⟩) :
+    HasType Γ CEnv Δ R (Expr.app (Expr.var "use") (Expr.var "g")) (Ty.tcon "Int" []) :=
+  HasType.appPoly Γ CEnv Δ R (Expr.var "use") (Expr.var "g") [Var.ty a]
+    (Ty.fn (Ty.tvar a) (Ty.tvar a)) (Ty.tcon "Int" [])
+    (HasType.var Γ CEnv Δ R "use"
+      ⟨[], Ty.fn (Ty.poly [Var.ty a] (Ty.fn (Ty.tvar a) (Ty.tvar a))) (Ty.tcon "Int" [])⟩ _
+      huse ⟨(fun v => v), by intro v _; rfl, by simp [substVarTy]⟩)
+    (HasType.var Γ CEnv Δ (Rigid.union R (rigidOfVars [Var.ty a])) "g"
+      ⟨[Var.ty a], Ty.fn (Ty.tvar a) (Ty.tvar a)⟩ _
+      hg ⟨(fun v => v), by intro v _; rfl, by simp [substVarTy]⟩)
+    (by intro v hv; simp at hv; subst hv; simp [fvTy, fvTyList])
+
+/-- **THE RANK-2 NEGATIVE — the escape premise, INVERTED.** `appPoly`'s
+conclusion is never a type that mentions one of its own binders: invert the rule
+on a `t₂` with `fvTy t₂ v` for some `v ∈ B`, and the escape premise is REFUTED.
+This is the rank-2 twin of the skeleton's `¬ HasType` negatives: the skolem can
+never appear in what the application yields, so the checking-mode escape check
+(§2's substitution half in the implementation) is a consequence of the rule's
+SHAPE, not a separate side condition. -/
+theorem appPoly_escape_forbids (B : List Var) (t₂ : Ty) (v : Var) (hv : v ∈ B) (hf : fvTy t₂ v) :
+    ¬ (∀ v ∈ B, ¬ fvTy t₂ v) :=
+  fun h => h v hv hf
+
+/-- **THE λ ARGUMENT, through R-LAM.** `λ x. x` types at `a -> a` under `R` —
+the shape `appPoly`'s second premise hands the argument check once `a` is
+skolemized. `x` is bound by the pattern (`HasTypePat.pat_var`); the body is a
+variable use of it, instantiated at the same type. -/
+theorem lam_identity_types (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (a : TyVar) :
+    HasType [] CEnv Δ R (Expr.lam (Pattern.var "x") (Expr.var "x"))
+      (Ty.fn (Ty.tvar a) (Ty.tvar a)) := by
+  have hunion : Rigid.union R Rigid.empty = R := by
+    cases R with
+    | mk ty row => simp [Rigid.union, Rigid.empty]
+  refine HasType.lamR [] CEnv Δ R (Pattern.var "x") (Expr.var "x") (Ty.tvar a)
+    [("x", ⟨[], Ty.tvar a⟩)] Rigid.empty (Ty.tvar a)
+    (HasTypePat.pat_var "x" (Ty.tvar a)) ?_
+  rw [hunion]
+  exact HasType.var [("x", ⟨[], Ty.tvar a⟩)] CEnv Δ R "x" ⟨[], Ty.tvar a⟩ (Ty.tvar a)
+    (by simp [lookupVar]) ⟨(fun v => v), by intro v _; rfl, by simp [substVarTy]⟩
 
 end Typing

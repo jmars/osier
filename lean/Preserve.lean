@@ -180,6 +180,7 @@ theorem firstType_subst_rowvar (r : Row) (ρ : RowVar) (ℓ : Label) (t' : Ty) (
       (fun a b iha ihb => by trivial)
       (fun ts ih => by trivial)
       (fun r' ih => by trivial)
+      (fun B t iht => by trivial)
       (fun ρ ℓ t' ρ'' htail hnot => by simp [tailVar] at htail)
       (fun l t r' ihTy ihRow => by
         intro ρ ℓ t' ρ'' htail hnot
@@ -274,6 +275,7 @@ theorem restrict_domain_ty (r : Row) (ℓ : Label) :
       (fun a b iha ihb => by trivial)
       (fun ts ih => by trivial)
       (fun r' ih => by trivial)
+      (fun B t iht => by trivial)
       (by intro t₀ r' h; simp [restrict] at h)
       (fun l t rtail ihTy ihRow => by
         intro t₀ r' h
@@ -391,6 +393,12 @@ mutual
     | record r =>
         intro h
         simp [substTyVar, substTyVarRow_fixes a τ r h]
+    | poly B t =>
+        intro h
+        by_cases hb : Var.ty a ∈ B
+        · simp [substTyVar, hb]
+        · have ht : ¬ fvTy t (Var.ty a) := fun hf => h ⟨hf, hb⟩
+          simp [substTyVar, hb, substTyVar_fixes a τ t ht]
   theorem substTyVarRow_fixes (a : TyVar) (τ : Ty) (r : Row) :
       ¬ fvRow r (Var.ty a) -> substTyVarRow a τ r = r := by
     cases r with
