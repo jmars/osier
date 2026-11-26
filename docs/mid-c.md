@@ -128,12 +128,25 @@ a **KNOWN BOOL** — one of five admitted origins:
   `[val](b)`, `[bool](w)`, and a `val b = <bool expr>` binder
   (`val b = t;` with `bool t`, `val b = t && v;`).
 
-A **value block's** known-ness is read from its TERMINATOR **and** from every DIVERGING
-arm of every mid-block `if` STATEMENT inside it: L6 else-nesting makes such an arm's
-value the block's value, so `val b = if (c == 1) { if (c == 2) { return mknum(5); }
-return mkbool(0); } else { return mkbool(0); };` is NOT a known bool. A `val` PARAMETER
-is unknown by construction, and it stays unknown even when a local of the same name is
-`mkbool`-bound — a parameter is one more declaration of the name. Anything else
+A **value block's** known-ness is read from its TERMINATOR **and** from BOTH arms of
+every mid-block `if` STATEMENT inside it — each arm judged by its own TERMINATOR SPINE,
+not by whether the arm diverges. Every block ends in a terminator, so a FALLING arm ends
+in a one-sided (or two-armed) `TIf`, and L6 else-nesting threads the continuation only
+at that terminator's FALL-THROUGH points: a DIVERGING sub-arm of it still hands its own
+value out as the value of the `if` that owns it. So `val b = if (c == 1) { if (c == 2) {
+return mknum(5); } return mkbool(0); } else { return mkbool(0); };` is NOT a known bool,
+and neither is its falling-arm twin `val b = if (c == 1) { if (c == 1) { if (c == 1) {
+return mknum(5); } } else { return mkbool(0); } return mkbool(0); } else { return
+mkbool(0); };` (rows `(n)`/`(o)`/`(p)`/`(q)` and `(y)`…`(ad)`). A `val` PARAMETER is
+unknown by construction, and it stays unknown even when a local of the same name is
+`mkbool`-bound — a parameter is one more declaration of the name. A `bool` PARAMETER is
+the opposite: it is one more declaration too, so it JOINS the known set before the
+per-defun fixed point runs (which is what makes the one-step alias `val b = a;` over a
+`bool` parameter provable), and a re-declaration of its name with a non-bool class
+DEMOTES it — and the demotion also refuses a `bool`-typed read of that name, because the
+LOWERING's binder table is keyed by name and a declaration inside a diverging arm
+reaches the continuation (rows `(ae)`…`(ag)`; MEASURED: the demoted spelling printed
+`2222` on the word arm and `1111` on the val arm). Anything else
 — a `val` binder holding `mknum(..)`, a `val` PARAMETER, a `call` returning `-> val`, a
 bare `payload(..)` — is a J1 reject (`BAD CONDITION`), because the two arms disagree
 about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is FALSY) and
@@ -153,7 +166,13 @@ block-`if`), `(q)` (a `call`-return arm), `(r)` (a `val` parameter shadowed by a
 local is still a rejection, and the message calls it the PARAMETER), `(s)`/`(t)`
 (`bool && val` and `bool && bool` compile), `(u)` (a `bool` parameter `&&` a known val
 compiles), `(v)` (`val b = <bool binder>` compiles), `(w)` (`val b = true;` compiles),
-`(x)` (`val b = [val](a);` compiles). The
+`(x)` (`val b = [val](a);` compiles), `(y)`…`(ad)` (a FALLING arm's terminator spine is
+a value path — the six spellings of the L6 hole: one-sided and two-armed terminators, an
+inner both-diverging `if`, the `withroots` twin, the block-`if`-as-condition twin, and
+the hole in the ELSE position), `(ae)`…`(ag)` (a `bool` parameter demoted by a later
+`val x = mknum(..)` — the re-declaration in the body, in an arm, and in a loop body),
+`(ah)` (`val b = a;` over a `bool` parameter compiles), `(ai)`/`(aj)` (the `[bool](..)`
+origin). The
 RUNTIME (`runtime.mid`'s own 21 `if (<val binder>)` sites) and the string door are
 deliberately exempt: the rule is the USER-module path's, and no "this val is a bool"
 spelling exists yet to rewrite the runtime with.
@@ -309,7 +328,7 @@ and which are the kind that corrupts the heap.
 | 10 | **J12: no pointer arithmetic** | `p + 1`, `p[i]` scaling | Address math must happen on a `word` binder, so no context-dependent scaling exists anywhere. See §2.1 for the exact rule. |
 | 11 | `val` is not let-bindable as a `float` | `double x = ...` | A float word is not a nameable value in the lowering: `float x = ..;` is a J1 reject ("recompute the float expression at each use, or bind it boxed with `mkflt`"). A float **parameter** is NOT fine: a `d` register in the parameter list is a second register class in the signature/prologue pair, so it is a J11 reject — a float RESULT is the one that landed (`-> float`, §1.3). |
 | 12 | spaces, never tabs | tabs are fine | The whitespace set is space, `\n`, `\r`; a tab is a loud parse reject. |
-| 13 | a `val` **condition** must be a KNOWN BOOL | `if (x)` on any scalar | The two arms disagree about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is falsy) and the val arm jumps on `isBool && payload == 0` (truthy), so the same source branches differently per arm — silently. The checker therefore admits only a `mkbool(..)`, a join whose branches are all known, a `&&`/`||` whose both operands are known, a `val` binder whose every declaration is known (including the DIVERGING statement-`if` arms of a value block), or a `bool` origin (a `bool` binder/parameter and the bool shapes the lowering boxes: `true`/`false`, `[val](b)`, `[bool](w)`), and rejects the rest (`BAD CONDITION`, naming the binder). §1.2 states the rule; `TestMain` rows `BOOLCOND (a)`…`(x)` pin it — `(n)`/`(o)`/`(p)`/`(q)` are the nested-statement-arm rejects, `(r)` the parameter-shadow, `(s)`/`(t)`/`(u)`/`(v)`/`(w)`/`(x)` the bool origins. The runtime's own 21 `if (<val binder>)` sites are exempt (the rule is the user-module path's). There is no cast from a `val` to anything branchable: `[bool]` takes a WORD or a bool, and `[val](b)` only BOXES a bool. |
+| 13 | a `val` **condition** must be a KNOWN BOOL | `if (x)` on any scalar | The two arms disagree about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is falsy) and the val arm jumps on `isBool && payload == 0` (truthy), so the same source branches differently per arm — silently. The checker therefore admits only a `mkbool(..)`, a join whose branches are all known, a `&&`/`||` whose both operands are known, a `val` binder whose every declaration is known (including BOTH arms of every statement-`if` in a value block, each by its terminator spine), or a `bool` origin (a `bool` binder/parameter and the bool shapes the lowering boxes: `true`/`false`, `[val](b)`, `[bool](w)`), and rejects the rest (`BAD CONDITION`, naming the binder). §1.2 states the rule; `TestMain` rows `BOOLCOND (a)`…`(aj)` pin it — `(n)`/`(o)`/`(p)`/`(q)` are the nested-statement-arm rejects and `(y)`…`(ad)` the FALLING-arm (terminator-spine) twins of them, `(r)`/`(ae)`/`(af)`/`(ag)` the parameter cases (`val` shadowed, `bool` demoted in the body / in an arm / in a loop body), `(s)`/`(t)`/`(u)`/`(v)`/`(w)`/`(x)`/`(ah)`/`(ai)`/`(aj)` the bool origins. The runtime's own 21 `if (<val binder>)` sites are exempt (the rule is the user-module path's). There is no cast from a `val` to anything branchable: `[bool]` takes a WORD or a bool, and `[val](b)` only BOXES a bool. |
 
 ### 2.1 The J12 pointer rule, exactly as the checker states it
 
