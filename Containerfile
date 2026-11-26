@@ -31,7 +31,10 @@ FROM archlinux:base
 # --- system packages (a full -Syu first: never a partial upgrade) -----------------
 RUN pacman -Syu --noconfirm --needed --noprogressbar \
       base-devel nodejs python patch poppler podman git ripgrep jq which \
+      binaryen wabt \
  && pacman -Scc --noconfirm
+# binaryen = wasm2js (the no-WebAssembly fallback sidecar, tools/wasm/wasm-fallback.sh);
+# wabt = wasm2wat (the same module as text, for diffing the Mid->wasm backend's output).
 
 # --- elm 0.19.2: the release binary, not a distro package --------------------------
 # The archive's contents are verified by the sha256 of the UNZIPPED binary
