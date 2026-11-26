@@ -169,10 +169,11 @@ parensTypeAnnotation =
                     }
                 )
             )
-            (ParserFast.map4WithRange
-                (\rangeAfterOpeningParens commentsBeforeFirstPart firstPart commentsAfterFirstPart lastToSecondPart ->
+            (ParserFast.map5WithRange
+                (\rangeAfterOpeningParens commentsBeforeFirstPart maybeBinders firstPart commentsAfterFirstPart lastToSecondPart ->
                     { comments =
                         commentsBeforeFirstPart
+                            |> Rope.prependTo (bindersComments maybeBinders)
                             |> Rope.prependTo firstPart.comments
                             |> Rope.prependTo commentsAfterFirstPart
                             |> Rope.prependTo lastToSecondPart.comments
@@ -187,23 +188,32 @@ parensTypeAnnotation =
                                     -- but their Range still extends to both parens.
                                     -- This is done to not break behavior of v7.
                                     -- This will likely change in v8 after discussion in issues like https://github.com/stil4m/elm-syntax/issues/204
-                                    let
-                                        (Node _ firstPartType) =
-                                            firstPart.syntax
-                                    in
-                                    firstPartType
+                                    case maybeBinders of
+                                        Nothing ->
+                                            let
+                                                (Node _ firstPartType) =
+                                                    firstPart.syntax
+                                            in
+                                            firstPartType
+
+                                        Just binders ->
+                                            -- A nested `type <names>+ .` binder (rank-2 U1)
+                                            -- wraps the annotation it prefixes; the wrapped
+                                            -- node keeps its own range.
+                                            TypeAnnotation.Bound binders.syntax firstPart.syntax
 
                                 Just firstAndMaybeThirdPart ->
                                     case firstAndMaybeThirdPart.maybeThirdPart of
                                         Nothing ->
-                                            TypeAnnotation.Tupled [ firstPart.syntax, firstAndMaybeThirdPart.secondPart ]
+                                            TypeAnnotation.Tupled [ firstPartNode maybeBinders firstPart, firstAndMaybeThirdPart.secondPart ]
 
                                         Just thirdPart ->
-                                            TypeAnnotation.Tupled [ firstPart.syntax, firstAndMaybeThirdPart.secondPart, thirdPart ]
+                                            TypeAnnotation.Tupled [ firstPartNode maybeBinders firstPart, firstAndMaybeThirdPart.secondPart, thirdPart ]
                             )
                     }
                 )
                 Layout.maybeLayout
+                (ParserFast.orSucceed (ParserFast.map Just typeBinders) Nothing)
                 typeAnnotation
                 Layout.maybeLayout
                 (ParserFast.oneOf2
@@ -249,6 +259,33 @@ parensTypeAnnotation =
                 )
             )
         )
+
+
+{-| A parenthesized type's FIRST part, wrapped by the nested binder when one
+preceded it — the single-part case returns the bare inner annotation, so the
+binder has to be attached here for the tuple case, where the same first part is
+an ELEMENT of a `Tupled`.  The `Bound` node takes the inner annotation's range:
+the element's span stays the one the tuple's siblings have, and the prefix is
+the enclosing parens' business.
+-}
+firstPartNode : Maybe (WithComments (List (Node String))) -> WithComments (Node TypeAnnotation) -> Node TypeAnnotation
+firstPartNode maybeBinders firstPart =
+    case maybeBinders of
+        Nothing ->
+            firstPart.syntax
+
+        Just binders ->
+            Node (Node.range firstPart.syntax) (TypeAnnotation.Bound binders.syntax firstPart.syntax)
+
+
+bindersComments : Maybe (WithComments (List (Node String))) -> Rope.Rope (Node String)
+bindersComments maybeBinders =
+    case maybeBinders of
+        Nothing ->
+            Rope.empty
+
+        Just binders ->
+            binders.comments
 
 
 genericTypeAnnotation : Parser (WithComments (Node TypeAnnotation))

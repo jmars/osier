@@ -158,21 +158,34 @@ inferUnit env file =
         sccs =
             sccOrder names refs
     in
-    -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
-    -- each non-recursive SCC before its dependents are checked — the authentic
-    -- HM/Elm treatment (a helper used at many types, like `show`, must be
-    -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-    checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing }
-        |> Result.map
-            (\( rewritten, finalTop, finalState ) ->
-                { file = rebuildFile rewritten file
-                , schemes =
-                    List.map (\( n, s ) -> ( selfStr ++ "." ++ n, s )) (Dict.toList finalTop)
-                , nodeTypes =
-                    List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
-                , refinedVars = refinedVarsOf finalState
-                }
-            )
+    case Env.firstNestedBinder file.declarations of
+        Just binder ->
+            -- RANK-2 U1: the nested `type <names>+ .` binder PARSES
+            -- (`Elm.Parser.TypeAnnotation.parensTypeAnnotation`) and is not
+            -- CONVERTED yet — `Type.Representation` has no quantifier
+            -- constructor until rank-2 U2. The refusal is by NAME and it fires
+            -- here, at the unit's door, because `Env.convert` is pure (no error
+            -- channel) and this is the first seat that has one; every
+            -- annotation site `Env.firstNestedBinder` walks is therefore
+            -- refused, not silently typed with the binder dropped.
+            Err (Error.atNode binder "a `type` binder inside a type is not checked yet (A2 U2)" "")
+
+        Nothing ->
+            -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
+            -- each non-recursive SCC before its dependents are checked — the authentic
+            -- HM/Elm treatment (a helper used at many types, like `show`, must be
+            -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
+            checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing }
+                |> Result.map
+                    (\( rewritten, finalTop, finalState ) ->
+                        { file = rebuildFile rewritten file
+                        , schemes =
+                            List.map (\( n, s ) -> ( selfStr ++ "." ++ n, s )) (Dict.toList finalTop)
+                        , nodeTypes =
+                            List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
+                        , refinedVars = refinedVarsOf finalState
+                        }
+                    )
 
 
 
