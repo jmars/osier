@@ -49,11 +49,15 @@ not a discovery. A measured principality boundary carries an inversion: the witn
 the composition the staging literature prohibits: a code template is a store boundary checked at
 the ambient store, so a quoted payload cannot carry a branch-local equation out of its branch; the
 code datatype has a total residual, emission determinism is a corollary, and every free identifier
-of a typed residual is bound by a residual lambda of the same name. On that surface a staged
+of a typed residual is bound by a residual lambda of the same name — a checked property, not an
+invariant by fiat: the code type's context index carries it (`clam_hygienic`, §6.7), and the one
+place the index could lie (a branch-result rebuild against a captured record body) is itself a
+checked rule. On that surface a staged
 interpreter over a GADT DSL with label-typed staged variables answers byte-identical output to its
 generic twin — staged both as emitted text and through typed quotes — carries zero of the
-interpreter's symbols in the emitted artifact, and runs ~40×
-faster (39.6×, 40.8×, 41.0× across three sessions on one host). An Elm-family checker
+interpreter's symbols in the emitted artifact, and the raw route runs ~40×
+faster (39.6×, 40.8×, 41.0× across three sessions on one host; the typed route's timing is
+unmeasured). An Elm-family checker
 implements it: the pre-existing corpus compiles byte-identically against a committed manifest, 346
 regression checks pass, and an external state machine translated from an OCaml thread now has its
 impossible match arms refuted at compile time. An adversarial hunt across three passes found five
@@ -384,8 +388,9 @@ outline:
    one binary. Both routes answer byte-identical output to the generic twin over a corpus covering
    every constructor and both type indices, two runs of each emit byte-identical text, and the
    staged artifact carries **zero** DSL symbols (functions 298 vs the
-   twin's 318) while running **~40×** faster — 41.0×, 39.6× and 40.8× across three sessions on one
-   host, reported as a spread, never as a single number. Finally, **label-typed staged variables**:
+   twin's 318) while the raw route runs **~40×** faster — 41.0×, 39.6× and 40.8× across three
+   sessions on one host, reported as a spread, never as a single number (the typed route's timing
+   is unmeasured). Finally, **label-typed staged variables**:
    the DSL's variable witness is the row witness `Has l t rho`, `Var` carries a `Label l` term, and
    the generator emits each residual name from that label — a name that is a function of the
    *program*, not of the generator's position, and two variables can never collide because their
