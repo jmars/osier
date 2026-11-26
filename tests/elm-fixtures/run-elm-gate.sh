@@ -2050,6 +2050,44 @@ elmerr rank2_shadow 'a nested `type` binder may not reuse a name that is used el
 add_check natrun rank2_alpha main "$(read_expected rank2_alpha)" "" "" "$FIX/rank2_alpha.elm" "" rank2_alpha "$FIX/rank2_alpha.elm"
 elmerr rank2_aliasfield 'a `type` binder is allowed only in a function'"'"'s argument position'
 
+# --- RANK-2 U3: THE EXAMPLES (the trout handler + the flagship's rank-2 positive) ---
+#
+# The two NATIVE rows pin the two programs the paper cites, and the third row
+# pins the discipline rank-2 must not disturb.
+#
+# `rank2_handler` is examples/research/rank2-handler/Handler.elm: a trout-shaped
+# handler — a `Desc a` route grammar, a small `Alt r` GADT of alternatives, and
+# `apply : (type a. Desc a -> String) -> List (Alt String) -> String` — whose
+# callee uses its polymorphic argument at `Desc Int` (the `IntAlt` branch) and
+# at `Desc String` (the `StrAlt` branch).  Both halves of the printed line are
+# therefore differently-typed payloads, which is the claim a rank-1 signature
+# cannot make (P5's `cannot unify Int with String`).  The row is red if either
+# instantiation collapses, if the payload evaluator's index disagrees with the
+# renderer's, or if the alternative ordering moves.
+#
+# `rank2_flagship` is examples/research/staged-interp/StagedRank2.elm: the
+# flagship's OWN positive — `StagedTypedGen.compile` passed as a rank-2
+# argument and used at four `Expr env a` instantiations (`{} Int` twice from
+# p1/p2, `{} Bool` from pb, the open row `{ x : Int } Int` from p3 through a
+# label binder).  P8's wall was the SPELLING; this row is the program, and it
+# compiles out of the same sources the other typed-staging rows build
+# (`stagedtypedoracle`'s list plus this module), registering NO compile group.
+#
+# `rank2_openbinder_neg` is the one-way door unchanged by rank-2: the open p3
+# fragment has no binder, so `render` sees `Code { x : Int } Int` and refuses by
+# the named rule (the same claim `stagedtypedopen` pins through the hook, here
+# at plain compile).
+#
+# All three register NO compile group (the `labelenvget` shape: they own their
+# compile/build), so the corpus baseline's artifact set stays at 167 and the
+# byte-identity check keeps proving that no existing program's emit moved.
+R2H="$ROOT/examples/research/rank2-handler"
+
+add_check natrun rank2_handler main "$(read_expected rank2_handler)" "" "" "$R2H/Handler.elm" "" rank2_handler "$R2H/Handler.elm"
+add_check natrun rank2_flagship main "$(read_expected rank2_flagship)" "" "" "$SI/StagedRank2.elm" "" rank2_flagship \
+  "$CDIR/core-libs/Staging.elm $SI/StagedDsl.elm $SI/StagedPrograms.elm $SI/StagedTypedGen.elm $SI/StagedRank2.elm"
+elmerr rank2_openbinder_neg 'open code cannot be rendered: bind x first'
+
 # --- F0 (rank-2 U0): LET-GENERALIZATION MUST NOT LAUNDER A BOUND VARIABLE ---
 #
 # The avoid-set let-generalization filters by was the SCOPE's free variables
