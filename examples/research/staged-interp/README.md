@@ -223,14 +223,22 @@ Read honestly:
 
 Numbers are from this host on that session's tree; re-run the command to
 reproduce them (they are not gate assertions — machine timing is not a pass/fail
-property).  Re-measured at L1d U3 (`OSIER_STAGED_RUNS=5`): the behaviour line is
-unchanged (`staged == twin -> "3:10:7:104:9:true:512256000"`) and so is the
-generated module (2,466 B), while the `.ssa` sizes moved by ~1 KB (staged
-1,954,674 B, twin 2,048,391 B, −93,717 B = −4.58%) and the twin gained one
-function (318) — the DSL's `Var` gained its token at five call sites (U3) and
-`Code` gained its context index (U2), so the artifacts carry a few more bytes
-and one more `codeOfInt` clone.  The census is what the claim rests on and it
-did not move: `StagedDsl=0 StagedPrograms=0 StagedDsl.eval=0`, 298 functions.
+property).  Re-measured at the L1d U3 landing, on the merged tree and with
+`OSIER_STAGED_RUNS=5`: the behaviour line is unchanged (`staged == twin ->
+"3:10:7:104:9:true:512256000"`), the generated module is unchanged (2,466 B),
+and the census the claim rests on did not move — `StagedDsl=0 StagedPrograms=0
+StagedDsl.eval=0`, 298 functions staged.  Against the table above the `.ssa`
+sizes read staged 1,956,816 B (+3,082) and twin 2,051,254 B (+6,382), delta
+−94,438 B = −4.60%, and the twin gained one function (317 → 318): `Code` gained
+its context index (L1d U2) and the DSL's `Var` gained the token it is staged
+with (L1d U3), and the twin's TIMED fold now builds that token PER CALL —
+`eval (benchProg (codeOfInt 0))` inside the 2000-iteration `foldl` — so the twin
+allocates a dummy `Code` it never reads (MEASURED: 9 `codeOfInt` occurrences and
+318 functions in the twin's `.ssa`; the staged residual is byte-unmoved).  The
+timing on this tree reads **39.8×** (staged median 6.32 ms, twin 251.48 ms) — a
+FIVE-RUN SAMPLE, not a claim, and **not comparable to the 39.6× above**: the
+twin that ratio divides by is the pre-U3 twin, while this one carries a token it
+ignores.  Quote the pre-U3 comparison, or quote this one with that footnote.
 
 ## The gate rows
 
