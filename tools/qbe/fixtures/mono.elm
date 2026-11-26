@@ -24,10 +24,13 @@ module Mono exposing (main, fib, fibAt, foldPair, foldAt)
 --   * OFF: no clone function exists at all;
 --   * ON:  exactly the firing clones exist, and the clone's OWN body has NO
 --     `q_Rt_*` / `rt_prim` call site left — the mechanism, not just the clock;
---   * the ORIGINAL `fib` still exists with its fallbacks INTACT, because its
---     own recursive calls are instantiated at its OWN type variables and are
---     therefore refused (the `untyped` count in the note line) — clone-do-not-
---     replace, visible in one .ssa;
+--   * the ORIGINAL `fib` still exists with its fallbacks INTACT — its own
+--     recursive calls are instantiated at its OWN type variables and are
+--     therefore refused (the `untyped` count in the note line), and its
+--     REACHABILITY hangs on the first-class capture below: since U2 (the
+--     specialiser's PrimApp operand) the clone's recursion targets the CLONE,
+--     so Lower would otherwise drop the unreachable original.  clone-do-not-
+--     replace keeps it for any value flow — visible in one .ssa;
 --   * stdout matches the golden, and again under QBE_HEAP_MB=16.
 --
 -- The note line the pass prepends to the .ssa carries its own counts, so a
@@ -72,6 +75,19 @@ foldAt acc xs =
 
 -- 4. the entry.  `main` keeps both firing instances live so one compile is
 --    enough, and returns an Int, so a miscompile is a WRONG NUMBER.
+--    `fibLen` adds the FIRST-CLASS use the original's reachability needs
+--    (see the row-assertion note above): `[ fib ]` only CAPTURES the value,
+--    nothing calls it, and the case forces the cell.
 main : Int
 main =
-    fibAt 12 + foldAt 0 [ 1, 2, 3, 4, 5 ]
+    fibAt 12 + foldAt 0 [ 1, 2, 3, 4, 5 ] + fibLen
+
+
+fibLen : Int
+fibLen =
+    case [ fib ] of
+        [] ->
+            0
+
+        _ ->
+            1
