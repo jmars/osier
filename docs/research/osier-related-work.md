@@ -44,6 +44,14 @@ polymorphism zero times** — but it supplies the datum the cell's nearest neigh
 and GADTs are **known unsound together and are prohibited, not disciplined** (§2, §3). §2 gains four
 subsections, §3 one row plus the grep table, §4 one item, §5 three parked items, §6 six
 do-not-claim bullets.
+and the Djinn / type-directed-synthesis retrieval (2026-11-26, this pass, `handoff-g10s3-ctx`) that
+opens a **fourth adjacent line** — synthesis — because the artifact now carries two djinn-style
+features: **Djinn itself** (Augustsson's tool; its canonical citable source is the Hackage package
+page, read this pass, since no peer-reviewed paper by its author on the tool exists to cite) and GHC's
+**valid hole fits** (Gissurarson 2018, **[SECOND-HAND, snippet only** — the PDF did not convert in this
+environment**]**). It is not an R/G/A line (no synthesis work has a row variable) and it moves no
+cell; it is retrieved because the paper's §6.9 measures against it. §1 gains one row plus a "what
+this line touches" paragraph, §2 one quote entry carrying the tool's own synopsis verbatim.
 Organised by **which pair of features is combined** — that organisation is itself the paper's
 contribution to related work. Claims are marked **[M]** measured (read from the primary source,
 URL given) / **[I]** interpretation / **[P]** projection. Second-hand items are flagged
@@ -133,6 +141,25 @@ the one system that reports having tried it**, and the answer taken was prohibit
 If Osier ever
 stages, it inherits three obligations this line states explicitly — a level rule, a CSP rule, and a
 fresh-name discipline — and one it does not: byte-identity of emitted code (§2, §6).
+
+**A fourth adjacent line, tabled separately (2026-11-26, this pass, G10-s3).** Type-directed term
+synthesis from a type — the line Djinn opened and GHC's hole fits continued — is also not an R/G/A
+pair, and it is in this survey for one reason: the Osier artifact now has two djinn-style features
+(a library whose boilerplate is generated as text and re-typechecked, and an expression hole `_`
+filled by bounded search), so the paper's comparison needs the prior work *retrieved*, not
+remembered. The line is kept out of the R/G/A table for the optics and staging blocks' reason.
+
+| Work | What it combines | Mechanism | What it demands / omits |
+|---|---|---|---|
+| **Djinn** (Lennart Augustsson; Haskell program, Hackage package `djinn`, BSD-3-Clause; versions 2008.1.18 → 2025.2.21, the current release uploaded 2025-02-21; source repo `github.com/augustss/djinn`) **[M this pass — package page and repo read]** | a type → a Haskell term, by proof search | The package's own synopsis, verbatim: "Djinn uses an theorem prover for intuitionistic propositional logic to generate a Haskell expression when given a type." A type is read as a logic formula; a proof of it *is* the program; the search is bounded by the logic, not by the term's evaluation | **Totality is not one of its obligations**: the co-domain is Haskell, so an emitted term of the right type may diverge (and a proof of an inconsistent context is a term of any type). **No rows, no G, no refinement**: a row variable is not a propositional connective, and there is no branch-local store — the Djinn row is adjacent by *method* (type-directed synthesis) and empty on the R×G axis. The **citation form** the paper uses is the package page (§2), because no peer-reviewed paper by the author on Djinn was found in retrieval [M-by-absence: two searches, no paper hit] |
+| **Valid hole fits** (GHC's typed holes; Gissurarson, *Suggesting Valid Hole Fits for Typed-Holes in Haskell*, MSc thesis, Chalmers, 2018) **[SECOND-HAND — search snippet only; the PDF did not convert in this environment]** | a *hole* in a real program → candidate expressions | Candidates are drawn from the program's own environment and ranked, then reported to the programmer — the hole is a diagnostic, not a hole-filling checker | The difference that matters for Osier: the fit is **suggested**, never committed, so no soundness obligation follows; Osier's `_` commits one synthesized term and re-infers it, which is why its failure must be a named error with the candidate list rather than a ranking |
+
+**What this line does and does not touch.** It does not touch the R×G cell (no synthesis paper in
+this line has a row variable, let alone a branch-local equation on one). It supplies the *bar* the
+paper's §6.9 comparison is measured against: Djinn's obligation stops at "a term of this type
+exists as a proof", Osier's stops one step later — the term is committed, re-inferred in the live
+constraint state, and a failure is a NAMED refusal listing the candidates tried, never a bottom
+and never a loop (the termination argument is path-by-path over the depth-3 search, §6.9).
 
 **The empty cell.** No work above — and §3 documents the search — puts a **row variable under a
 branch-local GADT equation**. The nearest occupants of adjacent cells, in decreasing proximity:
@@ -1428,6 +1455,42 @@ unification; Leijen 2004 is the proof that the naive version does not infer.
   `Label l`), and the `type <name>+ .` prefix yields a rigid skolem, so `f : type l t rho.
   { l : t | rho } -> t; f r = r.l` must stay refused while `hget`-style witness selection
   stays green (label-variables.md §5.2, with the file:line chain; the review's F2).
+
+### The synthesis line — the tool's own description [new, this pass, G10-s3]
+
+The paper's §6.9 needs one citation and one honest comparison, so this subsection records exactly
+what was retrieved and in what form. The canonical citable source for **Djinn** is the package
+itself — there is no peer-reviewed paper by its author on the tool that this pass could find
+[M-by-absence: two web searches for a Djinn paper/venue returned only citing works, never a Djinn
+paper].
+
+- **Djinn** — Lennart Augustsson, package `djinn` on Hackage, BSD-3-Clause, versions
+  `2008.1.18` … `2025.2.21`, the current release uploaded 2025-02-21, source repo
+  `github.com/augustss/djinn`. https://hackage.haskell.org/package/djinn (package page read
+  2026-11-26; repo page read the same day). Synopsis, verbatim:
+  > "Djinn uses an theorem prover for intuitionistic propositional logic to generate a Haskell
+  > expression when given a type."
+  What it *does not* state is as load-bearing as what it does: there is **no totality
+  obligation** in the description, because the target is Haskell (a term of the right type is a
+  Haskell term, and Haskell's is a partial language). [M for the synopsis and the metadata;
+  INTERPRETATION for the totality sentence, which follows from the co-domain.]
+
+- **GHC's valid hole fits** — Gissurarson, *Suggesting Valid Hole Fits for Typed-Holes in
+  Haskell*, MSc thesis, Chalmers, 2018. **[SECOND-HAND — a search snippet only**: the thesis PDF
+  did not convert in this environment (`mpg.is` and `research.chalmers.se` copies both came back
+  as a fetch with no text), so nothing here is quoted from it; the one fact used is that it
+  documents Djinn as a command-line tool that "generates Haskell code from a type", and that hole
+  fits are *suggestions* shown to the programmer.]** Do not quote the thesis in the paper
+  without a full-text read; the paper cites it only as the line's continuation, and the
+  comparison it makes (§6.9) rests on Osier's own measured behaviour.
+
+**The comparison the paper makes, its licence.** Djinn's contract ends where a proof ends; Osier's
+synthesizer (`_`, §6.9) *commits* the term and re-infers it in the live unifier state, so its
+failure is a named error listing the candidates tried — `cannot synthesize a term of type
+HoleToodeep.L1 after depth 3 - candidates tried: MkL1/1` — never a bottom and never a loop. That
+sentence is a claim about Osier's implementation, gated by `hole_toodeep`/`hole_never`, plus the
+review's path-by-path termination check; it is **not** a claim that Djinn loops on these inputs
+(unmeasured here, and the tool was not run).
 
 ---
 
