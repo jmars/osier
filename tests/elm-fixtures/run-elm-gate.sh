@@ -1631,6 +1631,64 @@ intproc s4w regDiv    0 "-3" "" 0
 intproc s4w regMod    0 "1" "" 0
 intproc s4w regNegDiv 0 "-3" "" 0
 
+# ==================== S4-w U3: ARITHMETIC, ONE BOXING BOUNDARY ====================
+# On the word arm `+ - *` on two Int-PROVEN operands now lower to the raw i64 op
+# and the tag/overflow cost is paid ONCE per VALUE by the existing fixnum writer
+# (`storeWordCell tagNumber`: `w << 3 >> 3 == w`, failure -> the `Rt.boxInt`
+# seat), instead of a call to Rt.+/Rt.-/Rt.* per op.  These rows are the
+# BEHAVIOURAL half; TestMain's `addProbe` rows are the structural half.
+#
+# EVERY GOLDEN IS MEASURED TWICE: exact i64 arithmetic, and the pre-unit bundle
+# (the Rt.* route) — the two agree on all of them, including the WRAP row,
+# because `Rt.+`'s own `mknum` is the writer this unit reuses.  Where real Elm
+# (a JS double) would differ, the row's comment says so.
+#
+#   addp/subp/mulp    a + b / a - b / a * b on Int PARAMS — each appears TWICE,
+#                     once with positives and once with a negative operand
+#   chain3            a + b + c           ONE raw tree, no intermediate box
+#   mixed             (a + b) * (c - d)   two raw sub-trees, one raw multiply
+#   letTwice          let s = a + b in s + s        a raw binder used TWICE
+#   letCall           let s = a + b in combine s s  a call ARG
+#   letList           let s = a + b in sum [s, s]   a LIST ELEMENT
+#   letCapture        let s = a + b in (\_ -> s) 0  a CLOSURE CAPTURE
+#   letCase           case a + b of 1 -> .. ; _ -> ..  a CASE SCRUTINEE
+#                     (two rows: the 1 arm and the _ arm)
+#   appArm            dbl a + dbl b with dbl : Int -> Int   E3b's App arm
+#   appCtl            ident a + ident b with ident : a -> a  THE CONTROL: a
+#                     polymorphic entry is DENIED, so this keeps Rt.+
+#   ovAdd/ovMul/ovSub outside i61 -> the box arm is TAKEN (a missing box arm is
+#                     the silent truncation this unit must not ship)
+#   ovMax             maxBound + 1: the raw i64 WRAP (L3's semantics, unchanged),
+#                     boxed; real Elm would answer 9223372036854775808
+#   ovCell            a CELL param minus 1 -> untagged through the heap arm and
+#                     RETAGGED as a fixnum
+#   ovRound           (n + 1) - 1 at n = 2^60-1: the intermediate is outside i61
+#                     but never a VALUE, so nothing boxes and the answer is n
+#   wrapAddCmp        n + 1 < 0 at maxBound: a U3 raw chain under U1's raw compare
+intproc s4w addp       0 "8"  "" 3 5
+intproc s4w addp       0 "-1" "" -4 3
+intproc s4w subp       0 "-2" "" 3 5
+intproc s4w subp       0 "-1" "" -4 -3
+intproc s4w mulp       0 "42" "" 6 7
+intproc s4w mulp       0 "-12" "" -3 4
+intproc s4w chain3     0 "6"  "" 1 2 3
+intproc s4w mixed      0 "15" "" 2 3 4 1
+intproc s4w letTwice   0 "14" "" 3 4
+intproc s4w letCall    0 "21" "" 3 4
+intproc s4w letList    0 "14" "" 3 4
+intproc s4w letCapture 0 "7"  "" 3 4
+intproc s4w letCase    0 "10" "" 1 0
+intproc s4w letCase    0 "20" "" 2 0
+intproc s4w appArm     0 "14" "" 3 4
+intproc s4w appCtl     0 "7"  "" 3 4
+intproc s4w ovAdd      0 "1152921504606846976"   "" 1152921504606846975
+intproc s4w ovMul      0 "4611686018427387900"   "" 1152921504606846975
+intproc s4w ovSub      0 "-1152921504606846977"  "" -1152921504606846976
+intproc s4w ovMax      0 "-9223372036854775808"  "" 9223372036854775807
+intproc s4w ovCell     0 "1152921504606846975"   "" 1152921504606846976
+intproc s4w ovRound    0 "1152921504606846975"   "" 1152921504606846975
+intproc s4w wrapAddCmp 0 "true" "" 9223372036854775807
+
 # ==================== L1: the `^` operator ====================
 # `^` was already in the parser (Elm's precedence 8, right-associative); what did
 # not exist was a checker row, a lowering row and a runtime prim, so every `^`
