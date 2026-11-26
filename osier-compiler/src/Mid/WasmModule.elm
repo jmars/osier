@@ -32,11 +32,24 @@ module Mid.WasmModule exposing (compileEntry)
 --   * a MID entry -> the wasm module + the host block, and no JS text at all
 --     (the front end has nothing to drive).
 --
--- W2 replaces the lookup with the general seeding rule: a front-end defun's
--- `GRef`/`PrimApp` edge that names a mid key SEEDS the wasm reach, and the JS
--- emitter lowers that edge to a boundary call.  W1 refuses that edge LOUDLY
--- and by name (see `reach`) rather than silently emitting a JS call into a
--- defun this compile put in wasm.
+-- W2'S SEEDING RULE (this unit) replaces W1's refusal: walking the front-end
+-- half from the entry, every edge that names a MID key seeds the wasm reach,
+-- and the JS emitter lowers that edge to a BOUNDARY CALL (`Mid.Js.Emit`'s
+-- `$bnd`).  The edges are:
+--
+--   * a `PrimApp` whose prim `Mid.Rt.impls` maps to a mid key — but ONLY when
+--     that key is in `servedSeats` below, i.e. when this emitter can lower the
+--     seat's body (plan §3 W2: "keep W1's loud per-constructor refusals for
+--     everything beyond the chosen seats").  A prim outside the served set is
+--     NOT a refusal: it keeps its `Mid.Js.Emit` shim, which is the W2 subset
+--     rule and W6's deletion target;
+--   * a `GRef` whose key is a mid defun, which becomes a boundary call (an
+--     applied one; a bare reference would need a closure value across the
+--     boundary and is refused loudly by `Mid.Js.Emit`).
+--
+-- A program that reaches NO seeded edge emits exactly what W1 emitted (the JS
+-- text alone, byte-identical), which is what keeps the landed JS baselines
+-- unmoved; a program that does reach one carries the module + the host.
 --
 -- ======================== THE ARTIFACT (plan §2 D1) ========================
 -- `Main.elm`'s emit port is `String -> Cmd msg` carrying a JSON list of
@@ -129,20 +142,37 @@ compileEntry rt corpusSources groupSources groupMids entryKey typeCtlLit =
                 )
 
 
+{-| THE SERVED SEATS (plan §3 W2): the prims whose `Mid.Rt` seats this compile
+lowers INTO WASM and calls across the boundary.  Each row is
+`(prim name, Rt key)`, and the Rt key must be a prim `Mid.Rt.impls` names (a
+row whose key the runtime does not have is refused by `walkEdge`).
+
+WHY THIS SET: each body is small enough for `Mid.Wasm.Emit`'s ported node set
+(the tag predicates are tag tests and a boxed boolean; `c-strlen` is one
+payload load; `<-address` is the element address; `getpid` is ONE rawcall, so it
+is what exercises the IMPORT seats §2 D3(ii) adds).  The set is a SUBSET on
+purpose — the prims whose bodies allocate vectors, call the GC or run loops are
+W3/W4's, and until then their JS shims still run (W6 deletes the shim).
+-}
+servedSeats : List ( String, String )
+servedSeats =
+    [ ( "number?", "Rt.number?" )
+    , ( "string?", "Rt.string?" )
+    , ( "cons?", "Rt.cons?" )
+    , ( "empty?", "Rt.empty?" )
+    , ( "c-strlen", "Rt.c-strlen" )
+    , ( "<-address", "Rt.<-address" )
+    , ( "getpid", "Rt.getpid" )
+    ]
+
+
 {-| THE SPLIT ITSELF: which half owns the entry, that half's reach from it, and
-the emission.  See the header for the W2 seam this is shaped around.
+the emission.
 -}
 emitSplit : Program -> String -> Result String String
 emitSplit program entryKey =
     if Set.member entryKey program.frontKeys then
-        reach program program.frontKeys entryKey []
-            |> Result.map List.reverse
-            |> Result.andThen
-                (\keys ->
-                    JsEmit.emitProgram
-                        (List.filterMap (\k -> Dict.get k program.defuns) keys)
-                        entryKey
-                )
+        emitFront program entryKey
 
     else if Set.member entryKey program.rtKeys then
         reach program program.rtKeys entryKey []
@@ -151,6 +181,45 @@ emitSplit program entryKey =
 
     else
         Err ("wasm: unknown global referenced: " ++ entryKey)
+
+
+{-| THE FRONT-END ENTRY: the front half's reach, the wasm seeds its edges name,
+and the emission.  With NO seeds the artifact is W1's — the JS text alone.
+-}
+emitFront : Program -> String -> Result String String
+emitFront program entryKey =
+    case reachFront program entryKey [] [] of
+        Err msg ->
+            Err msg
+
+        Ok ( keys, seeds ) ->
+            let
+                frontDefuns =
+                    List.filterMap (\k -> Dict.get k program.defuns) (List.reverse keys)
+            in
+            if List.isEmpty seeds then
+                JsEmit.emitProgram frontDefuns entryKey
+
+            else
+                reachSeeds program (List.reverse seeds) []
+                    |> Result.andThen
+                        (\midKeys ->
+                            let
+                                ordered =
+                                    List.reverse midKeys
+                            in
+                            WasmEmit.emitBoundaryModule program.defuns ordered
+                                |> Result.andThen
+                                    (\bytes ->
+                                        JsEmit.emitProgramWasm
+                                            { b64 = WasmBin.base64 bytes
+                                            , exports = ordered
+                                            , seats = Dict.fromList servedSeats
+                                            }
+                                            frontDefuns
+                                            entryKey
+                                    )
+                        )
 
 
 {-| The wasm half: the reached mid defuns as a module (exported by key) and the
@@ -481,9 +550,9 @@ inferNodeTypes env files nodeTypes =
 
 -- ============================ REACHABILITY ============================
 -- The SAME walk `Mid.Qbe.Lower.reach` runs and `Mid.JsModule.reach` copied, over
--- the same defun set — plus the ONE thing the split needs: the reach is
--- confined to the half it walks.  A key outside the stored set is the W2 seam
--- and says so by name; a key that names nothing at all is a dangling GRef.
+-- the same defun set, plus W2's two rules: the front walk CLASSIFIES each edge
+-- (front key -> recurse, mid key -> seed), and the mid walk is confined to the
+-- mid half.  A key in neither half is a dangling reference and says so.
 
 
 reach : Program -> Set String -> String -> List String -> Result String (List String)
@@ -504,11 +573,175 @@ reach program allowed key seen =
                         (grefs defun.value)
 
                 else
-                    Err
-                        ("wasm: "
-                            ++ key
-                            ++ " is a mid defun reached from the front-end half — the JS<->wasm boundary (boxing a value across a call) is W2, not ported"
-                        )
+                    Err ("wasm: " ++ key ++ " is not a mid defun of this compile (the seed walk is confined to rt.programPair's two halves)")
+
+
+{-| The FRONT half's walk: it collects the front-end keys it visits AND the mid
+seeds their edges name (this module's header).  A key in NEITHER half is a
+dangling reference.
+-}
+reachFront : Program -> String -> List String -> List String -> Result String ( List String, List String )
+reachFront program key seen seeds =
+    if List.member key seen then
+        Ok ( seen, seeds )
+
+    else
+        case Dict.get key program.defuns of
+            Nothing ->
+                Err ("wasm: unknown global referenced: " ++ key)
+
+            Just defun ->
+                List.foldl
+                    (\edge acc ->
+                        Result.andThen (\state -> walkEdge program edge state) acc
+                    )
+                    (Ok ( key :: seen, seeds ))
+                    (edges defun.value)
+
+
+{-| ONE front-end edge: a front key recurses, a mid key becomes a seed, and a
+prim the served set names seeds the prim's Rt key.
+-}
+walkEdge : Program -> ( String, Maybe String ) -> ( List String, List String ) -> Result String ( List String, List String )
+walkEdge program ( key, primKey ) state =
+    case primKey of
+        Just midKey ->
+            if Set.member midKey program.rtKeys then
+                Ok ( Tuple.first state, addSeed midKey (Tuple.second state) )
+
+            else
+                Err
+                    ("wasm: the served seat "
+                        ++ key
+                        ++ " names "
+                        ++ midKey
+                        ++ ", which is not a mid defun this compile has (Mid.Rt.impls and rt.programPair disagree)"
+                    )
+
+        Nothing ->
+            if Set.member key program.frontKeys then
+                reachFront program key (Tuple.first state) (Tuple.second state)
+
+            else if Set.member key program.rtKeys then
+                Ok ( Tuple.first state, addSeed key (Tuple.second state) )
+
+            else
+                Err ("wasm: unknown global referenced: " ++ key)
+
+
+addSeed : String -> List String -> List String
+addSeed key seeds =
+    if List.member key seeds then
+        seeds
+
+    else
+        key :: seeds
+
+
+{-| The seeded mid walk: one reach per seed, merged in seed order.
+-}
+reachSeeds : Program -> List String -> List String -> Result String (List String)
+reachSeeds program seeds seen =
+    case seeds of
+        [] ->
+            Ok seen
+
+        seed :: rest ->
+            reach program program.rtKeys seed seen
+                |> Result.andThen (\next -> reachSeeds program rest next)
+
+
+{-| Every edge of a front-end defun, in tree order: a `GRef` key (with no prim)
+or a `PrimApp` whose prim the served set serves (with its Rt key).  A prim the
+served set does not name contributes NO edge — it stays a JS shim.
+-}
+edges : Exp -> List ( String, Maybe String )
+edges exp =
+    case exp of
+        Lit _ ->
+            []
+
+        Var _ ->
+            []
+
+        GRef ref ->
+            [ ( ref.key, Nothing ) ]
+
+        StreamRef _ ->
+            []
+
+        Lam lambda ->
+            edges lambda.body
+
+        NoTail inner ->
+            edges inner
+
+        App app ->
+            edges app.fn ++ List.concatMap edges app.args
+
+        PrimApp app ->
+            case servedKey app.prim of
+                Just key ->
+                    ( app.prim, Just key ) :: List.concatMap edges app.args
+
+                Nothing ->
+                    List.concatMap edges app.args
+
+        Let block ->
+            List.concatMap edges (letValues block.binders) ++ edges block.body
+
+        Case branch ->
+            edges branch.scrutinee
+                ++ List.concatMap (\a -> edges a.body) branch.alts
+
+        Con con ->
+            List.concatMap edges con.args
+
+        Tup es ->
+            List.concatMap edges es
+
+        RecordLit setters ->
+            List.concatMap (\p -> edges (Tuple.second p)) setters
+
+        RecordGet rec _ ->
+            edges rec
+
+        RecordUpdate update ->
+            edges update.base
+                ++ List.concatMap (\p -> edges (Tuple.second p)) update.updates
+
+        ListLit es ->
+            List.concatMap edges es
+
+        If block ->
+            edges block.cond ++ edges block.thenBranch ++ edges block.elseBranch
+
+        ShortAnd block ->
+            edges block.left ++ edges block.right
+
+        ShortOr block ->
+            edges block.left ++ edges block.right
+
+        NotEqual block ->
+            edges block.left ++ edges block.right
+
+        Loop block ->
+            edges block.cond ++ edges block.body
+
+        Break ->
+            []
+
+        Continue ->
+            []
+
+        Unsafe _ ->
+            []
+
+
+servedKey : String -> Maybe String
+servedKey prim =
+    List.filterMap (\( p, k ) -> if p == prim then Just k else Nothing) servedSeats
+        |> List.head
 
 
 {-| `Mid.Qbe.Lower.grefsOf`, constructor for constructor, copied from
