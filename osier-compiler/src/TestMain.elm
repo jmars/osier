@@ -22994,8 +22994,9 @@ The lowerer's `St.scope`/`St.types` are name-keyed and used to thread ONE state
 through an arm, so a name RE-DECLARED inside an arm reached the sibling arm and
 the continuation spliced inside a falling arm — a silent, arm-dependent
 miscompile.  MEASURED on the untouched tree with the probe of this unit's
-record (the five shapes below, `[e1 t, e1 f, e2 t, e2 f, loop t, loop f,
-arm-internal, two-copy t, two-copy e]`): the word arm printed
+record (the shapes below, `[e1 t, e1 f, e2 t, e2 f, loop t, loop f,
+arm-internal, two-copy t, two-copy e]`; `(f)` is a SEPARATE shape, the review's
+EIfBlock/EIf expression-arm falsifier, measured on its own): the word arm printed
 `[22,22,11,11,22,11,6,11,11]` and the val arm `[22,22,22,22,22,11,6,22,22]`
 where the parameter's answers are `[22,11,22,11,22,11,6,22,22]`.
 
@@ -23034,6 +23035,8 @@ armBindEmitRows rt wordRt =
         )
     , check "ARMBIND (e) THE TWO-COPY SPLICE — an arm whose terminator is a `TIf` with BOTH arms falling gets the continuation lowered TWICE, and each copy shadows the parameter first: BOTH copies must test the parameter (`jnz %a0` TWICE).  Before this unit both copies read the arm's binder (MEASURED 11/11 where the parameter says 22/22), and a fix that restored only the first copy would leave the second wrong"
         (armBindTests rt wordRt armBindSplice "Ab5" == Just ( 2, 2 ))
+    , check "ARMBIND (f) THE EIfBlock/EIf EXPRESSION ARM — a `word`-typed BLOCK-branch `if` EXPRESSION whose then-arm re-declares the outer `bool` parameter (`word y = if (c == 1) { word x = 5; return 5; } else { return 6; };` then `if (x)`): the continuation tests the PARAMETER on BOTH arms (`jnz %a0` once), so `x = false` answers 11 and `x = true` 22.  MEASURED before this row was added: the word arm printed [11,11] and the val arm [22,22] (ARM-DIVERGENT), after [11,22] on both — and this shape EMITS on both arms, so it is a reachable path, not a refusal (the armbind review's SHOULD-FIX 1)"
+        (armBindTests rt wordRt armBindEifBlock "Ab6" == Just ( 1, 1 ))
     ]
 
 
@@ -23114,6 +23117,14 @@ whose two arms are one-sided `if`s, each shadowing `x` first.
 armBindSplice : String
 armBindSplice =
     "module Ab5\ndefun Ab5.f(x : bool, c : word, d : word) -> word {\n  if (d == 1) {\n    if (c == 2) {\n      if (c == 3) {\n        word x = 5;\n        return 1;\n      }\n    } else {\n      if (c == 4) {\n        word x = 5;\n        return 2;\n      }\n    }\n  } else {\n    return 5;\n  }\n  if (x) {\n    return 22;\n  }\n  return 11;\n}"
+
+
+{-| (f): the EIfBlock/EIf expression arm — a block-branch `if` EXPRESSION whose
+then-arm shadows the `bool` parameter, read after the expression.
+-}
+armBindEifBlock : String
+armBindEifBlock =
+    "module Ab6\ndefun Ab6.f(x : bool, c : word) -> word {\n  word y = if (c == 1) {\n    word x = 5;\n    return 5;\n  } else {\n    return 6;\n  };\n  if (x) {\n    return 22;\n  }\n  return 11;\n}"
 
 
 {-| VALTEST — a `val`-CLASS condition in a `-> word` defun's TAIL `if` (the
