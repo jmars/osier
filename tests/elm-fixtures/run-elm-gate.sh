@@ -2088,6 +2088,25 @@ add_check natrun rank2_flagship main "$(read_expected rank2_flagship)" "" "" "$S
   "$CDIR/core-libs/Staging.elm $SI/StagedDsl.elm $SI/StagedPrograms.elm $SI/StagedTypedGen.elm $SI/StagedRank2.elm"
 elmerr rank2_openbinder_neg 'open code cannot be rendered: bind x first'
 
+# --- RANK-2 RENDER-NAME FIX: the builtin door is RESOLUTION-based ---
+#
+# `rank2_render_name` is the same rank-2 shape as the two rows above, with the
+# one name the checker used to special-case: the parameter IS called `render`,
+# it is used at two `Desc` instantiations and passed along on the recursion.
+# On main @ 71f2f36 this file was refused verbatim (`err type error at 55:9:
+# apply non-function` / `cannot apply (type a. Rank2RenderName.Desc a ->
+# String) to an argument`) because `isRenderRef` matched the SURFACE name and
+# routed it to `applyTypesPlain`, which has no `TForall` head arm.  The check
+# now asks RESOLUTION (a local or top-level `render` is an ordinary variable),
+# so the parameter takes `applyTypes` and the program runs natively.
+#
+# The other half is the two `elmerr` rows above and in the typed-quote block:
+# the BUILTIN `render`'s open-code refusal must stay red — a routing that let
+# open code through would silence `stagedtypedopen` too.  This row registers NO
+# compile group (the `labelenvget` shape: it owns its compile), so the corpus
+# baseline's artifact set stays at 167.
+add_check natrun rank2_render_name main "$(read_expected rank2_render_name)" "" "" "$FIX/rank2_render_name.elm" "" rank2_render_name "$FIX/rank2_render_name.elm"
+
 # --- F0 (rank-2 U0): LET-GENERALIZATION MUST NOT LAUNDER A BOUND VARIABLE ---
 #
 # The avoid-set let-generalization filters by was the SCOPE's free variables

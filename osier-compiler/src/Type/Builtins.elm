@@ -7,6 +7,7 @@ module Type.Builtins exposing
     , labelNameScheme
     , getFieldScheme
     , renderScheme
+    , renderImpl
     , codeOfIntScheme
     , isTrusted
     , primWrapperSchemes
