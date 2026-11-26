@@ -2403,6 +2403,84 @@ checks rt rawMidText =
         )
         )
 
+    -- A CODE-10 VECTOR BODY IS ZERO AT BIRTH (handoff vecfill).  The hazard is
+    -- the runtime's own documented one (runtime.mid ~:2570, "A ROOTED ARRAY MUST
+    -- NOT BE PROMOTED BEFORE IT IS FILLED") reached through `Array.initialize`:
+    -- `Rt.absvector` returns `cnt` body words the allocator never zeroes, the
+    -- vector is rooted as a parameter and filled ONE CELL PER STEP, each after
+    -- an arbitrary `fn` that may allocate.  A scavenge in that window promotes
+    -- it with its unfilled cells still holding the previous occupant's words,
+    -- and a code-10 body is SCANNED as Values, so the drain reads a forwarded
+    -- young body's POISON 15 and dies (MEASURED: `scavenge read a POISONED
+    -- (forwarded young) body`, rc 1, tests/elm-fixtures/vecfill.elm).
+    --
+    -- THE SEAT IS THE ALLOCATION, NOT THE CALLER: `Rt.allocKind` is the word
+    -- arm's ONE general code-carrying allocation (absvector, con and closure's
+    -- capture array all arrive there), so a future code-10 birth is covered by
+    -- construction; `Rt.allocVector` is the `allocvec` prim's seat on BOTH arms
+    -- (val arm: 40-byte Value cells, word arm: one word each).
+    --
+    -- THE ROW IS THE EMITTED ORDER, not the source text: for each seat the
+    -- lowered body must call `memset` AFTER its allocation call and with no
+    -- further call before the `ret`, i.e. the body cannot be handed back
+    -- unzeroed and nothing can allocate over it in between.  `Rt.allocCons`
+    -- (code 4, the hot non-vector allocation) is the NEGATIVE CONTROL: it must
+    -- NOT satisfy the property, so a predicate that answers True for any body
+    -- cannot pass this row, and the cost boundary (only code 10 pays) is pinned
+    -- beside it.  `Rt.absvector` is asserted to still go THROUGH the seat.
+    , check "A CODE-10 VECTOR BODY IS ZERO AT BIRTH: the general code-carrying seat (Rt.allocKind, word arm) and the allocvec seat (Rt.allocVector, both arms) emit a memset of the body AFTER the allocation and before the value is returned, while the code-4 cons seat does not (handoff vecfill)"
+        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+            ( Ok valRt, Ok wordRt ) ->
+                let
+                    wordProg =
+                        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+
+                    valProg =
+                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
+
+                    -- `Just` the func when it lowers and is emitted; Nothing on
+                    -- a lower error, so an error is a FAIL rather than a pass.
+                    emitted layout runtime prog sym entry =
+                        case QbeLower.lowerWith layout runtime False True True True True True True 0 False True QbeTypes.empty (rtArities prog) prog entry of
+                            Err _ ->
+                                Nothing
+
+                            Ok mod ->
+                                funcByName sym mod
+
+                    zeroedSeat layout runtime prog sym entry =
+                        case emitted layout runtime prog sym entry of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                zeroedBodyBeforeRet "q_Rt_x2egcAlloc" f
+
+                    goesThroughKindSeat =
+                        case emitted RtLayout.wordLayout wordRt wordProg "q_Rt_x2eabsvector" "Rt.absvector" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                callsSym "q_Rt_x2eallocKind" f
+                in
+                zeroedSeat RtLayout.wordLayout wordRt wordProg "q_Rt_x2eallocKind" "Rt.allocKind"
+                    && zeroedSeat RtLayout.wordLayout wordRt wordProg "q_Rt_x2eallocVector" "Rt.allocVector"
+                    && zeroedSeat RtLayout.valLayout valRt valProg "q_Rt_x2eallocVector" "Rt.allocVector"
+                    && goesThroughKindSeat
+                    && (case emitted RtLayout.wordLayout wordRt wordProg "q_Rt_x2eallocCons" "Rt.allocCons" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                not (zeroedBodyBeforeRet "q_Rt_x2egcAlloc" f)
+                       )
+
+            _ ->
+                False
+        )
+        )
+
     -- THE noCollect/escapesOf LANDMINE, NAMED (perf word-arm-records H1 review
     -- FINDING 6).  The allocation-seat split feeds `noCollect` — Lower's
     -- complement of `Mid.Rt.allocating` — and `Liveness.allocCapable` reads it:
@@ -3399,7 +3477,13 @@ checks rt rawMidText =
                     && String.contains "defun Rt.allocCons(dummy : val) -> val {" wordText
                     && String.contains "return call Rt.gcAlloc(region, mknum(4), mknum(2));" wordText
                     && String.contains "defun Rt.allocKind(code : val, count : val) -> val {" wordText
-                    && String.contains "return call Rt.gcAlloc(region, mknum(10), mknum(countW));" wordText
+                    -- THE SEAT'S SPELLING MOVED WITH handoff vecfill: the body
+                    -- is bound once (`val body = ..`) because the code-10 arm
+                    -- zeroes it before returning, and `codeW` is hoisted for the
+                    -- same reason (the die and the zeroing test share it).
+                    && String.contains "val body = call Rt.gcAlloc(region, mknum(10), mknum(countW));" wordText
+                    && String.contains "rawcall memset(payload(body, 0), 0, countW * 8);" wordText
+                    && String.contains "rawcall memset(payload(bodyV, 0), 0, countW * 40);" valText
                     -- CODE 0 HAS ONE OWNER (the reviewer's SHOULD-FIX 2): no
                     -- word-arm allocator writes it.  allocRaw is a BYTE BUFFER
                     -- (code 1 = string) on the word arm and the shared val
@@ -3409,7 +3493,7 @@ checks rt rawMidText =
                     && String.contains "wstore(cell, 0, cell + 16);" wordText
                     && String.contains "return mknum(cell + 16);" wordText
                     && not (String.contains "mknum(1), mknum(bodyWords)" valText)
-                    && String.contains "if (mkbool(payload(code, 0) == 0)) {" wordText
+                    && String.contains "if (mkbool(codeW == 0)) {" wordText
                     && String.contains "code 0 means NO CODE (a val-arm header)" wordText
                     && not (String.contains "code 0 means NO CODE" valText)
                     -- the SHIFT in the code is the layout's shift: 2^24 is the
@@ -19389,6 +19473,72 @@ callsSym sym f =
                 b.body
         )
         f.blocks
+
+
+{-| handoff vecfill — THE ZERO-AT-BIRTH PROPERTY of one emitted allocation seat:
+the body calls `memset` AFTER its allocation call (`allocSym`) and with NO
+further call before the function's `ret`.  Read off the IL, so a seat that stops
+emitting the zeroing, or emits it before the allocation, goes RED; and the
+"no call in between" half is what says nothing can allocate over the zeroed body
+before it is handed back (a `blit`/`store` between them is fine — that is how the
+seats return their value).
+
+`#ret` is a marker, not a symbol: a block's `jump` IS the end of its body, so
+every `Il.Ret` jump appends one.  The trace holds calls only (the work between
+them is irrelevant to the property).
+-}
+zeroedBodyBeforeRet : String -> Il.Func -> Bool
+zeroedBodyBeforeRet allocSym f =
+    let
+        trace =
+            List.concatMap
+                (\b ->
+                    List.filterMap
+                        (\i ->
+                            case i of
+                                Il.Call _ _ (Il.Sym s) _ ->
+                                    Just s
+
+                                _ ->
+                                    Nothing
+                        )
+                        b.body
+                        ++ (case b.jump of
+                                Il.Ret _ ->
+                                    [ "#ret" ]
+
+                                _ ->
+                                    []
+                           )
+                )
+                f.blocks
+
+        firstIndex sym =
+            List.head
+                (List.filterMap
+                    (\( ix, s ) ->
+                        if s == sym then
+                            Just ix
+
+                        else
+                            Nothing
+                    )
+                    (List.indexedMap Tuple.pair trace)
+                )
+    in
+    case ( firstIndex "memset", firstIndex allocSym ) of
+        ( Just zm, Just al ) ->
+            (zm > al)
+                && (case List.drop (zm + 1) trace of
+                        "#ret" :: _ ->
+                            True
+
+                        _ ->
+                            False
+                   )
+
+        _ ->
+            False
 
 
 {-| Every symbol a func calls DIRECTLY (an indirect call through a temp names

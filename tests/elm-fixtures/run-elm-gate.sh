@@ -943,6 +943,14 @@ run arraybasic  main   "$(read_expected arraybasic)"
 # set-every-32nd, foldr order check, push 1023->1026, append, deep slices,
 # fromList 1025 positional roundtrip, map/filter over 1024, persistence.
 run arraystress main   "$(read_expected arraystress)"
+# vecfill (handoff vecfill): Array.initialize's vector is ROOTED and FILLED ONE
+# CELL PER STEP, each after an arbitrary `fn` that allocates, so a scavenge in
+# that window promotes it with unfilled cells still holding the previous
+# occupant's words.  A code-10 body is scanned as Values, so an unzeroed birth
+# dies ("scavenge read a POISONED (forwarded young) body", rc 1) at the DEFAULT
+# heap with n = 1,000,000.  The row is the die made an answer: one million
+# one-element lists summed, each element a heap object so every `fn` allocates.
+run vecfill     fill   499999500000 1000000
 
 # --- S1 (M-FOUNDATION): core-libs/Str.elm string toolkit + Prelude.List.take ---
 # strunit: width (ANSI-skip + UTF-8 cell tables), split/lines/repeat/pad/
