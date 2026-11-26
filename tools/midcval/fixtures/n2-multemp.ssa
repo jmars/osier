@@ -1,0 +1,48 @@
+# n2-multemp.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's DERIVATION ARM THROUGH A TEMP, the `mul` spelling (fix round N1').
+#
+# THE SHAPE.  The same copy as n2-ortemp.ssa, with the other operand `%u` a
+# TEMP that is 1 at run time (`%u = add (xor %a0, %a0), 1`), so `%p = mul %v,
+# %u` leaves `%v`'s word unchanged and `%x = loadl %p` follows it as an
+# ADDRESS after the collecting call.  `mul` is the reviewer's second falsifier
+# (`mul %v, %u`): it is NOT a commuting identity in the old `binEdges` sense at
+# all, so before N1' there was no edge and `%v`'s only use was `mul` (an
+# integer use) — no row.
+#
+# Expected: BEFORE N1' — no rows (exit 0), the hole.  AFTER — R1 1,
+# `val temp %v#0 is live across a collecting call` (exit 1).  Nothing else
+# fires (R2 0, R1b 0, R3 0, R5 0, R6 0): the frame and slots are the native
+# shape and `%u`/`%k1` are integer-only.
+function l $q_demo_useShapeMulTemp(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%k1 =w xor %a0, %a0
+	%u =l add %k1, 1
+	%v =l call $q_demo_alloc(l 0)
+	%c =l call $q_demo_alloc(l 0)
+	%p =l mul %v, %u
+	%x =l loadl %p
+	jmp @ret
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}

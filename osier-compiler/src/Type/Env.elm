@@ -9,6 +9,7 @@ module Type.Env exposing
     , infixImpls
     , lookupValue, lookupCtor, lookupAlias
     , labelTermBinders
+    , firstNestedBinder
     , instantiate, instantiateRigid, instantiatePartial, instantiateExistential, expandAliases
     , generalize, generalizeAvoiding
     , freeVars, freeVarsOfScheme, freeVarsOfEnv
@@ -647,6 +648,13 @@ collectRowNames typeTable self typeKinds ann acc =
             collectRowNames typeTable self typeKinds (Node.value left) acc
                 |> collectRowNames typeTable self typeKinds (Node.value right)
 
+        -- The nested `type <names>+ .` binder (rank-2 U1): the walk descends
+        -- into the annotation the binder wraps, so a name the prefix binds is
+        -- still found where it is used. Whether a binder makes those names
+        -- BOUND (rank-2 U2) is the converter's business, not this prescan's.
+        TA.Bound _ inner ->
+            collectRowNames typeTable self typeKinds (Node.value inner) acc
+
 
 {-| `infix left 5 (|=) = keeper` -> `"|=" -> ["ThisModule.keeper"]`.  One entry
 per declaration, in file order.  This is the table the VALUE-position operator
@@ -813,6 +821,9 @@ collectRowTailNames ann acc =
             collectRowTailNames (Node.value left) acc
                 |> collectRowTailNames (Node.value right)
 
+        TA.Bound _ inner ->
+            collectRowTailNames (Node.value inner) acc
+
 
 {-| Every field NAME that the predicate accepts as a label binder, over a
 type annotation: the label-position twin of `collectRowTailNames`. `accept` is
@@ -844,6 +855,9 @@ collectLabelNames accept ann acc =
         TA.FunctionTypeAnnotation left right ->
             collectLabelNames accept (Node.value left) acc
                 |> collectLabelNames accept (Node.value right)
+
+        TA.Bound _ inner ->
+            collectLabelNames accept (Node.value inner) acc
 
 
 addFieldNames : (String -> Bool) -> List (Node TA.RecordField) -> List String -> List String
@@ -931,6 +945,9 @@ collectLabelArgNames typeTable self typeKinds ann acc =
             collectLabelArgNames typeTable self typeKinds (Node.value left) acc
                 |> collectLabelArgNames typeTable self typeKinds (Node.value right)
 
+        TA.Bound _ inner ->
+            collectLabelArgNames typeTable self typeKinds (Node.value inner) acc
+
 
 {-| The names that a signature's record fields are LABEL VARIABLES by: the
 intersection of (a) the names the annotation carries as a builtin `Label`
@@ -1014,6 +1031,9 @@ collectLabelTermNames ann acc =
             collectLabelTermNames (Node.value left) acc
                 |> collectLabelTermNames (Node.value right)
 
+        TA.Bound _ inner ->
+            collectLabelTermNames (Node.value inner) acc
+
 
 {-| Every generic name used as a BARE type-variable argument anywhere in an
 annotation (`Has l t rho` -> `l`, `t`, `rho`). The constructor surface rule's
@@ -1061,6 +1081,129 @@ collectBareArgNames ann acc =
         TA.FunctionTypeAnnotation left right ->
             collectBareArgNames (Node.value left) acc
                 |> collectBareArgNames (Node.value right)
+
+        TA.Bound _ inner ->
+            collectBareArgNames (Node.value inner) acc
+
+
+-- ======================= THE NESTED BINDER'S REFUSAL SEAT =======================
+
+
+{-| The first nested `type <names>+ .` binder (`TypeAnnotation.Bound`) in a
+declaration list's ANNOTATIONS — a function or port signature, a constructor's
+argument or result type, or an alias body.
+
+RANK-2 U1 PARSES the form and does not convert it: `Type.Representation` has no
+quantifier constructor until rank-2 U2, and `convert` cannot refuse BY NAME — it
+is a pure `( Type, Ctx )` function with no error channel (`collectFile : File ->
+Env`). So the refusal's seat is the first caller that HAS one:
+`Type.Infer.inferUnit` runs this walk on the unit's own declarations and fails
+with the named message before any inference. That is what makes "the parser
+accepts a superset, the checker refuses by name" hold for EVERY annotation site
+walked here, not only for signatures.
+-}
+firstNestedBinder : List (Node Declaration) -> Maybe (Node TA.TypeAnnotation)
+firstNestedBinder decls =
+    case List.filterMap declarationNestedBinder decls of
+        found :: _ ->
+            Just found
+
+        [] ->
+            Nothing
+
+
+declarationNestedBinder : Node Declaration -> Maybe (Node TA.TypeAnnotation)
+declarationNestedBinder decl =
+    case Node.value decl of
+        FunctionDeclaration fn ->
+            case fn.signature of
+                Just (Node _ sig) ->
+                    nestedBinderOf sig.typeAnnotation
+
+                Nothing ->
+                    Nothing
+
+        AliasDeclaration alias ->
+            nestedBinderOf alias.typeAnnotation
+
+        CustomTypeDeclaration custom ->
+            firstFound (List.map constructorNestedBinder custom.constructors)
+
+        PortDeclaration sig ->
+            nestedBinderOf sig.typeAnnotation
+
+        InfixDeclaration _ ->
+            Nothing
+
+        Destructuring _ _ ->
+            Nothing
+
+
+constructorNestedBinder : Node SyntaxType.ValueConstructor -> Maybe (Node TA.TypeAnnotation)
+constructorNestedBinder ctor =
+    let
+        valueConstructor =
+            Node.value ctor
+    in
+    case firstFound (List.map nestedBinderOf valueConstructor.arguments) of
+        Just found ->
+            Just found
+
+        Nothing ->
+            case valueConstructor.result of
+                Just result ->
+                    nestedBinderOf result
+
+                Nothing ->
+                    Nothing
+
+
+nestedBinderOf : Node TA.TypeAnnotation -> Maybe (Node TA.TypeAnnotation)
+nestedBinderOf node =
+    case Node.value node of
+        TA.Bound _ _ ->
+            Just node
+
+        TA.GenericType _ ->
+            Nothing
+
+        TA.Unit ->
+            Nothing
+
+        TA.Typed _ args ->
+            firstFound (List.map nestedBinderOf args)
+
+        TA.Tupled ts ->
+            firstFound (List.map nestedBinderOf ts)
+
+        TA.Record fields ->
+            firstFound (List.map fieldNestedBinder fields)
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            firstFound (List.map fieldNestedBinder recordDef)
+
+        TA.FunctionTypeAnnotation left right ->
+            case nestedBinderOf left of
+                Just found ->
+                    Just found
+
+                Nothing ->
+                    nestedBinderOf right
+
+
+fieldNestedBinder : Node TA.RecordField -> Maybe (Node TA.TypeAnnotation)
+fieldNestedBinder field =
+    nestedBinderOf (Tuple.second (Node.value field))
+
+
+firstFound : List (Maybe (Node TA.TypeAnnotation)) -> Maybe (Node TA.TypeAnnotation)
+firstFound items =
+    case List.filterMap identity items of
+        found :: _ ->
+            Just found
+
+        [] ->
+            Nothing
 
 
 moduleNameOf : File.File -> List String
@@ -1955,6 +2098,16 @@ convert ctx ann =
                     convert ctx1 (Node.value right)
             in
             ( TFun lt rt, ctx2 )
+
+        TA.Bound _ inner ->
+            -- The nested `type <names>+ .` binder (rank-2 U1) has no TYPE yet:
+            -- `Type` has no quantifier constructor until rank-2 U2 adds
+            -- `TForall`, so the binder is DROPPED here (the names it binds stay
+            -- ordinary signature variables) and every program that spells one
+            -- is refused by name before it is checked (`firstNestedBinder`,
+            -- raised in `Type.Infer.inferUnit`) — this arm is never reached by
+            -- a program the checker accepts.
+            convert ctx (Node.value inner)
 
 
 {-| Convert the ARGUMENT of the builtin `Label` constructor: a bare generic is

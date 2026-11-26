@@ -72,7 +72,7 @@ module Mid.Qbe.Monomorphise exposing (Output, run)
 -- ===================== THE OPERAND SHAPES THAT CAN TYPE A SITE =====================
 --
 -- `argTypeOf` is the ONE account of "the type of THIS operand", and it admits
--- exactly three shapes (deny by default — everything else is `Nothing`):
+-- exactly four shapes (deny by default — everything else is `Nothing`):
 --
 --   (1) A `Var` whose binder id has a recorded type (the original shape);
 --   (2) A LITERAL: `LNumber` is `Int` and `LFloat` is `Float`, because since
@@ -82,16 +82,27 @@ module Mid.Qbe.Monomorphise exposing (Output, run)
 --       exact and nothing proves they fit an i64, so it constrains nothing;
 --   (3) A SATURATED DIRECT CALL whose callee is in the type table with a
 --       GROUND result and a CHECKED unit (`Binders`, not `BindersAbsent`) —
---       see `appResultType` for why each of those clauses is a denial.
+--       see `appResultType` for why each of those clauses is a denial;
+--   (4) AN ARITHMETIC PRIMITIVE OVER TWO INTS (U2): `PrimApp` with `prim` in
+--       `+ - *` and exactly two operands, BOTH of which THIS function types
+--       `Int` (so a nested `(n - 1) - 1` types and `n + 1.0` does not). This
+--       is what makes a RECURSIVE polymorphic loop specialisable: inside a
+--       clone `n : Int` is zonked into the clone's binder map, so the site
+--       `fibPoly (n - 1)` derives `number := Int` and its clone key EQUALS the
+--       clone's own key — the recursion stays in the clone instead of calling
+--       the generic original. The ORIGINAL's own self-call still sees the
+--       scheme's `number` variable, so its generic body is untouched.
 --
--- What stays UNTYPED is the honest deny set: `Case`/`Let`/`If`/`PrimApp`-shaped
--- operands, a first-class `GRef`, an under/over-application, a call to a callee
+-- What stays UNTYPED is the honest deny set: `Case`/`Let`/`If`-shaped
+-- operands, a `PrimApp` that is not `+ - *` over two Int operands, a
+-- first-class `GRef`, an under/over-application, a call to a callee
 -- whose result still mentions a variable (a polymorphic callee denies itself),
 -- a call to a defun of an unchecked unit, and an argument whose own type IS the
 -- variable being instantiated. Recovering the first group needs a
 -- `Typed Type Exp` wrapper over `Mid.Ir`, which is a named future unit — not
--- this one. The `lit=`/`app=` counters on the report line attribute the two new
--- arms, so a drop in `untyped` can be read against the shapes that produced it.
+-- this one. The `lit=`/`app=`/`prim=` counters on the report line attribute
+-- the three new arms, so a drop in `untyped` can be read against the shapes
+-- that produced it.
 --
 -- ORDER: (b) is decided by the SCHEME ALONE and is therefore checked FIRST and
 -- TOTALLY, before any derivation (see `decide` — it cannot admit a site and
@@ -200,8 +211,9 @@ whose head is a `GRef` to a TYPED POLYMORPHIC defun (the trigger);
 `converted` counts the sites actually retargeted at a clone. They differ by
 the refusals, which is the whole point of keeping both. `lit`/`app` are an
 OPERAND census (one per argument position, at every candidate site, refusals
-included): the positions whose type came from the literal arm and from the
-saturated-ground-call arm, so a drop in `untyped` is attributable.
+included): the positions whose type came from the literal arm, from the
+saturated-ground-call arm, and from the arithmetic-primitive arm, so a drop in
+`untyped` is attributable.
 -}
 type alias Counts =
     { candidates : Int
@@ -215,12 +227,13 @@ type alias Counts =
     , collision : Int
     , lit : Int
     , app : Int
+    , prim : Int
     }
 
 
 zeroCounts : Counts
 zeroCounts =
-    { candidates = 0, converted = 0, clones = 0, refusedA = 0, untyped = 0, refusedB = 0, refusedC = 0, capped = 0, collision = 0, lit = 0, app = 0 }
+    { candidates = 0, converted = 0, clones = 0, refusedA = 0, untyped = 0, refusedB = 0, refusedC = 0, capped = 0, collision = 0, lit = 0, app = 0, prim = 0 }
 
 
 type alias Acc =
@@ -324,6 +337,8 @@ summary c =
             ++ String.fromInt c.lit
             ++ " app="
             ++ String.fromInt c.app
+            ++ " prim="
+            ++ String.fromInt c.prim
 
 
 {-| The clone entries: a CLOSED MONOTYPE (what the key encodes) plus the base
@@ -562,6 +577,9 @@ countOrigin found acc =
         Just ( FromApp, _ ) ->
             bump (\c -> { c | app = c.app + 1 }) acc
 
+        Just ( FromPrim, _ ) ->
+            bump (\c -> { c | prim = c.prim + 1 }) acc
+
         _ ->
             acc
 
@@ -582,6 +600,15 @@ sigma over the SCHEME's ids while the binder types carry the INSTANTIATION's
 ids, so every nested site — including the clone's own self-call — would be
 refused as unclosed and the clone would tail-call the still-polymorphic
 original: duplicated code with a call added, which is worse than not cloning.
+
+THE OTHER HALF OF THAT PROMISE IS `argTypeOf`'s `PrimApp` ARM (U2). This
+docstring's claim — "the clone's own self-call is derivable" — is only true if
+the self-call's ARGUMENT has a type at all, and the shape a recursive loop
+actually passes (`n - 1`) is a `PrimApp`, which no arm admitted before U2. So a
+clone whose binder context is correct still called the original, exactly the
+"duplicated code with a call added" this paragraph exists to prevent. The arm
+admits `+ - *` over two Int operands, which is what makes `fibPoly (n - 1)`
+inside the `$Int` clone derive `number := Int` and name the CLONE's key.
 -}
 create : QbeTypes.Table -> String -> String -> Rep.Subst -> Rep.Subst -> Rep.Type -> Acc -> Acc
 create table callee cloneKey sigma sigmaB instantiated acc =
@@ -925,13 +952,14 @@ freeIds t =
 
 
 {-| HOW an operand's type was obtained — the attribution the `# mono:` line
-carries. Only the two arms E3a ADDED are named: a `Var` read out of the binder
+carries. Only the arms E3a/U2 ADDED are named: a `Var` read out of the binder
 map is the pass's original shape and needs no counter.
 -}
 type Origin
     = FromBinder
     | FromLit
     | FromApp
+    | FromPrim
 
 
 {-| THE type of ONE operand position — the single account of "obtainable type"
@@ -973,8 +1001,43 @@ argTypeOf pass binders exp =
         App _ ->
             Maybe.map (\t -> ( FromApp, t )) (appResultType pass exp)
 
+        -- AN ARITHMETIC PRIMITIVE OVER TWO INTS (U2). `n - 1` is not a literal
+        -- and not a call: it was the shape that kept every recursive
+        -- polymorphic loop `untyped`, so the clone kept calling its own base.
+        --
+        -- `+ - *` are the three prims whose result is `Int` when both operands
+        -- are (and the only three Mid gives an i64 arithmetic lowering —
+        -- `//`, `rem`, the Bitwise family and the float prims are NOT: they
+        -- either branch on their operands at runtime or produce a different
+        -- type). BOTH operand positions are read through THIS function, so a
+        -- nested `(n - 1) - 1` types only if its own operands do, and
+        -- everything else — one Int-typed operand, a non-arith prim, arity
+        -- ≠ 2, a nested operand that does not type — is `Nothing`, which is
+        -- today's answer for every PrimApp.
+        PrimApp { prim, args } ->
+            if List.member prim [ "+", "-", "*" ] && List.length args == 2 && List.all (isIntArg pass binders) args then
+                Just ( FromPrim, TCon "Int" [] )
+
+            else
+                Nothing
+
         _ ->
             Nothing
+
+
+{-| Is ONE operand position typed `Int` — the guard the `PrimApp` arm reads for
+both of its operands. Recursive by construction: it asks `argTypeOf`, so a
+nested arithmetic tree types bottom-up and a `Float`, a variable that is still
+the scheme's `number`, a big literal or an unadmitted operand all say no.
+-}
+isIntArg : Pass -> Dict Int Rep.Type -> Exp -> Bool
+isIntArg pass binders exp =
+    case argTypeOf pass binders exp of
+        Just ( _, TCon "Int" [] ) ->
+            True
+
+        _ ->
+            False
 
 
 {-| The RESULT type of an operand that is a SATURATED direct call, admitted only

@@ -16,6 +16,7 @@ import Elm.Syntax.Expression as Expression
 import Elm.Syntax.File as File
 import Elm.Syntax.Node as Node exposing (Node(..))
 import Elm.Syntax.Range as Range
+import Elm.Syntax.TypeAnnotation as TypeAnnotation
 import Expand
 import Platform
 import Set
@@ -14196,6 +14197,7 @@ checks rt rawMidText =
         ++ gapELitRows
         ++ midcPallocRootRows rt
         ++ gapEMonoRows
+        ++ u2MonoRows
         ++ midcConvergeRows rt
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
@@ -14206,6 +14208,7 @@ checks rt rawMidText =
         ++ expandQuoteRows
         ++ labelBinderRows
         ++ emit1BitsetRows
+        ++ rank2SurfaceRows
 
 
 {-| L1c — THE TYPED ROUTE'S SURFACE: `render : Code a -> String` (the one-way
@@ -14863,6 +14866,238 @@ gapEMonoRows =
                 )
         )
     ]
+
+
+{-| U2's rows: THE SPECIALISER'S `PrimApp` OPERAND, and the property it exists
+for — THE CLONE'S RECURSION STAYS IN THE CLONE.
+
+The defect these rows pin (MEASURED on `tools/bench/monoarith.elm` by the S4-w
+planner): a recursive polymorphic defun passes `n - 1` to itself, `argTypeOf`
+admitted only `Var`/`NoTail`/`Lit`/`App`, so the site was `untyped` and the
+`$Int` clone was INSTRUCTION-IDENTICAL to its base with BOTH recursive calls
+naming the base — a clone that pays for its own body and then runs the generic
+loop. With the PrimApp arm the clone's self-call derives the SAME instantiation
+the clone itself was built at, so its key equals the clone's own key and the
+recursion stays in.
+
+Four facts, one fixture each, all of them visible in the pass's own output
+(the program and the `# mono:` line), which is why the rows read the pass and
+not an `.ssa`:
+
+  (1) ONE clone, and its table entry is the closed monotype `Int -> Int`;
+  (2) the CLONE's body calls the CLONE (its own key) in both recursive
+      positions;
+  (3) the ORIGINAL's body still calls the ORIGINAL — clone-don't-replace: its
+      `n` is still the scheme's `number`, so its two sites stay `untyped`;
+  (4) the operand census moved: `untyped` counts only the original's two sites
+      and the two converted ones are attributed to `prim=2` (with the arm
+      disabled the same fixture reads `untyped=4 prim=0` — see the fail-ability
+      note);
+  (5) controls — a `PrimApp` in a non-Int instantiation (`f 1.5`, the clone's
+      `n - 1` with `n : Float`) stays `untyped` with `prim=0`, a big-literal
+      operand stays `untyped` with `prim=0`, and a fixture with NO candidate
+      still reports nothing at all (`note == ""`), which is the pass-level half
+      of the `QBE_NOMONO=1` byte-identity property.
+
+FAIL-ABILITY, MEASURED (this tree, the arm disabled -> `PrimApp` returns
+`Nothing`, rebuilt): rows (1), (2), (4) and (5) are RED — `fibSrc` then reads
+`clones=0 converted=0 untyped=3 prim=0`, so the clone and its self-calls do not
+exist at all. Row (3) stays GREEN by design and that is the point of it: it is
+the clone-don't-replace invariant, which a bug that rewrote the ORIGINAL's sites
+would red and which disabling the arm must NOT red. The three controls also stay
+green, which is what makes them controls and not a second copy of the property.
+Restored, all eight are green. `QBE_NOMONO=1` byte-identity for a fixture the pass does NOT touch is
+the existing corpus/gate attribution and is not re-proved here.
+-}
+u2MonoRows : List String
+u2MonoRows =
+    let
+        broken =
+            " (the fixture did not parse/infer/compile)"
+
+        fibSrc =
+            "module T exposing (fibPoly, fibAt, main)\n\nfibPoly : number -> number\nfibPoly n =\n    if n < 2 then\n        n\n\n    else\n        fibPoly (n - 1) + fibPoly (n - 2)\n\n\nfibAt : Int -> Int\nfibAt n =\n    fibPoly (n - 1)\n\n\nmain : Int\nmain =\n    fibAt 5\n"
+
+        nestedSrc =
+            "module T exposing (f, main)\n\nf : number -> number\nf n =\n    if n < 2 then\n        n\n\n    else\n        f ((n - 1) - 1)\n\n\nmain : Int\nmain =\n    f 5\n"
+
+        floatSrc =
+            "module T exposing (f, main)\n\nf : number -> number\nf n =\n    if n < 2 then\n        n\n\n    else\n        f (n - 1)\n\n\nmain : Float\nmain =\n    f 1.5\n"
+
+        bigLitSrc =
+            "module T exposing (f, main)\n\nf : number -> number\nf n =\n    if n < 2 then\n        n\n\n    else\n        f (n - 1152921504606846976)\n\n\nmain : Int\nmain =\n    f 5\n"
+
+        inertSrc =
+            "module T exposing (g, main)\n\ng : Int -> Int\ng x =\n    x + 1\n\n\nmain : Int\nmain =\n    g 3\n"
+
+        row src k =
+            case monoRun src of
+                Just out ->
+                    k out
+
+                Nothing ->
+                    check ("U2 PrimApp operand: the fixture compiles through the specialiser" ++ broken) False
+
+        fieldIs key want out =
+            monoNoteField key out.note == Just want
+
+        cloneOf base out =
+            List.filter (\d -> String.startsWith (base ++ "$") d.key) out.program
+
+        defunOf key out =
+            List.filter (\d -> d.key == key) out.program |> List.head
+
+        intToInt =
+            Rep.TFun (Rep.TCon "Int" []) (Rep.TCon "Int" [])
+
+        cloneType base out =
+            cloneOf base out
+                |> List.head
+                |> Maybe.andThen (\d -> Dict.get d.key out.table.defuns)
+                |> Maybe.map .defunType
+    in
+    [ row fibSrc
+        (\out ->
+            check "U2 PrimApp operand (1): a `PrimApp` argument CREATES the clone — `fibAt : Int -> Int` calls `fibPoly (n - 1)` with `n : Int`, so the site types, `T.fibPoly` is instantiated at Int and there is exactly ONE clone, whose table entry is the CLOSED monotype `Int -> Int`. With the arm disabled this fixture reads `clones=0`: the only sites it has are the `n - 1` operands, so before U2 nothing here could be specialised at all"
+                (fieldIs "clones" "1" out
+                    && fieldIs "candidates" "5" out
+                    && List.length (cloneOf "T.fibPoly" out)
+                    == 1
+                    && cloneType "T.fibPoly" out
+                    == Just (QbeTypes.Monotype intToInt)
+                )
+        )
+    , row fibSrc
+        (\out ->
+            let
+                cloneCalls =
+                    List.concatMap (\d -> recursiveCallees d) (cloneOf "T.fibPoly" out)
+            in
+            check "U2 PrimApp operand (2): the CLONE'S OWN RECURSION STAYS IN THE CLONE — both of the clone body's recursive calls name the clone's own key (`T.fibPoly$Int -> Int`), not the generic original (measured defect on tools/bench/monoarith.elm: before U2 both named the original, so the clone ran the polymorphic loop once and the specialisation paid for nothing)"
+                (case List.map .key (cloneOf "T.fibPoly" out) of
+                    [ k ] ->
+                        cloneCalls == [ k, k ]
+
+                    _ ->
+                        False
+                )
+        )
+    , row fibSrc
+        (\out ->
+            let
+                origCalls =
+                    List.concatMap recursiveCallees (List.filter (\d -> d.key == "T.fibPoly") out.program)
+            in
+            check "U2 PrimApp operand (3): CLONE, DO NOT REPLACE — the ORIGINAL's body is untouched: both of ITS recursive calls still name `T.fibPoly`, whose `n` is the scheme's `number` variable (its two sites stay `untyped`, which row 4 counts)"
+                (origCalls == [ "T.fibPoly", "T.fibPoly" ])
+        )
+    , row fibSrc
+        (\out ->
+            check "U2 PrimApp operand (4): THE OPERAND CENSUS MOVED — `untyped=2` counts ONLY the original's two sites, and the three converted ones (the entry's `fibPoly (n - 1)` and the clone's two) are attributed to the new `prim=` counter (`prim=3`). With the arm disabled the same fixture reads `clones=0 converted=0 untyped=3 prim=0`, so the counter and the drop have one cause"
+                (fieldIs "untyped" "2" out
+                    && fieldIs "prim" "3" out
+                    && fieldIs "converted" "3" out
+                    && fieldIs "lit" "0" out
+                    && fieldIs "app" "0" out
+                )
+        )
+    , row nestedSrc
+        (\out ->
+            check "U2 PrimApp operand (5): the arm is RECURSIVE — `f ((n - 1) - 1)` types its left operand through the SAME arm (both of ITS operands are Int), so the site converts (`prim=1`) and the clone's self-call is its own key (`converted=2`: the outer `f 5` and the clone's recursion). A non-recursive guard would leave this `untyped`"
+                (fieldIs "prim" "1" out
+                    && fieldIs "converted" "2" out
+                    && fieldIs "untyped" "1" out
+                    && List.length (cloneOf "T.f" out)
+                    == 1
+                )
+        )
+    , row floatSrc
+        (\out ->
+            check "U2 PrimApp operand (6) CONTROL: a non-Int operand STAYS UNTYPED — `main = f 1.5` clones `f` at Float (the literal arm), but inside that clone `n : Float`, so `n - 1` does not type: `prim=0`, both self-calls `untyped`, and NO recursion is converted. The arm admits Int, not \"both operands have SOME type\""
+                (fieldIs "prim" "0" out
+                    && fieldIs "clones" "1" out
+                    && fieldIs "converted" "1" out
+                    && fieldIs "untyped" "2" out
+                    && fieldIs "lit" "1" out
+                )
+        )
+    , row bigLitSrc
+        (\out ->
+            check "U2 PrimApp operand (7) CONTROL: a `LNumberBig` operand is still denied — `f (n - 1152921504606846976)` reads as `prim=0` and the self-calls stay `untyped`, because the operand reader is `argTypeOf` and ITS big-literal arm is a denial (nothing proves those digits fit an i64). An arm that typed its operands itself would convert this site"
+                (fieldIs "prim" "0" out
+                    && fieldIs "untyped" "2" out
+                    && fieldIs "converted" "1" out
+                )
+        )
+    , row inertSrc
+        (\out ->
+            check "U2 PrimApp operand (8) CONTROL: a fixture with NO candidate still reports NOTHING (`note == \"\"`) and the pass ADDS nothing — no clone key in the returned program and the unit's own defuns unchanged. That is the pass-level half of the `QBE_NOMONO=1` byte-identity property the corpus freeze rides on: the new arm cannot make an untouched fixture start carrying a `# mono:` line"
+                (out.note
+                    == ""
+                    && List.all (\d -> not (String.contains "$" d.key)) out.program
+                    && List.sort (List.filter (\k -> String.startsWith "T." k) (List.map .key out.program))
+                    == [ "T.g", "T.main" ]
+                )
+        )
+    ]
+
+
+{-| The GRef keys of the U2 fixture's two RECURSIVE calls: the fixture's body is
+an `If` (NoTail-stripped) whose else branch is the `+`, and each of the `+`'s
+two arguments must be a DIRECT call. The shape is FIXED by the fixture, so
+anything else reads as a sentinel string — a body the pass rewrote into another
+shape is a RED, never a silent skip.
+-}
+recursiveCallees : Defun -> List String
+recursiveCallees d =
+    let
+        body =
+            case d.value of
+                Lam lambda ->
+                    stripWrappers lambda.body
+
+                other ->
+                    stripWrappers other
+
+        elseBranch =
+            case body of
+                If block ->
+                    stripWrappers block.elseBranch
+
+                other ->
+                    other
+
+        plusArgs =
+            case elseBranch of
+                PrimApp { prim, args } ->
+                    if prim == "+" then
+                        args
+
+                    else
+                        []
+
+                _ ->
+                    []
+    in
+    List.map appCallee plusArgs
+
+
+{-| The key of a direct call's head, or a sentinel naming what was there
+instead.
+-}
+appCallee : Exp -> String
+appCallee exp =
+    case stripWrappers exp of
+        App app ->
+            case app.fn of
+                GRef ref ->
+                    ref.key
+
+                _ ->
+                    "<not-a-direct-call>"
+
+        _ ->
+            "<not-a-call>"
 
 
 {-| Run the specialiser on a single-module fixture through the SAME stages
@@ -23894,4 +24129,133 @@ emit1BitsetRows =
         (List.all (\n -> QbeLower.bsHighestPlus1 (QbeLower.bsAll n) == n) (List.range 0 200))
     , check "EMIT-1 S1: `colorUnits`'s occupancy covers every index first-fit can place — nslots=31, taken {0..29}, u1 (base 5, width 3, live [0,10]) and u2 (base 9, width 1, live [0,10]) plan to {5->30, 9->33}; the shipped `bsWords nslots * 31`-bit occupancy silently dropped u2's slot 31 and planned it INSIDE u1's run"
         (Dict.get 5 handPlan == Just 30 && Dict.get 9 handPlan == Just 33)
+    ]
+
+
+{-| RANK-2 U1 — THE SURFACE: `( type a. a -> a )` parses and the checker
+refuses it BY NAME.
+
+Three assertions, each written so a plausible WRONG implementation reds it:
+
+  * the THREE POSITIONS parse — an argument (`(type a. a -> a) -> Int`), a tuple
+    element and a record field — and the argument position's DOMAIN is the
+    `Bound` node carrying the prefix's name. A parser that left `type` inside a
+    type a parse error (main's state before this unit) reds on the first; one
+    that consumed the prefix and answered the bare inner annotation (dropping
+    the binder) reds on the tree check.
+  * the SIGNATURE-HEAD prefix is UNCHANGED: `use : type a. a -> a` still parses
+    with the names in `bound`, and its annotation is NOT a `Bound` — the head
+    prefix is the pre-existing spelling and must not move.
+  * the REFUSAL is by NAME, at every walked annotation site: the argument, the
+    tuple and the record-field spellings are each refused with
+    `a \`type\` binder inside a type is not checked yet (A2 U2)`. The two that
+    are NOT argument positions are why the refusal cannot be a signature-only
+    test — a parser-only surface with a signature-only refusal would silently
+    type them with the binder dropped.
+
+THE SPELLINGS ARE STRING LITERALS, never written in `src/`: `type` inside a type
+is Osier-only (real elm cannot parse it — the two-grammar rule), so `src/` keeps
+zero such signatures and the parser file stays bootstrap floor.
+-}
+rank2SurfaceRows : List String
+rank2SurfaceRows =
+    let
+        argPosSrc =
+            "module T exposing (use)\n\n\nuse : (type a. a -> a) -> Int\nuse g =\n    g 0\n"
+
+        tuplePosSrc =
+            "module T exposing (use)\n\n\nuse : ( (type a. a -> a), Int ) -> Int\nuse p =\n    0\n"
+
+        fieldPosSrc =
+            "module T exposing (use)\n\n\ntype alias Box =\n    { f : (type a. a -> a) }\n\n\nuse : Box -> Int\nuse b =\n    0\n"
+
+        headPrefixSrc =
+            "module T exposing (use)\n\n\nuse : type a. a -> a\nuse x =\n    x\n"
+
+        parses src =
+            case Elm.Parser.parseToFile src of
+                Ok _ ->
+                    True
+
+                Err _ ->
+                    False
+
+        signatureOf src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    List.filterMap
+                        (\decl ->
+                            case Node.value decl of
+                                Declaration.FunctionDeclaration fn ->
+                                    fn.signature
+
+                                _ ->
+                                    Nothing
+                        )
+                        file.declarations
+                        |> List.head
+
+                Err _ ->
+                    Nothing
+
+        -- The signature's DOMAIN of its first arrow: `bound:a` when the parser
+        -- produced the nested binder (with that name list), `unbound` when the
+        -- domain is anything else. This is the tree-level half of the surface.
+        argumentDomainOf src =
+            case signatureOf src of
+                Just (Node _ sig) ->
+                    case Node.value sig.typeAnnotation of
+                        TypeAnnotation.FunctionTypeAnnotation (Node _ domain) _ ->
+                            case domain of
+                                TypeAnnotation.Bound names _ ->
+                                    "bound:" ++ String.join "," (List.map Node.value names)
+
+                                _ ->
+                                    "unbound"
+
+                        _ ->
+                            "not-a-function"
+
+                Nothing ->
+                    "no-signature"
+
+        -- The HEAD prefix's names, from `bound` — the spelling that existed
+        -- before this unit and must keep parsing exactly as it did.
+        headBoundOf src =
+            case signatureOf src of
+                Just (Node _ sig) ->
+                    String.join "," (List.map Node.value sig.bound)
+
+                Nothing ->
+                    "no-signature"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        refusal =
+            "a `type` binder inside a type is not checked yet (A2 U2)"
+    in
+    [ check "RANK-2 U1 parse: the nested `type` binder PARSES in all three positions — argument `(type a. a -> a) -> Int`, tuple `( (type a. a -> a), Int ) -> Int`, record field `{ f : (type a. a -> a) }` — and the argument position's DOMAIN is a `Bound` carrying exactly `a` (a parser that still answers `expected '('` at `type` reds on the first; one that ate the prefix and returned the bare inner annotation reds on the tree)"
+        (parses argPosSrc
+            && argumentDomainOf argPosSrc
+            == "bound:a"
+            && parses tuplePosSrc
+            && parses fieldPosSrc
+        )
+    , check "RANK-2 U1 parse: the SIGNATURE-HEAD prefix is UNTOUCHED — `use : type a. a -> a` parses with `bound = [a]` and its annotation is NOT a `Bound` (the head spelling is the pre-existing one: a parser that began wrapping the head in the nested constructor, or that moved the names out of `bound`, reds here)"
+        (headBoundOf headPrefixSrc
+            == "a"
+            && argumentDomainOf headPrefixSrc
+            == "unbound"
+        )
+    , check "RANK-2 U1 refusal BY NAME, at every position the surface admits: the argument, tuple and record-field spellings are each refused with `a `type` binder inside a type is not checked yet (A2 U2)` — the two non-argument positions are the ones a signature-only refusal would silently ACCEPT with the binder dropped"
+        (String.contains refusal (summaryOf argPosSrc)
+            && String.contains refusal (summaryOf tuplePosSrc)
+            && String.contains refusal (summaryOf fieldPosSrc)
+        )
     ]

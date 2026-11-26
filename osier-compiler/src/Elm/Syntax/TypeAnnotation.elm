@@ -34,6 +34,17 @@ import Elm.Syntax.Node as Node exposing (Node)
   - `Record`: `{ name : String}`
   - `GenericRecord`: `{ a | name : String}`
   - `FunctionTypeAnnotation`: `Int -> String`
+  - `Bound`: `(type a. a -> a)` — the nested `type` binder (rank-2, A2)
+
+THE NESTED `type` BINDER (A2, rank-2): `Bound names inner` is the SAME
+`type <names>+ .` prefix a signature HEAD already carries (`type a. a -> a`,
+`Signature.bound`), written INSIDE a parenthesized type —
+`( type a. a -> a ) -> Int`.  The parser admits the prefix anywhere a
+parenthesized type may sit (argument, tuple element, record field, ctor
+argument), i.e. it accepts a SUPERSET of the rank-2 surface; what a POSITION
+means — and whether this becomes a `TForall` in `Type.Representation` — is the
+converter's and the checker's business (rank-2 U2), and a `Bound` in a position
+that is not a function's argument is refused there by name.
 
 -}
 type TypeAnnotation
@@ -44,6 +55,7 @@ type TypeAnnotation
     | Record RecordDefinition
     | GenericRecord (Node String) (Node RecordDefinition)
     | FunctionTypeAnnotation (Node TypeAnnotation) (Node TypeAnnotation)
+    | Bound (List (Node String)) (Node TypeAnnotation)
 
 
 {-| A list of fields in-order of a record type annotation.
