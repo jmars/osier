@@ -722,6 +722,41 @@ stagedtypedoracle() {
     "$CDIR/core-libs/Staging.elm $SI/StagedDsl.elm $SI/StagedPrograms.elm $SI/StagedGen.elm $SI/StagedTypedGen.elm $SI/StagedTypedOracle.elm"
 }
 
+# --- LINKS VIA STAGING (examples/research/links-staging) ---
+#
+# THE LINKS BOILERPLATE AS A STAGED LIBRARY.  `LinksGen.linksOf` walks the
+# reified route list (`LinksDsl.alts`) at stage 1 and emits the trout-shaped
+# `Links` record as raw text; the `--stage` hook writes that text as a module,
+# the compiler RE-PARSES AND RE-TYPECHECKS it, and the consumer
+# (`LinksMain`/`LinksOracle`) compiles against it.  No src/ file is involved:
+# the whole feature is `Code` + the hook, exactly like the staged-interp
+# flagship.
+#
+# WHAT THE FIELD NAMES REST ON (the owner's D1, and the measured seam): a field
+# name is RAW TEXT (`labelName lbl`), because a computed string cannot enter a
+# typed quote — a quote's text is its SOURCE SLICE — so the name's licence is
+# the A7b label tie (the generator and the consumer's `getField (Label …)` are
+# the same label) PLUS the stage-2 re-check, which is what `links_mismatch`
+# makes fail-able.  The identifiers INSIDE a field's value are binder-licensed
+# (`render` of a closed quote), and `links_openrender` pins the open-code door.
+#
+# Like the stagedtyped/stagehook families these rows register NO compile group
+# (the corpus baseline pins the batch artifact set at 167 groups), so every row
+# owns its own `--stage` invocation.
+LS="$ROOT/examples/research/links-staging"
+LS_GEN="LinksGen.emit"
+LS_SRC="$CDIR/core-libs/Staging.elm $LS/LinksDsl.elm $LS/LinksGen.elm"
+
+# linkstab <name> <fixture> <expected> <args>
+#
+# One row of the links family; $args selects the property (see the `linksstage`
+# dispatch): empty = end to end, `text <mod> <exp>` = the residual module is
+# pinned byte for byte, `det <mod>` = two runs agree, `refuse <substr>` = the
+# build is refused and the payload carries <substr>.
+linkstab() {
+  add_check linksstage "$1" main "$3" "$4" "" "$2" "" linkstab
+}
+
 # expandrow <fixture-name>
 #
 # THE EXPANSION STEP'S ROWS (handoff expand): the Osier-only surface syntax
@@ -2173,6 +2208,45 @@ stagedtypeddet      stagedtyped_main StagedTypedEmit
 stagedtypedoracle   stagedtyped_oracle "$(read_expected stagedtyped.oracle)"
 stagedtypedopen     stagedtyped_open "code cannot be rendered: bind x first"
 
+# --- LINKS VIA STAGING U1 (I5): the Links record as STAGED TEXT ---
+#
+# The generator (`LinksGen.emit`) runs on stage 1 over the route list and the
+# hook writes its text as a module; stage 2 compiles the consumer against that
+# module, which the compiler re-parsed and re-typechecked first.
+#
+# `links_main` is the END TO END row: the generated record consumed at a
+# literal-label site (`getField (Label "user") links 42` -> `/user/42`) beside
+# the rank-2 handler (`apply show alts`, used at `Desc Int` and `Desc String`).
+# `links_emit_text` pins the module the hook WROTE, byte for byte, so the field
+# names and the residual lambdas are pinned and not just the value.
+# `links_det` pins determinism: two runs, two staging dirs, the same bytes (the
+# generator is a pure function of the route-list value — no clock, no env, no
+# file read).  `links_oracle` is the BEHAVIOURAL ORACLE: one native binary
+# comparing every generated field against the hand-written twin record and
+# against the generic `link` builder over the same grammar, exact String per
+# field (`user=ok:search=ok:link=ok`), so a dropped segment or a reordered field
+# cannot pass as "plausible".
+linkstab links_main      "$LS/LinksMain.elm"   "$(read_expected links.main)"   ""
+linkstab links_emit_text "$LS/LinksMain.elm"   main "text LinksEmit links_emit.module"
+linkstab links_det       "$LS/LinksMain.elm"   main "det LinksEmit"
+linkstab links_oracle    "$LS/LinksOracle.elm" "$(read_expected links.oracle)" ""
+
+# THE NEGATIVES.  `links_mismatch` is the licence's own test (the plan's §7-v):
+# the SAME field-builder with the `IntAlt` name spelled `userz` must FAIL THE
+# BUILD at stage 2 (`missing field user`), which is what makes "stage 2 is the
+# field-name licence" a measured claim instead of a comment.  `links_notlist`
+# pins that the generator admits a route list and nothing else (the ORDINARY
+# checker refuses a list of numbers at stage 1).  `links_openrender` and
+# `links_rigid` are the two staging walls the example is shaped around: open
+# code cannot be rendered (a field body reaches the residual only inside its
+# binder) and a generic walk cannot consume its payload (hence per-branch
+# helpers at concrete indices).
+linkstab     links_mismatch "$FIX/links_mismatch.elm" "" "refuse missing field user"
+linkstab     links_notlist  "$FIX/links_notlist.elm"  "" "refuse cannot unify number with"
+stagereject  links_openrender 'open code cannot be rendered: bind n first'
+stagereject  links_rigid      'type variable a is rigid (from the signature) and cannot be unified with String'
+
+
 # --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
 #
 # The seam that lets `src/` use the tree's own grammar while real elm still
@@ -2688,6 +2762,104 @@ dispatch() {
         else
           echo "FAIL $name: the typed residual $genmod.elm differs from expected/$expfile.txt (diff: $ROW/$name.text.diff)"; fail=$((fail+1))
           diff -u "$FIX/expected/$expfile.txt" "$staged" >"$ROW/$name.text.diff" 2>&1 || true
+        fi
+        return
+      fi
+      if ! "$ROOT/vendor/qbe/qbe" "$ROW/$name.ssa" > "$ROW/$name.s" 2>"$ROW/$name.qbeerr"; then
+        echo "FAIL $name: qbe: $(head -c 200 "$ROW/$name.qbeerr")"; fail=$((fail+1)); return
+      fi
+      if ! cc "$ROW/$name.s" -o "$ROW/$name.bin" -lc 2>"$ROW/$name.ccerr"; then
+        echo "FAIL $name: cc: $(head -c 200 "$ROW/$name.ccerr")"; fail=$((fail+1)); return
+      fi
+      got="$(timeout 120 "$ROW/$name.bin" "$qname" 2>&1)"
+      if [ "$got" = "$exp" ]; then
+        echo "PASS $name (--stage $gen -> $qname) -> $got"; pass=$((pass+1))
+      else
+        echo "FAIL $name (--stage $gen -> $qname): exp[$exp] got[$got]"; fail=$((fail+1))
+      fi
+      ;;
+    linksstage)
+      # LINKS VIA STAGING U1 (see the linkstab helper): the route list generates
+      # the Links record through the `--stage` hook and stage 2 re-typechecks it.
+      # $args selects the property:
+      #   (empty)              end to end: the staged program's values
+      #   text <mod> <exp>     the residual module is pinned byte for byte
+      #   det <mod>            two runs write byte-identical text
+      #   refuse <substr>      the build is refused, payload carries <substr>
+      mode="${args%% *}"
+      rest="${args#"$mode"}"; rest="${rest# }"
+      # `refuse` rows drive the FIXTURE's own `.emit` (a deliberately wrong
+      # generator) and compile the ordinary consumer as stage 2, so the refusal
+      # is measured at the licence's door, not at the example's.
+      if [ "$mode" = "refuse" ]; then
+        gen="$(module_name "$fixfile").emit"
+        srcs="$LS_SRC $fixfile"
+        stage2="$LS/LinksMain.elm"
+        qname="$(module_name "$LS/LinksMain.elm").$fn"
+      else
+        gen="$LS_GEN"
+        srcs="$LS_SRC"
+        stage2="$fixfile"
+        qname="$(module_name "$fixfile").$fn"
+      fi
+      # `det` runs its OWN two invocations below (the shape the raw and typed
+      # determinism rows have): this unconditional run writes a staging dir det
+      # never reads, so running it there would be a third `--stage` per gate.
+      if [ "$mode" != "det" ]; then
+        ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage" \
+            timeout 300 node run.js --stage "$gen" $srcs \
+              -- "$LS/LinksDsl.elm" "$stage2" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+        rc=$?
+      fi
+      if [ "$mode" = "refuse" ]; then
+        got="$(cat "$ROW/$name.ssa" 2>/dev/null || true)"
+        case "$got" in
+          err*"$rest"*) echo "PASS $name: $got"; pass=$((pass+1));;
+          *) echo "FAIL $name: expected an err containing [$rest], got [$got] (exit $rc)"; fail=$((fail+1));;
+        esac
+        return
+      fi
+      # `det` comes BEFORE the rc/.ssa checks: it made no unconditional run, so
+      # neither `rc` nor `$name.ssa` exists for it (and `set -u` would take the
+      # row out with no verdict at all).
+      if [ "$mode" = "det" ]; then
+        read -r genmod <<< "$rest"
+        for r in 1 2; do
+          ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage$r" \
+              timeout 300 node run.js --stage "$gen" $srcs \
+                -- "$LS/LinksDsl.elm" "$stage2" "$ROW/$name.$r.ssa" ) >"$ROW/$name.$r.log" 2>&1
+          rc=$?
+          if [ ! -f "$ROW/$name.stage$r/$genmod.elm" ]; then
+            echo "FAIL $name: run $r wrote no $genmod.elm (exit $rc): $(tail -c 300 "$ROW/$name.$r.log")"
+            fail=$((fail+1)); return
+          fi
+        done
+        if cmp -s "$ROW/$name.stage1/$genmod.elm" "$ROW/$name.stage2/$genmod.elm"; then
+          echo "PASS $name: two --stage runs wrote byte-identical $genmod.elm"; pass=$((pass+1))
+        else
+          echo "FAIL $name: two --stage runs DISAGREE on $genmod.elm"; fail=$((fail+1))
+        fi
+        return
+      fi
+      if [ "$rc" -ne 0 ]; then
+        echo "FAIL $name: the --stage invocation exited $rc: $(tail -c 300 "$ROW/$name.log")"
+        fail=$((fail+1)); return
+      fi
+      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the links staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
+      esac
+      if [ "$mode" = "text" ]; then
+        read -r genmod expfile <<< "$rest"
+        staged="$ROW/$name.stage/$genmod.elm"
+        if [ ! -f "$staged" ]; then
+          echo "FAIL $name: the hook wrote no $genmod.elm (exit $rc): $(tail -c 300 "$ROW/$name.log")"
+          fail=$((fail+1)); return
+        fi
+        if cmp -s "$staged" "$FIX/expected/$expfile.txt"; then
+          echo "PASS $name: the generated $genmod.elm is byte-identical to expected/$expfile.txt"; pass=$((pass+1))
+        else
+          diff -u "$FIX/expected/$expfile.txt" "$staged" >"$ROW/$name.text.diff" 2>&1 || true
+          echo "FAIL $name: the generated $genmod.elm differs from expected/$expfile.txt (diff: $ROW/$name.text.diff)"; fail=$((fail+1))
         fi
         return
       fi
