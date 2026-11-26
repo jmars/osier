@@ -558,9 +558,12 @@ when both are temps: a copy through a temp, `%p = or %v, %z` with `%z` 0 at run
 time, is a derivation the pass must not stop at) and through an IDENTITY
 constant: `x OP C` is a COPY, so the result carries `x`'s word and a dereference
 of it blocks `x` (fix round S1) — but ONLY for a WORD-class (`l`) destination:
-a `=d` (float64) or `=w` (32-bit) result is not a pointer, so nothing
-pointer-shaped is derived through it (a direct use of that result blocks the
-result, in `binOperand`/`useInfo`'s other arms).  A NON-identity constant
+a `=d`/`=s` (float64/float32) or `=w` (32-bit truncation) result is not a
+pointer, so nothing pointer-shaped is derived through it (a direct use of that
+result still blocks the result, in `binOperand`/`useInfo`'s other arms).
+MEASURED inert on both emits (unit 9 review): 158,902 `=w` edges removed, 0
+rows moved — the scoping fires only on text QBE itself rejects as ill-typed.
+A NON-identity constant
 operand (`div x, 1048576`) records NO edge: that result is a scale the pass
 already reads as an integer use, and blocking `x` on it would cost a row for a
 word the program never follows (fix round N1''). -/
@@ -1013,5 +1016,16 @@ def toyUnboxTag : String :=
 -- the integer use that CARRIED the refinement: `%t20` is refined by the
 -- propagation through `add %t8, %t20`, not by a seed of its own
 #guard toyValTemp toyUnboxInt "t20" == some false
+
+-- the CLASS SCOPING of the derivation edges, pinned at BUILD time (unit 9):
+-- the non-add/sub arms record edges only for a word-class (`l`) destination,
+-- because a `=d`/`=s`/`=w` result cannot be a pointer; `add`/`sub` stay
+-- unscoped (they compute interior addresses for every class)
+#guard binEdges (some "t16") "d" "div" (.tmp "t7") (.tmp "t15") == []
+#guard binEdges (some "t16") "w" "mul" (.tmp "v") (.tmp "u") == []
+#guard binEdges (some "t16") "l" "div" (.tmp "t7") (.tmp "t15") == [("t16", "t7"), ("t16", "t15")]
+#guard binEdges (some "t16") "d" "add" (.tmp "t7") (.tmp "t15") == [("t16", "t7"), ("t16", "t15")]
+#guard binEdges (some "p") "l" "or" (.tmp "v") (.con 0) == [("p", "v")]
+#guard binEdges (some "p") "d" "or" (.tmp "v") (.con 0) == []
 
 end Midcval

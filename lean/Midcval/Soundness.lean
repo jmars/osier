@@ -345,7 +345,9 @@ def blocks (f : Func) (nm : String) : Bool :=
   (allUseInfos f).any (fun u => u.values.contains nm || u.addrs.contains nm)
 
 /-- `nm` is READ AS A POINTER: some use of it is a value or an address use, or
-it derives — through an `add`/`sub` edge — into a name that is.  This is the
+it derives — through a derivation edge (`UseInfo.edges`: `add`/`sub` whatever
+the operand shapes, and other ops' temp-temp and identity-constant copies on a
+word-class (`=l`) destination) — into a name that is.  This is the
 operational property the pass must respect, defined HERE so the statement below
 is about the program's text and not about the implementation's own bookkeeping. -/
 inductive ReadAsPointer (f : Func) : String → Prop where
