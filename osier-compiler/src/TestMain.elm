@@ -2105,12 +2105,20 @@ checks rt rawMidText =
     -- must be reached, and with no type fact it must be reached too.  The val
     -- twin is the other direction — the val arm's own S4 shape must NOT carry a
     -- word-arm untag, so the fork cannot leak across arms.
-    , check "S4-w U1: a `<` on two Int PROVEN params on the WORD arm calls NO Rt.< — ONE i64 Cmp over the TWO-ARM untag (sar fixnum / and untagMask + loadl cell)"
-        (case lowerCmpProbeW rawMidText True cmpProbeTable "Rt.cmpProbe" cmpProbe "q_Rt_x2ecmpProbe" of
-            Ok f ->
-                not (callsSym "q_Rt_x2e_x3c" f) && hasCmpL f && hasTagSar f && hasBodyUntag f
+    , check "S4-w U1: a `<` on two Int PROVEN params on the WORD arm calls NO Rt.< — ONE i64 Cmp over the TWO-ARM untag (sar fixnum / and untagMask + loadl cell) and FEWER blits than the runtime route (no operand staging)"
+        (case
+            ( lowerCmpProbeW rawMidText True cmpProbeTable "Rt.cmpProbe" cmpProbe "q_Rt_x2ecmpProbe"
+            , lowerCmpProbeW rawMidText False cmpProbeTable "Rt.cmpProbe" cmpProbe "q_Rt_x2ecmpProbe"
+            )
+         of
+            ( Ok f, Ok g ) ->
+                not (callsSym "q_Rt_x2e_x3c" f)
+                    && hasCmpL f
+                    && hasTagSar f
+                    && hasBodyUntag f
+                    && (countBlitInst f < countBlitInst g)
 
-            Err _ ->
+            _ ->
                 False
         )
     , check "S4-w U1 CONTROL: the SAME probe with the pass switch OFF (rep=False) calls Rt.< — the QBE_NOREP hatch is live on this path"
@@ -2129,12 +2137,20 @@ checks rt rawMidText =
             Err _ ->
                 False
         )
-    , check "S4-w U1: `=` on two Int PROVEN params on the WORD arm calls NO Rt.= — one i64 ceql over the two untagged payloads"
-        (case lowerCmpProbeW rawMidText True cmpProbeTable "Rt.cmpEqProbe" cmpEqProbe "q_Rt_x2ecmpEqProbe" of
-            Ok f ->
-                not (callsSym "q_Rt_x2e_x3d" f) && hasCmpL f && hasTagSar f && hasBodyUntag f
+    , check "S4-w U1: `=` on two Int PROVEN params on the WORD arm calls NO Rt.= — one i64 ceql over the two untagged payloads and FEWER blits than the runtime route"
+        (case
+            ( lowerCmpProbeW rawMidText True cmpProbeTable "Rt.cmpEqProbe" cmpEqProbe "q_Rt_x2ecmpEqProbe"
+            , lowerCmpProbeW rawMidText False cmpProbeTable "Rt.cmpEqProbe" cmpEqProbe "q_Rt_x2ecmpEqProbe"
+            )
+         of
+            ( Ok f, Ok g ) ->
+                not (callsSym "q_Rt_x2e_x3d" f)
+                    && hasCmpL f
+                    && hasTagSar f
+                    && hasBodyUntag f
+                    && (countBlitInst f < countBlitInst g)
 
-            Err _ ->
+            _ ->
                 False
         )
     , check "S4-w U1: a LITERAL operand is used directly — `a < 5` emits exactly ONE untag and a Cmp whose right operand is the constant 5 (no second untag, no staging)"
@@ -19537,6 +19553,28 @@ isTagSar i =
 
         _ ->
             False
+
+
+{-| How many `blit`s a function carries.  The runtime route stages each operand
+into a slot with one, so the raw path must carry FEWER than the same probe
+lowered with the hatch off — MEASURED on the s4w fixture: 2 blits in `bigLt` on
+the `Rt.*` route, 0 on the raw path.  Compared, not counted absolutely: the
+probe's own prologue carries blits of its own.
+-}
+countBlitInst : Il.Func -> Int
+countBlitInst f =
+    List.length
+        (List.filter
+            (\i ->
+                case i of
+                    Il.Blit _ _ _ ->
+                        True
+
+                    _ ->
+                        False
+            )
+            (List.concatMap .body f.blocks)
+        )
 
 
 {-| How many `sar tagBits` untags a function carries (one per non-literal
