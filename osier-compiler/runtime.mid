@@ -5798,11 +5798,24 @@ defun Rt.allocVector(count : val) -> val {
     return call Rt.gcInit(mknum(0));
   };
   word countW = payload(count, 0);
+  // A VECTOR BODY IS ZERO AT BIRTH ON BOTH ARMS (handoff vecfill; the WHY is
+  // allocKind's note — this is the second, code-fixed seat, reached by the
+  // `allocvec` prim: `Rt.cons`, the record paths and every user array).
+  //   val arm:  the block is `count` 40-byte Values (gcAlloc's `2 + count +
+  //             4*count*1` words), scanned as Values by the mark and by the
+  //             scavenge drain, so every element cell is zeroed.
+  //   word arm: code 10, `count` body words, one Value word each.
+  // The count is the ELEMENT count on both arms, which is why the byte size
+  // differs and the arithmetic does not.
   // >>> QBE_VAL-ONLY
-  return call Rt.gcAlloc(region, mknum(1), mknum(countW));
+  val bodyV = call Rt.gcAlloc(region, mknum(1), mknum(countW));
+  rawcall memset(payload(bodyV, 0), 0, countW * 40);
+  return bodyV;
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  return call Rt.gcAlloc(region, mknum(10), mknum(countW));
+  val body = call Rt.gcAlloc(region, mknum(10), mknum(countW));
+  rawcall memset(payload(body, 0), 0, countW * 8);
+  return body;
   // <<< QBE_WORDVAL-ONLY
 }
 defun Rt.allocRaw(nbytes : val) -> val {
@@ -5951,15 +5964,39 @@ defun Rt.allocKind(code : val, count : val) -> val {
   } else {
     return call Rt.gcInit(mknum(0));
   };
+  word codeW = payload(code, 0);
   // CODE 0 IS NOT A CONSTRUCTOR (perf VR3c FIX 2): it means NO CODE — a
   // val-arm header — and it is the one code the word arm's readers will refuse.
   // A general seat is the only place a caller could still ask for it, so the
   // refusal lives HERE, loudly, instead of in prose.
-  if (mkbool(payload(code, 0) == 0)) {
+  if (mkbool(codeW == 0)) {
     call Rt.die(rawstr("qbe-rt: midgc: allocKind(0): code 0 means NO CODE (a val-arm header); every word-arm object names its constructor"));
     return mknil;
   }
-  return call Rt.gcAlloc(region, code, count);
+  val body = call Rt.gcAlloc(region, code, count);
+  // A CODE-10 BODY IS ZERO AT BIRTH (handoff vecfill).  This seat, not the
+  // caller, because it is the ONE general code-carrying allocation: `Rt.absvector`
+  // (Array.initialize's `vectorMake`), `Rt.con` and `Rt.closure`'s capture
+  // array all arrive here, so a future code-10 birth is covered by construction
+  // rather than by remembering.  WHY IT IS REQUIRED: the collector scans a
+  // code-10 body as Values (`gcScavValue`/`gcDrain`), and an object can be
+  // ROOTED AND SCANNED BEFORE IT IS FILLED — `Array.initialize` roots the
+  // vector as a parameter and fills one cell per step, each after an arbitrary
+  // `fn` that may allocate.  A scavenge in that window promotes the vector with
+  // its unfilled cells holding the previous occupant's words, including a
+  // forwarded young body's POISON 15, and the drain dies ("scavenge read a
+  // POISONED (forwarded young) body", MEASURED on tests/elm-fixtures/vecfill.elm
+  // at n = 1,000,000 and under QBE_HEAP_MB=1/2).  0 is a legal Value word
+  // (immediate tag 0, the collector's own contract), so a zeroed cell is inert
+  // to both walks instead of fatal.  THE COST is one compare on EVERY
+  // allocKind call and one libc memset of `count` words on a code-10 birth;
+  // nothing on the other codes.
+  if (mkbool(codeW != 10)) {
+    return body;
+  } else {
+    rawcall memset(payload(body, 0), 0, payload(count, 0) * 8);
+    return body;
+  }
 }
 // <<< QBE_WORDVAL-ONLY
 // >>> QBE_WORDVAL-ONLY

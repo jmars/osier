@@ -2097,6 +2097,86 @@ checks rt rawMidText =
                 False
         )
 
+    -- ============ S4-w U1: RAW Int COMPARES ON THE WORD ARM (perf s4-w) ============
+    -- The unit's claim is a SHAPE, so these rows read the shape: no `Rt.<` call,
+    -- ONE `l`-width `Cmp`, the TWO-ARM untag (`sar tagBits` for a fixnum,
+    -- `and untagMask` for a code-13 cell) and the tagBoolean writer.  The two
+    -- controls are what make them non-vacuous: with the hatch OFF the runtime
+    -- must be reached, and with no type fact it must be reached too.  The val
+    -- twin is the other direction — the val arm's own S4 shape must NOT carry a
+    -- word-arm untag, so the fork cannot leak across arms.
+    , check "S4-w U1: a `<` on two Int PROVEN params on the WORD arm calls NO Rt.< — ONE i64 Cmp over the TWO-ARM untag (sar fixnum / and untagMask + loadl cell) and FEWER blits than the runtime route (no operand staging)"
+        (case
+            ( lowerCmpProbeW rawMidText True cmpProbeTable "Rt.cmpProbe" cmpProbe "q_Rt_x2ecmpProbe"
+            , lowerCmpProbeW rawMidText False cmpProbeTable "Rt.cmpProbe" cmpProbe "q_Rt_x2ecmpProbe"
+            )
+         of
+            ( Ok f, Ok g ) ->
+                not (callsSym "q_Rt_x2e_x3c" f)
+                    && hasCmpL f
+                    && hasTagSar f
+                    && hasBodyUntag f
+                    && (countBlitInst f < countBlitInst g)
+
+            _ ->
+                False
+        )
+    , check "S4-w U1 CONTROL: the SAME probe with the pass switch OFF (rep=False) calls Rt.< — the QBE_NOREP hatch is live on this path"
+        (case lowerCmpProbeW rawMidText False cmpProbeTable "Rt.cmpProbe" cmpProbe "q_Rt_x2ecmpProbe" of
+            Ok f ->
+                callsSym "q_Rt_x2e_x3c" f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U1 CONTROL 2: the SAME probe with NO type facts (empty table) calls Rt.< — deny by default, not by accident"
+        (case lowerCmpProbeW rawMidText True QbeTypes.empty "Rt.cmpProbe" cmpProbe "q_Rt_x2ecmpProbe" of
+            Ok f ->
+                callsSym "q_Rt_x2e_x3c" f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U1: `=` on two Int PROVEN params on the WORD arm calls NO Rt.= — one i64 ceql over the two untagged payloads and FEWER blits than the runtime route"
+        (case
+            ( lowerCmpProbeW rawMidText True cmpProbeTable "Rt.cmpEqProbe" cmpEqProbe "q_Rt_x2ecmpEqProbe"
+            , lowerCmpProbeW rawMidText False cmpProbeTable "Rt.cmpEqProbe" cmpEqProbe "q_Rt_x2ecmpEqProbe"
+            )
+         of
+            ( Ok f, Ok g ) ->
+                not (callsSym "q_Rt_x2e_x3d" f)
+                    && hasCmpL f
+                    && hasTagSar f
+                    && hasBodyUntag f
+                    && (countBlitInst f < countBlitInst g)
+
+            _ ->
+                False
+        )
+    , check "S4-w U1: a LITERAL operand is used directly — `a < 5` emits exactly ONE untag and a Cmp whose right operand is the constant 5 (no second untag, no staging)"
+        (case lowerCmpProbeW rawMidText True cmpProbeTable "Rt.cmpLitProbe" cmpLitProbe "q_Rt_x2ecmpLitProbe" of
+            Ok f ->
+                not (callsSym "q_Rt_x2e_x3c" f)
+                    && (countTagSar f == 1)
+                    && hasCmpLCon 5 f
+
+            Err _ ->
+                False
+        )
+    , check "S4-w U1 VAL-ARM TWIN: the SAME probe on the VAL arm keeps the val arm's S4 shape — no Rt.< call and NO word-arm untag (no sar tagBits, no and untagMask), because its payload read is `slot + 8`"
+        (case QbeLower.lower rt True False False True True True True 1 False True cmpProbeTable (rtArities (cmpProbe :: rtProgram rt True True True ++ rtProgramGc rt True True True)) (cmpProbe :: rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.cmpProbe" of
+            Ok mod ->
+                case funcByName "q_Rt_x2ecmpProbe" mod of
+                    Just f ->
+                        not (callsSym "q_Rt_x2e_x3c" f) && not (hasTagSar f) && not (hasBodyUntag f)
+
+                    Nothing ->
+                        False
+
+            Err _ ->
+                False
+        )
+
     -- STAGE 6 U1a: the RawCallAgg node (the aggregate call through a
     -- runtime word).  These rows pin the MECHANISM the apply port calls
     -- through.  U3b: the probe's shape is "val" — "ret" is now a LOUD
@@ -2397,6 +2477,84 @@ checks rt rawMidText =
                     && rootedOn RtLayout.valLayout valRt valProg "q_Rt_x2eabsvector" "Rt.absvector"
                     && List.all (\( fn, entry ) -> frameFreeOn RtLayout.valLayout valRt valProg fn entry)
                         (List.drop 1 latent)
+
+            _ ->
+                False
+        )
+        )
+
+    -- A CODE-10 VECTOR BODY IS ZERO AT BIRTH (handoff vecfill).  The hazard is
+    -- the runtime's own documented one (runtime.mid ~:2570, "A ROOTED ARRAY MUST
+    -- NOT BE PROMOTED BEFORE IT IS FILLED") reached through `Array.initialize`:
+    -- `Rt.absvector` returns `cnt` body words the allocator never zeroes, the
+    -- vector is rooted as a parameter and filled ONE CELL PER STEP, each after
+    -- an arbitrary `fn` that may allocate.  A scavenge in that window promotes
+    -- it with its unfilled cells still holding the previous occupant's words,
+    -- and a code-10 body is SCANNED as Values, so the drain reads a forwarded
+    -- young body's POISON 15 and dies (MEASURED: `scavenge read a POISONED
+    -- (forwarded young) body`, rc 1, tests/elm-fixtures/vecfill.elm).
+    --
+    -- THE SEAT IS THE ALLOCATION, NOT THE CALLER: `Rt.allocKind` is the word
+    -- arm's ONE general code-carrying allocation (absvector, con and closure's
+    -- capture array all arrive there), so a future code-10 birth is covered by
+    -- construction; `Rt.allocVector` is the `allocvec` prim's seat on BOTH arms
+    -- (val arm: 40-byte Value cells, word arm: one word each).
+    --
+    -- THE ROW IS THE EMITTED ORDER, not the source text: for each seat the
+    -- lowered body must call `memset` AFTER its allocation call and with no
+    -- further call before the `ret`, i.e. the body cannot be handed back
+    -- unzeroed and nothing can allocate over it in between.  `Rt.allocCons`
+    -- (code 4, the hot non-vector allocation) is the NEGATIVE CONTROL: it must
+    -- NOT satisfy the property, so a predicate that answers True for any body
+    -- cannot pass this row, and the cost boundary (only code 10 pays) is pinned
+    -- beside it.  `Rt.absvector` is asserted to still go THROUGH the seat.
+    , check "A CODE-10 VECTOR BODY IS ZERO AT BIRTH: the general code-carrying seat (Rt.allocKind, word arm) and the allocvec seat (Rt.allocVector, both arms) emit a memset of the body AFTER the allocation and before the value is returned, while the code-4 cons seat does not (handoff vecfill)"
+        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+            ( Ok valRt, Ok wordRt ) ->
+                let
+                    wordProg =
+                        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+
+                    valProg =
+                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
+
+                    -- `Just` the func when it lowers and is emitted; Nothing on
+                    -- a lower error, so an error is a FAIL rather than a pass.
+                    emitted layout runtime prog sym entry =
+                        case QbeLower.lowerWith layout runtime False True True True True True True 0 False True QbeTypes.empty (rtArities prog) prog entry of
+                            Err _ ->
+                                Nothing
+
+                            Ok mod ->
+                                funcByName sym mod
+
+                    zeroedSeat layout runtime prog sym entry =
+                        case emitted layout runtime prog sym entry of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                zeroedBodyBeforeRet "q_Rt_x2egcAlloc" f
+
+                    goesThroughKindSeat =
+                        case emitted RtLayout.wordLayout wordRt wordProg "q_Rt_x2eabsvector" "Rt.absvector" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                callsSym "q_Rt_x2eallocKind" f
+                in
+                zeroedSeat RtLayout.wordLayout wordRt wordProg "q_Rt_x2eallocKind" "Rt.allocKind"
+                    && zeroedSeat RtLayout.wordLayout wordRt wordProg "q_Rt_x2eallocVector" "Rt.allocVector"
+                    && zeroedSeat RtLayout.valLayout valRt valProg "q_Rt_x2eallocVector" "Rt.allocVector"
+                    && goesThroughKindSeat
+                    && (case emitted RtLayout.wordLayout wordRt wordProg "q_Rt_x2eallocCons" "Rt.allocCons" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                not (zeroedBodyBeforeRet "q_Rt_x2egcAlloc" f)
+                       )
 
             _ ->
                 False
@@ -3399,7 +3557,13 @@ checks rt rawMidText =
                     && String.contains "defun Rt.allocCons(dummy : val) -> val {" wordText
                     && String.contains "return call Rt.gcAlloc(region, mknum(4), mknum(2));" wordText
                     && String.contains "defun Rt.allocKind(code : val, count : val) -> val {" wordText
-                    && String.contains "return call Rt.gcAlloc(region, mknum(10), mknum(countW));" wordText
+                    -- THE SEAT'S SPELLING MOVED WITH handoff vecfill: the body
+                    -- is bound once (`val body = ..`) because the code-10 arm
+                    -- zeroes it before returning, and `codeW` is hoisted for the
+                    -- same reason (the die and the zeroing test share it).
+                    && String.contains "val body = call Rt.gcAlloc(region, mknum(10), mknum(countW));" wordText
+                    && String.contains "rawcall memset(payload(body, 0), 0, countW * 8);" wordText
+                    && String.contains "rawcall memset(payload(bodyV, 0), 0, countW * 40);" valText
                     -- CODE 0 HAS ONE OWNER (the reviewer's SHOULD-FIX 2): no
                     -- word-arm allocator writes it.  allocRaw is a BYTE BUFFER
                     -- (code 1 = string) on the word arm and the shared val
@@ -3409,7 +3573,7 @@ checks rt rawMidText =
                     && String.contains "wstore(cell, 0, cell + 16);" wordText
                     && String.contains "return mknum(cell + 16);" wordText
                     && not (String.contains "mknum(1), mknum(bodyWords)" valText)
-                    && String.contains "if (mkbool(payload(code, 0) == 0)) {" wordText
+                    && String.contains "if (mkbool(codeW == 0)) {" wordText
                     && String.contains "code 0 means NO CODE (a val-arm header)" wordText
                     && not (String.contains "code 0 means NO CODE" valText)
                     -- the SHIFT in the code is the layout's shift: 2^24 is the
@@ -14035,6 +14199,7 @@ checks rt rawMidText =
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
         ++ midcWordTailRows rt rawMidText
+        ++ midcValTestRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
@@ -18589,6 +18754,75 @@ intLtProbe =
     }
 
 
+{-| S4-w U1's structural probes (perf s4-w): `<` and `=` on two PARAMETERS whose
+checker types are Int.  The fact source is the binder map (`QbeTypes.Binders`)
+plus the defun monotype — the two seats `isIntKnown` reads — so the probe is the
+shape the unit converts: two operand slots holding TAGGED words, one compare,
+one immediate Boolean.
+-}
+cmpProbe : Defun
+cmpProbe =
+    { key = "Rt.cmpProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "a" }, { id = 1, name = "b" } ]
+            , body = PrimApp { prim = "<", args = [ Var 0, Var 1 ] }
+            }
+    }
+
+
+cmpEqProbe : Defun
+cmpEqProbe =
+    { key = "Rt.cmpEqProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "a" }, { id = 1, name = "b" } ]
+            , body = PrimApp { prim = "=", args = [ Var 0, Var 1 ] }
+            }
+    }
+
+
+{-| ONE operand a literal: exactly ONE untag (the `Var`), and the `Cmp`'s second
+operand is the `Il.Con` — a literal never needs a read.
+-}
+cmpLitProbe : Defun
+cmpLitProbe =
+    { key = "Rt.cmpLitProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "a" } ]
+            , body = PrimApp { prim = "<", args = [ Var 0, Lit (LNumber 5) ] }
+            }
+    }
+
+
+{-| The binder map the three probes are lowered with: `{ 0: Int, 1: Int }` per
+defun, exactly as `Mid.QbeModule` fills it from the checker's per-node types.
+-}
+cmpProbeTable : QbeTypes.Table
+cmpProbeTable =
+    let
+        intEntry =
+            { defunType =
+                QbeTypes.Monotype
+                    (Rep.TFun (Rep.TCon "Int" [])
+                        (Rep.TFun (Rep.TCon "Int" []) (Rep.TCon "Bool" []))
+                    )
+            , binders =
+                QbeTypes.Binders
+                    (Dict.fromList [ ( 0, Rep.TCon "Int" [] ), ( 1, Rep.TCon "Int" [] ) ])
+            }
+    in
+    { defuns =
+        Dict.fromList
+            [ ( "Rt.cmpProbe", intEntry )
+            , ( "Rt.cmpEqProbe", intEntry )
+            , ( "Rt.cmpLitProbe", intEntry )
+            ]
+    , notes = []
+    }
+
+
 {-| THE ARITHMETIC PRIM'S EMIT (perf word-arm-arith): `x + 1` — one operand a
 PARAMETER, so no operand-type fast path can take it on either arm and the two
 emissions differ ONLY by the arm.
@@ -19368,6 +19602,126 @@ hasLoadUb f =
         f.blocks
 
 
+-- ==================== S4-w U1's STRUCTURAL READERS ====================
+-- The word arm's raw Int compare is a SHAPE: one `l`-width `Cmp` over the two
+-- untagged payloads, the untag's fixnum arm (`sar tagBits`) and heap arm
+-- (`and untagMask` + `loadl`), and the tagBoolean writer.  These readers say
+-- whether each half is present, so a row can fail on the half that is missing
+-- instead of on the call's absence alone.
+
+{-| An `l`-width comparison — the ONE `Cmp` of the raw path (the runtime's
+comparisons live in `Rt.*`'s bodies, not in this function). -}
+hasCmpL : Il.Func -> Bool
+hasCmpL f =
+    List.any (\b -> List.any isCmpL b.body) f.blocks
+
+
+isCmpL : Il.Inst -> Bool
+isCmpL i =
+    case i of
+        Il.Cmp _ Il.L _ _ _ ->
+            True
+
+        _ ->
+            False
+
+
+{-| The `sar` that untags a FIXNUM: `sar w, tagBits`. -}
+hasTagSar : Il.Func -> Bool
+hasTagSar f =
+    anyInst isTagSar f
+
+
+isTagSar : Il.Inst -> Bool
+isTagSar i =
+    case i of
+        Il.Bin _ Il.L Il.Sar _ (Il.Con n) ->
+            n == RtLayout.wordLayout.tagBits
+
+        _ ->
+            False
+
+
+{-| How many `blit`s a function carries.  The runtime route stages each operand
+into a slot with one, so the raw path must carry FEWER than the same probe
+lowered with the hatch off — MEASURED on the s4w fixture: 2 blits in `bigLt` on
+the `Rt.*` route, 0 on the raw path.  Compared, not counted absolutely: the
+probe's own prologue carries blits of its own.
+-}
+countBlitInst : Il.Func -> Int
+countBlitInst f =
+    List.length
+        (List.filter
+            (\i ->
+                case i of
+                    Il.Blit _ _ _ ->
+                        True
+
+                    _ ->
+                        False
+            )
+            (List.concatMap .body f.blocks)
+        )
+
+
+{-| How many `sar tagBits` untags a function carries (one per non-literal
+operand; a literal contributes none). -}
+countTagSar : Il.Func -> Int
+countTagSar f =
+    List.length
+        (List.filter isTagSar (List.concatMap .body f.blocks))
+
+
+{-| The `l`-width comparison whose RIGHT operand is the constant `n` — the
+literal-operand probe's pin that the literal is used directly and not staged. -}
+hasCmpLCon : Int -> Il.Func -> Bool
+hasCmpLCon n f =
+    List.any
+        (\b ->
+            List.any
+                (\i ->
+                    case i of
+                        Il.Cmp _ Il.L _ _ (Il.Con m) ->
+                            m == n
+
+                        _ ->
+                            False
+                )
+                b.body
+        )
+        f.blocks
+
+
+{-| Lower a probe on the WORD arm with a given binder map and pass switch. -}
+lowerCmpProbeW : String -> Bool -> QbeTypes.Table -> String -> Defun -> String -> Result String Il.Func
+lowerCmpProbeW rawMid rep table entryKey probe funcName =
+    case Rt.loadArm True rawMid of
+        Err e ->
+            Err e
+
+        Ok wordRt ->
+            let
+                prog =
+                    probe :: rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+            in
+            case
+                QbeLower.lowerWith RtLayout.wordLayout wordRt rep True True True True True True 1 False True table
+                    (rtArities prog)
+                    prog
+                    entryKey
+            of
+                Ok mod ->
+                    case funcByName funcName mod of
+                        Just f ->
+                            Ok f
+
+                        Nothing ->
+                            Err ("no " ++ funcName)
+
+                Err e ->
+                    Err e
+
+
 {-| Every `Rt.*` key a body RawCalls, in order (duplicates kept — the check
 only needs membership).  The seed-closure skew detector: a RawCall to a key
 missing from (rt.program True True True) or from Rt.rtDeps makes that defun unreachable or
@@ -19389,6 +19743,72 @@ callsSym sym f =
                 b.body
         )
         f.blocks
+
+
+{-| handoff vecfill — THE ZERO-AT-BIRTH PROPERTY of one emitted allocation seat:
+the body calls `memset` AFTER its allocation call (`allocSym`) and with NO
+further call before the function's `ret`.  Read off the IL, so a seat that stops
+emitting the zeroing, or emits it before the allocation, goes RED; and the
+"no call in between" half is what says nothing can allocate over the zeroed body
+before it is handed back (a `blit`/`store` between them is fine — that is how the
+seats return their value).
+
+`#ret` is a marker, not a symbol: a block's `jump` IS the end of its body, so
+every `Il.Ret` jump appends one.  The trace holds calls only (the work between
+them is irrelevant to the property).
+-}
+zeroedBodyBeforeRet : String -> Il.Func -> Bool
+zeroedBodyBeforeRet allocSym f =
+    let
+        trace =
+            List.concatMap
+                (\b ->
+                    List.filterMap
+                        (\i ->
+                            case i of
+                                Il.Call _ _ (Il.Sym s) _ ->
+                                    Just s
+
+                                _ ->
+                                    Nothing
+                        )
+                        b.body
+                        ++ (case b.jump of
+                                Il.Ret _ ->
+                                    [ "#ret" ]
+
+                                _ ->
+                                    []
+                           )
+                )
+                f.blocks
+
+        firstIndex sym =
+            List.head
+                (List.filterMap
+                    (\( ix, s ) ->
+                        if s == sym then
+                            Just ix
+
+                        else
+                            Nothing
+                    )
+                    (List.indexedMap Tuple.pair trace)
+                )
+    in
+    case ( firstIndex "memset", firstIndex allocSym ) of
+        ( Just zm, Just al ) ->
+            (zm > al)
+                && (case List.drop (zm + 1) trace of
+                        "#ret" :: _ ->
+                            True
+
+                        _ ->
+                            False
+                   )
+
+        _ ->
+            False
 
 
 {-| Every symbol a func calls DIRECTLY (an indirect call through a temp names
@@ -21718,6 +22138,129 @@ tailSlotNames fn =
     }
 
 
+{-| VALTEST — a `val`-CLASS condition in a `-> word` defun's TAIL `if` (the
+wordtail review's should-fix 1).  `condTest` answers `ValTest` for a
+`mkbool(..)` condition, and the arm that lowered it was written for the VAL arm
+alone: it read the payload at `slot+8`.  On the WORD arm a slot is 8 bytes and a
+boolean is an IMMEDIATE (`true` is `...011`, `false` is `...100`), so that read
+is the next slot (or past the frame) and the then-branch was taken every time.
+The fix is `lowerIf`'s `wordArm` fork, and these rows pin BOTH arms so the fork
+cannot creep onto the val arm.
+-}
+midcValTestRows : Rt.Runtime -> String -> List String
+midcValTestRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "VALTEST (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — the rows below read it" False ]
+
+        Ok wordRt ->
+            valTestEmitRows rt wordRt
+
+
+valTestEmitRows : Rt.Runtime -> Rt.Runtime -> List String
+valTestEmitRows rt wordRt =
+    [ check "VALTEST (a) a `val`-CLASS CONDITION in a `-> word` tail `if` — `if (mkbool(c == 1)) { return 11; } return 22;` — emits on the WORD arm with NO payload read: the cond slot holds the boolean IMMEDIATE, so the test is the TAG compare alone (`loadl` + `and tagMask`, `ceqw tagTrue`), ONE compare.  Before the fork the arm read `slot+8` — the next slot, or past the frame — and every call took the then-branch"
+        (case wordTailFn wordRt valTestPickCtl "l $q_VtPick_x2ef(l %a0)" of
+            Just fn ->
+                not (payloadReadAfterAdd fn)
+                    && tagCompareCount fn
+                    == 1
+                    && comparesTo "and " RtLayout.wordLayout.tagMask fn
+                    && comparesTo "ceqw " RtLayout.wordLayout.tagTrue fn
+
+            Nothing ->
+                False
+        )
+
+    , check "VALTEST (b) THE VAL ARM DOES NOT MOVE: the same source's val-layout emit still reads the condition's payload (`add <slot>, 8` then `loadw`) and still compares TWICE (isBoolean, then payload == 0) — the fork is `wordArm`-gated, and this row is what reds if it stops being"
+        (case loopRetFn rt valTestPickCtl "l $q_VtPick_x2ef(l %a0)" of
+            Just fn ->
+                payloadReadAfterAdd fn
+                    && tagCompareCount fn
+                    == 2
+
+            Nothing ->
+                False
+        )
+
+    , check "VALTEST (c) the ONE-SIDED twin — `if (mkbool(c == 1)) { recur(c); } return 22;`, the reviewer's PJ shape — EMITS on the word arm with no payload read either: its `recur` branch is a (body, ret) join, which needs no slot, so the payload read was the whole defect there too (it hung at run time)"
+        (case wordTailFn wordRt valTestLoopCtl "l $q_VtLoop_x2ef(l %a0)" of
+            Just fn ->
+                not (payloadReadAfterAdd fn)
+                    && tagCompareCount fn
+                    == 1
+
+            Nothing ->
+                False
+        )
+    ]
+
+
+{-| The two-ret `mkbool` tail: the shape the end-to-end fixture
+`tools/qbe/fixtures/user-mid-valcond.mid` exercises.
+-}
+valTestPickCtl : String
+valTestPickCtl =
+    "module VtPick\ndefun VtPick.f(c : word) -> word {\n  if (mkbool(c == 1)) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| The ONE-SIDED twin — the reviewer's PJ: a `recur` branch and no slot, so the
+cond slot is the only thing the test reads.
+-}
+valTestLoopCtl : String
+valTestLoopCtl =
+    "module VtLoop\ndefun VtLoop.f(c : word) -> word {\n  if (mkbool(c == 1)) {\n    recur(c);\n  }\n  return 22;\n}"
+
+
+{-| `True` when the text loads a temp an `add .., 8` produced — the val arm's
+payload read (`add slot, 8` then `loadw`).  The word arm must never have one:
+its slot holds the condition word itself, and there is no payload word to read.
+-}
+payloadReadAfterAdd : String -> Bool
+payloadReadAfterAdd fn =
+    let
+        lines =
+            String.lines fn
+
+        added =
+            List.filterMap
+                (\l ->
+                    let
+                        t =
+                            String.trim l
+                    in
+                    if String.contains " =l add " t && String.endsWith ", 8" t then
+                        t |> String.split " =" |> List.head
+
+                    else
+                        Nothing
+                )
+                lines
+    in
+    List.any (\tmp -> List.any (String.contains ("loadw " ++ tmp)) lines) added
+
+
+{-| How many `ceqw`s one defun's text holds: the val arm's condition test is TWO
+(isBoolean, then payload == 0), the word arm's is ONE (the tag).
+-}
+tagCompareCount : String -> Int
+tagCompareCount fn =
+    String.lines fn |> List.filter (String.contains "ceqw ") |> List.length
+
+
+{-| A line comparing against the LAYOUT's constant, so a row pins the tag the
+emitter used rather than a literal that could drift from `RtLayout`.
+-}
+comparesTo : String -> Int -> String -> Bool
+comparesTo op c fn =
+    String.lines fn
+        |> List.any
+            (\l ->
+                String.contains op l
+                    && String.endsWith (", " ++ String.fromInt c) (String.trim l)
+            )
+
+
 {-| The J17 rows' door: the rejection RECORD, so a row can pin the machine TAG
 and the banner TITLE as well as the rule's prose (`oneLine` carries the rule
 only).  `Nothing` means the source CHECKED — a row that expected a reject then
@@ -23180,6 +23723,15 @@ labelBinderRows =
         codeShadowSrc =
             "module T exposing (f)\n\n\ntype Code ctx a\n    = MkCode\n\n\nf : Code {} Int\nf =\n    MkCode\n"
 
+        branchRebuildSrc =
+            "module T exposing (f)\n\n\nimport Staging\n\n\ntype Has l t env\n    = Here : Label l -> Has l t { l : t | rho }\n\n\nf : type env. Has l Int env -> Code env Int\nf w =\n    case w of\n        Here _ ->\n            .[ .~(Label \"x\"). ].\n"
+
+        unannotatedBinderSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq lbl =\n    .[ .\\( lbl ) -> .~(Label \"x\"). + 1 ].\n"
+
+        rigidCtxRenderSrc =
+            "module T exposing (f)\n\n\nimport Staging\n\n\nf : type c a. Code c a -> String\nf q =\n    render q\n"
+
         varBinderSrc =
             "module T exposing (q)\n\n\nimport Staging\n\n\nq : Label l -> Code (Int -> Int)\nq lbl =\n    .[ .\\( lbl ) -> .~lbl. + 1 ].\n"
 
@@ -23249,6 +23801,16 @@ labelBinderRows =
         (inferPasses codeShadowSrc)
     , check "L1d U2 the VARIABLE binder names a label already in scope: `q : Label l -> Code (Int -> Int)` with `.[ .\\( lbl ) -> .~lbl. + 1 ].` checks and its scheme is `Label a -> Code {} (Int -> Int)` — the binder reuses the in-scope `Label l` (so the split removes THAT label) and the reference's hole is its type; a binder that always bound a FRESH label would answer a scheme whose context is still open and red this"
         (schemeOf "T.q" varBinderSrc == "Label a -> Code {} (Int -> Int)")
+    , check "L1d U2-fix a REFERENCE-established context (`{ x : a | b }` — a field and a FLEX tail) cannot escape a branch RESULT as the signature's rigid `env`: refused by the ESCAPE rule (`escaping row equation`), not by the reference. The result-site rebuild must test the equation body FROZEN — with an unfrozen body the row unifier pushes `x` into the equation's tail, the rebuild \"matches\", and the program renders `(\\q -> x)` with `x` bound by nothing (MEASURED on a432915, /tmp/l1du2rev/u1_lie.elm)"
+        (String.contains "escaping row equation" (summaryOf branchRebuildSrc)
+            && not (String.contains "a label reference needs" (summaryOf branchRebuildSrc))
+        )
+    , check "L1d U2-fix an UNANNOTATED binder parameter is refused with the right cause (`a label binder's name is not yet known to be a label — annotate it`), not `must be a label term`: `q lbl = .[ .\\( lbl ) -> … ].` has `lbl` in scope, its type merely still FLEX when the binder is checked (the body is inferred after it) — annotating `q : Label l -> …` makes the same body compile, so a message telling the programmer their term is not a label term names a rule they did not break (the review's h6)"
+        (String.contains "not yet known to be a label — annotate it" (summaryOf unannotatedBinderSrc))
+    , check "L1d U2-fix the `render` refusal does NOT fire for a RIGID context: `f : type c a. Code c a -> String; f q = render q` reports the UNIFIER's words (`type variable a is rigid (from the signature) and cannot be unified with {}`) — no binder can remove a label from a context that is not a record, so the named message's advice would be false (the review's h3)"
+        (String.contains "is rigid (from the signature)" (summaryOf rigidCtxRenderSrc)
+            && not (String.contains "open code cannot be rendered" (summaryOf rigidCtxRenderSrc))
+        )
     ]
 
 

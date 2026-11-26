@@ -173,19 +173,36 @@ trusted:
    (A7b: tied by construction, no solver).
 2. THE BINDER `.[ .\( lbl ) -> e ].` consumes one label from that context, so a
    `Code` value whose context still holds `l` cannot be rendered — only a quote
-   inside a binder naming `l` can be.
+   inside a binder naming `l` can be. What the rule enforces is that a binder
+   must FIND its label in the zonked context, NOT that a label is bound at most
+   once: a REFERENCE-established inner context keeps a flex tail, so a second
+   binder of the same label is accepted there as a VACUOUS binder (sound — the
+   token is bound by the inner lambda and the outer one is unused). A refusal
+   fires only when the context no longer HAS the label — `typedquote_binder_dup`
+   is that case, its inner context being closed (`{}`).
 3. `render` takes `Code {} a`, so text is produced only by a chain of binders
    that removed every label the context held. By induction on the chain, every
    free identifier in the rendered text is bound by a residual lambda of the same
-   name, at the type the context recorded for it.
+   name, at the type the context recorded for it. THE MECHANISM, because the
+   induction's step is a checker rule rather than a comment: the context index is
+   FAITHFUL, and what makes it faithful is the branch-result REBUILD test — a
+   branch result is accepted as the declared rigid context only when the
+   presented row unifies with the branch equation's body FROZEN (its field types
+   and its row TAIL marked rigid, the same discipline `unifyUseM` applies to a
+   discharge). Unfrozen, the row unifier pushes a foreign label into the
+   equation's flex tail, so a reference-established context (`{ x : a | b }`, a
+   field and a flex tail) "rebuilt" the declared `env` and
+   `render (.[ .\( Label "q" ) -> .~( g (Here (Label "q")) ). ].)` printed
+   `(\q -> x)` — a free token from a type-checked program (MEASURED on
+   `a432915`; `typedquote_binder_branch` pins the refusal).
 
 That is the whole claim, and the gate pins it in both directions: the positives
 `typedquote_binder_ok` (the residual `(\x -> x + 1)` from a running program) and
 `typedquote_ref_merge` (two references' contexts merge, `(\x -> (\y -> x + y))`);
 the refusals `typedquote_openrender`, `typedquote_labelref_rigid`,
 `typedquote_binder_wronglabel`, `typedquote_binder_dup`,
-`typedquote_binder_open`, `typedquote_binder_escape` and
-`typedquote_binder_badname`, each by name.
+`typedquote_binder_open`, `typedquote_binder_escape`,
+`typedquote_binder_branch` and `typedquote_binder_badname`, each by name.
 
 **What it does NOT guarantee**, said where the claim is made: the ORDER of two
 binders whose types are equal. A context is an unordered ROW, so a program whose
