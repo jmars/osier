@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**332 registered checks.** Run from the repo root, the gate prints
-`PASS=332 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**333 registered checks.** Run from the repo root, the gate prints
+`PASS=333 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -378,16 +378,17 @@ fails loudly rather than letting this listing go stale.
 | 320 | `stagedinterp_main` | `stagedinterptwin` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTwin.elm` |
 | 321 | `stagedinterp_main` | `stagedinterpdet` | `main` | `StagedEmit` | — | — | `StagedMain.elm` |
 | 322 | `stagedinterp_main` | `stageinterptext` | `main` | `StagedEmit` | `StagedEmit stagedinterp.module` | — | `StagedMain.elm` |
-| 323 | `stagedtyped_main` | `stagedtyped` | `main` | `"3:10:true"` | — | — | `StagedTypedMain.elm` |
+| 323 | `stagedtyped_main` | `stagedtyped` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTypedMain.elm` |
 | 324 | `stagedtyped_main` | `stagedtypedtext` | `main` | `StagedTypedEmit` | `text StagedTypedEmit stagedtyped.module` | — | `StagedTypedMain.elm` |
-| 325 | `stagedtyped_oracle` | `stagedtypedoracle` | `main` | `"p1=ok:p2=ok:pb=ok"` | — | — | `StagedTypedOracle.elm` |
-| 326 | `stagedtyped_open` | `stagedtypedopen` | — | `the generator StagedTypedOpenGen.emit exited 1` | `open the generator StagedTypedOpenGen.emit exited 1` | — | `StagedTypedMain.elm` |
-| 327 | `letstar` | `expandrow` | — | `expected/letstar.txt` | — | — | `letstar.elm` |
-| 328 | `argument` | `expandrow` | — | `expected/argument.txt` | — | — | `argument.elm` |
-| 329 | `nesting` | `expandrow` | — | `expected/nesting.txt` | — | — | `nesting.elm` |
-| 330 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
-| 331 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
-| 332 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
+| 325 | `stagedtyped_main` | `stagedtypeddet` | `main` | `StagedTypedEmit` | `det StagedTypedEmit` | — | `StagedTypedMain.elm` |
+| 326 | `stagedtyped_oracle` | `stagedtypedoracle` | `main` | `"p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok"` | — | — | `StagedTypedOracle.elm` |
+| 327 | `stagedtyped_open` | `stagedtypedopen` | — | `open code cannot be rendered: bind x first` | `open open code cannot be rendered: bind x first` | — | `StagedTypedMain.elm` |
+| 328 | `letstar` | `expandrow` | — | `expected/letstar.txt` | — | — | `letstar.elm` |
+| 329 | `argument` | `expandrow` | — | `expected/argument.txt` | — | — | `argument.elm` |
+| 330 | `nesting` | `expandrow` | — | `expected/nesting.txt` | — | — | `nesting.elm` |
+| 331 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
+| 332 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
+| 333 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 332 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 333 checks.

@@ -38,13 +38,25 @@ module StagedDsl exposing (..)
 -- TWO-DISTINCT-NAME program here — which is also the program the row story is
 -- about.  See README.md for the verdicts verbatim.
 --
--- `Var` is Int-valued BY CONSTRUCTION (`Var : Label l -> Has l Int env -> Expr
--- env Int`): the environment only ever holds Ints (Bool appears as a result
--- index but never as a binding), which is what lets the generic interpreter
--- below carry a homogeneous name→Int environment instead of an existential
--- value list.  Putting the value type ON the witness (`Has l a env` with the
--- result index `a`) is refused in `eval`: `escaping row equation: this branch's
--- refinement of a (to Int) is needed to type the result`.
+-- `Var` is Int-valued BY CONSTRUCTION (`Var : Label l -> Code env Int -> Has l
+-- Int env -> Expr env Int`): the environment only ever holds Ints (Bool appears
+-- as a result index but never as a binding), which is what lets the generic
+-- interpreter below carry a homogeneous name→Int environment instead of an
+-- existential value list.  Putting the value type ON the witness (`Has l a env`
+-- with the result index `a`) is refused in `eval`: `escaping row equation: this
+-- branch's refinement of a (to Int) is needed to type the result`.
+--
+-- `Var` ALSO CARRIES ITS RESIDUAL TOKEN (L1d U3): a `Code env Int` the PROGRAM
+-- supplies, whose text is the variable's name.  The raw route ignores it (it
+-- reads the name off the label term, `StagedGen`) and passes a dummy
+-- `codeOfInt 0`, so its residual does not move; the TYPED route
+-- (`StagedTypedGen`) answers the token itself.  The token is what makes the name
+-- CHECKED rather than trusted: its type records the labels it needs
+-- (`Code ctx τ`), `render` takes only CLOSED code, and the only way to close it
+-- is a binder naming the label (`.[ .\( Label "x" ) -> … ].`), whose lowering is
+-- a residual lambda of that same name.  Minting the token INSIDE `compile` is
+-- refused (MEASURED): the quote's fresh context is bound before the signature's
+-- rigid `env` arrives, so the program has to supply it.
 --
 -- `eval` is the GENERIC TWIN — the ordinary interpreter, run natively, that the
 -- staged version must beat (and agree with, byte for byte).  It reads a
@@ -60,7 +72,7 @@ type Has l t rho
 
 type Expr env a
     = Lit : Int -> Expr env Int
-    | Var : Label l -> Has l Int env -> Expr env Int
+    | Var : Label l -> Code env Int -> Has l Int env -> Expr env Int
     | Add : Expr env Int -> Expr env Int -> Expr env Int
     | Lt : Expr env Int -> Expr env Int -> Expr env Bool
     | If : Expr env Bool -> Expr env a -> Expr env a -> Expr env a
@@ -96,7 +108,7 @@ eval e vals =
         Lit n ->
             n
 
-        Var lbl _ ->
+        Var lbl _ _ ->
             lookup (labelName lbl) vals
 
         Add x y ->

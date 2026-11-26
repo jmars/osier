@@ -642,49 +642,67 @@ stagedinterptext() {
   add_check stageinterptext "$1" main "$2" "$2 $3" "" "$SI/StagedMain.elm" "" stageinterptext
 }
 
-# --- L1c: THE TYPED PATH (`.[ e ].` -> `Code τ`) ---
+# --- L1c/L1d U3: THE TYPED PATH (`.[ e ].` -> `Code ctx τ`) ---
 #
 # The same flagship, through the TYPED staged interpreter: `StagedTypedGen`'s
-# `compile : type env a. Expr env a -> Code a` builds each residual fragment
+# `compile : type env a. Expr env a -> Code env a` builds each residual fragment
 # from a typed quote (`.[ e ].`) and a splice (`.~e.`), so the CHECKER — not a
-# comment — keeps a `Bool` fragment out of an `Int` hole.  `render : Code a ->
-# String` is the one-way door the emit needs, `codeOfInt : Int -> Code Int` the
-# only value->text lift.  The typed route stages the CLOSED fragment (p1, p2,
-# pb) and REFUSES variables by name at stage 1 — the Var decision recorded in
-# docs/staging.md and pinned by the `open` row below.
+# comment — keeps a `Bool` fragment out of an `Int` hole and keeps a token's
+# CONTEXT honest.  `render : Code {} a -> String` is the one-way door the emit
+# needs and takes CLOSED code only; `codeOfInt : Int -> Code ρ Int` the only
+# value->text lift.  Since L1d U3 the typed route stages the WHOLE flagship: an
+# open program's token is a label REFERENCE (`ref (Label "x")`, licensed by the
+# quote's context) and the emit wraps each body in the BINDER that names it, so
+# the residual is lambda-shaped (`answer5 = (\x -> (\y -> (x + y)))`, the
+# owner's D1) and every free identifier in it is bound by a residual lambda of
+# the same name.  `stagedtypedopen` pins the no-binder negative.
 SI_TYPED_GEN="StagedTypedGen.emit"
 SI_TYPED_OPEN_GEN="StagedTypedOpenGen.emit"
 SI_TYPED_SRC="$CDIR/core-libs/Staging.elm $SI/StagedDsl.elm $SI/StagedPrograms.elm $SI/StagedTypedGen.elm"
 
 # stagedtyped <name> <expected>: THE TYPED END-TO-END ROW — one `--stage`
 # invocation of the typed generator, then qbe + cc + run.  The expected line is
-# the RAW route's first three fields (answer1, answer2, answer6), so a green
-# pair is the two routes agreeing on the programs the typed one covers.
+# the RAW route's FULL line (all seven fields), so a green row is the two routes
+# agreeing on every program, both indices and the workload.
 stagedtyped() {
   add_check stagedtyped "$1" main "$2" "" "" "$SI/StagedTypedMain.elm" "" stagedtyped
 }
 
 # stagedtypedtext <name> <generated-module> <expected-basename>: THE TYPED
 # RESIDUAL ROW — the module the hook WROTE is pinned byte for byte, so the
-# typed route's TEXT is pinned and not only its values.
+# typed route's TEXT is pinned and not only its values.  The pin is
+# LAMBDA-SHAPED: a checked binder cannot live on a raw template's definition
+# LHS, so the typed route's residual is `answer5 = (\x -> (\y -> (x + y)))` and
+# the raw route's pin (`answer5 x y = (x + y)`) stays untouched beside it.
 stagedtypedtext() {
   add_check stagedtyped "$1" main "$2" "text $2 $3" "" "$SI/StagedTypedMain.elm" "" stagedtypedtext
 }
 
-# stagedtypedopen <name> <expected-substring>: THE VAR-DECISION ROW — the same
-# generator driven by an OPEN program (p3) must be REFUSED at stage 1, with the
-# generator's own trap in the payload, and no residual written.  This is what
-# makes "the typed route stages no variable" a measured claim; a label lift
-# added without its trust argument reds it.
+# stagedtypedopen <name> <expected-substring>: THE NO-BINDER ROW — the same
+# generator driven by an OPEN program (p3) with NO BINDER: the token makes the
+# fragment `Code { x : Int } Int`, `render` takes `Code {} a`, and stage 1 must
+# answer the CHECKER'S refusal by name.  This is what makes "a token reaches the
+# residual only inside a binder naming its label" a measured claim; a lift that
+# let open code out reds it.
 stagedtypedopen() {
   add_check stagedtyped "$1" "" "$2" "open $2" "" "$SI/StagedTypedMain.elm" "" stagedtypedopen
 }
 
+# stagedtypeddet <name> <generated-module>: THE TYPED DETERMINISM ROW (§9.7) —
+# two `--stage` runs into two staging dirs must write byte-identical text.  The
+# typed route's residual is the WHOLE flagship (binders, references and the
+# 511-node workload), so this is where "the residual is a pure function of the
+# program" is pinned for the typed path too.
+stagedtypeddet() {
+  add_check stagedtyped "$1" main "$2" "det $2" "" "$SI/StagedTypedMain.elm" "" stagedtypeddet
+}
+
 # stagedtypedoracle <name> <expected>: THE BYTE-IDENTITY ORACLE — a native
 # binary that runs BOTH compilers over the same static programs and compares
-# their text byte for byte (`p1=ok:p2=ok:pb=ok`).  The two routes are
-# independent by construction (concatenation vs spliced templates), so this is
-# the claim a value comparison cannot make.
+# their text byte for byte, modulo the binder's lambda (`p1=ok:p2=ok:pb=ok:
+# p3=ok:p4=ok:p5=ok:bench=ok`).  The two routes are independent by construction
+# (concatenation vs spliced templates), so this is the claim a value comparison
+# cannot make.
 stagedtypedoracle() {
   add_check natrun "$1" main "$2" "" "" "$SI/StagedTypedOracle.elm" "" stagedtypedoracle \
     "$CDIR/core-libs/Staging.elm $SI/StagedDsl.elm $SI/StagedPrograms.elm $SI/StagedGen.elm $SI/StagedTypedGen.elm $SI/StagedTypedOracle.elm"
@@ -1878,14 +1896,16 @@ stagedinterpdet  stagedinterp_main StagedEmit
 # which is the claim a value comparison cannot see.
 stagedinterptext stagedinterp_main StagedEmit stagedinterp.module
 
-# THE TYPED PATH (L1c): the same flagship through `.[ e ].`/`Code τ`.  The
-# values row is the raw route's first three fields; the text row pins the typed
-# residual itself; the oracle row compares the two routes' text byte for byte;
-# the open row pins the Var decision (an open program is refused at stage 1).
+# THE TYPED PATH (L1c, whole-flagship since L1d U3): the same flagship through
+# `.[ e ].`/`Code ctx τ`.  The values row is the raw route's FULL line; the text
+# row pins the typed (lambda-shaped) residual itself; the determinism row pins
+# two runs' bytes; the oracle row compares the two routes' text byte for byte
+# modulo the binder's lambda; the open row pins the no-binder refusal.
 stagedtyped         stagedtyped_main "$(read_expected stagedtyped.main)"
 stagedtypedtext     stagedtyped_main StagedTypedEmit stagedtyped.module
+stagedtypeddet      stagedtyped_main StagedTypedEmit
 stagedtypedoracle   stagedtyped_oracle "$(read_expected stagedtyped.oracle)"
-stagedtypedopen     stagedtyped_open "the generator StagedTypedOpenGen.emit exited 1"
+stagedtypedopen     stagedtyped_open "open code cannot be rendered: bind x first"
 
 # --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
 #
@@ -2351,6 +2371,25 @@ dispatch() {
       case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
         "err "*) echo "FAIL $name: the typed staged compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
       esac
+      if [ "$mode" = "det" ]; then
+        read -r genmod <<< "$rest"
+        for r in 1 2; do
+          ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage$r" \
+              timeout 300 node run.js --stage "$gen" $srcs \
+                -- "$fixfile" "$ROW/$name.$r.ssa" ) >"$ROW/$name.$r.log" 2>&1
+          rc=$?
+          if [ ! -f "$ROW/$name.stage$r/$genmod.elm" ]; then
+            echo "FAIL $name: run $r wrote no $genmod.elm (exit $rc): $(tail -c 300 "$ROW/$name.$r.log")"
+            fail=$((fail+1)); return
+          fi
+        done
+        if cmp -s "$ROW/$name.stage1/$genmod.elm" "$ROW/$name.stage2/$genmod.elm"; then
+          echo "PASS $name: two --stage runs wrote byte-identical $genmod.elm"; pass=$((pass+1))
+        else
+          echo "FAIL $name: two --stage runs DISAGREE on $genmod.elm"; fail=$((fail+1))
+        fi
+        return
+      fi
       if [ "$mode" = "text" ]; then
         read -r genmod expfile <<< "$rest"
         staged="$ROW/$name.stage/$genmod.elm"
