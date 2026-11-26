@@ -5753,6 +5753,14 @@ defun Rt.gcInit(dummy : val) -> val {
       wstore(base, 35, 0);
       wstore(base, 36, 0);
       wstore(base, 37, 0);
+      // >>> QBE_WORDVAL-ONLY
+      // THE ALLOCATION CENSUS'S TABLE (QBE_ALLOC_CENSUS), installed AFTER the
+      // region word is published above — the ordering is the safety argument:
+      // no seat reaches Rt.gcAlloc until a seat has seen a region, and the
+      // region word is written three lines up, so the bump site can never read
+      // a table word that is still being set up.
+      call Rt.censInit(mknum(0));
+      // <<< QBE_WORDVAL-ONLY
       return mknum(base);
     }
   }
@@ -6239,6 +6247,19 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
   word physHi = (cls - 511) * 4096;
   word phys = physHi + small * (physLo - physHi);
   // >>> QBE_WORDVAL-ONLY
+  // THE ALLOCATION CENSUS'S ONE BUMP SITE (QBE_ALLOC_CENSUS).  Every seat
+  // funnels through this line before any arm forks, so a nursery bump, a
+  // free-list pop, an old-path bump and a post-collect retry are all charged
+  // exactly once, at the block's PHYSICAL byte size (`phys`, the same number
+  // the collector advances by).  KNOB-OFF COST, MEASURED on the word arm
+  // (fib.ssa's gcAlloc): `mul 8,7` / `add $rt_glob` / `loadl` / `cnel 0` /
+  // `extsw` / `jnz` / the `mknil` store — six instructions and NO call, no
+  // allocation, no dispatch: the table word is 0 in every other run, so the
+  // ternary takes its `mknil` arm.  `rawsym("rt_glob")` (the `rawsym("qbe_meta")`
+  // precedent, :9334) rather than `rawcall rt_glob_addr()` is what keeps the
+  // guard call-free; do not "tidy" it back into the accessor.
+  word censTab = wload(rawsym("rt_glob"), 7);
+  val cens = (censTab != 0) ? call Rt.censBump(mknum(kindW), mknum(phys * 8)) : mknil;
   // THE HEADER WORD, BUILT ONCE (perf U-P2 alloc-slim): Rt.kindHdr's arithmetic
   // — the scan-kind sum, the class shift and the code shift — inlined at the
   // allocation path's header writes, so a fresh header no longer costs a boxed
@@ -6567,6 +6588,133 @@ defun Rt.gcNumOut(label : val, n : val, region : val) -> val {
   rawcall write(2, payload(start, 0), end - payload(start, 0));
   return mknil;
 }
+// >>> QBE_WORDVAL-ONLY
+// ==================== THE ALLOCATION CENSUS (word arm only) ================
+// WHAT IT IS FOR: sizing the defunctionalize-v1 and inferred-affine units
+// needs the DYNAMIC share of each object kind in a real workload, not a static
+// call count.  QBE_ALLOC_CENSUS=1 makes a native run count, PER GC KIND CODE,
+// the number and the BYTES of every heap allocation — plus the three dispatch
+// entries (Rt.apply, Rt.apply-tail, Rt.closure) — and print the table on
+// stderr at the process's normal exit.
+//
+// WHY THE WORD ARM ALONE: the val arm is the frozen differential oracle, so its
+// emit must stay byte-identical.  Every line of this unit lives in a
+// QBE_WORDVAL-ONLY region for exactly that reason.
+//
+// THE STORE is ONE malloc'd 64-word C-heap block of raw integers: never
+// scanned (the collector walks the GC heap, not the C heap), never freed, and
+// never holding a Value — the same discipline as Rt.main's own mallocs.  Its
+// slots:
+//
+//   words 0..31  per kind k: 2k = allocations, 2k+1 = bytes (k <= 15)
+//   word 32      total allocations
+//   word 33      total bytes
+//   word 34      Rt.apply entries
+//   word 35      Rt.apply-tail entries
+//   word 36      Rt.closure entries
+//
+// THE POINTER LIVES IN GLOB WORD 7, the one slot Mid/RtGc.elm's layout table
+// leaves unclaimed (0 region, 1 frame, 2 no_reuse, 3 values table, 4..6 root
+// registry, 8..11 knobs, 12 tsbuf, 13 no_tail_stage, 14/15 string streams,
+// 16..8207 freelist heads, 8208..8210 intern table); the emitted block always
+// covers it.  Word 7 is 0 in every other run — the block is .bss — so 0 is both
+// "knob off" and the value the knob-off path costs.
+//
+// NOTHING HERE ALLOCATES ON THE GC HEAP, so these are frame-free like the
+// gcNum/gcNumOut pair above and safe to call from the collector's neighbourhood.
+defun Rt.censInit(dummy : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  // the knob, read ONCE per process (gcInit calls this AFTER it publishes the
+  // region word, so no allocation can reach the census before the table exists
+  // and no second gcInit can allocate a second table).
+  word knob = rawcall getenv(rawstr("QBE_ALLOC_CENSUS"));
+  if (mkbool(knob == 0)) {
+    return mknil;
+  } else {
+    word tab = rawcall malloc(512);
+    rawcall memset(tab, 0, 512);
+    wstore(glob, 7, tab);
+    return mknil;
+  }
+}
+// Rt.censBump: charge ONE allocation of `bytes` bytes to kind `kind`.  `val`
+// parameters, NOT `word`: MEASURED, a raw word binder passed as a call
+// argument in a value position is a hard lowerer reject ("raw word binder read
+// in a VALUE position"), and the caller's arm is a value position.  The price
+// is two `mknum` ops (a shift and an or) — paid ONLY in the arm where the
+// census is on, because the arm is taken only when the table word is nonzero.
+defun Rt.censBump(kind : val, bytes : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  if (mkbool(tab == 0)) {
+    return mknil;
+  } else {
+    word k = payload(kind, 0) * 2;
+    word b = payload(bytes, 0);
+    wstore(tab, k, wload(tab, k) + 1);
+    wstore(tab, k + 1, wload(tab, k + 1) + b);
+    wstore(tab, 32, wload(tab, 32) + 1);
+    wstore(tab, 33, wload(tab, 33) + b);
+    return mknil;
+  }
+}
+// Rt.censTick: one entry bump for a dispatch slot (34/35/36).
+defun Rt.censTick(slot : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  if (mkbool(tab == 0)) {
+    return mknil;
+  } else {
+    word i = payload(slot, 0);
+    wstore(tab, i, wload(tab, i) + 1);
+    return mknil;
+  }
+}
+// Rt.censKind: ONE kind's line — `name` count, then the byte total.
+defun Rt.censKind(k : val, name : val, region : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  word k2 = payload(k, 0) * 2;
+  call Rt.gcNumOut(name, mknum(wload(tab, k2)), region);
+  call Rt.gcNumOut(mknum(rawstr(" bytes=")), mknum(wload(tab, k2 + 1)), region);
+  rawcall write(2, rawstr("\n"), 1);
+  return mknil;
+}
+// Rt.censDump: the table, one line per kind 1..14 (a used kind and an unused
+// one print the same shape, so a diff between two runs is one line per mover),
+// then the totals, the three dispatch counts and the collector's own counters.
+defun Rt.censDump(dummy : val) -> val {
+  word glob = rawcall rt_glob_addr();
+  word tab = wload(glob, 7);
+  if (mkbool(tab == 0)) {
+    return mknil;
+  } else {
+    val region = mknum(wload(glob, 0));
+    *Region regionW = payload(region, 0);
+    call Rt.censKind(mknum(1), mknum(rawstr("alloc-census: kind 1 string count=")), region);
+    call Rt.censKind(mknum(2), mknum(rawstr("alloc-census: kind 2 symbol count=")), region);
+    call Rt.censKind(mknum(4), mknum(rawstr("alloc-census: kind 4 cons count=")), region);
+    call Rt.censKind(mknum(6), mknum(rawstr("alloc-census: kind 6 lambda count=")), region);
+    call Rt.censKind(mknum(8), mknum(rawstr("alloc-census: kind 8 prim count=")), region);
+    call Rt.censKind(mknum(9), mknum(rawstr("alloc-census: kind 9 error count=")), region);
+    call Rt.censKind(mknum(10), mknum(rawstr("alloc-census: kind 10 vector count=")), region);
+    call Rt.censKind(mknum(11), mknum(rawstr("alloc-census: kind 11 stream count=")), region);
+    call Rt.censKind(mknum(12), mknum(rawstr("alloc-census: kind 12 float count=")), region);
+    call Rt.censKind(mknum(13), mknum(rawstr("alloc-census: kind 13 bigint count=")), region);
+    call Rt.censKind(mknum(14), mknum(rawstr("alloc-census: kind 14 record count=")), region);
+    call Rt.gcNumOut(mknum(rawstr("alloc-census: total count=")), mknum(wload(tab, 32)), region);
+    call Rt.gcNumOut(mknum(rawstr(" bytes=")), mknum(wload(tab, 33)), region);
+    rawcall write(2, rawstr("\n"), 1);
+    call Rt.gcNumOut(mknum(rawstr("alloc-census: apply entries=")), mknum(wload(tab, 34)), region);
+    call Rt.gcNumOut(mknum(rawstr(" apply-tail entries=")), mknum(wload(tab, 35)), region);
+    call Rt.gcNumOut(mknum(rawstr(" closure entries=")), mknum(wload(tab, 36)), region);
+    rawcall write(2, rawstr("\n"), 1);
+    // THE COLLECTOR'S OWN TWO (the same words QBE_MIDGC_STATS reports): the
+    // scavenge count, and the bytes the current collect window has bumped.
+    call Rt.gcNumOut(mknum(rawstr("alloc-census: scavenges=")), mknum(regionW->scavenges), region);
+    call Rt.gcNumOut(mknum(rawstr(" allocated-since-collect=")), mknum(regionW->allocated), region);
+    rawcall write(2, rawstr("\n"), 1);
+    return mknil;
+  }
+}
+// <<< QBE_WORDVAL-ONLY
 // ==================== THE VEC-STORE SEAM (zighost Z2) ====================
 // Lower has ONE RawVecStore arm and it names ONE of these two defuns: the
 // YOUNG barrier when the build carries the nursery, the PLAIN store
@@ -8336,6 +8484,12 @@ defun Rt.closure(desc : val, capBase : val, cnt : val) -> val {
 // point of a root is that the address may CHANGE, so the old `caps` word is
 // dead from the moment the second allocation can collect.
 defun Rt.closure(desc : val, capBase : val, cnt : val) -> val {
+  // THE DISPATCH CENSUS (QBE_ALLOC_CENSUS): one entry bump per closure
+  // creation.  NO SPLICE MARKERS HERE: this whole defun already sits inside a
+  // QBE_WORDVAL-ONLY region, and the splicer tracks ONE region depth (a nested
+  // pair closes the outer region early — MEASURED: the val arm then parses the
+  // rest of this body and dies at `word cntW =`).
+  val censClos = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censTick(mknum(36)) : mknil;
   word cntW = payload(cnt, 0);
   val capsV = mkval(10, vecbody(call Rt.allocKind(mknum(10), mknum(cntW))));
   return withroots [capsV] {
@@ -9560,6 +9714,17 @@ defun Rt.main(argc : word, argv : word) -> word {
     } else {
       return 0;
     };
+    // >>> QBE_WORDVAL-ONLY
+    // THE ALLOCATION CENSUS AT NORMAL EXIT (QBE_ALLOC_CENSUS).  No Mid code
+    // runs after Rt.main returns, and the PROGRAM path leaves through this
+    // exit, so the table is printed here — the AOT self-compile's own exit,
+    // and every native program run's.  (The brief's preferred seat was libc
+    // `atexit`; that needs a new `extern atexit` row in runtime.mid's declared
+    // header, which moves TestMain's extern-count pin, and the dump must name a
+    // Mid defun the C side can call — this fallback is the same coverage for
+    // the two normal exits with no new ABI surface.)
+    val censProg = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censDump(mknil) : mknil;
+    // <<< QBE_WORDVAL-ONLY
     rawcall exit(0);
     return 0;
   } else {
@@ -9568,6 +9733,12 @@ defun Rt.main(argc : word, argv : word) -> word {
   word fptr2 = wload(fslot, 0);
   word ppc = payload(call Rt.printValue(vecload(fptr2, 0)), 0);
   word pf = if (mkbool(ppc != 0)) { rawcall exit(1); return 0; } else { return 0; };
+  // >>> QBE_WORDVAL-ONLY
+  // THE CENSUS ON THE OTHER NORMAL EXIT: a non-program entry prints its value
+  // and RETURNS (the C `main` then exits), so the table is printed here too —
+  // "any native run" means both ends of Rt.main.
+  val censVal = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censDump(mknil) : mknil;
+  // <<< QBE_WORDVAL-ONLY
   return 0;
 }
 // ===== the stage-6 B1 apply family (VERBATIM rt.zig rt_apply / rt_apply_tail
@@ -9595,6 +9766,12 @@ defun Rt.main(argc : word, argv : word) -> word {
 // is a ROOTED frame param whose interior pointers the collector rewrites in
 // place.
 defun Rt.apply(fslot : word, args : word, nargs : word) -> val {
+  // >>> QBE_WORDVAL-ONLY
+  // THE DISPATCH CENSUS (QBE_ALLOC_CENSUS): one entry bump per generic apply,
+  // so the allocation table can be read against the dispatch volume that
+  // defunctionalize v1 would remove.
+  val censApply = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censTick(mknum(34)) : mknil;
+  // <<< QBE_WORDVAL-ONLY
   *ApplyState state = rawcall malloc(32);
   state->args = args;
   state->nargs = nargs;
@@ -9691,6 +9868,12 @@ defun Rt.stage-apply(fslot : word, argblock : word, nargs : word) -> word {
   return buf;
 }
 defun Rt.apply-tail(fslot : word, args : word, nargs : word) -> val {
+  // >>> QBE_WORDVAL-ONLY
+  // THE DISPATCH CENSUS (QBE_ALLOC_CENSUS): the tail apply's own entry count —
+  // a separate slot from Rt.apply's, because the two are the two halves of the
+  // dispatch surface defunctionalize v1 would rewrite.
+  val censTail = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censTick(mknum(35)) : mknil;
+  // <<< QBE_WORDVAL-ONLY
   // THE CONVENTION, ENFORCED (review NICE-TO-HAVE 3) — and note it is a
   // DIFFERENT convention from Rt.apply's under the same 3-word signature:
   // Rt.apply registers (base = the caller's args range, live = nargs), while
