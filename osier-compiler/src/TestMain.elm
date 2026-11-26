@@ -18,6 +18,7 @@ import Elm.Syntax.Node as Node exposing (Node(..))
 import Elm.Syntax.Range as Range
 import Elm.Syntax.TypeAnnotation as TypeAnnotation
 import Expand
+import HoleReport
 import Platform
 import Set
 import Char.Extra exposing (utf8ByteLength)
@@ -14388,6 +14389,7 @@ checks rt rawMidText =
         ++ holeSynthRows
         ++ m1TypeHoleRows
         ++ m1TypeCloseRows
+        ++ m1ReportRows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -26389,6 +26391,79 @@ m1TypeCloseRows =
             == renderAll nestedSrc
             && renderAll handleSrc
             /= "<no-unit>"
+        )
+    ]
+
+
+{-| M1 U3 — THE REPORTING CHANNEL's JSON. `HoleReport.json` is the ONE producer
+of the bytes the `<output>.types.json` sidecar and the `--stage` lane's
+`M1Types.elm` carry (run.js writes the text it is handed, it does not
+re-serialize), so these rows pin the ARTIFACT, not a test-only rendering.
+
+Every row names the plausible WRONG implementation it reds:
+
+  * THE SHAPE. The report is a JSON ARRAY of `{name, range, type}` objects, the
+    range being the `_` node's own START position as `[row, column]`. A report
+    that named the declaration's range, or that carried the whole function type
+    (`{user:String} -> String`) instead of the closed HOLE type, answers
+    different bytes here.
+  * ONE OBJECT PER HOLE, IN DECLARATION ORDER. Two annotated functions report
+    two entries, in source order — a Dict walk would order them by name.
+  * THE EMPTY REPORT is `[]`, which is what a group with no annotation hole
+    writes (every corpus artifact's sidecar, if one were written).
+-}
+m1ReportRows : List String
+m1ReportRows =
+    let
+        handleSrc =
+            "module T exposing (main)\n\n\nhandle : _ -> String\nhandle req =\n    req.user\n\n\nmain : String\nmain =\n    handle { user = \"x\" }\n"
+
+        twoSrc =
+            "module T exposing (main)\n\n\na : _ -> String\na r =\n    r.x\n\n\nb : _ -> Int\nb r =\n    r.n\n\n\nmain : String\nmain =\n    a { x = \"s\" }\n"
+
+        jsonOf src =
+            case inferSrc src of
+                Ok unit ->
+                    HoleReport.json unit.inferredHoles
+
+                Err _ ->
+                    "<no-unit>"
+
+        namesOf src =
+            case inferSrc src of
+                Ok unit ->
+                    List.map (\( n, _, _ ) -> n) unit.inferredHoles
+
+                Err _ ->
+                    []
+
+        -- The pinned bytes, one line at a time so the diff a failure prints is
+        -- readable: `Json.Encode.encode 2`'s layout, exactly.
+        handleJson =
+            String.join "\n"
+                [ "["
+                , "  {"
+                , "    \"name\": \"T.handle\","
+                , "    \"range\": ["
+                , "      4,"
+                , "      10"
+                , "    ],"
+                , "    \"type\": \"{user:String}\""
+                , "  }"
+                , "]"
+                ]
+    in
+    [ check "M1 U3 report: `HoleReport.json` renders the closed hole as `[{name, range:[row,col], type}]` — `T.handle`, its OWN range `[4,10]`, the CLOSED HOLE type `{user:String}` (not the function type). WOULD FAIL: a report keyed on the declaration's range, one carrying the rewritten SCHEME (`{user:String} -> String`), and a range rendered as an object instead of `[row, column]`"
+        (jsonOf handleSrc
+            == handleJson
+        )
+    , check "M1 U3 report shape: ONE OBJECT PER HOLE in DECLARATION order (two annotated functions -> `T.a` then `T.b`), and an EMPTY report is `[]` — what a hole-free group writes. WOULD FAIL: a report built by a Dict walk (name order, not source order), a report that collapsed every hole of a unit into one entry, and an empty report that answered `[{}]` or `null`"
+        (namesOf twoSrc
+            == [ "T.a", "T.b" ]
+            && List.length (String.indexes "\"name\"" (jsonOf twoSrc))
+            == 2
+            && HoleReport.json []
+            == "[]"
         )
     ]
 

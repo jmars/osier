@@ -495,6 +495,15 @@ const QBE_TYPECENSUS = process.env.QBE_TYPECENSUS === '1';
 // OFF (the default, and the corpus gate's state) prepends nothing and the
 // baseline is byte-identical; ON changes only that comment line.
 const QBE_LOWCENSUS = process.env.QBE_LOWCENSUS === '1';
+// OSIER_TYPES_OUT=1 opens M1 U3's REPORTING CHANNEL: Main.elm's emit payload
+// becomes `{bundles, types}` (one types entry per group, the group's closed
+// annotation holes as JSON TEXT), and this driver writes each group's
+// `<output>.types.json` beside its output — plus, in the `--stage` lane,
+// `$OSIER_STAGE_DIR/M1Types.elm` (`typesJson : String`) so a stage-1 generator
+// can read the inferred types as text.  DEFAULT OFF, and OFF is byte-identical:
+// the payload stays the bare array, no sidecar is written, and the corpus and
+// the gate run with it off (the corpus gate is the OFF-path oracle).
+const OSIER_TYPES_OUT = process.env.OSIER_TYPES_OUT === '1';
 const QBE_TYPECTLIT = process.env.QBE_NOTYPECTLIT !== '1';
 // splice ABOVE is what consumes it — see the flag's own comment there.
 // QBE_MIDDRIVER is GONE (stage 6 B4, "the shrink"): the Zig arm that flag
@@ -630,6 +639,9 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       interpretMode: mode,
       interpretArgsJson: JSON.stringify(args),
       backend: OSIER_BACKEND,
+      // The reporting channel is a COMPILE-GROUP lane (see compileGroups): the
+      // interpreter answers a result string, so `types` has no meaning here.
+      reportTypes: false,
     },
   });
 
@@ -683,7 +695,14 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
 // Compile `groups` (array of { sources: [String], output: String, entry:
 // String }) in ONE process.  Each group's QBE IL text (or "err <msg>") lands
 // in its output file.
-function compileGroups(groups) {
+//
+// `opts.typesModule` (M1 U3, the `--stage` lane only): when OSIER_TYPES_OUT=1,
+// ALSO write `opts.typesModule` = `module M1Types exposing (typesJson)` with
+// the group's hole report as a String literal, so the stage-1 generator's
+// generated module can read the inferred types as TEXT (`typesJson`) instead of
+// a second out-of-band channel.
+function compileGroups(groups, opts) {
+  opts = opts || {};
   const app = Elm.Main.init({
     flags: {
       corpusSourcesJson: JSON.stringify(CORPUS),
@@ -715,17 +734,24 @@ function compileGroups(groups) {
       interpretMode: '',
       interpretArgsJson: '[]',
       backend: OSIER_BACKEND,
+      reportTypes: OSIER_TYPES_OUT,
     },
   });
 
   app.ports.emit.subscribe((msg) => {
-    let bundles;
+    let payload;
     try {
-      bundles = JSON.parse(msg);
+      payload = JSON.parse(msg);
     } catch (e) {
       console.error('run.js: bad emit payload (not JSON)');
       process.exit(1);
     }
+    // TWO PAYLOAD SHAPES, and the flag decides which Main sends: the bare
+    // per-group ARRAY (the historical shape, and the OFF path's bytes) or
+    // `{bundles, types}` when OSIER_TYPES_OUT=1. Accepting both here keeps a
+    // stale compiler.js from being a mystery: an array simply carries no types.
+    const bundles = Array.isArray(payload) ? payload : payload && payload.bundles;
+    const types = (Array.isArray(payload) || !payload || !Array.isArray(payload.types)) ? [] : payload.types;
     if (!Array.isArray(bundles) || bundles.length !== groups.length) {
       console.error(
         `run.js: expected ${groups.length} outputs, got ` +
@@ -745,6 +771,18 @@ function compileGroups(groups) {
         process.exit(1);
       }
       fs.writeFileSync(groups[i].output, bundles[i]);
+      // M1 U3: the group's closed annotation holes, beside its output. The
+      // TEXT is Main's (`HoleReport.json`) — this driver writes the bytes it
+      // was handed, so the sidecar and the in-process report cannot render a
+      // type two ways. A group that refused carries `"[]"`: no hole was
+      // reported, which is the honest answer, not a missing file.
+      if (OSIER_TYPES_OUT) {
+        fs.writeFileSync(groups[i].output + '.types.json', (types[i] === undefined ? '[]' : types[i]) + '\n');
+      }
+    }
+    if (OSIER_TYPES_OUT && opts.typesModule) {
+      const all = types.length === 0 ? '[]' : types[0];
+      fs.writeFileSync(opts.typesModule, m1TypesModule(all));
     }
     process.exit(0);
   });
@@ -755,6 +793,26 @@ function compileGroups(groups) {
     console.error('run.js: timed out waiting for emit port');
     process.exit(1);
   }, 120000);
+}
+
+// M1 U3 — `$OSIER_STAGE_DIR/M1Types.elm`: the `--stage` lane's types module.
+// The report is embedded as an Elm STRING LITERAL through `JSON.stringify`,
+// whose escaping (`"`, `\`, newlines, control characters) is exactly what an
+// Elm string literal accepts, so the JSON text the stage-1 generator reads
+// back is byte-identical to the sidecar's.
+function m1TypesModule(jsonText) {
+  return (
+    'module M1Types exposing (typesJson)\n' +
+    '\n' +
+    '-- GENERATED by run.js (OSIER_TYPES_OUT=1, M1 U3) — the checker\'s own\n' +
+    '-- closed-annotation-hole report for the group this invocation compiled,\n' +
+    '-- as JSON text. Do not edit.\n' +
+    '\n' +
+    '\n' +
+    'typesJson : String\n' +
+    'typesJson =\n' +
+    '    ' + JSON.stringify(jsonText) + '\n'
+  );
 }
 
 function usage() {
@@ -978,9 +1036,13 @@ function main() {
           entry: QBE_ENTRY,
         });
         if (!prepared.ok) stageFail(prepared.msg);
-        compileGroups([
-          { sources: prepared.sources, mids: prepared.mids, output, entry: QBE_ENTRY },
-        ]);
+        compileGroups(
+          [{ sources: prepared.sources, mids: prepared.mids, output, entry: QBE_ENTRY }],
+          // M1 U3: with OSIER_TYPES_OUT=1 the stage dir also gets M1Types.elm
+          // (`typesJson : String`) beside the generated module, so a stage-1
+          // generator's next step reads the inferred types as text.
+          { typesModule: path.join(stageDir, 'M1Types.elm') }
+        );
       },
     });
     return;

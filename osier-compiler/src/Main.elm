@@ -28,6 +28,14 @@ port module Main exposing (main)
 -- deleted; every compile lowers through `Mid.QbeModule.compileEntry` and emits
 -- QBE IL text (.ssa) per group, or "err <msg>".
 --
+-- {reportTypes} — `OSIER_TYPES_OUT=1` (M1 U3): the emit payload becomes
+-- `{bundles, types}` instead of the bare per-group array, where `types[i]` is
+-- group i's CLOSED-ANNOTATION-HOLE report as JSON TEXT (the `<output>.types.json`
+-- sidecar run.js writes, rendered by `HoleReport`). DEFAULT OFF, and the OFF
+-- path is byte-identical to the pre-flag driver: the corpus and the gate run
+-- with it off. The `--interpret` and word-arm-probe lanes keep their own
+-- payload shapes (they are diagnostics, not compile groups).
+--
 -- {backend} — `OSIER_BACKEND` (handoff-jsbackend U1): "js" routes the SAME
 -- front end's tree through `Mid.WasmModule.compileEntry` and emits the
 -- osier/mid SPLIT's artifact instead — JavaScript for the front end's half,
@@ -45,6 +53,7 @@ port module Main exposing (main)
 -- writes each element to its group's output file.
 
 import Dict
+import HoleReport
 import Json.Decode as JD
 import Json.Encode as JE
 import Mid.Interp as Interp
@@ -92,6 +101,7 @@ type alias Flags =
     , interpretMode : String
     , interpretArgsJson : String
     , backend : String
+    , reportTypes : Bool
     }
 
 
@@ -161,6 +171,34 @@ compileAll flags =
 
 compileAllEmit : Flags -> String
 compileAllEmit flags =
+    -- M1 U3: the emit payload is the bare per-group array — the shape run.js
+    -- and every caller read — UNLESS `OSIER_TYPES_OUT=1` asked for the
+    -- reporting channel, in which case it is `{bundles, types}` with one types
+    -- entry per group (the group's `<output>.types.json` TEXT, rendered by
+    -- `HoleReport` here so the sidecar's bytes have one producer). The OFF path
+    -- is byte-untouched: the corpus and the gate run with it off.
+    let
+        ( bundles, types ) =
+            compileAllReport flags
+    in
+    if flags.reportTypes then
+        JE.encode 0
+            (JE.object
+                [ ( "bundles", JE.list JE.string bundles )
+                , ( "types", JE.list JE.string types )
+                ]
+            )
+
+    else
+        encodeStrings bundles
+
+
+{-| The per-group payload BEFORE encoding: `( bundles, types )`, both indexed by
+group. `types` is ALWAYS one entry per bundle (`"[]"` for a group that refused,
+so the two lists cannot fall out of step).
+-}
+compileAllReport : Flags -> ( List String, List String )
+compileAllReport flags =
     -- M1: the runtime surface text is parsed ONCE per process, here — the
     -- hoist that keeps the corpus wall ~16 s-class (the O(n^2) re-parse wall
     -- returns if this becomes per-compileEntry-call).  A runtime.mid that does
@@ -170,11 +208,11 @@ compileAllEmit flags =
     -- the text this hoist always parsed.
     case MidRt.loadArm flags.qbeWordVal flags.runtimeMidJson of
         Err msg ->
-            encodeStrings [ "err " ++ msg ]
+            ( [ "err " ++ msg ], [] )
 
         Ok rt ->
           if flags.qbeWordArmProbe /= "" then
-            encodeStrings [ probeModule rt flags.qbeWordArmProbe ]
+            ( [ probeModule rt flags.qbeWordArmProbe ], [] )
 
           else
             case
@@ -187,42 +225,47 @@ compileAllEmit flags =
             of
                 ( ( Ok corpusSources, Ok groups, Ok mids ), Ok entries ) ->
                     if List.length groups /= List.length entries || List.length groups /= List.length mids then
-                        encodeStrings [ "err internal: groups/entries/mids length mismatch" ]
+                        ( [ "err internal: groups/entries/mids length mismatch" ], [] )
 
                     else
-                        encodeStrings
-                            (List.map3
-                                (\groupSources groupMids entry ->
-                                    if flags.backend == "js" then
-                                        -- THE JS BACKEND (handoff-jsbackend U1),
-                                        -- now the osier/mid SPLIT's driver
-                                        -- (W1): the SAME front end, the front
-                                        -- end's half through `Mid.Js.Emit` and
-                                        -- the mid half through `Mid.Wasm.Emit`
-                                        -- as an embedded wasm binary.  The QBE
-                                        -- arm below is byte-untouched.
-                                        case WasmModule.compileEntry rt corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
-                                            Ok js ->
-                                                js
+                        let
+                            perGroup =
+                                List.map3
+                                    (\groupSources groupMids entry ->
+                                        if flags.backend == "js" then
+                                            -- THE JS BACKEND (handoff-jsbackend U1),
+                                            -- now the osier/mid SPLIT's driver
+                                            -- (W1): the SAME front end, the front
+                                            -- end's half through `Mid.Js.Emit` and
+                                            -- the mid half through `Mid.Wasm.Emit`
+                                            -- as an embedded wasm binary.  The QBE
+                                            -- arm below is byte-untouched, and the
+                                            -- JS half reports no holes (it is the
+                                            -- Wasm driver's entry, not the
+                                            -- checker's).
+                                            case WasmModule.compileEntry rt corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
+                                                Ok js ->
+                                                    ( js, "[]" )
 
-                                            Err msg ->
-                                                "err " ++ msg
+                                                Err msg ->
+                                                    ( "err " ++ msg, "[]" )
 
-                                    else
-                                        case QbeModule.compileEntry rt corpusSources groupSources groupMids entry (toQbeFlags flags) of
-                                            Ok ssa ->
-                                                ssa
+                                        else
+                                            case QbeModule.compileEntryReport rt corpusSources groupSources groupMids entry (toQbeFlags flags) of
+                                                Ok report ->
+                                                    ( report.ssa, HoleReport.json report.holes )
 
-                                            Err msg ->
-                                                "err " ++ msg
-                                )
-                                groups
-                                mids
-                                entries
-                            )
+                                                Err msg ->
+                                                    ( "err " ++ msg, "[]" )
+                                    )
+                                    groups
+                                    mids
+                                    entries
+                        in
+                        ( List.map Tuple.first perGroup, List.map Tuple.second perGroup )
 
                 _ ->
-                    encodeStrings [ "err internal: bad flags" ]
+                    ( [ "err internal: bad flags" ], [] )
 
 
 {-| THE PORT FLAGS -> the backend's PACKED FLAG VECTOR.  This is the ONE

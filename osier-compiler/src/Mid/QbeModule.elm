@@ -1,4 +1,4 @@
-module Mid.QbeModule exposing (Emitted, Flags, compileEntry, compileEntryIl, exportScheme, injectUserSchemes, loadUserMids, userArities, userCollisions, userSurface)
+module Mid.QbeModule exposing (Emitted, Flags, compileEntry, compileEntryIl, compileEntryReport, exportScheme, injectUserSchemes, loadUserMids, userArities, userCollisions, userSurface)
 
 -- Mid.QbeModule — the NATIVE-backend driver: sources -> Mid.Ir -> QBE IL
 -- text (.ssa) for ONE entry key (native-backend stage 1; handoff-qbe-lower).
@@ -166,8 +166,26 @@ type alias Flags =
 
 compileEntry : MidRt.Runtime -> List String -> List String -> List String -> String -> Flags -> Result String String
 compileEntry rt corpusSources groupSources groupMids entryKey flags =
-    Result.map (\e -> prependNote e.note (QbePrint.print e.il))
-        (compileEntryIl rt corpusSources groupSources groupMids entryKey flags)
+    Result.map .ssa (compileEntryReport rt corpusSources groupSources groupMids entryKey flags)
+
+
+{-| M1 U3 — THE REPORTING CHANNEL's entry: the same compile as `compileEntry`,
+plus the group's CLOSED ANNOTATION HOLES (`CheckedUnit.inferredHoles` from the
+same re-inference that fills the type seat — see the header's THE TYPE SEAT):
+one `(qualified name, the `_` node's own range, the closed record)` per hole,
+in declaration order, unit order first. It is EMPTY for every program without
+an annotation hole, i.e. for every corpus artifact, and computing it costs
+nothing beyond the re-inference this driver already runs.
+
+The `.ssa` is byte-identical to `compileEntry`'s — the report is read OFF the
+compile, never threaded into it — so a caller that ignores `holes` cannot move
+an emitted byte (the OFF-path byte-identity the corpus gate pins).
+-}
+compileEntryReport : MidRt.Runtime -> List String -> List String -> List String -> String -> Flags -> Result String { ssa : String, holes : List ( String, Range, Type ) }
+compileEntryReport rt corpusSources groupSources groupMids entryKey flags =
+    Result.map
+        (\( emitted, holes ) -> { ssa = prependNote emitted.note (QbePrint.print emitted.il), holes = holes })
+        (compileEmitted rt corpusSources groupSources groupMids entryKey flags)
 
 
 {-| The SAME compile, handing back the post-peephole `Mid.Qbe.Il.Module`
@@ -178,6 +196,15 @@ disagree about what was compiled.
 -}
 compileEntryIl : MidRt.Runtime -> List String -> List String -> List String -> String -> Flags -> Result String Emitted
 compileEntryIl rt corpusSources groupSources groupMids entryKey flags =
+    Result.map Tuple.first (compileEmitted rt corpusSources groupSources groupMids entryKey flags)
+
+
+{-| Parse + check the corpus and the group, then lower — the one pipeline both
+public entries share. The group's hole report rides the result: `compileGroup`
+computes it while filling the type seat, so no second pass is paid for it.
+-}
+compileEmitted : MidRt.Runtime -> List String -> List String -> List String -> String -> Flags -> Result String ( Emitted, List ( String, Range, Type ) )
+compileEmitted rt corpusSources groupSources groupMids entryKey flags =
     case
         MidModule.parseAll corpusSources
             |> Result.andThen
@@ -219,7 +246,7 @@ compileGroup :
     -> ( List String, List String )
     -> String
     -> Flags
-    -> Result String Emitted
+    -> Result String ( Emitted, List ( String, Range, Type ) )
 compileGroup rt env corpusNodeTypes corpusRefinedVars corpusUnits corpusGlobals ( groupSources, groupMids ) entryKey flags =
     -- M3: load the group's user .mid modules FIRST — their exported keys'
     -- schemes join the env BEFORE the Elm sources are checked (an Elm source
@@ -292,7 +319,9 @@ compileGroup rt env corpusNodeTypes corpusRefinedVars corpusUnits corpusGlobals 
                                                                                             refinedVarsByModule =
                                                                                                 Dict.union groupTypes.refinedVars corpusRefinedVars
                                                                                         in
-                                                                                        lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule (corpusUnits ++ groupUnits) ( userSurface userModules, userAbi userModules, userFloatRet userModules ) entryKey
+                                                                                        Result.map
+                                                                                            (\emitted -> ( emitted, groupTypes.holes ))
+                                                                                            (lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule (corpusUnits ++ groupUnits) ( userSurface userModules, userAbi userModules, userFloatRet userModules ) entryKey)
                                                                     )
                                                         )
                                             )
@@ -818,6 +847,7 @@ type alias GroupSchemes =
     , failures : List String
     , nodeTypes : Dict String (List ( Range, Type ))
     , refinedVars : Dict String (List Int)
+    , holes : List ( String, Range, Type )
     }
 
 
@@ -840,7 +870,7 @@ groupSchemes env units =
         env0 =
             List.foldl (\( _, f ) e -> Env.merge e (Env.collectFile f)) env lifted
     in
-    inferInOrder env0 lifted (QbeTypes.envSchemes env0) [] Dict.empty Dict.empty
+    inferInOrder env0 lifted (QbeTypes.envSchemes env0) [] Dict.empty Dict.empty []
 
 
 {-| `Check.checkInOrder`'s loop, for the schemes and node types only: infer
@@ -850,11 +880,11 @@ been checked by `Check.checkUserGroup`, and this pass only ADDS information).
 A unit whose re-inference fails contributes NO node types either (deny: a
 defun of that unit keeps `BindersAbsent`).
 -}
-inferInOrder : Env -> List ( String, File.File ) -> List ( String, Scheme ) -> List String -> Dict String (List ( Range, Type )) -> Dict String (List Int) -> GroupSchemes
-inferInOrder env files schemes failures nodeTypes refinedVars =
+inferInOrder : Env -> List ( String, File.File ) -> List ( String, Scheme ) -> List String -> Dict String (List ( Range, Type )) -> Dict String (List Int) -> List ( String, Range, Type ) -> GroupSchemes
+inferInOrder env files schemes failures nodeTypes refinedVars holes =
     case files of
         [] ->
-            { schemes = schemes, failures = failures, nodeTypes = nodeTypes, refinedVars = refinedVars }
+            { schemes = schemes, failures = failures, nodeTypes = nodeTypes, refinedVars = refinedVars, holes = holes }
 
         ( modName, f ) :: rest ->
             case Infer.inferUnit env f of
@@ -866,9 +896,10 @@ inferInOrder env files schemes failures nodeTypes refinedVars =
                         failures
                         (Dict.insert modName checked.nodeTypes nodeTypes)
                         (Dict.insert modName checked.refinedVars refinedVars)
+                        (holes ++ checked.inferredHoles)
 
                 Err err ->
-                    inferInOrder env rest schemes (failures ++ [ Error.render err ]) nodeTypes refinedVars
+                    inferInOrder env rest schemes (failures ++ [ Error.render err ]) nodeTypes refinedVars holes
 
 
 {-| B6: the group's user modules' word-ABI tables, merged.  A key defined by
