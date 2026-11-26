@@ -22215,6 +22215,105 @@ midcBoolCondRows rt rawMidText =
             Ok _ ->
                 False
         )
+
+    , check "BOOLCOND (n) FIX ROUND (review finding 1, the BLOCKER): a value block's value ALSO comes from a nested MID-BLOCK `if` STATEMENT's diverging arm (L6 else-nesting threads that arm's `return` as the block's value), so `val b = if (c == 1) { if (c == 2) { return mknum(5); } return mkbool(0); } else { return mkbool(0); }` is a J1 reject naming 'b' — the terminator alone is not the block's value (MEASURED before this fix: 22 on the word arm, 11 on the val arm)"
+        (case emitUserSsa rt boolCondBlockIfHole of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (o) FIX ROUND (finding 1, the withroots twin): the same nested-statement `if` inside a `withroots` block value is the same J1 reject — `knownBoolBlockWith` reads the arms of every `SIf` in the block, not just the terminator"
+        (case emitUserSsa rt boolCondWithRootsHole of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'b'" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (p) FIX ROUND (finding 1, the EIfBlock-as-condition twin): `if (if (c == 1) { if (c == 2) { return mknum(5); } return mkbool(0); } else { return mkbool(0); })` is the same J1 reject"
+        (case emitUserSsa rt boolCondEIfBlockHole of
+            Err msg ->
+                String.contains "J1" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (q) FIX ROUND (finding 1, the call-return arm): the diverging arm's value may be a `call` returning `-> val`, which is unknown — `val b = if (c == 1) { if (c == 2) { return call P.g(mknum(1)); } return mkbool(0); } else { return mkbool(0); }` is a J1 reject"
+        (case emitUserSsa rt boolCondCallArmHole of
+            Err msg ->
+                String.contains "J1" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (r) FIX ROUND (review finding 2): a `val` PARAMETER shadowed by a known local is NOT promoted — `defun P.f(x : val, c : word) { if (x) {..} val x = mkbool(c == 1); if (x) {..} }` is a J1 reject naming 'x' and calling it the `val` PARAMETER: a parameter is one more declaration of the name and nothing says what the caller passes (MEASURED before this fix: 12 on the word arm, 11 on the val arm)"
+        (case emitUserSsa rt boolCondParamShadow of
+            Err msg ->
+                String.contains "J1" msg && String.contains "'x'" msg && String.contains "PARAMETER" msg
+
+            Ok _ ->
+                False
+        )
+
+    , check "BOOLCOND (s) FIX ROUND (review finding 3, P14): a `bool` origin IS a known bool wherever the lowering boxes it — `bool a = c == 1; val b = mkbool(c == 2); if (a && b)` compiles: `&&` boxes each bool operand (`LowerToIr`'s `boxIfValBool`), so the value is a real boolean"
+        (case emitUserSsa rt boolCondBoolAndVal of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (t) FIX ROUND (finding 3, P15): `bool && bool` compiles — both operands are raw 0/1 temps the lowering boxes, and the short-circuit's value is the right operand's or a boolean literal"
+        (case emitUserSsa rt boolCondBoolAndBool of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (u) FIX ROUND (finding 3, P17): a `bool` PARAMETER is a known bool — `defun P.f(a : bool, c : word) { if (a && mkbool(c == 1)) }` compiles (the checker already branches on a bool parameter directly; `&&` only adds the box the lowering performs)"
+        (case emitUserSsa rt boolCondBoolParamAnd of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (v) FIX ROUND (finding 3, P24): `val b = <bool binder>` compiles — a bool at a `:val` slot is BOXED by the lowering (`boolToVal` for an `SBind TVal`), so `b` holds a real boolean"
+        (case emitUserSsa rt boolCondValFromBool of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (w) FIX ROUND (finding 3, the literal): `val b = true;` compiles — a bool LITERAL at a `:val` slot is the same box, so `if (b)` tests a real boolean"
+        (case emitUserSsa rt boolCondBoolLit of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (x) FIX ROUND (finding 3, the explicit box): `val b = [val](a);` with `a : bool` compiles — the cast matrix's `[val]` of bool IS `RawMkValue tagBoolean` (`LowerToIr.lowerCast`), the same value `mkbool` builds"
+        (case emitUserSsa rt boolCondExplicitBox of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
     ]
 
 
@@ -22290,6 +22389,92 @@ right-operand value alone would launder.
 boolCondAndBad : String
 boolCondAndBad =
     "module BcM\nexport BcM.f : word -> word\n\ndefun BcM.f(c : word) -> word {\n  val x = mknum(5);\n  if (x && mkbool(c == 1)) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (n) — the reviewer's P30 verbatim (probe source `BcHole1.mid`, MEASURED
+`22` on the word arm and `11` on the val arm through the real user door).  The
+then-block's TERMINATOR is `return mkbool(0)`, but its first STATEMENT is a
+mid-block `if` whose then-arm `return mknum(5)` IS the block's value on that
+path (L6 else-nesting), so the terminator alone is not the value.
+-}
+boolCondBlockIfHole : String
+boolCondBlockIfHole =
+    "module P\ndefun P.f(c : word) -> val {\n  val b = if (c == 1) {\n    if (c == 2) {\n      return mknum(5);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (o) — the reviewer's P33: the same hole inside a `withroots` block value.
+-}
+boolCondWithRootsHole : String
+boolCondWithRootsHole =
+    "module P\ndefun P.f(c : word) -> val {\n  val r = mknum(0);\n  val b = withroots [r] {\n    if (c == 2) {\n      return mknum(5);\n    }\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (p) — the reviewer's P34: the hole reached with the `EIfBlock` itself as
+the condition.
+-}
+boolCondEIfBlockHole : String
+boolCondEIfBlockHole =
+    "module P\ndefun P.f(c : word) -> val {\n  if (if (c == 1) {\n    if (c == 2) {\n      return mknum(5);\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  }) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (q) — the reviewer's P35: the diverging arm's value is a `call` returning
+`-> val` (unknown), not a literal.
+-}
+boolCondCallArmHole : String
+boolCondCallArmHole =
+    "module P\ndefun P.g(a : val) -> val {\n  return mknum(5);\n}\n\ndefun P.f(c : word) -> val {\n  val b = if (c == 1) {\n    if (c == 2) {\n      return call P.g(mknum(1));\n    }\n    return mkbool(0);\n  } else {\n    return mkbool(0);\n  };\n  if (b) {\n    return mknum(11);\n  }\n  return mknum(22);\n}"
+
+
+{-| (r) — the reviewer's P32: the `val` PARAMETER `x` is the FIRST condition's
+subject, but a later `val x = mkbool(..)` put the NAME in the known set, so the
+parameter test was admitted (MEASURED `12` word / `11` val).
+-}
+boolCondParamShadow : String
+boolCondParamShadow =
+    "module P\ndefun P.f(x : val, c : word) -> word {\n  if (x) {\n    return 11;\n  }\n  val x = mkbool(c == 1);\n  if (x) {\n    return 12;\n  }\n  return 22;\n}"
+
+
+{-| (s) — the reviewer's P14: `bool && val`.
+-}
+boolCondBoolAndVal : String
+boolCondBoolAndVal =
+    "module P\ndefun P.f(c : word) -> word {\n  bool a = c == 1;\n  val b = mkbool(c == 2);\n  if (a && b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (t) — the reviewer's P15: `bool && bool`.
+-}
+boolCondBoolAndBool : String
+boolCondBoolAndBool =
+    "module P\ndefun P.f(c : word) -> word {\n  bool a = c == 1;\n  bool b = c == 2;\n  if (a && b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (u) — the reviewer's P17: a `bool` PARAMETER as a `&&` operand.  No `export`
+line: `bool` is a BINDER class, and the export surface does not spell it.
+-}
+boolCondBoolParamAnd : String
+boolCondBoolParamAnd =
+    "module P\ndefun P.f(a : bool, c : word) -> word {\n  if (a && mkbool(c == 1)) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (v) — the reviewer's P24: a `bool` binder at a `:val` slot.
+-}
+boolCondValFromBool : String
+boolCondValFromBool =
+    "module P\ndefun P.f(c : word) -> word {\n  bool a = c == 1;\n  val b = a;\n  if (b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (w) — a bool LITERAL at a `:val` slot (`coerce`'s `val <- bool` row).
+-}
+boolCondBoolLit : String
+boolCondBoolLit =
+    "module P\ndefun P.f(c : word) -> word {\n  val b = true;\n  if (b) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (x) — the EXPLICIT box, `[val](a)` over a bool binder.
+-}
+boolCondExplicitBox : String
+boolCondExplicitBox =
+    "module P\ndefun P.f(c : word) -> word {\n  bool a = c == 1;\n  val b = [val](a);\n  if (b) {\n    return 11;\n  }\n  return 22;\n}"
 
 
 {-| `True` when the text loads a temp an `add .., 8` produced — the val arm's

@@ -114,8 +114,13 @@ THE JUDGMENTS ENFORCED HERE (T5 adds J7-J10):
         ARM-DEPENDENT (word arm: `tag == tagTrue`, a non-boolean is falsy;
         val arm: `isBool && payload == 0`, truthy), so it is a J1 reject.
         The known set is per defun and flow-insensitive — see `valBoolSet`
-        and `knownBool`; the runtime lane and the string door keep B7's rule
-        (runtime.mid has 21 `if (<val binder>)` sites);
+        and `knownBool`; it counts a `bool` binder/PARAMETER and every bool
+        shape the lowering BOXES at a `:val` slot (`mkbool`, `true`/`false`,
+        `[val](b)`, `[bool](w)`, a `&&`/`||` of knowns, a join of knowns),
+        and it reads a value BLOCK's diverging statement-`if` arms as well as
+        its terminator (`knownBoolBlockWith`).  The runtime lane and the
+        string door keep B7's rule (runtime.mid has 21 `if (<val binder>)`
+        sites);
       - a LOCAL binder may not declare `:float` — float words are not
         let-bindable (MEASURED, Lower's rawFltArg: "A Var never appears —
         recompute"), so `float x = ..;` is a J1 reject: recompute the
@@ -470,13 +475,20 @@ type alias Ctx =
       -- it and no "this val is a bool" spelling exists to rewrite them with.
       -- Read only by `checkCond`'s `Ok TVal` arm.
     , knownBools : Dict String ()
-      -- (BOOLCOND) the defun's KNOWN-BOOL binder set — every `val` binder
-      -- whose EVERY declaration in this defun has a known-bool initialiser
-      -- (a greatest fixed point, computed ONCE in `ctxOf` before the walk, so
-      -- a condition sees the same answer wherever it stands).  Keyed by NAME
-      -- because this language's scope is one flat Dict per defun: a shadowing
-      -- re-declaration replaces the name, so it must demote it too.  Read only
-      -- by `knownBool`, and only when `strictValCond` is on.
+      -- (BOOLCOND) the defun's KNOWN-BOOL binder set — every NAME whose every
+      -- declaration in this defun is a known bool: a `val` binder whose
+      -- initialiser is known, a `bool` binder (a raw 0/1 temp), a `bool`
+      -- PARAMETER (a greatest fixed point, computed ONCE in `ctxOf` before the
+      -- walk, so a condition sees the same answer wherever it stands).  Keyed
+      -- by NAME because this language's scope is one flat Dict per defun: a
+      -- shadowing re-declaration replaces the name, so it must demote it too.
+      -- Read only by `knownBool`, and only when `strictValCond` is on.
+    , demotedBools : Dict String ()
+      -- (BOOLCOND FIX ROUND) the DEMOTED names: a name with at least one
+      -- known-bool declaration AND at least one that is not, so the flat scope
+      -- made it unknown (the fixed point dropped it).  Read only by
+      -- `valCondWhat`, so the reject can say WHY an `mkbool`-bound name is
+      -- refused — a re-declaration of it elsewhere in the defun.
     , cur : Ast.Span
       -- THE POSITION SEAT (see the POSITIONS note in the header): the span
       -- of the ENCLOSING located node — the `Located Stmt` or `Located Term`
@@ -2486,6 +2498,33 @@ retargets it per statement (see `checkBlock`/`stmtsFold`).
 -}
 ctxOf : Env -> String -> Bool -> Defun -> Ctx
 ctxOf env src strictValCond d =
+    let
+        bools =
+            valBoolSet d.body
+
+        -- (BOOLCOND FIX ROUND, review finding 2) a `val` PARAMETER is one more
+        -- DECLARATION of its name and nothing says what the caller passes, so
+        -- the name must not inherit a LOCAL's known-ness: `SBind` has no
+        -- duplicate check against params (MEASURED — P32's first `if (x)`
+        -- tested the parameter but the later `val x = mkbool(..)` put the name
+        -- in the set, so it printed 12 on the word arm and 11 on the val arm).
+        -- A `bool` PARAMETER is the opposite case: a raw 0/1 temp, the same
+        -- judgment the `TBool` condition arm already makes, so it joins.
+        knownBools =
+            List.foldl
+                (\p acc ->
+                    if p.ty == TBool then
+                        Dict.insert p.name () acc
+
+                    else if p.ty == TVal then
+                        Dict.remove p.name acc
+
+                    else
+                        acc
+                )
+                bools.known
+                d.params
+    in
     { env = env
     , key = d.key
     , params = d.params
@@ -2497,7 +2536,8 @@ ctxOf env src strictValCond d =
     , valuePos = True
     , frameAddr = Dict.empty
     , strictValCond = strictValCond
-    , knownBools = valBoolSet d.body
+    , knownBools = knownBools
+    , demotedBools = bools.demoted
     , cur = d.span
     , src = src
     }
@@ -2676,7 +2716,7 @@ checkStmt ctx stmt =
         -- `valuePos = False` here (J17: the body's value is DISCARDED, so a
         -- `return`/`recur` reached in statement position is ignored).
         SWhile c b ->
-            case checkCond ctx c of
+            case checkCond ctx "while" c of
                 Err msg ->
                     Err msg
 
@@ -2694,7 +2734,7 @@ checkStmt ctx stmt =
                     Err msg
 
                 Ok _ ->
-                    case checkCond ctx c of
+                    case checkCond ctx "do-while" c of
                         Err msg ->
                             Err msg
 
@@ -2707,7 +2747,7 @@ checkStmt ctx stmt =
                     Err msg
 
                 Ok ctx1 ->
-                    case checkCond ctx1 rec.cond of
+                    case checkCond ctx1 "for" rec.cond of
                         Err msg ->
                             Err msg
 
@@ -4503,7 +4543,7 @@ The divergence rules around it are J7's — checked by the SIf arm of
 -}
 checkIf : Ctx -> Exp -> Block -> Maybe Block -> Result MidcError Type
 checkIf ctx c t me =
-    case checkCond ctx c of
+    case checkCond ctx "if" c of
         Err msg ->
             Err msg
 
@@ -4526,8 +4566,13 @@ checkIf ctx c t me =
                             Ok tCls
 
 
-checkCond : Ctx -> Exp -> Result MidcError Type
-checkCond ctx c =
+{-| The ONE condition judgment, for every door: `if` (statement and term), the
+`?:` and the block-if (`"if"`), `while`, `do-while`, `for`.  `door` is the
+keyword the rejects NAME, so a loop head does not report itself as an `'if'`
+(review finding 3c) — pass the construct, never a generic word.
+-}
+checkCond : Ctx -> String -> Exp -> Result MidcError Type
+checkCond ctx door c =
     case checkExp ctx c of
         Err msg ->
             Err msg
@@ -4553,7 +4598,9 @@ checkCond ctx c =
                         -- is the provable sliver (the fixed-tag `mk*`
                         -- builders, a string literal).
                         (reject ctx "J1"
-                            ("'if' condition is "
+                            ("'"
+                                ++ door
+                                ++ "' condition is "
                                 ++ what
                                 ++ ", which is not a BOXED BOOL"
                             )
@@ -4571,7 +4618,9 @@ checkCond ctx c =
                             -- branch, not a test.  USER-MODULE path only
                             -- (`strictValCond`): the runtime's own 21 sites.
                             (reject ctx "J1"
-                                ("'if' condition is "
+                                ("'"
+                                    ++ door
+                                    ++ "' condition is "
                                     ++ valCondWhat ctx c
                                     ++ ", which the checker cannot establish as a BOOLEAN"
                                 )
@@ -4759,7 +4808,7 @@ unboxedValCond c =
 {-| BOOLCOND — the USER-MODULE path's KNOWN-BOOL rule (plan `handoff-midc-
 boolcond-plan` D-a).  A `val` condition is legal there only when its origin is
 a STATIC fact this checker can establish, because the two arms disagree about
-everything else (see `checkCond`'s reject).  Three admitted origins:
+everything else (see `checkCond`'s reject).  Four admitted origins:
 
   * `mkbool(..)` — the boolean builder itself;
   * a VALUE-TRANSPARENT JOIN (`EIf`'s branches, an `EIfBlock`'s branch blocks,
@@ -4767,7 +4816,11 @@ everything else (see `checkCond`'s reject).  Three admitted origins:
   * `a && b` / `a || b` whose BOTH operands are known (the value is the
     right operand's or a boolean literal, and the left operand's own test
     must not be arm-dependent either);
-  * a `val` binder in the defun's known set (`valBoolSet`).
+  * a KNOWN-BOOL NAME — a `val` binder in the defun's known set
+    (`valBoolSet`), a `bool` binder, or a `bool` PARAMETER — plus the bool
+    SHAPES the lowering BOXES at a `:val` slot (`isBoolExp` ->
+    `boolToVal`/`lowerCast`): the `true`/`false` literal, `[val](b)` and
+    `[bool](w)`.
 
 Everything else answers False — a `call`/`rawcall`/bare-call result, `payload`,
 any other builtin, a `val` PARAMETER, `mkval(..)` (its tag is an arbitrary
@@ -4786,6 +4839,24 @@ knownBoolWith : Dict String () -> Exp -> Bool
 knownBoolWith set e =
     case e of
         EBuiltin MkBool _ ->
+            True
+
+        EBool _ ->
+            -- (FIX ROUND, review finding 3) a bool LITERAL at a `:val` slot is
+            -- BOXED by the lowering: `isBoolExp` is True for it, so `boolToVal`
+            -- wraps it (LowerToIr.elm:820 for an `SBind TVal`, :1931 for a
+            -- `?:` arm, :1418 for a `return`), and the value is a real boolean.
+            True
+
+        ECast TVal _ ->
+            -- `[val](b)` IS the box (`lowerCast`'s TVal arm is `boolToVal`) and
+            -- the cast matrix admits only a BOOL source — the same value
+            -- `mkbool(..)` builds.
+            True
+
+        ECast TBool _ ->
+            -- `[bool](w)` is `RawCmp WCne w 0` — a raw 0/1, which the same
+            -- `isBoolExp` boxes at a `:val` slot.
             True
 
         EVar x ->
@@ -4818,13 +4889,20 @@ knownBoolWith set e =
             False
 
 
-{-| A value block's value is its TERMINATOR's: a `return` of a known bool, or an
+{-| A value block's value is its TERMINATOR's — a `return` of a known bool, or an
 `if` whose both arms are (a one-sided term `if` falls through, so it is not a
-value here — deny).
+value here — deny) — AND the value of every DIVERGING ARM of every mid-block
+`if` STATEMENT in the block (see `knownBoolStmtWith`).
 -}
 knownBoolBlockWith : Dict String () -> Block -> Bool
 knownBoolBlockWith set b =
-    case b.term.node of
+    knownBoolTermWith set b.term.node
+        && List.all (\s -> knownBoolStmtWith set s.node) b.stmts
+
+
+knownBoolTermWith : Dict String () -> Term -> Bool
+knownBoolTermWith set term =
+    case term of
         TRet e ->
             knownBoolWith set e
 
@@ -4835,10 +4913,49 @@ knownBoolBlockWith set b =
             False
 
 
-{-| BOOLCOND — THE PER-DEFUN KNOWN SET: every `val` binder whose EVERY
-declaration in the defun has a known-bool initialiser, as a GREATEST fixed
-point (start from every `val`-declared name, drop the ones whose initialisers
-are not known under the set being computed, repeat until it stops shrinking).
+{-| (BOOLCOND FIX ROUND, review finding 1 — the BLOCKER) a mid-block `if`
+STATEMENT is a VALUE PATH out of the block: L6 else-nesting lowers a DIVERGING
+arm with the enclosing continuation and makes that arm's value the `if`'s value
+(`LowerToIr.elm:895-925`, `mkIf c t1 e1`), and when BOTH arms diverge the taken
+arm's value is the block's.  A NON-diverging arm falls through into the rest of
+the block, so its own value is never the block's — only `diverges` arms count.
+Any statement that is not an `SIf` contributes no value path.
+
+MEASURED before this arm existed: `val b = if (c == 1) { if (c == 2) {
+return mknum(5); } return mkbool(0); } else { return mkbool(0); }; if (b)`
+printed 22 on the word arm and 11 on the val arm — the terminator alone said
+"known bool" while the statement's arm handed out a number.
+-}
+knownBoolStmtWith : Dict String () -> Stmt -> Bool
+knownBoolStmtWith set stmt =
+    case stmt of
+        SIf _ thn me ->
+            armValueKnown set thn
+                && (case me of
+                        Nothing ->
+                            True
+
+                        Just e ->
+                            armValueKnown set e
+                   )
+
+        _ ->
+            True
+
+
+{-| An arm carries the block's value only when it DIVERGES; a fall-through arm
+continues into the rest of the block. -}
+armValueKnown : Dict String () -> Block -> Bool
+armValueKnown set arm =
+    not (diverges arm) || knownBoolBlockWith set arm
+
+
+{-| BOOLCOND — THE PER-DEFUN KNOWN SET: every NAME whose every DECLARATION in
+the defun is a known bool, as a GREATEST fixed point (start from every declared
+name, drop the ones whose initialisers are not known under the set being
+computed, repeat until it stops shrinking).  A `bool` binder is a raw 0/1 temp
+by `bindBool`'s judgment, so its declaration is known whatever its initialiser;
+a `val` binder's is known iff its initialiser is (`knownBoolWith`).
 
 WHY A FIXED POINT AND NOT A SINGLE PASS.  The set must not depend on the order
 the walk happens to visit declarations in: `val b = mkbool(..); val d = b;` is
@@ -4853,6 +4970,11 @@ so the "every assignment" half of D-a collapses to "every DECLARATION", and the
 only way one name holds two initialisers is a shadowing re-declaration — which
 is exactly the case the name-keyed set demotes.
 
+`demoted` is the OTHER half of the same walk: a name with at least one known
+declaration AND at least one that is not.  It changes no judgment — it exists so
+`valCondWhat` can tell the user that a re-declaration of the name, not the
+declaration they are looking at, is what made it unknown (review finding 3b).
+
 THE COLLECTOR WALKS STATEMENT BLOCKS ONLY.  A block inside an EXPRESSION
 (`EIfBlock`'s arms, `EWithRoots`' block) is checked against the enclosing `Ctx`
 and its binders never enter the defun's `scope` (a `checkExp` returns a Type,
@@ -4860,20 +4982,30 @@ not a `Ctx`), so a declaration in one cannot be the binder a condition outside
 it reads; collecting it would merge two scopes and demote a name the user never
 shadowed.  Mid has no closure form, so there is no third scope to merge either.
 -}
-valBoolSet : Block -> Dict String ()
+valBoolSet : Block -> { known : Dict String (), demoted : Dict String () }
 valBoolSet body =
     let
         decls =
-            valDeclsInBlock body
+            boolDeclsInBlock body
+
+        seed =
+            List.foldl (\( name, _ ) acc -> Dict.insert name () acc) Dict.empty decls
 
         step set =
             List.foldl
-                (\( name, e ) acc ->
-                    if knownBoolWith set e then
-                        acc
+                (\( name, init ) acc ->
+                    case init of
+                        Nothing ->
+                            -- a `bool` binder: a raw 0/1 temp, never demoted by
+                            -- its own initialiser.
+                            acc
 
-                    else
-                        Dict.remove name acc
+                        Just e ->
+                            if knownBoolWith set e then
+                                acc
+
+                            else
+                                Dict.remove name acc
                 )
                 set
                 decls
@@ -4888,34 +5020,68 @@ valBoolSet body =
 
             else
                 fix next
+
+        known =
+            fix seed
+
+        demoted =
+            List.foldl
+                (\( name, init ) acc ->
+                    if Dict.member name known then
+                        acc
+
+                    else
+                        case init of
+                            Nothing ->
+                                Dict.insert name () acc
+
+                            Just e ->
+                                if knownBoolWith known e then
+                                    Dict.insert name () acc
+
+                                else
+                                    acc
+                )
+                Dict.empty
+                decls
     in
-    fix (List.foldl (\( name, _ ) acc -> Dict.insert name () acc) Dict.empty decls)
+    { known = known, demoted = demoted }
 
 
-valDeclsInBlock : Block -> List ( String, Exp )
-valDeclsInBlock b =
-    List.concatMap (\s -> valDeclsInStmt s.node) b.stmts
+{-| Every declaration that can make a NAME a known bool, in walk order: a `val`
+binder carries its initialiser (`Just e` — known iff that expression is), a
+`bool` binder carries `Nothing` (always a known bool).  Any other declaration of
+the same name (`word`, a pointer, a struct) is NOT collected: it cannot promote
+a name, and a name with no known declaration simply stays out of the set (deny
+by default).
+-}
+boolDeclsInBlock : Block -> List ( String, Maybe Exp )
+boolDeclsInBlock b =
+    List.concatMap (\s -> boolDeclsInStmt s.node) b.stmts
 
 
-valDeclsInStmt : Stmt -> List ( String, Exp )
-valDeclsInStmt stmt =
+boolDeclsInStmt : Stmt -> List ( String, Maybe Exp )
+boolDeclsInStmt stmt =
     case stmt of
         SBind TVal name e ->
-            [ ( name, e ) ]
+            [ ( name, Just e ) ]
+
+        SBind TBool name _ ->
+            [ ( name, Nothing ) ]
 
         SIf _ thn els ->
-            valDeclsInBlock thn ++ Maybe.withDefault [] (Maybe.map valDeclsInBlock els)
+            boolDeclsInBlock thn ++ Maybe.withDefault [] (Maybe.map boolDeclsInBlock els)
 
         SWhile _ b ->
-            valDeclsInBlock b
+            boolDeclsInBlock b
 
         SDoWhile b _ ->
-            valDeclsInBlock b
+            boolDeclsInBlock b
 
         SFor rec ->
-            Maybe.withDefault [] (Maybe.map (\s -> valDeclsInStmt s.node) rec.init)
-                ++ valDeclsInBlock rec.body
-                ++ Maybe.withDefault [] (Maybe.map (\s -> valDeclsInStmt s.node) rec.step)
+            Maybe.withDefault [] (Maybe.map (\s -> boolDeclsInStmt s.node) rec.init)
+                ++ boolDeclsInBlock rec.body
+                ++ Maybe.withDefault [] (Maybe.map (\s -> boolDeclsInStmt s.node) rec.step)
 
         _ ->
             []
@@ -4923,7 +5089,10 @@ valDeclsInStmt stmt =
 
 {-| What the reject CALLS the condition: the binder (or parameter) by name when
 there is one, so the reader is pointed at the declaration to fix, and the form
-otherwise.
+otherwise.  A DEMOTED name (`demotedBools`) says what made it unknown — a
+re-declaration of it elsewhere in the defun — because the declaration the user
+is looking at may well be an `mkbool(..)` (review finding 3b: P19's outer
+`val x = mkbool(..)` is refused because an INNER block re-declares `x`).
 -}
 valCondWhat : Ctx -> Exp -> String
 valCondWhat ctx c =
@@ -4931,6 +5100,13 @@ valCondWhat ctx c =
         EVar x ->
             if List.any (\p -> p.name == x && p.ty == TVal) ctx.params then
                 "the `val` PARAMETER '" ++ x ++ "'"
+
+            else if Dict.member x ctx.demotedBools then
+                "the `val` binder '"
+                    ++ x
+                    ++ "' (a re-declaration of '"
+                    ++ x
+                    ++ "' elsewhere in this defun is not a known bool)"
 
             else
                 "the `val` binder '" ++ x ++ "'"
@@ -5077,7 +5253,7 @@ checkExpAt ctx e =
         EIf c thn els ->
             -- `?:` is VALUE-TRANSPARENT: the form's value IS the chosen
             -- branch's, so the J17 `valuePos` mark passes down unchanged.
-            case checkCond ctx c of
+            case checkCond ctx "?:" c of
                 Err msg ->
                     Err msg
 
@@ -5109,7 +5285,7 @@ checkExpAt ctx e =
             -- blocks check; the agreement arm states the judgment the
             -- form's contract needs and stays correct if the term grammar
             -- ever gains a value-introducing term.)
-            case checkCond ctx c of
+            case checkCond ctx "if" c of
                 Err msg ->
                     Err msg
 
