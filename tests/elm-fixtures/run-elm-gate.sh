@@ -678,12 +678,14 @@ stagedtypedtext() {
   add_check stagedtyped "$1" main "$2" "text $2 $3" "" "$SI/StagedTypedMain.elm" "" stagedtypedtext
 }
 
-# stagedtypedopen <name> <expected-substring>: THE NO-BINDER ROW — the same
+# stagedtypedopen <name> <refusal-text>: THE NO-BINDER ROW — the same
 # generator driven by an OPEN program (p3) with NO BINDER: the token makes the
 # fragment `Code { x : Int } Int`, `render` takes `Code {} a`, and stage 1 must
 # answer the CHECKER'S refusal by name.  This is what makes "a token reaches the
 # residual only inside a binder naming its label" a measured claim; a lift that
-# let open code out reds it.
+# let open code out reds it.  <refusal-text> is the CHECKER's words only — the
+# helper supplies the `open ` mode word the dispatch strips, so the row's args
+# column reads `open <refusal-text>`.
 stagedtypedopen() {
   add_check stagedtyped "$1" "" "$2" "open $2" "" "$SI/StagedTypedMain.elm" "" stagedtypedopen
 }
@@ -1967,7 +1969,7 @@ stagedtyped         stagedtyped_main "$(read_expected stagedtyped.main)"
 stagedtypedtext     stagedtyped_main StagedTypedEmit stagedtyped.module
 stagedtypeddet      stagedtyped_main StagedTypedEmit
 stagedtypedoracle   stagedtyped_oracle "$(read_expected stagedtyped.oracle)"
-stagedtypedopen     stagedtyped_open "open code cannot be rendered: bind x first"
+stagedtypedopen     stagedtyped_open "code cannot be rendered: bind x first"
 
 # --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
 #
@@ -2414,10 +2416,15 @@ dispatch() {
       fi
       mod=$(module_name "$fixfile")
       qname="$mod.$fn"
-      ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage" \
-          timeout 300 node run.js --stage "$gen" $srcs \
-            -- "$fixfile" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
-      rc=$?
+      # `det` runs its OWN two invocations below (the shape the raw
+      # `stageinterpdet` row has): this unconditional run writes a staging dir
+      # det never reads, so running it there would be a third `--stage` per gate.
+      if [ "$mode" != "det" ]; then
+        ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.stage" \
+            timeout 300 node run.js --stage "$gen" $srcs \
+              -- "$fixfile" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+        rc=$?
+      fi
       if [ "$mode" = "open" ]; then
         got="$(cat "$ROW/$name.ssa" 2>/dev/null || true)"
         case "$got" in

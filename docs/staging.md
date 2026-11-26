@@ -212,7 +212,11 @@ pins the result. Two further limits are the parser's, not this rule's: a typed
 quote written directly inside another typed quote's BODY (not spliced) has its
 source text sliced into the residual and is refused at stage 2 — splice the inner
 quote instead — and the reference's spelling is the label's run-time string,
-which is exactly what makes it the same name the binder emits.
+which is exactly what makes it the same name the binder emits.  Nor does it
+guarantee anything about the TYPED route's timing or `.ssa` size: those are
+UNMEASURED, because the economic numbers (`tools/osier-staged-interp.sh`) are
+the RAW route's — that script compiles `StagedGen`/`StagedMain`, never
+`StagedTypedGen`.
 
 **The DSL's `Var` carries its token** (`Var : Label l -> Code env Int -> Has l
 Int env -> Expr env Int`, L1d U3): a program is a function of the code values it
@@ -228,7 +232,7 @@ the reproducers):
 
 - **A rigid result index must be discharged through `Code` at every branch, so
   every branch must answer a CONCRETE `Code τ`.**  `compile : type env a. Expr
-  env a -> Code a` over a two-index GADT CHECKS — provided no branch answers a
+  env a -> Code env a` over a two-index GADT CHECKS — provided no branch answers a
   literal whose type is a flex var: with `.[ 1 ].` (a `number`) in an
   `Int`-indexed branch, the same function is refused `cannot unify Bool with
   Int` at a later `Bool`-indexed branch.  Answer `codeOfInt n`, not `.[ 1 ].`.
