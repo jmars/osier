@@ -1,6 +1,8 @@
 module Type.Synthesize exposing
     ( Sandbox
     , Block(..)
+    , CloseBlock(..)
+    , closeRow
     , Attempt
     , depthLimit
     , search
@@ -160,6 +162,212 @@ signature the programmer wrote).
 renderType : Type -> String
 renderType =
     Rep.pretty
+
+
+{-| M1 U2 — WHY A HOLE'S ROW COULD NOT BE CLOSED. Each case is a DIFFERENT named
+refusal (`Type.Infer` turns it into a diagnostic at the hole's own range), so a
+reader can tell them apart:
+
+  * `CloseUndetermined` — the hole is still a bare flexible variable: nothing in
+    the body demanded a field of it, so there is no record to close.
+  * `CloseRigid` — the shape contains a RIGID variable (a signature skolem, a
+    GADT index, a `type`-bound name). Closing over it would let a hole
+    specialize what the annotation promised to keep general.
+  * `CloseNonRow` — the demands bound the hole to something that is not a
+    record at all (a `number`/`comparable` variable, a function, an ADT), so
+    there is no row to close.
+  * `CloseShared` — the hole's row TAIL (or the hole itself) is ANOTHER pending
+    hole's variable: two holes that share a row cannot both be closed
+    independently, and closing the first over the second would silently pick a
+    shape for both.
+-}
+type CloseBlock
+    = CloseUndetermined
+    | CloseRigid
+    | CloseNonRow
+    | CloseShared
+
+
+{-| THE CLOSE (M1 U2): given the live unifier state and the other pending
+holes' variables, the closed form of a hole's ZONKED type — every record row
+tail in the shape replaced by `REmpty` — or the named refusal above.
+
+WHY THIS IS SOUND AND WHY IT IS ONLY INSPECTION. Closing a row is a guarded
+flex bind: the guards are the four cases; once they pass, replacing `RVar t` by
+`REmpty` is exactly the binding the ordinary unifier makes when an open record
+meets a closed one. This function therefore does NOT touch the state — it
+RETURNS the closed type, and the caller (`Type.Infer.closeOneTypeHole`) performs
+the actual binding by `Uni.unify`ing the hole's zonked shape with this type.
+That keeps the one substitution writer in the tree (`Type.Unify`) the only
+writer, and makes the direction of the narrowing explicit: the closed type is
+the more specific side.
+
+The recursion covers the WHOLE shape (constructor arguments, function types,
+tuples, record fields), so a hole whose demand reached a nested record
+(`req.a.b`) closes every row the demand created, not just the outermost one.
+-}
+closeRow : Uni.State -> List VarId -> Type -> Result CloseBlock Type
+closeRow uni others target =
+    closeTop uni others (Rep.zonk uni.subst target)
+
+
+{-| THE TOP of the hole's shape must BE a record. A bare flexible variable has
+no row to close (`CloseUndetermined`); a flex-MARKED variable or any other type
+constructor is the "constrained to something that is not a record row" refusal;
+a polytype is refused as rigid. (Nested field types are NOT held to this — see
+`closeType`: a field may be a number variable, a list, a function.)
+-}
+closeTop : Uni.State -> List VarId -> Type -> Result CloseBlock Type
+closeTop uni others t =
+    case t of
+        TVar v ->
+            if isOneOf others v then
+                Err CloseShared
+
+            else if Uni.isRigid uni v then
+                Err CloseRigid
+
+            else if v.flex == FNone then
+                Err CloseUndetermined
+
+            else
+                Err CloseNonRow
+
+        TRecord row ->
+            closeRecord uni others row
+
+        TForall _ _ ->
+            Err CloseRigid
+
+        _ ->
+            Err CloseNonRow
+
+
+{-| A NESTED position: close every record row inside it, refuse on a rigid
+variable (closing over a skolem would specialize what the annotation keeps
+general) and on another pending hole's variable (the two-hole interaction), and
+ALLOW an ordinary flexible variable — that is an unconstrained field type, which
+the scheme rewrite quantifies.
+-}
+closeType : Uni.State -> List VarId -> Type -> Result CloseBlock Type
+closeType uni others t =
+    case t of
+        TVar v ->
+            if isOneOf others v then
+                Err CloseShared
+
+            else if Uni.isRigid uni v then
+                Err CloseRigid
+
+            else
+                Ok (TVar v)
+
+        TCon name args ->
+            case closeList uni others args of
+                Err block ->
+                    Err block
+
+                Ok closed ->
+                    Ok (TCon name closed)
+
+        TFun a b ->
+            case closeType uni others a of
+                Err block ->
+                    Err block
+
+                Ok ca ->
+                    case closeType uni others b of
+                        Err block ->
+                            Err block
+
+                        Ok cb ->
+                            Ok (TFun ca cb)
+
+        TTuple ts ->
+            case closeList uni others ts of
+                Err block ->
+                    Err block
+
+                Ok closed ->
+                    Ok (TTuple closed)
+
+        TRecord row ->
+            closeRecord uni others row
+
+        TLabel name ->
+            -- A literal label carries no variable, so nothing to guard.
+            Ok (TLabel name)
+
+        TForall _ _ ->
+            Err CloseRigid
+
+
+closeList : Uni.State -> List VarId -> List Type -> Result CloseBlock (List Type)
+closeList uni others ts =
+    case ts of
+        [] ->
+            Ok []
+
+        t :: rest ->
+            case closeType uni others t of
+                Err block ->
+                    Err block
+
+                Ok c ->
+                    case closeList uni others rest of
+                        Err block ->
+                            Err block
+
+                        Ok cs ->
+                            Ok (c :: cs)
+
+
+{-| A record: close each field's type (nested) and REPLACE the row tail by
+`REmpty`, which is the narrowing. The binding itself happens in the caller's
+`Uni.unify` of this type against the hole's zonked shape.
+-}
+closeRecord : Uni.State -> List VarId -> Row -> Result CloseBlock Type
+closeRecord uni others row =
+    case closeList uni others (List.map Tuple.second row.fields) of
+        Err block ->
+            Err block
+
+        Ok closedFields ->
+            case closeTail uni others row.tail of
+                Err block ->
+                    Err block
+
+                Ok tail ->
+                    Ok (TRecord { fields = List.map2 (\field ct -> ( Tuple.first field, ct )) row.fields closedFields, tail = tail })
+
+
+{-| A row TAIL: `REmpty` is already closed (the body demanded a closed record,
+so there is nothing to narrow); `RVar t` is narrowed to `REmpty` after the two
+guards. Note what the ZONK already did: the shape arrives zonked, so a tail
+variable bound to a record has been SPLICED into the field list and one bound to
+a non-row cannot exist at all (the substitution is kinded — `KRow` variables
+bind to rows only), which is why there is no third case here.
+-}
+closeTail : Uni.State -> List VarId -> RowTail -> Result CloseBlock RowTail
+closeTail uni others tail =
+    case tail of
+        REmpty ->
+            Ok REmpty
+
+        RVar t ->
+            if isOneOf others t then
+                Err CloseShared
+
+            else if Uni.isRigid uni t then
+                Err CloseRigid
+
+            else
+                Ok REmpty
+
+
+isOneOf : List VarId -> VarId -> Bool
+isOneOf vars v =
+    List.any (\other -> other.id == v.id) vars
 
 
 {-| The candidate list as the diagnostic's detail: `C/1, D/0`, or `(none)`.

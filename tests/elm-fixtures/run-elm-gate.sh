@@ -2327,19 +2327,50 @@ elmerr hole_never        'cannot synthesize a term of type Never after depth 3 -
 # resolve, exactly like every other typed-quote refusal row.)
 stagereject hole_quote   'a synthesis hole inside a quote is not supported yet (holesynth U2)'
 
-# --- M1 U1: THE ANNOTATION HOLE'S SURFACE ---
+# --- M1 U1/U2: THE ANNOTATION HOLE — ITS SURFACE, ITS CLOSE, ITS REFUSALS ---
 #
-# The bare `_` in a TYPE ANNOTATION now PARSES (`HoleType`, one arm in both
-# `typeAnnotationNoFn*` oneOf lists), and the CHECKER refuses it BY NAME at the
-# unit's door until M1 U2 closes the hole over the body's demands:
+# U1 (landed 2141157) made the bare `_` in a TYPE ANNOTATION PARSE (`HoleType`,
+# one arm in both `typeAnnotationNoFn*` oneOf lists) and gave it a fresh type
+# variable at `Env.convert`, and the unit's door refused EVERY hole by name.
+# U2 CLOSES the hole at the clause tail (`Type.Infer.closeTypeHoles` ->
+# `Type.Synthesize.closeRow`), rewrites the signature's scheme at SCC end
+# (`applyClosedTypeHoles`) and reports the closed record through
+# `CheckedUnit.inferredHoles`. This block is the handover: the door now covers
+# only the positions with NO clause to close at, so the U1 row MOVES (same
+# sentence, a DIFFERENT position — see m1_unchecked.elm's own header), and the
+# positives/negatives below pin the close itself.
 #
-#     an annotation hole `_` is not closed yet (M1 U2)
+# NO ROW HERE REGISTERS A COMPILE GROUP (`holerow`/`elmerr` own their compiles,
+# like `labelenvget`/`letrow`), so the corpus baseline's batch artifact set
+# stays at 167 BYTE-IDENTICAL groups — no pre-existing program spells `_` in an
+# annotation, because it was a parse error before U1.
 #
-# This row is the placeholder U1 owns; like the holesynth block above it
-# registers NO compile group (`elmerr` owns its compile), so the corpus
-# baseline's artifact set stays at 167 BYTE-IDENTICAL groups — no pre-existing
-# program spells `_` in an annotation, because it was a parse error before this
-# unit (MEASURED on main: `handle : _ -> String` answered `expected '('`).
+# BEFORE (U1) / AFTER (U2) per row: every fixture's own header records both,
+# verbatim.
+
+# THE POSITIVES: each row is an ordinary native value row — the closed hole's
+# TYPE is what makes the program run at all, and the printed value pins that
+# the record's fields are the ones the body selected.
+holerow m1_handler    main "$(read_expected m1_handler)"
+holerow m1_multifield main "$(read_expected m1_multifield)"
+holerow m1_nested     main "$(read_expected m1_nested)"
+
+# THE NEGATIVES, each a DIFFERENT named refusal (a reader must be able to tell
+# them apart): nothing determines the hole; the shape contains a skolem;
+# the demands bound it to a non-record; two holes share a row; the demands
+# CONFLICT (the ordinary unifier's words, no bespoke message); and the closed
+# record NARROWS a caller (the owner-approved direction).
+elmerr m1_undetermined 'an annotation hole `_` is not determined by its definition'"'"'s demands'
+elmerr m1_rigid        'an annotation hole `_` cannot be closed over a shape containing a rigid type variable'
+elmerr m1_nonrow       'an annotation hole `_` was constrained to a type that is not a record row'
+elmerr m1_twohole      'two annotation holes `_` would share a row; the interaction is refused'
+elmerr m1_conflicting  'cannot unify Int with String'
+elmerr m1_extra_field  'missing field extra'
+
+# THE U1 ROW, MOVED: a `_` in a position with NO clause to close at (here a
+# type alias's body) is still refused by the unit's door with U1's sentence. A
+# door that admitted every position would leak a free variable into the alias;
+# a door that still refused SIGNATURE holes would red every `m1_*` positive.
 elmerr m1_unchecked 'an annotation hole `_` is not closed yet (M1 U2)'
 
 # THE DUPLICATE RECORD FIELD (ledger #550) — a plain negative row: `{ user = 1,
