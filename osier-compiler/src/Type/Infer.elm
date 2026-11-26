@@ -822,7 +822,11 @@ how `use x = let y = x in (y + 0, y == "s")` type-checked and printed
 `[cons "7" . false]` at native speed. `ctx.envFree` stays un-zonked: it is the
 merged environment's free variables, computed ONCE per unit (they are fixed
 during a unit's checking) and recomputing them per let-binding over the ~4KLOC
-core-libs corpus was the S5 deferred hot spot.
+core-libs corpus was the S5 deferred hot spot. That omission is SOUND, not merely
+cheap: every variable `envFree` can name is either quantified already — imported
+env schemes are closed (`Env.freeVarsOfScheme` drops their quantifiers,
+Env.elm:1622-1624) and builtins carry no open `monoScheme` — or is `FAppendable`,
+and `generalizeLet` never quantifies an appendable variable (Infer.elm:1738).
 -}
 scopeFreeVars : Rep.Subst -> Ctx -> List VarId
 scopeFreeVars subst ctx =
