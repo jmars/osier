@@ -2327,6 +2327,21 @@ elmerr hole_never        'cannot synthesize a term of type Never after depth 3 -
 # resolve, exactly like every other typed-quote refusal row.)
 stagereject hole_quote   'a synthesis hole inside a quote is not supported yet (holesynth U2)'
 
+# --- M1 U1: THE ANNOTATION HOLE'S SURFACE ---
+#
+# The bare `_` in a TYPE ANNOTATION now PARSES (`HoleType`, one arm in both
+# `typeAnnotationNoFn*` oneOf lists), and the CHECKER refuses it BY NAME at the
+# unit's door until M1 U2 closes the hole over the body's demands:
+#
+#     an annotation hole `_` is not closed yet (M1 U2)
+#
+# This row is the placeholder U1 owns; like the holesynth block above it
+# registers NO compile group (`elmerr` owns its compile), so the corpus
+# baseline's artifact set stays at 167 BYTE-IDENTICAL groups — no pre-existing
+# program spells `_` in an annotation, because it was a parse error before this
+# unit (MEASURED on main: `handle : _ -> String` answered `expected '('`).
+elmerr m1_unchecked 'an annotation hole `_` is not closed yet (M1 U2)'
+
 # THE DUPLICATE RECORD FIELD (ledger #550) — a plain negative row: `{ user = 1,
 # user = 2 }` on its own, no staging involved, refused by the checker's
 # record-literal fold by NAME (the staging twin is `links_dup` above). A row

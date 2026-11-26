@@ -14327,6 +14327,7 @@ checks rt rawMidText =
         ++ rank2Rows
         ++ holeSurfaceRows
         ++ holeSynthRows
+        ++ m1TypeHoleRows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -25615,6 +25616,213 @@ holeSurfaceRows =
             == holeSrc
             && expandedOf signedSrc
             == signedSrc
+        )
+    ]
+
+
+{-| M1 U1 — THE ANNOTATION HOLE'S SURFACE. `_` in a TYPE ANNOTATION parses to
+`HoleType`, converts to a FRESH type variable (never a name-keyed one), and is
+refused BY NAME at the unit's door until the close (M1 U2) exists. Three rows,
+each written so a plausible WRONG implementation reds it:
+
+  * THE PARSE ROW. The bare `_` is a `HoleType` node at every annotation
+    position the grammar admits (arrow domain and result, a record field), and
+    its own range is the `_`'s. `_x` in an annotation is STILL A PARSE ERROR —
+    the `HoleExpr` precedent's LEAK check (plan R-b) at the unit level: an arm
+    that swallowed `_x` would change what a pre-existing program parses, and
+    the corpus (`tools/osier-corpus-ssa.sh`) is the same check over every live
+    artifact.
+  * THE CONVERT ROW. Two `_` in one annotation get DISTINCT variables: a
+    converter that keyed the hole by name (through `typeVar`'s map) would give
+    them one id, and the two holes could then never be told apart (plan R-g).
+  * THE DOOR ROW. The unit is refused by NAME, at the HOLE's OWN range (not the
+    declaration's), until M1 U2 closes it — a checker that silently allocated
+    the variable and went on would accept the source and red this row.
+
+THE SPELLINGS ARE STRING LITERALS, never written in `src/`: `_` in an
+annotation is not real-elm-parseable, so `src/` keeps zero of them and the
+parser stays bootstrap floor (the `holeSurfaceRows` rule, one grammar layer
+out).
+-}
+m1TypeHoleRows : List String
+m1TypeHoleRows =
+    let
+        handleSrc =
+            "module T exposing (handle)\n\n\nhandle : _ -> String\nhandle req =\n    req.user\n"
+
+        twoHoleSrc =
+            "module T exposing (pair)\n\n\npair : _ -> _\npair a =\n    a\n"
+
+        fieldSrc =
+            "module T exposing (rec)\n\n\nrec : { user : _, role : _ } -> _\nrec r =\n    r.user\n"
+
+        nameSrc =
+            "module T exposing (f)\n\n\nf : _x -> String\nf y =\n    \"s\"\n"
+
+        parses src =
+            case Elm.Parser.parseToFile src of
+                Ok _ ->
+                    True
+
+                Err _ ->
+                    False
+
+        annotationOf name src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    List.filterMap
+                        (\decl ->
+                            case Node.value decl of
+                                Declaration.FunctionDeclaration fn ->
+                                    case fn.signature of
+                                        Just (Node _ sig) ->
+                                            if Node.value sig.name == name then
+                                                Just sig.typeAnnotation
+
+                                            else
+                                                Nothing
+
+                                        Nothing ->
+                                            Nothing
+
+                                _ ->
+                                    Nothing
+                        )
+                        file.declarations
+                        |> List.head
+
+                Err _ ->
+                    Nothing
+
+        -- Every `HoleType` NODE under an annotation, in source order.
+        holeNodes node =
+            case Node.value node of
+                TypeAnnotation.HoleType ->
+                    [ node ]
+
+                TypeAnnotation.Typed _ args ->
+                    List.concatMap holeNodes args
+
+                TypeAnnotation.Tupled ts ->
+                    List.concatMap holeNodes ts
+
+                TypeAnnotation.Record fields ->
+                    List.concatMap (\( _, t ) -> holeNodes t) (List.map Node.value fields)
+
+                TypeAnnotation.GenericRecord _ (Node _ recordDef) ->
+                    List.concatMap (\( _, t ) -> holeNodes t) (List.map Node.value recordDef)
+
+                TypeAnnotation.FunctionTypeAnnotation left right ->
+                    holeNodes left ++ holeNodes right
+
+                TypeAnnotation.Bound _ inner ->
+                    holeNodes inner
+
+                TypeAnnotation.GenericType _ ->
+                    []
+
+                TypeAnnotation.Unit ->
+                    []
+
+        holesOf name src =
+            case annotationOf name src of
+                Just ann ->
+                    holeNodes ann
+
+                Nothing ->
+                    []
+
+        -- The hole's own start, rendered the way the error renders it.
+        holeStartOf name src =
+            case holesOf name src of
+                hole :: _ ->
+                    let
+                        r =
+                            Node.range hole
+                    in
+                    String.fromInt r.start.row ++ ":" ++ String.fromInt r.start.column
+
+                [] ->
+                    "no-hole"
+
+        -- The declared scheme's body, through the public collector (convert is
+        -- internal): `pair : _ -> _` must be `TFun (TVar a) (TVar b)`, two
+        -- DISTINCT ids, both quantified.
+        pairVars =
+            case Elm.Parser.parseToFile twoHoleSrc of
+                Ok file ->
+                    case Env.lookupValue "T.pair" (Env.collectFile file) of
+                        Just scheme ->
+                            case scheme.body of
+                                Rep.TFun (Rep.TVar l) (Rep.TVar r) ->
+                                    if l.id /= r.id then
+                                        "distinct "
+
+                                    else
+                                        "shared "
+
+                                _ ->
+                                    "not-two-vars "
+
+                        Nothing ->
+                            "no-scheme "
+
+                Err _ ->
+                    "parse-error "
+
+        pairQuantified =
+            case Elm.Parser.parseToFile twoHoleSrc of
+                Ok file ->
+                    case Env.lookupValue "T.pair" (Env.collectFile file) of
+                        Just scheme ->
+                            List.length scheme.quantifiers
+
+                        Nothing ->
+                            0
+
+                Err _ ->
+                    0
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        rangeOf src =
+            case inferSrc src of
+                Err e ->
+                    String.fromInt e.range.start.row ++ ":" ++ String.fromInt e.range.start.column
+
+                Ok _ ->
+                    "<none>"
+    in
+    [ check "M1 U1 parse: the bare `_` in a TYPE annotation is a `HoleType` node at every position the grammar admits — the arrow DOMAIN and RESULT (`_ -> _` is TWO nodes) and a record field (`{ user : _, role : _ } -> _` is THREE) — while `_x` in an annotation is STILL A PARSE ERROR (a type variable cannot begin with `_`, so the `_` starts nothing and the four pre-unit arms refuse it exactly as before this arm). WOULD FAIL: the pre-unit state (every annotation `_` a parse error), an arm that admitted `_x`, or one that produced a `GenericType \"_\"` instead of a node"
+        (List.length (holesOf "handle" handleSrc)
+            == 1
+            && holeStartOf "handle" handleSrc
+            == "4:10"
+            && List.length (holesOf "pair" twoHoleSrc)
+            == 2
+            && List.length (holesOf "rec" fieldSrc)
+            == 3
+            && parses nameSrc
+            == False
+        )
+    , check "M1 U1 convert: two `_` in ONE annotation become TWO DISTINCT quantified type variables (`pair : _ -> _`'s scheme body is `TFun (TVar l) (TVar r)` with `l.id /= r.id`). WOULD FAIL: allocating the hole through `typeVar`'s NAME-keyed map, which would hand both `_` the same id — the two holes could then never be closed independently (plan R-g)"
+        (String.contains "distinct" pairVars
+            && pairQuantified
+            == 2
+        )
+    , check "M1 U1 door: an annotation hole PARSES and is refused BY NAME at the HOLE's OWN range (`an annotation hole `_` is not closed yet (M1 U2)` at 4:10, not the declaration's range) — until M1 U2 closes it. WOULD FAIL: a unit door that let the source through (the converter allocates the variable happily), or a refusal that reported the declaration's node"
+        (summaryOf handleSrc
+            == "an annotation hole `_` is not closed yet (M1 U2)"
+            && rangeOf handleSrc
+            == "4:10"
+            && summaryOf fieldSrc
+            == "an annotation hole `_` is not closed yet (M1 U2)"
         )
     ]
 
