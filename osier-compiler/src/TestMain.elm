@@ -14294,6 +14294,7 @@ checks rt rawMidText =
         ++ midcFloatRetRows rt
         ++ midcWordTailRows rt rawMidText
         ++ midcValTestRows rt rawMidText
+        ++ midcArmBindRows rt rawMidText
         ++ midcBoolCondRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
@@ -22981,6 +22982,138 @@ tailSlotNames fn =
             )
             lines
     }
+
+
+{-| ARMBIND — THE ARM-BOUNDARY SCOPE, pinned on BOTH arms (the val layout and
+the word layout).
+
+The checker is block-scoped: `Check.checkIf` (:4529) checks the condition and
+BOTH arms from the PRE-statement `ctx` and returns without threading either
+arm's env, and `checkBlock`/`stmtsFold` (:2564) accumulate only WITHIN a block.
+The lowerer's `St.scope`/`St.types` are name-keyed and used to thread ONE state
+through an arm, so a name RE-DECLARED inside an arm reached the sibling arm and
+the continuation spliced inside a falling arm — a silent, arm-dependent
+miscompile.  MEASURED on the untouched tree with the probe of this unit's
+record (the five shapes below, `[e1 t, e1 f, e2 t, e2 f, loop t, loop f,
+arm-internal, two-copy t, two-copy e]`): the word arm printed
+`[22,22,11,11,22,11,6,11,11]` and the val arm `[22,22,22,22,22,11,6,22,22]`
+where the parameter's answers are `[22,11,22,11,22,11,6,22,22]`.
+
+What a row reads: the continuation's `if (x)` must TEST THE PARAMETER.  `x` is
+the first parameter, so the emit is `jnz %a0, ..` — once per spliced copy
+(TWICE where the both-arms-fall duplication splices the continuation into both
+arms).  A leaked read tests the ARM's spilled binder instead (`and`/`ceqw` over
+a `loadl` of its slot) and the count is 0, so the COUNT is what the leak moves,
+on either arm.
+-}
+midcArmBindRows : Rt.Runtime -> String -> List String
+midcArmBindRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "ARMBIND (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every ARMBIND row reads it" False ]
+
+        Ok wordRt ->
+            armBindEmitRows rt wordRt
+
+
+armBindEmitRows : Rt.Runtime -> Rt.Runtime -> List String
+armBindEmitRows rt wordRt =
+    [ check "ARMBIND (a) E1 — a `val` RE-DECLARATION of the `bool` parameter inside an `if` arm (`val x = mkbool(1);` then a one-sided `if`, so the arm FALLS THROUGH) does not reach the continuation: `if (x)` tests the PARAMETER on BOTH arms (`jnz %a0` once).  Before this unit the continuation tested the arm's spilled binder (`and`/`ceqw` over a `loadl`), so the arm decided the answer: MEASURED 22 for x=false on both arms where the parameter says 11"
+        (armBindTests rt wordRt armBindE1 "Ab1" == Just ( 1, 1 ))
+    , check "ARMBIND (b) E2 — the `word x = 5;` TWIN of (a): same claim, and the one that was ARM-DEPENDENT in the most visible way — the leaked binder made the word arm print 11 and the val arm 22 for the same source and the same `x = true`, where the parameter says 22.  After the fix both arms test `%a0` once"
+        (armBindTests rt wordRt armBindE2 "Ab2" == Just ( 1, 1 ))
+    , check "ARMBIND (c) THE CONTROL — a LOOP-BODY re-declaration (`while (i < c) { val x = mkbool(1); i = i + 1; }` then `if (x)`): `lowerLoopStmt` :1279 already restored the body's names, so this row was GREEN before the fix and must stay green after it (a fix that moved a loop would be a different fix)"
+        (armBindTests rt wordRt armBindLoop "Ab3" == Just ( 1, 1 ))
+    , check "ARMBIND (d) ARM-INTERNAL VISIBILITY — a name declared inside an arm IS visible to the rest of THAT arm (`word y = c; y = y + 1; return y;`): the arm's auto-CELL is allocated (`alloc8 8`), stored, and read back twice inside the arm, on both arms.  A restore that fired at the arm's STATEMENT instead of at its boundary would break sequential scoping here"
+        (case ( armBindFn (emitUserSsa rt armBindArm) "Ab4", armBindFn (emitUserSsaWord wordRt armBindArm) "Ab4" ) of
+            ( Just valFn, Just wordFn ) ->
+                armBindCellReads valFn && armBindCellReads wordFn
+
+            _ ->
+                False
+        )
+    , check "ARMBIND (e) THE TWO-COPY SPLICE — an arm whose terminator is a `TIf` with BOTH arms falling gets the continuation lowered TWICE, and each copy shadows the parameter first: BOTH copies must test the parameter (`jnz %a0` TWICE).  Before this unit both copies read the arm's binder (MEASURED 11/11 where the parameter says 22/22), and a fix that restored only the first copy would leave the second wrong"
+        (armBindTests rt wordRt armBindSplice "Ab5" == Just ( 2, 2 ))
+    ]
+
+
+{-| One defun's SSA text out of an emitted bundle (the WHOLE runtime is in the
+bundle, so the defun is found by its mangled symbol); `Nothing` when the source
+does not emit, so no row can pass vacuously on a refusal.
+-}
+armBindFn : Result String String -> String -> Maybe String
+armBindFn emitted moduleName =
+    case emitted of
+        Ok ssa ->
+            ssa
+                |> String.split "function "
+                |> List.filter (String.contains ("$q_" ++ moduleName ++ "_x2ef("))
+                |> List.head
+
+        Err _ ->
+            Nothing
+
+
+{-| The number of `jnz %a0` PARAMETER tests the defun emits on each arm
+(`(val arm, word arm)`), or `Nothing` if either arm does not emit.
+-}
+armBindTests : Rt.Runtime -> Rt.Runtime -> String -> String -> Maybe ( Int, Int )
+armBindTests rt wordRt src moduleName =
+    case ( armBindFn (emitUserSsa rt src) moduleName, armBindFn (emitUserSsaWord wordRt src) moduleName ) of
+        ( Just valFn, Just wordFn ) ->
+            Just
+                ( List.length (String.indexes "jnz %a0," valFn)
+                , List.length (String.indexes "jnz %a0," wordFn)
+                )
+
+        _ ->
+            Nothing
+
+
+{-| (d): the arm's own cell — one `alloc8 8`, one store into it, and TWO reads
+of it (`y = y + 1` and `return y`), beside the `@ret` slot's own load.
+-}
+armBindCellReads : String -> Bool
+armBindCellReads fn =
+    String.contains "alloc8 8" fn
+        && List.length (String.indexes "loadl " fn)
+        >= 3
+
+
+{-| (a): the `val` re-declaration in a FALLING arm.
+-}
+armBindE1 : String
+armBindE1 =
+    "module Ab1\ndefun Ab1.f(x : bool, c : word) -> word {\n  if (c == 1) {\n    val x = mkbool(1);\n    if (c == 9) {\n      return 3;\n    }\n  } else {\n    return 5;\n  }\n  if (x) {\n    return 22;\n  }\n  return 11;\n}"
+
+
+{-| (b): the `word` twin.
+-}
+armBindE2 : String
+armBindE2 =
+    "module Ab2\ndefun Ab2.f(x : bool, c : word) -> word {\n  if (c == 1) {\n    word x = 5;\n    if (c == 9) {\n      return 3;\n    }\n  } else {\n    return 5;\n  }\n  if (x) {\n    return 22;\n  }\n  return 11;\n}"
+
+
+{-| (c): the loop-body control.
+-}
+armBindLoop : String
+armBindLoop =
+    "module Ab3\ndefun Ab3.f(x : bool, c : word) -> word {\n  word i = 0;\n  while (i < c) {\n    val x = mkbool(1);\n    i = i + 1;\n  }\n  if (x) {\n    return 22;\n  }\n  return 11;\n}"
+
+
+{-| (d): a name declared in an arm, assigned and read in the SAME arm.
+-}
+armBindArm : String
+armBindArm =
+    "module Ab4\ndefun Ab4.f(x : bool, c : word) -> word {\n  if (c == 1) {\n    word y = c;\n    y = y + 1;\n    return y;\n  }\n  return 11;\n}"
+
+
+{-| (e): the both-arms-fall duplication — the then-arm's terminator is a `TIf`
+whose two arms are one-sided `if`s, each shadowing `x` first.
+-}
+armBindSplice : String
+armBindSplice =
+    "module Ab5\ndefun Ab5.f(x : bool, c : word, d : word) -> word {\n  if (d == 1) {\n    if (c == 2) {\n      if (c == 3) {\n        word x = 5;\n        return 1;\n      }\n    } else {\n      if (c == 4) {\n        word x = 5;\n        return 2;\n      }\n    }\n  } else {\n    return 5;\n  }\n  if (x) {\n    return 22;\n  }\n  return 11;\n}"
 
 
 {-| VALTEST — a `val`-CLASS condition in a `-> word` defun's TAIL `if` (the
