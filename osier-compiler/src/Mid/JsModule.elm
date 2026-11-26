@@ -19,24 +19,32 @@ module Mid.JsModule exposing (compileEntry)
 -- an unsupported construct inside a REACHED defun is a LOUD compile error
 -- (`Mid.Js.Emit`'s header lists them), never a silently-miscompiled module.
 --
--- WHAT IS DELIBERATELY NOT HERE (U1 scope, recorded rather than faked):
+-- WHAT IS DELIBERATELY NOT HERE (recorded rather than faked):
 --   * USER `.mid` MODULES: refused loudly.  The QBE lane's `.mid` seats
 --     (`Mid.QbeModule.loadUserMids`/`userCollisions`, the extern table, the
 --     RawCall/user-call edges) are a second surface the JS emitter cannot
 --     lower yet, so a group that carries one fails by name instead of
 --     quietly compiling without it.
 --   * THE QBE OPTIMISATION PASSES (flatten/specialise/peephole): not run.
---     They are QBE-cost-model passes; the JS backend's U1 claim is
+--     They are QBE-cost-model passes; the JS backend's claim is
 --     CORRECTNESS over the raw tree, and `Mid.Ir` is type-ERASED, so skipping
 --     them cannot change a program's meaning (only its speed) — the same
 --     reason the ZINC tier's passes were not run for the native path.
 --   * `Rt.main` / THE DRIVER'S META TABLE / `rt_callN` DISPATCHERS: the JS
---     driver calls the entry directly (see `Mid.Js.Emit.entryDriver`).  U1's
---     fixture reaches no runtime defun at all, so the runtime half of the
---     emit is exercised by nothing yet — recorded in the result node.
+--     driver calls the entry directly (see `Mid.Js.Emit.entryDriver`).
+--     MEASURED in U2, not assumed: `Rt.main` is a word-ABI driver whose first
+--     acts are `rawsym("qbe_meta")` (a static table `Mid.Qbe.Lower` GENERATES,
+--     Lower.elm:19359) and `aggcall val rawsym("rt_callN")(...)` (dispatchers
+--     Lower SYNTHESISES, Lower.elm:1040/3754), and every `Rt.*` value defun is
+--     written against the 40-byte `:val` raw heap (the whole `UnsafeNode`
+--     set).  Emitting that lane is a unit of its own; `Mid.Js.Emit`'s header
+--     states the boundary and what this backend substitutes for the printer.
+--     The interpreter made the same cut: "THE BOOT: `Rt.main` is NOT executed"
+--     (Interp.elm's header).
 --   * TAIL CALLS: not ported (plan §4, U3).
 --   * The plan's F1 gap: Ints are JS doubles here, so the runtime's i64 wrap
---     diverges, and an out-of-range Int literal is refused at emit time.
+--     diverges, an out-of-range Int literal is refused at emit time, and a
+--     Float's integral rendering loses its `.0`.
 
 import Dict exposing (Dict)
 import Elm.Syntax.File as File
