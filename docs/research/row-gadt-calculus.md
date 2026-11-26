@@ -1512,6 +1512,15 @@ substitution, so it has no image under which a code value could carry it.
    whose tree is a quote node (`residualT_quote_of_quote`). The residual
    commutes with quote at every level, because the target's `CQuote` is a
    constructor and not an elimination.
+5. The **context INDEX** of the implementation's `Code ctx τ` (§9.8's design)
+   is not mechanized: the calculus keeps `Code τ` (one index) and models the
+   licence a code value carries as the ENVIRONMENT `Γ` a label binder extends.
+   So §9.8's `clam_hygienic` is the calculus-side answer to "which references
+   may a binder's body have", while the implementation's answer is a type index
+   the type checker unifies — a refinement of the same statement, not a
+   different one, but not the same object. The `Label`-kind question
+   (`label-variables.md` §6: a label as a type-level variable) is untouched by
+   either.
 
 ### 9.5 The target-typing relation: the residual
 
@@ -1565,11 +1574,14 @@ inductive CodeExpr : Ty → Type
   | CHole  (x : TName) (τ : Ty)             : CodeExpr τ
   | CQuote (σ : Ty) (t : CodeExpr σ)        : CodeExpr (Code σ)
   | CSplice(σ : Ty) (t : CodeExpr (Code σ)) : CodeExpr σ
+  | CLam   (ℓ : Label) (α : Ty) {β} (t : CodeExpr β) : CodeExpr (Ty.fn α β)
 ```
 
 `CBase` embeds the base fragment through one node (the layer trick `SType.embed`
 uses), `CHole` is an OPEN-CODE index whose only licence is `Γ`, `CQuote` makes a
-nested template data, and `CSplice` is running a code value *inside* a template.
+nested template data, `CSplice` is running a code value *inside* a template, and
+`CLam` is the label BINDER §9.8 adds — the residual lambda whose name is the label the
+term carries.
 The target term language gains one form, `tcode σ t` (a literal carrying the tree
 and its type), and one run form `tsplice`; its judgment `THasType` embeds
 `HasType` through `tbase`, and its code-literal rule is the discipline's teeth:
@@ -1583,7 +1595,7 @@ premise is the whole answer to the MetaOCaml objection: a code literal can never
 carry an equation from a store that does not exist where it is emitted.
 
 **The residual is total.** `Reifies e t` (the tree) and `ResidualT e t τ` (the
-residual, at the type) have three structural clauses each and no `none`
+residual, at the type) have four structural clauses each and no `none`
 anywhere: `base e ↦ tbase e`, `quote e_b ↦ tcode σ t` where `Reifies e_b t`,
 `splice e_c ↦ tsplice (residual of e_c)`. Both are delivered as RELATIONS, and
 that is forced by the proof assistant rather than chosen: `SType` is
@@ -1613,9 +1625,11 @@ content at the target. The axiom audit is unchanged from §9.5 —
 **The clean-mode fact, at the data.** `clean_quote_tree_is_ambient`: for a
 `.clean` code value at ambient `Δ₀` and ARBITRARY current store `Δ`, the
 payload's tree typechecks at `(Δ₀, Δ₀)` — the branch store is *erased* by the
-boundary. `holes_ambient_licensed`: every hole of a typeable tree is an
-environment index at the type the hole is used at, so no store fact can be
-smuggled through a hole and no branch equation can ride one out of a template.
+boundary. `holes_ambient_licensed`: every hole of a typeable tree is either an
+environment index at the type the hole is used at, or a LABEL a `CLam` of the tree
+itself introduces (§9.8 generalized it; before `CLam` existed the second disjunct was
+absent and the claim was true because no binder could license a hole), so no store fact
+can be smuggled through a hole and no branch equation can ride one out of a template.
 
 **The data-case negative.** §9.5's `naive_residual_unsound` is a statement about
 the residual TERM. The new negative is about the emitted DATA:
@@ -1636,7 +1650,7 @@ is assumed to get it.
 whether residualization is name-free — i.e. whether the MetaOCaml **gensym** problem (a
 canonical name supply threaded through the translation, with determinism conditioned on
 it) has any analogue here. It does not, and the reason is structural, clause by clause:
-residualization never **substitutes** (`Reifies`/`ResidualT` have three clauses each and
+residualization never **substitutes** (`Reifies`/`ResidualT` have four clauses each and
 the only operation is constructor rearrangement; `Typing` has no term-level substitution
 at all — its `substTyVar`/`substRowVar`/`substVarTy` are type-level and the residual path
 calls none of them), eliminated splices are removed **structurally** (`residual?_nested`
@@ -1646,18 +1660,19 @@ ever copied beside a name it could capture. No substitution ⇒ no capture to av
 name supply to thread. Had the bet been false the route would have been the canonical
 freshener with determinism conditioned on it; it is not taken because it is not needed.
 
-**The printer.** 27 clauses over the five sorts a term's text can contain, each sort's
+**The printer.** 28 clauses over the five sorts a term's text can contain, each sort's
 census pinned by a `length` theorem so a missing constructor is a compile error rather
 than a hole: `Expr` (12 — every base constructor), its `Pattern` sub-grammar (6), the
-`Var` a `typebind` binds (2), `CodeExpr` (4), `TExpr` (3). `Ty`/`Row` are deliberately not
+`Var` a `typebind` binds (2), `CodeExpr` (5 — §9.8 added the binder), `TExpr` (3). `Ty`/`Row` are deliberately not
 printed: λρG's term grammar carries no annotations, so no type ever appears in a term's
-text. The three clauses that carry the staging content:
+text. The clauses that carry the staging content:
 
 ```
 emit (CBase τ e)      = emitExpr e              -- the payload, carried verbatim
 emit (CHole x τ)      = x                       -- an open-code index: the env's own name
 emit (CQuote σ t)     = ".<" ++ emit t ++ ">."  -- a nested template is a template
 emit (CSplice σ t)    = ".~" ++ emit t ++ "."   -- a run inside a template is a run
+emit (CLam ℓ α t)     = "(λ " ++ ℓ ++ ". " ++ emit t ++ ")"   -- a binder names its label
 ```
 
 **The determinism theorem.** Two residuals of one term at one type have one text:
@@ -1694,6 +1709,125 @@ of the bet: the source fixes the names, the printer preserves them, so `λ x. x`
 terms agreeing. There is no parser, no roundtrip and no injectivity of `emit`, the emitted
 syntax is this document's choice rather than the implementation's, and the opaque-code
 interpreter remains the runtime's obligation (§9.4 item 1).
+
+### 9.8 Label binders: a residual lambda whose licence is the environment
+
+§9.6's tree had a hole (`CHole x τ`) and a template, but no node that BINDS a name — so
+every hole had to be licensed by `Γ`, and a code value whose text names a variable could
+only be built where that variable was already in scope. The L1d unit adds the node that
+makes a staged variable's token checked at all: a **label binder**, whose body may refer to
+the label the binder introduces. Two terms and two rules, in `lean/Staging.lean` and
+`lean/CodeExpr.lean`:
+
+```
+CExpr    | bind (ℓ : Label) (α : Ty) (e_b : CExpr) : CExpr
+CodeExpr | CLam (ℓ : Label) (α : Ty) {β : Ty} (t : CodeExpr β) : CodeExpr (Ty.fn α β)
+
+SType.bind :
+  SType ((ℓ, ⟨[], α⟩) :: Γ) CEnv m Δ₀ (payloadStore m Δ₀ Δ) R e_b β →
+  SType Γ CEnv m Δ₀ Δ R (CExpr.bind ℓ α e_b) (Code (Ty.fn α β))
+
+THasCode.clam :
+  THasCode ((ℓ, ⟨[], α⟩) :: Γ) CEnv Δ₀ Δ R β t →
+  THasCode Γ CEnv Δ₀ Δ R (Ty.fn α β) (.CLam ℓ α t)
+```
+
+**The licence is the environment, and the STORE does not move.** The body is checked at the
+EXTENDED `Γ` — a reference to `ℓ` is an ordinary `HasType.var` lookup, exactly as a
+source-level variable is — and at the SAME payload store: `SType.bind`'s premise sits at
+`payloadStore m Δ₀ Δ`, the store §9.3's boundary already fixed. A binder therefore cannot
+launder a branch's refinement into the residual, which is the theorem
+`clean_rejects_escape_through_a_binder`: the §9.2 counterexample wrapped in a binder is
+still underivable in `.clean` mode, refused by the same store argument one environment
+extension later. (`Label` and `TName` are both `String` — `Typing.lean:97,100`, two
+independent abbreviations of it — so the extension is well-formed without a label kind;
+the `Label`-kind question stays open, `label-variables.md` §6.)
+
+**`Γ` had to become an INDEX of both inductives, and that is measured.** With `Γ` a
+PARAMETER of `SType`/`THasCode`, the binder rules are refused by the kernel: *"Mismatched
+inductive type parameter"*, because the premise is at a context the parameter fixed. So
+both judgments are `SType : Ctx → CtorEnv → Mode → …` and `THasCode : Ctx → CtorEnv → …`,
+every explicit constructor application gains `Γ CEnv` first, and every `induction … with`
+alternative binds them. Two consequences worth stating: a proof that used to depend on `Γ`
+being fixed now has its induction hypothesis at ANOTHER `Γ` (only `Reifies.typed` and
+`residualT_sound_aux`'s `bind`/`quote` cases reach that), and `residualT_sound_aux`'s
+statement fixes the mode to the LITERAL `.clean`, over which an induction is refused
+(*"Index in target's type is not a variable"*) — the proof generalizes the mode first
+(`generalize`) and discharges the equation it carries in each case, with the statement
+unchanged.
+
+**The hygiene theorem.** Two statements, both about the TREE's holes (its open indices):
+
+```
+holes_ambient_licensed (generalized, same name):
+  ∀ p ∈ holes t, (∃ s, lookupVar Γ p.1 = some s ∧ instantiates s p.2) ∨ p.1 ∈ boundLabels t
+
+clam_hygienic (new):
+  THasCode Γ CEnv Δ₀ Δ R (Ty.fn α β) (.CLam ℓ α t) →
+  ∀ p ∈ holes t, (p.1 = ℓ ∧ instantiates ⟨[], α⟩ p.2) ∨
+    (∃ s, lookupVar Γ p.1 = some s ∧ instantiates s p.2) ∨ p.1 ∈ boundLabels t
+```
+
+`holes_clam` records that a binder removes no hole (`holes (.CLam ℓ α t) = holes t`, `rfl`), and `bindersOf`/`boundLabels` collect the tree's own binder context (label and
+type; the label list is what the licence statement names). Read together: every free
+reference of a well-typed residual is either a variable the AMBIENT environment licenses or
+a label one of the residual's own lambdas binds — and under ONE binder, `clam_hygienic` says
+the binder contributes exactly one licence, `ℓ` at the type it declares, with everything
+else outer or deeper. Stated honestly, two deviations from the plan's sketch: the plan's
+two-disjunct form (`p = (ℓ, α) ∨ outer`) is FALSE for a nested binder (the body's own
+`CLam` licenses holes too), so the deeper-binder disjunct is there; and the type agreement
+is `instantiates ⟨[], α⟩ p.2` — the scheme form the derivation carries — rather than
+syntactic equality with `α`, which would need a substitution-identity lemma this calculus
+does not have. Neither changes what the theorem is FOR: nothing can be a free reference of a
+binder's body except the binder's own label, an outer variable, or a deeper binder.
+
+The third disjunct reads "bound SOMEWHERE in the tree", which is the same set as "bound
+by an ENCLOSING binder" for this datatype: every `CodeExpr` constructor has at most one
+`CodeExpr` child, so a tree is a CHAIN, every hole is its leaf and every entry of
+`bindersOf t` is an ancestor of it; and by `THasCode.clam`'s shape the only way a label
+enters a hole's `Γ` is through an ancestor `clam`, so a hole cannot reference a
+non-enclosing binder. A future node with two code children (an application) would make
+the two readings differ, and the statement would then have to name the binder prefix.
+
+**The calculus ALLOWS shadowing; the implementation refuses it.** `lookupVar` is
+`List.find?`, which takes the first matching entry of the extended `Γ` — the innermost
+binder is the head — so `CLam "x" Int (CLam "x" Bool (CBase Bool (var "x")))` is well-typed
+with the reference at `Bool` (a §7 `example`, not a theorem: it records a design
+difference). The implementation's context SPLIT (`Code ctx τ` with a RECORD index, plan U2's
+`N4`) refuses a duplicate binder because a row cannot carry one label twice — a conservative
+restriction, and the reason no freshness machinery is needed to reconcile them.
+
+**The emitted side.** `emit` gains a fifth clause,
+`emit (.CLam ℓ α t) = "(λ " ++ ℓ ++ ". " ++ emit t ++ ")"` (`emit_clam`), the census
+`allTreeForms` a fifth entry (`allTreeForms_census … = 5`), and the determinism corollary is
+UNCHANGED in statement: `ResidualT.det`'s new `bind` case is structural and
+`Reifies.text_det`/`residual_text_deterministic` still take exactly the two derivations they
+took. The name-free bet (§9.7) holds at the clause that introduces a binder for the reason
+it held everywhere else: the name printed is the label the NODE CARRIES, not one the printer
+invents — so a binder adds a clause, not a name supply.
+
+**Counting, as measured on the tree.** Strict method (`^(theorem|lemma)`, anchored at
+column 0 — `^\s*` gives 217 instead, because it also matches the 14 theorems indented
+inside `mutual` blocks (`TypingStore` 5, `RowGadt` 6, `Preserve` 3) and 2 comment lines
+that begin `theorem`):
+`Staging` 21 → 22 (`clean_rejects_escape_through_a_binder`), `CodeExpr` 31 → 33
+(`clam_hygienic`, `holes_clam`; `holes_ambient_licensed` generalized, not added), `Emit`
+49 → 50 (`emit_clam`), 197 → 201 overall. The paper's method (`^\s*theorem\b`, summed over
+`lean/*.lean`) 212 → 216. Those are THIS section's delta, measured against the tree the
+binder landed on; on a tree that also carries Q1's four `TypingStore` theorems the two
+methods read 201 → 205 and 216 → 220 (`TypingStore` 24 → 28 strict, 29 → 33 by the
+paper's method; every other file's count is the one above). Axiom audit: `clam_hygienic` is
+`[propext, Quot.sound, Typing.Captures, Typing.Unifies]` — the permitted set or fewer — and
+every must-keep theorem's list is byte-identical to the pre-change tree
+(`tier_R_forces_escape` `[propext, Quot.sound, Typing.Unifies]`,
+`codeTierR_forces_escape` `[propext, Quot.sound]`).
+
+**Why this is the calculus half of a checked token.** The implementation's staged variable
+carries a `Code ctx Int` token whose TYPE says which context it needs, and `render` accepts
+only CLOSED code (`Code {} τ`), so a token can reach the residual only under a binder that
+splits that very context at that very label. The mechanized statement here is the same claim
+one level down: a binder's body has no reference the binder does not license. §9.4 item 5
+states the gap between the two — the context index is not mechanized.
 
 ---
 
