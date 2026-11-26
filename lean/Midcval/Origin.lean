@@ -384,7 +384,258 @@ about what a store wrote. -/
     blitFacts c.slots src dst n f (fun k => slots.getD k Fact.top)
   | _ => []
 
-/-! ## 5. The fixpoint -/
+/-! ## 5. The USE SHAPE — which names the defun only ever treats as INTEGERS
+
+`heap` answers "may this word be, or be derived from, a tagged heap pointer".
+For a name whose DEFINITION SITES disagree — the emit's three-way unbox:
+`extsw %t9` (an int) | `loadl %t11` (a payload cell, `Fact.valueCell`) |
+`sar %t0, 3` (a decode) — the join is `heap = true` on the strength of ONE arm,
+and R1a/R3 then report the name at every safepoint it is live across even when
+every USE of it is integer arithmetic (`add %t8, %t55`).  The program unboxed an
+INTEGER: the typechecker's guarantee is that the cell held a fixnum, and the
+validator defers to the typechecker exactly where the typechecker speaks.  So
+the pass below CLEARS `heap` on the sites of a name the defun only ever uses as
+an integer.
+
+WHAT IT NEVER CLEARS.  The safety of the whole pass is these three sets, and a
+name in any of them is never refined:
+
+  VALUE uses (`UseInfo.values`) — the word is read as a tagged word or as a heap
+    pointer: a mask that CLEARS high bits (`and x, 7`, `and x, -8`, `and x, 15`
+    — the result cannot be a pointer, so `x` was a tagged word), a small
+    positive low-bit mask (`or x, 1` the re-tag, `xor x, c` for `0 < c < 8`),
+    `sub x, 1` (the untag), an `l`-class call argument, an `env` argument, an
+    indirect call target, `ret`, a `storel`/`stored` of the word, and every op
+    outside the integer vocabulary below (deny by default).
+  ADDRESS uses (`UseInfo.addrs`) — the word IS an address: the operand of a
+    `load`, the address of a `store`, either side of a `blit`.
+  DERIVED-FROM-A-NON-INTEGER uses — the word is an operand of an `add`/`sub`
+    whose RESULT is a value or an address use (`%p = add %t8, 8`, then
+    `loadl %p`).  This is the arm D1 requires and the reason `add %t8, 24` is
+    not by itself proof of an integer: the same op computes the interior
+    address, so the closure is BACKWARD over the derivation edges
+    (`UseInfo.edges`).
+
+INTEGER uses (`UseInfo.ints`, `UseInfo.cands`) — the word is treated as an
+integer: an operand of `sar`/`shr`/`shl`/`mul`/`div`/`rem`/`udiv`/`urem`, of a
+`cmp`, of an `ext*`; the value of a NARROW store (`storew`/`storeh`/`storeb`); a
+`jnz` condition; a `w`-class call argument; and an operand of
+`add`/`sub`/`and`/`or`/`xor` whose OTHER operand is a constant (not one of the
+tag idioms above) or a name already known to be an integer — the propagation
+D3 asks for, a forward fixed point along `cands`.
+
+A name is refined iff it has AT LEAST ONE integer use and NO value, address or
+derived-from-a-non-integer use.  A name with no uses at all is not refined.
+
+IN ONE LINE: the validator may adopt the program's view of a word as an INTEGER
+and never its view of a word as an ADDRESS (D1).  An untagged pointer into a
+moving heap object held across a collecting call is the byte-cursor hazard
+(#360/#370) and a row on it is correct.
+
+WHERE IT RUNS.  `Origins.compute` calls `refineUseShape` AFTER the fixpoint
+converges and before it returns, so a refined `heap` never feeds back into
+another site's fact through `factOfArg` (D2).  `heap` is read ONLY by
+`Masks.ofCtx` (Safepoints.lean:162 `valTemps`, :167 `valSlots` — MEASURED by
+grep: no other module reads the field), never by `Abi.isScanSafe`, which reads
+`tag`/`tagNotPtr` — and this pass touches neither, nor the `slot` map, so R2,
+R1b and R5 cannot move. -/
+
+/-- What one instruction says about the names it reads.  `values` and `addrs`
+both BLOCK a refinement; `ints` is an unambiguous integer use; `cands` is an
+integer use that depends on the OTHER operand (`none` = a constant, hence
+already an integer); `edges` are the `add`/`sub` derivation pairs the backward
+closure walks. -/
+structure UseInfo where
+  /-- names read as a tagged word or a heap pointer -/
+  values : List String := []
+  /-- names used as an ADDRESS -/
+  addrs : List String := []
+  /-- names with an unambiguous integer use -/
+  ints : List String := []
+  /-- candidate integer uses: the name, and its other operand (`none` = const) -/
+  cands : List (String × Option String) := []
+  /-- `(result, operand)` of an `add`/`sub` -/
+  edges : List (String × String) := []
+  deriving Inhabited
+
+def UseInfo.merge (a b : UseInfo) : UseInfo :=
+  { values := a.values ++ b.values, addrs := a.addrs ++ b.addrs, ints := a.ints ++ b.ints,
+    cands := a.cands ++ b.cands, edges := a.edges ++ b.edges }
+
+def UseInfo.ofList (us : List UseInfo) : UseInfo := us.foldl UseInfo.merge {}
+
+/-- `and x, C` where `C` CLEARS high bits — the result cannot be a full pointer,
+so `x` was read as a tagged word (or a bit field), never as a pointer.  The two
+full-width masks the emit uses (`-1`, `4294967295`) are zero/sign EXTENSIONS and
+stay integer operations. -/
+def clearsHighBits (n : Int) : Bool := n != -1 && n != 4294967295
+
+/-- `or`/`xor` with a small positive constant: the re-tag `or x, 1` and its
+kind, which read `x` as a tagged word. -/
+def lowBitMask (n : Int) : Bool := 0 < n && n < 8
+
+/-- The CONSTANT-operand arm of `binOperand`.  A mask that clears high bits, the
+re-tag `or x, 1` (and `xor x, c` for `0 < c < 8`) and the untag `sub x, 1` read
+`x` as a tagged word; every other constant is an integer use. -/
+def binConstOperand (op : String) (n : Int) (t : String) : UseInfo :=
+  if (op == "and" && clearsHighBits n) || ((op == "or" || op == "xor") && lowBitMask n)
+      || (op == "sub" && n == 1) then
+    { values := [t] }
+  else { cands := [(t, none)] }
+
+/-- The shape of `x`'s use as an operand of `x OP other`.  A SYMBOL operand is
+neither: the text does not say whether the temp is a base or an offset, so the
+temp is not an integer use. -/
+def binOperand (op : String) (other x : Arg) : UseInfo :=
+  match x with
+  | .tmp t =>
+    if op == "sar" || op == "shr" || op == "shl" || op == "mul" || op == "div"
+        || op == "rem" || op == "udiv" || op == "urem" then
+      { ints := [t] }
+    else if op == "add" || op == "sub" || op == "and" || op == "or" || op == "xor" then
+      match other with
+      | .con n => binConstOperand op n t
+      | .tmp u => { cands := [(t, some u)] }
+      | .sym _ => { values := [t] }
+    else { values := [t] }
+  | _ => {}
+
+/-- One `bin`.  The `add`/`sub` edges are recorded whatever the operand shapes:
+a result that turns out to be a value or an address blocks its operands. -/
+def binInfo (d : Option String) (op : String) (a b : Arg) : UseInfo :=
+  let ua := binOperand op b a
+  let ub := binOperand op a b
+  let edge (x : Arg) : List (String × String) :=
+    if op == "add" || op == "sub" then
+      match d, x with
+      | some dd, .tmp t => [(dd, t)]
+      | _, _ => []
+    else []
+  { ua.merge ub with edges := edge a ++ edge b }
+
+/-- The shape of a call's reads.  An `l` argument is a Value, a `w` argument an
+integer, and an indirect target (a code address) is neither refined nor an
+integer use. -/
+def callInfo (target : Arg) (args : List CallArg) : UseInfo :=
+  let tgt : UseInfo := match target with
+    | .tmp t => { values := [t] }
+    | _ => {}
+  let one : CallArg → UseInfo
+    | .val ty a =>
+      if ty == "w" then { ints := a.temp?.toList }
+      else if ty == "l" then { values := a.temp?.toList }
+      else {}
+    | .env a => { values := a.temp?.toList }
+    | .ellipsis => {}
+  tgt.merge (UseInfo.ofList (args.map one))
+
+/-- The shape of one instruction's reads. -/
+def useInfo (i : Inst) : UseInfo :=
+  match i with
+  | .bin d _ op a b => binInfo d op a b
+  | .cmp _ _ _ a b =>
+    -- a comparison reads both words as integers
+    { ints := [a, b].filterMap (fun x => x.temp?) }
+  | .load _ _ _ a => { addrs := a.temp?.toList }
+  | .unary _ _ op a =>
+    if op == "extsw" || op == "extuw" || op == "extsb" || op == "extub"
+        || op == "extsh" || op == "extuh" then { ints := a.temp?.toList }
+    else { values := a.temp?.toList }
+  | .store op v addr =>
+    -- a NARROW store truncates the word: an integer.  A `storel`/`stored` of it
+    -- writes a whole word into memory the collector scans: a Value.
+    if op == "storew" || op == "storeh" || op == "storeb" then
+      { ints := v.temp?.toList, addrs := addr.temp?.toList }
+    else { values := v.temp?.toList, addrs := addr.temp?.toList }
+  | .blit src dst _ => { addrs := src.temp?.toList ++ dst.temp?.toList }
+  | .call _ _ target args => callInfo target args
+  | .tcall _ target args => callInfo target args
+  | .alloc _ _ => {}
+  | .cmt _ => {}
+
+/-- The shape of a block's jump: a `jnz` condition is an integer, a `ret` of a
+word is a Value. -/
+def jumpInfo : Jump → UseInfo
+  | .jnz c _ _ => { ints := c.temp?.toList }
+  | .ret (some a) => { values := a.temp?.toList }
+  | _ => {}
+
+/-- Every read of the defun, in text order. -/
+def allUseInfos (f : Func) : List UseInfo :=
+  f.blocks.toList.flatMap (fun b => b.body.toList.map useInfo ++ [jumpInfo b.jump])
+
+/-- THE PASS: the names of `f` that the defun only ever treats as INTEGERS —
+at least one integer use, and no value, address or derived-from-a-non-integer
+use.  Both closures are worklists over the instruction stream, so the cost is
+linear in the defun's uses per round and bounded by the number of names. -/
+def integerNames (f : Func) : Std.HashSet String :=
+  Id.run do
+    let mut values : Std.HashSet String := {}
+    let mut addrs : Std.HashSet String := {}
+    let mut ints : Std.HashSet String := {}
+    let mut cand0 : List String := []
+    let mut candU : List (String × String) := []
+    let mut edges : List (String × String) := []
+    for u in allUseInfos f do
+      for nm in u.values do values := values.insert nm
+      for nm in u.addrs do addrs := addrs.insert nm
+      for nm in u.ints do ints := ints.insert nm
+      for (t, o) in u.cands do
+        match o with
+        | some x => candU := (t, x) :: candU
+        | none => cand0 := t :: cand0
+      for e in u.edges do edges := e :: edges
+    -- (1) THE BACKWARD CLOSURE: a name derived into a value or an address is
+    -- itself read as a pointer, whatever the op that derived it.
+    let mut byDst : Std.HashMap String (List String) := {}
+    for (d, s) in edges do byDst := byDst.insert d (s :: byDst.getD d [])
+    let mut nonInt := values
+    for nm in addrs do nonInt := nonInt.insert nm
+    let mut work : Array String := nonInt.toArray
+    while work.size > 0 do
+      let nm := work.back!
+      work := work.pop
+      for s in byDst.getD nm [] do
+        if !nonInt.contains s then
+          nonInt := nonInt.insert s
+          work := work.push s
+    -- (2) THE INTEGER CLOSURE: the unambiguous integer uses, then the
+    -- candidates whose other operand is a constant or an already-known integer.
+    let mut byOther : Std.HashMap String (List String) := {}
+    for (t, u) in candU do byOther := byOther.insert u (t :: byOther.getD u [])
+    let mut intOK : Std.HashSet String := {}
+    let mut work2 : Array String := #[]
+    for nm in ints.toArray do
+      if !nonInt.contains nm && !intOK.contains nm then
+        intOK := intOK.insert nm
+        work2 := work2.push nm
+    for t in cand0 do
+      if !nonInt.contains t && !intOK.contains t then
+        intOK := intOK.insert t
+        work2 := work2.push t
+    while work2.size > 0 do
+      let nm := work2.back!
+      work2 := work2.pop
+      for t in byOther.getD nm [] do
+        if !nonInt.contains t && !intOK.contains t then
+          intOK := intOK.insert t
+          work2 := work2.push t
+    return intOK
+
+/-- Clear `heap` on every site of a name the defun only ever treats as an
+integer.  `tag`/`tagNotPtr`/`ptr` are untouched, so R2's predicate cannot move;
+the `slot` map is untouched, so R1b/R2's slot facts cannot move. -/
+def refineUseShape (c : Ctx) (site : Array Fact) : Array Fact :=
+  Id.run do
+    let ints := integerNames c.f
+    if ints.isEmpty then return site
+    let mut out := site
+    for s in [0:c.vars.n] do
+      if ints.contains (c.vars.nameOf.getD s "?") then
+        out := out.set! s { out.getD s Fact.bot with heap := false }
+    return out
+
+/-! ## 6. The fixpoint -/
 
 structure Origins where
   site : Array Fact
@@ -458,9 +709,14 @@ def Origins.compute (c : Ctx) : Origins :=
       -- `slots` is threaded through the passes, so its own growth is the
       -- second convergence signal; both are monotone and both are checked.
     converged := !changed
+    -- THE USE-SHAPE REFINEMENT (§5).  AFTER convergence and before the return:
+    -- running it inside the loop would let a refined `heap` feed back into
+    -- another site's fact through `factOfArg` (D2), which is the one way this
+    -- pass could widen rather than narrow.
+    site := refineUseShape c site
     return { site, slot := slots, converged, passes := pass }
 
-/-! ## 6. The exhaustive check of the tag transfer (plan §3 S2)
+/-! ## 7. The exhaustive check of the tag transfer (plan §3 S2)
 
 The exactness claims in this file's header are CHECKED, not inspected: for every
 op in {and, or, xor, add, sub} and every pair of concrete tags (a, b) in 0..7,
@@ -505,7 +761,7 @@ def tagTransferOK : Bool :=
         n := n + 1
   IO.println s!"TAG-TRANSFER EXHAUSTIVE: {n} cases (5 ops x 64 tag pairs) x 2 masks (tag, tagNotPtr), all exact"
 
-/-! ## 7. The Value-cell fact's safety, checked at BUILD time
+/-! ## 8. The Value-cell fact's safety, checked at BUILD time
 
 `Fact.valueCell` is the fact a payload-cell load (or an `l` param) carries.  Its
 claim — "scan-safe whatever its tag" — is two mask facts, and both are `#guard`ed
@@ -515,5 +771,174 @@ claim as a theorem. -/
 
 #guard isScanSafe Fact.valueCell.tagNotPtr Fact.valueCell.tag
 #guard Fact.valueCell.tag == 3 && Fact.valueCell.tagNotPtr == 1
+
+/-! ## 9. The use-shape pass, checked at BUILD time
+
+The pass of §5 is the one part of this file whose answer is a JUDGEMENT about the
+program's intent, so its two directions are pinned here by a toy defun run
+through the REAL pipeline (`parseSsa` → `Ctx.ofFunc` → `Origins.compute`), not
+by inspection.  The toy is the emit's three-way unbox — `extsw` | `loadl` of a
+payload cell | `sar` — joined at a block, which is the shape whose JOIN carries
+`heap` on the strength of the `loadl` arm alone:
+
+  * `toyUnboxInt` — every use after the join is integer arithmetic (`add %t8,
+    24`, and `add %t8, %t20` with `%t20` an integer) → `%t8` is NOT a val temp;
+  * `toyUnboxTag` — the SAME defun with ONE `and %t8, 7` added (the tag idiom,
+    a VALUE use) → `%t8` IS a val temp.
+
+The pair is self-checking: the second answer can only be `true` because the
+`loadl` arm set `heap` in the first place, so a toy that stopped exercising the
+join fails the FIRST guard rather than passing vacuously.  `Masks.ofCtx`
+(Safepoints.lean:161-162) sets a name's `valTemps` bit iff SOME site of it has
+`heap`, which is exactly `any` over the name's sites. -/
+
+/-- The `heap` bit of EVERY site of `nm`, which is what `Masks.ofCtx` ORs into
+`valTemps`.  `nm` is the name as `Vars.nameOf` holds it — WITHOUT the `%` a
+message prints (`t8`, not `%t8`).  `none` when the defun does not define it. -/
+def heapsOf (c : Ctx) (og : Origins) (nm : String) : Option (List Bool) :=
+  Id.run do
+    let mut out : List Bool := []
+    for s in [0:c.vars.n] do
+      if c.vars.nameOf.getD s "" == nm then out := (og.site.getD s Fact.bot).heap :: out
+    return if out.isEmpty then none else some out
+
+/-- Run one toy defun's text through the real pipeline. -/
+def toyHeaps (src : String) (nm : String) : Option (List Bool) :=
+  match parseSsa src with
+  | .error _ => none
+  | .ok p =>
+    match p.funcs.toList with
+    | [f] =>
+      match Ctx.ofFunc f with
+      | .error _ => none
+      | .ok c => heapsOf c (Origins.compute c) nm
+    | _ => none
+
+/-- Is `nm` a val temp of the toy — `some true` when some site kept `heap`. -/
+def toyValTemp (src : String) (nm : String) : Option Bool :=
+  match toyHeaps src nm with
+  | some hs => some (hs.any (fun h => h))
+  | none => none
+
+/-- The emit's unbox shape, every use after the join an integer. -/
+def toyUnboxInt : String :=
+"function l $q_demo_useShape(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t0 =l loadl %s1
+	%t1 =w and %t0, 7
+	jnz %t1, @pfix, @pchk
+@pchk
+	%t2 =w ceqw %t1, 1
+	jnz %t2, @pheap, @pzero
+@pzero
+	%t9 =w xor %t1, %t1
+	%t8 =l extsw %t9
+	jmp @pjoin
+@pheap
+	%t10 =l and %t0, -8
+	%t11 =l add %t10, 0
+	%t8 =l loadl %t11
+	jmp @pjoin
+@pfix
+	%t8 =l sar %t0, 3
+	jmp @pjoin
+@pjoin
+	%t20 =l add %t8, 24
+	storel 1, %lp
+	%c =l call $q_demo_alloc(l 0)
+	%t21 =l add %t8, %t20
+	%t22 =w ceql %t21, 0
+	jnz %t22, @l1, @l2
+@l1
+	jmp @ret
+@l2
+	jmp @ret
+@ret
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}"
+
+/-- The same defun with ONE tag idiom added: `%t8` is read as a tagged word. -/
+def toyUnboxTag : String :=
+"function l $q_demo_useShape(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t0 =l loadl %s1
+	%t1 =w and %t0, 7
+	jnz %t1, @pfix, @pchk
+@pchk
+	%t2 =w ceqw %t1, 1
+	jnz %t2, @pheap, @pzero
+@pzero
+	%t9 =w xor %t1, %t1
+	%t8 =l extsw %t9
+	jmp @pjoin
+@pheap
+	%t10 =l and %t0, -8
+	%t11 =l add %t10, 0
+	%t8 =l loadl %t11
+	jmp @pjoin
+@pfix
+	%t8 =l sar %t0, 3
+	jmp @pjoin
+@pjoin
+	%t20 =l add %t8, 24
+	%t23 =w and %t8, 7
+	storel 1, %lp
+	%c =l call $q_demo_alloc(l 0)
+	%t21 =l add %t8, %t20
+	%t22 =w ceql %t21, 0
+	jnz %t22, @l1, @l2
+@l1
+	jmp @ret
+@l2
+	jmp @ret
+@ret
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}"
+
+-- every use integer → the joined name is NOT a val temp
+#guard toyValTemp toyUnboxInt "t8" == some false
+-- one tag idiom → it IS (and the toy is not vacuous: the `loadl` arm set heap)
+#guard toyValTemp toyUnboxTag "t8" == some true
+-- the integer use that CARRIED the refinement: `%t20` is refined by the
+-- propagation through `add %t8, %t20`, not by a seed of its own
+#guard toyValTemp toyUnboxInt "t20" == some false
 
 end Midcval

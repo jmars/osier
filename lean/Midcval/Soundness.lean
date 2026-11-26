@@ -303,6 +303,65 @@ the trust base can see it, and it is proved by evaluation of the two masks —
 theorem valueCell_isScanSafe :
     isScanSafe Fact.valueCell.tagNotPtr Fact.valueCell.tag = true := by decide
 
+/-! ## (b''') The USE-SHAPE refinement (unit 7) — the NARROWING proved, the
+classifier's spec STATED, the typechecker's guarantee named as an ASSUMPTION
+
+`Origin.refineUseShape` CLEARS `heap` on the sites of a name the defun only ever
+treats as an INTEGER (Origin.lean §5).  Three things must be said about it:
+
+  * IT ONLY NARROWS — `refine_narrows` below, PROVED: a refined fact is `≤` the
+    fact it replaced, so the pass can never CREATE an R1a/R3 row.  Its only
+    failure mode is a MISSED row, which is why the statement below exists.
+  * THE CLASSIFIER'S SPEC is STATED, not proved: a refined name is never read as
+    a tagged word or an address, and is not an `add`/`sub` operand deriving into
+    one (`UseShapeAdoptsOnlyIntegers`, over `ReadAsPointer`, which is defined
+    here from the instruction stream rather than read off the implementation).
+    The proof is an induction over the two worklist closures; the `#guard` pair
+    at the end of `Origin.lean` pins both directions on a toy defun run through
+    the real pipeline.
+  * THE STEP FROM "the text only ever treats this word as an integer" TO "it is
+    not a pointer" IS NOT A PROPERTY OF THE TEXT.  It is the typechecker's
+    guarantee (`Mid`'s `Int` vs `Val`), and the validator defers to the
+    typechecker exactly where the typechecker speaks.  It is recorded here as an
+    ASSUMPTION and NOT dressed up as a `Prop` with a trivial proof, because it
+    is the one thing a `.ssa`-only analysis cannot check: a program that unboxed
+    a POINTER and then only added to it would falsify it, and no amount of
+    instruction-shape reading can tell the two apart.  That is D1's line —
+    integers yes, addresses never — and it is why an ADDRESS use blocks the
+    refinement even when the name has integer uses too. -/
+
+/-- A refined fact — `heap` cleared — is `≤` the original: the pass can only
+narrow, so it can never create an R1a/R3 row. -/
+theorem refine_narrows (f : Fact) : Fact.le { f with heap := false } f := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro h; simp at h
+  · intro i _ h; exact h
+  · intro i _ h; exact h
+  · intro h; exact h
+
+/-- Does some use of `nm` read it as a TAGGED WORD or an ADDRESS?  Read off the
+instruction stream (`Origin.allUseInfos`), not off the pass. -/
+def blocks (f : Func) (nm : String) : Bool :=
+  (allUseInfos f).any (fun u => u.values.contains nm || u.addrs.contains nm)
+
+/-- `nm` is READ AS A POINTER: some use of it is a value or an address use, or
+it derives — through an `add`/`sub` edge — into a name that is.  This is the
+operational property the pass must respect, defined HERE so the statement below
+is about the program's text and not about the implementation's own bookkeeping. -/
+inductive ReadAsPointer (f : Func) : String → Prop where
+  | direct {nm} : blocks f nm = true → ReadAsPointer f nm
+  | derived {d s} :
+      (allUseInfos f).any (fun u => u.edges.contains (d, s)) = true →
+      ReadAsPointer f d → ReadAsPointer f s
+
+/-- [STATEMENT, NOT PROVED] — the classifier's spec: no name the pass refines is
+read as a pointer.  Not proved: the argument is an induction over
+`Origin.integerNames`' two worklist closures (the backward `nonInt` closure, and
+the forward `intOK` closure seeded only by integer uses), and the executable's
+link to it is the `#guard` pair in `Origin.lean` §9 plus the fixture matrix. -/
+def UseShapeAdoptsOnlyIntegers : Prop :=
+  ∀ (f : Func) (nm : String), (integerNames f).contains nm = true → ¬ ReadAsPointer f nm
+
 /-! ## (d) The FLOW (unit 4) — the order lemmas PROVED, convergence STATED
 
 `Flow.compute` is a forward worklist over the CFG whose state maps a slot to a
