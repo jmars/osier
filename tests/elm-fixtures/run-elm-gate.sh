@@ -1777,14 +1777,74 @@ stagereject typedquote_escape    'CodeResult tier_R'
 stagereject typedquote_badbody   'cannot unify number with String'
 # The splice rule: `.~e.` requires `e : Code τ'`; a plain number is refused.
 stagereject typedquote_badsplice 'cannot unify number with Code'
-# The type is REAL: a typed quote is `Code Int`, not the text route's `String`.
-stagereject typedquote_notstring 'cannot unify Code Int with String'
+# The type is REAL: a typed quote is `Code Int`, not the text route's `String`
+# — and since L1d U2 a `Code` carries its CONTEXT index, so the arity-1 spelling
+# is `Code {} Int` (closed code) and that is the type the refusal names.
+stagereject typedquote_notstring 'cannot unify Code {} Int with String'
 # L1d U1: the LABEL BINDER's SURFACE exists and its RULE does not.  The prefix
 # `.\` parses (it starts no expression of its own) and the label TERM reaches
 # the checker as site code, so the refusal is BY NAME at the binder rather than
 # a silent ordinary lambda — an unchecked binder would be the hole this unit
 # must not open.  L1d U2 REPLACES this row with the rule's own rows.
-stagereject typedquote_binder_unchecked 'a label binder is not checked yet'
+#
+# L1d U2: THE RULE EXISTS, so the fixture's verdict MOVED to the rule's own
+# answer: the binder makes the quote `Code b (a -> number)` (a residual lambda
+# of one argument), which is not the `Code {} Int` the annotation asks for.  The
+# fixture's source and comment are U1's and are kept byte-for-byte (the plan's
+# "keep the row, update the expectation"); its comment now describes history.
+stagereject typedquote_binder_unchecked 'cannot unify a -> number with Int'
+
+# --- L1d U2: THE CONTEXT INDEX, THE REFERENCE, AND THE LABEL BINDER ---
+#
+# `Code` gained a CONTEXT index (`Code ctx τ`, with `Code τ` = `Code {} τ`), a
+# SPLICE of a LABEL TERM is a REFERENCE licensed by that context, and
+# `.[ .\( lbl ) -> e ].` is the BINDER that removes one label from it.  The rows
+# below are the rule's own negatives (each pinned by NAME, so a rule that
+# stopped refusing for the right reason reds here) and its two positives.
+#
+#   typedquote_openrender      a reference leaves its label in the context, and
+#                              `render : Code {} a -> String` takes CLOSED code.
+#   typedquote_labelref_rigid  a reference under a RIGID context has no
+#                              membership: the licence is the context, not the
+#                              spelling (the brief's design (A) would accept it).
+#   typedquote_binder_wronglabel  the split is at the BODY's context: a binder
+#                              naming a label it does not have is refused.
+#   typedquote_binder_dup      a binder must FIND its label: the inner binder
+#                              removed `x`, so the outer split has nothing to
+#                              remove. (NOT "bound once" — a flex inner tail
+#                              accepts a second, vacuous binder.)
+#   typedquote_binder_open     one binder does not close a two-label context.
+#   typedquote_binder_escape   the §9.2 counterexample THROUGH a binder: the
+#                              split resolves through the branch equation at the
+#                              SITE store, so the result carries a branch-local
+#                              tail and the escape rule still refuses.
+#   typedquote_binder_branch   THE REVIEW'S BLOCKER: a REFERENCE-established
+#                              context (`{ x : a | b }`, a field + a FLEX tail)
+#                              returned at a branch RESULT whose declared type
+#                              is the signature's rigid `env`. The rebuild test
+#                              must see the equation body FROZEN — unfrozen, the
+#                              row unifier pushes `x` into the equation's tail
+#                              and the program renders `(\q -> x)`, a free token
+#                              from a type-checked program.
+#   typedquote_binder_badname  the parser accepts a superset; the checker owns
+#                              "not a label term".
+#   typedquote_binder_ok       THE RESIDUAL: `(\x -> x + 1)` from a running
+#                              program — the reference's token is the label's
+#                              string and the binder's pieces are the lambda.
+#   typedquote_ref_merge       two references' contexts MERGE through the row
+#                              unifier (no label-set index could), and the
+#                              splice carries the context out: `(\x -> (\y ->
+#                              x + y))`.
+stagereject typedquote_openrender       'open code cannot be rendered: bind x first'
+stagereject typedquote_labelref_rigid   'a label reference needs its label in the code'
+stagereject typedquote_binder_wronglabel 'a label binder must name a label the code'
+stagereject typedquote_binder_dup       'a label binder must name a label the code'
+stagereject typedquote_binder_open      'open code cannot be rendered: bind y first'
+stagereject typedquote_binder_escape    'escaping row equation'
+stagereject typedquote_binder_branch    'escaping row equation'
+stagereject typedquote_binder_badname   'a label binder'
+stagerow    typedquote_binder_ok        main  "$(read_expected typedquote_binder_ok)"
+stagerow    typedquote_ref_merge        main  "$(read_expected typedquote_ref_merge)"
 
 # --- D3b: THE ADT-LEVEL KIND FIX, at the language surface ---
 #

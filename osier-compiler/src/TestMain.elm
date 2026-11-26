@@ -14278,13 +14278,13 @@ typedLiftRows =
     in
     [ check "L1c render: `render : Code a -> String` is the ONE-WAY door — `render q ++ \"!\"` checks where a String is expected and T.s's scheme is `String` (a `render` typed `Code a -> Code a`, or one that did not exist, reds here)"
         (inferPasses renderSrc && schemeOf "T.s" renderSrc == "String")
-    , check "L1c render: there is NO reverse — `x : Code Int = \"1\"` is refused `cannot unify String with Code Int`, so a residual cannot be forged and re-indexed (a compiler with a String→Code coercion accepts it and reds here)"
-        (String.contains "cannot unify String with Code Int" (summaryOf noReverseSrc))
-    , check "L1c render: the door does not ROUND-TRIP — `render q` is a String, so using it as a `Code Int` is the same refusal (a `render` that answered `Code a` reds here)"
-        (String.contains "cannot unify String with Code Int" (summaryOf noRoundTripSrc))
-    , check "L1c codeOfInt: the SOUND value→text lift — `c : Code Int = codeOfInt 42` checks, its scheme is `Code Int`, and `render c` is a String (the lift prints a literal, so it needs no trust)"
+    , check "L1c render: there is NO reverse — `x : Code Int = \"1\"` is refused `cannot unify String with Code {} Int` (the arity-1 spelling is closed code since L1d U2), so a residual cannot be forged and re-indexed (a compiler with a String→Code coercion accepts it and reds here)"
+        (String.contains "cannot unify String with Code {} Int" (summaryOf noReverseSrc))
+    , check "L1c render: the door does not ROUND-TRIP — `render q` is a String, so using it as a `Code Int` is the same refusal `cannot unify String with Code {} Int` (a `render` that answered `Code a` reds here)"
+        (String.contains "cannot unify String with Code {} Int" (summaryOf noRoundTripSrc))
+    , check "L1c codeOfInt: the SOUND value→text lift — `c : Code Int = codeOfInt 42` checks, its scheme is `Code {} Int` (the arity-1 spelling since L1d U2), and `render c` is a String (the lift prints a literal, so it needs no trust)"
         (inferPasses liftSrc
-            && schemeOf "T.c" liftSrc == "Code Int"
+            && schemeOf "T.c" liftSrc == "Code {} Int"
             && schemeOf "T.s" liftSrc == "String"
         )
     , check "L1c codeOfInt: it is `Int -> Code Int`, NOT a general lift — `codeOfInt \"1\"` is refused `cannot unify Int with String` (a String→Code lift would accept it and reds here)"
@@ -14366,13 +14366,13 @@ typedQuoteRows =
                 Err _ ->
                     "<error>"
     in
-    [ check "H2 quote rule: a typed quote's type is `Code τ` with τ the body's type AT THE AMBIENT STORE — `q : Code Int = .[ 1 + 2 ].` checks and T.q's scheme is `Code Int` (a compiler that answered the text route's `String` reds here)"
-        (inferPasses quoteSrc && schemeOf "T.q" quoteSrc == "Code Int")
+    [ check "H2 quote rule: a typed quote's type is `Code τ` with τ the body's type AT THE AMBIENT STORE — `q : Code Int = .[ 1 + 2 ].` checks and T.q's scheme is `Code {} Int` (the arity-1 spelling is CLOSED code since L1d U2; a compiler that answered the text route's `String` reds here)"
+        (inferPasses quoteSrc && schemeOf "T.q" quoteSrc == "Code {} Int")
     , check "H2 tier gate (the CLEAN direction): a typed quote INSIDE a GADT branch whose body does NOT use the branch's refinement is ACCEPTED — `.[ r.y ].` under `rho ~ { x : Int | rho' }`, `y` being in the ambient shape (a rule that banned quoting in a branch reds here)"
         (inferPasses cleanBranchSrc)
     , check "H2 tier gate (the §9.2 ESCAPE): a typed quote whose body needs the branch's row refinement — `.[ r.x ].`, `x` only in `{ x : Int | rho' }` — is refused BY NAME as CodeResult tier_R (an implementation that inferred the body at the branch store accepts it, reds here)"
         (String.contains "CodeResult tier_R" (summaryOf escapeSrc))
-    , check "H2 splice rule: `.~e.` requires `e : Code τ'` — splicing a plain number is refused by the unifier (`cannot unify number with Code a`), not rendered as text"
+    , check "H2 splice rule: `.~e.` requires `e : Code τ'` — splicing a plain number is refused by the unifier (`cannot unify number with Code a b` since L1d U2), not rendered as text"
         (String.contains "cannot unify number with Code" (summaryOf badSpliceSrc))
     , check "H2 splice rule: a hole OUTSIDE a typed quote's body is the NAMED refusal (the parser makes the node, the checker refuses it) — `a splice `.~e.` is only valid inside a quote`"
         (String.contains "a splice `.~e.` is only valid inside a quote" (summaryOf spliceOutSrc))
@@ -23683,6 +23683,73 @@ labelBinderRows =
 
                 Err _ ->
                     False
+
+        -- L1d U2: the CONTEXT index, the reference, the binder. Each source is
+        -- the smallest program that separates a correct rule from the plausible
+        -- wrong one the row's text names.
+        closedSugarSrc =
+            "module T exposing (q1, q2)\n\n\nimport Staging\n\n\nq1 : Code Int\nq1 =\n    .[ 1 ].\n\n\nq2 : Code {} Int\nq2 =\n    q1\n"
+
+        openSugarSrc =
+            "module T exposing (q1, q2)\n\n\nimport Staging\n\n\nq1 : Code {} Int\nq1 =\n    .[ 1 ].\n\n\nq2 : Code Int\nq2 =\n    q1\n"
+
+        renderSchemeSrc =
+            "module T exposing (g)\n\n\ng =\n    render\n"
+
+        liftSchemeSrc =
+            "module T exposing (c)\n\n\nc =\n    codeOfInt\n"
+
+        liftAnyContextSrc =
+            "module T exposing (c, d)\n\n\nc : Code { x : Int } Int\nc =\n    codeOfInt 1\n\n\nd : Code Int\nd =\n    codeOfInt 2\n"
+
+        unboundBinderSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq =\n    .[ .\\( lbl ) -> .~lbl. ].\n"
+
+        binderIsAFunctionSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq : Code Int\nq =\n    .[ .\\( Label \"x\" ) -> 1 ].\n"
+
+        vacuousBinderSrc =
+            "module T exposing (s)\n\n\nimport Staging\n\n\ns : String\ns =\n    render (.[ .\\( Label \"x\" ) -> 1 ].)\n"
+
+        wrongLabelSrc =
+            "module T exposing (main)\n\n\nimport Staging\n\n\ntok : Code { x : Int } Int\ntok =\n    codeOfInt 1\n\n\nmain : String\nmain =\n    render (.[ .\\( Label \"z\" ) -> .~tok. ].)\n"
+
+        rigidRefResultSrc =
+            "module T exposing (f)\n\n\nimport Staging\n\n\nf : type env. Code env Int\nf =\n    .[ .~(Label \"x\"). ].\n"
+
+        rigidRefSrc =
+            "module T exposing (f)\n\n\nimport Staging\n\n\ntype Has l t env\n    = Here : Label l -> Has l t { l : t | rho }\n\n\ncompile : type env. Has l Int env -> Code env Int\ncompile w =\n    .[ 1 ].\n\n\nf : type env. Has l Int env -> Code env Int\nf w =\n    .[ .~(compile w). + .~(Label \"x\"). ].\n"
+
+        codeShadowSrc =
+            "module T exposing (f)\n\n\ntype Code ctx a\n    = MkCode\n\n\nf : Code {} Int\nf =\n    MkCode\n"
+
+        branchRebuildSrc =
+            "module T exposing (f)\n\n\nimport Staging\n\n\ntype Has l t env\n    = Here : Label l -> Has l t { l : t | rho }\n\n\nf : type env. Has l Int env -> Code env Int\nf w =\n    case w of\n        Here _ ->\n            .[ .~(Label \"x\"). ].\n"
+
+        unannotatedBinderSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq lbl =\n    .[ .\\( lbl ) -> .~(Label \"x\"). + 1 ].\n"
+
+        rigidCtxRenderSrc =
+            "module T exposing (f)\n\n\nimport Staging\n\n\nf : type c a. Code c a -> String\nf q =\n    render q\n"
+
+        varBinderSrc =
+            "module T exposing (q)\n\n\nimport Staging\n\n\nq : Label l -> Code (Int -> Int)\nq lbl =\n    .[ .\\( lbl ) -> .~lbl. + 1 ].\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<no error>"
+
+        schemeOf qname src =
+            case inferSrc src of
+                Ok unit ->
+                    prettyScheme qname unit
+
+                Err _ ->
+                    "<error>"
     in
     [ check "L1d U1 expand binder (literal): `.[ .\\( Label \"x\" ) -> x + 3 ].` expands to `Staging.quote [ Staging.text \"(\\\\\", Staging.text \"x\", Staging.text \" -> \", Staging.text \"x + 3\", Staging.text \")\" ]` — the binder's pieces are BUILT (`(\\`, the NAME, ` -> `, the closing `)`), so the residual is `(\\x -> x + 3)`, real Elm (an engine that sliced the prefix into the first text piece emits `.\\( Label \"x\" ) ->`, which real elm cannot parse)"
         (String.contains expectedLiteral (expandedOf literalBinderSrc)
@@ -23702,6 +23769,47 @@ labelBinderRows =
             && binderShapeOf plainQuoteSrc
             == "none"
             && lambdaBodyOf lambdaBodySrc
+        )
+    , check "L1d U2 the CONTEXT's two spellings COINCIDE: `Code Int` and `Code {} Int` are the same type in BOTH directions — a `Code {} Int` value is a `Code Int` and vice versa — so the arity-1 sugar cannot drift from the arity-2 spelling (a sugar with an `RVar` tail would red the first direction, one with a different record shape the second)"
+        (inferPasses closedSugarSrc
+            && inferPasses openSugarSrc
+            && schemeOf "T.q2" closedSugarSrc
+            == "Code {} Int"
+        )
+    , check "L1d U2 `render`'s scheme is `Code {} a -> String`: a bare `render` reference generalizes to exactly that, so the ONE-WAY door takes CLOSED code only (a `render` left at `Code a -> String` — one index — reds this, and with it the whole binder soundness claim)"
+        (schemeOf "T.g" renderSchemeSrc == "Code {} a -> String")
+    , check "L1d U2 `codeOfInt` is `Int -> Code a Int` — POLY in the context: a printed literal needs no label, so the lift lives under any context (a mono `Int -> Code {} Int` reds this, and would refuse `codeOfInt 1` spliced into a quote whose context is open)"
+        (schemeOf "T.c" liftSchemeSrc
+            == "Int -> Code a Int"
+            && inferPasses liftAnyContextSrc
+        )
+    , check "L1d U2 a binder's VARIABLE must be a label value IN SCOPE, refused BY NAME (`a label binder must name a label value in scope`): the residual's name is built from the label's run-time value, so a binder cannot introduce a name nothing prints — MEASURED, a checker that bound it fresh accepted `.[ .\\( lbl ) -> .~lbl. ].` and the LOWERING then answered `unknown name: lbl`, i.e. a program the checker took and the compiler could not build"
+        (String.contains "a label binder must name a label value in scope" (summaryOf unboundBinderSrc))
+    , check "L1d U2 the binder's RESULT IS A FUNCTION: `.[ .\\( Label \"x\" ) -> 1 ].` is `Code b (a -> number)`, so `q : Code Int` is refused `cannot unify a -> number with Int` — this is the row U1's `typedquote_binder_unchecked` MOVED TO, and a checker that answered `Code τ` (no lambda in the type) would accept it and red this"
+        (String.contains "cannot unify a -> number with Int" (summaryOf binderIsAFunctionSrc))
+    , check "L1d U2 a VACUOUS binder still CLOSES its quote: `render (.[ .\\( Label \"x\" ) -> 1 ].)` checks, because the split of a fresh context at `x` leaves `{}` and the answer is `Code {} (a -> Int)` — a split that could only run on a context the body already established (or one that refused a fresh one) reds this"
+        (inferPasses vacuousBinderSrc)
+    , check "L1d U2 a binder naming a label the code's context does NOT have is refused BY NAME (`a label binder must name a label the code`): the split is at the BODY's context `{ x : Int }`, not at a fresh one — a vacuous split accepts the program and reds this"
+        (String.contains "a label binder must name a label the code" (summaryOf wrongLabelSrc))
+    , check "L1d U2 a REFERENCE under a RIGID context has no membership, refused BY NAME (`a label reference needs its label in the code`): the first splice fixes the context to the signature's rigid `env` and the store holds no `x`, so the licence is the CONTEXT, not the reference's spelling — the brief's design (A) (a syntactic enclosing-binder licence) accepts this and reds the row"
+        (String.contains "a label reference needs its label in the code" (summaryOf rigidRefSrc))
+    , check "L1d U2 the SAME reference with a FRESH context binds it instead, and is then refused at the RESULT (`is rigid`): a reference establishes the context it needs, so it cannot be minted under a signature's rigid `env` — this is the F4 boundary the whole token-supply design rests on, pinned so a future \"mint the token inside compile\" attempt is loud"
+        (String.contains "is rigid" (summaryOf rigidRefResultSrc)
+            && not (String.contains "a label reference needs" (summaryOf rigidRefResultSrc))
+        )
+    , check "L1d U2 a USER `type Code ctx a` still SHADOWS the builtin (A7c): `type Code ctx a = MkCode` makes `Code {} Int` the user's type applied to two arguments and `f = MkCode` checks — a compiler that reinterpreted the name as the builtin would red this, and one that refused the arity-2 spelling outright would too"
+        (inferPasses codeShadowSrc)
+    , check "L1d U2 the VARIABLE binder names a label already in scope: `q : Label l -> Code (Int -> Int)` with `.[ .\\( lbl ) -> .~lbl. + 1 ].` checks and its scheme is `Label a -> Code {} (Int -> Int)` — the binder reuses the in-scope `Label l` (so the split removes THAT label) and the reference's hole is its type; a binder that always bound a FRESH label would answer a scheme whose context is still open and red this"
+        (schemeOf "T.q" varBinderSrc == "Label a -> Code {} (Int -> Int)")
+    , check "L1d U2-fix a REFERENCE-established context (`{ x : a | b }` — a field and a FLEX tail) cannot escape a branch RESULT as the signature's rigid `env`: refused by the ESCAPE rule (`escaping row equation`), not by the reference. The result-site rebuild must test the equation body FROZEN — with an unfrozen body the row unifier pushes `x` into the equation's tail, the rebuild \"matches\", and the program renders `(\\q -> x)` with `x` bound by nothing (MEASURED on a432915, /tmp/l1du2rev/u1_lie.elm)"
+        (String.contains "escaping row equation" (summaryOf branchRebuildSrc)
+            && not (String.contains "a label reference needs" (summaryOf branchRebuildSrc))
+        )
+    , check "L1d U2-fix an UNANNOTATED binder parameter is refused with the right cause (`a label binder's name is not yet known to be a label — annotate it`), not `must be a label term`: `q lbl = .[ .\\( lbl ) -> … ].` has `lbl` in scope, its type merely still FLEX when the binder is checked (the body is inferred after it) — annotating `q : Label l -> …` makes the same body compile, so a message telling the programmer their term is not a label term names a rule they did not break (the review's h6)"
+        (String.contains "not yet known to be a label — annotate it" (summaryOf unannotatedBinderSrc))
+    , check "L1d U2-fix the `render` refusal does NOT fire for a RIGID context: `f : type c a. Code c a -> String; f q = render q` reports the UNIFIER's words (`type variable a is rigid (from the signature) and cannot be unified with {}`) — no binder can remove a label from a context that is not a record, so the named message's advice would be false (the review's h3)"
+        (String.contains "is rigid (from the signature)" (summaryOf rigidCtxRenderSrc)
+            && not (String.contains "open code cannot be rendered" (summaryOf rigidCtxRenderSrc))
         )
     ]
 
