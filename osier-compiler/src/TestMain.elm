@@ -22197,6 +22197,24 @@ midcBoolCondRows rt rawMidText =
             _ ->
                 False
         )
+
+    , check "BOOLCOND (l) `&&`/`||` of KNOWN bools is known — `if (mkbool(c == 1) && mkbool(c == 2))` compiles: the short-circuit's value is the right operand's or a boolean literal, and both operand tests are the boolean test"
+        (case emitUserSsa rt boolCondAndOr of
+            Ok _ ->
+                True
+
+            Err _ ->
+                False
+        )
+
+    , check "BOOLCOND (m) `&&` does NOT launder an unknown operand — `if (x && mkbool(1))` with `val x = mknum(5)` is a J1 reject: the LEFT operand's own test is the same arm-dependent one (word arm falsy / val arm truthy), so a known right operand is not enough"
+        (case emitUserSsa rt boolCondAndBad of
+            Err msg ->
+                String.contains "J1" msg
+
+            Ok _ ->
+                False
+        )
     ]
 
 
@@ -22257,6 +22275,21 @@ boolCondCall =
 boolCondWhile : String
 boolCondWhile =
     "module BcH\nexport BcH.f : word -> word\n\ndefun BcH.f(c : word) -> word {\n  val x = mknum(5);\n  while (x) {\n    c = c + 1;\n  }\n  return c;\n}"
+
+
+{-| (l): the short-circuit of known bools.
+-}
+boolCondAndOr : String
+boolCondAndOr =
+    "module BcL\nexport BcL.f : word -> word\n\ndefun BcL.f(c : word) -> word {\n  if (mkbool(c == 1) && mkbool(c == 2)) {\n    return 11;\n  }\n  return 22;\n}"
+
+
+{-| (m): the short-circuit with an UNKNOWN left operand — the case the
+right-operand value alone would launder.
+-}
+boolCondAndBad : String
+boolCondAndBad =
+    "module BcM\nexport BcM.f : word -> word\n\ndefun BcM.f(c : word) -> word {\n  val x = mknum(5);\n  if (x && mkbool(c == 1)) {\n    return 11;\n  }\n  return 22;\n}"
 
 
 {-| `True` when the text loads a temp an `add .., 8` produced — the val arm's

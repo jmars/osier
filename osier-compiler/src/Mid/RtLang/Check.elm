@@ -4764,6 +4764,9 @@ everything else (see `checkCond`'s reject).  Three admitted origins:
   * `mkbool(..)` — the boolean builder itself;
   * a VALUE-TRANSPARENT JOIN (`EIf`'s branches, an `EIfBlock`'s branch blocks,
     an `EWithRoots` block) whose every branch value is known;
+  * `a && b` / `a || b` whose BOTH operands are known (the value is the
+    right operand's or a boolean literal, and the left operand's own test
+    must not be arm-dependent either);
   * a `val` binder in the defun's known set (`valBoolSet`).
 
 Everything else answers False — a `call`/`rawcall`/bare-call result, `payload`,
@@ -4790,6 +4793,20 @@ knownBoolWith set e =
 
         EIf _ thn els ->
             knownBoolWith set thn && knownBoolWith set els
+
+        EShortAnd a b ->
+            -- `a && b` evaluates `a` into a slot, jumps on its truthiness, and
+            -- its VALUE is either the literal `false` or `b`'s value
+            -- (Lower.elm's `lowerShortAnd`: `lowerVal block.right dest` on the
+            -- true edge).  So the result is a boolean iff `b` is one — AND `a`'s
+            -- own test is arm-dependent unless `a` is one too, which is the
+            -- whole reason this rule exists.  Both, or neither.
+            knownBoolWith set a && knownBoolWith set b
+
+        EShortOr a b ->
+            -- The mirror: the value is the literal `true` or `b`'s value
+            -- (`lowerShortOr`), and the left test must not be arm-dependent.
+            knownBoolWith set a && knownBoolWith set b
 
         EIfBlock _ thn els ->
             knownBoolBlockWith set thn && knownBoolBlockWith set els
