@@ -20,14 +20,16 @@ R1 ROOTED, split into the two facts the emit's discipline actually states
        is "live" across a call in the other arm — where it cannot be in the
        register (unit 2 MEASURED that as R1a's zero-delta cause, unit 3 fixes
        it; `fixtures/diamond-rd.ssa` pins it).
-       WHAT R1a MEANS SINCE THE USE-SHAPE PASS (unit 7 + its fix round): no
-       heap-derived temp that the program ever READS AS A POINTER is live across
-       a collecting call.  A word the defun only compares, branches on, passes
-       as `w`, stores narrowly, or copies through an identity op (`or x, 0`,
-       `and x, -1`) and never follows is not reported; a word it does follow —
-       a `load`/`store`/`blit` address, an `l`/`env` argument, a `storel`, a
-       `ret` — keeps its row, and the derivation is closed BACKWARD through
-       `add`/`sub` and through the identity copies (`Origin.lean` §5).
+       WHAT R1a MEANS SINCE THE USE-SHAPE PASS (unit 7, its fix round, and unit
+       8): no heap-derived temp that the program ever READS AS A POINTER is live
+       across a collecting call.  A word the defun only compares, branches on,
+       passes as `w`, stores narrowly, or copies (`or x, 0`, `and x, -1`,
+       `or %v, %z`) and never follows is not reported; a word it does follow —
+       a `load`/`store`/`blit` address, an `l`/`env` argument, an indirect call
+       target, a `storel`/`stored`, a `ret`, a tag idiom (`and x, 7`, `or x, 1`,
+       `sub x, 1`) and any op outside the integer vocabulary — keeps its row,
+       among others, and the derivation is closed BACKWARD through every temp
+       operand of every bin op (`Origin.lean` §5).
   R1b  every HEAP-DERIVED slot whose content is live across a call that may
        collect has index < the `live` word stored before that call.
 

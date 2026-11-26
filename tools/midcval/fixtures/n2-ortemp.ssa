@@ -1,0 +1,57 @@
+# n2-ortemp.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R1a's DERIVATION ARM THROUGH A TEMP (fix round N1', the u7fix review's N1').
+#
+# THE SHAPE.  `%v` is a call result — a real tagged heap pointer, live across
+# the next collecting call.  `%p = or %v, %z` is a COPY whose other operand is a
+# TEMP that is 0 at run time (`%z = extsw (xor %a0, %a0)`), so `%p` holds `%v`'s
+# word.  `%x = loadl %p` then follows it as an ADDRESS, after the call.
+#
+# WHY IT FIRED NOTHING BEFORE.  Unit 7's `binEdges` recorded a derivation edge
+# for a non-add/sub bin only through an identity CONSTANT (`x OP C`), so the
+# copy through `%z` was invisible to the backward closure.  What is left then is
+# D3's candidate arm: `%z` IS a known integer, so `or %v, %z` refines `%v` — the
+# row goes and the pointer is hidden.  That is why `%zc = ceql %z, 0` is here:
+# without a definite integer use of its own, `%z` is only ever a CANDIDATE
+# operand and `%v` would stay unrefined (no row on EITHER side), which would
+# make this fixture prove nothing.  The seed is what makes the old rule DO the
+# refinement it must not do.
+#
+# Expected: BEFORE N1' — no rows (exit 0), the hole.  AFTER — R1 1,
+# `val temp %v#0 is live across a collecting call` (exit 1).  Nothing else
+# fires: `%z`/`%zc` are integers (`extsw`, `ceql`) and are refined, the frame is
+# the native shape (R5 0, R6 0), both slots hold the constant 0 (R2 0, R1b 0),
+# and the defun is framed (R3 0).
+function l $q_demo_useShapeOrTemp(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%k0 =w xor %a0, %a0
+	%z =l extsw %k0
+	%zc =w ceql %z, 0
+	%v =l call $q_demo_alloc(l 0)
+	%c =l call $q_demo_alloc(l 0)
+	%p =l or %v, %z
+	%x =l loadl %p
+	jmp @ret
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret 0
+}
