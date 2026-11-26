@@ -1,4 +1,9 @@
-module S4w exposing (main, bigLt, bigEq, bigEq2, bigGe, negBig, wrapCmp, regDiv, regMod, regNegDiv)
+module S4w exposing
+    ( main, bigLt, bigEq, bigEq2, bigGe, negBig, wrapCmp, regDiv, regMod, regNegDiv
+    , addp, subp, mulp, chain3, mixed, letTwice, letCall, letList, letCapture, letCase
+    , appArm, appCtl
+    , ovAdd, ovMul, ovSub, ovMax, ovCell, ovRound, wrapAddCmp
+    )
 
 -- S4-w U1 — RAW Int COMPARES ON THE WORD ARM (perf s4-w).
 --
@@ -163,3 +168,197 @@ regMod x =
 regNegDiv : Int -> Int
 regNegDiv x =
     (0 - (7 + x)) // 2
+
+
+-- ==================== S4-w U3: ARITHMETIC, ONE BOXING BOUNDARY ====================
+--
+-- On the word arm `+ - *` on two Int-PROVEN operands now lowers to the raw i64
+-- op, and the tag/overflow cost is paid ONCE at the value boundary by the
+-- existing fixnum writer (`storeWordCell tagNumber`): `w << 3 >> 3 == w`, and
+-- the failure branch is the `Rt.boxInt` seat.  So the INTERMEDIATES of a chain
+-- stay raw and only a value that becomes a Value is checked.  These rows are the
+-- BEHAVIOURAL half; TestMain's `addProbe` rows are the structural half (no
+-- `q_Rt_x2e_x2b`, a `Bin _ L Add`, the `Sar` round trip AND the box call).
+--
+-- THE GOLDENS ARE EXACT i64 ARITHMETIC, and every one is also MEASURED on the
+-- pre-unit bundle (the `Rt.+`/`Rt.-`/`Rt.*` route) — the two agree on every row
+-- here, including the WRAP row, because `Rt.+`'s own `mknum` is the writer this
+-- unit reuses.  Where real Elm (a JS double) would differ, the row says so.
+
+{-| `a + b` on two Int parameters: the shape the unit exists for. -}
+addp : Int -> Int -> Int
+addp a b =
+    a + b
+
+
+{-| `a - b`. -}
+subp : Int -> Int -> Int
+subp a b =
+    a - b
+
+
+{-| `a * b`. -}
+mulp : Int -> Int -> Int
+mulp a b =
+    a * b
+
+
+{-| `a + b + c`: ONE raw tree, no intermediate store and no intermediate box —
+the outer op's left operand is the inner `Bin`. -}
+chain3 : Int -> Int -> Int -> Int
+chain3 a b c =
+    a + b + c
+
+
+{-| `(a + b) * (c - d)`: two raw sub-trees feeding one raw multiply. -}
+mixed : Int -> Int -> Int -> Int -> Int
+mixed a b c d =
+    (a + b) * (c - d)
+
+
+{-| A raw BINDER used TWICE: two reboxes of the same raw operand, one value. -}
+letTwice : Int -> Int -> Int
+letTwice a b =
+    let
+        s =
+            a + b
+    in
+    s + s
+
+
+{-| A raw binder ESCAPING into a CALL's argument list (`f s s`). -}
+letCall : Int -> Int -> Int
+letCall a b =
+    let
+        s =
+            a + b
+    in
+    combine s s
+
+
+combine : Int -> Int -> Int
+combine x y =
+    x * 2 + y
+
+
+{-| A raw binder ESCAPING into a LIST ELEMENT (`[ s, s ]`). -}
+letList : Int -> Int -> Int
+letList a b =
+    let
+        s =
+            a + b
+    in
+    sum [ s, s ]
+
+
+{-| A raw binder ESCAPING into a CLOSURE CAPTURE (`\_ -> s`). -}
+letCapture : Int -> Int -> Int
+letCapture a b =
+    let
+        s =
+            a + b
+
+        g =
+            \_ -> s
+    in
+    g 0
+
+
+{-| A raw binder as a CASE SCRUTINEE (`case a + b of ...`). -}
+letCase : Int -> Int -> Int
+letCase a b =
+    case a + b of
+        1 ->
+            10
+
+        _ ->
+            20
+
+
+-- ==================== E3b: an Int-typed App RESULT ====================
+-- `f a + f b` with `f : Int -> Int` — a saturated direct call whose table entry
+-- is a closed monotype returning Int.  The callee boxes at ITS boundary, so the
+-- caller untags once per call result and the ADD stays raw.  THE CONTROL is
+-- `ident : a -> a`: a polymorphic entry, DENIED by design, so `ident a + ident b`
+-- keeps the `Rt.+` route — a value row cannot tell the two apart, which is why
+-- TestMain's E3b row and the `# lowcensus:` counters are the real oracle here.
+
+dbl : Int -> Int
+dbl x =
+    x * 2
+
+
+appArm : Int -> Int -> Int
+appArm a b =
+    dbl a + dbl b
+
+
+ident : a -> a
+ident x =
+    x
+
+
+appCtl : Int -> Int -> Int
+appCtl a b =
+    ident a + ident b
+
+
+-- ==================== OVERFLOW: THE BOX ARM MUST EXIST AND BE TAKEN ====================
+-- Each row's VALUE IS OUTSIDE i61, so the fixnum round trip fails and the value
+-- is boxed onto the heap by `Rt.boxInt`.  A missing box arm is a SILENT
+-- TRUNCATION — the class this unit must not ship — so these rows are the
+-- fail-able half: drop the box arm and they answer a shifted, wrong number.
+--
+-- The operand arrives as an argv PARAMETER for the same reason U1's bigint rows
+-- do: an inline `1024*...` chain is RAW and never boxes, so only a parameter
+-- (or a call result) can be a cell.
+
+{-| `n + 1` at n = 2^60 - 1: the sum is 2^60, outside i61, so it BOXES. -}
+ovAdd : Int -> Int
+ovAdd n =
+    n + 1
+
+
+{-| `n * 4` at n = 2^60 - 1: 2^62 - 4, outside i61, so it BOXES. -}
+ovMul : Int -> Int
+ovMul n =
+    n * 4
+
+
+{-| `n - 1` at n = -2^60: one below i61's floor, so it BOXES. -}
+ovSub : Int -> Int
+ovSub n =
+    n - 1
+
+
+{-| `n + 1` at n = maxBound: the raw i64 op WRAPS to minBound (L3's semantics,
+unchanged) and the wrap is outside i61, so the writer BOXES the wrapped value.
+Pinned as it behaves TODAY, measured on the pre-unit bundle. -}
+ovMax : Int -> Int
+ovMax n =
+    n + 1
+
+
+{-| A CELL UNTAGGED THROUGH THE HEAP ARM, RETAGGED AS A FIXNUM: n = 2^60 arrives
+as a code-13 cell, the raw `- 1` is 2^60 - 1 which FITS i61, so the writer takes
+the fixnum arm.  A reader that `sar`'d the cell instead would answer
+2^44-ish minus 1. -}
+ovCell : Int -> Int
+ovCell n =
+    n - 1
+
+
+{-| THE INTERMEDIATE STAYS RAW: `(n + 1) - 1` at n = 2^60 - 1.  The inner sum is
+outside i61 but it is never a VALUE — it lives in a QBE temp — so nothing boxes
+and the answer is exactly n.  This is the row that says the check is per VALUE
+boundary and not per op. -}
+ovRound : Int -> Int
+ovRound n =
+    (n + 1) - 1
+
+
+{-| `n + 1 < 0` at n = maxBound: the raw chain wraps to minBound, which is < 0,
+so TRUE.  The comparison is U1's raw path over a U3 raw chain. -}
+wrapAddCmp : Int -> Bool
+wrapAddCmp n =
+    n + 1 < 0
