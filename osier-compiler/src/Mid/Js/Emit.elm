@@ -1,57 +1,95 @@
 module Mid.Js.Emit exposing (emitProgram)
 
--- Mid.Js.Emit — `Mid.Ir` -> JavaScript text (JS-backend U1 spike,
--- handoff-jsbackend).
+-- Mid.Js.Emit — `Mid.Ir` -> JavaScript text (JS backend, U2:
+-- handoff-jsbackend-u2).
 --
 -- THIS IS A SECOND CONSUMER OF THE SAME TREE, exactly what `Mid.Ir`'s header
 -- anticipates.  It replaces `Mid.Qbe.Lower` + `Mid.Qbe.Print`, nothing above
 -- them: parse/check/FromAst orchestration stays shared, so both backends
 -- compile the SAME program (`Mid.JsModule`).
 --
--- WHAT TRANSFERS FROM THE ELM COMPILER'S OWN EMITTED JS
--- (`osier-compiler/compiler.js`, the plan's §1 crib):
---   * an ARITY-TAGGED closure — a JS function value carries its arity in `.a`;
---     `$app` dispatches on it (saturated -> call, under -> partial closure,
---     over -> call then apply the rest), the crib's F2..F9/A2..A9 idiom;
---   * a ctor value is a plain JS object carrying its tag (`{ c: "Tag", _0: .. }`);
---   * plain `function`/`var` bodies with no manual scope or root bookkeeping.
--- WHAT DOES NOT: lambda lifting / closure conversion.  `Mid.Ir` is ALREADY
--- closure-converted (one defun per lambda, unique Int binder ids, n-ary `App`
--- with saturation visible), so a `Lam` becomes a JS function literal and a
--- `Var` becomes the binder's `v<id>` — there is no conversion pass here.
+-- ======================== WHAT TRANSFERS FROM THE CRIB ========================
+-- `osier-compiler/compiler.js` is the Elm compiler's own Haskell->JS output
+-- (the plan's §1 crib): an ARITY-TAGGED closure (a JS function value carrying
+-- its arity in `.a`, dispatched by `$app`/`$part`), and plain `function`/`var`
+-- bodies with no manual scope or root bookkeeping.  WHAT DOES NOT TRANSFER is
+-- lambda lifting / closure conversion: `Mid.Ir` is ALREADY closure-converted
+-- (one defun per lambda, unique Int binder ids, n-ary `App` with saturation
+-- visible), so a `Lam` becomes a JS function and a `Var` becomes `v<id>`.
 --
--- THE VALUE REPRESENTATION (val arm only — the word arm refuses in run.js and
--- never reaches this module).  F1's decision, DECIDED in the plan review:
---   * `Int` and `Float` -> JS numbers (double).  An Int outside 2^53 is a
---     LOUD emit-time refusal (`LNumberBig`); the runtime's i64 WRAP
---     (2^63-1 + 1 -> -2^63) is a RECORDED GAP — the parked BigInt unit owns it.
---   * `String` -> a JS string.  DIVERGENCE, recorded: the Mid runtime is
---     BYTE-addressed UTF-8 and a JS string is UTF-16, so a non-ASCII byte
---     length or a byte index differs; no string seat is ported in U1 (plan
---     F7/F8 exclude the non-ASCII rows from the js arm until byte-array
---     strings land).
---   * `Symbol` -> `{ $sym: "text" }` (the runtime interns symbols, so equality
---     is text equality); `Bool` -> a JS boolean; ADT/record/list values are
---     the `{ c: <tag>, _0 .. }` objects the crib uses (U2 ports them).
--- GC: none, deliberately.  The JS collector is precise and moving, so heap
--- objects are ordinary JS objects and there are no root slots to maintain —
--- the QBE backend's crux 2 (docs/qbe-backend.md:137) does not exist here.
+-- ======================== THE VALUE MODEL (val arm) ========================
+-- Heap values are tagged JS objects `{ t: <valtag>, ... }`, one arm per
+-- runtime tag this backend can build — the val arm's tags, read from
+-- `Mid.RtLayout` and `runtime.mid`'s `Rt.pvV`:
 --
--- WHAT REFUSES LOUDLY (a compile error naming the construct, never half-emitted
--- code — the same discipline as `Mid.Qbe.Lower`'s header):
---   * every IR constructor U1's fixture does not need: `Case`, `Con`, `Tup`,
---     `RecordLit`, `RecordGet`, `RecordUpdate`, `ListLit`, `Loop`, `Break`,
---     `Continue`, and every `Unsafe` (raw) node.  U2 owns them;
---   * every `PrimApp` prim beyond the numeric two-operand set below;
---   * `LNumberBig`;
---   * a destructuring `Let`;
---   * a non-0-arity entry (the U1 driver calls the entry with no arguments).
+--     domain                     JS shape                    valtag
+--     Int, Float                 a JS number                 0 / 12
+--     String                     { t: 1, b: Uint8Array }     1  (UTF-8 BYTES)
+--     Symbol                     { t: 2, e: [name] }         2
+--     Bool                       a JS boolean                3
+--     list cell                  { t: 4, e: [car, cdr] }     4
+--     nil                        { t: 5, e: [] }             5
+--     ADT / vector               { t: 10, e: [tag, args..] } 10
+--     closure                    a JS function with `.a`     6
+--
+-- STRINGS ARE BYTE ARRAYS, deliberately: the Mid runtime's text path is
+-- BYTE-addressed UTF-8 (`runtime.mid:1397+`), so `String.length` is a BYTE
+-- count and a non-ASCII literal is its UTF-8 bytes.  A JS string (UTF-16) would
+-- answer 5 for `String.length "héllo"` where the runtime answers 6 — the
+-- `strings` fixture pins exactly that, so the byte array is what makes the
+-- fixture's expected pin reachable instead of excluded (plan review F7).
+--
+-- REPRESENTATION OF THE COMPOUND CONSTRUCTS is COPIED, not invented: `Tup`,
+-- `ListLit`, `RecordLit`, `RecordGet` and `RecordUpdate` desugar to the SAME
+-- `cons`/`@p`/`emptylist`/`assoc`/`snd` sequences `Mid.Qbe.Lower` builds
+-- (`buildTuple`/`buildList`/`buildRecord`/`buildRecordGet`/`buildRecordUpdate`
+-- below are transcribed from Lower.elm:13727-13810), so a tuple is a cons
+-- spine terminated by the number 0 and a record is an assoc list of
+-- `(sym field, value)` pairs — the QBE_NOREC=1 route, which the note at
+-- Lower.elm:13812 states is representation-equivalent to the positional one.
+-- `Con` is the runtime's own `Rt.con` shape: a vector whose element 0 is the
+-- constructor's tag SYMBOL and whose elements 1..n are the arguments
+-- (runtime.mid:8241), which is what makes `MTagEq`'s `IdxStep 0` read the tag
+-- and `Mid.FromAst`'s `IdxStep (j+1)` read argument j.
+--
+-- ======================== WHAT REFUSES LOUDLY ========================
+--   * the WORD arm (refused earlier, in run.js: i61 does not fit a double);
+--   * `LNumberBig` (an Int literal outside 2^53) and the runtime's i64 WRAP —
+--     both are the plan review's F1 gap, parked for a BigInt unit;
+--   * a FLOAT's integral rendering: the runtime prints `2.0`, this backend
+--     prints `2` (Int and Float are both JS numbers, so the val arm's two tags
+--     are indistinguishable here).  RECORDED divergence, not fixed;
+--   * `Loop`/`Break`/`Continue` and every `Unsafe` (raw) node — they belong to
+--     the DSL/runtime lane, whose value model is the raw memory layout this
+--     backend does not implement (see THE RUNTIME INJECTION note below);
+--   * `StreamRef`, a destructuring `Let`'s failure path beyond the loud throw,
+--     a prim name not in `Mid.Rt.impls` (the prim table is the gate), a prim
+--     whose seat this shim does not port, and a non-0-arity entry.
+--
+-- ======================== THE RUNTIME INJECTION (U2's brief) ========================
+-- MEASURED, and recorded rather than faked: `Rt.main` and the `Rt.*` defuns it
+-- reaches are NOT emitted here.  `Rt.main` is a word-ABI driver
+-- (`runtime.mid:9291`) whose first acts are `rawsym("qbe_meta")` (a static
+-- table `Mid.Qbe.Lower` GENERATES, Lower.elm:19359) and `aggcall val
+-- rawsym("rt_callN")(...)` (dispatchers `Mid.Qbe.Lower` SYNTHESISES,
+-- Lower.elm:1040/3754) — backend artifacts, not runtime.mid code — and every
+-- `Rt.*` value defun it reaches manipulates the 40-byte `:val` layout over a
+-- byte-addressed raw heap (`payload`/`mknum`/`bytestore`, the whole
+-- `UnsafeNode` set).  So driving `Rt.main` would require implementing the val
+-- arm's raw memory model and the QBE driver's generated tables first; that is
+-- a unit of its own, not an addition to this one.  WHAT THIS BACKEND DOES
+-- INSTEAD: `$printValue` below TRANSCRIBES `Rt.pvV`/`Rt.numText`/`Rt.floatText`
+-- rule for rule (number digits, a string in quotes with its RAW bytes, a
+-- symbol unquoted, `[cons CAR . CDR]`, `[]`, `[vector N]`, a lambda refused by
+-- name, exactly as runtime.mid:2180-2290 walks them), so the prints are the
+-- runtime's own printing RULES over this representation.  The per-fixture
+-- diffs against `expected/*.txt` are what proves the transcription.
+--
 -- TAIL CALLS ARE NOT PORTED (plan §4, U3): a tail call is an ordinary JS call
--- here, so a deep self-tail grows the JS stack.  The natdepth guard and the
--- self-tail `while` rewrite are U3's.
+-- here, so a deep self-tail grows the JS stack.
 
 import Dict exposing (Dict)
-import Mid.Ir exposing (Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..))
+import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..), Match(..), Step(..), ValuePath(..))
 
 
 -- ============================ ENTRY ============================
@@ -60,7 +98,7 @@ import Mid.Ir exposing (Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..))
 {-| Emit ONE JavaScript program: the defuns `reach` selected (in reachability
 order — determinism is the plan's risk (iv): nothing here reads a `Dict`'s
 iteration order), then the driver line that calls the entry and prints its
-result through `$show`.
+result through the runtime's printing rules.
 
 The result is `Err` on the FIRST construct this slice cannot lower, and no text
 is produced — a partial module would be the silent miscompile this package
@@ -95,6 +133,14 @@ defunArity d =
             0
 
 
+{-| The driver: call the entry (arity 0) and print its value through
+`$printValue` — the transcription of `Rt.printValue` (runtime.mid:2274), which
+writes the walk's bytes to stdout and then one newline.
+
+An entry that takes arguments refuses: argv staging lives in `Rt.main`
+(`Rt.parseArgsGo`, `Rt.argvInstall`), which this backend does not emit, so an
+arity-N entry has no argument source here.
+-}
 entryDriver : Dict String Int -> String -> Result String String
 entryDriver arities entryKey =
     case Dict.get entryKey arities of
@@ -103,19 +149,20 @@ entryDriver arities entryKey =
 
         Just 0 ->
             Ok
-                ("// the driver: call the entry (arity 0) and print its value —"
-                    ++ " `$show` names the tags it covers.\nprocess.stdout.write($show("
+                ("// the driver: call the entry (arity 0) and print its value through\n"
+                    ++ "// $printValue, the transcription of Rt.printValue.\n"
+                    ++ "$printValue("
                     ++ jsName entryKey
-                    ++ "()) + \"\\n\");"
+                    ++ "());"
                 )
 
         Just n ->
             Err
-                ("js: the U1 driver calls only a 0-arity entry; "
+                ("js: the driver calls only a 0-arity entry; "
                     ++ entryKey
                     ++ " has arity "
                     ++ String.fromInt n
-                    ++ " (argument staging is U2's)"
+                    ++ " (Rt.main's argv staging is not emitted — see this module's header)"
                 )
 
 
@@ -155,9 +202,9 @@ paramName b =
 
 -- ============================ EXPRESSIONS ============================
 -- Every expression is emitted as a JS EXPRESSION.  Control flow that needs
--- statements (`If`, `Let`) becomes an immediately invoked function expression,
--- which is why no emission position has to be tracked here: there is no
--- tail-call machinery in U1 for a position to matter to, so `NoTail` is
+-- STATEMENTS (`If`, `Let`, `Case`) becomes an immediately invoked function
+-- expression, so no emission position has to be tracked here: there is no
+-- tail-call machinery in U2 for a position to matter to, so `NoTail` is
 -- transparent.
 
 
@@ -171,8 +218,16 @@ emitExp arities exp =
             Ok ("v" ++ String.fromInt id)
 
         GRef ref ->
+            -- A `force`d GRef is a 0-arity THUNK: `Mid.FromAst.globalRefByKey`
+            -- marks a global whose arity is 0 that way, and the value is the
+            -- defun APPLIED (Qbe.Lower.lowerGRefValue: "0-arg thunk: apply it
+            -- for its value").  An unforced one is the closure itself.
             if Dict.member ref.key arities then
-                Ok (jsName ref.key)
+                if ref.force then
+                    Ok (jsName ref.key ++ "()")
+
+                else
+                    Ok (jsName ref.key)
 
             else
                 Err ("js: unknown global referenced: " ++ ref.key)
@@ -192,15 +247,23 @@ emitExp arities exp =
                     case app.fn of
                         -- A `GRef` applied at exactly its arity is a DIRECT JS
                         -- call: no `$app` dispatch for a statically-known
-                        -- callee.  Every other callee shape dispatches.
+                        -- callee.  A forced 0-arity thunk with no args is its
+                        -- own force; anything else dispatches through `$app`
+                        -- ON THE UNFORCED NAME, so a thunk head is forced by
+                        -- `$app`'s `f.a === 0` arm and the spine args apply to
+                        -- the result (Qbe.Lower.lowerApp).
                         GRef ref ->
-                            if Dict.get ref.key arities == Just (List.length app.args) then
+                            if (not ref.force) && Dict.get ref.key arities == Just (List.length app.args) then
                                 Ok (jsName ref.key ++ "(" ++ argsText ++ ")")
 
+                            else if ref.force && List.isEmpty app.args then
+                                Ok (jsName ref.key ++ "()")
+
+                            else if Dict.member ref.key arities then
+                                Ok ("$app(" ++ jsName ref.key ++ ", [" ++ argsText ++ "])")
+
                             else
-                                Result.map
-                                    (\fnText -> "$app(" ++ fnText ++ ", [" ++ argsText ++ "])")
-                                    (emitExp arities app.fn)
+                                Err ("js: unknown global referenced: " ++ ref.key)
 
                         _ ->
                             Result.map
@@ -246,12 +309,40 @@ emitExp arities exp =
                 (emitExp arities block.left)
                 (emitExp arities block.right)
 
+        -- `Case`/`Con`/`Tup`/`Record*`/`ListLit` — U2's construct set.
+        Case branch ->
+            emitCase arities branch
+
+        Con con ->
+            Result.map
+                (\argsText ->
+                    "$con(" ++ jsString con.tag ++ ", [" ++ argsText ++ "])"
+                )
+                (emitArgs arities con.args)
+
+        Tup es ->
+            emitExp arities (buildTuple es)
+
+        ListLit es ->
+            emitExp arities (buildList es)
+
+        RecordLit setters ->
+            emitExp arities (buildRecord setters)
+
+        RecordGet rec name ->
+            emitExp arities (buildRecordGet rec name)
+
+        RecordUpdate update ->
+            emitExp arities (buildRecordUpdate update)
+
         other ->
             Err
                 ("js: "
                     ++ expName other
-                    ++ " is not ported to the JS backend yet (U1 ports Lit/Var/GRef/Lam/App/PrimApp/Let/If/ShortAnd/ShortOr/NotEqual; "
-                    ++ "each further construct is a later unit's seat — plan §6)"
+                    ++ " is not ported to the JS backend (U2 ports the surface construct set: "
+                    ++ "Lit/Var/GRef/Lam/App/PrimApp/Let/Case/Con/Tup/Record*/ListLit/"
+                    ++ "If/ShortAnd/ShortOr/NotEqual; Loop/Break/Continue and the Unsafe "
+                    ++ "raw nodes belong to the runtime lane — see this module's header)"
                 )
 
 
@@ -295,89 +386,438 @@ letLine arities binder =
                 (\v -> "var " ++ paramName b.binder ++ " = " ++ v ++ "; ")
                 (emitExp arities b.value)
 
-        LetDestruct _ ->
-            Err
-                ("js: a destructuring Let (`let (a, b) = ..`) is not ported to the JS backend yet "
-                    ++ "(it needs the same pattern-match seats `Case` needs; U2)"
+        LetDestruct d ->
+            -- `Mid.Qbe.Lower.lowerLetDestruct`'s shape: the value into the
+            -- scrutinee binder, the ordered tests (any failure is the loud
+            -- non-exhaustive throw), then the pattern binds, then the body.
+            emitLetDestruct arities d
+
+
+
+{-| A destructuring `let`, as STATEMENTS in the enclosing IIFE: the value into
+the scrutinee binder, the ordered tests (any failure is the loud non-exhaustive
+throw), then the pattern binds.  Sequential, so a later `let` binder sees these
+binders — Elm 0.19 `let`s are sequential.
+-}
+emitLetDestruct :
+    Dict String Int
+    ->
+        { scrutId : Binder
+        , value : Exp
+        , matches : List Match
+        , binds : List ( Binder, ValuePath )
+        , badLabel : String
+        , okLabel : String
+        }
+    -> Result String String
+emitLetDestruct arities d =
+    Result.map3
+        (\valueText testText bindText ->
+            "var "
+                ++ paramName d.scrutId
+                ++ " = "
+                ++ valueText
+                ++ "; if (!("
+                ++ testText
+                ++ ")) { throw new Error('js: non-exhaustive let pattern'); } "
+                ++ bindText
+        )
+        (emitExp arities d.value)
+        (emitTests arities d.scrutId d.matches)
+        (emitBinds arities d.scrutId d.binds)
+
+
+
+-- ============================ CASE ============================
+-- `Mid.Qbe.Lower.lowerAlts`'s control flow, in JS: the scrutinee is bound, then
+-- each alt is a LABELLED BLOCK — its ordered tests each `break` to the block's
+-- exit on failure (so alt n+1 is the next block), a passing alt emits its
+-- binds and returns its body, and falling off the last block is the runtime's
+-- loud `non-exhaustive case`.
+--
+-- The labels are `$c0, $c1, ...`, unique WITHIN the emitted IIFE and
+-- deterministic (index order), which is what the plan's risk (iv) needs: no
+-- name from the tree, no Dict order.
+
+
+emitCase : Dict String Int -> { scrutinee : Exp, scrutId : Binder, alts : List Alt, endLabel : String } -> Result String String
+emitCase arities branch =
+    Result.map2
+        (\scrutText altsText ->
+            "(function() { var "
+                ++ paramName branch.scrutId
+                ++ " = "
+                ++ scrutText
+                ++ "; "
+                ++ altsText
+                ++ "throw new Error('js: non-exhaustive case'); })()"
+        )
+        (emitExp arities branch.scrutinee)
+        (emitAlts arities branch.scrutId (List.indexedMap Tuple.pair branch.alts))
+
+
+emitAlts : Dict String Int -> Binder -> List ( Int, Alt ) -> Result String String
+emitAlts arities scrutId alts =
+    Result.map (String.join " ")
+        (sequence (List.map (emitAlt arities scrutId) alts))
+
+
+emitAlt : Dict String Int -> Binder -> ( Int, Alt ) -> Result String String
+emitAlt arities scrutId ( index, alt ) =
+    let
+        label =
+            "$c" ++ String.fromInt index
+    in
+    Result.map3
+        (\tests binds body ->
+            label
+                ++ ": { "
+                ++ tests
+                ++ binds
+                ++ "return "
+                ++ body
+                ++ "; }"
+        )
+        (emitGuardedTests arities scrutId alt.matches label)
+        (emitBinds arities scrutId alt.binds)
+        (emitExp arities alt.body)
+
+
+{-| Each test in source order, each `break`-ing out of `label` on failure.  The
+path expression sits INSIDE its own `if`, so a failed earlier test means a later
+path is never read (its shape is not known to be the right one).
+-}
+emitGuardedTests : Dict String Int -> Binder -> List Match -> String -> Result String String
+emitGuardedTests arities scrutId matches label =
+    Result.map
+        (\tests ->
+            String.concat
+                (List.map (\t -> "if (!(" ++ t ++ ")) { break " ++ label ++ "; } ") tests)
+        )
+        (sequence (List.map (emitMatch arities scrutId) matches))
+
+
+emitTests : Dict String Int -> Binder -> List Match -> Result String String
+emitTests arities scrutId matches =
+    if List.isEmpty matches then
+        -- No test at all (a nested tuple/record pattern whose bindings are
+        -- pure path chases) is unfailingly TRUE, not an empty `()`.
+        Ok "true"
+
+    else
+        Result.map (String.join " && ") (sequence (List.map (emitMatch arities scrutId) matches))
+
+
+{-| One `Match`, as a JS boolean EXPRESSION — `Mid.Qbe.Lower.lowerMatch`:
+
+  * `MCons`/`MEmpty`/`MVector` — the valtag test (`lowerTagMatch`), on the value
+    reached by the match's steps;
+  * `MTagEq` — the runtime's `=` against the tag SYMBOL (lowerMatch's
+    `lowerEqMatch` route; the pointer-inline `lowerPtrEqMatch` is a QBE
+    optimisation with the same answer, and this representation has no pointer);
+  * `MLitEq` — the runtime's `=` against the literal.
+-}
+emitMatch : Dict String Int -> Binder -> Match -> Result String String
+emitMatch arities scrutId match =
+    case match of
+        MCons steps ->
+            Result.map (\p -> "$isTag(" ++ p ++ ", 4)") (emitPath arities scrutId steps)
+
+        MEmpty steps ->
+            Result.map (\p -> "$isTag(" ++ p ++ ", 5)") (emitPath arities scrutId steps)
+
+        MVector steps ->
+            Result.map (\p -> "$isTag(" ++ p ++ ", 10)") (emitPath arities scrutId steps)
+
+        MTagEq steps tag ->
+            Result.map
+                (\p -> "$eq(" ++ p ++ ", $sym(" ++ jsString tag ++ "))")
+                (emitPath arities scrutId steps)
+
+        MLitEq steps lit ->
+            Result.map2
+                (\litText p -> "$eq(" ++ litText ++ ", " ++ p ++ ")")
+                (emitLit lit)
+                (emitPath arities scrutId steps)
+
+
+emitBinds : Dict String Int -> Binder -> List ( Binder, ValuePath ) -> Result String String
+emitBinds arities scrutId binds =
+    Result.map (String.concat)
+        (sequence
+            (List.map
+                (\( binder, path ) ->
+                    Result.map
+                        (\p -> "var " ++ paramName binder ++ " = " ++ p ++ "; ")
+                        (emitValuePath arities scrutId path)
                 )
+                binds
+            )
+        )
+
+
+emitValuePath : Dict String Int -> Binder -> ValuePath -> Result String String
+emitValuePath arities scrutId path =
+    case path of
+        VPath steps ->
+            emitPath arities scrutId steps
+
+        VField steps field ->
+            -- `Mid.Qbe.Lower.lowerPath`'s VField arm, on the assoc-chain route:
+            -- `snd (assoc (sym field) rec)`.
+            Result.map
+                (\p ->
+                    "$snd($assoc($sym("
+                        ++ jsString field
+                        ++ "), "
+                        ++ p
+                        ++ "))"
+                )
+                (emitPath arities scrutId steps)
+
+
+{-| `readSteps`: a chain of alloc-free chases from the scrutinee binder.  Each
+step is the val arm's payload read (`Mid.Qbe.Lower.lowerStep`/`chaseField`):
+`FstStep`/`HdStep` are payload word 0, `SndStep` (with the runtime's consArr
+flag, which `Mid.JsModule` passes TRUE) and `TlStep` are payload word 1, and
+`IdxStep j` is element j of the vector body.
+-}
+emitPath : Dict String Int -> Binder -> List Step -> Result String String
+emitPath _ scrutId steps =
+    Ok (List.foldl stepText (paramName scrutId) steps)
+
+
+stepText : Step -> String -> String
+stepText step soFar =
+    case step of
+        FstStep ->
+            "$fst(" ++ soFar ++ ")"
+
+        SndStep ->
+            "$snd(" ++ soFar ++ ")"
+
+        HdStep ->
+            "$fst(" ++ soFar ++ ")"
+
+        TlStep ->
+            "$snd(" ++ soFar ++ ")"
+
+        IdxStep j ->
+            "$idx(" ++ soFar ++ ", " ++ String.fromInt j ++ ")"
+
+
+
+-- ============================ THE DESUGARS ============================
+-- Transcribed from `Mid.Qbe.Lower` (buildTuple/buildList/buildRecord/
+-- buildRecordGet/buildRecordUpdate, Lower.elm:13727-13810) so both backends
+-- build the same representation from the same tree — the Ir header's rule that
+-- the representation is a LOWERING choice, made the same way twice.
+
+
+buildTuple : List Exp -> Exp
+buildTuple es =
+    case es of
+        x :: xs ->
+            if List.isEmpty xs then
+                x
+
+            else
+                PrimApp { prim = "cons", args = [ x, buildTuple xs ] }
+
+        [] ->
+            Lit (LNumber 0)
+
+
+buildList : List Exp -> Exp
+buildList es =
+    case es of
+        x :: xs ->
+            PrimApp { prim = "cons", args = [ x, buildList xs ] }
+
+        [] ->
+            PrimApp { prim = "emptylist", args = [ Lit (LNumber 0) ] }
+
+
+buildRecord : List ( String, Exp ) -> Exp
+buildRecord setters =
+    case setters of
+        ( field, value ) :: rest ->
+            PrimApp
+                { prim = "cons"
+                , args =
+                    [ PrimApp { prim = "@p", args = [ Lit (LSymbol field), value ] }
+                    , buildRecord rest
+                    ]
+                }
+
+        [] ->
+            PrimApp { prim = "emptylist", args = [ Lit (LNumber 0) ] }
+
+
+buildRecordGet : Exp -> String -> Exp
+buildRecordGet rec field =
+    PrimApp
+        { prim = "snd"
+        , args = [ PrimApp { prim = "assoc", args = [ Lit (LSymbol field), rec ] } ]
+        }
+
+
+buildRecordUpdate : { base : Exp, updates : List ( String, Exp ) } -> Exp
+buildRecordUpdate update =
+    List.foldl
+        (\( field, value ) acc ->
+            PrimApp
+                { prim = "cons"
+                , args = [ PrimApp { prim = "@p", args = [ Lit (LSymbol field), value ] }, acc ]
+                }
+        )
+        update.base
+        update.updates
 
 
 
 -- ============================ PRIMS ============================
--- `PrimApp.args` are in POP order, i.e. `[ lhs, rhs ]` for an infix operator
--- (`Mid.Ir`'s argument-order convention), so the JS operator reads left to
--- right with no reversal.
+-- The prim table is `Mid.Rt.impls` (Rt.elm:1251) — the single list of the prim
+-- names the language has and each one's arity — so a prim this backend does not
+-- implement is refused AT EMIT TIME by name, never dispatched to a missing
+-- shim function at run time.
 
 
 emitPrim : Dict String Int -> String -> List Exp -> Result String String
 emitPrim arities prim args =
-    case ( List.length args, sequence (List.map (emitExp arities) args) ) of
-        ( 2, Ok [ a, b ] ) ->
-            primText prim a b
-
-        ( n, Ok _ ) ->
+    case primSeat prim of
+        Nothing ->
             Err
                 ("js: PrimApp '"
                     ++ prim
-                    ++ "' with "
-                    ++ String.fromInt n
-                    ++ " args is not ported (U1 ports the two-operand numeric prims)"
+                    ++ "' is not a prim the runtime declares (Mid.Rt.impls) — "
+                    ++ "a mis-named prim is a front-end bug, refused rather than guessed"
                 )
 
-        ( _, Err msg ) ->
-            Err msg
+        Just ( arity, fn, ported ) ->
+            if arity /= List.length args then
+                Err
+                    ("js: PrimApp '"
+                        ++ prim
+                        ++ "' takes "
+                        ++ String.fromInt arity
+                        ++ " args, the tree has "
+                        ++ String.fromInt (List.length args)
+                    )
+
+            else if not ported then
+                Err
+                    ("js: the prim '"
+                        ++ prim
+                        ++ "' is declared by the runtime (Mid.Rt.impls) but its JS seat is not ported yet "
+                        ++ "(U2 ports the value core: arithmetic/comparison/cons/vector/record/string seats)"
+                    )
+
+            else
+                Result.map
+                    (\argsText -> "(" ++ fn ++ "(" ++ argsText ++ "))")
+                    (emitArgs arities args)
 
 
-primText : String -> String -> String -> Result String String
-primText prim a b =
-    case prim of
-        "+" ->
-            Ok ("(" ++ a ++ " + " ++ b ++ ")")
+{-| `(arity, shim function, ported)` for every prim `Mid.Rt.impls` names.  An
+unported row keeps its ARITY, so a wrong-arity tree still reports arity rather
+than being mistaken for an unknown name.
+-}
+primSeat : String -> Maybe ( Int, String, Bool )
+primSeat prim =
+    Dict.get prim primTable
 
-        "-" ->
-            Ok ("(" ++ a ++ " - " ++ b ++ ")")
 
-        "*" ->
-            Ok ("(" ++ a ++ " * " ++ b ++ ")")
+primTable : Dict String ( Int, String, Bool )
+primTable =
+    Dict.fromList
+        [ ( "cons", ( 2, "$cons", True ) )
+        , ( "@p", ( 2, "$cons", True ) )
+        , ( "emptylist", ( 1, "$emptylist", True ) )
+        , ( "=", ( 2, "$eq", True ) )
+        , ( "+", ( 2, "$add", True ) )
+        , ( "-", ( 2, "$sub", True ) )
+        , ( "*", ( 2, "$mul", True ) )
+        , ( "/", ( 2, "$idiv", True ) )
+        , ( "pow", ( 2, "$pow", True ) )
+        , ( "f/", ( 2, "$fdiv", True ) )
+        , ( "<", ( 2, "$lt", True ) )
+        , ( "<=", ( 2, "$le", True ) )
+        , ( ">", ( 2, "$gt", True ) )
+        , ( ">=", ( 2, "$ge", True ) )
+        , ( "bitwise-and", ( 2, "$bitAnd", True ) )
+        , ( "bitwise-or", ( 2, "$bitOr", True ) )
+        , ( "bitwise-xor", ( 2, "$bitXor", True ) )
+        , ( "bitwise-not", ( 1, "$bitNot", True ) )
+        , ( "bitwise-shift-left", ( 2, "$bitShl", True ) )
+        , ( "bitwise-shift-right", ( 2, "$bitShr", True ) )
+        , ( "bitwise-shift-right-zf", ( 2, "$bitShrZf", True ) )
+        , ( "number?", ( 1, "$numberP", True ) )
+        , ( "string?", ( 1, "$stringP", True ) )
+        , ( "cons?", ( 1, "$consP", True ) )
+        , ( "empty?", ( 1, "$emptyP", True ) )
+        , ( "c-strlen", ( 1, "$clen", True ) )
+        , ( "char-code", ( 2, "$charCode", True ) )
+        , ( "substring", ( 3, "$substring", True ) )
+        , ( "cn", ( 2, "$cn", True ) )
+        , ( "repeat", ( 2, "$repeat", True ) )
+        , ( "joinPrim", ( 2, "$join", True ) )
+        , ( "absvector", ( 1, "$absvector", True ) )
+        , ( "address->", ( 3, "$vecStore", True ) )
+        , ( "<-address", ( 2, "$vecLoad", True ) )
+        , ( "assoc", ( 2, "$assoc", True ) )
+        , ( "snd", ( 1, "$snd", True ) )
+        , ( "intern", ( 1, "$intern", True ) )
+        , ( "str", ( 1, "$str", True ) )
 
-        -- `//` in the surface language: INTEGER division, truncating toward
-        -- zero (the runtime's own integer-division seat).
-        "/" ->
-            Ok ("$idiv(" ++ a ++ ", " ++ b ++ ")")
-
-        -- `/` in the surface language (the prim is spelled `f/`).
-        "f/" ->
-            Ok ("(" ++ a ++ " / " ++ b ++ ")")
-
-        "=" ->
-            Ok ("$eq(" ++ a ++ ", " ++ b ++ ")")
-
-        "<" ->
-            Ok ("(" ++ a ++ " < " ++ b ++ ")")
-
-        "<=" ->
-            Ok ("(" ++ a ++ " <= " ++ b ++ ")")
-
-        ">" ->
-            Ok ("(" ++ a ++ " > " ++ b ++ ")")
-
-        ">=" ->
-            Ok ("(" ++ a ++ " >= " ++ b ++ ")")
-
-        _ ->
-            Err
-                ("js: PrimApp '"
-                    ++ prim
-                    ++ "' is not ported to the JS backend yet (U1 ports + - * // / == < <= > >=)"
-                )
+        -- DECLARED BUT NOT PORTED (the arity is still the runtime's, so the
+        -- refusal is about the SEAT and not about the tree):
+        , ( "shen.str->bytes", ( 1, "?", False ) )
+        , ( "shen.bytes->string", ( 1, "?", False ) )
+        , ( "recGet", ( 2, "?", False ) )
+        , ( "recUpd", ( 3, "?", False ) )
+        , ( "recInsert", ( 3, "?", False ) )
+        , ( "recToChain", ( 1, "?", False ) )
+        , ( "write-byte", ( 2, "?", False ) )
+        , ( "read-byte", ( 1, "?", False ) )
+        , ( "open", ( 2, "?", False ) )
+        , ( "close", ( 1, "?", False ) )
+        , ( "value", ( 1, "?", False ) )
+        , ( "strToFloat", ( 1, "?", False ) )
+        , ( "sqrt", ( 1, "?", False ) )
+        , ( "log", ( 1, "?", False ) )
+        , ( "logBase", ( 2, "?", False ) )
+        , ( "sin", ( 1, "?", False ) )
+        , ( "cos", ( 1, "?", False ) )
+        , ( "tan", ( 1, "?", False ) )
+        , ( "asin", ( 1, "?", False ) )
+        , ( "acos", ( 1, "?", False ) )
+        , ( "atan", ( 1, "?", False ) )
+        , ( "atan2", ( 2, "?", False ) )
+        , ( "round", ( 1, "?", False ) )
+        , ( "floor", ( 1, "?", False ) )
+        , ( "ceiling", ( 1, "?", False ) )
+        , ( "truncate", ( 1, "?", False ) )
+        , ( "isNaN", ( 1, "?", False ) )
+        , ( "isInfinite", ( 1, "?", False ) )
+        , ( "getpid", ( 1, "?", False ) )
+        , ( "getcwd", ( 1, "?", False ) )
+        , ( "cd", ( 1, "?", False ) )
+        , ( "getenv", ( 1, "?", False ) )
+        , ( "setenv", ( 2, "?", False ) )
+        , ( "glob", ( 1, "?", False ) )
+        , ( "exec-plan", ( 1, "?", False ) )
+        , ( "read-file-as-string", ( 1, "?", False ) )
+        ]
 
 
 
 -- ============================ LITERALS ============================
--- `LNumber` is the host-exact integer (`|n| <= 2^53`) and becomes a JS number
--- literal.  `LNumberBig` is the VALIDATED canonical decimal digits of a
--- literal OUTSIDE that range — a JS double cannot hold it exactly, so this is
--- F1's LOUD refusal, never a silent rounding.
+-- `LNumber` is the host-exact integer (`|n| <= 2^53`) and becomes a JS number.
+-- `LNumberBig` is the VALIDATED canonical decimal digits of a literal OUTSIDE
+-- that range — a JS double cannot hold it exactly, so this is F1's LOUD
+-- refusal, never a silent rounding.  A string literal becomes its UTF-8 BYTES
+-- (`$mkstr($enc(..))`), which is the byte-addressed text model.
 
 
 emitLit : Lit -> Result String String
@@ -394,13 +834,13 @@ emitLit lit =
                 )
 
         LFloat f ->
-            Ok (String.fromFloat f)
+            Ok (floatText f)
 
         LString s ->
-            Ok (jsString s)
+            Ok ("$mkstr($enc(" ++ jsString s ++ "))")
 
         LSymbol s ->
-            Ok ("{ $sym: " ++ jsString s ++ " }")
+            Ok ("$sym(" ++ jsString s ++ ")")
 
         LBoolean b ->
             Ok
@@ -410,6 +850,24 @@ emitLit lit =
                  else
                     "false"
                 )
+
+
+{-| A JS number literal for a Float.  `String.fromFloat` is Elm's shortest
+round-trip form, which is what `Rt.floatText` prints (`fShortest` + the `.0`
+rule) — except that an INTEGRAL float loses its `.0` here, because Int and Float
+are one JS type: F1's recorded float-printing divergence.
+-}
+floatText : Float -> String
+floatText f =
+    let
+        shown =
+            String.fromFloat f
+    in
+    if String.contains "e" shown || String.contains "." shown then
+        shown
+
+    else
+        shown ++ ".0"
 
 
 
@@ -587,41 +1045,77 @@ sequence results =
 
 header : List Defun -> String -> List String
 header defuns entryKey =
-    [ "// Generated by the Osier JS backend (Mid.Js.Emit, U1 spike) — DO NOT EDIT."
+    [ "// Generated by the Osier JS backend (Mid.Js.Emit, U2) — DO NOT EDIT."
     , "// entry: "
         ++ entryKey
         ++ " · "
         ++ String.fromInt (List.length defuns)
         ++ " defuns reached from it"
     , "//"
-    , "// Value representation: Int and Float are JS numbers (doubles); an Int"
-    , "// outside 2^53 is refused at EMIT time, and the runtime's i64 WRAP is a"
-    , "// recorded gap (BigInt is a later unit).  String is a JS string — the Mid"
-    , "// runtime is BYTE-addressed UTF-8 and a JS string is UTF-16, so a non-ASCII"
-    , "// byte length or byte index diverges.  Symbol is {$sym}; Bool is a JS"
-    , "// boolean; ADTs/records/lists are {c: <tag>, _0 ..} objects."
-    , "// Closures are arity-tagged JS functions (`.a`) applied by $app; tail"
-    , "// calls are NOT ported yet (a deep self-tail grows the JS stack — U3)."
+    , "// Value model (the val arm's tags over JS values): Int and Float are JS"
+    , "// numbers (an Int outside 2^53 is refused at EMIT time; the runtime's i64"
+    , "// WRAP and a float's integral `2.0` rendering are recorded gaps — BigInt"
+    , "// and the float tag are later units).  String is {t:1, b:<UTF-8 bytes>} —"
+    , "// BYTE-addressed, so String.length is a byte count.  Symbol is {t:2, e:[name]};"
+    , "// Bool is a JS boolean; a list cell is {t:4, e:[car,cdr]}, nil {t:5}, an"
+    , "// ADT/vector {t:10, e:[tagSym, args..]}.  Closures are arity-tagged JS"
+    , "// functions (`.a`) applied by $app.  Tail calls are NOT ported yet (a deep"
+    , "// self-tail grows the JS stack — U3).  The printer ($printValue) is a"
+    , "// transcription of Rt.pvV; Rt.main is not emitted (see Mid.Js.Emit's header)."
     , ""
     ]
 
 
 
 -- ============================ THE HOST SHIM ============================
--- Everything a value op needs from the host, inline in the emitted file so
--- `node out.js` is self-contained.  There are NO rawcall seats here yet: U1's
--- fixture reaches no runtime defun (its whole program is its own three
--- defuns), so nothing calls a libc seat — `write`/`malloc`/`libm` and the
--- `Rt.main` effect loop are U2's decision (recorded in the result node).
+-- Everything a value op, a prim seat or the printer needs from the host, inline
+-- in the emitted file so `node out.js` is self-contained.  There are NO raw
+-- memory nodes here: this backend has no byte-addressed heap, so no
+-- `malloc`/`wload`/`payload` seat exists to host (see THE RUNTIME INJECTION in
+-- this module's header).  Every function is named after the runtime defun whose
+-- behaviour it TRANSCRIBES, so a divergence is checkable against runtime.mid.
 
 
 shim : List String
 shim =
-    [ "// ============ the JS host shim (U1) ============"
+    List.concat
+        [ shimValues
+        , shimClosures
+        , shimNumbers
+        , shimEquality
+        , shimText
+        , shimAggregates
+        , shimPredicates
+        , shimPrinter
+        ]
+
+
+shimValues : List String
+shimValues =
+    [ "// ============ values (the val arm's tags over JS values) ============"
+    , "var $NIL = { t: 5, e: [] };"
+    , "function $mkstr(b) { return { t: 1, b: b }; }"
+    , "function $sym(name) { return { t: 2, e: [name] }; }"
+    , "function $cons(car, cdr) { return { t: 4, e: [car, cdr] }; }"
+    , "function $vec(elems) { return { t: 10, e: elems }; }"
+    , "function $con(tag, args) { return { t: 10, e: [$sym(tag)].concat(args) }; }"
+    , "function $emptylist(dummy) { return $NIL; }"
+    , "function $isTag(v, t) { return v !== null && typeof v === 'object' && v.t === t; }"
+    , "function $fst(v) { return v.e[0]; }"
+    , "function $snd(v) { return v.e[1]; }"
+    , "function $idx(v, i) { return v.e[i]; }"
+    , "// Rt.die: the runtime's named-error channel — write stderr, exit 1."
+    , "function $die(msg) { process.stderr.write(msg + String.fromCharCode(10)); process.exit(1); }"
+    , ""
+    ]
+
+
+shimClosures : List String
+shimClosures =
+    [ "// ============ closures: the elm-compiler crib's F/A idiom ============"
     , "// $app: apply a closure VALUE.  The arity rides on the function object"
-    , "// (`.a`), the elm-compiler crib's F2..F9/A2..A9 idiom: saturated -> call,"
-    , "// under-applied -> a partial closure whose arity is what is left,"
-    , "// over-applied -> call, then apply the rest to the result."
+    , "// (`.a`): saturated -> call, under-applied -> a partial closure whose arity"
+    , "// is what is left, over-applied -> call, then apply the rest."
     , "function $app(f, args) {"
     , "  if (typeof f !== 'function' || typeof f.a !== 'number') {"
     , "    throw new Error('js: applied a value that is not a closure');"
@@ -638,39 +1132,281 @@ shim =
     , "  g.a = f.a - args.length;"
     , "  return g;"
     , "}"
-    , "// $idiv: the surface `//` — integer division truncating toward zero."
+    , ""
+    ]
+
+
+shimNumbers : List String
+shimNumbers =
+    [ "// ============ arithmetic (Rt.+ - * / pow f/ < <= > >=) ============"
+    , "// Ints are JS doubles here: exact to 2^53, and the runtime's i64 WRAP is a"
+    , "// recorded gap (plan F1).  The comparisons are the runtime's own: a non-"
+    , "// number operand answers false (Rt.<'s else arm) rather than a JS coercion."
+    , "function $add(a, b) { return a + b; }"
+    , "function $sub(a, b) { return a - b; }"
+    , "function $mul(a, b) { return a * b; }"
+    , "function $fdiv(a, b) { return a / b; }"
+    , "// Rt./ — the integer divide, whose two i64 corners halt BY NAME (L3-U2)."
     , "function $idiv(a, b) {"
-    , "  if (b === 0) { throw new Error('js: integer division by zero'); }"
+    , "  if (b === 0) { $die('qbe-rt: division by zero: `// 0` has no i64 value'); }"
+    , "  if (b === -1 && a === -9007199254740992) {"
+    , "    $die('qbe-rt: division overflow: `INT64_MIN // -1` is 2^63, which is not an i64');"
+    , "  }"
     , "  return Math.trunc(a / b);"
     , "}"
-    , "// $eq: structural equality.  Numbers/strings/booleans compare by value,"
-    , "// symbols by their interned text, and tagged objects field by field (the"
-    , "// runtime's `Rt.=` walk, over the JS representation instead of the 40-byte"
-    , "// one).  Functions compare by identity only."
+    , "// Rt.pow/Rt.powGo — exponentiation by squaring; a negative exponent halts"
+    , "// by name, and `0 ^ 0` is 1 (the accumulator's start)."
+    , "function $pow(b, e) {"
+    , "  if (e < 0) { $die('qbe-rt: negative exponent: `^` requires an exponent >= 0'); }"
+    , "  var acc = 1;"
+    , "  var base = b;"
+    , "  var n = e;"
+    , "  while (n > 0) {"
+    , "    if (n % 2 === 1) { acc = acc * base; }"
+    , "    base = base * base;"
+    , "    n = Math.floor(n / 2);"
+    , "  }"
+    , "  return acc;"
+    , "}"
+    , "function $lt(a, b) { return (typeof a === 'number' && typeof b === 'number') ? a < b : false; }"
+    , "function $le(a, b) { return (typeof a === 'number' && typeof b === 'number') ? a <= b : false; }"
+    , "function $gt(a, b) { return (typeof a === 'number' && typeof b === 'number') ? a > b : false; }"
+    , "function $ge(a, b) { return (typeof a === 'number' && typeof b === 'number') ? a >= b : false; }"
+    , "// The Bitwise family is i32 (Rt.bitwise-*), so each seat is a JS 32-bit op."
+    , "function $toI32(v) { return (v | 0); }"
+    , "function $bitAnd(a, b) { return $toI32(a) & $toI32(b); }"
+    , "function $bitOr(a, b) { return $toI32(a) | $toI32(b); }"
+    , "function $bitXor(a, b) { return $toI32(a) ^ $toI32(b); }"
+    , "function $bitNot(a) { return ~$toI32(a); }"
+    , "function $bitShl(c, v) { return $toI32(v) << ($toI32(c) & 31); }"
+    , "function $bitShr(c, v) { return $toI32(v) >> ($toI32(c) & 31); }"
+    , "function $bitShrZf(c, v) { return $toI32(v) >>> ($toI32(c) & 31); }"
+    , ""
+    ]
+
+
+shimEquality : List String
+shimEquality =
+    [ "// ============ = (Rt.= + Rt.deepEq) ============"
+    , "// The runtime's arms: numbers/floats by value, strings by BYTE equality,"
+    , "// symbols by name, booleans, cons/vector/record by a depth-first walk, nil"
+    , "// only with nil, everything else false.  (Rt.='s symbol/symbol arm is a"
+    , "// pointer OR a name walk; here the name is the identity.)"
     , "function $eq(a, b) {"
     , "  if (a === b) { return true; }"
-    , "  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') { return false; }"
-    , "  if (a.$sym !== undefined || b.$sym !== undefined) { return a.$sym === b.$sym; }"
-    , "  if (a.c !== b.c) { return false; }"
-    , "  var ka = Object.keys(a);"
-    , "  var kb = Object.keys(b);"
-    , "  if (ka.length !== kb.length) { return false; }"
-    , "  for (var i = 0; i < ka.length; i = i + 1) {"
-    , "    if (kb.indexOf(ka[i]) < 0) { return false; }"
-    , "    if (!$eq(a[ka[i]], b[ka[i]])) { return false; }"
+    , "  if (typeof a === 'number' || typeof b === 'number') { return false; }"
+    , "  if (typeof a === 'boolean' || typeof b === 'boolean') { return false; }"
+    , "  if (typeof a !== 'object' || typeof b !== 'object') { return false; }"
+    , "  if (a === null || b === null) { return false; }"
+    , "  if (a.t !== b.t) { return false; }"
+    , "  if (a.t === 1) { return $bytesEq(a.b, b.b); }"
+    , "  if (a.t === 2) { return a.e[0] === b.e[0]; }"
+    , "  if (a.t === 5) { return true; }"
+    , "  if (a.t === 4 || a.t === 10) {"
+    , "    if (a.e.length !== b.e.length) { return false; }"
+    , "    for (var i = 0; i < a.e.length; i = i + 1) {"
+    , "      if (!$eq(a.e[i], b.e[i])) { return false; }"
+    , "    }"
+    , "    return true;"
+    , "  }"
+    , "  return false;"
+    , "}"
+    , "function $bytesEq(a, b) {"
+    , "  if (a.length !== b.length) { return false; }"
+    , "  for (var i = 0; i < a.length; i = i + 1) {"
+    , "    if (a[i] !== b[i]) { return false; }"
     , "  }"
     , "  return true;"
     , "}"
-    , "// $show: what `Rt.printValue` prints, for the value shapes U1 can build."
-    , "// A number prints as its digits (the runtime's numText), a string in"
-    , "// QUOTES (Rt.pvV's tag-1 arm), a symbol as its text, a boolean lowercase."
-    , "// Any other shape is LOUD: this shim must not invent a rendering."
-    , "function $show(v) {"
-    , "  if (typeof v === 'number') { return String(v); }"
-    , "  if (typeof v === 'boolean') { return v ? 'true' : 'false'; }"
-    , "  if (typeof v === 'string') { return '\"' + v + '\"'; }"
-    , "  if (v !== null && typeof v === 'object' && v.$sym !== undefined) { return v.$sym; }"
-    , "  throw new Error('js: printValue: this value shape is not ported to the JS shim yet');"
+    , ""
+    ]
+
+
+shimText : List String
+shimText =
+    [ "// ============ the text path: BYTE-addressed UTF-8 ============"
+    , "// Rt.strOf: string -> itself, number -> Rt.numText, symbol -> its name's"
+    , "// bytes (Rt.symToStr), boolean -> true/false, nil -> [], else [?].  (The"
+    , "// runtime answers [?] for a FLOAT too: strOf has no float arm.)"
+    , "function $enc(s) { return new TextEncoder().encode(s); }"
+    , "function $numTextBytes(n) {"
+    , "  if (n !== n) { return $enc('NaN'); }"
+    , "  if (n === Infinity) { return $enc('Infinity'); }"
+    , "  if (n === -Infinity) { return $enc('-Infinity'); }"
+    , "  return $enc(String(n));"
+    , "}"
+    , "function $strOf(x) {"
+    , "  if ($isTag(x, 1)) { return x.b; }"
+    , "  if (typeof x === 'number') { return $numTextBytes(x); }"
+    , "  if ($isTag(x, 2)) { return $enc(x.e[0]); }"
+    , "  if (typeof x === 'boolean') { return $enc(x ? 'true' : 'false'); }"
+    , "  if ($isTag(x, 5)) { return $enc('[]'); }"
+    , "  return $enc('[?]');"
+    , "}"
+    , "function $concatBytes(a, b) {"
+    , "  var out = new Uint8Array(a.length + b.length);"
+    , "  out.set(a, 0);"
+    , "  out.set(b, a.length);"
+    , "  return out;"
+    , "}"
+    , "// Rt.cn = cn2(strOf a, strOf b)."
+    , "function $cn(a, b) { return $mkstr($concatBytes($strOf(a), $strOf(b))); }"
+    , "// Rt.c-strlen: the BYTE length of a string."
+    , "function $clen(s) { return s.b.length; }"
+    , "// Rt.substring: (start, len) clamped to the byte range, like the runtime."
+    , "function $substring(s, st, ln) {"
+    , "  var n = s.b.length;"
+    , "  var st0 = st < 0 ? 0 : (st > n ? n : st);"
+    , "  var ln0 = ln < 0 ? 0 : ((st0 + ln) > n ? (n - st0) : ln);"
+    , "  return $mkstr(s.b.slice(st0, st0 + ln0));"
+    , "}"
+    , "// Rt.char-code: byte i, or -1 outside the byte range."
+    , "function $charCode(s, i) {"
+    , "  if (i >= 0 && i < s.b.length) { return s.b[i]; }"
+    , "  return -1;"
+    , "}"
+    , "// Rt.repeat: cnt copies by doubling (repGo)."
+    , "function $repeat(cnt, s) {"
+    , "  if (!(cnt > 0) || s.b.length === 0) { return $mkstr($enc('')); }"
+    , "  var acc = $enc('');"
+    , "  var cur = s.b;"
+    , "  var n = cnt;"
+    , "  while (n > 0) {"
+    , "    if (n % 2 === 1) { acc = $concatBytes(acc, cur); }"
+    , "    cur = $concatBytes(cur, cur);"
+    , "    n = Math.floor(n / 2);"
+    , "  }"
+    , "  return $mkstr(acc);"
+    , "}"
+    , "// Rt.join: ONE length walk, ONE buffer, ONE copy per piece (the separator"
+    , "// only BETWEEN pieces) — the same O(total) shape as Rt.joinLen/joinFill."
+    , "function $join(sep, strs) {"
+    , "  var total = 0;"
+    , "  var first = true;"
+    , "  var l = strs;"
+    , "  while ($isTag(l, 4)) {"
+    , "    var piece = l.e[0];"
+    , "    if (!first) { total = total + sep.b.length; }"
+    , "    total = total + $strOf(piece).length;"
+    , "    first = false;"
+    , "    l = l.e[1];"
+    , "  }"
+    , "  if (!$isTag(l, 5)) { $die('qbe-rt: join: not a list'); }"
+    , "  var out = new Uint8Array(total);"
+    , "  var at = 0;"
+    , "  first = true;"
+    , "  l = strs;"
+    , "  while ($isTag(l, 4)) {"
+    , "    var p = $strOf(l.e[0]);"
+    , "    if (!first) { out.set(sep.b, at); at = at + sep.b.length; }"
+    , "    out.set(p, at);"
+    , "    at = at + p.length;"
+    , "    first = false;"
+    , "    l = l.e[1];"
+    , "  }"
+    , "  return $mkstr(out);"
+    , "}"
+    , "// Rt.intern: a string -> the SYMBOL of its name (the runtime's table makes"
+    , "// one canonical cell; the name text is this representation's identity)."
+    , "function $intern(s) {"
+    , "  if ($isTag(s, 2)) { return s; }"
+    , "  if ($isTag(s, 1)) { return $sym(new TextDecoder().decode(s.b)); }"
+    , "  $die('qbe-rt: intern: not a string');"
+    , "}"
+    , "// Rt.str: a FLOAT -> floatText, a number -> numText, else the named halt."
+    , "function $str(x) {"
+    , "  if (typeof x === 'number') { return $mkstr($numTextBytes(x)); }"
+    , "  $die('qbe-rt: halt (a Mid prim reached its halt arm)');"
+    , "}"
+    , ""
+    ]
+
+
+shimAggregates : List String
+shimAggregates =
+    [ "// ============ aggregates (Rt.con / assoc / snd / vectors) ============"
+    , "// Rt.assocGo: the first (field . value) pair whose car NAME-equals the key,"
+    , "// nil on a miss, the named halt on a non-list."
+    , "function $assoc(k, l) {"
+    , "  var cur = l;"
+    , "  while (true) {"
+    , "    if ($isTag(cur, 4)) {"
+    , "      var pair = cur.e[0];"
+    , "      if ($isTag(pair, 4) && $eq(k, $fst(pair))) { return pair; }"
+    , "      cur = $snd(cur);"
+    , "    } else if ($isTag(cur, 5)) {"
+    , "      return $NIL;"
+    , "    } else {"
+    , "      $die('qbe-rt: halt (rt_halt: assoc over a non-list)');"
+    , "    }"
+    , "  }"
+    , "}"
+    , "// Rt.absvector: the runtime's `allocvec` ZERO-FILLS the body (gc allocArray"
+    , "// zero-fills, and core-libs/JsArray.elm:27 depends on it: \"a fresh vector"
+    , "// reads as all-zeros\"), and a zeroed val-arm cell's tag is 0 — the number"
+    , "// 0.  So the JS twin is `fill(0)`, never a sparse array of `undefined`."
+    , "function $absvector(cnt) { return $vec(new Array(cnt).fill(0)); }"
+    , "function $vecStore(vec, i, x) { vec.e[i] = x; return vec; }"
+    , "function $vecLoad(vec, i) { return vec.e[i]; }"
+    , ""
+    ]
+
+
+shimPredicates : List String
+shimPredicates =
+    [ "// ============ the structural predicates (Rt.number?/string?/cons?/empty?) ============"
+    , "function $numberP(a) { return typeof a === 'number'; }"
+    , "function $stringP(a) { return $isTag(a, 1); }"
+    , "function $consP(a) { return $isTag(a, 4); }"
+    , "function $emptyP(a) { return $isTag(a, 5); }"
+    , ""
+    ]
+
+
+shimPrinter : List String
+shimPrinter =
+    [ "// ============ the printer: Rt.printValue / pvV, rule for rule ============"
+    , "// The walk appends BYTES into one growable buffer and writes it in one go,"
+    , "// then one newline — Rt.printValue's shape (runtime.mid:2274).  A string is"
+    , "// quoted with its RAW bytes (pvV's tag-1 arm does not escape), a symbol is"
+    , "// its name unquoted, a cons is `[cons CAR . CDR]`, nil is `[]`, a vector is"
+    , "// `[vector N]`, a lambda is refused BY NAME (printing an address could not"
+    , "// be pinned), and an unknown tag is the runtime's named halt."
+    , "function $pvPush(out, bytes) {"
+    , "  for (var i = 0; i < bytes.length; i = i + 1) { out.push(bytes[i]); }"
+    , "}"
+    , "function $pvByte(out, byte) { out.push(byte); }"
+    , "function $pvWalk(out, v) {"
+    , "  if (typeof v === 'number') { $pvPush(out, $numTextBytes(v)); return; }"
+    , "  if (typeof v === 'boolean') { $pvPush(out, $enc(v ? 'true' : 'false')); return; }"
+    , "  if (typeof v === 'function') {"
+    , "    $die('qbe-rt: printValue: a lambda prints as code/env ADDRESSES, refused by name (no golden can pin an address)');"
+    , "  }"
+    , "  if (v === null || typeof v !== 'object') { $die('qbe-rt: printValue: unknown value tag'); }"
+    , "  if (v.t === 1) { $pvByte(out, 34); $pvPush(out, v.b); $pvByte(out, 34); return; }"
+    , "  if (v.t === 2) { $pvPush(out, $enc(v.e[0])); return; }"
+    , "  if (v.t === 5) { $pvPush(out, $enc('[]')); return; }"
+    , "  if (v.t === 4) {"
+    , "    $pvPush(out, $enc('[cons '));"
+    , "    $pvWalk(out, v.e[0]);"
+    , "    $pvPush(out, $enc(' . '));"
+    , "    $pvWalk(out, v.e[1]);"
+    , "    $pvPush(out, $enc(']'));"
+    , "    return;"
+    , "  }"
+    , "  if (v.t === 10) {"
+    , "    $pvPush(out, $enc('[vector '));"
+    , "    $pvPush(out, $numTextBytes(v.e.length));"
+    , "    $pvPush(out, $enc(']'));"
+    , "    return;"
+    , "  }"
+    , "  $die('qbe-rt: printValue: unknown value tag');"
+    , "}"
+    , "function $printValue(v) {"
+    , "  var out = [];"
+    , "  $pvWalk(out, v);"
+    , "  out.push(10);"
+    , "  process.stdout.write(Buffer.from(out));"
     , "}"
     , ""
     ]
