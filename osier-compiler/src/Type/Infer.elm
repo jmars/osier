@@ -6,7 +6,7 @@ state threading (`Uni.State{ subst, fresh }`).
 This pass infers a type for every top-level function in a single module
 (treated as ONE recursive group, order-independent), checks each body against
 its signature (or a fresh mono variable for unsignatured definitions), and
-EMITS the three surgical AST rewrites the lowerer needs:
+EMITS the four surgical AST rewrites the lowerer needs:
 
   1. `a ++ b`  ->  `String.append a b` / `List.append a b`, chosen by zonking
      the site's `appendable` variable at the end of the declaration
@@ -15,6 +15,9 @@ EMITS the three surgical AST rewrites the lowerer needs:
      (the label literal is normalized to a `String`).
   3. `InsertionValue e`  ->  `e`  (an insertion setter RHS unwraps to its
      inner expression; insertion and update lower identically = prepend).
+  4. `_` (a `HoleExpr`)  ->  the term `Type.Synthesize` found for it, at the
+     clause's end, re-checked by the ordinary rules (holesynth U2; see
+     `synthesizeHoles`).
 
 The rewritten `File` is returned so `Lower.Module.compileSources` (S6) can
 lower it unchanged.
@@ -47,6 +50,7 @@ import Type.Builtins as Builtins
 import Type.Env as Env exposing (Scheme, Env)
 import Type.Error as Error exposing (TypeError)
 import Type.Representation as Rep exposing (Flex(..), Kind(..), Label(..), Row, RowTail(..), Type(..), VarId)
+import Type.Synthesize as Synth
 import Type.Unify as Uni
 
 
@@ -190,7 +194,7 @@ inferUnit env file =
             -- each non-recursive SCC before its dependents are checked — the authentic
             -- HM/Elm treatment (a helper used at many types, like `show`, must be
             -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-            checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing }
+            checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [] }
                 |> Result.map
                     (\( rewritten, finalTop, finalState ) ->
                         { file = rebuildFile rewritten file
@@ -242,6 +246,19 @@ type alias InferState =
     , refinedVars : List Int
     , ambientEqs : List Uni.Equation
     , quoteStore : Maybe ( VarId, List Uni.Equation )
+    , pendingHoles : List PendingHole
+    }
+
+
+{-| A hole recorded while the current clause's body was inferred (holesynth
+U2): its own range (the diagnostic points at the `_`, not the clause) and the
+fresh type variable whose binding by the clause's context IS the hole's type.
+The clause-end sweep `synthesizeHoles` searches each of them; the list is
+PER-CLAUSE and cleared by that sweep (plan §7-viii).
+-}
+type alias PendingHole =
+    { range : Range
+    , var : VarId
     }
 
 
@@ -264,7 +281,7 @@ type alias M a =
 
 emptyInferState : InferState
 emptyInferState =
-    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing }
+    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [] }
 
 
 {-| Record one node's/binder's type (monomorphisation S2/M0b — see
@@ -1088,13 +1105,239 @@ inferExprGo ctx (Node range expr) =
             inferSpliceHole ctx range inner
 
         HoleExpr ->
-            -- holesynth U1: the SURFACE only. A hole's term is synthesised from
-            -- its context by a bounded search (U2), which does not exist yet, so
-            -- every hole is refused BY NAME at its own range. This is the one
-            -- seat the whole surface rests on: with the arm present a `_` can
-            -- never reach the lowering (a missing arm would crash the pattern
-            -- match, not report anything).
-            fail (Error.atRange range "a hole is not synthesized yet (holesynth U2)" "")
+            -- holesynth U2: a hole's TERM is synthesized from its context by
+            -- the bounded search (`synthesizeHoles`), which runs ONCE at the
+            -- clause's end — after `unifyClauseResultM` has bound the body's
+            -- type against the signature's result, so `f : Color; f = _` sees
+            -- Color and not a bare flex variable. Until then the hole answers a
+            -- FRESH type variable, which is the hook the clause's context binds;
+            -- the arm records it here. The one shape refused at the SITE is a
+            -- hole inside a typed quote (the tier_R interaction, plan §4): a
+            -- stage-1 term inside a quote is a `.~e.` splice hole, and the
+            -- ambient/branch retry would run the search twice.
+            holeArm range
+
+
+{-| The hole SEAT (holesynth U2): record the pending hole and answer a FRESH
+type variable — the variable the clause's context binds, and the one the
+clause-end sweep searches.
+
+A hole inside a TYPED QUOTE's body is refused HERE, by name (plan §4): a stage-1
+term inside a quote is already expressible as a `.~e.` splice hole, and
+`inferQuoteBody`'s ambient-then-site-store retry would run the search twice and
+entangle it with the tier_R escape check. The refusal is a v1 boundary, not a
+semantic wall — the `quoteStore` field is what distinguishes the two seats.
+-}
+holeArm : Range -> M Type
+holeArm range state =
+    case state.quoteStore of
+        Just _ ->
+            Err (Error.atRange range "a synthesis hole inside a quote is not supported yet (holesynth U2)" "")
+
+        Nothing ->
+            let
+                ( v, uni2 ) =
+                    Uni.freshVar KType FNone state.uni
+            in
+            Ok
+                ( TVar v
+                , { state
+                    | uni = uni2
+                    , pendingHoles = { range = range, var = v } :: state.pendingHoles
+                  }
+                )
+
+
+{-| THE CLAUSE-END SWEEP (holesynth U2) — the one place a hole becomes a term.
+
+It runs at `inferClause`'s tail, ONCE per clause and AFTER
+`unifyClauseResultM`, so the hole's type is whatever the clause's context made
+it (plan §7-iii). For each pending hole, in source order:
+
+  1. ZONK the hole's variable — that is the target type τ;
+  2. REFUSE BY NAME the three shapes the search cannot take (`Synth.blockOf`):
+     a still-flexible τ (undetermined), a rigid τ (a signature skolem), a
+     `TForall` τ (parked in v1);
+  3. SEARCH (bounded, deterministic) on a sandbox copy of the live unifier
+     state, so pruning never binds anything the re-check does not;
+  4. RE-CHECK (§7-i): the synthesized term is a new AST node, RE-INFERRED by the
+     ordinary `inferExpr` and unified with the hole's variable by the ordinary
+     `unifyM`. That step is the whole soundness argument — no new typing rule
+     exists, so a bad term can only be REFUSED here, never accepted;
+  5. RECORD the rewrite: τ's node key -> the synthesized node, for
+     `rewriteExpr`'s `holes` table (plan §7-v: every seat of the AST walk).
+
+The pending list is CLEARED here (§7-viii): a hole belongs to the clause that
+spelled it, and a leaked one would be searched against the next clause's store.
+-}
+synthesizeHoles : Ctx -> String -> M (Dict NodeKey (Node Expression))
+synthesizeHoles ctx clauseName state =
+    fillHoles ctx clauseName (List.reverse state.pendingHoles) Dict.empty
+        { state | pendingHoles = [] }
+
+
+fillHoles : Ctx -> String -> List PendingHole -> Dict NodeKey (Node Expression) -> M (Dict NodeKey (Node Expression))
+fillHoles ctx clauseName holes acc =
+    \state ->
+        case holes of
+            [] ->
+                Ok ( acc, state )
+
+            hole :: rest ->
+                fillOne ctx clauseName hole rest acc state
+
+
+fillOne : Ctx -> String -> PendingHole -> List PendingHole -> Dict NodeKey (Node Expression) -> M (Dict NodeKey (Node Expression))
+fillOne ctx clauseName hole rest acc state =
+    let
+        target =
+            Rep.zonk state.uni.subst (TVar hole.var)
+
+        sb =
+            holeSandbox ctx clauseName state
+    in
+    case Synth.blockOf sb target of
+        Just Synth.RigidTarget ->
+            Err
+                (Error.atRange hole.range
+                    ("cannot synthesize a term at the rigid type variable " ++ Synth.renderType target)
+                    "the hole's type is a skolem of the enclosing signature (a `type`-bound name or a GADT index), which no term may specialise"
+                )
+
+        Just Synth.Undetermined ->
+            Err
+                (Error.atRange hole.range
+                    "cannot synthesize a term for a hole whose type is not determined by its context"
+                    "the hole's type is still a type variable after the clause was checked: annotate the clause, or put the hole where a signature or a literal fixes its type"
+                )
+
+        Just Synth.PolyTarget ->
+            Err
+                (Error.atRange hole.range
+                    "a hole at a polytype target is not supported yet (holesynth U2)"
+                    "a synthesized term is never a `type`-bound polytype; splice or name a value of that type instead"
+                )
+
+        Nothing ->
+            let
+                attempt =
+                    Synth.search sb Synth.depthLimit target
+            in
+            case attempt.found of
+                Nothing ->
+                    Err (searchRefusal hole.range target attempt.tried)
+
+                Just ( term, _ ) ->
+                    synthAndRecheck ctx clauseName hole rest acc term state
+
+
+{-| Step 4 and 5 for one hole (§7-i, §7-v): RE-INFER the synthesized term with
+the ordinary `inferExpr`, UNIFY it with the hole's variable, and record the
+replacement. The term is wrapped in the HOLE's range so any lowering
+diagnostic on it points at the `_` the programmer wrote.
+-}
+synthAndRecheck : Ctx -> String -> PendingHole -> List PendingHole -> Dict NodeKey (Node Expression) -> Node Expression -> M (Dict NodeKey (Node Expression))
+synthAndRecheck ctx clauseName hole rest acc term state =
+    let
+        termAt =
+            Node hole.range (Node.value term)
+
+        done state2 =
+            fillHoles ctx clauseName rest (Dict.insert (keyOf hole.range) termAt acc) state2
+    in
+    case inferExpr ctx termAt state of
+        Err err ->
+            Err err
+
+        Ok ( termType, state2 ) ->
+            case unifyM hole.range (TVar hole.var) termType state2 of
+                Err err ->
+                    Err (recheckRefusal hole.range err)
+
+                Ok ( _, state3 ) ->
+                    done state3
+
+
+{-| The search's named failure (plan §3): the target type, the depth bound, and
+the candidates the search actually tried — a failed search says what it looked
+for, never a bare "no".
+-}
+searchRefusal : Range -> Type -> List String -> TypeError
+searchRefusal range target tried =
+    Error.atRange range
+        ("cannot synthesize a term of type "
+            ++ Synth.renderType target
+            ++ " after depth "
+            ++ String.fromInt Synth.depthLimit
+            ++ " - candidates tried: "
+            ++ Synth.describeCandidates tried
+        )
+        ""
+
+
+{-| The re-check's failure (§7-i). It is not expected to fire — the search and
+the re-check agree on every shape v1 admits — so the summary SAYS it is the
+internal-consistency case rather than dressing a solver bug as a program bug.
+-}
+recheckRefusal : Range -> TypeError -> TypeError
+recheckRefusal range err =
+    Error.atRange range
+        ("internal: the synthesized term does not re-check against the hole's type (" ++ err.summary ++ ")")
+        err.detail
+
+
+{-| The search's surroundings: the LIVE unifier state COPIED (its substitution,
+its fresh counter and — the point — its RIGID set, so the sandbox path refuses a
+skolem exactly as the live path does, plan §7-ii), the value references the
+clause may spell, and this search's own negative constructor-freshening counter.
+-}
+holeSandbox : Ctx -> String -> InferState -> Synth.Sandbox
+holeSandbox ctx clauseName state =
+    { env = ctx.env
+    , uni = state.uni
+    , next = -1
+    , values = holeValues ctx
+    , localNames = List.map Tuple.first ctx.locals
+    , excluded = clauseName
+    , spellable = holeSpellable ctx
+    }
+
+
+{-| The value references a synthesized term may name, in resolution order:
+locals innermost-first, then the unit's top-level bindings that no local
+shadows. `Dict.toList` is key-ordered, so the list is deterministic.
+-}
+holeValues : Ctx -> List ( String, Scheme )
+holeValues ctx =
+    let
+        localNames =
+            List.map Tuple.first ctx.locals
+    in
+    ctx.locals
+        ++ List.filter (\( name, _ ) -> not (List.member name localNames)) (Dict.toList ctx.top)
+
+
+{-| Can the clause SPELL this bare constructor name? The synthesized application
+uses the bare name, and a name that does not resolve from here (a constructor
+that is not imported/exposed) must not become a candidate: the re-check would
+fail on a term the programmer could not have written either.
+
+`True`/`False` are the one exception, and it is `resolveValue`'s own exception
+(they are boolean LITERALS with no constructor scheme), so the search's
+candidate test must agree with the seat that will re-check the term.
+-}
+holeSpellable : Ctx -> String -> Bool
+holeSpellable ctx name =
+    if name == "True" || name == "False" then
+        True
+
+    else
+        case resolveScheme ctx [] name of
+            Just _ ->
+                True
+
+            Nothing ->
+                False
 
 
 {-| THE TYPED QUOTE RULE (TODOS H2; calculus §9.3, §9.6, `CodeResult`'s tiers;
@@ -3785,21 +4028,28 @@ inferClause ctx fn =
                                                             |> andThen (\bodyType ->
                                                                 unifyClauseResultM (Node.range fn.declaration) bodyType resultExpected
                                                                     |> andThen (\_ ->
-                                                                        resolveAppends ctx.labelBuiltin
-                                                                            |> andThen (\siteMap ->
-                                                                                checkNoResidualAppendable (Node.range fn.declaration) (List.foldr TFun bodyType argTypes)
-                                                                                    |> andThen (\_ ->
-                                                                                        annotationNotTooGeneral ctx.env (Node.range fn.declaration) labelBinders scheme (List.foldr TFun bodyType argTypes)
+                                                                        -- HOLESYNTH U2: the holes this clause recorded are
+                                                                        -- searched HERE, after the result unify and before the
+                                                                        -- rewrite, so the synthesized nodes are the ones the
+                                                                        -- AST carries out of the checker.
+                                                                        synthesizeHoles ctx2 name
+                                                                            |> andThen (\holes ->
+                                                                                resolveAppends ctx.labelBuiltin
+                                                                                    |> andThen (\siteMap ->
+                                                                                        checkNoResidualAppendable (Node.range fn.declaration) (List.foldr TFun bodyType argTypes)
                                                                                             |> andThen (\_ ->
-                                                                                                failNonExhaustive
-                                                                                                    |> map
-                                                                                                        (\_ ->
-                                                                                                            { fn
-                                                                                                                | declaration =
-                                                                                                                    Node (Node.range fn.declaration)
-                                                                                                                        { impl | expression = rewriteExpr siteMap impl.expression }
-                                                                                                            }
-                                                                                                        )
+                                                                                                annotationNotTooGeneral ctx.env (Node.range fn.declaration) labelBinders scheme (List.foldr TFun bodyType argTypes)
+                                                                                                    |> andThen (\_ ->
+                                                                                                        failNonExhaustive
+                                                                                                            |> map
+                                                                                                                (\_ ->
+                                                                                                                    { fn
+                                                                                                                        | declaration =
+                                                                                                                            Node (Node.range fn.declaration)
+                                                                                                                                { impl | expression = rewriteExpr { siteMap | holes = holes } impl.expression }
+                                                                                                                    }
+                                                                                                                )
+                                                                                                    )
                                                                                             )
                                                                                     )
                                                                             )
@@ -3841,21 +4091,29 @@ inferClause ctx fn =
                                                                                         -- full re-inference, so its appends
                                                                                         -- must be rewritten too) and reject a
                                                                                         -- residual appendable.
-                                                                                        resolveAppends ctx.labelBuiltin
-                                                                                            |> andThen (\siteMap ->
-                                                                                                checkNoResidualAppendable (Node.range fn.declaration) resultExpected
-                                                                                                    |> andThen (\_ ->
-                                                                                                        annotationNotTooGeneral ctx.env (Node.range fn.declaration) labelBinders scheme (List.foldr TFun resultExpected argTypes)
+                                                                                        -- HOLESYNTH U2: the retry is a FULL
+                                                                                        -- re-inference, so it recorded this
+                                                                                        -- clause's holes again; they are swept
+                                                                                        -- here for the same reason the plain
+                                                                                        -- path sweeps them at its own tail.
+                                                                                        synthesizeHoles ctx2 name
+                                                                                            |> andThen (\holes ->
+                                                                                                resolveAppends ctx.labelBuiltin
+                                                                                                    |> andThen (\siteMap ->
+                                                                                                        checkNoResidualAppendable (Node.range fn.declaration) resultExpected
                                                                                                             |> andThen (\_ ->
-                                                                                                                failNonExhaustive
-                                                                                                                    |> map
-                                                                                                                        (\_ ->
-                                                                                                                            { fn
-                                                                                                                                | declaration =
-                                                                                                                                    Node (Node.range fn.declaration)
-                                                                                                                                        { impl | expression = rewriteExpr siteMap impl.expression }
-                                                                                                                            }
-                                                                                                                        )
+                                                                                                                annotationNotTooGeneral ctx.env (Node.range fn.declaration) labelBinders scheme (List.foldr TFun resultExpected argTypes)
+                                                                                                                    |> andThen (\_ ->
+                                                                                                                        failNonExhaustive
+                                                                                                                            |> map
+                                                                                                                                (\_ ->
+                                                                                                                                    { fn
+                                                                                                                                        | declaration =
+                                                                                                                                            Node (Node.range fn.declaration)
+                                                                                                                                                { impl | expression = rewriteExpr { siteMap | holes = holes } impl.expression }
+                                                                                                                                    }
+                                                                                                                                )
+                                                                                                                    )
                                                                                                             )
                                                                                                     )
                                                                                             )
@@ -3884,13 +4142,14 @@ applications turned into bare String literals.
 type alias SiteMap =
     { appends : Dict NodeKey ( String, Node Expression, Node Expression )
     , labelBuiltin : Bool
+    , holes : Dict NodeKey ( Node Expression )
     }
 
 
 resolveAppends : Bool -> M SiteMap
 resolveAppends labelBuiltin state =
     resolveSites state.appends Dict.empty state
-        |> Result.map (Tuple.mapFirst (\acc -> { appends = acc, labelBuiltin = labelBuiltin }))
+        |> Result.map (Tuple.mapFirst (\acc -> { appends = acc, labelBuiltin = labelBuiltin, holes = Dict.empty }))
 
 
 resolveSites : List AppendSite -> Dict NodeKey ( String, Node Expression, Node Expression ) -> InferState -> Result TypeError ( Dict NodeKey ( String, Node Expression, Node Expression ), InferState )
@@ -4354,11 +4613,27 @@ residualAppendable t =
             residualAppendable inner
 
 
-{-| The phase-2 rewrite: replace resolved `++` sites, `Record.remove`
-applications, and unwrap `InsertionValue` markers (recursively).
+{-| The phase-2 rewrite: replace resolved `++` sites and the clause's
+SYNTHESIZED HOLES (holesynth U2), rewrite `Record.remove` applications, and
+unwrap `InsertionValue` markers (recursively).
 -}
 rewriteExpr : SiteMap -> Node Expression -> Node Expression
 rewriteExpr sites (Node range expr) =
+    case Dict.get (keyOf range) sites.holes of
+        Just synthesized ->
+            -- HOLESYNTH U2 (§7-v): the hole this node WAS is replaced by the
+            -- term the clause-end sweep synthesized and re-checked. The term is
+            -- returned as built: it holds only literals, constructor
+            -- applications, tuples, record literals and lambdas — no `++` site
+            -- and no `Record.remove` — so it needs no second rewrite pass.
+            synthesized
+
+        Nothing ->
+            rewriteNoHole sites (Node range expr)
+
+
+rewriteNoHole : SiteMap -> Node Expression -> Node Expression
+rewriteNoHole sites (Node range expr) =
     case expr of
         InsertionValue inner ->
             rewriteExpr sites inner
@@ -4500,9 +4775,13 @@ rewriteExprValue sites expr =
         SpliceHole x ->
             SpliceHole (rewriteExpr sites x)
 
-        -- holesynth U1: a hole carries nothing to rewrite, and the checker
-        -- refuses every HoleExpr before this phase runs; the arm keeps the
-        -- match total (U2 replaces the node here instead).
+        -- holesynth U2: the hole's REPLACEMENT is looked up one level up
+        -- (`rewriteExpr`'s `holes` table, by the hole's own range) and this arm
+        -- is the total fallback: a HoleExpr still here would be one the
+        -- clause-end sweep never filled, which cannot happen because a hole
+        -- that cannot be filled is a named error before the rewrite runs. The
+        -- arm stays TOTAL so a missed seat would fail as "unknown name" at
+        -- lowering rather than crash the walk, exactly as U1's sweep required.
         HoleExpr ->
             HoleExpr
 

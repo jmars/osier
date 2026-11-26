@@ -2186,17 +2186,62 @@ expandrow letplus
 expandrow quotes
 expandrow noedits
 
-# --- HOLESYNTH U1: THE SYNTHESIS HOLE'S SURFACE ---
+# --- HOLESYNTH U1/U2: THE SYNTHESIS HOLE, ITS SURFACE AND ITS SEARCH ---
 #
-# The bare `_` in expression position PARSES to a `HoleExpr` and the CHECKER
-# refuses it by name (`a hole is not synthesized yet (holesynth U2)`) — the
-# bounded search that fills it is U2's, so this unit's whole proof of the
-# surface is that the refusal is the one that fires (not a parse error, not a
-# crash in a walk that forgot the node).  The row registers NO compile group
-# (the `labelenvget` shape: it owns its compile), so the corpus baseline's
-# artifact set stays at 167 — no pre-existing program spells `_` in expression
-# position, because it was a parse error before this unit.
-elmerr hole_unchecked 'a hole is not synthesized yet (holesynth U2)'
+# U1 (landed 743e703) made the bare `_` in expression position PARSE to a
+# `HoleExpr` and refused it BY NAME at the checker's Hole arm
+# (`a hole is not synthesized yet (holesynth U2)`), so no hole could reach the
+# lowering. U2 implements the search, and this block is the handover: the U1
+# refusal row MOVES (the same source now refuses for a different, named reason —
+# `main = _` has no signature, so the hole's type is undetermined), and the
+# positives and negatives below pin the search itself.
+#
+# NO ROW HERE REGISTERS A COMPILE GROUP (`holerow`/`elmerr`/`stagereject` own
+# their compiles, like `labelenvget`/`letrow`), so the corpus baseline's batch
+# artifact set stays at 167 BYTE-IDENTICAL groups — no pre-existing program
+# spells `_` in expression position, because it was a parse error before U1.
+#
+# BEFORE (U1, measured on main 743e703) / AFTER (U2) per row: every fixture's
+# own header records both, verbatim.
+
+# holerow <name> <fn> <expected> [args...]
+#
+# THE SYNTHESIZED-HOLE ROW (holesynth U2): the fixture's `_` is filled by the
+# checker's bounded search, so the row is an ordinary native value row — the
+# compiled program's stdout is pinned against expected/<name>.txt exactly as
+# `run` does. It registers NO compile group (see the block comment).
+holerow() {
+  local name="$1" fn="$2" exp="$3"; shift 3
+  add_check natrun "$name" "$fn" "$exp" "$*" "" "$FIX/$name.elm" "" holerow "$FIX/$name.elm"
+}
+
+# THE POSITIVES: each one's BEFORE is U1's refusal at the hole's own range; its
+# AFTER is the value the synthesized term makes the NATIVE program print, so the
+# row pins the TERM's meaning, not merely that the checker accepted it.
+holerow hole_synth_adt    main "$(read_expected hole_synth_adt)"
+holerow hole_synth_record main "$(read_expected hole_synth_record)"
+holerow hole_synth_fun    main "$(read_expected hole_synth_fun)"
+holerow hole_synth_deep   main "$(read_expected hole_synth_deep)"
+holerow hole_synth_value  main "$(read_expected hole_synth_value)"
+
+# THE U1 ROW, MOVED (the `main = _` half): with no signature there is no type to
+# synthesize at, so the refusal is U2's named "not determined by its context"
+# instead of U1's "not synthesized yet". A checker that answered a DEFAULT type
+# here would accept the program and red the row.
+elmerr hole_unchecked 'cannot synthesize a term for a hole whose type is not determined by its context'
+
+# THE NEGATIVES, each a DIFFERENT named refusal (a reader must be able to tell
+# them apart): nothing constrains the hole; the hole's type is a signature
+# skolem (plan §7-ii); the search ran out of DEPTH (D=3) and says what it tried;
+# the type has NO constructors at all (the candidate list is empty); the hole is
+# inside a typed quote (parked in v1, plan §4).
+elmerr hole_undetermined 'cannot synthesize a term for a hole whose type is not determined by its context'
+elmerr hole_rigid        'cannot synthesize a term at the rigid type variable'
+elmerr hole_toodeep      'cannot synthesize a term of type HoleToodeep.L1 after depth 3 - candidates tried: MkL1/1'
+elmerr hole_never        'cannot synthesize a term of type Never after depth 3 - candidates tried: (none)'
+# (stagereject: the quote needs `Staging` in the group for its desugar to
+# resolve, exactly like every other typed-quote refusal row.)
+stagereject hole_quote   'a synthesis hole inside a quote is not supported yet (holesynth U2)'
 
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in

@@ -50,7 +50,9 @@ import Type.Builtins as Builtins
 import Type.Env as Env
 import Type.Error as Error
 import Type.Infer as Infer
+import Elm.Syntax.Pattern as Pattern
 import Type.Representation as Rep
+import Type.Synthesize as Synth
 import Type.Unify as Uni
 import Lower.Resolve as Resolve
 import Lower.Scope as Scope
@@ -14301,6 +14303,7 @@ checks rt rawMidText =
         ++ rank2SurfaceRows
         ++ rank2Rows
         ++ holeSurfaceRows
+        ++ holeSynthRows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -25553,8 +25556,8 @@ holeSurfaceRows =
                 Err err ->
                     "<expand error: " ++ err ++ ">"
 
-        refusal =
-            "a hole is not synthesized yet (holesynth U2)"
+        undetermined =
+            "cannot synthesize a term for a hole whose type is not determined by its context"
     in
     [ check "HOLESYNTH U1 parse: the bare `_` in expression position is a `HoleExpr` — `main = _`'s body IS the node and `main = id _`'s is an APPLICATION whose argument is it — while `_x` is STILL A PARSE ERROR (a name cannot begin with `_`, so the `_` starts nothing and the reference parser refuses it exactly as before this arm). WOULD FAIL: main's pre-unit state (every `_` a parse error), an arm that routed `_x` through the hole, or one that answered a `FunctionOrValue \"_\"` — the corpus is the same leak check over every live artifact"
         (bodyShapeOf "main" holeSrc
@@ -25569,13 +25572,20 @@ holeSurfaceRows =
             && bodyShapeOf "f" wildcardSrc
             == "other"
         )
-    , check "HOLESYNTH U1 refusal: a hole is refused BY NAME (`a hole is not synthesized yet (holesynth U2)`) at the HOLE's OWN range — 11:5 in the signed source, not the clause's `pick =` line — in an annotated clause as well as a bare `main = _`. A checker that answered a fresh flex variable (U2's arm landed early) would accept both and let a `HoleExpr` reach the lowering; a refusal that replied at the clause's range would point the programmer at the wrong line"
+    , check "HOLESYNTH U1/U2 THIS ROW MOVES (the search landed): the arm that refused EVERY hole (`a hole is not synthesized yet (holesynth U2)`) is GONE. A SIGNED hole is now FILLED — `pick : Color; pick = _` parses to the hole (`hole at 11:5`) and the CHECKED clause's body is the synthesized CONSTRUCTOR `Red`, not a `HoleExpr` — while an UNSIGNED one (`main = _`) is still refused, now by the search's own name (`cannot synthesize a term for a hole whose type is not determined by its context`). WOULD FAIL: main's pre-U2 state (both sources refused `not synthesized yet`), a search that answered a DEFAULT type for the unsigned hole (it would accept the program), and a `HoleExpr` surviving into the lowered AST"
         (bodyShapeOf "pick" signedSrc
             == "hole"
             && holeStartOf "pick" signedSrc
             == "hole at 11:5"
-            && String.contains refusal (summaryOf signedSrc)
-            && String.contains refusal (summaryOf holeSrc)
+            && String.contains undetermined (summaryOf holeSrc)
+            && (case inferSrc signedSrc of
+                    Ok unit ->
+                        bodyOf "pick" unit.file
+                            == Just (Expression.FunctionOrValue [] "Red")
+
+                    Err _ ->
+                        False
+               )
         )
     , check "HOLESYNTH U1 the seam's EXPANDER is a NO-OP on it: a module spelling `_` in expression position comes back BYTE FOR BYTE, so no expander arm invents a meaning for it and the residual real-elm text can never carry a hole — the CHECKER refuses the source first. WOULD FAIL: an expander arm that rewrote or dropped the `_` (the residual would then be a different program from the one the checker saw)"
         (expandedOf holeSrc
@@ -25584,3 +25594,271 @@ holeSurfaceRows =
             == signedSrc
         )
     ]
+
+
+{-| HOLESYNTH U2 — THE SEARCH. The `_` in expression position now gets a TERM,
+and these rows are the search's judgment at the unit level (its end-to-end
+proofs are the `hole_synth_*` gate rows and the `hole_*` refusals).
+
+Every row names the plausible WRONG implementation it reds:
+
+  * ORDER. `Wrap Int | Bare` at a `Wrapped` hole answers `Bare`: the candidate
+    order is (ARITY, then the constructor table), so a search that took source
+    order (`Wrap` is declared first) answers a different term here.
+  * THE ATOM DEFAULTS (owner D1). `Int`/`Float`/`String`/`Char`/`()`/`List Int`
+    answer `0` / `0.0` / `""` / `' '` / `()` / `[]`: without D1 the record, the
+    lambda and the deep nesting cannot bottom out, and these rows red.
+  * THE AST REWRITE (plan §7-v). Each body read here is the body of the
+    CHECKED unit's `File` — i.e. what the LOWERING sees. A hole that survived
+    reads `HOLE`; a term spliced WITHOUT the re-check would still read the same
+    shape, which is why the gate rows RUN the programs.
+  * THE THREE NAMED REFUSALS, each distinguishable: undetermined (nothing
+    constrains the hole), rigid (a signature skolem — plan §7-ii, and the GADT
+    row's `WZero` PRUNING is exactly the rigid-aware sandbox unifier), and the
+    bounded failure (depth D=3, candidates listed).
+  * PER-CLAUSE ASSOCIATION (plan §7-viii): two clauses, two holes, two types —
+    each body gets ITS OWN term. A leaked pending-hole list searched against the
+    next clause's store reds here.
+  * THE POLYTYPE TARGET is pinned at the UNIT level, not as a fixture:
+    `blockOf` answers `PolyTarget` for `forall a. a -> a`. The surface cannot
+    spell a hole AT a polytype today (a `type`-binder lives only in an argument
+    position, and `checkPolyArg` SKOLEMISES it into a monotype before the hole
+    meets it, so the hole sees a rigid variable — `hole_rigid`), which is why
+    the classification is pinned here and the refusal is reachable only if a
+    future surface admits that position.
+
+-}
+holeSynthRows : List String
+holeSynthRows =
+    let
+        colorSrc =
+            "module T exposing (..)\n\n\ntype Color\n    = Red\n    | Green\n    | Blue\n\n\npick : Color\npick =\n    _\n"
+
+        orderSrc =
+            "module T exposing (..)\n\n\ntype Wrapped\n    = Wrap Int\n    | Bare\n\n\npick : Wrapped\npick =\n    _\n"
+
+        atomSrc =
+            "module T exposing (..)\n\n\na : Int\na =\n    _\n\n\nf : Float\nf =\n    _\n\n\ns : String\ns =\n    _\n\n\nc : Char\nc =\n    _\n\n\nu : ()\nu =\n    _\n\n\nxs : List Int\nxs =\n    _\n"
+
+        recordSrc =
+            "module T exposing (..)\n\n\npoint : { name : String, age : Int }\npoint =\n    _\n"
+
+        funSrc =
+            "module T exposing (..)\n\n\napply : (Int -> Int) -> Int\napply f =\n    f 3\n\n\nmain : Int\nmain =\n    apply _\n"
+
+        valueSrc =
+            "module T exposing (..)\n\n\ntype Cyc\n    = MkCyc Cyc\n\n\nmk : Int -> Cyc\nmk n =\n    MkCyc (mk n)\n\n\napply : (Int -> Cyc) -> Int\napply f =\n    0\n\n\nmain : Int\nmain =\n    apply _\n"
+
+        deepSrc =
+            "module T exposing (..)\n\n\ntype Pair\n    = Pair Int Int\n\n\ntype Wrap\n    = Wrap Pair\n\n\npick : Wrap\npick =\n    _\n"
+
+        twoClauseSrc =
+            "module T exposing (..)\n\n\ntype Color\n    = Red\n    | Blue\n\n\npick : Color\npick =\n    _\n\n\ntag : String\ntag =\n    _\n"
+
+        gadtSrc =
+            "module T exposing (..)\n\n\ntype Wrap a\n    = WZero : Wrap Int\n    | WSucc : Wrap a -> Wrap a\n\n\nf : Wrap a -> Wrap a\nf w =\n    _\n"
+
+        toodeepSrc =
+            "module T exposing (..)\n\n\ntype L1\n    = MkL1 L2\n\n\ntype L2\n    = MkL2 L3\n\n\ntype L3\n    = MkL3 L4\n\n\ntype L4\n    = MkL4 Int\n\n\npick : L1\npick =\n    _\n"
+
+        rigidSrc =
+            "module T exposing (..)\n\n\nf : type a. a -> a\nf x =\n    _\n"
+
+        undeterminedSrc =
+            "module T exposing (..)\n\n\nmain =\n    _\n"
+
+        quoteSrc =
+            "module T exposing (..)\n\n\nmain : Code {} Int\nmain =\n    .[ _ ].\n"
+
+        shapeOf name src =
+            case inferSrc src of
+                Ok unit ->
+                    case bodyOf name unit.file of
+                        Just body ->
+                            renderShape body
+
+                        Nothing ->
+                            "<no-body>"
+
+                Err err ->
+                    "<refused: " ++ err.summary ++ ">"
+
+        refusalOf src =
+            case inferSrc src of
+                Err err ->
+                    err.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        -- A sandbox for the CLASSIFICATION rows: no environment, no values, no
+        -- shadowing — just the rigid set the caller hands in.
+        sandboxOf rigid =
+            let
+                base =
+                    Uni.emptyState
+            in
+            { env = Env.empty
+            , uni = { base | rigid = rigid }
+            , next = -1
+            , values = []
+            , localNames = []
+            , excluded = ""
+            , spellable = \_ -> True
+            }
+
+        polyVar =
+            Rep.var 7 Rep.KType Rep.FNone
+
+        polyTarget =
+            Rep.TForall [ polyVar ] (Rep.TVar polyVar)
+    in
+    [ check "HOLESYNTH U2 an ADT hole is filled with the FIRST constructor of the (arity, table) order and the CHECKED body carries the TERM (`Red`), not a `HoleExpr` — the re-check + the AST rewrite in one row"
+        (shapeOf "pick" colorSrc == "Red")
+    , check "HOLESYNTH U2 the candidate order is ARITY first, then the table: `type Wrapped = Wrap Int | Bare` answers the NULLARY `Bare`, though `Wrap` is declared first — a search in source order answers `app:Wrap(...)` here"
+        (shapeOf "pick" orderSrc == "Bare")
+    , check "HOLESYNTH U2 the atom defaults (owner D1) are 0 / 0.0 / \"\" / ' ' / unit, and a `List` target is the empty list LITERAL (no `::` name to resolve): `int:0`, `float:0`, `str:`, `char: `, `unit`, `list:[]`"
+        (shapeOf "a" atomSrc
+            == "int:0"
+            && shapeOf "f" atomSrc
+            == "float:0"
+            && shapeOf "s" atomSrc
+            == "str:"
+            && shapeOf "c" atomSrc
+            == "char: "
+            && shapeOf "u" atomSrc
+            == "unit"
+            && shapeOf "xs" atomSrc
+            == "list:[]"
+        )
+    , check "HOLESYNTH U2 a RECORD hole is the field literal its target names, each field a recursive hole: `{ name = \"\", age = 0 }` — a dropped or invented field is refused by the re-check (a closed record must match exactly)"
+        (shapeOf "point" recordSrc == "record:name=str:,age=int:0")
+    , check "HOLESYNTH U2 a FUNCTION hole is a LAMBDA over a parameter the clause cannot shadow (`holeArg0`), its body synthesized at the CODOMAIN: `apply (\\holeArg0 -> 0)`. A search that built the body at the ARGUMENT type, or named the parameter after a local, reds"
+        (shapeOf "main" funSrc == "app:apply(lambda:holeArg0->int:0)")
+    , check "HOLESYNTH U2 the VALUE candidate is reachable when the lambda CANNOT bottom out (`Cyc` has no finite term): the hole becomes the in-scope `mk : Int -> Cyc`, applied to nothing (the long-normal-form restriction)"
+        (shapeOf "main" valueSrc == "app:apply(mk)")
+    , check "HOLESYNTH U2 a NESTED hole bottoms out at the depth bound: `Wrap (Pair 0 0)` (Wrap at 3, Pair at 2, the atoms at 1) — the D=3 positive, whose negative is the depth row below"
+        (shapeOf "pick" deepSrc == "app:Wrap(app:Pair(int:0,int:0))")
+    , check "HOLESYNTH U2 pending holes are PER-CLAUSE: two clauses with holes at two types get their OWN terms (`Red`, `\"\"`) — a leaked list searched against the next clause's store reds here (plan §7-viii)"
+        (shapeOf "pick" twoClauseSrc
+            == "Red"
+            && shapeOf "tag" twoClauseSrc
+            == "str:"
+        )
+    , check "HOLESYNTH U2 UNDETERMINED is refused BY NAME: with no signature nothing constrains the hole, and v1 does not guess a type — `cannot synthesize a term for a hole whose type is not determined by its context`"
+        (String.contains "cannot synthesize a term for a hole whose type is not determined by its context" (refusalOf undeterminedSrc))
+    , check "HOLESYNTH U2 a RIGID target is refused BY NAME (§7-ii): `f : type a. a -> a; f x = _` — the body is checked against the SKOLEM, so the hole's zonked type is rigid and no term may specialise it"
+        (String.contains "cannot synthesize a term at the rigid type variable" (refusalOf rigidSrc))
+    , check "HOLESYNTH U2 the SANDBOX unifier is RIGID-AWARE (§7-ii): at a GADT index `Wrap a` (a rigid), `WZero : Wrap Int` is PRUNED — binding `a := Int` would bind the skolem — so the refusal lists ONLY the candidates that survive, `WZero/0, WSucc/1`, and refuses. A search that pruned with a non-rigid unifier answers `WZero` and ACCEPTS the program"
+        (String.contains "candidates tried: WZero/0, WSucc/1" (refusalOf gadtSrc)
+            && String.contains "cannot synthesize a term" (refusalOf gadtSrc)
+        )
+    , check "HOLESYNTH U2 the DEPTH bound's refusal names the target, the bound and the candidates tried: `after depth 3 - candidates tried: MkL1/1` — a diagnostic without them could not be told apart from the uninhabited case"
+        (String.contains "after depth 3 - candidates tried: MkL1/1" (refusalOf toodeepSrc))
+    , check "HOLESYNTH U2 a hole inside a TYPED QUOTE is refused BY NAME (plan §4: the ambient/site retry would run the search twice): `a synthesis hole inside a quote is not supported yet (holesynth U2)`"
+        (String.contains "a synthesis hole inside a quote is not supported yet (holesynth U2)" (refusalOf quoteSrc))
+    , check "HOLESYNTH U2 `blockOf` classifies a target by SHAPE (the search runs only when it answers Nothing): a flexible variable is Undetermined, a RIGID one is RigidTarget, a `TForall` target is PolyTarget (unreachable from today's surface — a `type`-binder argument is skolemised before the hole meets it — so it is pinned HERE), and `Int` is Nothing (the search's job)"
+        (Synth.blockOf (sandboxOf Set.empty) (Rep.TVar polyVar)
+            == Just Synth.Undetermined
+            && Synth.blockOf (sandboxOf (Set.singleton 7)) (Rep.TVar polyVar)
+            == Just Synth.RigidTarget
+            && Synth.blockOf (sandboxOf Set.empty) polyTarget
+            == Just Synth.PolyTarget
+            && Synth.blockOf (sandboxOf Set.empty) Rep.tInt
+            == Nothing
+        )
+    ]
+
+
+{-| The SHAPE of an expression as one canonical word — enough to tell every term
+the search can build from every other one, without re-implementing the printer
+or comparing node RANGES (a synthesized node carries the HOLE's range, so a
+whole-tree `==` would pin the range a fixture happens to have). A `HoleExpr`
+that survived into the checked AST renders `HOLE`, which makes the AST-rewrite
+rows (plan §7-v) sharp.
+-}
+renderShape : Expression.Expression -> String
+renderShape expr =
+    case expr of
+        Expression.FunctionOrValue [] name ->
+            name
+
+        Expression.FunctionOrValue modName name ->
+            String.join "." modName ++ "." ++ name
+
+        Expression.Integer (SmallInteger n) ->
+            "int:" ++ String.fromInt n
+
+        Expression.Integer (BigInteger digits) ->
+            "bigint:" ++ digits
+
+        Expression.Integer (Int64MinMagnitude digits) ->
+            "int64min:" ++ digits
+
+        Expression.Floatable f ->
+            "float:" ++ String.fromFloat f
+
+        Expression.Literal s ->
+            "str:" ++ s
+
+        Expression.CharLiteral c ->
+            "char:" ++ String.fromChar c
+
+        Expression.UnitExpr ->
+            "unit"
+
+        Expression.ListExpr xs ->
+            "list:[" ++ String.join "," (List.map (renderShape << Node.value) xs) ++ "]"
+
+        Expression.TupledExpression xs ->
+            "tuple:" ++ String.join "," (List.map (renderShape << Node.value) xs)
+
+        Expression.Application nodes ->
+            case nodes of
+                headNode :: argNodes ->
+                    "app:"
+                        ++ renderShape (Node.value headNode)
+                        ++ "("
+                        ++ String.join "," (List.map (renderShape << Node.value) argNodes)
+                        ++ ")"
+
+                [] ->
+                    "app:()"
+
+        Expression.LambdaExpression lam ->
+            "lambda:"
+                ++ String.join "," (List.map (\(Node _ p) -> patternShape p) lam.args)
+                ++ "->"
+                ++ renderShape (Node.value lam.expression)
+
+        Expression.RecordExpr setters ->
+            "record:"
+                ++ String.join ","
+                    (List.map
+                        (\(Node _ ( fieldNode, valueNode )) ->
+                            Node.value fieldNode ++ "=" ++ renderShape (Node.value valueNode)
+                        )
+                        setters
+                    )
+
+        Expression.HoleExpr ->
+            "HOLE"
+
+        _ ->
+            "other"
+
+
+{-| A lambda parameter's shape: its NAME (the search's capture rule is about
+names), or the wildcard spelling.
+-}
+patternShape : Pattern.Pattern -> String
+patternShape pat =
+    case pat of
+        Pattern.VarPattern name ->
+            name
+
+        Pattern.AllPattern ->
+            "_"
+
+        _ ->
+            "pat"
