@@ -1,58 +1,59 @@
-module StagedTypedGen exposing (compile, emit)
+module StagedTypedGen exposing (compile, emit, ref)
 
--- L1c — THE TYPED STAGED INTERPRETER: the same staged path as StagedGen, but
--- the residual is built out of TYPED QUOTES (`.[ e ].`, H2's `Code τ`) instead
--- of text concatenation.  Every residual fragment is a `Code τ` whose index the
--- CHECKER maintains, so a fragment spliced where a `Bool` is expected cannot
--- compile — which is the whole reason to have an index at all.
+-- L1d U3 — THE TYPED STAGED INTERPRETER, OVER THE WHOLE FLAGSHIP: the same
+-- staged path as StagedGen, but the residual is built out of TYPED QUOTES
+-- (`.[ e ].`, H2's `Code ctx τ`) instead of text concatenation, and every FREE
+-- TOKEN in the residual is licensed by a LABEL BINDER.
 --
--- `compile` is the brief's signature — `type env a. Expr env a -> Code a`, one
--- function over both result indices — and it CHECKS.  That is worth stating
--- because the first probe of this unit said otherwise and the reason is a
--- trap for the next reader: with `.[ 1 ].` (a NUMBER LITERAL) in the `Var`
--- branch, the same function is refused `cannot unify Bool with Int` at the
--- `Lt` branch — a flex `number` in an `Int`-indexed branch poisons the later
--- `Bool`-indexed branch's discharge.  A CONCRETE branch quote (`codeOfInt n`)
--- discharges cleanly.  So: every branch of a rigid-`a` typed twin must answer a
--- CONCRETE `Code τ`, never a literal whose type is a flex var.  (Recorded as an
--- out-of-scope finding on handoff-l1c-result; the reproducer is the `Var` arm
--- below with `.[ 1 ].` in place of `codeOfInt (1 // 0)`.)
+-- `compile` is `type env a. Expr env a -> Code env a`: the context index is the
+-- program's own environment row, so a fragment's type records which labels it
+-- still needs.  The `Var` arm is the DSL's TOKEN (`Var _ tok _ -> tok`) — not a
+-- reference minted here, because a reference inside `compile` cannot be
+-- licensed: the quote's fresh context is bound by the reference BEFORE the
+-- signature's rigid `env` arrives (MEASURED, handoff-l1d-plan F4).  The program
+-- supplies the token, and `ref` below is the ordinary function that builds one.
 --
--- THE LIFTS ARE THE SURFACE'S (L1c): `codeOfInt : Int -> Code Int` prints a
--- literal (its text IS a well-typed Int literal, so no trust is spent), and
--- `render : Code a -> String` is the one-way door out at the module boundary.
+-- WHAT MAKES THE TOKEN CHECKED, in one line: `render` takes `Code {} a` —
+-- CLOSED code — so a token can reach the residual only inside a binder
+-- (`.[ .\( Label "x" ) -> … ].`) that names the very label the token's context
+-- records, and the binder lowers to a residual lambda of that same name.  The
+-- emit below therefore binds each open program's labels with literal binders
+-- and supplies the tokens as references; the residual is lambda-shaped
+-- (`answer5 = (\x -> (\y -> (x + y)))`), which is the owner's D1.
 --
--- THE VAR POSITION IS REFUSED, DELIBERATELY.  A label lift
--- (`codeOfLabel : Label l -> Has l a env -> Code a`) would carry an UNCHECKED
--- IDENTIFIER TOKEN: the `Has` witness proves the token's TYPE (the label is a
--- field of the row at type `a`), but nothing proves its SPELLING — that is a
--- run-time String no type mentions, so the checker cannot discharge it at the
--- call site the way `getField`'s head-field precondition is discharged.  The
--- raw route relies on the stage-2 re-typecheck plus the behavioural oracle for
--- that half; a typed lift would re-assert it at a type without closing it.  So
--- the `Var` arm below is a LOUD TRAP at stage 1 (the Prelude idiom `getField`
--- already uses for an arm its scheme makes unreachable): an OPEN program
--- through this generator is a build failure, never silently wrong code.  The
--- closed fragment (p1, p2, pb) never enters it.  See docs/staging.md, "the Var
--- position", for what a sound label lift would need.
+-- THE TWO SHAPE CONSTRAINTS L1c MEASURED STILL HOLD: every branch of a rigid-`a`
+-- twin must answer a CONCRETE `Code τ` (`codeOfInt n`, not `.[ 1 ].`, whose flex
+-- `number` poisons a later `Bool` branch), and the emit's text pieces are SOURCE
+-- SLICES, so the holes are not wrapped in their own parentheses.
+--
+-- THE ROW-STORY LINE is two binders and one residual:
+--
+--     answer5 = (\x -> (\y -> (x + y)))
+--
+-- and the two names in the body are the two ROW LABELS the program carries —
+-- the same words the raw route prints, because both routes read the label term.
 
 import StagedDsl exposing (Add, Expr, If, Lit, Lt, Var)
-import StagedPrograms exposing (p1, p2, pb)
+import StagedPrograms exposing (benchProg, p1, p2, p3, p4, p5, pb)
 import Staging
 
 
-compile : type env a. Expr env a -> Code a
+-- THE STAGED INTERPRETER.  `env` is rigid and is the quote's context: each
+-- splice requires the fragment's context to be the SAME row, which is what
+-- carries a fragment's free labels out to the enclosing quote (and, through the
+-- binders, to `render`).
+compile : type env a. Expr env a -> Code env a
 compile e =
     case e of
         Lit n ->
             codeOfInt n
 
-        -- UNREACHABLE for a CLOSED program and LOUD for an open one: this
-        -- generator cannot stage a variable (the module comment says why), so
-        -- an open program traps here at stage 1 rather than emitting a token
-        -- nothing checks.  `stagedtypedopen` pins the refusal.
-        Var lbl _ ->
-            codeOfInt (1 // 0)
+        -- THE TOKEN: the program's own code value, at the type the context
+        -- records for the label.  Nothing is minted here (see the module
+        -- comment); the `env` index is what makes the answer the program's row
+        -- rather than a fresh one.
+        Var _ tok _ ->
+            tok
 
         Add x y ->
             .[ (.~(compile x). + .~(compile y).) ].
@@ -64,26 +65,30 @@ compile e =
             .[ (if .~(compile c). then .~(compile t). else .~(compile f).) ].
 
 
+-- A REFERENCE AS AN ORDINARY FUNCTION: `.~lbl.` is the checker's label
+-- reference (Q-REF), so `ref`'s body spends no trust — the checker unifies the
+-- quote's context with `{ l : Int | rho }` at the label the term names, and the
+-- signature records exactly that.  `render` cannot take the result (the context
+-- is open): it closes only under a binder naming `l`.
+ref : type l rho. Label l -> Code { l : Int | rho } Int
+ref lbl =
+    .[ .~lbl. ].
+
+
 -- THE EMIT.  The module text is a RAW quote (H1a's `.< … >.` template: its
 -- result is the text type the hook's stage 1 must answer), and each body is a
--- `render` of TYPED code spliced into it.  So the text pieces are the raw
--- route's own and the residual bodies are the typed route's — the two routes'
--- bytes are compared by StagedTypedOracle, one program at a time.
---
--- ONLY THE CLOSED FRAGMENT: p1, p2, pb.  The open programs (p3, p4, p5,
--- benchProg) have no typed residual, by the Var decision above.
---
--- The entry is annotated `String` because this module keeps `Code`
--- UNEXPOSED — it must stay the builtin `Code τ` for the signatures above, so
--- the alias spelling `Code` (= String) is not in scope here.
+-- `render` of TYPED code spliced into it.  Every OPEN program is wrapped in the
+-- binder(s) that name the labels its token needs; the closed programs (p1, p2,
+-- pb) need none.
 emit : String
 emit =
-    .<module StagedTypedEmit exposing (answer1, answer2, answer6)
+    .<module StagedTypedEmit exposing (answer1, answer2, answer3, answer4, answer5, answer6, run)
 
--- GENERATED by StagedTypedGen.emit (the `--stage` hook).  Do not edit: this
--- module is the residual of the CLOSED programs in StagedPrograms, built from
--- TYPED quotes and `render`, and the hook re-parses and re-typechecks it before
--- it is compiled.
+-- GENERATED by StagedTypedGen.emit (the `--stage` hook, handoff L1d U3).  Do
+-- not edit: this module is the residual of the static programs in
+-- StagedPrograms, built from TYPED quotes and `render`, and the hook re-parses
+-- and re-typechecks it before it is compiled.  Every free identifier below is
+-- bound by a residual LAMBDA whose name is the row label the program carries.
 
 answer1 : Int
 answer1 = .~ render (compile p1) .
@@ -91,6 +96,20 @@ answer1 = .~ render (compile p1) .
 answer2 : Int
 answer2 = .~ render (compile p2) .
 
+answer3 : Int -> Int
+answer3 = .~ render (.[ .\( Label "x" ) -> .~(compile (p3 (ref (Label "x")))). ].) .
+
+answer4 : Int -> Int
+answer4 = .~ render (.[ .\( Label "x" ) -> .~(compile (p4 (ref (Label "x")))). ].) .
+
+-- THE ROW-STORY LINE: two labels, two binders, one residual — `(x + y)` under
+-- the two residual lambdas the labels name.
+answer5 : Int -> Int -> Int
+answer5 = .~ render (.[ .\( Label "x" ) -> .~( .[ .\( Label "y" ) -> .~(compile (p5 (ref (Label "x")) (ref (Label "y")))). ]. ). ].) .
+
 answer6 : Bool
 answer6 = .~ render (compile pb) .
+
+run : Int -> Int
+run = .~ render (.[ .\( Label "x" ) -> .~(compile (benchProg (ref (Label "x")))). ].) .
 >.

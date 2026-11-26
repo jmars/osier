@@ -1,1 +1,1 @@
-"p1=ok:p2=ok:pb=ok"
+"p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok"

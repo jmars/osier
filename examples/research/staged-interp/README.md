@@ -42,7 +42,7 @@ type Has l t rho
 
 type Expr env a
     = Lit : Int -> Expr env Int
-    | Var : Label l -> Has l Int env -> Expr env Int
+    | Var : Label l -> Code env Int -> Has l Int env -> Expr env Int
     | Add : Expr env Int -> Expr env Int -> Expr env Int
     | Lt  : Expr env Int -> Expr env Int -> Expr env Bool
     | If  : Expr env Bool -> Expr env a -> Expr env a -> Expr env a
@@ -52,16 +52,20 @@ type Expr env a
 label to the environment row.  `l` is a **label variable** (it is a field in
 `Here`'s result row *and* a bare argument of `Has`), so `Here` over the concrete
 row `{ x : Int }` typechecks — that is A7a's acceptance shape, and it is what
-lets a program read a variable by name:
+lets a program read a variable by name.  Since L1d U3 it also carries the
+**`Code env Int` token** it will be staged with, so an open program is a
+function of its tokens (the raw route passes a dummy, the typed route a
+reference — see "L1d" below):
 
 ```elm
-p3 : Expr { x : Int } Int
-p3 = Add (Var (Label "x") Here) (Lit 3)      -- residual: (x + 3)
+p3 : Code { x : Int } Int -> Expr { x : Int } Int
+p3 tokx = Add (Var (Label "x") tokx Here) (Lit 3)   -- residual: (x + 3)
 ```
 
-`Var` is **Int-valued by construction** (`Var : Label l -> Has l Int env -> Expr
-env Int`): the environment only ever holds Ints (Bool is a result index, never a
-binding), which is what lets the twin carry a homogeneous name→Int environment.
+`Var` is **Int-valued by construction** (`Var : Label l -> Code env Int -> Has l
+Int env -> Expr env Int`): the environment only ever holds Ints (Bool is a result
+index, never a binding), which is what lets the twin carry a homogeneous
+name→Int environment.
 Putting the value type on the witness instead (`Has l a env` with the result
 index `a`) is refused in `eval` — MEASURED: `escaping row equation: this
 branch's refinement of a (to Int) is needed to type the result`.
@@ -121,7 +125,7 @@ compile : type env a. Expr env a -> Code
 compile e =
     case e of
         Lit n      -> String.fromInt n
-        Var lbl _  -> Staging.text (labelName lbl)   -- ← the whole claim
+        Var lbl _ _ -> Staging.text (labelName lbl)  -- ← the whole claim
         Add x y    -> "(" ++ compile x ++ " + " ++ compile y ++ ")"
         Lt x y     -> "(" ++ compile x ++ " < " ++ compile y ++ ")"
         If c t f   -> "(if " ++ compile c ++ " then " ++ compile t ++ " else " ++ compile f ++ ")"
@@ -217,8 +221,24 @@ Read honestly:
   lookup also changed from a list position to a name walk.  Reported as
   measured, not as a claim of improvement.
 
-Numbers are from this host on this tree; re-run the command to reproduce them
-(they are not gate assertions — machine timing is not a pass/fail property).
+Numbers are from this host on that session's tree; re-run the command to
+reproduce them (they are not gate assertions — machine timing is not a pass/fail
+property).  Re-measured at the L1d U3 landing, on the merged tree and with
+`OSIER_STAGED_RUNS=5`: the behaviour line is unchanged (`staged == twin ->
+"3:10:7:104:9:true:512256000"`), the generated module is unchanged (2,466 B),
+and the census the claim rests on did not move — `StagedDsl=0 StagedPrograms=0
+StagedDsl.eval=0`, 298 functions staged.  Against the table above the `.ssa`
+sizes read staged 1,956,816 B (+3,082) and twin 2,051,254 B (+6,382), delta
+−94,438 B = −4.60%, and the twin gained one function (317 → 318): `Code` gained
+its context index (L1d U2) and the DSL's `Var` gained the token it is staged
+with (L1d U3), and the twin's TIMED fold now builds that token PER CALL —
+`eval (benchProg (codeOfInt 0))` inside the 2000-iteration `foldl` — so the twin
+allocates a dummy `Code` it never reads (MEASURED: 9 `codeOfInt` occurrences and
+318 functions in the twin's `.ssa`; the staged residual is byte-unmoved).  The
+timing on this tree reads **39.8×** (staged median 6.32 ms, twin 251.48 ms) — a
+FIVE-RUN SAMPLE, not a claim, and **not comparable to the 39.6× above**: the
+twin that ratio divides by is the pre-U3 twin, while this one carries a token it
+ignores.  Quote the pre-U3 comparison, or quote this one with that footnote.
 
 ## The gate rows
 
@@ -232,58 +252,119 @@ Numbers are from this host on this tree; re-run the command to reproduce them
 | `stagedinterpdet` | two `--stage` runs write byte-identical `StagedEmit.elm` — determinism (C) |
 | `stagedinterptext` | the hook's `StagedEmit.elm` is byte-identical to `expected/stagedinterp.module.txt` — **the residual text itself** (D) |
 
+The typed route's rows pin the same line through the OTHER generator, its own
+(lambda-shaped) residual text, determinism, the two routes' bytes and the
+no-binder refusal:
+
+| row | what it pins |
+|---|---|
+| `stagedtyped` | end to end: the TYPED generator through `--stage`, qbe + cc + run — the raw route's FULL line |
+| `stagedtypedtext` | the typed residual module is byte-identical to `expected/stagedtyped.module.txt` (lambda-shaped) |
+| `stagedtypeddet` | two `--stage` runs write byte-identical typed residual text |
+| `stagedtypedoracle` | `p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok` — the typed text is the raw text's body under the binder's lambda |
+| `stagedtypedopen` | an open program with NO binder is refused at stage 1, by name |
+
 The expected line, `"3:10:7:104:9:true:512256000"`, is the join of `p1`…`p5`,
 the Bool program and the workload sum (`256 leaves × Σ1..2000`, unchanged from
 the de Bruijn version, so the workload is like-for-like); every constructor and
 both indices discriminate, so a broken residual cannot answer it.
 
-## L1c — the TYPED route: the same flagship through `.[ e ].` and `Code τ`
+## L1c/L1d — the TYPED route: the same flagship through `.[ e ].` and `Code ctx τ`
 
 `StagedGen.compile` answers TEXT: it concatenates (`"(" ++ compile x ++ " + " ++
 compile y ++ ")"`), and the only thing keeping a `Bool` fragment out of an `Int`
-hole is the shape of the generator.  **L1c** builds the same residual out of
-H2's TYPED QUOTES, so the CHECKER keeps the index:
+hole is the shape of the generator.  **L1c** built the same residual out of H2's
+TYPED QUOTES, so the CHECKER keeps the index; **L1d U3** extends it to the WHOLE
+flagship — including the variables — by giving the DSL's `Var` its token and
+wrapping each open body in the LABEL BINDER that names it:
 
 ```elm
-compile : type env a. Expr env a -> Code a
+compile : type env a. Expr env a -> Code env a
 compile e =
     case e of
         Lit n      -> codeOfInt n
-        Var lbl _  -> codeOfInt (1 // 0)          -- refused: see below
+        Var _ tok _ -> tok                        -- the program's own token
         Add x y    -> .[ (.~(compile x). + .~(compile y).) ].
         Lt x y     -> .[ (.~(compile x). < .~(compile y).) ].
         If c t f   -> .[ (if .~(compile c). then .~(compile t). else .~(compile f).) ].
 ```
 
-Two surface functions carry it (`docs/staging.md` has the contract):
+Two surface functions carry it (`docs/staging.md` has the contract), plus the
+binder and the reference the token needs:
 
-| function | scheme | why it is sound |
+| function / form | scheme | why it is sound |
 |---|---|---|
-| `render` | `Code a -> String` | the identity — a typed quote's value already IS its text.  The ONE-WAY door: no `String -> Code τ` exists, and `Code τ` never unifies with `String`. |
-| `codeOfInt` | `Int -> Code Int` | prints the literal, so the text IS a well-typed `Int` literal — no trust spent. |
+| `render` | `Code {} a -> String` | the identity — a typed quote's value already IS its text.  The ONE-WAY door, and it takes **closed** code only: an open quote's context cannot unify with `{}`, so a token reaches text only through a binder naming its label. |
+| `codeOfInt` | `Int -> Code ρ Int` | prints the literal, so the text IS a well-typed `Int` literal — no trust spent.  Poly in the context: a printed literal needs no label. |
+| `ref` | `type l rho. Label l -> Code { l : Int \| rho } Int` | an ORDINARY function whose body is the checker's label reference (`.~lbl.`, Q-REF): the context is bound to the label's own field, so no trust is spent. |
+| `.[ .\( Label "x" ) -> e ].` | `Code ctx' (a -> τ)` | the BINDER: it removes `x` from the body's context and lowers to a residual lambda `(\x -> …)` of the same name. |
 
 | file | what it is |
 |---|---|
-| `StagedTypedGen.elm` | the TYPED staged interpreter (`compile`) and the emit (a raw template with `render` splices) |
-| `StagedTypedMain.elm` | the stage-2 program of the typed path — imports only the generated module |
+| `StagedTypedGen.elm` | the TYPED staged interpreter (`compile`, `ref`) and the emit (a raw template with `render` splices, each open body inside its binder) |
+| `StagedTypedMain.elm` | the stage-2 program of the typed path — imports only the generated module, prints StagedMain's FULL line |
 | `StagedTypedOracle.elm` | THE BYTE-IDENTITY ORACLE: both compilers in one binary, their text compared byte for byte |
-| `StagedTypedOpenGen.elm` | the NEGATIVE control: the same generator driven by an open program (p3) |
+| `StagedTypedOpenGen.elm` | the NEGATIVE control: the same generator driven by an open program (p3) with NO binder |
 
-**What it covers, and what it refuses.**  The closed fragment — `p1`, `p2`,
-`pb`: every constructor except `Var`, both indices, and `If`/`Lt` over them.
-`Var` is REFUSED, by decision, not by omission: a label lift
-(`codeOfLabel : Label l -> Has l a env -> Code a`) would carry an identifier
-token whose SPELLING no type mentions, so the checker could not discharge its
-precondition at the call site the way `getField`'s head-field rule is
-discharged — the stage-2 re-typecheck catches an unbound token but not a token
-naming the wrong binder of the right type.  The `Var` arm is therefore a loud
-trap at stage 1, and `stagedtypedopen` pins the refusal.
+**What it covers now.**  EVERYTHING: `p1`, `p2`, `pb` (closed), `p3`/`p4` (one
+variable), `p5` (the two-variable row story) and `benchProg` (the 511-node
+workload).  The staged typed program prints the raw route's full line,
+`3:10:7:104:9:true:512256000`, and its residual is **lambda-shaped**:
 
-**The oracle, measured.**  `StagedTypedOracle` answers `p1=ok:p2=ok:pb=ok`:
-`render (compile p)` is BYTE-IDENTICAL to `StagedGen.compile p` for each covered
-program, and the typed residual module's three bodies are byte-identical to the
-raw module's three lines.  The staged typed program answers `3:10:true` — the
-raw route's first three fields.
+```
+answer3 = (\x -> (x + 3))
+
+answer4 = (\x -> (if (x < 5) then (x + 100) else 0))
+
+-- THE ROW-STORY LINE: two labels, two binders, one residual — `(x + y)` under
+-- the two residual lambdas the labels name.
+answer5 = (\x -> (\y -> (x + y)))
+
+run = (\x -> ((((((((x + x) + (x + x)) + …
+```
+
+That is the owner's D1 (2026-11-25): a CHECKED binder cannot sit on a raw
+template's definition LHS (`answer5 x y = …` is a definition form inside a TEXT
+template the checker never sees), so the typed route gets its own pin and the
+raw route's pin (`answer5 x y = (x + y)`, 2,466 B) stays untouched as the
+economic measurement.  The claim becomes: **the six programs staged through typed
+quotes, every free token licensed by a binder.**
+
+**What makes a token CHECKED.**  A token's type records the labels it still
+needs (`Code ctx τ`), and `render` takes only `Code {} a`, so text is produced
+only by a chain of binders that removed every label the context held.  By
+induction on that chain, every free identifier in the rendered text is bound by
+a residual lambda of the same name — hygiene by construction, not by re-check.
+The induction's step is a CHECKER rule, so the context index is only as good as
+that rule: the index is faithful because the branch-result REBUILD test
+(`rebuildMatches`) freezes the branch equation's body — its field types and its
+row TAIL marked rigid — so a foreign label cannot be pushed into the equation's
+tail by the row unifier.  Unfrozen, a reference-established context
+(`{ x : a | b }`) "rebuilt" a declared rigid `env` and
+`.[ .\( Label "q" ) -> .~( g (Here (Label "q")) ). ].` printed `(\q -> x)`, a
+free token from a type-checked program (MEASURED; `typedquote_binder_branch`
+pins the refusal, `typedquote_binder_alias` the legitimate alias that still
+unifies).  The reference's spelling is the label's run-time value (a label IS
+its string, A7b), which is exactly the name the binder emits.  Minting the token
+INSIDE `compile` is refused (MEASURED): the quote's fresh context is bound by the
+reference before the signature's rigid `env` arrives, which is why the PROGRAM
+supplies the token.
+
+**What it does NOT guarantee**, said where the claim is made: the ORDER of two
+binders whose types are equal (a context is an unordered ROW, so a program whose
+two labels have the same type typechecks in either binder order; the emit writes
+them in the program's reading order and the residual's BEHAVIOUR is what pins the
+result — the raw route has the same hole on its LHS).  Nor does it guarantee
+anything about the TYPED route's TIMING: the economic numbers above are the RAW
+route's only (`tools/osier-staged-interp.sh` compiles `StagedGen`/`StagedMain`),
+so the typed route's speed and `.ssa` size are UNMEASURED — do not read the
+~40× as the typed path's.
+
+**The oracle, measured.**  `StagedTypedOracle` answers
+`p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok`: for the closed programs
+`render (compile p)` is BYTE-IDENTICAL to `StagedGen.compile p`, and for every
+OPEN program the typed text is the raw text's BODY under exactly the wrapper the
+binder emits — `(\x -> ` ++ raw ++ `)`, two wrappers for `p5`.
 
 **Two shape constraints** (both measured, both in `StagedTypedGen`'s comment):
 
@@ -294,6 +375,7 @@ raw route's first three fields.
   unit its first design (a per-index pair) before the probe was narrowed.
 - The template's text pieces are SOURCE SLICES, so the bytes match the raw
   route only when the holes are NOT wrapped in their own parentheses:
+
   `.[ (.~ x . + .~ y .) ].`, not `.[ (.~ x .) + (.~ y .) ].` (the latter emits
   `(1) + (2)` where the raw route emits `(1 + 2)`).
 
@@ -315,8 +397,12 @@ raw route's first three fields.
   `Code τ` IS a checker type (H2) and the expander expands a typed quote (H3);
   what is still string-code v1 is the HOOK (stage 1 takes the generator's result
   as text) — which is why the typed path reaches stage 2 through `render`.
-- **Not claimed by the TYPED path (L1c):** a staged VARIABLE.  See "L1c — the
-  typed route": no label lift, an open program is refused at stage 1.
+- **Not claimed by the TYPED path:** the ORDER of two equal-typed binders (see
+  the L1c/L1d section); a typed quote written directly inside another typed
+  quote's BODY (not spliced) — the parser slices its source text into the
+  residual; splice the inner quote instead; and the typed route's TIMING and
+  `.ssa` size, which are UNMEASURED (the economic numbers above are the raw
+  route's — `tools/osier-staged-interp.sh` never compiles `StagedTypedGen`).
 
 ## The de Bruijn predecessor, and why labels win
 

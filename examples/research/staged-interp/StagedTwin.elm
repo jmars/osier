@@ -11,6 +11,11 @@ module StagedTwin exposing (main)
 -- carries, so the two paths are looking up the same variables by the same
 -- words — not one by name and the other by position.
 --
+-- The open programs are FUNCTIONS OF THEIR TOKENS since L1d U3; the twin ignores
+-- a token (it reads the variable by its label's name), so it passes a DUMMY
+-- (`codeOfInt 0`) — the same dummy the raw generator passes, which is why the
+-- twin's line is unchanged.
+--
 -- `benchIters` MUST equal StagedMain's.
 
 import StagedDsl exposing (Binding, eval)
@@ -29,7 +34,7 @@ bindX x =
 
 benchSum : Int
 benchSum =
-    List.foldl (\k acc -> acc + eval benchProg (bindX k)) 0 (List.range 1 benchIters)
+    List.foldl (\k acc -> acc + eval (benchProg (codeOfInt 0)) (bindX k)) 0 (List.range 1 benchIters)
 
 
 main : String
@@ -38,11 +43,11 @@ main =
         ++ ":"
         ++ String.fromInt (eval p2 [])
         ++ ":"
-        ++ String.fromInt (eval p3 (bindX 4))
+        ++ String.fromInt (eval (p3 (codeOfInt 0)) (bindX 4))
         ++ ":"
-        ++ String.fromInt (eval p4 (bindX 4))
+        ++ String.fromInt (eval (p4 (codeOfInt 0)) (bindX 4))
         ++ ":"
-        ++ String.fromInt (eval p5 [ { name = "x", value = 4 }, { name = "y", value = 5 } ])
+        ++ String.fromInt (eval (p5 (codeOfInt 0) (codeOfInt 0)) [ { name = "x", value = 4 }, { name = "y", value = 5 } ])
         ++ ":"
         ++ (if eval pb [] then
                 "true"

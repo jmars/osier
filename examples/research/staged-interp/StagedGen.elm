@@ -38,11 +38,12 @@ import Staging exposing (Code)
 --
 -- A MONOMORPHIC RESULT IS ALSO WHAT LETS THIS ROUTE STAGE A VARIABLE: a
 -- variable's residual name is TEXT read off its label term
--- (`Staging.text (labelName lbl)`), and the language has no `Code τ` for a
--- label — the TYPED route (StagedTypedGen) has no label lift, by decision
--- (docs/staging.md, "the Var position"), and refuses an open program at stage
--- 1.  So the two routes cover different fragments on purpose, and only the
--- CLOSED one is staged both ways.
+-- (`Staging.text (labelName lbl)`), and this route never looks at the TOKEN the
+-- DSL's `Var` now carries (L1d U3) — it passes a DUMMY (`codeOfInt 0`), which is
+-- why the raw residual below is byte-for-byte what it was before the token
+-- existed (`stagedinterptext` pins it).  The TYPED route (`StagedTypedGen`)
+-- answers the token instead, and the token is CHECKED because it can only be
+-- closed by a binder naming the label (docs/staging.md, "the binder position").
 --
 -- `compile` is exposed for StagedTypedOracle, which compares this route's text
 -- with the typed route's byte for byte; `emit` is the pinned residual.
@@ -53,7 +54,7 @@ compile e =
         Lit n ->
             String.fromInt n
 
-        Var lbl _ ->
+        Var lbl _ _ ->
             Staging.text (labelName lbl)
 
         Add x y ->
@@ -84,18 +85,18 @@ answer2 : Int
 answer2 = .~ compile p2 .
 
 answer3 : Int -> Int
-answer3 x = .~ compile p3 .
+answer3 x = .~ compile (p3 (codeOfInt 0)) .
 
 answer4 : Int -> Int
-answer4 x = .~ compile p4 .
+answer4 x = .~ compile (p4 (codeOfInt 0)) .
 
 -- THE ROW-STORY LINE: two labels, two names, one residual — `(x + y)`.
 answer5 : Int -> Int -> Int
-answer5 x y = .~ compile p5 .
+answer5 x y = .~ compile (p5 (codeOfInt 0) (codeOfInt 0)) .
 
 answer6 : Bool
 answer6 = .~ compile pb .
 
 run : Int -> Int
-run x = .~ compile benchProg .
+run x = .~ compile (benchProg (codeOfInt 0)) .
 >.

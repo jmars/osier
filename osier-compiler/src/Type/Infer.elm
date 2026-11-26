@@ -2385,6 +2385,16 @@ result then carries the declared context while its residual text needs a label
 the context does not record (MEASURED: `.[ .\( Label "q" ) -> .~( g (Here
 (Label "q")) ). ].` rendered `(\q -> x)` with `x` bound by nothing). The
 freeze turns that into the rigid refusal the escape error reports.
+
+The freeze is not only about the TAIL: a result that would DETERMINE an
+unconstrained FIELD TYPE of the equation is refused too, because unfrozen the
+test bound it in its throwaway state and accepted on a consistency the branch
+never made true. MEASURED with `W : Label l -> Wit { l : a | rho }` returned at
+`Code env String`: accepted before the freeze (`(\q -> q ++ "s")`), `escaping
+row equation` with it. What the freeze must NOT refuse is the ACCEPTANCE half —
+a flex alias of the body's own tail still unifies — which
+`typedquote_binder_alias` pins (green before and after the fix, so a future
+over-freeze reds it).
 -}
 rebuildMatches : InferState -> VarId -> Type -> Bool
 rebuildMatches state a t =

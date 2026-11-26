@@ -212,7 +212,11 @@ pins the result. Two further limits are the parser's, not this rule's: a typed
 quote written directly inside another typed quote's BODY (not spliced) has its
 source text sliced into the residual and is refused at stage 2 — splice the inner
 quote instead — and the reference's spelling is the label's run-time string,
-which is exactly what makes it the same name the binder emits.
+which is exactly what makes it the same name the binder emits.  Nor does it
+guarantee anything about the TYPED route's timing or `.ssa` size: those are
+UNMEASURED, because the economic numbers (`tools/osier-staged-interp.sh`) are
+the RAW route's — that script compiles `StagedGen`/`StagedMain`, never
+`StagedTypedGen`.
 
 **The DSL's `Var` carries its token** (`Var : Label l -> Code env Int -> Has l
 Int env -> Expr env Int`, L1d U3): a program is a function of the code values it
@@ -228,7 +232,7 @@ the reproducers):
 
 - **A rigid result index must be discharged through `Code` at every branch, so
   every branch must answer a CONCRETE `Code τ`.**  `compile : type env a. Expr
-  env a -> Code a` over a two-index GADT CHECKS — provided no branch answers a
+  env a -> Code env a` over a two-index GADT CHECKS — provided no branch answers a
   literal whose type is a flex var: with `.[ 1 ].` (a `number`) in an
   `Int`-indexed branch, the same function is refused `cannot unify Bool with
   Int` at a later `Bool`-indexed branch.  Answer `codeOfInt n`, not `.[ 1 ].`.
@@ -240,14 +244,33 @@ the reproducers):
   `(.~ x .) + (.~ y .)`).  `StagedTypedOracle` compares the two routes' text
   byte for byte at RUN time, one program at a time.
 
-### What the gate pins (L1c)
+### The flagship through typed quotes (L1d U3), and what the gate pins
+
+The demo in `examples/research/staged-interp` stages ALL SIX programs through
+the typed route — the closed ones directly, and each open one inside the binder
+that names its labels, with the token supplied by the program (`Var : Label l ->
+Code env Int -> Has l Int env -> Expr env Int`; `StagedTypedGen.ref` is the
+ordinary function that builds a token from a label term).  The typed residual is
+therefore LAMBDA-SHAPED — `answer5 = (\x -> (\y -> (x + y)))` — which is the
+owner's D1: a CHECKED binder cannot live on a raw template's definition LHS, so
+the typed route has its own pin and the raw route's pin
+(`answer5 x y = (x + y)`) stays untouched as the economic measurement.  The
+hygiene sentence the route earns is the binder's: every free identifier in the
+typed residual is bound by a residual lambda of the same name, because `render`
+takes closed code and only a chain of binders can close a context — and the
+context index a binder closes over is faithful because the branch-result REBUILD
+test (`rebuildMatches`) freezes the equation body (field types and row tail
+rigid), so a foreign label cannot be pushed into its tail (§3 above;
+`typedquote_binder_branch` pins the refusal, `typedquote_binder_alias` the
+legitimate alias that still unifies).
 
 | row | property |
 | --- | --- |
-| `stagedtyped` | end to end: the typed generator through `--stage`, qbe + cc + run, values equal to the raw route's first three fields |
-| `stagedtypedtext` | the typed residual module is byte-identical to `expected/stagedtyped.module.txt` |
-| `stagedtypedoracle` | `render (typed compile p)` == `raw compile p` byte for byte, for p1/p2/pb, in one native binary |
-| `stagedtypedopen` | an OPEN program is refused at stage 1 with the generator's own words (the Var decision, measured) |
+| `stagedtyped` | end to end: the typed generator through `--stage`, qbe + cc + run — the RAW route's FULL line (`3:10:7:104:9:true:512256000`) |
+| `stagedtypedtext` | the typed residual module is byte-identical to `expected/stagedtyped.module.txt` (lambda-shaped) |
+| `stagedtypeddet` | two `--stage` runs write byte-identical typed residual text |
+| `stagedtypedoracle` | `render (typed …)` == the raw text's body under the binder's lambda, byte for byte, for every program, in one native binary (`p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok`) |
+| `stagedtypedopen` | an open program with NO binder is refused at stage 1 (`open code cannot be rendered: bind x first`) — the licence is the binder, measured |
 
 ## Not in v1 (recorded, not built)
 
