@@ -31,6 +31,20 @@
 # group + its post-compile check), calls run.js ONCE with a batch manifest, then
 # runs the checks in declaration order.
 #
+# THE JS/WASM ARM'S ROWS (U4).  The `jsrun` rows re-check a subset of the
+# native rows through the JS backend: the SAME fixture is compiled a SECOND
+# time with `OSIER_BACKEND=js QBE_VALREP=val` — one extra BATCH (PHASE 2b), so
+# the corpus is paid once more rather than once per row — the artifact is run
+# by `node` and its stdout is diffed against the SAME expected/<name>.txt the
+# native row checks.  They pin the rows the js/wasm arm REPRODUCES: the MATCH
+# set of the W4/W6 sweep, MEASURED on main feb21cc as 113 of the 151 no-arg
+# `natrun` rows (108 of W6's 148, plus the three M1-U2 `holerow` rows, plus
+# rank2_handler/rank2_flagship — the two the sweep could not compile because it
+# resolved the fixture by BASENAME and theirs live outside tests/elm-fixtures).
+# NOT registered: the rows that refuse at compile (30) or diverge (10) — a
+# refusal would turn the js batch into a process failure and a divergence would
+# pin a known wrong answer; both stay visible in the sweep record instead.
+#
 # Usage:
 #   tests/elm-fixtures/run-elm-gate.sh [--jobs N|-jN|--serial] [osier-compiler-dir] [fixtures-dir]
 #
@@ -2389,6 +2403,180 @@ elmerr dupfield 'a record field label must be defined once: `user` is defined tw
 # expected text is `expected/dupinsert.txt`.
 elmerr dupinsert 'a record field label must be defined once: `x` is defined twice'
 
+# ==================== THE JS/WASM ARM'S ROWS (U4) ====================
+# THE MATCH SET, PINNED.  Each row below is a `name fn` PAIR (not a name: the
+# binding-operator fixtures register three rows each, `letstar`/`letstar_res`
+# with entries main/andplus/shortcircuit), and every pair names a NO-ARG
+# `natrun` row registered ABOVE.  The pair is the SWEEP's measurement — the
+# row's own sources, entry and expected value are INHERITED from that natrun
+# row, so the js arm can never drift from the native one: a fixture whose
+# expected value moves moves both rows at once, and a pair whose natrun row
+# disappears is a hard error below (a stale list cannot silently shrink the
+# gate).
+#
+# WHY A SECOND BATCH AND NOT A COMPILE PER ROW: PHASE 2b builds ONE manifest
+# from the js groups and calls run.js ONCE with `OSIER_BACKEND=js
+# QBE_VALREP=val`, so the corpus is parsed+typechecked+lowered once for all of
+# them (MEASURED: 113 groups in 41 s in one process).  The js group's SOURCES
+# are the natrun row's own native source list (`${CNAT[$idx]}`), which is what
+# makes a row whose fixture lives outside tests/elm-fixtures compile from the
+# files its native twin builds; the ENTRY is the native row's `<Mod>.<fn>`,
+# baked into the artifact at compile time — so the jsrun row runs `node
+# <artifact>` with NO argv, exactly the no-arg rows the sweep measured.
+#
+# NO COMPILE GROUP IS REGISTERED IN THE QBE BATCH (deliberately, the
+# `holerow`/`labelenvget` shape): the corpus baseline pins the QBE batch's
+# artifact set at 167 groups, and the js artifacts come from their own manifest,
+# built after ELM_GATE_MANIFEST_ONLY has already exited.  So `tools/
+# osier-corpus-ssa.sh` still measures exactly the QBE emission and nothing here
+# moves a pinned .ssa byte.
+declare -a JGOUT JGSRC JGENTRY
+jngroup=0
+
+# jsrun_register <name> <fn> <natrun-idx>: register the row's js compile group
+# (PHASE 2b) and its check.  $8 (COUT) carries the artifact path, which no
+# other kind uses except ok/err/cmp.
+jsrun_register() {
+  local name="$1" fn="$2" idx="$3"
+  local out="$OUT/js/$name.$fn.js"
+  JGOUT[$jngroup]="$out"
+  JGSRC[$jngroup]="${CNAT[$idx]}"
+  JGENTRY[$jngroup]="$(module_name "${CFIX[$idx]}").$fn"
+  jngroup=$((jngroup+1))
+  add_check jsrun "$name" "$fn" "${CEXP[$idx]}" "" "" "${CFIX[$idx]}" "$out" jsrun
+}
+
+while read -r n f; do
+  [ -n "$n" ] || continue
+  idx=-1
+  for ((i=0;i<ncheck;i++)); do
+    if [ "${CKIND[$i]}" = natrun ] && [ "${CNAME[$i]}" = "$n" ] && \
+       [ "${CFN[$i]}" = "$f" ] && [ "${CARG[$i]}" = "" ]; then
+      idx=$i; break
+    fi
+  done
+  if [ "$idx" -lt 0 ]; then
+    echo "error: the jsrun set names '$n $f', but no no-arg natrun row registers it" >&2
+    echo "       (the set is a MEASURED sweep list: re-derive it, do not widen it by hand)" >&2
+    exit 2
+  fi
+  jsrun_register "$n" "$f" "$idx"
+done <<'JSROWS'
+adtcase main
+adteval main
+appendres main
+applytwice main
+arraybasic main
+arraystress main
+biglist main
+bitwise main
+boolcase main
+closure main
+cmporder main
+const answer
+countcase main
+crossref main
+curry main
+d3row main
+dictbasic main
+dictstress main
+div main
+eqlist main
+extrec main
+floatcmp main
+floatdiv main
+floatineq main
+floatmix main
+floatpartial main
+hole_synth_adt main
+hole_synth_deep main
+hole_synth_fun main
+hole_synth_record main
+hole_synth_value main
+insrec main
+labelnarrow main
+labeluser_ctor main
+labeluser_type main
+letcase main
+letclosure main
+letdeeprec main
+letread main
+letstar andplus
+letstar main
+letstar shortcircuit
+letstar_res andplus
+letstar_res main
+letstar_res shortcircuit
+lexselftail main
+liftcapconfl main
+liftcapconfl2 main
+liftcycshadows main
+liftdelegate main
+liftdelegmut main
+liftdisjoint main
+liftdisjointshadow main
+liftenclosing main
+liftfirstclass main
+liftfwd main
+liftfwdback main
+liftfwdmix main
+liftmodfwd main
+liftmutual main
+liftnested main
+liftnestedfinal main
+liftnestedrec main
+liftnestedtuple main
+liftprelfwdfn main
+liftprelude main
+liftpreludefwd main
+liftrelaxleak main
+liftself main
+liftseqcap main
+liftshadow main
+liftstaycall main
+liftstayfwd main
+listcase main
+m1_handler main
+m1_multifield main
+m1_nested main
+mxint main
+mxstring main
+nested main
+opvalue main
+overapply main
+p2pad main
+partial main
+patterns main
+rank2_alpha main
+rank2_flagship main
+rank2_handler main
+rank2_id main
+rank2_nested main
+rank2_render_name main
+rank2_spec main
+recalias main
+records main
+refutpos main
+resultmaybe main
+rowgadt_eval main
+rowgadt_fsm main
+rowgadt_fsm_nested main
+rowgadt_het main
+rowgadt_l3i main
+rowgadt_l3iii main
+rowgadt_lvar main
+rowpoly main
+rtl1 main
+rtl2 main
+scopedup main
+selfqual main
+setops main
+shortcircuit main
+stageemit main
+strings main
+subpartial main
+JSROWS
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any
@@ -2444,6 +2632,37 @@ if [ $? -ne 0 ]; then
   echo "FAIL: node run.js --batch failed" >&2
   rm -rf "$OUT"
   exit 1
+fi
+
+# ====================== PHASE 2b: the js/wasm batch ======================
+# The `jsrun` rows' artifacts, compiled in ONE second batch exactly like PHASE
+# 2: the corpus is parsed+typechecked+lowered once more and every js group is
+# compiled against it.  NOT sharded (no --jobs): each shard of a batch
+# re-parses the corpus, and this phase's whole point is that the js arm pays
+# the corpus ONCE (MEASURED: 113 groups, 41 s, one process).
+#
+# A group the FRONT END refuses has `err <msg>` written into its .js (the
+# ok/err rows' convention) and the `jsrun` arm reports it BY NAME; a group the
+# js LOWERING refuses makes run.js exit non-zero — it never writes an "err "
+# bundle to a .js, because a broken .js would read as a SyntaxError far from
+# the compiler error — and that is the loud failure below.
+if [ "${jngroup:-0}" -gt 0 ]; then
+  mkdir -p "$OUT/js"
+  : > "$OUT/js-groups.jsonl"
+  for ((i=0;i<jngroup;i++)); do
+    read -r -a srcs <<< "${JGSRC[$i]}"
+    jq -n --arg out "${JGOUT[$i]}" \
+          --arg entry "${JGENTRY[$i]}" \
+          --argjson srcs "$(printf '%s\n' "${srcs[@]}" | jq -R . | jq -s .)" \
+          '{sources: $srcs, output: $out, entry: $entry}' >> "$OUT/js-groups.jsonl"
+  done
+  jq -s '{groups: .}' "$OUT/js-groups.jsonl" > "$OUT/js-manifest.json"
+  OSIER_BACKEND=js QBE_VALREP=val node "$CDIR/run.js" --batch "$OUT/js-manifest.json" 2>/dev/null
+  if [ $? -ne 0 ]; then
+    echo "FAIL: node run.js --batch (OSIER_BACKEND=js QBE_VALREP=val) failed" >&2
+    rm -rf "$OUT"
+    exit 1
+  fi
 fi
 
 # ============================ PHASE 2.5: native builds ============================
@@ -3071,6 +3290,33 @@ dispatch() {
         echo "PASS $name (native $qname $args) -> $got"; pass=$((pass+1))
       else
         echo "FAIL $name (native $qname $args): exp[$exp] got[$got]"; fail=$((fail+1))
+      fi
+      ;;
+    jsrun)
+      # THE JS/WASM ARM'S ROW (U4): the artifact PHASE 2b compiled from this
+      # row's own sources (OSIER_BACKEND=js QBE_VALREP=val), run by node, must
+      # print the SAME pinned expected value its natrun twin checks.  The entry
+      # is baked into the artifact at compile time (QBE_ENTRY), so there is no
+      # argv — this arm pins exactly the no-arg rows the sweep measured.  A
+      # front-end refusal left "err <msg>" in the .js: report it here rather
+      # than letting `node` answer a SyntaxError.  stdout is compared (the
+      # sweep's verdict) and stderr is shown on a FAIL, where the js host's
+      # named no-wasm/depth diagnostics land.
+      jsfile="$outfile"
+      if [ ! -f "$jsfile" ]; then
+        echo "FAIL $name (js build): no artifact at $jsfile"; fail=$((fail+1)); return
+      fi
+      if head -c 4 "$jsfile" | grep -q '^err '; then
+        echo "FAIL $name (js compile): $(cat "$jsfile")"; fail=$((fail+1)); return
+      fi
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      ( cd "$CDIR" && timeout 60 node "$jsfile" >"$ROW/$name.js.out" 2>"$ROW/$name.js.err" ); jsrc=$?
+      got="$(cat "$ROW/$name.js.out")"
+      if [ "$jsrc" -eq 0 ] && [ "$got" = "$exp" ]; then
+        echo "PASS $name (js $qname) -> $got"; pass=$((pass+1))
+      else
+        echo "FAIL $name (js $qname): exp[$exp] got[$got] rc=$jsrc err[$(head -c 200 "$ROW/$name.js.err" 2>/dev/null)]"; fail=$((fail+1))
       fi
       ;;
   esac
