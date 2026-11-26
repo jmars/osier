@@ -943,6 +943,14 @@ run arraybasic  main   "$(read_expected arraybasic)"
 # set-every-32nd, foldr order check, push 1023->1026, append, deep slices,
 # fromList 1025 positional roundtrip, map/filter over 1024, persistence.
 run arraystress main   "$(read_expected arraystress)"
+# vecfill (handoff vecfill): Array.initialize's vector is ROOTED and FILLED ONE
+# CELL PER STEP, each after an arbitrary `fn` that allocates, so a scavenge in
+# that window promotes it with unfilled cells still holding the previous
+# occupant's words.  A code-10 body is scanned as Values, so an unzeroed birth
+# dies ("scavenge read a POISONED (forwarded young) body", rc 1) at the DEFAULT
+# heap with n = 1,000,000.  The row is the die made an answer: one million
+# one-element lists summed, each element a heap object so every `fn` allocates.
+run vecfill     fill   499999500000 1000000
 
 # --- S1 (M-FOUNDATION): core-libs/Str.elm string toolkit + Prelude.List.take ---
 # strunit: width (ANSI-skip + UTF-8 cell tables), split/lines/repeat/pad/
@@ -1548,6 +1556,49 @@ intproc cmpfast nanle   0 "0"     ""  1
 intproc cmpfast inflt   0 "1"     ""  1
 intproc cmpfast infge   0 "1"     ""  1
 
+# ==================== S4-w U1: RAW Int COMPARES ON THE WORD ARM ====================
+# On the word arm an Int Value is ONE tagged word (a fixnum, or a code-13 cell
+# holding the i64), so `< <= > >=` and `=` on two Int-PROVEN operands now emit
+# untag(a), untag(b), ONE `Cmp` and the tagBoolean writer instead of a call to
+# Rt.< / Rt.=. These rows are the BEHAVIOURAL half; TestMain's `cmpProbe` rows
+# are the structural half (no Rt call, the two-arm untag present).
+#
+#   main       ONE native, fourteen comparisons, one per power of ten: the
+#              printed digits NAME the cases that fired (see s4w.elm's table).
+#              `main 3` -> 11111110110101.
+#   bigLt      n - 1 < n            at n = 2^60: fixnum vs CELL (both arms)
+#   bigEq      n == 2^60            CELL vs a RAW constant of the same value
+#   bigEq2     x == y               two DISTINCT cells, equal payload
+#   bigGe      n >= 2^60            the `>=` bigint shape, cell on the left
+#   negBig     n < n + 1            at n = -2^60-1: NEGATIVE cells, TRUE
+#   wrapCmp    n < n + 1            at n = maxBound: pins TODAY's i64 wrap,
+#                                   FALSE (real Elm, whose Int is a JS double,
+#                                   says true; this is L3's semantics and the
+#                                   unit must not move it)
+#   regDiv     7 // -2                    -3  (unchanged route)
+#   regMod     modBy -2 7                  1  (THIS Prelude's truncating modBy,
+#                                         NOT real Elm's floored -1)
+#   regNegDiv  (0 - 7) // 2               -3  (unchanged route)
+#
+# THE CELL OPERAND ARRIVES AS AN argv PARAMETER: an inline `(2^60 - 1) + 1` is a
+# RAW chain (isIntKnown admits `+ - *`), so it never boxes and never exercises
+# the untag's heap arm — MEASURED, and it is why these rows pass a value instead.
+# The runtime's argv parser is exact for i64 (2^60, 2^60+1, 2^63-1 and -2^60-1
+# all round-trip). THE GOLDENS ARE MEASURED on the pre-unit bundle (the Rt.*
+# route); each also agrees with exact i64 arithmetic. intproc (not `run`)
+# because `run` registers a compile group and the corpus baseline pins the
+# artifact set.
+intproc s4w main      0 "11111110110101" "" 3
+intproc s4w bigLt     0 "true"  "" 1152921504606846976
+intproc s4w bigEq     0 "true"  "" 1152921504606846976
+intproc s4w bigEq2    0 "true"  "" 1152921504606846976 1152921504606846976
+intproc s4w bigGe     0 "true"  "" 1152921504606846976
+intproc s4w negBig    0 "true"  "" -1152921504606846977
+intproc s4w wrapCmp   0 "false" "" 9223372036854775807
+intproc s4w regDiv    0 "-3" "" 0
+intproc s4w regMod    0 "1" "" 0
+intproc s4w regNegDiv 0 "-3" "" 0
+
 # ==================== L1: the `^` operator ====================
 # `^` was already in the parser (Elm's precedence 8, right-associative); what did
 # not exist was a checker row, a lowering row and a runtime prim, so every `^`
@@ -1726,8 +1777,74 @@ stagereject typedquote_escape    'CodeResult tier_R'
 stagereject typedquote_badbody   'cannot unify number with String'
 # The splice rule: `.~e.` requires `e : Code τ'`; a plain number is refused.
 stagereject typedquote_badsplice 'cannot unify number with Code'
-# The type is REAL: a typed quote is `Code Int`, not the text route's `String`.
-stagereject typedquote_notstring 'cannot unify Code Int with String'
+# The type is REAL: a typed quote is `Code Int`, not the text route's `String`
+# — and since L1d U2 a `Code` carries its CONTEXT index, so the arity-1 spelling
+# is `Code {} Int` (closed code) and that is the type the refusal names.
+stagereject typedquote_notstring 'cannot unify Code {} Int with String'
+# L1d U1: the LABEL BINDER's SURFACE exists and its RULE does not.  The prefix
+# `.\` parses (it starts no expression of its own) and the label TERM reaches
+# the checker as site code, so the refusal is BY NAME at the binder rather than
+# a silent ordinary lambda — an unchecked binder would be the hole this unit
+# must not open.  L1d U2 REPLACES this row with the rule's own rows.
+#
+# L1d U2: THE RULE EXISTS, so the fixture's verdict MOVED to the rule's own
+# answer: the binder makes the quote `Code b (a -> number)` (a residual lambda
+# of one argument), which is not the `Code {} Int` the annotation asks for.  The
+# fixture's source and comment are U1's and are kept byte-for-byte (the plan's
+# "keep the row, update the expectation"); its comment now describes history.
+stagereject typedquote_binder_unchecked 'cannot unify a -> number with Int'
+
+# --- L1d U2: THE CONTEXT INDEX, THE REFERENCE, AND THE LABEL BINDER ---
+#
+# `Code` gained a CONTEXT index (`Code ctx τ`, with `Code τ` = `Code {} τ`), a
+# SPLICE of a LABEL TERM is a REFERENCE licensed by that context, and
+# `.[ .\( lbl ) -> e ].` is the BINDER that removes one label from it.  The rows
+# below are the rule's own negatives (each pinned by NAME, so a rule that
+# stopped refusing for the right reason reds here) and its two positives.
+#
+#   typedquote_openrender      a reference leaves its label in the context, and
+#                              `render : Code {} a -> String` takes CLOSED code.
+#   typedquote_labelref_rigid  a reference under a RIGID context has no
+#                              membership: the licence is the context, not the
+#                              spelling (the brief's design (A) would accept it).
+#   typedquote_binder_wronglabel  the split is at the BODY's context: a binder
+#                              naming a label it does not have is refused.
+#   typedquote_binder_dup      a binder must FIND its label: the inner binder
+#                              removed `x`, so the outer split has nothing to
+#                              remove. (NOT "bound once" — a flex inner tail
+#                              accepts a second, vacuous binder.)
+#   typedquote_binder_open     one binder does not close a two-label context.
+#   typedquote_binder_escape   the §9.2 counterexample THROUGH a binder: the
+#                              split resolves through the branch equation at the
+#                              SITE store, so the result carries a branch-local
+#                              tail and the escape rule still refuses.
+#   typedquote_binder_branch   THE REVIEW'S BLOCKER: a REFERENCE-established
+#                              context (`{ x : a | b }`, a field + a FLEX tail)
+#                              returned at a branch RESULT whose declared type
+#                              is the signature's rigid `env`. The rebuild test
+#                              must see the equation body FROZEN — unfrozen, the
+#                              row unifier pushes `x` into the equation's tail
+#                              and the program renders `(\q -> x)`, a free token
+#                              from a type-checked program.
+#   typedquote_binder_badname  the parser accepts a superset; the checker owns
+#                              "not a label term".
+#   typedquote_binder_ok       THE RESIDUAL: `(\x -> x + 1)` from a running
+#                              program — the reference's token is the label's
+#                              string and the binder's pieces are the lambda.
+#   typedquote_ref_merge       two references' contexts MERGE through the row
+#                              unifier (no label-set index could), and the
+#                              splice carries the context out: `(\x -> (\y ->
+#                              x + y))`.
+stagereject typedquote_openrender       'open code cannot be rendered: bind x first'
+stagereject typedquote_labelref_rigid   'a label reference needs its label in the code'
+stagereject typedquote_binder_wronglabel 'a label binder must name a label the code'
+stagereject typedquote_binder_dup       'a label binder must name a label the code'
+stagereject typedquote_binder_open      'open code cannot be rendered: bind y first'
+stagereject typedquote_binder_escape    'escaping row equation'
+stagereject typedquote_binder_branch    'escaping row equation'
+stagereject typedquote_binder_badname   'a label binder'
+stagerow    typedquote_binder_ok        main  "$(read_expected typedquote_binder_ok)"
+stagerow    typedquote_ref_merge        main  "$(read_expected typedquote_ref_merge)"
 
 # --- D3b: THE ADT-LEVEL KIND FIX, at the language surface ---
 #

@@ -149,10 +149,18 @@ Unlike H1a's RAW quote (`.< … >.`, a pre-typecheck text desugar into a
 at the quote site, and carries the desugared `Staging.quote [ … ]` application
 (`desugared`) so the emit is byte-for-byte the raw route's — the lowering is
 `desugared`'s, unchanged.
+
+`binder` (L1d U1) is the quote's LABEL BINDER prefix — `.[ .\( lbl ) -> e ].`
+carries `Just` the label TERM the binder names (`Label "x"` or a variable), and
+the plain form carries `Nothing`. It is SITE CODE (the checker types it, the
+walks rewrite it), and the lowering never reads it directly: `desugared`'s
+pieces already carry the binder's name, which is what keeps the emitted text
+free of Osier-only syntax.
 -}
 type alias TypedQuoteNode =
     { body : Node Expression
     , desugared : Node Expression
+    , binder : Maybe (Node Expression)
     }
 
 

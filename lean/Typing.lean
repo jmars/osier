@@ -574,6 +574,18 @@ snapshot/restore discipline); R-TYPE checks the body under `R ∪ rigidOfVars B`
 R-LET checks `e₂` under `(x, s) :: Γ`. Making them indices is precisely how the
 store discipline is made explicit in the rule SHAPE (see the header).
 -/
+
+/-- The rigid set of every variable free in `τ` — **THE FREEZE** of
+R-APP-RECORD-DISCH. `fvTy` covers a record body's field types AND its row tail
+(`fvTy (Ty.record r) v = fvRow r v`); labels are `String`s, so there is no label
+variable to freeze. `Rigid.union R (rigidOfFv τ)` is the set the use-site record
+discharge re-unifies under: the body's own variables join `R`, so the re-check
+can bind only the WANTED side's fresh variables. The implementation's seat is
+`freezeBody` (Infer.elm:485-487, `Env.freeVars` of the zonked body) applied at
+the record reader `dischargeRecord`'s call site (Infer.elm:427-429). -/
+def rigidOfFv (τ : Ty) : Rigid :=
+  ⟨fun a => fvTy τ (Var.ty a), fun ρ => fvTy τ (Var.row ρ)⟩
+
 mutual
   /-- **THE TYPING JUDGMENT** `Γ ; Δ ; R ⊢ e : t` (§2.1), presented
   constraint-based: the rules EMIT unification constraints (`Unifies`) and read
@@ -603,6 +615,25 @@ mutual
         ¬ isRecordTy τ ->
         ¬ fvTy τ (Var.ty a) ->
         Unifies R (substTyVar a τ t₁) (substTyVar a τ t₁') ->
+        HasType Γ CEnv Δ R (Expr.app e₀ e₁) (substTyVar a τ t₂)
+
+    /-- **R-APP-RECORD-DISCH — the use-site RECORD discharge, with the FREEZE as
+    a premise.** The record-bodied twin of `appDisch`, for the branch capture
+    `a ≐ { l : t | ρ }` whose record lives in the STORE: `a` is the rigid index,
+    `τ` the zonked body. The re-unification happens under
+    `Rigid.union R (rigidOfFv τ)` (the body's own variables frozen), NOT under
+    bare `R` — so it can bind only the wanted side's fresh variables. Use-only:
+    Δ and R are indices, unchanged in the conclusion, so no store is written.
+    Implementation seats: `dischargeRecord` (Unify.elm:165-184) called from
+    Infer.elm:427-429 with `freezeBody` (Infer.elm:485-487); the non-record
+    reader is `dischargeType` (Unify.elm:137-151), the image of `appDisch`. -/
+    | appRecordDisch (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (e₀ e₁ : Expr) (t₁ t₂ t₁' : Ty) (a : TyVar) (τ : Ty) :
+        HasType Γ CEnv Δ R e₀ (Ty.fn t₁ t₂) ->
+        HasType Γ CEnv Δ R e₁ t₁' ->
+        tyEqFor Δ a = some τ ->
+        isRecordTy τ ->
+        ¬ fvTy τ (Var.ty a) ->
+        Unifies (Rigid.union R (rigidOfFv τ)) (substTyVar a τ t₁) (substTyVar a τ t₁') ->
         HasType Γ CEnv Δ R (Expr.app e₀ e₁) (substTyVar a τ t₂)
 
     | sel (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (e : Expr) (ℓ : Label) (r : Row) (a : TyVar) (β : RowVar) :

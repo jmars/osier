@@ -13,6 +13,7 @@ module Type.Env exposing
     , generalize, generalizeAvoiding
     , freeVars, freeVarsOfScheme, freeVarsOfEnv
     , monoScheme
+    , closedCodeContext
     )
 
 {-| The type environment: qualified schemes, constructor schemes, and type
@@ -1756,7 +1757,7 @@ labelBuiltinIn typeTable =
         && not (Dict.member "Label" typeTable.bareTypes)
 
 
-{-| Does the builtin `Code : KType -> KType` apply in this module? The same
+{-| Does the builtin `Code` apply in this module? The same
 shadowing rule as `labelBuiltinIn`, for the same reason (A7c): a module's own
 `type Code a = …`, or one it imports explicitly, is the user's name and the
 builtin must not reinterpret it. ARITY is the discriminator here too — a BARE
@@ -1767,6 +1768,16 @@ codeBuiltinIn : TypeTable -> Bool
 codeBuiltinIn typeTable =
     not (List.member "Code" typeTable.ownTypes)
         && not (Dict.member "Code" typeTable.bareTypes)
+
+
+{-| The context index of CLOSED code (L1d U2): `Code {} τ`. One definition, used
+by the arity-1 spelling and by `render`'s scheme, so `Code τ` and `Code {} τ`
+cannot drift into two shapes — a `RVar` tail here would accept open code at
+`render` and silently re-open the hole the context index closes.
+-}
+closedCodeContext : Type
+closedCodeContext =
+    TRecord { fields = [], tail = REmpty }
 
 
 addImportType : Node Import.Import -> TypeTable -> TypeTable
@@ -1833,7 +1844,7 @@ convert ctx ann =
             ( TVar v, ctx2 )
 
         TA.Typed (Node _ ( modName, name )) args ->
-            case ( codeBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Code" && List.length args == 1, args ) of
+            case ( codeBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Code", args ) of
                 ( True, [ arg ] ) ->
                     -- `Code : KType -> KType` — the TYPED code type
                     -- constructor (TODOS H2). Its argument is an ordinary
@@ -1847,11 +1858,34 @@ convert ctx ann =
                     -- quote's text type — and must keep resolving as the
                     -- user-level alias. A USER type named `Code` shadows the
                     -- builtin for the whole module (`codeBuiltinIn`).
+                    --
+                    -- ONE ARGUMENT is CLOSED code (L1d U2): `Code τ` is sugar
+                    -- for `Code {} τ`, the same `TRecord { fields = [], tail =
+                    -- REmpty }` the quote rule leaves a closed body's context
+                    -- at, so the two spellings cannot drift apart.
                     let
                         ( t, ctx2 ) =
                             convert ctx (Node.value arg)
                     in
-                    ( TCon "Code" [ t ], ctx2 )
+                    ( TCon "Code" [ closedCodeContext, t ], ctx2 )
+
+                ( True, [ ctxArg, arg ] ) ->
+                    -- `Code : KType -> KType -> KType` (L1d U2) — the CONTEXT
+                    -- index of a typed quote: the row of labels its free
+                    -- references name. The context is an ordinary VALUE type (a
+                    -- record type, `{}` when closed), so it converts at KType;
+                    -- no kind is declared here and none needs to be — the
+                    -- checker's rules are what force it to be a record
+                    -- (`inferSpliceHole`'s reference rule, `inferTypedQuote`'s
+                    -- binder split).
+                    let
+                        ( c, ctx2 ) =
+                            convert ctx (Node.value ctxArg)
+
+                        ( t, ctx3 ) =
+                            convert ctx2 (Node.value arg)
+                    in
+                    ( TCon "Code" [ c, t ], ctx3 )
 
                 _ ->
                     case ( labelBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Label", args ) of
