@@ -1947,6 +1947,21 @@ stagereject labelenv_quote 'CodeResult tier_R'
 # superset, the checker refuses by name" a measured claim instead of a comment.
 elmerr rank2_surface_unchecked 'a `type` binder inside a type is not checked yet (A2 U2)'
 
+# --- F0 (rank-2 U0): LET-GENERALIZATION MUST NOT LAUNDER A BOUND VARIABLE ---
+#
+# The avoid-set let-generalization filters by was the SCOPE's free variables
+# only, read from each in-scope scheme body UN-ZONKED — so a lambda-bound
+# parameter's `monoScheme (TVar v)` named `v` while the `let` body named `v`'s
+# substitution image, and the image was quantified.  A `type a.` variable was
+# worse: the avoid-set never consulted the unifier's rigid set at all, so a
+# RIGID variable was quantified too.  Both shapes COMPILED on main and ran the
+# ill-typed program natively (`"7|7"`, `[cons "7" . false]`).
+#
+# Both rows register NO compile group (the `labelenvget` shape: they own their
+# compile), so the corpus baseline's artifact set stays at 167.
+intreject letgen_rigid_launder 'cannot unify number with a'
+intreject letgen_alias_launder 'cannot unify Int with String'
+
 # --- H4: THE COMPILE-TIME STAGING HOOK (`--stage`) ---
 #
 # The three-part oracle, one row each, plus the fail-ability pair.  `stagehook`

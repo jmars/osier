@@ -825,19 +825,36 @@ infixImplFor ctx op =
 
 {-| Free variables of the enclosing environment (globals + top-level group +
 locals) — the rigid set for let-generalization.
+
+THE BODIES ARE ZONKED FIRST (finding F0, the alias-aware half): a lambda-bound
+parameter's scheme is `monoScheme (TVar v)` (`inferPattern`), and `v` is bound
+in the unifier to the parameter's actual type, so an UN-zonked read names `v`
+while the let-binding's own body names `v`'s IMAGE. The two lists then share no
+id, the avoid-set misses the image, and `generalizeLet` quantifies it — which is
+how `use x = let y = x in (y + 0, y == "s")` type-checked and printed
+`[cons "7" . false]` at native speed. `ctx.envFree` stays un-zonked: it is the
+merged environment's free variables, computed ONCE per unit (they are fixed
+during a unit's checking) and recomputing them per let-binding over the ~4KLOC
+core-libs corpus was the S5 deferred hot spot. That omission is SOUND, not merely
+cheap: every variable `envFree` can name is either quantified already — imported
+env schemes are closed (`Env.freeVarsOfScheme` drops their quantifiers,
+Env.elm:1622-1624) and builtins carry no open `monoScheme` — or is `FAppendable`,
+and `generalizeLet` never quantifies an appendable variable (Infer.elm:1738).
 -}
-scopeFreeVars : Ctx -> List VarId
-scopeFreeVars ctx =
-    -- `ctx.envFree` is the free variables of the merged environment, computed
-    -- ONCE per unit (they are fixed during a unit's checking) — recomputing
-    -- them per let-binding over the ~4KLOC core-libs corpus was the S5
-    -- deferred hot spot.
+scopeFreeVars : Rep.Subst -> Ctx -> List VarId
+scopeFreeVars subst ctx =
     dedupeIds
         (ctx.envFree
-            ++ List.concatMap (\( _, s ) -> Env.freeVarsOfScheme s) ctx.locals
-            ++ List.concatMap Env.freeVarsOfScheme (Dict.values ctx.top)
+            ++ List.concatMap (\( _, s ) -> schemeFreeVars subst s) ctx.locals
+            ++ List.concatMap (schemeFreeVars subst) (Dict.values ctx.top)
         )
 
+
+{-| One scheme's free variables after ONE zonk of its body — see `scopeFreeVars`.
+-}
+schemeFreeVars : Rep.Subst -> Scheme -> List VarId
+schemeFreeVars subst scheme =
+    Env.freeVarsOfScheme { scheme | body = Rep.zonk subst scheme.body }
 
 
 -- ======================= EXPRESSIONS =======================
@@ -1738,19 +1755,32 @@ generalizeLet rigid t =
 
 
 {-| The variables let-generalization must NOT quantify: the enclosing scope's
-free variables PLUS every variable a branch-local equation is currently
-refining. The equation's TAIL is the crucial one: it is a FLEXIBLE variable
-that is a proper sub-row of the equation's rigid head, so quantifying it in a
-`let` would let the binding be re-instantiated at the head's row and the tail
-escape its branch — the `escapeViaTail` check sees only the direct tail, so the
-laundered (fresh) variable slips past it (the let-laundering counterexample).
-Heads and refined targets are included too (harmless: heads are signature
-skolems already in `scopeFreeVars`; targets are the KType equation subjects).
+free variables PLUS every variable RIGID in the unifier PLUS every variable a
+branch-local equation is currently refining.
+
+THE RIGID SET IS FINDING F0's OTHER HALF: a `type a.` binder is instantiated
+rigid while its body is checked (`Env.instantiatePartial`), and a rigid
+variable is universally quantified in an ENCLOSING scope — quantifying it in a
+`let` re-instantiates a fresh copy at each use, so `use : type a. a -> String`
+with `let y = x in String.fromInt (y + 0) ++ "|" ++ y` compiled and printed
+pointer garbage (native `"7|7"`/`"2|94909591433569"`). The scope list alone
+cannot see it: the parameter's scheme body is `TVar v` and `v`'s substitution
+image IS the rigid variable (`scopeFreeVars` zonks to close that gap, this set
+closes it for any variable the unifier holds rigid, alias or no alias).
+
+The equation's TAIL is the crucial one: it is a FLEXIBLE variable that is a
+proper sub-row of the equation's rigid head, so quantifying it in a `let` would
+let the binding be re-instantiated at the head's row and the tail escape its
+branch — the `escapeViaTail` check sees only the direct tail, so the laundered
+(fresh) variable slips past it (the let-laundering counterexample). Heads and
+refined targets are included too (harmless: heads are signature skolems already
+in the rigid set; targets are the KType equation subjects).
 -}
 generalizationRigid : Ctx -> InferState -> List Int
 generalizationRigid ctx state =
     dedupeInts
-        (List.map .id (scopeFreeVars ctx)
+        (List.map .id (scopeFreeVars state.uni.subst ctx)
+            ++ Set.toList state.uni.rigid
             ++ state.refinedTargets
             ++ List.concatMap (\( h, t ) -> [ h, t ]) state.refinedTails
             -- The KType equation BODIES' free variables (the determined field
