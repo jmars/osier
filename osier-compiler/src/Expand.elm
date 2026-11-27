@@ -386,7 +386,7 @@ constructKind src starts (Node range expr) =
                             Nothing
 
                 ( Just ".<", _ ) ->
-                    quoteKind expr
+                    quoteKind False expr
 
                 _ ->
                     Nothing
@@ -413,13 +413,14 @@ constructKind src starts (Node range expr) =
 {-| The `Staging.quote [ … ]` application BOTH quote spellings desugar to, as a
 `Quote` site — head qualified, one argument, and that argument a well-formed
 piece list. Shared so the typed route cannot drift from the raw one: it is the
-same match, hence the same rendering.
+same match, hence the same rendering. `typed` decides how a SPLICE piece is
+read: only the typed route's parser lifts its value through `Staging.text`.
 -}
-quoteKind : Expression -> Maybe Kind
-quoteKind expr =
+quoteKind : Bool -> Expression -> Maybe Kind
+quoteKind typed expr =
     case expr of
         Application [ head, pieces ] ->
-            case quoteParts pieces of
+            case quoteParts typed pieces of
                 Just parts ->
                     if isQualified [ "Staging" ] "quote" head then
                         Just (Quote parts)
@@ -444,7 +445,7 @@ renderedQuoteKind expr =
     case expr of
         Application [ head, inner ] ->
             if isQualified [ "Staging" ] "render" head then
-                case quoteKind (Node.value inner) of
+                case quoteKind True (Node.value inner) of
                     Just (Quote parts) ->
                         Just (RenderedQuote parts)
 
@@ -519,18 +520,18 @@ lambdaParts (Node _ expr) =
             Nothing
 
 
-quoteParts : Node Expression -> Maybe (List QuotePart)
-quoteParts (Node _ expr) =
+quoteParts : Bool -> Node Expression -> Maybe (List QuotePart)
+quoteParts typed (Node _ expr) =
     case expr of
         ListExpr pieces ->
-            List.foldr quotePart (Just []) pieces
+            List.foldr (quotePart typed) (Just []) pieces
 
         _ ->
             Nothing
 
 
-quotePart : Node Expression -> Maybe (List QuotePart) -> Maybe (List QuotePart)
-quotePart (Node _ expr) rest =
+quotePart : Bool -> Node Expression -> Maybe (List QuotePart) -> Maybe (List QuotePart)
+quotePart typed (Node _ expr) rest =
     case expr of
         Application [ head, arg ] ->
             case ( Node.value head, Node.value arg ) of
@@ -538,7 +539,18 @@ quotePart (Node _ expr) rest =
                     Maybe.map (\parts -> TextPart text :: parts) rest
 
                 ( FunctionOrValue [ "Staging" ] "splice", _ ) ->
-                    Maybe.map (\parts -> SplicePart (liftedPiece arg) :: parts) rest
+                    Maybe.map
+                        (\parts ->
+                            SplicePart
+                                (if typed then
+                                    liftedPiece arg
+
+                                 else
+                                    arg
+                                )
+                                :: parts
+                        )
+                        rest
 
                 _ ->
                     Nothing
@@ -550,8 +562,13 @@ quotePart (Node _ expr) rest =
 {-| A TYPED splice's value is a typed `Code` — a bare String at run time — so the
 parser hands it to the raw `splice` through `Staging.text`; the piece's
 expression is the value INSIDE that lift, which is the node whose source range
-the renderer must print.  The lift itself is re-emitted by `renderPart`'s typed
-arm, so the expansion and the desugared node are the same program.
+the renderer must print (the lift's own range is the whole `.~e.` span, which is
+not an expression). The lift itself is re-emitted by `renderPart`'s typed arm, so
+the expansion and the desugared node are the same program.
+
+A RAW splice is read exactly as written: the parser does not lift it, so a
+`Staging.text` the author wrote there is the piece's own expression and prints
+as written (`Staging.splice (Staging.text e)`), matching the desugared node.
 -}
 liftedPiece : Node Expression -> Node Expression
 liftedPiece arg =
