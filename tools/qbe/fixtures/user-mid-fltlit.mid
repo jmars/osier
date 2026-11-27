@@ -1,0 +1,79 @@
+// THIS UNIT — a float LITERAL in a raw float-word (`d`) OPERAND position, end
+// to end on BOTH arms.
+//
+// The surface, the checker and the lowerer already carried the literal
+// (`2.0` parses to `EFlt`, types `TFloat`, lowers to `Lit (LFloat 2.0)`); the
+// refusal was the BACKEND's raw float-word classifier `rawFltArg`
+// (Qbe/Lower.elm), which admitted only raw PRODUCERS, so every defun below
+// failed with `qbe: float-word position holds a non-raw expression — only the
+// float-producing raw nodes are legal`.  The fix is ONE arm there
+// (`Lit (LFloat _) -> rawFloatOf exp s`), which materializes the literal as a
+// `d` temp loaded from the shared `flt:` static data item — the same
+// `floatData` key the val arm's heap-boxed literal path uses, so a value has
+// exactly ONE data item however many times it is written.
+//
+// Every position the classifier serves is reached (an unreached defun is
+// pruned before lowering, so it would measure nothing):
+//
+//   * `div`   — the literal as the DIVISOR of `f/`        (2.0)
+//   * `mul`   — the literal as the LEFT operand of `f*`   (2.0)
+//   * `tail`  — a `-> float` defun whose TAIL is a literal (`return 2.0;`):
+//               the tail dispatches through the same classifier
+//   * `twice` — TWO uses of one literal in one defun       (2.0 f+ 2.0)
+//   * `eq`    — a literal as a `f==` operand               (2.0)
+//   * `lt`    — a literal as a one-sided `f<` operand      (2.5)
+//   * `ffi`   — literals as a declared `f64` extern's arguments (`fmod`), the
+//               `rawFfiArg` FF64 route: 7.0 fmod 2.0 = 1.0 exactly
+//
+// `answer` sums them, so the printed value is load-bearing on every shape:
+// answer(2) = 1.0 + 4.0 + 2.0 + 4.0 + 1.0 + 1.0 + 1.0 = 14.0 and
+// answer(5) = 2.5 + 10.0 + 2.0 + 4.0 + 0.0 + 0.0 + 1.0 = 19.5, and the row's
+// main sums those to 33.5 — exact in binary, so a `d` in the wrong place
+// prints a different number rather than a rounded one.  The TWO rows
+// (`user-mid-fltlit` and its `-val` twin) are the same program on the two arms
+// and their goldens are the same bytes: an answer that depends on the arm
+// moves exactly one of them.
+module UserMidFltlit
+
+export UserMidFltlit.answer : val -> val
+
+extern fmod(x : f64, y : f64) -> f64;
+
+defun UserMidFltlit.div(n : word) -> float {
+  return [float](n) f/ 2.0;
+}
+
+defun UserMidFltlit.mul(n : word) -> float {
+  return 2.0 f* [float](n);
+}
+
+defun UserMidFltlit.tail(n : word) -> float {
+  return 2.0;
+}
+
+defun UserMidFltlit.twice(n : word) -> float {
+  return 2.0 f+ 2.0;
+}
+
+defun UserMidFltlit.eq(n : word) -> word {
+  if ([float](n) f== 2.0) {
+    return 1;
+  }
+  return 0;
+}
+
+defun UserMidFltlit.lt(n : word) -> word {
+  if ([float](n) f< 2.5) {
+    return 1;
+  }
+  return 0;
+}
+
+defun UserMidFltlit.ffi(n : word) -> float {
+  return rawcall fmod(7.0, 2.0);
+}
+
+defun UserMidFltlit.answer(a : val) -> val {
+  word n = payload(a, 0);
+  return mkflt(UserMidFltlit.div(n) f+ UserMidFltlit.mul(n) f+ UserMidFltlit.tail(n) f+ UserMidFltlit.twice(n) f+ [float](UserMidFltlit.eq(n)) f+ [float](UserMidFltlit.lt(n)) f+ UserMidFltlit.ffi(n));
+}

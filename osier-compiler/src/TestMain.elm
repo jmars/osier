@@ -14835,6 +14835,7 @@ checks rt rawMidText =
         ++ midcArmBindRows rt rawMidText
         ++ midcBoolCondRows rt rawMidText
         ++ midcElseifRows rt rawMidText
+        ++ midcFltLitRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
@@ -26656,6 +26657,262 @@ elseifExprPosSrc =
 elseifGluedSrc : String
 elseifGluedSrc =
     "{\n  if (c) {\n    return 1;\n  } elseif (d) {\n    return 2;\n  }\n}"
+
+
+{-| UNIT FLOATLIT — a float LITERAL as an operand of a float operator/compare,
+as a `d`-class call argument, or as a `-> float` defun's tail, on the WORD arm.
+
+The surface, the checker and the lowerer already carried the literal
+(`Ast.EFlt` -> `Lit (LFloat f)`); the refusal was the BACKEND's raw float-word
+classifier `rawFltArg` (Qbe/Lower.elm), which admitted only `Unsafe` raw
+producers, so a `Lit` fell to its outer wildcard.  The fix is ONE arm there
+(`Lit (LFloat _) -> rawFloatOf exp s`), and `rawFloatOf` already materializes a
+literal as a `d` temp loaded from the shared `flt:` static data item — the same
+`floatData` key the val arm's heap-boxed literal path uses, so a literal still
+has exactly ONE data item.
+
+The rows pin the SHAPE (the data item's spelling, the loadd temp, and which
+side of the operator that temp lands on), the DEDUP, the ARM-independence of
+the classifier, and the tail route.  The val-position literal path is NOT
+touched by this unit: its emit is pinned by the corpus baseline (the word arm)
+and by the `floatlit`/`floatarith` fixtures' pre/post .ssa identity.
+
+The sources take `a : val` and read `word n = payload(a, 0)`, not a `word`
+parameter: a raw position fed by a `word` PARAMETER of a `-> val` defun is a
+PRE-EXISTING loud emit gap (`qbe: binder id 1 is not a raw word`, the same one
+the BOOLCOND rows record) that has nothing to do with this unit.
+-}
+midcFltLitRows : Rt.Runtime -> String -> List String
+midcFltLitRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "FLTLIT (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every row here reads the word arm" False ]
+
+        Ok wordRt ->
+            [ check "FLTLIT (a) `x f/ 2.0` on the WORD arm emits the literal as a `d` TEMP LOADED FROM the shared `flt:` data item, and that temp is the DIVISOR of a `div d` — before this unit the classifier's wildcard refused the whole program (`float-word position holds a non-raw expression`)"
+                (case emitUserSsaWord wordRt fltlitDivMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        case fltlitTmp ssa of
+                            Just t ->
+                                String.contains "{ d d_2.0 }" ssa
+                                    && fltlitSecond "=d div" t ssa
+
+                            Nothing ->
+                                False
+                )
+
+            , check "FLTLIT (b) TWO uses of the same literal in one defun share ONE `flt:` data item (two loadd of the SAME item, one data item) — `floatData` dedups on the value, so the arm must go through it rather than mint a second static per operand"
+                (case emitUserSsaWord wordRt fltlitTwiceMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        fltlitCount "{ d d_2.0 }" ssa
+                            == 1
+                            && fltlitCount " =d loadd $d" (fltlitEntry ssa)
+                            == 2
+                )
+
+            , check "FLTLIT (c) the literal on the LEFT (`2.0 f* y`) is the same arm and lands as the FIRST operand of `mul d` — the classifier sees one operand at a time, so its position cannot matter, and this row is what says so"
+                (case emitUserSsaWord wordRt fltlitMulMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        case fltlitTmp ssa of
+                            Just t ->
+                                String.contains "{ d d_2.0 }" ssa
+                                    && fltlitFirst "=d mul" t ssa
+
+                            Nothing ->
+                                False
+                )
+
+            , check "FLTLIT (d) a float COMPARE's operand (`x f== 2.0`, the `RawFltCmp` route) takes the literal through the same classifier: the loadd temp is an operand of `ceqd`"
+                (case emitUserSsaWord wordRt fltlitCmpMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        case fltlitTmp ssa of
+                            Just t ->
+                                String.contains "{ d d_2.0 }" ssa
+                                    && fltlitSecond "=w ceqd" t ssa
+
+                            Nothing ->
+                                False
+                )
+
+            , check "FLTLIT (e) a ONE-SIDED compare (`x f< 1.5`) — the ordered `cltd` the IEEE rule needs — also takes the literal as its right operand"
+                (case emitUserSsaWord wordRt fltlitLtMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        case fltlitTmp ssa of
+                            Just t ->
+                                String.contains "{ d d_1.5 }" ssa
+                                    && fltlitSecond "=w cltd" t ssa
+
+                            Nothing ->
+                                False
+                )
+
+            , check "FLTLIT (f) a `d`-class EXTERN call argument with a literal (`strfromd(.., 1.5)`) reaches the arm through `rawFfiArg`'s FF64 route, so the call line's last argument is `d <the loadd temp>`"
+                (case emitUserSsaWord wordRt fltlitFfiMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        case fltlitTmp ssa of
+                            Just t ->
+                                String.contains "{ d d_1.5 }" ssa
+                                    && fltlitArg "d" t ssa
+
+                            Nothing ->
+                                False
+                )
+
+            , check "FLTLIT (g) a `-> float` defun's TAIL (`return 2.0;`) routes through the SAME classifier — `lowerTailWord`'s non-App arm calls `rawFltArg` for a float-result defun, so the tail is not a separate refusal: the defun is `function d`, the literal's temp is STORED into the float-result slot, and `@ret` loads it back"
+                (case emitUserSsaWord wordRt fltlitTailMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        case fltlitTmp ssa of
+                            Just t ->
+                                String.contains "function d $q_FltlG_x2eg(l %a0)" ssa
+                                    && String.contains "{ d d_2.0 }" ssa
+                                    && fltlitFirst "stored" t ssa
+                                    && String.contains "=d loadd %" ssa
+
+                            Nothing ->
+                                False
+                )
+
+            , check "FLTLIT (h) the classifier is ARM-INDEPENDENT: the same `x f/ 2.0` program emits on the VAL arm too (the val arm refused a `d` operand position for the same reason the word arm did, so the arm cannot be word-only)"
+                (case emitUserSsa rt fltlitDivMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        case fltlitTmp ssa of
+                            Just t ->
+                                String.contains "{ d d_2.0 }" ssa
+                                    && fltlitSecond "=d div" t ssa
+
+                            Nothing ->
+                                False
+                )
+            ]
+
+
+{-| The emitted ENTRY defun's own text: the `\nfunction `-delimited chunk whose
+first line is the `$q_<module>_..(..)` signature.  Scoping a count to it keeps
+a row from measuring the runtime's bodies, which are emitted after it.
+-}
+fltlitEntry : String -> String
+fltlitEntry ssa =
+    ssa
+        |> String.split "\nfunction "
+        |> List.filter
+            (\chunk ->
+                (String.lines chunk |> List.head |> Maybe.withDefault "")
+                    |> (\line -> String.contains "$q_Fltl" line && String.endsWith "{" (String.trim line))
+            )
+        |> List.head
+        |> Maybe.withDefault ""
+
+
+{-| The `d` temp a float literal is loaded into — the first `%tN =d loadd $dM`
+line of the ENTRY defun.  Rows assert that temp is the operand they mean, so a
+shape pin cannot pass on a `loadd` some other float operand produced.
+-}
+fltlitTmp : String -> Maybe String
+fltlitTmp ssa =
+    fltlitEntry ssa
+        |> String.lines
+        |> List.filterMap
+            (\line ->
+                case String.indexes " =d loadd $d" line of
+                    i :: _ ->
+                        Just (String.trim (String.left i line))
+
+                    [] ->
+                        Nothing
+            )
+        |> List.head
+
+
+fltlitCount : String -> String -> Int
+fltlitCount needle text =
+    List.length (String.indexes needle text)
+
+
+{-| `t` is the SECOND operand of a line carrying `mnemonic`. -}
+fltlitSecond : String -> String -> String -> Bool
+fltlitSecond mnemonic t ssa =
+    fltlitEntry ssa
+        |> String.lines
+        |> List.any
+            (\line ->
+                String.contains (mnemonic ++ " ") line
+                    && String.endsWith (", " ++ t) (String.trim line)
+            )
+
+
+{-| `t` is the FIRST operand of a line carrying `mnemonic`. -}
+fltlitFirst : String -> String -> String -> Bool
+fltlitFirst mnemonic t ssa =
+    fltlitEntry ssa
+        |> String.lines
+        |> List.any (String.contains (mnemonic ++ " " ++ t ++ ","))
+
+
+{-| `t` is the LAST argument of a call line, spelled `<class> <t>)`. -}
+fltlitArg : String -> String -> String -> Bool
+fltlitArg class t ssa =
+    fltlitEntry ssa
+        |> String.lines
+        |> List.any (\line -> String.contains ("call " ++ "$strfromd(") line && String.contains (", " ++ class ++ " " ++ t ++ ")") line)
+
+
+fltlitDivMid : String
+fltlitDivMid =
+    "module FltlA\ndefun FltlA.f(a : val) -> val {\n  word n = payload(a, 0);\n  return mkflt([float](n) f/ 2.0);\n}"
+
+
+fltlitTwiceMid : String
+fltlitTwiceMid =
+    "module FltlB\ndefun FltlB.f(a : val) -> val {\n  word n = payload(a, 0);\n  return mkflt(([float](n) f/ 2.0) f+ ([float](n) f* 2.0));\n}"
+
+
+fltlitMulMid : String
+fltlitMulMid =
+    "module FltlC\ndefun FltlC.f(a : val) -> val {\n  word n = payload(a, 0);\n  return mkflt(2.0 f* [float](n));\n}"
+
+
+fltlitCmpMid : String
+fltlitCmpMid =
+    "module FltlD\ndefun FltlD.f(a : val) -> val {\n  word n = payload(a, 0);\n  if ([float](n) f== 2.0) {\n    return mknum(1);\n  }\n  return mknum(0);\n}"
+
+
+fltlitLtMid : String
+fltlitLtMid =
+    "module FltlE\ndefun FltlE.f(a : val) -> val {\n  word n = payload(a, 0);\n  if ([float](n) f< 1.5) {\n    return mknum(1);\n  }\n  return mknum(0);\n}"
+
+
+fltlitFfiMid : String
+fltlitFfiMid =
+    "module FltlF\nextern strfromd(buf : ptr, n : i64, fmt : ptr, x : f64) -> i32;\ndefun FltlF.f(n : word) -> val {\n  word buf = allocraw(16);\n  word k = rawcall strfromd(buf, 16, rawstr(\"%.2f\"), 1.5);\n  return mkstr(buf, k);\n}"
+
+
+fltlitTailMid : String
+fltlitTailMid =
+    "module FltlG\ndefun FltlG.g(n : word) -> float {\n  return 2.0;\n}"
 
 
 {-| J17 — `return`/`recur` INSIDE A LOOP BODY is a LOUD REJECT (the loop

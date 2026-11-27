@@ -246,6 +246,22 @@ spelling exists yet to rewrite the runtime with.
   proof the register class is right — a `d` read out of the wrong register prints
   garbage. A `float` **parameter** and an exported `-> float` defun are the two shapes
   that stay unbuilt; both are loud rejects (§4, §6).
+- **A float LITERAL in a float-word position**: `x f/ 2.0`, `2.0 f* y`, `x f== 2.0`,
+  a one-sided `x f< 2.5`, and a literal as a declared `f64` extern's argument are all
+  legal — the literal is materialized as a `d` temp loaded from the shared `flt:`
+  static data item (one item per VALUE, so two uses of `2.0` in one defun share it),
+  which is exactly the `floatData` key the val arm's heap-boxed literal path uses, so
+  the two paths cannot disagree about a value's representation. A `-> float` defun's
+  TAIL (`return 2.0;`) takes the same route because the tail dispatches through the
+  same float-word classifier. Citations — `TestMain` rows `FLTLIT (a)` (the `flt:` item
+  and the `loadd` temp feeding `div d`), `(b)` (one data item for two uses), `(c)`
+  (the literal as the LEFT operand), `(d)` (`ceqd`), `(e)` (`cltd`), `(f)` (the `f64`
+  extern argument, the `rawFfiArg` FF64 route), `(g)` (the tail), `(h)` (the val arm),
+  and fixture `tools/qbe/fixtures/user-mid-fltlit.mid`, whose printed 33.5 is the
+  behavioural proof on both arms. One spelling caveat, MEASURED and pre-existing (it is
+  the same `floatData`/`printFloat` path the val arm has always used): `-0.0` emits as
+  `d d_0.0`, i.e. the negative zero's SIGN is not carried into the data item — and it
+  dedups onto `0.0`'s item, so the two share one static.
 - **A conditional tail on `-> word`**: a defun whose parameters are all word-class may
   end in a conditional — C's early return `if (c) { return a; } return b;`, the
   two-armed final `if`, and `return c ? a : b;`. The word tail has no phi, so each

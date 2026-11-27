@@ -811,6 +811,27 @@ QBE_VALREP=val run_mid user-mid-paramcell-val UserMidParamcellRun.main tools/qbe
 # parens, and the expression-position `EIfBlock` staying braced-else only).
 run_mid user-mid-elseif UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid
 QBE_VALREP=val run_mid user-mid-elseif-val UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid
+# THIS UNIT: a float LITERAL in a raw float-word (`d`) OPERAND position, end to
+# end on BOTH arms.  The classifier `rawFltArg` admitted raw PRODUCERS only, so
+# every defun in user-mid-fltlit.mid refused the whole program with `qbe:
+# float-word position holds a non-raw expression — only the float-producing raw
+# nodes are legal` — the literal was a `Lit`, not an `Unsafe` node.  The fix is
+# ONE arm (`Lit (LFloat _) -> rawFloatOf exp s`), which loads the value from the
+# shared `flt:` static data item into a `d` temp: the same `floatData` key the
+# val arm's heap-boxed literal path uses, so one VALUE is one data item however
+# many times it is written (the fixture writes 2.0 six times across its defuns).
+# The fixture reaches every position the classifier serves — the divisor of
+# `f/`, the LEFT operand of `f*`, a `-> float` defun's TAIL, two uses in one
+# defun, a `f==` operand, a one-sided `f<` operand, and the arguments of a
+# DECLARED `f64` extern (`rawFfiArg`'s FF64 route) — and the golden is
+# BEHAVIOURAL: answer(2)=14.0, answer(5)=19.5, so main prints 33.5 (exact in
+# binary).  The TWO rows are the same program on the two arms and their goldens
+# are the same bytes: an answer that depends on the arm moves exactly one of
+# them.  `TestMain` rows `FLTLIT (a)`…`(h)` pin the shape (`flt:` item, loadd
+# temp, which side of `div d`/`mul d`/`ceqd`/`cltd` it lands on), the dedup, the
+# extern-argument route, the tail, and the arm-independence of the classifier.
+run_mid user-mid-fltlit UserMidFltlitRun.main tools/qbe/fixtures/user-mid-fltlit.elm tools/qbe/fixtures/user-mid-fltlit.mid
+QBE_VALREP=val run_mid user-mid-fltlit-val UserMidFltlitRun.main tools/qbe/fixtures/user-mid-fltlit.elm tools/qbe/fixtures/user-mid-fltlit.mid
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED
