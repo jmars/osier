@@ -210,8 +210,8 @@ servedSeats =
         |> Dict.fromList
 
 
-{-| W7a's seat list, MEASURED seat by seat rather than guessed.  For every prim
-below this unit ran the seat probe: reach from the seat's `Mid.Rt.impls` key over
+{-| W7a's seat list, extended and re-probed by W7b.  For every prim
+below the seat probe was run: reach from the seat's `Mid.Rt.impls` key over
 the mid half, `emitBoundaryModule` over that closure, and the closure's IMPORT
 set collected.  A seat is here only if BOTH answers are clean —
 
@@ -229,21 +229,32 @@ rawcalls anything else instantiates to `LinkError: … function import requires 
 callable` — MEASURED on the first cut of this list (`open` -> `openat`,
 `intern`/`value` -> `rt_glob_addr`).
 
-THE EXCLUDED SEATS, by the answer that excluded them:
+THE EXCLUDED SEATS, by the answer that excluded them (W7b's re-probe re-ran
+this for all 74 prims AFTER the emitter gained its `WithRoots` arm: every one of
+them now LOWERS, so the "does not lower" class is empty):
 
-  * `WithRoots` (the GC rooting discipline — W7b, out of this unit's scope):
-    `cons`, `@p`, `shen.str->bytes`, `recToChain`, `glob`, `exec-plan`;
-  * a closure crossing BACK out of wasm (W6's measurement: the result of these
-    is an arbitrary record element, which can be a closure): `assoc`, `snd`;
+  * a closure crossing BACK out of wasm (the BOUNDARY's bound, not the
+    emitter's: `$boxVal` boxes a JS closure as an inert tag-6 `__box_lambda()`
+    cell, so a value that CARRIES one and is built on the wasm side dies in
+    `$unboxVal`): `assoc`, `snd` (W6's measurement), and `cons`/`@p` (W7b's —
+    serving them turned four previously-matching sweep rows hard-failed, which
+    is why the desugar seats stay on the JS half);
   * an import the host does not provide: `open`/`read-file-as-string`
     (`openat`/`read`/`close`/`__errno_location`), `read-byte`/`close`
     (`read`/`close`/`rt_glob_addr`), `intern`/`value` (`rt_glob_addr` — the GC
-    ABI), `cd` (`chdir`), and the whole float kernel `sqrt`/`log`/`logBase`/
-    `sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`/`round`/`floor`/`ceiling`
-    (libm: `sqrt`, `log`, `sin`, … `floor`, `ceil`).
+    ABI), `cd` (`chdir`), `getcwd`/`getenv`/`setenv` (their own names),
+    `glob` (`opendir`/`readdir`/`closedir`/`fnmatch`/`rt_glob_addr`),
+    `exec-plan` (`fork`/`execvp`/`pipe`/`waitpid`/…), and the whole float
+    kernel `sqrt`/`log`/`logBase`/`sin`/`cos`/`tan`/`asin`/`acos`/`atan`/
+    `atan2`/`round`/`floor`/`ceiling` (libm: `sqrt`, `log`, `sin`, … `floor`,
+    `ceil`).
 
-Those three classes are the W7b boundary, and each one is a host-side or
-GC-side gap, not an emitter gap — the emitter lowers every seat above.
+Those two classes are the W7b boundary, and each one is a host-side or GC-side
+gap, not an emitter gap — the emitter lowers every seat above.  W7b CLOSED the
+third class: `WithRoots` used to stop `cons`, `@p`, `shen.str->bytes`,
+`recToChain`, `glob` and `exec-plan`, and it is now the documented no-op the QBE
+lane makes it (`Mid.Wasm.Emit`'s arm), which is what puts the first four on the
+list above; `glob`/`exec-plan` stay off it on their imports alone.
 
 A FOURTH BOUND, MEASURED AFTER THE LIST ABOVE WAS FIXED, and NOT one this list
 can answer: the wasm2js FALLBACK path (`OSIER_NO_WASM=1`, tools/wasm/
@@ -302,6 +313,28 @@ servedPrims =
     -- the empty list: the only DESUGAR seat that qualifies (`buildList`'s and
     -- `buildRecord`'s tail), and the reason `desugarSeatEdges` exists
     , "emptylist"
+    -- W7b: the two seats the WithRoots no-op unblocks whose RESULTS cannot carry
+    -- a closure.  Their closures need only imports the host HAS (MEASURED, per
+    -- seat, by the W7b re-probe: recToChain -> write,exit,strfromd,strtod,
+    -- malloc,free; shen.str->bytes adds rt_halt) — which is why the emitter's
+    -- WithRoots arm was the whole of their blocker.
+    , "recToChain"
+    , "shen.str->bytes"
+    -- NOT SERVED, and it is a MEASUREMENT rather than a preference: `cons` and
+    -- `@p` also lower now (the probe says EMIT-OK, and their closures import
+    -- nothing the host lacks), but serving them turned FOUR PREVIOUSLY-MATCHING
+    -- sweep rows into `js: wasm boundary: a closure cannot cross back from wasm`
+    -- — arraybasic, arraystress, dictbasic, setops — plus seven rows that were
+    -- already DIVERGE into the same hard failure.  The mechanism is the one W6
+    -- measured for `assoc`/`snd`, and it is the BOUNDARY's, not the emitter's:
+    -- `$boxVal` boxes a JS closure as `__box_lambda()`, a tag-6 cell with NO
+    -- code pointer ("inert in wasm"), so a list or record that carries a
+    -- closure and is built on the wasm side comes back to `$unboxVal`'s
+    -- tag-6 arm and dies there.  Today's JS half keeps every one of those
+    -- carriers on its own side of the boundary (`$cons`), which is why they
+    -- work.  Serving them needs a CLOSURE HANDLE in the boundary ABI (box ->
+    -- index into a JS table, unbox -> the function), which is a larger unit
+    -- than this one and is the same gap that keeps `assoc`/`snd` off the list.
     -- the float/number conversions and the I/O seats whose imports the host has
     , "str"
     , "strToFloat"
@@ -309,9 +342,15 @@ servedPrims =
     , "isNaN"
     , "isInfinite"
     , "write-byte"
-    , "getcwd"
-    , "getenv"
-    , "setenv"
+    -- NOT HERE, and measured twice: `getcwd`/`getenv`/`setenv` were on this
+    -- list until the W7b re-probe and are now off it.  Their closures import
+    -- `getcwd`/`getenv`/`setenv`, which `Mid.Js.Emit`'s `$wasmEnv` does NOT
+    -- implement, so a program that called one instantiated to
+    -- `LinkError: Import #2 "env" "getcwd": function import requires a
+    -- callable` (MEASURED: `main = getcwdPrim ()` through the js backend, exit
+    -- 1, no value).  They are host-table gaps like the libc/libm seats above —
+    -- either the host grows those three seats or they stay unserved; the one
+    -- thing a served seat must not be is a link error.
     ]
 
 

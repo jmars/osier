@@ -128,10 +128,21 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
 --     not see (a `Var`, a call result); this is what unblocks the record and
 --     I/O seats.
 --
+-- W7b ADDS the one node the four remaining non-GC seats were waiting on:
+--
+--   * `WithRoots` — the GC rooting discipline, which is a DOCUMENTED NO-OP on
+--     every backend that roots a whole frame: `Mid.Qbe.Lower`'s arm says so in
+--     as many words (`rt_frame_enter` registers the pooled frame as one
+--     ROOT_VALUE_ARRAY), and this backend has no collector at all.  Lowering it
+--     is what lets `cons`/`@p`/`recToChain`/`shen.str->bytes` LOWER; the last
+--     two become served seats in this unit, and `cons`/`@p` stay on the JS half
+--     on a different bound (the boundary cannot carry a closure back out of
+--     wasm — see `Mid.WasmModule.servedPrims`).
+--
 -- WHAT IS DELIBERATELY NOT HERE, each a NAMED refusal below: closures/lambdas as
 -- VALUES (`Lam`, an under-applied `App`, a bare `GRef`), `Case`, the aggregate
 -- builders (`Con`/`Tup`/`RecordLit`/...), `Loop`/`Break`/`Continue`,
--- `WithRoots` (W7b: the GC rooting discipline), `RawCallAgg`/`RawSym`/`RawAllocN`
+-- `RawCallAgg`/`RawSym`/`RawAllocN`
 -- (a wasm code pointer is a `call_indirect` TABLE index and nothing reached takes
 -- one — the boot's entry is the import, not a pointer),
 -- `RawMemLoad`/`RawMemStore`, `RawTagOf`, and `LFloat` (an f64 constant would
@@ -2741,6 +2752,22 @@ emitUnsafe st node =
                                 )
                     )
 
+        WithRoots rooted ->
+            -- DOCUMENTED NO-OP — `Mid.Qbe.Lower`'s arm for this node, mirrored
+            -- (osier-compiler/src/Mid/Qbe/Lower.elm:5159): that backend's
+            -- `rt_frame_enter` registers the whole pooled frame as one
+            -- ROOT_VALUE_ARRAY, so every Value binder of `rooted.binders` is a
+            -- live root for the entire body, and the node costs no code.  THIS
+            -- backend has no collector at all — values live in a bump arena the
+            -- boundary resets (`__reset`), and a root is a root until the arena
+            -- dies — so the same conclusion holds for a stronger reason.  The
+            -- node is the backend-INDEPENDENT statement of the rooting
+            -- discipline (Mid.Ir's header), and a backend without the
+            -- rooted-frame convention lowers it to real pushes; this one has
+            -- nothing to emit.  The body is lowered in place, into the same
+            -- dest, exactly as the QBE arm's `lowerVal rooted.body dest s`.
+            emitExp st rooted.body
+
         RawCmp r ->
             emitExp st r.a
                 |> Result.andThen
@@ -3327,7 +3354,7 @@ refuse what =
     Err
         ("wasm: "
             ++ what
-            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word/string/symbol/bool literals, binders, let, a classed if, ShortOr/ShortAnd, App/GRef (a saturated self-tail becomes a loop, any other saturated call a direct wasm call), the whole RawBin family (the integer ops at i64, the bitwise six at i32 between a wrap and an extension), RawCmp, RawUn, the word/byte load-store family, RawTagIs/RawPayload/RawPayload32/RawMkValue/RawVecBody/RawVecLoad/RawVecAddr/RawVecStore/RawVecLen/RawStrByte/RawCStr, RawAllocRaw/RawAllocVector (the bump heap), RawCall/RawCallRaw/RawCallExtern, RawIToF/RawFltBin/RawFltCmp/RawLoadFlt (the float word). STILL REFUSED BY NAME: WithRoots (the GC rooting discipline, W7b), the aggregate/closure forms (Lam, an under-applied App, a bare GRef), Case/Con/Tup/Record*/ListLit, Loop/Break/Continue, RawTagOf/RawSym/RawCallAgg/RawTailCall/RawDataAddr/RawAllocN/RawMemLoad/RawMemStore, and LFloat)"
+            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word/string/symbol/bool literals, binders, let, a classed if, ShortOr/ShortAnd, App/GRef (a saturated self-tail becomes a loop, any other saturated call a direct wasm call), the whole RawBin family (the integer ops at i64, the bitwise six at i32 between a wrap and an extension), RawCmp, RawUn, the word/byte load-store family, RawTagIs/RawPayload/RawPayload32/RawMkValue/RawVecBody/RawVecLoad/RawVecAddr/RawVecStore/RawVecLen/RawStrByte/RawCStr, RawAllocRaw/RawAllocVector (the bump heap), RawCall/RawCallRaw/RawCallExtern, RawIToF/RawFltBin/RawFltCmp/RawLoadFlt (the float word), WithRoots (the rooted-frame no-op). STILL REFUSED BY NAME: the aggregate/closure forms (Lam, an under-applied App, a bare GRef), Case/Con/Tup/Record*/ListLit, Loop/Break/Continue, RawTagOf/RawSym/RawCallAgg/RawTailCall/RawDataAddr/RawAllocN/RawMemLoad/RawMemStore, and LFloat)"
         )
 
 
