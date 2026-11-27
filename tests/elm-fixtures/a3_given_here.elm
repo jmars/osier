@@ -51,4 +51,4 @@ probe d e =
 
 main : Int
 main =
-    probe hasInt (Here 42) + probe hasInt (Other "x")
+    probe (Here 42) + probe (Other "x")

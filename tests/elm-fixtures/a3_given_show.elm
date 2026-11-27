@@ -44,4 +44,4 @@ render d x =
 
 main : String
 main =
-    render showInt 7
+    render 7

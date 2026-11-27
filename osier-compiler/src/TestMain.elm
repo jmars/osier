@@ -14850,6 +14850,7 @@ checks rt rawMidText =
         ++ m1ReportRows
         ++ a3GivenRows
         ++ a3GivenU2Rows
+        ++ a3GivenU3Rows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -29686,7 +29687,7 @@ a3GivenU2Rows =
             "render : (given Show a) -> a -> String\nrender d x =\n    case d of\n        Show r ->\n            r.show x\n\n\n"
 
         resolvedSrc =
-            header ++ classDecl ++ showIntDecl ++ renderDecl ++ "main : String\nmain =\n    render showInt 7\n"
+            header ++ classDecl ++ showIntDecl ++ renderDecl ++ "main : String\nmain =\n    render 7\n"
 
         noInstanceSrc =
             header ++ "run : (given Decode a) -> String -> Int\nrun d s =\n    0\n\n\nmain : Int\nmain =\n    0\n"
@@ -29710,7 +29711,7 @@ a3GivenU2Rows =
                 ++ "type Has a\n    = Has { get : a -> Int }\n\n\n"
                 ++ "given hasInt : Has Int\n\n\nhasInt =\n    Has { get = \\n -> n }\n\n\n"
                 ++ "probe : (given Has Int) -> Expr a -> Int\nprobe d e =\n    case e of\n        Here n ->\n            case d of\n                Has r ->\n                    r.get n\n\n        Other _ ->\n            0\n\n\n"
-                ++ "main : Int\nmain =\n    probe hasInt (Here 42)\n"
+                ++ "main : Int\nmain =\n    probe (Here 42)\n"
 
         -- An instance declaration whose signature is not a class application.
         badDeclSrc =
@@ -29787,5 +29788,201 @@ a3GivenU2Rows =
     , check "A3 U2 declaration shape: a `given` declaration whose signature is NOT a class application (`given f : Int -> Int`) is refused by name, because its row would be keyed by nothing the resolver can match — the marker means 'this is an instance', and an instance's signature IS its class constraint. WOULD FAIL: a collector that registered it under a non-existent class head (an unreachable row), and a door that silently accepted it as an ordinary definition (the marker would then mean nothing)"
         (summaryOf badDeclSrc
             == "a `given` declaration's signature must be a class application (`C t`), not a function type"
+        )
+    ]
+
+
+{-| A3 U3 — THE CALL-SITE INSERTION.
+
+The gate's three `a3_given_*` positives are the END-TO-END proof (their call
+sites now OMIT the dictionary and the programs still print `"7!"`, `"40"` and
+`42`); these rows pin the SHAPE on source, where the inserted argument can be
+read: the ELABORATED clause's body, as the tree the lowering will see.
+
+Every row names the plausible WRONG implementation it reds.
+-}
+a3GivenU3Rows : List String
+a3GivenU3Rows =
+    let
+        header =
+            "module T exposing (main)\n\n\n"
+
+        classDecl =
+            "type Show a\n    = Show { show : a -> String }\n\n\n"
+
+        showIntDecl =
+            "given showInt : Show Int\n\n\nshowInt =\n    Show { show = \\n -> \"int\" }\n\n\n"
+
+        renderDecl =
+            "render : (given Show a) -> a -> String\nrender d x =\n    case d of\n        Show r ->\n            r.show x\n\n\n"
+
+        -- The call site OMITS the dictionary: this is the surface U3 lands.
+        implicitSrc =
+            header ++ classDecl ++ showIntDecl ++ renderDecl ++ "main : String\nmain =\n    render 7\n"
+
+        -- The same call site at an instantiation the resolved instance does
+        -- not fit: the inserted dictionary's OWN type is what refuses it.
+        wrongCallSrc =
+            header ++ classDecl ++ showIntDecl ++ renderDecl ++ "main : String\nmain =\n    render True\n"
+
+        -- A LOCAL parameter named `render` shadows the top-level function: its
+        -- `render 7` is an ordinary call of the local and takes NO dictionary,
+        -- while `main`'s does.
+        shadowSrc =
+            header
+                ++ classDecl
+                ++ showIntDecl
+                ++ renderDecl
+                ++ "shadow : (Int -> String) -> String\nshadow render =\n    render 7\n\n\n"
+                ++ "main : String\nmain =\n    render 7\n"
+
+        -- The dictionary is an ORDINARY parameter at the clause: the given
+        -- binder is still a source-spelled pattern (the elaboration changes the
+        -- CALL SITE only), so `render` keeps exactly two patterns.
+        clauseAritySrc =
+            implicitSrc
+
+        libSrc =
+            "module LIB exposing (Show(..), showLib, render)\n\n\n"
+                ++ classDecl
+                ++ "given showLib : Show Int\n\n\nshowLib =\n    Show { show = \\n -> \"lib\" }\n\n\n"
+                ++ renderDecl
+
+        crossUnitSrc =
+            "module M exposing (main)\n\n\nimport LIB exposing (Show(..), showLib, render)\n\n\nmain : String\nmain =\n    render 7\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        -- The ELABORATED body of one top-level clause, as the argument list of
+        -- its application: "<head>", then each argument in source order. This
+        -- is the ONE place the inserted dictionary is readable as a node.
+        bodyArgsOf fnName src =
+            case inferSrc src of
+                Err _ ->
+                    []
+
+                Ok unit ->
+                    case List.filterMap (clauseBodyArgs fnName) unit.file.declarations of
+                        args :: _ ->
+                            args
+
+                        [] ->
+                            []
+
+        clauseBodyArgs fnName decl =
+            case Node.value decl of
+                Declaration.FunctionDeclaration fn ->
+                    let
+                        impl =
+                            Node.value fn.declaration
+                    in
+                    if Node.value impl.name == fnName then
+                        Just (exprArgsOf (Node.value impl.expression))
+
+                    else
+                        Nothing
+
+                _ ->
+                    Nothing
+
+        exprArgsOf expr =
+            case expr of
+                Expression.Application nodes ->
+                    List.map exprShape nodes
+
+                _ ->
+                    [ "not-an-application" ]
+
+        exprShape node =
+            case Node.value node of
+                Expression.FunctionOrValue [] n ->
+                    n
+
+                Expression.FunctionOrValue m n ->
+                    String.join "." m ++ "." ++ n
+
+                Expression.Integer lit ->
+                    case lit of
+                        SmallInteger n ->
+                            String.fromInt n
+
+                        _ ->
+                            "big"
+
+                _ ->
+                    "?"
+
+        -- The clause's own pattern count, which the elaboration must NOT change.
+        clausePatterns fnName src =
+            case inferSrc src of
+                Err _ ->
+                    -1
+
+                Ok unit ->
+                    case List.filterMap (clausePatternCount fnName) unit.file.declarations of
+                        n :: _ ->
+                            n
+
+                        [] ->
+                            -1
+
+        clausePatternCount fnName decl =
+            case Node.value decl of
+                Declaration.FunctionDeclaration fn ->
+                    let
+                        impl =
+                            Node.value fn.declaration
+                    in
+                    if Node.value impl.name == fnName then
+                        Just (List.length impl.arguments)
+
+                    else
+                        Nothing
+
+                _ ->
+                    Nothing
+
+        twoModuleSummary lib mainSrc =
+            case ( Elm.Parser.parseToFile lib, Elm.Parser.parseToFile mainSrc ) of
+                ( Ok libFile, Ok mainFile ) ->
+                    case Infer.inferUnit (Env.merge (Env.collectFile libFile) (Env.collectFile mainFile)) mainFile of
+                        Err e ->
+                            e.summary
+
+                        Ok _ ->
+                            "<accepted>"
+
+                _ ->
+                    "parse failed"
+    in
+    [ check "A3 U3 insertion: a call site that OMITS the dictionary (`render 7`, no `showInt` written) is elaborated to pass the resolved instance — the checked unit's `main` body is `render T.showInt 7`, the dictionary FIRST because `(given Show a)` is the first domain. WOULD FAIL: no insertion (the call is two nodes AND the unit is refused `cannot unify number with T.Show a`), an insertion at the wrong position (the second domain is `a`, so `render 7 T.showInt` would unify `Int` with `Show a`), and an insertion of the wrong instance (the shape would name a different dictionary than the one the clause resolved)"
+        (summaryOf implicitSrc
+            == "<accepted>"
+            && bodyArgsOf "main" implicitSrc
+            == [ "render", "T.showInt", "7" ]
+        )
+    , check "A3 U3 the inserted dictionary is TYPED at the call site: `render True` is refused `cannot unify Int with Bool`, because the dictionary the clause resolved is `Show Int` and its own type meets the instantiated domain `Show a`. WOULD FAIL: an insertion that bypasses the checker (the dictionary spliced into the AST AFTER typechecking, or never inferred), which would pass a `Show Int` dictionary to a `Show Bool` use — the unsound direction the whole elaboration exists to avoid"
+        (summaryOf wrongCallSrc
+            == "cannot unify Int with Bool"
+        )
+    , check "A3 U3 shadowing: a LOCAL parameter named `render` takes NO dictionary — `shadow render = render 7` keeps its two-node application (`render`, `7`) while `main`'s top-level `render 7` gets three. WOULD FAIL: an insertion keyed by NAME alone (the local would receive a dictionary argument it cannot take, and `shadow`'s body would be `render T.showInt 7`)"
+        (bodyArgsOf "shadow" shadowSrc
+            == [ "render", "7" ]
+            && bodyArgsOf "main" shadowSrc
+            == [ "render", "T.showInt", "7" ]
+        )
+    , check "A3 U3 the clause is UNCHANGED: the given binder is still a source-spelled ordinary parameter, so `render`'s elaborated clause has exactly TWO patterns (`d`, `x`) and the elaboration is a call-site rewrite only. WOULD FAIL: an elaboration that inserted a binder into the clause's pattern list (the lowering's arity would then differ from every call site's argument count)"
+        (clausePatterns "render" clauseAritySrc
+            == 2
+        )
+    , check "A3 U3 cross-unit LIMITATION, pinned as a LOUD refusal: the table is the UNIT's, so a call site in another unit that omits the dictionary is refused (`cannot unify number with LIB.Show a`) rather than silently called with a missing argument. Carrying the table across units needs the driver to merge it into Env like schemes — a Mid change, out of this unit's file set. WOULD FAIL: an insertion that guessed (a dictionary-less call that reaches the lowering is a wrong-arity call at run time), and a limitation that is silent"
+        (twoModuleSummary libSrc crossUnitSrc
+            == "cannot unify number with LIB.Show a"
         )
     ]
