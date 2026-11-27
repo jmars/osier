@@ -1559,6 +1559,8 @@ defun Rt.cons(car : val, cdr : val) -> val {
 @consArr
 defun Rt.cons(car : val, cdr : val) -> val {
   return withroots [car, cdr] {
+    // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 7, this constructor.
+    val censSeat7 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(7), mknum(32)) : mknil;
     word pair = vecbody(call Rt.allocCons(mknum(0)));
     vecstore(pair, 0, car);
     vecstore(pair, 1, cdr);
@@ -1569,6 +1571,8 @@ defun Rt.cons(car : val, cdr : val) -> val {
 @!consArr
 defun Rt.cons(car : val, cdr : val) -> val {
   return withroots [car, cdr] {
+    // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 7, this constructor.
+    val censSeat7 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(7), mknum(32)) : mknil;
     word pair = vecbody(call Rt.allocCons(mknum(0)));
     vecstore(pair, 0, car);
     vecstore(pair, 1, cdr);
@@ -1622,6 +1626,9 @@ defun Rt.@p(car : val, cdr : val) -> val {
 @consArr
 defun Rt.@p(car : val, cdr : val) -> val {
   return withroots [car, cdr] {
+    // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 8, this constructor
+    // (`Rt.cons`'s twin — the host's pair builder, and its own static site).
+    val censSeat8 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(8), mknum(32)) : mknil;
     word pair = vecbody(call Rt.allocCons(mknum(0)));
     vecstore(pair, 0, car);
     vecstore(pair, 1, cdr);
@@ -1632,6 +1639,9 @@ defun Rt.@p(car : val, cdr : val) -> val {
 @!consArr
 defun Rt.@p(car : val, cdr : val) -> val {
   return withroots [car, cdr] {
+    // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 8, this constructor
+    // (`Rt.cons`'s twin — the host's pair builder, and its own static site).
+    val censSeat8 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(8), mknum(32)) : mknil;
     word pair = vecbody(call Rt.allocCons(mknum(0)));
     vecstore(pair, 0, car);
     vecstore(pair, 1, cdr);
@@ -2736,6 +2746,9 @@ defun Rt.absvector(cnt : val) -> val {
 // words, its length in the header's count word (written by the seat), and the
 // Value word is the tagged BODY — the same three facts as Rt.con's twin.
 defun Rt.absvector(cnt : val) -> val {
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 10 — the word arm's
+  // `Array.initialize`/`vectorMake` array, a code-10 block of `cnt` words.
+  val censSeat10 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(10), mknum((2 + payload(cnt, 0)) * 8)) : mknil;
   word body = vecbody(call Rt.allocKind(mknum(10), mknum(payload(cnt, 0))));
   return mkval(10, body);
 }
@@ -2901,6 +2914,9 @@ defun Rt.allocFloat(count : val) -> val {
   } else {
     return call Rt.gcInit(mknum(0));
   };
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 6, this entry point —
+  // a code-12 block of `count` body words (one f64 word).
+  val censSeat6 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(6), mknum((2 + payload(count, 0)) * 8)) : mknil;
   return call Rt.gcAlloc(region, mknum(12), mknum(payload(count, 0)));
 }
 defun Rt.mkStream(what : val, flags : val) -> val {
@@ -2949,6 +2965,9 @@ defun Rt.boxInt(n : word) -> val {
   } else {
     return call Rt.gcInit(mknum(0));
   };
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 13 — the boxed
+  // integer's cell, a code-13 block of ONE raw word.
+  val censSeat13 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(13), mknum(24)) : mknil;
   word body = vecbody(call Rt.allocKind(mknum(13), mknum(1)));
   wstore(body, 0, n);
   return mkval(13, body);
@@ -5821,6 +5840,10 @@ defun Rt.allocVector(count : val) -> val {
   return bodyV;
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 1, this entry point.
+  // The byte figure is the seat's own block — 2 header words + `count` body
+  // words — so it is exact without re-reading gcAlloc's `phys`.
+  val censSeat1 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(1), mknum((2 + countW) * 8)) : mknil;
   val body = call Rt.gcAlloc(region, mknum(10), mknum(countW));
   rawcall memset(payload(body, 0), 0, countW * 8);
   return body;
@@ -5862,6 +5885,9 @@ defun Rt.allocRaw(nbytes : val) -> val {
   // emitter's `storeWordStringCell`).  A caller that never calls `mkstr` (a
   // scratch buffer: getenv, the stream registry, glob) simply wastes the two
   // units and holds a well-formed zero-length string cell.
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 2, this entry point —
+  // the block is `2 + bodyWords` body units plus the 2-word header.
+  val censSeat2 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(2), mknum((4 + bodyWords) * 8)) : mknil;
   val cellV = call Rt.gcAlloc(region, mknum(1), mknum(2 + bodyWords));
   word cell = payload(cellV, 0);
   wstore(cell, 0, cell + 16);
@@ -5913,6 +5939,9 @@ defun Rt.allocCons(dummy : val) -> val {
   } else {
     return call Rt.gcInit(mknum(0));
   };
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 0, this entry point.
+  // 2 body words + the 2-word header = 32 B, the cons's whole block.
+  val censSeat0 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(0), mknum(32)) : mknil;
   return call Rt.gcAlloc(region, mknum(4), mknum(2));
 }
 // THE RECORD BLOCK (perf word-arm-records R2).  A word-arm record is ONE
@@ -5936,6 +5965,9 @@ defun Rt.allocRecord(count : val) -> val {
   } else {
     return call Rt.gcInit(mknum(0));
   };
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 3, this entry point —
+  // `count + 1` body words (the names word is the `+ 1`) plus the header.
+  val censSeat3 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(3), mknum((payload(count, 0) + 3) * 8)) : mknil;
   return call Rt.gcAlloc(region, mknum(14), mknum(payload(count, 0) + 1));
 }
 // THE SYMBOL CELL (perf word-arm-records R1).  A word-arm SYMBOL is a code-2
@@ -5961,6 +5993,9 @@ defun Rt.allocSym(count : val) -> val {
   } else {
     return call Rt.gcInit(mknum(0));
   };
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 4, this entry point —
+  // a code-2 block of `count` body words (one: the name's `char*`).
+  val censSeat4 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(4), mknum((2 + payload(count, 0)) * 8)) : mknil;
   return call Rt.gcAlloc(region, mknum(2), mknum(payload(count, 0)));
 }
 defun Rt.allocKind(code : val, count : val) -> val {
@@ -5981,6 +6016,11 @@ defun Rt.allocKind(code : val, count : val) -> val {
     call Rt.die(rawstr("qbe-rt: midgc: allocKind(0): code 0 means NO CODE (a val-arm header); every word-arm object names its constructor"));
     return mknil;
   }
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 5, this entry point —
+  // the general seat, so its row is EVERY code-carrying allocation and the
+  // nested rows (Rt.con, Rt.absvector, Rt.closureCaps, Rt.closureBody) are the
+  // parts of it that came from those defuns.
+  val censSeat5 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(5), mknum((2 + payload(count, 0)) * 8)) : mknil;
   val body = call Rt.gcAlloc(region, code, count);
   // A CODE-10 BODY IS ZERO AT BIRTH (handoff vecfill).  This seat, not the
   // caller, because it is the ONE general code-carrying allocation: `Rt.absvector`
@@ -6601,7 +6641,7 @@ defun Rt.gcNumOut(label : val, n : val, region : val) -> val {
 // emit must stay byte-identical.  Every line of this unit lives in a
 // QBE_WORDVAL-ONLY region for exactly that reason.
 //
-// THE STORE is ONE malloc'd 64-word C-heap block of raw integers: never
+// THE STORE is ONE malloc'd 256-word C-heap block of raw integers: never
 // scanned (the collector walks the GC heap, not the C heap), never freed, and
 // never holding a Value — the same discipline as Rt.main's own mallocs.  Its
 // slots:
@@ -6612,6 +6652,10 @@ defun Rt.gcNumOut(label : val, n : val, region : val) -> val {
 //   word 34      Rt.apply entries
 //   word 35      Rt.apply-tail entries
 //   word 36      Rt.closure entries
+//   words 64..95   per SEAT s: allocations (the affine U0 attribution below)
+//   words 96..127  per seat s: bytes
+//   words 128..255 reserved (the block was 64 words; the seat half is why it
+//                  grew to 256 — one malloc, one memset, no second table)
 //
 // THE POINTER LIVES IN GLOB WORD 7, the one slot Mid/RtGc.elm's layout table
 // leaves unclaimed (0 region, 1 frame, 2 no_reuse, 3 values table, 4..6 root
@@ -6631,8 +6675,8 @@ defun Rt.censInit(dummy : val) -> val {
   if (mkbool(knob == 0)) {
     return mknil;
   } else {
-    word tab = rawcall malloc(512);
-    rawcall memset(tab, 0, 512);
+    word tab = rawcall malloc(2048);
+    rawcall memset(tab, 0, 2048);
     wstore(glob, 7, tab);
     return mknil;
   }
@@ -6665,6 +6709,84 @@ defun Rt.censTick(slot : val) -> val {
   } else {
     word i = payload(slot, 0);
     wstore(tab, i, wload(tab, i) + 1);
+    return mknil;
+  }
+}
+// Rt.censSeat: charge ONE allocation to a STATIC SEAT (affine U0).  A seat is
+// one construction site — an `Rt.alloc*` entry point, or a runtime-internal
+// site that builds an object of its own — and the question this answers is
+// WHICH static site produces the volume a per-kind table only totals.  The
+// count goes to word `64 + id`, the bytes to word `96 + id`.
+//
+// THE TWO BYTE FIGURES ARE NOT THE SAME NUMBER, and the difference is the
+// allocator's class rounding, so read it before subtracting them:
+//   * THIS seat's `bytes` is the object's EXACT size, `(2 + count) * 8` — the
+//     header plus the body, the number the seat itself allocated.
+//   * the PER-KIND figure (`Rt.censBump`, gcAlloc's common path) charges the
+//     block's PHYSICAL size, which is that size rounded up to the class
+//     ladder — 64 B below 4096 body words (`cls = (total + 7) / 8`, `phys =
+//     cls * 8`), 32 KB above it.  MEASURED on biglist: 10000 cons cells are
+//     320,000 exact bytes but 640,000 kind-4 bytes, because a 4-word block is
+//     ONE 8-word class.  So `sum(seat bytes) <= kind bytes`, always, and the
+//     gap is the rounding — never a missing seat.
+//
+// THE SEATS ARE NOT A PARTITION, and the dump says so by construction: a seat
+// that ROUTES through an `Rt.alloc*` entry (Rt.cons -> Rt.allocCons, Rt.con ->
+// Rt.allocKind) is counted in BOTH, so the entry point's row is the total for
+// everything that used it and the internal row is the part that came from
+// there.  Read a nested row as a SUBSET of the entry point it names — and
+// `Rt.allocKind`'s row is the entry point for EVERY code-carrying object, so a
+// difference between it and the internal rows is the seats not sewn
+// individually (MEASURED: biglist's kind-10 allocations are one more than
+// Rt.con + Rt.closureCaps).
+//
+// THE SEAT IDS ARE HAND-ASSIGNED AND PINNED: TestMain parses the rows below
+// (`SEAT-CONTRACT: <id> <name> <kind>`, the KIND-CONTRACT shape) and each
+// tick site's `mknum(<id>)`, so renumbering one without the other is a RED
+// ROW.  `kind` is the GC kind code the seat allocates (`var` for the general
+// seat, whose code is the caller's).
+//
+// SEAT-CONTRACT: 0 Rt.allocCons 4
+// SEAT-CONTRACT: 1 Rt.allocVector 10
+// SEAT-CONTRACT: 2 Rt.allocRaw 1
+// SEAT-CONTRACT: 3 Rt.allocRecord 14
+// SEAT-CONTRACT: 4 Rt.allocSym 2
+// SEAT-CONTRACT: 5 Rt.allocKind var
+// SEAT-CONTRACT: 6 Rt.allocFloat 12
+// SEAT-CONTRACT: 7 Rt.cons 4
+// SEAT-CONTRACT: 8 Rt.@p 4
+// SEAT-CONTRACT: 9 Rt.con 10
+// SEAT-CONTRACT: 10 Rt.absvector 10
+// SEAT-CONTRACT: 11 Rt.closureCaps 10
+// SEAT-CONTRACT: 12 Rt.closureBody 6
+// SEAT-CONTRACT: 13 Rt.boxInt 13
+defun Rt.censSeat(id : val, bytes : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  if (mkbool(tab == 0)) {
+    return mknil;
+  } else {
+    word i = payload(id, 0);
+    word b = payload(bytes, 0);
+    wstore(tab, 64 + i, wload(tab, 64 + i) + 1);
+    wstore(tab, 96 + i, wload(tab, 96 + i) + b);
+    return mknil;
+  }
+}
+// Rt.censSeatLine: ONE seat's line, and NOTHING when the seat never fired —
+// so a dump lists exactly the seats this run touched and a diff between two
+// runs is one line per mover.  `name` carries the id, the seat's name and its
+// kind code (the row text in censDump), which is what makes the line
+// self-describing without a second static table to index.
+defun Rt.censSeatLine(id : val, name : val, region : val) -> val {
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  word i = payload(id, 0);
+  word n = wload(tab, 64 + i);
+  if (mkbool(n == 0)) {
+    return mknil;
+  } else {
+    call Rt.gcNumOut(name, mknum(n), region);
+    call Rt.gcNumOut(mknum(rawstr(" bytes=")), mknum(wload(tab, 96 + i)), region);
+    rawcall write(2, rawstr("\n"), 1);
     return mknil;
   }
 }
@@ -6706,6 +6828,23 @@ defun Rt.censDump(dummy : val) -> val {
     call Rt.gcNumOut(mknum(rawstr(" apply-tail entries=")), mknum(wload(tab, 35)), region);
     call Rt.gcNumOut(mknum(rawstr(" closure entries=")), mknum(wload(tab, 36)), region);
     rawcall write(2, rawstr("\n"), 1);
+    // THE SEATS (affine U0): one line per seat that fired, then the collector's
+    // own two.  A nested seat (Rt.cons inside Rt.allocCons) is a SUBSET of the
+    // entry point above it — see Rt.censSeat's note.
+    call Rt.censSeatLine(mknum(0), mknum(rawstr("alloc-census: seat 0 Rt.allocCons(kind 4) count=")), region);
+    call Rt.censSeatLine(mknum(1), mknum(rawstr("alloc-census: seat 1 Rt.allocVector(kind 10) count=")), region);
+    call Rt.censSeatLine(mknum(2), mknum(rawstr("alloc-census: seat 2 Rt.allocRaw(kind 1) count=")), region);
+    call Rt.censSeatLine(mknum(3), mknum(rawstr("alloc-census: seat 3 Rt.allocRecord(kind 14) count=")), region);
+    call Rt.censSeatLine(mknum(4), mknum(rawstr("alloc-census: seat 4 Rt.allocSym(kind 2) count=")), region);
+    call Rt.censSeatLine(mknum(5), mknum(rawstr("alloc-census: seat 5 Rt.allocKind(kind var) count=")), region);
+    call Rt.censSeatLine(mknum(6), mknum(rawstr("alloc-census: seat 6 Rt.allocFloat(kind 12) count=")), region);
+    call Rt.censSeatLine(mknum(7), mknum(rawstr("alloc-census: seat 7 Rt.cons(kind 4) count=")), region);
+    call Rt.censSeatLine(mknum(8), mknum(rawstr("alloc-census: seat 8 Rt.@p(kind 4) count=")), region);
+    call Rt.censSeatLine(mknum(9), mknum(rawstr("alloc-census: seat 9 Rt.con(kind 10) count=")), region);
+    call Rt.censSeatLine(mknum(10), mknum(rawstr("alloc-census: seat 10 Rt.absvector(kind 10) count=")), region);
+    call Rt.censSeatLine(mknum(11), mknum(rawstr("alloc-census: seat 11 Rt.closureCaps(kind 10) count=")), region);
+    call Rt.censSeatLine(mknum(12), mknum(rawstr("alloc-census: seat 12 Rt.closureBody(kind 6) count=")), region);
+    call Rt.censSeatLine(mknum(13), mknum(rawstr("alloc-census: seat 13 Rt.boxInt(kind 13) count=")), region);
     // THE COLLECTOR'S OWN TWO (the same words QBE_MIDGC_STATS reports): the
     // scavenge count, and the bytes the current collect window has bumped.
     call Rt.gcNumOut(mknum(rawstr("alloc-census: scavenges=")), mknum(regionW->scavenges), region);
@@ -8388,6 +8527,9 @@ defun Rt.con(tag : val, argsPtr : val, cnt : val) -> val {
 // Value words to be traced.
 defun Rt.con(tag : val, argsPtr : val, cnt : val) -> val {
   word cntW = payload(cnt, 0);
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 9 — the ADT cell, a
+  // code-10 block of `cnt + 1` words (the ctor tag, then the arguments).
+  val censSeat9 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(9), mknum((cntW + 3) * 8)) : mknil;
   word body = vecbody(call Rt.allocKind(mknum(10), mknum(cntW + 1)));
   vecstore(body, 0, tag);
   call Rt.conFill(mknum(body), argsPtr, mknum(cntW));
@@ -8491,11 +8633,18 @@ defun Rt.closure(desc : val, capBase : val, cnt : val) -> val {
   // rest of this body and dies at `word cntW =`).
   val censClos = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censTick(mknum(36)) : mknil;
   word cntW = payload(cnt, 0);
+  // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 11 — the CAPTURE
+  // ARRAY, a code-10 block of `cntW` words, allocated BEFORE the body so the
+  // two kind-10 halves of a closure creation are told apart.
+  val censSeat11 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(11), mknum((2 + cntW) * 8)) : mknil;
   val capsV = mkval(10, vecbody(call Rt.allocKind(mknum(10), mknum(cntW))));
   return withroots [capsV] {
     call Rt.closureFill(mknum(vecbody(capsV)), capBase, mknum(cntW));
     word descW = payload(desc, 0);
     word arityW = wload(descW, 1);
+    // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 12 — the closure
+    // BODY, a code-6 block of 4 words (desc, arity*8, caps+1, cnt*8).
+    val censSeat12 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(12), mknum(48)) : mknil;
     word body = vecbody(call Rt.allocKind(mknum(6), mknum(4)));
     word caps = vecbody(capsV);
     wstore(body, 0, descW);

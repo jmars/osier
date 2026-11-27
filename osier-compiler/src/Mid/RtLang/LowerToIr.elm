@@ -757,13 +757,94 @@ lowerDefun decls d =
             , ret = d.ret
             , cells = assignedNames d.body
             }
+
+        -- PARAMCELL: a param whose name is ASSIGNED anywhere is in `cells`, so
+        -- every read (`EVar`, :1913) and write (`SVarStore`, :1211) of it goes
+        -- through the CELL protocol — but the cell protocol's storage is
+        -- allocated by `SBind` (:857) and a param is a REGISTER (the Lam's
+        -- ABI binder), so nothing was ever allocated and `x = x + 1` stored
+        -- THROUGH `%a0` while the next read loaded FROM it.  Give such a param
+        -- the same auto-cell a declaration gets: a fresh binder in the defun's
+        -- PROLOGUE, `scope[name]` repointed at it, and the register's value
+        -- stored in it once, before the body.  The Lam param list is untouched
+        -- — the backend still materialises `%a0` — so the register is only the
+        -- initialiser.  The judgment is `isCell`, i.e. the same name-keyed
+        -- `cells` + `scalarWordTy` the use sites ask, so a param the defun never
+        -- assigns is left exactly as it was.
+        ( cellPairs, st1 ) =
+            List.foldl
+                (\p ( acc, st ) ->
+                    if isCell st p.name then
+                        let
+                            ( cellBinder, stNext ) =
+                                fresh p.name st
+                        in
+                        ( ( cellBinder, p.id ) :: acc
+                        , { stNext | scope = Dict.insert p.name cellBinder.id stNext.scope }
+                        )
+
+                    else
+                        ( acc, st )
+                )
+                ( [], st0 )
+                params
     in
-    case lowerBlock st0 d.body of
+    case lowerBlock st1 d.body of
         Err msg ->
             Err msg
 
-        Ok ( _, body ) ->
-            Ok { key = d.key, value = Lam { params = params, body = body } }
+        Ok ( st2, body ) ->
+            case wrapParamCells st2 (List.reverse cellPairs) body of
+                Err msg ->
+                    Err msg
+
+                Ok ( _, wrapped ) ->
+                    Ok { key = d.key, value = Lam { params = params, body = wrapped } }
+
+
+{-| Wrap the defun body in one `Let cell = RawAllocN 1 in (store cell <- param;
+body)` per auto-celled param.  The alloc and its init sit OUTSIDE every loop —
+the prologue is before the body, so the init-once rule is structural, exactly
+as `SBind`'s cell (`:849-867`) makes it.
+-}
+wrapParamCells : St -> List ( Binder, Int ) -> Exp -> Result MidcError (St, Exp)
+wrapParamCells st cells body =
+    case cells of
+        [] ->
+            Ok ( st, body )
+
+        ( cellBinder, paramId ) :: rest ->
+            case wrapParamCells st rest body of
+                Err msg ->
+                    Err msg
+
+                Ok ( st1, inner ) ->
+                    case
+                        withStores "_cellinit"
+                            st1
+                            [ Unsafe
+                                (RawWordStore
+                                    { ptr = Var cellBinder.id
+                                    , index = Lit (LNumber 0)
+                                    , value = Var paramId
+                                    }
+                                )
+                            ]
+                            (\st2 -> Ok ( st2, inner ))
+                    of
+                        Err msg ->
+                            Err msg
+
+                        Ok ( st2, stored ) ->
+                            Ok
+                                ( st2
+                                , Let
+                                    { binders =
+                                        [ LetBind { binder = cellBinder, value = Unsafe (RawAllocN 1) } ]
+                                    , body = stored
+                                    }
+                                )
+
 
 
 

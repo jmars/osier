@@ -775,6 +775,24 @@ run_mid user-mid-valcond UserMidVcRun.main tools/qbe/fixtures/user-mid-valcond.e
 # moves exactly one of them, which is the contract this unit restores.
 run_mid user-mid-shadow UserMidShadowRun.main tools/qbe/fixtures/user-mid-shadow.elm tools/qbe/fixtures/user-mid-shadow.mid
 QBE_VALREP=val run_mid user-mid-shadow-val UserMidShadowRun.main tools/qbe/fixtures/user-mid-shadow.elm tools/qbe/fixtures/user-mid-shadow.mid
+# THIS UNIT: AN ASSIGNED `-> word` PARAM, end to end, on BOTH arms.  The
+# lowerer's auto-cell judgment is name-keyed (`St.cells` = every name assigned
+# anywhere, `isCell` = that set + `scalarWordTy`), so an assigned param already
+# had the cell's READS and WRITES — but the cell's storage is allocated by the
+# DECLARATION path and a param binder is a REGISTER, so `x = x + 1` stored
+# THROUGH `%a0` and the next read loaded FROM `%a0` as a pointer.  MEASURED
+# before the fix: this same fixture built by the pre-fix compiler dumped core on
+# BOTH arms (rc=139), while the local-counter twin printed its value.  Every
+# slot in user-mid-paramcell.mid is an ASSIGNED-param shape — the loop counter
+# with an early return after the loop (50), the same defun without it (3), two
+# assigned params in one loop (12), a `bool` param (22/11), an assignment inside
+# an `if` arm read after the construct (7) and that if's other arm (5) — EXCEPT
+# slot 5, which is the CONTROL: an unassigned param, which must stay a plain
+# register (`ret %a0`, no cell), so the fix cannot move a defun it does not
+# select.  The TWO rows are the same program on the two arms and their goldens
+# are the same bytes: an answer that depends on the arm moves exactly one.
+run_mid user-mid-paramcell UserMidParamcellRun.main tools/qbe/fixtures/user-mid-paramcell.elm tools/qbe/fixtures/user-mid-paramcell.mid
+QBE_VALREP=val run_mid user-mid-paramcell-val UserMidParamcellRun.main tools/qbe/fixtures/user-mid-paramcell.elm tools/qbe/fixtures/user-mid-paramcell.mid
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED

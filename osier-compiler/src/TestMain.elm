@@ -3892,6 +3892,118 @@ checks rt rawMidText =
             _ ->
                 False
         )
+    , check "AFFINE U0 — THE SEAT CENSUS'S IDS ARE ONE SET OF NUMBERS: runtime.mid's `// SEAT-CONTRACT:` rows, each tick site's `mknum(<id>)`, and censDump's `censSeatLine(mknum(<id>))` row all agree seat by seat, and the val arm carries NONE of it. The per-seat ranking that decides which seat the affine pass rewrites first is read off this table, so an id renumbered at one site and not the others would silently attribute a whole kind's volume to the wrong site — and the table is the only place the ids exist, because they are hand-assigned."
+        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+            ( Ok valText, Ok wordText ) ->
+                let
+                    rows =
+                        seatContractRows wordText
+
+                    col i =
+                        List.filterMap (List.head << List.drop i) rows
+
+                    seatIds =
+                        List.range 0 13
+
+                    tickCounts =
+                        List.map (\i -> countOf ("call Rt.censSeat(mknum(" ++ String.fromInt i ++ "),") wordText) seatIds
+
+                    dumpCounts =
+                        List.map (\i -> countOf ("call Rt.censSeatLine(mknum(" ++ String.fromInt i ++ "),") wordText) seatIds
+
+                    -- The dump row's OWN rawstr names the seat its id names, so
+                    -- the printed line cannot drift from the contract row.
+                    dumpNames r =
+                        case r of
+                            _ :: i :: n :: k :: _ ->
+                                String.contains
+                                    ("rawstr(\"alloc-census: seat " ++ i ++ " " ++ n ++ "(kind " ++ k ++ ") count=\")")
+                                    wordText
+
+                            _ ->
+                                False
+                in
+                List.length rows
+                    == 14
+                    && col 1
+                    == List.map String.fromInt seatIds
+                    && col 2
+                    == [ "Rt.allocCons"
+                       , "Rt.allocVector"
+                       , "Rt.allocRaw"
+                       , "Rt.allocRecord"
+                       , "Rt.allocSym"
+                       , "Rt.allocKind"
+                       , "Rt.allocFloat"
+                       , "Rt.cons"
+                       , "Rt.@p"
+                       , "Rt.con"
+                       , "Rt.absvector"
+                       , "Rt.closureCaps"
+                       , "Rt.closureBody"
+                       , "Rt.boxInt"
+                       ]
+                    && col 3
+                    == [ "4", "10", "1", "14", "2", "var", "12", "4", "4", "10", "10", "10", "6", "13" ]
+                    -- One tick per seat, except the two constructors whose
+                    -- `@consArr`/`@!consArr` twins are two spellings of one site.
+                    && tickCounts
+                    == [ 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1 ]
+                    && dumpCounts
+                    == List.repeat 14 1
+                    && List.all dumpNames rows
+                    -- WORD-ARM ONLY, in both directions: the splice is what
+                    -- keeps the val arm byte-identical, and a seat that leaked
+                    -- into it would move every val-arm fixture.
+                    && not (String.contains "censSeat" valText)
+                    && not (String.contains "SEAT-CONTRACT" valText)
+                    -- The seeds (the kindHdr lesson): a seat called from a SHARED
+                    -- defun cannot ride `rtDeps`, so it must be rooted here or
+                    -- the word arm links and dies on an undefined symbol.
+                    && List.member "Rt.censSeat" Rt.wordArmSeeds
+                    && List.member "Rt.censSeatLine" Rt.wordArmSeeds
+
+            _ ->
+                False
+        )
+    , check "AFFINE U0 — THE SEAT TICK IS EMITTED IN THE WORD ARM'S CONSTRUCTION SITE AND NOWHERE ON THE VAL ARM: lowering the runtime with `Rt.cons` as the entry, the word arm's `Rt.allocCons` body CALLS `q_Rt_x2ecensSeat` and the two seat defuns are emitted, while the val arm's module contains neither defun and its `Rt.cons` calls nothing of the kind. The tick is the instrument's whole presence in an emit, so this row is the fail-ability half: a seat that stopped being called (a lost tick, a splice that swallowed it) is RED here before any 40-minute census run can be wrong quietly."
+        (case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+            ( Ok valRt, Ok wordRt ) ->
+                let
+                    wordProg =
+                        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+
+                    valProg =
+                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
+                in
+                case
+                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg "Rt.cons"
+                    , QbeLower.lower valRt False False False True True True True 1 False True QbeTypes.empty (rtArities valProg) valProg "Rt.cons"
+                    )
+                of
+                    ( Ok wordMod, Ok valMod ) ->
+                        case ( funcByName "q_Rt_x2eallocCons" wordMod, funcByName "q_Rt_x2econs" valMod ) of
+                            ( Just wordSeat, Just valCons ) ->
+                                callsSym "q_Rt_x2ecensSeat" wordSeat
+                                    && not (callsSym "q_Rt_x2ecensSeat" valCons)
+                                    && funcByName "q_Rt_x2ecensSeat" wordMod
+                                    /= Nothing
+                                    && funcByName "q_Rt_x2ecensSeatLine" wordMod
+                                    /= Nothing
+                                    && funcByName "q_Rt_x2ecensSeat" valMod
+                                    == Nothing
+                                    && funcByName "q_Rt_x2ecensSeatLine" valMod
+                                    == Nothing
+
+                            _ ->
+                                False
+
+                    _ ->
+                        False
+
+            _ ->
+                False
+        )
     , check "VR3c AREA 1 — THE BODY-SIZE RULE, STATED ONCE: `bodyWords` is 2 header words plus `count` body units of `1 + valuePayloadWords*scanKind` words, so the SAME expression is a 40-byte Value on the val arm (a cons = 2 + 2*5 = 12 words = 96 B) and ONE word on the word arm (a cons = 2 + 2 = 4 words = 32 B: 16 B of 2-word header plus 16 B of body). The `wordLayout` comment that said `a cons cell is 24 B` was the arithmetic of a ONE-word header and is CORRECTED here; a body rule that drifts from the layout's own `valuePayloadWords` is RED"
         (RtLayout.bodyWords RtLayout.valLayout 2 1
             == 12
@@ -14577,6 +14689,7 @@ checks rt rawMidText =
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
         ++ midcWordTailRows rt rawMidText
+        ++ midcParamCellRows rt rawMidText
         ++ midcValTestRows rt rawMidText
         ++ midcArmBindRows rt rawMidText
         ++ midcBoolCondRows rt rawMidText
@@ -16683,6 +16796,41 @@ kindContractRows text =
                 Nothing
         )
         (String.split "\n" text)
+
+
+-- ==================== AFFINE U0: the seat census's parse ====================
+{-| The `// SEAT-CONTRACT: <id> <name> <kind>` rows of a runtime text, as word
+lists (`["SEAT-CONTRACT:", "<id>", "<name>", "<kind>"]`), the `kindContractRows`
+shape.  A malformed row is returned as-is and the pin row's own comparisons turn
+RED — nothing is silently skipped.
+-}
+seatContractRows : String -> List (List String)
+seatContractRows text =
+    List.filterMap
+        (\line ->
+            if String.contains "// SEAT-CONTRACT:" line then
+                Just (List.filter (\w -> w /= "") (String.split " " (String.replace "//" " " line)))
+
+            else
+                Nothing
+        )
+        (String.split "\n" text)
+
+
+{-| How many times `needle` occurs in `hay` — the seat pin counts ONE tick per
+seat, so it needs the count and not a `String.contains`.
+-}
+countOf : String -> String -> Int
+countOf needle hay =
+    if String.isEmpty needle then
+        0
+
+    else
+        let
+            stripped =
+                String.length (String.replace needle "" hay)
+        in
+        (String.length hay - stripped) // String.length needle
 
 
 check : String -> Bool -> String
@@ -23861,6 +24009,131 @@ armBindCellReads fn =
     String.contains "alloc8 8" fn
         && List.length (String.indexes "loadl " fn)
         >= 3
+
+
+{-| PARAMCELL — a raw-word PARAM that is ASSIGNED anywhere in its defun.
+
+`St.cells` is every name assigned anywhere (`assignedNames`, :281) and `isCell`
+(:262) is name-keyed, so an ASSIGNED param name is treated as a CELL — but the
+cell protocol (binder holds the ADDRESS of a `RawAllocN` block; reads are
+`RawWordLoad` :1918, writes `RawWordStore` :1220) was only ever SET UP by
+`SBind`'s declaration (:857).  A param binder is a REGISTER (`paramBinders`
+:773), so nothing was allocated for it and the loop's `x = x + 1` stored
+THROUGH `%a0` while the next read loaded FROM `%a0`-as-pointer: a SIGSEGV on
+BOTH arms (MEASURED: rc=139, with the local-counter twin printing 5).
+
+The fix gives the param the same auto-cell the declaration path gets, in the
+defun PROLOGUE: `Let cell = RawAllocN 1 in (RawWordStore {ptr = Var cell, 0,
+Var param}; body)` and `scope[name]` repointed at the cell binder.  The Lam
+param list is unchanged (the backend ABI still materialises `%a0`); only the
+name mapping changes, so the name-keyed EVar/SVarStore paths route every read
+and write through the cell and `%a0` is the INITIALISER alone.
+-}
+midcParamCellRows : Rt.Runtime -> String -> List String
+midcParamCellRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "PARAMCELL (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every PARAMCELL row below reads it, so this row is the one that says why the rest could not run"
+                False
+            ]
+
+        Ok wordRt ->
+            [ check "PARAMCELL (a) THE SHAPE, on BOTH arms: a `-> word` param assigned in a loop is an AUTO-CELL allocated in the defun's prologue — `alloc8 8`, exactly ONE `storel %a0` (the param register is only the INITIALISER), reads back through `loadl`, and NOT ONE `add %a0`, so no read and no write goes through the param register as a pointer.  MEASURED before this unit: `%t1 =l add %a0, %t0` in the loop body and `storel %t8, %t10` against it, i.e. `x = x + 1` wrote through `%a0` and the next read loaded from it (SIGSEGV, rc=139, on both arms)"
+                (case ( paramCellFn (emitUserSsa rt paramCellMid) "Pc1", paramCellFn (emitUserSsaWord wordRt paramCellMid) "Pc1" ) of
+                    ( Just valFn, Just wordFn ) ->
+                        paramCellShape valFn && paramCellShape wordFn
+
+                    _ ->
+                        False
+                )
+            , check "PARAMCELL (b) INIT-ONCE, IN THE PROLOGUE: the cell's `alloc8 8` and its init `storel %a0` both precede the `@loop` label — the structural property the SBind cell rule has (:849-867): the allocation and the initialiser run once on entry and never on a back edge, so no iteration can re-alloc the counter or re-seed it"
+                (case paramCellFn (emitUserSsaWord wordRt paramCellMid) "Pc1" of
+                    Just fn ->
+                        let
+                            iAlloc =
+                                firstLineWhere (String.contains "alloc8 8") fn
+
+                            iInit =
+                                firstLineWhere (String.contains "storel %a0,") fn
+
+                            iLoop =
+                                firstLineWhere (String.startsWith "@loop") fn
+                        in
+                        iAlloc >= 0 && iInit > iAlloc && iLoop > iInit
+
+                    Nothing ->
+                        False
+                )
+            , check "PARAMCELL (c) THE CLASS IS THE WHOLE RAW-WORD FAMILY, not `word` alone: a `bool` param assigned in the body (`flag = c == 1;`) gets the same cell on BOTH arms — `alloc8 8`, one `storel %a0`, no `add %a0` — because the judgment is `scalarWordTy` (:241), the same one the SBind path asks.  MEASURED before this unit: the bool shape segfaulted too (rc=139), so the defect was the param CASE, not the `word` class"
+                (case ( paramCellFn (emitUserSsa rt paramCellBoolMid) "Pc2", paramCellFn (emitUserSsaWord wordRt paramCellBoolMid) "Pc2" ) of
+                    ( Just valFn, Just wordFn ) ->
+                        paramCellShape valFn && paramCellShape wordFn
+
+                    _ ->
+                        False
+                )
+            , check "PARAMCELL (d) THE PRECISION THAT KEEPS THE CORPUS'S BYTES: a param NOT assigned anywhere stays a plain REGISTER — no cell (`alloc8 8`), no `storel` at all in the defun, and the body `ret`s `%a0` directly.  The judgment is the defun-wide `cells` set, so the fix can only move a defun it selects; this row is what reds if the prologue ever starts allocating for every param"
+                (case paramCellFn (emitUserSsaWord wordRt paramCellFlatMid) "Pc3" of
+                    Just fn ->
+                        not (String.contains "alloc8 8" fn)
+                            && not (String.contains "storel" fn)
+                            && String.contains "ret %a0" fn
+
+                    Nothing ->
+                        False
+                )
+            ]
+
+
+{-| The probe: a `-> word` defun whose loop counter IS the first param.
+-}
+paramCellMid : String
+paramCellMid =
+    "module Pc1\ndefun Pc1.f(x : word, n : word) -> word {\n  while (x < n) {\n    x = x + 1;\n  }\n  return x;\n}"
+
+
+{-| The `bool` twin — the class coverage.
+-}
+paramCellBoolMid : String
+paramCellBoolMid =
+    "module Pc2\ndefun Pc2.f(flag : bool, c : word) -> word {\n  flag = c == 1;\n  if (flag) {\n    return 22;\n  }\n  return 11;\n}"
+
+
+{-| The CONTROL: the same defun with an UNASSIGNED param — no cell may appear.
+-}
+paramCellFlatMid : String
+paramCellFlatMid =
+    "module Pc3\ndefun Pc3.f(x : word) -> word {\n  return x;\n}"
+
+
+{-| One defun's SSA text out of an emitted bundle (the bundle carries the
+runtime shims and the module's metadata, so the defun is found by its mangled
+symbol); `Nothing` when the source does not emit, so no row can pass vacuously
+on a refusal.
+-}
+paramCellFn : Result String String -> String -> Maybe String
+paramCellFn emitted moduleName =
+    case emitted of
+        Ok ssa ->
+            ssa
+                |> String.split "function "
+                |> List.filter (String.startsWith ("l $q_" ++ moduleName ++ "_x2ef("))
+                |> List.head
+
+        Err _ ->
+            Nothing
+
+
+{-| One emitted defun: the cell exists, `%a0` is stored once and never used as a
+pointer base, and reads come back through a `loadl`.
+-}
+paramCellShape : String -> Bool
+paramCellShape fn =
+    String.contains "alloc8 8" fn
+        && List.length (String.indexes "storel %a0," fn)
+        == 1
+        && String.contains "loadl" fn
+        && not (String.contains "add %a0" fn)
 
 
 {-| (a): the `val` re-declaration in a FALLING arm.
