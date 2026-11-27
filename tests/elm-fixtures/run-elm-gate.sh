@@ -45,20 +45,35 @@
 # refusal would turn the js batch into a process failure and a divergence would
 # pin a known wrong answer; both stay visible in the sweep record instead.
 #
-# THE WASM2JS FALLBACK'S ROWS (U4b).  The `jsfallback` rows pin the OTHER arm
-# of the same artifacts: each builds the sidecar the generated host loads when
-# the engine has no WebAssembly (`tools/wasm/wasm-fallback.sh` — binaryen's
-# wasm2js, W5b) and then runs the SAME js artifact with `OSIER_NO_WASM=1`,
-# which the host honours by forcing its no-wasm path; the sidecar is then
-# REQUIRED, so a missing or broken one is a loud named failure, not a quiet
-# wrong answer.  The set is the 13 fixtures W5b proved three ways (the wasm
-# path, the forced no-wasm path, and `WebAssembly` deleted): what it exists for
-# is `arraybasic` (the export name wasm2js MANGLES, `Rt.<-address`), the
-# `wasm2*` box/unbox boundary cases (i64 word pairs, string BYTES, records,
-# cons, ADT) and the two tail-call drivers.  Only 5 of the 13 are also `jsrun`
-# rows, so the other 8 register a js compile group of their own — in the SAME
-# PHASE 2b batch, which is one corpus parse either way, and their expected
-# values come from the same expected/<name>.txt pin their native arm would use.
+# THE WASM2JS FALLBACK'S ROWS (U4b, widened to the whole jsrun set by U4c).
+# The `jsfallback` rows pin the OTHER arm of the same artifacts: each builds the
+# sidecar the generated host loads when the engine has no WebAssembly
+# (`tools/wasm/wasm-fallback.sh` — binaryen's wasm2js, W5b) and then runs the
+# SAME js artifact with `OSIER_NO_WASM=1`, which the host honours by forcing its
+# no-wasm path; the sidecar is then REQUIRED, so a missing or broken one is a
+# loud named failure, not a quiet wrong answer.
+#
+# THE SET IS EVERY `jsrun` ROW (113 of them) PLUS the 8 fixtures W5b proved
+# three ways (the wasm path, the forced no-wasm path, and `WebAssembly`
+# deleted) that the gate's native registry does not carry: `taildeep`,
+# `tailswap` and the six `wasm2*` box/unbox boundary cases (i64 word pairs,
+# string BYTES, records, cons, ADT).  MEASURED on main a41f692: all 113 jsrun
+# artifacts run byte-identically to their pins through the fallback
+# (ok=113 bad=0 hang=0), so the arm is pinned at its full width rather than a
+# sample — `arraybasic` (the export name wasm2js MANGLES, `Rt.<-address`) is
+# just one of them.  A pair that IS a jsrun row INHERITS that twin's sources,
+# entry, artifact and expected value, so the two arms cannot drift; the 8
+# twin-less pairs resolve to tests/elm-fixtures/<name>.elm + expected/<name>.txt
+# and register a js compile group of their own — in the SAME PHASE 2b batch,
+# which is one corpus parse either way.
+#
+# WHAT IS NOT IN THE SET, and why (all measured, none of them a `jsrun` row, so
+# none is reachable from the jsrun set this arm mirrors): the 7 effect rows
+# (asyncorder/asyncpure/dirunit/fastexec/nowunit/statplus/statunit) refuse at
+# the wasm boot BY NAME since #4b, so a fallback row for them would pin the
+# refusal, not a result; `fdstream` diverges (its pin is CWD-dependent, w318).
+# Both are DIVERGE rows in the sweep, not MATCH rows, which is what the jsrun
+# set is.
 #
 # THE ENV VAR IS `OSIER_NO_WASM`.  MEASURED: the U4b brief's spelling
 # `OSI2ER_NO_WASM` is IGNORED by the artifact, and the run then silently takes
@@ -3017,44 +3032,49 @@ strings main
 subpartial main
 JSROWS
 
-# ==================== THE WASM2JS FALLBACK'S ROWS (U4b) ====================
-# Each row below is a `name fn` PAIR whose EXPECTED value is the pin of
-# tests/elm-fixtures/expected/<name>.txt — the same file the fixture's native
-# `run` row checks — and whose ARTIFACT is `$OUT/js/<name>.<fn>.js` from PHASE
-# 2b.  A pair that names no such fixture+pin is a hard `exit 2`, so a typo
-# cannot silently shrink the arm.
+# ============ THE WASM2JS FALLBACK'S ROWS (U4b, widened by U4c) ============
+# Each row below is a `name fn` PAIR.  A pair that IS a `jsrun` row above is
+# resolved THROUGH that twin — same sources, entry, artifact and expected value,
+# so the fallback arm can never drift from the js arm — and a pair with no twin
+# (the `wasm2*` probes and the two tail drivers, which the gate's native
+# registry does not carry) resolves to tests/elm-fixtures/<name>.elm +
+# expected/<name>.txt and registers a js group of its own.  A pair that is
+# neither is a hard `exit 2`, so a typo cannot silently shrink the arm.
 #
-# WHY THE ARM REUSES THE js BATCH: 5 of the 13 pairs are also `jsrun` rows, and
-# those already compile this exact artifact; the other 8 (the `wasm2*` probes
-# and the two tail drivers, which the gate's native registry does not carry)
-# register a js group HERE, and PHASE 2b compiles them in the SAME process.  So
-# the whole arm costs one extra corpus parse for 8 groups, not 13 compiles.
+# WHY THE ARM REUSES THE js BATCH: the 113 twin pairs already compile this exact
+# artifact in PHASE 2b, so they cost ONE extra corpus parse for the 8 twin-less
+# groups, not 121 compiles.  The tail of this block asserts the set COVERS every
+# `jsrun` row, so a later unit that widens the jsrun list cannot leave the
+# fallback arm behind.
 JSFB_FIRST=-1
 
-# jsfallback_register <name> <fn>: register the row's check, and its js compile
-# group unless the jsrun arm above already compiles this exact pair.
+# jsfallback_register <name> <fn>: register the row's check.  The js compile
+# group is registered only for a pair with no `jsrun` twin.
 jsfallback_register() {
   local name="$1" fn="$2"
-  local fx="$FIX/$name.elm" out="$OUT/js/$name.$fn.js"
-  if [ ! -f "$fx" ] || [ ! -f "$FIX/expected/$name.txt" ]; then
-    echo "error: the jsfallback set names '$name $fn', but $name has no fixture + expected/$name.txt pin" >&2
-    echo "       (the set is the W5b-MEASURED 13: re-derive it, do not widen it by hand)" >&2
-    exit 2
-  fi
-  local i have=0
+  local i twin=-1
   for ((i=0;i<ncheck;i++)); do
     if [ "${CKIND[$i]}" = jsrun ] && [ "${CNAME[$i]}" = "$name" ] && \
        [ "${CFN[$i]}" = "$fn" ]; then
-      have=1; break
+      twin=$i; break
     fi
   done
-  if [ "$have" -eq 0 ]; then
+  if [ "$twin" -ge 0 ]; then
+    add_check jsfallback "$name" "$fn" "${CEXP[$twin]}" "" "" \
+              "${CFIX[$twin]}" "${COUT[$twin]}" jsfallback
+  else
+    local fx="$FIX/$name.elm" out="$OUT/js/$name.$fn.js"
+    if [ ! -f "$fx" ] || [ ! -f "$FIX/expected/$name.txt" ]; then
+      echo "error: the jsfallback set names '$name $fn', but it is no jsrun row and $name has no fixture + expected/$name.txt pin" >&2
+      echo "       (the set is the jsrun set + the 8 W5b pairs: re-derive it, do not widen it by hand)" >&2
+      exit 2
+    fi
     JGOUT[$jngroup]="$out"
     JGSRC[$jngroup]="$fx"
     JGENTRY[$jngroup]="$(module_name "$fx").$fn"
     jngroup=$((jngroup+1))
+    add_check jsfallback "$name" "$fn" "$(read_expected "$name")" "" "" "$fx" "$out" jsfallback
   fi
-  add_check jsfallback "$name" "$fn" "$(read_expected "$name")" "" "" "$fx" "$out" jsfallback
   if [ "$JSFB_FIRST" -lt 0 ]; then JSFB_FIRST=$((ncheck-1)); fi
 }
 
@@ -3075,7 +3095,135 @@ wasm2import main
 wasm2record main
 wasm2cons main
 wasm2adt main
+adteval main
+appendres main
+applytwice main
+arraystress main
+biglist main
+bitwise main
+boolcase main
+closure main
+cmporder main
+const answer
+countcase main
+crossref main
+curry main
+d3row main
+dictbasic main
+dictstress main
+div main
+eqlist main
+extrec main
+floatcmp main
+floatdiv main
+floatineq main
+floatmix main
+floatpartial main
+hole_synth_adt main
+hole_synth_deep main
+hole_synth_fun main
+hole_synth_record main
+hole_synth_value main
+insrec main
+labelnarrow main
+labeluser_ctor main
+labeluser_type main
+letcase main
+letclosure main
+letdeeprec main
+letread main
+letstar andplus
+letstar main
+letstar shortcircuit
+letstar_res andplus
+letstar_res main
+letstar_res shortcircuit
+lexselftail main
+liftcapconfl main
+liftcapconfl2 main
+liftcycshadows main
+liftdelegate main
+liftdelegmut main
+liftdisjoint main
+liftdisjointshadow main
+liftenclosing main
+liftfirstclass main
+liftfwd main
+liftfwdback main
+liftfwdmix main
+liftmodfwd main
+liftmutual main
+liftnested main
+liftnestedfinal main
+liftnestedrec main
+liftnestedtuple main
+liftprelfwdfn main
+liftprelude main
+liftpreludefwd main
+liftrelaxleak main
+liftself main
+liftseqcap main
+liftshadow main
+liftstaycall main
+liftstayfwd main
+m1_handler main
+m1_multifield main
+m1_nested main
+mxint main
+mxstring main
+nested main
+opvalue main
+overapply main
+p2pad main
+partial main
+patterns main
+rank2_alpha main
+rank2_flagship main
+rank2_handler main
+rank2_id main
+rank2_nested main
+rank2_render_name main
+rank2_spec main
+recalias main
+refutpos main
+resultmaybe main
+rowgadt_eval main
+rowgadt_fsm main
+rowgadt_fsm_nested main
+rowgadt_het main
+rowgadt_l3i main
+rowgadt_l3iii main
+rowgadt_lvar main
+rowpoly main
+rtl1 main
+rtl2 main
+scopedup main
+selfqual main
+setops main
+shortcircuit main
+stageemit main
+subpartial main
 JSFBROWS
+
+# THE SET MUST COVER EVERY jsrun ROW.  The list above is the jsrun set plus the
+# 8 twin-less pairs; a `jsrun` row with no `jsfallback` twin is a hard error, so
+# a later unit that widens the jsrun list cannot silently leave the fallback arm
+# narrower than the js arm it mirrors.
+for ((i=0;i<ncheck;i++)); do
+  [ "${CKIND[$i]}" = jsrun ] || continue
+  have=0
+  for ((j=0;j<ncheck;j++)); do
+    if [ "${CKIND[$j]}" = jsfallback ] && [ "${CNAME[$j]}" = "${CNAME[$i]}" ] && \
+       [ "${CFN[$j]}" = "${CFN[$i]}" ]; then
+      have=1; break
+    fi
+  done
+  if [ "$have" -eq 0 ]; then
+    echo "error: jsrun row '${CNAME[$i]} ${CFN[$i]}' has no jsfallback row" >&2
+    echo "       (the jsfallback set mirrors the jsrun set: add the pair above)" >&2
+    exit 2
+  fi
+done
 
 # ==================== A3 U1: THE IMPLICIT-PARAMETER SURFACE ====================
 #
