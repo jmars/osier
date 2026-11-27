@@ -4,6 +4,7 @@ module Mid.Wasm.Bin exposing
     , base64
     , funcTable
     , funcref
+    , memoryLimits
     , moduleBytes
     , s64
     , section
@@ -112,6 +113,24 @@ activeElemSegment tableOffset funcIndices =
     -- `i32.const`'s operand is signed LEB128; `s64` below IS that encoder (the
     -- encoding is width-independent for a non-negative offset).
     [ 0x00, 0x41 ] ++ s64 tableOffset ++ [ 0x0B ] ++ u32 (List.length funcIndices) ++ List.concatMap u32 funcIndices
+
+
+-- ============================ THE MEMORY ============================
+-- W8d (plan §2b, the pinned ceiling): the module's ONE memory carries a
+-- MAXIMUM as well as a minimum, so `memory.grow` past the pin FAILS (it answers
+-- -1) instead of growing until the engine's own 4 GiB bound.  That is what
+-- makes exhaustion a moment the emitted code can name (`Mid.Wasm.Emit`'s
+-- `__alloc` calls the `osier_out_of_memory` import on a failed grow).
+
+
+{-| The memory section's one memory: limits flags `0x01` (a minimum AND a
+maximum), then both page counts.  `0x00` — a minimum and no maximum — was the
+pre-W8d shape and is still what `funcTable` uses for the TABLE (a table cannot
+grow here at all, which is a different statement).
+-}
+memoryLimits : Int -> Int -> Bytes
+memoryLimits minPages maxPages =
+    [ 0x01 ] ++ u32 minPages ++ u32 maxPages
 
 
 -- ============================ LEB128 ============================
