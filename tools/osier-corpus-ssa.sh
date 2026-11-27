@@ -71,12 +71,17 @@ MANIFEST="$(ELM_GATE_MANIFEST_ONLY=1 "$GATE" 2>/dev/null)" || {
 # U-P1's gate runs): two of five corpus runs died with "sub produced NO output"
 # when the duplicate emissions collided.  Both emissions are of the same group
 # (identical bytes either way), so dropping the duplicate changes no artifact —
-# it only stops two writers racing on one file.  For anyone reproducing an
+# it only stops two writers racing on one file.  The dedup key is the NAME
+# (awk -F'|' below): a name registered under DIFFERENT entries (the 12
+# `run defuncv` rows, measured 2026-11-26) emits DIFFERENT bytes per entry, and
+# without -F'|' the whole line is $1 so nothing dedupes and the parallel
+# emissions race — the artifact's hash becomes run-dependent.  First
+# registration wins.  For anyone reproducing an
 # enumeration: the raw manifest still holds 160 registrations over 159 unique
 # names; counting registrations is not counting artifacts.
 jq -r '.groups[] | [(.output | split("/")[-1] | sub("\\.(csexp|ssa)$"; "")),
                    (.sources | join(" ")), .entry] | join("|")' \
-  "$MANIFEST" | awk '!seen[$1]++' > "$WORK/plan.tsv"
+  "$MANIFEST" | awk -F'|' '!seen[$1]++' > "$WORK/plan.tsv"
 [ -s "$WORK/plan.tsv" ] || { echo "osier-corpus-ssa: empty plan" >&2; exit 2; }
 
 # ---- one QBE emit per group, in parallel ----
