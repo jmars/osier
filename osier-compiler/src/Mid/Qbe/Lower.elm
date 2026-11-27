@@ -214,6 +214,7 @@ type alias Cold =
     , binderKey : String -- the BINDER-MAP key (the enclosing defun's key for closures, whose params' types live in ITS binder map)
     , qname : String
     , abi : Dict String (List Int) -- B6: the WORD-ABI class table (key -> per-param word widths); MEMBERSHIP is the ABI class
+    , valParams : Dict String (List Bool) -- EMITTER6 F1: each key's DECLARED parameter classes (`True` = the `:val` class — a possible heap reference); the pointer-read refuse reads it, and a key ABSENT here is all-`:val` (the conservative default)
     , floatRet : Set String -- THIS UNIT: the defuns whose DECLARED result is a raw `float` (Rt.floatRetTable) — the result is a `d` register on the word tail, so it is NOT a word and NOT an aggregate; read by `rawAbiRetSigClass` and the two float/word argument classifiers
     , floatRetSlot : Maybe Int -- THIS UNIT: the ONE frame slot a `-> float` defun's tail writes its `d` into, and `@ret` loads back out.  The word tail has no phi, so a two-branch tail If joins its branches HERE instead (both store, both `jmp @ret`); a flat tail stores too, so the two shapes have ONE return path.  `Nothing` for every defun that does not return a float — those emit exactly as before
     , wordRetSlot : Maybe Int -- THIS UNIT: the same protocol for a WORD result, and reserved only when the tail CAN produce a two-ret join (`wordTailJoinsTwoRets`), so no defun that compiles today gains one — the corpus's byte identity is the proof of that estimator.  `Nothing` for every other defun, which emits exactly as before
@@ -2576,6 +2577,7 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                         , binderKey = ""
                         , qname = ""
                         , abi = runtime.abi
+                        , valParams = runtime.valParams
                         , floatRet = runtime.floatRet
                         , floatRetSlot = Nothing
                         , wordRetSlot = Nothing
@@ -3663,7 +3665,7 @@ behaviour.  The measured sites are recorded in
 `handoff-midc-correctness-b-result` (`stage=implement: FINDING`).
 -}
 pallocSlotRefusal :
-    { key : String, proKind : Pro, leaf : Bool, retInSlot0 : Bool, ptrReadCallees : Set String }
+    { key : String, proKind : Pro, leaf : Bool, retInSlot0 : Bool, ptrReadCallees : Set String, valParams : Dict String (List Bool) }
     -> S
     -> Result String ()
 pallocSlotRefusal opts s =
@@ -3687,7 +3689,7 @@ pallocSlotRefusal opts s =
                     (List.reverse s.blocks)
 
             staged =
-                Liveness.ptrReadStaged opts.ptrReadCallees analysis
+                Liveness.ptrReadStaged { callees = opts.ptrReadCallees, valParams = opts.valParams } analysis
         in
         if not (Liveness.allAcrossEmpty analysis) then
             Err (pallocSlotMessage opts.key analysis)
@@ -3707,16 +3709,21 @@ because the two causes have different remedies: an across-slot wants the value
 in a rooted frame or re-read after the call, while a staged argument wants a
 callee that BLITS at entry (i.e. one outside the ptrRead set) or a caller whose
 own frame is rooted.  `ptrReadStaged`'s note is the analysis half.
+
+THE NAMED SLOTS ARE THE HAZARD SLOTS, not the site's whole live-in set: only an
+argument at a `:val`-class parameter position can be a reference the callee
+reads lazily (mid-c EMITTER6 fix round F1), so a scalar argument's slot is
+named by neither the rule nor this message.
 -}
-pallocStagedMessage : S -> String -> List Liveness.Site -> String
+pallocStagedMessage : S -> String -> List ( Liveness.Site, Set Int ) -> String
 pallocStagedMessage s key sites =
     let
         siteText =
             String.join ", "
                 (List.map
-                    (\site ->
+                    (\( site, slots ) ->
                         "slot "
-                            ++ String.join "/" (List.map String.fromInt (Set.toList site.live))
+                            ++ String.join "/" (List.map String.fromInt (Set.toList slots))
                             ++ " staged for the call to '"
                             ++ calleeKey s (Maybe.withDefault "" site.callee)
                             ++ "' at "
@@ -4065,6 +4072,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                     key
                 , qname = qname
                 , abi = sOuter.c.abi
+                , valParams = sOuter.c.valParams
                 , floatRet = sOuter.c.floatRet
                 , floatRetSlot = Nothing
                 , wordRetSlot = Nothing
@@ -4339,6 +4347,16 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                     , proKind = proKind
                     , leaf = leaf
                     , retInSlot0 = retInSlot0
+                    , valParams =
+                        -- THE SAME KEY SPACE AS `ptrReadCallees`: `Site.callee`
+                        -- is the EMITTED symbol (`q_<mangled key>`), while the
+                        -- table is keyed by the defun key — so the mapping is
+                        -- made once here, exactly as the callee set is.
+                        Dict.fromList
+                            (List.map
+                                (\( k, classes ) -> ( "q_" ++ mangle k, classes ))
+                                (Dict.toList s1.c.valParams)
+                            )
                     , ptrReadCallees =
                         -- THE ARM IS DECIDED WHERE THE CALLEE READS (VR1's
                         -- ptrReadD excludes the word arm: `%a<i>` there IS the

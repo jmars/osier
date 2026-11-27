@@ -133,6 +133,7 @@ emitUserSsaSeeded rt src =
                                 { rt
                                     | abi = Dict.union rt.abi m.abi
                                     , floatRet = Set.union rt.floatRet m.floatRet
+                                    , valParams = Dict.union rt.valParams m.valParams
                                 }
                                 True
                                 False
@@ -18133,6 +18134,7 @@ emitUserSsa rt src =
                                     { rt
                                         | abi = Dict.union rt.abi m.abi
                                         , floatRet = Set.union rt.floatRet m.floatRet
+                                        , valParams = Dict.union rt.valParams m.valParams
                                     }
                                 True
                                 False
@@ -18177,6 +18179,7 @@ emitUserSsaWord rt src =
                                 { rt
                                     | abi = Dict.union rt.abi m.abi
                                     , floatRet = Set.union rt.floatRet m.floatRet
+                                    , valParams = Dict.union rt.valParams m.valParams
                                 }
                                 True
                                 False
@@ -18252,6 +18255,7 @@ b6SsaAt rt entryKey src =
                                     { rt
                                         | abi = Dict.union rt.abi m.abi
                                         , floatRet = Set.union rt.floatRet m.floatRet
+                                        , valParams = Dict.union rt.valParams m.valParams
                                     }
                                 True
                                 False
@@ -23658,6 +23662,7 @@ mkUser name keys =
     , defuns = List.map (\k -> { key = k, value = Lit (LNumber 0) }) keys
     , abi = Dict.empty
     , floatRet = Set.empty
+    , valParams = Dict.empty
     }
 
 
@@ -25310,6 +25315,37 @@ midcPallocRootRows rt rawMidText =
                     Ok ssa ->
                         String.contains "function l $q_Upr2_x2ehold" ssa
         )
+
+    , -- ---- (i) FIX ROUND F1: a SCALAR staged argument is LEGAL ----
+      check "PALLOC (i) FIX ROUND F1 — a SCALAR argument staged for a POINTER-READING callee COMPILES: `holdw` (PAlloc, an unscanned `alloc8` block) stages the literal `3` for `readw(w : word)`, and `readw` is ptrRead (direct-only, val arm) — but its DECLARED parameter is `word`, so the slot holds a boxed fixnum, which the collector neither moves nor frees, and the callee's lazy read of it cannot go stale.  MEASURED pre-fix: the same module was REFUSED with the staged message (the refuse keyed on ANY non-empty live-in set), which is the over-refusal this row pins"
+        (case emitUserSsa rt pallocWordArgMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "function l $q_Uwp_x2eholdw" ssa
+                    && String.contains "call $q_Uwp_x2ereadw" ssa
+        )
+
+    , -- ---- (iii) FIX ROUND F1: the POINTER-argument verdict ----
+      check "PALLOC (iii) FIX ROUND F1 — THE POINTER VERDICT: `Mid.Rt.valParamsTable` classifies a `*T` parameter as NOT `:val`, so a pointer argument is exempt from the staged refuse — a pointer's slot holds the pointer VALUE, which the collector never rewrites (the `.mid` surface's `*T` class is a word the author roots explicitly), so a lazy read of it cannot go stale.  MEASURED, the END-TO-END shape is UNREACHABLE on the surface: a `*word` binder cannot cross in a value position at all (`[*word](p)` and `*word wq = [*word](p); call f(wq)` are both refused 'raw word binder read in a VALUE position'), so no `.mid` program can stage a pointer argument for a val-ABI callee today; this row pins the classifier that would admit it if the surface ever spells one.  `val` is `True` and `word`/`*T` are `False` for the same reason (a `float` parameter cannot appear here at all: J11 demands a word-class signature, MEASURED)"
+        (case Rt.parseUserModule pallocClassesMid of
+            Err _ ->
+                False
+
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.exportedTypes parsed of
+                    Err _ ->
+                        False
+
+                    Ok m ->
+                        Dict.get "Uvp.va" m.valParams
+                            == Just [ True ]
+                            && Dict.get "Uvp.wo" m.valParams
+                            == Just [ False ]
+                            && Dict.get "Uvp.pw" m.valParams
+                            == Just [ False ]
+        )
     ]
 
 
@@ -25326,6 +25362,26 @@ pallocSeatMid =
 pallocSeatBeforeMid : String
 pallocSeatBeforeMid =
     "module Usb\ndefun Usb.hold(p : word) -> word {\n  *val q = [*val](p);\n  val v = q[0];\n  word r = payload(v, 0);\n  word w = allocraw(24);\n  return r;\n}"
+
+
+{-| FIX ROUND F1's legal shape (row (i)): the SAME PAlloc caller and the same
+ptrRead callee as `pallocPtrReadMid`, with the staged argument a WORD instead of
+a `val`.  The literal-word probe of the review (`WordArg.holdw` /
+`WordArg.readw`), reduced to the module shape the row can lower.
+-}
+pallocWordArgMid : String
+pallocWordArgMid =
+    "module Uwp\ndefun Uwp.holdw(p : word) -> word {\n  *val q = [*val](p);\n  val v = q[0];\n  word r = payload(call Uwp.readw(3), 0);\n  return r;\n}\ndefun Uwp.readw(w : word) -> val {\n  val junk = call Uwp.churn(mknum(200));\n  return junk;\n}\ndefun Uwp.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uwp.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| FIX ROUND F1's pointer verdict (row (iii)): one parameter per DECLARED class,
+so the row pins `valParamsTable`'s whole classification in one place.  Parsed
+and checked through the user lane, not hand-built: the table a compile carries
+is the one the row reads.
+-}
+pallocClassesMid : String
+pallocClassesMid =
+    "module Uvp\ndefun Uvp.va(a : val) -> val {\n  return mknil;\n}\ndefun Uvp.wo(w : word) -> val {\n  return mknil;\n}\ndefun Uvp.pw(w : *word) -> val {\n  return mknil;\n}"
 
 
 {-| DOOR 2's reproducer (EMITTER6): `hold` is the PAlloc caller and `read` is

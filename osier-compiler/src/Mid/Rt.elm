@@ -105,6 +105,7 @@ type alias Runtime =
     , direct : Defun -> Bool
     , abi : Dict String (List Int)
     , floatRet : Set String
+    , valParams : Dict String (List Bool)
     , hosted : Bool
     }
 
@@ -161,6 +162,54 @@ abiTable decls defuns =
         )
         bySignature
         rawAbi
+
+
+{-| (mid-c EMITTER6 F1) THE DECLARED PARAMETER CLASSES, per key: `True` for a
+`:val` parameter — a possible heap REFERENCE — and `False` for the scalar
+classes (`word`/`int`/`bool`/`float`/`*T`), whose argument slot can only hold a
+word the collector neither moves nor frees.
+
+THE CONSUMER is the pointer-read refuse (`Mid.Qbe.Lower`'s `pallocSlotRefusal`):
+a frame-free caller that stages an argument for a pointer-reading callee is
+refused ONLY at a `:val` position, because only there can the callee's lazy read
+of the caller's unscanned slot go stale.  MEASURED (val arm): the literal-word
+probe — a fixnum staged for `readw(w : word)` — is a 40-byte boxed fixnum in an
+unscanned slot and reads correctly; the same shape with a `val` parameter does
+not.  A `struct`/array parameter is `True` (its storage can hold pointers), so
+only a KNOWN scalar class narrows the refuse, and a key absent from this table
+is all-`:val` at the consumer.
+-}
+valParamsTable : RtAst.Program -> Dict String (List Bool)
+valParamsTable defuns =
+    List.foldl
+        (\d acc -> Dict.insert d.key (List.map (\p -> isValClass p.ty) d.params) acc)
+        Dict.empty
+        defuns
+
+
+isValClass : RtAst.Type -> Bool
+isValClass ty =
+    case ty of
+        RtAst.TWord ->
+            False
+
+        RtAst.TBool ->
+            False
+
+        RtAst.TFloat ->
+            False
+
+        RtAst.TPtr _ ->
+            False
+
+        RtAst.TVal ->
+            True
+
+        RtAst.TStruct _ ->
+            True
+
+        RtAst.TArray _ _ ->
+            True
 
 
 {-| THE FLOAT-RESULT SET: the defun keys whose declared result is a raw `float`
@@ -610,6 +659,7 @@ loadText wordVal source =
                         , direct = directArm wordVal
                         , abi = abiTable module_.decls ast
                         , floatRet = floatRetTable ast
+                        , valParams = valParamsTable ast
                         , hosted = List.any (\d -> d.key == "Rt.hostRun") ast
                         }
 
@@ -878,6 +928,7 @@ type alias UserModule =
     , defuns : List Defun
     , abi : Dict String (List Int)
     , floatRet : Set String
+    , valParams : Dict String (List Bool)
     }
 
 
@@ -1037,6 +1088,7 @@ checkLowerUserModule externs parsed =
                 , defuns = defuns
                 , abi = abiTable parsed.decls parsed.ast
                 , floatRet = floatRetTable parsed.ast
+                , valParams = valParamsTable parsed.ast
                 }
             )
 
