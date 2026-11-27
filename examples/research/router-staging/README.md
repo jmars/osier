@@ -13,10 +13,12 @@ surface plus the hook, the same seam `examples/research/links-staging` uses one
 level down (there the generated value is a record of URL builders; here it is
 the router itself).
 
-**M2 U1 is what this directory holds today**: the route DSL, the handlers, the
-app, and the two gate rows that pin the two ends the generator will stand on.
-The generator (`RouterGen.emit`), the consumer (`RouterMain`), the generated
-module's byte pin and the oracle are U2/U3; nothing here pretends to be them.
+**M2 U1-U3 are what this directory holds today**: the route DSL and the
+handlers (`Routes.elm`, `App.elm`), the generator (`RouterGen.emit`), the
+consumer (`RouterMain`), the hand-written twin (`RouterOracle`), and the nine
+gate rows that pin the two ends, the generated module's bytes, the twin
+comparison, the determinism of the emit and the three refusals.  U4 finalizes
+the write-up; the code here is what those rows prove.
 
 ## The files
 
@@ -24,6 +26,9 @@ module's byte pin and the oracle are U2/U3; nothing here pretends to be them.
 | --- | --- |
 | `Routes.elm` | **the route list as a value**: `Seg` (`Lit` / `Param name PType`), `PType` (`PInt` / `PStr`), `Route` (label, segments, handler name) and `routes` — one static-only route and one route with a single `Param "id" PInt` |
 | `App.elm` | **the handlers and the app**: `handleUser : _ -> String` (its request record is the annotation hole, closed by the checker from the body's own demands), `handleIndex : String` (the static route's handler), and `main`, which runs them on literal records |
+| `RouterGen.elm` | **the generator** (`emit : String`): walks `Routes.routes` and the checker's report (`M1Types.typesJson`), refuses by name when the two disagree, and answers the text of `module RouterEmit` — the dispatch, the label-keyed table, and the two hand-rolled helpers |
+| `RouterMain.elm` | **the consumer** (stage 2): the generated `route` on a param'd path and on a miss, and the generated `table` read at a literal `Label` — the re-parse/re-typecheck of the generated text is part of every row that compiles it |
+| `RouterOracle.elm` | **the oracle** (stage 2): the hand-written twin router beside the generated one, compared per path as exact Strings (`verdict got want`) |
 
 ## The two ends U1 pins
 
@@ -118,8 +123,8 @@ cc /tmp/router.s -o /tmp/router.bin -lc
 /tmp/router.bin App.main                      # "user 42|index|2"
 ```
 
-The reporting invocation (what the `router_types` row does — inv 1 of the
-two-invocation driver U2 will run):
+The reporting invocation (what the `router_types` row does — invocation 1 of the
+two-invocation driver):
 
 ```sh
 cd osier-compiler
@@ -133,8 +138,9 @@ cat /tmp/router-stage/M1Types.elm             # the same text, as a module
 ```
 
 The stage-1 generator is the dummy `StageHookGen.emit` (it emits an unrelated
-module): this invocation exists for the report, and U2's second invocation is
-the one that runs `RouterGen.emit` over `M1Types.typesJson` plus `Routes.routes`
+module): this invocation exists for the report, and the second invocation
+(`router_main`, `router_emit_text`, `router_oracle`, `router_det` and the three
+refusal rows) runs `RouterGen.emit` over `M1Types.typesJson` plus `Routes.routes`
 with the flag OFF in its own stage dir.  The reason it is TWO invocations is
 MEASURED: `M1Types.elm` is written after stage 1 has already typechecked its
 source list, so importing it in the same invocation is refused
@@ -146,5 +152,7 @@ Or through the gate (from the repo root), which owns the rows:
 tests/elm-fixtures/run-elm-gate.sh
 ```
 
-The rows are `router_app` and `router_types`.  Neither registers a compile
-group, so the `.ssa` corpus baseline does not move.
+The rows are `router_app`, `router_types`, `router_main`, `router_emit_text`,
+`router_oracle`, `router_det`, `router_mismatch`, `router_badparam` and
+`router_duplabel`.  None registers a compile group, so the `.ssa` corpus
+baseline does not move.
