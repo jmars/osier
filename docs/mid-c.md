@@ -108,7 +108,9 @@ something that is neither a block nor an `if` — the message names both spellin
 term-position chain, a one-sided chain and a statement-position chain. The block-branch
 `if` EXPRESSION (`EIfBlock`, §1.4) is NOT extended: its else is a braced VALUE block on
 both arms, so `if (c) { .. } else if (..) { .. }` in an expression slot stays a loud
-reject (row `ELSEIF (j)`).
+reject (row `ELSEIF (j)`). The keyword boundary is enforced: `elseif` (glued) is not a
+keyword and is refused by name (row `ELSEIF (k)`), because the literal `else` match has
+no token boundary of its own.
 
 Two differences you must internalise:
 

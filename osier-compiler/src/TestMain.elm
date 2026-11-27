@@ -26296,7 +26296,10 @@ The rows are, in order of strength:
     `if` (the message names the two spellings), `else if` without the
     condition's parentheses, and the EXPRESSION-position `if (c) {..} else if
     ..` (`EIfBlock`'s else is a VALUE block — the sugar must not leak there;
-    that row is green before and after, which is its point).
+    that row is green before and after, which is its point).  (k) pins the
+    spellings the grammar does NOT have: `elseif` is not a keyword, and the
+    literal `else` match has no token boundary, so it must be refused rather
+    than read as `else` + `if`.
 -}
 midcElseifRows : Rt.Runtime -> String -> List String
 midcElseifRows rt rawMidText =
@@ -26376,6 +26379,15 @@ midcElseifRows rt rawMidText =
                 (case Parse.parseExp elseifExprPosSrc of
                     Err msg ->
                         String.contains "expected `{`" msg
+
+                    Ok _ ->
+                        False
+                )
+
+            , check "ELSEIF (k) `elseif` (no space) is NOT a keyword and is REFUSED BY NAME: `spelled` matches the literal `else` with no token boundary, so without the peek the glued spelling would read as `else` + `if` and quietly become a chain — C rejects it and the grammar here does too"
+                (case Parse.parseBlock elseifGluedSrc of
+                    Err msg ->
+                        String.contains "`elseif` is not a keyword" msg && String.contains "else if (cond)" msg
 
                     Ok _ ->
                         False
@@ -26470,6 +26482,11 @@ elseifMissingParensSrc =
 elseifExprPosSrc : String
 elseifExprPosSrc =
     "if (c) { return 1; } else if (d) { return 2; } else { return 3; }"
+
+
+elseifGluedSrc : String
+elseifGluedSrc =
+    "{\n  if (c) {\n    return 1;\n  } elseif (d) {\n    return 2;\n  }\n}"
 
 
 {-| J17 — `return`/`recur` INSIDE A LOOP BODY is a LOUD REJECT (the loop

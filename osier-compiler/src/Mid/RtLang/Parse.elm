@@ -4191,18 +4191,42 @@ ifTail =
         elseTail
 
 
-{-| `['else' (block | if-chain)]` — no `else` at all is the `Nothing` handback
-(the `&&`-style absent case).  A PRESENT `else` whose continuation is illegal
-stays LOUD: `spelled` commits whatever `elseBody` says, so `else` + garbage is
-a parse error with a message naming the two spellings, never a missing-else.
-The one-sided chain's own `Nothing` (an inner if with no else) comes from the
-recursive `ifTail`, not from here.
+{-| `['else' (block | if-chain)]` — no `else` at all is the `Nothing` handback.
+A PRESENT `else` whose continuation is illegal stays LOUD: `spelled` commits
+whatever `elseBody` says, so `else` + garbage is a parse error with a message
+naming the two spellings, never a missing-else.  The one-sided chain's own
+`Nothing` (an inner if with no else) comes from the recursive `ifTail`, not
+from here.
+
+The token is PEEKED first, and only an EXACT `else` token is an else: the
+literal match `spelled` performs has no token boundary, so `elseif (c) {..}`
+would otherwise read as `else` + `if` — a spelling the grammar does not have
+(C rejects it) and this unit must not add.  A token that merely STARTS with
+`else` is refused BY NAME at the token's own position, which keeps the failure
+where the user wrote it (a handback there would leave the fold to report a
+token it cannot use).
 -}
 elseTail : ParserFast.Parser (Maybe Block)
 elseTail =
-    ParserFast.oneOf2
-        (ParserFast.map Just (spelled "else" elseBody))
-        (succeed Nothing)
+    ParserFast.offsetSourceAndThen
+        (\offset src ->
+            case tokenAtOff offset src of
+                Just ( "else", _ ) ->
+                    ParserFast.map Just (spelled "else" elseBody)
+
+                Just ( tok, _ ) ->
+                    if String.startsWith "else" tok then
+                        commit
+                            (ParserFast.problem
+                                ("`" ++ tok ++ "` is not a keyword — write `else if (cond) {..}` with a space, or `else {..}`")
+                            )
+
+                    else
+                        succeed Nothing
+
+                Nothing ->
+                    succeed Nothing
+        )
 
 
 {-| The `else`'s continuation: a braced block (the nested spelling) or an
