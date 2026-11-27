@@ -2,9 +2,14 @@
 
 These are the probes the paper cites that previously lived only in `/tmp`
 (handoff `rowgadt`, gap G3). Each file is a small, self-contained program
-compiled by the same checker the gate exercises. They are **not** registered
-in `tests/elm-fixtures/run-elm-gate.sh`; they are reproducible here, from a
-clean checkout, with the one-liner below. (This includes the external FSM
+compiled by the same checker the gate exercises. The loose probes are **not**
+registered in `tests/elm-fixtures/run-elm-gate.sh`; they are reproducible here,
+from a clean checkout, with the one-liner below. (Some of the DIRECTORIES are
+gate-registered — `staged-interp/`, `rank2-handler/`, `links-staging/`,
+`router-staging/`, `given-alternative/`, `given-codec/`; `../README.md` names
+each one's rows. This sentence used to say "not registered" without that
+qualification, which stopped being true as those units landed.) (This includes
+the external FSM
 example of gap G4, `fsm/door.elm`: it is **not** gate-registered either — it is
 verified by hand, compiling clean with `main` printing `"open:42"`, and its
 behaviour is pinned separately by the `rowgadt_fsm*` gate fixtures, which are a
