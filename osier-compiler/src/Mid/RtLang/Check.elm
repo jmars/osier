@@ -814,6 +814,28 @@ checkExportsMidc exports arities =
                                                    )
                                     )
 
+                            else if List.any (\t -> t == TFloat) (List.map project (Tuple.first (splitArrow e.sig.ty))) then
+                                -- DPARAM: the PARAMETER half of the same
+                                -- boundary gap.  `project` maps the opaque
+                                -- `float` atom to TFloat, so an export written
+                                -- `float -> val` declares a callee that reads a
+                                -- `d` register while the Osier side hands it a
+                                -- BOXED `:val` pointer — the mirror image of
+                                -- the `d` -> `Float` case above, and refused at
+                                -- the same declaration for the same reason: the
+                                -- only thing between the two would be a silent
+                                -- ABI clash.
+                                Err
+                                    (bare "EXPORT"
+                                        ("key '" ++ e.key ++ "' is exported with a `float` parameter, and the import boundary has no `Float` -> `d` unboxing yet") |> withTitle "BAD SIGNATURE"
+                                        |> withHint ("export a `val` wrapper that takes the number and converts: `defun "
+                                                        ++ e.key
+                                                        ++ "v(n : val) -> val { return "
+                                                        ++ e.key
+                                                        ++ "([float](payload(n, 0))); }`"
+                                                   )
+                                    )
+
                             else
                                 checkExportsMidc rest arities
 
@@ -2305,26 +2327,38 @@ validateParams ctx wordAbi params =
                             )
 
                 TFloat ->
-                    -- THIS UNIT: a `float` PARAMETER has no register class.
-                    -- The word ABI carries word-class parameters in `l`
-                    -- registers, and a `d` register in the prologue would make
-                    -- the parameter list a MIXED class list (a second
-                    -- signature/prologue pair) — its own unit.  Before this row
-                    -- the signature was ADMITTED and the declared class was a
-                    -- lie in both ABIs (MEASURED, the B6 row that used to stand
-                    -- at TestMain's "float -> NOT a WORD": `defun f(f : float)
-                    -- -> word` lowered as a VALUE-ABI defun that treated the
-                    -- `float` parameter as an `l` pointer to the caller's
-                    -- 40-byte Value), and a body that then USED the parameter
-                    -- as a float died later at the AREA 5 emit site with a
-                    -- message about raw nodes — naming neither the parameter
-                    -- nor the fix.
-                    Err
-                        (reject ctx "J11"
-                            ("parameter '" ++ p.name ++ "' is a `float` — a float parameter is not a register class of the word ABI yet")
-                            |> withTitle "BAD SIGNATURE"
-                            |> withHint "pass it through a declared `f64` extern, or compute it inside the defun"
-                        )
+                    -- DPARAM: a `float` PARAMETER is a `d` register on the
+                    -- WORD ABI — C's `double f(double x, long y)` — so it is
+                    -- admitted exactly where the signature is word-ABI (which
+                    -- `Ast.wordAbiSig` now answers, mixed parameter list and
+                    -- all).  The VALUE ABI has no register class for it: its
+                    -- parameters are 40-byte frame slots and its result is a
+                    -- `:val`, so a `d` would have nowhere to live and the
+                    -- callee would read a `:val` pointer as a float.  That is
+                    -- the one remaining shape of the old J11, and it is still
+                    -- loud, naming the parameter and both ways out.
+                    --
+                    -- HISTORY (why the old row was wrong, and this one is
+                    -- measured): before DPARAM every float parameter was
+                    -- refused here, because the signature was ADMITTED and the
+                    -- declared class was a lie in both ABIs (MEASURED, the B6
+                    -- row that used to stand at TestMain's "float -> NOT a
+                    -- WORD": `defun f(f : float) -> word` lowered as a
+                    -- VALUE-ABI defun that treated the `float` parameter as an
+                    -- `l` pointer to the caller's 40-byte Value), and a body
+                    -- that then USED the parameter as a float died later at the
+                    -- AREA 5 emit site with a message about raw nodes — naming
+                    -- neither the parameter nor the fix.
+                    if wordAbi then
+                        Ok ()
+
+                    else
+                        Err
+                            (reject ctx "J11"
+                                ("parameter '" ++ p.name ++ "' is a `float` in a defun whose signature is not all word-class — the value ABI has no `d` register to carry it")
+                                |> withTitle "BAD SIGNATURE"
+                                |> withHint "make every parameter and the result word-class (a float parameter is a `d` register there), or pass it through a declared `f64` extern"
+                            )
 
                 TArray _ _ ->
                     -- J11 RATIONALE: B6's word ABI does not open this one —

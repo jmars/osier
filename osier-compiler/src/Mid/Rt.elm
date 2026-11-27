@@ -111,7 +111,9 @@ type alias Runtime =
 {-| B6 — THE ABI CLASS TABLE (plan Q7): the keys that lower with the WORD ABI,
 each mapped to its PER-PARAMETER word widths (1 for a `word`/`int`/`bool`/`*T`
 parameter, the struct's word size for a struct VALUE parameter — the width is
-what the callee's entry copy spills).  A key ABSENT from this dict takes the
+what the callee's entry copy spills — and **0 for a `float` parameter**, which
+is a `d` register: the class encoding DPARAM added, read by the prologue's
+signature and by every call site).  A key ABSENT from this dict takes the
 value ABI (`:val`/lean), which is every key that was value-ABI before B6, so
 absence is the safe default.
 
@@ -160,23 +162,24 @@ abiTable decls defuns =
         rawAbi
 
 
-{-| THIS UNIT — the FLOAT-RESULT SET: the defun keys whose declared result is a
-raw `float` and whose parameters are all word-class.  Those are C's
-`double f(long)`: word-ABI parameters (`l`) and a `d` result, so the lowerer
-reads this set to give the result its `d` class in ONE place
-(`Lower.rawAbiRetSigClass`, which both the signature and the call site read)
-and to route a float-result tail/operand through `rawFltArg` rather than
-`rawWordArg`.
+{-| THE FLOAT-RESULT SET: the defun keys whose declared result is a raw `float`
+and whose parameters are word-class-or-`float`.  Those are C's
+`double f(double x, long y)`: word-ABI parameters (`l`, and `d` for the float
+ones since DPARAM) and a `d` result, so the lowerer reads this set to give the
+result its `d` class in ONE place (`Lower.rawAbiRetSigClass`, which both the
+signature and the call site read) and to route a float-result tail/operand
+through `rawFltArg` rather than `rawWordArg`.
 
 A `val` anywhere in the parameters keeps a key OUT: that signature is not
-word-ABI, so it has no word tail for this set to classify.  (A `float`
-PARAMETER cannot appear at all — Check's J11 rejects it.)
+word-ABI, so it has no word tail for this set to classify.  A `float`
+PARAMETER is admitted (it is a `d` register, never a `val`): it does not change
+the RESULT's class, which is all this set is about.
 -}
 floatRetTable : RtAst.Program -> Set String
 floatRetTable defuns =
     List.foldl
         (\d acc ->
-            if List.all RtAst.wordClassTy (List.map .ty d.params) && d.ret == RtAst.TFloat then
+            if List.all (\t -> RtAst.wordClassTy t || t == RtAst.TFloat) (List.map .ty d.params) && d.ret == RtAst.TFloat then
                 Set.insert d.key acc
 
             else
@@ -187,13 +190,25 @@ floatRetTable defuns =
 
 
 {-| One parameter's width in WORDS: a struct VALUE is its layout size (the
-same `sizeof(S)` the checker computes), everything else is one word.
+same `sizeof(S)` the checker computes), a `float` parameter is **0** — it is a
+`d` REGISTER, so it consumes no word of the parameter list and no frame slot —
+and everything else is one word.
+
+The ZERO is the class encoding the call site and the prologue both read
+(DPARAM): a width is `0` exactly for the `d` class, so `paramBases` gives it a
+register ordinal and no width, `Lower`'s signature gives that ordinal the `d`
+class, and the call site passes a float word through `rawFltArg` instead of a
+word through `rawWordArg`.  A `float` parameter's ordinal is still its own
+(`%a<i>`), so the `l` parameters' register numbers do not move.
 -}
 paramWords : List RtAst.Decl -> RtAst.Param -> Int
 paramWords decls p =
     case p.ty of
         RtAst.TStruct sname ->
             Maybe.withDefault 1 (RtCheck.sizeofStruct decls sname)
+
+        RtAst.TFloat ->
+            0
 
         _ ->
             1

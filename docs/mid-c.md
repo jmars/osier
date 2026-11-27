@@ -235,17 +235,31 @@ spelling exists yet to rewrite the runtime with.
 - `defun Mod.key(a : word, b : val) -> val { .. }` — one spelling only. There is no C
   function-header form: a C identifier cannot contain `.`, and a module-qualified key is
   the namespace rule (row `check: REJECT — a defun keyed without a namespace (uncallable, unlowerable)`).
-- **`-> float`**: a defun whose parameters are all word-class may declare `-> float` —
-  C's `double f(long)`. The parameters are `l` registers and the result is a `d`
-  register, so the defun is still WORD-ABI (register parameters, a one-word tail) and
-  its signature spells the class: `function d $q_M_x2ehalf(l %a0)`. A caller may put
-  the result anywhere a float word is legal — an `f64` extern argument, `mkflt(..)`, an
-  operand of `f+ f- f* f/` — and a final `if` may have a float branch on each side (the
-  branches join through one reserved result slot; the word tail has no phi). Citation:
-  fixture `tools/qbe/fixtures/user-mid-flt.mid`, whose printed value (1.625) is the
-  proof the register class is right — a `d` read out of the wrong register prints
-  garbage. A `float` **parameter** and an exported `-> float` defun are the two shapes
-  that stay unbuilt; both are loud rejects (§4, §6).
+- **`-> float`**: a defun whose parameters are word-class-or-`float` may declare `-> float` —
+  C's `double f(double x, long y)`. The word-class parameters are `l` registers, a
+  `float` parameter is a `d` register, and the result is a `d` register, so the defun is
+  still WORD-ABI (register parameters, a one-word tail) and its signature spells the
+  class: `function d $q_M_x2ehalf(l %a0)`. A caller may put the result anywhere a float
+  word is legal — an `f64` extern argument, `mkflt(..)`, an operand of
+  `f+ f- f* f/` — and a final `if` may have a float branch on each side (the branches
+  join through one reserved result slot; the word tail has no phi). Citation: fixture
+  `tools/qbe/fixtures/user-mid-flt.mid`, whose printed value (1.625) is the proof the
+  register class is right — a `d` read out of the wrong register prints garbage. An
+  exported `-> float` defun stays unbuilt and is a loud reject (§6).
+- **A `float` PARAMETER** — a MIXED class parameter list, C's
+  `double f(double x, long y)`: `defun M.f(x : float, n : word) -> float { return x f+
+  [float](n); }` emits `function d $q_M_x2ef(d %a0, l %a1)`. The `float` parameter is a
+  `d` REGISTER: it is not stored to a frame slot, it is not a GC root (it lives in an
+  `xmm` register across a safepoint, which the churn row is what proves), and the call
+  site passes it as a `d` argument (`=d call $q_M_x2ef(d %t0, l %a1)`) while word
+  arguments stay `l`. ONE table entry decides both ends: `Mid.Rt.paramWords` encodes
+  the class as a per-parameter width (0 = `d`), and the callee's signature and every
+  call site read it (`Lower.paramWidthAt`), so an argument cannot be passed in a
+  register its parameter is not. A `float` parameter is admitted only where the
+  signature is WORD-ABI: a `val` anywhere in the signature keeps the value ABI, whose
+  frame slots have no `d` class, and that stays a J11 (§4, §6). Citations — `TestMain`
+  rows `DPARAM (a)`…`(g)` and fixture `tools/qbe/fixtures/user-mid-dparam.mid`, whose
+  printed 32.5 is the behavioural proof on both arms.
 - **A float LITERAL in a float-word position**: `x f/ 2.0`, `2.0 f* y`, `x f== 2.0`,
   a one-sided `x f< 2.5`, and a literal as a declared `f64` extern's argument are all
   legal — the literal is materialized as a `d` temp loaded from the shared `flt:`
@@ -397,7 +411,7 @@ and which are the kind that corrupts the heap.
 | 8 | `defun` / `module` / `@flag` | `int f(..) { }` | `defun` takes a dotted key (a C identifier cannot contain `.`), and `module` names the namespace. `@flag`/`@!flag` are **checked** `#ifdef`s: two defuns with the same key and complementary guards, one active per flag set (J8), and every build arm is tested. |
 | 9 | no `++` / `--` | `i++`, `--i` | Not a design stance, just absent: write `i = i + 1;`. `--x` is a loud reject that says so. (Removing the *spelling* costs nothing; the semantics it hides — an extra load/store and a result value — are worth seeing.) |
 | 10 | **J12: no pointer arithmetic** | `p + 1`, `p[i]` scaling | Address math must happen on a `word` binder, so no context-dependent scaling exists anywhere. See §2.1 for the exact rule. |
-| 11 | `val` is not let-bindable as a `float` | `double x = ...` | A float word is not a nameable value in the lowering: `float x = ..;` is a J1 reject ("recompute the float expression at each use, or bind it boxed with `mkflt`"). A float **parameter** is NOT fine: a `d` register in the parameter list is a second register class in the signature/prologue pair, so it is a J11 reject — a float RESULT is the one that landed (`-> float`, §1.3). |
+| 11 | `val` is not let-bindable as a `float` | `double x = ...` | A float word is not a nameable value in the lowering: `float x = ..;` is a J1 reject ("recompute the float expression at each use, or bind it boxed with `mkflt`"). A float **parameter** IS fine on the WORD ABI — it is a `d` register beside the `l` ones (DPARAM, §1.3) — but a `val` anywhere in the signature keeps the value ABI, whose slots have no `d` class, so that shape is still a J11 reject. |
 | 12 | spaces, never tabs | tabs are fine | The whitespace set is space, `\n`, `\r`; a tab is a loud parse reject. |
 | 13 | a `val` **condition** must be a KNOWN BOOL | `if (x)` on any scalar | The two arms disagree about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is falsy) and the val arm jumps on `isBool && payload == 0` (truthy), so the same source branches differently per arm — silently. The checker therefore admits only a `mkbool(..)`, a join whose branches are all known, a `&&`/`||` whose both operands are known, a `val` binder whose every declaration is known (including BOTH arms of every statement-`if` in a value block, each by its terminator spine), or a `bool` origin (a `bool` binder/parameter and the bool shapes the lowering boxes: `true`/`false`, `[val](b)`, `[bool](w)`), and rejects the rest (`BAD CONDITION`, naming the binder). §1.2 states the rule; `TestMain` rows `BOOLCOND (a)`…`(aj)` pin it — `(n)`/`(o)`/`(p)`/`(q)` are the nested-statement-arm rejects and `(y)`…`(ad)` the FALLING-arm (terminator-spine) twins of them, `(r)`/`(ae)`/`(af)`/`(ag)` the parameter cases (`val` shadowed, `bool` demoted in the body / in an arm / in a loop body), `(s)`/`(t)`/`(u)`/`(v)`/`(w)`/`(x)`/`(ah)`/`(ai)`/`(aj)` the bool origins. The runtime's own 21 `if (<val binder>)` sites are exempt (the rule is the user-module path's). There is no cast from a `val` to anything branchable: `[bool]` takes a WORD or a bool, and `[val](b)` only BOXES a bool. The SCOPE half of the same arm-dependence — a name re-declared inside an arm leaking to the sibling arm and to the continuation — is §1.2's **Scope is the BLOCK's** rule, fixed in the LOWERER and pinned by `TestMain` rows `ARMBIND (a)`…`(f)` on both arms (the checker was already block-scoped, so no check changed). |
 
@@ -498,7 +512,8 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | an Osier call to a key your `.mid` did not export | `err type error at 4:5: unknown name: T8.priv` | add the `export T8.priv : val -> val` line — an unexported defun is module-private |
 | an export naming a key with no defun | `key 'T7.pub' names no defun in the module` + hint `every export must name an existing defun — fix the key, or add the defun it claims` / `-- EXPORT` | fix the key or add the defun |
 | an export whose arrow count disagrees with the defun | `key 'X.f' declares arity 2 but the defun has arity 1` | make the arrow list match the parameters |
-| `defun M.f(k : float) -> word` | banner `BAD SIGNATURE`, rule ``parameter 'k' is a `float` — a float parameter is not a register class of the word ABI yet`` + hint ``pass it through a declared `f64` extern, or compute it inside the defun`` / `-- M.f: J11` | take the value as a `word` and convert inside (`[float](n)`), or declare the `f64` extern that takes it — a `d` register in the PARAMETER list is a second register class, and it is its own unit |
+| `defun M.f(k : float, v : val) -> word` | banner `BAD SIGNATURE`, rule ``parameter 'k' is a `float` in a defun whose signature is not all word-class — the value ABI has no `d` register to carry it`` + hint ``make every parameter and the result word-class (a float parameter is a `d` register there), or pass it through a declared `f64` extern`` / `-- M.f: J11` | make the signature word-class (a `float` parameter is a `d` register on the WORD ABI — DPARAM, §1.3 — so `defun M.f(k : float, n : word) -> word` is legal), or declare the `f64` extern that takes it |
+| `export M.f : float -> val` on a defun with a `float` parameter | banner `BAD SIGNATURE`, rule ``key 'M.f' is exported with a `float` parameter, and the import boundary has no `Float` -> `d` unboxing yet`` + hint ``export a `val` wrapper that takes the number and converts: `defun M.fv(n : val) -> val { return M.f([float](payload(n, 0))); }``` / `-- EXPORT` | export the `val` wrapper. The `.mid` defun itself is fine — it is the IMPORT boundary that has no `Float` -> `d` step, so the Osier side would hand the callee a boxed `:val` where it reads a `d` register (the mirror of the `-> float` export reject below) |
 | `export M.half : word -> float` on a `-> float` defun | banner `BAD SIGNATURE`, rule ``key 'M.half' is exported with a `float` result, and the import boundary has no `d` -> `Float` boxing yet`` + hint ``export a `val` wrapper: `defun M.halfv(n : val) -> val { return mkflt(M.half(payload(n, 0))); }``` / `-- EXPORT` | export the `val` wrapper. The `.mid` defun itself is fine — it is the IMPORT boundary that has no `d` -> `Float` step, so an Osier caller would read the `d` as a `:val` |
 | `val x = mknum(5); if (x) { return 11; } return 22;` — and the same shape as a `while`/`do-while`/`for`/`?:` condition, a `val` PARAMETER, a `call` returning `-> val`, or a value block whose nested mid-block `if` arm yields a non-bool | banner ``BAD CONDITION``, rule ``'if' condition is the `val` binder 'x', which the checker cannot establish as a BOOLEAN`` (the rule names the DOOR: ``'while' condition``, ``'do-while' condition``, ``'for' condition``; the parameter form says ``the `val` PARAMETER 'flag'``; a call says ``the result of `call M.g` ``; a demoted name says ``the `val` binder 'x' (a re-declaration of 'x' elsewhere in this defun is not a known bool)``) + hint ``bind it from `mkbool(..)` and never reassign it, declare the binder (or the parameter) `bool`, or write the compare inline`` / `-- M.f: J1`, caret under the condition. The source was arm-dependent and SILENT before the rule: `22` on the word arm, `11` on the val arm — and a value block with a non-bool statement-`if` arm printed `22` vs `11` too | bind it from `mkbool(..)` and never reassign it (`val x = mkbool(n == 5);`), declare the binder/parameter `bool`, or write the compare inline (`if (n == 5) { .. }`). Those are the only three: a `val` local cannot be reassigned at all (`'x' is a val, and a `val` local cannot be assigned`), and no cast makes a `val` branchable (`[bool]` takes a WORD or a bool; `[val](b)` only boxes a bool). Rows: `BOOLCOND (a)`/`(j)` (the message and the hint), `(h)` (the loop door names itself), `(b)`/`(e)`/`(f)`/`(l)`/`(s)`/`(t)`/`(u)`/`(v)`/`(w)`/`(x)` (the admitted origins), `(c)`/`(d)`/`(g)`/`(m)`/`(n)`/`(o)`/`(p)`/`(q)`/`(r)` (the rejects) |
 | `--x` | `` `mid-c has no `--`: write `x = x - 1` `` | `x = x - 1;` — and `-x` alone IS unary minus now (`TestMain` row ``S4 `--x` REJECTS naming the fix (`x = x - 1`): the guard runs BEFORE the token read, so a C-prior's decrement can never silently read as a double negation``) |

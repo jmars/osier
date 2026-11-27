@@ -3875,7 +3875,33 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                             ++ List.indexedMap (\j cid -> ( cid, nparams + slotBase + j )) captures
                         )
                 , rawInt = Dict.empty
-                , rawFloat = Dict.empty
+                , rawFloat =
+                    -- DPARAM: a `float` parameter IS its `d` register — the
+                    -- binder is registered HERE (never in `rawWord`), which is
+                    -- what makes `rawFloatOf`/`isFloatKnown` read it as a raw
+                    -- float and `lowerValValue` rebox it at a value boundary.
+                    -- Nothing is stored to a frame slot: the parameter never
+                    -- leaves the register (the prologue's `paramBlits` skips
+                    -- the rawAbi class entirely).
+                    if rawAbi then
+                        Dict.fromList
+                            (List.filterMap
+                                (\pair ->
+                                    let
+                                        ( base, p ) =
+                                            pair
+                                    in
+                                    if base.width == 0 then
+                                        Just ( p.id, Il.Tmp ("a" ++ String.fromInt base.reg) )
+
+                                    else
+                                        Nothing
+                                )
+                                (List.map2 (\b p -> ( b, p )) bases lambda.params)
+                            )
+
+                    else
+                        Dict.empty
                 , rawWord =
                     if rawAbi then
                         -- each rawAbi param arrives in its own `l` register (a0..);
@@ -3883,20 +3909,31 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                         -- COPIED from its incoming register into a fresh stack
                         -- block in the prologue, and the binder names THAT block —
                         -- so a struct parameter is an ordinary struct value (its
-                        -- address) for the whole body.
+                        -- address) for the whole body.  DPARAM: a `float`
+                        -- parameter is NOT a raw word — it is a `d` register and
+                        -- `rawFloat` above owns it, so a float in a word position
+                        -- stays the loud class error it should be.
                         Dict.fromList
-                            (List.map2
-                                (\base p ->
-                                    ( p.id
-                                    , if base.width > 1 then
-                                        Il.Tmp ("bx" ++ String.fromInt base.reg)
+                            (List.filterMap
+                                (\pair ->
+                                    let
+                                        ( base, p ) =
+                                            pair
+                                    in
+                                    if base.width == 0 then
+                                        Nothing
 
-                                      else
-                                        Il.Tmp ("a" ++ String.fromInt base.reg)
-                                    )
+                                    else
+                                        Just
+                                            ( p.id
+                                            , if base.width > 1 then
+                                                Il.Tmp ("bx" ++ String.fromInt base.reg)
+
+                                              else
+                                                Il.Tmp ("a" ++ String.fromInt base.reg)
+                                            )
                                 )
-                                bases
-                                lambda.params
+                                (List.map2 (\b p -> ( b, p )) bases lambda.params)
                             )
 
                     else
@@ -4075,7 +4112,24 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                     -- parameters included — a struct crosses as the address of
                     -- the caller's storage and the callee copies it into its
                     -- own block at entry (see `structParamCopies`).
-                    List.map (\i -> ( "a" ++ String.fromInt i, Base L )) (List.range 0 (nparams - 1))
+                    --
+                    -- DPARAM: a `float` parameter is the one `d` register.
+                    -- The width table's 0 IS that class (Mid.Rt.paramWords),
+                    -- and the ordinal is still the parameter's own, so the `l`
+                    -- registers' numbers do not move.  The class is read from
+                    -- the SAME table the call site reads (`rawAbiArg`), so the
+                    -- two ends of the ABI cannot disagree.
+                    List.indexedMap
+                        (\i _ ->
+                            ( "a" ++ String.fromInt i
+                            , if paramWidthAt i widths == 0 then
+                                Base D
+
+                              else
+                                Base L
+                            )
+                        )
+                        lambda.params
 
                 RtGeneric ->
                     -- VR1: a value param is an `l` POINTER to the caller's
@@ -4395,13 +4449,25 @@ lowerFunBody entry key qname lambda captures rt sOuter =
 
 {-| B6 — each parameter's incoming register and its width in words.  The
 REGISTER is the parameter's ORDINAL (`a0`, `a1`, ...): the word ABI passes ONE
-`l` register per parameter however wide it is — a struct VALUE crosses as the
+register per parameter however wide it is — a struct VALUE crosses as the
 ADDRESS of the caller's storage, and the callee copies `width` words out of it
 at entry.  A parameter of width 1 is its own word, so the copy is skipped.
+DPARAM: width 0 is the `d` class (a `float` parameter), which is its own
+register and copies nothing.
 -}
 paramBases : List Int -> List { reg : Int, width : Int }
 paramBases widths =
     List.indexedMap (\i w -> { reg = i, width = w }) widths
+
+
+{-| One parameter's width in the ABI table, by POSITION — the class question
+both ends of a word-ABI call ask (`0` = the `d` class, see Mid.Rt.paramWords).
+A position the table does not cover reads as 1 (`l`), the default the whole
+table uses for a key it does not hold.
+-}
+paramWidthAt : Int -> List Int -> Int
+paramWidthAt i ws =
+    Maybe.withDefault 1 (List.head (List.drop i ws))
 
 
 -- ============================ TAIL / VALUE LOWERING ============================
@@ -7395,7 +7461,7 @@ storeValueWords tag words dest s0 =
                     (\e acc ->
                         Result.andThen
                             (\( ws, st ) ->
-                                if isFloatWordExp e then
+                                if isFloatWordExp st e then
                                     rawFltArg e st
                                         |> Result.map (\( a, st2 ) -> ( ws ++ [ a ], st2 ))
 
@@ -7419,7 +7485,7 @@ storeValueWordsVal tag words dest s0 =
         (\e acc ->
             Result.andThen
                 (\( ws, st ) ->
-                    if isFloatWordExp e then
+                    if isFloatWordExp st e then
                         rawFltArg e st
                             |> Result.map (\( a, st2 ) -> ( ws ++ [ ( a, True ) ], st2 ))
 
@@ -9294,19 +9360,25 @@ rawWordArg exp s =
             -- WORD result, named q_Rt_* callee.  The lean-:val RawCall lives
             -- in lowerRawVal; this arm is the raw-word twin, reached through
             -- isRawWordExp/rawWordOf when the let binder is a raw temp.
+            --
+            -- DPARAM: each argument crosses in the CALLEE's declared class
+            -- (`rawAbiArg`): an `l` word for a word-class parameter, a `d`
+            -- float word for a `float` one.  The class comes from the same ABI
+            -- table entry the callee's signature is built from, so an argument
+            -- can never be passed in a register the parameter is not.
             if Dict.member call.sym s.c.abi then
                 if Dict.member call.sym s.c.defuns then
-                    List.foldl
-                        (\e acc ->
-                            Result.andThen
-                                (\( args, st ) ->
-                                    rawWordArg e st
-                                        |> Result.map (\( a, st2 ) -> ( args ++ [ ArgVal (Base L) a ], st2 ))
-                                )
-                                acc
-                        )
-                        (Ok ( [], s ))
-                        call.args
+                    List.indexedMap (\i e -> ( i, e )) call.args
+                        |> List.foldl
+                            (\( i, e ) acc ->
+                                Result.andThen
+                                    (\( args, st ) ->
+                                        rawAbiArg call.sym i e st
+                                            |> Result.map (\( a, st2 ) -> ( args ++ [ a ], st2 ))
+                                    )
+                                    acc
+                            )
+                            (Ok ( [], s ))
                         |> Result.map
                             (\( args, s1 ) ->
                                 let
@@ -9653,15 +9725,41 @@ rawWordArg exp s =
             Err "qbe: raw argument position holds a value expression — only word constants, raw-word binders and word-producing raw nodes are legal"
 
 
+{-| DPARAM — ONE argument of a WORD-ABI call, in the CALLEE's declared class: a
+parameter whose width in the ABI table is 0 is a `d` register, so the argument
+crosses as a float word (`rawFltArg`); every other parameter is an `l` word
+(`rawWordArg`).  The table is the SAME one the callee's signature is built
+from (`paramWidthAt` in both), so the two ends cannot disagree — a `d` argument
+passed as `l` would hand the callee a pointer-sized garbage float, silently.
+-}
+rawAbiArg : String -> Int -> Exp -> S -> Result String ( Il.CallArg, S )
+rawAbiArg key i e s =
+    if paramWidthAt i (Maybe.withDefault [] (Dict.get key s.c.abi)) == 0 then
+        rawFltArg e s
+            |> Result.map (\( a, s1 ) -> ( ArgVal (Base D) a, s1 ))
+
+    else
+        rawWordArg e s
+            |> Result.map (\( a, s1 ) -> ( ArgVal (Base L) a, s1 ))
+
+
 {-| Evaluate ONE float-word expression (the `d` register class): a
-float-producing raw node, nested, or a float LITERAL (materialized as a `d`
-temp by `rawFloatOf`).  A Var never appears — float words are not
-let-bindable (recompute; they are pure) — and a Value or integer word is a
-loud register-class error.
+float-producing raw node, nested, a float LITERAL (materialized as a `d` temp
+by `rawFloatOf`), or — since DPARAM — a `float` PARAMETER's binder, which IS
+its `d` register.  A Value or integer word is a loud register-class error.
 -}
 rawFltArg : Exp -> S -> Result String ( Il.Arg, S )
 rawFltArg exp s =
     case exp of
+        -- DPARAM: a `float` PARAMETER is a `d` register, so a `Var` IS a raw
+        -- float operand (before this unit no float was nameable, which is why
+        -- this arm did not exist).  `rawFloatOf` owns the lookup — its Var arm
+        -- returns the binder's register and its miss is the loud "not in
+        -- scope" error — so the two classifiers cannot disagree about what a
+        -- float word is.
+        Var _ ->
+            rawFloatOf exp s
+
         -- THE FLOAT LITERAL, on the RAW `d` class.  The checker types `2.0` as
         -- a float and the lowerer emits `Lit (LFloat 2.0)`; this classifier was
         -- the only thing between that literal and a `d` operand, and it
@@ -9800,10 +9898,17 @@ rawFltCmpOp op =
 {-| A RawMkValue word is FLOAT-typed when it is one of the float-producing
 nodes — storeValueCell writes those with `stored` (8 bytes at the word
 offset), everything else with `storel`.
+
+DPARAM: a `float` PARAMETER's binder is one too (it IS a `d` register), which
+is why this reads `S` — a word store of it must be `stored`, and a `storel`
+would truncate the value to the wrong class.
 -}
-isFloatWordExp : Exp -> Bool
-isFloatWordExp exp =
+isFloatWordExp : S -> Exp -> Bool
+isFloatWordExp s exp =
     case exp of
+        Var id ->
+            Dict.member id s.c.rawFloat
+
         Unsafe node ->
             case node of
                 RawFltBin _ ->
@@ -11427,8 +11532,9 @@ isFloatKnown s exp =
             True
 
         Var id ->
-            -- the raw binder IS the proof: nothing else can put a binder here
-            -- (no Float parameter is ever admitted, see the section header)
+            -- the raw binder IS the proof: only a raw float PRODUCER (a raw
+            -- node's binder, a float literal's temp) or a `float` PARAMETER's
+            -- register is ever put here
             Dict.member id s.c.rawFloat
 
         NoTail inner ->
