@@ -128,13 +128,40 @@ module Mid.Qbe.Affine exposing (Counts, Output, ParamClass(..), run, zeroCounts)
 -- representation, no in-place update yet (plan's V1 is U3's), no corpus
 -- re-freeze.
 --
+-- THE THIRD HALF (U3): MEASURE BEFORE REWRITING, AGAIN.  U2's rule was correct
+-- and fired ZERO times on the compiler's own source (ctorBuilds=22, elided=0):
+-- the cells ESCAPE, so a LOCAL rule cannot reach them.  U3 therefore starts by
+-- counting the two cross-function populations the plan ranks, on the real
+-- program, before a line of rewrite is written:
+--
+--   * `retCased` — defuns whose RESULT is a constructor cell and whose EVERY
+--     call site consumes that result as a `case` scrutinee or a projection.
+--     That is RULE X-CTOR's left-hand side.  `retCasedAlias` is the subset the
+--     cheap version of the rule covers: the body is a SATURATED call to a
+--     constructor seat over its OWN parameters in order, i.e. the defun IS the
+--     seat under another name — extending the seat table over those makes the
+--     existing E-CTOR rewrite fire at the call site with no new transform.
+--
+--   * `spineSeats` — defuns with RULE C1's shape: the body takes a `case` on a
+--     PARAMETER apart, its empty alt is a base value, and its cons alt is
+--     `cons head (SELF rest …)` — the tail-recursive spine rebuild that
+--     `Prelude.append` / `Prelude.take` / `Prelude.indexedMapGo` are written
+--     as.  `spineSites` counts the call sites into those seats, split by WHY
+--     the spine argument is dead there: `spineFresh` (a fresh aggregate built
+--     at the call), `spineLet` (a local one-use binder), `spineParam` (the
+--     caller's own parameter — needs whole-program ownership, which this pass
+--     does NOT claim), `spineShared` (anything else: refused).
+--
+-- The measurement is the unit's decider: a rule that fires nowhere on the real
+-- program is a rule the arc should not spend its risk budget on.
+--
 -- TWO-GRAMMAR WALL: real elm AND Osier compile this file.  No `String.split`,
 -- no `>>`, no `Debug.*`, no `remainderBy`; record updates take a NAMED base
 -- (`{ scan | … }`, never `{ s.scan | … }`); comparisons of custom types are
 -- spelled as `case`, not `==`.
 
 import Dict exposing (Dict)
-import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Match(..), Step(..), UnsafeNode(..), ValuePath(..))
+import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..), Match(..), Step(..), UnsafeNode(..), ValuePath(..))
 import Set exposing (Set)
 
 
@@ -159,6 +186,7 @@ type ParamClass
 type UseClass
     = UseRead
     | UseScrutinee
+    | UseProjection
     | UseCell
     | UseReturned
     | UseEscape
@@ -191,6 +219,25 @@ type alias Scan =
     , destruct : Set Int
     , edges : Set String
     , direct : Bool
+    , params : List Int -- THIS defun's parameters, in order (U3: the spine arg test)
+    , selfKey : String -- THIS defun's key (U3: `cons head (SELF rest …)`)
+    , spines : Set Int -- parameters U3's RULE C1 shape was found on
+    , calls : List CallSite -- every `GRef` call site, with how its RESULT is used
+    , binds : Dict Int Exp -- every `let` binder's VALUE (U3: is the spine arg a fresh list?)
+    , maxId : Int -- the highest binder id this defun uses (U3: the lifted body's fresh ids)
+    }
+
+
+{-| One static call: the callee's key, its arguments, and — the field RULE
+X-CTOR needs — HOW THE RESULT IS CONSUMED at this site (`UseScrutinee` for a
+`case`, `UseProjection` for a field/`snd` read, anything else means the result
+escapes).
+-}
+type alias CallSite =
+    { key : String
+    , args : List Exp
+    , ctx : UseClass
+    , depth : Int
     }
 
 
@@ -220,7 +267,7 @@ type alias Ctor =
 
 emptyScan : Scan
 emptyScan =
-    { uses = Dict.empty, builds = Dict.empty, destruct = Set.empty, edges = Set.empty, direct = False }
+    { uses = Dict.empty, builds = Dict.empty, destruct = Set.empty, edges = Set.empty, direct = False, params = [], selfKey = "", spines = Set.empty, calls = [], binds = Dict.empty, maxId = 0 }
 
 
 type alias Analysed =
@@ -262,12 +309,22 @@ type alias Counts =
     , excludedReserved : Int -- defuns in the `Rt.*` namespace (not analysed)
     , edges : Int -- `GRef` `App` edges seen (before filtering to analysed nodes)
     , sccs : Int -- SCCs in the analysed call graph
+    , retCased : Int -- U3/X-CTOR's pool: result is a cell, EVERY call site cases/projects it
+    , retCasedAt : String -- …and the FIRST such defun's key, so the population is NAMED
+    , retCasedAlias : Int -- …of those, the ones the SEAT TABLE can cover (body = saturated seat call over its own params)
+    , spineSeats : Int -- U3/C1's pool: defuns with the `cons head (SELF rest …)` shape
+    , spineSites : Int -- call sites into a spine seat
+    , spineFresh : Int -- …whose spine argument is a FRESH aggregate built at the call
+    , spineLocal : Int -- …whose spine argument is a local one-use binder
+    , spineParam : Int -- …whose spine argument is the CALLER's own parameter (NOT claimed: needs whole-program ownership)
+    , spineShared : Int -- …and anything else (refused)
+    , elidedCons : Int -- C1 rewrites performed: fresh cells that never reach `Rt.cons`
     }
 
 
 zeroCounts : Counts
 zeroCounts =
-    { defuns = 0, sites = 0, affineParams = 0, ctorCells = 0, ctorBuilds = 0, elided = 0, elidedDenied = 0, shared = 0, unknown = 0, excludedNested = 0, excludedUnsafe = 0, excludedNonLam = 0, excludedDestruct = 0, excludedReserved = 0, edges = 0, sccs = 0 }
+    { defuns = 0, sites = 0, affineParams = 0, ctorCells = 0, ctorBuilds = 0, elided = 0, elidedDenied = 0, shared = 0, unknown = 0, excludedNested = 0, excludedUnsafe = 0, excludedNonLam = 0, excludedDestruct = 0, excludedReserved = 0, edges = 0, sccs = 0, retCased = 0, retCasedAt = "", retCasedAlias = 0, spineSeats = 0, spineSites = 0, spineFresh = 0, spineLocal = 0, spineParam = 0, spineShared = 0, elidedCons = 0 }
 
 
 type alias Output =
@@ -312,12 +369,28 @@ run program =
         summaries =
             List.foldl (fixScc analysed) Dict.empty tarjan.sccs
 
-        -- THE REWRITE (U2).  One extra walk, and ONLY over a defun that has at
-        -- least one `Con`-valued binder: every other defun comes back by
-        -- identity, so the cost is proportional to E-CTOR's population, not to
-        -- the program.
+        -- U3: WHICH SPINE SEATS FIRE.  A seat is lifted only when at least one
+        -- call site proves its spine argument dead (`ArgFresh`/`ArgLocal`), so a
+        -- program the rule has nothing to say about gets no lifted defun and no
+        -- call-site change.
+        spines =
+            spineSeatMap analysed
+
+        lifts =
+            liftTable analysed spines
+
+        -- THE REWRITE (U2 + U3).  One extra walk, and ONLY over a defun that
+        -- has a candidate: every other defun comes back by identity, so the
+        -- cost is proportional to the rules' populations, not to the program.
         rewritten =
-            List.map (rewriteDefun seats analysed) program
+            List.map (rewriteDefun seats analysed spines lifts) program
+
+        -- THE LIFTED VARIANTS, built from the REWRITTEN defuns (so an E-CTOR
+        -- elision inside a seat is carried into its lifted copy) and appended
+        -- to the program, where `completeArities` gives them their dispatch
+        -- entries for free.
+        lifted =
+            List.filterMap (liftDefun seats spines lifts analysed) (List.map Tuple.first rewritten)
 
         -- THE RECORD UPDATE'S BASE MUST BE A LOCAL: the Osier front end
         -- refuses `{ zeroCounts | … }` on a top-level value ("record update
@@ -336,12 +409,22 @@ run program =
                 , sccs = List.length tarjan.sccs
                 , elided = List.foldl (\p n -> n + (Tuple.second p).elided) 0 rewritten
                 , elidedDenied = List.foldl (\p n -> n + (Tuple.second p).denied) 0 rewritten
+                , elidedCons = List.foldl (\p n -> n + (Tuple.second p).elidedCons) 0 rewritten
+            }
+
+        -- U3: the two whole-program indexes the counters read — every call
+        -- site grouped by callee (X-CTOR) and the spine seats (C1).
+        env =
+            { seats = seats
+            , summaries = summaries
+            , callers = callerIndex analysed
+            , spines = spines
             }
 
         counts =
-            countAll analysed summaries counts0
+            countAll env analysed counts0
     in
-    { program = List.map Tuple.first rewritten
+    { program = List.map Tuple.first rewritten ++ lifted
     , counts = counts
     , note = noteLine counts
     }
@@ -355,7 +438,7 @@ analyseDefun : Dict String CtorSeat -> Defun -> Maybe ( String, Analysed )
 analyseDefun seats d =
     case d.value of
         Lam lam ->
-            Just ( d.key, { lam = lam, scan = scanDefun seats lam } )
+            Just ( d.key, { lam = lam, scan = scanDefun seats d.key lam } )
 
         _ ->
             Nothing
@@ -399,6 +482,71 @@ ctorSeats program =
         )
         Dict.empty
         program
+        |> aliasSeats program
+
+
+{-| RULE X-CTOR, THE CHEAP HALF (U3): a defun that IS a constructor seat under
+another name — `\a1 … an -> Seat a1 … an`, a saturated call to a seat over its
+OWN parameters in order — builds exactly the cell the seat builds, so a call to
+it is a cell construction and E-CTOR may take it apart at the call site.  Adding
+it to the seat table is the whole implementation: the existing rewrite then
+fires there with no new transform and no new premise.  Chained aliases resolve
+by iterating to a fixed point (a fuel bound, not an equality test: the table is
+a `Dict` of records).
+-}
+aliasSeats : List Defun -> Dict String CtorSeat -> Dict String CtorSeat
+aliasSeats program seats0 =
+    aliasRound program seats0 8
+
+
+aliasRound : List Defun -> Dict String CtorSeat -> Int -> Dict String CtorSeat
+aliasRound program seats fuel =
+    if fuel <= 0 then
+        seats
+
+    else
+        let
+            grown =
+                List.foldl (aliasOf seats) seats program
+        in
+        if Dict.size grown == Dict.size seats then
+            grown
+
+        else
+            aliasRound program grown (fuel - 1)
+
+
+aliasOf : Dict String CtorSeat -> Defun -> Dict String CtorSeat -> Dict String CtorSeat
+aliasOf seats d acc =
+    if Dict.member d.key acc then
+        acc
+
+    else
+        case d.value of
+            Lam lam ->
+                case lam.body of
+                    App app ->
+                        case app.fn of
+                            GRef g ->
+                                case Dict.get g.key seats of
+                                    Just seat ->
+                                        if List.length app.args == seat.arity && sameParams (List.map (\b -> b.id) lam.params) app.args then
+                                            Dict.insert d.key seat acc
+
+                                        else
+                                            acc
+
+                                    Nothing ->
+                                        acc
+
+                            _ ->
+                                acc
+
+                    _ ->
+                        acc
+
+            _ ->
+                acc
 
 
 isCtorBody : List Binder -> { tag : String, args : List Exp } -> Bool
@@ -441,9 +589,24 @@ argIds args =
                     Nothing
 
 
-scanDefun : Dict String CtorSeat -> Lambda -> Scan
-scanDefun seats lam =
-    scanExp seats 0 UseReturned lam.body emptyScan
+scanDefun : Dict String CtorSeat -> String -> Lambda -> Scan
+scanDefun seats key lam =
+    let
+        -- THE DEFUN'S OWN IDENTITY goes into the accumulator, not down the call
+        -- chain: `scanExp` already threads `Scan` everywhere, and the two facts
+        -- U3's shape tests need (this defun's parameters, this defun's key) are
+        -- per-DEFUN constants.
+        base =
+            emptyScan
+
+        seed =
+            { base
+                | params = List.map (\b -> b.id) lam.params
+                , selfKey = key
+                , maxId = List.foldl (\b n -> max n b.id) 0 lam.params
+            }
+    in
+    scanExp seats 0 UseReturned lam.body seed
 
 
 {-| The constructor-cell construction at an expression, if it is one: a
@@ -502,7 +665,8 @@ scanExp seats depth cls exp acc =
         Lam lam ->
             -- A nested lambda's body is a CAPTURE site: depth >= 1, and the
             -- class says the closure holds whatever is named there.
-            scanExp seats (depth + 1) UseEscape lam.body acc
+            scanExp seats (depth + 1) UseEscape lam.body
+                (List.foldl (\b a -> { a | maxId = max a.maxId b.id }) acc lam.params)
 
         NoTail inner ->
             scanExp seats depth cls inner acc
@@ -523,7 +687,17 @@ scanExp seats depth cls exp acc =
             in
             case app.fn of
                 GRef g ->
-                    scanArgs seats depth g.key acc1 app.args
+                    -- THE CALL SITE IS RECORDED with the class its RESULT gets
+                    -- in this position: RULE X-CTOR's whole premise is "every
+                    -- call site takes the returned cell apart", so the class
+                    -- has to travel with the site, not just the edge.
+                    let
+                        scanned =
+                            scanArgs seats depth g.key acc1 app.args
+                    in
+                    { scanned
+                        | calls = { key = g.key, args = app.args, ctx = cls, depth = depth } :: scanned.calls
+                    }
 
                 _ ->
                     -- an unknown callee may retain every argument
@@ -532,8 +706,19 @@ scanExp seats depth cls exp acc =
         PrimApp prim ->
             -- a primitive only READS its operands: heap mutation in this IR is
             -- spelled through `Unsafe` (which refuses the defun) or a `GRef`
-            -- callee (whose summary decides)
-            List.foldl (scanExp seats depth UseRead) acc prim.args
+            -- callee (whose summary decides).  The PROJECTORS are told apart
+            -- (`snd`/`assoc` take a value apart without keeping it) because
+            -- RULE X-CTOR's premise names "a `case` or a projection" as the
+            -- only ways a returned cell may be consumed.
+            let
+                cls1 =
+                    if prim.prim == "snd" || prim.prim == "assoc" then
+                        UseProjection
+
+                    else
+                        UseRead
+            in
+            List.foldl (scanExp seats depth cls1) acc prim.args
 
         Let block ->
             scanExp seats depth cls block.body (List.foldl (scanLetBinder seats depth) acc block.binders)
@@ -545,13 +730,32 @@ scanExp seats depth cls exp acc =
             -- `direct` flag is shape (B)'s cheap pre-check: a `case` whose
             -- scrutinee is ITSELF a constructor call needs no use count, so the
             -- rewrite walk must run on this defun even with no candidate binder.
+            --
+            -- U3's RULE C1 SHAPE is recorded here too, from the same node: a
+            -- `case` on one of THIS defun's own parameters whose alts are
+            -- exactly `[] -> base` and `x :: xs -> cons head (SELF xs …)`.
+            let
+                seeded =
+                    markDirect seats branch.scrutinee
+                        { acc
+                            | destruct = Set.insert branch.scrutId.id acc.destruct
+                            , maxId = max acc.maxId branch.scrutId.id
+                        }
+
+                withSpine =
+                    case branch.scrutinee of
+                        Var id ->
+                            if List.member id acc.params && consRebuild acc.selfKey acc.params id branch.alts then
+                                { seeded | spines = Set.insert id seeded.spines }
+
+                            else
+                                seeded
+
+                        _ ->
+                            seeded
+            in
             scanExp seats depth UseScrutinee branch.scrutinee
-                (List.foldl (scanAlt seats depth cls)
-                    (markDirect seats branch.scrutinee
-                        { acc | destruct = Set.insert branch.scrutId.id acc.destruct }
-                    )
-                    branch.alts
-                )
+                (List.foldl (scanAlt seats depth cls) withSpine branch.alts)
 
         Con con ->
             List.foldl (scanExp seats depth UseCell) acc con.args
@@ -563,7 +767,7 @@ scanExp seats depth cls exp acc =
             List.foldl (\( _, e ) a -> scanExp seats depth UseCell e a) acc fields
 
         RecordGet inner _ ->
-            scanExp seats depth UseRead inner acc
+            scanExp seats depth UseProjection inner acc
 
         RecordUpdate up ->
             List.foldl (scanExp seats depth UseCell)
@@ -747,6 +951,163 @@ scanArgs seats depth key acc args =
         |> List.foldl (\( i, e ) a -> scanExp seats depth (UseArg key i) e a) acc
 
 
+-- ============================ RULE C1'S SHAPE (U3) ============================
+-- The spine rebuild, matched EXACTLY on the Ir the surface writes it as:
+--
+--     f … p … =
+--         case p of
+--             []      -> base
+--             x :: xs -> cons head (f … xs …)
+--
+-- Two alts, in any order; the cons alt's body is the `cons` PRIM with the
+-- SELF call as its tail argument; every other argument of that self call is the
+-- parameter in that position, and the spine position carries the cons alt's own
+-- tail binder.  Anything else (a guard, a third alt, an extra call in between,
+-- a different callee, a re-ordered argument list) is NOT this shape: the rule
+-- refuses rather than generalises, because a wrong spine match is a wrong VALUE.
+
+
+consRebuild : String -> List Int -> Int -> List Alt -> Bool
+consRebuild selfKey params spineId alts =
+    case alts of
+        [ a1, a2 ] ->
+            if emptyAlt a1 && consAltOk selfKey params spineId a2 then
+                True
+
+            else if emptyAlt a2 && consAltOk selfKey params spineId a1 then
+                True
+
+            else
+                False
+
+        _ ->
+            False
+
+
+emptyAlt : Alt -> Bool
+emptyAlt alt =
+    case alt.matches of
+        [ MEmpty [] ] ->
+            List.isEmpty alt.binds
+
+        _ ->
+            False
+
+
+{-| The cons alt of RULE C1's shape: `MCons []`, exactly the two binds
+`x -> [HdStep]` and `xs -> [TlStep]`, and a body that is
+`cons <head> (SELF … xs …)`.
+-}
+consAltOk : String -> List Int -> Int -> Alt -> Bool
+consAltOk selfKey params spineId alt =
+    case alt.matches of
+        [ MCons [] ] ->
+            case ( bindAt [ HdStep ] alt.binds, bindAt [ TlStep ] alt.binds ) of
+                ( Just _, Just tailId ) ->
+                    case alt.body of
+                        PrimApp prim ->
+                            if prim.prim /= "cons" then
+                                False
+
+                            else
+                                case prim.args of
+                                    [ _, recCall ] ->
+                                        selfCallOk selfKey params spineId tailId recCall
+
+                                    _ ->
+                                        False
+
+                        _ ->
+                            False
+
+                _ ->
+                    False
+
+        _ ->
+            False
+
+
+bindAt : List Step -> List ( Binder, ValuePath ) -> Maybe Int
+bindAt steps binds =
+    case binds of
+        [] ->
+            Nothing
+
+        ( b, path ) :: rest ->
+            case path of
+                VPath steps2 ->
+                    if sameSteps steps steps2 then
+                        Just b.id
+
+                    else
+                        bindAt steps rest
+
+                VField _ _ ->
+                    bindAt steps rest
+
+
+sameSteps : List Step -> List Step -> Bool
+sameSteps a b =
+    case ( a, b ) of
+        ( [], [] ) ->
+            True
+
+        ( HdStep :: ra, HdStep :: rb ) ->
+            sameSteps ra rb
+
+        ( TlStep :: ra, TlStep :: rb ) ->
+            sameSteps ra rb
+
+        ( FstStep :: ra, FstStep :: rb ) ->
+            sameSteps ra rb
+
+        ( SndStep :: ra, SndStep :: rb ) ->
+            sameSteps ra rb
+
+        ( IdxStep x :: ra, IdxStep y :: rb ) ->
+            x == y && sameSteps ra rb
+
+        _ ->
+            False
+
+
+{-| The recursive call: saturated, the same defun, and ITS SPINE ARGUMENT IS
+THE CONS ALT'S OWN TAIL BINDER — the one thing that makes "the result is the
+relinked spine of `rest`" true.
+
+THE OTHER ARGUMENTS ARE NOT CONSTRAINED.  They cannot change WHICH list the
+recursion walks, and the lifted body passes them through unchanged, so a
+transformed one (`takeN (n - 1) rest`) is exactly as sound as a bare
+thread-through (`myAppend rest ys`) — MEASURED: `Prelude.take` was refused as a
+seat by the strict form and is a seat now.
+-}
+selfCallOk : String -> List Int -> Int -> Int -> Exp -> Bool
+selfCallOk selfKey params spineId tailId recCall =
+    case recCall of
+        App app ->
+            case app.fn of
+                GRef g ->
+                    if g.key /= selfKey then
+                        False
+
+                    else if List.length app.args /= List.length params then
+                        False
+
+                    else
+                        case nth spineId app.args of
+                            Just (Var aid) ->
+                                aid == tailId
+
+                            _ ->
+                                False
+
+                _ ->
+                    False
+
+        _ ->
+            False
+
+
 {-| Shape (B)'s pre-check: does this `case` take apart a constructor call
 directly?  If so the rewrite walk must run on the defun even when it has no
 candidate binder.
@@ -776,18 +1137,27 @@ scanLetBinder seats depth binder acc =
             let
                 acc1 =
                     scanExp seats depth UseEscape bind.value acc
+
+                acc2 =
+                    { acc1
+                        | binds = Dict.insert bind.binder.id bind.value acc1.binds
+                        , maxId = max acc1.maxId bind.binder.id
+                    }
             in
             case ctorOf seats bind.value of
                 Just ctor ->
-                    { acc1 | builds = Dict.insert bind.binder.id ctor acc1.builds }
+                    { acc2 | builds = Dict.insert bind.binder.id ctor acc2.builds }
 
                 Nothing ->
-                    acc1
+                    acc2
 
         LetDestruct destr ->
             scanExp seats depth UseRead destr.value
                 (List.foldl addDestruct
-                    { acc | destruct = Set.insert destr.scrutId.id acc.destruct }
+                    { acc
+                        | destruct = Set.insert destr.scrutId.id acc.destruct
+                        , maxId = max acc.maxId destr.scrutId.id
+                    }
                     (List.map Tuple.first destr.binds)
                 )
 
@@ -799,12 +1169,12 @@ scanAlt seats depth cls alt acc =
 
 addDestruct : Binder -> Scan -> Scan
 addDestruct b acc =
-    { acc | destruct = Set.insert b.id acc.destruct }
+    { acc | destruct = Set.insert b.id acc.destruct, maxId = max acc.maxId b.id }
 
 
 noteUse : Int -> Use -> Scan -> Scan
 noteUse id use acc =
-    { acc | uses = Dict.update id (addTo use) acc.uses }
+    { acc | uses = Dict.update id (addTo use) acc.uses, maxId = max acc.maxId id }
 
 
 addTo : Use -> Maybe (List Use) -> Maybe (List Use)
@@ -1114,6 +1484,9 @@ stepUse summaries use acc =
             UseScrutinee ->
                 acc
 
+            UseProjection ->
+                acc
+
             UseCell ->
                 RetainedUnknown
 
@@ -1178,14 +1551,29 @@ applyResult ra classes =
 -- One `Dict` fold over the use tables — NOT a second walk of the tree.
 
 
-countAll : Dict String Analysed -> Dict String Summary -> Counts -> Counts
-countAll analysed summaries counts0 =
-    Dict.foldl (countDefun summaries) counts0 analysed
+{-| What the counters need from the whole program (U3): the seat table
+(X-CTOR's alias test), the fixed-point summaries, every call site grouped by
+CALLEE (X-CTOR reads a defun's callers) and the spine seats (C1's call sites).
+-}
+type alias CountEnv =
+    { seats : Dict String CtorSeat
+    , summaries : Dict String Summary
+    , callers : Dict String (List CallSite)
+    , spines : Dict String SpineSeat
+    }
 
 
-countDefun : Dict String Summary -> String -> Analysed -> Counts -> Counts
-countDefun summaries key a counts0 =
+countAll : CountEnv -> Dict String Analysed -> Counts -> Counts
+countAll env analysed counts0 =
+    Dict.foldl (countDefun env) counts0 analysed
+
+
+countDefun : CountEnv -> String -> Analysed -> Counts -> Counts
+countDefun env key a counts0 =
     let
+        summaries =
+            env.summaries
+
         acc1 =
             List.foldl (countBinder summaries a.scan.destruct) counts0 (Dict.toList a.scan.uses)
 
@@ -1194,13 +1582,296 @@ countDefun summaries key a counts0 =
         -- which is the only place that knows which candidate fired.)
         acc2 =
             { acc1 | ctorBuilds = acc1.ctorBuilds + Dict.size a.scan.builds }
+
+        -- U3: X-CTOR's pool — this defun's RESULT is a cell and EVERY call site
+        -- takes that cell apart.  `retCasedAlias` is the part of the pool the
+        -- SEAT TABLE can cover with no new transform.
+        acc3 =
+            if resultIsCtorCell env.seats a then
+                case Dict.get key env.callers of
+                    Just sites ->
+                        if everyCallCased sites then
+                            { acc2
+                                | retCased = acc2.retCased + 1
+                                , retCasedAt =
+                                    if acc2.retCasedAt == "" then
+                                        key
+
+                                    else
+                                        acc2.retCasedAt
+                                , retCasedAlias =
+                                    acc2.retCasedAlias
+                                        + (if isCtorAlias env.seats a then
+                                            1
+
+                                           else
+                                            0
+                                          )
+                            }
+
+                        else
+                            acc2
+
+                    Nothing ->
+                        acc2
+
+            else
+                acc2
+
+        -- U3: C1's call sites, counted from THIS defun's scan (the caller side).
+        acc4 =
+            List.foldl (countSpineSite env key a) acc3 a.scan.calls
+
+        acc5 =
+            if Dict.member key env.spines then
+                { acc4 | spineSeats = acc4.spineSeats + 1 }
+
+            else
+                acc4
     in
     case Dict.get key summaries of
         Nothing ->
-            acc2
+            acc5
 
         Just s ->
-            { acc2 | affineParams = acc2.affineParams + countAffine s.params }
+            { acc5 | affineParams = acc5.affineParams + countAffine s.params }
+
+
+{-| A SPINE SEAT: the parameter index RULE C1's shape was found on, and the
+defun's arity (the call site must be saturated for the shape to mean anything).
+One spine parameter only — a defun with two is refused, because the lifted
+variant is per-PARAMETER and this pass lifts one.
+-}
+type alias SpineSeat =
+    { k : Int
+    , arity : Int
+    }
+
+
+spineSeatMap : Dict String Analysed -> Dict String SpineSeat
+spineSeatMap analysed =
+    Dict.foldl
+        (\key a acc ->
+            case Set.toList a.scan.spines of
+                [ k ] ->
+                    -- ONE spine parameter, and it must be SINGLE-USE: the
+                    -- rewrite mutates the spine, so any other read of it in the
+                    -- same body could observe the mutation.
+                    if singleUse a.scan k then
+                        Dict.insert key { k = k, arity = List.length a.lam.params } acc
+
+                    else
+                        acc
+
+                _ ->
+                    acc
+        )
+        Dict.empty
+        analysed
+
+
+callerIndex : Dict String Analysed -> Dict String (List CallSite)
+callerIndex analysed =
+    Dict.foldl
+        (\_ a acc -> List.foldl (\c d -> Dict.update c.key (addCall c) d) acc a.scan.calls)
+        Dict.empty
+        analysed
+
+
+addCall : CallSite -> Maybe (List CallSite) -> Maybe (List CallSite)
+addCall site maybe =
+    case maybe of
+        Just prev ->
+            Just (site :: prev)
+
+        Nothing ->
+            Just [ site ]
+
+
+{-| A defun whose RESULT is a constructor cell: its body IS the cell (a `Con`,
+or a saturated call to a seat — the two shapes `ctorOf` names).
+-}
+resultIsCtorCell : Dict String CtorSeat -> Analysed -> Bool
+resultIsCtorCell seats a =
+    case ctorOf seats a.lam.body of
+        Just _ ->
+            True
+
+        Nothing ->
+            False
+
+
+{-| EVERY call site consumes the returned cell in a `case` scrutinee or a
+projection — the cross-function half of RULE E-CTOR's premise.
+-}
+everyCallCased : List CallSite -> Bool
+everyCallCased sites =
+    List.isEmpty sites
+        || List.all (\site -> site.depth == 0 && consumesCell site.ctx) sites
+
+
+consumesCell : UseClass -> Bool
+consumesCell cls =
+    case cls of
+        UseScrutinee ->
+            True
+
+        UseProjection ->
+            True
+
+        _ ->
+            False
+
+
+{-| The defun IS a constructor seat under another name: its body is a SATURATED
+call to a seat over its own parameters in order.  Extending the seat table over
+these makes the existing E-CTOR rewrite fire at their call sites — no new
+transform, no new premise.
+-}
+isCtorAlias : Dict String CtorSeat -> Analysed -> Bool
+isCtorAlias seats a =
+    case a.lam.body of
+        App app ->
+            case app.fn of
+                GRef g ->
+                    case Dict.get g.key seats of
+                        Just seat ->
+                            List.length app.args == seat.arity
+                                && sameParams (List.map (\b -> b.id) a.lam.params) app.args
+
+                        Nothing ->
+                            False
+
+                _ ->
+                    False
+
+        _ ->
+            False
+
+
+sameParams : List Int -> List Exp -> Bool
+sameParams ids args =
+    case ( ids, args ) of
+        ( [], [] ) ->
+            True
+
+        ( id :: rest, arg :: argRest ) ->
+            case arg of
+                Var aid ->
+                    aid == id && sameParams rest argRest
+
+                _ ->
+                    False
+
+        _ ->
+            False
+
+
+{-| One call site into a spine seat, classified by WHY its spine argument is
+dead there.  `ArgParam` is counted and NOT claimed: proving a caller's own
+parameter dead needs whole-program ownership, which this pass does not assert.
+-}
+type ArgKind
+    = ArgFresh
+    | ArgLocal
+    | ArgParam
+    | ArgShared
+
+
+countSpineSite : CountEnv -> String -> Analysed -> CallSite -> Counts -> Counts
+countSpineSite env key caller site counts0 =
+    if site.key == key then
+        -- THE SEAT'S OWN RECURSIVE CALL is not a call site of the rule: the
+        -- lifted variant handles it by construction (the tail of the spine is
+        -- the spine), so counting it as a refused argument would read as a
+        -- population the rule declined.
+        counts0
+
+    else
+        countSpineSite1 env caller site counts0
+
+
+countSpineSite1 : CountEnv -> Analysed -> CallSite -> Counts -> Counts
+countSpineSite1 env caller site counts0 =
+    case Dict.get site.key env.spines of
+        Nothing ->
+            counts0
+
+        Just seat ->
+            if List.length site.args /= seat.arity then
+                counts0
+
+            else
+                case nth seat.k site.args of
+                    Just arg ->
+                        let
+                            acc1 =
+                                { counts0 | spineSites = counts0.spineSites + 1 }
+                        in
+                        case classifySpineArg caller arg of
+                            ArgFresh ->
+                                { acc1 | spineFresh = acc1.spineFresh + 1 }
+
+                            ArgLocal ->
+                                { acc1 | spineLocal = acc1.spineLocal + 1 }
+
+                            ArgParam ->
+                                { acc1 | spineParam = acc1.spineParam + 1 }
+
+                            ArgShared ->
+                                { acc1 | spineShared = acc1.spineShared + 1 }
+
+                    Nothing ->
+                        counts0
+
+
+classifySpineArg : Analysed -> Exp -> ArgKind
+classifySpineArg caller arg =
+    classifySpineArgAt caller.scan.uses caller.scan.destruct caller.scan.params caller.scan.binds arg
+
+
+{-| A binder with EXACTLY ONE static use, at the defun's own depth (a capture is
+a second life for the value, so a depth >= 1 use is not a single use here).
+-}
+singleUse : Scan -> Int -> Bool
+singleUse scan id =
+    case Dict.get id scan.uses of
+        Just [ use ] ->
+            use.depth == 0
+
+        _ ->
+            False
+
+
+{-| A LIST BUILT ENTIRELY HERE: a literal (whose desugar ends in `emptylist`), a
+`cons` whose tail is one of these, or the empty list itself.  THE TAIL IS WHAT
+MATTERS — the rewrite walks the WHOLE spine, so `1 :: shared` is NOT fresh: the
+walk would relink the shared tail's cells.  A constructor cell, a tuple, a
+record or a call result is not a fresh LIST and is refused.
+-}
+freshList : Exp -> Bool
+freshList arg =
+    case arg of
+        ListLit _ ->
+            True
+
+        PrimApp prim ->
+            if prim.prim == "emptylist" then
+                True
+
+            else if prim.prim /= "cons" then
+                False
+
+            else
+                case prim.args of
+                    [ _, tail ] ->
+                        freshList tail
+
+                    _ ->
+                        False
+
+        _ ->
+            False
 
 
 {-| A binder is an E-CTOR candidate when its value is a constructor cell AND its
@@ -1280,6 +1951,9 @@ countSingleUse summaries use counts0 =
             UseScrutinee ->
                 counts0
 
+            UseProjection ->
+                counts0
+
             UseCell ->
                 { counts0 | ctorCells = counts0.ctorCells + 1 }
 
@@ -1336,35 +2010,64 @@ constructor call — no binder at all — is recognised too).
 type alias RwCtx =
     { cands : Dict Int Ctor
     , seats : Dict String CtorSeat
+    , lifts : Dict String String -- U3/C1: callee key -> the lifted `affine$` key
+    , spines : Dict String SpineSeat
+    , uses : Dict Int (List Use) -- THE CALLER's use table (C1's argument test)
+    , destruct : Set Int
+    , params : List Int
+    , binds : Dict Int Exp
+    , spineLift : Maybe SpineLift -- set ONLY while building a lifted body
+    , nextId : Int -- fresh binder ids for the lifted body
+    }
+
+
+{-| The one case a LIFTED body rewrites: the spine parameter and the key its own
+recursive call must name.
+-}
+type alias SpineLift =
+    { param : Int
+    , key : String
     }
 
 
 {-| What one defun's rewrite produced: `elided` counts EVERY cell removed
 (shape A and shape B); `denied` counts the candidates that kept theirs.  The two
 are counted apart because a shape-B elision consumes no binder and would
-otherwise make `denied` negative.
+otherwise make `denied` negative.  `elidedCons` counts C1's spine rewrites at
+this defun's call sites.
 -}
 type alias RwResult =
     { elided : Int
     , denied : Int
+    , elidedCons : Int
     }
 
 
-rewriteDefun : Dict String CtorSeat -> Dict String Analysed -> Defun -> ( Defun, RwResult )
-rewriteDefun seats analysed d =
+rewriteDefun : Dict String CtorSeat -> Dict String Analysed -> Dict String SpineSeat -> Dict String String -> Defun -> ( Defun, RwResult )
+rewriteDefun seats analysed spines lifts d =
     case Dict.get d.key analysed of
         Nothing ->
-            ( d, { elided = 0, denied = 0 } )
+            ( d, { elided = 0, denied = 0, elidedCons = 0 } )
 
         Just a ->
             let
                 ctx =
-                    { cands = candidateMap a.scan, seats = seats }
+                    { cands = candidateMap a.scan
+                    , seats = seats
+                    , lifts = lifts
+                    , spines = spines
+                    , uses = a.scan.uses
+                    , destruct = a.scan.destruct
+                    , params = a.scan.params
+                    , binds = a.scan.binds
+                    , spineLift = Nothing
+                    , nextId = a.scan.maxId + 1
+                    }
             in
-            if Dict.size ctx.cands == 0 && not a.scan.direct then
+            if Dict.size ctx.cands == 0 && not a.scan.direct && not (List.any (firesAt ctx) a.scan.calls) then
                 -- NO CANDIDATE: the defun is returned BY IDENTITY, so the walk
                 -- costs nothing on the (overwhelming) majority of defuns.
-                ( d, { elided = 0, denied = 0 } )
+                ( d, { elided = 0, denied = 0, elidedCons = 0 } )
 
             else
                 let
@@ -1372,8 +2075,107 @@ rewriteDefun seats analysed d =
                         rwExp ctx a.lam.body
                 in
                 ( { d | value = Lam { params = a.lam.params, body = rw.exp } }
-                , { elided = rw.n, denied = Dict.size ctx.cands - Set.size rw.used }
+                , { elided = rw.n
+                  , denied = Dict.size ctx.cands - Set.size rw.used
+                  , elidedCons = countFiring ctx a.scan.calls
+                  }
                 )
+
+
+{-| Does this call site fire RULE C1?  The callee must be a spine seat, the call
+saturated, and the spine argument a value this frame OWNS (a fresh list, or a
+`let`-bound fresh list read exactly once).
+-}
+firesAt : RwCtx -> CallSite -> Bool
+firesAt ctx site =
+    if Dict.member site.key ctx.lifts then
+        spineFires ctx.spines ctx.uses ctx.destruct ctx.params ctx.binds site
+
+    else
+        False
+
+
+{-| The C1 call-site test, over the caller's scan fields directly — the ONE
+predicate the lift table, the counter and the rewrite all read, so they cannot
+drift apart.
+-}
+spineFires : Dict String SpineSeat -> Dict Int (List Use) -> Set Int -> List Int -> Dict Int Exp -> CallSite -> Bool
+spineFires spines uses destruct params binds site =
+    case Dict.get site.key spines of
+        Just seat ->
+            if List.length site.args /= seat.arity then
+                False
+
+            else
+                case nth seat.k site.args of
+                    Just arg ->
+                        firingKind (classifySpineArgAt uses destruct params binds arg)
+
+                    Nothing ->
+                        False
+
+        Nothing ->
+            False
+
+
+firingKind : ArgKind -> Bool
+firingKind kind =
+    case kind of
+        ArgFresh ->
+            True
+
+        ArgLocal ->
+            True
+
+        _ ->
+            False
+
+
+countFiring : RwCtx -> List CallSite -> Int
+countFiring ctx sites =
+    List.length (List.filter (firesAt ctx) sites)
+
+
+{-| The same test as `classifySpineArg`, over the caller's scan fields directly,
+so the REWRITE and the COUNTER cannot drift apart.
+-}
+classifySpineArgAt : Dict Int (List Use) -> Set Int -> List Int -> Dict Int Exp -> Exp -> ArgKind
+classifySpineArgAt uses destruct params binds arg =
+    case arg of
+        Var id ->
+            if Set.member id destruct then
+                ArgShared
+
+            else
+                case Dict.get id uses of
+                    Just [ use ] ->
+                        if use.depth /= 0 then
+                            ArgShared
+
+                        else if List.member id params then
+                            ArgParam
+
+                        else
+                            case Dict.get id binds of
+                                Just value ->
+                                    if freshList value then
+                                        ArgLocal
+
+                                    else
+                                        ArgShared
+
+                                Nothing ->
+                                    ArgShared
+
+                    _ ->
+                        ArgShared
+
+        _ ->
+            if freshList arg then
+                ArgFresh
+
+            else
+                ArgShared
 
 
 candidateMap : Scan -> Dict Int Ctor
@@ -1441,8 +2243,29 @@ rwExp ctx exp =
 
                 argsR =
                     rwExps ctx app.args
+
+                key =
+                    calleeKey app.fn
+
+                site =
+                    { key = key, args = app.args, ctx = UseRead, depth = 0 }
+
+                -- RULE C1 AT THE CALL SITE: the argument list is unchanged —
+                -- only the CALLEE changes, to the lifted variant that relinks
+                -- the spine instead of copying it.
+                fn2 =
+                    if key /= "" && firesAt ctx site then
+                        case Dict.get key ctx.lifts of
+                            Just lifted ->
+                                GRef { key = lifted, force = gRefForce app.fn }
+
+                            Nothing ->
+                                fnR.exp
+
+                    else
+                        fnR.exp
             in
-            { exp = App { fn = fnR.exp, args = argsR.exp }, used = Set.union fnR.used argsR.used, n = fnR.n + argsR.n }
+            { exp = App { fn = fn2, args = argsR.exp }, used = Set.union fnR.used argsR.used, n = fnR.n + argsR.n }
 
         PrimApp prim ->
             let
@@ -1472,36 +2295,20 @@ rwExp ctx exp =
                 { exp = Let { binders = kept, body = bodyR.exp }, used = used, n = bindersR.n + bodyR.n }
 
         Case branch ->
-            -- TWO SHAPES, one rule.  (B) the scrutinee IS a constructor call —
-            -- `case (Box x) of …` — needs no use count at all: the cell is
-            -- built for this `case` and nothing else.  (A) the scrutinee is a
-            -- binder whose value is one and whose ONLY use is this scrutinee.
-            case ctorOf ctx.seats branch.scrutinee of
-                Just ctor ->
-                    case selectAlt ctor branch.alts of
-                        Just ( binds, altBody ) ->
-                            spliceAlt ctx binds altBody Set.empty
+            -- RULE C1'S LIFTED BODY (U3) is built with THIS walk: the one
+            -- `case` on the spine parameter becomes the in-place relink, and
+            -- everything else is copied unchanged.
+            case ctx.spineLift of
+                Just lift ->
+                    case spineCaseRewrite ctx lift branch of
+                        Just rewritten ->
+                            { exp = rewritten, used = Set.empty, n = 0 }
 
                         Nothing ->
                             rwCase ctx branch
 
                 Nothing ->
-                    case branch.scrutinee of
-                        Var id ->
-                            case Dict.get id ctx.cands of
-                                Just ctor ->
-                                    case selectAlt ctor branch.alts of
-                                        Just ( binds, altBody ) ->
-                                            spliceAlt ctx binds altBody (Set.singleton id)
-
-                                        Nothing ->
-                                            rwCase ctx branch
-
-                                Nothing ->
-                                    rwCase ctx branch
-
-                        _ ->
-                            rwCase ctx branch
+                    rwCaseEctor ctx branch
 
         Con con ->
             let
@@ -1707,6 +2514,249 @@ binderElided used binder =
             False
 
 
+{-| RULE E-CTOR's two shapes, one rule.  (B) the scrutinee IS a constructor call
+— `case (Box x) of …` — needs no use count at all: the cell is built for this
+`case` and nothing else.  (A) the scrutinee is a binder whose value is one and
+whose ONLY use is this scrutinee.
+-}
+rwCaseEctor : RwCtx -> { scrutinee : Exp, scrutId : Binder, alts : List Alt, endLabel : String } -> Rw
+rwCaseEctor ctx branch =
+    case ctorOf ctx.seats branch.scrutinee of
+        Just ctor ->
+            case selectAlt ctor branch.alts of
+                Just ( binds, altBody ) ->
+                    spliceAlt ctx binds altBody Set.empty
+
+                Nothing ->
+                    rwCase ctx branch
+
+        Nothing ->
+            case branch.scrutinee of
+                Var id ->
+                    case Dict.get id ctx.cands of
+                        Just ctor ->
+                            case selectAlt ctor branch.alts of
+                                Just ( binds, altBody ) ->
+                                    spliceAlt ctx binds altBody (Set.singleton id)
+
+                                Nothing ->
+                                    rwCase ctx branch
+
+                        Nothing ->
+                            rwCase ctx branch
+
+                _ ->
+                    rwCase ctx branch
+
+
+-- ============================ RULE C1 (THE REWRITE) ============================
+-- The lifted body's ONE rewrite: inside `f … p …`, the `case p of …` becomes
+--
+--     case p of
+--         []      -> base
+--         x :: xs ->
+--             let v = head                        -- only when head ≠ x
+--                 r = f$LIFT … xs …               -- the SAME self call, lifted
+--                 s1 = vecstore(vecbody p, 1, r)  -- relink the cdr to the rest
+--                 s2 = vecstore(vecbody p, 0, v)  -- and the head, in place
+--             in p
+--
+-- WHY IT IS RIGHT: the recursion returns either `xs` itself (the tail cell,
+-- relinked in place — so storing it back is a no-op store) or `base` (when `xs`
+-- is empty — so the store is exactly the relink the copying body would have
+-- made).  The result is the SAME list the copying body returned, built out of
+-- p's own cells.  The stores go through the runtime's ONE barrier seam
+-- (`RawVecStore` -> `Rt.vecStoreYoung`/`Plain`, Lower's seat), so the young-arm
+-- write barrier fires; every value stored is a FRAME SLOT (`Var`), so no
+-- allocation can move p between the body read and the store (the re-read rule,
+-- runtime.mid:8468); and the object mutated is an ordinary scanned code-4 cell,
+-- never a raw word.
+--
+-- WHY `head` IS EVALUATED FIRST, INTO `v`: the original `cons head (SELF …)`
+-- evaluates head before the recursive call, and the rewrite keeps that order.
+-- Storing `Var v` rather than the expression is what keeps the vecbody read and
+-- the store adjacent with no allocating call between them.
+--
+-- WHAT IT REFUSES: a case that is not on the spine parameter, an alt set that is
+-- not exactly `[]` + `x :: xs`, a cons alt whose body is not `cons head (SELF
+-- … xs …)`, and a defun whose spine parameter has any other use.  Every refusal
+-- leaves the copying body in place — today's behaviour.
+
+
+spineCaseRewrite : RwCtx -> SpineLift -> { scrutinee : Exp, scrutId : Binder, alts : List Alt, endLabel : String } -> Maybe Exp
+spineCaseRewrite ctx lift branch =
+    case branch.scrutinee of
+        Var id ->
+            if id /= lift.param then
+                Nothing
+
+            else
+                case oneConsOneEmpty branch.alts of
+                    Just consA ->
+                        Maybe.map
+                            (\newBody ->
+                                Case
+                                    { scrutinee = branch.scrutinee
+                                    , scrutId = branch.scrutId
+                                    , alts = List.map (\a -> if isConsAlt a then { a | body = newBody } else a) branch.alts
+                                    , endLabel = branch.endLabel
+                                    }
+                            )
+                            (inPlaceBody ctx lift consA)
+
+                    Nothing ->
+                        Nothing
+
+        _ ->
+            Nothing
+
+
+oneConsOneEmpty : List Alt -> Maybe Alt
+oneConsOneEmpty alts =
+    case alts of
+        [ a1, a2 ] ->
+            if emptyAlt a1 && isConsAlt a2 then
+                Just a2
+
+            else if emptyAlt a2 && isConsAlt a1 then
+                Just a1
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
+
+
+isConsAlt : Alt -> Bool
+isConsAlt alt =
+    case alt.matches of
+        [ MCons [] ] ->
+            True
+
+        _ ->
+            False
+
+
+inPlaceBody : RwCtx -> SpineLift -> Alt -> Maybe Exp
+inPlaceBody ctx lift alt =
+    case ( bindAt [ HdStep ] alt.binds, bindAt [ TlStep ] alt.binds ) of
+        ( Just headId, Just _ ) ->
+            case alt.body of
+                PrimApp prim ->
+                    if prim.prim /= "cons" then
+                        Nothing
+
+                    else
+                        case prim.args of
+                            [ head, recCall ] ->
+                                case recCall of
+                                    App app ->
+                                        case app.fn of
+                                            GRef g ->
+                                                Just (relink ctx lift headId head (App { fn = GRef { key = lift.key, force = g.force }, args = app.args }))
+
+                                            _ ->
+                                                Nothing
+
+                                    _ ->
+                                        Nothing
+
+                            _ ->
+                                Nothing
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
+
+
+relink : RwCtx -> SpineLift -> Int -> Exp -> Exp -> Exp
+relink ctx lift headId head recCall =
+    let
+        pId =
+            lift.param
+
+        headIsPattern =
+            case head of
+                Var hid ->
+                    hid == headId
+
+                _ ->
+                    False
+
+        vB =
+            ctx.nextId
+
+        rB =
+            ctx.nextId + 1
+
+        s1B =
+            ctx.nextId + 2
+
+        s2B =
+            ctx.nextId + 3
+
+        body =
+            Unsafe (RawVecBody { value = Var pId })
+
+        vBind =
+            LetBind { binder = { id = vB, name = "affv" }, value = head }
+
+        rBind =
+            LetBind { binder = { id = rB, name = "affr" }, value = recCall }
+
+        cdrBind =
+            LetBind
+                { binder = { id = s1B, name = "affcdr" }
+                , value = Unsafe (RawVecStore { vec = body, index = Lit (LNumber 1), value = Var rB })
+                }
+
+        hdBind =
+            LetBind
+                { binder = { id = s2B, name = "affhd" }
+                , value = Unsafe (RawVecStore { vec = body, index = Lit (LNumber 0), value = Var vB })
+                }
+
+        binders =
+            (if headIsPattern then
+                []
+
+             else
+                [ vBind ]
+            )
+                ++ [ rBind, cdrBind ]
+                ++ (if headIsPattern then
+                        []
+
+                    else
+                        [ hdBind ]
+                   )
+    in
+    Let { binders = binders, body = Var pId }
+
+
+calleeKey : Exp -> String
+calleeKey exp =
+    case exp of
+        GRef g ->
+            g.key
+
+        _ ->
+            ""
+
+
+gRefForce : Exp -> Bool
+gRefForce exp =
+    case exp of
+        GRef g ->
+            g.force
+
+        _ ->
+            False
+
+
 {-| A case whose scrutinee is NOT a candidate: descend into every part and keep
 it.  (`Case`'s record is rebuilt field by field because Elm has no way to update
 a record through a pattern binding.)
@@ -1888,6 +2938,72 @@ isSimpleArg arg =
             False
 
 
+-- ============================ THE LIFT TABLE ============================
+
+
+liftName : String -> String
+liftName key =
+    "affine$" ++ key ++ "$1"
+
+
+{-| The seats that fire at least once, and the key their lifted variant takes.
+A seat with no firing call site is NOT lifted: the program keeps today's code.
+-}
+liftTable : Dict String Analysed -> Dict String SpineSeat -> Dict String String
+liftTable analysed spines =
+    Dict.foldl
+        (\_ a acc ->
+            List.foldl
+                (\site d ->
+                    if spineFires spines a.scan.uses a.scan.destruct a.scan.params a.scan.binds site then
+                        Dict.insert site.key (liftName site.key) d
+
+                    else
+                        d
+                )
+                acc
+                a.scan.calls
+        )
+        Dict.empty
+        analysed
+
+
+{-| The lifted variant: the SAME parameters, the SAME body, and the one `case` on
+the spine parameter rewritten to relink in place.  Built from the defun the
+E-CTOR rewrite already produced, so an elision inside the seat is carried over.
+-}
+liftDefun : Dict String CtorSeat -> Dict String SpineSeat -> Dict String String -> Dict String Analysed -> Defun -> Maybe Defun
+liftDefun seats spines lifts analysed d =
+    case ( Dict.get d.key lifts, Dict.get d.key spines, Dict.get d.key analysed ) of
+        ( Just liftedKey, Just seat, Just a ) ->
+            case ( d.value, nth seat.k a.lam.params ) of
+                ( Lam lam, Just pBinder ) ->
+                    let
+                        ctx =
+                            { cands = Dict.empty
+                            , seats = seats
+                            , lifts = Dict.empty
+                            , spines = Dict.empty
+                            , uses = Dict.empty
+                            , destruct = Set.empty
+                            , params = []
+                            , binds = Dict.empty
+                            , spineLift = Just { param = pBinder.id, key = liftedKey }
+                            , nextId = a.scan.maxId + 1
+                            }
+
+                        rw =
+                            rwExp ctx lam.body
+                    in
+                    Just { key = liftedKey, value = Lam { params = lam.params, body = rw.exp } }
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
+
+
 -- ============================ THE NOTE LINE ============================
 -- ONE line: `QbeModule.prependNote` prefixes a single `# `, so a newline here
 -- would emit an unprefixed line and qbe would reject the module.  Empty when
@@ -1924,4 +3040,19 @@ noteLine c =
                 ++ String.fromInt c.excludedReserved
             , "edges=" ++ String.fromInt c.edges
             , "sccs=" ++ String.fromInt c.sccs
+            , "retCased=" ++ String.fromInt c.retCased
+            , "retCasedAt=" ++ (if c.retCasedAt == "" then "-" else c.retCasedAt)
+            , "retCasedAlias=" ++ String.fromInt c.retCasedAlias
+            , "spineSeats=" ++ String.fromInt c.spineSeats
+            , "spineSites=" ++ String.fromInt c.spineSites
+            , "spineArgs="
+                ++ "fresh:"
+                ++ String.fromInt c.spineFresh
+                ++ ",local:"
+                ++ String.fromInt c.spineLocal
+                ++ ",param:"
+                ++ String.fromInt c.spineParam
+                ++ ",shared:"
+                ++ String.fromInt c.spineShared
+            , "elidedCons=" ++ String.fromInt c.elidedCons
             ]
