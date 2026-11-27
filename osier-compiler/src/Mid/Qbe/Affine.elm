@@ -869,6 +869,14 @@ scanUnsafe seats depth node acc =
         RawMkValue rec ->
             List.foldl (scanExp seats depth UseCell) acc rec.words
 
+        RawMkNumAssert rec ->
+            -- THE ASSERT (perf payload u1) is a RETENTION site for the same
+            -- reason `RawMkValue` is: its word becomes the new cell's payload
+            -- on the val arm (on the word arm it is the shifted fixnum, which
+            -- retains nothing — the conservative answer costs a count, never a
+            -- silently dropped reference).
+            scanExp seats depth UseCell rec.word acc
+
         RawAllocVector e ->
             scanExp seats depth UseRead e acc
 

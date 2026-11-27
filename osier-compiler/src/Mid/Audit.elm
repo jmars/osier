@@ -218,6 +218,9 @@ describe node =
         RawMkValue _ ->
             "rawMkValue"
 
+        RawMkNumAssert _ ->
+            "rawMkNumAssert (the checked i61 fixnum)"
+
         RawAllocVector _ ->
             "rawAllocVector"
 

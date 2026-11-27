@@ -2871,6 +2871,18 @@ unsafeSafepoint arm selfKey selfArity node =
             else
                 List.any (safepoint arm selfKey selfArity) m.words
 
+        RawMkNumAssert a ->
+            -- NON-ALLOCATING BY CONSTRUCTION (perf payload u1).  The word
+            -- writer is `shl tagBits` plus the SAME round trip the `mknum` arm
+            -- computes, and its failure arm is a named `Rt.die` — it never
+            -- reaches `Rt.boxInt`, so no cell is ever allocated and
+            -- `wordMkAllocSeat`'s `tagNumber` row does not apply to this node.
+            -- The walk is the operand's, which is also the val arm's answer:
+            -- the val classification stays exactly what it was, and the
+            -- verdict is the same on both arms (the assert node differs only
+            -- where the box would have been).
+            safepoint arm selfKey selfArity a.word
+
         RawAllocVector _ ->
             True
 

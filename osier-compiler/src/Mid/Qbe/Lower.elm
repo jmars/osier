@@ -1453,6 +1453,13 @@ wordArmUnportedList exp =
                     -- cannot let half-word code through.
                     []
 
+                RawMkNumAssert _ ->
+                    -- THE ASSERT (perf payload u1) writes the fixnum inline on
+                    -- the word arm (`storeWordCell`'s ONE fixnum arm, which
+                    -- this walker already excuses) and `mknum`'s cell on the
+                    -- val arm, so its word is the whole of it.
+                    []
+
                 -- THE RAW-WORD FAMILY: ARM-INDEPENDENT BY CONSTRUCTION.
                 -- A raw word is 8 bytes in BOTH arms and these nodes carry no
                 -- `val` at all, so their emit sites never consult the layout
@@ -2877,6 +2884,9 @@ rawOperands node =
 
         RawMkValue r ->
             r.words
+
+        RawMkNumAssert r ->
+            [ r.word ]
 
         RawAllocVector e ->
             [ e ]
@@ -5042,6 +5052,22 @@ lowerRawVal node dest s =
             -- lower into `d` temps and store with `stored`.
             storeValueWords mk.tag mk.words dest s
 
+        RawMkNumAssert a ->
+            -- THE ASSERTED FIXNUM (perf payload u1).  The VAL arm is `mknum`'s
+            -- cell byte for byte — the same `storeValueWords` call with the
+            -- same tag and the same one word — so the frozen val emit cannot
+            -- move by construction.  The WORD arm is the ONE fixnum writer with
+            -- the boxing seat replaced by a named die (`storeWordCellWith True`):
+            -- the round trip is still COMPUTED on every dynamic word, so a
+            -- wrong assertion is a loud death at the first execution instead of
+            -- a silently dropped top three bits.
+            if wordArm s then
+                rawWordArg a.word s
+                    |> Result.andThen (\( w, s1 ) -> storeWordCellWith True RtLayout.tagNumber [ w ] dest s1)
+
+            else
+                storeValueWords RtLayout.valLayout.tagNumber [ a.word ] dest s
+
         RawVecLoad load ->
             -- Element i's VALUE, blitted into the dest slot (a load never
             -- barriers).
@@ -5627,7 +5653,24 @@ i.e. an object nothing keeps alive.  That is a heap-LAYOUT decision
 emits something that links and corrupts.
 -}
 storeWordCell : Int -> List Il.Arg -> Int -> S -> Result String S
-storeWordCell code words dest s0 =
+storeWordCell =
+    storeWordCellWith False
+
+
+{-| `storeWordCell` WITH THE OVERFLOW POLICY AS AN ARGUMENT (perf payload u1).
+
+`assertFits = False` is every caller that exists — the `mknum` cell, whose
+failure arm BOXES.  `True` is the `mknum!` assert: the failure arm DIES BY NAME
+(`storeWordCellWith True RtLayout.tagNumber`) and a compile-time constant
+outside i61 is a compile-time refusal, so an asserted site can never allocate
+and a defun holding only asserts leaves `allocating` (`Mid.Rt.unsafeSafepoint`).
+
+Nothing else about the writer moves: the word shapes, the `Il.Con` exactness
+gates and the heap-code arms are shared, which is what keeps the two spellings
+from drifting into two emitters.
+-}
+storeWordCellWith : Bool -> Int -> List Il.Arg -> Int -> S -> Result String S
+storeWordCellWith assertFits code words dest s0 =
     case RtLayout.wordTagShape code of
         RtLayout.WordNoForm why ->
             Err (wordArmUnsupported (wordArea "AREA 3 (HEAP-OBJECT CONSTRUCTION)" ("a cell with " ++ why)))
@@ -5677,19 +5720,38 @@ storeWordCell code words dest s0 =
                         case w of
                             Il.Con n ->
                                 if n < 0 - RtLayout.wordFixnumLimit || n >= RtLayout.wordFixnumLimit then
-                                    -- A COMPILE-TIME constant outside i61.  `n`
-                                    -- is host-exact (it is a double that came
-                                    -- from a host Int), so the i64 is rebuilt
-                                    -- from base-2^26 LIMBS rather than emitted
-                                    -- as an `Il.Con` — `String.fromInt` prints
-                                    -- 2^60 as 1152921504606847000 (MEASURED), so
-                                    -- a `Con` at this magnitude is a different
-                                    -- number wearing the right spelling.
-                                    let
-                                        ( v, s1 ) =
-                                            emitExactWord n s0
-                                    in
-                                    Ok (boxWordInt "const" v dest s1)
+                                    if assertFits then
+                                        -- A `mknum!` SITE WHOSE CONSTANT IS OUTSIDE i61:
+                                        -- the assertion is FALSE and the compiler can
+                                        -- see it, so this is a COMPILE-TIME refusal
+                                        -- naming the defun — never a die at run time
+                                        -- (the claim is checkable here, and the
+                                        -- cheapest loud answer is the earliest one).
+                                        Err
+                                            (wordArmUnsupported
+                                                (wordArea "AREA 4 (THE BOXED INTEGER)"
+                                                    ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
+                                                        ++ "`mknum!` asserts an i61 fixnum, and this site's constant "
+                                                        ++ String.fromInt n
+                                                        ++ " does not fit it — write `mknum` (which boxes) or fix the constant"
+                                                    )
+                                                )
+                                            )
+
+                                    else
+                                        -- A COMPILE-TIME constant outside i61.  `n`
+                                        -- is host-exact (it is a double that came
+                                        -- from a host Int), so the i64 is rebuilt
+                                        -- from base-2^26 LIMBS rather than emitted
+                                        -- as an `Il.Con` — `String.fromInt` prints
+                                        -- 2^60 as 1152921504606847000 (MEASURED), so
+                                        -- a `Con` at this magnitude is a different
+                                        -- number wearing the right spelling.
+                                        let
+                                            ( v, s1 ) =
+                                                emitExactWord n s0
+                                        in
+                                        Ok (boxWordInt "const" v dest s1)
 
                                 else if n <= 1125899906842624 && n >= -1125899906842624 then
                                     -- INSIDE i61 AND INSIDE 2^50, so `n * 8` stays
@@ -5727,39 +5789,85 @@ storeWordCell code words dest s0 =
                                        )
 
                             _ ->
-                                let
-                                    ( sh, s1 ) =
-                                        freshTmp s0
+                                if assertFits then
+                                    -- THE ASSERT'S DYNAMIC WORD: the SAME round
+                                    -- trip, and the failure arm DIES BY NAME
+                                    -- instead of boxing (perf payload u1).  The
+                                    -- claim is checked on every execution, so an
+                                    -- unsound `mknum!` site is loud here rather
+                                    -- than a silently truncated fixnum.
+                                    let
+                                        ( sh, s1 ) =
+                                            freshTmp s0
 
-                                    ( back, s2 ) =
-                                        freshTmp s1
+                                        ( back, s2 ) =
+                                            freshTmp s1
 
-                                    ( fits, s3 ) =
-                                        freshTmp s2
+                                        ( fits, s3 ) =
+                                            freshTmp s2
 
-                                    ( okLbl, s4 ) =
-                                        freshLbl "fixok" s3
+                                        ( okLbl, s4 ) =
+                                            freshLbl "asrtok" s3
 
-                                    ( boxLbl, s5 ) =
-                                        freshLbl "fixbox" s4
+                                        ( badLbl, s5 ) =
+                                            freshLbl "asrtbad" s4
 
-                                    ( joinLbl, s6 ) =
-                                        freshLbl "fixjoin" s5
-                                in
-                                Ok
-                                    (s6
-                                        |> emit (Bin (Just sh) L Shl w (Il.Con s0.c.layout.tagBits))
-                                        |> emit (Bin (Just back) L Sar (Il.Tmp sh) (Il.Con s0.c.layout.tagBits))
-                                        |> emit (Cmp (Just fits) L Ceq (Il.Tmp back) w)
-                                        |> closeBlock (Jnz (Il.Tmp fits) okLbl boxLbl)
-                                        |> startBlock boxLbl
-                                        |> (\st -> boxWordInt "dyn" w dest st)
-                                        |> jumpTo joinLbl
-                                        |> startBlock okLbl
-                                        |> storeWordWord (Il.Tmp sh) dest
-                                        |> jumpTo joinLbl
-                                        |> startBlock joinLbl
-                                    )
+                                        msgText =
+                                            (if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
+                                                ++ "qbe-rt: `mknum!` asserts an i61 fixnum and this word does not round-trip through the tag bits — the site's precondition is false (a count, a class code, an offset or a pointer below 2^47 all fit; a number from arithmetic may not)"
+
+                                        ( msgName, s6 ) =
+                                            freshData ("msg:" ++ msgText)
+                                                (\n -> { name = n, align = Just 8, items = [ DStr msgText, DByte 0 ], export_ = False })
+                                                s5
+                                    in
+                                    Ok
+                                        (s6
+                                            |> emit (Bin (Just sh) L Shl w (Il.Con s0.c.layout.tagBits))
+                                            |> emit (Bin (Just back) L Sar (Il.Tmp sh) (Il.Con s0.c.layout.tagBits))
+                                            |> emit (Cmp (Just fits) L Ceq (Il.Tmp back) w)
+                                            |> closeBlock (Jnz (Il.Tmp fits) okLbl badLbl)
+                                            |> startBlock badLbl
+                                            |> emit (Call Nothing (Base L) (Il.Sym ("q_" ++ mangle "Rt.die")) [ ArgVal (Base L) (Il.Sym msgName) ])
+                                            |> closeBlock Hlt
+                                            |> startBlock okLbl
+                                            |> storeWordWord (Il.Tmp sh) dest
+                                        )
+
+                                else
+                                    let
+                                        ( sh, s1 ) =
+                                            freshTmp s0
+
+                                        ( back, s2 ) =
+                                            freshTmp s1
+
+                                        ( fits, s3 ) =
+                                            freshTmp s2
+
+                                        ( okLbl, s4 ) =
+                                            freshLbl "fixok" s3
+
+                                        ( boxLbl, s5 ) =
+                                            freshLbl "fixbox" s4
+
+                                        ( joinLbl, s6 ) =
+                                            freshLbl "fixjoin" s5
+                                    in
+                                    Ok
+                                        (s6
+                                            |> emit (Bin (Just sh) L Shl w (Il.Con s0.c.layout.tagBits))
+                                            |> emit (Bin (Just back) L Sar (Il.Tmp sh) (Il.Con s0.c.layout.tagBits))
+                                            |> emit (Cmp (Just fits) L Ceq (Il.Tmp back) w)
+                                            |> closeBlock (Jnz (Il.Tmp fits) okLbl boxLbl)
+                                            |> startBlock boxLbl
+                                            |> (\st -> boxWordInt "dyn" w dest st)
+                                            |> jumpTo joinLbl
+                                            |> startBlock okLbl
+                                            |> storeWordWord (Il.Tmp sh) dest
+                                            |> jumpTo joinLbl
+                                            |> startBlock joinLbl
+                                        )
 
                     else if code == RtLayout.tagBoolean then
                         -- A BOOLEAN: one bit of information, TWO immediates
@@ -9721,6 +9829,9 @@ rawNodeName node =
 
         RawMkValue _ ->
             "rawMkValue"
+
+        RawMkNumAssert _ ->
+            "rawMkNumAssert"
 
         RawAllocVector _ ->
             "rawAllocVector"
