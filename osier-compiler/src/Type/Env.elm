@@ -2,6 +2,7 @@ module Type.Env exposing
     ( Scheme
     , Env
     , Alias
+    , Instance
     , empty
     , collectFile
     , merge
@@ -12,6 +13,9 @@ module Type.Env exposing
     , firstBadBinder
     , firstBadPolyPosition
     , firstGiven
+    , firstBadGivenPosition
+    , givenParameterNodes
+    , stripGiven
     , firstAnnotationHole
     , firstUnclosableHole
     , lookupHoles
@@ -106,9 +110,37 @@ type alias Alias =
     }
 
 
+{-| ONE INSTANCE-TABLE ROW (A3 U2): a `given` declaration's dictionary.
+
+`modName` is the DECLARING module's dotted name and `name` the instance's
+unqualified name — together the qualified value the dictionary is (`Env.values`
+still carries its scheme too: the dictionary is an ordinary top-level value,
+which is what makes U3's call-site insertion an ordinary argument and what lets
+a program pass it explicitly at U2). `scheme` is the declaration's own
+signature, converted: `given showInt : Show Int` stores the scheme whose body
+is `TCon "Show" [Int]`, so the CLASS HEAD is the body's outermost `TCon` name
+and unification against a use site's `C τ` is the ordinary unifier.
+-}
+type alias Instance =
+    { name : String
+    , modName : String
+    , scheme : Scheme
+    }
+
+
 {-| The merged type environment. Value (function) schemes and constructor
 schemes live in separate tables but are both keyed by qualified `"Mod.name"`;
 aliases are keyed the same way. `lookupValue` checks values then constructors.
+
+`instances` is the INSTANCE TABLE (A3 U2), keyed by the class head's qualified
+type name (`"Mod.Show"`) — the converted outermost `TCon` of the instance's
+signature — with the rows in COLLECTION order. Collection order is not the
+resolution order: a use site's candidate list is filtered and ordered by
+`Type.Infer` against the Resolve.elm table order (self, then bare-exposed
+imports in source order, then the implicit Prelude), because only the unit
+being checked knows its imports. Both modules' rows survive a merge (a
+`Dict.union` would silently drop one, which is exactly the ambiguity the
+resolver must be able to SEE).
 
 `holes` is the ANNOTATION-HOLE side table (M1 U2): for a signature that spells
 a `_`, the `(range, annotation-variable)` pair of every hole, in source order —
@@ -124,6 +156,7 @@ type alias Env =
     , ctors : Dict String Scheme
     , aliases : Dict String Alias
     , infixes : Dict String (List String)
+    , instances : Dict String (List Instance)
     , holes : Dict String (List ( Range, VarId ))
     }
 
@@ -134,6 +167,7 @@ empty =
     , ctors = Dict.empty
     , aliases = Dict.empty
     , infixes = Dict.empty
+    , instances = Dict.empty
     , holes = Dict.empty
     }
 
@@ -203,6 +237,17 @@ collectDecl self typeTable typeKinds gadtNames node env =
 
                                 else
                                     { e | holes = Dict.insert qualified holes e.holes }
+                           )
+                        |> (\e ->
+                                -- A3 U2: an instance declaration is ALSO the
+                                -- ordinary value it names (its dictionary), so
+                                -- it stays in `values`; the table row is what
+                                -- resolution reads.
+                                if fn.isGiven then
+                                    insertInstance self name scheme e
+
+                                else
+                                    e
                            )
 
                 Nothing ->
@@ -1228,11 +1273,16 @@ shadowMessage =
 -- ===================== THE IMPLICIT PARAMETER'S VALIDATION =====================
 
 
-{-| THE UNRESOLVED-CONSTRAINT name (A3 U1's door).
+{-| THE POSITION RULE's name (A3 U2): the ONE legal seat of a `given`
+constraint is a function signature's top-level parameter — the domain of the
+scheme's arrow spine, i.e. the clause's implicit dictionary binder. Everything
+else (a result, a record field, a tuple element, a type-constructor argument, a
+constructor's own annotation, a port, an alias body) would be a dictionary with
+no clause to bind it.
 -}
-givenUnresolvedMessage : String
-givenUnresolvedMessage =
-    "a `given` constraint is not resolved yet (A3 U2: the instance table)"
+givenPositionMessage : String
+givenPositionMessage =
+    "a `given` constraint is only legal on a function's top-level parameter (its arrow domain); it is refused in a result, a record field, a constructor, a port, a type argument, or a type alias body"
 
 
 {-| THE PARKED SEAT's name: a constraint under a nested `type` binder is A2b's
@@ -1244,24 +1294,85 @@ givenParkedMessage =
     "a `given` constraint inside a polymorphic `type` binder is parked (A2b)"
 
 
+{-| THE INSTANCE DECLARATION's shape rule: a `given` declaration's signature is
+the CLASS CONSTRAINT (`Show Int`), because that is what the instance table
+stores and what a use site's `C τ` unifies against. A function type there
+(`given f : Int -> Int`) would be a row keyed by nothing the resolver can match.
+-}
+givenDeclarationMessage : String
+givenDeclarationMessage =
+    "a `given` declaration's signature must be a class application (`C t`), not a function type"
+
+
+{-| THE MARKER'S NAME in a converted type: `TA.Given` converts to
+`TCon "$given" [C t]`, so the constraint survives conversion and alias
+expansion for the POSITION walk (`givenPositionsOk`). `$` is not a legal
+identifier character, so no user type can collide with it, and `stripGiven`
+removes it at every scheme instantiation.
+-}
+givenWrapperName : String
+givenWrapperName =
+    "$given"
+
+
+{-| Erase the constraint markers from a type: the ERASED reading a use site
+sees (`C t`, an ordinary dictionary argument of the constraint's own type).
+
+Applied inside `rename` — every scheme instantiation goes through it — and to
+the schemes a checked unit hands on (`Type.Infer.inferModule`), so the marker
+exists only where the position walk reads it.
+-}
+stripGiven : Type -> Type
+stripGiven t =
+    case t of
+        TCon name args ->
+            case args of
+                [ inner ] ->
+                    if name == givenWrapperName then
+                        stripGiven inner
+
+                    else
+                        TCon name (List.map stripGiven args)
+
+                _ ->
+                    TCon name (List.map stripGiven args)
+
+        TFun a b ->
+            TFun (stripGiven a) (stripGiven b)
+
+        TTuple ts ->
+            TTuple (List.map stripGiven ts)
+
+        TRecord row ->
+            TRecord { fields = List.map (\( l, ft ) -> ( l, stripGiven ft )) row.fields, tail = row.tail }
+
+        TForall qs body ->
+            TForall qs (stripGiven body)
+
+        TVar _ ->
+            t
+
+        TLabel _ ->
+            t
+
+
 {-| The first `given` constraint (`TypeAnnotation.Given`) in a declaration
 list's ANNOTATIONS, pre-order, PAIRED with the message its position earns. The
 annotation sites walked are exactly `firstBadBinder`'s — a function or port
 signature, a constructor's argument or result type, and an alias body — because
 that is every place an annotation becomes a scheme.
 
-TWO ANSWERS, one walk: under a nested `type` binder the constraint is PARKED
-(`givenParkedMessage`, A2b's seat); anywhere else it is UNRESOLVED
-(`givenUnresolvedMessage` — the instance table is A3 U2's, and a `Given` that
-converted silently would typecheck a call site that passes no dictionary).
+THREE ANSWERS, one walk: under a nested `type` binder the constraint is PARKED
+(`givenParkedMessage`, A2b's seat — resolving against a SKOLEM is a rule of its
+own); on a FUNCTION SIGNATURE's top-level arrow spine, in domain position, it is
+LEGAL (`givenParameterNodes` is the clause's view of the same seats); anywhere
+else it is refused with `givenPositionMessage`.
 
-The walk is SYNTACTIC, and that is COMPLETE for this rule: a `Given` has to be
-SPELLED to exist, and an alias body is an annotation like any other, so
-`type alias R a = (given Decode a)` is refused at the alias's own node. (The
-rank-2 PH2 fix had to walk CONVERTED types because its rule DEPENDS ON
-POSITION, which conversion erases; here no position is legal yet, so there is
-nothing for an alias to smuggle a legal `Given` through. When U2 makes the
-argument position legal, that walk becomes necessary — it is U2's.)
+This is the SYNTACTIC half. `firstBadGivenPosition` is the CONVERTED half: a
+constraint that reaches a refused position through an ALIAS is invisible here
+(the alias body is its own annotation and is refused at the alias's own node,
+but a constraint the alias COMPOSES is only visible after expansion), which is
+the rank-2 PH2 lesson applied to the implicit parameter.
 -}
 firstGiven : List (Node Declaration) -> Maybe ( Node TA.TypeAnnotation, String )
 firstGiven decls =
@@ -1274,19 +1385,23 @@ declarationGiven decl =
         FunctionDeclaration fn ->
             case fn.signature of
                 Just (Node _ sig) ->
-                    annotationGiven sig.typeAnnotation
+                    -- `onSpine = True`: this is a clause's own signature, the
+                    -- one seat whose arrow domains bind a dictionary.
+                    givenIn False True False sig.typeAnnotation
 
                 Nothing ->
                     Nothing
 
         AliasDeclaration alias ->
-            annotationGiven alias.typeAnnotation
+            -- An alias body is a TYPE-LEVEL function: a constraint there could
+            -- be applied in any position at all, so no seat in it is legal.
+            givenIn False False False alias.typeAnnotation
 
         CustomTypeDeclaration custom ->
             firstFound (List.map constructorGiven custom.constructors)
 
         PortDeclaration sig ->
-            annotationGiven sig.typeAnnotation
+            givenIn False False False sig.typeAnnotation
 
         InfixDeclaration _ ->
             Nothing
@@ -1301,57 +1416,82 @@ constructorGiven ctor =
         valueConstructor =
             Node.value ctor
     in
-    case firstFound (List.map annotationGiven valueConstructor.arguments) of
+    case firstFound (List.map (givenIn False False False) valueConstructor.arguments) of
         Just found ->
             Just found
 
         Nothing ->
             case valueConstructor.result of
                 Just result ->
-                    annotationGiven result
+                    givenIn False False False result
 
                 Nothing ->
                     Nothing
 
 
-annotationGiven : Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
-annotationGiven node =
-    givenIn False node
+{-| The clause's view of the SAME seats, in ARROW ORDER: one entry per domain of
+the signature's top-level arrow chain, `Just` the constraint's own node when that
+domain is a `(given C t)` parameter. `Type.Infer.inferClause` pairs this with
+`peelArity`'s argument types, so a constraint is resolved against the converted
+type the signature gave that very parameter.
+-}
+givenParameterNodes : Node TA.TypeAnnotation -> List (Maybe (Node TA.TypeAnnotation))
+givenParameterNodes node =
+    case Node.value node of
+        TA.FunctionTypeAnnotation left right ->
+            let
+                here =
+                    case Node.value left of
+                        TA.Given _ ->
+                            Just left
+
+                        _ ->
+                            Nothing
+            in
+            here :: givenParameterNodes right
+
+        _ ->
+            []
 
 
 {-| `underBinder` is True exactly when the node sits inside a nested
 `type <names>+ .` binder: that is the parked seat, and it stays parked through
-the arrow (a binder's whole body is skolem-scoped).
+the arrow (a binder's whole body is skolem-scoped). `onSpine` is True only while
+walking a function signature's TOP-LEVEL arrow chain; `inDomain` marks the one
+position on that chain a constraint may occupy.
 -}
-givenIn : Bool -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
-givenIn underBinder node =
+givenIn : Bool -> Bool -> Bool -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+givenIn underBinder onSpine inDomain node =
     case Node.value node of
-        TA.Given _ ->
-            Just
-                ( node
-                , if underBinder then
-                    givenParkedMessage
+        TA.Given inner ->
+            if underBinder then
+                Just ( node, givenParkedMessage )
 
-                  else
-                    givenUnresolvedMessage
-                )
+            else if onSpine && inDomain then
+                -- The constraint's own annotation is a class application's
+                -- argument, never a domain position, and it is not on the
+                -- spine: nothing inside it may be a `given` parameter.
+                givenIn False False False inner
+
+            else
+                Just ( node, givenPositionMessage )
 
         TA.Bound _ inner ->
-            givenIn True inner
+            givenIn True False False inner
 
         TA.FunctionTypeAnnotation left right ->
-            case givenIn underBinder left of
+            case givenIn underBinder onSpine onSpine left of
                 Just found ->
                     Just found
 
                 Nothing ->
-                    givenIn underBinder right
+                    givenIn underBinder onSpine False right
 
         TA.Typed _ args ->
-            firstFound (List.map (givenIn underBinder) args)
+            firstFound (List.map (givenIn underBinder False False) args)
 
         TA.Tupled ts ->
-            firstFound (List.map (givenIn underBinder) ts)
+            firstFound (List.map (givenIn underBinder False False) ts)
 
         TA.Record fields ->
             firstFound (List.map (givenField underBinder) fields)
@@ -1371,7 +1511,7 @@ givenIn underBinder node =
 
 givenField : Bool -> Node TA.RecordField -> Maybe ( Node TA.TypeAnnotation, String )
 givenField underBinder field =
-    givenIn underBinder (Tuple.second (Node.value field))
+    givenIn underBinder False False (Tuple.second (Node.value field))
 
 
 {-| The first nested `type <names>+ .` binder (`TypeAnnotation.Bound`) in a
@@ -1996,6 +2136,216 @@ typeBadPolyPosition env ann t =
             Nothing
 
 
+-- ==================== THE IMPLICIT PARAMETER'S CONVERTED WALK ====================
+
+
+{-| The CONVERTED half of `firstGiven` (A3 U2): the first declaration whose
+EXPANDED type puts a `given` constraint off the one legal seat (a function
+signature's top-level parameter), or whose `given` declaration is not a class
+application at all.
+
+Why a second walk. `convert` now records the marker (`TCon "$given" [C t]`), so
+a constraint that a NAME hides — an alias composing one into a field, a result,
+a constructor argument — is visible only AFTER `expandAliases`. The syntactic
+walk refuses an alias body at the alias's own node, which closes the direct
+route; this one closes the composed route, exactly as `firstBadPolyPosition`
+does for the rank-2 binder (the PH2 alias lesson).
+
+The two messages are `firstGiven`'s: PARKED under a nested `type` binder (A2b's
+seat), POSITION everywhere else. An instance declaration is checked here too,
+because its signature is the table's row: `given f : Int -> Int` is refused by
+name rather than silently entering no table.
+-}
+firstBadGivenPosition : Env -> File.File -> Maybe ( Node TA.TypeAnnotation, String )
+firstBadGivenPosition env file =
+    let
+        self =
+            String.join "." (moduleNameOf file)
+
+        -- Ports are not collected into the Env (see `collectFile`), so their
+        -- annotation is converted here — the same shape `firstBadPolyPosition`
+        -- uses; the row/label kind prescans do not matter to a POSITION walk.
+        portCtx =
+            { self = self
+            , typeTable = buildTypeTable file.declarations file.imports
+            , vars = Dict.empty
+            , next = 0
+            , step = 1
+            , labelBinders = []
+            , binders = 0
+            , holes = []
+            }
+    in
+    firstFound (List.map (declarationBadGivenPosition env self portCtx) file.declarations)
+
+
+declarationBadGivenPosition : Env -> String -> Ctx -> Node Declaration -> Maybe ( Node TA.TypeAnnotation, String )
+declarationBadGivenPosition env self portCtx decl =
+    case Node.value decl of
+        FunctionDeclaration fn ->
+            case fn.signature of
+                Just (Node _ sig) ->
+                    let
+                        qname =
+                            self ++ "." ++ nodeString sig.name
+
+                        declared =
+                            Dict.get qname env.values
+                    in
+                    if fn.isGiven then
+                        case declared of
+                            Just scheme ->
+                                case scheme.body of
+                                    TCon _ _ ->
+                                        -- An instance's own signature is a
+                                        -- class application, so its spine
+                                        -- opens no legal seat: a `given`
+                                        -- inside it is off-position.
+                                        schemeBadGivenPosition env sig.typeAnnotation env.values qname False
+
+                                    _ ->
+                                        Just ( sig.typeAnnotation, givenDeclarationMessage )
+
+                            Nothing ->
+                                Nothing
+
+                    else
+                        -- A clause's signature: its top-level domains ARE the
+                        -- legal seats.
+                        schemeBadGivenPosition env sig.typeAnnotation env.values qname True
+
+                Nothing ->
+                    Nothing
+
+        AliasDeclaration aliasDecl ->
+            case Dict.get (self ++ "." ++ nodeString aliasDecl.name) env.aliases of
+                Just alias ->
+                    typeBadGivenPosition env aliasDecl.typeAnnotation alias.body
+
+                Nothing ->
+                    Nothing
+
+        CustomTypeDeclaration custom ->
+            firstFound (List.map (ctorBadGivenPosition env self) custom.constructors)
+
+        PortDeclaration sig ->
+            let
+                ( t, _ ) =
+                    convert portCtx (Node.value sig.typeAnnotation)
+            in
+            typeBadGivenPosition env sig.typeAnnotation t
+
+        InfixDeclaration _ ->
+            Nothing
+
+        Destructuring _ _ ->
+            Nothing
+
+
+ctorBadGivenPosition : Env -> String -> Node SyntaxType.ValueConstructor -> Maybe ( Node TA.TypeAnnotation, String )
+ctorBadGivenPosition env self ctor =
+    let
+        valueConstructor =
+            Node.value ctor
+
+        annNode =
+            case valueConstructor.arguments of
+                first :: _ ->
+                    Just first
+
+                [] ->
+                    valueConstructor.result
+    in
+    case annNode of
+        Just ann ->
+            schemeBadGivenPosition env ann env.ctors (self ++ "." ++ nodeString valueConstructor.name) False
+
+        Nothing ->
+            Nothing
+
+
+schemeBadGivenPosition : Env -> Node TA.TypeAnnotation -> Dict String Scheme -> String -> Bool -> Maybe ( Node TA.TypeAnnotation, String )
+schemeBadGivenPosition env ann table qname onSpine =
+    case Dict.get qname table of
+        Just scheme ->
+            typeBadGivenPositionOn onSpine env ann scheme.body
+
+        Nothing ->
+            Nothing
+
+
+typeBadGivenPosition : Env -> Node TA.TypeAnnotation -> Type -> Maybe ( Node TA.TypeAnnotation, String )
+typeBadGivenPosition env ann t =
+    typeBadGivenPositionOn False env ann t
+
+
+typeBadGivenPositionOn : Bool -> Env -> Node TA.TypeAnnotation -> Type -> Maybe ( Node TA.TypeAnnotation, String )
+typeBadGivenPositionOn onSpine env ann t =
+    case expandAliases env t Uni.emptyState of
+        Ok ( expanded, _ ) ->
+            case givenPositionsOk onSpine False expanded of
+                Just message ->
+                    Just ( ann, message )
+
+                Nothing ->
+                    Nothing
+
+        -- A malformed alias application is the INSTANTIATION site's error (it
+        -- has the use site's range); a position walk must not report it.
+        Err _ ->
+            Nothing
+
+
+{-| The position walk over a CONVERTED type: `onSpine` says we are still on a
+function signature's top-level arrow chain, `inDomain` that a constraint is
+ALLOWED exactly here. A `TForall` anywhere above a marker makes it PARKED
+(A2b's seat) — resolving an instance against a skolem is a rule of its own, and
+that is the message A3 U1's fixture pins.
+-}
+givenPositionsOk : Bool -> Bool -> Type -> Maybe String
+givenPositionsOk onSpine inDomain t =
+    case t of
+        TCon name args ->
+            if name == givenWrapperName then
+                if onSpine && inDomain then
+                    -- Inside the constraint nothing is a legal seat.
+                    firstFound (List.map (givenPositionsOk False False) args)
+
+                else
+                    Just givenPositionMessage
+
+            else
+                firstFound (List.map (givenPositionsOk False False) args)
+
+        TFun a b ->
+            case givenPositionsOk onSpine onSpine a of
+                Just message ->
+                    Just message
+
+                Nothing ->
+                    givenPositionsOk onSpine False b
+
+        TTuple ts ->
+            firstFound (List.map (givenPositionsOk False False) ts)
+
+        TRecord row ->
+            firstFound (List.map (\( _, ft ) -> givenPositionsOk False False ft) row.fields)
+
+        TForall _ body ->
+            case givenPositionsOk False False body of
+                Just _ ->
+                    Just givenParkedMessage
+
+                Nothing ->
+                    Nothing
+
+        TVar _ ->
+            Nothing
+
+        TLabel _ ->
+            Nothing
+
+
 moduleNameOf : File.File -> List String
 moduleNameOf file =
     case file.moduleDefinition of
@@ -2013,8 +2363,28 @@ merge a b =
     , ctors = Dict.union a.ctors b.ctors
     , aliases = Dict.union a.aliases b.aliases
     , infixes = mergeInfixes a.infixes b.infixes
+    , instances = mergeInstances a.instances b.instances
     , holes = Dict.union a.holes b.holes
     }
+
+
+{-| Instance tables UNION BY APPENDING (like `mergeInfixes`): two modules may
+each declare an instance of one class, and BOTH must stay visible — the
+resolver's ambiguity refusal is the whole reason the table exists, so a
+`Dict.union` (first wins) would silently drop one and make an ambiguous program
+resolve. Rows are deduped by (module, name), so a file collected twice (the
+same module in two groups) does not double a row.
+-}
+mergeInstances : Dict String (List Instance) -> Dict String (List Instance) -> Dict String (List Instance)
+mergeInstances a b =
+    List.foldl
+        (\( cls, rows ) acc ->
+            Dict.update cls
+                (\old -> Just (List.foldl appendUniqueInstance (Maybe.withDefault [] old) rows))
+                acc
+        )
+        a
+        (Dict.toList b)
 
 
 {-| Operator tables UNION by appending (both sides' declarations survive, in
@@ -2054,6 +2424,44 @@ insertCtor name scheme env =
 insertAlias : String -> Alias -> Env -> Env
 insertAlias name alias env =
     { env | aliases = Dict.insert name alias env.aliases }
+
+
+{-| Register one instance row under its class head (the scheme body's
+outermost `TCon`). A `given` declaration whose signature is NOT a class
+application enters no table: `firstBadGivenPosition` refuses it by name, and a
+row keyed by nothing would be an instance the resolver can never match.
+-}
+insertInstance : String -> String -> Scheme -> Env -> Env
+insertInstance self name scheme env =
+    case scheme.body of
+        TCon cls _ ->
+            let
+                row =
+                    { name = name, modName = self, scheme = scheme }
+            in
+            { env
+                | instances =
+                    Dict.update cls
+                        (\old ->
+                            Just
+                                (appendUniqueInstance row
+                                    (Maybe.withDefault [] old)
+                                )
+                        )
+                        env.instances
+            }
+
+        _ ->
+            env
+
+
+appendUniqueInstance : Instance -> List Instance -> List Instance
+appendUniqueInstance row rows =
+    if List.any (\r -> r.modName == row.modName && r.name == row.name) rows then
+        rows
+
+    else
+        rows ++ [ row ]
 
 
 {-| The annotation holes of one signatured name, in source order: the pairs
@@ -3074,15 +3482,22 @@ convert ctx ann =
             ( TForall qs t, { ctx2 | vars = ctx.vars } )
 
         TA.Given constraint ->
-            -- THE IMPLICIT PARAMETER (A3 U1): the constraint converts to the
-            -- annotation it wraps, i.e. the ERASED reading — the dictionary is
-            -- an ordinary argument of the constraint's own type (`Env.elm`'s
-            -- records already lower as raw assoc lists, so the U2 instance
-            -- value is an ordinary record defun with no new runtime construct).
-            -- UNREACHABLE while the unit's door refuses every `Given` by name
-            -- (`Type.Infer.inferModule`'s door), which is where U2's instance
-            -- table takes over; the arm exists so conversion stays total.
-            convert ctx (Node.value constraint)
+            -- THE IMPLICIT PARAMETER (A3 U2): the constraint converts to a
+            -- MARKED type — `TCon "$given" [C t]` — not to the erased reading.
+            -- The marker is what the CONVERTED position walk
+            -- (`firstBadGivenPosition`) reads after alias expansion: without it
+            -- a constraint composed by an alias would convert to an ordinary
+            -- dictionary argument and a program could carry one into a position
+            -- no clause binds. The marker never reaches a clause's checking
+            -- types: `rename` (every scheme instantiation) strips it, so a use
+            -- site sees the ERASED reading — an ordinary argument of the
+            -- constraint's own type, which is what makes U3's insertion an
+            -- ordinary argument and what lets U2's fixtures pass it explicitly.
+            let
+                ( inner, ctx2 ) =
+                    convert ctx (Node.value constraint)
+            in
+            ( TCon givenWrapperName [ inner ], ctx2 )
 
         TA.HoleType ->
             -- THE ANNOTATION HOLE (M1 U1): `_` is a FRESH type variable, never
@@ -3374,7 +3789,20 @@ rename m t =
                     TVar v
 
         TCon name args ->
-            TCon name (List.map (rename m) args)
+            -- A3 U2: the `given` marker is ERASED at every instantiation — a
+            -- scheme's constraint reaches its clause and every use site as the
+            -- ordinary dictionary type it names (`rename` is the one choke
+            -- point every `instantiate*` variant goes through).
+            case args of
+                [ inner ] ->
+                    if name == givenWrapperName then
+                        rename m inner
+
+                    else
+                        TCon name (List.map (rename m) args)
+
+                _ ->
+                    TCon name (List.map (rename m) args)
 
         TFun a b ->
             TFun (rename m a) (rename m b)

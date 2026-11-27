@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**598 registered checks.** Run from the repo root, the gate prints
-`PASS=598 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**605 registered checks.** Run from the repo root, the gate prints
+`PASS=605 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -656,6 +656,13 @@ fails loudly rather than letting this listing go stale.
 | 596 | `wasm2cons` | `jsfallback` | `main` | `true` | — | — | `wasm2cons.elm` |
 | 597 | `wasm2adt` | `jsfallback` | `main` | `true` | — | — | `wasm2adt.elm` |
 | 598 | `a3_given_parked` | `elmerr` | — | `a `given` constraint inside a polymorphic `type` binder is parked (A2b)` | — | — | `a3_given_parked.elm` |
+| 599 | `a3_given_show` | `givenrow` | `main` | `"7!"` | — | — | `a3_given_show.elm` |
+| 600 | `a3_given_decode` | `givenrow` | `main` | `"40"` | — | — | `a3_given_decode.elm` |
+| 601 | `a3_given_here` | `givenrow` | `main` | `42` | — | — | `a3_given_here.elm` |
+| 602 | `a3_given_ambig` | `givenreject` | — | `ambiguous instance for A3GivenAmbiglib.Show a: A3GivenAmbig, A3GivenAmbiglib` | — | — | `a3_given_ambig.elm` |
+| 603 | `a3_given_none` | `elmerr` | — | `no instance for A3GivenNone.Decode a` | — | — | `a3_given_none.elm` |
+| 604 | `a3_given_wrong` | `elmerr` | — | `no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int` | — | — | `a3_given_wrong.elm` |
+| 605 | `a3_given_rank2` | `elmerr` | — | `a `type` binder is allowed only in a function's argument position` | — | — | `a3_given_rank2.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 598 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 605 checks.

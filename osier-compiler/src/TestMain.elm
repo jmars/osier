@@ -14849,6 +14849,7 @@ checks rt rawMidText =
         ++ m1TypeCloseRows
         ++ m1ReportRows
         ++ a3GivenRows
+        ++ a3GivenU2Rows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -29591,8 +29592,15 @@ a3GivenRows =
                 Ok _ ->
                     "<accepted>"
 
-        unresolved =
-            "a `given` constraint is not resolved yet (A3 U2: the instance table)"
+        -- A3 U2 MOVED this row: a PARAMETER-position constraint is now
+        -- RESOLVED against the instance table (`a3GivenU2Rows`), so the U1
+        -- placeholder is gone and this source's class (`Decode`, which the
+        -- module never declares) has no candidate at all.
+        noInstance =
+            "no instance for T.Decode a"
+
+        positionMsg =
+            "a `given` constraint is only legal on a function's top-level parameter (its arrow domain); it is refused in a result, a record field, a constructor, a port, a type argument, or a type alias body"
 
         parked =
             "a `given` constraint inside a polymorphic `type` binder is parked (A2b)"
@@ -29617,9 +29625,9 @@ a3GivenRows =
             && domainShape plainParensSrc
             == "typed:List/1"
         )
-    , check "A3 U1 door: a `given` constraint in a PARAMETER position is refused BY NAME at the CONSTRAINT's own node (4:10 — the prefix's own paren), because nothing resolves it yet. WOULD FAIL: a door that admitted it (the constraint would convert to an ordinary dictionary argument and every call site would be one argument short when U2 lands), and a refusal reported at the declaration's or the signature's range instead of the constraint's"
+    , check "A3 U2 door (MOVED from U1): a `given` constraint in a PARAMETER position is no longer refused by the DOOR — it is legal there and resolved at the clause — so this source (whose class `Decode` has no row in the table) is refused by RESOLUTION instead, at the CONSTRAINT's own node (4:10 — the prefix's own paren): `no instance for T.Decode a`. WOULD FAIL: a door still refusing the parameter position (the U1 placeholder, which would make the table unreachable), and a resolution reported at the declaration's or the signature's range instead of the constraint's"
         (summaryOf paramSrc
-            == unresolved
+            == noInstance
             && givenRangeOf paramSrc
             == "4:10"
         )
@@ -29629,9 +29637,9 @@ a3GivenRows =
             && givenRangeOf parkedSrc
             == "4:16"
         )
-    , check "A3 U1 door: an ALIAS cannot smuggle a constraint — `type alias R a = (given Decode a)` is refused at the ALIAS BODY's node (5:5) with the unresolved name. WOULD FAIL: a walk that only looked at function signatures (the alias body would convert, and every use of `R` would carry an unresolved constraint with no door to catch it)"
+    , check "A3 U2 door (MOVED from U1): an ALIAS cannot smuggle a constraint — `type alias R a = (given Decode a)` is refused at the ALIAS BODY's node (5:5), now with the POSITION rule (an alias body is a type-level function: a constraint there could be applied in any position, so no seat in it is legal). WOULD FAIL: a walk that only looked at function signatures (the alias body would convert, and every use of `R` would carry a constraint with no clause to bind it), and a position rule that admitted an alias body because its own spine looks like a signature's"
         (summaryOf aliasSrc
-            == unresolved
+            == positionMsg
             && givenRangeOf aliasSrc
             == "5:5"
         )
@@ -29644,5 +29652,140 @@ a3GivenRows =
     , check "A3 U1: `given` stays a FREE IDENTIFIER in EXPRESSIONS — the `given`-named value from row (b) is usable (`main = given` accepts, no marker, no constraint), so the keyword-ness is positional and the surface change is confined to the two prefix seats. WOULD FAIL: a reservation or a parser change that made an expression-position `given` a syntax error"
         (summaryOf plainValueSrc
             == "<accepted>"
+        )
+    ]
+
+
+{-| A3 U2 — THE INSTANCE TABLE, THE CLAUSE-LEVEL RESOLUTION, AND THE STORED
+CHOICE.
+
+The gate's `a3_given_*` rows pin the same judgments end to end (two native
+positives, four refusals, the Here branch); these rows pin them on SOURCE, and
+they are the only place the STORED CHOICE is readable: `CheckedUnit.givenChoices`
+is one `(constraint range, resolved instance)` pair per `(given C t)` parameter,
+recorded ONCE at the clause head. A per-branch re-resolution — the unsound
+direction the stored-choice rule closes — shows up here as a SECOND entry.
+
+Every row names the plausible WRONG implementation it reds.
+-}
+a3GivenU2Rows : List String
+a3GivenU2Rows =
+    let
+        header =
+            "module T exposing (main)\n\n\n"
+
+        classDecl =
+            "type Show a\n    = Show { show : a -> String }\n\n\n"
+
+        showIntDecl =
+            "given showInt : Show Int\n\n\nshowInt =\n    Show { show = \\n -> \"int\" }\n\n\n"
+
+        -- The clause's body CASES over the dictionary: a resolution that ran
+        -- per branch would record one choice per branch.
+        renderDecl =
+            "render : (given Show a) -> a -> String\nrender d x =\n    case d of\n        Show r ->\n            r.show x\n\n\n"
+
+        resolvedSrc =
+            header ++ classDecl ++ showIntDecl ++ renderDecl ++ "main : String\nmain =\n    render showInt 7\n"
+
+        noInstanceSrc =
+            header ++ "run : (given Decode a) -> String -> Int\nrun d s =\n    0\n\n\nmain : Int\nmain =\n    0\n"
+
+        wrongSrc =
+            header ++ classDecl ++ showIntDecl ++ "run : (given Show Bool) -> Bool -> String\nrun d x =\n    \"x\"\n\n\nmain : String\nmain =\n    run showInt True\n"
+
+        -- F0: the resolved dictionary's `let` alias is MONOMORPHIC (the binder's
+        -- type carries no quantifiers after the clause's flex instantiation), so
+        -- using it at two instance types is a unify error, not a generalization.
+        letAliasSrc =
+            header
+                ++ classDecl
+                ++ showIntDecl
+                ++ "useInt : Show Int -> Int\nuseInt _ =\n    1\n\n\nuseBool : Show Bool -> Int\nuseBool _ =\n    2\n\n\nf : (given Show a) -> Int\nf d =\n    let\n        g =\n            d\n    in\n    useInt g + useBool g\n\n\nmain : Int\nmain =\n    f showInt\n"
+
+        -- §4e: the dictionary consumed inside a GADT `Here` branch.
+        hereSrc =
+            header
+                ++ "type Expr a\n    = Here : Int -> Expr Int\n    | Other : String -> Expr String\n\n\n"
+                ++ "type Has a\n    = Has { get : a -> Int }\n\n\n"
+                ++ "given hasInt : Has Int\n\n\nhasInt =\n    Has { get = \\n -> n }\n\n\n"
+                ++ "probe : (given Has Int) -> Expr a -> Int\nprobe d e =\n    case e of\n        Here n ->\n            case d of\n                Has r ->\n                    r.get n\n\n        Other _ ->\n            0\n\n\n"
+                ++ "main : Int\nmain =\n    probe hasInt (Here 42)\n"
+
+        -- An instance declaration whose signature is not a class application.
+        badDeclSrc =
+            header ++ "given f : Int -> Int\n\n\nf =\n    \\n -> n\n\n\nmain : Int\nmain =\n    0\n"
+
+        libSrc =
+            "module LIB exposing (Show(..), showLib)\n\n\n"
+                ++ classDecl
+                ++ "given showLib : Show Int\n\n\nshowLib =\n    Show { show = \\n -> \"lib\" }\n\n\n"
+
+        ambigSrc =
+            "module M exposing (main)\n\n\nimport LIB exposing (Show(..), showLib)\n\n\n"
+                ++ "given showLocal : Show Int\n\n\nshowLocal =\n    Show { show = \\n -> \"local\" }\n\n\n"
+                ++ renderDecl
+                ++ "main : String\nmain =\n    render showLocal 7\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        choicesOf src =
+            case inferSrc src of
+                Ok unit ->
+                    List.map Tuple.second unit.givenChoices
+
+                Err _ ->
+                    []
+
+        twoModuleSummary lib mainSrc =
+            case ( Elm.Parser.parseToFile lib, Elm.Parser.parseToFile mainSrc ) of
+                ( Ok libFile, Ok mainFile ) ->
+                    case Infer.inferUnit (Env.merge (Env.collectFile libFile) (Env.collectFile mainFile)) mainFile of
+                        Err e ->
+                            e.summary
+
+                        Ok _ ->
+                            "<accepted>"
+
+                _ ->
+                    "parse failed"
+    in
+    [ check "A3 U2 resolution: a `given` declaration enters the instance table and a `(given C a)` parameter RESOLVES against it — the unit is accepted, and the clause's STORED CHOICE is exactly one entry naming the instance (`T.showInt`). WOULD FAIL: a table that never collected the declaration (the `no instance` refusal), a resolution that ran per branch (the body cases over the dictionary, so a per-branch rule records TWO or THREE choices), and a resolution that recorded nothing (an empty list, which is what U3's call-site insertion would then have to re-derive)"
+        (summaryOf resolvedSrc
+            == "<accepted>"
+            && choicesOf resolvedSrc
+            == [ "T.showInt" ]
+        )
+    , check "A3 U2 stored choice (§10-i): the choice is recorded ONCE per constraint, at the CLAUSE, and the branch re-checks do not resolve again — a GADT `Here` branch body that consumes the dictionary (`r.get n`) still shows exactly one recorded choice. WOULD FAIL: a resolution inside the branch (`Infer.unifyBranchM`'s seat) or at a frozen-body re-check, which would append a second entry — the order-sensitive direction that can typecheck a residual against the wrong dictionary"
+        (summaryOf hereSrc
+            == "<accepted>"
+            && choicesOf hereSrc
+            == [ "T.hasInt" ]
+        )
+    , check "A3 U2 ambiguity: TWO candidates unify with the flex constraint (`T.showLocal` and, bare-exposed by the import, `LIB.showLib`) and the refusal NAMES both modules in table order (self first) — `ambiguous instance for LIB.Show a: M, LIB`. WOULD FAIL: a resolver that took the first candidate (silently picking a dictionary — the coherence hole uniqueness-per-resolution exists to close), and one that listed the instances in Dict order instead of the Resolve.elm table order"
+        (twoModuleSummary libSrc ambigSrc
+            == "ambiguous instance for LIB.Show a: M, LIB"
+        )
+    , check "A3 U2 no instance: a constraint whose CLASS has no row at all is refused by name (`no instance for T.Decode a`), which is the honest 'nothing to resolve' answer. WOULD FAIL: a resolver that accepted the constraint (a dictionary that no call site can supply), and one that reported the wrong-type message here (it would claim a candidate exists)"
+        (summaryOf noInstanceSrc
+            == "no instance for T.Decode a"
+        )
+    , check "A3 U2 wrong type: a candidate EXISTS for the class but does not unify (`showInt : Show Int` against `Show Bool`), so the refusal names BOTH the constraint and the candidate's type — the single-candidate-unifiable-fail case, distinct from 'no instance'. WOULD FAIL: one message for both cases (a reader could not tell a missing instance from a missing type), and a resolver that reported ambiguity here (one candidate is not ambiguous)"
+        (summaryOf wrongSrc
+            == "no instance for T.Show Bool matches T.showInt : T.Show Int"
+        )
+    , check "A3 U2 F0 (let-generalization): a `let` alias of the RESOLVED dictionary generalizes NOTHING — the binder's type is the constraint's own, with no quantifiers after the clause's flex instantiation, so using the alias at `Show Bool` after `Show Int` is a unify error (`cannot unify Bool with Int`). WOULD FAIL: a let-generalization that quantified the dictionary's type variables (the alias would work at both types — the U0 `generalizationRigid` regression), which is exactly the shape F0's fix closed"
+        (summaryOf letAliasSrc
+            == "cannot unify Bool with Int"
+        )
+    , check "A3 U2 declaration shape: a `given` declaration whose signature is NOT a class application (`given f : Int -> Int`) is refused by name, because its row would be keyed by nothing the resolver can match — the marker means 'this is an instance', and an instance's signature IS its class constraint. WOULD FAIL: a collector that registered it under a non-existent class head (an unreachable row), and a door that silently accepted it as an ordinary definition (the marker would then mean nothing)"
+        (summaryOf badDeclSrc
+            == "a `given` declaration's signature must be a class application (`C t`), not a function type"
         )
     ]
