@@ -111,18 +111,37 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
 --     function's `loop`; and the DEPTH GUARD (`guardBody`, `stackLimit`) which
 --     turns non-tail stack exhaustion into a named diagnostic.
 --
+-- W7a ADDS the non-GC prim surface the seat measurement asked for, each node a
+-- mirror of `Mid.Qbe.Lower`'s arm rather than a re-derivation:
+--
+--   * `RawBin`'s BITWISE SIX (`RBitAnd`/`RBitOr`/`RBitXor`/`RShl`/`RShAr`/`RShR`)
+--     — an i32 op between `i32.wrap_i64` and the matching extension, the QBE
+--     lane's `w`-op-then-`extsw`/`extuw` shape;
+--   * `RawUn` (`RBitNot`/`RSext`/`RUext`/`RFToI32`) — the truncating float
+--     conversion is the one place this backend TRAPS where the native lane is
+--     undefined (see the arm);
+--   * `RawVecStore` — the runtime's plain barrier contract, which on a
+--     non-collecting bump heap is the five word stores and nothing else;
+--   * the IF CONDITION CLASS, carried in the emit state instead of guessed
+--     structurally (`condClass`/`isRawWordExp`, the mirror of
+--     `Mid.Qbe.Lower.condTest`/`isRawWordExp`).  W3 refused a condition it could
+--     not see (a `Var`, a call result); this is what unblocks the record and
+--     I/O seats.
+--
 -- WHAT IS DELIBERATELY NOT HERE, each a NAMED refusal below: closures/lambdas as
 -- VALUES (`Lam`, an under-applied `App`, a bare `GRef`), `Case`, the aggregate
 -- builders (`Con`/`Tup`/`RecordLit`/...), `Loop`/`Break`/`Continue`,
--- `RawCallAgg`/`RawSym`/`RawAllocN` (a wasm code pointer is a `call_indirect`
--- TABLE index and nothing reached takes one — the boot's entry is the import, not
--- a pointer), `RawMemLoad`/`RawMemStore`, `RawUn`, and `LFloat` (an f64 constant
--- would need a compile-time bit encoder).
+-- `WithRoots` (W7b: the GC rooting discipline), `RawCallAgg`/`RawSym`/`RawAllocN`
+-- (a wasm code pointer is a `call_indirect` TABLE index and nothing reached takes
+-- one — the boot's entry is the import, not a pointer),
+-- `RawMemLoad`/`RawMemStore`, `RawTagOf`, and `LFloat` (an f64 constant would
+-- need a compile-time bit encoder; no servable seat's closure contains one).
 
 import Dict exposing (Dict)
-import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), UnsafeNode(..))
+import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
 import Mid.RtLayout as RtLayout
 import Mid.Wasm.Bin as Bin exposing (Bytes)
+import Set exposing (Set)
 
 
 -- ============================ THE MODULE ============================
@@ -131,7 +150,7 @@ import Mid.Wasm.Bin as Bin exposing (Bytes)
 {-| W1's mode: the defuns named by `keys`, in that order, each exported under
 its `Mid.Ir` key, plus the linear memory under the name `memory`.
 -}
-emitModule : Dict String Defun -> List String -> Result String Bytes
+emitModule : Set String -> Dict String Defun -> List String -> Result String Bytes
 emitModule =
     emitWith False
 
@@ -139,13 +158,20 @@ emitModule =
 {-| W2's mode: the same module plus the boundary's box/unbox helpers, its bump
 heap and its rawcall imports.  See this module's header.
 -}
-emitBoundaryModule : Dict String Defun -> List String -> Result String Bytes
+emitBoundaryModule : Set String -> Dict String Defun -> List String -> Result String Bytes
 emitBoundaryModule =
     emitWith True
 
 
-emitWith : Bool -> Dict String Defun -> List String -> Result String Bytes
-emitWith boundary defuns keys =
+{-| The first argument is the runtime's WORD-ABI defun set (`Mid.Rt.rawAbi`).
+It is needed for exactly one question — whether a `Var` bound to a `RawCall`
+holds a raw word or a `:val` pointer (`condClass`) — and the QBE lane answers it
+from the same set (`s.c.abi` in `Mid.Qbe.Lower.isRawWordExp`).  Passing it in
+rather than re-deriving it is the same rule the rest of this module follows: the
+runtime is the one place that knows its own calling convention.
+-}
+emitWith : Bool -> Set String -> Dict String Defun -> List String -> Result String Bytes
+emitWith boundary rawAbiKeys defuns keys =
     case sequence (List.map (lookup defuns) keys) of
         Err msg ->
             Err msg
@@ -235,6 +261,7 @@ emitWith boundary defuns keys =
 
                                 else
                                     Nothing
+                            , rawAbi = rawAbiKeys
                             }
                     in
                     case sequence (List.map (helperFunc fx) helperNames) of
@@ -1322,6 +1349,7 @@ type alias Fx =
     , statics : Dict String Int
     , arena : Int
     , depth : Maybe Int
+    , rawAbi : Set String
     }
 
 
@@ -1338,6 +1366,11 @@ type alias St =
       blocks : Int
     , selfKey : String
     , selfArity : Int
+    , -- W7a: the binders this defun's own `let`s proved to hold a RAW WORD —
+      -- the mirror of `Mid.Qbe.Lower`'s `s.c.rawWord`, and the one fact that
+      -- tells an `if`'s two condition CLASSES apart when the condition is a
+      -- `Var`.  Populated at the binder (`emitLet`), read by `condClass`.
+      rawWords : Dict Int ()
     }
 
 
@@ -1372,6 +1405,7 @@ emitFunc fx defun =
                     , blocks = 0
                     , selfKey = defun.key
                     , selfArity = arity
+                    , rawWords = Dict.empty
                     }
             in
             emitExp st0 lambda.body
@@ -1383,7 +1417,42 @@ emitFunc fx defun =
 
                             core =
                                 if loops then
-                                    [ 0x03, 0x7E ] ++ bodyBytes ++ [ 0x0B ]
+                                    -- W7a: THE LOOP'S TYPE.  A `br` back to a
+                                    -- loop must carry the loop's RESULT, and a
+                                    -- self-tail restart has no result to
+                                    -- carry — so the loop is VOID and an outer
+                                    -- `block (result i64)` owns the function's
+                                    -- value: the body leaves the i64 on the
+                                    -- stack and `br 1` carries it OUT of the
+                                    -- loop into the block (a void loop cannot
+                                    -- pass a value through its own `end`, and a
+                                    -- `br` to the loop cannot supply one it does
+                                    -- not have yet — the two shapes MEASURED
+                                    -- invalid before this one).  The self-tail
+                                    -- `br` depths are unchanged: the block sits
+                                    -- OUTSIDE the loop, so `st.blocks` still
+                                    -- counts only the `if`s.  The `unreachable`
+                                    -- after the loop's `end` is what makes the
+                                    -- block's end type-check: the validator
+                                    -- treats a loop's `end` as a REACHABLE
+                                    -- fall-through with the loop's (void) result,
+                                    -- so without it the block would end with an
+                                    -- empty stack (`type mismatch in block,
+                                    -- expected [i64] but got []`).  And the
+                                    -- PREVIOUS shape declared the loop
+                                    -- `(result i64)`, so every module containing
+                                    -- a `recur` defun failed
+                                    -- `WebAssembly.validate` with `type mismatch
+                                    -- in br, expected [i64] but got []` (p2pad,
+                                    -- whose `Rt.repeat`/`Rt.joinFill` reach
+                                    -- `recur`); no reached defun had a self-tail
+                                    -- before W7a, which is why it was never
+                                    -- seen.
+                                    [ 0x02, 0x7E, 0x03, 0x40 ]
+                                        ++ bodyBytes
+                                        ++ [ 0x0C ]
+                                        ++ Bin.u32 1
+                                        ++ [ 0x0B, 0x00, 0x0B ]
 
                                 else
                                     bodyBytes
@@ -1747,20 +1816,28 @@ emitExpsInto st slots exps =
 
 
 
-{-| `if` over a CONDITION this emitter can classify.  There are two classes in
-the mid tree and `Mid.Ir` does not annotate them, so the classification is
-STRUCTURAL and anything it cannot decide is refused by name rather than guessed:
+{-| `if` over a CONDITION whose class this emitter now TELLS, the way
+`Mid.Qbe.Lower`'s `condTest` does: a mid tree's condition is a RAW WORD when the
+tree says so and a BOXED BOOLEAN otherwise.  W3 classified structurally and
+refused anything it could not see (a `Var`, a call result), which is what left
+the record/I-O seats refused; W7a carries the fact instead.
 
-  * a BOXED BOOLEAN — `RawMkValue` at the layout's boolean tag, the val arm's
-    `mkbool(..)` sugar — is tested `tag==3 && payload==0` (MEASURED in
-    Rt.number?'s val-arm .ssa);
-  * a RAW WORD TEST — `RawCmp` / `RawTagIs`, both of which answer a 0/1 word —
-    is tested against zero.
+The two classes, and where each test comes from:
 
-A condition that is neither (a `Var`, a call result, …) MIGHT be either class:
-`Mid.Ir` erases the distinction, so lowering one as the other would be a silent
-miscompile.  It is a loud refusal (the plan's §5 item 3 rule: loud is
-acceptable, silent is not).
+  * a BOXED BOOLEAN — `RawMkValue` at the layout's boolean tag, `ShortOr` /
+    `ShortAnd` / `NotEqual`, and EVERY other shape (`Mid.Qbe.Lower.condTest`'s
+    `_ -> ValTest` default: a call result, a `let`-bound `:val`, …) — is tested
+    `tag==3 && payload==0` (MEASURED in Rt.number?'s val-arm .ssa);
+  * a RAW WORD TEST — the word-producing `Unsafe` nodes of
+    `Mid.Qbe.Lower.isWordCondNode` (`RawCmp`, `RawBin`, `RawUn`, `RawTagIs`,
+    the payload/byte/vector readers, `RawCallRaw`, …), a numeric literal, and a
+    `Var` whose binder this defun proved to hold a raw word — is tested against
+    zero.
+
+MIRRORED, NOT RE-DERIVED: both halves are `condTest`/`isWordCondNode` copied,
+including the default.  One consequence is deliberate: `RawFltCmp` is absent
+from `isWordCondNode` (the checker rejects a `:float` condition), so it lands on
+the boxed default exactly as it does in the QBE lane.
 -}
 emitIf : St -> { cond : Exp, thenBranch : Exp, elseBranch : Exp, falseLabel : String, endLabel : String } -> Result String ( Bytes, St )
 emitIf st block =
@@ -1768,10 +1845,7 @@ emitIf st block =
         slot =
             st.next
     in
-    case condClass block.cond of
-        CondUnknown ->
-            refuse "a condition whose class this emitter cannot tell (a boxed boolean vs a raw word test — Mid.Ir erases the difference, so the tree has to say it structurally)"
-
+    case condClass st block.cond of
         CondBoxedBool ->
             emitExp { st | tail = False } block.cond
                 |> Result.andThen
@@ -1786,7 +1860,7 @@ emitIf st block =
                                                     ++ lset slot
                                                     ++ isFalse slot
                                                     ++ ifShape elseBytes thenBytes
-                                                , st3
+                                                , { st3 | blocks = st.blocks }
                                                 )
                                             )
                                 )
@@ -1806,7 +1880,7 @@ emitIf st block =
                                                 -- false", the same shape the boxed
                                                 -- arm feeds the `if`.
                                                 ( condBytes ++ [ 0x50 ] ++ ifShape elseBytes thenBytes
-                                                , st3
+                                                , { st3 | blocks = st.blocks }
                                                 )
                                             )
                                 )
@@ -1824,43 +1898,312 @@ ifShape elseBytes thenBytes =
 type CondClass
     = CondBoxedBool
     | CondWordTest
-    | CondUnknown
 
 
-condClass : Exp -> CondClass
-condClass exp =
+{-| `Mid.Qbe.Lower.condTest` mirrored (see `emitIf`): word iff the tree says
+word, boxed otherwise.  Total on purpose — there is no third answer, so there is
+nothing left to refuse.
+-}
+condClass : St -> Exp -> CondClass
+condClass st exp =
     case exp of
-        -- W4: `left || right` answers a CANONICAL boxed boolean (`emitShortOr`
-        -- builds one from __box_bool), so it is a boxed-boolean condition — the
-        -- runtime's overflow/NaN tests in Rt.fShortest are exactly this shape.
-        ShortOr _ ->
-            CondBoxedBool
+        NoTail inner ->
+            condClass st inner
 
-        -- W4: `if (mkbool(..))` is what `Mid.RtLang` emits for a bool-typed
-        -- condition; the box is a `RawMkValue` at the boolean tag, which the
-        -- arm below already classifies — the case here is the ShortAnd/NotEqual
-        -- pair, whose value is also a canonical box.
-        ShortAnd _ ->
-            CondBoxedBool
+        Lit (LNumber _) ->
+            CondWordTest
 
-        NotEqual _ ->
-            CondBoxedBool
+        Lit (LNumberBig _) ->
+            CondWordTest
 
-        Unsafe (RawMkValue mk) ->
-            if mk.tag == RtLayout.valLayout.tagBoolean then
-                CondBoxedBool
+        Var id ->
+            if Dict.member id st.rawWords then
+                CondWordTest
 
             else
-                CondUnknown
+                CondBoxedBool
 
-        Unsafe (RawCmp _) ->
-            CondWordTest
+        Unsafe node ->
+            if isWordCondNode node then
+                CondWordTest
 
-        Unsafe (RawTagIs _) ->
-            CondWordTest
+            else
+                CondBoxedBool
 
         _ ->
-            CondUnknown
+            CondBoxedBool
+
+
+{-| `Mid.Qbe.Lower.isWordCondNode`, constructor for constructor: the nodes whose
+value is a bare 0/1-capable word, so a condition can `jnz` on it directly
+instead of reading a box's tag and payload.
+-}
+isWordCondNode : UnsafeNode -> Bool
+isWordCondNode node =
+    case node of
+        RawCmp _ ->
+            True
+
+        RawBin _ ->
+            True
+
+        RawUn _ ->
+            True
+
+        RawTagIs _ ->
+            True
+
+        RawPayload _ ->
+            True
+
+        RawPayload32 _ ->
+            True
+
+        RawTagOf _ ->
+            True
+
+        RawWordLoad _ ->
+            True
+
+        -- cffi U6: a width-typed load is a 0/1-capable word (`if (p->u16)`),
+        -- the same class RawWordLoad has.
+        RawMemLoad _ ->
+            True
+
+        RawByteLoad _ ->
+            True
+
+        RawStrByte _ ->
+            True
+
+        RawVecAddr _ ->
+            True
+
+        RawVecBody _ ->
+            True
+
+        RawVecLen _ ->
+            True
+
+        RawAllocVector _ ->
+            True
+
+        RawAllocRaw _ ->
+            True
+
+        RawCallRaw _ ->
+            True
+
+        -- cffi U2/U3: the typed C boundary is a word producer on every word
+        -- width it lowers; an `f64` result is NOT (its temp is a float word).
+        RawCallExtern call ->
+            case call.result of
+                Mid.Ir.FF64 ->
+                    False
+
+                _ ->
+                    True
+
+        -- The address/byte/symbol producers and the frame alloc are words too.
+        RawCallAgg _ ->
+            True
+
+        RawDataAddr _ ->
+            True
+
+        RawCStr _ ->
+            True
+
+        RawSym _ ->
+            True
+
+        RawAllocN _ ->
+            True
+
+        -- Everything else answers a :val, or answers nothing useful as a
+        -- condition: a call to a program defun (`RawCall` — its defuns are
+        -- :val-shaped), the effect/aggregate nodes, and the VAL-building nodes.
+        RawCall _ ->
+            False
+
+        RawMkValue _ ->
+            False
+
+        RawVecLoad _ ->
+            False
+
+        RawVecStore _ ->
+            False
+
+        RawWordStore _ ->
+            False
+
+        RawByteStore _ ->
+            False
+
+        RawMemStore _ ->
+            False
+
+        WithRoots _ ->
+            False
+
+        RawFltBin _ ->
+            False
+
+        RawFltCmp _ ->
+            False
+
+        RawIToF _ ->
+            False
+
+        RawLoadFlt _ ->
+            False
+
+        RawTailCall _ ->
+            False
+
+
+{-| `Mid.Qbe.Lower.isRawWordExp` mirrored — plus its `isRawVarAlias` partner,
+which is the `Var` arm here: a binder bound to a raw word makes the binder that
+READS it a raw word too, and on this backend that alias costs nothing (one local
+holding the same i64).
+
+This is the fact `condClass` reads for a `Var`, so it is the mechanism that
+replaces W3's structural guess: a `:val` binder is NOT in the set and gets the
+boxed test, a word binder IS and gets the `i64.eqz` test.
+-}
+isRawWordExp : Fx -> Dict Int () -> Exp -> Bool
+isRawWordExp fx rawWords exp =
+    case exp of
+        Var id ->
+            Dict.member id rawWords
+
+        Unsafe node ->
+            isRawWordNode fx node
+
+        _ ->
+            False
+
+
+{-| `Mid.Qbe.Lower.isRawWordExp`'s node half, constructor for constructor.  The
+`RawCall` arm is the one that needs the runtime's own answer: a call to a
+WORD-ABI defun answers a word, every other call answers a `:val`.
+-}
+isRawWordNode : Fx -> UnsafeNode -> Bool
+isRawWordNode fx node =
+    case node of
+        RawAllocVector _ ->
+            True
+
+        RawVecAddr _ ->
+            True
+
+        RawVecBody _ ->
+            True
+
+        RawVecLen _ ->
+            True
+
+        RawTagOf _ ->
+            True
+
+        RawPayload _ ->
+            True
+
+        RawPayload32 _ ->
+            True
+
+        RawTagIs _ ->
+            True
+
+        RawBin _ ->
+            True
+
+        RawUn _ ->
+            True
+
+        RawCmp _ ->
+            True
+
+        RawAllocRaw _ ->
+            True
+
+        RawByteLoad _ ->
+            True
+
+        RawWordLoad _ ->
+            True
+
+        RawMemLoad _ ->
+            True
+
+        RawStrByte _ ->
+            True
+
+        RawCallRaw _ ->
+            True
+
+        RawCallExtern call ->
+            case call.result of
+                Mid.Ir.FF64 ->
+                    False
+
+                _ ->
+                    True
+
+        RawCallAgg _ ->
+            True
+
+        RawDataAddr _ ->
+            True
+
+        RawCStr _ ->
+            True
+
+        RawSym _ ->
+            True
+
+        RawAllocN _ ->
+            True
+
+        RawCall call ->
+            Set.member call.sym fx.rawAbi
+
+        RawMkValue _ ->
+            False
+
+        RawVecLoad _ ->
+            False
+
+        RawVecStore _ ->
+            False
+
+        RawWordStore _ ->
+            False
+
+        RawByteStore _ ->
+            False
+
+        RawMemStore _ ->
+            False
+
+        WithRoots _ ->
+            False
+
+        RawFltBin _ ->
+            False
+
+        RawFltCmp _ ->
+            False
+
+        RawIToF _ ->
+            False
+
+        RawLoadFlt _ ->
+            False
+
+        RawTailCall _ ->
+            False
 
 
 {-| `left || right` over boolean values: if `left` is false, evaluate `right`
@@ -1896,7 +2239,7 @@ emitShortOr st block =
                                 ++ [ 0x05 ]
                                 ++ boxBool st.fx 1
                                 ++ [ 0x0B ]
-                            , st2
+                            , { st2 | blocks = st.blocks }
                             )
                         )
             )
@@ -1936,7 +2279,7 @@ emitShortAnd st block =
                                 ++ boxBool st.fx 1
                                 ++ [ 0x0B ]
                                 ++ [ 0x0B ]
-                            , st2
+                            , { st2 | blocks = st.blocks }
                             )
                         )
             )
@@ -1985,7 +2328,17 @@ emitLet st binders body =
                                         st1.next
 
                                     st2 =
-                                        { st1 | next = idx + 1, index = Dict.insert bind.binder.id idx st1.index, tail = st.tail }
+                                        { st1
+                                            | next = idx + 1
+                                            , index = Dict.insert bind.binder.id idx st1.index
+                                            , tail = st.tail
+                                            , rawWords =
+                                                if isRawWordExp st.fx st.rawWords bind.value then
+                                                    Dict.insert bind.binder.id () st1.rawWords
+
+                                                else
+                                                    st1.rawWords
+                                        }
                                 in
                                 emitLet st2 rest body
                                     |> Result.map
@@ -2002,8 +2355,8 @@ emitUnsafe : St -> UnsafeNode -> Result String ( Bytes, St )
 emitUnsafe st node =
     case node of
         RawBin r ->
-            case rawBinOpcode r.op of
-                Just opcode ->
+            case rawBinShape r.op of
+                BinWord opcode ->
                     emitExp st r.a
                         |> Result.andThen
                             (\( aBytes, st1 ) ->
@@ -2011,8 +2364,32 @@ emitUnsafe st node =
                                     |> Result.map (\( bBytes, st2 ) -> ( aBytes ++ bBytes ++ [ opcode ], st2 ))
                             )
 
-                Nothing ->
-                    refuse ("the RawBin op " ++ rawBinLabel r.op ++ " (RAdd and RMul are the ported pair)")
+                BinWide opcode zeroExtend ->
+                    -- W7a: THE BITWISE FAMILY.  The op is an i32 op and the
+                    -- operands are words, so each side is narrowed with
+                    -- `i32.wrap_i64` and the result is widened back — signed,
+                    -- except `RShR` (`shift-right-zf`), whose 0..2^32-1 range
+                    -- needs `i64.extend_i32_u`.  This is `Mid.Qbe.Lower`'s
+                    -- `w`-op-then-`extsw`/`extuw` shape, instruction for
+                    -- instruction.  The shift count needs no masking here:
+                    -- wasm's shift operators take the count modulo 32 by
+                    -- definition, which IS the mid lane's "masked mod 32 HERE"
+                    -- contract (Mid.Ir's `RawBin` note).
+                    emitExp st r.a
+                        |> Result.andThen
+                            (\( aBytes, st1 ) ->
+                                emitExp st1 r.b
+                                    |> Result.map
+                                        (\( bBytes, st2 ) ->
+                                            ( aBytes
+                                                ++ [ 0xA7 ]
+                                                ++ bBytes
+                                                ++ [ 0xA7, opcode ]
+                                                ++ [ if zeroExtend then 0xAD else 0xAC ]
+                                            , st2
+                                            )
+                                        )
+                            )
 
         RawWordLoad r ->
             emitExp st r.ptr
@@ -2279,6 +2656,91 @@ emitUnsafe st node =
                                 ( List.concat argBytes ++ callIdx idx, st1 )
                             )
 
+        -- W7a: the UNARY word ops.  Each is a narrowing plus one i32 op and a
+        -- widening — `Mid.Qbe.Lower`'s `RawUn` arm, instruction for
+        -- instruction: `~x` is `x ^ -1` at `w`, sign-extended back; `sext`/`uext`
+        -- are the two extensions; `ftoi32` reads the float word's BITS as an f64
+        -- and truncates toward zero.
+        --
+        -- THE ONE SEMANTIC DIFFERENCE, NAMED: `i32.trunc_f64_s` TRAPS on a NaN,
+        -- an infinity or an out-of-range operand where QBE's `dtosi` is
+        -- undefined behaviour (the native lane gets whatever the hardware
+        -- does).  A trap is a catchable `RuntimeError` with no diagnostic, so it
+        -- is loud but unnamed; it is recorded on this unit's result node rather
+        -- than papered over with a saturating sequence the native lane does not
+        -- have.
+        RawUn r ->
+            emitExp st r.v
+                |> Result.map
+                    (\( bytes, st1 ) ->
+                        ( bytes
+                            ++ (case r.op of
+                                    RBitNot ->
+                                        [ 0xA7, 0x41 ] ++ Bin.s64 -1 ++ [ 0x73, 0xAC ]
+
+                                    RSext ->
+                                        [ 0xA7, 0xAC ]
+
+                                    RUext ->
+                                        [ 0xA7, 0xAD ]
+
+                                    RFToI32 ->
+                                        [ 0xBF, 0xAA, 0xAC ]
+                               )
+                        , st1
+                        )
+                    )
+
+        -- W7a: `vecstore` — store the VALUE CELL at `vec[i]`, at the val arm's
+        -- 40-byte stride.  THERE IS NO BARRIER TO RUN ON THIS BACKEND: the wasm
+        -- side owns a BUMP HEAP with no collection (this module's header, plan
+        -- §5 item 1), so `Rt.vecStorePlain`'s whole body — five word stores and
+        -- nothing else, runtime.mid's val-arm twin — IS the contract, and the
+        -- young writer's remembered-set half has no collector to inform.  The
+        -- node's own value is a dead word (Mid.Ir's effect contract), so the arm
+        -- answers 0.
+        RawVecStore r ->
+            let
+                vecSlot =
+                    st.next
+
+                idxSlot =
+                    st.next + 1
+
+                valSlot =
+                    st.next + 2
+            in
+            emitExp { st | next = idxSlot } r.vec
+                |> Result.andThen
+                    (\( vecBytes, st1 ) ->
+                        emitExp st1 r.index
+                            |> Result.andThen
+                                (\( idxBytes, st2 ) ->
+                                    emitExp st2 r.value
+                                        |> Result.map
+                                            (\( valBytes, st3 ) ->
+                                                ( vecBytes
+                                                    ++ lset vecSlot
+                                                    ++ idxBytes
+                                                    ++ lset idxSlot
+                                                    ++ valBytes
+                                                    ++ lset valSlot
+                                                    ++ List.concat
+                                                        (List.map
+                                                            (\k ->
+                                                                store64
+                                                                    (off (elemAddr (lget vecSlot) (lget idxSlot)) (wordWidth * k))
+                                                                    (load64 (off (lget valSlot) (wordWidth * k)))
+                                                            )
+                                                            [ 0, 1, 2, 3, 4 ]
+                                                        )
+                                                    ++ i64c 0
+                                                , { st3 | next = valSlot + 1 }
+                                                )
+                                            )
+                                )
+                    )
+
         RawCmp r ->
             emitExp st r.a
                 |> Result.andThen
@@ -2433,25 +2895,51 @@ wordAddr ptrBytes indexBytes =
         ++ [ 0x7E, 0x7C, 0xA7 ]
 
 
-rawBinOpcode : RawBinOp -> Maybe Int
-rawBinOpcode op =
+{-| How a `RawBinOp` lowers: an i64 instruction at the word class, or an i32
+instruction between two narrowings (`BinWide`, whose `Bool` is "zero-extend the
+result" — `RShR`'s 0..2^32-1 range).  The split is `Mid.Ir`'s own: the integer
+family is i64 wrapping/truncating and the bitwise family is i32 (the IR's
+`RawBin` note, kept backend-neutral there and realised here).
+-}
+type RawBinShape
+    = BinWord Int
+    | BinWide Int Bool
+
+
+rawBinShape : RawBinOp -> RawBinShape
+rawBinShape op =
     case op of
         RAdd ->
-            Just 0x7C
+            BinWord 0x7C
 
         RSub ->
-            Just 0x7D
+            BinWord 0x7D
 
         RMul ->
-            Just 0x7E
+            BinWord 0x7E
 
         RDiv ->
             -- W4: `i64.div_s` — the runtime's own signed division (numFill's
             -- digit split, floatText's `(dot + 7) / 8`).
-            Just 0x7F
+            BinWord 0x7F
 
-        _ ->
-            Nothing
+        RBitAnd ->
+            BinWide 0x71 False
+
+        RBitOr ->
+            BinWide 0x72 False
+
+        RBitXor ->
+            BinWide 0x73 False
+
+        RShl ->
+            BinWide 0x74 False
+
+        RShAr ->
+            BinWide 0x75 False
+
+        RShR ->
+            BinWide 0x76 True
 
 
 {-| The SIGNED i64 comparison opcodes.  Every `RawCmpOp` is ported: a comparison
@@ -2518,40 +3006,6 @@ rawFltCmpOpcode op =
 
         RFGe ->
             0x66
-
-
-rawBinLabel : RawBinOp -> String
-rawBinLabel op =
-    case op of
-        RAdd ->
-            "RAdd"
-
-        RSub ->
-            "RSub"
-
-        RMul ->
-            "RMul"
-
-        RDiv ->
-            "RDiv"
-
-        RBitAnd ->
-            "RBitAnd"
-
-        RBitOr ->
-            "RBitOr"
-
-        RBitXor ->
-            "RBitXor"
-
-        RShl ->
-            "RShl"
-
-        RShAr ->
-            "RShAr"
-
-        RShR ->
-            "RShR"
 
 
 -- ============================ BYTE HELPERS ============================
@@ -2873,7 +3327,7 @@ refuse what =
     Err
         ("wasm: "
             ++ what
-            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word/string/symbol/bool literals, binders, let, a classifiable if, ShortOr/ShortAnd, App/GRef (a saturated self-tail becomes a loop, any other saturated call a direct wasm call), the RawBin RAdd/RSub/RMul/RDiv, RawCmp, the word/byte load-store family, RawTagIs/RawPayload/RawPayload32/RawMkValue/RawVecBody/RawVecLoad/RawVecAddr/RawVecLen/RawStrByte/RawCStr, RawAllocRaw/RawAllocVector (the bump heap), RawCall (program defun), RawCallRaw/RawCallExtern (import seats), RawFltBin/RawFltCmp/RawIToF/RawLoadFlt, and the boundary helpers)"
+            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word/string/symbol/bool literals, binders, let, a classed if, ShortOr/ShortAnd, App/GRef (a saturated self-tail becomes a loop, any other saturated call a direct wasm call), the whole RawBin family (the integer ops at i64, the bitwise six at i32 between a wrap and an extension), RawCmp, RawUn, the word/byte load-store family, RawTagIs/RawPayload/RawPayload32/RawMkValue/RawVecBody/RawVecLoad/RawVecAddr/RawVecStore/RawVecLen/RawStrByte/RawCStr, RawAllocRaw/RawAllocVector (the bump heap), RawCall/RawCallRaw/RawCallExtern, RawIToF/RawFltBin/RawFltCmp/RawLoadFlt (the float word). STILL REFUSED BY NAME: WithRoots (the GC rooting discipline, W7b), the aggregate/closure forms (Lam, an under-applied App, a bare GRef), Case/Con/Tup/Record*/ListLit, Loop/Break/Continue, RawTagOf/RawSym/RawCallAgg/RawTailCall/RawDataAddr/RawAllocN/RawMemLoad/RawMemStore, and LFloat)"
         )
 
 

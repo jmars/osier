@@ -40,8 +40,28 @@
 #   character outside [A-Za-z0-9] becomes `_`, so `Rt.<-address` is keyed
 #   `Rt___address` and `Rt.c-strlen` is `Rt_c_strlen`.  The sidecar re-keys each
 #   ORIGINAL name (read out of the artifact's own `["__boot", …].forEach` line)
-#   onto its mangled key, and this script fails LOUDLY, naming them, if the
-#   mangled key is not in wasm2js's output.
+#   onto its mangled key, and this script fails LOUDLY, printing the first
+#   disagreement, if that key is not the one wasm2js's own export table uses
+#   (THE MANGLED KEYS, below).
+#
+#   AND A MANGLED NAME CAN COLLIDE, which was a silent wrong answer until W5c
+#   (MEASURED).  Every one of the runtime's operator seats mangles to a name
+#   another seat already holds — `Rt.-`, `Rt.+`, `Rt.<`, `Rt.=`, `Rt.*`, `Rt./`
+#   and `Rt.>` all mangle to `Rt__`; `Rt.<=` and `Rt.>=` both to `Rt___` — and
+#   wasm2js resolves each collision by suffixing `_1`, `_2`, … IN MODULE EXPORT
+#   ORDER (`Rt__`, `Rt___1`, `Rt___2`, ... `Rt___6`).  The single-shot mangling
+#   this script used before keyed eight of the nine operator seats onto another
+#   operator's function: under the fallback `arraybasic`/`taildeep`/`tailswap`
+#   and `Str.padLeft`/`Str.width` HUNG (`Rt.<` ran `Rt.-`, so a comparison loop
+#   never terminated), `adtcase` printed 7 where the wasm path prints 13, and
+#   `String.toFloat "1.5"` printed `[vector 1]` where the wasm path prints
+#   `[vector 2]`.  The keys are therefore taken from wasm2js's OWN export table
+#   (the object `asmFunc` returns), never assumed: this script derives them (the
+#   `_N` counter, below) and CHECKS the derivation against that table position
+#   by position, so a change in either convention is a loud failure instead of a
+#   wrong alias.  The `export var` lines cannot be used for this: they are
+#   written per export with the UNSIFFIXED name, so seven of them read
+#   `export var Rt__ = retasmFunc.Rt__;`.
 #
 #   The module uses the bulk-memory feature (memory.copy), which wasm2js refuses
 #   unless it is asked for: `--enable-bulk-memory` (node's WebAssembly.validate
@@ -195,6 +215,12 @@ MODULE="$TMP/dealigned.wasm"
 # ---- THE MODULE TEXT: types, imports and exports, straight out of wasm2wat ----
 wasm2wat "$MODULE" -o "$TMP/module.wat" || die "wasm2wat could not render $IN as text" 1
 
+# THE EXPORT ORDER, the module's own: it is what wasm2js walks when it numbers a
+# mangled-name collision (THE MANGLED KEYS, below), so the derivation needs it.
+grep '^  (export "' "$TMP/module.wat" \
+  | sed -n 's/^  (export "\([^"]*\)" (\([a-z]*\).*/\1|\2/p' > "$TMP/export_order.raw"
+[ -s "$TMP/export_order.raw" ] || die "the module text lists no exports — nothing to serve" 1
+
 type_text() {
   sed -n "s/^  (type (;$1;) (func\(.*\)))$/\1/p" "$TMP/module.wat" | head -1
 }
@@ -216,7 +242,8 @@ result_of() {
   { printf '%s' "$1" | grep -o '(result [^)]*)' | sed 's/^(result //; s/)$//' | paste -sd' ' -; } || true
 }
 
-# One row per exported FUNCTION: [name, wasm2js key, params, result].
+# THE TABLES the wide reads build: one row per exported FUNCTION [name, wasm2js
+# key, params, result] and one per env IMPORT [name, type index, type text].
 IMPORTS_TSV="$TMP/imports.tsv"
 EXPORTS_TSV="$TMP/exports.tsv"
 : > "$IMPORTS_TSV"
@@ -231,6 +258,56 @@ while IFS='|' read -r module name tidx; do
   printf '%s|%s|%s\n' "$name" "$tidx" "$(type_text "$tidx")" >> "$IMPORTS_TSV"
 done < "$TMP/imports.raw"
 
+# ---- wasm2js, with the feature the module is written in -----------------------
+wasm2js --enable-bulk-memory "$MODULE" -o "$TMP/raw.js" \
+  || die "wasm2js refused the module (its own message is above)" 1
+
+# ---- THE MANGLED KEYS, from wasm2js's OWN export table ------------------------
+# The keys of the object `asmFunc` returns, in the order wasm2js wrote them (the
+# module's export order).  This is the API the sidecar calls, so it is what a key
+# is checked against.  NOT the `export var` lines: they carry the UNSIFFIXED name
+# for every member of a collision group (see the header).
+awk '
+  /^ return \{$/ { inb = 1; next }
+  inb == 1 && /^ \};$/ { exit }
+  inb == 1 && /^  "[^"]*": / { k = $0; sub(/^  "/, "", k); sub(/": .*$/, "", k); print k }
+' "$TMP/raw.js" > "$TMP/jskeys.txt"
+[ -s "$TMP/jskeys.txt" ] || die "the wasm2js output has no export table (no \` return {\` block) — the adapter does not understand this wasm2js form" 1
+
+# THE DERIVATION: every character outside [A-Za-z0-9] -> `_`; a collision on that
+# name gets `_1`, `_2`, … in module export order (the header states the measured
+# convention).  A memory export is keyed `memory`, which is what wasm2js writes.
+declare -A KEYOF=()
+declare -A TAKEN=()
+: > "$TMP/derived_keys.txt"
+while IFS='|' read -r name kind; do
+  [ -n "$name" ] || continue
+  if [ "$kind" = "memory" ]; then
+    key="memory"
+  else
+    base="$(printf '%s' "$name" | sed 's/[^A-Za-z0-9]/_/g')"
+    key="$base"
+    n=1
+    while [ -n "${TAKEN[$key]:-}" ]; do
+      key="${base}_$n"
+      n=$((n + 1))
+    done
+  fi
+  TAKEN[$key]=1
+  KEYOF[$name]="$key"
+  printf '%s\n' "$key" >> "$TMP/derived_keys.txt"
+done < "$TMP/export_order.raw"
+
+# THE CHECK that makes a mangling/numbering mismatch LOUD: the derived key list
+# must be wasm2js's own table, position for position.  Without it a guessed key
+# is a function call that quietly runs the WRONG runtime seat.
+if ! diff "$TMP/derived_keys.txt" "$TMP/jskeys.txt" > "$TMP/keys.diff" 2>&1; then
+  die "wasm2js's export table and this script's derivation of it disagree:
+$(head -4 "$TMP/keys.diff")
+  (the derivation is: every character outside [A-Za-z0-9] -> _, a collision on that name gets _1, _2, … in module export order; the table is the object asmFunc returns).  A sidecar built on a guessed key aliases an export onto the WRONG function, so it is not written." 1
+fi
+
+# One row per exported FUNCTION: [name, wasm2js key, params, result].
 sed -n 's/^  (export "\([^"]*\)" (func \([0-9]*\)))$/\1|\2/p' \
   "$TMP/module.wat" > "$TMP/export_funcs.raw"
 while IFS='|' read -r name idx; do
@@ -242,31 +319,11 @@ while IFS='|' read -r name idx; do
   case "$rs" in
     *" "*) die "the module's export \"$name\" has a multi-value result ($rs), which this adapter does not speak" 1 ;;
   esac
-  mangled="$(printf '%s' "$name" | sed 's/[^A-Za-z0-9]/_/g')"
-  printf '%s|%s|%s|%s\n' "$name" "$mangled" "$ps" "$rs" >> "$EXPORTS_TSV"
+  key="${KEYOF[$name]:-}"
+  [ -n "$key" ] || die "the module exports \"$name\" (func $idx) but it is not in the export order the key derivation read" 1
+  printf '%s|%s|%s|%s\n' "$name" "$key" "$ps" "$rs" >> "$EXPORTS_TSV"
 done < "$TMP/export_funcs.raw"
 [ -s "$EXPORTS_TSV" ] || die "the module exports no functions — nothing to serve" 1
-
-# ---- wasm2js, with the feature the module is written in -----------------------
-wasm2js --enable-bulk-memory "$MODULE" -o "$TMP/raw.js" \
-  || die "wasm2js refused the module (its own message is above)" 1
-
-# THE KEYS wasm2js's factory actually returns, read off its own `export var` lines.
-sed -n 's/^export var [A-Za-z0-9_$]* = retasmFunc\.\([A-Za-z0-9_$]*\);$/\1/p' \
-  "$TMP/raw.js" > "$TMP/keys.txt"
-[ -s "$TMP/keys.txt" ] || die "the wasm2js output has no \`export var NAME = retasmFunc.NAME;\` lines — the adapter does not understand this wasm2js form" 1
-
-# CHECK 1: the mangling this script applies must be wasm2js's own — every key
-# the export table will ask for must be one wasm2js actually returns.  This is
-# the check that makes a mangling mismatch LOUD instead of a missing function.
-MISSING=""
-while IFS='|' read -r orig mangled _ps _rs; do
-  [ -n "$orig" ] || continue
-  grep -qxF "$mangled" "$TMP/keys.txt" || MISSING="$MISSING $orig"
-done < "$EXPORTS_TSV"
-if [ -n "$MISSING" ]; then
-  die "the wasm2js output does not key$MISSING (wasm2js mangles export names that are not JS identifiers, and the mid keys carry dots; this script's mangling is every character outside [A-Za-z0-9] -> _) — refusing to write a sidecar that cannot answer the host" 1
-fi
 
 # CHECK 2: every name the artifact's host will ask for must be a module export
 # (an artifact whose export list and module disagree is a stale pair).
@@ -318,8 +375,11 @@ esac
 // runtime's f64 bits (`__unbox_float`) almost always have a non-zero high word.
 //
 // wasm2js also MANGLES an export name that is not a JS identifier (every
-// character outside [A-Za-z0-9] -> `_`), so each ORIGINAL name is re-keyed onto
-// its mangled key: `$wasmExportSig = [original, mangled key, params, result]`.
+// character outside [A-Za-z0-9] -> `_`, and a collision on that name gets `_1`,
+// `_2`, … in module export order — see tools/wasm/wasm-fallback.sh's THE
+// MANGLED KEYS, which CHECKS this derivation against wasm2js's own export
+// table), so each ORIGINAL name is re-keyed onto that key:
+// `$wasmExportSig = [original, wasm2js key, params, result]`.
 var $wasmTempRet0 = 0;
 
 function $wasmParamList($sig) {
