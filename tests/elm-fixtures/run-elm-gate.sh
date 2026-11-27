@@ -2092,6 +2092,15 @@ intreject   stageopen 'unterminated quote: the template must be closed with `>.`
 # splicing a NUMBER is a type error, not a silent rendering.  Needs `Staging` in
 # scope to reach it.
 stagereject stagensp  'cannot unify number with Staging.Code'
+# U2: THE NO-STRINGS ROWS.  A raw quote's hole takes `Code`, so a String literal
+# is refused by NAME, and so is `++` on a Code value: text is COMPOSED with
+# `Staging.quote [...]` and OBSERVED with `Staging.render`, never spliced or
+# concatenated as a String.  Both rows are RED on the pre-U1 lib, where
+# `type alias Code = String` made both fixtures compile — the words below are
+# the measured diagnostics, not predictions.  (`Staging` must be in scope: the
+# desugar names it, and an unresolved name would mask the real error.)
+stagereject stagenostr  'cannot unify Staging.Code with String'
+stagereject stageconcat 'cannot unify appendable with Staging.Code'
 
 # --- H2: THE TYPED QUOTE `.[ e ].` (the staging discipline in the CHECKER) ---
 #

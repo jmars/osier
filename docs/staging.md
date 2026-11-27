@@ -78,11 +78,16 @@ answer = .~ Staging.text (String.fromInt (6 * 7)) .
 
 `Staging.Code` is OPAQUE (`type Code = Code String`, constructor not exposed), so
 the template's type is `Code` and the entry's is `String`: `Staging.render` is
-the one-way observer, `Staging.text` is the only `String -> Code` door (a
-template's `.~e.` splice takes `Code`, so a computed String goes through it), and
-`Staging.quote` composes pieces — which is why `"(" ++ code ++ ")"` no longer
-typechecks.  A splice of a bare String literal (`.~ "foo" .`) is refused by name:
-`cannot unify String with Staging.Code`.
+the one-way observer (`Code -> String`), `Staging.text` is the only
+`String -> Code` door (a template's `.~e.` splice takes `Code`, so a computed
+String goes through it), and `Staging.quote` composes pieces — which is why
+`"(" ++ code ++ ")"` no longer typechecks.  Both ends of the discipline are
+refused BY NAME, and the gate pins the MEASURED words: a splice of a bare String
+literal (`.~ "foo" .`) answers `cannot unify Staging.Code with String`
+(the `stagenostr` row), and `++` on a `Code` value answers
+`cannot unify appendable with Staging.Code` (the `stageconcat` row).  Red-first:
+on the pre-U1 lib (`type alias Code = String`) both fixtures COMPILE, so those
+two rows are what make the rule structural instead of a convention.
 
 Rules the hook depends on:
 
