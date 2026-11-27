@@ -1780,24 +1780,36 @@ type AltDecision
 
 selectAlt : Ctor -> List Alt -> Maybe ( List LetBinder, Exp )
 selectAlt ctor alts =
-    case alts of
-        [] ->
-            -- No alt matches a KNOWN constructor: the case is non-exhaustive for
-            -- this value, and today's program would raise at the case.  Leave it
-            -- alone — the error path is the runtime's to report, not this pass's
-            -- to remove.
-            Nothing
+    if not (List.all isSimpleArg ctor.args) then
+        -- AN ARGUMENT THE PATTERN DOES NOT BIND IS DROPPED, not moved: only a
+        -- BOUND field becomes a `let`, so an unbound one would stop being
+        -- evaluated at all.  `case Box (loop x) of Box _ -> 7` must not answer
+        -- 7, so EVERY argument has to be a frame copy (a `Lit`/`Var`) before
+        -- this case can be taken apart statically — `bindsFor` only checks the
+        -- arguments a pattern binds, which is why the check is here and not
+        -- there.  MEASURED (w304): without this guard the rule elided that
+        -- program and it returned 7 where the base emit diverges.
+        Nothing
 
-        alt :: rest ->
-            case classifyAlt ctor alt of
-                AltMatch binds ->
-                    Just ( binds, alt.body )
+    else
+        case alts of
+            [] ->
+                -- No alt matches a KNOWN constructor: the case is non-exhaustive for
+                -- this value, and today's program would raise at the case.  Leave it
+                -- alone — the error path is the runtime's to report, not this pass's
+                -- to remove.
+                Nothing
 
-                AltNoMatch ->
-                    selectAlt ctor rest
+            alt :: rest ->
+                case classifyAlt ctor alt of
+                    AltMatch binds ->
+                        Just ( binds, alt.body )
 
-                AltUnknown ->
-                    Nothing
+                    AltNoMatch ->
+                        selectAlt ctor rest
+
+                    AltUnknown ->
+                        Nothing
 
 
 classifyAlt : Ctor -> Alt -> AltDecision

@@ -19973,6 +19973,45 @@ affineCtorCallArgProbe =
     }
 
 
+{-| REFUSED, AND THE ONE THE FIRST CUT GOT WRONG (MEASURED, w304): the pattern
+binds NOTHING, so the constructor's argument is not MOVED into a `let` — it is
+DROPPED.  A dropped call stops being evaluated (`case Box (loop x) of Box _ -> 7`
+must not answer 7), so every argument has to be a `Lit`/`Var` before the case can
+be taken apart statically, whether or not a binder reads it.
+-}
+affineCtorUnboundArgProbe : Defun
+affineCtorUnboundArgProbe =
+    { key = "Probe.ctorUnboundArg"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "y" }
+                            , value = App { fn = GRef { key = "Probe.Box", force = False }, args = [ PrimApp { prim = "+", args = [ Var 0, Var 0 ] } ] }
+                            }
+                        ]
+                    , body =
+                        Case
+                            { scrutinee = Var 1
+                            , scrutId = { id = 9, name = "$case" }
+                            , alts =
+                                [ { kind = AltCtor "Box"
+                                  , matches = [ MVector [], MTagEq [ IdxStep 0 ] "Box" ]
+                                  , binds = []
+                                  , body = Lit (LNumber 7)
+                                  , nextLabel = "n1"
+                                  }
+                                ]
+                            , endLabel = "e1"
+                            }
+                    }
+            }
+    }
+
+
 affineCtorRows : Rt.Runtime -> List String
 affineCtorRows rt =
     let
@@ -20125,6 +20164,18 @@ affineCtorRows rt =
          c.elided
             == 0
             && c.elidedDenied
+            == 1
+        )
+    , check "AFFINE U2 AN ARGUMENT THE PATTERN DOES NOT BIND IS NOT DROPPED: `let y = Box (x + x) in case y of Box _ -> 7` binds NOTHING, so no `let` carries the argument — it would simply stop being evaluated — and the candidate is REFUSED (`elided=0, denied=1`). MEASURED (w304): without this guard the rule elided exactly this shape and `case Box (loop x) of Box _ -> 7` returned 7 where the base emit diverges"
+        (let
+            c =
+                countsOf [ affineCtorSeat, affineCtorUnboundArgProbe ]
+         in
+         c.elided
+            == 0
+            && c.elidedDenied
+            == 1
+            && c.ctorBuilds
             == 1
         )
     , check "AFFINE U2 THE NOTE LINE CARRIES THE NEW COUNTERS: `ctorBuilds=`, `elided=` and `denied=` ride the ONE `affine:` line beside the U1 counters (so a census A/B reads the fire count off the emit), and the line still has NO newline"
