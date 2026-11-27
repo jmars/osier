@@ -1,22 +1,27 @@
 module Rank2AliasField exposing (main)
 
--- NEGATIVE (RANK-2 U2-fix) — THE ALIAS ROUTE INTO A RECORD FIELD, by name.
+-- POSITIVE (A2b U1) — THE ALIAS ROUTE INTO A RECORD FIELD, NOW LEGAL.
 --
--- `type alias F = (type a. a -> a) -> Int` is LEGAL on its own: the binder is
--- F's own arrow domain. A NAME then hides it from the syntactic position walk,
--- so `type alias R = { g : F }` composes it into a RECORD FIELD — the parked
--- A2b position — and the direct spelling `{ g : (type a. a -> a) -> Int }`
--- aside, no rule named it. MEASURED at U2: this exact program (with
--- `use r = r.g (\x -> x)` and `mk : F`) COMPILED end-to-end and ran natively.
+-- This row was a NEGATIVE under rank-2 U2: `type alias F = (type a. a -> a) ->
+-- Int` is legal on its own (the binder is F's own arrow domain), and `type
+-- alias R = { g : F }` then composes that polytype into a RECORD FIELD by NAME,
+-- which the syntactic walk could not see — so U2 closed it with the CONVERTED
+-- walk (`Env.firstBadPolyPosition`), which refused the composed position.
 --
--- The fix (`Env.firstBadPolyPosition`) re-runs the position rule on the
--- CONVERTED type AFTER alias expansion, at every scheme boundary: a `TForall`
--- may sit only on the scheme's OWN arrow spine, so the alias body R is refused
--- where the composed polytype first appears. The field is never read here, so
--- the refusal cannot be the unifier's: it is the position rule's name.
+-- A2b U1 widens the position rule: a record field's type IS a legal position
+-- (`Env.polyPositionsOk`'s `TRecord` arm, `Env.mispositioned`'s field arm), so
+-- the same program now runs. The alias-composed route is the one a NAME hides,
+-- so this row is the field position's proof at the CONVERTED walk (and the
+-- field is also USED here — `use r = r.g (\x -> x)` reads it and the callee
+-- applies the polytyped argument, which is the argument-position check).
 --
--- Pinned substring: `a `type` binder is allowed only in a function's argument
--- position`.
+-- The field's own TYPE is a polytype whose binder sits at the field's arrow
+-- domain; a binder at the TOP of a field type (`{ g : type a. a -> a }`, the
+-- `mk = { g = \x -> x }` shape) is A2b U2's CHECK SEAT — measured REFUSED here
+-- by the unifier (`a polymorphic type may not be unified`) with the position
+-- rule already out of the way, and U2's row pins the accept.
+--
+-- Output: 41 (`mk`'s payload comes from the polymorphic argument `h 41`).
 
 
 type alias F =
@@ -29,12 +34,12 @@ type alias R =
 
 mk : F
 mk h =
-    h 0
+    h 41
 
 
 use : R -> Int
 use r =
-    0
+    r.g (\x -> x)
 
 
 main : Int

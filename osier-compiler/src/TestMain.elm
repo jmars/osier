@@ -15062,6 +15062,19 @@ rank2Rows =
         aliasListSrc =
             header ++ "type alias F =\n    (type a. a -> a) -> Int\n\n\ntype alias L =\n    List F\n\n\nmain : Int\nmain =\n    0\n"
 
+        -- A2B U1: the `let`-signature walk gap (§9-iii). Both validator walks
+        -- read DECLARATIONS, and a `let` function's signature lives in an
+        -- EXPRESSION — MEASURED on main @898f8ac, the tuple spelling below
+        -- COMPILED. `Env.letSignatures` makes both walks descend into one.
+        letSigTupleSrc =
+            header ++ "main : Int\nmain =\n    let\n        f : ( (type a. a -> a), Int )\n        f =\n            ( \\x -> x, 1 )\n    in\n    1\n"
+
+        letSigArgSrc =
+            header ++ "main : Int\nmain =\n    let\n        f : (type a. a -> a) -> Int\n        f g =\n            g 3\n    in\n    f (\\x -> x)\n"
+
+        letSigTopSrc =
+            header ++ "main : Int\nmain =\n    let\n        f : (type a. a -> a)\n        f x =\n            x\n    in\n    f 1\n"
+
         letLaunderSrc =
             header ++ "use : (type a. a -> Int) -> Int\nuse g =\n    g 0\n\n\nmain : Int\nmain =\n    use (\\x -> let y = \\z -> x z in y 1)\n"
 
@@ -15078,7 +15091,7 @@ rank2Rows =
             Rep.TForall [ v0 ] (Rep.TFun (Rep.TVar v0) (Rep.TVar v0))
 
         positionMsg =
-            "a `type` binder is allowed only in a function's argument position"
+            "a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation"
 
         shadowMsg =
             "a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)"
@@ -15101,20 +15114,26 @@ rank2Rows =
         (String.contains "the polymorphic argument's type variable escapes its argument" (summaryOf escapeSrc))
     , check "RANK-2 U2 negative — THE ESCAPE CHECK, substitution half (§8-iii): the same leak where the outer variable is ALREADY a substitution KEY (bound to a function type by an earlier use) refuses the same way. This is the half the brief's `let y = \\z -> x z` row exercises; without it a skolem reaches an outer binding and the failure surfaces later, in someone else's error"
         (String.contains "escapes its argument" (summaryOf escapeKeySrc))
-    , check "RANK-2 U2 negative — THE POSITION RULE runs on EVERY annotation site (§8-v), by name: the RESULT position `Int -> (type a. a -> a)`, the RECORD FIELD position and the TUPLE position are each refused with `a `type` binder is allowed only in a function's argument position`. The field and tuple spellings PARSE (U1's superset) and a converter-only refusal would silently type them at the binder-dropped monotype"
-        (String.contains positionMsg (summaryOf resultPosSrc)
-            && String.contains positionMsg (summaryOf fieldPosSrc)
-            && String.contains positionMsg (summaryOf tuplePosSrc)
+    , check "RANK-2 U2 + A2B U1 — THE POSITION RULE at every annotation site, re-measured after the widening (§8-v): the TUPLE position is still refused BY NAME, while the RESULT and RECORD FIELD positions are no longer the position rule's business — the field one CHECKS outright here (`use b = 0` never touches the field: the unifier binds its flex variable to the polytype, the argument-position route), and the result one now reds in the UNIFIER (`a polymorphic type may not be unified`), because its CHECK SEAT is A2b U2's and not this unit's. A rule that still refused the field or the result at the door would red the last two halves; one that stopped refusing the tuple would red the first"
+        (String.contains positionMsg (summaryOf tuplePosSrc)
+            && inferPasses fieldPosSrc
+            && String.contains "a polymorphic type may not be unified" (summaryOf resultPosSrc)
         )
     , check "RANK-2 U2 negative — NO SHADOWING, by name: `(type a. a -> a) -> a -> a` reuses the binder's name for a variable of the ENCLOSING annotation. The converter can keep the two apart (a binder's names get fresh variables and the outer map is restored), but then the same spelling denotes two DIFFERENT variables — the reader's `a` is not the checker's `a` — so the rule refuses the spelling rather than silently re-scoping it. The U2-FIX rows below are the other side: two INDEPENDENT binders reusing a name are legal"
         (String.contains shadowMsg (summaryOf shadowSrc))
     , check "RANK-2 U2-FIX — ALPHA-EQUIVALENCE, the no-shadowing rule's measured FALSE POSITIVE: two INDEPENDENT argument-position binders reusing one name (`(type a. a -> a) -> (type a. a -> a) -> Int`) CHECK. U2 counted name OCCURRENCES annotation-wide, so the second binder refused the first; the rule is now scope-aware (`Env.shadowingBinder`: a name an ENCLOSING binder binds, or a FREE occurrence outside the binder's body). A rule that still counts occurrences reds here; the row above is what must stay red"
         (inferPasses alphaSrc)
-    , check "RANK-2 U2-FIX — THE ALIAS BYPASS, closed by name: `type alias F = (type a. a -> a) -> Int` is LEGAL on its own and at an ARGUMENT position (`use : F -> Int` CHECKS, the alias expanding to an argument-position polytype), but `type alias R = { g : F }` composes it into a RECORD FIELD and `type alias L = List F` into a constructor argument — the parked A2b positions a syntactic walk cannot see through a NAME. `Env.firstBadPolyPosition` re-runs the position rule on the CONVERTED type after alias expansion at every scheme boundary. A tree that walks annotations only COMPILES both (MEASURED at U2: the record-field composed program ran natively) and reds here"
-        (String.contains positionMsg (summaryOf aliasFieldSrc)
+    , check "RANK-2 U2-FIX + A2B U1 — THE ALIAS BYPASS: `type alias F = (type a. a -> a) -> Int` is LEGAL on its own and at an ARGUMENT position, `type alias R = { g : F }` composes it into a RECORD FIELD — a position A2b U1 makes LEGAL, so this program now CHECKS — and `type alias L = List F` stays refused BY NAME (a type-constructor argument is still off the position set). The converted walk (`Env.firstBadPolyPosition`) is what sees all three through the NAME; A2b U1 moved its verdict on the field without moving it on the `List`, which is the pair this row pins"
+        (inferPasses aliasFieldSrc
             && String.contains positionMsg (summaryOf aliasListSrc)
             && inferPasses aliasLegalSrc
         )
+    , check "A2B U1 — THE `let`-SIGNATURE WALK GAP, CLOSED (§9-iii, MEASURED): a `let` function's signature lives in an EXPRESSION, so before this unit neither `Env.firstBadBinder` nor `Env.firstBadPolyPosition` saw one — the TUPLE spelling below COMPILED on main @898f8ac, a position the rule refuses at every other annotation site. `Env.letSignatures` makes both walks descend, so the tuple is refused BY NAME there now. The second half is the counter-check: a legal `let` annotation (the binder at its arrow DOMAIN) must not start refusing"
+        (String.contains positionMsg (summaryOf letSigTupleSrc)
+            && inferPasses letSigArgSrc
+        )
+    , check "A2B U1 — A `let` ANNOTATION'S OWN SCHEME IS A LEGAL POSITION (plan §2c): `let f : (type a. a -> a)` is accepted, not refused by the position rule. HONEST SCOPE: this row pins the WALK's verdict — the type checker IGNORES a `let` signature on this tree (pre-existing: `f : Int` beside `f x = x` compiles, MEASURED), so the annotation is dropped rather than trusted and no polytype can enter the inferred type through it. A2b U3's seat is what makes the annotation mean something; a walk that refused this spelling would red here first"
+        (inferPasses letSigTopSrc)
     , check "RANK-2 U2 negative — THE `let`-LAUNDERING SHAPE the plan named (`use (\\x -> let y = \\z -> x z in y 1)`) is REFUSED, pinned to the message it produces. HONEST SCOPE: the refusal comes from APPLYING the opaque skolem (`x z`), so the shape is red with or without the let-avoid-set and CANNOT on its own distinguish F0's hole at rank 2. The avoid-set's real protection here is that the skolems are in `state.uni.rigid` while the argument is checked — which U0's own rows measure — so this row is belt-and-braces and says so"
         (String.contains "is rigid (from the signature) and cannot be unified with a -> b" (summaryOf letLaunderSrc))
     , check "RANK-2 U2 negative — NOTHING INSTANTIATES THE PATTERN VAR AWAY (§8-vi): `pass : (type a. a -> a) -> (Int -> Int)` with `pass g = g` REFUSES — returning the polytype at a monotype is a first-class-polytype use, which this checker does not have (D2: the binder is an argument position only). A checker that let the clause result unify a polytype with a function type would accept it"
@@ -28877,7 +28896,7 @@ rank2SurfaceRows =
                     "<accepted>"
 
         refusal =
-            "a `type` binder is allowed only in a function's argument position"
+            "a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation"
     in
     [ check "RANK-2 U1 parse: the nested `type` binder PARSES in all three positions — argument `(type a. a -> a) -> Int`, tuple `( (type a. a -> a), Int ) -> Int`, record field `{ f : (type a. a -> a) }` — and the argument position's DOMAIN is a `Bound` carrying exactly `a` (a parser that still answers `expected '('` at `type` reds on the first; one that ate the prefix and returned the bare inner annotation reds on the tree)"
         (parses argPosSrc
@@ -28892,10 +28911,10 @@ rank2SurfaceRows =
             && argumentDomainOf headPrefixSrc
             == "unbound"
         )
-    , check "RANK-2 U2 moves this row: the ARGUMENT position now CHECKS (the blanket `a `type` binder inside a type is not checked yet (A2 U2)` refusal this group pinned is GONE), while the tuple and record-field spellings are still refused — now by the POSITION rule's name. The two rows together are the handover: the surface's refusal moved from `not checked yet` to a rule, and the argument position is the one that stopped refusing"
+    , check "RANK-2 U2 + A2B U1 move this row twice: the ARGUMENT position CHECKS (the blanket `a `type` binder inside a type is not checked yet (A2 U2)` refusal this group pinned is GONE), the RECORD FIELD position is legal too (A2b U1 lifted the field restriction, so the alias-composed spelling and `use : Box -> Int` check), and the TUPLE element is still refused — by the POSITION rule's reworded name. The rows together are the handover: the surface's refusal moved from `not checked yet` to a rule, and the argument and field positions are the two that stopped refusing"
         (inferPasses argPosSrc
+            && inferPasses fieldPosSrc
             && String.contains refusal (summaryOf tuplePosSrc)
-            && String.contains refusal (summaryOf fieldPosSrc)
         )
     ]
 

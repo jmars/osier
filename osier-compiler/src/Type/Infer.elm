@@ -263,7 +263,8 @@ inferUnitHatch hatch env file =
         -- syntactic walk owns the positions the program spells out (it reports
         -- the binder's own node); the converted walk, after alias expansion,
         -- owns what a NAME can hide — an alias composing a polytype into a
-        -- parked position (`type alias R = { g : F }`) is refused here.
+        -- refused position (`type alias L = List F`) is refused here, and A2b
+        -- U1's legal field position is what lets `{ g : F }` through.
         badBinder =
             case Env.firstBadBinder file.declarations of
                 Just found ->
@@ -274,16 +275,18 @@ inferUnitHatch hatch env file =
     in
     case badBinder of
         Just ( binder, message ) ->
-            -- RANK-2 (A2 U2): the nested `type <names>+ .` binder PARSES (U1)
-            -- and `Env.convert` now turns it into a `TForall` — but only where
-            -- the checker can honour it: a function's ARGUMENT position, and
-            -- never as a shadowing name. Every other position is refused BY
-            -- NAME here, at the unit's door, because `Env.convert` is pure (no
-            -- error channel) and this is the first seat that has one; the walks
-            -- (`Env.firstBadBinder`, `Env.firstBadPolyPosition`) cover every
-            -- annotation site — signature, constructor argument and result,
-            -- alias body, port — so a binder in a field or a result cannot slip
-            -- through unconverted, however it is spelled.
+            -- RANK-2 (A2 U2) + A2B U1: the nested `type <names>+ .` binder
+            -- PARSES (U1) and `Env.convert` turns it into a `TForall` — but
+            -- only where the rule allows it: a function's ARGUMENT or RESULT
+            -- position, a RECORD FIELD, or a `let` annotation's own scheme
+            -- (A2b), and never as a shadowing name. Every other position is
+            -- refused BY NAME here, at the unit's door, because `Env.convert`
+            -- is pure (no error channel) and this is the first seat that has
+            -- one; the walks (`Env.firstBadBinder`, `Env.firstBadPolyPosition`)
+            -- cover every annotation site — signature, constructor argument and
+            -- result, alias body, port, and (A2b) every `let`-embedded
+            -- signature in a body — so a binder in a tuple or a constructor
+            -- cannot slip through unconverted, however it is spelled.
             Err (Error.atNode binder message "")
 
         Nothing ->
