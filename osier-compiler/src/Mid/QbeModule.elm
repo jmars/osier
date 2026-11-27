@@ -79,6 +79,7 @@ import Mid.Audit as Audit
 import Mid.FromAst as FromAst
 import Mid.Ir exposing (Defun)
 import Mid.Module as MidModule
+import Mid.Qbe.Affine as QbeAffine
 import Mid.Qbe.Defunc as QbeDefunc
 import Mid.Qbe.Flatten as QbeFlatten
 import Mid.Qbe.Il as QbeIl
@@ -150,6 +151,8 @@ type alias Flags =
     , rtLean : Bool -- QBE_NORTLEAN=1 -> False (the Rt lean ABI)
     , mono : Bool -- QBE_NOMONO=1 -> False (the S5/M2 specialiser)
     , defunc : Bool -- QBE_NODEFUNC=0 -> False (defunctionalize v1, rule A: a one-use saturated let-lambda becomes a direct call; WORD ARM ONLY — see Mid/Qbe/Defunc.elm)
+    , affine : Bool -- QBE_NOAFFINE=0 -> False (the affine/use-count ANALYSIS, U1: it rewrites NOTHING, it reports; WORD ARM ONLY — see Mid/Qbe/Affine.elm)
+    , affineCensus : Bool -- QBE_AFFINECENSUS=1 -> True (prepend the pass's ONE `# affine: …` counter line; a MEASUREMENT hatch like typeCensus/lowCensus, off by default so the emitted bytes cannot move)
     , wordVal : Bool -- QBE_VALREP=word -> True (THE WORD ARM, VR3b1: Lower stops loudly, no IL)
     , consArr : Bool -- QBE_NOCONSARR=1 -> False (the pre-(A) 2-word cons)
     , rec : Bool -- QBE_NOREC=1 -> False (the pre-(E) assoc-chain records)
@@ -1149,6 +1152,23 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
 
                                                             else
                                                                 { program = specialised.program, counts = QbeDefunc.zeroCounts }
+
+                                                        -- THE AFFINE ANALYSIS (U1): the pass runs
+                                                        -- immediately AFTER the defunctionaliser and
+                                                        -- BEFORE the emitter, the same seat, and it
+                                                        -- RETURNS THE PROGRAM UNCHANGED — it only
+                                                        -- counts (see Mid/Qbe/Affine.elm).  Gated on
+                                                        -- `wordVal` AS WELL AS its own knob, so under
+                                                        -- `QBE_VALREP=val` it is not called at all.
+                                                        -- `QBE_NOAFFINE=0` skips it (the rollback
+                                                        -- hatch); `QBE_AFFINECENSUS=1` is what makes
+                                                        -- its one `# affine:` line visible.
+                                                        affined =
+                                                            if flags.wordVal && flags.affine then
+                                                                QbeAffine.run defunced.program
+
+                                                            else
+                                                                { program = defunced.program, counts = QbeAffine.zeroCounts, note = "" }
                                                     in
                                                     -- B6: the ABI class table is the RUNTIME's
                                                     -- (signature-derived, merged with
@@ -1187,12 +1207,12 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                         flags.midGcYoung
                                                         flags.leafFree
                                                         specialised.table
-                                                        (completeArities globals defunced.program)
-                                                        defunced.program
+                                                        (completeArities globals affined.program)
+                                                        affined.program
                                                         entryKey
                                                         |> Result.map
                                                             (\( il, lowCensus ) ->
-                                                                { note = noteOf flags joined.census (QbeLower.censusSummary lowCensus) specialised.note
+                                                                { note = noteOf flags joined.census (QbeLower.censusSummary lowCensus) specialised.note affined.note
                                                                 , il = QbePeephole.optimize il
                                                                 }
                                                             )
@@ -1204,15 +1224,19 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
 
 {-| The emitted note: the specialiser's report, plus — under `QBE_TYPECENSUS=1`
 ONLY — Gap-E E1's join census, plus — under `QBE_LOWCENSUS=1` ONLY — the
-lowering's own counters. All are `#` comments, and all are EMPTY by default, so
-the corpus baseline is byte-identical with the hatches off. It is ONE line even
-when all three are present: `prependNote` prefixes a single `# `, so a newline
-inside the note would emit an unprefixed line and qbe would reject it. The
-`lowcensus:` payload is the FIRST field, so a reader of a `# lowcensus: …`
-line can cut at the first `join:`/`mono:` boundary.
+lowering's own counters, plus — under `QBE_AFFINECENSUS=1` ONLY — the affine
+analysis's counters (U1: the pass itself is ON by default but its REPORT is a
+measurement hatch, because a diagnostic line prepended to every artifact would
+move the whole corpus baseline and U1's contract is that it does not move). All
+are `#` comments, and all are EMPTY by default, so the corpus baseline is
+byte-identical with the hatches off. It is ONE line even when all four are
+present: `prependNote` prefixes a single `# `, so a newline inside the note
+would emit an unprefixed line and qbe would reject it. The `lowcensus:` payload
+is the FIRST field, so a reader of a `# lowcensus: …` line can cut at the first
+`join:`/`mono:` boundary.
 -}
-noteOf : Flags -> String -> String -> String -> String
-noteOf flags census lowCensus mono =
+noteOf : Flags -> String -> String -> String -> String -> String
+noteOf flags census lowCensus mono affineNote =
     String.join " "
         (List.filter (\part -> part /= "")
             [ if flags.lowCensus then
@@ -1226,6 +1250,11 @@ noteOf flags census lowCensus mono =
               else
                 ""
             , mono
+            , if flags.affineCensus then
+                affineNote
+
+              else
+                ""
             ]
         )
 

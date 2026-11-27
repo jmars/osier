@@ -29,6 +29,7 @@ import ParserFast
 import Mid.Ir exposing (Alt, AltKind(..), Binder, Defun, Exp(..), FfiWidth(..), LetBinder(..), Lit(..), Match(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), Step(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
 import Mid.FromAst as FromAst
 import Mid.Module as MidModule
+import Mid.Qbe.Affine as QbeAffine
 import Mid.Qbe.Defunc as QbeDefunc
 import Mid.Qbe.Il as Il
 import Mid.Qbe.Liveness as Liveness
@@ -14675,6 +14676,7 @@ checks rt rawMidText =
         ++ typedLiftRows
         ++ letgenRows
         ++ gapELowCensusRows rawMidText
+        ++ affineRows rawMidText
         ++ binderKeyRows rawMidText
         ++ u3SpanRows
         ++ u5ErrorRows
@@ -19383,6 +19385,399 @@ defuncLowerings rawMidText =
                     Err "no word-arm runtime"
     in
     ( lower lifted.program, lower [ defuncProbe ] )
+
+
+-- ==================== AFFINE U1: THE SKELETON (analysis only) ====================
+-- One probe per thing the pass can conclude, and each row names the WRONG
+-- implementation it reds.  The pass rewrites NOTHING in this unit, so the only
+-- observable is the counters — which is why these rows are counter pins plus
+-- the byte-identity rows that hold the no-rewrite contract down.
+
+
+{-| `\x -> let y = x + x in Box y`: the ONE-USE binder `y` is a FRESH-CELL store
+(U0's measured seat — `Rt.con` is 71.3% of ALL allocations), the parameter `x`
+is read twice, and the defun's parameter is READ-ONLY.
+-}
+affineCellProbe : Defun
+affineCellProbe =
+    { key = "Probe.cell"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "y" }
+                            , value = PrimApp { prim = "+", args = [ Var 0, Var 0 ] }
+                            }
+                        ]
+                    , body = Con { tag = "Box", args = [ Var 1 ] }
+                    }
+            }
+    }
+
+
+{-| The SAME let-binder read TWICE: not a site at all. -}
+affineSharedProbe : Defun
+affineSharedProbe =
+    { key = "Probe.shared"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "y" }
+                            , value = PrimApp { prim = "+", args = [ Var 0, Var 0 ] }
+                            }
+                        ]
+                    , body = PrimApp { prim = "*", args = [ Var 1, Var 1 ] }
+                    }
+            }
+    }
+
+
+{-| A closure CAPTURES the parameter: one use, at depth 1. -}
+affineCaptureProbe : Defun
+affineCaptureProbe =
+    { key = "Probe.capture"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body = Lam { params = [], body = Var 0 }
+            }
+    }
+
+
+{-| The parameter IS the result: one RETURN use. -}
+affineReturnProbe : Defun
+affineReturnProbe =
+    { key = "Probe.ident"
+    , value = Lam { params = [ { id = 0, name = "x" } ], body = Var 0 }
+    }
+
+
+{-| TWO defuns in ONE SCC, mutually recursive, each only passing the parameter
+on: the fixed point must resolve BOTH to read-only, not to `unknown`.
+-}
+affineRecursiveProbe : List Defun
+affineRecursiveProbe =
+    [ { key = "Probe.ping"
+      , value =
+            Lam
+                { params = [ { id = 0, name = "x" } ]
+                , body = App { fn = GRef { key = "Probe.pong", force = False }, args = [ Var 0 ] }
+                }
+      }
+    , { key = "Probe.pong"
+      , value =
+            Lam
+                { params = [ { id = 0, name = "y" } ]
+                , body = App { fn = GRef { key = "Probe.ping", force = False }, args = [ Var 0 ] }
+                }
+      }
+    ]
+
+
+{-| RETENTION PROPAGATES: `retain` stores its parameter in a cell, `callsRetain`
+hands its own parameter to `retain` — so neither parameter is affine.
+-}
+affineRetainProbe : List Defun
+affineRetainProbe =
+    [ { key = "Probe.retain"
+      , value =
+            Lam
+                { params = [ { id = 0, name = "x" } ]
+                , body = Con { tag = "Box", args = [ Var 0 ] }
+                }
+      }
+    , { key = "Probe.callsRetain"
+      , value =
+            Lam
+                { params = [ { id = 0, name = "y" } ]
+                , body = App { fn = GRef { key = "Probe.retain", force = False }, args = [ Var 0 ] }
+                }
+      }
+    ]
+
+
+{-| The two REFUSALS: an `Rt.*` defun (the runtime is not this pass's business)
+and a defun holding a raw node (its operands are not walkable).  The third defun
+is the only one analysed.
+-}
+affineRefuseProbe : List Defun
+affineRefuseProbe =
+    [ { key = "Rt.synthetic"
+      , value = Lam { params = [ { id = 0, name = "a" } ], body = Var 0 }
+      }
+    , { key = "Probe.raw"
+      , value =
+            Lam
+                { params = [ { id = 0, name = "a" } ]
+                , body = Unsafe (RawTagOf (Var 0))
+                }
+      }
+    , affineReturnProbe
+    ]
+
+
+{-| The pass's rows: the counter pins on the probes above, and the three
+byte-identity rows that hold the unit's contract (it moves no byte, its census
+hatch is ONE comment line, and the val arm never calls it).
+-}
+affineRows : String -> List String
+affineRows rawMidText =
+    -- THE WORD ARM'S OWN SPLICE: a program compiled for `wordVal = True` must be
+    -- lowered against the WORD-arm runtime text (the raw file carries BOTH arms,
+    -- and the val arm's defuns are exactly what the word arm's surface gate
+    -- refuses — MEASURED here: the val text refuses `Rt.con`, so every `emit`
+    -- below came back `Err … Rt.con: a heap cell with the kind code 10`).
+    case Rt.loadArm True rawMidText of
+        Ok rt ->
+            affineWordRows rt
+
+        Err _ ->
+            [ check "AFFINE U1 the word-arm runtime text did not load, so no affine row could run" False ]
+
+
+affineWordRows : Rt.Runtime -> List String
+affineWordRows rt =
+    let
+        flags affineOn census wordVal =
+            { flatten = True
+            , rep = True
+            , primDirect = True
+            , midRt = True
+            , midCons = True
+            , rtLean = True
+            -- MONO on: the fixture below must COMPILE on the word arm, and
+            -- with the specialiser off it reaches AREA 3's `Rt.con` cell
+            -- construction, which the word arm refuses outright (MEASURED:
+            -- `qbe: QBE_VALREP=word is NOT IMPLEMENTED … Rt.con: a heap cell
+            -- with the kind code 10`).  The census row below therefore states
+            -- its property against the note LINE, not against "the first line
+            -- is the affine one" — `noteOf` joins every non-empty note onto one.
+            , mono = True
+            -- DEFUNC off: these rows compare the AFFINE knob, and a pass that
+            -- rewrites the program underneath would make the A/B measure two
+            -- things at once.
+            , defunc = False
+            , affine = affineOn
+            , affineCensus = census
+            , wordVal = wordVal
+            , consArr = True
+            , rec = True
+            , typeSpec = True
+            , midGc = True
+            , cseLevel = 1
+            , midGcYoung = True
+            , leafFree = True
+            , eqPtrFast = True
+            , typeCensus = False
+            , typeCtlLit = True
+            , lowCensus = False
+            }
+
+        emit affineOn census wordVal =
+            QbeModule.compileEntry rt [] [ gapELowCensusSrc ] [] "T.f" (flags affineOn census wordVal)
+
+        firstLine text =
+            case String.split "\n" text of
+                first :: _ ->
+                    first
+
+                [] ->
+                    ""
+
+        rest text =
+            String.join "\n" (List.drop 1 (String.split "\n" text))
+
+        countsOf program =
+            (QbeAffine.run program).counts
+
+    in
+    [ check "AFFINE U1 THE CONSTRUCTOR-CELL SEAT IS COUNTED (U0's ranking correction, not the plan's guess): in `\\x -> let y = x + x in Box y` the one-use binder `y` is a FRESH-CELL store — `sites=1, ctorCells=1` — the parameter's two reads make it `shared`, and `affineParams=1` (the parameter is READ-ONLY, the class a callee summary carries into its caller)"
+        (let
+            c =
+                countsOf [ affineCellProbe ]
+         in
+         c.defuns
+            == 1
+            && c.sites
+            == 1
+            && c.ctorCells
+            == 1
+            && c.shared
+            == 1
+            && c.affineParams
+            == 1
+            && c.unknown
+            == 0
+            && c.excludedNested
+            == 0
+            && c.edges
+            == 0
+            && c.sccs
+            == 1
+        )
+    , check "AFFINE U1 TWO USES IS NOT A SITE: the same let-binder read twice (`y + y`) leaves `sites=0, shared=2` — the pool is SINGLE-USE binders only, which is the whole affine premise, and `ctorCells=0` proves the cell counter is not just counting binders"
+        (let
+            c =
+                countsOf [ affineSharedProbe ]
+         in
+         c.sites
+            == 0
+            && c.shared
+            == 2
+            && c.ctorCells
+            == 0
+            && c.affineParams
+            == 1
+        )
+    , check "AFFINE U1 A CAPTURE IS A USE AND A DENIAL: `\\x -> \\() -> x` gives the parameter ONE use at DEPTH 1, so it is in the pool (`sites=1`) and excluded as nested (`excludedNested=1`), and its class is RETAINED (`affineParams=0`) — a closure can outlive the caller's frame, so a captured value is never affine"
+        (let
+            c =
+                countsOf [ affineCaptureProbe ]
+         in
+         c.sites
+            == 1
+            && c.excludedNested
+            == 1
+            && c.affineParams
+            == 0
+            && c.unknown
+            == 0
+        )
+    , check "AFFINE U1 THE SCC FIXED POINT: two MUTUALLY RECURSIVE defuns that only pass the parameter on resolve to ONE SCC (`sccs=1`), two edges, and BOTH parameters READ-ONLY (`affineParams=2`, `unknown=0`) — a recursive callee's summary is its own fixed point, and an optimistic start that never raised is what makes a recursive read-only helper usable"
+        (let
+            c =
+                countsOf affineRecursiveProbe
+         in
+         c.defuns
+            == 2
+            && c.sccs
+            == 1
+            && c.edges
+            == 2
+            && c.affineParams
+            == 2
+            && c.sites
+            == 2
+            && c.unknown
+            == 0
+        )
+    , check "AFFINE U1 RETENTION PROPAGATES THROUGH A CALLEE: `retain x = Box x` stores its parameter in a constructor cell and `callsRetain y = retain y` hands its own over, so BOTH parameters are `RetainedUnknown` (`affineParams=0`), the cell store is counted (`ctorCells=1`), and the caller's argument is the one `unknown` — the summary is what makes the caller's site decidable, not its own shape"
+        (let
+            c =
+                countsOf affineRetainProbe
+         in
+         c.defuns
+            == 2
+            && c.affineParams
+            == 0
+            && c.ctorCells
+            == 1
+            && c.unknown
+            == 1
+            && c.edges
+            == 1
+            && c.sccs
+            == 2
+        )
+    , check "AFFINE U1 A RETURNED PARAMETER IS RETAINED: `\\x -> x` gives the parameter one RETURN use — a site (`sites=1`) but an `unknown` one (`unknown=1`) and `affineParams=0`, because the caller keeps whatever the defun returned"
+        (let
+            c =
+                countsOf [ affineReturnProbe ]
+         in
+         c.sites
+            == 1
+            && c.unknown
+            == 1
+            && c.affineParams
+            == 0
+        )
+    , check "AFFINE U1 THE TWO REFUSALS ARE COUNTED, NOT SILENT: an `Rt.*` defun is not analysed (`excludedReserved=1`), a defun holding a RAW node is refused WHOLE (`excludedUnsafe=1`), and only the third defun is analysed (`defuns=1`) — a raw node's operands are not walkable, so a count over one is an under-approximation, and an under-approximation is exactly how a shared value gets called affine"
+        (let
+            c =
+                countsOf affineRefuseProbe
+         in
+         c.defuns
+            == 1
+            && c.excludedReserved
+            == 1
+            && c.excludedUnsafe
+            == 1
+        )
+    , check "AFFINE U1 IT REWRITES NOTHING: the program the pass returns IS the program it was handed (the list compares equal, defun for defun) — the no-rewrite contract this unit's whole byte-identity story rests on"
+        (let
+            out =
+                QbeAffine.run [ affineCellProbe, affineSharedProbe, affineReturnProbe ]
+         in
+         out.program
+            == [ affineCellProbe, affineSharedProbe, affineReturnProbe ]
+        )
+    , check "AFFINE U1 THE NOTE LINE IS THE PASS'S ONE REPORT: `affine: defuns=… sites=1 affineParams=1 ctorCells=1 …`, ONE line with NO newline (QbeModule prepends a single `# `, so a newline would emit an unprefixed line and qbe would reject the module), and EMPTY for an empty program so a hatch-on emit of nothing stays byte-identical"
+        (let
+            out =
+                QbeAffine.run [ affineCellProbe ]
+         in
+         String.startsWith "affine:" out.note
+            && not (String.contains "\n" out.note)
+            && String.contains "sites=1" out.note
+            && String.contains "ctorCells=1" out.note
+            && String.contains "excluded=nested:0" out.note
+            && ((QbeAffine.run []).note == "")
+        )
+    , check "AFFINE U1 THE KNOB MOVES NO BYTE: the same fixture compiled through `QbeModule` with the pass ON and with `QBE_NOAFFINE=0` is BYTE-IDENTICAL — the analysis returns its input and its report is hatched off, so this unit cannot move a single artifact of the corpus"
+        (case ( emit True False True, emit False False True ) of
+            ( Ok on, Ok off ) ->
+                on == off
+
+            _ ->
+                False
+        )
+    , check "AFFINE U1 THE CENSUS HATCH IS THE PASS'S ONLY OBSERVABLE, AND IT IS ONE COMMENT LINE: with `QBE_AFFINECENSUS=1` the emitted module's FIRST line carries the `affine: …` counters (`noteOf` joins every non-empty note onto that one line, so it may ride beside `mono:`), that line is ABSENT without the hatch, and everything AFTER line 1 is BYTE-IDENTICAL to the hatch-off emit — so the pass really ran on the pipeline and moved nothing but its own report"
+        (case ( emit True True True, emit True False True ) of
+            ( Ok census, Ok plain ) ->
+                let
+                    cf =
+                        firstLine census
+
+                    pf =
+                        firstLine plain
+                in
+                -- TWO LEGAL SHAPES, because `noteOf` joins every non-empty note
+                -- onto ONE line: either the fixture already reports a note (the
+                -- affine segment rides BESIDE it, same line, same prefix) or it
+                -- does not (the affine segment IS line 1, and line 2 onward is
+                -- the whole hatch-off emit).
+                String.contains "affine:" cf
+                    && String.contains "affineParams=" cf
+                    && not (String.contains "affine:" pf)
+                    && (if String.startsWith "# " pf then
+                            String.startsWith pf cf && (rest census == rest plain)
+
+                        else
+                            rest census == plain
+                       )
+
+            _ ->
+                False
+        )
+    , check "AFFINE U1 THE VAL ARM IS BYTE-IDENTICAL BY CONSTRUCTION: under `wordVal = False` the pass is never called — the emit is identical with the pass on, with it off, and even with the census hatch on (there are no counters to report), so the differential oracle cannot see this unit at all"
+        (case ( emit True True False, emit False False False, emit True False False ) of
+            ( Ok hatched, Ok off, Ok plain ) ->
+                hatched
+                    == off
+                    && (off == plain)
+                    && not (String.contains "affine:" (firstLine hatched))
+
+            _ ->
+                False
+        )
+    ]
 
 
 -- ==================== DEFUNC U2: THE EDGE PROBES ====================
@@ -25991,6 +26386,13 @@ gapELowCensusRows rawMidText =
             -- stays out of them; its own rows below cover it, and the gate
             -- exercises it on the word arm through the drivers' default (ON).
             , defunc = False
+            -- THE AFFINE ANALYSIS: OFF here too.  These rows pin the low
+            -- census / binder-key emission (numbers read off the source), and
+            -- U1's pass rewrites nothing — but its census hatch is what could
+            -- add a note line, so both stay off and these rows see the pre-U1
+            -- bytes.
+            , affine = False
+            , affineCensus = False
             , wordVal = True
             , consArr = True
             , rec = True
@@ -26124,6 +26526,13 @@ binderKeyRows rawMidText =
             -- stays out of them; its own rows below cover it, and the gate
             -- exercises it on the word arm through the drivers' default (ON).
             , defunc = False
+            -- THE AFFINE ANALYSIS: OFF here too.  These rows pin the low
+            -- census / binder-key emission (numbers read off the source), and
+            -- U1's pass rewrites nothing — but its census hatch is what could
+            -- add a note line, so both stay off and these rows see the pre-U1
+            -- bytes.
+            , affine = False
+            , affineCensus = False
             , wordVal = True
             , consArr = True
             , rec = True

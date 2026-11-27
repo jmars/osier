@@ -71,6 +71,7 @@
         "osier-compiler/src/Mid/Qbe/Print.elm",
         "osier-compiler/src/Mid/Qbe/Monomorphise.elm",
         "osier-compiler/src/Mid/Qbe/Defunc.elm",
+        "osier-compiler/src/Mid/Qbe/Affine.elm",
         "osier-compiler/src/Mid/TaintCheck.elm",
         "osier-compiler/src/Mid/QbeModule.elm",
         "osier-compiler/selfhost/NativeMain.elm",
