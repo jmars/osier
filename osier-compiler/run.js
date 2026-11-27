@@ -518,6 +518,13 @@ const OSIER_TYPES_OUT = process.env.OSIER_TYPES_OUT === '1';
 // A BAD VALUE IS A LOUD REFUSAL, not a silent default: a K that parses as
 // nothing would otherwise mean "some number" and the run would pin a bound
 // nobody chose (the QBE_VALREP precedent).
+//
+// WHAT THE PATH NAMES (M3 U2): a `.m3bin` WEIGHT FILE gets the real runner
+// (`tools/m3-runner.mjs`: loader, int8 forward, seeded top-k sampling); any
+// other path gets U1's fixed-table stub (`tools/m3-stub.mjs`). Both answer the
+// same `answer(requests, opts)` interface, so the two-phase driver below does
+// not know which one it called — and the pre-U2 rows, which point at the stub,
+// are unchanged.
 const OSIER_HOLE_MODEL = process.env.OSIER_HOLE_MODEL || '';
 function holeIntEnv(name, dflt, min) {
   const raw = process.env[name];
@@ -863,7 +870,15 @@ function compileGroups(groups, opts) {
         // The runner is imported HERE, not at the top: with the hatch off this
         // module is never loaded at all, so a broken runner cannot move an OFF
         // run's bytes or its exit code.
-        const runner = require(path.join(__dirname, '..', 'tools', 'm3-stub.mjs'));
+        //
+        // WHICH RUNNER (M3 U2): the model file's EXTENSION decides. `.m3bin` is
+        // a weight file and only `tools/m3-runner.mjs` can read one, so it gets
+        // the real loader/sampler; anything else is U1's fixed-table stub, which
+        // is what every pre-U2 row points at (`OSIER_HOLE_MODEL=tools/m3-stub.mjs`)
+        // — so the extension, not the filename, is the switch and those rows keep
+        // passing untouched.
+        const runnerFile = /\.m3bin$/i.test(OSIER_HOLE_MODEL) ? 'm3-runner.mjs' : 'm3-stub.mjs';
+        const runner = require(path.join(__dirname, '..', 'tools', runnerFile));
         answer = runner.answer(collected, { k: OSIER_HOLE_K, seed: OSIER_HOLE_SEED, model: OSIER_HOLE_MODEL });
         if (answer === null || typeof answer !== 'object' || Array.isArray(answer)) {
           throw new Error('the runner did not answer an object');
