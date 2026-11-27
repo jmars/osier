@@ -5,8 +5,8 @@ module RouterEmit exposing (route, table)
 -- re-parses and re-typechecks it against the handlers' inferred request
 -- records before it is compiled.  Every handler name, route label and request
 -- field name below is the route list's own text, checked at stage 1 against the
--- checker's report (M1Types.typesJson); `route`, `table`, `splitPath` and
--- `toInt` are the generator's own identifiers.
+-- checker's report (M1Types.typesJson); `route`, `table`, `splitPath`,
+-- `pathSegment` and `toInt` are the generator's own identifiers.
 
 import App exposing (handleIndex, handleUser)
 

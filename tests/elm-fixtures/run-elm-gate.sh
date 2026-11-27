@@ -826,7 +826,11 @@ RSA_GEN="RouterGen.emit"
 # `routerstage` dispatch): `app` = plain compile + qbe + cc + run (no compile
 # group, no staging), `types` = inv 1's two byte-pinned artifacts,
 # `main` = the two-invocation driver end to end, `text <mod> <exp>` = the same
-# driver with the generated module pinned byte for byte.
+# driver with the generated module pinned byte for byte, `oracle` = the same
+# driver with the hand-written twin (`RouterOracle.elm`) compiled in the
+# stage-2 group, `det <mod>` = two runs agree byte for byte, `refuse <fix>
+# <substr>` = stage 2 refuses the generated module and the payload carries
+# <substr>, `refuse1 <fix> <substr>` = STAGE 1 refuses (no module is written).
 routerstab() {
   add_check routerstage "$1" main "$2" "$3" "" "$RSA/App.elm" "" routerstab
 }
@@ -2413,6 +2417,40 @@ routerstab router_main      "$(read_expected router_main)" main
 routerstab router_emit_text main "text RouterEmit router_emit.module"
 
 
+# --- ROUTERGEN U3 (M2): the oracle, determinism, and the three negatives ---
+#
+# `router_oracle` compiles the hand-written twin (`RouterOracle.elm`) in the SAME
+# stage-2 group as the generated module and compares the two per path as exact
+# Strings (`verdict got want`, the LinksOracle pattern): the generated dispatch,
+# the generated table read at a literal label, the static route and the miss.  A
+# generator that dropped a segment or rendered a param with the wrong conversion
+# prints `diff:<got>/<want>` there even when each value alone is plausible.
+#
+# `router_det` runs invocation 2 TWICE (its own two stage dirs, one shared
+# report) and requires the two RouterEmit.elm to be byte-identical: emit is a
+# pure function of (routes, typesJson), and this is the measurement, not the
+# argument.
+#
+# THE THREE NEGATIVES are ROUTE LISTS under tests/elm-fixtures whose module is
+# `Routes` — the name RouterGen imports — paired with the example's App.elm, so
+# each defect is in the DATA the generator reads rather than in a hand-written
+# emit.  `router_mismatch` (a static route's handler spelled `handleUserz`)
+# reaches stage 2 and is refused by `unknown name`; `router_duplabel` (two
+# routes labelled `user`) reaches stage 2 and is refused by ledger #550's
+# duplicate-field rule on the generated table; `router_badparam` (`Param "id"
+# PStr` where the report says `Int`) is refused at STAGE 1 — the generator
+# answers its own sentence, the text declares no `module` header, so the driver
+# stops with its fixed message and NO generated module exists to compile.  That
+# is why the two stage-2 rows and the stage-1 row are different modes: the
+# pinned payloads are different doors, and `refuse1` also asserts the absence of
+# `$name.s2/RouterEmit.elm`.
+routerstab router_oracle   "$(read_expected router_oracle)" oracle
+routerstab router_det      main "det RouterEmit"
+routerstab router_mismatch main "refuse router_mismatch.elm unknown name: handleUserz"
+routerstab router_badparam main "refuse1 router_badparam.elm cannot be written as a module"
+routerstab router_duplabel main 'refuse router_duplabel.elm a record field label must be defined once: `user` is defined twice'
+
+
 # --- THE EXPANSION STEP (handoff expand): Osier-only syntax -> plain Elm ---
 #
 # The seam that lets `src/` use the tree's own grammar while real elm still
@@ -3429,7 +3467,78 @@ dispatch() {
         fi
         return
       fi
-      if [ "$mode" = "main" ] || [ "$mode" = "text" ]; then
+      if [ "$mode" = "refuse" ] || [ "$mode" = "refuse1" ]; then
+        # THE NEGATIVE ROWS: the fixture is a ROUTE LIST whose module is
+        # `Routes` (the name RouterGen imports), paired with the example's
+        # App.elm, so the defect is in the data the generator reads.  Invocation
+        # 1 is the ordinary report; invocation 2 runs RouterGen over the fixture
+        # and stage 2 re-parses whatever it emitted.  `refuse1` is the stage-1
+        # door (the generator answered a sentence, not a module), so it also
+        # requires that NO generated module exists.
+        read -r rfix want <<< "$rest"
+        rfile="$FIX/$rfix"
+        ( cd "$CDIR" && OSIER_TYPES_OUT=1 QBE_ENTRY=App.main OSIER_STAGE_DIR="$ROW/$name.s1" \
+            timeout 300 node run.js --stage "$STAGE_GEN" "$CDIR/core-libs/Staging.elm" "$FIX/stagehook_gen.elm" \
+              -- "$rfile" "$RSA/App.elm" "$ROW/$name.inv1.ssa" ) >"$ROW/$name.inv1.log" 2>&1
+        rc=$?
+        if [ "$rc" -ne 0 ] || [ ! -f "$ROW/$name.s1/M1Types.elm" ]; then
+          echo "FAIL $name: the report invocation failed (exit $rc): $(tail -c 300 "$ROW/$name.inv1.log")"
+          fail=$((fail+1)); return
+        fi
+        ( cd "$CDIR" && QBE_ENTRY=App.main OSIER_STAGE_DIR="$ROW/$name.s2" \
+            timeout 300 node run.js --stage "$RSA_GEN" "$CDIR/core-libs/Staging.elm" "$ROW/$name.s1/M1Types.elm" \
+              "$rfile" "$RSA/RouterGen.elm" \
+              -- "$rfile" "$RSA/App.elm" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+        rc=$?
+        got="$(cat "$ROW/$name.ssa" 2>/dev/null || true)"
+        case "$got" in
+          err*"$want"*)
+            if [ "$mode" = "refuse1" ] && [ -f "$ROW/$name.s2/RouterEmit.elm" ]; then
+              echo "FAIL $name: stage 1 should have stopped before writing a module, but $name.s2/RouterEmit.elm exists"
+              fail=$((fail+1)); return
+            fi
+            if [ "$mode" = "refuse" ] && [ ! -f "$ROW/$name.s2/RouterEmit.elm" ]; then
+              echo "FAIL $name: the refusal is not stage 2's — no $name.s2/RouterEmit.elm was written"
+              fail=$((fail+1)); return
+            fi
+            echo "PASS $name: $got"; pass=$((pass+1));;
+          *) echo "FAIL $name: expected an err containing [$want], got [$got] (exit $rc)"; fail=$((fail+1));;
+        esac
+        return
+      fi
+      if [ "$mode" = "det" ]; then
+        # DETERMINISM: ONE report, TWO invocation-2 runs into their own stage
+        # dirs, then the two generated modules compared byte for byte.  Emit
+        # reads no clock, no environment and no file, so any difference here is
+        # a generator that is not a pure function of its two inputs.
+        read -r genmod <<< "$rest"
+        ( cd "$CDIR" && OSIER_TYPES_OUT=1 QBE_ENTRY=App.main OSIER_STAGE_DIR="$ROW/$name.s1" \
+            timeout 300 node run.js --stage "$STAGE_GEN" "$CDIR/core-libs/Staging.elm" "$FIX/stagehook_gen.elm" \
+              -- "$RSA/Routes.elm" "$RSA/App.elm" "$ROW/$name.inv1.ssa" ) >"$ROW/$name.inv1.log" 2>&1
+        rc=$?
+        if [ "$rc" -ne 0 ] || [ ! -f "$ROW/$name.s1/M1Types.elm" ]; then
+          echo "FAIL $name: the report invocation failed (exit $rc): $(tail -c 300 "$ROW/$name.inv1.log")"
+          fail=$((fail+1)); return
+        fi
+        for r in a b; do
+          ( cd "$CDIR" && QBE_ENTRY=RouterMain.main OSIER_STAGE_DIR="$ROW/$name.s2$r" \
+              timeout 300 node run.js --stage "$RSA_GEN" "$CDIR/core-libs/Staging.elm" "$ROW/$name.s1/M1Types.elm" \
+                "$RSA/Routes.elm" "$RSA/RouterGen.elm" \
+                -- "$RSA/Routes.elm" "$RSA/App.elm" "$RSA/RouterMain.elm" "$ROW/$name.$r.ssa" ) >"$ROW/$name.$r.log" 2>&1
+          rc=$?
+          if [ "$rc" -ne 0 ] || [ ! -f "$ROW/$name.s2$r/$genmod.elm" ]; then
+            echo "FAIL $name: run $r wrote no $genmod.elm (exit $rc): $(tail -c 300 "$ROW/$name.$r.log")"
+            fail=$((fail+1)); return
+          fi
+        done
+        if cmp -s "$ROW/$name.s2a/$genmod.elm" "$ROW/$name.s2b/$genmod.elm"; then
+          echo "PASS $name: two --stage runs wrote byte-identical $genmod.elm"; pass=$((pass+1))
+        else
+          echo "FAIL $name: two --stage runs DISAGREE on $genmod.elm"; fail=$((fail+1))
+        fi
+        return
+      fi
+      if [ "$mode" = "main" ] || [ "$mode" = "text" ] || [ "$mode" = "oracle" ]; then
         # THE TWO-INVOCATION DRIVER (D3), and the reason it is two: M1Types.elm
         # is written AFTER stage 1 has typechecked its source list, so importing
         # it in the invocation that produces it is refused.  Invocation 1 writes
@@ -3450,10 +3559,20 @@ dispatch() {
         if [ ! -f "$ROW/$name.s1/M1Types.elm" ]; then
           echo "FAIL $name: invocation 1 wrote no M1Types.elm"; fail=$((fail+1)); return
         fi
-        ( cd "$CDIR" && QBE_ENTRY=RouterMain.main OSIER_STAGE_DIR="$ROW/$name.s2" \
+        if [ "$mode" = "oracle" ]; then
+          # The oracle row compiles the hand-written twin in the SAME stage-2
+          # group as the generated module, so `RouterOracle` can import it and
+          # compare the two derivations in one binary.
+          qname="RouterOracle.main"
+          stage2="$RSA/Routes.elm $RSA/App.elm $RSA/RouterOracle.elm"
+        else
+          qname="RouterMain.main"
+          stage2="$RSA/Routes.elm $RSA/App.elm $RSA/RouterMain.elm"
+        fi
+        ( cd "$CDIR" && QBE_ENTRY="$qname" OSIER_STAGE_DIR="$ROW/$name.s2" \
             timeout 300 node run.js --stage "$RSA_GEN" "$CDIR/core-libs/Staging.elm" "$ROW/$name.s1/M1Types.elm" \
               "$RSA/Routes.elm" "$RSA/RouterGen.elm" \
-              -- "$RSA/Routes.elm" "$RSA/App.elm" "$RSA/RouterMain.elm" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+              -- $stage2 "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
         rc=$?
         if [ "$rc" -ne 0 ]; then
           echo "FAIL $name: invocation 2 exited $rc: $(tail -c 300 "$ROW/$name.log")"
@@ -3483,11 +3602,11 @@ dispatch() {
         if ! cc "$ROW/$name.s" -o "$ROW/$name.bin" -lc 2>"$ROW/$name.ccerr"; then
           echo "FAIL $name: cc: $(head -c 200 "$ROW/$name.ccerr")"; fail=$((fail+1)); return
         fi
-        got="$(timeout 120 "$ROW/$name.bin" RouterMain.main 2>&1)"
+        got="$(timeout 120 "$ROW/$name.bin" "$qname" 2>&1)"
         if [ "$got" = "$exp" ]; then
-          echo "PASS $name (--stage $RSA_GEN -> RouterMain.main) -> $got"; pass=$((pass+1))
+          echo "PASS $name (--stage $RSA_GEN -> $qname) -> $got"; pass=$((pass+1))
         else
-          echo "FAIL $name (--stage $RSA_GEN -> RouterMain.main): exp[$exp] got[$got]"; fail=$((fail+1))
+          echo "FAIL $name (--stage $RSA_GEN -> $qname): exp[$exp] got[$got]"; fail=$((fail+1))
         fi
         return
       fi

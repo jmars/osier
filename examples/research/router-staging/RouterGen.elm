@@ -58,10 +58,12 @@ module RouterGen exposing (emit)
 -- v1's route list is one app, and a wrong module is refused at stage 2 by
 -- `unknown name` (the licence), not silently.
 --
--- RESERVED NAMES: the generated module defines `route`, `table`, `splitPath`
--- and `toInt`, so a route label, a param name or a handler name equal to one of
--- them is refused here (`router: reserved name <n>`) rather than left to a
--- confusing stage-2 collision.
+-- RESERVED NAMES: the generated module defines `route`, `table`, `splitPath`,
+-- `pathSegment` and `toInt` (FIVE, not four — `pathSegment` is splitPath's own
+-- helper and was the one the first version of this guard missed), so a route
+-- label, a param name or a handler name equal to one of them is refused here
+-- (`router: reserved name <n>`) rather than left to a confusing stage-2
+-- collision.
 --
 -- DETERMINISM: everything below is a pure function of (routes, typesJson) — no
 -- clock, no environment, no file read — so two runs write byte-identical text.
@@ -229,8 +231,9 @@ routeRefusal m =
                                         Just ("router: route params do not match the reported record of " ++ m.handler)
 
 
--- A label, a param or a handler equal to one of the generated module's own
--- definitions would collide with it; the message names which.
+-- A label, a param or a handler equal to one of the generated module's own FIVE
+-- definitions (`route`, `table`, `splitPath`, `pathSegment`, `toInt`) would
+-- collide with it; the message names which.
 reservedName : Matched -> Maybe String
 reservedName m =
     case reservedIn m.label of
@@ -270,6 +273,9 @@ reservedIn n =
         Just n
 
     else if n == "splitPath" then
+        Just n
+
+    else if n == "pathSegment" then
         Just n
 
     else if n == "toInt" then
@@ -757,8 +763,8 @@ emit =
 -- re-parses and re-typechecks it against the handlers' inferred request
 -- records before it is compiled.  Every handler name, route label and request
 -- field name below is the route list's own text, checked at stage 1 against the
--- checker's report (M1Types.typesJson); `route`, `table`, `splitPath` and
--- `toInt` are the generator's own identifiers.
+-- checker's report (M1Types.typesJson); `route`, `table`, `splitPath`,
+-- `pathSegment` and `toInt` are the generator's own identifiers.
 
 import .~ importText .
 
