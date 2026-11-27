@@ -207,6 +207,30 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
 -- emit loudly on any disagreement — plus the probe, whose closure body is a
 -- distinct defun, so the value proves the slot points where the name says.
 --
+-- W8c SETTLES THE `rawsym` KEY CONVENTION, and seeds the appliers so closure
+-- VALUES are exercised end to end:
+--
+--   * THE CONVENTION, in one sentence: in THIS lane a `rawsym` argument is a
+--     `Mid` KEY (`W8bMem.ident`), because the function table is keyed by `Mid`
+--     key — reached defuns in reach order, then the synthesized
+--     `rt_call0`..`rt_call16`/`rt_call2r` dispatchers, which the runtime names
+--     unmangled on both lanes anyway.  The QBE lane instead bakes the symbol
+--     verbatim as a LINKER symbol, so a user defun there needs the MANGLED label
+--     (`q_W8bMem_x2eident`) — the divergence W8b's result recorded as finding
+--     (B).  It is settled here rather than papered over: a mangled spelling is
+--     NOT a key of this table and the `RawSym` arm refuses it BY NAME, so a
+--     `.mid` carrying one fails loudly instead of baking a slot that could mean
+--     anything.  `Mid.WasmModule.rawCallEdges` takes a `RawSym` naming a defun of
+--     this program as a REACH EDGE, which is what puts a closure body (named,
+--     never called) into the table at all.
+--   * THE SEEDS: a closure value crosses the apply family
+--     (`Rt.apply-at` -> `Rt.callArity` -> `rt_callN`, and its partial arm
+--     `Rt.applyPartGo` -> `allocvec`/`allocKind`/`copyWords`/`rootPushPtr`), so
+--     `Mid.WasmModule.bootSeeds` seeds `Rt.apply` and `Rt.hostCall` — the whole
+--     of that chain then lowers in every artifact, which is what keeps a served
+--     program's closures from being a compile error the day a seat applies one
+--     (W8e's `Rt.hostRun` reaches the same chain).
+--
 -- WHAT IS DELIBERATELY NOT HERE, each a NAMED refusal below: closures/lambdas as
 -- VALUES (`Lam`, an under-applied `App`, a bare `GRef`), `Case`, the aggregate
 -- builders (`Con`/`Tup`/`RecordLit`/...), `Loop`/`Break`/`Continue`,
@@ -214,6 +238,15 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
 -- analogue here), `RawTagOf`, and
 -- `LFloat` (an f64 constant would
 -- need a compile-time bit encoder; no servable seat's closure contains one).
+--
+-- A CLOSURE VALUE IS BUILT BY THE RUNTIME, NOT BY THIS EMITTER, and that is why
+-- no `Lam` arm was needed for W8c: `Rt.closure`/`Rt.applyPartGo` are mid defuns
+-- that write the cell (tag 6, body word 0 = the code slot, word 1 = remaining
+-- arity, word 2 = captures) with `mkval`/`wstore`/`vecstore`, and this emitter
+-- lowers those words like any other.  A `Lam` in a VALUE position is the
+-- Mid-level spelling of the same cell (plan §W8c read them that way), but no
+-- reached runtime defun contains one — MEASURED by seeding the whole apply
+-- chain — so the refusal stays and the cell shape is the runtime's own.
 
 import Dict exposing (Dict)
 import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
@@ -3506,6 +3539,21 @@ emitUnsafe st node =
         -- young writer's remembered-set half has no collector to inform.  The
         -- node's own value is a dead word (Mid.Ir's effect contract), so the arm
         -- answers 0.
+        --
+        -- W8c: THE THREE RESERVED SLOTS ARE LIVE ACROSS THE WHOLE ARM.  `vec`,
+        -- `i` and `value` are each evaluated into its own local and the five
+        -- stores read all three at the end, so every sub-expression's SCRATCH
+        -- has to be allocated ABOVE them — hence the chain starts at
+        -- `valSlot + 1`.  Handing the first sub-expression `next = idxSlot`
+        -- (W7a's shape) let a value expression that ALLOCATES scratch out of the
+        -- index slot it had just been assigned: MEASURED by W8b's probe (its
+        -- value was `mknum(41)` inline, and the mknum cell's address was written
+        -- to the index local, so the store addressed `buf + 40*cellAddr` ->
+        -- `RuntimeError: memory access out of bounds`; recorded as W8b finding
+        -- A), and re-measured by this unit on the two-level value in
+        -- /tmp/w349/probe/W8cVec.mid.  The 170-row sweep cannot see it (a
+        -- vecstore whose value allocates is not on any served row), which is why
+        -- the fix is proven by a probe.
         RawVecStore r ->
             let
                 vecSlot =
@@ -3517,7 +3565,7 @@ emitUnsafe st node =
                 valSlot =
                     st.next + 2
             in
-            emitExp { st | next = idxSlot } r.vec
+            emitExp { st | next = valSlot + 1 } r.vec
                 |> Result.andThen
                     (\( vecBytes, st1 ) ->
                         emitExp st1 r.index
