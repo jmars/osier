@@ -40,6 +40,8 @@
 // silent "the model had nothing" rather than a loud failure. `m3_det` and the
 // TestMain request-key rows are what make that visible.
 
+import fs from 'node:fs';
+
 export const TABLE = {
   // hole_toodeep.elm: `pick =` / `    _`, clause `pick`.
   '38:5@pick': ['MkL1 (MkL2 (MkL3 (MkL4 0)))'],
@@ -48,10 +50,55 @@ export const TABLE = {
   '45:5@pick': ['0'],
 };
 
+// M3 U3 — THE DISTILLER'S TWO HOOKS. Both are ENV-GATED and OFF by default, so
+// every U1/U2 row answers from `TABLE` exactly as before (`rg M3_STUB tools/`
+// finds this file and `tools/m3-distill.mjs`, nothing else):
+//
+//   M3_STUB_REQUESTS=<file.json>    WRITE the request list this call was handed
+//                                   (key, clause, row, col, prompt).  It is the
+//                                   only channel by which a tool can read the
+//                                   compiler's OWN prompt bytes: `Type.Infer.
+//                                   fillOne` renders the prompt, `Main.elm`
+//                                   encodes it, `run.js` hands it here, and
+//                                   nothing prints it.
+//   M3_STUB_CANDIDATES=<file.json>  ANSWER from `{ "<key>": ["<term>", ...] }`
+//                                   instead of `TABLE`.  A key the file lacks
+//                                   answers nothing, exactly as `TABLE` does,
+//                                   so a miss is a refusal and never a guess.
+//
+// They exist because the distiller needs both directions of the same seam and
+// neither `src/` nor `run.js` may move (handoff-m3-u3-ctx's RULES): the model
+// seat, the two-phase driver and this interface are U1/U2's, untouched.
+function writeRequests(file, requests) {
+  // SYNCHRONOUS, like everything else on this path: the driver reads `answer`'s
+  // return value in the same tick, so the dump has to be complete before it.
+  fs.writeFileSync(file, JSON.stringify({ requests }, null, 1) + '\n');
+}
+
+let TABLE_OVERRIDE = null;
+
+function candidateTable() {
+  if (TABLE_OVERRIDE !== null) return TABLE_OVERRIDE;
+  const file = process.env.M3_STUB_CANDIDATES || '';
+  if (file === '') {
+    TABLE_OVERRIDE = TABLE;
+    return TABLE_OVERRIDE;
+  }
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`M3_STUB_CANDIDATES=${file} is not a {"<key>": ["<term>"]} object`);
+  }
+  TABLE_OVERRIDE = parsed;
+  return TABLE_OVERRIDE;
+}
+
 export function answer(requests, opts) {
+  const dump = process.env.M3_STUB_REQUESTS || '';
+  if (dump !== '') writeRequests(dump, requests);
+  const table = candidateTable();
   const out = {};
   for (const request of requests) {
-    const candidates = TABLE[request.key];
+    const candidates = table[request.key];
     if (candidates === undefined) continue;
     const k = opts && typeof opts.k === 'number' ? opts.k : candidates.length;
     if (k <= 0) continue;
