@@ -206,16 +206,113 @@ servedSeats =
         (\prim ->
             Maybe.map (\impl -> ( prim, ( impl.arity, impl.key ) )) (MidRt.primImpl prim)
         )
-        [ "number?"
-        , "string?"
-        , "cons?"
-        , "empty?"
-        , "c-strlen"
-        , "<-address"
-        , "getpid"
-        , "="
-        ]
+        servedPrims
         |> Dict.fromList
+
+
+{-| W7a's seat list, MEASURED seat by seat rather than guessed.  For every prim
+below this unit ran the seat probe: reach from the seat's `Mid.Rt.impls` key over
+the mid half, `emitBoundaryModule` over that closure, and the closure's IMPORT
+set collected.  A seat is here only if BOTH answers are clean —
+
+  1. the closure LOWERS (no node the emitter refuses), and
+  2. the closure's rawcall/extern seats are all in the host's `env` table.
+
+A seat that fails either one is NOT here, because serving it would turn a
+program that merely USES that prim into a link-time or compile-time failure
+where it has a working JS seat today.
+
+WHY (2) IS A REAL BOUND AND NOT CAUTION: `Mid.Js.Emit`'s `$wasmEnv` implements
+exactly `__osier_entry`, `osier_stack_overflow`, `getpid`, `write`, `exit`,
+`rt_halt`, `malloc`, `free`, `strtod`, `strfromd`.  A served seat whose closure
+rawcalls anything else instantiates to `LinkError: … function import requires a
+callable` — MEASURED on the first cut of this list (`open` -> `openat`,
+`intern`/`value` -> `rt_glob_addr`).
+
+THE EXCLUDED SEATS, by the answer that excluded them:
+
+  * `WithRoots` (the GC rooting discipline — W7b, out of this unit's scope):
+    `cons`, `@p`, `shen.str->bytes`, `recToChain`, `glob`, `exec-plan`;
+  * a closure crossing BACK out of wasm (W6's measurement: the result of these
+    is an arbitrary record element, which can be a closure): `assoc`, `snd`;
+  * an import the host does not provide: `open`/`read-file-as-string`
+    (`openat`/`read`/`close`/`__errno_location`), `read-byte`/`close`
+    (`read`/`close`/`rt_glob_addr`), `intern`/`value` (`rt_glob_addr` — the GC
+    ABI), `cd` (`chdir`), and the whole float kernel `sqrt`/`log`/`logBase`/
+    `sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`/`round`/`floor`/`ceiling`
+    (libm: `sqrt`, `log`, `sin`, … `floor`, `ceil`).
+
+Those three classes are the W7b boundary, and each one is a host-side or
+GC-side gap, not an emitter gap — the emitter lowers every seat above.
+
+A FOURTH BOUND, MEASURED AFTER THE LIST ABOVE WAS FIXED, and NOT one this list
+can answer: the wasm2js FALLBACK path (`OSIER_NO_WASM=1`, tools/wasm/
+wasm-fallback.sh) HANGS on programs that reach some of the newly served seats —
+`arraybasic` (absvector/address->) and `Str.padLeft`/`Str.width` (char-code)
+hang, and `String.toFloat` (strToFloat) prints differently than the wasm path.
+The wasm path itself is correct (the 153-row sweep is byte-identical to its
+baseline) and the fallback is `handoff-jsbackend-w5b-result`/U4b's path, so the
+defect is recorded on `handoff-jsbackend-w7a-result` rather than papered over by
+un-serving the seats: a served seat that the fallback cannot run is a finding
+for the fallback's owner, not a reason to keep a JS copy of the runtime.
+-}
+servedPrims : List String
+servedPrims =
+    [ -- the W2 seven plus `=` (the JS half's own Case tests and != call it)
+      "number?"
+    , "string?"
+    , "cons?"
+    , "empty?"
+    , "c-strlen"
+    , "<-address"
+    , "getpid"
+    , "="
+    -- the arithmetic / comparison / bitwise families (W7a: the bitwise half
+    -- needed the i32 RawBin arms, `pow` needed RBitAnd)
+    , "+"
+    , "-"
+    , "*"
+    , "/"
+    , "pow"
+    , "f/"
+    , "<"
+    , "<="
+    , ">"
+    , ">="
+    , "bitwise-and"
+    , "bitwise-or"
+    , "bitwise-xor"
+    , "bitwise-not"
+    , "bitwise-shift-left"
+    , "bitwise-shift-right"
+    , "bitwise-shift-right-zf"
+    -- string and vector readers / builders
+    , "char-code"
+    , "substring"
+    , "cn"
+    , "repeat"
+    , "joinPrim"
+    , "shen.bytes->string"
+    , "absvector"
+    , "address->"
+    -- the record builders (recGet/recUpd/recInsert; assoc/snd stay JS, above)
+    , "recGet"
+    , "recUpd"
+    , "recInsert"
+    -- the empty list: the only DESUGAR seat that qualifies (`buildList`'s and
+    -- `buildRecord`'s tail), and the reason `desugarSeatEdges` exists
+    , "emptylist"
+    -- the float/number conversions and the I/O seats whose imports the host has
+    , "str"
+    , "strToFloat"
+    , "truncate"
+    , "isNaN"
+    , "isInfinite"
+    , "write-byte"
+    , "getcwd"
+    , "getenv"
+    , "setenv"
+    ]
 
 
 {-| THE SPLIT ITSELF: which half owns the entry, that half's reach from it, and
@@ -263,7 +360,7 @@ emitFront program entryKey =
                             ordered =
                                 List.reverse reached
                         in
-                        WasmEmit.emitBoundaryModule program.defuns ordered
+                        WasmEmit.emitBoundaryModule MidRt.rawAbi program.defuns ordered
                             |> Result.andThen
                                 (\bytes ->
                                     JsEmit.emitProgramWasm
@@ -318,7 +415,7 @@ emitWasm program entryKey keys =
                     )
 
             else
-                WasmEmit.emitModule program.defuns keys
+                WasmEmit.emitModule MidRt.rawAbi program.defuns keys
                     |> Result.map (\bytes -> hostText (WasmBin.base64 bytes) entryKey)
 
 
@@ -820,21 +917,56 @@ edges exp =
         Con con ->
             List.concatMap edges con.args
 
+        -- W7a: the DESUGAR edges.  `Mid.Js.Emit` lowers these five constructs
+        -- through its `buildTuple`/`buildList`/`buildRecord`/`buildRecordGet`/
+        -- `buildRecordUpdate` transcriptions, which emit `cons`/`@p`/
+        -- `emptylist`/`assoc`/`snd` PrimApps that are NOT in the tree this walk
+        -- sees — so the day one of those prims is a served seat, the emitted
+        -- text asks the module for an export the walk never seeded (MEASURED at
+        -- W6: `js: wasm boundary: the emitted module does not export
+        -- Rt.emptylist`).  The lists below are the same five functions read
+        -- backwards: which seats each desugar WILL call, in the same
+        -- non-empty/empty cases.
         Tup es ->
             List.concatMap edges es
+                ++ (if List.length es >= 2 then
+                        seatEdges [ "cons" ]
+
+                    else
+                        []
+                   )
 
         RecordLit setters ->
             List.concatMap (\p -> edges (Tuple.second p)) setters
+                ++ (if List.isEmpty setters then
+                        seatEdges [ "emptylist" ]
+
+                    else
+                        seatEdges [ "cons", "@p", "emptylist" ]
+                   )
 
         RecordGet rec _ ->
-            edges rec
+            edges rec ++ seatEdges [ "snd", "assoc" ]
 
         RecordUpdate update ->
             edges update.base
                 ++ List.concatMap (\p -> edges (Tuple.second p)) update.updates
+                ++ (if List.isEmpty update.updates then
+                        []
+
+                    else
+                        seatEdges [ "cons", "@p" ]
+                   )
 
         ListLit es ->
             List.concatMap edges es
+                ++ seatEdges
+                    (if List.isEmpty es then
+                        [ "emptylist" ]
+
+                     else
+                        [ "cons", "emptylist" ]
+                    )
 
         If block ->
             edges block.cond ++ edges block.thenBranch ++ edges block.elseBranch
@@ -914,6 +1046,18 @@ eqSeat =
 servedKey : String -> Maybe String
 servedKey prim =
     Maybe.map Tuple.second (Dict.get prim servedSeats)
+
+
+{-| The edge a SERVED prim's seat contributes; an unserved prim contributes
+none (it keeps its `Mid.Js.Emit` shim, which needs no wasm export).
+-}
+seatEdges : List String -> List ( String, Maybe String )
+seatEdges prims =
+    List.filterMap
+        (\prim ->
+            Maybe.map (\key -> ( prim, Just key )) (servedKey prim)
+        )
+        prims
 
 
 {-| `Mid.Qbe.Lower.grefsOf`, constructor for constructor, copied from
