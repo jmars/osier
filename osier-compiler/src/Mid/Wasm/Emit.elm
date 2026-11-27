@@ -215,15 +215,18 @@ emitWith boundary rawAbiKeys defuns keys =
 
         Ok picked ->
             let
-                -- W4: the boot's two IMPORTS are unconditional in boundary
-                -- mode — the entry CALLBACK the wasm side calls and the depth
-                -- guard's diagnostic — so they are declared before the
-                -- module's own rawcall seats and every later index shifts by
-                -- two (the import list, not a constant, is the source of the
-                -- indices).
+                -- W4: the boot's IMPORTS are unconditional in boundary mode —
+                -- the entry CALLBACK the wasm side calls, the depth guard's
+                -- diagnostic, and (todo #4b) the effect-program refusal — so
+                -- they are declared before the module's own rawcall seats and
+                -- every later index shifts by three (the import list, not a
+                -- constant, is the source of the indices).
                 imports =
                     if boundary then
-                        ("__osier_entry", 0) :: ("osier_stack_overflow", 0) :: collectImports picked
+                        ("__osier_entry", 0)
+                            :: ("osier_stack_overflow", 0)
+                            :: ("__osier_no_effect_loop", 0)
+                            :: collectImports picked
 
                     else
                         []
@@ -1143,30 +1146,98 @@ helperFunc fx name =
             -- with the RUNTIME's own `Rt.printValue` — lowered from runtime.mid
             -- like any other defun, whose `write` is the host's `env.write`
             -- seat.  Nothing on this path is a JS copy of runtime behaviour.
-            case ( Dict.get "__osier_entry" fx.imports, Dict.get "Rt.printValue" fx.funcs ) of
-                ( Just entryIdx, Just pvIdx ) ->
-                    Ok
-                        { name = name
-                        , arity = 0
-                        , results = 1
-                        , body = localGroups [] ++ callIdx entryIdx ++ callIdx pvIdx ++ [ 0x0B ]
-                        }
+            --
+            -- THE EFFECT-PROGRAM ARM (todo #4b, and the ONE thing this lane can
+            -- do about it today).  `Rt.main` asks the RUNTIME's own
+            -- `Rt.hostIsProgram` and drives `Rt.hostRun` when the answer is yes;
+            -- this boot asks the same predicate with the same defun, but it
+            -- CANNOT call `Rt.hostRun`: that closure is 208 defuns (the host
+            -- lane, the runtime's GC and the apply family) and it does not
+            -- lower — the first refusal is `Rt.hostInit`'s `RawMemStore`, and
+            -- behind it stand closure application (`Rt.apply-at`'s code pointer,
+            -- which needs a `call_indirect` table this emitter does not build)
+            -- and `Rt.gcAlloc`'s heap (this arm allocates from a bump heap).
+            -- So a Program entry REFUSES BY NAME through the
+            -- `__osier_no_effect_loop` import instead of being printed: a
+            -- `[vector 4]` on stdout where the native arm prints `"file,ran"` is
+            -- a SILENT WRONG ANSWER, and this lane's rule is a named refusal.
+            let
+                entryImport =
+                    Dict.get "__osier_entry" fx.imports
 
-                _ ->
+                refuseImport =
+                    Dict.get "__osier_no_effect_loop" fx.imports
+
+                unboxHelper =
+                    Dict.get "__unbox_bool" fx.helpers
+
+                -- Maybe.map5, not a 5-tuple: Elm's language has 2- and
+                -- 3-tuples only.
+                bootBody =
+                    Maybe.map5
+                        (\entryIdx refuseIdx unboxIdx pvIdx isProgIdx ->
+                            { name = name
+                            , arity = 0
+                            , results = 1
+                            , body =
+                                localGroups [ 1 ]
+                                    ++ callIdx entryIdx
+                                    ++ lset 0
+                                    ++ lget 0
+                                    ++ callIdx isProgIdx
+                                    ++ callIdx unboxIdx
+                                    ++ i64c 0
+                                    ++ [ 0x52 ] -- i64.ne: a Program entry is the refuse arm
+                                    ++ ifShape (callIdx refuseIdx) (lget 0 ++ callIdx pvIdx)
+                                    ++ [ 0x0B ]
+                            }
+                        )
+                        entryImport
+                        refuseImport
+                        unboxHelper
+                        (Dict.get "Rt.printValue" fx.funcs)
+                        (Dict.get "Rt.hostIsProgram" fx.funcs)
+            in
+            case bootBody of
+                Just helper ->
+                    Ok helper
+
+                Nothing ->
                     Err
-                        ("wasm: the boot export needs the __osier_entry import and the Rt.printValue defun (got "
+                        ("wasm: the boot export needs the __osier_entry and __osier_no_effect_loop imports, the __unbox_bool helper, and the Rt.printValue and Rt.hostIsProgram defuns (got "
                             ++ (if Dict.member "__osier_entry" fx.imports then
-                                    "the import"
+                                    "the entry import"
 
                                 else
-                                    "NO import"
+                                    "NO entry import"
                                )
-                            ++ " and "
+                            ++ ", "
+                            ++ (if Dict.member "__osier_no_effect_loop" fx.imports then
+                                    "the refusal import"
+
+                                else
+                                    "NO refusal import"
+                               )
+                            ++ ", "
+                            ++ (if Dict.member "__unbox_bool" fx.helpers then
+                                    "the unbox helper"
+
+                                else
+                                    "NO unbox helper"
+                               )
+                            ++ ", "
                             ++ (if Dict.member "Rt.printValue" fx.funcs then
                                     "the printer"
 
                                 else
                                     "NO printer — the reach did not seed it"
+                               )
+                            ++ " and "
+                            ++ (if Dict.member "Rt.hostIsProgram" fx.funcs then
+                                    "the Program predicate"
+
+                                else
+                                    "NO Program predicate — the reach did not seed it"
                                )
                             ++ ")"
                         )
