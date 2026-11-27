@@ -165,17 +165,28 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
 -- the day some served seat APPLIES a closure argument; that seat cannot lower
 -- until this emitter grows `call_indirect`, and the two land together.
 --
+-- W8a ADDS THE SUB-WORD STRUCT FIELD, one arm pair for the whole family:
+--
+--   * `Unsafe (RawMemLoad {width,signed,ptr,off})` / `RawMemStore {...}` — the
+--     width-typed field accessor `Mid.RtLang.LowerToIr.fieldLoad`/`fieldStore`
+--     emits for an `i8`/`u8`/`i16`/`u16`/`i32`/`u32` declaration (`i64`/`u64`
+--     already take the word path).  The arm mirrors `Mid.Qbe.Lower`'s exactly:
+--     a BYTE offset in the memory operand's immediate, a load that widens into
+--     the word class in one instruction (`load8_s`/`load16_s`/`load32_s` and
+--     their `_u` twins), and the matching `store8`/`store16`/`store32`.  The
+--     sign is the node's field, never inferred.
+--
 -- WHAT IS DELIBERATELY NOT HERE, each a NAMED refusal below: closures/lambdas as
 -- VALUES (`Lam`, an under-applied `App`, a bare `GRef`), `Case`, the aggregate
 -- builders (`Con`/`Tup`/`RecordLit`/...), `Loop`/`Break`/`Continue`,
 -- `RawCallAgg`/`RawSym`/`RawAllocN`
 -- (a wasm code pointer is a `call_indirect` TABLE index and nothing reached takes
 -- one — the boot's entry is the import, not a pointer),
--- `RawMemLoad`/`RawMemStore`, `RawTagOf`, and `LFloat` (an f64 constant would
+-- `RawTagOf`, and `LFloat` (an f64 constant would
 -- need a compile-time bit encoder; no servable seat's closure contains one).
 
 import Dict exposing (Dict)
-import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
+import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
 import Mid.RtLayout as RtLayout
 import Mid.Wasm.Bin as Bin exposing (Bytes)
 import Set exposing (Set)
@@ -2677,6 +2688,33 @@ emitUnsafe st node =
                                 )
                     )
 
+        -- W8a (cffi U6): the width-typed STRUCT FIELD.  `off` is a BYTE offset
+        -- (Mid.Ir's node contract), so the address is the bare pointer and the
+        -- offset rides the memory operand's immediate; the load WIDENS into the
+        -- word class in one instruction, exactly like the QBE arm's
+        -- `=l loadsh` (`Mid.Qbe.Lower`'s `memLoadOp`/`memAddr`).
+        RawMemLoad r ->
+            emitExp st r.ptr
+                |> Result.map
+                    (\( ptrBytes, st1 ) ->
+                        ( memLoad r.width r.signed ptrBytes r.off, st1 )
+                    )
+
+        RawMemStore r ->
+            emitExp st r.ptr
+                |> Result.andThen
+                    (\( ptrBytes, st1 ) ->
+                        emitExp st1 r.value
+                            |> Result.map
+                                (\( valueBytes, st2 ) ->
+                                    -- the store answers a DEAD word 0, exactly as
+                                    -- RawWordStore/RawByteStore do: every node is
+                                    -- a value producer, so the binder's
+                                    -- `local.set` needs *something* on the stack.
+                                    ( memStore r.width ptrBytes r.off valueBytes ++ i64c 0, st2 )
+                                )
+                    )
+
         RawTagIs r ->
             emitExp st r.value
                 |> Result.map
@@ -3374,6 +3412,93 @@ store8 addr value =
     w32 addr ++ value ++ [ 0x3A, 0x00, 0x00 ]
 
 
+{-| W8a (cffi U6): `width` bytes at `ptr + off`, WIDENED into the word class in
+ONE instruction — the wasm mirror of QBE's `=l loadsh` (`Mid.Qbe.Lower`'s
+`memLoadOp`, MEASURED against the vendored qbe: `loadsh` of 0xFFFE is -2,
+`loaduh` 65534, `loaduw` 4294967295).  MemB = i64.load8_s/u, MemH =
+i64.load16_s/u, MemW = i64.load32_s/u.
+
+The BYTE offset rides the memory operand's `offset` immediate (wasm adds it to
+the address before the bounds check), so the computed address is the bare
+pointer.  The SIGN is the node's own field, never inferred: `i32` and `u32` are
+the same four bytes and only the declaration says which extension the read
+needs (`Mid.Ir.RawMemLoad`'s note).
+-}
+memLoad : MemWidth -> Bool -> Bytes -> Int -> Bytes
+memLoad width signed ptrBytes byteOff =
+    w32 ptrBytes ++ memLoadOpcode width signed ++ [ memAlign width ] ++ Bin.u32 byteOff
+
+
+{-| W8a (cffi U6): the store mirror — the LOW `width` bytes of the word value,
+`store8`/`store16`/`store32` at the i64 class.  No extension and no sign: both
+signs write the same bytes (`Mid.Ir.RawMemStore`).  NO BARRIER either — a narrow
+field is host data, never a GC Value reference, so the write barrier the
+`RawVecStore` arm spells out does not apply.
+-}
+memStore : MemWidth -> Bytes -> Int -> Bytes -> Bytes
+memStore width ptrBytes byteOff valueBytes =
+    w32 ptrBytes ++ valueBytes ++ memStoreOpcode width ++ [ memAlign width ] ++ Bin.u32 byteOff
+
+
+{-| `Mid.Qbe.Lower.memLoadOp`, opcode for opcode.  The i64 forms are chosen over
+`i32.load8_s` + `i64.extend_i32_s` because the word class IS i64 and the
+single instruction is the same extension QBE performs in one `loadsh`.
+-}
+memLoadOpcode : MemWidth -> Bool -> Bytes
+memLoadOpcode width signed =
+    case ( width, signed ) of
+        ( MemB, True ) ->
+            [ 0x30 ]
+
+        ( MemB, False ) ->
+            [ 0x31 ]
+
+        ( MemH, True ) ->
+            [ 0x32 ]
+
+        ( MemH, False ) ->
+            [ 0x33 ]
+
+        ( MemW, True ) ->
+            [ 0x34 ]
+
+        ( MemW, False ) ->
+            [ 0x35 ]
+
+
+{-| `Mid.Qbe.Lower.memStoreTy`, opcode for opcode (StoreB/StoreH/StoreW).
+-}
+memStoreOpcode : MemWidth -> Bytes
+memStoreOpcode width =
+    case width of
+        MemB ->
+            [ 0x3C ]
+
+        MemH ->
+            [ 0x3D ]
+
+        MemW ->
+            [ 0x3E ]
+
+
+{-| The memory operand's alignment HINT, log2 of the access width.  Wasm
+validates only that the hint does not EXCEED the access size, so an unaligned
+field still works; where a field actually lands is the layout table's business
+(`Mid.RtLayout`), not this emitter's.
+-}
+memAlign : MemWidth -> Int
+memAlign width =
+    case width of
+        MemB ->
+            0
+
+        MemH ->
+            1
+
+        MemW ->
+            2
+
+
 {-| `address + k` as an i64 expression.
 -}
 off : Bytes -> Int -> Bytes
@@ -3618,7 +3743,7 @@ refuse what =
     Err
         ("wasm: "
             ++ what
-            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word/string/symbol/bool literals, binders, let, a classed if, ShortOr/ShortAnd, App/GRef (a saturated self-tail becomes a loop, any other saturated call a direct wasm call), the whole RawBin family (the integer ops at i64, the bitwise six at i32 between a wrap and an extension), RawCmp, RawUn, the word/byte load-store family, RawTagIs/RawPayload/RawPayload32/RawMkValue/RawVecBody/RawVecLoad/RawVecAddr/RawVecStore/RawVecLen/RawStrByte/RawCStr, RawAllocRaw/RawAllocVector (the bump heap), RawCall/RawCallRaw/RawCallExtern, RawIToF/RawFltBin/RawFltCmp/RawLoadFlt (the float word), WithRoots (the rooted-frame no-op). STILL REFUSED BY NAME: the aggregate/closure forms (Lam, an under-applied App, a bare GRef), Case/Con/Tup/Record*/ListLit, Loop/Break/Continue, RawTagOf/RawSym/RawCallAgg/RawTailCall/RawDataAddr/RawAllocN/RawMemLoad/RawMemStore, and LFloat)"
+            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word/string/symbol/bool literals, binders, let, a classed if, ShortOr/ShortAnd, App/GRef (a saturated self-tail becomes a loop, any other saturated call a direct wasm call), the whole RawBin family (the integer ops at i64, the bitwise six at i32 between a wrap and an extension), RawCmp, RawUn, the word/byte load-store family, the width-typed struct field (RawMemLoad/RawMemStore: i8/u8/i16/u16/i32/u32), RawTagIs/RawPayload/RawPayload32/RawMkValue/RawVecBody/RawVecLoad/RawVecAddr/RawVecStore/RawVecLen/RawStrByte/RawCStr, RawAllocRaw/RawAllocVector (the bump heap), RawCall/RawCallRaw/RawCallExtern, RawIToF/RawFltBin/RawFltCmp/RawLoadFlt (the float word), WithRoots (the rooted-frame no-op). STILL REFUSED BY NAME: the aggregate/closure forms (Lam, an under-applied App, a bare GRef), Case/Con/Tup/Record*/ListLit, Loop/Break/Continue, RawTagOf/RawSym/RawCallAgg/RawTailCall/RawDataAddr/RawAllocN, and LFloat)"
         )
 
 
