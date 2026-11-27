@@ -1259,7 +1259,7 @@ quoteExpression =
     ParserFast.mapWithRange
         (\range pieces ->
             { comments = Rope.empty
-            , syntax = Node range (desugarQuote range pieces)
+            , syntax = Node range (desugarQuote False range pieces)
             }
         )
         (ParserFast.symbolFollowedBy ".<" quotePieces)
@@ -1354,17 +1354,27 @@ spliceInner =
 node carries a range pointing at the SOURCE construct — the whole quote for
 both `quote` and the list, the chunk's own span for `text`, the `.~e.` span for
 `splice` — so "unknown name `Staging.quote`" lands on the `.<` the user wrote.
+
+`typed` is the TYPED route's half.  A typed quote's splice value has the
+BUILTIN `Code ctx τ` type, whose run-time representation is the text itself
+(the builtin `render`'s trusted body is the identity), while the raw lib's
+`quote` joins raw `Code` payloads — a NOMINAL type since U1.  So a typed splice
+piece lifts its expression through `Staging.text` (the raw lib's one
+String -> Code door) and the raw route's pieces are emitted unchanged.  The
+desugared node is not type-checked (the checker types the `TypedQuote`, the
+lowerer lowers this), so the lift costs the checker nothing; without it the
+raw `quote` would pattern-match a String and die.
 -}
-desugarQuote : Range -> List QuotePiece -> Expression
-desugarQuote constructRange pieces =
+desugarQuote : Bool -> Range -> List QuotePiece -> Expression
+desugarQuote typed constructRange pieces =
     Application
         [ Node constructRange (FunctionOrValue [ "Staging" ] "quote")
-        , Node constructRange (ListExpr (List.map pieceExpression pieces))
+        , Node constructRange (ListExpr (List.map (pieceExpression typed) pieces))
         ]
 
 
-pieceExpression : QuotePiece -> Node Expression
-pieceExpression piece =
+pieceExpression : Bool -> QuotePiece -> Node Expression
+pieceExpression typed piece =
     case piece of
         TextPiece range text ->
             Node range
@@ -1378,7 +1388,16 @@ pieceExpression piece =
             Node range
                 (Application
                     [ Node range (FunctionOrValue [ "Staging" ] "splice")
-                    , expressionNode
+                    , if typed then
+                        Node range
+                            (Application
+                                [ Node range (FunctionOrValue [ "Staging" ] "text")
+                                , expressionNode
+                                ]
+                            )
+
+                      else
+                        expressionNode
                     ]
                 )
 
@@ -1390,7 +1409,7 @@ pieceExpression piece =
 {-| The v2 staging surface (TODOS H2), and the ONE place it differs from H1a's
 raw quote: the BODY IS A PARSED EXPRESSION, not a raw source slice.
 
-    .[ a .~x. b ].   ==>   TypedQuote { body = a <hole x> b, desugared = Staging.quote [ … ] }
+    .[ a .~x. b ].   ==>   TypedQuote { body = a <hole x> b, desugared = Staging.render (Staging.quote [ … ]) }
 
 Why a new form at all: the checker can only apply the staging DISCIPLINE (§9.3's
 ambient store, §9.6's code-literal rule, `CodeResult`'s tiers) to a body it can
@@ -1405,6 +1424,16 @@ text pieces are the SOURCE SLICES between them, so `Staging.quote [ … ]` is th
 node a raw quote of the same bytes would have produced. The lowering
 (`Mid/FromAst.elm`) therefore lowers `desugared` and nothing else, and the
 interpreter and the `--stage` hook see nothing new.
+
+WHY THE RAW `Staging.render` WRAP. The raw level's `Code` is a NOMINAL type with
+a private constructor (core-libs/Staging.elm), while the TYPED level's runtime
+value must stay a `String`: the builtin typed `render : Code {} a -> String` has
+the trusted identity body `render code = code` (src/Prelude.elm), and user code
+does `render q ++ "!"`. So the wrap is added to the DESUGARED node — not in
+`FromAst`, not in the expander — and every consumer of `desugared` (FromAst, Lift,
+TaintCheck, Expand) sees the same node. `Staging.render` here is the RAW lib's
+observer, a different name resolution from the builtin `render` at the typed
+surface (this module spells it qualified).
 
 WHY THE PIECES ARE SLICED FROM THE SOURCE (not re-printed from the AST): there
 is no Osier printer in this tree (H3), and the emitted text must be
@@ -1445,8 +1474,13 @@ typedQuoteExpression =
                                 , body = headResult.syntax.body
                                 , desugared =
                                     Node range
-                                        (desugarQuote range
-                                            (typedQuotePieces source range headResult.syntax)
+                                        (Application
+                                            [ Node range (FunctionOrValue [ "Staging" ] "render")
+                                            , Node range
+                                                (desugarQuote True range
+                                                    (typedQuotePieces source range headResult.syntax)
+                                                )
+                                            ]
                                         )
                                 }
                             )

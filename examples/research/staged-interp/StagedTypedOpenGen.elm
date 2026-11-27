@@ -22,8 +22,8 @@ import Staging
 -- typed signatures above), and the alias spelling is not needed here.
 emit : String
 emit =
-    .<module StagedTypedOpenEmit exposing (answer3)
+    Staging.render (.<module StagedTypedOpenEmit exposing (answer3)
 
 answer3 : Int -> Int
-answer3 = .~ render (compile (p3 (ref (Label "x")))) .
->.
+answer3 = .~ Staging.text (render (compile (p3 (ref (Label "x"))))) .
+>.)

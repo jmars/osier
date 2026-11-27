@@ -2088,9 +2088,10 @@ intreject   stagenoq  'a splice `.~e.` is only valid inside a quote'
 # An unterminated quote: EOF is a legal end of TEXT, so the closing `>.` is
 # checked by name rather than left to a far-away dead end.
 intreject   stageopen 'unterminated quote: the template must be closed with `>.`'
-# A non-Code splice: `Code = String` at v1, so splicing a NUMBER is a type error,
-# not a silent rendering.  Needs `Staging` in scope to reach it.
-stagereject stagensp  'cannot unify number with String'
+# A non-Code splice: `Code` is a NOMINAL type with a private constructor (U1), so
+# splicing a NUMBER is a type error, not a silent rendering.  Needs `Staging` in
+# scope to reach it.
+stagereject stagensp  'cannot unify number with Staging.Code'
 
 # --- H2: THE TYPED QUOTE `.[ e ].` (the staging discipline in the CHECKER) ---
 #
