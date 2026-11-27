@@ -15086,6 +15086,40 @@ rank2Rows =
         letSigTopSrc =
             header ++ "main : Int\nmain =\n    let\n        f : (type a. a -> a)\n        f x =\n            x\n    in\n    f 1\n"
 
+        -- A2B U3: THE LET SEAT. `f`'s annotation SPELLS a binder at the let's own
+        -- top (legal since U1), so the RHS is CHECKED against the skolemised
+        -- annotation and the binding's scheme IS the annotation — which is what
+        -- lets ONE binding answer an Int and a String.
+        letPosSrc =
+            header ++ "main : String\nmain =\n    let\n        f : (type a. a -> a)\n        f =\n            \\x -> x\n    in\n    if f 1 == 1 then f \"x\" else \"no\"\n"
+
+        -- A2B U3: THE LET POSITION'S ESCAPE — the value is the enclosing
+        -- lambda's MONOMORPHIC parameter, so the skolem lands in a binding.
+        letEscapeSrc =
+            header ++ "main : Int\nmain =\n    (\\y ->\n        let\n            f : (type a. a -> a)\n            f =\n                y\n        in\n        f 1\n    )\n        (\\x -> x)\n"
+
+        -- A2B U3: THE GENERALIZATION GUARD — an INFERRED `let` over the field's
+        -- `TForall` (the F0 twin), refused by name.
+        letGenSrc =
+            header ++ "mk : { g : (type a. a -> a) }\nmk =\n    { g = \\x -> x }\n\n\nmain : String\nmain =\n    let\n        h =\n            mk.g\n    in\n    if h 1 == 1 then h \"x\" else \"no\"\n"
+
+        -- A2B U3: THE TUPLE-NESTED FIELD, and its escape half.
+        tupleFieldSrc =
+            header ++ "use : ( { g : (type a. a -> a) }, Int ) -> String\nuse ( r, n ) =\n    if r.g n == n then r.g \"x\" else \"no\"\n\n\nmain : String\nmain =\n    use ( { g = \\x -> x }, 1 )\n"
+
+        tupleEscapeSrc =
+            header ++ "use : ( { g : (type a. a -> a) }, Int ) -> String\nuse ( r, n ) =\n    if r.g n == n then \"y\" else \"no\"\n\n\nmain : String\nmain =\n    (\\y -> use ( { g = y }, 1 )) (\\x -> x)\n"
+
+        -- A2B U3: the two divergences the U2 review MEASURED and left unpinned.
+        fieldPatSrc =
+            header ++ "mk : { g : (type a. a -> a) }\nmk =\n    { g = \\x -> x }\n\n\nmain : String\nmain =\n    case mk of\n        { g } ->\n            if g 1 == 1 then g \"x\" else \"no\"\n"
+
+        letFieldValSrc =
+            header ++ "main : { g : (type a. a -> a) }\nmain =\n    let\n        y =\n            \\x -> x\n    in\n    { g = y }\n"
+
+        forallGenMsg =
+            "a binding may not be let-generalized to a polytype"
+
         letLaunderSrc =
             header ++ "use : (type a. a -> Int) -> Int\nuse g =\n    g 0\n\n\nmain : Int\nmain =\n    use (\\x -> let y = \\z -> x z in y 1)\n"
 
@@ -15196,7 +15230,7 @@ rank2Rows =
         (String.contains positionMsg (summaryOf letSigTupleSrc)
             && inferPasses letSigArgSrc
         )
-    , check "A2B U1 — A `let` ANNOTATION'S OWN SCHEME IS A LEGAL POSITION (plan §2c): `let f : (type a. a -> a)` is accepted, not refused by the position rule. HONEST SCOPE: this row pins the WALK's verdict — the type checker IGNORES a `let` signature on this tree (pre-existing: `f : Int` beside `f x = x` compiles, MEASURED), so the annotation is dropped rather than trusted and no polytype can enter the inferred type through it. A2b U3's seat is what makes the annotation mean something; a walk that refused this spelling would red here first"
+    , check "A2B U1 + A2B U3 — A `let` ANNOTATION'S OWN SCHEME IS A LEGAL POSITION (plan §2c), AND NOW IT IS ALSO CHECKED: `let f : (type a. a -> a)` with `f x = x` is accepted by the position walk, and since U3's seat the annotation is CONVERTED (`Env.letSignatureTypes`), its top binder SKOLEMISED, the RHS checked against the skolemised body, and the binding's scheme IS the annotation. U1 pinned the WALK's verdict alone, because the checker IGNORED a `let` signature on that tree (pre-existing: `f : Int` beside `f x = x` compiles, MEASURED); a MONOMORPHIC `let` signature is STILL ignored — drop-not-trust is unchanged, and the seat deliberately leaves that shape alone. The seat's two-type use is the `letPosSrc` row below, its escape refusal the one after it"
         (inferPasses letSigTopSrc)
     , check "RANK-2 U2 negative — THE `let`-LAUNDERING SHAPE the plan named (`use (\\x -> let y = \\z -> x z in y 1)`) is REFUSED, pinned to the message it produces. HONEST SCOPE: the refusal comes from APPLYING the opaque skolem (`x z`), so the shape is red with or without the let-avoid-set and CANNOT on its own distinguish F0's hole at rank 2. The avoid-set's real protection here is that the skolems are in `state.uni.rigid` while the argument is checked — which U0's own rows measure — so this row is belt-and-braces and says so"
         (String.contains "is rigid (from the signature) and cannot be unified with a -> b" (summaryOf letLaunderSrc))
@@ -15242,6 +15276,20 @@ rank2Rows =
         (inferPasses fieldUpdateSrc)
     , check "A2B U2 + M1 negative — A TYPE HOLE WHOSE DEMAND IS A POLYTYPE: `f : (type a. a -> a) -> _` with `f g = g` refuses at the hole. The result unify binds the hole's variable to the signature's `TForall`, and M1's close refuses a `TForall` target as RIGID rather than absorbing the polytype into the scheme. MEASURED: the refusal is `CloseRigid` (`closeTop`'s `TForall` arm), NOT the plan's guessed `CloseNonRow` — the row pins the sentence the code actually produces"
         (String.contains "cannot be closed over a shape containing a rigid type variable" (summaryOf holePolySrc))
+    , check "A2B U3 accept — THE LET SEAT (plan §3c): `let f : (type a. a -> a)` with `f = \\x -> x` CHECKS, and ONE binding answers an Int and a String. The annotation is CONVERTED (`Env.letSignatureTypes`), FRESHENED into the clause's variable space, its top binder SKOLEMISED, the RHS checked against the skolemised body, and the binding's scheme IS the annotation — before this unit `inferLetFunction` never read `fn.signature` (drop-not-trust). HONEST SCOPE: the program also passed before, because `\\x -> x` is inferred polymorphic and let-generalized, so this row pins that the seat does not refuse a legal annotated binding; the seat's own refusal is the row below"
+        (inferPasses letPosSrc)
+    , check "A2B U3 negative — THE LET POSITION'S ESCAPE CHECK (plan §4): `(\\y -> let f : (type a. a -> a); f = y in f 1) (\\x -> x)` refuses with the generalized summary. `y` is the enclosing lambda's MONOMORPHIC parameter, so checking it against the skolemised annotation would store the skolem in a binding that outlives the let; the result surface is the LET-BOUND SCHEME'S BODY. MEASURED: this program COMPILED before the seat (the annotation was ignored and no skolem existed), so a checker that drops a `let` signature accepts it"
+        (String.contains escapePosMsg (summaryOf letEscapeSrc))
+    , check "A2B U3 negative — THE F0 TWIN AT `let` GENERALIZATION, refused BY NAME: `let h = mk.g in ...` infers the field's `TForall` as the binding's WHOLE type, so generalizing it would make the binding a first-class POLYTYPE value — a shape this checker has no rule for (a polytype is checked at a position, never stored). MEASURED on main @8db3d7c: this program COMPILED, so the row pins a deliberate CONSERVATIVE refusal — the direct read (`mk.g 1`) and the ANNOTATED binding (`letPosSrc` above) both still work. The test is `isForall`, NOT `containsForall`: a value whose type merely HAS a polytyped field (`let r2 = { r | g = \\x -> x }`, U2's `a2b_fieldupdate`) is an ordinary value and still passes"
+        (String.contains forallGenMsg (summaryOf letGenSrc))
+    , check "A2B U3 accept — THE TUPLE-NESTED FIELD, SETTLED BY SEATING IT: `use : ( { g : (type a. a -> a) }, Int ) -> String` with `use ( r, n ) = if r.g n == n then r.g \"x\" else \"no\"` CHECKS and reads the SAME field at an Int and a String. The door legalized the spelling at U1 while the checker refused it at the unifier (`a polymorphic type may not be unified`, MEASURED on main @8db3d7c) — a door/checker split. `checkAgainst`'s TUPLE arm walks an expected `TTuple` whose elements contain a binder element by element, so the record reaches U2's field seat; a shared instantiation reds the second read with the rank-1 wall"
+        (inferPasses tupleFieldSrc)
+    , check "A2B U3 negative — THE TUPLE SEAT KEEPS THE ESCAPE DISCIPLINE: the same signature with the field's value taken from the enclosing lambda's parameter refuses with the generalized summary. The seated route CHECKs the record element (U2's field seat: skolemise → check → escape → unmark) instead of inferring and unifying it, so the escape check fires with the RECORD type as its result surface. Without the tuple arm the same program refuses EARLIER and for a different reason (`a polymorphic type may not be unified`, MEASURED on main @8db3d7c)"
+        (String.contains escapePosMsg (summaryOf tupleEscapeSrc))
+    , check "A2B U3 pinned divergence (a) — A RECORD PATTERN DESTRUCTURING A POLYTYPED FIELD NEEDS NO SEAT: `case mk of { g } -> if g 1 == 1 then g \"x\" else \"no\"` CHECKS, and each use of `g` instantiates the field's polytype. The pattern's fresh variable is bound to the `TForall` by the ordinary row unify (the unifier's flex-binds-a-polytype arm) and the USE instantiates, exactly like the read side. MEASURED by the U2 review and pinned by NO row until now"
+        (inferPasses fieldPatSrc)
+    , check "A2B U3 pinned divergence (b) — A LET-BOUND FIELD VALUE IS REFUSED, NOT CHECKED: `let y = \\x -> x in { g = y }` at a `{ g : (type a. a -> a) }` result refuses `a polymorphic type may not be unified`. `checkAgainst` does not descend into a `let` EXPRESSION, so the result seat falls through to infer-then-unify and the record literal INSIDE the let is inferred. A REFUSAL, never an unsound accept — MEASURED unchanged by this unit, because the let seat acts on the let's ANNOTATION and this binding has none"
+        (String.contains "a polymorphic type may not be unified" (summaryOf letFieldValSrc))
     ]
 
 
