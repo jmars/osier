@@ -2760,6 +2760,28 @@ checks rt rawMidText =
                     -- EDGES (`allocSeatDeps`), and that is what the two
                     -- `rooted` calls above prove on the emitted text.
                     && Set.member "Rt.boxInt" wordRt.allocating
+                    --
+                    -- ===== PERF PAYLOAD U1 UPDATE (the follow-up the paragraph
+                    -- above named, DONE, and MEASURED): `mknum!` now exists —
+                    -- an ASSERTED fixnum whose word-arm writer is
+                    -- `shl tagBits` + the SAME round trip + a named `Rt.die` and
+                    -- NEVER `Rt.boxInt` — and every `mknum(` in these nine
+                    -- bodies plus `Rt.gcAlloc`'s and `Rt.gcAllocGo`'s was
+                    -- respelled to it.  THE ROW IS RE-STATED HERE BECAUSE ITS
+                    -- REASON MOVED AND ITS ASSERTIONS DID NOT: the bodies no
+                    -- longer hold a boxing-capable node at all, and yet eight of
+                    -- the nine are STILL `allocating` members — because
+                    -- membership also flows through the DECLARED `rtDeps` edges
+                    -- (`Rt.allocKind` -> {`Rt.gcInit`, `Rt.gcAlloc`, `Rt.die`},
+                    -- and `Rt.gcAlloc` itself -> {`Rt.gcAllocGo`, `Rt.collect`,
+                    -- `Rt.die`, `Rt.gcNumOut`, `Rt.gcGrow`}), not through a body's
+                    -- own `mknum` nodes alone.  MEASURED on the emitted word text
+                    -- (`/tmp` A/B of one tree): after the respelling EXACTLY ONE
+                    -- defun changes class — `Rt.gcAllocGo`, whose declared deps
+                    -- are empty (ROOTED -> frame-free).  So the follow-up this
+                    -- row's paragraph named is NOT closed by the assert spelling
+                    -- alone, and the row below pins that measurement instead of
+                    -- letting it be re-derived.
                     -- `Rt.mkStream` IS STILL THE ONE THAT MUST BE ROOTED FOR
                     -- THE ORIGINAL REASON (its `allocKind` call is its FIRST
                     -- statement and it reads `payload(what,0)`/`payload(flags,0)`
@@ -2770,6 +2792,113 @@ checks rt rawMidText =
             _ ->
                 False
         )
+        )
+
+    -- ===== PERF PAYLOAD U1: THE ASSERTED FIXNUM (`mknum!`) =====
+    --
+    -- WHAT THIS ROW EXISTS FOR.  `mknum!` is the runtime's own claim that a
+    -- word fits the word arm's i61 fixnum — and the point of the claim is the
+    -- FRAME: a defun holding only asserts holds no boxing-capable node, so
+    -- `Mid.Rt.unsafeSafepoint` answers NON-allocating for it and the defun
+    -- leaves `allocating`.  That is a CLASSIFIER fact and a PROLOGUE fact, so
+    -- the row asserts both on the emitted word text, plus the two halves that
+    -- make the assert SOUND rather than merely cheap:
+    --
+    --   * the failure arm is IN the emitted code (`call q_Rt_x2edie`) — the
+    --     round trip is computed on every dynamic word, so a false claim dies
+    --     by name instead of dropping the top three bits;
+    --   * `q_Rt_x2eboxInt` does NOT appear in the body — the assert never
+    --     allocates, and that is the whole reason it may leave the class.
+    --
+    -- AND IT PINS THE MEASUREMENT THAT CORRECTS THE PLAN, because a future
+    -- reader will otherwise assume the respelling also freed the seats:
+    -- MEASURED on the emitted word text of this tree, after all 49 respelled
+    -- sites, EXACTLY ONE defun moved class — `Rt.gcAllocGo` (its `rtDeps` row is
+    -- empty).  `Rt.gcAlloc` and all seven seats are STILL `allocating` members
+    -- through their DECLARED `rtDeps` edges (`allocKind` -> {gcInit, gcAlloc,
+    -- die}, `gcAlloc` -> {gcAllocGo, collect, die, gcNumOut, gcGrow}), so their
+    -- frames stay and the row says so with the edges named — a later unit that
+    -- respells the collector's own bodies (the only remaining path to the goal;
+    -- the declared closure is 28 defuns / ~240 sites) must come HERE and change
+    -- this line deliberately rather than discover it late.
+    , check "THE mknum! ASSERT IS WHAT TAKES Rt.gcAllocGo OFF `allocating`, AND ITS EMITTED BODY CHECKS AND DIES WHERE THE BOX USED TO BE (perf payload u1). The assert is the runtime's own claim that a word fits the word arm's i61 fixnum: on the word arm it emits `shl tagBits` + the SAME round trip the mknum arm computes + a named Rt.die on failure, and never Rt.boxInt — so a defun holding only asserts holds no boxing-capable node and leaves `allocating` (Mid.Rt.unsafeSafepoint), which is what takes its registered frame away. MEASURED on the emitted word text of this tree: after respelling the 49 seat-family mknum( sites to mknum!(, EXACTLY ONE defun changes class — Rt.gcAllocGo, whose rtDeps row is empty. The seven seats and Rt.gcAlloc stay members THROUGH THEIR DECLARED rtDeps EDGES (allocKind -> {gcInit, gcAlloc, die}; gcAlloc -> {gcAllocGo, collect, die, gcNumOut, gcGrow}), so the plan's premise that removing the seats' own mknums frees them is FALSE and this row states it. Fail-able both ways: dropping the die arm from the assert (a bare shift) reddens it, and so does any change that silently moves one of the nine out of the class."
+        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+            ( Ok valRt, Ok wordRt ) ->
+                let
+                    wordProg =
+                        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+
+                    probe fn entry =
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg entry of
+                            Err _ ->
+                                Nothing
+
+                            Ok mod ->
+                                funcByName fn mod
+                in
+                not (Set.member "Rt.gcAllocGo" wordRt.allocating)
+                    -- the val arm does not move: it was never a member there
+                    -- (a val-arm `mknum` allocates nothing) and the assert's val
+                    -- lowering is `mknum`'s tree byte for byte.
+                    && not (Set.member "Rt.gcAllocGo" valRt.allocating)
+                    -- THE CORRECTION, PINNED: the seats and gcAlloc are STILL
+                    -- members, and by the named edges rather than by a body.
+                    && List.all (\k -> Set.member k wordRt.allocating)
+                        [ "Rt.allocKind"
+                        , "Rt.allocRecord"
+                        , "Rt.allocCons"
+                        , "Rt.allocVector"
+                        , "Rt.allocSym"
+                        , "Rt.allocRaw"
+                        , "Rt.allocFloat"
+                        , "Rt.gcAlloc"
+                        ]
+                    && (case probe "q_Rt_x2egcAllocGo" "Rt.gcAllocGo" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                -- frame-free: an own block, no link into the
+                                -- frame chain ...
+                                hasAlloc8 f
+                                    && not (wordFrameNative f)
+                                    -- ... the assert's CHECK is in the code ...
+                                    && callsSym "q_Rt_x2edie" f
+                                    -- ... and the box the assert exists to
+                                    -- remove is not.
+                                    && not (callsSym "q_Rt_x2eboxInt" f)
+                       )
+
+            _ ->
+                False
+        )
+        )
+
+    -- THE OTHER HALF OF THE SAME CLAIM: a constant the compiler can SEE does not
+    -- fit is a COMPILE-TIME refusal naming the defun, never a shift and never a
+    -- run-time surprise.  The probe is hand-built (the `rawCallAggProbe`
+    -- precedent) because no committed `.mid` should contain a false assertion:
+    -- `mknum!(2^60)` is one word outside i61 by exactly the boundary the assert
+    -- names.
+    , check "A mknum! WHOSE CONSTANT IS OUTSIDE i61 IS A COMPILE-TIME REFUSAL THAT NAMES THE DEFUN (perf payload u1). The assert's precondition is checkable at compile time when its word is a constant, so the cheap and earliest loud answer is taken: Lower's `storeWordCellWith True` refuses a constant outside ±2^60 with the defun's name and the constant in the message, where the plain `mknum` would box it. A lowering that silently shifted it would print a different number wearing the right shape — the exact failure the assert exists to make impossible."
+        (case Rt.loadArm True rawMidText of
+            Err _ ->
+                False
+
+            Ok wordRt ->
+                let
+                    prog =
+                        rtProgram wordRt True True True
+                            ++ rtProgramGc wordRt True True True
+                            ++ [ assertOverflowProbe ]
+                in
+                case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities prog) prog "Rt.assertOverflowProbe" of
+                    Err msg ->
+                        String.contains "does not fit it" msg
+                            && String.contains "Rt.assertOverflowProbe" msg
+
+                    Ok _ ->
+                        False
         )
 
     -- THE LATENT SET IS EMPTY, AND THE PROLOGUE IS WHAT IS PINNED (perf
@@ -3906,8 +4035,18 @@ checks rt rawMidText =
                     seatIds =
                         List.range 0 13
 
+                    -- THE TICK'S ARGUMENT HAS TWO SPELLINGS (perf payload u1):
+                    -- the seven seats' bodies now spell `mknum!(<id>)` (the
+                    -- asserted fixnum), the other seven tick sites still spell
+                    -- `mknum(<id>)`.  BOTH are counted, so what the row asserts
+                    -- is still ONE tick per seat id — a seat that lost its tick
+                    -- is red whichever spelling its neighbours use.
+                    tickCount i =
+                        countOf ("call Rt.censSeat(mknum!(" ++ String.fromInt i ++ "),") wordText
+                            + countOf ("call Rt.censSeat(mknum(" ++ String.fromInt i ++ "),") wordText
+
                     tickCounts =
-                        List.map (\i -> countOf ("call Rt.censSeat(mknum(" ++ String.fromInt i ++ "),") wordText) seatIds
+                        List.map tickCount seatIds
 
                     dumpCounts =
                         List.map (\i -> countOf ("call Rt.censSeatLine(mknum(" ++ String.fromInt i ++ "),") wordText) seatIds
@@ -4044,13 +4183,13 @@ checks rt rawMidText =
                     && String.contains "word scan = (k == 4) + (k == 6) + (k == 9) + (k == 10) + (k == 14);" wordText
                     && String.contains "return mknum(scan * 2 + c * 4 + k * 16777216);" wordText
                     && String.contains "defun Rt.allocCons(dummy : val) -> val {" wordText
-                    && String.contains "return call Rt.gcAlloc(region, mknum(4), mknum(2));" wordText
+                    && String.contains "return call Rt.gcAlloc(region, mknum!(4), mknum!(2));" wordText
                     && String.contains "defun Rt.allocKind(code : val, count : val) -> val {" wordText
                     -- THE SEAT'S SPELLING MOVED WITH handoff vecfill: the body
                     -- is bound once (`val body = ..`) because the code-10 arm
                     -- zeroes it before returning, and `codeW` is hoisted for the
                     -- same reason (the die and the zeroing test share it).
-                    && String.contains "val body = call Rt.gcAlloc(region, mknum(10), mknum(countW));" wordText
+                    && String.contains "val body = call Rt.gcAlloc(region, mknum!(10), mknum!(countW));" wordText
                     && String.contains "rawcall memset(payload(body, 0), 0, countW * 8);" wordText
                     && String.contains "rawcall memset(payload(bodyV, 0), 0, countW * 40);" valText
                     -- CODE 0 HAS ONE OWNER (the reviewer's SHOULD-FIX 2): no
@@ -4058,9 +4197,9 @@ checks rt rawMidText =
                     -- (code 1 = string) on the word arm and the shared val
                     -- spelling keeps 0; the general seat REFUSES 0 by name.
                     && String.contains "return call Rt.gcAlloc(region, mknum(0), mknum(bodyWords));" valText
-                    && String.contains "val cellV = call Rt.gcAlloc(region, mknum(1), mknum(2 + bodyWords));" wordText
+                    && String.contains "val cellV = call Rt.gcAlloc(region, mknum!(1), mknum!(2 + bodyWords));" wordText
                     && String.contains "wstore(cell, 0, cell + 16);" wordText
-                    && String.contains "return mknum(cell + 16);" wordText
+                    && String.contains "return mknum!(cell + 16);" wordText
                     && not (String.contains "mknum(1), mknum(bodyWords)" valText)
                     && String.contains "if (mkbool(codeW == 0)) {" wordText
                     && String.contains "code 0 means NO CODE (a val-arm header)" wordText
@@ -4097,7 +4236,7 @@ checks rt rawMidText =
         (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 String.contains "defun Rt.allocSym(count : val) -> val {" wordText
-                    && String.contains "return call Rt.gcAlloc(region, mknum(2), mknum(payload(count, 0)));" wordText
+                    && String.contains "return call Rt.gcAlloc(region, mknum!(2), mknum!(payload(count, 0)));" wordText
                     && not (String.contains "defun Rt.allocSym" valText)
                     && not (String.contains "Rt.allocSym" valText)
                     && List.member "Rt.allocSym" Rt.wordArmSeeds
@@ -4109,7 +4248,7 @@ checks rt rawMidText =
         (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 String.contains "defun Rt.allocRecord(count : val) -> val {" wordText
-                    && String.contains "return call Rt.gcAlloc(region, mknum(14), mknum(payload(count, 0) + 1));" wordText
+                    && String.contains "return call Rt.gcAlloc(region, mknum!(14), mknum!(payload(count, 0) + 1));" wordText
                     && not (String.contains "Rt.allocRecord" valText)
                     && String.contains "defun Rt.recEqGo(a : val, bb : val, i : val) -> val {" wordText
                     && not (String.contains "Rt.recEqGo" valText)
@@ -4536,9 +4675,9 @@ checks rt rawMidText =
                     == 4
                     -- (a) code 0's single owner, both halves
                     && String.contains "allocKind(0): code 0 means NO CODE" wordText
-                    && String.contains "val cellV = call Rt.gcAlloc(region, mknum(1), mknum(2 + bodyWords));" wordText
+                    && String.contains "val cellV = call Rt.gcAlloc(region, mknum!(1), mknum!(2 + bodyWords));" wordText
                     && String.contains "wstore(cell, 0, cell + 16);" wordText
-                    && String.contains "return mknum(cell + 16);" wordText
+                    && String.contains "return mknum!(cell + 16);" wordText
                     && String.contains "return call Rt.gcAlloc(region, mknum(0), mknum(bodyWords));" valText
 
             _ ->
@@ -5085,9 +5224,9 @@ checks rt rawMidText =
     , check "VR3b3 AREA A + D FOLLOW-UP (perf word-arm-rawroot item 1) - THE STRING'S BYTES ARE INLINE IN ITS OWN CELL, SO THERE IS NOTHING TO KEEP ALIVE. A word-arm byte buffer IS a string cell: `Rt.allocRaw` reserves `2 + bodyWords` (the two units AND the bytes), writes body unit 0 = the cell's OWN byte base and returns that byte base, so `mkstr` ALLOCATES NOTHING (it tags the block the caller filled) and a string is ONE block whose bytes move with it. The byte pointer is therefore a self-address, and the ONE place it can go stale is promotion, so `Rt.gcScavPtr` re-derives it there - behind the OWNERSHIP test, because a LITERAL's cell names the static data symbol (immortal, never moved) and rewriting that would read the literal's bytes out of its own two-unit body, past the end of the block. BOTH halves are word-arm-only: the val arm keeps the two-block shape (`allocraw` + a Value whose payload word 0 IS the byte pointer, which its walker already relocates)."
         (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
             ( Ok valText, Ok wordText ) ->
-                String.contains "val cellV = call Rt.gcAlloc(region, mknum(1), mknum(2 + bodyWords));" wordText
+                String.contains "val cellV = call Rt.gcAlloc(region, mknum!(1), mknum!(2 + bodyWords));" wordText
                     && String.contains "wstore(cell, 0, cell + 16);" wordText
-                    && String.contains "return mknum(cell + 16);" wordText
+                    && String.contains "return mknum!(cell + 16);" wordText
                     -- the fixup: the ownership test AND the re-derivation
                     && String.contains "if (mkbool(kind == 1) && mkbool(wload(nw, 0) == ptr + 16)) {" wordText
                     && String.contains "wstore(nw, 0, nw + 16);" wordText
@@ -6214,8 +6353,8 @@ checks rt rawMidText =
             && String.contains "word bmBytes = capBytes / 64;" runtimeMidText
         )
     , check "GC ARC unit 4 GROWTH is PRESENT in runtime.mid (the tripwire that keeps it from being deleted): gcAlloc raises heapEnd by a doubling clamped to capEnd, reports it under QBE_MIDGC_STATS, and DIES LOUDLY at the ceiling instead of failing at the initial size"
-        (String.contains "word limUp = payload((dbl < needLim) ? mknum(needLim) : mknum(dbl), 0);" runtimeMidText
-            && String.contains "word limCap = payload((limUp < capLim) ? mknum(limUp) : mknum(capLim), 0);" runtimeMidText
+        (String.contains "word limUp = payload((dbl < needLim) ? mknum!(needLim) : mknum!(dbl), 0);" runtimeMidText
+            && String.contains "word limCap = payload((limUp < capLim) ? mknum!(limUp) : mknum!(capLim), 0);" runtimeMidText
             && String.contains "midgc: grow " runtimeMidText
             && String.contains "out of memory: heap at its ceiling of " runtimeMidText
         )
@@ -16116,6 +16255,9 @@ b4Kids e =
                 RawMkValue r ->
                     r.words
 
+                RawMkNumAssert r ->
+                    [ r.word ]
+
                 RawAllocVector x ->
                     [ x ]
 
@@ -18768,6 +18910,13 @@ cnode st node =
 
         RawVecAddr r ->
             cnode2 st r .vec .index RawVecAddr (\rec vec idx -> { rec | vec = vec, index = idx })
+
+        RawMkNumAssert a ->
+            let
+                ( w, st1 ) =
+                    cexp st a.word
+            in
+            ( RawMkNumAssert { word = w }, st1 )
 
         RawVecBody r ->
             let
@@ -21812,6 +21961,21 @@ rawCallAggProbe =
     }
 
 
+{-| `mknum!(2^60)` — the assert's boundary, one word outside i61.  The
+compile-time-refusal row hands this to Lower and requires the refusal by name
+(perf payload u1); it never enters a committed `.mid`.
+-}
+assertOverflowProbe : Defun
+assertOverflowProbe =
+    { key = "Rt.assertOverflowProbe"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body = Unsafe (RawMkNumAssert { word = Lit (LNumber 1152921504606846976) })
+            }
+    }
+
+
 {-| The rawAbi VALUE-position probe (stage 6 U2): a hand-built defun whose
 TAIL is a rawAbi Rt call (Rt.die) — a word producer landed in a `:val`
 position.  Lower must reject it loudly (the `lowerRawVal` rawAbi arm), never
@@ -23581,6 +23745,9 @@ rawCallSyms exp =
 
                 RawMkValue mk ->
                     List.concatMap rawCallSyms mk.words
+
+                RawMkNumAssert a ->
+                    rawCallSyms a.word
 
                 RawAllocVector len ->
                     rawCallSyms len

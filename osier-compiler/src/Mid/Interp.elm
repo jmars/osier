@@ -2547,6 +2547,25 @@ evalUnsafe node env k m =
                     Ret v k m2
                 )
 
+        RawMkNumAssert a ->
+            -- THE ASSERT (perf payload u1), on the interpreter's word-arm
+            -- representation: the fixnum shift, and the emitter's DIE arm as
+            -- this lane's loud `Fail` — never `mkValue`'s boxing branch, which
+            -- is exactly what the assert exists to remove.
+            evalArgsThenW [ a.word ] env k m
+                (\vals _ m1 ->
+                    case vals of
+                        [ w ] ->
+                            if w >= -1152921504606846976 && w < 1152921504606846976 then
+                                Ret (w * 8) k m1
+
+                            else
+                                Fail "interpreter: `mknum!` asserts an i61 fixnum and was handed a word outside it — the emitted word arm dies by name here (Mid/Qbe/Lower's assert arm); a boxed number at this site is the caller's broken precondition"
+
+                        _ ->
+                            Fail "interpreter: `mknum!` takes exactly one word"
+                )
+
         RawCStr str ->
             let
                 ( addr, m1 ) =
@@ -4169,6 +4188,9 @@ unsafeChildren u =
         RawMkValue r ->
             r.words
 
+        RawMkNumAssert r ->
+            [ r.word ]
+
         RawAllocVector x ->
             [ x ]
 
@@ -4356,6 +4378,9 @@ unsafeName u =
 
         RawMkValue _ ->
             "RawMkValue"
+
+        RawMkNumAssert _ ->
+            "RawMkNumAssert"
 
         RawAllocVector _ ->
             "RawAllocVector"

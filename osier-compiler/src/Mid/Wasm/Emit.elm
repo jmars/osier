@@ -678,6 +678,9 @@ collectStaticsUnsafe node =
         RawMkValue mk ->
             List.concatMap collectStatics mk.words
 
+        RawMkNumAssert a ->
+            collectStatics a.word
+
         RawTagIs r ->
             collectStatics r.value
 
@@ -935,6 +938,9 @@ collectUnsafe node =
 
         RawMkValue mk ->
             List.concatMap collectIn mk.words
+
+        RawMkNumAssert a ->
+            collectIn a.word
 
         RawTagIs r ->
             collectIn r.value
@@ -2201,6 +2207,9 @@ isWordCondNode node =
         RawMkValue _ ->
             False
 
+        RawMkNumAssert _ ->
+            False
+
         RawVecLoad _ ->
             False
 
@@ -2342,6 +2351,9 @@ isRawWordNode fx node =
             Set.member call.sym fx.rawAbi
 
         RawMkValue _ ->
+            False
+
+        RawMkNumAssert _ ->
             False
 
         RawVecLoad _ ->
@@ -2620,6 +2632,14 @@ emitUnsafe st node =
                         , st1
                         )
                     )
+
+        RawMkNumAssert _ ->
+            -- THE ASSERT (perf payload u1): `mknum`'s cell on the val arm, which
+            -- this emitter refuses for the same reason it refuses `RawMkValue`
+            -- (the Mid value cell is the boundary heap's, W2's).  It refuses BY
+            -- NAME so a `.mid` carrying the spelling cannot reach wasm
+            -- silently; no runtime.mid site is compiled by this lane.
+            refuse "RawMkNumAssert (the asserted fixnum — the same cell writer as RawMkValue; the boundary heap is W2's)"
 
         RawMkValue mk ->
             case st.fx.alloc of
@@ -3407,6 +3427,9 @@ unsafeLabel node =
 
         RawMkValue _ ->
             "RawMkValue"
+
+        RawMkNumAssert _ ->
+            "RawMkNumAssert"
 
         RawAllocVector _ ->
             "RawAllocVector"

@@ -141,7 +141,22 @@ function spliceMidRegion(text, begin, end, label, keep) {
 }
 
 // (The young splice is the only one left; order no longer load-bearing.)
-const RUNTIME_MID = spliceMidRegion(RUNTIME_MID_RAW, MIDGC_YOUNG_BEGIN, MIDGC_YOUNG_END, 'QBE_MIDGC_YOUNG', QBE_MIDGC_YOUNG);
+const RUNTIME_MID_YOUNG = spliceMidRegion(RUNTIME_MID_RAW, MIDGC_YOUNG_BEGIN, MIDGC_YOUNG_END, 'QBE_MIDGC_YOUNG', QBE_MIDGC_YOUNG);
+
+// QBE_NOMKASSERT=1 — THE ASSERT-SPELLING ROLLBACK HATCH (perf payload u1).
+// `mknum!(w)` is runtime.mid's ASSERTED fixnum: on the word arm it emits
+// `shl tagBits` + the round trip + a named die and NEVER `Rt.boxInt`, which is
+// what lets a defun holding only asserts leave `allocating` and lose its
+// registered frame.  The hatch returns the text to the pre-unit spelling, so
+// the whole change is bisectable at RUN TIME on the node lane: the substitution
+// is the ONLY edit `git revert` of runtime.mid would make, so knob-OFF is
+// byte-identical to the base emit by construction (MEASURED: the word-arm .ssa
+// of a fixture is identical to the base tree's).  Under QBE_VALREP=val the
+// hatch changes nothing at all — a val-arm `mknum!` lowers exactly as `mknum`.
+// (The native driver, selfhost/NativeMain.elm, reads the same file: its
+// rollback is the same one-line substitution, not a second switch.)
+const QBE_NOMKASSERT = process.env.QBE_NOMKASSERT === '1';
+const RUNTIME_MID = QBE_NOMKASSERT ? RUNTIME_MID_YOUNG.split('mknum!(').join('mknum(') : RUNTIME_MID_YOUNG;
 
 // M3: extension classification — a source whose path ends `.mid` is a mid-c
 // module (compiled by Mid.RtLang and merged as a per-group input), NOT an

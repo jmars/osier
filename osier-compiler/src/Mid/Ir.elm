@@ -463,6 +463,34 @@ type UnsafeNode
     | RawTagOf Exp
     | RawPayload { value : Exp, word : Int }
     | RawMkValue { tag : Int, words : List Exp }
+    | -- ===== AREA 4 (perf payload u1), THE ASSERTED FIXNUM: `mknum!(w)` in the
+      -- `.mid` surface.  Same SHAPE as `RawMkValue tagNumber [w]` and a
+      -- DIFFERENT NODE, because the two differ in exactly the fact the frame
+      -- classifier and the emitter must both read:
+      --
+      --   * the WORD writes `w << tagBits` after asserting the round trip
+      --     `w << tagBits >> tagBits == w` and DYING BY NAME when it fails —
+      --     it never calls `Rt.boxInt`, so it allocates NOTHING;
+      --   * the VAL arm lowers BYTE-IDENTICALLY to `mknum` (there is no
+      --     overflow concept in that arm, and its emit is a frozen oracle).
+      --
+      -- WHY THAT IS SOUND AND WHY IT IS A NODE: a word-arm `mknum` is an i61,
+      -- and a word outside it is BOXED (a code-13 heap cell) — an allocation
+      -- the `.mid` tree cannot show, which is why `RtLayout.wordMkAllocSeat`
+      -- answers `Rt.boxInt` for `tagNumber` and every defun holding a `mknum`
+      -- is rooted.  The assert is the runtime's own claim that its word is in
+      -- range, so `Mid.Rt.unsafeSafepoint` answers NON-allocating for it and a
+      -- defun that holds only asserts leaves `allocating` (frame-free
+      -- `allocOf` scratch, no registry push).  The claim is CHECKED, not
+      -- trusted: the round trip stays in the emitted code and the failure arm
+      -- dies with the defun's name, so a wrong claim is loud at the first
+      -- execution rather than a silent wrong number.
+      --
+      -- THE PRECONDITION every site leans on (stated once, at the lowerer):
+      -- user-space addresses are below 2^47, so `p << 3 >> 3 == p` holds for a
+      -- heap pointer carried as a fixnum — the same precondition the `mknum`
+      -- arm already documents for the pointer population it boxes never.
+      RawMkNumAssert { word : Exp }
     | RawAllocVector Exp
     | RawVecLoad { vec : Exp, index : Exp }
     | RawVecAddr { vec : Exp, index : Exp }

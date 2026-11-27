@@ -1357,6 +1357,18 @@ node is cited at its `builtinClass` row.
 -}
 type Builtin
     = MkNum
+    | -- AREA 4 (perf payload u1): THE ASSERTED FIXNUM — `mknum!(w)`.  Same
+      -- class and arity as `MkNum`, and the SAME lowering on the val arm, but
+      -- on the word arm it is the runtime's own claim that `w` fits the i61
+      -- fixnum: `shl tagBits` + the round-trip check + a named die, and NEVER
+      -- the `Rt.boxInt` seat.  A defun whose only `mknum`s are asserted holds
+      -- no boxing-capable node, which is what takes it out of `allocating`
+      -- (`Mid.Rt.unsafeSafepoint`) and off the registered frame — the reason
+      -- the spelling exists at all.  THE SPELLING IS RUNTIME-INTERNAL: it is
+      -- not exported to the surface grammar, and every site is a word this
+      -- file's own arithmetic bounds (a count, a class code, an offset, or a
+      -- pointer below 2^47).
+      MkNumAssert
     | MkBool
     | MkNil
     | MkStr
@@ -1414,6 +1426,9 @@ Rows and their MEASURED anchors (Lower = Mid.Qbe.Lower, RtPrims =
 the DSL helper that builds the node):
 
   * MkNum  `[word] -> val`   RawMkValue tagNumber (RtPrims mkNum)
+  * MkNumAssert `[word] -> val`  RawMkNumAssert (the SAME class row as MkNum,
+    and a distinct NODE: on the word arm it is the i61 ASSERT, never the
+    `Rt.boxInt` seat — see the constructor's note)
   * MkBool `[word] -> val`   RawMkValue tagBoolean (RtPrims mkBool; Lower
     boxes RawTagIs 0/1 with tag 3 to branch)
   * MkNil  `[] -> val`       RawMkValue tagNil
@@ -1487,6 +1502,9 @@ builtinClass : Builtin -> Sig
 builtinClass b =
     case b of
         MkNum ->
+            Sig [ TWord ] TVal
+
+        MkNumAssert ->
             Sig [ TWord ] TVal
 
         MkBool ->
@@ -1605,6 +1623,15 @@ builtinName b =
     case b of
         MkNum ->
             "mknum"
+
+        MkNumAssert ->
+            -- `!` is not a name character in this grammar (a `!` in marker
+            -- position is an effect marker and `!=` an operator), so the
+            -- PARSER matches this spelling as the literal symbol `mknum!`
+            -- after reading the `mknum` token — see Mid/RtLang/Parse.elm's
+            -- `nameAtomBase`.  The table key exists for the spelling's ONE
+            -- place, never as a token.
+            "mknum!"
 
         MkBool ->
             "mkbool"
@@ -1952,6 +1979,7 @@ extern judgment without a second edit.
 allBuiltins : List Builtin
 allBuiltins =
     [ MkNum
+    , MkNumAssert
     , MkBool
     , MkNil
     , MkStr

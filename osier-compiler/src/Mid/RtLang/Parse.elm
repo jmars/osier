@@ -1266,6 +1266,19 @@ nameAtomBase tok =
         "mknil" ->
             spelled tok (succeed (EBuiltin MkNil []))
 
+        "mknum" ->
+            -- THE ASSERTED FIXNUM, `mknum!(w)` (perf payload u1).  `!` is not
+            -- a name character in this grammar — it opens an effect marker
+            -- (`!io`, `@!rec`) and it is half of the `!=` operator — so the
+            -- token read stops at `mknum` and the spelling's `!` is matched
+            -- as the literal symbol it is.  `spelled "mknum!"` fails at the
+            -- offset when the source says plain `mknum`, so the ordered pair
+            -- below is a two-way choice, not a commit: `mknum(x)` keeps the
+            -- builtin it always had.
+            ParserFast.oneOf2
+                (spelled "mknum!" (builtinCall MkNumAssert))
+                (spelled "mknum" (builtinCall MkNum))
+
         "sizeof" ->
             spelled tok sizeofExp
 

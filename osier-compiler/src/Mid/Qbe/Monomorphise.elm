@@ -1587,6 +1587,9 @@ unsafeChildren node =
         RawMkValue r ->
             r.words
 
+        RawMkNumAssert r ->
+            [ r.word ]
+
         RawAllocVector e ->
             [ e ]
 
@@ -1699,6 +1702,12 @@ unsafeRebuild node parts =
     case ( node, parts ) of
         ( RawMkValue r, _ ) ->
             RawMkValue { r | words = parts }
+
+        ( RawMkNumAssert _, [ one ] ) ->
+            RawMkNumAssert { word = one }
+
+        ( RawMkNumAssert r, _ ) ->
+            RawMkNumAssert r
 
         ( RawCall call, _ ) ->
             RawCall { call | args = parts }

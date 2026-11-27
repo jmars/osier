@@ -564,6 +564,15 @@ wordTagShape code =
 -- whose fixnum never overflows; the alternative is a dropped root on the one
 -- that does.  (`wordLitAllocSeat` carries the same row for the literal node —
 -- the second time the reviewer's "look one node over" rule paid for itself.)
+--
+-- AND THE TABLE HAS AN EXEMPT SPELLING, WHICH IS A NODE RATHER THAN A ROW (perf
+-- payload u1): `mknum!(w)` — `Mid.Ir.RawMkNumAssert` — is a word-arm fixnum
+-- writer that asserts the round trip and DIES BY NAME instead of boxing, so it
+-- allocates nothing and `Mid.Rt.unsafeSafepoint` answers for it in its own arm.
+-- This table is keyed by CODE and the assert is keyed by NODE, so no row here
+-- can or should name it: the row below still says `tagNumber` ALLOCATES, and
+-- that stays true of every `mknum` in the tree.  Reading it as "the assert is
+-- missing from the table" would be the mistake — ask the walker, not the table.
 wordMkAllocSeat : Int -> Maybe String
 wordMkAllocSeat code =
     if code == tagFloat then

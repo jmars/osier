@@ -2912,6 +2912,18 @@ buildBuiltin b es =
         MkNum ->
             buildMk RtLayout.valLayout.tagNumber es
 
+        MkNumAssert ->
+            -- THE ASSERTED FIXNUM (perf payload u1): one node, its own
+            -- constructor, so the classifier and the emitter can both tell it
+            -- from the boxing `mknum`.  The val arm's lowering is `buildMk`'s
+            -- tree, byte for byte — the assert exists only on the word arm.
+            case es of
+                [ w ] ->
+                    Ok (Unsafe (RawMkNumAssert { word = w }))
+
+                _ ->
+                    Err arityBug
+
         MkBool ->
             buildMk RtLayout.valLayout.tagBoolean es
 

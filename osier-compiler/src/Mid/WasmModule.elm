@@ -1331,6 +1331,9 @@ rawOperands node =
         RawMkValue r ->
             r.words
 
+        RawMkNumAssert r ->
+            [ r.word ]
+
         RawAllocVector e ->
             [ e ]
 
