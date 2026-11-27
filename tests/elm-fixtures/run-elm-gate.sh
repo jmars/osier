@@ -945,6 +945,43 @@ run defuncv    overapp    "6"                3
 run defuncv    nested     "5"                3
 run defuncv    multiCap   "211"              1 2
 run defuncv    rawCap     "14"               3
+# ==================== AFFINE U2: RULE E-CTOR (the ctor-cell elision) ====================
+# `tests/elm-fixtures/affinev.elm` — one function per shape of RULE E-CTOR
+# (src/Mid/Qbe/Affine.elm): a constructor cell that is built and immediately
+# taken apart by a `case` never exists — the pattern's binders are bound to the
+# constructor's FIELD VALUES and no cell is allocated.  THE GOLDENS ARE THE
+# KNOB-OFF ANSWERS: every value below was measured twice, with the pass ON (the
+# default word-arm compile) and with QBE_NOAFFINE=0, and the two runs agree —
+# the pass must not change what a program MEANS.  The structural half (no cell
+# call, no tag test, and the four refused shapes keeping theirs) lives in
+# TestMain's AFFINE U2 rows; these rows are the differential.
+#
+#   main        the sum of every row below (186)
+#   direct      shape (B): the `case` scrutinee IS the constructor call
+#   binder      shape (A): a let-bound cell whose ONE use is the scrutinee
+#   shared      the SAME binder read by TWO `case`s: NOT elided
+#   captured    the only use is inside a nested let-function: NOT elided
+#   nested      the taken alt has a LITERAL sub-pattern: NOT elided
+#   wild        a wildcard alt AFTER the constructor alt: the ctor alt is taken
+#   esc         the cell is handed to a CALL: it escapes, NOT elided
+#   twoAlt      a NON-matching constructor alt first, then the matching one
+#   nobind      the pattern binds NOTHING (`Box _`)
+#   pair        TWO fields, both bound (element 1 -> arg 1, element 2 -> arg 2)
+#   litArg      the constructor's argument is a LITERAL (`Box 7`)
+#   retRead     the cell is RETURNED by its binder: NOT elided, read back
+run affinev    main       "186"
+run affinev    direct     "11"               10
+run affinev    binder     "11"               10
+run affinev    shared     "30"               10
+run affinev    captured   "23"               10
+run affinev    nested     "6"                5
+run affinev    wild       "10"               10
+run affinev    esc        "10"               10
+run affinev    twoAlt     "12"               10
+run affinev    nobind     "7"                10
+run affinev    pair       "34"               3 4
+run affinev    litArg     "17"               10
+run affinev    retRead    "15"               10
 # Self-tail INSIDE a lex frame: rebuilds lex[] in place at the tail, the path
 # that carries the whole lex[] win (the hot list loops are self-tail recursive).
 run lexselftail main       "$(read_expected lexselftail)"
