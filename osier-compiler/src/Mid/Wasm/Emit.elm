@@ -176,13 +176,43 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
 --     their `_u` twins), and the matching `store8`/`store16`/`store32`.  The
 --     sign is the node's field, never inferred.
 --
+-- W8b ADDS THE FUNCTION TABLE, and with it the one node family that needs an
+-- indirect call:
+--
+--   * THE TABLE (section 4) plus ONE ACTIVE ELEMENT SEGMENT (section 9) over
+--     every REACHED defun in reach order, followed by the SYNTHESIZED
+--     DISPATCHERS `rt_call0` .. `rt_call16` and `rt_call2r` — the wasm analog of
+--     `Mid.Qbe.Lower.rtCallFuncs`/`rtCallTwoRange` (:19229/:19303) and of the
+--     `qbe_meta` table it publishes.  A table index is a SLOT NUMBER and tables
+--     are a separate index space, so no function/import/export index moves;
+--   * `Unsafe (RawSym sym)` — the function-symbol address, which in this
+--     backend is a TABLE INDEX CONSTANT.  That is what a closure cell's word 0
+--     carries (`Rt.apply-at` reads it as `wload(code, 0)` and hands it to
+--     `rt_callN`), so the runtime's "word 0 is the code pointer" invariant is
+--     preserved with an index in place of an address — emitter-internal, with
+--     `runtime.mid` untouched;
+--   * `Unsafe (RawCallAgg {fn,args,shape})` — `call_indirect`: the args in
+--     source order, then the table index, then the type of `(nargs) -> i64`.
+--     Both shapes (`val`, `ret`) answer an i64 ADDRESS of the callee's block,
+--     because every function in this module returns one word: the `:val`
+--     aggregate return and the 80-byte `:ret` block differ in what the callee
+--     writes there, not in what crosses.
+--
+-- THE INDEX IS THE ARC'S SILENT-WRONG RISK (plan §5 item 1).  Every function in
+-- this module has the same `(i64..) -> i64` shape, so a `call_indirect` through
+-- the WRONG slot cannot trap on a type mismatch — it runs a different function
+-- and prints a different number.  The guard is `checkTable`, run at emit time: it
+-- compares the slot `rawsym` will bake in against the slot the element segment
+-- writes AND against the code section's own position derivation, and fails the
+-- emit loudly on any disagreement — plus the probe, whose closure body is a
+-- distinct defun, so the value proves the slot points where the name says.
+--
 -- WHAT IS DELIBERATELY NOT HERE, each a NAMED refusal below: closures/lambdas as
 -- VALUES (`Lam`, an under-applied `App`, a bare `GRef`), `Case`, the aggregate
 -- builders (`Con`/`Tup`/`RecordLit`/...), `Loop`/`Break`/`Continue`,
--- `RawCallAgg`/`RawSym`/`RawAllocN`
--- (a wasm code pointer is a `call_indirect` TABLE index and nothing reached takes
--- one — the boot's entry is the import, not a pointer),
--- `RawTagOf`, and `LFloat` (an f64 constant would
+-- `RawAllocN` (a stack-storage block: the frame it is carved from has no wasm
+-- analogue here), `RawTagOf`, and
+-- `LFloat` (an f64 constant would
 -- need a compile-time bit encoder; no servable seat's closure contains one).
 
 import Dict exposing (Dict)
@@ -307,7 +337,7 @@ emitWith boundary rawAbiKeys defuns keys =
                             else
                                 []
 
-                        fx =
+                        fx0 =
                             { alloc =
                                 if boundary then
                                     Just importCount
@@ -346,27 +376,103 @@ emitWith boundary rawAbiKeys defuns keys =
                                 else
                                     Nothing
                             , rawAbi = rawAbiKeys
+                            , table = Dict.empty
+                            , types = Dict.empty
                             }
                     in
-                    case sequence (List.map (helperFunc fx) helperNames) of
+                    case sequence (List.map (helperFunc fx0) helperNames) of
                         Err msg ->
                             Err msg
 
                         Ok helpers ->
-                            case sequence (List.map (emitFunc fx) picked) of
+                            let
+                                -- W8b: THE TYPE TABLE is decided HERE, not in
+                                -- `assemble`, because an indirect call needs its
+                                -- type INDEX while the body is being emitted.
+                                -- The order is the one `assemble` wrote before
+                                -- this unit (the imports' types, then the
+                                -- helpers', then the defuns'), with this unit's
+                                -- additions APPENDED — so no existing key's index
+                                -- moves and every artifact that reaches neither
+                                -- `RawSym` nor `RawCallAgg` keeps its old type
+                                -- indices.
+                                dispatchTypeKeys =
+                                    List.map (\n -> typeKey n 1) (List.range 0 (maxDispatchArity + 2))
+                                        ++ List.map (\( _, n ) -> typeKey n 1) dispatchers
+
+                                typeKeys =
+                                    distinct
+                                        (List.map (\( _, a ) -> typeKey a 1) imports
+                                            ++ List.map (\h -> typeKey h.arity h.results) helpers
+                                            ++ List.map (\d -> typeKey (arityOfDefun d) 1) picked
+                                            ++ (if boundary then
+                                                    dispatchTypeKeys
+
+                                                else
+                                                    []
+                                               )
+                                        )
+
+                                -- W8b: the FUNCTION TABLE's slots, in table
+                                -- order: the reached defuns (reach order, the
+                                -- order `picked` already is — plan §6 R7), then
+                                -- the dispatchers.  `assemble` re-derives the
+                                -- same list from the code section's positions and
+                                -- `checkTable` makes the two agree or the emit
+                                -- fail.
+                                defunTableEntries =
+                                    List.filterMap
+                                        (\d -> Maybe.map (\ix -> ( d.key, ix )) (Dict.get d.key fx0.funcs))
+                                        picked
+
+                                dispatcherBase =
+                                    importCount + List.length helpers + List.length picked
+
+                                tableEntries =
+                                    defunTableEntries
+                                        ++ List.indexedMap (\k ( n, _ ) -> ( n, dispatcherBase + k )) dispatchers
+
+                                fx =
+                                    { fx0
+                                        | types = Dict.fromList (List.indexedMap (\i k -> ( k, i )) typeKeys)
+                                        , table =
+                                            if boundary then
+                                                Dict.fromList (List.indexedMap (\i ( n, _ ) -> ( n, i )) tableEntries)
+
+                                            else
+                                                Dict.empty
+                                    }
+                            in
+                            case
+                                sequence
+                                    (List.map (dispatcherFunc fx)
+                                        (if boundary then
+                                            dispatchers
+
+                                         else
+                                            []
+                                        )
+                                    )
+                            of
                                 Err msg ->
                                     Err msg
 
-                                Ok funcs ->
-                                    Ok
-                                        (assemble boundary
-                                            imports
-                                            helpers
-                                            funcs
-                                            picked
-                                            statics
-                                            arena
-                                        )
+                                Ok synthetic ->
+                                    case sequence (List.map (emitFunc fx) picked) of
+                                        Err msg ->
+                                            Err msg
+
+                                        Ok funcs ->
+                                            assemble boundary
+                                                imports
+                                                helpers
+                                                funcs
+                                                picked
+                                                statics
+                                                arena
+                                                typeKeys
+                                                synthetic
+                                                tableEntries
 
 
 
@@ -378,6 +484,17 @@ type alias Helper =
     }
 
 
+{-| The module's bytes, or the INDEX SELF-CHECK's refusal.
+
+`assemble` is where the CODE SECTION's positions are decided (imports, then the
+helpers, then the defuns in reach order, then the synthesized dispatchers), so it
+is where W8b's `checkTable` runs: the table's slots are compared against these
+positions, and a disagreement fails the emit instead of emitting a
+`call_indirect` that would run a different function.  The two derivations are
+deliberately separate — the table's defun slots come from `fx.funcs` (the dict a
+`RawCall` also resolves through), its dispatcher slots from the table-order
+constant in `emitWith`, and the positions here from the section's own counts.
+-}
 assemble :
     Bool
     -> List ( String, Int )
@@ -386,25 +503,26 @@ assemble :
     -> List Defun
     -> List ( String, Int, List Int )
     -> Int
-    -> Bytes
-assemble boundary imports helpers funcs picked statics arena =
+    -> List Int
+    -> List ( Int, Bytes )
+    -> List ( String, Int )
+    -> Result String Bytes
+assemble boundary imports helpers funcs picked statics arena typeKeys synthetic tableEntries =
     let
-        typeKey params results =
-            params * 2 + results
-
         helperKeys =
             List.map (\h -> typeKey h.arity h.results) helpers
 
         funcKeys =
             List.map (\( a, _ ) -> typeKey a 1) funcs
 
-        allKeys =
-            helperKeys ++ funcKeys
+        -- W8b: the synthesized dispatchers are FUNCTION-SECTION entries like any
+        -- other function (they are not imports and not exported), so they are
+        -- appended after the defuns' bodies and their keys land in section 3.
+        syntheticKeys =
+            List.map (\( a, _ ) -> typeKey a 1) synthetic
 
-        -- imports' types must be in the table too (an import entry names one),
-        -- but they are NOT function-section entries.
-        keys =
-            distinct (List.map (\( _, a ) -> typeKey a 1) imports ++ allKeys)
+        allKeys =
+            helperKeys ++ funcKeys ++ syntheticKeys
 
         types =
             List.map
@@ -418,10 +536,10 @@ assemble boundary imports helpers funcs picked statics arena =
                     in
                     funcType params results
                 )
-                keys
+                typeKeys
 
         typeIndex k =
-            indexOf k keys
+            indexOf k typeKeys
 
         importCount =
             List.length imports
@@ -452,7 +570,37 @@ assemble boundary imports helpers funcs picked statics arena =
             List.map (\h -> Bin.u32 (List.length h.body) ++ h.body) helpers
 
         funcCodes =
-            List.map (\( _, body ) -> Bin.u32 (List.length body) ++ body) funcs
+            List.map (\( _, body ) -> Bin.u32 (List.length body) ++ body) (funcs ++ synthetic)
+
+        -- W8b: THE TABLE (section 4) and its ONE ELEMENT SEGMENT (section 9).
+        -- Section 4 sits between the function section (3) and memory (5);
+        -- section 9 sits between the export section (7) and the code section
+        -- (10) — the format requires the ids to increase, and nothing here
+        -- reorders anything else.
+        tableSlots =
+            List.map Tuple.second tableEntries
+
+        tableSection =
+            if List.isEmpty tableSlots then
+                []
+
+            else
+                [ Bin.section 4 (Bin.vec [ Bin.funcTable (List.length tableSlots) ]) ]
+
+        elemSection =
+            if List.isEmpty tableSlots then
+                []
+
+            else
+                [ Bin.section 9 (Bin.vec [ Bin.activeElemSegment 0 tableSlots ]) ]
+
+        -- THE INDEPENDENT DERIVATION the self-check compares against: every
+        -- function's index as THIS section numbers them.
+        codeSectionTable =
+            List.indexedMap (\i d -> ( d.key, importCount + helperCount + i )) picked
+                ++ List.indexedMap
+                    (\k ( n, _ ) -> ( n, importCount + helperCount + List.length funcs + k ))
+                    dispatchers
 
         globalSection =
             if boundary then
@@ -505,23 +653,35 @@ assemble boundary imports helpers funcs picked statics arena =
 
             else
                 [ Bin.section 2 (Bin.vec importEntries) ]
+
+        bytes =
+            Bin.moduleBytes
+                (List.concat
+                    [ [ Bin.section 1 (Bin.vec types) ]
+                    , importSection
+                    , [ Bin.section 3
+                            (Bin.vec (List.map (\k -> Bin.u32 (typeIndex k)) allKeys))
+                      ]
+                    , tableSection
+                    , [ Bin.section 5 (Bin.vec [ [ 0x00 ] ++ Bin.u32 pages ]) ]
+                    , globalSection
+                    , [ Bin.section 7
+                            (Bin.vec (memoryExport :: (helperExports ++ funcExports)))
+                      ]
+                    , elemSection
+                    , [ Bin.section 10 (Bin.vec (helperCodes ++ funcCodes)) ]
+                    , dataSection
+                    ]
+                )
     in
-    Bin.moduleBytes
-        (List.concat
-            [ [ Bin.section 1 (Bin.vec types) ]
-            , importSection
-            , [ Bin.section 3
-                    (Bin.vec (List.map (\k -> Bin.u32 (typeIndex k)) allKeys))
-              ]
-            , [ Bin.section 5 (Bin.vec [ [ 0x00 ] ++ Bin.u32 pages ]) ]
-            , globalSection
-            , [ Bin.section 7
-                    (Bin.vec (memoryExport :: (helperExports ++ funcExports)))
-              ]
-            , [ Bin.section 10 (Bin.vec (helperCodes ++ funcCodes)) ]
-            , dataSection
-            ]
-        )
+    if List.isEmpty tableEntries then
+        -- No table (W1's mode): there are no slots to check, and the code
+        -- section's positions are not an index space anything can name.
+        Ok bytes
+
+    else
+        checkTable { entries = tableEntries, codeSection = codeSectionTable }
+            |> Result.map (\() -> bytes)
 
 
 {-| Where the static data segment starts: above page 0's low KiB (the host
@@ -531,6 +691,297 @@ load of a static is aligned.
 staticBase : Int
 staticBase =
     4096
+
+
+
+-- ============================ W8b: THE FUNCTION TABLE ============================
+-- A wasm CODE POINTER is a TABLE SLOT NUMBER, and `call_indirect` is the only
+-- instruction that calls through one.  Three things live here: the dispatchers
+-- the runtime's `rawsym("rt_callN")` names, the pointer arithmetic the two-range
+-- bridge needs, and the SELF-CHECK that makes a wrong slot fail the emit
+-- instead of printing a different number (plan §5 item 1, the arc's risk #1).
+
+
+{-| A function type's KEY: params and results packed into one `Int`, so the type
+table is a keyed list — `assemble` writes the section from the list and resolves
+a key to its index.  Hoisted out of `assemble` in W8b because an INDIRECT CALL
+needs its type index while the body is being emitted, not afterwards.
+-}
+typeKey : Int -> Int -> Int
+typeKey params results =
+    params * 2 + results
+
+
+{-| The dispatch ceiling — `Mid.RtLayout.maxArity` (the `rt_callN` table bound
+the closure ABI is built around), read from the layout rather than spelled here
+a second time.
+-}
+maxDispatchArity : Int
+maxDispatchArity =
+    RtLayout.maxArity
+
+
+{-| W8b: the SYNTHESIZED DISPATCHERS, as (name, wasm arity) in TABLE ORDER.
+`rt_callN` is `Mid.Qbe.Lower.rtCallFuncs`'s parameter list — (`fn`, `e`, then the
+N argument pointers) — and `rt_call2r` is `rtCallTwoRange`'s (`code`, `caps`,
+`napp`, `args`, `nargs`).  They are not `Mid.Ir` defuns: no `.mid` source
+contains them, the QBE lane synthesizes them the same way, and the table is what
+makes them addressable.
+-}
+dispatchers : List ( String, Int )
+dispatchers =
+    List.map (\n -> ( "rt_call" ++ String.fromInt n, n + 2 )) (List.range 0 maxDispatchArity)
+        ++ [ ( "rt_call2r", 5 ) ]
+
+
+{-| One dispatcher's code body (locals included; the code entry's length prefix
+is the caller's, exactly as for `emitFunc`'s answer).
+
+`rt_callN(fn, e, a0 .. a(n-1))` forwards `a0..a(n-1)` to the closure body `fn`
+names and DROPS `e`: a wasm defun's signature is its positional parameters and
+nothing else, because a capture that crosses a call is W8c's closure-value work
+(and until it lands, no reached defun has one).  The indirect call's type is the
+CALLEE's arity `n`, not the dispatcher's `n + 2` — that is the whole point of a
+dispatcher.
+-}
+dispatcherFunc : Fx -> ( String, Int ) -> Result String ( Int, Bytes )
+dispatcherFunc fx ( name, arity ) =
+    if name == "rt_call2r" then
+        twoRangeBody fx
+
+    else
+        typeAt fx (typeKey (arity - 2) 1)
+            |> Result.map
+                (\ti ->
+                    ( arity
+                    , localGroups []
+                        ++ List.concatMap lget (List.range 2 (arity - 1))
+                        ++ callIndirect (lget 0) ti
+                        ++ [ 0x0B ]
+                    )
+                )
+
+
+{-| `rt_call2r`: the TWO-RANGE apply bridge — `Rt.apply-at`'s applied-captures
+arm calls it with the applied captures and the applied args kept in their own
+arrays, so nothing is copied and nothing is malloc'd (the QBE lane's reason for
+existing, `Mid.Qbe.Lower:19303`).
+
+Locals 5/6/7 are `base`, `diff` and the total `arity`; the dispatch is one void
+`if` per arity inside one `block (result i64)`, each arm `br`ing out with the
+callee's value, and the LAST arm (`maxDispatchArity`) unconditional — the QBE
+chain's own shape, including its stated parity gap: an arity above
+`maxDispatchArity` lands in the last arm rather than being refused, because the
+closure-arity check upstream makes it unrepresentable.
+-}
+twoRangeBody : Fx -> Result String ( Int, Bytes )
+twoRangeBody fx =
+    sequence (List.map (twoRangeArm fx) (List.range 0 maxDispatchArity))
+        |> Result.map
+            (\arms ->
+                ( 5
+                , localGroups [ 3 ]
+                    ++ twoRangeSetup
+                    ++ [ 0x02, 0x7E ]
+                    ++ List.concat arms
+                    ++ [ 0x0B, 0x0B ]
+                )
+            )
+
+
+{-| `base = args - napp*valSize` (local 5), `diff = (caps + napp*valSize) -
+args` (local 6), `arity = napp + nargs` (local 7) — `rtCallTwoRange`'s `start`
+block, instruction for instruction.
+-}
+twoRangeSetup : Bytes
+twoRangeSetup =
+    lget 3
+        ++ lget 2
+        ++ i64c valSize
+        ++ [ 0x7E, 0x7D ]
+        ++ lset 5
+        ++ lget 1
+        ++ lget 2
+        ++ i64c valSize
+        ++ [ 0x7E, 0x7C ]
+        ++ lget 3
+        ++ [ 0x7D ]
+        ++ lset 6
+        ++ lget 2
+        ++ lget 4
+        ++ [ 0x7C ]
+        ++ lset 7
+
+
+{-| ONE arity of the two-range dispatch.  `arity == n` (local 7) selects it; the
+arm pushes n parameter pointers, then the table index, then `call_indirect`.
+Every arm but the last is a void `if` whose body `br 1`s out of the enclosing
+`block (result i64)` — depth 1 from inside the `if` — so the value crosses and
+the fall-through reaches the next arity test.
+-}
+twoRangeArm : Fx -> Int -> Result String Bytes
+twoRangeArm fx n =
+    typeAt fx (typeKey n 1)
+        |> Result.map
+            (\ti ->
+                let
+                    call =
+                        List.concatMap twoRangeParam (List.range 0 (n - 1))
+                            ++ callIndirect (lget 0) ti
+                in
+                if n < maxDispatchArity then
+                    lget 7 ++ i64c n ++ [ 0x51, 0x04, 0x40 ] ++ call ++ [ 0x0C, 0x01, 0x0B ]
+
+                else
+                    call
+            )
+
+
+{-| Param `i`'s pointer, BRANCHLESS — `rtCallTwoRange.paramPtr` exactly:
+`(i < napp) ? caps + i*valSize : args + (i - napp)*valSize`, computed as
+`base + (i < napp)*diff + i*valSize`, with the comparison widened to a 0/1 word
+(`i64.lt_s` then `i64.extend_i32_u`) so `diff` is either counted or dropped.
+
+The stride is `valSize` (the val arm's 40-byte cell): this is the ARM the wasm
+backend emits, and `Mid.Qbe.Lower.rtCallTwoRange`'s twin strides on
+`layout.valSizeBytes` for the same reason.
+-}
+twoRangeParam : Int -> Bytes
+twoRangeParam i =
+    lget 5
+        ++ (i64c i ++ lget 2 ++ [ 0x53, 0xAD ])
+        ++ lget 6
+        ++ [ 0x7E, 0x7C ]
+        ++ i64c (i * valSize)
+        ++ [ 0x7C ]
+
+
+{-| `call_indirect (type ti)` through table 0, with `indexBytes` as the slot.
+
+THE INDEX IS NARROWED: the instruction's index operand is an **i32** while this
+backend's word class is i64, so the slot number is wrapped first.  MEASURED —
+without the wrap the module fails validation with `call_indirect[0] expected
+type i32, found i64.const of type i64`.  MVP encoding: one table, so the table
+byte is a constant 0.
+-}
+callIndirect : Bytes -> Int -> Bytes
+callIndirect indexBytes ti =
+    indexBytes ++ [ 0xA7 ] ++ (0x11 :: (Bin.u32 ti ++ Bin.u32 0))
+
+
+{-| A type index, or a LOUD failure.  `indexOf` answers 0 for a missing key,
+which on an indirect call would be a well-formed module calling through the
+wrong signature — so this door does not use it.
+-}
+typeAt : Fx -> Int -> Result String Int
+typeAt fx k =
+    case Dict.get k fx.types of
+        Just i ->
+            Ok i
+
+        Nothing ->
+            Err
+                ("wasm: the function type "
+                    ++ String.fromInt (k // 2)
+                    ++ "i64 -> "
+                    ++ String.fromInt (modBy 2 k)
+                    ++ "i64 is not in this module's type table, so an indirect call would name a type index that does not exist"
+                )
+
+
+{-| W8b — THE INDEX SELF-CHECK, the arc's risk #1 (`handoff-jsbackend-w8-plan`
+§5 item 1).  A `call_indirect` through the wrong slot is a SILENT wrong answer
+here: every function in this module has the same `(i64..) -> i64` shape, so the
+engine's signature check cannot catch a swapped slot — it just runs a different
+function.
+
+`entries` is the table as `rawsym` sees it (slot order, each slot's function
+index); `codeSection` is the SAME list derived independently, from the code
+section's own position formula (imports, then helpers, then the defuns in reach
+order, then the synthesized dispatchers).  A disagreement anywhere — a name at
+the wrong slot, or a slot naming a different function — fails the EMIT with both
+numbers, because there is no later door that would notice.
+-}
+checkTable : { entries : List ( String, Int ), codeSection : List ( String, Int ) } -> Result String ()
+checkTable { entries, codeSection } =
+    if List.length entries /= List.length codeSection then
+        Err
+            ("wasm: the function table has "
+                ++ String.fromInt (List.length entries)
+                ++ " slots where the code section has "
+                ++ String.fromInt (List.length codeSection)
+                ++ " functions — every slot must name exactly one of them"
+            )
+
+    else
+        case checkTableUnique entries of
+            Err msg ->
+                Err msg
+
+            Ok () ->
+                checkTableRow 0 entries codeSection
+
+
+{-| No two slots may share a name: a `.mid` defun literally called `rt_call2`
+would collide with the synthesized dispatcher, and `Dict.fromList` keeps the
+LAST, so `rawsym` would bake in a slot the name does not mean.
+-}
+checkTableUnique : List ( String, Int ) -> Result String ()
+checkTableUnique entries =
+    let
+        go seen rest =
+            case rest of
+                [] ->
+                    Ok ()
+
+                ( name, _ ) :: more ->
+                    if Set.member name seen then
+                        Err ("wasm: the function table lists \"" ++ name ++ "\" twice — one name, two slots, so rawsym would name the wrong function")
+
+                    else
+                        go (Set.insert name seen) more
+    in
+    go Set.empty entries
+
+
+checkTableRow : Int -> List ( String, Int ) -> List ( String, Int ) -> Result String ()
+checkTableRow slot actual expected =
+    case ( actual, expected ) of
+        ( [], [] ) ->
+            Ok ()
+
+        ( ( aName, aIdx ) :: moreA, ( eName, eIdx ) :: moreE ) ->
+            if aName /= eName then
+                Err
+                    ("wasm: the function table's slot "
+                        ++ String.fromInt slot
+                        ++ " is \""
+                        ++ aName
+                        ++ "\" but the code section's slot "
+                        ++ String.fromInt slot
+                        ++ " is \""
+                        ++ eName
+                        ++ "\""
+                    )
+
+            else if aIdx /= eIdx then
+                Err
+                    ("wasm: the function table puts \""
+                        ++ aName
+                        ++ "\" in slot "
+                        ++ String.fromInt slot
+                        ++ " pointing at function "
+                        ++ String.fromInt aIdx
+                        ++ ", but the code section puts it at function "
+                        ++ String.fromInt eIdx
+                        ++ " — rawsym would bake in a slot that runs a DIFFERENT function"
+                    )
+
+            else
+                checkTableRow (slot + 1) moreA moreE
+
+        _ ->
+            Err "wasm: the function table and the code section disagree on their length"
 
 
 {-| W7c: the size of the FIXED CELL BLOCK `__host_cells` points at — 8 bytes for
@@ -1610,6 +2061,14 @@ type alias Fx =
     , cells : Int
     , depth : Maybe Int
     , rawAbi : Set String
+    , -- W8b: TABLE SLOT for every name a `RawSym` may bake in — the reached
+      -- defuns by key, then the synthesized dispatchers by name.  An empty table
+      -- is a module emitted without one (W1's mode), and `RawSym`/`RawCallAgg`
+      -- are refused there rather than pointed at a table that does not exist.
+      table : Dict String Int
+    , -- W8b: type key -> type SECTION index, so an indirect call can name its
+      -- signature while the body is being emitted.
+      types : Dict Int Int
     }
 
 
@@ -2818,16 +3277,63 @@ emitUnsafe st node =
                             ++ "\" (it is not in this module's data segment — the data layout and the tree disagree)"
                         )
 
-        -- W4: `rawstr`'s FUNCTION-symbol twin.  A wasm function pointer is a
-        -- TABLE index (call_indirect), and nothing in the reached runtime takes
-        -- one: the boot drives the entry through the `__osier_entry` import, not
-        -- through a code pointer.  A named refusal, not a guessed index.
+        -- W8b: `rawstr`'s FUNCTION-symbol twin, now a TABLE INDEX.  A wasm code
+        -- pointer is a table slot, and the table is what makes one addressable:
+        -- the index is the value a closure cell's word 0 carries (`Rt.apply-at`
+        -- reads it with `wload(code, 0)` and hands it to `rt_callN`), so word 0
+        -- keeps the runtime's meaning with a slot number where the QBE lane puts
+        -- an address.  A name the table does not hold is refused BY NAME rather
+        -- than guessed: a mangled QBE label (`q_Rt_...`) is not a key of this
+        -- module, and a defun the reach did not take has no slot.
         RawSym sym ->
-            refuse
-                ("the function symbol rawSym \""
-                    ++ sym
-                    ++ "\" (a wasm code pointer is a table index and no reached code takes one — the boot's entry is the __osier_entry import, plan §2 D4)"
-                )
+            case Dict.get sym st.fx.table of
+                Just slot ->
+                    Ok ( i64c slot, st )
+
+                Nothing ->
+                    refuse
+                        ("the function symbol rawSym \""
+                            ++ sym
+                            ++ "\" (it is not in this module's function table — the table holds the reached defuns by key and the synthesized rt_call0..rt_call16/rt_call2r dispatchers, and a name outside that set is a QBE-mangled label or a defun the reach did not take)"
+                        )
+
+        -- W8b: AN AGGREGATE CALL — `aggcall <shape> <callee>(args)`, the
+        -- runtime's own indirect call (`rt_callN`/`rt_call2r` by symbol, or a
+        -- code pointer loaded out of a closure body).  The stack order is the
+        -- instruction's: every argument in source order, THEN the table index
+        -- (call_indirect pops the index last), then the type of `nargs -> i64`.
+        --
+        -- ONE CLASS FOR EVERY SHAPE.  A `:val` result and the 80-byte `:ret`
+        -- block differ in what the CALLEE writes, not in what crosses: both hand
+        -- back one word, the address of the block (`vecload(r, 0)` at every
+        -- `rt_callN`/`rt_call2r` site reads a value at exactly that address).
+        RawCallAgg r ->
+            if Dict.isEmpty st.fx.table then
+                refuse "RawCallAgg (an indirect call through the function table — this module was emitted without one)"
+
+            else if List.length r.args > maxDispatchArity + 2 then
+                refuse
+                    ("an aggregate call with "
+                        ++ String.fromInt (List.length r.args)
+                        ++ " arguments (the type table covers 0.."
+                        ++ String.fromInt (maxDispatchArity + 2)
+                        ++ ", the dispatchers' own signatures)"
+                    )
+
+            else
+                emitExps st r.args
+                    |> Result.andThen
+                        (\( argBytes, st1 ) ->
+                            emitExp { st1 | tail = False } r.fn
+                                |> Result.andThen
+                                    (\( fnBytes, st2 ) ->
+                                        typeAt st.fx (typeKey (List.length r.args) 1)
+                                            |> Result.map
+                                                (\ti ->
+                                                    ( List.concat argBytes ++ callIndirect fnBytes ti, st2 )
+                                                )
+                                    )
+                        )
 
         -- W4: `allocraw(n)` — n RAW BYTES from the bump heap.  The runtime's
         -- `Rt.allocRaw` returns a `:val` whose payload word 0 is the body, and
@@ -3743,7 +4249,7 @@ refuse what =
     Err
         ("wasm: "
             ++ what
-            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word/string/symbol/bool literals, binders, let, a classed if, ShortOr/ShortAnd, App/GRef (a saturated self-tail becomes a loop, any other saturated call a direct wasm call), the whole RawBin family (the integer ops at i64, the bitwise six at i32 between a wrap and an extension), RawCmp, RawUn, the word/byte load-store family, the width-typed struct field (RawMemLoad/RawMemStore: i8/u8/i16/u16/i32/u32), RawTagIs/RawPayload/RawPayload32/RawMkValue/RawVecBody/RawVecLoad/RawVecAddr/RawVecStore/RawVecLen/RawStrByte/RawCStr, RawAllocRaw/RawAllocVector (the bump heap), RawCall/RawCallRaw/RawCallExtern, RawIToF/RawFltBin/RawFltCmp/RawLoadFlt (the float word), WithRoots (the rooted-frame no-op). STILL REFUSED BY NAME: the aggregate/closure forms (Lam, an under-applied App, a bare GRef), Case/Con/Tup/Record*/ListLit, Loop/Break/Continue, RawTagOf/RawSym/RawCallAgg/RawTailCall/RawDataAddr/RawAllocN, and LFloat)"
+            ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word/string/symbol/bool literals, binders, let, a classed if, ShortOr/ShortAnd, App/GRef (a saturated self-tail becomes a loop, any other saturated call a direct wasm call), the whole RawBin family (the integer ops at i64, the bitwise six at i32 between a wrap and an extension), RawCmp, RawUn, the word/byte load-store family, the width-typed struct field (RawMemLoad/RawMemStore: i8/u8/i16/u16/i32/u32), RawTagIs/RawPayload/RawPayload32/RawMkValue/RawVecBody/RawVecLoad/RawVecAddr/RawVecStore/RawVecLen/RawStrByte/RawCStr, RawAllocRaw/RawAllocVector (the bump heap), RawCall/RawCallRaw/RawCallExtern, RawIToF/RawFltBin/RawFltCmp/RawLoadFlt (the float word), WithRoots (the rooted-frame no-op), RawSym/RawCallAgg (the function table and call_indirect). STILL REFUSED BY NAME: the aggregate/closure forms (Lam, an under-applied App, a bare GRef), Case/Con/Tup/Record*/ListLit, Loop/Break/Continue, RawTagOf/RawTailCall/RawDataAddr/RawAllocN, and LFloat)"
         )
 
 
