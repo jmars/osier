@@ -246,6 +246,12 @@ spelling exists yet to rewrite the runtime with.
   also a KNOWN BOOL under §1.2's condition rule, so this fixture keeps compiling on
   both arms (row `BOOLCOND (k)`); a `val` binder holding `mknum(..)` in the same place
   is the J1 reject `BOOLCOND (a)` pins.
+- **A parameter is a MUTABLE local, C-style**: assigning a raw-word (`word`/`int`/`bool`/`*T`)
+  parameter anywhere in its defun is legal and lowers through the same auto-cell a declared
+  local gets — a cell allocated and initialised from the parameter register in the defun's
+  prologue, so the register is only the initialiser and `x = x + 1` in a loop never stores
+  through it (before this unit it did: reads and writes went through `%a0` as a pointer and
+  the program segfaulted, rc=139 on both arms). Citations: `TestMain` row ``PARAMCELL (a) THE SHAPE, on BOTH arms: a `-> word` param assigned in a loop is an AUTO-CELL allocated in the defun's prologue — `alloc8 8`, exactly ONE `storel %a0` (the param register is only the INITIALISER), reads back through `loadl`, and NOT ONE `add %a0`, so no read and no write goes through the param register as a pointer``, the precision row ``PARAMCELL (d)`` (an UNASSIGNED param stays a plain register — `ret %a0`, no cell), and the gate rows `user-mid-paramcell` / `user-mid-paramcell-val` (fixture `tools/qbe/fixtures/user-mid-paramcell.mid`, both arms, same golden). A `recur(..)` whose argument is an assigned param is a loud emit-time refusal (the word loop's constant-param rule), not a miscompile.
 - `struct S { f : i32; g : u16; tab : word[3]; }` — real C layout, declaration order,
   per-field alignment from the declared width. A struct **value** binder is `S s;`
   (frame memory, memset to zero) and assignment between two struct values is a copy.
