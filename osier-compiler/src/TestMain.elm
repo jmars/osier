@@ -14695,6 +14695,7 @@ checks rt rawMidText =
         ++ midcValTestRows rt rawMidText
         ++ midcArmBindRows rt rawMidText
         ++ midcBoolCondRows rt rawMidText
+        ++ midcElseifRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
@@ -26268,6 +26269,207 @@ loopRetFn rt src prefix =
 
         Err _ ->
             Nothing
+
+
+-- ==================== mid-c ELSE-IF (parser sugar) ====================
+
+
+{-| ELSEIF — C's `else if (c) {..}` chain accepted in the STATEMENT/TERM `if`
+(Parse.ifTail) as PARSER SUGAR: the parser desugars it into exactly the AST the
+nested spelling `else { if (c) {..} }` builds, so the checker and the lowerer
+are untouched and the two spellings must LOWER TO THE SAME BYTES.
+
+The rows are, in order of strength:
+
+  * (a) the whole TREE of a chained block equals the nested spelling's, spans
+    zeroed (the two sources' offsets necessarily differ — every other byte of
+    the tree must not).  (c) is the same at three deep, (d) the one-sided
+    shape whose inner if has NO final else.
+  * (b) the SYNTHESIZED node's span points at the inner `if` keyword — the
+    honest position for an error raised on the desugared term.
+  * (e)/(f) the emitted .ssa of the chained program and its nested twin are
+    the SAME STRING on the word arm and on the val arm — the strongest
+    statement about the desugar, and the one a checker/lowerer change would
+    break.
+  * (g)-(j) the rejects stay LOUD: a stray `else` after an if that already took
+    its else, an `else` followed by something that is neither a block nor an
+    `if` (the message names the two spellings), `else if` without the
+    condition's parentheses, and the EXPRESSION-position `if (c) {..} else if
+    ..` (`EIfBlock`'s else is a VALUE block — the sugar must not leak there;
+    that row is green before and after, which is its point).
+-}
+midcElseifRows : Rt.Runtime -> String -> List String
+midcElseifRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "ELSEIF (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — row (e) reads the word arm" False ]
+
+        Ok wordRt ->
+            [ check "ELSEIF (a) C's `else if (c) {..} else {..}` chain parses in TERM position and DESUGARS TO EXACTLY the nested spelling's tree: the whole AST compared (spans zeroed) against `else { if (c) {..} else {..} }` — this is the unit's contract, not a shape approximation"
+                (elseifTree elseifChainSrc == elseifTree elseifNestedSrc)
+
+            , check "ELSEIF (b) the SYNTHESIZED else-block term's span points at the inner `if` KEYWORD (row 4, col 10 of the chained source) — a desugared node that lies about where it came from would misplace every checker error raised on it"
+                (case elseifElseTermSpan elseifChainSrc of
+                    Just span ->
+                        let
+                            pos =
+                                Ast.renderSpan elseifChainSrc span
+                        in
+                        pos.row == 4 && pos.col == 10
+
+                    Nothing ->
+                        False
+                )
+
+            , check "ELSEIF (c) a THREE-DEEP chain (`else if` three times, four arms) parses and equals its nested twin — the recursion is not one level deep"
+                (elseifTree elseifDeepSrc == elseifTree elseifDeepNestedSrc)
+
+            , check "ELSEIF (d) a ONE-SIDED chain (`else if` with NO final `else`) parses and equals its one-sided nested twin — the recursion yields `Nothing` from the inner tail, it does not demand an else"
+                (elseifTree elseifOneSidedSrc == elseifTree elseifOneSidedNestedSrc)
+
+            , check "ELSEIF (e) the two spellings LOWER TO BYTE-IDENTICAL .ssa on the WORD arm (`emitUserSsaWord`), for a defun holding one STATEMENT-position one-sided chain and one TERM-position chain with a final else"
+                (case ( emitUserSsaWord wordRt elseifChainMid, emitUserSsaWord wordRt elseifNestedMid ) of
+                    ( Ok a, Ok b ) ->
+                        a == b && String.contains "$q_EifCh_x2ef(l" a
+
+                    _ ->
+                        False
+                )
+
+            , check "ELSEIF (f) the same two spellings lower to byte-identical .ssa on the VAL arm (`emitUserSsa`) — the desugar is arm-independent because it is done before either arm exists"
+                (case ( emitUserSsa rt elseifChainMid, emitUserSsa rt elseifNestedMid ) of
+                    ( Ok a, Ok b ) ->
+                        a == b && String.contains "$q_EifCh_x2ef(l" a
+
+                    _ ->
+                        False
+                )
+
+            , check "ELSEIF (g) a STRAY `else` (the outer if already took its else) stays the loud handback the block reports: `exactly one terminator ... nothing may follow it` — the new else arm must not turn it into a silent missing-else"
+                (case Parse.parseBlock elseifStrayElseSrc of
+                    Err msg ->
+                        String.contains "exactly one terminator" msg && String.contains "nothing may follow it" msg
+
+                    Ok _ ->
+                        False
+                )
+
+            , check "ELSEIF (h) an `else` followed by something that is neither a braced block nor an `if` is LOUD and NAMES the grammar it wanted (`an `else` must be followed by a braced block ... or an `if (cond)` ...`) — the handback to `Nothing` is for an ABSENT else only, never for a malformed one"
+                (case Parse.parseBlock elseifGarbageElseSrc of
+                    Err msg ->
+                        String.contains "else" msg && String.contains "braced block" msg && String.contains "`if (cond)`" msg
+
+                    Ok _ ->
+                        False
+                )
+
+            , check "ELSEIF (i) `else if` WITHOUT the condition's parentheses is LOUD with the if's own grammar message (`needs its condition in parentheses`) — the recursive tail reuses `parenCond`/`commit`, so the inner if is as strict as the outer"
+                (case Parse.parseBlock elseifMissingParensSrc of
+                    Err msg ->
+                        String.contains "needs its condition in parentheses" msg
+
+                    Ok _ ->
+                        False
+                )
+
+            , check "ELSEIF (j) EXPRESSION position is UNAFFECTED: `if (c) {..} else if (..) {..}` in an expression slot still fails on the VALUE block it wants (`expected `{``) — EIfBlock's else is a block of value, and the statement/term sugar must not leak into it"
+                (case Parse.parseExp elseifExprPosSrc of
+                    Err msg ->
+                        String.contains "expected `{`" msg
+
+                    Ok _ ->
+                        False
+                )
+            ]
+
+
+elseifTree : String -> Result String Ast.BareBlock
+elseifTree src =
+    Result.map (Ast.bareBlock << zeroSpans) (Parse.parseBlock src)
+
+
+{-| The span of the ELSE block's terminator in a parsed if-chain block — the
+node the sugar SYNTHESIZES.
+-}
+elseifElseTermSpan : String -> Maybe Ast.Span
+elseifElseTermSpan src =
+    case Parse.parseBlock src of
+        Ok b ->
+            case b.term.node of
+                Ast.TIf _ _ mels ->
+                    Maybe.map (\els -> els.term.span) mels
+
+                _ ->
+                    Nothing
+
+        Err _ ->
+            Nothing
+
+
+elseifChainSrc : String
+elseifChainSrc =
+    "{\n  if (a) {\n    return 1;\n  } else if (b) {\n    return 2;\n  } else {\n    return 3;\n  }\n}"
+
+
+elseifNestedSrc : String
+elseifNestedSrc =
+    "{\n  if (a) {\n    return 1;\n  } else {\n    if (b) {\n      return 2;\n    } else {\n      return 3;\n    }\n  }\n}"
+
+
+elseifDeepSrc : String
+elseifDeepSrc =
+    "{\n  if (a) {\n    return 1;\n  } else if (b) {\n    return 2;\n  } else if (c) {\n    return 3;\n  } else {\n    return 4;\n  }\n}"
+
+
+elseifDeepNestedSrc : String
+elseifDeepNestedSrc =
+    "{\n  if (a) {\n    return 1;\n  } else {\n    if (b) {\n      return 2;\n    } else {\n      if (c) {\n        return 3;\n      } else {\n        return 4;\n      }\n    }\n  }\n}"
+
+
+elseifOneSidedSrc : String
+elseifOneSidedSrc =
+    "{\n  if (a) {\n    return 1;\n  } else if (b) {\n    return 2;\n  }\n}"
+
+
+elseifOneSidedNestedSrc : String
+elseifOneSidedNestedSrc =
+    "{\n  if (a) {\n    return 1;\n  } else {\n    if (b) {\n      return 2;\n    }\n  }\n}"
+
+
+{-| The emit pair: ONE defun holding BOTH item kinds — a STATEMENT-position
+one-sided chain (`if (n == 0) .. else if (n == 1) ..`, with the block's own
+terminator after it) and a TERM-position chain with a final else.  The same
+module name on both sides, so the mangled symbols match and the .ssa strings
+are comparable verbatim.
+-}
+elseifChainMid : String
+elseifChainMid =
+    "module EifCh\ndefun EifCh.f(n : word) -> word {\n  word r = 9;\n  if (n == 0) {\n    return 10;\n  } else if (n == 1) {\n    return 20;\n  }\n  if (n == 2) {\n    return 30;\n  } else if (n == 3) {\n    return 40;\n  } else {\n    return r;\n  }\n}"
+
+
+elseifNestedMid : String
+elseifNestedMid =
+    "module EifCh\ndefun EifCh.f(n : word) -> word {\n  word r = 9;\n  if (n == 0) {\n    return 10;\n  } else {\n    if (n == 1) {\n      return 20;\n    }\n  }\n  if (n == 2) {\n    return 30;\n  } else {\n    if (n == 3) {\n      return 40;\n    } else {\n      return r;\n    }\n  }\n}"
+
+
+elseifStrayElseSrc : String
+elseifStrayElseSrc =
+    "{\n  if (c) {\n    return 1;\n  } else {\n    return 2;\n  } else {\n    return 3;\n  }\n}"
+
+
+elseifGarbageElseSrc : String
+elseifGarbageElseSrc =
+    "{\n  if (c) {\n    return 1;\n  } else return 2;\n}"
+
+
+elseifMissingParensSrc : String
+elseifMissingParensSrc =
+    "{\n  if (c) {\n    return 1;\n  } else if c {\n    return 2;\n  }\n}"
+
+
+elseifExprPosSrc : String
+elseifExprPosSrc =
+    "if (c) { return 1; } else if (d) { return 2; } else { return 3; }"
 
 
 {-| J17 — `return`/`recur` INSIDE A LOOP BODY is a LOUD REJECT (the loop
