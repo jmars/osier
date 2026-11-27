@@ -14982,6 +14982,17 @@ rank2Rows =
                 Ok _ ->
                     "<accepted>"
 
+        -- The RENDERED message (summary + detail), for the rows that pin the
+        -- DETAIL half of a refusal — A2b U2's escape error keeps the
+        -- argument-position sentence there while its summary is the general one.
+        renderOf src =
+            case inferSrc src of
+                Err e ->
+                    Error.render e
+
+                Ok _ ->
+                    "<accepted>"
+
         -- The one-parameter-two-types body needs no library: `g` answers a
         -- String at both instantiations, so `++` joins them. The DECLARATION is
         -- kept separate from the module header so a row can compose several
@@ -15081,6 +15092,48 @@ rank2Rows =
         passSrc =
             header ++ "pass : (type a. a -> a) -> (Int -> Int)\npass g =\n    g\n\n\nmain : Int\nmain =\n    pass (\\x -> x) 1\n"
 
+        -- A2B U2: THE RESULT SEAT — a clause that RETURNS a polytype, used at
+        -- two types. The body is checked against the skolemised `a -> a`; the
+        -- two uses instantiate the result polytype independently.
+        resultUseSrc =
+            header ++ "use : Int -> (type a. a -> a)\nuse n =\n    \\x -> x\n\n\nmain : Int\nmain =\n    use 1 2\n\n\ns : String\ns =\n    use 1 \"x\"\n"
+
+        -- A2B U2: THE UPDATE SEAT — the base's field is the nested binder, so the
+        -- SETTER's value is checked against the skolemised field type.
+        fieldUpdateSrc =
+            header ++ "mk : { g : (type a. a -> a) }\nmk =\n    { g = \\x -> x }\n\n\nupd : { g : (type a. a -> a) } -> String\nupd r =\n    let\n        r2 =\n            { r | g = \\x -> x }\n    in\n    r2.g \"x\"\n\n\nmain : String\nmain =\n    upd mk\n"
+
+        -- A2B U2: THE FIELD SEAT. `mk`'s field is a nested binder at the TOP of
+        -- the field's type, so the literal's field is CHECKED against the
+        -- skolemised field type; the two top-level uses are two instantiations
+        -- of the same field (a shared instantiation reds the second with the
+        -- rank-1 wall).
+        fieldTopSrc =
+            header ++ "mk : { g : (type a. a -> a) }\nmk =\n    { g = \\x -> x }\n\n\nmain : Int\nmain =\n    mk.g 1\n\n\ns : String\ns =\n    mk.g \"x\"\n"
+
+        fieldRigidSrc =
+            header ++ "mk : { g : (type a. a -> a) }\nmk =\n    { g = \\x -> x + 1 }\n\n\nmain : Int\nmain =\n    0\n"
+
+        fieldShapeSrc =
+            header ++ "mk : { g : (type a. a -> a), h : Int }\nmk =\n    { g = \\x -> x }\n\n\nmain : Int\nmain =\n    0\n"
+
+        -- A2B U2: THE FIELD POSITION'S ESCAPE, scope half — the enclosing
+        -- lambda's parameter is a monomorphic variable in scope.
+        fieldEscapeSrc =
+            header ++ "use : { g : (type a. a -> a) } -> Int\nuse r =\n    r.g 1\n\n\nmain : Int\nmain =\n    (\\y -> use { g = y }) (\\x -> x)\n"
+
+        -- A2B U2: THE RESULT POSITION'S ESCAPE, scope half — the leaked variable
+        -- is the clause's own pattern variable, whose type is the signature's
+        -- HOLE, so the substitution half cannot see it (it became a key DURING
+        -- the check) and the scope half is what refuses.
+        resEscapeSrc =
+            header ++ "bad : _ -> (type a. a -> a)\nbad n =\n    \\x -> n\n\n\nmain : Int\nmain =\n    0\n"
+
+        -- A2B U2 + M1: a TYPE hole whose demand is a POLYTYPE (the clause result
+        -- unify binds the hole's variable to the signature's `TForall`).
+        holePolySrc =
+            header ++ "f : (type a. a -> a) -> _\nf g =\n    g\n\n\nmain : Int\nmain =\n    0\n"
+
         v0 =
             Rep.var 0 Rep.KType Rep.FNone
 
@@ -15092,6 +15145,13 @@ rank2Rows =
 
         positionMsg =
             "a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation"
+
+        -- A2b U2 generalized the escape refusal's summary to name the POSITION
+        -- (a record field, a clause result, an argument) instead of only the
+        -- argument; the argument sentence stays in the detail, so both strings
+        -- are pinned.
+        escapePosMsg =
+            "the polymorphic binder's type variable escapes its position"
 
         shadowMsg =
             "a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)"
@@ -15110,14 +15170,18 @@ rank2Rows =
         (String.contains "cannot unify number with a" (summaryOf rigidSrc))
     , check "RANK-2 U2 negative — THE SKOLEM IS NO EQUATION TARGET (§8-ii): `use (\\s -> s.x)` inside a `Here` branch STAYS RED. The `Here` witness licenses a record refinement on the SIGNATURE's variables; the skolem is a fresh id created at the argument check, so `dischargeRow` finds no equation on it and the row unifier refuses. Accepting this would let the callee instantiate `a` at a row that has no `x`"
         (String.contains "is rigid (from the signature) and cannot be unified with {x:a| b}" (summaryOf branchSrc))
-    , check "RANK-2 U2 negative — THE ESCAPE CHECK, scope half (§8-iii): `(\\y -> use (\\z -> y z)) (\\x -> x)` refuses — the enclosing lambda's parameter `y` is a MONOMORPHIC variable in scope, and unifying it with the skolem would store the skolem in a binding that outlives the argument. Nothing at the check itself fails: the refusal is the escape check's, and a checker without it accepts and runs the program"
-        (String.contains "the polymorphic argument's type variable escapes its argument" (summaryOf escapeSrc))
+    , check "RANK-2 U2 negative — THE ESCAPE CHECK, scope half (§8-iii): `(\\y -> use (\\z -> y z)) (\\x -> x)` refuses — the enclosing lambda's parameter `y` is a MONOMORPHIC variable in scope, and unifying it with the skolem would store the skolem in a binding that outlives the argument. Nothing at the check itself fails: the refusal is the escape check's, and a checker without it accepts and runs the program. A2B U2 generalized the refusal's SUMMARY to name the POSITION (the three new seats reuse it) and left the argument sentence in the DETAIL, so this row pins BOTH strings"
+        (String.contains escapePosMsg (summaryOf escapeSrc)
+            && String.contains "the polymorphic argument's type variable escapes its argument" (renderOf escapeSrc)
+        )
     , check "RANK-2 U2 negative — THE ESCAPE CHECK, substitution half (§8-iii): the same leak where the outer variable is ALREADY a substitution KEY (bound to a function type by an earlier use) refuses the same way. This is the half the brief's `let y = \\z -> x z` row exercises; without it a skolem reaches an outer binding and the failure surfaces later, in someone else's error"
-        (String.contains "escapes its argument" (summaryOf escapeKeySrc))
-    , check "RANK-2 U2 + A2B U1 — THE POSITION RULE at every annotation site, re-measured after the widening (§8-v): the TUPLE position is still refused BY NAME, while the RESULT and RECORD FIELD positions are no longer the position rule's business — the field one CHECKS outright here (`use b = 0` never touches the field: the unifier binds its flex variable to the polytype, the argument-position route), and the result one now reds in the UNIFIER (`a polymorphic type may not be unified`), because its CHECK SEAT is A2b U2's and not this unit's. A rule that still refused the field or the result at the door would red the last two halves; one that stopped refusing the tuple would red the first"
+        (String.contains "escapes its position" (summaryOf escapeKeySrc)
+            && String.contains "escapes its argument" (renderOf escapeKeySrc)
+        )
+    , check "RANK-2 U2 + A2B U1 + A2B U2 — THE POSITION RULE at every annotation site, re-measured after the CHECK SEATS: the TUPLE position is still refused BY NAME, while the RESULT and RECORD FIELD positions are legal AND CHECKED — the field one checks here (`use b = 0` never touches the field: the unifier binds its flex variable to the polytype, the argument-position route), and the result one CHECKS now that A2b U2's result seat is in (`use n = \\x -> x` against a skolemised `a -> a`), where this row used to pin the unifier's `a polymorphic type may not be unified` refusal. A rule that still refused the field or the result at the door would red the last two halves; one that stopped refusing the tuple would red the first; a checker WITHOUT the result seat reds the last half"
         (String.contains positionMsg (summaryOf tuplePosSrc)
             && inferPasses fieldPosSrc
-            && String.contains "a polymorphic type may not be unified" (summaryOf resultPosSrc)
+            && inferPasses resultPosSrc
         )
     , check "RANK-2 U2 negative — NO SHADOWING, by name: `(type a. a -> a) -> a -> a` reuses the binder's name for a variable of the ENCLOSING annotation. The converter can keep the two apart (a binder's names get fresh variables and the outer map is restored), but then the same spelling denotes two DIFFERENT variables — the reader's `a` is not the checker's `a` — so the rule refuses the spelling rather than silently re-scoping it. The U2-FIX rows below are the other side: two INDEPENDENT binders reusing a name are legal"
         (String.contains shadowMsg (summaryOf shadowSrc))
@@ -15160,6 +15224,24 @@ rank2Rows =
         )
     , check "RANK-2 U2 rendering: a `Rep.TForall` prints in the surface's own spelling — `(type a. a -> a)` — with the binder's letter assigned FIRST and its body's occurrences sharing it. A printer that renders the raw id (`t-1000000`) or that omits the prefix reds here, and this text is what a refusal quoting the polytype (`<t1> vs <t2>`) shows the programmer"
         (Rep.pretty polyAA == "(type a. a -> a)")
+    , check "A2B U2 accept — THE RESULT SEAT (plan §3a): `use : Int -> (type a. a -> a)` with `use n = \\x -> x` CHECKS, and the result polytype is used at TWO types (`use 1 2`, `use 1 \"x\"`). The expected result arrives as a bare `TForall` after `peelArity`, so the body is CHECKED against the skolemised `a -> a` (a lambda annotation-directed) instead of inferred-then-unified. A checker without the seat reds here with `a polymorphic type may not be unified` — the refusal this same source produced on main @9dd9607"
+        (inferPasses resultUseSrc)
+    , check "A2B U2 accept — THE FIELD SEAT (plan §3b): `mk : { g : (type a. a -> a) }` with `mk = { g = \\x -> x }` CHECKS, and `mk.g` answers an Int and a String at two top-level uses. The field's binder is at the TOP of the field type, so the value is checked against the skolemised field type; a seat that inferred the field first and unified reds (the literal's `b -> b` vs the field's `TForall`). A checker that SHARED one instantiation across the two reads reds the second use with the rank-1 wall"
+        (inferPasses fieldTopSrc)
+    , check "A2B U2 negative — THE FIELD CHECK IS A CHECK: `{ g = \\x -> x + 1 }` against `{ g : (type a. a -> a) }` refuses with `cannot unify number with a`. The field's binder is SKOLEMISED, so `+`'s flex `number` meets a rigid variable. A seat that bound the skolem (or that inferred and generalized `number -> number`) accepts a field that is `a -> a` only at `number`"
+        (String.contains "cannot unify number with a" (summaryOf fieldRigidSrc))
+    , check "A2B U2 negative — THE CHECKED PATH KEEPS THE RECORD'S SHAPE: a literal missing `h` against `{ g : (type a. a -> a), h : Int }` refuses `missing field h`, exactly as the infer-then-unify path did. The checked path builds the row from the EXPECTED field types and still unifies it with the expected record; a seat that checked only the `TForall` fields and skipped that unify accepts a record that does not have `h`"
+        (String.contains "missing field h" (summaryOf fieldShapeSrc))
+    , check "A2B U2 negative — THE FIELD POSITION'S ESCAPE CHECK (scope half): `(\\y -> use { g = y }) (\\x -> x)` refuses with the generalized summary. The field's value `y` is the enclosing lambda's MONOMORPHIC parameter, so unifying it with the skolem stores the field's type variable in a binding that outlives the position. The record type is this seat's result surface; the scope half is what fires"
+        (String.contains escapePosMsg (summaryOf fieldEscapeSrc))
+    , check "A2B U2 negative — THE RESULT POSITION'S ESCAPE CHECK, and BOTH escape strings pinned: `bad : _ -> (type a. a -> a)` with `bad n = \\x -> n` refuses. The leaked variable is the clause's own pattern variable, whose type is the signature's HOLE — a substitution entry created DURING the check, so the `preKeys` half cannot see it and the SCOPE half (`ctx.locals`) is what refuses. This is §9-ii's reason for three surfaces, not one"
+        (String.contains escapePosMsg (summaryOf resEscapeSrc)
+            && String.contains "escapes its argument" (renderOf resEscapeSrc)
+        )
+    , check "A2B U2 accept — THE UPDATE SEAT: `{ r | g = \\x -> x }` where the base carries `{ g : (type a. a -> a) }` CHECKS, and the updated record's field still answers a String. The base's field type is the expectation, so the setter is CHECKED against its skolemised body; inferring the setter first and unifying it with the field's `TForall` is the refusal this row replaces (`a polymorphic type may not be unified`, MEASURED before the seat)"
+        (inferPasses fieldUpdateSrc)
+    , check "A2B U2 + M1 negative — A TYPE HOLE WHOSE DEMAND IS A POLYTYPE: `f : (type a. a -> a) -> _` with `f g = g` refuses at the hole. The result unify binds the hole's variable to the signature's `TForall`, and M1's close refuses a `TForall` target as RIGID rather than absorbing the polytype into the scheme. MEASURED: the refusal is `CloseRigid` (`closeTop`'s `TForall` arm), NOT the plan's guessed `CloseNonRow` — the row pins the sentence the code actually produces"
+        (String.contains "cannot be closed over a shape containing a rigid type variable" (summaryOf holePolySrc))
     ]
 
 

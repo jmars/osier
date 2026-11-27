@@ -2292,13 +2292,13 @@ elmerr rank2_branch_neg 'is rigid (from the signature) and cannot be unified wit
 # The escape check: the skolem reached a variable IN SCOPE that outlives the
 # argument (an enclosing lambda's parameter).
 elmerr rank2_escape_neg 'the polymorphic argument'"'"'s type variable escapes its argument'
-# The RESULT position — A2b U1 legalized it, so this row pins the refusal the
-# CHECKER still gives it: the clause's body is INFERRED (`\x -> x` at a fresh
-# variable) and then unified with the expected `(type a. a -> a)`, which the
-# unifier refuses by name. A2b U2's result-position CHECK SEAT is what flips
-# this row to a positive; until it lands, "the position rule no longer refuses
-# the result" is exactly what this message MEASURES.
-elmerr rank2_posrefuse 'a polymorphic type may not be unified'
+# The RESULT position — A2b U1 legalized it and A2b U2's CHECK SEAT made it
+# USABLE, so this row is now a POSITIVE (the plan's "rank2_posrefuse flips to a
+# positive"; the name is kept). Before U2 it pinned the refusal the CHECKER
+# still gave a legalized position: the clause's body was inferred (`\x -> x` at
+# a fresh variable) and then unified with the expected `(type a. a -> a)`, which
+# the unifier refuses by name (`a polymorphic type may not be unified`).
+add_check natrun rank2_posrefuse main "$(read_expected rank2_posrefuse)" "" "" "$FIX/rank2_posrefuse.elm" "" rank2_posrefuse "$FIX/rank2_posrefuse.elm"
 # No shadowing, by name.
 elmerr rank2_shadow 'a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)'
 # --- RANK-2 U2-FIX: THE TWO SOUNDNESS-REVIEW SHOULD-FIXES ---
@@ -2341,6 +2341,55 @@ elmerr a2b_ctorresult "$A2B_POSITION_MSG"
 elmerr a2b_aliastop "$A2B_POSITION_MSG"
 elmerr a2b_letsig "$A2B_POSITION_MSG"
 add_check natrun a2b_letsig_ok main "$(read_expected a2b_letsig_ok)" "" "" "$FIX/a2b_letsig_ok.elm" "" a2b_letsig_ok "$FIX/a2b_letsig_ok.elm"
+
+# --- A2b U2: THE FIELD + RESULT CHECK SEATS ---
+#
+# U1 legalized three POSITIONS; U2 adds the CHECKS that make two of them usable.
+# The result seat: a clause whose expected result zonks to (or contains) a
+# `TForall` CHECKs its body against the skolemised body instead of inferring it
+# and unifying — which is what `rank2_posrefuse` above pins, flipped. The field
+# seat: a record literal meeting an expected record type whose FIELD is a
+# `TForall` checks that field's value the same way, and the row built from the
+# expected field types still unifies with the expected record (so a missing or
+# extra field is refused as before).
+#
+# SIX POSITIVES, one per route into the seats: the field's TOP binder in a
+# literal (`a2b_fieldpos`), the same through a type ALIAS (`a2b_fieldalias` —
+# only the converted walk sees the name), the argument position, where the
+# domain CONTAINS the binder (`a2b_fieldarg`), the RECORD RESULT position,
+# where both seats run in one program (`a2b_resrec`), an UPDATE setter, whose
+# base carries the polytyped field (`a2b_fieldupdate`), and the result seat's
+# "CONTAINS" half, an arrow domain inside the result (`a2b_resarrow`).
+#
+# SIX NEGATIVES: the check is a CHECK (a skolem is never bound,
+# `a2b_fieldrigid`), it does not absorb the record's SHAPE (`a2b_fieldshape`),
+# the escape check runs at BOTH new positions (`a2b_fieldescape` is the scope
+# half, `a2b_resescape` is the scope half catching a HOLE variable the
+# substitution half cannot see), a type hole whose demand is a POLYTYPE is
+# refused by M1's close (`a2b_holepoly`), and the unifier still refuses to
+# decompose a polytype (`a2b_polyunify` — the seats are checks, not a widening
+# of `Unify.PolyUnify`).
+#
+# NO row registers a compile group (the rank-2 shape), so the corpus baseline's
+# artifact set stays 170 and byte-identity keeps proving no live program moved.
+A2B_ESCAPE_MSG='the polymorphic binder'"'"'s type variable escapes its position'
+add_check natrun a2b_fieldpos main "$(read_expected a2b_fieldpos)" "" "" "$FIX/a2b_fieldpos.elm" "" a2b_fieldpos "$FIX/a2b_fieldpos.elm"
+add_check natrun a2b_fieldalias main "$(read_expected a2b_fieldalias)" "" "" "$FIX/a2b_fieldalias.elm" "" a2b_fieldalias "$FIX/a2b_fieldalias.elm"
+add_check natrun a2b_fieldarg main "$(read_expected a2b_fieldarg)" "" "" "$FIX/a2b_fieldarg.elm" "" a2b_fieldarg "$FIX/a2b_fieldarg.elm"
+add_check natrun a2b_resrec main "$(read_expected a2b_resrec)" "" "" "$FIX/a2b_resrec.elm" "" a2b_resrec "$FIX/a2b_resrec.elm"
+add_check natrun a2b_fieldupdate main "$(read_expected a2b_fieldupdate)" "" "" "$FIX/a2b_fieldupdate.elm" "" a2b_fieldupdate "$FIX/a2b_fieldupdate.elm"
+# The result seat's "CONTAINS" half: the binder sits at the DOMAIN of an arrow
+# that is itself the clause's result, so the expected type contains a `TForall`
+# rather than being one. MEASURED on main @9dd9607: the rank-1 wall
+# (`cannot unify Int with String`) — the body was inferred rank-1 before the
+# position's polytype could reach the lambda's parameter.
+add_check natrun a2b_resarrow main "$(read_expected a2b_resarrow)" "" "" "$FIX/a2b_resarrow.elm" "" a2b_resarrow "$FIX/a2b_resarrow.elm"
+elmerr a2b_fieldrigid 'cannot unify number with a'
+elmerr a2b_fieldshape 'missing field h'
+elmerr a2b_fieldescape "$A2B_ESCAPE_MSG"
+elmerr a2b_resescape "$A2B_ESCAPE_MSG"
+elmerr a2b_holepoly 'cannot be closed over a shape containing a rigid type variable'
+elmerr a2b_polyunify 'a polymorphic type may not be unified'
 
 # --- RANK-2 U3: THE EXAMPLES (the trout handler + the flagship's rank-2 positive) ---
 #
