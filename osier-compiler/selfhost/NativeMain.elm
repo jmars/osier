@@ -626,6 +626,12 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     , cseLevel = 1
                     , midGcYoung = True
                     , leafFree = True
+                    -- perf payload U2's hatch: ON, matching run.js's default
+                    -- (`QBE_NOFASTPAYLOAD !== '1'`).  The seed is this file's
+                    -- own emit, so a twin left off would make the native
+                    -- compiler emit the LADDER while the stock one emits the
+                    -- hints — the fixed point would stop closing.
+                    , fastPayload = True
                     , eqPtrFast = True
                     -- Gap-E E1's census hatch: OFF, matching run.js's default
                     -- (`QBE_TYPECENSUS === '1'`), so the seed's own emit is

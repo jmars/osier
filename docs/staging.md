@@ -29,10 +29,11 @@ What happens, in one process:
 
 1. **Stage 1** interprets `<Gen>.<entry>` over the sources BEFORE the `--` on
    the interpreter lane (`Mid/Interp.elm`, the `--interpret` arm: no emit, no
-   qbe, no cc).  The entry must answer a `Code` — a String whose value is the
-   TEXT of a module.  The lane frames a String result as `"` text `"` and a
-   newline, with the interior NOT escaped; the hook strips that frame
-   positionally, on bytes.
+   qbe, no cc).  The entry must answer a `String` — the TEXT of a module, which
+   the generator produces by observing its template with `Staging.render` (the
+   raw `Code` is opaque, so `render` is the only way out).  The lane frames a
+   String result as `"` text `"` and a newline, with the interior NOT escaped;
+   the hook strips that frame positionally, on bytes.
 2. The text's own `module <Name> …` header names the module.  The text is
    written as `<Name>.elm` into the staging dir — `$OSIER_STAGE_DIR`, default
    `<out.ssa>.stage` — so the artifact that was compiled can be read after a
@@ -58,22 +59,35 @@ for the case it exists for.
 
 ## Writing a generator
 
-A generator is an ordinary module with an entry that answers `Code`:
+A generator is an ordinary module with an entry that answers `String`:
 
 ```elm
 module MyGen exposing (emit)
 
-import Staging exposing (Code)
+import Staging
 
 
-emit : Code
+emit : String
 emit =
-    .<module MySpec exposing (answer)
+    Staging.render (.<module MySpec exposing (answer)
 
 answer : Int
-answer = .~ String.fromInt (6 * 7) .
->.
+answer = .~ Staging.text (String.fromInt (6 * 7)) .
+>.)
 ```
+
+`Staging.Code` is OPAQUE (`type Code = Code String`, constructor not exposed), so
+the template's type is `Code` and the entry's is `String`: `Staging.render` is
+the one-way observer (`Code -> String`), `Staging.text` is the only
+`String -> Code` door (a template's `.~e.` splice takes `Code`, so a computed
+String goes through it), and `Staging.quote` composes pieces — which is why
+`"(" ++ code ++ ")"` no longer typechecks.  Both ends of the discipline are
+refused BY NAME, and the gate pins the MEASURED words: a splice of a bare String
+literal (`.~ "foo" .`) answers `cannot unify Staging.Code with String`
+(the `stagenostr` row), and `++` on a `Code` value answers
+`cannot unify appendable with Staging.Code` (the `stageconcat` row).  Red-first:
+on the pre-U1 lib (`type alias Code = String`) both fixtures COMPILE, so those
+two rows are what make the rule structural instead of a convention.
 
 Rules the hook depends on:
 
@@ -148,13 +162,18 @@ binder cannot INTRODUCE a name, because the residual's name is the label's
 run-time value (a label is its string, A7b), so a name nothing binds has nothing
 to print.
 
-At run time a typed quote's value IS the text `Staging.quote` builds (the parser
-desugars `.[ e ].` into exactly the raw route's application, and the lowerer
-sees only that), which is why the whole feature needs one runtime function:
+At run time a typed quote's value IS the text `Staging.quote` builds: the parser
+desugars `.[ e ].` into `Staging.render (Staging.quote [ … ])` — the raw route's
+application under the raw lib's observer, with each splice's typed value lifted
+through `Staging.text` (a typed `Code` value is a bare String at run time, while
+the raw `Code` is nominal) — and the lowerer sees only that.  The wrap is what
+keeps the typed level's runtime value a `String`, and it is added at PARSE time so
+the expander and the lowerer see the same node.  Which is why the whole feature
+needs one typed runtime function:
 
 | name | scheme | why it is sound |
 | --- | --- | --- |
-| `render` | `Code {} a -> String` | the identity: the value already IS the text. THE ONE-WAY DOOR, and it takes CLOSED code only — an open quote's context cannot unify with `{}`, so open code reaches text only through binders that name every label it holds. There is no `String -> Code τ` in the language, and this note's gate rows pin its absence. |
+| `render` | `Code {} a -> String` | the identity: the value already IS the text (the parse-time `Staging.render` wrap above is what makes the identity honest). THE ONE-WAY DOOR, and it takes CLOSED code only — an open quote's context cannot unify with `{}`, so open code reaches text only through binders that name every label it holds. There is no `String -> Code τ` in the language, and this note's gate rows pin its absence. |
 | `codeOfInt` | `Int -> Code ρ Int` | prints the literal (`Prelude.fromInt`), so the text it answers re-parses as the SAME Int: a template it is spliced into is well-typed by construction. POLY in the context — a printed literal needs no label, so it lives under any context. This is the only value→text lift. |
 
 ### The binder position — the reference, and what it buys

@@ -401,6 +401,26 @@ wasmEffectDiagnostic =
         ++ "(the QBE arm) to see its answer"
 
 
+{-| W8d: THE HEAP IS EXHAUSTED, and the failure is NAMED (plan §2b's loud-
+exhaustion requirement, risk #3).  `__alloc`/`__malloc` call this import when
+`memory.grow` answers -1, i.e. when the module's pinned maximum
+(`Mid.Wasm.Emit.pinnedMaxPages`) is reached.  Nothing is reclaimed on this arm
+(`Rt.collect` is a documented no-op), so the ceiling is a RUN budget rather than
+a live-set bound, and the message says so: raising the pin is not a fix (a
+non-collecting heap's requirement grows with the run), running the program on
+the native arm is.
+-}
+wasmOutOfMemoryDiagnostic : String
+wasmOutOfMemoryDiagnostic =
+    "wasm: out of memory: the bump heap reached the "
+        ++ String.fromInt (WasmEmit.pinnedMaxPages * 64)
+        ++ " KiB ceiling this program is compiled with, and this arm never "
+        ++ "reclaims (there is no collector: Rt.collect is a documented no-op), so "
+        ++ "the ceiling is a whole-run budget rather than a live-set bound — this "
+        ++ "program allocates more than it; run it natively (the QBE arm) to see "
+        ++ "its answer"
+
+
 {-| The driver: the WASM module drives the boot.  There is no second driver —
 W6 deleted U2's `$printValue` lane (see this module's header).
 
@@ -1918,6 +1938,15 @@ wasmHost bridge entryFloat =
     , "  },"
     , "  osier_stack_overflow: function () {"
     , "    process.stderr.write(" ++ jsString wasmStackDiagnostic ++ " + String.fromCharCode(10));"
+    , "    process.exit(1); return 0n;"
+    , "  },"
+    , "  // W8d: THE EXHAUSTION SEAT.  `__alloc`/`__malloc` call it when"
+    , "  // `memory.grow` answers -1, i.e. at the memory's pinned maximum; the host"
+    , "  // prints ONE line and exits 1.  The emitted code puts an `unreachable`"
+    , "  // after the call, so a host that answered instead of exiting would trap"
+    , "  // rather than hand out a block that is not there."
+    , "  osier_out_of_memory: function () {"
+    , "    process.stderr.write(" ++ jsString wasmOutOfMemoryDiagnostic ++ " + String.fromCharCode(10));"
     , "    process.exit(1); return 0n;"
     , "  },"
     , "  getpid: function () { return BigInt(process.pid); },"

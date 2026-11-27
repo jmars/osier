@@ -546,6 +546,16 @@ this cut: the base figure from a pristine 532009b tree, the fixed one from this
 branch).  The cost is why the seeds are here rather than in a probe: the day a
 servable seat applies a closure the chain is already emitted, and the day W8e
 seeds `Rt.hostRun` it is the same chain.
+
+W8d ADDS THE HEAP POLICY'S TWO DOORS — `Rt.gcAlloc` and `Rt.collect` — which
+are also the two defuns whose BODIES `Mid.Wasm.Emit` replaces
+(`Mid.Wasm.Emit.synthesizedKeys`): the bump allocation and the documented
+collecting no-op.  They are seeded for the same reason the appliers are, plus
+one of their own: with the bodies replaced, the only way to compile them at all
+is the seed, and the seed is also what makes them addressable from a probe
+(exported by key, exactly as every picked defun is).  The walk STOPS at them
+(`reach`), because their trees name the region collector, which this emitter
+does not port.
 -}
 bootSeeds : List String
 bootSeeds =
@@ -553,6 +563,8 @@ bootSeeds =
     , "Rt.hostIsProgram"
     , "Rt.apply"
     , "Rt.hostCall"
+    , "Rt.gcAlloc"
+    , "Rt.collect"
     ]
 
 
@@ -998,10 +1010,21 @@ reach program allowed key seen =
 
             Just defun ->
                 if Set.member key allowed then
-                    List.foldl
-                        (\k acc -> Result.andThen (\s -> reach program allowed k s) acc)
-                        (Ok (key :: seen))
-                        (grefs program.defuns defun.value)
+                    if List.member key WasmEmit.synthesizedKeys then
+                        -- W8d: a defun whose BODY `Mid.Wasm.Emit` REPLACES
+                        -- contributes no call edges — its emitted body calls
+                        -- only the boundary's bump heap, so walking its tree
+                        -- would seed the runtime half the replacement exists to
+                        -- avoid (the region collector, whose `RawMkNumAssert`
+                        -- nodes this emitter does not port).  MEASURED: without
+                        -- this stop, seeding `Rt.gcAlloc` refuses by name.
+                        Ok (key :: seen)
+
+                    else
+                        List.foldl
+                            (\k acc -> Result.andThen (\s -> reach program allowed k s) acc)
+                            (Ok (key :: seen))
+                            (grefs program.defuns defun.value)
 
                 else
                     Err ("wasm: " ++ key ++ " is not a mid defun of this compile (the seed walk is confined to rt.programPair's two halves and the group's user .mid modules)")

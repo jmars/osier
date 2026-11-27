@@ -163,6 +163,7 @@ type Kind
     = LetStar (Node Pattern) (Node Expression) (Node Expression)
     | LetPlus (Node Pattern) (Node Pattern) (Node Expression) (Node Expression) (Node Expression)
     | Quote (List QuotePart)
+    | RenderedQuote (List QuotePart)
 
 
 type QuotePart
@@ -385,7 +386,7 @@ constructKind src starts (Node range expr) =
                             Nothing
 
                 ( Just ".<", _ ) ->
-                    quoteKind expr
+                    quoteKind False expr
 
                 _ ->
                     Nothing
@@ -393,13 +394,14 @@ constructKind src starts (Node range expr) =
         TypedQuote quote ->
             -- H3: the typed quote's desugared half IS the raw route's
             -- `Staging.quote [ … ]` application (the parser builds it from the
-            -- same pieces), so it passes the SAME shape test and renders
-            -- through the same `Quote` arm. The source token at the node's
-            -- start is `.[`, which no real Elm expression spells, so the token
-            -- half of the discipline holds here too.
+            -- same pieces), WRAPPED in the raw lib's observer `Staging.render`
+            -- — so it passes the SAME shape test one level in and renders with
+            -- that wrap. The source token at the node's start is `.[`, which no
+            -- real Elm expression spells, so the token half of the discipline
+            -- holds here too.
             case tokenAt src starts range.start of
                 Just ".[" ->
-                    quoteKind (Node.value quote.desugared)
+                    renderedQuoteKind (Node.value quote.desugared)
 
                 _ ->
                     Nothing
@@ -411,13 +413,14 @@ constructKind src starts (Node range expr) =
 {-| The `Staging.quote [ … ]` application BOTH quote spellings desugar to, as a
 `Quote` site — head qualified, one argument, and that argument a well-formed
 piece list. Shared so the typed route cannot drift from the raw one: it is the
-same match, hence the same rendering.
+same match, hence the same rendering. `typed` decides how a SPLICE piece is
+read: only the typed route's parser lifts its value through `Staging.text`.
 -}
-quoteKind : Expression -> Maybe Kind
-quoteKind expr =
+quoteKind : Bool -> Expression -> Maybe Kind
+quoteKind typed expr =
     case expr of
         Application [ head, pieces ] ->
-            case quoteParts pieces of
+            case quoteParts typed pieces of
                 Just parts ->
                     if isQualified [ "Staging" ] "quote" head then
                         Just (Quote parts)
@@ -427,6 +430,30 @@ quoteKind expr =
 
                 Nothing ->
                     Nothing
+
+        _ ->
+            Nothing
+
+
+{-| The TYPED route's desugared node: `Staging.render (Staging.quote [ … ])` —
+the raw `Quote` site one level in, under the raw lib's observer. A separate
+`Kind` from the raw spelling on purpose: the wrap must not leak into a `.<`
+template's rendering, which would move every raw expand golden.
+-}
+renderedQuoteKind : Expression -> Maybe Kind
+renderedQuoteKind expr =
+    case expr of
+        Application [ head, inner ] ->
+            if isQualified [ "Staging" ] "render" head then
+                case quoteKind True (Node.value inner) of
+                    Just (Quote parts) ->
+                        Just (RenderedQuote parts)
+
+                    _ ->
+                        Nothing
+
+            else
+                Nothing
 
         _ ->
             Nothing
@@ -493,18 +520,18 @@ lambdaParts (Node _ expr) =
             Nothing
 
 
-quoteParts : Node Expression -> Maybe (List QuotePart)
-quoteParts (Node _ expr) =
+quoteParts : Bool -> Node Expression -> Maybe (List QuotePart)
+quoteParts typed (Node _ expr) =
     case expr of
         ListExpr pieces ->
-            List.foldr quotePart (Just []) pieces
+            List.foldr (quotePart typed) (Just []) pieces
 
         _ ->
             Nothing
 
 
-quotePart : Node Expression -> Maybe (List QuotePart) -> Maybe (List QuotePart)
-quotePart (Node _ expr) rest =
+quotePart : Bool -> Node Expression -> Maybe (List QuotePart) -> Maybe (List QuotePart)
+quotePart typed (Node _ expr) rest =
     case expr of
         Application [ head, arg ] ->
             case ( Node.value head, Node.value arg ) of
@@ -512,13 +539,50 @@ quotePart (Node _ expr) rest =
                     Maybe.map (\parts -> TextPart text :: parts) rest
 
                 ( FunctionOrValue [ "Staging" ] "splice", _ ) ->
-                    Maybe.map (\parts -> SplicePart arg :: parts) rest
+                    Maybe.map
+                        (\parts ->
+                            SplicePart
+                                (if typed then
+                                    liftedPiece arg
+
+                                 else
+                                    arg
+                                )
+                                :: parts
+                        )
+                        rest
 
                 _ ->
                     Nothing
 
         _ ->
             Nothing
+
+
+{-| A TYPED splice's value is a typed `Code` — a bare String at run time — so the
+parser hands it to the raw `splice` through `Staging.text`; the piece's
+expression is the value INSIDE that lift, which is the node whose source range
+the renderer must print (the lift's own range is the whole `.~e.` span, which is
+not an expression). The lift itself is re-emitted by `renderPart`'s typed arm, so
+the expansion and the desugared node are the same program.
+
+A RAW splice is read exactly as written: the parser does not lift it, so a
+`Staging.text` the author wrote there is the piece's own expression and prints
+as written (`Staging.splice (Staging.text e)`), matching the desugared node.
+-}
+liftedPiece : Node Expression -> Node Expression
+liftedPiece arg =
+    case Node.value arg of
+        Application [ head, inner ] ->
+            case Node.value head of
+                FunctionOrValue [ "Staging" ] "text" ->
+                    inner
+
+                _ ->
+                    arg
+
+        _ ->
+            arg
 
 
 
@@ -658,35 +722,52 @@ renderKind env kind col =
                 head =
                     "Staging.quote [ "
             in
-            head ++ renderParts env parts (nextCol col head) ++ " ]"
+            head ++ renderParts env False parts (nextCol col head) ++ " ]"
+
+        RenderedQuote parts ->
+            let
+                head : String
+                head =
+                    "Staging.render (Staging.quote [ "
+            in
+            head ++ renderParts env True parts (nextCol col head) ++ " ])"
 
 
-renderParts : Env -> List QuotePart -> Int -> String
-renderParts env parts col =
+{-| `typed` is the typed route's splice spelling: its splice value is a TYPED
+`Code` (a bare string at run time), so the piece lifts it through
+`Staging.text` — the same lift the parser's desugared node carries, so the
+expansion and the lowering are the same program (§7 ii).
+-}
+renderParts : Env -> Bool -> List QuotePart -> Int -> String
+renderParts env typed parts col =
     case parts of
         [] ->
             ""
 
         [ part ] ->
-            renderPart env part col
+            renderPart env typed part col
 
         part :: rest ->
             let
                 here : String
                 here =
-                    renderPart env part col
+                    renderPart env typed part col
             in
-            here ++ ", " ++ renderParts env rest (nextCol col (here ++ ", "))
+            here ++ ", " ++ renderParts env typed rest (nextCol col (here ++ ", "))
 
 
-renderPart : Env -> QuotePart -> Int -> String
-renderPart env part col =
+renderPart : Env -> Bool -> QuotePart -> Int -> String
+renderPart env typed part col =
     case part of
         TextPart text ->
             "Staging.text " ++ stringLiteral text
 
         SplicePart expr ->
-            "Staging.splice " ++ renderArg env expr (col + 15)
+            if typed then
+                "Staging.splice (Staging.text " ++ renderArg env expr (col + 29) ++ ")"
+
+            else
+                "Staging.splice " ++ renderArg env expr (col + 15)
 
 
 {-| A node in FUNCTION-ARGUMENT position: a construct's operand, a splice's

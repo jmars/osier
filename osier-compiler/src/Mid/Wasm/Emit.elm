@@ -1,4 +1,4 @@
-module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
+module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, pinnedMaxPages, stackLimit, synthesizedKeys)
 
 -- Mid.Wasm.Emit — `Mid.Ir` -> a WebAssembly BINARY module (W1 of the wasm
 -- plan: handoff-jsbackend-wasm-plan §2 D6/D7, §3 W1; the JS<->wasm BOUNDARY is
@@ -231,6 +231,22 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
 --     program's closures from being a compile error the day a seat applies one
 --     (W8e's `Rt.hostRun` reaches the same chain).
 --
+-- W8d SETTLES THE HEAP POLICY, and it is three changes plus one deletion:
+--
+--   * `Rt.gcAlloc` and `Rt.collect` are the two defuns whose BODY this emitter
+--     REPLACES (`synthesizedKeys`): the runtime's allocation door becomes a
+--     bump allocation out of the IMMORTAL half of the heap (`__malloc`, above
+--     the floor `__reset` rewinds to) and its collect becomes a documented
+--     no-op returning nil.  Both are the W8 plan's §2(b) decision; the reasons,
+--     and the floor interaction, are stated at the bodies;
+--   * the MEMORY SECTION gains a pinned MAXIMUM (`Bin.memoryLimits`,
+--     `pinnedMaxPages`), so `memory.grow` past 64 MiB fails instead of growing
+--     to the engine's own bound;
+--   * `__alloc`/`__malloc` BOUNDS-CHECK the grow they already performed and
+--     call the named `osier_out_of_memory` import when it fails, where the
+--     result used to be dropped (`0x1A`) and the first store into the block
+--     trapped with an unnamed `memory access out of bounds`.
+--
 -- WHAT IS DELIBERATELY NOT HERE, each a NAMED refusal below: closures/lambdas as
 -- VALUES (`Lam`, an under-applied `App`, a bare `GRef`), `Case`, the aggregate
 -- builders (`Con`/`Tup`/`RecordLit`/...), `Loop`/`Break`/`Continue`,
@@ -300,6 +316,7 @@ emitWith boundary rawAbiKeys defuns keys =
                         ("__osier_entry", 0)
                             :: ("osier_stack_overflow", 0)
                             :: ("__osier_no_effect_loop", 0)
+                            :: ("osier_out_of_memory", 0)
                             :: collectImports picked
 
                     else
@@ -680,6 +697,13 @@ assemble boundary imports helpers funcs picked statics arena typeKeys synthetic 
         pages =
             max 1 ((arena + 65535) // 65536)
 
+        -- W8d: THE PINNED CEILING.  The memory's MAXIMUM is a compile-time
+        -- number, so a `memory.grow` past it answers -1 and `__alloc` turns
+        -- that into the named out-of-memory diagnostic instead of a silent
+        -- wrong or an engine trap.  See `pinnedMaxPages` for the derivation.
+        maxPages =
+            max pages pinnedMaxPages
+
         importSection =
             if List.isEmpty imports then
                 []
@@ -696,7 +720,7 @@ assemble boundary imports helpers funcs picked statics arena typeKeys synthetic 
                             (Bin.vec (List.map (\k -> Bin.u32 (typeIndex k)) allKeys))
                       ]
                     , tableSection
-                    , [ Bin.section 5 (Bin.vec [ [ 0x00 ] ++ Bin.u32 pages ]) ]
+                    , [ Bin.section 5 (Bin.vec [ Bin.memoryLimits pages maxPages ]) ]
                     , globalSection
                     , [ Bin.section 7
                             (Bin.vec (memoryExport :: (helperExports ++ funcExports)))
@@ -724,6 +748,41 @@ load of a static is aligned.
 staticBase : Int
 staticBase =
     4096
+
+
+{-| W8d: THE PINNED HEAP CEILING, in wasm pages (64 KiB each) — 64 MiB, i.e.
+1024 pages.  Three facts fix this number, and none of them is a guess:
+
+  * IT MUST CLEAR THE MEASURED ALLOCATION PROFILE.  The census (runtime.mid's
+    QBE_ALLOC_CENSUS knob, read on the NATIVE arm, the arm that has the census)
+    over the seven effect rows this arc exists to serve — asyncorder,
+    fastexec, asyncpure, nowunit, dirunit, statunit, statplus — reads a total
+    allocated of 5,568 / 5,120 / 2,496 / 2,624 / 1,472 / 8,128 / 2,048 bytes
+    (peak 8,128 on statunit).  Because this backend NEVER RECLAIMS
+    (collect is a documented no-op, below), the bump heap's requirement is the
+    run's TOTAL allocation, not its live set, so the peak of that column is the
+    floor the pin must clear.  1024 pages clears it by ~8,000x.
+  * IT MUST MATCH THE OTHER ARM'S BUDGET.  The native arm's heap is sized from
+    QBE_HEAP_MB, whose default is 64 MiB (runtime.mid's gcInit) — the same
+    number the collector's growth rule and its 8x ceiling are written against.
+    Pinning wasm at the same 64 MiB means one budget number means the same
+    thing on both arms, instead of a wasm-specific constant nobody can compare.
+  * IT MUST BE SMALL ENOUGH TO FAIL LOUDLY.  An unpinned wasm memory grows to
+    the engine's 4 GiB, so an exhausted heap surfaces as an engine trap in
+    whatever instruction touched the missing page.  1024 pages makes the
+    exhaustion point reachable (and cheap to probe) and the failure NAMED
+    (`__alloc`'s failed `memory.grow` -> `osier_out_of_memory`).
+
+RAISING IT IS NOT A KNOB, and it is not how a row that needs more is fixed
+(plan risk #3): a sweep row that exhausts this pin is the signal that the
+collecting-GC unit is due, because a non-collecting heap's requirement grows
+with the RUN's allocation and no pin can follow it.  The 177-row sweep is the
+measurement that the pin holds for every served row today; the census is the
+measurement that it is not merely large.
+-}
+pinnedMaxPages : Int
+pinnedMaxPages =
+    1024
 
 
 
@@ -1310,10 +1369,27 @@ lookup defuns key =
 {-| `(symbol, arity)` for every `RawCallRaw` in the picked defuns.  A symbol
 reached at two DIFFERENT arities is refused by `importArityOk` (one import has
 one type).
+
+W8d: a defun whose BODY this emitter replaces (`synthesizedKeys`) contributes
+NO imports, for the same reason `Mid.WasmModule`'s seed walk takes no call edges
+from it — the emitted body calls only the boundary's bump heap.  MEASURED:
+without this, seeding `Rt.collect` declares `clock_gettime` (its tree's own
+timing rawcall) and the module fails to INSTANTIATE with a seat the host does
+not provide, while the emitted body never calls it.
 -}
 collectImports : List Defun -> List ( String, Int )
 collectImports defuns =
-    dedupePairs (List.concatMap (\d -> collectIn d.value) defuns)
+    dedupePairs
+        (List.concatMap
+            (\d ->
+                if List.member d.key synthesizedKeys then
+                    []
+
+                else
+                    collectIn d.value
+            )
+            defuns
+        )
 
 
 dedupePairs : List ( String, Int ) -> List ( String, Int )
@@ -1614,13 +1690,17 @@ helperFunc fx name =
     case name of
         "__alloc" ->
             allocCall
-                |> Result.map
+                |> Result.andThen
                     (\_ ->
-                        { name = name
-                        , arity = 1
-                        , results = 1
-                        , body = localGroups [ 2 ] ++ allocBody ++ [ 0x0B ]
-                        }
+                        oomIndex fx
+                            |> Result.map
+                                (\oom ->
+                                    { name = name
+                                    , arity = 1
+                                    , results = 1
+                                    , body = localGroups [ 2 ] ++ allocBody oom ++ [ 0x0B ]
+                                    }
+                                )
                     )
 
         "__allocVector" ->
@@ -1850,17 +1930,35 @@ helperFunc fx name =
             -- box allocated after a malloc is still reclaimed; the malloc'd block
             -- never is, which is what "free is a no-op" already meant.
             allocCall
-                |> Result.map
+                |> Result.andThen
                     (\_ ->
-                        { name = name
-                        , arity = 1
-                        , results = 1
-                        , body = localGroups [ 2 ] ++ allocBodyWith (gget 2 ++ gset 2) ++ [ 0x0B ]
-                        }
+                        oomIndex fx
+                            |> Result.map
+                                (\oom ->
+                                    { name = name
+                                    , arity = 1
+                                    , results = 1
+                                    , body = localGroups [ 2 ] ++ allocBodyWith oom (gget 2 ++ gset 2) ++ [ 0x0B ]
+                                    }
+                                )
                     )
 
         _ ->
             Err ("wasm: the boundary helper " ++ name ++ " has no body (boundaryHelpers and helperFunc disagree)")
+
+
+{-| The `osier_out_of_memory` import's index — the seat `__alloc`'s failed
+`memory.grow` calls.  Absent means the import list and this helper disagree,
+which is a compile-time bug, not a run-time condition.
+-}
+oomIndex : Fx -> Result String Int
+oomIndex fx =
+    case Dict.get "osier_out_of_memory" fx.imports of
+        Just i ->
+            Ok i
+
+        Nothing ->
+            Err "wasm: the heap's exhaustion guard needs the osier_out_of_memory import (the boundary import list is its source)"
 
 
 {-| `__alloc(n)`: align n up to 8, take the bump pointer, grow memory by whole
@@ -1868,17 +1966,29 @@ pages if the block would not fit, advance the pointer, return the OLD one.
 
 Locals: 1 = p, 2 = end.
 -}
-allocBody : Bytes
-allocBody =
-    allocBodyWith []
+allocBody : Int -> Bytes
+allocBody oom =
+    allocBodyWith oom []
 
 
 {-| `__alloc`'s body with an optional FLOOR ADVANCE appended after the cursor
 store.  W7c's `__malloc` passes `global.get 2; global.set 2` so the immortal
 floor follows the cursor; `__alloc` passes nothing.
+
+W8d: THE GROW IS BOUNDS-CHECKED, and a failed one is the NAMED out-of-memory
+diagnostic.  `memory.grow` answers the PREVIOUS page count, or -1 when the
+request would pass the memory's declared maximum (`Bin.memoryLimits`, pinned by
+`pinnedMaxPages`).  Before this unit the result was DROPPED (`0x1A`), so a
+request past the ceiling advanced the cursor anyway and the first store into
+the block trapped with `RuntimeError: memory access out of bounds` — an
+unnamed engine trap, which is the failure mode plan risk #3 says must not
+exist.  The `if (grow < 0)` arm calls `osier_out_of_memory` (the host prints
+one line and exits 1) and then `unreachable`, which is the belt for a host that
+answers instead of exiting: continuing would hand out a block that is not
+there.
 -}
-allocBodyWith : Bytes -> Bytes
-allocBodyWith floorAdvance =
+allocBodyWith : Int -> Bytes -> Bytes
+allocBodyWith oom floorAdvance =
     List.concat
         [ [ 0x23 ] ++ Bin.u32 0 ++ lset 1
         , lget 0
@@ -1898,7 +2008,13 @@ allocBodyWith floorAdvance =
         , i64c 65535
         , [ 0x7C ]
         , i64c 65536
-        , [ 0x80, 0xA7, 0x40, 0x00, 0x1A, 0x0B ]
+        , [ 0x80, 0xA7, 0x40, 0x00 ]
+        , -- W8d: grow's answer is -1 on a failure; anything else is the old
+          -- page count and is non-negative, so `< 0` is the whole test.
+          i32c 0
+        , [ 0x48, 0x04, 0x40 ]
+        , callIdx oom
+        , [ 0x1A, 0x00, 0x0B, 0x0B ]
         , lget 2
         , gset 0
         , floorAdvance
@@ -2143,6 +2259,18 @@ W4 adds two wrappers, both in BOUNDARY mode only:
 -}
 emitFunc : Fx -> Defun -> Result String ( Int, Bytes )
 emitFunc fx defun =
+    case synthesizedBody fx defun of
+        -- W8d: a defun whose body this emitter REPLACES (the heap policy —
+        -- `synthesizedKeys`) answers a whole (arity, body) here, guard and all.
+        Just body ->
+            body
+
+        Nothing ->
+            emitFuncFromTree fx defun
+
+
+emitFuncFromTree : Fx -> Defun -> Result String ( Int, Bytes )
+emitFuncFromTree fx defun =
     case defun.value of
         Lam lambda ->
             let
@@ -2210,23 +2338,7 @@ emitFunc fx defun =
                                     bodyBytes
 
                             ( extra, wrapped ) =
-                                case fx.depth of
-                                    Nothing ->
-                                        ( 0, core ++ [ 0x0B ] )
-
-                                    Just depthIdx ->
-                                        ( 1
-                                        , guardBody fx depthIdx
-                                            ++ core
-                                            ++ lset st1.next
-                                            ++ [ 0x23 ]
-                                            ++ Bin.u32 depthIdx
-                                            ++ i64c 1
-                                            ++ [ 0x7D, 0x24 ]
-                                            ++ Bin.u32 depthIdx
-                                            ++ lget st1.next
-                                            ++ [ 0x0B ]
-                                        )
+                                wrapBody fx st1.next core
 
                             locals =
                                 st1.next - arity + extra
@@ -2297,6 +2409,211 @@ printer's own pvNeed/pvRec/fEmit chains, all loops).
 stackLimit : Int
 stackLimit =
     2000
+
+
+-- ============================ W8d: THE HEAP POLICY ============================
+-- TWO defuns of the runtime's reach have their BODY REPLACED here rather than
+-- lowered from their `Mid.Ir` tree, and each replacement is the statement of a
+-- decision from the W8 plan (§2(b), W8d):
+--
+--   * `Rt.gcAlloc` — the runtime's allocation door.  The val arm's body is a
+--     REGION allocator (`gcInit` mmaps a region and the body bumps, collects,
+--     grows and writes a GC header and a block-map byte).  This backend has ONE
+--     allocator — the boundary's bump heap over linear memory — and no
+--     collector, so the region is a concept it does not have.  The body here
+--     takes the SAME block shape from that heap instead: `2 + count + 4*count*
+--     kind` words (the val arm's `total`), the body at block+16 (the val arm
+--     returns `cursor`, whose header occupies the 16 bytes below it), and a
+--     `:val` cell (tag 0, payload word 0 = the body) as the answer, because
+--     every caller reads `payload(v, 0)`.
+--
+--     THE FLOOR DECISION, stated: this allocation comes from `__malloc`, the
+--     IMMORTAL half of the bump heap, not from `__alloc`.  `__reset` rewinds
+--     the cursor to the floor (global 2) after EVERY boundary call, so
+--     `__alloc`'s blocks are the boundary's boxes — they live inside one call
+--     by construction (the box-call-unbox convention, §2 D3).  A runtime heap
+--     object is the opposite: the intern table, a stream cell, a closure a
+--     global holds — it is read in LATER boundary calls, and the native arm's
+--     collector is free to keep it forever.  So the split is the same one
+--     `malloc`/`__malloc` already made (W7c), applied to the runtime's own
+--     allocations: `gcAlloc` advances the floor exactly as `__malloc` does.
+--     The consequence is honest and is what `pinnedMaxPages` is about: NOTHING
+--     THIS ARM ALLOCATES IS EVER RECLAIMED, so the ceiling is a run budget.
+--
+--   * `Rt.collect` — a DOCUMENTED NO-OP returning nil, which is the same
+--     statement `WithRoots` already makes one layer up (W7b: "the GC rooting
+--     discipline, which is a documented no-op on every backend that roots a
+--     whole frame ... this backend has no collector at all").  Collecting is
+--     not merely unnecessary here, it is UNSOUND: the JS host holds i32 box
+--     pointers across the boundary and the runtime's 33031-slot root array is
+--     not registered with anything (the door `Mid.Ir`'s GC-rooting note at
+--     :80-105 describes), so a collector that MOVED an object would leave both
+--     sides reading the old address.  The nil it answers is the value the val
+--     arm's own callers discard (`payload(call Rt.collect(..), 0)` reads 0).
+--
+-- WHY THIS IS SAFE TO DO BY KEY.  `synthesizedKeys` is the one list, and
+-- `Mid.WasmModule`'s seed walk STOPS at those keys: a defun whose body this
+-- emitter replaces contributes no call edges, because its emitted body calls
+-- only the bump heap.  Without that, seeding `Rt.gcAlloc` would drag in the
+-- region collector's half of the runtime (`gcAllocGo`/`gcSweep`/...), which
+-- contains `RawMkNumAssert` nodes this emitter does not port — MEASURED: the
+-- emit refuses by name the moment those two are seeded without the stop.
+synthesizedKeys : List String
+synthesizedKeys =
+    [ "Rt.gcAlloc", "Rt.collect" ]
+
+
+{-| The replaced body of a `synthesizedKeys` defun, or `Nothing` for every
+other defun (which is lowered from its tree as before).  The answer is already
+(arity, full body bytes) — locals, the depth guard's entry and exit, and the
+closing `end` — so the caller adds nothing.
+-}
+synthesizedBody : Fx -> Defun -> Maybe (Result String ( Int, Bytes ))
+synthesizedBody fx defun =
+    if defun.key == "Rt.gcAlloc" then
+        Just
+            (Result.map
+                (\core ->
+                    let
+                        -- params 0..2 (region, kind, count); 3..7 are the core's
+                        -- locals, so `next` (the guard's exit temp) is 8.
+                        ( extra, wrapped ) =
+                            wrapBody fx 8 core
+                    in
+                    ( 3
+                    , localGroups [ 5 + extra ] ++ wrapped
+                    )
+                )
+                (gcAllocCore fx)
+            )
+
+    else if defun.key == "Rt.collect" then
+        Just
+            (Result.map
+                (\core ->
+                    let
+                        ( extra, wrapped ) =
+                            wrapBody fx 1 core
+                    in
+                    ( 1
+                    , localGroups
+                        (if extra <= 0 then
+                            []
+
+                         else
+                            [ extra ]
+                        )
+                        ++ wrapped
+                    )
+                )
+                (collectCore fx)
+            )
+
+    else
+        Nothing
+
+
+{-| `Rt.gcAlloc(region, kind, count)`: bump-allocate the val arm's block and
+answer a number cell naming its body.  `region` is UNUSED — the parameter is
+the runtime's own spelling of "which heap", and this backend has one.
+
+Locals: 3 = kindW, 4 = countW, 5 = bytes, 6 = body, 7 = the answer cell.
+-}
+gcAllocCore : Fx -> Result String Bytes
+gcAllocCore fx =
+    case ( fx.alloc, Dict.get "__malloc" fx.helpers ) of
+        ( Just allocIdx, Just mallocIdx ) ->
+            Ok
+                (List.concat
+                    [ -- kindW = payload(kind, 0); countW = payload(count, 0)
+                      load64 (off (lget 1) payloadBase)
+                    , lset 3
+                    , load64 (off (lget 2) payloadBase)
+                    , lset 4
+                    , -- bytes = 8 * (2 + countW + 4 * countW * kindW)
+                      i64c 2
+                    , lget 4
+                    , [ 0x7C ]
+                    , lget 4
+                    , lget 3
+                    , [ 0x7E ]
+                    , i64c 4
+                    , [ 0x7E, 0x7C ]
+                    , i64c 8
+                    , [ 0x7E ]
+                    , callIdx mallocIdx
+                    , lset 5
+                    , -- body = block + 16 (the val arm's 2-word GC header)
+                      lget 5
+                    , i64c (2 * wordWidth)
+                    , [ 0x7C ]
+                    , lset 6
+                    , -- the answer: mknum(body) — a tag-0 cell, payload word 0
+                      -- = the body (`__alloc`, the boundary's arena)
+                      i64c valSize
+                    , callIdx allocIdx
+                    , lset 7
+                    , store32 (lget 7) (i32c RtLayout.valLayout.tagNumber)
+                    , store64 (off (lget 7) payloadBase) (lget 6)
+                    , lget 7
+                    ]
+                )
+
+        _ ->
+            Err "wasm: Rt.gcAlloc's replacement body needs the boundary heap (__alloc/__malloc)"
+
+
+{-| `Rt.collect(dummy)`: the documented no-op.  It answers `mknil` — a tag-5
+cell with payload word 0 = 0, the shape `RawMkValue` gives the DSL's `mknil` —
+and the parameter is ignored, exactly as the val arm's callers ignore the
+result's payload (`word trig = payload(... ? call Rt.collect(..) : mknil, 0)`).
+
+Locals: none (local 0 is the parameter, and it is dead).
+-}
+collectCore : Fx -> Result String Bytes
+collectCore fx =
+    case fx.alloc of
+        Just allocIdx ->
+            Ok
+                (List.concat
+                    [ i64c valSize
+                    , callIdx allocIdx
+                    , lset 0
+                    , store32 (lget 0) (i32c RtLayout.valLayout.tagNil)
+                    , store64 (off (lget 0) payloadBase) (i64c 0)
+                    , lget 0
+                    ]
+                )
+
+        Nothing ->
+            Err "wasm: Rt.collect's replacement body needs the boundary heap (__alloc)"
+
+
+{-| The depth guard's two halves around a body: the entry bump (and the named
+diagnostic past `stackLimit`), and the exit decrement.  `temp` is the local the
+exit path stages the result in — the emitter's `st.next` for a lowered defun,
+and the last core local + 1 for a synthesized body.  The answer is the number of
+EXTRA locals the wrapper needs and the wrapped body.
+-}
+wrapBody : Fx -> Int -> Bytes -> ( Int, Bytes )
+wrapBody fx temp core =
+    case fx.depth of
+        Nothing ->
+            ( 0, core ++ [ 0x0B ] )
+
+        Just depthIdx ->
+            ( 1
+            , guardBody fx depthIdx
+                ++ core
+                ++ lset temp
+                ++ [ 0x23 ]
+                ++ Bin.u32 depthIdx
+                ++ i64c 1
+                ++ [ 0x7D, 0x24 ]
+                ++ Bin.u32 depthIdx
+                ++ lget temp
+                ++ [ 0x0B ]
+            )
 
 
 {-| Does this body contain a saturated SELF call in TAIL position?  `NoTail`

@@ -25,8 +25,8 @@ gen who =
     .<module StageEmit exposing (main)
 
 main : String
-main = "hello, .~ who .!"
+main = "hello, .~ Staging.text who .!"
 >.
 
 main : String
-main = gen "world"
+main = Staging.render (gen "world")

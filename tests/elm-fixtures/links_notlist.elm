@@ -20,7 +20,7 @@ import Staging
 
 emit : String
 emit =
-    .<module LinksEmit exposing (links)
+    Staging.render (.<module LinksEmit exposing (links)
 
-links = { .~ linksOf [ 1, 2 ] . }
->.
+links = { .~ Staging.text (linksOf [ 1, 2 ]) . }
+>.)

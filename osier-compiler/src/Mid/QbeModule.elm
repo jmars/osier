@@ -161,6 +161,7 @@ type alias Flags =
     , cseLevel : Int -- QBE_NOCSE: THE CONTRACTION FAMILY's attribution LEVEL. 0 (unset) = every rung ON, the shipping state. 1 = C1's hoist AND C2's cap off = the pre-C1 bytes. 2 = C2's cap off only = C1's bytes. It travels in `Mid.Qbe.Lower`'s 9th POSITIONAL slot, which the RETIRED collector switch (zighost Z0) left empty: that parameter list is at the language's own 16-argument ceiling (`RtLayout.maxArity`), so a live switch took the dead bit rather than a 17th parameter
     , midGcYoung : Bool -- QBE_MIDGC_YOUNG=0 -> False (the nursery)
     , leafFree : Bool -- QBE_NOLEAF=1 -> False (P5's frame-free surface leaves)
+    , fastPayload : Bool -- QBE_NOFASTPAYLOAD=1 -> False (perf payload u2's payload-shape hints: OFF is the base tree's word-arm emit byte for byte)
     , eqPtrFast : Bool -- QBE_NOEQPTRFAST=1 -> False (the `Rt.=` pointer fast path)
     , typeCensus : Bool -- QBE_TYPECENSUS=1 -> True (report the Gap-E E1 join census as a `#` note line; a MEASUREMENT hatch, off by default so the emitted bytes cannot move)
     , typeCtlLit : Bool -- QBE_NOTYPECTLIT=1 -> False (Gap-E E2's literal flip: OFF reproduces the pre-E2 corpus byte-for-byte)
@@ -372,7 +373,14 @@ compileGroup rt env corpusNodeTypes corpusRefinedVars corpusUnits corpusGlobals 
                                                                                 in
                                                                                 Result.map
                                                                                     (\emitted -> ( emitted, groupTypes.holes ))
-                                                                                    (lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule (corpusUnits ++ groupUnits) ( userSurface userModules, userAbi userModules, userFloatRet userModules ) entryKey)
+                                                                                    (lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule (corpusUnits ++ groupUnits)
+                                                                                        { surf = userSurface userModules
+                                                                                        , abi = userAbi userModules
+                                                                                        , floatRet = userFloatRet userModules
+                                                                                        , valParams = userValParams userModules
+                                                                                        }
+                                                                                        entryKey
+                                                                                    )
                                                             )
                                                 )
                                     )
@@ -986,6 +994,15 @@ userFloatRet modules =
     List.foldl Set.union Set.empty (List.map .floatRet modules)
 
 
+{-| EMITTER6 F1: the same merge for the DECLARED PARAMETER CLASSES — the table
+the pointer-read refuse keys on (a `:val` argument slot may hold a reference, a
+scalar one cannot).  Union-safe for the same reason `userAbi`'s is.
+-}
+userValParams : List MidRt.UserModule -> Dict String (List Bool)
+userValParams modules =
+    List.foldl Dict.union Dict.empty (List.map .valParams modules)
+
+
 lowerAll :
     MidRt.Runtime
     -> Flags
@@ -994,10 +1011,10 @@ lowerAll :
     -> GroupSchemes
     -> Dict String (List Int)
     -> List MidModule.Unit
-    -> ( Dict String Defun, Dict String (List Int), Set String )
+    -> { surf : Dict String Defun, abi : Dict String (List Int), floatRet : Set String, valParams : Dict String (List Bool) }
     -> String
     -> Result String Emitted
-lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units ( userSurf, userAbiTable, userFloatRetTable ) entryKey =
+lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units userTables entryKey =
     reserveRtName units
         |> Result.andThen (\_ -> compileAllJoin globals units nodeTypesByModule refinedVarsByModule flags.typeCtlLit)
         -- The unsafe-node audit (osier-rawnodes): runs over the ELM PROGRAM
@@ -1078,7 +1095,7 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                     -- already rejected any user key that would REPLACE a DSL/
                     -- runtime seat, so the ADDs here are collision-free.
                     userProgramR =
-                        MidRt.spliceSurface userSurf []
+                        MidRt.spliceSurface userTables.surf []
                 in
                 Result.map2 (\rtProgram userProgram -> ( rtProgram, userProgram )) rtProgramR userProgramR
                     |> Result.andThen
@@ -1193,8 +1210,9 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                             RtLayout.valLayout
                                                         )
                                                         { rt
-                                                            | abi = Dict.union rt.abi userAbiTable
-                                                            , floatRet = Set.union rt.floatRet userFloatRetTable
+                                                            | abi = Dict.union rt.abi userTables.abi
+                                                            , floatRet = Set.union rt.floatRet userTables.floatRet
+                                                            , valParams = Dict.union rt.valParams userTables.valParams
                                                         }
                                                         flags.rep
                                                         flags.primDirect
@@ -1205,7 +1223,9 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                         flags.typeSpec
                                                         flags.cseLevel
                                                         flags.midGcYoung
-                                                        flags.leafFree
+                                                        { leafFree = flags.leafFree
+                                                        , fastPayload = flags.fastPayload
+                                                        }
                                                         specialised.table
                                                         (completeArities globals affined.program)
                                                         affined.program

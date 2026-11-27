@@ -1,0 +1,71 @@
+// EMITTER6 (mid-c) — DOOR 1: THE RAW-ALLOCATION SEAT IS A SAFEPOINT, AND THE
+// FRAME-FREE CALLER THAT HOLDS A VALUE ACROSS IT IS REFUSED.
+//
+// `allocraw(n)` is the ONE `.mid` spelling that reaches Mid.Ir's
+// `Unsafe (RawAllocRaw len)` (Mid.RtLang.LowerToIr's `AllocRaw` arm), and the
+// QBE emitter lowers that node through the allocation seat
+// (`Mid.Qbe.Lower`'s `midGcAllocSeat "Rt.allocRaw"`), i.e. a plain
+// `call $q_Rt_x2eallocRaw(...)`.  So the safepoint question is not "is there a
+// RawAllocRaw inst in the IL" (there is no such inst — `Mid.Qbe.Il.Inst` has
+// ten constructors and that is not one of them): it is whether the SEAT CALL
+// is classified as allocating, which is `noCollect`'s complement.
+//
+// `noCollect` is built from `runtime.allocating`'s complement, and
+// `allocating` answers a DIFFERENT question — "does this defun hold a value
+// across its own safepoint" — which is why the nine seats are deliberately not
+// members (Mid/Rt.elm's `allocationSeats`: "the seats THEMSELVES must not
+// join").  On the WORD arm the AREA 4 `mknum` boxing move put them back in
+// anyway, so the seat call is a safepoint there; on the VAL arm it is not, and
+// this module COMPILED and read the poisoned body.
+//
+// `hold` is all-word (`proKind` = `PAlloc`, a plain unregistered `alloc8`
+// block that is never scanned), loads a `val` out of the caller's raw array,
+// RAW-ALLOCATES, and reads the local AFTERWARDS — so the slot is live across
+// the seat call, and nothing updates it when the scavenge promotes the
+// referent (rooted in `go`'s `keep` slot).
+//
+// THIS FIXTURE IS A REFUSAL ROW, NOT A GOLDEN: after the fix the module never
+// builds, so the shape is kept minimal.  The STALE READ itself was measured
+// pre-fix with this shape PLUS a nursery fill (a dead 4194000-byte `allocraw`
+// between the load and the seat call, so the 4 MB young space of a
+// QBE_HEAP_MB=16 heap is one allocation short of full and the seat call
+// SCAVENGES): the binary printed 0 where the hand-computed answer is 1, with
+// `midgc: scavenge s=1 copied=64 bodies=1` naming the promotion — and the same
+// binary at the default heap printed 1 because no scavenge ran.  Without the
+// fill this module's single 24-byte allocation collects nothing, so a
+// pre-fix BINARY prints 1; the defect it pins is that the module COMPILED at
+// all (the word arm refused it).
+//
+// AFTER THE FIX: the compile REFUSES, naming `UserMidSeatroot.hold`, the slot
+// and the seat call's site — on BOTH arms (the word arm refused it before the
+// fix too, by seat membership).
+module UserMidSeatroot
+
+export UserMidSeatroot.go : val -> val
+
+// THE HAZARD: the only allocating call in this defun is the raw allocation.
+defun UserMidSeatroot.hold(p : word) -> word {
+  *val q = [*val](p);
+  val v = q[0];
+  word w = allocraw(24);
+  return payload(v, 0);
+}
+
+// One real heap object: a string cell whose bytes are its own body.
+defun UserMidSeatroot.mk() -> val {
+  word raw = allocraw(8);
+  return mkstr(raw, 8);
+}
+
+// The rooted handle: `keep` is read after the call, so it is a live root at the
+// scavenge and the collector rewrites it in place.  `hold`'s copy is the stale
+// one.
+defun UserMidSeatroot.go(dummy : val) -> val {
+  val[1] arr;
+  val keep = call UserMidSeatroot.mk();
+  arr[0] = keep;
+  word aw = arr;
+  word r = call UserMidSeatroot.hold(aw);
+  word k = payload(keep, 0);
+  return mknum([word](r == k));
+}

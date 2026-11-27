@@ -16,11 +16,11 @@ import Staging exposing (Code)
 
 emit : Int -> String -> Code
 emit n who =
-    .<dot.sep .~String.fromInt (n + 1). and .~who.>.
+    .<dot.sep .~Staging.text (String.fromInt (n + 1)). and .~Staging.text who.>.
 
-blank : Code
+blank : String
 blank =
-    .<>.
+    Staging.render (.<>.)
 
 main : String
-main = emit 1 "bob"
+main = Staging.render (emit 1 "bob")

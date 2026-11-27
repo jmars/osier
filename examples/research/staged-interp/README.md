@@ -124,12 +124,18 @@ none of them is patched here (this unit makes no compiler change).
 compile : type env a. Expr env a -> Code
 compile e =
     case e of
-        Lit n      -> String.fromInt n
+        Lit n       -> Staging.text (String.fromInt n)
         Var lbl _ _ -> Staging.text (labelName lbl)  -- ← the whole claim
-        Add x y    -> "(" ++ compile x ++ " + " ++ compile y ++ ")"
-        Lt x y     -> "(" ++ compile x ++ " < " ++ compile y ++ ")"
-        If c t f   -> "(if " ++ compile c ++ " then " ++ compile t ++ " else " ++ compile f ++ ")"
+        Add x y     -> Staging.quote [ Staging.text "(", compile x, Staging.text " + ", compile y, Staging.text ")" ]
+        Lt x y      -> Staging.quote [ Staging.text "(", compile x, Staging.text " < ", compile y, Staging.text ")" ]
+        If c t f    -> Staging.quote [ Staging.text "(if ", compile c, Staging.text " then ", compile t, Staging.text " else ", compile f, Staging.text ")" ]
 ```
+
+`Code` is a NOMINAL type with a private constructor (`code-opaque` U1): `Staging.text`
+is the only `String -> Code` door, `Staging.quote` composes pieces, and
+`Staging.render` is the one-way observer — which is why `emit` is
+`emit : String; emit = Staging.render (.< … >.)` and a `"(" ++ compile x ++ …")"`
+spelling no longer compiles.
 
 There is **no environment argument and no position counter**: the name is read
 off the witness's label term at compile time.  So the name is a pure function
@@ -298,6 +304,13 @@ binder and the reference the token needs:
 | `codeOfInt` | `Int -> Code ρ Int` | prints the literal, so the text IS a well-typed `Int` literal — no trust spent.  Poly in the context: a printed literal needs no label. |
 | `ref` | `type l rho. Label l -> Code { l : Int \| rho } Int` | an ORDINARY function whose body is the checker's label reference (`.~lbl.`, Q-REF): the context is bound to the label's own field, so no trust is spent. |
 | `.[ .\( Label "x" ) -> e ].` | `Code ctx' (a -> τ)` | the BINDER: it removes `x` from the body's context and lowers to a residual lambda `(\x -> …)` of the same name. |
+
+At run time a typed quote's value IS the text the raw lib builds: the parser
+desugars `.[ e ].` into `Staging.render (Staging.quote [ … ])`, lifting each
+splice's typed value through `Staging.text` (a typed `Code` value is a bare
+String at run time, while the raw `Code` is nominal).  That wrap is what makes
+the builtin `render`'s identity body honest, and it is added at PARSE time so the
+expander and the lowerer see the same node.
 
 | file | what it is |
 |---|---|
