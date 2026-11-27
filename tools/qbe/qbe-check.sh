@@ -793,6 +793,24 @@ QBE_VALREP=val run_mid user-mid-shadow-val UserMidShadowRun.main tools/qbe/fixtu
 # are the same bytes: an answer that depends on the arm moves exactly one.
 run_mid user-mid-paramcell UserMidParamcellRun.main tools/qbe/fixtures/user-mid-paramcell.elm tools/qbe/fixtures/user-mid-paramcell.mid
 QBE_VALREP=val run_mid user-mid-paramcell-val UserMidParamcellRun.main tools/qbe/fixtures/user-mid-paramcell.elm tools/qbe/fixtures/user-mid-paramcell.mid
+# THIS UNIT: C's `else if` CHAIN, end to end on BOTH arms.  The surface used to
+# accept one else spelling only — a braced block — so `else if (c) {..}` was a
+# syntax error (`expected `{`` at the `if`) and `else { if (c) {..} }` was the
+# only form that ran.  The parser now DESUGARS the chain into the nested
+# spelling's EXACT AST (`{ stmts = [], term = TIf .. }`, the synthesized term's
+# span at the inner `if` keyword), so the checker and the lowerer never see it.
+# user-mid-elseif.mid is written ONLY in the chain spelling — a TERM-position
+# chain with a final else, a ONE-SIDED chain (no final else) and a chain in
+# STATEMENT position — so a grammar regression fails the COMPILE, and the golden
+# is BEHAVIOURAL: answer(0)=121, answer(1)=51, answer(2)=263, answer(3)=82, and
+# main sums them to 517.  The TWO rows are the same program on the two arms and
+# their goldens are the same bytes: an answer that depends on the arm moves
+# exactly one of them.  `TestMain` rows `ELSEIF (a)`…`(j)` pin the desugar (the
+# whole tree against the nested spelling's, and the two spellings' .ssa equal on
+# BOTH arms) and the rejects (stray `else`, `else` + garbage, `else if` without
+# parens, and the expression-position `EIfBlock` staying braced-else only).
+run_mid user-mid-elseif UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid
+QBE_VALREP=val run_mid user-mid-elseif-val UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED

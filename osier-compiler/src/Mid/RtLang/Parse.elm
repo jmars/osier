@@ -53,8 +53,9 @@ surface's only grouping rule besides parentheses):
     10 * / f* f/     EWordBin / EFltBin    (tightest)
     atom literals, names, call/rawcall/aggcall, builtins,
        if (c) {..} else {..}   EIfBlock   (T23 — an ATOM: the block-branch
-       if expression, else REQUIRED; the statement/term `if` is a
-       DIFFERENT path — `itemStepAt`'s own arm — and is unchanged)
+       if expression, else REQUIRED and always a braced VALUE block; the
+       statement/term `if` is a DIFFERENT path — `itemStepAt`'s own arm —
+       and it is where C's `else if` chain lives, `elseifChain`)
        (expression), withroots [..] .., *p  (EDeref, prefix — postfix
        `->`/`[]` bind TIGHTER than it, the C convention),
        [T](e)  (ECast, B1 — an ATOM: the bracket in atom position is
@@ -224,8 +225,11 @@ deliberate, documented restriction):
 THE CONTAINER LAYER (T3).  `program := defun*`,
 `defun := ['@'flag | '@!'flag]{1+} 'defun' Key '(' [id ':' ty {',' id ':' ty}] ')'
 '->' ty block`, `block := stmt* term`, `stmt := ty id '=' exp ';' | exp ';' |
-'if' (exp) block ['else' block]`, `term := 'return' exp ';' |
-'recur' '(' [exps] ')' ';' | 'if' (exp) block ['else' block]` — the plan's
+'if' (exp) block ['else' (block | if-chain)]`, `term := 'return' exp ';' |
+'recur' '(' [exps] ')' ';' | 'if' (exp) block ['else' (block | if-chain)]`,
+where `if-chain` is this same `if` production (C's `else if`; PARSER SUGAR —
+`elseifChain` desugars it to `else { if … }`, the nested spelling's exact AST,
+so the checker/lowerer never see it) — the plan's
 grammar, verbatim, with the guard slot generalized to a CONJUNCTION (T10:
 the `{1+}` — RtPrims' eqDefun varies by `rec` AND `eqPtrFast`, so `Rt.=`
 needs `@rec @eqPtrFast`; guardsHold folds the list, J8 counts whole-list
@@ -4167,10 +4171,16 @@ ifItem =
         )
 
 
-{-| `if (cond) block [else block]` — the condition's parentheses are
-REQUIRED (`commit`: the `if` keyword was matched, so a malformed
-continuation is a real error, never a handback); the else binds to THIS
-if (blocks are braced, so an inner if never sees the outer's else).
+{-| `if (cond) block ['else' (block | if-chain)]` — the condition's
+parentheses are REQUIRED (`commit`: the `if` keyword was matched, so a
+malformed continuation is a real error, never a handback); the else binds to
+THIS if (blocks are braced, so an inner if never sees the outer's else).
+
+C's `else if` is PARSER SUGAR (`elseTail`/`elseifChain`): after the `else`, a
+braced block is tried first, then a recursive if-tail wrapped as the block the
+NESTED spelling builds — `else { if (c2) {..} else {..} }` — which is exactly
+`{ stmts = [], term = TIf .. }`.  The checker and the lowerer never see the
+difference, and the two spellings emit the same bytes (TestMain's ELSEIF rows).
 -}
 ifTail : ParserFast.Parser ( Exp, Block, Maybe Block )
 ifTail =
@@ -4178,9 +4188,90 @@ ifTail =
         (\cond thn els -> ( cond, thn, els ))
         (commit parenCond)
         (spelled ")" block)
-        (ParserFast.oneOf2
-            (ParserFast.map Just (spelled "else" block))
-            (succeed Nothing)
+        elseTail
+
+
+{-| `['else' (block | if-chain)]` — no `else` at all is the `Nothing` handback.
+A PRESENT `else` whose continuation is illegal stays LOUD: `spelled` commits
+whatever `elseBody` says, so `else` + garbage is a parse error with a message
+naming the two spellings, never a missing-else.  The one-sided chain's own
+`Nothing` (an inner if with no else) comes from the recursive `ifTail`, not
+from here.
+
+The token is PEEKED first, and only an EXACT `else` token is an else: the
+literal match `spelled` performs has no token boundary, so `elseif (c) {..}`
+would otherwise read as `else` + `if` — a spelling the grammar does not have
+(C rejects it) and this unit must not add.  A token that merely STARTS with
+`else` is refused BY NAME at the token's own position, which keeps the failure
+where the user wrote it (a handback there would leave the fold to report a
+token it cannot use).
+-}
+elseTail : ParserFast.Parser (Maybe Block)
+elseTail =
+    ParserFast.offsetSourceAndThen
+        (\offset src ->
+            case tokenAtOff offset src of
+                Just ( "else", _ ) ->
+                    ParserFast.map Just (spelled "else" elseBody)
+
+                Just ( tok, _ ) ->
+                    if String.startsWith "else" tok then
+                        commit
+                            (ParserFast.problem
+                                ("`" ++ tok ++ "` is not a keyword — write `else if (cond) {..}` with a space, or `else {..}`")
+                            )
+
+                    else
+                        succeed Nothing
+
+                Nothing ->
+                    succeed Nothing
+        )
+
+
+{-| The `else`'s continuation: a braced block (the nested spelling) or an
+`if`-tail (C's `else if`).  The peek decides, so the `if` arm never leaves a
+committed failure behind for the block arm; the third possibility — neither a
+`{` nor an `if` — is `problem` with the grammar named (it is still non-committed
+here; `spelled` promotes it, which is what makes it loud).
+-}
+elseBody : ParserFast.Parser Block
+elseBody =
+    ParserFast.offsetSourceAndThen
+        (\offset src ->
+            case tokenAtOff offset src of
+                Just ( "if", _ ) ->
+                    elseifChain offset
+
+                _ ->
+                    if String.slice offset (offset + 1) src == "{" then
+                        block
+
+                    else
+                        ParserFast.problem "an `else` must be followed by a braced block `{..}` or an `if (cond) {..}` chain"
+        )
+
+
+{-| `if (cond) block [else ..]` as the ELSE arm's sugar.  `ifOffset` is the
+inner `if` KEYWORD's offset — the start of the synthesized term's span, which
+is the position the nested spelling's own item span has too.  `end` is the
+offset the recursive tail stopped at (the next token), the same convention
+every `Located` node follows.
+-}
+elseifChain : Int -> ParserFast.Parser Block
+elseifChain ifOffset =
+    spelled "if"
+        (ParserFast.map2
+            (\( cond, thn, els ) end ->
+                { stmts = []
+                , term =
+                    { node = TIf cond thn els
+                    , span = { start = ifOffset, end = end }
+                    }
+                }
+            )
+            ifTail
+            currentOffset
         )
 
 
