@@ -160,12 +160,20 @@ which needs A2b's modules-as-records. v1 is dictionary passing, ratified as D3.
    in another module must still pass the dictionary explicitly, and omitting it is
    a type error (pinned by TestMain's cross-unit row). A U3b would merge the table
    into `Env` the way schemes already merge.
-4. **A recursive `given` consumer is refused** (`annotation is too general`): the
-   inserted dictionary at the inner call site commits the constraint's flexible
-   variable to the instance's type, so the body specializes a variable the
-   annotation promises to keep general. Measured while writing
-   `given-alternative`; the working shape takes the record payload as an ordinary
-   argument in the recursion (`foldAlt`).
+4. **A `given` consumer cannot call another `given` function at its own
+   constraint type.** Inside a clause whose constraint is `(given C a)` with
+   flexible `a`, a call to any function with a `given C τ` domain inserts the
+   resolved dictionary, and the checker unifies that dictionary's type with the
+   domain — which commits `a` to the instance's type. The definition then
+   specializes a variable its annotation promises to keep general:
+   `annotation is too general: the definition specializes a type variable the
+   annotation promises to keep general`. MEASURED three ways: the RECURSIVE
+   consumer (`choice` calling `choice rest`) refuses; a NON-recursive one calling
+   a trivial `identity : (given Alt a) -> a -> a` refuses identically; and the
+   same recursion with a CONCRETE constraint (`(given Alt (First Int))`)
+   compiles. So it is the inserted dictionary, not recursion. The working shapes
+   are an ordinary-argument helper (`foldAlt`, what the example uses) or a
+   concrete constraint.
 5. **A `given` function used as a VALUE** (`f = render`, no application node) takes
    no dictionary; its type is the erased `C a -> …` and the dictionary leaks as an
    explicit parameter at that use. Not refused, not pinned.

@@ -63,10 +63,15 @@ CONCRETE constraint (`(given Alt (First Int))`, the shape
 `examples/research/given-codec/GivenCodec.elm` uses). Two more things this
 example's shape ran into, both recorded in `docs/implicits.md` §5:
 
-- a **recursive** `given` consumer (`choice` calling `choice rest`) is refused
-  `annotation is too general`: the inserted dictionary at the inner call site
-  commits the constraint's flexible variable to the instance's type. Hence
-  `foldAlt`, which takes the record as an ordinary argument.
+- a `given` consumer that calls another `given` function at the SAME constraint
+  type is refused `annotation is too general` — including calling itself
+  recursively (`choice` calling `choice rest`). The inserted dictionary at the
+  inner call site commits the constraint's flexible variable to the instance's
+  type, so the body specializes a variable the annotation promises to keep
+  general (measured three ways: the recursive form refuses, a non-recursive call
+  to a trivial `identity : (given Alt a) -> a -> a` refuses identically, and the
+  same recursion with a CONCRETE constraint compiles). Hence `foldAlt`, which
+  takes the record as an ordinary argument.
 - the HKT half of trout's `Alternative` (`Alt f` over a type constructor) is A5,
   parked; `Alt a` here is over a payload TYPE.
 
