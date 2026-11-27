@@ -403,6 +403,24 @@ const QBE_MONO = process.env.QBE_NOMONO !== '1';
 // pass is gated on `wordVal` too, so under `QBE_VALREP=val` this flag cannot
 // move a byte.  Default ON.
 const QBE_DEFUNC = process.env.QBE_NODEFUNC !== '0';
+// QBE_NOAFFINE=0 DISABLES the AFFINE ANALYSIS (Mid/Qbe/Affine.elm, arc U1):
+// the per-defun use-count walk, the call graph's Tarjan SCCs and the per-param
+// callee summaries are not computed at all.  It is the ROLLBACK hatch, so the
+// DEFAULT IS ON and the spelling is `=0` (mirroring QBE_NODEFUNC).  U1 rewrites
+// NOTHING — the pass returns the program it was handed — so both arms emit the
+// same bytes today; the flag exists because U2/U3's rewrites hang off it.
+// WORD ARM ONLY: gated on `wordVal` too, so under `QBE_VALREP=val` it cannot
+// move a byte.
+const QBE_AFFINE = process.env.QBE_NOAFFINE !== '0';
+// QBE_AFFINECENSUS=1 REPORTS the affine analysis's counters (the single-use
+// binder pool and how it partitions into fresh-cell stores / reads / unknown,
+// the parameters proven not-retained, the SCC and edge counts, and the
+// per-class exclusions) as ONE `# affine: k=v …` comment line prepended to
+// each emitted .ssa.  It is a MEASUREMENT hatch exactly like QBE_TYPECENSUS /
+// QBE_LOWCENSUS: the pass always counts, but OFF (the default, and the corpus
+// gate's state) prepends nothing, so the baseline is byte-identical and this
+// analysis-only unit moves no artifact.
+const QBE_AFFINECENSUS = process.env.QBE_AFFINECENSUS === '1';
 // THE VALUE REPRESENTATION (perf VR3b/VR3d): the WORD arm is the DEFAULT —
 // ONE 8-byte tagged word per value instead of the 40-byte {tag, payload}
 // struct (Mid.RtLayout.wordLayout; the tag lives in the low 3 bits, body
@@ -623,6 +641,8 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       qbeRtLean: QBE_RTLEAN,
       qbeMono: QBE_MONO,
       qbeDefunc: QBE_DEFUNC,
+      qbeAffine: QBE_AFFINE,
+      qbeAffineCensus: QBE_AFFINECENSUS,
       qbeConsArr: QBE_CONSARR,
       qbeRec: QBE_REC,
       qbeEqPtrFast: QBE_EQPTRFAST,
@@ -718,6 +738,8 @@ function compileGroups(groups, opts) {
       qbeRtLean: QBE_RTLEAN,
       qbeMono: QBE_MONO,
       qbeDefunc: QBE_DEFUNC,
+      qbeAffine: QBE_AFFINE,
+      qbeAffineCensus: QBE_AFFINECENSUS,
       qbeConsArr: QBE_CONSARR,
       qbeRec: QBE_REC,
       qbeEqPtrFast: QBE_EQPTRFAST,

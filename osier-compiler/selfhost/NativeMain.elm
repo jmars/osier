@@ -600,6 +600,17 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     -- seed is this file's own emit, so a twin left off would
                     -- stop the .ssa fixed point closing on its first run.
                     , defunc = True
+                    -- THE AFFINE ANALYSIS (affine U1, `QBE_NOAFFINE=0` off):
+                    -- ON, matching run.js's default.  It rewrites NOTHING (U1
+                    -- is analysis only), so this twin's value cannot move the
+                    -- seed's bytes; it is stated so the two drivers cannot
+                    -- disagree about whether the pass ran.
+                    , affine = True
+                    -- The affine census hatch: OFF, matching run.js's default
+                    -- (`QBE_AFFINECENSUS === '1'`).  A measurement only — the
+                    -- counters are always computed and nothing reads them, so
+                    -- the seed's own emit is unchanged either way.
+                    , affineCensus = False
                     -- (VR3d) THE FLIP: run.js's default is the WORD arm now
                     -- (`QBE_VALREP !== 'val'`), so this twin says True.  It is
                     -- not cosmetic — the seed is this file's own emit, and a

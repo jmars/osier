@@ -85,6 +85,8 @@ type alias Flags =
     , qbeRtLean : Bool
     , qbeMono : Bool
     , qbeDefunc : Bool
+    , qbeAffine : Bool
+    , qbeAffineCensus : Bool
     , qbeConsArr : Bool
     , qbeRec : Bool
     , qbeEqPtrFast : Bool
@@ -286,6 +288,8 @@ toQbeFlags flags =
     , rtLean = flags.qbeRtLean
     , mono = flags.qbeMono
     , defunc = flags.qbeDefunc
+    , affine = flags.qbeAffine
+    , affineCensus = flags.qbeAffineCensus
     , wordVal = flags.qbeWordVal
     , consArr = flags.qbeConsArr
     , rec = flags.qbeRec
