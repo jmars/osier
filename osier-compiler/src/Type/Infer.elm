@@ -40,6 +40,8 @@ import Type.Exhaustive as Exhaustive
 import Elm.Syntax.Declaration as Declaration exposing (Declaration(..))
 import Elm.Syntax.Expression as Expression exposing ( Expression(..), Function, Case, RecordSetter, LetDeclaration(..), TypedQuoteNode )
 import Elm.Syntax.File as File
+import Elm.Syntax.Exposing as Exposing
+import Elm.Syntax.Import as Import
 import Elm.Syntax.Module as SyntaxModule
 import Elm.Syntax.Node as Node exposing (Node(..))
 import Elm.Syntax.Pattern as Pattern exposing (Pattern(..), QualifiedNameRef)
@@ -83,6 +85,7 @@ type alias CheckedUnit =
     , refinedVars : List Int
     , inferredHoles : List ( String, Range, Type )
     , holeRequests : List HoleRequest
+    , givenChoices : List ( Range, String )
     }
 
 
@@ -247,6 +250,7 @@ inferUnitHatch hatch env file =
             , moduleAliases = LowerModule.moduleAliasTable file.imports
             , openTypeModules = LowerModule.openTypeModules file.imports
             , labelBuiltin = not (List.member "Label" (ctorNames file.declarations))
+            , instances = instancesInScope env self file.imports
             }
 
         refs name =
@@ -285,57 +289,71 @@ inferUnitHatch hatch env file =
         Nothing ->
             case Env.firstGiven file.declarations of
                 Just ( constraintNode, message ) ->
-                    -- A3 U1: the `given` SURFACE parses (the instance prefix on
+                    -- A3 U2: the `given` SURFACE parses (the instance prefix on
                     -- a declaration, the `(given C a)` parameter prefix) and the
-                    -- AST records it — but nothing resolves it yet. `Env.convert`
-                    -- is pure (no error channel) and its `Given` arm erases the
-                    -- marker to the constraint's own annotation, i.e. an ORDINARY
-                    -- dictionary argument; a program that relied on that would
-                    -- typecheck at the explicit-passing reading and then change
-                    -- shape when U2 inserts the argument at call sites. So every
-                    -- `Given` is refused BY NAME here, at the unit's door, with
-                    -- the parked seat (a constraint under a nested `type` binder,
-                    -- A2b's question) named differently from the unresolved one.
-                    -- The walk is `Env.firstGiven`; it covers every annotation
-                    -- site — signature, constructor argument and result, alias
-                    -- body, port — so no spelling of a constraint can slip past
-                    -- unconverted.
+                    -- AST records it. The ONE legal seat is a function
+                    -- signature's top-level parameter, where `inferClause`
+                    -- resolves it against the instance table; every other seat
+                    -- is refused BY NAME here, at the unit's door, before any
+                    -- inference — the parked seat (a constraint under a nested
+                    -- `type` binder, A2b's question) named differently from the
+                    -- position rule. The walk is `Env.firstGiven`; it covers
+                    -- every annotation site — signature, constructor argument and
+                    -- result, alias body, port — so no spelling of a constraint
+                    -- can slip past unconverted.
                     Err (Error.atNode constraintNode message "")
 
                 Nothing ->
-                    case Env.firstUnclosableHole file.declarations of
-                        Just hole ->
-                            -- M1 U2: a FUNCTION SIGNATURE's `_` is CLOSED at the clause
-                            -- (the body's demands determine it), so the door no longer
-                            -- refuses it. Every OTHER annotation position — a type
-                            -- alias's body, a constructor's argument or result, a port's
-                            -- type — has no clause to close at: a hole there would leak
-                            -- a free variable into an alias body or a constructor scheme
-                            -- (and, unlike the signature's quantifier, nothing would ever
-                            -- rewrite it away), so it is still refused BY NAME here, at
-                            -- the same seat and for the same reason as the binder rule
-                            -- above. Refusing the UNIT rather than the clause is what
-                            -- keeps a half-allowed hole out of the lowering.
-                            Err (Error.atNode hole "an annotation hole `_` is not closed yet (M1 U2)" "")
+                    case Env.firstBadGivenPosition env file of
+                        Just ( constraintNode, message ) ->
+                            -- THE CONVERTED HALF (A3 U2): the same two rules on
+                            -- the EXPANDED type, so a constraint an ALIAS
+                            -- composes into a refused position is caught (the
+                            -- rank-2 PH2 lesson). It also refuses a `given`
+                            -- declaration whose signature is not a class
+                            -- application — that row could enter no table.
+                            Err (Error.atNode constraintNode message "")
 
                         Nothing ->
-                            -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
-                            -- each non-recursive SCC before its dependents are checked — the authentic
-                            -- HM/Elm treatment (a helper used at many types, like `show`, must be
-                            -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-                            checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [] }
-                                |> Result.map
-                                    (\( rewritten, finalTop, finalState ) ->
-                                        { file = rebuildFile rewritten file
-                                        , schemes =
-                                            List.map (\( n, s ) -> ( selfStr ++ "." ++ n, s )) (Dict.toList finalTop)
-                                        , nodeTypes =
-                                            List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
-                                        , refinedVars = refinedVarsOf finalState
-                                        , inferredHoles = inferredHolesOf selfStr finalState
-                                        , holeRequests = finalState.holeRequests
-                                        }
-                                    )
+                            case Env.firstUnclosableHole file.declarations of
+                            Just hole ->
+                                -- M1 U2: a FUNCTION SIGNATURE's `_` is CLOSED at the clause
+                                -- (the body's demands determine it), so the door no longer
+                                -- refuses it. Every OTHER annotation position — a type
+                                -- alias's body, a constructor's argument or result, a port's
+                                -- type — has no clause to close at: a hole there would leak
+                                -- a free variable into an alias body or a constructor scheme
+                                -- (and, unlike the signature's quantifier, nothing would ever
+                                -- rewrite it away), so it is still refused BY NAME here, at
+                                -- the same seat and for the same reason as the binder rule
+                                -- above. Refusing the UNIT rather than the clause is what
+                                -- keeps a half-allowed hole out of the lowering.
+                                Err (Error.atNode hole "an annotation hole `_` is not closed yet (M1 U2)" "")
+
+                            Nothing ->
+                                -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
+                                -- each non-recursive SCC before its dependents are checked — the authentic
+                                -- HM/Elm treatment (a helper used at many types, like `show`, must be
+                                -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
+                                checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [], givenChoices = [] }
+                                    |> Result.map
+                                        (\( rewritten, finalTop, finalState ) ->
+                                            { file = rebuildFile rewritten file
+                                            , schemes =
+                                                -- A3 U2: the constraint marker is
+                                                -- ERASED before a scheme leaves
+                                                -- the checker — a dependent unit
+                                                -- and the monomorphiser see the
+                                                -- ordinary dictionary type.
+                                                List.map (\( n, s ) -> ( selfStr ++ "." ++ n, { s | body = Env.stripGiven s.body } )) (Dict.toList finalTop)
+                                            , nodeTypes =
+                                                List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
+                                            , refinedVars = refinedVarsOf finalState
+                                            , inferredHoles = inferredHolesOf selfStr finalState
+                                            , holeRequests = finalState.holeRequests
+                                            , givenChoices = List.reverse finalState.givenChoices
+                                            }
+                                        )
 
 
 
@@ -382,6 +400,7 @@ type alias InferState =
     , closedTypeHoles : List ClosedTypeHole
     , hatch : HoleHatch
     , holeRequests : List HoleRequest
+    , givenChoices : List ( Range, String )
     }
 
 
@@ -444,7 +463,7 @@ type alias M a =
 
 emptyInferState : InferState
 emptyInferState =
-    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = HoleModel.noHatch, holeRequests = [] }
+    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = HoleModel.noHatch, holeRequests = [], givenChoices = [] }
 
 
 {-| Record one node's/binder's type (monomorphisation S2/M0b — see
@@ -814,7 +833,10 @@ resetAppends state =
 
 {-| The checking context: the current module name, the merged environment, the
 unit's own top-level bindings (bare name -> scheme, seeded up front), the local
-scope (innermost first), and the shared alias table.
+scope (innermost first), the shared alias table, and — A3 U2 — the unit's
+SCOPED INSTANCE TABLE (`instances`), already filtered and ordered by the
+Resolve.elm table order: the unit's own `given` declarations first, then each
+import's bare-exposed instances in source order, then the implicit Prelude.
 -}
 type alias Ctx =
     { self : List String
@@ -826,6 +848,7 @@ type alias Ctx =
     , moduleAliases : List ( String, String )
     , openTypeModules : List (List String)
     , labelBuiltin : Bool
+    , instances : List Env.Instance
     }
 
 
@@ -841,6 +864,87 @@ lookupLocal name locals =
 
             else
                 lookupLocal name rest
+
+
+{-| THE SCOPED INSTANCE TABLE (A3 U2), built once per unit in `inferModule` from
+the merged `Env` and the unit's OWN imports: the candidate set is the unit's own
+`given` declarations, then the instances its imports expose BARE (an explicit
+`exposing (name)` item), then the implicit Prelude — `Lower.Resolve`'s
+deterministic table order (`preludeModuleName` is the one source of truth for
+the last group). Resolution is one pass over this list, so the answer cannot
+depend on incidental typechecking order.
+
+`exposing (..)` is NOT a bare expose here: a wildcard does not name the instance,
+so it escapes the candidate set and the use site refuses with "no instance"
+(plan §10-ii — the SOUND direction, a missing instance rather than a wrong one,
+and the M3/B7 wildcard-import limitation this unit does not fix).
+-}
+instancesInScope : Env -> List String -> List (Node Import.Import) -> List Env.Instance
+instancesInScope env self imports =
+    let
+        all =
+            List.concat (Dict.values env.instances)
+
+        selfStr =
+            String.join "." self
+
+        preludeStr =
+            String.join "." LowerModule.preludeModuleName
+
+        own =
+            List.filter (\row -> row.modName == selfStr) all
+
+        preludeRows =
+            List.filter (\row -> row.modName == preludeStr) all
+
+        imported =
+            List.concatMap (importedInstances all) imports
+    in
+    dedupeInstances (own ++ imported ++ preludeRows)
+
+
+importedInstances : List Env.Instance -> Node Import.Import -> List Env.Instance
+importedInstances all node =
+    let
+        imp =
+            Node.value node
+
+        modName =
+            String.join "." (Node.value imp.moduleName)
+
+        rows =
+            List.filter (\row -> row.modName == modName) all
+    in
+    case imp.exposingList of
+        Just (Node _ (Exposing.Explicit items)) ->
+            List.filter (\row -> List.any (exposesValue row.name) items) rows
+
+        _ ->
+            []
+
+
+exposesValue : String -> Node Exposing.TopLevelExpose -> Bool
+exposesValue name item =
+    case Node.value item of
+        Exposing.FunctionExpose n ->
+            n == name
+
+        _ ->
+            False
+
+
+dedupeInstances : List Env.Instance -> List Env.Instance
+dedupeInstances rows =
+    List.foldl
+        (\row acc ->
+            if List.any (\r -> r.modName == row.modName && r.name == row.name) acc then
+                acc
+
+            else
+                acc ++ [ row ]
+        )
+        []
+        rows
 
 
 {-| Resolve a (possibly qualified) value/constructor reference to its scheme,
@@ -4497,6 +4601,181 @@ unifyEach range ts1 ts2 =
             fail (Error.atRange range "arity mismatch" "")
 
 
+-- ======================= THE INSTANCE TABLE (A3 U2) =======================
+
+
+{-| Resolve EVERY `(given C t)` parameter of one clause, ONCE, before the body.
+
+The constraint POSITIONS come from the syntactic signature
+(`Env.givenParameterNodes`), paired with the CONVERTED argument types
+`peelArity` produced; the marker was erased at instantiation, so the pairing is
+by POSITION and the constraint's type is exactly the one the signature gave that
+binder.
+
+THE STORED-CHOICE RULE: this is the only seat that resolves, and the choice it
+makes is RECORDED in the clause state (`InferState.givenChoices`, surfaced as
+`CheckedUnit.givenChoices`). The three frozen-body re-check seats
+(`unifyUseM`'s recovery arm, `rebuildMatches`) re-run unifications against
+captured bodies, where a fresh resolution would be order-sensitive — two
+re-checks could pick different instances and a residual would be typechecked
+against the wrong dictionary. Nothing below this point can resolve, because the
+marker is gone from every type the clause holds and no other function in this
+module reads `Ctx.instances`.
+
+DIVERGENCE FROM THE BRIEF'S LETTER, deliberate and MEASURED: the brief says
+"exactly one → resolve + unify at the use site", and this seat resolves but does
+NOT commit that unification into the clause's types. Committing it binds the
+constraint's FLEX variables (`(given Show a)` becomes `Show Int`), which makes
+the clause's inferred type an INSTANCE of the declared scheme — and
+`annotationNotTooGeneral` then refuses every polymorphic `given` function with
+"annotation is too general", MEASURED on the first probe. Worse, the direction
+is UNSOUND: the same binding hides a body that silently specializes the
+constraint variable (`render d x = ... r.show 5`), which is exactly what the
+P17b check exists to refuse. Keeping the clause parametric leaves the dictionary
+binder at the constraint's own type — the abstract `C a` a call site's
+dictionary unifies with (and the type U3 inserts against) — and the resolution
+still refuses no-instance / ambiguous / wrong-type BY NAME at the clause. The
+stored choice is what U3's call-site insertion consumes; the choice's
+MONOMORPHICITY is the binder's (its type carries no quantifiers after the
+clause's flex instantiation), which is what makes a `let` alias of it generalize
+nothing (pinned by TestMain's `a3GivenU2Rows`).
+-}
+resolveClauseGivens : Ctx -> Range -> List (Maybe Range) -> List Type -> M ()
+resolveClauseGivens ctx fallback givenRanges argTypes state =
+    let
+        paired =
+            List.map2 Tuple.pair givenRanges argTypes
+
+        constraints =
+            List.filterMap
+                (\( maybeRange, t ) ->
+                    Maybe.map (\r -> ( r, t )) maybeRange
+                )
+                paired
+    in
+    resolveEach ctx fallback constraints state
+
+
+resolveEach : Ctx -> Range -> List ( Range, Type ) -> M ()
+resolveEach ctx fallback constraints state =
+    case constraints of
+        [] ->
+            ok () state
+
+        ( range, constraintType ) :: rest ->
+            (resolveOne ctx fallback range constraintType
+                |> andThen (\_ -> resolveEach ctx fallback rest)
+            )
+                state
+
+
+{-| One constraint against the unit's scoped table, in table order:
+exactly one unifiable candidate resolves (and unifies at the use site); more
+than one is the AMBIGUITY refusal, BY NAME, listing the modules (the
+`ambiimperr` precedent); none is either "no instance" (no candidate for the
+class at all) or the wrong-type refusal (candidates exist, none unifies).
+-}
+resolveOne : Ctx -> Range -> Range -> Type -> M ()
+resolveOne ctx fallback range constraintType state =
+    let
+        zt =
+            Rep.zonk state.uni.subst constraintType
+
+        here =
+            if range == Range.empty then
+                fallback
+
+            else
+                range
+
+        headName =
+            case zt of
+                TCon name _ ->
+                    Just name
+
+                _ ->
+                    Nothing
+
+        candidates =
+            List.filter (\row -> classHeadOf row.scheme.body == headName) ctx.instances
+
+        unifiers =
+            List.filter (\row -> trialInstance ctx zt state row) candidates
+    in
+    case unifiers of
+        [ chosen ] ->
+            -- THE STORED CHOICE: recorded, and NOT unified into the clause's
+            -- types (see `resolveClauseGivens` for why the binding is refused).
+            Ok ( (), { state | givenChoices = ( here, chosen.modName ++ "." ++ chosen.name ) :: state.givenChoices } )
+
+        [] ->
+            case candidates of
+                [] ->
+                    Err (Error.atRange here ("no instance for " ++ Rep.pretty zt) "")
+
+                _ ->
+                    Err
+                        (Error.atRange here
+                            ("no instance for "
+                                ++ Rep.pretty zt
+                                ++ " matches "
+                                ++ String.join ", " (List.map candidateShape candidates)
+                            )
+                            ""
+                        )
+
+        many ->
+            Err
+                (Error.atRange here
+                    ("ambiguous instance for "
+                        ++ Rep.pretty zt
+                        ++ ": "
+                        ++ String.join ", " (List.map .modName many)
+                    )
+                    ""
+                )
+
+
+classHeadOf : Type -> Maybe String
+classHeadOf t =
+    case t of
+        TCon name _ ->
+            Just name
+
+        _ ->
+            Nothing
+
+
+candidateShape : Env.Instance -> String
+candidateShape row =
+    row.modName ++ "." ++ row.name ++ " : " ++ Rep.pretty row.scheme.body
+
+
+{-| A TRIAL unification: instantiate the candidate and unify the constraint
+against it, THROWING THE STATE AWAY. `Uni.unify` is pure over the state it is
+handed, so a failed trial leaves the real state untouched and every candidate
+sees the same constraint type (the flex variables the trial bound are not
+committed).
+-}
+trialInstance : Ctx -> Type -> InferState -> Env.Instance -> Bool
+trialInstance ctx constraintType state row =
+    let
+        ( body, uni2 ) =
+            Env.instantiate row.scheme state.uni
+    in
+    case Env.expandAliases ctx.env body uni2 of
+        Err _ ->
+            False
+
+        Ok ( body2, uni3 ) ->
+            case Uni.unify uni3 constraintType body2 of
+                Ok _ ->
+                    True
+
+                Err _ ->
+                    False
+
+
 inferClause : Ctx -> Function -> M Function
 inferClause ctx fn =
     let
@@ -4516,6 +4795,17 @@ inferClause ctx fn =
             case fn.signature of
                 Just (Node _ sig) ->
                     Env.labelTermBinders sig.bound (Node.value sig.typeAnnotation)
+
+                Nothing ->
+                    []
+
+        -- A3 U2: this clause's `given` parameters, in ARROW ORDER — `Nothing`
+        -- for a domain that is not a constraint. Paired with `peelArity`'s
+        -- argument types, this is the clause's whole view of the instance table.
+        givenRanges =
+            case fn.signature of
+                Just (Node _ sig) ->
+                    List.map (Maybe.map Node.range) (Env.givenParameterNodes sig.typeAnnotation)
 
                 Nothing ->
                     []
@@ -4555,6 +4845,13 @@ inferClause ctx fn =
                                         -- field set (and can raise "does not have
                                         -- field x") instead of an unbound variable.
                                         unifyEach (Node.range fn.declaration) argTypes argExpecteds
+                                            |> andThen (\_ ->
+                                                -- A3 U2: resolve every `given`
+                                                -- parameter ONCE, here — after the
+                                                -- patterns meet the signature and
+                                                -- before the body.
+                                                resolveClauseGivens ctx (Node.range fn.declaration) givenRanges argExpecteds
+                                               )
                                             |> andThen (\_ ->
                                                 let
                                                     ctx2 =

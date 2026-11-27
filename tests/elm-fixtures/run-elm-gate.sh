@@ -3103,6 +3103,36 @@ JSFBROWS
 # 597 registered checks is 597 + 1 = 598.
 elmerr a3_given_parked 'a `given` constraint inside a polymorphic `type` binder is parked (A2b)'
 
+# ======================= A3 U2: THE INSTANCE TABLE =======================
+# U2 lands the table, the clause-level RESOLUTION and the three named
+# refusals.  The rows below pin the resolution's OUTCOMES; the table itself
+# (Env.instances, the scoped candidate list) and the stored choice are pinned
+# in TestMain's `a3GivenU2Rows`, where the choice can be READ.
+#
+# WHY NO COMPILE GROUP (the `letrow` shape, and it matters here): the corpus
+# baseline pins the gate's batch artifact set, and a `run` row would add an
+# artifact — so the two POSITIVES build their own binaries on demand
+# (`givenrow`) and the refusals own their compiles (`elmerr`/`givenreject`).
+# The arithmetic from main's 598 registered checks (U1's parked row included)
+# is 598 + 7 = 605.
+givenrow() {
+  local name="$1" fn="$2" exp="$3"; shift 3
+  add_check natrun "$name" "$fn" "$exp" "$*" "" "$FIX/$name.elm" "" givenrow "$FIX/$name.elm"
+}
+
+givenreject() {
+  local name="$1" aux="$2" exp="$3"
+  add_check givenreject "$name" "" "$exp" "" "" "$FIX/$name.elm" "" givenreject "$FIX/$aux.elm $FIX/$name.elm"
+}
+
+givenrow a3_given_show   main "$(read_expected a3_given_show)"
+givenrow a3_given_decode main "$(read_expected a3_given_decode)"
+givenrow a3_given_here   main "$(read_expected a3_given_here)"
+givenreject a3_given_ambig a3_given_ambiglib 'ambiguous instance for A3GivenAmbiglib.Show a: A3GivenAmbig, A3GivenAmbiglib'
+elmerr a3_given_none  'no instance for A3GivenNone.Decode a'
+elmerr a3_given_wrong 'no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int'
+elmerr a3_given_rank2 'a `type` binder is allowed only in a function'"'"'s argument position'
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any
@@ -3535,6 +3565,19 @@ dispatch() {
       # names `Staging.splice` and an unresolved name would mask the real error.
       mod=$(module_name "$fixfile")
       ( cd "$CDIR" && QBE_ENTRY="$mod.main" timeout 120 node run.js "$CDIR/core-libs/Staging.elm" "$fixfile" "$ROW/$name.reject.ssa" >/dev/null 2>&1 )
+      got="$(cat "$ROW/$name.reject.ssa" 2>/dev/null || true)"
+      case "$got" in
+        err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
+        *) echo "FAIL $name: expected err containing [$exp], got [$got]"; fail=$((fail+1));;
+      esac
+      ;;
+    givenreject)
+      # The loud-refusal row for an A3 fixture that needs an AUX module in the
+      # SAME group (see the givenreject helper): the source list is the row's
+      # own ${CNAT[$i]} — the `letrow` plumbing — compiled TOGETHER, because
+      # the ambiguity refusal names TWO modules and one file cannot hold two.
+      mod=$(module_name "$fixfile")
+      ( cd "$CDIR" && QBE_ENTRY="$mod.main" timeout 120 node run.js ${CNAT[$i]} "$ROW/$name.reject.ssa" >/dev/null 2>&1 )
       got="$(cat "$ROW/$name.reject.ssa" 2>/dev/null || true)"
       case "$got" in
         err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
