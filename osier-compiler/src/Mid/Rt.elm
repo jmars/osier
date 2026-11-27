@@ -2584,6 +2584,9 @@ THE SEVEN TRUE SEATS DO NOT JOIN `allocating`: each holds no Value across its ow
 `gcAlloc` call (the call is the last statement of its body), so a rooted frame
 would be pure cost.  For `gcAlloc`/`gcInit` — the cursor movers — a registered
 frame would be a HAZARD, not a cost, which is why neither is in this list.
+They are still SAFEPOINTS to the liveness analysis on BOTH arms: `noCollect`
+subtracts this list (`Mid.Qbe.Lower`'s `seatKeys`), so a seat CALL is a
+collection point whatever the frame-class table says.
 
 `Rt.mkStream` IS THE ONE SEAT THAT DOES JOIN, AND IT MUST (perf word-arm-records
 H1 review FINDING 2).  Its body is `allocKind` FIRST and then
