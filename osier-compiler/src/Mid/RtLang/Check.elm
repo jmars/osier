@@ -1,5 +1,6 @@
 module Mid.RtLang.Check exposing
-    ( checkExports
+    ( DefunSig
+    , checkExports
     , checkExportsMidc
     , checkModule
     , checkModuleMidc
@@ -727,8 +728,8 @@ checkModuleMidc externs flags strictValCond module_ =
 
 
 {-| THE KEY AGREEMENT (M2, plan.md §2.5) — the FORWARD half, loud now.
-`exports` is the module's export block; `arities` is the module's key ->
-arity map (surface defuns UNION DSL seats — `load` supplies it).  Three
+`exports` is the module's export block; `decls` is the module's key -> DECLARED
+shape map (surface defuns UNION DSL seats — `load` supplies it).  FOUR
 rejections, each an `Err` that fails the load:
 
   * a DUPLICATE export for one key (two declared types for one name);
@@ -737,7 +738,13 @@ rejections, each an `Err` that fails the load:
     it);
   * an export whose DECLARED arity (`splitArrow`'s param count) disagrees
     with the defun's actual arity — the declared type is wrong, and J2
-    would then check surface calls against a lying signature.
+    would then check surface calls against a lying signature;
+  * an export whose declared types project to a DIFFERENT class than the
+    defun's own signature (`exportMismatch`) — the Osier-side import
+    classifies every argument and the result from the DECLARED types, so a
+    disagreement is a silent ABI clash at the one boundary the language
+    cannot check afterwards (a `float` parameter is a `d` register the
+    import can only fill with an `l` word: MEASURED, that shape segfaults).
 
 The REVERSE half — "a defun intended to be reachable has an export" — is
 DESIGNED here, not enforced here: an UNEXPORTED defun is MODULE-PRIVATE,
@@ -745,9 +752,22 @@ and the Osier import (M4) resolves ONLY against the export block, so a
 private key named in an Osier `import`/call is rejected THERE.  In M2
 nothing imports, so the reverse check is vacuous by construction.
 -}
-checkExports : List Export -> Dict Key Int -> Result String ()
-checkExports exports arities =
-    Result.mapError MidErr.oneLine (checkExportsMidc exports arities)
+checkExports : List Export -> Dict Key DefunSig -> Result String ()
+checkExports exports decls =
+    Result.mapError MidErr.oneLine (checkExportsMidc exports decls)
+
+
+{-| ONE KEY'S DECLARED SHAPE, as the export judgment sees it: the ARITY every
+seat has, and — for a SURFACE defun — the mid-c parameter classes and result
+its emitted signature is built from.  `types = Nothing` for a DSL-built seat:
+`Mid.Ir`'s `Lam` binders carry no class, so the type comparison is skipped
+there while the arity judgment still runs.  (`lamArity` is the seat's arity
+source — the same reader the typed extern table's fallback uses.)
+-}
+type alias DefunSig =
+    { arity : Int
+    , types : Maybe ( List Type, Type )
+    }
 
 
 {-| The export judgment as a RECORD — the door `checkExports` renders, in the
@@ -767,8 +787,8 @@ key itself, and these render with no snippet.  NAMED GAP: `Export` has no span
 in this arc (the plan's span table leaves it out), so the position half of
 these two judgments arrives with the AST work that adds it.
 -}
-checkExportsMidc : List Export -> Dict Key Int -> Result MidcError ()
-checkExportsMidc exports arities =
+checkExportsMidc : List Export -> Dict Key DefunSig -> Result MidcError ()
+checkExportsMidc exports decls =
     case exports of
         [] ->
             Ok ()
@@ -782,7 +802,7 @@ checkExportsMidc exports arities =
                     )
 
             else
-                case Dict.get e.key arities of
+                case Dict.get e.key decls of
                     Nothing ->
                         Err
                             (bare "EXPORT"
@@ -790,45 +810,208 @@ checkExportsMidc exports arities =
                                 |> withHint "every export must name an existing defun — fix the key, or add the defun it claims"
                             )
 
-                    Just arity ->
-                        if List.length (Tuple.first (splitArrow e.sig.ty)) == arity then
-                            if project (Tuple.second (splitArrow e.sig.ty)) == TFloat then
-                                -- THIS UNIT: the import boundary has no
-                                -- `d` -> `Float` boxing.  `project` maps the
-                                -- opaque `float` atom to TFloat and every
-                                -- Osier-side `Float` to `:val`, so an export
-                                -- written `-> float` declares a callee that
-                                -- returns a `d` register while the Osier side
-                                -- reads the value as a `:val` — a silent ABI
-                                -- clash, and the only thing between it and the
-                                -- caller is the lowering's value-position
-                                -- error.  Refused here, at the declaration.
-                                Err
-                                    (bare "EXPORT"
-                                        ("key '" ++ e.key ++ "' is exported with a `float` result, and the import boundary has no `d` -> `Float` boxing yet") |> withTitle "BAD SIGNATURE"
-                                        |> withHint ("export a `val` wrapper: `defun "
-                                                        ++ e.key
-                                                        ++ "v(n : val) -> val { return mkflt("
-                                                        ++ e.key
-                                                        ++ "(payload(n, 0))); }`"
-                                                   )
-                                    )
-
-                            else
-                                checkExportsMidc rest arities
-
-                        else
+                    Just decl ->
+                        let
+                            ( declaredParams, declaredResult ) =
+                                splitArrow e.sig.ty
+                        in
+                        if List.length declaredParams /= decl.arity then
                             Err
                                 (bare "EXPORT"
                                     ("key '"
                                         ++ e.key
                                         ++ "' declares arity "
-                                        ++ String.fromInt (List.length (Tuple.first (splitArrow e.sig.ty)))
+                                        ++ String.fromInt (List.length declaredParams)
                                         ++ " but the defun has arity "
-                                        ++ String.fromInt arity
+                                        ++ String.fromInt decl.arity
                                     )
                                     |> withHint "make the export's arrow list match the defun's parameters"
                                 )
+
+                        else
+                            case decl.types of
+                                Just ( actualParams, actualResult ) ->
+                                    case exportMismatch e.key (List.map project declaredParams) (project declaredResult) actualParams actualResult of
+                                        Just msg ->
+                                            -- THE SHOULD-FIX OF THE REVIEW ROUND:
+                                            -- the declared types are what the
+                                            -- Osier-side import classifies
+                                            -- arguments and the result from, while
+                                            -- the callee's registers come from ITS
+                                            -- signature.  A disagreement is a
+                                            -- silent ABI clash — MEASURED before
+                                            -- this check: `val -> val` over
+                                            -- `float -> word` emitted
+                                            -- `call $q_f(l %t0)` against
+                                            -- `function l $q_f(d %a0)` and
+                                            -- segfaulted (rc=139); `val -> val`
+                                            -- over `word -> float` printed 0
+                                            -- where 4.0 was meant.
+                                            Err
+                                                (bare "EXPORT" msg |> withTitle "BAD SIGNATURE"
+                                                    |> withHint "write the export's types to match the defun's signature exactly — the Osier-side import classifies every argument and the result from the DECLARED types, and the callee's registers come from the defun's own"
+                                                )
+
+                                        Nothing ->
+                                            checkFloatBoundary e rest decls
+
+                                Nothing ->
+                                    checkFloatBoundary e rest decls
+
+
+{-| The `float` half of the same boundary, unchanged by the fix round: the
+import has no `d` -> `Float` boxing and no `Float` -> `d` unboxing, so a
+correctly-spelled `float` position is still refused at the declaration, with
+the wrapper it needs.
+-}
+checkFloatBoundary : Export -> List Export -> Dict Key DefunSig -> Result MidcError ()
+checkFloatBoundary e rest decls =
+    let
+        ( declaredParams, declaredResult ) =
+            splitArrow e.sig.ty
+    in
+    if project declaredResult == TFloat then
+        -- THIS UNIT: the import boundary has no `d` -> `Float` boxing.
+        -- `project` maps the opaque `float` atom to TFloat and every
+        -- Osier-side `Float` to `:val`, so an export written `-> float`
+        -- declares a callee that returns a `d` register while the Osier side
+        -- reads the value as a `:val` — a silent ABI clash, and the only
+        -- thing between it and the caller is the lowering's value-position
+        -- error.  Refused here, at the declaration.
+        Err
+            (bare "EXPORT"
+                ("key '" ++ e.key ++ "' is exported with a `float` result, and the import boundary has no `d` -> `Float` boxing yet") |> withTitle "BAD SIGNATURE"
+                |> withHint ("export a `val` wrapper: `defun "
+                                ++ e.key
+                                ++ "v(n : val) -> val { return mkflt("
+                                ++ e.key
+                                ++ "(payload(n, 0))); }`"
+                           )
+            )
+
+    else if List.any (\t -> t == TFloat) (List.map project declaredParams) then
+        -- DPARAM: the PARAMETER half of the same boundary gap.  `project`
+        -- maps the opaque `float` atom to TFloat, so an export written
+        -- `float -> val` declares a callee that reads a `d` register while
+        -- the Osier side hands it a BOXED `:val` pointer — the mirror
+        -- image of the `d` -> `Float` case above, and refused at the same
+        -- declaration for the same reason: the only thing between the two
+        -- would be a silent ABI clash.
+        Err
+            (bare "EXPORT"
+                ("key '" ++ e.key ++ "' is exported with a `float` parameter, and the import boundary has no `Float` -> `d` unboxing yet") |> withTitle "BAD SIGNATURE"
+                |> withHint ("export a `val` wrapper that takes the number and converts: `defun "
+                                ++ e.key
+                                ++ "v(n : val) -> val { return "
+                                ++ e.key
+                                ++ "([float](payload(n, 0))); }`"
+                           )
+            )
+
+    else
+        checkExportsMidc rest decls
+
+
+{-| THE DECLARED-VS-ACTUAL COMPARISON (the review round's should-fix): every
+position where the export's projected classes disagree with the defun's own
+signature, as the message body the reject carries (`Nothing` = they agree).
+Parameters are compared in order, then the result — the order the reader reads
+the signature — and the message names BOTH whole signatures so a reader sees
+which side is wrong without opening the defun.
+
+WHY A REJECT AND NOT A WARNING: the Osier-side import call site classifies each
+argument and the result from the export's DECLARED types, while the callee's
+registers come from the defun's own signature.  When the two disagree the
+caller writes one class and the callee reads another — and for a `float`
+parameter that is not a wrong number but a segfault (a `d` register read where
+an `l` word was passed; MEASURED rc=139 on the pre-fix tree).  The comparison
+is EXACT `Type` equality after `project`, not merely the register class: a
+`val` where the defun declares `word` is a tagged word read as a raw one, the
+same silent break one class over.
+-}
+exportMismatch : String -> List Type -> Type -> List Type -> Type -> Maybe String
+exportMismatch key declaredParams declaredResult actualParams actualResult =
+    let
+        paramNotes =
+            paramMismatches 1 declaredParams actualParams
+
+        resultNotes =
+            if declaredResult == actualResult then
+                []
+
+            else
+                [ "the result is `"
+                    ++ typeStr actualResult
+                    ++ "` where the export declares `"
+                    ++ typeStr declaredResult
+                    ++ "`"
+                    ++ classNote declaredResult actualResult
+                ]
+    in
+    case paramNotes ++ resultNotes of
+        [] ->
+            Nothing
+
+        notes ->
+            Just
+                ("key '"
+                    ++ key
+                    ++ "' declares `"
+                    ++ arrowStr declaredParams declaredResult
+                    ++ "` but the defun's signature is `"
+                    ++ arrowStr actualParams actualResult
+                    ++ "`: "
+                    ++ String.join "; " notes
+                )
+
+
+paramMismatches : Int -> List Type -> List Type -> List String
+paramMismatches i declared actual =
+    case ( declared, actual ) of
+        ( d :: ds, a :: as_ ) ->
+            let
+                here =
+                    if d == a then
+                        []
+
+                    else
+                        [ "parameter "
+                            ++ String.fromInt i
+                            ++ " is `"
+                            ++ typeStr a
+                            ++ "` where the export declares `"
+                            ++ typeStr d
+                            ++ "`"
+                            ++ classNote d a
+                        ]
+            in
+            here ++ paramMismatches (i + 1) ds as_
+
+        _ ->
+            []
+
+
+arrowStr : List Type -> Type -> String
+arrowStr params result =
+    String.join " -> " (List.map typeStr params ++ [ typeStr result ])
+
+
+{-| The register-class consequence appended to a mismatch note: a `float` is the
+only `d` class, so a `d` on the defun's side is the crossing the import cannot
+make at all (it has no unboxing, only `l` words); every other disagreement is a
+representation break one class over (a tagged `val` word read as a raw word,
+and back).
+-}
+classNote : Type -> Type -> String
+classNote declared actual =
+    if actual == TFloat then
+        " — a `d` register, which the value-ABI import cannot pass"
+
+    else if declared == TFloat then
+        " — the import has no `Float` -> `d` unboxing"
+
+    else
+        " — a different representation, so the callee would read the other class"
 
 
 {-| The one program-shape check this unit owns: a defun's key must be a
@@ -2305,26 +2488,38 @@ validateParams ctx wordAbi params =
                             )
 
                 TFloat ->
-                    -- THIS UNIT: a `float` PARAMETER has no register class.
-                    -- The word ABI carries word-class parameters in `l`
-                    -- registers, and a `d` register in the prologue would make
-                    -- the parameter list a MIXED class list (a second
-                    -- signature/prologue pair) — its own unit.  Before this row
-                    -- the signature was ADMITTED and the declared class was a
-                    -- lie in both ABIs (MEASURED, the B6 row that used to stand
-                    -- at TestMain's "float -> NOT a WORD": `defun f(f : float)
-                    -- -> word` lowered as a VALUE-ABI defun that treated the
-                    -- `float` parameter as an `l` pointer to the caller's
-                    -- 40-byte Value), and a body that then USED the parameter
-                    -- as a float died later at the AREA 5 emit site with a
-                    -- message about raw nodes — naming neither the parameter
-                    -- nor the fix.
-                    Err
-                        (reject ctx "J11"
-                            ("parameter '" ++ p.name ++ "' is a `float` — a float parameter is not a register class of the word ABI yet")
-                            |> withTitle "BAD SIGNATURE"
-                            |> withHint "pass it through a declared `f64` extern, or compute it inside the defun"
-                        )
+                    -- DPARAM: a `float` PARAMETER is a `d` register on the
+                    -- WORD ABI — C's `double f(double x, long y)` — so it is
+                    -- admitted exactly where the signature is word-ABI (which
+                    -- `Ast.wordAbiSig` now answers, mixed parameter list and
+                    -- all).  The VALUE ABI has no register class for it: its
+                    -- parameters are 40-byte frame slots and its result is a
+                    -- `:val`, so a `d` would have nowhere to live and the
+                    -- callee would read a `:val` pointer as a float.  That is
+                    -- the one remaining shape of the old J11, and it is still
+                    -- loud, naming the parameter and both ways out.
+                    --
+                    -- HISTORY (why the old row was wrong, and this one is
+                    -- measured): before DPARAM every float parameter was
+                    -- refused here, because the signature was ADMITTED and the
+                    -- declared class was a lie in both ABIs (MEASURED, the B6
+                    -- row that used to stand at TestMain's "float -> NOT a
+                    -- WORD": `defun f(f : float) -> word` lowered as a
+                    -- VALUE-ABI defun that treated the `float` parameter as an
+                    -- `l` pointer to the caller's 40-byte Value), and a body
+                    -- that then USED the parameter as a float died later at the
+                    -- AREA 5 emit site with a message about raw nodes — naming
+                    -- neither the parameter nor the fix.
+                    if wordAbi then
+                        Ok ()
+
+                    else
+                        Err
+                            (reject ctx "J11"
+                                ("parameter '" ++ p.name ++ "' is a `float` in a defun whose signature is not all word-class — the value ABI has no `d` register to carry it")
+                                |> withTitle "BAD SIGNATURE"
+                                |> withHint "make every parameter and the result word-class (a float parameter is a `d` register there), or pass it through a declared `f64` extern"
+                            )
 
                 TArray _ _ ->
                     -- J11 RATIONALE: B6's word ABI does not open this one —

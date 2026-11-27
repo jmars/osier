@@ -9986,13 +9986,13 @@ checks rt rawMidText =
     , check "M2 key agreement: exports naming existing defuns with agreeing arities ACCEPT"
         (Check.checkExports
             [ { key = "Rt.f", sig = { ty = Ast.OArrow Ast.OVal Ast.OVal, effects = [], taint = False } } ]
-            (Dict.fromList [ ( "Rt.f", 1 ) ])
+            (Dict.fromList [ ( "Rt.f", { arity = 1, types = Just ( [ Ast.TVal ], Ast.TVal ) } ) ])
             == Ok ()
         )
     , check "M2 key agreement: an export naming no defun is a LOUD reject"
         (case Check.checkExports
             [ { key = "Rt.ghost", sig = { ty = Ast.OVal, effects = [], taint = False } } ]
-            (Dict.fromList [ ( "Rt.f", 1 ) ])
+            (Dict.fromList [ ( "Rt.f", { arity = 1, types = Just ( [ Ast.TVal ], Ast.TVal ) } ) ])
          of
             Err msg ->
                 String.contains "names no defun" msg
@@ -10003,7 +10003,7 @@ checks rt rawMidText =
     , check "M2 key agreement: an export whose declared arity disagrees with the defun is a LOUD reject (J2 would check against a lying signature)"
         (case Check.checkExports
             [ { key = "Rt.f", sig = { ty = Ast.OArrow Ast.OVal Ast.OVal, effects = [], taint = False } } ]
-            (Dict.fromList [ ( "Rt.f", 2 ) ])
+            (Dict.fromList [ ( "Rt.f", { arity = 2, types = Just ( [ Ast.TVal, Ast.TVal ], Ast.TVal ) } ) ])
          of
             Err msg ->
                 String.contains "declares arity 1" msg
@@ -10016,7 +10016,7 @@ checks rt rawMidText =
             [ { key = "Rt.f", sig = { ty = Ast.OVal, effects = [], taint = False } }
             , { key = "Rt.f", sig = { ty = Ast.OVal, effects = [], taint = False } }
             ]
-            (Dict.fromList [ ( "Rt.f", 0 ) ])
+            (Dict.fromList [ ( "Rt.f", { arity = 0, types = Just ( [], Ast.TVal ) } ) ])
          of
             Err msg ->
                 String.contains "exported more than once" msg
@@ -13623,12 +13623,12 @@ checks rt rawMidText =
         (b6Sig rt "module B6a\ndefun B6a.f(w : word) -> val {\n  return mknum(1);\n}"
             == Ok "function :val $q_B6a_x2ef(l %a0) {"
         )
-    , check "B6 ABI class (float -> NOT a WORD): a `float` is a `d` register class, not a word, so `wordClassTy` denies it and no signature with a float PARAMETER is word-ABI.  THIS UNIT re-seated this row: the checker now REFUSES such a signature outright (J11, the FLTRET rows), so the classifier never sees one and the old `function :val` shape is unreachable by construction — a float RESULT is the one admission (`Ast.wordAbiSig`), and it is still not a word"
+    , check "B6 ABI class (float -> a `d` register, NOT a word): a `float` is a `d` register class, so `wordClassTy` denies it — but `Ast.wordAbiSig` ADMITS it as a MIXED class signature (DPARAM: a `float` parameter beside word-class ones, and a `float` result), while `allWordSig` (the stricter rule, kept) denies both.  The old `function :val` shape a float PARAMETER used to produce is unreachable now: the word ABI carries it in a `d` register"
         (Ast.wordClassTy Ast.TFloat
             == False
             && Ast.wordAbiSig [ Ast.TFloat ] Ast.TWord
-            == False
             && Ast.wordAbiSig [ Ast.TWord ] Ast.TFloat
+            && not (Ast.allWordSig [ Ast.TFloat ] Ast.TWord)
             && not (Ast.allWordSig [ Ast.TWord ] Ast.TFloat)
         )
     , check "B6 ABI class (a struct param -> the WORD ABI): a struct VALUE is word-class (its fields are flat words), so `defun f(s : S) -> word` takes the word ABI — MEASURED: ONE `l` register (the address of the caller's storage), which the callee copies at entry"
@@ -14932,6 +14932,7 @@ checks rt rawMidText =
         ++ midcConvergeRows rt
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
+        ++ midcDparamRows rt rawMidText
         ++ midcWordTailRows rt rawMidText
         ++ midcParamCellRows rt rawMidText
         ++ midcValTestRows rt rawMidText
@@ -24912,6 +24913,25 @@ u15BannerOfModule src =
             ""
 
 
+{-| The export judgment's SHAPE map for a parsed module: each defun's arity
+and its declared mid-c classes — the same record `Mid.Rt`'s two lanes build
+(`moduleShapes` / the user lane's `shapes`).
+-}
+exportShapes : List Ast.Defun -> Dict String Check.DefunSig
+exportShapes defuns =
+    Dict.fromList
+        (List.map
+            (\d ->
+                ( d.key
+                , { arity = List.length d.params
+                  , types = Just ( List.map .ty d.params, d.ret )
+                  }
+                )
+            )
+            defuns
+        )
+
+
 {-| A duplicate export at the module lane's export judgment — the record
 `Check.checkExportsMidc` builds, which is the one `Mid/Rt.elm` renders for a
 user `.mid`'s header.
@@ -24923,7 +24943,7 @@ u15DuplicateExportBanner =
             [ { key = "Wesc.f", sig = { ty = Ast.OVal, effects = [], taint = False } }
             , { key = "Wesc.f", sig = { ty = Ast.OVal, effects = [], taint = False } }
             ]
-            (Dict.fromList [ ( "Wesc.f", 0 ) ])
+            (Dict.fromList [ ( "Wesc.f", { arity = 0, types = Just ( [], Ast.TVal ) } ) ])
     of
         Err e ->
             u15Banner e
@@ -25188,19 +25208,19 @@ the runtime's EMPTY set (the corpus-invariance the byte identity rests on).
 midcFloatRetRows : Rt.Runtime -> List String
 midcFloatRetRows rt =
     [ -- ---- (a) THE RULE ----
-      check "FLTRET (a) the SIGNATURE rule: `Ast.wordAbiSig` admits a `TFloat` RESULT over all-word parameters (C's `double f(long)`) and NOTHING else — a `val` parameter or a `float` parameter still denies, and `allWordSig` (the stricter rule, kept) denies the float result"
+      check "FLTRET (a) the SIGNATURE rule: `Ast.wordAbiSig` admits a `TFloat` RESULT over word-class parameters (C's `double f(long)`) — and, since DPARAM, a `float` PARAMETER as a mixed class list — but a `val` parameter still denies, and `allWordSig` (the stricter rule, kept) denies the float result"
         (Ast.wordAbiSig [ Ast.TWord ] Ast.TFloat
             && not (Ast.allWordSig [ Ast.TWord ] Ast.TFloat)
             && not (Ast.wordAbiSig [ Ast.TVal ] Ast.TFloat)
-            && not (Ast.wordAbiSig [ Ast.TFloat ] Ast.TWord)
+            && Ast.wordAbiSig [ Ast.TFloat ] Ast.TWord
             && Ast.wordAbiSig [ Ast.TWord, Ast.TPtr Ast.PWord ] Ast.TWord
         )
 
-    , -- ---- (b) REJECT 1: a float PARAMETER ----
-      checkErrModuleHint "FLTRET (b) a `float` PARAMETER is a J11 BAD SIGNATURE that names the parameter and both ways out — before this unit the signature was ADMITTED and the defun died later at the AREA 5 emit site with a message about raw nodes, which named neither the parameter nor the fix"
-        "a float parameter is not a register class of the word ABI"
+    , -- ---- (b) REJECT 1: a float PARAMETER in a VALUE-ABI signature ----
+      checkErrModuleHint "FLTRET (b) a `float` PARAMETER in a signature with a `val` in it is a J11 BAD SIGNATURE that names the parameter and the class that has no room for it — the word ABI carries a float parameter in a `d` register (DPARAM), the value ABI has no register class for it at all"
+        "is a `float` in a defun whose signature is not all word-class"
         "declared `f64` extern"
-        "module Fltp\ndefun Fltp.f(k : float) -> word {\n  return 1;\n}"
+        "module Fltp\ndefun Fltp.f(k : float, v : val) -> word {\n  return 1;\n}"
 
     , -- ---- (c) REJECT 2: an EXPORTED `-> float` defun ----
       check "FLTRET (c) an exported `-> float` defun is a teaching reject at the EXPORT judgment (its own tag), and the hint is the `mkflt` wrapper — the import boundary has no `d` -> `Float` boxing, so the export would hand an Osier caller a `d` it reads as `:val`"
@@ -25209,7 +25229,7 @@ midcFloatRetRows rt =
                 False
 
             Ok m ->
-                case Check.checkExportsMidc m.header.exports (Dict.fromList (List.map (\d -> ( d.key, List.length d.params )) m.defuns)) of
+                case Check.checkExportsMidc m.header.exports (exportShapes m.defuns) of
                     Err e ->
                         e.tag
                             == "EXPORT"
@@ -25282,6 +25302,198 @@ midcFloatRetRows rt =
     , -- ---- the RUNTIME's set is empty ----
       check "FLTRET the RUNTIME's float-result set is EMPTY: runtime.mid declares no `-> float` defun, so the word arm's emission of every runtime defun is untouched and the corpus's byte identity rests on this (a non-empty set here would mean the corpus moved)"
         (Set.isEmpty rt.floatRet)
+    ]
+
+
+{-| THIS UNIT — a `float` PARAMETER on the word ABI (a MIXED class parameter
+list, C's `double f(double x, long y)`).  One row per claim: the signature
+rule, the emitted `d` parameter AND its `d` call argument, the NO-SLOT shape
+(a `d` parameter IS its register), the arm independence (the ABI table is
+built from the SIGNATURE, so the val arm needs no path of its own), the J11
+that keeps a float parameter out of a VALUE-ABI signature, the EXPORT
+boundary refuse (the mirror of FLTRET (c)'s `d` -> `Float`), and the
+runtime's EMPTY set (the corpus invariance the byte identity rests on).
+-}
+midcDparamRows : Rt.Runtime -> String -> List String
+midcDparamRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "DPARAM (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — the arm row below reads it, so this row is the one that says why it could not run"
+                False
+            ]
+
+        Ok wordRt ->
+            dparamEmitRows rt wordRt
+
+
+{-| The MIXED signature this unit exists for: a `float` parameter beside a
+`word` one.  `use` is the callee (the `d` register's defun), `go` the caller
+(the `d` argument's site — a NON-tail call, because a word-ABI defun's tail
+App is only a self-`recur`).
+-}
+dparamMid : String
+dparamMid =
+    "module Dp\ndefun Dp.use(x : float, n : word) -> word {\n  if (x f< 2.0) {\n    return n;\n  }\n  return n + 1;\n}\ndefun Dp.go(n : word) -> word {\n  word r = Dp.use(1.5, n);\n  return r;\n}"
+
+
+{-| The `d`-register READ shape: a float parameter divided by a literal.  The
+operand is a `Var`, which is a raw float operand only because the prologue
+registered the parameter in `s.c.rawFloat`.
+-}
+dparamHalfMid : String
+dparamHalfMid =
+    "module Dq\ndefun Dq.half(x : float) -> float {\n  return x f/ 2.0;\n}"
+
+
+{-| One function's text out of a whole-module emit, found by its signature
+tail (the split drops the `function ` keyword).
+-}
+dparamFn : String -> String -> Maybe String
+dparamFn ssa sigTail =
+    ssa
+        |> String.split "\nfunction "
+        |> List.filter (String.startsWith sigTail)
+        |> List.head
+
+
+{-| The SIGNATURE LINE of that function (the body's slot offsets are the ARM's,
+so only the signature is arm-independent).
+-}
+dparamSig : String -> String -> Maybe String
+dparamSig ssa sigTail =
+    Maybe.map (\fn -> "function " ++ (String.lines fn |> List.head |> Maybe.withDefault "")) (dparamFn ssa sigTail)
+
+
+dparamEmitRows : Rt.Runtime -> Rt.Runtime -> List String
+dparamEmitRows rt wordRt =
+    [ -- ---- (a) THE RULE ----
+      check "DPARAM (a) the SIGNATURE rule: `Ast.wordAbiSig` admits a MIXED class parameter list — a `float` parameter beside word-class ones, and a `float` result with them — while `allWordSig` (the stricter rule, kept) still denies the float parameter, and a `val` anywhere in the signature still keeps the VALUE ABI"
+        (Ast.wordAbiSig [ Ast.TFloat, Ast.TWord ] Ast.TWord
+            && Ast.wordAbiSig [ Ast.TWord, Ast.TFloat ] Ast.TFloat
+            && not (Ast.allWordSig [ Ast.TFloat, Ast.TWord ] Ast.TWord)
+            && not (Ast.wordAbiSig [ Ast.TFloat, Ast.TVal ] Ast.TWord)
+            && not (Ast.wordAbiSig [ Ast.TVal, Ast.TFloat ] Ast.TWord)
+        )
+
+    , -- ---- (b) THE CLASS AT BOTH ENDS ----
+      check "DPARAM (b) THE MIXED SIGNATURE AND ITS CALL SITE, from one emit: the float parameter is a `d` register and the word-class ones stay `l` — `function l $q_Dp_x2euse(d %a0, l %a1)` — and the caller passes the float argument as a `d` operand and the word one as `l` (`call $q_Dp_x2euse(d .., l ..)`), both classified from the CALLEE's declared class in the ABI table, so the two ends cannot disagree"
+        (case b6SsaAt rt "Dp.go" dparamMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "function l $q_Dp_x2euse(d %a0, l %a1)" ssa
+                    && String.contains "call $q_Dp_x2euse(d " ssa
+                    && String.contains ", l %" ssa
+        )
+
+    , -- ---- (c) NO SLOT FOR THE `d` PARAMETER ----
+      check "DPARAM (c) NO FRAME SLOT FOR THE `d` PARAMETER: the word-ABI prologue stores every `l` parameter into its slot, but a `d` parameter IS its register — the body reads `%a0` directly (`div %a0`) and the defun contains no `storel %a0`.  A slot store here would be a word store of a float register (QBE's own type error) and every read would be the wrong class"
+        (case dparamFn (Result.withDefault "" (emitUserSsaWord wordRt dparamHalfMid)) "d $q_Dq_x2ehalf(d %a0)" of
+            Just fn ->
+                String.contains "div %a0" fn && not (String.contains "storel %a0" fn)
+
+            Nothing ->
+                False
+        )
+
+    , -- ---- (d) ARM INDEPENDENCE ----
+      check "DPARAM (d) ARM INDEPENDENCE: the word ABI is arm-blind (`Mid.Rt.abiTable` is built from the SIGNATURE, never from the layout), so the SIGNATURE is the same on BOTH arms — the val arm has no 40-byte `l`-pointer shape for this parameter at all, which is why this unit needs no second lowering.  (The BODIES differ by design: the val arm's slots are 40 bytes.)"
+        (case ( emitUserSsaWord wordRt dparamHalfMid, emitUserSsa rt dparamHalfMid ) of
+            ( Ok w, Ok v ) ->
+                (dparamSig w "d $q_Dq_x2ehalf(d %a0)")
+                    == (dparamSig v "d $q_Dq_x2ehalf(d %a0)")
+                    && (dparamSig w "d $q_Dq_x2ehalf(d %a0)")
+                    /= Nothing
+
+            _ ->
+                False
+        )
+
+    , -- ---- (e) THE VALUE-ABI REFUSE ----
+      checkErrModuleHint "DPARAM (e) a `float` parameter is admitted ONLY on the word ABI: a signature with a `val` in it keeps the J11, whose rule names the parameter and the class and whose hint is the way out"
+        "is a `float` in a defun whose signature is not all word-class"
+        "make every parameter and the result word-class"
+        "module Dpv\ndefun Dpv.f(x : float, v : val) -> word {\n  return 1;\n}"
+
+    , -- ---- (f) THE EXPORT BOUNDARY ----
+      check "DPARAM (f) an exported defun with a `float` PARAMETER is a teaching reject at the EXPORT judgment (its own tag): the import boundary has no `Float` -> `d` unboxing, so an Osier caller would hand the callee a `:val` pointer where it reads a `d` register — the mirror of FLTRET (c)'s `d` -> `Float`"
+        (case Parse.parseModule "module Dpe\nexport Dpe.f : float -> val\ndefun Dpe.f(x : float) -> val {\n  return mkflt(x);\n}" of
+            Err _ ->
+                False
+
+            Ok m ->
+                case Check.checkExportsMidc m.header.exports (exportShapes m.defuns) of
+                    Err e ->
+                        e.tag
+                            == "EXPORT"
+                            && String.contains "no `Float` -> `d` unboxing" (MidErr.oneLine e)
+                            && String.contains "`val` wrapper" (Maybe.withDefault "" e.hint)
+
+                    Ok () ->
+                        False
+        )
+
+    , -- ---- (g) THE DECLARED-SIGNATURE LIE (the review round's should-fix) ----
+      -- The rows below go through the USER LANE (`Rt.parseUserModule` ->
+      -- `Rt.checkLowerUserModule`), not `Check.checkExportsMidc` directly, so
+      -- they are the same black-box door a `.mid` file meets AND they compile
+      -- against the pre-fix tree: on fda531d both lies below reached `Ok` and
+      -- the row FAILED, which is the red-first measurement.
+      check "EXPORT-SIG (a) a LIE at the export boundary is refused AT THE DECLARATION: `export Pl.f : val -> val` over `defun Pl.f(x : float) -> word` compiled CLEAN on fda531d, emitted `call $q_Pla_x2ef(l %t0)` against `function l $q_Pl_x2ef(d %a0)`, and SEGFAULTED (MEASURED rc=139).  The reject names both sides and the `d` class the import cannot pass."
+        (case Rt.parseUserModule "module Pl\nexport Pl.f : val -> val\ndefun Pl.f(x : float) -> word {\n  if (x f< 2.5) {\n    return 1;\n  }\n  return 0;\n}" of
+            Err _ ->
+                False
+
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.externTypes parsed of
+                    Err msg ->
+                        -- fragments, not sentences: the user lane RENDERS
+                        -- (and wraps) the message, so an assertion spanning a
+                        -- line break would fail on the wrap, not the reject.
+                        String.contains "declares `val -> val`" msg
+                            && String.contains "defun's signature is `float -> word`" msg
+                            && String.contains "parameter 1 is `float`" msg
+                            && String.contains "a `d` register" msg
+
+                    Ok _ ->
+                        False
+        )
+
+    , check "EXPORT-SIG (b) the RESULT half of the same lie: `export Plb.h : val -> val` over `defun Plb.h(n : word) -> float` compiled CLEAN and printed 0 where 4.0 was meant (MEASURED pre-existing at ac746f6).  The reject names the `d` result the import would read as a `:val`."
+        (case Rt.parseUserModule "module Plb\nexport Plb.h : val -> val\ndefun Plb.h(n : word) -> float {\n  return [float](n) f* 2.0;\n}" of
+            Err _ ->
+                False
+
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.externTypes parsed of
+                    Err msg ->
+                        String.contains "declares `val -> val`" msg
+                            && String.contains "defun's signature is `word -> float`" msg
+                            && String.contains "the result is `float`" msg
+                            && String.contains "a `d` register" msg
+
+                    Ok _ ->
+                        False
+        )
+
+    , check "EXPORT-SIG (c) THE CONTROL: the CORRECT spelling still exports and lowers — `val -> val` over a `val -> val` defun is untouched by the new comparison (the same user-lane door the two lies are refused through)"
+        (case Rt.parseUserModule "module Plc\nexport Plc.answer : val -> val\ndefun Plc.answer(a : val) -> val {\n  return mknum(payload(a, 0) + 1);\n}" of
+            Err _ ->
+                False
+
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.externTypes parsed of
+                    Err _ ->
+                        False
+
+                    Ok _ ->
+                        True
+        )
+
+    , -- ---- the RUNTIME's set is empty ----
+      check "DPARAM the RUNTIME's float-parameter set is EMPTY: runtime.mid declares no defun with a `float` parameter, so the word-arm emission of every runtime defun is untouched and the corpus's byte identity rests on this"
+        (List.all (\d -> List.all (\p -> p.ty /= Ast.TFloat) d.params) (Result.withDefault [] rt.parsedSource))
     ]
 
 

@@ -782,13 +782,13 @@ parameter may exist) and the emitter (which decides the register shape) read
 the SAME judgment:
 
 > a defun whose parameters AND result are all word-class takes the WORD ABI
-> (register parameters, word tail); any `val` (or `float`) in the signature
-> keeps the VALUE ABI (frame slots, `:ret`/lean).
+> (register parameters, word tail); any `val` in the signature keeps the VALUE
+> ABI (frame slots, `:ret`/lean).
 
-A `-> float` RESULT is the one admission — `wordAbiSig` below is the rule the
-ABI table and the checker read; this stricter form is what a reader asks when a
-float result must not count.  A `float` PARAMETER is not a class at all: J11
-rejects it (Check.validateParams).
+TWO admissions, both `d` registers on the word tail — C's `double f(double x,
+long y)`: a `float` RESULT (FLTRET, `wordAbiSig` below) and a `float`
+PARAMETER (DPARAM, the MIXED class parameter list).  `allWordSig` is the
+stricter form a reader asks when a float must not count.
 
 MEASURED agreement with the hand-maintained `Mid.Rt.rawAbi` key list: the
 nine all-word surface defuns in runtime.mid (frameBlock, frame-enter,
@@ -806,24 +806,29 @@ allWordSig paramTys retTy =
     List.all wordClassTy paramTys && wordClassTy retTy
 
 
-{-| THE WORD-ABI RULE, with the ONE admission a `-> float` RESULT needs
-(plan D1): `allWordSig` OR a word-class parameter list with a `TFloat`
-result.  That signature is C's `double f(long)` — the parameters are `l`
-registers and the result is a single `d` register — so the defun takes the
-word ABI (register parameters, the one-word word tail) and its result CLASS is
-the caller's to read: `Lower.rawAbiRetSigClass` is the ONE function both the
-signature (`retTy`) and the call site read it from.
+{-| THE WORD-ABI RULE, with the TWO admissions a `d` register needs — one
+RESULT (plan D1) and, since DPARAM, one PARAMETER: `allWordSig` OR a parameter
+list of word-class-or-`float` types with a word-class-or-`float` result.  That
+signature is C's `double f(double x, long y)`: the word-class parameters are
+`l` registers, a `float` parameter is a `d` register, and the result is a
+single `l`/`d` register — so the defun takes the word ABI (register
+parameters, the one-word tail) and its result CLASS is the caller's to read:
+`Lower.rawAbiRetSigClass` is the ONE function both the signature (`retTy`) and
+the call site read it from.
 
 `allWordSig` stays the stricter rule on purpose: it is what a reader asks when
-it must NOT admit a float result (the float-RESULT set is `Rt.floatRetTable`,
-and a defun in it is word-ABI here).  A `float` PARAMETER is still excluded —
-`wordClassTy` says False for it and Check's J11 rejects it outright: a `d`
-register in the prologue is a second register class in the signature/prologue
-pair, which is its own unit.
+it must NOT admit a float anywhere (the float-RESULT set is
+`Rt.floatRetTable`, and a defun in it is word-ABI here).
+
+A `float` PARAMETER is a `d` register, so it is a register class of THIS ABI
+only: a `val` anywhere in the signature still keeps the value ABI, whose frame
+slots have no `d` class — Check's J11 refuses the parameter there, which is the
+one place a float parameter is still not admitted.
 -}
 wordAbiSig : List Type -> Type -> Bool
 wordAbiSig paramTys retTy =
-    List.all wordClassTy paramTys && (wordClassTy retTy || retTy == TFloat)
+    List.all (\t -> wordClassTy t || t == TFloat) paramTys
+        && (wordClassTy retTy || retTy == TFloat)
 
 
 {-| One surface defun.  `key` is the Rt key the lowered Defun carries;

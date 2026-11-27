@@ -1,0 +1,76 @@
+// THIS UNIT — a `float` PARAMETER on the word ABI (a MIXED class parameter
+// list, C's `double f(double x, long y)`), end to end on BOTH arms.
+//
+// Before this unit the checker refused every float parameter (J11, "a float
+// parameter is not a register class of the word ABI yet"), because the word
+// ABI carried only `l` registers and a `d` in the parameter list was "a
+// second signature/prologue pair".  It is now the second register class of the
+// SAME signature: `Mid.Rt.paramWords` encodes it as width 0, so the callee's
+// signature (`function l $q_f(d %a0, l %a1)`) and every call site
+// (`=l call $q_f(d %t0, l %a1)`) read the class from ONE table entry
+// (`Lower.paramWidthAt`), and the parameter's binder is registered in
+// `s.c.rawFloat` — a `d` register, never a frame slot, never a scanned root.
+//
+// Every shape below reaches a different part of that surface (an unreached
+// defun is pruned before lowering, so it would measure nothing):
+//
+//   * `add`   — the mixed list itself: a `float` beside a `word` parameter,
+//               and a `float` RESULT (so the defun is `function d`)
+//   * `lt`    — the parameter as a COMPARE operand (`f<`)
+//   * `carry` — the parameter LIVE ACROSS AN ALLOCATING CALL: a `d` register is
+//               not a GC root and must not be one — the value is in an `xmm`
+//               register across `churn`'s safepoints, and the churn row is what
+//               says it survives a collection
+//   * `boxEq` — the parameter BOXED at a value boundary (`mkflt(x)`), i.e.
+//               `storeValueWords`' float-word class on a `Var`: the box of the
+//               float PARAMETER must hold the SAME bits as the box of the
+//               integer-converted word, so a `storel` of a float register (or a
+//               `d` read as a word) answers 0 instead of 1
+//
+// `answer` sums them, so the printed value is load-bearing on every shape:
+// answer(2) = 3.5 + 2.25 + 1 + 2.0 + 2 + 1 = 11.75 and
+// answer(5) = 6.5 + 5.25 + 1 + 2.0 + 5 + 1 = 20.75, and the row's main sums
+// those to 32.5 — exact in binary, so a `d` in the wrong register or a `d`
+// passed as `l` prints a different number rather than a rounded one.  The TWO
+// rows (`user-mid-dparam` and its `-val` twin) are the same program on the two
+// arms and their goldens are the same bytes: an answer that depends on the arm
+// moves exactly one of them.
+module UserMidDparam
+
+export UserMidDparam.answer : val -> val
+
+defun UserMidDparam.add(x : float, n : word) -> float {
+  return x f+ [float](n);
+}
+
+defun UserMidDparam.lt(x : float) -> word {
+  if (x f< 2.5) {
+    return 1;
+  }
+  return 0;
+}
+
+defun UserMidDparam.carry(x : float, n : word) -> float {
+  val junk = call UserMidDparam.churn(mknum(n));
+  return x f* [float](payload(junk, 0));
+}
+
+defun UserMidDparam.boxEq(x : float, n : word) -> word {
+  if (payload(mkflt(x), 0) == payload(mkflt([float](n)), 0)) {
+    return 1;
+  }
+  return 0;
+}
+
+defun UserMidDparam.churn(n : val) -> val {
+  if (payload(n, 0) == 0) {
+    return mknum(1);
+  }
+  allocraw(24);
+  return call UserMidDparam.churn(mknum(payload(n, 0) - 1));
+}
+
+defun UserMidDparam.answer(a : val) -> val {
+  word n = payload(a, 0);
+  return mkflt(UserMidDparam.add(1.5, n) f+ UserMidDparam.add(0.25, n) f+ [float](UserMidDparam.lt(2.0)) f+ UserMidDparam.carry(2.0, n) f+ UserMidDparam.add(0.0, n) f+ [float](UserMidDparam.boxEq(2.0, 2)));
+}

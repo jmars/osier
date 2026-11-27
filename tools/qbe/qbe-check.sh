@@ -832,6 +832,28 @@ QBE_VALREP=val run_mid user-mid-elseif-val UserMidElseifRun.main tools/qbe/fixtu
 # extern-argument route, the tail, and the arm-independence of the classifier.
 run_mid user-mid-fltlit UserMidFltlitRun.main tools/qbe/fixtures/user-mid-fltlit.elm tools/qbe/fixtures/user-mid-fltlit.mid
 QBE_VALREP=val run_mid user-mid-fltlit-val UserMidFltlitRun.main tools/qbe/fixtures/user-mid-fltlit.elm tools/qbe/fixtures/user-mid-fltlit.mid
+# DPARAM: a `float` PARAMETER on the word ABI — a MIXED class parameter list
+# (C's `double f(double x, long y)`), end to end on BOTH arms.  The checker
+# used to refuse every float parameter (J11, "a float parameter is not a
+# register class of the word ABI yet"); it is now the second register class of
+# the SAME signature: `Mid.Rt.paramWords` encodes it as width 0 in the ABI
+# table, the callee's signature spells that ordinal `d` (`function l
+# $q_..(d %a0, l %a1)`) and every call site reads the SAME table entry
+# (`Lower.paramWidthAt`), so the float argument crosses via `rawFltArg` in a
+# `d` register (`=d call $q_..(d %t0, l %a1)`) and the word one in `l`.  The
+# parameter's binder is registered in `s.c.rawFloat` — a register, never a
+# frame slot, never a scanned root.  The fixture reaches every shape: the
+# mixed list with a `float` result (`add`), the parameter as a compare operand
+# (`lt`), the parameter LIVE ACROSS AN ALLOCATING CALL (`carry` — the churn row
+# is what says a `d` survives a collection without being rooted), and the
+# parameter BOXED at a value boundary (`boxEq` — `stored %a0`, the float-word
+# store, not a `storel`).  The golden is BEHAVIOURAL: answer(2)=11.75,
+# answer(5)=20.75, so main prints 32.5 (exact in binary) — a `d` passed as `l`,
+# a parameter stored to a slot as a word, or a lost class across the call moves
+# it.  The TWO rows are the same program on the two arms and their goldens are
+# the same bytes: an answer that depends on the arm moves exactly one of them.
+run_mid user-mid-dparam UserMidDparamRun.main tools/qbe/fixtures/user-mid-dparam.elm tools/qbe/fixtures/user-mid-dparam.mid
+QBE_VALREP=val run_mid user-mid-dparam-val UserMidDparamRun.main tools/qbe/fixtures/user-mid-dparam.elm tools/qbe/fixtures/user-mid-dparam.mid
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED
