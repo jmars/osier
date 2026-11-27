@@ -6,6 +6,7 @@ path never serializes the AST).
 
 module Elm.Parser.Declarations exposing (declaration)
 
+import Char.Extra
 import Elm.Parser.Comments as Comments
 import Elm.Parser.Expression exposing (expression)
 import Elm.Parser.Layout as Layout
@@ -28,12 +29,129 @@ import Rope
 
 declaration : Parser (WithComments (Node Declaration))
 declaration =
+    -- THE MARKER IS DISPATCHED BY A LOOKAHEAD, not by a committing arm: `given`
+    -- is a keyword only when a declaration NAME follows it, and `given : Int`
+    -- (a signature for a value named `given`) has to keep parsing through the
+    -- ordinary arms. A `oneOf` arm that consumed `given` and then failed would
+    -- commit (`map2WithStartLocation` marks the failure), taking the whole
+    -- declaration down; the peek below decides BEFORE anything is consumed.
+    ParserFast.offsetSourceAndThen
+        (\offset src ->
+            if startsGivenDeclaration offset src then
+                givenDeclaration
+
+            else
+                ordinaryDeclaration
+        )
+
+
+ordinaryDeclaration : Parser (WithComments (Node Declaration))
+ordinaryDeclaration =
     ParserFast.oneOf5
         functionDeclarationWithoutDocumentation
         declarationWithDocumentation
         typeOrTypeAliasDefinitionWithoutDocumentation
         portDeclarationWithoutDocumentation
         infixDeclaration
+
+
+{-| Is the text at `offset` a `given` marker followed by a declaration NAME?
+(`given f : T`, `given f = …`.) The whitespace skipped is the marker's own
+layout: the name may sit on the same line or on an indented one, and a name at
+column 1 fails `maybeLayout`'s positive-indent rule at PARSE time, loudly.
+
+The marker is NOT reserved (`Tokens.isNotReserved`), so this peek is what makes
+`given` positional: `given = 1` and `given : Int` name a value, `given f = …`
+marks `f`.
+-}
+startsGivenDeclaration : Int -> String -> Bool
+startsGivenDeclaration offset src =
+    String.slice offset (offset + 5) src
+        == "given"
+        && not (isNameCharAt (offset + 5) src)
+        && startsName (skipMarkerSpace (offset + 5) src) src
+
+
+startsName : Int -> String -> Bool
+startsName offset src =
+    case String.uncons (String.slice offset (offset + 2) src) of
+        Just ( first, _ ) ->
+            Char.Extra.unicodeIsLowerFast first
+
+        Nothing ->
+            False
+
+
+isNameCharAt : Int -> String -> Bool
+isNameCharAt offset src =
+    case String.uncons (String.slice offset (offset + 1) src) of
+        Just ( c, _ ) ->
+            Char.isAlphaNum c || c == '_'
+
+        Nothing ->
+            False
+
+
+skipMarkerSpace : Int -> String -> Int
+skipMarkerSpace offset src =
+    case String.uncons (String.slice offset (offset + 1) src) of
+        Just ( c, _ ) ->
+            if c == ' ' || c == '\n' || c == '\u{000D}' || c == '\t' then
+                skipMarkerSpace (offset + 1) src
+
+            else
+                offset
+
+        Nothing ->
+            offset
+
+
+{-| THE INSTANCE-DECLARATION PREFIX (A3 U1): `given showInt : Show Int` /
+`showInt = { show = String.fromInt }` — a top-level function declaration with a
+`given` marker in front, recorded on `Function.isGiven` and consumed by the
+instance table (A3 U2).
+
+The marker is a keyword BY POSITION and nowhere else: `declaration` dispatches
+on `startsGivenDeclaration`'s lookahead, so this arm only ever runs when the
+marker IS followed by a declaration name. `given = 1` and `given : Int` (a value
+named `given`) parse through the ordinary arms, `main = given` is an ordinary
+reference, and `given x = 1` IS a marker on `x` — the prefix position reads as
+an instance declaration, which is the deliberate reading the surface was
+ratified with. A malformed instance (`given f : (`, `given` + a name at column
+1) fails LOUDLY here rather than falling back, because the marker was real.
+
+Not yet admitted: a DOC COMMENT in front of an instance declaration (the
+lookahead sees the comment, not the marker); U2 can widen the peek when the
+instance table gives the marker something to document.
+
+`given` is NOT in `Tokens.isNotReserved` on purpose (see the note there): the
+reservation would make it unusable as an ordinary identifier, and the marker
+only needs the two prefix positions.
+-}
+givenDeclaration : Parser (WithComments (Node Declaration))
+givenDeclaration =
+    ParserFast.map2WithStartLocation
+        (\start afterGiven declarationResult ->
+            case declarationResult.syntax of
+                Node functionRange (Declaration.FunctionDeclaration fn) ->
+                    { comments =
+                        afterGiven
+                            |> Rope.prependTo declarationResult.comments
+                    , syntax =
+                        -- The declaration's range STARTS at the marker: a
+                        -- diagnostic about the instance points at `given`, not
+                        -- at the name it decorates.
+                        Node { start = start, end = functionRange.end }
+                            (Declaration.FunctionDeclaration { fn | isGiven = True })
+                    }
+
+                other ->
+                    -- Unreachable: the arm's second parser only produces
+                    -- function declarations.  Kept total rather than partial.
+                    { comments = declarationResult.comments, syntax = other }
+            )
+        (ParserFast.keywordFollowedBy "given" Layout.maybeLayout)
+        functionDeclarationWithoutDocumentation
 
 
 declarationWithDocumentation : Parser (WithComments (Node Declaration))
@@ -61,6 +179,7 @@ declarationWithDocumentation =
                                 Node { start = start, end = expressionRange.end }
                                     (Declaration.FunctionDeclaration
                                         { documentation = Just documentation
+                                        , isGiven = False
                                         , signature =
                                             Just
                                                 (Node.combine
@@ -91,6 +210,7 @@ declarationWithDocumentation =
                                 Node { start = start, end = expressionRange.end }
                                     (Declaration.FunctionDeclaration
                                         { documentation = Just documentation
+                                        , isGiven = False
                                         , signature = Nothing
                                         , declaration =
                                             Node { start = startNameRange.start, end = expressionRange.end }
@@ -370,6 +490,7 @@ functionDeclarationWithoutDocumentation =
                         Node { start = startNameStart, end = expressionRange.end }
                             (Declaration.FunctionDeclaration
                                 { documentation = Nothing
+                                , isGiven = False
                                 , signature = Nothing
                                 , declaration =
                                     Node { start = startNameStart, end = expressionRange.end }
@@ -394,6 +515,7 @@ functionDeclarationWithoutDocumentation =
                         Node { start = startNameStart, end = expressionRange.end }
                             (Declaration.FunctionDeclaration
                                 { documentation = Nothing
+                                , isGiven = False
                                 , signature = Just (Node.combine (\nameNode typeAnnotationNode -> { name = nameNode, typeAnnotation = typeAnnotationNode, bound = signature.boundTypes }) startNameNode signature.typeAnnotation)
                                 , declaration =
                                     Node { start = implementationNameRange.start, end = expressionRange.end }

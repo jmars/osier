@@ -11,6 +11,7 @@ module Type.Env exposing
     , labelTermBinders
     , firstBadBinder
     , firstBadPolyPosition
+    , firstGiven
     , firstAnnotationHole
     , firstUnclosableHole
     , lookupHoles
@@ -606,6 +607,9 @@ holeRangesIn node =
         TA.Bound _ inner ->
             holeRangesIn inner
 
+        TA.Given inner ->
+            holeRangesIn inner
+
         TA.GenericType _ ->
             []
 
@@ -738,6 +742,9 @@ collectRowNames typeTable self typeKinds ann acc =
         -- still found where it is used. Whether a binder makes those names
         -- BOUND (rank-2 U2) is the converter's business, not this prescan's.
         TA.Bound _ inner ->
+            collectRowNames typeTable self typeKinds (Node.value inner) acc
+
+        TA.Given inner ->
             collectRowNames typeTable self typeKinds (Node.value inner) acc
 
 
@@ -912,6 +919,9 @@ collectRowTailNames ann acc =
         TA.Bound _ inner ->
             collectRowTailNames (Node.value inner) acc
 
+        TA.Given inner ->
+            collectRowTailNames (Node.value inner) acc
+
 
 {-| Every field NAME that the predicate accepts as a label binder, over a
 type annotation: the label-position twin of `collectRowTailNames`. `accept` is
@@ -948,6 +958,9 @@ collectLabelNames accept ann acc =
             acc
 
         TA.Bound _ inner ->
+            collectLabelNames accept (Node.value inner) acc
+
+        TA.Given inner ->
             collectLabelNames accept (Node.value inner) acc
 
 
@@ -1042,6 +1055,9 @@ collectLabelArgNames typeTable self typeKinds ann acc =
         TA.Bound _ inner ->
             collectLabelArgNames typeTable self typeKinds (Node.value inner) acc
 
+        TA.Given inner ->
+            collectLabelArgNames typeTable self typeKinds (Node.value inner) acc
+
 
 {-| The names that a signature's record fields are LABEL VARIABLES by: the
 intersection of (a) the names the annotation carries as a builtin `Label`
@@ -1131,6 +1147,9 @@ collectLabelTermNames ann acc =
         TA.Bound _ inner ->
             collectLabelTermNames (Node.value inner) acc
 
+        TA.Given inner ->
+            collectLabelTermNames (Node.value inner) acc
+
 
 {-| Every generic name used as a BARE type-variable argument anywhere in an
 annotation (`Has l t rho` -> `l`, `t`, `rho`). The constructor surface rule's
@@ -1185,6 +1204,9 @@ collectBareArgNames ann acc =
         TA.Bound _ inner ->
             collectBareArgNames (Node.value inner) acc
 
+        TA.Given inner ->
+            collectBareArgNames (Node.value inner) acc
+
 
 -- ======================= THE NESTED BINDER'S VALIDATION =======================
 
@@ -1201,6 +1223,155 @@ positionMessage =
 shadowMessage : String
 shadowMessage =
     "a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)"
+
+
+-- ===================== THE IMPLICIT PARAMETER'S VALIDATION =====================
+
+
+{-| THE UNRESOLVED-CONSTRAINT name (A3 U1's door).
+-}
+givenUnresolvedMessage : String
+givenUnresolvedMessage =
+    "a `given` constraint is not resolved yet (A3 U2: the instance table)"
+
+
+{-| THE PARKED SEAT's name: a constraint under a nested `type` binder is A2b's
+question (resolving an instance against a SKOLEM is a rule of its own), not a
+smaller version of A3 U2's.
+-}
+givenParkedMessage : String
+givenParkedMessage =
+    "a `given` constraint inside a polymorphic `type` binder is parked (A2b)"
+
+
+{-| The first `given` constraint (`TypeAnnotation.Given`) in a declaration
+list's ANNOTATIONS, pre-order, PAIRED with the message its position earns. The
+annotation sites walked are exactly `firstBadBinder`'s — a function or port
+signature, a constructor's argument or result type, and an alias body — because
+that is every place an annotation becomes a scheme.
+
+TWO ANSWERS, one walk: under a nested `type` binder the constraint is PARKED
+(`givenParkedMessage`, A2b's seat); anywhere else it is UNRESOLVED
+(`givenUnresolvedMessage` — the instance table is A3 U2's, and a `Given` that
+converted silently would typecheck a call site that passes no dictionary).
+
+The walk is SYNTACTIC, and that is COMPLETE for this rule: a `Given` has to be
+SPELLED to exist, and an alias body is an annotation like any other, so
+`type alias R a = (given Decode a)` is refused at the alias's own node. (The
+rank-2 PH2 fix had to walk CONVERTED types because its rule DEPENDS ON
+POSITION, which conversion erases; here no position is legal yet, so there is
+nothing for an alias to smuggle a legal `Given` through. When U2 makes the
+argument position legal, that walk becomes necessary — it is U2's.)
+-}
+firstGiven : List (Node Declaration) -> Maybe ( Node TA.TypeAnnotation, String )
+firstGiven decls =
+    firstFound (List.map declarationGiven decls)
+
+
+declarationGiven : Node Declaration -> Maybe ( Node TA.TypeAnnotation, String )
+declarationGiven decl =
+    case Node.value decl of
+        FunctionDeclaration fn ->
+            case fn.signature of
+                Just (Node _ sig) ->
+                    annotationGiven sig.typeAnnotation
+
+                Nothing ->
+                    Nothing
+
+        AliasDeclaration alias ->
+            annotationGiven alias.typeAnnotation
+
+        CustomTypeDeclaration custom ->
+            firstFound (List.map constructorGiven custom.constructors)
+
+        PortDeclaration sig ->
+            annotationGiven sig.typeAnnotation
+
+        InfixDeclaration _ ->
+            Nothing
+
+        Destructuring _ _ ->
+            Nothing
+
+
+constructorGiven : Node SyntaxType.ValueConstructor -> Maybe ( Node TA.TypeAnnotation, String )
+constructorGiven ctor =
+    let
+        valueConstructor =
+            Node.value ctor
+    in
+    case firstFound (List.map annotationGiven valueConstructor.arguments) of
+        Just found ->
+            Just found
+
+        Nothing ->
+            case valueConstructor.result of
+                Just result ->
+                    annotationGiven result
+
+                Nothing ->
+                    Nothing
+
+
+annotationGiven : Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+annotationGiven node =
+    givenIn False node
+
+
+{-| `underBinder` is True exactly when the node sits inside a nested
+`type <names>+ .` binder: that is the parked seat, and it stays parked through
+the arrow (a binder's whole body is skolem-scoped).
+-}
+givenIn : Bool -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+givenIn underBinder node =
+    case Node.value node of
+        TA.Given _ ->
+            Just
+                ( node
+                , if underBinder then
+                    givenParkedMessage
+
+                  else
+                    givenUnresolvedMessage
+                )
+
+        TA.Bound _ inner ->
+            givenIn True inner
+
+        TA.FunctionTypeAnnotation left right ->
+            case givenIn underBinder left of
+                Just found ->
+                    Just found
+
+                Nothing ->
+                    givenIn underBinder right
+
+        TA.Typed _ args ->
+            firstFound (List.map (givenIn underBinder) args)
+
+        TA.Tupled ts ->
+            firstFound (List.map (givenIn underBinder) ts)
+
+        TA.Record fields ->
+            firstFound (List.map (givenField underBinder) fields)
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            firstFound (List.map (givenField underBinder) recordDef)
+
+        TA.Unit ->
+            Nothing
+
+        TA.GenericType _ ->
+            Nothing
+
+        TA.HoleType ->
+            Nothing
+
+
+givenField : Bool -> Node TA.RecordField -> Maybe ( Node TA.TypeAnnotation, String )
+givenField underBinder field =
+    givenIn underBinder (Tuple.second (Node.value field))
 
 
 {-| The first nested `type <names>+ .` binder (`TypeAnnotation.Bound`) in a
@@ -1353,6 +1524,9 @@ firstHoleIn node =
         TA.Bound _ inner ->
             firstHoleIn inner
 
+        TA.Given inner ->
+            firstHoleIn inner
+
         TA.GenericType _ ->
             Nothing
 
@@ -1442,6 +1616,12 @@ mispositioned inDomain node =
 
             else
                 Just node
+
+        -- A constraint's own annotation is the class application's ARGUMENT,
+        -- never a domain position, so the walk descends with `inDomain = False`
+        -- (a `Bound` inside the constraint is refused there, at its own node).
+        TA.Given inner ->
+            mispositioned False inner
 
         TA.FunctionTypeAnnotation left right ->
             case mispositioned True left of
@@ -1553,6 +1733,12 @@ shadowScan enclosing node =
                 else
                     innerScan.refused
             }
+
+        -- A `given` constraint (A3 U1) binds nothing: the walk descends into the
+        -- constraint so a name USED there is still seen, and the marker's own
+        -- position adds no binder.
+        TA.Given inner ->
+            shadowScan enclosing inner
 
         TA.GenericType name ->
             freeUse enclosing name
@@ -2886,6 +3072,17 @@ convert ctx ann =
                     convert ctx1 (Node.value inner)
             in
             ( TForall qs t, { ctx2 | vars = ctx.vars } )
+
+        TA.Given constraint ->
+            -- THE IMPLICIT PARAMETER (A3 U1): the constraint converts to the
+            -- annotation it wraps, i.e. the ERASED reading — the dictionary is
+            -- an ordinary argument of the constraint's own type (`Env.elm`'s
+            -- records already lower as raw assoc lists, so the U2 instance
+            -- value is an ordinary record defun with no new runtime construct).
+            -- UNREACHABLE while the unit's door refuses every `Given` by name
+            -- (`Type.Infer.inferModule`'s door), which is where U2's instance
+            -- table takes over; the arm exists so conversion stays total.
+            convert ctx (Node.value constraint)
 
         TA.HoleType ->
             -- THE ANNOTATION HOLE (M1 U1): `_` is a FRESH type variable, never

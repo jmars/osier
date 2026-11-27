@@ -31,9 +31,19 @@ import Elm.Syntax.Range exposing (Range)
 import ParserFast
 
 
+{-| THE RESERVED NAMES.  `given` is deliberately NOT here (A3 U1, modular
+implicits): it is a keyword BY POSITION — the instance-declaration prefix
+(`Elm/Parser/Declarations.elm`) and the implicit-parameter prefix
+(`Elm/Parser/TypeAnnotation.elm`) — and stays an ordinary identifier
+everywhere else, so `given x = 1` is an instance marker for `x` while
+`given = 1` and `main = given` still name a value `given`.  Reserving it here
+would make the third spelling a parse error, which is a breaking surface change
+the marker does not need.
+-}
 isNotReserved : String -> Bool
 isNotReserved name =
     case name of
+
         "module" ->
             False
 

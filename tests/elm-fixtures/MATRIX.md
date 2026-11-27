@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**597 registered checks.** Run from the repo root, the gate prints
-`PASS=597 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**598 registered checks.** Run from the repo root, the gate prints
+`PASS=598 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -655,6 +655,7 @@ fails loudly rather than letting this listing go stale.
 | 595 | `wasm2record` | `jsfallback` | `main` | `true` | — | — | `wasm2record.elm` |
 | 596 | `wasm2cons` | `jsfallback` | `main` | `true` | — | — | `wasm2cons.elm` |
 | 597 | `wasm2adt` | `jsfallback` | `main` | `true` | — | — | `wasm2adt.elm` |
+| 598 | `a3_given_parked` | `elmerr` | — | `a `given` constraint inside a polymorphic `type` binder is parked (A2b)` | — | — | `a3_given_parked.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 597 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 598 checks.

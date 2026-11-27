@@ -861,6 +861,7 @@ letFunction =
                         Node { start = startNameStart, end = expressionRange.end }
                             (LetFunction
                                 { documentation = Nothing
+                                , isGiven = False
                                 , signature = Nothing
                                 , declaration =
                                     Node { start = startNameStart, end = expressionRange.end }
@@ -885,6 +886,7 @@ letFunction =
                         Node { start = startNameStart, end = expressionRange.end }
                             (LetFunction
                                 { documentation = Nothing
+                                , isGiven = False
                                 , signature = Just (Node.combine (\nameNode typeAnnotationNode -> { name = nameNode, typeAnnotation = typeAnnotationNode, bound = [] }) startNameNode signature.typeAnnotation)
                                 , declaration =
                                     Node { start = implementationNameRange.start, end = expressionRange.end }
