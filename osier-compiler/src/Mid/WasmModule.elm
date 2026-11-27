@@ -228,12 +228,16 @@ A seat that fails either one is NOT here, because serving it would turn a
 program that merely USES that prim into a link-time or compile-time failure
 where it has a working JS seat today.
 
-WHY (2) IS A REAL BOUND AND NOT CAUTION: `Mid.Js.Emit`'s `$wasmEnv` implements
-exactly `__osier_entry`, `osier_stack_overflow`, `getpid`, `write`, `exit`,
-`rt_halt`, `malloc`, `free`, `strtod`, `strfromd`.  A served seat whose closure
-rawcalls anything else instantiates to `LinkError: … function import requires a
-callable` — MEASURED on the first cut of this list (`open` -> `openat`,
-`intern`/`value` -> `rt_glob_addr`).
+WHY (2) IS A REAL BOUND AND NOT CAUTION: `Mid.Js.Emit`'s `$wasmEnv` used to
+implement exactly `__osier_entry`, `osier_stack_overflow`, `getpid`, `write`,
+`exit`, `rt_halt`, `malloc`, `free`, `strtod`, `strfromd`.  A served seat whose
+closure rawcalls anything else instantiates to `LinkError: … function import
+requires a callable` — MEASURED on the first cut of this list (`open` ->
+`openat`, `intern`/`value` -> `rt_glob_addr`).  W7c is the unit that GREW that
+table (libm, `openat`/`read`/`close`/`__errno_location`, `chdir`/`getcwd`/
+`getenv`/`setenv`, `rt_glob_addr`, and the directory seats `opendir`/`readdir`/
+`closedir`/`fnmatch`), so the second class below is now empty except for
+`exec-plan`.
 
 THE EXCLUDED SEATS, by the answer that excluded them (W7b's re-probe re-ran
 this for all 74 prims AFTER the emitter gained its `WithRoots` arm: every one of
@@ -247,22 +251,27 @@ them now LOWERS, so the "does not lower" class is empty):
     the latter turned four previously-matching sweep rows hard-failed:
     arraybasic, arraystress, dictbasic, setops).  Those four seats are served
     now;
-  * an import the host does not provide: `open`/`read-file-as-string`
-    (`openat`/`read`/`close`/`__errno_location`), `read-byte`/`close`
-    (`read`/`close`/`rt_glob_addr`), `intern`/`value` (`rt_glob_addr` — the GC
-    ABI), `cd` (`chdir`), `getcwd`/`getenv`/`setenv` (their own names),
-    `glob` (`opendir`/`readdir`/`closedir`/`fnmatch`/`rt_glob_addr`),
-    `exec-plan` (`fork`/`execvp`/`pipe`/`waitpid`/…), and the whole float
-    kernel `sqrt`/`log`/`logBase`/`sin`/`cos`/`tan`/`asin`/`acos`/`atan`/
-    `atan2`/`round`/`floor`/`ceiling` (libm: `sqrt`, `log`, `sin`, … `floor`,
-    `ceil`).
+  * an import the host does not provide — CLOSED BY W7c for every seat but one.
+    W7b's list was `open`/`read-file-as-string` (`openat`/`read`/`close`/
+    `__errno_location`), `read-byte`/`close` (`read`/`close`/`rt_glob_addr`),
+    `intern`/`value` (`rt_glob_addr` — the GC ABI), `cd` (`chdir`),
+    `getcwd`/`getenv`/`setenv` (their own names), `glob` (`opendir`/`readdir`/
+    `closedir`/`fnmatch`/`rt_glob_addr`), the whole float kernel
+    `sqrt`/`log`/`logBase`/`sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`/
+    `round`/`floor`/`ceiling` (libm: `sqrt`, `log`, `sin`, … `floor`, `ceil`),
+    and `exec-plan`.  All of them are on the list above except `exec-plan`,
+    whose import set is a PROCESS-SPAWNING host (`fork`/`execvp`/`pipe`/
+    `waitpid`/`dup`/`dup2`/`mkstemp`/`unlink`/`kill`/`lseek`/`_exit`, 23 seats
+    in all) rather than a libc leaf — it is refused BY NAME and is the
+    remaining effect-host work.
 
 Those two classes are the W7b boundary, and each one is a host-side or GC-side
 gap, not an emitter gap — the emitter lowers every seat above.  W7b CLOSED the
 third class: `WithRoots` used to stop `cons`, `@p`, `shen.str->bytes`,
 `recToChain`, `glob` and `exec-plan`, and it is now the documented no-op the QBE
 lane makes it (`Mid.Wasm.Emit`'s arm), which is what puts the first four on the
-list above; `glob`/`exec-plan` stay off it on their imports alone.
+list above; `glob`/`exec-plan` stayed off it on their imports alone, and W7c's
+host table is what puts `glob` on.
 
 A FOURTH BOUND, MEASURED AFTER THE LIST ABOVE WAS FIXED, and NOT one this list
 can answer: the wasm2js FALLBACK path (`OSIER_NO_WASM=1`, tools/wasm/
@@ -363,15 +372,75 @@ servedPrims =
     , "isNaN"
     , "isInfinite"
     , "write-byte"
-    -- NOT HERE, and measured twice: `getcwd`/`getenv`/`setenv` were on this
-    -- list until the W7b re-probe and are now off it.  Their closures import
-    -- `getcwd`/`getenv`/`setenv`, which `Mid.Js.Emit`'s `$wasmEnv` does NOT
-    -- implement, so a program that called one instantiated to
-    -- `LinkError: Import #2 "env" "getcwd": function import requires a
-    -- callable` (MEASURED: `main = getcwdPrim ()` through the js backend, exit
-    -- 1, no value).  They are host-table gaps like the libc/libm seats above —
-    -- either the host grows those three seats or they stay unserved; the one
-    -- thing a served seat must not be is a link error.
+    -- ============ W7c: THE HOST ENV TABLE'S NEW SEATS ============
+    -- Every seat below was excluded in W7b for ONE reason: its closure calls an
+    -- import `Mid.Js.Emit`'s `$wasmEnv` did not implement.  W7c implemented them
+    -- (libm, `openat`/`read`/`close`/`__errno_location`, `chdir`/`getcwd`/
+    -- `getenv`/`setenv`, `rt_glob_addr` and the directory pair), so the rule that
+    -- put them off the list now admits them.  The per-seat import sets are
+    -- MEASURED (the W7a/W7b probe, re-run on this tree: reach from the seat's key,
+    -- `emitBoundaryModule` over the closure, collect the imports) and each group
+    -- below names what its closure asked for.
+    --
+    -- THE FLOAT KERNEL: `sqrt` (and the rest of the ten `d -> d` seats) import
+    -- exactly `sqrt`/`log`/`sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`atan2`;
+    -- `logBase` imports `log` alone (it is composed in mid code); `round`/
+    -- `floor`/`ceiling` import `floor`/`ceil` plus `write`/`exit` (their NaN/
+    -- Infinity arm halts through `Rt.die`).  `isNaN`/`isInfinite` were already
+    -- served — they are IEEE arithmetic, not libm.
+    , "sqrt"
+    , "log"
+    , "logBase"
+    , "sin"
+    , "cos"
+    , "tan"
+    , "asin"
+    , "acos"
+    , "atan"
+    , "atan2"
+    , "round"
+    , "floor"
+    , "ceiling"
+    -- THE CWD AND THE ENVIRONMENT: `getcwd` -> `getcwd`, `cd` -> `chdir`,
+    -- `getenv`/`setenv` -> themselves.  All four are the C seats over node's
+    -- `process.cwd`/`process.chdir`/`process.env`.
+    , "getcwd"
+    , "cd"
+    , "getenv"
+    , "setenv"
+    -- FILE I/O: `open` -> `openat` + `__errno_location` + `rt_glob_addr` (its
+    -- ENOENT arm registers the path as a STRING stream, which is the runtime's
+    -- own registry at GLOBALS words 14/15); `read-byte` -> `read` +
+    -- `__errno_location` + `rt_glob_addr`; `close` -> `close` + `rt_glob_addr`
+    -- (the string-stream arm); `read-file-as-string` -> `openat` + `read` +
+    -- `close` + `__errno_location`.  This is the seat group that also proves the
+    -- errno cell: `Rt.open` decides "missing file" by
+    -- `byteload(__errno_location(),0) == 2`, and `Rt.readFull` retries on 4.
+    , "open"
+    , "read-byte"
+    , "close"
+    , "read-file-as-string"
+    -- THE GC ABI'S FIXED CELLS: `intern` and `value` import `rt_glob_addr` (the
+    -- intern table hangs off GLOBALS words 8208..8210) plus `malloc`/`free`,
+    -- which the host already had.  The compiler reserves that block below the
+    -- arena (`Mid.Wasm.Emit`'s `__host_cells`), zero at boot, which is the state
+    -- both seats expect.
+    , "intern"
+    , "value"
+    -- GLOB OVER node's fs: `glob` -> `opendir` + `readdir` + `closedir` +
+    -- `fnmatch` + `rt_glob_addr` + `malloc`/`free`/`rt_halt`.  The directory
+    -- seats answer glibc shapes — a nonzero handle, a `struct dirent` whose
+    -- `d_name` is at +19 (the offset the runtime reads), fnmatch's 0/1 — and the
+    -- matcher is the flags==0 POSIX subset (`*`, `?`, `[...]`, `\`).
+    , "glob"
+    -- NOT HERE: `exec-plan`.  Its closure imports `fork`/`execvp`/`pipe`/
+    -- `waitpid`/`dup`/`dup2`/`mkstemp`/`unlink`/`kill`/`lseek`/`_exit` plus
+    -- `openat`/`read`/`close`/`chdir`/`getenv`/`getcwd`/`rt_glob_addr` — 23
+    -- seats, i.e. a PROCESS-SPAWNING host (fds inherited across fork, pipes,
+    -- wait status words).  The brief's rule is "only if the import set stays
+    -- small, else refuse by name", and it does not: serving it would turn every
+    -- program that merely CALLS `exec-plan` into a link error where it has a
+    -- working JS seat today.  It stays the remaining effect-host work, named.
     ]
 
 
