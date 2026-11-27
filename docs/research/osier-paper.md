@@ -8,31 +8,41 @@ the reference implementation (`osier-compiler/src/Type/`), the fixture matrix
 which reprints every number this paper cites), and the survey
 (`docs/research/osier-related-work.md`, which is the bibliography's source).*
 
-**Number freeze (2026-11-27, the G10-s4 unit — the post-router / annotation-hole refresh).** The
-paper-frozen hash is **`29dc2cc`**. Every count this draft prints was re-measured on it by
-`tools/osier-numbers.sh`, in one run from a build inside a worktree (the build's working directory
-is load-bearing for the emit — the methods note in Section 8 says what that means), and the verbatim
-output is on the project's `handoff-g10s4-result` record node — gate `PASS=552 FAIL=0`; `TestMain`
-`All 1460 assertions passed.`; `lake build` exit 0 with zero output, **224** Lean theorems over **3**
-axiom parameters, zero `sorry`/`admit`; the runTask recount reproduced at 16 of 20. The corpus step
-reported `DIFFERS (168 artifacts vs 168 baseline entries)` with **exactly one mover**, `defuncv.ssa`
-— and that mover is a *tool* artifact, not compiler drift: twelve gate rows register that one output
-name, the batch script's dedupe cannot collapse them (its key is the whole plan line, which holds no
-space, so every line is its own key), and the artifact is therefore whichever of the twelve compiles
-writes last. The committed baseline pins `Defuncv.rawCap`'s emit (`8a345a4b…`); both runs here pinned
-`Defuncv.multiCap`'s (`a48bd88e…`); a serial compile of each of the twelve entries answers twelve
-distinct hashes, all quoted on the record node. The other 167 artifacts are byte-identical, nothing
-was re-frozen, and no source file of the compiler moved in this unit. The theorem count is the
-chain's own (`rg -c '^\s*theorem\b'`, which also matches theorems declared inside `mutual` blocks
-and four doc-comment sentences that begin with the word); a column-0 `^(theorem|lemma)` count
+**Number freeze (2026-11-27, the G10-s4 unit — the post-router / annotation-hole refresh, re-pinned
+after the corpus-tool repair).** The paper-frozen hash is **`e258d15`**. Every count this draft
+prints was re-measured on it by `tools/osier-numbers.sh`, in one run from a build inside a worktree
+(the build's working directory is load-bearing for the emit — the methods note in Section 8 says what
+that means), and the verbatim output is on the project's `handoff-g10s4fix-result` record node — gate
+`PASS=552 FAIL=0`; `TestMain` `All 1460 assertions passed.`; `lake build` exit 0 with zero output,
+**224** Lean theorems over **3** axiom parameters, zero `sorry`/`admit`; the runTask recount
+reproduced at 16 of 20; the corpus step `BYTE-IDENTICAL (168 artifacts = 168 baseline entries)`. The
+corpus line is the one figure that moved between this freeze's first cut and its landing, and the
+move is a *tool* repair, not compiler drift. At `29dc2cc` the step reported `DIFFERS (168 artifacts
+vs 168 baseline entries)` with exactly one mover, `defuncv.ssa`: twelve gate rows register that one
+output name, the batch script's dedupe keyed on the whole plan line (which holds no space), so every
+registration was its own key and twelve compiles raced on one output path — the artifact was
+whichever of them wrote last. The committed baseline then held `Defuncv.rawCap`'s emit
+(`8a345a4b…`), the run at that hash produced `Defuncv.multiCap`'s (`a48bd88e…`), and a serial compile
+of each of the twelve entries answers twelve distinct hashes (ledger #653; the frozen evidence is on
+`handoff-g10s4-result`). The same landing range carries `c6d33b2`, which keys the dedupe on the name
+field (`tools/osier-corpus-ssa.sh:84`, `-F'|'`, so the first registration wins), re-pins that one
+entry to `102c0bdb…` — the `main` entry's emit — and verified two consecutive `--freeze` runs
+byte-identical. The check is deterministic and green at this freeze; the other 167 artifacts never
+moved, this docs unit re-froze nothing, and no source file of the compiler moved. The theorem count
+is the chain's own (`rg -c '^\s*theorem\b'`, which also matches theorems declared inside `mutual`
+blocks and four doc-comment sentences that begin with the word); a column-0 `^(theorem|lemma)` count
 answers **208**. Both numbers are printed here so that a referee's own count matches one of them,
 and the paper quotes 224 throughout — the chain's figure, so that the paper and the reproducibility
-script cannot drift. Three artifacts of the chain itself are recorded so its output is not misread:
+script cannot drift. Four artifacts of the chain itself are recorded so its output is not misread:
 its hash line prints `osier-numbers @ no-git`, because a shell `git` is refused in this environment
 and the script cannot read `HEAD` (the hash above comes from the git tool); its `lean axioms` step
 counts four *lines* because a doc-comment sentence at `TypingStore.lean:611` begins with the word —
-the axioms are three (`Unifies`, `Captures`, `unifies_field_projection`); and its `seed status` line
-reads `none`, which is correct for a fresh checkout since the seed became a release-time artifact.
+the axioms are three (`Unifies`, `Captures`, `unifies_field_projection`); its `seed status` line
+reads `none`, which is correct for a fresh checkout since the seed became a release-time artifact;
+and its `TestMain` line is whatever the suite printed last, not a guaranteed summary — the runner
+exits without draining a piped stdout, so the chain's line can be a `PASS` row (it was at this
+freeze) while the count above is from a direct `node test-run.js`, exit 0, `All 1460 assertions
+passed.`, the same suite and the same 1460 assertions.
 
 **What moved since the previous freeze, and what did not.** The counts moved from the 2026-11-26
 post-rank-2 / links / holes freeze at `c4ebac6` (404 · 167 · 1423 · 224) to (552 · 168 · 1460 ·
@@ -51,9 +61,11 @@ corrected #550 note, the new Section 6.10 (annotation holes, M1), Section 8's re
 rows with the M1/M2 limits and the methods note, the Appendix A correction below, and Table 1's
 `m1_*` and `router_*` rows. The counts the previous freeze printed are superseded by this note only
 where they appear as *claims about the tree*; its method statements (the theorem count's two
-figures, the axiom artifact, the no-git artifact) stand and are repeated here verbatim. Every
-`file:line` citation in the sections this unit touched was re-grepped at `29dc2cc`; the stale ones
-elsewhere are listed on the same record node rather than fixed silently.
+figures, the axiom artifact, the no-git artifact, the `TestMain`-line artifact) stand and are
+repeated here verbatim. Every `file:line` citation in the sections this unit touched was re-grepped
+at `e258d15`, and the two stale cites the previous pass disclosed — `Type/Infer.elm:448` and `:512`
+— are corrected here to `:626` and `:659` (the discharge consumer and `useDischarge`'s
+cross-variable retry); no other stale cite is known in the touched sections.
 
 ---
 
@@ -84,8 +96,9 @@ generic twin — staged both as emitted text and through typed quotes — carrie
 interpreter's symbols in the emitted artifact, and the raw route runs ~40×
 faster (39.6×, 40.8×, 41.0× across three sessions on one host; the typed route's timing is
 unmeasured). An Elm-family checker
-implements it: the pre-existing corpus compiles byte-identically against a committed manifest (167 of
-its 168 artifacts; the one mover is a race in the batch check, not the compiler — Section 8), 552
+implements it: the pre-existing corpus compiles byte-identically against a committed manifest (168 of
+its 168 artifacts; the one artifact whose hash an earlier run saw move was a race in the batch
+check, repaired at `c6d33b2` — Section 8), 552
 regression checks pass, and an external state machine translated from an OCaml thread now has its
 impossible match arms refuted at compile time. An adversarial hunt across three passes found five
 unsound accepts — two in the first escape check, two in the shipping checks, one in the coercion
@@ -379,8 +392,8 @@ the
    the equation lifecycle (Section 6.2).
 5. **A working reference implementation, measured against itself and an external program.** The
    discipline runs inside an Elm-family checker: the pre-existing corpus compiles
-   *byte-identically* after the change — 168 artifacts, 167 with zero moved (the one mover is a race
-   in the batch check, not the compiler; Section 8) — and the committed
+   *byte-identically* after the change — 168 artifacts, zero moved (the one mover an earlier run
+   saw was a race in the batch check, repaired at `c6d33b2`; Section 8) — and the committed
    sha256 manifest holds 168 entries; the gate passes 552/552, and the
    compiler's own effect interpreter checks 16 of its 20 branches
    honestly (reproducible bisection script; the four holdouts named, one of them deliberate) —
@@ -880,7 +893,7 @@ refuses the bare `∀ Q` form at the rigid set that form would need, so no unit 
 it. And the two readers partition the store exactly: `dischargeType` (`Type/Unify.elm:139`) returns
 `Nothing` precisely when the first equation's zonked body is a record, which is `dischargeRecord`'s
 (`Type/Unify.elm:167`) case; the one matching site is the rule's only consumer
-(`Type/Infer.elm:448`). The **split** the paper must state here, once: the Lean rule is the
+(`Type/Infer.elm:626`). The **split** the paper must state here, once: the Lean rule is the
 *constraint-level* fact, and the gate is the *run-time* fact — `labelenvget` compiles **and runs**
 to `52`, so the checker accepts the program and its emitted code reads the right field. Neither is
 a type-soundness theorem, because the development has no operational semantics; and what the
@@ -889,7 +902,7 @@ the gate's `labelenv_absorb`, the refusal that keeps the freeze honest. Two resi
 rather than papered over: the freeze's marks are **permanent** for the branch's remainder (a later
 binding of a frozen variable is refused, while the Lean conclusion leaves R unchanged — permissive,
 and deliberate), and `useDischarge`'s one-level recursion on a *different* rigid variable
-(`Type/Infer.elm:512`) has no Lean image in either `appDisch` or `appRecordDisch`, so a nested
+(`Type/Infer.elm:659`) has no Lean image in either `appDisch` or `appRecordDisch`, so a nested
 discharge has a derivation the calculus does not give it. Both divergences run in the permissive
 direction only.
 
@@ -1189,8 +1202,8 @@ artifact needed, not as a contribution.
 **The non-regression invariant.** The corpus — the compiler's own eight core libraries, the
 prelude, and the runtime, as compiled artifacts — must be **byte-identical** before and after
 the change: the 168 compiled artifacts match a committed sha256 manifest entry-for-entry
-— 167 with zero moved, the one mover a race in the batch check rather than the compiler
-(Section 8) — re-measured at this freeze.
+— zero moved, re-measured at this freeze (Section 8 records the batch check's dedupe defect, real
+when it was measured and repaired before this freeze landed).
 This invariant is what makes the discipline's addition safe to *adopt*, and the design pays for
 it deliberately: the historical inference path remains primary; the new machinery (branch-local
 capture, discharge, the declaration-directed retry) engages only where the historical path fails
@@ -2399,13 +2412,17 @@ build, gate and corpus run the numbers in this paper rest on is performed **insi
 and every corpus freeze is captured from a worktree build; a build at the repository root is scratch
 and its `.ssa` bytes are not comparable. Two consequences a referee reproducing the chain should
 know. First, the freeze note above was captured that way, and a run from a different directory can
-move artifact bytes with no source change. Second, the corpus check has **one racy artifact**:
-twelve gate rows register `defuncv.ssa`, the batch script's dedupe cannot collapse them (its key is
-the whole plan line, which holds no space), so twelve compiles write one path and the artifact is
-whichever of them writes last — the committed baseline pins `Defuncv.rawCap`'s emit, a run here pins
-`Defuncv.multiCap`'s, and the other 167 artifacts are byte-identical. Neither fact is a language
-limitation, and neither is fixed by re-freezing: the first is a build-provenance rule, the second is
-a defect in the batch script's dedupe key.
+move artifact bytes with no source change; that is a build-provenance rule, not a language
+limitation. Second, the corpus check *had* **one racy artifact**, and this is its record rather than
+a caveat about the current tree: twelve gate rows register `defuncv.ssa`, the batch script's dedupe
+keyed on the whole plan line (which holds no space), so twelve compiles wrote one path and the
+artifact was whichever of them wrote last — the committed baseline then held `Defuncv.rawCap`'s emit,
+a run at `29dc2cc` produced `Defuncv.multiCap`'s, and the other 167 artifacts were byte-identical
+(ledger #653). `c6d33b2`, inside the same landing range, keys the dedupe on the name field
+(`tools/osier-corpus-ssa.sh:84`, `-F'|'`, so the first registration wins) and re-froze that one entry
+to `102c0bdb…`, the `main` entry's emit; two consecutive `--freeze` runs are byte-identical since, and
+at this freeze the step prints `BYTE-IDENTICAL (168 artifacts = 168 baseline entries)`. The defect was
+real when it was measured, and it is repaired rather than papered over.
 
 ---
 
@@ -2951,17 +2968,20 @@ and this unit ran no timing.
 
 **This correction supersedes nothing in the three corrections above; it extends their row lists and
 re-measures their counts at a later hash.** Between the G10-s3 freeze (`c4ebac6`) and this unit's
-freeze (`29dc2cc`) the duplicate-field hole (#550) was closed at its three seats, the annotation-hole
+freeze (`e258d15`) the duplicate-field hole (#550) was closed at its three seats, the annotation-hole
 arc landed end to end (M1: the surface, the close, the report) and the router arc landed end to end
 (M2: the route list and handlers, the generator and its stage-2 wiring, the oracle and the three
-negatives). Every count below was re-measured in one run of `tools/osier-numbers.sh` at `29dc2cc`,
-from a build inside a worktree; the verbatim output is on the record node `handoff-g10s4-result`.
+negatives). Every count below was re-measured in one run of `tools/osier-numbers.sh` at `e258d15`,
+from a build inside a worktree; the verbatim output is on the record node `handoff-g10s4fix-result`.
+Between this freeze's first cut (`29dc2cc`) and its landing, `c6d33b2` repaired the batch check's
+dedupe key (`-F'|'`, `tools/osier-corpus-ssa.sh:84`) and re-froze `defuncv.ssa` to `102c0bdb`, the
+`main` entry's emit; that is the one figure below that differs from the first cut's run.
 
-| figure | printed at `c4ebac6` | measured at `29dc2cc` |
+| figure | printed at `c4ebac6` | measured at `e258d15` |
 |---|---|---|
 | the fixture gate | `PASS=404 FAIL=0` | `PASS=552 FAIL=0` |
 | the generated registry | `MATRIX.md`, 404 rows | `MATRIX.md`, 552 rows |
-| the corpus byte anchor | `BYTE-IDENTICAL (167 artifacts = 167 baseline entries)` | `DIFFERS (168 artifacts vs 168 baseline entries)`, ONE mover — `defuncv.ssa`, a race in the batch check (the methods note in Section 8), the other 167 byte-identical |
+| the corpus byte anchor | `BYTE-IDENTICAL (167 artifacts = 167 baseline entries)` | `BYTE-IDENTICAL (168 artifacts = 168 baseline entries)` — the first cut at `29dc2cc` printed `DIFFERS` with ONE mover (`defuncv.ssa`, the batch check's shared-output race; methods note in Section 8), repaired by `c6d33b2` before this freeze landed |
 | the unit suite | `All 1423 assertions passed.` | `All 1460 assertions passed.` |
 | Lean theorems | **224** — 98 row-and-typing, 126 staging | **224** — unchanged (nothing in `lean/` moved; the file-by-file counts are identical) |
 | Lean axiom parameters | 3 | 3 (unchanged: `Unifies`, `Captures`, `unifies_field_projection`) |
@@ -2983,7 +3003,9 @@ closure), `m1_handler`/`_multifield`/`_nested` (accepts), `m1_undetermined`/`_ri
 `router_app`/`_types`/`_main`/`_emit_text`/`_oracle`/`_det`/`_mismatch`/`_badparam`/`_duplabel`.
 
 **What did not move.** The Lean development (theorem count, axiom set, `sorry` count), the recount,
-and the corpus byte-identity *invariant* as a claim about the compiler: the single mover is the
-batch check's shared-output race, not a compiler output, and nothing was re-frozen. The staging
-half's economic spread is unchanged as a claim and is not re-measured here: no unit between the
-freezes touched the raw route's instrument, and this unit ran no timing.
+and the corpus byte-identity *invariant* as a claim about the compiler: the single mover the first
+cut saw at `29dc2cc` was the batch check's shared-output race, not a compiler output, and `c6d33b2`
+repaired the dedupe and re-pinned that one entry to the `main` entry's emit — the check is
+byte-identical 168/168 at this freeze, and no compiler source moved. This docs unit re-froze
+nothing. The staging half's economic spread is unchanged as a claim and is not re-measured here: no
+unit between the freezes touched the raw route's instrument, and this unit ran no timing.
