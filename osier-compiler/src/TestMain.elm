@@ -19503,9 +19503,10 @@ affineRetainProbe =
     ]
 
 
-{-| The two REFUSALS: an `Rt.*` defun (the runtime is not this pass's business)
-and a defun holding a raw node (its operands are not walkable).  The third defun
-is the only one analysed.
+{-| THE REFUSALS: an `Rt.*` defun (the runtime is not this pass's business) and
+— since U2 WALKS a raw node's operands instead of refusing the defun whole — a
+defun holding a raw node, which is now ANALYSED like any other.  The `Rt.*` one
+is the only refusal left, plus a value that is not a `Lam` (none here).
 -}
 affineRefuseProbe : List Defun
 affineRefuseProbe =
@@ -19523,9 +19524,10 @@ affineRefuseProbe =
     ]
 
 
-{-| The pass's rows: the counter pins on the probes above, and the three
-byte-identity rows that hold the unit's contract (it moves no byte, its census
-hatch is ONE comment line, and the val arm never calls it).
+{-| The analysis rows: the counter pins on the probes above, the row that says a
+program with no premise comes back untouched, and the byte-identity rows that
+hold the VAL arm down (it never calls the pass) plus the census hatch (ONE
+comment line).
 -}
 affineRows : String -> List String
 affineRows rawMidText =
@@ -19702,25 +19704,27 @@ affineWordRows rt =
             && c.affineParams
             == 0
         )
-    , check "AFFINE U1 THE TWO REFUSALS ARE COUNTED, NOT SILENT: an `Rt.*` defun is not analysed (`excludedReserved=1`), a defun holding a RAW node is refused WHOLE (`excludedUnsafe=1`), and only the third defun is analysed (`defuns=1`) — a raw node's operands are not walkable, so a count over one is an under-approximation, and an under-approximation is exactly how a shared value gets called affine"
+    , check "AFFINE U2 THE REFUSALS ARE SPLIT, AND THE RAW ONE IS GONE: an `Rt.*` defun is not analysed (`excludedReserved=1`); the defun holding a RAW node is now ANALYSED — U2 walks a raw node's operands (`scanUnsafe`) instead of refusing the defun whole, which threw away 56% of the population — so `defuns=2` and `excluded=unsafe:0`; a defun whose VALUE is not a `Lam` is still refused, in its own counter (`excludedNonLam`, 0 here)"
         (let
             c =
                 countsOf affineRefuseProbe
          in
          c.defuns
-            == 1
+            == 2
             && c.excludedReserved
             == 1
             && c.excludedUnsafe
-            == 1
+            == 0
+            && c.excludedNonLam
+            == 0
         )
-    , check "AFFINE U1 IT REWRITES NOTHING: the program the pass returns IS the program it was handed (the list compares equal, defun for defun) — the no-rewrite contract this unit's whole byte-identity story rests on"
+    , check "AFFINE U1/U2 IT REWRITES NOTHING IT HAS NO PREMISE ON: a program with no constructor-cell binder and no `case` on a constructor call comes back defun for defun IDENTICAL — the rewrite walk runs only where RULE E-CTOR's premise is present, so a program the rule has nothing to say about is untouched"
         (let
-            out =
-                QbeAffine.run [ affineCellProbe, affineSharedProbe, affineReturnProbe ]
+            probes =
+                [ affineCellProbe, affineSharedProbe, affineReturnProbe ]
          in
-         out.program
-            == [ affineCellProbe, affineSharedProbe, affineReturnProbe ]
+         (QbeAffine.run probes).program
+            == probes
         )
     , check "AFFINE U1 THE NOTE LINE IS THE PASS'S ONE REPORT: `affine: defuns=… sites=1 affineParams=1 ctorCells=1 …`, ONE line with NO newline (QbeModule prepends a single `# `, so a newline would emit an unprefixed line and qbe would reject the module), and EMPTY for an empty program so a hatch-on emit of nothing stays byte-identical"
         (let
@@ -19780,6 +19784,358 @@ affineWordRows rt =
 
             _ ->
                 False
+        )
+    ]
+
+    ++ affineCtorRows rt
+
+
+-- ==================== AFFINE U2: RULE E-CTOR (THE REWRITE) ====================
+-- The structural half of the unit.  The value half is the gate's `affinev`
+-- rows (their goldens are the `QBE_NOAFFINE=0` answers); these rows pin WHAT THE
+-- EMIT LOOKS LIKE, which a value row cannot see: the cell call is gone, the tag
+-- test is gone, and the four shapes the rule must REFUSE keep both.
+--
+-- Every probe is keyed outside `Rt.*` on purpose (the pass skips that
+-- namespace), and the constructor seat is a real `Con`-bodied defun — the shape
+-- `Mid.Module.ctorDefun` emits — because that is what makes an `App (GRef …)`
+-- a CONSTRUCTOR CELL rather than an ordinary call.
+
+
+{-| THE CONSTRUCTOR SEAT: `Probe.Box = \$arg1 -> Con { tag = "Box", args = [ $arg1 ] }`
+— `Mid.Module.ctorDefun`'s shape, the only producer of a `Con` node in a
+program.
+-}
+affineCtorSeat : Defun
+affineCtorSeat =
+    { key = "Probe.Box"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "$arg1" } ]
+            , body = Con { tag = "Box", args = [ Var 0 ] }
+            }
+    }
+
+
+affineCtorApp : Exp
+affineCtorApp =
+    App { fn = GRef { key = "Probe.Box", force = False }, args = [ Var 0 ] }
+
+
+{-| The `Box n -> n` alt, with `n` bound at cell element 1 (`IdxStep 1`).
+-}
+affineBoxAlt : Int -> Alt
+affineBoxAlt bodyId =
+    { kind = AltCtor "Box"
+    , matches = [ MVector [], MTagEq [ IdxStep 0 ] "Box" ]
+    , binds = [ ( { id = bodyId, name = "n" }, VPath [ IdxStep 1 ] ) ]
+    , body = Var bodyId
+    , nextLabel = "n1"
+    }
+
+
+affineBoxCase : Exp -> Int -> Exp
+affineBoxCase scrutinee bodyId =
+    affineBoxCaseWith { id = 9, name = "$case" } scrutinee bodyId
+
+
+affineBoxCaseWith : Binder -> Exp -> Int -> Exp
+affineBoxCaseWith scrutId scrutinee bodyId =
+    Case
+        { scrutinee = scrutinee
+        , scrutId = scrutId
+        , alts = [ affineBoxAlt bodyId ]
+        , endLabel = "e1"
+        }
+
+
+{-| SHAPE (A): a let-bound constructor cell whose ONE use is the case scrutinee.
+-}
+affineCtorProbe : Defun
+affineCtorProbe =
+    { key = "Probe.ctorA"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders = [ LetBind { binder = { id = 1, name = "y" }, value = affineCtorApp } ]
+                    , body = affineBoxCase (Var 1) 2
+                    }
+            }
+    }
+
+
+{-| SHAPE (B): the case scrutinee IS the constructor call — no binder at all.
+-}
+affineCtorDirectProbe : Defun
+affineCtorDirectProbe =
+    { key = "Probe.ctorB"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body = affineBoxCase affineCtorApp 2
+            }
+    }
+
+
+{-| REFUSED: the cell is read TWICE (two cases), so it is not one use.
+-}
+affineCtorSharedProbe : Defun
+affineCtorSharedProbe =
+    { key = "Probe.ctorShared"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders = [ LetBind { binder = { id = 1, name = "y" }, value = affineCtorApp } ]
+                    , body =
+                        Tup
+                            [ affineBoxCaseWith { id = 9, name = "$case1" } (Var 1) 2
+                            , affineBoxCaseWith { id = 10, name = "$case2" } (Var 1) 3
+                            ]
+                    }
+            }
+    }
+
+
+{-| REFUSED: the cell's only use is inside a nested `Lam` — a CAPTURE, and a
+closure can outlive the frame the elided field values were read from.
+-}
+affineCtorCapturedProbe : Defun
+affineCtorCapturedProbe =
+    { key = "Probe.ctorCaptured"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders = [ LetBind { binder = { id = 1, name = "y" }, value = affineCtorApp } ]
+                    , body = Lam { params = [], body = affineBoxCase (Var 1) 2 }
+                    }
+            }
+    }
+
+
+{-| REFUSED: the taken alt's test is a LITERAL sub-pattern, so which alt runs
+is not decidable from the tag alone.
+-}
+affineCtorNestedProbe : Defun
+affineCtorNestedProbe =
+    { key = "Probe.ctorNested"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders = [ LetBind { binder = { id = 1, name = "y" }, value = affineCtorApp } ]
+                    , body =
+                        Case
+                            { scrutinee = Var 1
+                            , scrutId = { id = 9, name = "$case" }
+                            , alts =
+                                [ { kind = AltLit (LNumber 1)
+                                  , matches = [ MLitEq [ IdxStep 1 ] (LNumber 1) ]
+                                  , binds = [ ( { id = 2, name = "n" }, VPath [ IdxStep 1 ] ) ]
+                                  , body = Var 2
+                                  , nextLabel = "n1"
+                                  }
+                                ]
+                            , endLabel = "e1"
+                            }
+                    }
+            }
+    }
+
+
+{-| REFUSED: the constructor's argument is a CALL, so moving it into the taken
+alt would make its evaluation conditional (the original evaluates it
+unconditionally).
+-}
+affineCtorCallArgProbe : Defun
+affineCtorCallArgProbe =
+    { key = "Probe.ctorCallArg"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "y" }
+                            , value = App { fn = GRef { key = "Probe.Box", force = False }, args = [ PrimApp { prim = "+", args = [ Var 0, Var 0 ] } ] }
+                            }
+                        ]
+                    , body = affineBoxCase (Var 1) 2
+                    }
+            }
+    }
+
+
+affineCtorRows : Rt.Runtime -> List String
+affineCtorRows rt =
+    let
+        countsOf program =
+            (QbeAffine.run program).counts
+
+        -- THE EMIT, both arms of the pass: the pass's OUTPUT lowered, and the
+        -- pass's INPUT lowered.  Only the reachable set from the entry is
+        -- emitted, so an elided constructor seat disappears from the module
+        -- entirely — that is the strongest form of "the cell is gone".
+        emitWith affineOn entry program =
+            let
+                passes =
+                    if affineOn then
+                        (QbeAffine.run program).program
+
+                    else
+                        program
+
+                arities =
+                    rtArities passes
+            in
+            QbeLower.lowerWith RtLayout.wordLayout rt False True True True True True True 1 False True QbeTypes.empty arities passes entry
+
+        ctorModule affineOn probe entry =
+            case emitWith affineOn entry (affineCtorSeat :: probe :: rtProgram rt True True True ++ rtProgramGc rt True True True) of
+                Ok mod ->
+                    Just mod
+
+                Err _ ->
+                    Nothing
+    in
+    [ check "AFFINE U2 RULE E-CTOR FIRES ON SHAPE (A) AND SHAPE (B): a `let`-bound constructor cell whose ONE use is the `case` scrutinee is elided (`ctorBuilds=1, elided=1, denied=0`), and a `case` whose scrutinee IS the constructor call is elided with no binder to count (`ctorBuilds=0, elided=1`) — the two shapes the rule names, and the counters prove each fired for its own reason"
+        (let
+            a =
+                countsOf [ affineCtorSeat, affineCtorProbe ]
+
+            b =
+                countsOf [ affineCtorSeat, affineCtorDirectProbe ]
+         in
+         a.ctorBuilds
+            == 1
+            && a.elided
+            == 1
+            && a.elidedDenied
+            == 0
+            && b.ctorBuilds
+            == 0
+            && b.elided
+            == 1
+            && b.elidedDenied
+            == 0
+        )
+    , check "AFFINE U2 THE ELIDED CELL IS GONE FROM THE EMIT, AND SO IS THE TAG TEST: lowering `let y = Box x in case y of Box n -> n` (a) with the pass OFF emits a call to the constructor seat `q_Probe_x2eBox` AND `q_Rt_x2econ` (the cell), (b) with the pass ON emits NEITHER — the constructor seat is not even in the module's reachable set, and no tag comparison is left behind, because the tag was a literal in the `Con` and the alt was decided statically. The knob-off arm is the control: it proves the row measures the rewrite and not a property the emitter always had"
+        (case ( ctorModule False affineCtorProbe "Probe.ctorA", ctorModule True affineCtorProbe "Probe.ctorA" ) of
+            ( Just offMod, Just onMod ) ->
+                let
+                    offF =
+                        funcByName "q_Probe_x2ectorA" offMod
+
+                    onF =
+                        funcByName "q_Probe_x2ectorA" onMod
+                in
+                case ( offF, onF ) of
+                    ( Just offFn, Just onFn ) ->
+                        -- OFF: the caller calls the seat, and the seat's body IS
+                        -- the cell (`Rt.con`).
+                        callsSymPrefix "q_Probe_x2eBox" offFn
+                            && (case funcByName "q_Probe_x2eBox" offMod of
+                                    Just seat ->
+                                        callsSymPrefix "q_Rt_x2econ" seat
+
+                                    Nothing ->
+                                        False
+                               )
+                            -- ON: the entry calls neither the seat nor the cell,
+                            -- calls no tag comparison, and the seat is no longer
+                            -- in the module at all.
+                            --
+                            -- NOT ASSERTED: "the module has no `q_Rt_x2econ`".
+                            -- MEASURED: it still does — the runtime's own frame
+                            -- and GC entry chain is reachable from EVERY
+                            -- function and one of its defuns constructs a cell
+                            -- (295 funcs off, 292 on).  That is the runtime's
+                            -- business, not this rule's, so the row asserts the
+                            -- property on the ENTRY (where the elision happened)
+                            -- and the reachability of the seat.
+                            && not (callsSymPrefix "q_Probe_x2eBox" onFn)
+                            && not (callsSymPrefix "q_Rt_x2econ" onFn)
+                            && not (callsSymPrefix "q_Rt_x2e_x3d" onFn)
+                            && (funcByName "q_Probe_x2eBox" onMod == Nothing)
+
+                    _ ->
+                        False
+
+            _ ->
+                False
+        )
+    , check "AFFINE U2 A CELL READ TWICE IS NOT ELIDED: two `case`s on the same binder make it SHARED (`shared=1`, `elided=0`), and the emit still calls the constructor seat — an elision here would read a field out of a cell that was never built for the second reader"
+        (let
+            c =
+                countsOf [ affineCtorSeat, affineCtorSharedProbe ]
+         in
+         c.elided
+            == 0
+            && c.ctorBuilds
+            == 1
+            && c.shared
+            >= 1
+            && (case ctorModule True affineCtorSharedProbe "Probe.ctorShared" of
+                    Just mod ->
+                        case funcByName "q_Probe_x2ectorShared" mod of
+                            Just fn ->
+                                callsSymPrefix "q_Probe_x2eBox" fn
+
+                            Nothing ->
+                                False
+
+                    Nothing ->
+                        False
+               )
+        )
+    , check "AFFINE U2 A CAPTURED CELL IS NOT ELIDED: the cell's only use is inside a nested `Lam`, so the use sits at depth 1 — `excludedNested=1`, `elided=0`, and the cell stays, because the closure can outlive the frame the field values would have been read from"
+        (let
+            c =
+                countsOf [ affineCtorSeat, affineCtorCapturedProbe ]
+         in
+         c.elided
+            == 0
+            && c.excludedNested
+            >= 1
+        )
+    , check "AFFINE U2 AN UNDECIDABLE ALT IS NOT ELIDED, AND IT IS COUNTED AS DENIED: an alt whose test is a LITERAL sub-pattern cannot be decided from the constructor's tag, so the candidate is refused (`elided=0, denied=1`) rather than guessed — a wrong alt here is a wrong VALUE, not a crash"
+        (let
+            c =
+                countsOf [ affineCtorSeat, affineCtorNestedProbe ]
+         in
+         c.elided
+            == 0
+            && c.elidedDenied
+            == 1
+         && c.ctorBuilds
+            == 1
+        )
+    , check "AFFINE U2 A CELL WHOSE FIELD IS A CALL IS NOT ELIDED: the rewrite evaluates a field only when the pattern binds it, so a field that could allocate or diverge must not become conditional — `elided=0, denied=1` — and the cell stays"
+        (let
+            c =
+                countsOf [ affineCtorSeat, affineCtorCallArgProbe ]
+         in
+         c.elided
+            == 0
+            && c.elidedDenied
+            == 1
+        )
+    , check "AFFINE U2 THE NOTE LINE CARRIES THE NEW COUNTERS: `ctorBuilds=`, `elided=` and `denied=` ride the ONE `affine:` line beside the U1 counters (so a census A/B reads the fire count off the emit), and the line still has NO newline"
+        (let
+            out =
+                QbeAffine.run [ affineCtorSeat, affineCtorProbe ]
+         in
+         String.contains "ctorBuilds=1" out.note
+            && String.contains "elided=1" out.note
+            && String.contains "denied=0" out.note
+            && not (String.contains "\n" out.note)
         )
     ]
 
