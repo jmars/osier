@@ -9,7 +9,7 @@ import Staging exposing (Code)
 -- sentence), because the alternative — writing it under a guessed name — would
 -- put an anonymous fragment into the program's source set.
 
-emit : Code
+emit : String
 emit =
-    .<broken = 1
->.
+    Staging.render (.<broken = 1
+>.)

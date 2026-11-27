@@ -28540,14 +28540,19 @@ comment says which one:
 
   * the EMIT row: a typed quote must become the RAW route's
     `Staging.quote [ … ]` text, built from the parser's PIECES (the body's
-    holes and the source slices between them), never re-printed. An engine that
-    leaves `.[` in place — the pre-H3 behavior, MEASURED as a real-elm syntax
-    error — reds it, and so does one that re-prints the body through an AST
-    printer (the text would differ).
+    holes and the source slices between them), never re-printed — WRAPPED in
+    `Staging.render (…)`, the raw lib's one-way observer, because the typed
+    level's runtime value is a `String`, and with each splice's value LIFTED
+    through `Staging.text` for the same reason. An engine that leaves `.[` in
+    place —
+    the pre-H3 behavior, MEASURED as a real-elm syntax error — reds it, and so
+    does one that re-prints the body through an AST printer (the text would
+    differ).
   * the IDENTITY row: the SAME module with `.< … >.` instead must expand to the
-    SAME bytes — one rendering path, not two. The two sources are one string
-    with only the delimiters replaced, so the row cannot pass by an accident of
-    a shared prefix.
+    same pieces with ONLY the observer wrap and the per-splice lift around them
+    — one rendering path, not two. The two sources are one string with only the
+    delimiters replaced, so the row cannot pass by an accident of a shared
+    prefix.
   * the PIECE row: a text piece is the PARSER's slice, not a scan. A `.~`, `].`
     or `>` inside a string literal in the body is part of that literal's slice
     and comes out escaped in ONE `Staging.text`; the raw route's scan reads the
@@ -28592,17 +28597,23 @@ expandQuoteRows =
 
         typedOut =
             expandedOf typedSrc
+
+        expectedTyped =
+            "Staging.render (Staging.quote [ Staging.text \"f \", Staging.splice (Staging.text (andThen (\\n -> n) base)), Staging.text \" g\" ])"
     in
-    [ check "H3 expand emit: `.[ f .~ let* n = base in n. g ].` expands to `Staging.quote [ Staging.text \"f \", Staging.splice (andThen (\\n -> n) base), Staging.text \" g\" ]` — the raw route's text, from the parser's pieces (the pre-H3 engine leaves the `.[` in place, which real elm cannot parse)"
-        (String.contains "Staging.quote [ Staging.text \"f \", Staging.splice (andThen (\\n -> n) base), Staging.text \" g\" ]" typedOut)
-    , check "H3 expand identity: the SAME module spelled `.<f .~ let* n = base in n. g>.` expands to BYTE-IDENTICAL text — the typed arm reuses the raw route's rendering instead of adding a second one"
-        (typedOut == expandedOf rawSrc && not (String.contains ".[" typedOut))
+    [ check "H3 expand emit: `.[ f .~ let* n = base in n. g ].` expands to `Staging.render (Staging.quote [ Staging.text \"f \", Staging.splice (Staging.text (andThen (\\n -> n) base)), Staging.text \" g\" ])` — the raw route's pieces, under the raw lib's observer, with the typed splice's value lifted through `Staging.text` (a typed `Code` is a bare string at run time; the raw `quote` joins nominal `Code` payloads)"
+        (String.contains "Staging.render (Staging.quote [ Staging.text \"f \", Staging.splice (Staging.text (andThen (\\n -> n) base)), Staging.text \" g\" ])" typedOut)
+    , check "H3 expand identity: the SAME module spelled `.<f .~ let* n = base in n. g>.` expands to the raw route's pieces with EXACTLY the observer wrap and the per-splice `Staging.text` lift around them — the typed arm reuses the raw route's piece renderer instead of adding a second one"
+        (String.contains expectedTyped typedOut
+            && String.contains "Staging.quote [ Staging.text \"f \", Staging.splice (andThen (\\n -> n) base), Staging.text \" g\" ]" (expandedOf rawSrc)
+            && not (String.contains ".[" typedOut)
+        )
     , check "H3 expand piece: `.[ \"a .~ b ]. c > d\" ].` emits ONE `Staging.text` holding the whole literal, escaped — the pieces are the parser's slices, so a `.~`/`].`/`>` inside a string literal is text (the raw spelling of this body is a PARSE ERROR: its scan reads the `.~` as a hole)"
-        (String.contains "Staging.quote [ Staging.text \"\\\"a .~ b ]. c > d\\\"\" ]" (expandedOf literalSrc))
+        (String.contains "Staging.render (Staging.quote [ Staging.text \"\\\"a .~ b ]. c > d\\\"\" ])" (expandedOf literalSrc))
     , check "H3 expand hole: a construct INSIDE a hole is expanded — the `let*` in `.~ let* n = base in n.` becomes `Staging.splice (andThen (\\n -> n) base)` (an engine that slices the hole's raw text would emit `let*` into the output)"
-        (String.contains "Staging.splice (andThen (\\n -> n) base)" typedOut)
-    , check "H3 expand position: the emit is an APPLICATION, so a typed quote in an ARGUMENT position is parenthesized — `String.length .[ x ].` becomes `String.length (Staging.quote [ Staging.text \"x\" ])` (an `isAtomic (TypedQuote _) == True` re-associates the call)"
-        (String.contains "String.length (Staging.quote [ Staging.text \"x\" ])" (expandedOf argSrc))
+        (String.contains "Staging.splice (Staging.text (andThen (\\n -> n) base))" typedOut)
+    , check "H3 expand position: the emit is an APPLICATION, so a typed quote in an ARGUMENT position is parenthesized — `String.length .[ x ].` becomes `String.length (Staging.render (Staging.quote [ Staging.text \"x\" ]))` (an `isAtomic (TypedQuote _) == True` re-associates the call)"
+        (String.contains "String.length (Staging.render (Staging.quote [ Staging.text \"x\" ]))" (expandedOf argSrc))
     , check "H3 expand no-op: a module holding no construct is returned BYTE FOR BYTE (the identity half — `src/` has no `.[ ].` today, which is why the seam's `compiler.js` does not move)"
         (expandedOf plainSrc == plainSrc)
     , check "H3 expand no-op: a bare `.~e.` OUTSIDE any quote is left ALONE — the expander does not invent a meaning for it (the checker refuses it first, by name; the source stays a real-elm syntax error)"
@@ -28622,7 +28633,8 @@ Three rows, each written so a plausible WRONG implementation reds it:
     `Label "x"` into the residual, which real elm cannot parse (loud, but only
     at the stage-2 hook — that is what this row is for).
   * the VARIABLE-binder emit row: the name is a SPLICE of the label value
-    (`Staging.splice lbl`), not text — the name is not known until run time.
+    (`Staging.splice (Staging.text lbl)`), not text — the name is not known
+    until run time.
     Emitting `Staging.text "lbl"` instead would bind the literal name `lbl`.
   * the PARSE row: a binder quote carries `binder = Just` the label TERM, and
     the two neighbours keep today's parse — `.[ \( lbl ) -> 1 ].` is still an
@@ -28646,10 +28658,10 @@ labelBinderRows =
             "module T exposing (q)\n\n\nimport Staging\n\n\nq : Int\nq =\n    .[ 1 ].\n"
 
         expectedLiteral =
-            "Staging.quote [ Staging.text \"(\\\\\", Staging.text \"x\", Staging.text \" -> \", Staging.text \"x + 3\", Staging.text \")\" ]"
+            "Staging.render (Staging.quote [ Staging.text \"(\\\\\", Staging.text \"x\", Staging.text \" -> \", Staging.text \"x + 3\", Staging.text \")\" ])"
 
         expectedVariable =
-            "Staging.quote [ Staging.text \"(\\\\\", Staging.splice lbl, Staging.text \" -> \", Staging.text \"1\", Staging.text \")\" ]"
+            "Staging.render (Staging.quote [ Staging.text \"(\\\\\", Staging.splice (Staging.text lbl), Staging.text \" -> \", Staging.text \"1\", Staging.text \")\" ])"
 
         expandedOf src =
             case Expand.expand src of
@@ -28768,7 +28780,7 @@ labelBinderRows =
                 Err _ ->
                     "<error>"
     in
-    [ check "L1d U1 expand binder (literal): `.[ .\\( Label \"x\" ) -> x + 3 ].` expands to `Staging.quote [ Staging.text \"(\\\\\", Staging.text \"x\", Staging.text \" -> \", Staging.text \"x + 3\", Staging.text \")\" ]` — the binder's pieces are BUILT (`(\\`, the NAME, ` -> `, the closing `)`), so the residual is `(\\x -> x + 3)`, real Elm (an engine that sliced the prefix into the first text piece emits `.\\( Label \"x\" ) ->`, which real elm cannot parse)"
+    [ check "L1d U1 expand binder (literal): `.[ .\\( Label \"x\" ) -> x + 3 ].` expands to `Staging.render (Staging.quote [ Staging.text \"(\\\\\", Staging.text \"x\", Staging.text \" -> \", Staging.text \"x + 3\", Staging.text \")\" ])` — the binder's pieces are BUILT (`(\\`, the NAME, ` -> `, the closing `)`), so the residual is `(\\x -> x + 3)`, real Elm (an engine that sliced the prefix into the first text piece emits `.\\( Label \"x\" ) ->`, which real elm cannot parse)"
         (String.contains expectedLiteral (expandedOf literalBinderSrc)
             && not (String.contains ".[" (expandedOf literalBinderSrc))
         )

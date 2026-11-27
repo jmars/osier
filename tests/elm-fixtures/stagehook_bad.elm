@@ -14,11 +14,11 @@ import Staging exposing (Code)
 -- The emitted module is written to the staging dir before the compile, so the
 -- text that failed is inspectable after the failure.
 
-emit : Code
+emit : String
 emit =
-    .<module StageHookBadGen exposing (broken)
+    Staging.render (.<module StageHookBadGen exposing (broken)
 
 broken : Int
 broken =
     "not an Int"
->.
+>.)

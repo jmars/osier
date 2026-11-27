@@ -27,7 +27,7 @@ those rows do NOT exercise.
 | --- | --- |
 | `Routes.elm` | **the route list as a value**: `Seg` (`Lit` / `Param name PType`), `PType` (`PInt` / `PStr`), `Route` (label, segments, handler name) and `routes` — one static-only route and one route with a single `Param "id" PInt` |
 | `App.elm` | **the handlers and the app**: `handleUser : _ -> String` (its request record is the annotation hole, closed by the checker from the body's own demands), `handleIndex : String` (the static route's handler), and `main`, which runs them on literal records |
-| `RouterGen.elm` | **the generator** (`emit : String`): walks `Routes.routes` and the checker's report (`M1Types.typesJson`), refuses by name when the two disagree, and answers the text of `module RouterEmit` — the dispatch, the label-keyed table, and the two hand-rolled helpers |
+| `RouterGen.elm` | **the generator** (`emit : String`, `Staging.render` of the raw template, whose four holes are `Staging.text (…)` — `Code` is nominal since `code-opaque` U1): walks `Routes.routes` and the checker's report (`M1Types.typesJson`), refuses by name when the two disagree, and answers the text of `module RouterEmit` — the dispatch, the label-keyed table, and the two hand-rolled helpers |
 | `RouterMain.elm` | **the consumer** (stage 2): the generated `route` on a param'd path and on a miss, and the generated `table` read at a literal `Label` — the re-parse/re-typecheck of the generated text is part of every row that compiles it |
 | `RouterOracle.elm` | **the oracle** (stage 2): the hand-written twin router beside the generated one, compared per path as exact Strings (`verdict got want`) |
 

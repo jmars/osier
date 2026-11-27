@@ -36,7 +36,7 @@ field alt =
 
 emit : String
 emit =
-    .<module LinksEmit exposing (links)
+    Staging.render (.<module LinksEmit exposing (links)
 
-links = { .~ String.join ", " (List.map field alts) . }
->.
+links = { .~ Staging.text (String.join ", " (List.map field alts)) . }
+>.)

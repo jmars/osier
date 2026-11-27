@@ -29,8 +29,8 @@ dupAlts =
 
 emit : String
 emit =
-    .<module LinksEmit exposing (links)
+    Staging.render (.<module LinksEmit exposing (links)
 
-links : { .~ linksType dupAlts . }
-links = { .~ linksOf dupAlts . }
->.
+links : { .~ Staging.text (linksType dupAlts) . }
+links = { .~ Staging.text (linksOf dupAlts) . }
+>.)

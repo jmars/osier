@@ -23,6 +23,7 @@ module StagedTypedOracle exposing (main)
 import StagedGen
 import StagedPrograms exposing (benchProg, p1, p2, p3, p4, p5, pb)
 import StagedTypedGen exposing (compile, ref)
+import Staging
 
 
 -- One program's verdict: `p1=ok`, or `p1=DIFF[<typed>][<raw>]` — the two texts,
@@ -45,24 +46,24 @@ wrap name body =
 
 main : String
 main =
-    verdict "p1" (render (compile p1)) (StagedGen.compile p1)
+    verdict "p1" (render (compile p1)) (Staging.render (StagedGen.compile p1))
         ++ ":"
-        ++ verdict "p2" (render (compile p2)) (StagedGen.compile p2)
+        ++ verdict "p2" (render (compile p2)) (Staging.render (StagedGen.compile p2))
         ++ ":"
-        ++ verdict "pb" (render (compile pb)) (StagedGen.compile pb)
+        ++ verdict "pb" (render (compile pb)) (Staging.render (StagedGen.compile pb))
         ++ ":"
         ++ verdict "p3"
             (render (.[ .\( Label "x" ) -> .~(compile (p3 (ref (Label "x")))). ].))
-            (wrap "x" (StagedGen.compile (p3 (codeOfInt 0))))
+            (wrap "x" (Staging.render (StagedGen.compile (p3 (codeOfInt 0)))))
         ++ ":"
         ++ verdict "p4"
             (render (.[ .\( Label "x" ) -> .~(compile (p4 (ref (Label "x")))). ].))
-            (wrap "x" (StagedGen.compile (p4 (codeOfInt 0))))
+            (wrap "x" (Staging.render (StagedGen.compile (p4 (codeOfInt 0)))))
         ++ ":"
         ++ verdict "p5"
             (render (.[ .\( Label "x" ) -> .~( .[ .\( Label "y" ) -> .~(compile (p5 (ref (Label "x")) (ref (Label "y")))). ]. ). ].))
-            (wrap "x" (wrap "y" (StagedGen.compile (p5 (codeOfInt 0) (codeOfInt 0)))))
+            (wrap "x" (wrap "y" (Staging.render (StagedGen.compile (p5 (codeOfInt 0) (codeOfInt 0))))))
         ++ ":"
         ++ verdict "bench"
             (render (.[ .\( Label "x" ) -> .~(compile (benchProg (ref (Label "x")))). ].))
-            (wrap "x" (StagedGen.compile (benchProg (codeOfInt 0))))
+            (wrap "x" (Staging.render (StagedGen.compile (benchProg (codeOfInt 0)))))
