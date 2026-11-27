@@ -98,6 +98,7 @@ type alias Flags =
     , qbeMidGcYoung : Bool
     , qbeCseLevel : Int
     , qbeLeafFree : Bool
+    , qbeFastPayload : Bool
     , qbeWordVal : Bool
     , qbeWordArmProbe : String
     , interpretEntry : String
@@ -352,6 +353,7 @@ toQbeFlags flags =
     , cseLevel = flags.qbeCseLevel
     , midGcYoung = flags.qbeMidGcYoung
     , leafFree = flags.qbeLeafFree
+    , fastPayload = flags.qbeFastPayload
     , eqPtrFast = flags.qbeEqPtrFast
     , typeCensus = flags.qbeTypeCensus
     , lowCensus = flags.qbeLowCensus
@@ -396,7 +398,7 @@ probeModule rt wanted =
                     True
                     0
                     False
-                    True
+                    { leafFree = True, fastPayload = True }
                     QbeTypes.empty
                     (Dict.fromList (List.map (\x -> ( x.key, WordArmProbe.arity x )) ds))
                     ds

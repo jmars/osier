@@ -644,8 +644,8 @@ checks rt rawMidText =
                         rtArities prog
                 in
                 case
-                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True mtagTable arities prog "Mt.f"
-                    , QbeLower.lower wordRt False True True True True True True 1 False True mtagTable arities prog "Mt.f"
+                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } mtagTable arities prog "Mt.f"
+                    , QbeLower.lower wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } mtagTable arities prog "Mt.f"
                     )
                 of
                     ( Ok wordMod, Ok valMod ) ->
@@ -693,12 +693,12 @@ checks rt rawMidText =
             -- modules rather than made mutually reachable (which would change
             -- the very shape the row compares).
             valOf entry =
-                QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty arities prog entry
+                QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty arities prog entry
 
             wordOf entry =
                 case Rt.loadArm True rawMidText of
                     Ok wordRt ->
-                        QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty arities prog entry
+                        QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty arities prog entry
 
                     Err _ ->
                         Err "no word-arm runtime"
@@ -2330,7 +2330,7 @@ checks rt rawMidText =
          List.all ok allKeys
         )
     , check "rt cons lowers to a QBE function named q_Rt_x2econs"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.cons" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.cons" of
             Ok mod ->
                 List.any (\f -> f.name == "q_Rt_x2econs") mod.funcs
 
@@ -2338,7 +2338,7 @@ checks rt rawMidText =
                 False
         )
     , check "rt lowering REJECTS a raw-word binder read in a value position (must-fail)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty Dict.empty [ rtRawBinderMisuse ] "Rt.bad" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty Dict.empty [ rtRawBinderMisuse ] "Rt.bad" of
             Err msg ->
                 String.contains "raw word binder" msg
 
@@ -2346,7 +2346,7 @@ checks rt rawMidText =
                 False
         )
     , check "rt lowering REJECTS a word node in a value position (must-fail)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty Dict.empty [ rtWordInValuePosition ] "Rt.bad2" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty Dict.empty [ rtWordInValuePosition ] "Rt.bad2" of
             Err msg ->
                 String.contains "value position" msg
 
@@ -2354,7 +2354,7 @@ checks rt rawMidText =
                 False
         )
     , check "rt lowering REJECTS a value binder in a raw-argument position (must-fail)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty Dict.empty [ rtValueInRawPosition ] "Rt.bad3" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty Dict.empty [ rtValueInRawPosition ] "Rt.bad3" of
             Err msg ->
                 String.contains "not a raw word" msg
 
@@ -2368,7 +2368,7 @@ checks rt rawMidText =
     -- the silent mislower whose fix this row pins structurally (the BEHAVIOURAL
     -- pin is the gate's charord.elm row).
     , check "char ordering: a Char/string `<` lowers to the inline byte compare (loadub), NOT a call to Rt.<"
-        (case QbeLower.lower rt True False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ charOrdProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ charOrdProbe ]) "Rt.charOrdProbe" of
+        (case QbeLower.lower rt True False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ charOrdProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ charOrdProbe ]) "Rt.charOrdProbe" of
             Ok mod ->
                 case funcByName "q_Rt_x2echarOrdProbe" mod of
                     Just f ->
@@ -2381,7 +2381,7 @@ checks rt rawMidText =
                 False
         )
     , check "char ordering CONTROL: a `<` on two Int literals keeps the i64 fast path (no loadub byte walk, no Rt.< call)"
-        (case QbeLower.lower rt True False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ intLtProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ intLtProbe ]) "Rt.intLtProbe" of
+        (case QbeLower.lower rt True False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ intLtProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ intLtProbe ]) "Rt.intLtProbe" of
             Ok mod ->
                 case funcByName "q_Rt_x2eintLtProbe" mod of
                     Just f ->
@@ -2461,7 +2461,7 @@ checks rt rawMidText =
                 False
         )
     , check "S4-w U1 VAL-ARM TWIN: the SAME probe on the VAL arm keeps the val arm's S4 shape — no Rt.< call and NO word-arm untag (no sar tagBits, no and untagMask), because its payload read is `slot + 8`"
-        (case QbeLower.lower rt True False False True True True True 1 False True cmpProbeTable (rtArities (cmpProbe :: rtProgram rt True True True ++ rtProgramGc rt True True True)) (cmpProbe :: rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.cmpProbe" of
+        (case QbeLower.lower rt True False False True True True True 1 False { leafFree = True, fastPayload = True } cmpProbeTable (rtArities (cmpProbe :: rtProgram rt True True True ++ rtProgramGc rt True True True)) (cmpProbe :: rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.cmpProbe" of
             Ok mod ->
                 case funcByName "q_Rt_x2ecmpProbe" mod of
                     Just f ->
@@ -2602,7 +2602,7 @@ checks rt rawMidText =
             && not (rt.direct pureProbe)
         )
     , check "rt RawCallAgg lowers to a word-target aggregate call returning the sret address"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggProbe ]) "Rt.rawCallAggProbe" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggProbe ]) "Rt.rawCallAggProbe" of
             Ok mod ->
                 List.any rawCallAggCallShape mod.funcs
 
@@ -2684,7 +2684,7 @@ checks rt rawMidText =
                     -- linked native block on the word arm (perf U-N2); a
                     -- frame-free one allocates a block with no link.
                     rooted fn entry =
-                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg entry of
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg entry of
                             Err _ ->
                                 False
 
@@ -2829,7 +2829,7 @@ checks rt rawMidText =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
 
                     probe fn entry =
-                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg entry of
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg entry of
                             Err _ ->
                                 Nothing
 
@@ -2892,13 +2892,133 @@ checks rt rawMidText =
                             ++ rtProgramGc wordRt True True True
                             ++ [ assertOverflowProbe ]
                 in
-                case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities prog) prog "Rt.assertOverflowProbe" of
+                case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "Rt.assertOverflowProbe" of
                     Err msg ->
                         String.contains "does not fit it" msg
                             && String.contains "Rt.assertOverflowProbe" msg
 
                     Ok _ ->
                         False
+        )
+
+    -- THE PAYLOAD-SHAPE HINT (perf payload u2), part 1: THE SHAPE IS DECIDED BY
+    -- THE CALLER, NOT BY THE SPELLING.  One helper body — `mknum(payload(x, 0))`,
+    -- literally the same three nodes — is handed THREE producers by three
+    -- callers, and the emitted read is a different shape in each:
+    --
+    --   * `P.fixCall` passes `mknum!(7)` — asserted in i61.  The read is `sar`
+    --     and NOTHING else: no tag mask, no branch, no die.
+    --   * `P.numCall` passes `mknum(7)` — a number that MAY have boxed.  The
+    --     read is the two-branch shape (`nfix`/`nheap`/`nzero`), still with NO
+    --     die, because both a fixnum and a boxed code-13 cell have an answer.
+    --   * `P.anyCall` passes its OWN parameter — nobody has proven anything
+    --     about it, so the ladder and its named die stay.
+    --
+    -- THE ROW IS THE FAIL-ABILITY THE UNIT NEEDS: the same source yields the
+    -- strong shape, the weak shape and the ladder, so a hint that fires on an
+    -- unproven producer (the silent wrong payload read, risk 1) is RED here, and
+    -- so is a hint that stops firing on a proven one (the unit doing nothing).
+    -- MEASURED red-before-green: with `payloadHint` forced to `PAny` the two
+    -- first conjuncts fail; with the denial set emptied (a plain `mknum` treated
+    -- as an assertion) the `any` conjunct fails.
+    , check "THE PAYLOAD HINT IS DECIDED BY THE CALLER'S PRODUCER, AND ONE HELPER BODY EMITS THREE DIFFERENT SHAPES FOR IT (perf payload u2). `mknum(payload(x, 0))` is one body; called with `mknum!(7)` its read is a bare `sar` (no mask, no branch, no die), called with plain `mknum(7)` it is the two-branch number read (nfix/nheap/nzero, no die), called with an unproven parameter it is the ladder WITH its named die. Same source, three shapes: a hint that fires on an unproven producer is red here (the silent wrong payload read this unit must never ship), and so is a hint that stops firing on a proven one..."
+        (case
+            ( payloadShapeFunc rawMidText True "q_P_x2efixHelper"
+            , payloadShapeFunc rawMidText True "q_P_x2enumHelper"
+            , payloadShapeFunc rawMidText True "q_P_x2eanyHelper"
+            )
+         of
+            ( Just fixF, Just numF, Just anyF ) ->
+                -- PFixnum: `sar`, and no tag test of any kind.
+                not (callsSym "q_Rt_x2edie" fixF)
+                    && hasBinOp Il.Sar fixF
+                    && not (hasTagMask fixF)
+                    && not (hasBlockPrefix "pchk" fixF)
+                    && not (hasBlockPrefix "pfix" fixF)
+                    && not (hasBlockPrefix "nchk" fixF)
+                    -- PNum: the two-branch number read, no die, no ladder.
+                    && not (callsSym "q_Rt_x2edie" numF)
+                    && hasBlockPrefix "nfix" numF
+                    && hasBlockPrefix "nheap" numF
+                    && not (hasBlockPrefix "pchk" numF)
+                    && hasTagMask numF
+                    -- PAny: the ladder, with its refusal.
+                    && callsSym "q_Rt_x2edie" anyF
+                    && hasBlockPrefix "pchk" anyF
+                    && hasBlockPrefix "pfix" anyF
+
+            _ ->
+                False
+        )
+
+    -- part 2: THE LADDER COUNT ON A REAL DEFUN.  `Rt.gcAlloc` reads all three of
+    -- its parameters — `kind`, `count` and `region` — and before this unit each
+    -- read was the full ladder: the tag mask, six compares, the zero arm, the
+    -- heap arm, the fixnum arm and a `Rt.die` CALL plus its data item.  MEASURED
+    -- on the emitted word text (vecfill, this tree): THREE die calls in the
+    -- body before, ONE after — `kind` and `count` are proven numbers at every
+    -- word-arm call site (perf payload u1 respelled them), while `region`
+    -- travels through `Rt.gcInit`'s retry chain and is still the ladder.
+    --
+    -- THE ROW COUNTS WHAT MOVED, so it is red in both directions: a new
+    -- non-assert call site of `Rt.gcAlloc` puts a param back on the ladder (die
+    -- count up), and a hint that stops firing everywhere takes it to three.
+    , check "Rt.gcAlloc'S THREE PARAMETER READS ARE TWO NUMBER READS AND ONE LADDER — the ladder-count row for the allocation path (perf payload u2). Before: three ladders and three named dies in the emitted body (kind, count, region). After: kind and count are proven numbers at every word-arm call site (perf payload u1 asserted them), so they read with the two-branch shape and NO die, and only region — which travels through Rt.gcInit's retry chain — keeps the ladder. MEASURED on gcAlloc's own body, word arm, entry Rt.main: NINE payload reads before (9 `pbad` refusal blocks, 9 `pfix` arms) and after EIGHT two-branch number reads (`nfix` 0 -> 8) and ONE ladder, the body 870 -> 787 lines. WOULD FAIL: a non-assert argument at a gcAlloc call site (a param returns to the ladder), or a hint that stopped firing (nine ladders)..."
+        (case gcAllocFunc rawMidText of
+            Nothing ->
+                False
+
+            Just f ->
+                -- nine reads before, eight number reads and ONE ladder after
+                blockPrefixCount "pbad" f == 1
+                    && blockPrefixCount "pfix" f == 1
+                    && blockPrefixCount "nfix" f == 8
+        )
+
+    -- part 3: THE PRODUCER ENUMERATION, text-level and CLOSED-WORLD.  The
+    -- parameter fact is only sound because every WORD-ARM call site of
+    -- `Rt.gcAlloc` passes an asserted fixnum — so the sites are enumerated here,
+    -- in the word arm's own text (`Rt.spliceArm True`, the loader's own splice),
+    -- and each one must pass `mknum!(..)` or a proven `Var` and never a plain
+    -- `mknum(..)`.  THE COUNT IS PINNED: a new call site has to be looked at.
+    , check "EVERY WORD-ARM CALL SITE OF Rt.gcAlloc PASSES AN ASSERTED FIXNUM OR A PROVEN PARAMETER, AND THE SITES ARE COUNTED (perf payload u2, the producer enumeration the parameter fact rests on). The fact is closed-world: it holds because EVERY call site's kind/count argument is `mknum!(..)`-shaped (or a `Var` whose own position is proven), so the proof is one `List.all` over the whole program. The row reads the loader's own word-arm splice (`Rt.spliceArm True`), so the val-only twins are not counted, pins the site COUNT at 7, and rejects a plain `mknum(` anywhere in a site's argument list — that spelling can BOX to a code-13 cell, which is exactly the value a `PFixnum` hint would misread. WOULD FAIL: an added call site, or a respelled argument back to `mknum(..)`..."
+        (let
+            sites =
+                List.filter (\l -> String.contains "call Rt.gcAlloc(" l)
+                    (String.lines (Result.withDefault rawMidText (Rt.spliceArm True rawMidText)))
+         in
+         (List.length sites == 7)
+            && not
+                (List.any
+                    (\l -> String.contains "mknum(" (String.replace "mknum!(" "" l))
+                    sites
+                )
+            && List.all
+                (\l ->
+                    String.contains "mknum!(" l
+                        || String.contains "Rt.gcAlloc(region, code, count)" l
+                )
+                sites
+            && List.length
+                (List.filter (\l -> String.contains "Rt.gcAlloc(region, code, count)" l) sites)
+                == 1
+        )
+
+    -- part 4: THE ROLLBACK HATCH.  `QBE_NOFASTPAYLOAD=1` (the `fastPayload`
+    -- field on Lower's `Switches`) must give the BASE tree's emit: the same
+    -- proven-fixnum helper reads through the ladder again, die and all.  The
+    -- byte-level half of this claim is the corpus (an OFF run is compared with
+    -- the committed baseline); this row is the SHAPE half, and it fails the
+    -- moment the hatch stops reaching the hint.
+    , check "QBE_NOFASTPAYLOAD=1 RESTORES THE LADDER ON A PROVEN FIXNUM — the unit's rollback, pinned at the emit (perf payload u2). The knob is a field on Lower's `Switches` (one parameter, because the list is at the language's own 16-argument ceiling), read in ONE place (`payloadHint`), so OFF means every read is `PAny` and the word-arm emit is the base tree's byte for byte. This row lowers the SAME probe with the hatch off and requires the ladder back: the `pchk`/`pfix` blocks and the named die, on the helper whose caller passes `mknum!(7)`..."
+        (case payloadShapeFunc rawMidText False "q_P_x2efixHelper" of
+            Nothing ->
+                False
+
+            Just f ->
+                callsSym "q_Rt_x2edie" f
+                    && hasBlockPrefix "pchk" f
+                    && hasBlockPrefix "pfix" f
         )
 
     -- THE DYNAMIC HALF — THE HALF THE DIE EXISTS FOR (perf payload u1, the
@@ -2942,7 +3062,7 @@ checks rt rawMidText =
                                     ++ rtProgramGc wordRt True True True
                                     ++ [ probeDefun ]
                         in
-                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities prog) prog probeDefun.key of
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog probeDefun.key of
                             Err _ ->
                                 Nothing
 
@@ -3041,7 +3161,7 @@ checks rt rawMidText =
                     -- defun under one arm's layout; Nothing when the defun does
                     -- not lower, so a LOWER ERROR is a FAIL rather than a pass.
                     prologue layout runtime prog fn entry =
-                        case QbeLower.lowerWith layout runtime False True True True True True True 0 False True QbeTypes.empty (rtArities prog) prog entry of
+                        case QbeLower.lowerWith layout runtime False True True True True True True 0 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog entry of
                             Err _ ->
                                 Nothing
 
@@ -3130,7 +3250,7 @@ checks rt rawMidText =
                     -- `Just` the func when it lowers and is emitted; Nothing on
                     -- a lower error, so an error is a FAIL rather than a pass.
                     emitted layout runtime prog sym entry =
-                        case QbeLower.lowerWith layout runtime False True True True True True True 0 False True QbeTypes.empty (rtArities prog) prog entry of
+                        case QbeLower.lowerWith layout runtime False True True True True True True 0 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog entry of
                             Err _ ->
                                 Nothing
 
@@ -3225,7 +3345,7 @@ checks rt rawMidText =
     , check "A SURFACE DEFUN'S FRAME RESTS ON A NAMED CONJUNCT: a lean seat call passes a FRAME ADDRESS, and that escape keeps the frame when the seat stops being a safepoint (the noCollect/escapesOf landmine)"
         (case Rt.loadArm True rawMidText of
             Ok wordRt ->
-                case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l" of
+                case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l" of
                     Err _ ->
                         False
 
@@ -3483,10 +3603,10 @@ checks rt rawMidText =
                     rootedArm isWord fn entry =
                         case
                             (if isWord then
-                                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg entry
+                                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg entry
 
                              else
-                                QbeLower.lower valRt False True True True True True True 1 False True QbeTypes.empty (rtArities valProg) valProg entry
+                                QbeLower.lower valRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg entry
                             )
                         of
                             Err _ ->
@@ -3558,7 +3678,7 @@ checks rt rawMidText =
                 in
                 List.all
                     (\( sym, fn ) ->
-                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg sym of
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg sym of
                             Ok mod ->
                                 case funcByName fn mod of
                                     Just f ->
@@ -3584,7 +3704,7 @@ checks rt rawMidText =
                 in
                 List.all
                     (\( sym, fn ) ->
-                        case QbeLower.lower valRt False True True True True True True 1 False True QbeTypes.empty (rtArities valProg) valProg sym of
+                        case QbeLower.lower valRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg sym of
                             Ok mod ->
                                 case funcByName fn mod of
                                     Just f ->
@@ -3614,8 +3734,8 @@ checks rt rawMidText =
                 List.all
                     (\( sym, fn ) ->
                         case
-                            ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities mutantProg) mutantProg sym
-                            , QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg sym
+                            ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities mutantProg) mutantProg sym
+                            , QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg sym
                             )
                         of
                             ( Ok mutant, Ok original ) ->
@@ -3681,10 +3801,10 @@ checks rt rawMidText =
                     reader isWord =
                         case
                             (if isWord then
-                                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg "Rt.toI32"
+                                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Rt.toI32"
 
                              else
-                                QbeLower.lower valRt False True True True True True True 1 False True QbeTypes.empty (rtArities valProg) valProg "Rt.toI32"
+                                QbeLower.lower valRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg "Rt.toI32"
                             )
                         of
                             Err _ ->
@@ -3733,10 +3853,10 @@ checks rt rawMidText =
                     lit isWord =
                         case
                             (if isWord then
-                                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg "Fl.f"
+                                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Fl.f"
 
                              else
-                                QbeLower.lower valRt False True True True True True True 1 False True QbeTypes.empty (rtArities valProg) valProg "Fl.f"
+                                QbeLower.lower valRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg "Fl.f"
                             )
                         of
                             Err _ ->
@@ -3825,7 +3945,7 @@ checks rt rawMidText =
             && not (Set.member "Rt.gcScavValuesTab" rt.allocating)
         )
     , check "rawAbi emission shape: Rt.die (1 word param) emits (params [a0:l], ret l, frame-free alloc scratch)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.die" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.die" of
             Ok mod ->
                 case funcByName "q_Rt_x2edie" mod of
                     Just f ->
@@ -3841,7 +3961,7 @@ checks rt rawMidText =
                 False
         )
     , check "rawAbi emission shape: Rt.halt (0-ary) emits an EMPTY param list — the lean 4-arg shape would be a silent miscompile"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.halt" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.halt" of
             Ok mod ->
                 case funcByName "q_Rt_x2ehalt" mod of
                     Just f ->
@@ -3856,7 +3976,7 @@ checks rt rawMidText =
                 False
         )
     , check "P1e frame-enter bulk-zero is a SINGLE rawcall memset(dst, 0, 40*nslots) — 3 word args, the middle the zero byte, a 40*x Mul for the length, and NO q_Rt_x2eframeZero call or in-frame loop (the per-slot frameZero loop is gone; fails on the pre-P1e loop)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.frame-enter" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.frame-enter" of
             Ok mod ->
                 case funcByName "q_Rt_x2eframe_x2denter" mod of
                     Just f ->
@@ -3872,8 +3992,8 @@ checks rt rawMidText =
         (case Rt.loadArm True rawMidText of
             Ok wordRt ->
                 case
-                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg wordRt)) (driverProg wordRt) "Rt.frame-enter"
-                    , QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False True QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
+                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg wordRt)) (driverProg wordRt) "Rt.frame-enter"
+                    , QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
                     )
                 of
                     ( Ok modEnter, Ok modProbe ) ->
@@ -3904,7 +4024,7 @@ checks rt rawMidText =
     , check "FM-3 (i) APPLY-FREE — a word-arm PFrame defun whose body calls no rootPush-calling runtime defun drops the registry WATERMARK at BOTH ends (no `%fwm =l add $rt_glob, 40` at enter, no truncation at exit) while KEEPING its frame: the chain link `storel %lp, %fg`, the enter-side `storel 0, %lp` and the unlink marker are all still emitted, because this defun BUMPS (its walk sees roots).  Disabling the apply-free elision turns this RED; the row also fails if the elision is widened to the link (which the zero-bump fact, not this one, decides)"
         (case Rt.loadArm True rawMidText of
             Ok wordRt ->
-                case QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False True QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l" of
+                case QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l" of
                     Ok mod ->
                         case funcByName "q_Rc_x2el" mod of
                             Just f ->
@@ -3930,7 +4050,7 @@ checks rt rawMidText =
     , check "FM-3 (ii) ZERO-BUMP — a word-arm PFrame defun that emits NO `storel N, %lp` (its only call is a tail call, which is not a safepoint) drops the LINK, the enter-side live=0 store and the unlink as ONE decision, and defines no `%lp` at all — while KEEPING the registry watermark and the exit truncation, because its body DOES call a rootPush-calling defun.  The tcall is still legal: the module lowers (the DSL guard sees the exit marker emitted at every site) and the emitted tcall follows the truncation directly.  Disabling the zero-bump elision turns this RED; the row also fails if the elision is widened to the watermark"
         (case Rt.loadArm True rawMidText of
             Ok wordRt ->
-                case QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False True QbeTypes.empty (rtArities (applyPushProbe :: driverProg wordRt)) (applyPushProbe :: driverProg wordRt) "Ap.p" of
+                case QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (applyPushProbe :: driverProg wordRt)) (applyPushProbe :: driverProg wordRt) "Ap.p" of
                     Ok mod ->
                         case funcByName "q_Ap_x2ep" mod of
                             Just f ->
@@ -3967,7 +4087,7 @@ checks rt rawMidText =
     -- arm, whose `:ret` still has it (VR3b2's AREA 1 row below asserts `%tzk`
     -- at `%f + 8`), so the SEGV lesson is still guarded where it still applies.
     , check "P5 PLeaf emission (THE H3 REGRESSION PIN, re-seated by U3b): a leaf-qualified SURFACE defun emits NO pooled frame — no frame-enter call, no frame-leave call — and a ONE-SLOT alloc8 block whose single non-tag-directed return read is materialised as an EIGHT-BYTE zero store `storel 0, %s0`. U3b deleted the second store (slot 1's .done marker at f+retKindOffset) WITH the slot: the value arm returns `:val`, so there is no kind word and no 64-bit reader left to satisfy. The 4-byte `storew` spelling is still asserted ABSENT, and so is `%tzk` itself — a resurrected marker store is now the failure this row catches"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ leafProbe ]) [ leafProbe ] "Lf.f" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ leafProbe ]) [ leafProbe ] "Lf.f" of
             Ok mod ->
                 case funcByName "q_Lf_x2ef" mod of
                     Just f ->
@@ -4220,8 +4340,8 @@ checks rt rawMidText =
                         rtProgram valRt True True True ++ rtProgramGc valRt True True True
                 in
                 case
-                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg "Rt.cons"
-                    , QbeLower.lower valRt False False False True True True True 1 False True QbeTypes.empty (rtArities valProg) valProg "Rt.cons"
+                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Rt.cons"
+                    , QbeLower.lower valRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg "Rt.cons"
                     )
                 of
                     ( Ok wordMod, Ok valMod ) ->
@@ -4479,8 +4599,8 @@ checks rt rawMidText =
                         rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ arithProbe ]
                 in
                 case
-                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg "Rt.arithProbe"
-                    , QbeLower.lower rt False True True True True True True 1 False True QbeTypes.empty (rtArities valProg) valProg "Rt.arithProbe"
+                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Rt.arithProbe"
+                    , QbeLower.lower rt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg "Rt.arithProbe"
                     )
                  of
                     ( Ok wordMod, Ok valMod ) ->
@@ -4510,8 +4630,8 @@ checks rt rawMidText =
         )
     , check "THE EMITTED RECORD BUILD: ONE code-14 block, `[data | namesBase]`, tagged `...001` (perf word-arm-records R2). The seat is `Rt.allocRecord` (which owns the `+ 1`), the data words go through the ONE barrier-free element seat, the NAMES word is a RAW store at `elemAddr(body, n)` — the layout's own stride, never a hand-spelled `+8n` — and the slot holds the TAGGED BODY through the cell writer's one-word arm, so the tag has one writer on this arm too. The val arm keeps its two-block shape (a data ARRAY + a payload triple), which is what the fork is for"
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
             )
          of
             ( Ok wordMod, Ok valMod ) ->
@@ -4578,8 +4698,8 @@ checks rt rawMidText =
         )
     , check "THE EMITTED SYMBOL CELL: a code-2 block with a ONE-WORD raw body (the name pointer), tagged `...001` (perf word-arm-records R1). `Rt.allocSym` (the seat, whose header carries code 2) then ONE body store and the tag. THE SHAPE IS THE RUNTIME'S, MEASURED, not the design's two-word `[bytes, length]`: `Rt.intern`'s word splice builds `allocKind(mknum(2), mknum(1))` + one store, and a two-word literal beside a one-word interned symbol would make any future length reader an OVERRUN on the interned one.  THE VAL ARM keeps its 40-byte record (`storew 2` + a payload pointer) and names no seat - the two arms' cells are pinned as the DIFFERENT shapes they are"
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Sym)) (WordArmProbe.defuns WordArmProbe.Sym) "Sy.f"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Sym)) (WordArmProbe.defuns WordArmProbe.Sym) "Sy.f"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Sym)) (WordArmProbe.defuns WordArmProbe.Sym) "Sy.f"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Sym)) (WordArmProbe.defuns WordArmProbe.Sym) "Sy.f"
             )
          of
             ( Ok wordMod, Ok valMod ) ->
@@ -4618,8 +4738,8 @@ checks rt rawMidText =
         )
     , check "CONTRACTION C2 (site-cap) — THE MECHANISM AT ITS LEVEL, AND BOTH OF ITS SIDES IN ONE DEFUN. At level 2 the record's STRING field (kind 1, the small rung) is a CAPPED site: a plain seat call, no inline header, no fast block. The record's own cell (kind 14) is not in the table and keeps the whole inline path — same constant, different site. At the SHIPPING level (1) BOTH are inline, which is what the tree emits. C2 MEASURED this rung and did NOT ship it (handoff-c2-cap-result: -19.16 MB of seed, -28.95%, for +24.4% int7 wall), so this row is also the tripwire: the cap cannot become the default without turning this row red. WOULD FAIL: a table that caps both kinds (the level-2 header pin goes), one that caps neither (the level-2 seat-call pin goes), or a shipping default moved to 2 (the level-1 header pin goes)."
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 2 False True QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
-            , QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 2 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
+            , QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
             )
          of
             ( Ok capMod, Ok shipMod ) ->
@@ -4787,7 +4907,7 @@ checks rt rawMidText =
                 False
         )
     , check "VR3b2 AREA 1 PORTED — THE FRAME SLOT STRIDE LOWERS UNDER THE WORD ARM. A defun whose whole body is one Value copy (`\\x -> x`) now emits a REAL module on the word instance: `type :val = align 8 { l }`, the frame block is `alloc8 (valSizeBytes * nslots)` = 16 for 2 slots, the slot address table steps by 8 (`%s0 =l add %f, 0`, `%s1 =l add %f, 8`), the param and result copies are 8-byte blits, and slot 0/1's materialisation is `storel 0` at both `%s0` and `%f + retKindOffset` = `%f + 8`. EXACT text, and the VAL-arm spellings (alloc8 80, a 40-byte blit, a `storew` tag) are asserted ABSENT — this is the row that would have gone red had any stride site still read a constant"
-        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ idProbe ]) [ idProbe ] "Id.f" of
+        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ idProbe ]) [ idProbe ] "Id.f" of
             Ok mod ->
                 let
                     txt =
@@ -4817,8 +4937,8 @@ checks rt rawMidText =
         )
     , check "VR3b2 AREA 2 (TAG TESTS) — A BOOLEAN TEST IS `and`+COMPARE UNDER THE WORD ARM. `\\b -> if b then b else b` emits a REAL module on the word instance: the tag is read with `loadl` and masked (`%tN =w and %lM, 7`) and compared against the TRUE IMMEDIATE (3) — no `loadw` tag read, no payload-word load, no AND of two flags. The VAL arm keeps the 40-byte pair (`%tN =w loadw %s0`, tag vs 12, payload vs 0, AND). Both texts are asserted, so a tag test that silently kept the val shape is RED"
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ ifProbe ]) [ ifProbe ] "Bf.f"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ ifProbe ]) [ ifProbe ] "Bf.f"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ ifProbe ]) [ ifProbe ] "Bf.f"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ ifProbe ]) [ ifProbe ] "Bf.f"
             )
          of
             ( Ok wordMod, Ok valMod ) ->
@@ -4848,7 +4968,7 @@ checks rt rawMidText =
     -- if the slot-base change ever leaked onto the word arm, or if a marker
     -- store came back on the value arm.
     , check "VR3b2 THE VAL ARM AFTER U3b: `\\x -> x` on the DEFAULT instance is a ONE-SLOT frame — `alloc8 40`, a 40-byte param blit, the `storel 0` .done materialisation at `%s0`, and NO `%tzk` store — while the word arm above is `alloc8 16` with NO `%tzk` (AREA 6 deleted `:ret`, so slot 1 is its PARAM now, not a kind word)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ idProbe ]) [ idProbe ] "Id.f" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ idProbe ]) [ idProbe ] "Id.f" of
             Ok mod ->
                 let
                     txt =
@@ -4865,9 +4985,9 @@ checks rt rawMidText =
         )
     , check "VR3b2 AREA 2b — THE IMMEDIATE TAG WRITES LOWER. `\\() -> 42` emits `storel 336, %s0` on the word arm (42 * 8, tag `...000`, ONE store and no tag word) where the val arm emits `storew 0` plus a `storel 42` payload; `\\() -> True` emits `storel 3, %s0` (the `...011` immediate) where the val arm emits `storew 3` plus a payload word. EXACT text on both arms — a tag write that kept the val shape is RED"
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ leafProbe, boolProbe ]) [ leafProbe, boolProbe ] "Lf.f"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ leafProbe, boolProbe ]) [ leafProbe, boolProbe ] "Lf.f"
-            , QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ boolProbe ]) [ boolProbe ] "Bl.f"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ leafProbe, boolProbe ]) [ leafProbe, boolProbe ] "Lf.f"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ leafProbe, boolProbe ]) [ leafProbe, boolProbe ] "Lf.f"
+            , QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ boolProbe ]) [ boolProbe ] "Bl.f"
             )
          of
             ( Ok wordMod, Ok valMod, Ok boolMod ) ->
@@ -4893,8 +5013,8 @@ checks rt rawMidText =
         )
     , check "VR3b2 THE BOOLEAN TAG TEST IS PORTED IN THE SHARED HELPER, NOT IN `lowerIf`: `\\a b -> a && b` also emits `and`+compare on the word arm — the `jmpfFalse` helper both `&&`/`||` and `NotEqual` route through — with the FALSE IMMEDIATE (4) and the `storel 4` the short-circuit writes, while the val arm keeps the tag-word load and the payload compare"
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ andProbe ]) [ andProbe ] "Af.f"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ andProbe ]) [ andProbe ] "Af.f"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ andProbe ]) [ andProbe ] "Af.f"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ andProbe ]) [ andProbe ] "Af.f"
             )
          of
             ( Ok wordMod, Ok valMod ) ->
@@ -4918,8 +5038,8 @@ checks rt rawMidText =
         )
     , check "AREA 4 REVIEW FIX — A RAW `LNumber` ABOVE THE PARSER'S SmallInteger BOUND IS REFUSED, NOT ROUNDED (perf word-arm-area4). `SmallInteger` stops at 2^53 and a bigger literal reaches the emitter as `LNumberBig` DIGITS, so a host-`Int` literal above 2^53 is a PROBE or a compiler bug — and it must be loud, because the limb bridge every exact word-arm path uses is `String.fromInt`, which on this host prints the shortest round-tripping DOUBLE decimal and stops being the exact integer at 17 digits. The row this replaces (VR3b2) pinned the same refusal with the claim 'the emitter names AREA 4's boxing path instead' — stale once AREA 4 existed, and it read as if a REAL big literal were refused (it BOXES now: the intbig rows and the bigMkProbe row pin that). The guard is load-bearing, MEASURED: with the arm's old i61 test deleted and no guard in its place, the 2^60 probe fell through to the limb path and emitted a rounded fixnum — this row was the ONE red row of a 1149-row run"
         ((case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ bigProbe ]) [ bigProbe ] "Bg.f"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ bigProbe ]) [ bigProbe ] "Bg.f"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ bigProbe ]) [ bigProbe ] "Bg.f"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ bigProbe ]) [ bigProbe ] "Bg.f"
             )
           of
             ( Err msg, Ok _ ) ->
@@ -4936,7 +5056,7 @@ checks rt rawMidText =
             _ ->
                 False
          )
-            && (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ bandLitProbe ]) [ bandLitProbe ] "Bn.f" of
+            && (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ bandLitProbe ]) [ bandLitProbe ] "Bn.f" of
                     -- THE BAND LITERAL: 2^51 + 21, INSIDE the parser's domain
                     -- (|n| <= 2^53) and INSIDE i61 (so it must stay an UNBOXED
                     -- fixnum) but far above the printer's exact range for
@@ -4963,7 +5083,7 @@ checks rt rawMidText =
                )
         )
     , check "VR3b3 FIX (BLOCKER 2) - THE BOOLEAN `tagis` FOLD KEEPS THE TAG AND THE COMPARE RESULT IN DISTINCT TEMPS. A boolean is ONE valtag with TWO word immediates, so `tagis(v, 3)` is the only tag test that emits an OR of two compares - and the only one where the tag temp and the compare result can be confused. The shipped code folded the first compare INTO the tag temp, so the second compared the 0/1 result against `tagFalse` and `tagis(false, tagBoolean)` answered FALSE; it is reachable through `Rt.deepEq`'s `tagis(a, 3)` the moment AREA 6 admits calls. This row pins that BOTH compares read the SAME tag temp (`%t1` twice) and that the OR and the result live elsewhere"
-        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ boolTagProbe ]) [ boolTagProbe ] "Bt.f" of
+        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ boolTagProbe ]) [ boolTagProbe ] "Bt.f" of
             Ok mod ->
                 let
                     txt =
@@ -4979,7 +5099,7 @@ checks rt rawMidText =
                 False
         )
     , check "THE RECORD LAYOUT'S NAMES BASE IS THE LAST BODY WORD, AND THE INDEX THAT FINDS IT IS `veclen - 1` (perf word-arm-records R0). A word-arm record is ONE code-14 block whose body is `[data_0 .. data_{n-1} | namesBase]` with header count n+1, so the names base is `wload(vecbody(rec), veclen(rec) - 1)` - the `- 1` IS the layout, and dropping it reads PAST the block. THIS ROW ASSERTS THE SYMBOL PROPERTY OF THE EMITTED TEXT, not an output: the `sub ..., 1` is present AND the multiply that would spell the bare count is absent, so a `veclen` bound cannot come back silently. The val arm is not pinned here on purpose - the same expressions name different fields there, which is the arm difference itself; the word arm's BEHAVIOUR is `word-arm-probe`'s `rec` row, which byte-compares a hand-built block's render against the val arm's"
-        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Rec)) (WordArmProbe.defuns WordArmProbe.Rec) "Rc.f" of
+        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Rec)) (WordArmProbe.defuns WordArmProbe.Rec) "Rc.f" of
             Ok mod ->
                 let
                     txt =
@@ -4992,7 +5112,7 @@ checks rt rawMidText =
                 False
         )
     , check "AREA 4 SUPERSEDES VR3b3 FIX F6 - THE `mk*` PATH IS RANGE-CHECKED, AND THE FAILURE BRANCH NOW BOXES INSTEAD OF REFUSING (perf word-arm-area4). A word-arm fixnum is an i61, so `mknum` of a value whose top three bits survive the tag shift would be SILENTLY TRUNCATED - and `mknum` is how every runtime site boxes a word. The check is a ROUND TRIP (`w << 3 >> 3 == w`), and BOTH halves of the old row's claim are now the stronger statement: a COMPILE-TIME constant outside i61 emits a `Rt.boxInt` call (it used to be a named EMIT refusal, because the boxing path did not exist), and a DYNAMIC word keeps the round-trip check whose failure branch is the SAME boxing call instead of `Rt.die`. The `Rt.die` refusal text is gone from the emitted module entirely, which is the asymmetry this row pins: the pre-fix .ssa carried `mknum overflow ... Refusing instead of truncating` and the post-fix .ssa carries `call $q_Rt_x2eboxInt` and NO such message."
-        ((case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ bigMkProbe ]) [ bigMkProbe ] "Bm.f" of
+        ((case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ bigMkProbe ]) [ bigMkProbe ] "Bm.f" of
             -- THE COMPILE-TIME CONSTANT: it must EMIT now, and it must emit the
             -- SEAT.  The constant is rebuilt from base-2^26 limbs rather than
             -- printed as an `Il.Con` — the reason the limbs are asserted rather
@@ -5029,7 +5149,7 @@ checks rt rawMidText =
             Err _ ->
                 False
          )
-            && (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ payloadProbe ]) [ payloadProbe ] "Pl.f" of
+            && (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ payloadProbe ]) [ payloadProbe ] "Pl.f" of
                     Ok mod ->
                         let
                             txt =
@@ -5059,8 +5179,8 @@ checks rt rawMidText =
         )
     , check "VR3b3 (supersedes VR3b2's wholesale gate) - THE Rt SURFACE IS CLASSIFIED PER DEFUN, AND STILL REFUSES. VR3b2 refused any program reaching `runtime.mid` wholesale because the runtime's stride-carrying defuns assumed 40-byte values; VR3c twinned those strides, so the blanket reason went stale and the refusal reported the LANE instead of the CONSTRUCT. The Rt set now gets the SAME pre-walk classifier the surface does, and behind it the cell writer's own judgment: the refusal names the DEFUN and its CONSTRUCT (`Rt.<key>: AREA 3 ...`), never the lane"
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.recUpd"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.recUpd"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.recUpd"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.recUpd"
             )
          of
             ( Err msg, Ok _ ) ->
@@ -5105,8 +5225,8 @@ checks rt rawMidText =
         )
     , check "FM-1 THE WORD ARM'S VALUE CALL IS `l`-CLASSED: the callee's signature is `function l`, the ordinary call is `=l call`, its result is STORED into the destination slot (not blitted out of an aggregate temp), the tail call is `tcall l` (abi1's C4 demands the enclosing body's class, and both are `l`), and the return hands over the WORD in slot 0 rather than its address. VR3a MEASURED that an 8-byte aggregate return is REGISTER class, so the `:val` spelling bought nothing and cost qbe a memory materialization per call result — the 3-op spill copy this row's `storel` replaces. THE VAL ARM IS PINNED IN THE SAME ROW as the oracle: `function :val`, `=:val call`, a 40-byte blit, `tcall :val` — so the flip cannot creep onto it, and a half-flip (one side spelled `l`, the other `:val`) is red here and refused by qbe at assembly."
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Call)) (WordArmProbe.defuns WordArmProbe.Call) "Ca.f"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Call)) (WordArmProbe.defuns WordArmProbe.Call) "Ca.f"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Call)) (WordArmProbe.defuns WordArmProbe.Call) "Ca.f"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Call)) (WordArmProbe.defuns WordArmProbe.Call) "Ca.f"
             )
          of
             ( Ok wordMod, Ok valMod ) ->
@@ -5144,8 +5264,8 @@ checks rt rawMidText =
         )
     , check "VR3b2 THE `:val` PARAMETER ABI IS NOT SIZE-INVARIANT (MEASURED on the vendored qbe: a 40-byte aggregate param arrives BY VALUE ON THE STACK, an 8-byte one IN A REGISTER, and a `:val` call argument built from an `l` operand is the ADDRESS only in the 40-byte case). So `rt_callN` dereferences each pointer under the word arm and passes the LOADED word (`%va0 =l loadl %a0` … `call %fn(env %e, l %va0)`), while the val arm keeps passing the pointer itself. Same for the two-range bridge's `p<i>`"
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ idProbe ]) [ idProbe ] "Id.f"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ idProbe ]) [ idProbe ] "Id.f"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ idProbe ]) [ idProbe ] "Id.f"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ idProbe ]) [ idProbe ] "Id.f"
             )
          of
             ( Ok wordMod, Ok valMod ) ->
@@ -5229,8 +5349,8 @@ checks rt rawMidText =
         )
     , check "VR3b3 AREA A + D - THE STRING CELL, EMITTED (and, perf word-arm-rawroot item 1, the byte base it is now built from). Under the word arm a string literal is ONE tagged pointer to a heap block: `Rt.allocRaw` allocates it and returns the BYTE BASE = body + 2 units (NO payload-word load - the seat returns `mknum(addr)`), so the body is `base - 16`; body unit 0 takes the static byte pointer, body unit `lenFieldWord` (=1, at +8 off the body) takes the LENGTH, and the value is the body OR'd with the heap tag. A literal owns NO inline bytes (its byte count is 0), which is exactly what the promotion fixup's ownership test reads. The val arm keeps the 40-byte record: a tag word `storew 1` then the same two words at +8/+16. Neither arm writes the other's shape, and the word text carries no 32-bit tag store at all"
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ strProbe ]) [ strProbe ] "St.f"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ strProbe ]) [ strProbe ] "St.f"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ strProbe ]) [ strProbe ] "St.f"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ strProbe ]) [ strProbe ] "St.f"
             )
          of
             ( Ok wordMod, Ok valMod ) ->
@@ -5275,8 +5395,8 @@ checks rt rawMidText =
         )
     , check "VR3b3 AREA B - A WORD-ARM PAYLOAD READ IS A SHAPE, NOT AN OFFSET, AND A WRONG SHAPE REFUSES LOUDLY. `payload(x, 0)` emits: read the value word, mask the tag, branch on fixnum vs heap, and a THIRD path that calls `Rt.die` with the reason. The fixnum path is `sar 3` (the payload IS the value, shifted down out of the tag bits); the heap path is untag -> +16 (past the header) -> +8i (body unit) -> `loadl`. Nothing here is a shifted 40-byte offset, and the refusal is the safety property: a payload read on nil/true/false/error would otherwise read another layout's bits. The val arm keeps the blind record read"
         (case
-            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ payloadProbe ]) [ payloadProbe ] "Pl.f"
-            , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ payloadProbe ]) [ payloadProbe ] "Pl.f"
+            ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ payloadProbe ]) [ payloadProbe ] "Pl.f"
+            , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ payloadProbe ]) [ payloadProbe ] "Pl.f"
             )
          of
             ( Ok wordMod, Ok valMod ) ->
@@ -5310,7 +5430,7 @@ checks rt rawMidText =
                 False
         )
     , check "VR3b3 AREA D - THE WORD-ARM STRING LENGTH IS A CELL LOAD AT BODY UNIT `lenFieldWord`. `payload32(s, 1)` under the word arm is the same shape dispatch as `payload` and then the LOW HALF of body unit 1: untag -> +16 -> +24 -> `loadl` -> `loadw` -> `extsw`. There is no string-specific arm anywhere - the placement is the contract - which is why runtime.mid's string sites need no twin at all"
-        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ lenProbe ]) [ lenProbe ] "Ln.f" of
+        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ lenProbe ]) [ lenProbe ] "Ln.f" of
             Ok mod ->
                 let
                     txt =
@@ -5344,7 +5464,7 @@ checks rt rawMidText =
                 False
         )
     , check "VR3b3 AREA C - `tagis` IS A HEADER-KIND READ, AND CODE 0 IS REFUSED BY NAME (VR3c's promissory note, discharged). `tagis(v, 4)` (cons) emits: mask the tag, compare with the shared heap tag 1, and ONLY THEN - inside that branch, because untagging a fixnum yields a small integer and an unconditional header load would fault - read the header, shift the code down, mask it, and REFUSE with `Rt.die` when the code is 0 (code 0 means NO CODE, a val-arm header; no word-arm allocator writes it). Then compare with 4. A tag MISMATCH is not an error: only the impossible code is"
-        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ tagProbe ]) [ tagProbe ] "Tg.f" of
+        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ tagProbe ]) [ tagProbe ] "Tg.f" of
             Ok mod ->
                 let
                     txt =
@@ -5362,7 +5482,7 @@ checks rt rawMidText =
                 False
         )
     , check "VR3b3 AREA C - THE VALTAG AND THE WORD IMMEDIATE ARE DIFFERENT NUMBERINGS, AND ONLY A `tagis` SHOWS IT. `tagis(v, 5)` is a NIL test: nil is VALTAG 5 and word IMMEDIATE 2 (`wordLayout.tagNil`), so the emitted compare is against 2 and the number 5 appears nowhere. A reader that reused the valtag as the immediate would compare against 5 and be wrong for EVERY nil - which is why `wordTagShape` reads the instance's own fields instead of restating them"
-        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False True QbeTypes.empty (rtArities [ nilTagProbe ]) [ nilTagProbe ] "Nt.f" of
+        (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ nilTagProbe ]) [ nilTagProbe ] "Nt.f" of
             Ok mod ->
                 let
                     txt =
@@ -5378,7 +5498,7 @@ checks rt rawMidText =
                 False
         )
     , check "B1fix copyWords is a rawAbi WORD pair: the WRAPPER (3 l params, ret l, frame-free) hands off to the LOOP, and the LOOP (3 l params, ret l, frame-free) is an in-frame self-tail with NO :val aggregate or 40-byte blit in its body — the per-word blit/boxing is gone (fails on the pre-fix :val copyWords, which had ret :val, a 40-byte blit, a self-CALL recur and no copyWordsGo)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.copyWords" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.copyWords" of
             Ok mod ->
                 (case funcByName "q_Rt_x2ecopyWords" mod of
                     Just f ->
@@ -5424,7 +5544,7 @@ checks rt rawMidText =
     , check "B0perf-2 nested word-tail If: the ret-bound arm's word SURVIVES the join end-to-end — the BLOCKER fix (the old lastBlockJump read only the INNER else's jmp @body and silently dropped %a0 to ret 0)"
         (case lowl nestedWordTailIfSrc of
             Ok [ fixture ] ->
-                case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ fixture ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ fixture ]) "Rt.die" of
+                case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ fixture ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ fixture ]) "Rt.die" of
                     Ok mod ->
                         case funcByName "q_Rt_x2edie" mod of
                             Just f ->
@@ -5440,7 +5560,7 @@ checks rt rawMidText =
                 False
         )
     , check "rawAbi VALUE-position reject (fail-before): a WORD-ABI call in a :val tail is a loud Err, never a silent word->val reinterpretation (the message names the callee since B6 — a user word-ABI key can land here too, so 'rawAbi Rt call' was too narrow)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty Dict.empty [ rawAbiValueMisuse ] "Rt.bad4" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty Dict.empty [ rawAbiValueMisuse ] "Rt.bad4" of
             Err msg ->
                 String.contains "word-ABI call in a VALUE position" msg
 
@@ -5448,7 +5568,7 @@ checks rt rawMidText =
                 False
         )
     , check "rawAbi caller shape: the midgc die arm emits a WORD call q_Rt_x2edie(l msg) — one Base L arg, never the lean 4-arg :val shape"
-        (case QbeLower.lower rt False False False True True True True 0 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.allocVector" of
+        (case QbeLower.lower rt False False False True True True True 0 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.allocVector" of
             Ok mod ->
                 case funcByName "q_Rt_x2egcInit" mod of
                     Just f ->
@@ -5465,7 +5585,7 @@ checks rt rawMidText =
             prog =
                 (driverProg rt)
          in
-         case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities prog) prog "Rt.emptylist" of
+         case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "Rt.emptylist" of
             Ok mod ->
                 case funcByName "q_Rt_x2eemptylist" mod of
                     Just f ->
@@ -5485,7 +5605,7 @@ checks rt rawMidText =
     -- accept + still-rejected shape, the val-position Blit, and the arity
     -- record totality.
     , check "A1 ret-class: Rt.main (2 word params argc/argv) emits params [a0:l,a1:l] and ret w (the exit code) — the per-key rawAbi RET CLASS (Rt.die/Rt.halt stay ret l, pinned above)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 case funcByName "main" mod of
                     Just f ->
@@ -5499,7 +5619,7 @@ checks rt rawMidText =
                 False
         )
     , check "A1 export-name override: Rt.main emits name \"main\" (not q_Rt_x2emain) with export_ = True — crt0 links main (the rt_callN naming precedent)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 (case funcByName "main" mod of
                     Just f ->
@@ -5524,7 +5644,7 @@ checks rt rawMidText =
             && List.member "Rt.parseArgsGo" Rt.driverSeeds
         )
     , check "A1b RawCallAgg FUNCTION-symbol accept: a RawSym callee (not just a temp) lowers to Call (Just _) (Agg \"val\") (Il.Sym \"rt_bounce\") [word] — the code label, never a dN data ref"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggSymProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggSymProbe ]) "Rt.rawCallAggSymProbe" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggSymProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggSymProbe ]) "Rt.rawCallAggSymProbe" of
             Ok mod ->
                 List.any rawCallAggSymCallShape mod.funcs
 
@@ -5532,7 +5652,7 @@ checks rt rawMidText =
                 False
         )
     , check "A1b RawCallAgg DATA-symbol callee rejected: a rawstr data-def stand-in (RawCStr \"rt_bounce\") is a loud Err, not a silent call into static data (the A1-review blocker's over-acceptance half)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty Dict.empty [ rawCallAggDataSymProbe ] "Rt.rawCallAggDataSymProbe" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty Dict.empty [ rawCallAggDataSymProbe ] "Rt.rawCallAggDataSymProbe" of
             Err msg ->
                 String.contains "DATA" msg
 
@@ -5540,7 +5660,7 @@ checks rt rawMidText =
                 False
         )
     , check "A1 RawCallAgg still-rejected shape: a CONSTANT callee is a loud Err (the callee must be a RawSym function symbol or a loaded code pointer, never a constant)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty Dict.empty [ rawCallAggConstProbe ] "Rt.rawCallAggConstProbe" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty Dict.empty [ rawCallAggConstProbe ] "Rt.rawCallAggConstProbe" of
             Err msg ->
                 String.contains "not a constant" msg
 
@@ -5548,7 +5668,7 @@ checks rt rawMidText =
                 False
         )
     , check "A1b RawCallAgg VALUE-position Blit: a val-shaped aggregate call of rt_bounce emits Call (Just _) (Agg \"val\") (Il.Sym \"rt_bounce\") + a 40-byte Blit into the dest slot (the rtApply non-tail shape, never a word-address return)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggValProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggValProbe ]) "Rt.rawCallAggValProbe" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggValProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggValProbe ]) "Rt.rawCallAggValProbe" of
             Ok mod ->
                 List.any rawCallAggValBlitShape mod.funcs
 
@@ -5556,7 +5676,7 @@ checks rt rawMidText =
                 False
         )
     , check "A1b emitted .ssa names the FUNCTION symbol as the call target: the lowered module RENDERED as .ssa contains `call $rt_bounce` (a code label), not a data-def call"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggSymProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggSymProbe ]) "Rt.rawCallAggSymProbe" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggSymProbe ])) (rtProgram rt True True True ++ rtProgramGc rt True True True ++ [ rawCallAggSymProbe ]) "Rt.rawCallAggSymProbe" of
             Ok mod ->
                 String.contains "call $rt_bounce" (Print.print mod)
 
@@ -5607,7 +5727,7 @@ checks rt rawMidText =
                 False
         )
     , check "A3a MIDDRIVER emission — message DATA: the module carries the usage and toomany messages as content-keyed data defs (the exact frozen-golden bytes, err-usage.txt / err-toomany.txt)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 (List.any (\d -> List.member (Il.DStr "usage: <prog> <entry-name> [int|float-arg ...]\n") d.items) mod.datas)
                     && (List.any (\d -> List.member (Il.DStr "qbe-rt: >16 entry args not supported\n") d.items) mod.datas)
@@ -5616,7 +5736,7 @@ checks rt rawMidText =
                 False
         )
     , check "A3a MIDDRIVER emission — the error paths CALL write and exit IN $main: $main's OWN blocks emit >=2 call $write and >=2 call $exit (usage and toomany each write fd-2 then exit 2; notmeta adds more writes) — COUNTED, not just scoped, so neither Rt.die/Rt.halt (other functions) NOR the notmeta path alone can satisfy it (the A3a-review SHOULD-FIX 1, the count form)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 (case funcByName "main" mod of
                     Just f ->
@@ -5654,7 +5774,7 @@ checks rt rawMidText =
                 False
         )
     , check "A3b MIDDRIVER emission — the notmeta DATA: the module carries the not-in-meta prefix and suffix as content-keyed data defs (the exact frozen-golden bytes of err-notmeta.txt split at the entry name)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 (List.any (\d -> List.member (Il.DStr "qbe-rt: entry '") d.items) mod.datas)
                     && (List.any (\d -> List.member (Il.DStr "' not in qbe_meta\n") d.items) mod.datas)
@@ -5663,7 +5783,7 @@ checks rt rawMidText =
                 False
         )
     , check "A3b MIDDRIVER emission — the meta walk reads the exported table: the rendered .ssa references $qbe_meta and $qbe_meta_len (the wload base/count of the walk)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 let
                     ssa =
@@ -5688,7 +5808,7 @@ checks rt rawMidText =
                 False
         )
     , check "A4a MIDDRIVER emission — the seats + root push (RE-PINNED AT O5 SEAT 4b): the rendered .ssa references $rt_boot and $q_Rt_x2erootPushValueArray (the A2 seat the driver still rawcalls, and ZIGHOST Z1's Mid registry push it now calls), and the entry-arg parser + *argv* installer are now MID DEFUNS the driver CALLS — q_Rt_x2eparseArg from the arg loop and q_Rt_x2eargvInstall from Rt.main — with no $rt_parse_arg/$rt_argv_install anywhere (the Zig seats are deleted)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 let
                     ssa =
@@ -5706,7 +5826,7 @@ checks rt rawMidText =
                 False
         )
     , check "A4a MIDDRIVER emission — the 17-arm entry dispatch: $main calls the rt_callN dispatchers by NAME (aggcall val rawsym) and NO LONGER bounces them — U3a's class flip made every closure call return the finished Value, so the driver's entry chase has no trampoline to route through — the RawCallAgg named-symbol shape, not a call into data.  The q_Rt_x2ebounce NEGATIVE is the assertion: the trampoline is still in the tree (U3b deletes it) and this row is what keeps it off the entry path"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 case funcByName "main" mod of
                     Just f ->
@@ -5723,7 +5843,7 @@ checks rt rawMidText =
                 False
         )
     , check "A4b MIDDRIVER emission — the program/print tail (RE-PINNED AT O4): the Zig seats rt_is_program/rt_run_program are RETIRED with the effect loop — $main now asks Rt.hostIsProgram (the Mid predicate), drives Rt.hostRun (the only host), and prints through rt_print_value with Rt.rootPushValue for the model root"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 case funcByName "main" mod of
                     Just f ->
@@ -5759,7 +5879,7 @@ checks rt rawMidText =
             prog =
                 rtProgram rt True True True ++ rtProgramGc rt True True True
          in
-         case QbeLower.lower rt False False False True True True True 0 False True QbeTypes.empty (rtArities prog) prog "Rt.allocVector" of
+         case QbeLower.lower rt False False False True True True True 0 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "Rt.allocVector" of
             Ok mod ->
                 (List.length (List.filter (\f -> f.name == "q_Rt_x2edie") mod.funcs) == 1)
                     && (List.length (List.filter (\f -> f.name == "q_Rt_x2ecStrLenGo") mod.funcs) == 1)
@@ -5783,7 +5903,7 @@ checks rt rawMidText =
             prog =
                 rtProgram rt True True True ++ rtProgramGc rt True True True
          in
-         case QbeLower.lower rt False False False True True True True 0 False True QbeTypes.empty (rtArities prog) prog "Rt.allocVector" of
+         case QbeLower.lower rt False False False True True True True 0 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "Rt.allocVector" of
             Ok mod ->
                 List.any (\d -> List.member (Il.DStr "qbe-rt: midgc: mmap failed") d.items) mod.datas
                     && not (List.any (\d -> List.member (Il.DStr "midgc: mmap failed") d.items) mod.datas)
@@ -5826,7 +5946,7 @@ checks rt rawMidText =
                -- MEASURED).  Since Z0 the gc seeds are seeded unconditionally
                -- (Lower's gcSeeds line reads no flag), so the row lowers the
                -- same union rt.programGc participates in at emit time.
-               (case QbeLower.lower rt False False False True True True True cseLevel False True QbeTypes.empty (rtArities (prog ++ rtProgramGc rt True True True)) (prog ++ rtProgramGc rt True True True) "Rt.emptylist" of
+               (case QbeLower.lower rt False False False True True True True cseLevel False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (prog ++ rtProgramGc rt True True True)) (prog ++ rtProgramGc rt True True True) "Rt.emptylist" of
                     Ok mod ->
                         List.any (\f -> f.name == "q_Rt_x2ehalt") mod.funcs
                             && List.any (\d -> d.name == RtGc.globDataSym) mod.datas
@@ -5853,7 +5973,7 @@ checks rt rawMidText =
     -- fail for the reason it named.  The row below asserts the same two defs,
     -- in their pinned shapes, on the one route there is.
     , check "stage6 globals block: both defs are emitted unconditionally (Z0: no collector flag), in the pinned shapes, and no gc defun names the deleted seats"
-        (case QbeLower.lower rt False False False True True True True defaultCseLevel False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.allocVector" of
+        (case QbeLower.lower rt False False False True True True True defaultCseLevel False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.allocVector" of
             Ok mod ->
                 List.any
                     (\d ->
@@ -5897,7 +6017,7 @@ checks rt rawMidText =
     -- a slot added without growing the block fails here instead of silently
     -- escaping $rt_glob again.  globInternSlot + 3 = the table's last word.
     , check "O5 seat 4 glob pin: the emitted $rt_glob covers the intern table's last word (globInternSlot + 2), computed from the DZero byte count — a freelist-sized block would fail"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.allocVector" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.allocVector" of
             Ok mod ->
                 case List.filter (\d -> d.name == RtGc.globDataSym) mod.datas of
                     [ d ] ->
@@ -5944,7 +6064,7 @@ checks rt rawMidText =
     -- 64-byte truncations float-maxF / float-denorm and the nan/inf spellings),
     -- which is why no row here re-states the text.
     , check "Z4a float text pin: Rt.str's float arm calls q_Rt_x2efloatText (the rt_float_text seat is gone), gcInit reads QBE_HEAP_MB through Rt.gcEnvNum (the rt_gc_heap_bytes seat is gone), and the eight float-text defuns are in the surface"
-        ((case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.str" of
+        ((case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.str" of
             Ok mod ->
                 List.any (\f -> f.name == "q_Rt_x2estr" && callsSym "q_Rt_x2efloatText" f) mod.funcs
                     && not (List.any (callsSym "rt_float_text") mod.funcs)
@@ -5966,7 +6086,7 @@ checks rt rawMidText =
     -- address.  The behavioural half is the whole corpus (every golden is the
     -- printer's output), which is why no row here re-states a shape.
     , check "Z4b printer pin: Rt.main calls q_Rt_x2eprintValue (the rt_print_value seat is gone), the eight walk defuns are in the surface, and a LAMBDA is refused by name (its printed form would carry code/env addresses)"
-        ((case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        ((case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 List.any (\f -> f.name == "main" && callsSym "q_Rt_x2eprintValue" f) mod.funcs
                     && not (List.any (callsSym "rt_print_value") mod.funcs)
@@ -5987,7 +6107,7 @@ checks rt rawMidText =
     -- The BEHAVIOURAL half is the whole gate (every fixture boots, and the
     -- ioecho/io-read rows are what read *stinput*/*stoutput*).
     , check "Z5 boot pin: Rt.main calls q_Rt_x2eboot (the rt_boot seat is gone), no rawcall names it, Rt.boot publishes the values table into globals word 3 and installs the three standard streams, and the boot pair is in the surface"
-        ((case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        ((case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 List.any (\f -> f.name == "main" && callsSym "q_Rt_x2eboot" f) mod.funcs
                     && not (List.any (callsSym "rt_boot") mod.funcs)
@@ -6010,7 +6130,7 @@ checks rt rawMidText =
     -- the Zig rt_frame_enter/rt_frame_leave seats.  These pins are the
     -- byte-identity boundary for the hatch.
     , check "B0 prologue retarget: under QBE_MIDDRIVER a framed defun enters through q_Rt_x2eframe_x2denter with an l-word nslots (Base L, not the Zig seat's Base W)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.cons" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.cons" of
             Ok mod ->
                 case funcByName "q_Rt_x2econs" mod of
                     Just f ->
@@ -6023,7 +6143,7 @@ checks rt rawMidText =
                 False
         )
     , check "B0 return retarget: under QBE_MIDDRIVER a framed defun leaves through q_Rt_x2eframe_x2dleave, not the Zig rt_frame_leave"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.cons" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.cons" of
             Ok mod ->
                 case funcByName "q_Rt_x2econs" mod of
                     Just f ->
@@ -6036,7 +6156,7 @@ checks rt rawMidText =
                 False
         )
     , check "B0 frame defuns are rawAbi frame-free emission: q_Rt_x2eframe_x2denter/Leave emit frame-FREE alloc8 scratch (no rt_frame_enter), l params/ret, and the frame pair + helpers are EMITTED (driverSeeds)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 (case funcByName "q_Rt_x2eframe_x2denter" mod of
                     Just f ->
@@ -6063,7 +6183,7 @@ checks rt rawMidText =
                 False
         )
     , check "B0 globals-block ungating: the driver route emits rt_glob + rt_glob_addr — the frames' freelist/frame_top block (B4 made it unconditional; Z0 removed the flag the label used to name)"
-        (case QbeLower.lower rt False False False True True True True defaultCseLevel False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True defaultCseLevel False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 List.any (\d -> d.name == RtGc.globDataSym) mod.datas
                     && List.any (\f -> f.name == RtGc.globAddrSym) mod.funcs
@@ -6086,7 +6206,7 @@ checks rt rawMidText =
     -- word loads/stores only).  The dispatch reaches rt_callN/rt_bounce by
     -- NAME — the same corpus-proven shape the driver's saturated arm uses.
     , check "B1/U3a Rt.apply + Rt.apply-tail emission: BOTH are Agg-val ret with 3 l params and a frame-free alloc8; Rt.apply CALLS the val loop q_Rt_x2eapplyGo (an ordinary call — its caller's frame stays live), while Rt.apply-tail TAIL-CALLS q_Rt_x2eapplyTailGo (a `tcall`, so its own frame is reused by the loop and a hop costs no stack).  That difference IS the unit: the non-tail wrapper may nest, the tail wrapper may not"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 (case funcByName "q_Rt_x2eapply" mod of
                     Just f ->
@@ -6116,7 +6236,7 @@ checks rt rawMidText =
                 False
         )
     , check "B1/U3a loop/helper framing: Rt.applyGo is FRAMED (it reaches a safepoint and its loop-carried closure must be ROOTED, so it keeps a pooled frame), Rt.applyTailGo is FRAME-FREE (rawAbi: a `tcall` target must have word-class parameters, so the loop carries its closure in the registered staged block instead of a frame slot), copyWords is frame-free, and the dispatch reaches rt_callN by name with NO bounce (U3a de-bounced Rt.callArity; the trampoline is off every path)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 (case funcByName "q_Rt_x2eapplyGo" mod of
                     Just f ->
@@ -6159,7 +6279,7 @@ checks rt rawMidText =
                 False
         )
     , check "B1 root-order: THE PARTIAL ARM's env slot is rooted BEFORE the alloc and RE-READ AFTER (push_ptr -> q_Rt_x2eallocVector -> loadl, in ONE block) — the cStrFill lesson.  A push-after-alloc or a pre-alloc-copy mutation breaks this shape (the emitted .ssa loses the post-alloc load or the pre-alloc push) and fails HERE, because the runtime churn rows CANNOT see the hazard (the moving collector copies bodies without destroying them, so a stale read is output-silent).  STAGE 7 O3-fix MOVED THE PIN'S TARGET: applyGo and applyTailGo no longer spell this dance (three copies were three chances to drift), so the ONE site is Rt.applyPartGo — and the second half of the row is what keeps it one: both loops' partial arms must CALL it, so a re-inlined copy in either loop is RED here."
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg rt)) (driverProg rt) "Rt.main" of
             Ok mod ->
                 (case funcByName "q_Rt_x2eapplyPartGo" mod of
                     Just f ->
@@ -6470,7 +6590,7 @@ checks rt rawMidText =
         (Rt.closureSeeds == [ "Rt.closure", "Rt.closureFill" ]
         )
     , check "rt lean ABI: a frame-free callee has pointer params, :val return and NO frame enter/leave"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.+" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.+" of
             Ok mod ->
                 case List.filter (\f -> f.name == "q_Rt_x2e_x2b") mod.funcs of
                     f :: _ ->
@@ -6487,7 +6607,7 @@ checks rt rawMidText =
                 False
         )
     , check "rt lean ABI: a framing callee (cons) enters/leaves through the Mid frame pair and keeps the lean signature"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.cons" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.cons" of
             Ok mod ->
                 case List.filter (\f -> f.name == "q_Rt_x2econs") mod.funcs of
                     f :: _ ->
@@ -6503,7 +6623,7 @@ checks rt rawMidText =
                 False
         )
     , check "rt lean ABI: the Zig rt_bounce seat appears NOWHERE in any emit (B4 deleted it — the Mid q_Rt_x2ebounce is the only bounce)"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.+" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.+" of
             Ok mod ->
                 not (List.any (callsSym "rt_bounce") mod.funcs)
 
@@ -6532,7 +6652,7 @@ checks rt rawMidText =
     , check "rt self-tail loops: cStrLenGo/cStrCopyGo/cStrFill/memGo + the glob + ep* + RUN loops emit jmp @body and NO native call to their own symbol (the O(1)-stack property)"
         (List.all
             (\( key, qname ) ->
-                case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) key of
+                case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) key of
                     Ok mod ->
                         case funcByName qname mod of
                             Just f ->
@@ -6617,8 +6737,8 @@ checks rt rawMidText =
         )
 
     , check "rt = symbol fast path: emitted as a pointer short-circuit that KEEPS the symEq fallback, and the hatch removes it"
-        (case ( QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.="
-              , QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (rtProgram rt True True False ++ rtProgramGc rt True True False)) (rtProgram rt True True False ++ rtProgramGc rt True True False) "Rt.="
+        (case ( QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True True ++ rtProgramGc rt True True True)) (rtProgram rt True True True ++ rtProgramGc rt True True True) "Rt.="
+              , QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (rtProgram rt True True False ++ rtProgramGc rt True True False)) (rtProgram rt True True False ++ rtProgramGc rt True True False) "Rt.="
               ) of
             ( Ok onMod, Ok offMod ) ->
                 case ( funcByName "q_Rt_x2e_x3d" onMod, funcByName "q_Rt_x2e_x3d" offMod ) of
@@ -10274,7 +10394,7 @@ checks rt rawMidText =
             , "module B\nexport B.g : val -> val\ndefun B.g(a: val) -> val {\n  return mknum(payload(a, 0) + 5);\n}"
             ] of
             Ok [ mA, mB ] ->
-                case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (Dict.fromList [ ( "A.f", 1 ), ( "B.g", 1 ) ]) (mA.defuns ++ mB.defuns) "A.f" of
+                case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (Dict.fromList [ ( "A.f", 1 ), ( "B.g", 1 ) ]) (mA.defuns ++ mB.defuns) "A.f" of
                     Ok mod ->
                         let
                             ssa =
@@ -10301,7 +10421,7 @@ checks rt rawMidText =
             Ok parsed ->
                 case Rt.checkLowerUserModule (Dict.fromList [ ( "B.g", { ty = Ast.valArity 1, effects = [], taint = False } ) ]) parsed of
                     Ok mA ->
-                        case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (Dict.fromList [ ( "A.f", 1 ) ]) mA.defuns "A.f" of
+                        case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (Dict.fromList [ ( "A.f", 1 ) ]) mA.defuns "A.f" of
                             Err msg ->
                                 String.contains "rawCall to B.g" msg && String.contains "not a defun of this program" msg
 
@@ -10329,7 +10449,7 @@ checks rt rawMidText =
                     prog =
                         rtProgram rt True True True ++ rtProgramGc rt True True True ++ mA.defuns
                 in
-                case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities prog) prog "A.f" of
+                case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "A.f" of
                     Ok mod ->
                         let
                             ssa =
@@ -10374,7 +10494,7 @@ checks rt rawMidText =
                     prog =
                         rtProgram rt True True True ++ rtProgramGc rt True True True ++ mA.defuns
                 in
-                case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities prog) prog "A.f" of
+                case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "A.f" of
                     Ok mod ->
                         List.any (\f -> f.name == "q_A_x2ehelper") mod.funcs
 
@@ -10394,7 +10514,7 @@ checks rt rawMidText =
                     prog =
                         rtProgram rt True True True ++ rtProgramGc rt True True True ++ mA.defuns
                 in
-                case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities prog) prog "A.f" of
+                case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "A.f" of
                     Ok mod ->
                         List.any (\f -> f.name == "q_A_x2ehelper") mod.funcs
                             && List.any (\f -> f.name == "q_A_x2eid") mod.funcs
@@ -14614,7 +14734,7 @@ checks rt rawMidText =
                 False
         )
     , check "U1 T1b EMIT GOLDEN (the `print` half, on a defun whose ABI return class is really `:val`): a `Rt.*` probe body that IS a RawTailCall emits `tcall :val $q_Rt_x2eapply(l 0, l 1, l 2)` — BLOCK-FINAL, followed by a bare `ret`, then the now-unreachable `@ret` block.  The target is the MANGLED defun symbol (what a `call` to `Rt.apply` reaches), not a literal.  A user `.mid` defun cannot carry this row's claim: its ABI return is `:ret`, so abi1's C4 would refuse the emitted tcall — which is exactly why the checker's `-> val` rule cannot be the whole story and the backend re-checks"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (u1TailProbe :: driverProg rt)) (u1TailProbe :: driverProg rt) "Rt.dslTailProbe" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (u1TailProbe :: driverProg rt)) (u1TailProbe :: driverProg rt) "Rt.dslTailProbe" of
             Ok mod ->
                 case funcByName "q_Rt_x2edslTailProbe" mod of
                     Just f ->
@@ -14685,7 +14805,7 @@ checks rt rawMidText =
                 False
         )
     , check "U1 T10 ARM-EMIT (a RawTailCall as a tail-If ARM): the tcall block closes with `ret`, the other arm jumps @ret — so a future edit to checkIf's tailPos inheritance or lowerIfBranches' isTail handling breaks U3a's site shape while the flat rows stay green"
-        (case QbeLower.lower rt False False False True True True True 1 False True QbeTypes.empty (rtArities (u1ArmProbe :: driverProg rt)) (u1ArmProbe :: driverProg rt) "Rt.dslArmProbe" of
+        (case QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (u1ArmProbe :: driverProg rt)) (u1ArmProbe :: driverProg rt) "Rt.dslArmProbe" of
             Ok mod ->
                 case funcByName "q_Rt_x2edslArmProbe" mod of
                     Just f ->
@@ -17736,7 +17856,7 @@ z2Probe r gc young_ =
                 Err _ ->
                     []
     in
-    case QbeLower.lower r False False False True True True True 1 young_ True QbeTypes.empty (rtArities probeDefuns) probeDefuns "Wb.f" of
+    case QbeLower.lower r False False False True True True True 1 young_ { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities probeDefuns) probeDefuns "Wb.f" of
         Ok mod ->
             Print.print mod
 
@@ -18166,7 +18286,8 @@ emitUserSsa rt src =
                                 True
                                 True
                                 0
-                                False True
+                                False
+                                { leafFree = True, fastPayload = True }
                                 QbeTypes.empty
                                 (rtArities m.defuns)
                                 m.defuns
@@ -18211,7 +18332,7 @@ emitUserSsaWord rt src =
                                 True
                                 0
                                 False
-                                True
+                                { leafFree = True, fastPayload = True }
                                 QbeTypes.empty
                                 (rtArities m.defuns)
                                 m.defuns
@@ -18285,7 +18406,8 @@ b6SsaAt rt entryKey src =
                                 True
                                 True
                                 0
-                                False True
+                                False
+                                { leafFree = True, fastPayload = True }
                                 QbeTypes.empty
                                 (rtArities m.defuns)
                                 m.defuns
@@ -19738,7 +19860,7 @@ defuncLowerings rawMidText =
         lower program =
             case Rt.loadArm True rawMidText of
                 Ok wordRt ->
-                    QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities program) program "Probe.f"
+                    QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities program) program "Probe.f"
 
                 Err _ ->
                     Err "no word-arm runtime"
@@ -19935,6 +20057,7 @@ affineWordRows rt =
             , cseLevel = 1
             , midGcYoung = True
             , leafFree = True
+            , fastPayload = True
             , eqPtrFast = True
             , typeCensus = False
             , typeCtlLit = True
@@ -20395,7 +20518,7 @@ affineCtorRows rt =
                 arities =
                     rtArities passes
             in
-            QbeLower.lowerWith RtLayout.wordLayout rt False True True True True True True 1 False True QbeTypes.empty arities passes entry
+            QbeLower.lowerWith RtLayout.wordLayout rt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty arities passes entry
 
         ctorModule affineOn probe entry =
             case emitWith affineOn entry (affineCtorSeat :: probe :: rtProgram rt True True True ++ rtProgramGc rt True True True) of
@@ -20754,7 +20877,7 @@ affineSpineRows rt =
                 arities =
                     rtArities passes
             in
-            QbeLower.lowerWith RtLayout.wordLayout rt False True True True True True True 1 True True QbeTypes.empty arities passes entry
+            QbeLower.lowerWith RtLayout.wordLayout rt False True True True True True True 1 True { leafFree = True, fastPayload = True } QbeTypes.empty arities passes entry
 
         moduleOf affineOn entry program =
             case emitWith affineOn entry (affineSpineSeat :: program ++ rtProgram rt True True True ++ rtProgramGc rt True True True) of
@@ -21236,7 +21359,7 @@ defuncLowerU2 rawMidText rep withRt table probes entryKey =
                 out =
                     QbeDefunc.run (defuncU2Program wordRt withRt probes)
             in
-            QbeLower.lowerWith RtLayout.wordLayout wordRt rep True True True True True True 1 False True table (rtArities out.program) out.program entryKey
+            QbeLower.lowerWith RtLayout.wordLayout wordRt rep True True True True True True 1 False { leafFree = True, fastPayload = True } table (rtArities out.program) out.program entryKey
                 |> Result.map (\mod -> ( mod, out.counts ))
 
 
@@ -21253,7 +21376,7 @@ defuncLowerU2Base rawMidText withRt probes entryKey =
                 prog =
                     defuncU2Program wordRt withRt probes
             in
-            QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities prog) prog entryKey
+            QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog entryKey
 
 
 defuncU2Program : Rt.Runtime -> Bool -> List Defun -> List Defun
@@ -21995,7 +22118,7 @@ lowerAddProbeW rawMid rep table entryKey probe funcName =
                     probe :: [ u3Callee, polyCallee ] ++ rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
             in
             case
-                QbeLower.lowerWith RtLayout.wordLayout wordRt rep True True True True True True 1 False True table
+                QbeLower.lowerWith RtLayout.wordLayout wordRt rep True True True True True True 1 False { leafFree = True, fastPayload = True } table
                     (rtArities prog)
                     prog
                     entryKey
@@ -22167,6 +22290,221 @@ rawCallAggProbe =
                     }
             }
     }
+
+
+-- ===== perf payload u2: THE PAYLOAD-SHAPE PROBES =====
+--
+-- ONE helper body, THREE producers.  `mknum(payload(x, 0))` is what every
+-- allocation seat's `payload(kind, 0)` reduces to after the `.mid` surface has
+-- spelled it; the three callers below hand it an asserted fixnum, a plain
+-- `mknum` and an UNPROVEN parameter — the three classes the hint can be, and
+-- the only three a row needs to see the whole decision.
+
+
+{-| `defun P.<name>(kind : val) -> val { return mknum(payload(kind, 0)); }` —
+the payload read UNDER TEST.  The tail is a plain `mknum` (a boxing-capable
+writer, no die of its own), so every `Rt.die` the emitted body contains belongs
+to the payload read and not to a second refusal. -}
+payloadShapeHelper : String -> Defun
+payloadShapeHelper key =
+    { key = key
+    , value =
+        Lam
+            { params = [ { id = 0, name = "kind" } ]
+            , body =
+                Unsafe
+                    (RawMkValue
+                        { tag = RtLayout.tagNumber
+                        , words = [ Unsafe (RawPayload { value = Var 0, word = 0 }) ]
+                        }
+                    )
+            }
+    }
+
+
+{-| `defun P.<name>(x : val) -> val { return call <callee>(<arg>); }` — one
+saturated DIRECT call, which is the only form the closed-world parameter fact
+admits (and therefore the only form a row about it should use). -}
+payloadShapeCaller : String -> String -> Exp -> Defun
+payloadShapeCaller key callee arg =
+    { key = key
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                App
+                    { fn = GRef { key = callee, force = False }
+                    , args = [ arg ]
+                    }
+            }
+    }
+
+
+{-| The root of the probe program: it calls all three callers, so every helper
+is reachable from the ONE entry a lowering is rooted at. -}
+payloadShapeMain : Defun
+payloadShapeMain =
+    { key = "P.main"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "a" }
+                            , value = App { fn = GRef { key = "P.fixCall", force = False }, args = [ Var 0 ] }
+                            }
+                        , LetBind
+                            { binder = { id = 2, name = "b" }
+                            , value = App { fn = GRef { key = "P.numCall", force = False }, args = [ Var 0 ] }
+                            }
+                        ]
+                    , body = App { fn = GRef { key = "P.anyCall", force = False }, args = [ Var 0 ] }
+                    }
+            }
+    }
+
+
+{-| The probe program, appended to the runtime's own so the closed-world walk
+sees the real call sites as well (that is the world the fact is computed in). -}
+payloadShapeProbes : List Defun
+payloadShapeProbes =
+    [ payloadShapeMain
+    , payloadShapeCaller "P.fixCall" "P.fixHelper" (Unsafe (RawMkNumAssert { word = Lit (LNumber 7) }))
+    , payloadShapeCaller "P.numCall" "P.numHelper" (Unsafe (RawMkValue { tag = RtLayout.tagNumber, words = [ Lit (LNumber 7) ] }))
+    , payloadShapeCaller "P.anyCall" "P.anyHelper" (Var 0)
+    , payloadShapeHelper "P.fixHelper"
+    , payloadShapeHelper "P.numHelper"
+    , payloadShapeHelper "P.anyHelper"
+    ]
+
+
+{-| Lower the probe program on the WORD arm with the payload hatch in the given
+state and answer the emitted function — `Nothing` when the lowering REFUSES, so
+a refusal is a FAILED row and never a silent pass. -}
+payloadShapeFunc : String -> Bool -> String -> Maybe Il.Func
+payloadShapeFunc rawMid fastPayload sym =
+    case Rt.loadArm True rawMid of
+        Err _ ->
+            Nothing
+
+        Ok wordRt ->
+            let
+                prog =
+                    payloadShapeProbes ++ rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+            in
+            case
+                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False
+                    { leafFree = True, fastPayload = fastPayload }
+                    QbeTypes.empty
+                    (rtArities prog)
+                    prog
+                    "P.main"
+            of
+                Err _ ->
+                    Nothing
+
+                Ok mod ->
+                    funcByName sym mod
+
+
+{-| `Rt.gcAlloc` as the word arm emits it, rooted at the DRIVER (`Rt.main`) and
+NOT at itself or at one of its own callers: the entry key is one of the keys the
+parameter fact DENIES (a manifest can call it by name with words nobody proved),
+and the denial PROPAGATES up the call chain — MEASURED, rooting at `Rt.allocKind`
+takes gcAlloc's nine reads back to nine ladders, because allocKind's own params
+are the denied ones and it passes them straight through. -}
+gcAllocFunc : String -> Maybe Il.Func
+gcAllocFunc rawMid =
+    case Rt.loadArm True rawMid of
+        Err _ ->
+            Nothing
+
+        Ok wordRt ->
+            let
+                prog =
+                    rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+            in
+            case
+                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False
+                    { leafFree = True, fastPayload = True }
+                    QbeTypes.empty
+                    (rtArities prog)
+                    prog
+                    "Rt.main"
+            of
+                Err _ ->
+                    Nothing
+
+                Ok mod ->
+                    funcByName "q_Rt_x2egcAlloc" mod
+
+
+{-| Does the body carry a `Rt.die` CALL?  Counted, because the ladder-count row
+is about HOW MANY reads still refuse. -}
+dieCalls : Il.Func -> Int
+dieCalls f =
+    List.length
+        (List.filterMap
+            (\b ->
+                if List.any
+                    (\i ->
+                        case i of
+                            Il.Call _ _ (Il.Sym s) _ ->
+                                s == "q_Rt_x2edie"
+
+                            _ ->
+                                False
+                    )
+                    b.body
+                then
+                    Just b.label
+
+                else
+                    Nothing
+            )
+            f.blocks
+        )
+
+
+{-| How many blocks carry a label with this prefix — the ladder's / the number
+read's own block names, counted. -}
+blockPrefixCount : String -> Il.Func -> Int
+blockPrefixCount prefix f =
+    List.length (List.filter (\b -> String.startsWith prefix b.label) f.blocks)
+
+
+{-| Is there an arithmetic instruction with this op anywhere?  `Sar` IS the
+proven-fixnum read, so the row can name it without matching a whole line. -}
+hasBinOp : Il.BinOp -> Il.Func -> Bool
+hasBinOp op f =
+    anyInst
+        (\i ->
+            case i of
+                Il.Bin _ _ o _ _ ->
+                    o == op
+
+                _ ->
+                    False
+        )
+        f
+
+
+{-| Is there a tag test (`and <word>, tagMask`) anywhere?  The ladder's FIRST
+instruction, and the one a proven-fixnum read does not need. -}
+hasTagMask : Il.Func -> Bool
+hasTagMask f =
+    anyInst
+        (\i ->
+            case i of
+                Il.Bin _ Il.W Il.And _ (Il.Con n) ->
+                    n == RtLayout.wordLayout.tagMask
+
+                _ ->
+                    False
+        )
+        f
 
 
 {-| `mknum!(2^60)` — the assert's boundary, one word outside i61.  The
@@ -23014,7 +23352,7 @@ lowerCmpProbeW rawMid rep table entryKey probe funcName =
                     probe :: rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
             in
             case
-                QbeLower.lowerWith RtLayout.wordLayout wordRt rep True True True True True True 1 False True table
+                QbeLower.lowerWith RtLayout.wordLayout wordRt rep True True True True True True 1 False { leafFree = True, fastPayload = True } table
                     (rtArities prog)
                     prog
                     entryKey
@@ -28288,7 +28626,7 @@ u1LowerProbe rt skipLeave =
         framed =
             { rt | allocating = Set.insert "Rt.dslTailProbeFramed" rt.allocating }
     in
-    case QbeLower.lower framed False False False True True True True 1 False True QbeTypes.empty (rtArities prog) prog "Rt.dslTailProbeFramed" of
+    case QbeLower.lower framed False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "Rt.dslTailProbeFramed" of
         Err e ->
             Err e
 
@@ -28350,6 +28688,7 @@ gapELowCensusRows rawMidText =
             , cseLevel = 1
             , midGcYoung = True
             , leafFree = True
+            , fastPayload = True
             , eqPtrFast = True
             , typeCensus = False
             , typeCtlLit = True
@@ -28490,6 +28829,7 @@ binderKeyRows rawMidText =
             , cseLevel = 1
             , midGcYoung = True
             , leafFree = True
+            , fastPayload = True
             , eqPtrFast = True
             , typeCensus = False
             , typeCtlLit = True
