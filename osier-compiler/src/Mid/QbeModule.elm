@@ -161,6 +161,7 @@ type alias Flags =
     , cseLevel : Int -- QBE_NOCSE: THE CONTRACTION FAMILY's attribution LEVEL. 0 (unset) = every rung ON, the shipping state. 1 = C1's hoist AND C2's cap off = the pre-C1 bytes. 2 = C2's cap off only = C1's bytes. It travels in `Mid.Qbe.Lower`'s 9th POSITIONAL slot, which the RETIRED collector switch (zighost Z0) left empty: that parameter list is at the language's own 16-argument ceiling (`RtLayout.maxArity`), so a live switch took the dead bit rather than a 17th parameter
     , midGcYoung : Bool -- QBE_MIDGC_YOUNG=0 -> False (the nursery)
     , leafFree : Bool -- QBE_NOLEAF=1 -> False (P5's frame-free surface leaves)
+    , fastPayload : Bool -- QBE_NOFASTPAYLOAD=1 -> False (perf payload u2's payload-shape hints: OFF is the base tree's word-arm emit byte for byte)
     , eqPtrFast : Bool -- QBE_NOEQPTRFAST=1 -> False (the `Rt.=` pointer fast path)
     , typeCensus : Bool -- QBE_TYPECENSUS=1 -> True (report the Gap-E E1 join census as a `#` note line; a MEASUREMENT hatch, off by default so the emitted bytes cannot move)
     , typeCtlLit : Bool -- QBE_NOTYPECTLIT=1 -> False (Gap-E E2's literal flip: OFF reproduces the pre-E2 corpus byte-for-byte)
@@ -1205,7 +1206,9 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                         flags.typeSpec
                                                         flags.cseLevel
                                                         flags.midGcYoung
-                                                        flags.leafFree
+                                                        { leafFree = flags.leafFree
+                                                        , fastPayload = flags.fastPayload
+                                                        }
                                                         specialised.table
                                                         (completeArities globals affined.program)
                                                         affined.program

@@ -365,6 +365,13 @@ const QBE_PRIMDIRECT = process.env.QBE_NOPRIMDIRECT !== '1';
 // A/B'd on the SAME source, and the structural gate compiles both ways.
 // Default ON.
 const QBE_LEAFFREE = process.env.QBE_NOLEAF !== '1';
+// QBE_NOFASTPAYLOAD=1 DISABLES perf payload U2 (the payload-shape hints: a
+// payload read whose operand is PROVABLY a fixnum / a number emits `sar`, or a
+// two-branch shape, instead of the tag ladder and its refusal).  Same purpose as
+// QBE_NOLEAF/QBE_NOREP: the hints are A/B'd on the SAME source, and OFF is the
+// base tree's word-arm emit BYTE FOR BYTE — that identity is what makes the
+// unit revertible without a revert.  Default ON.
+const QBE_FASTPAYLOAD = process.env.QBE_NOFASTPAYLOAD !== '1';
 // QBE_NOMIDRT=1 DISABLES the Mid-written runtime injection (osier-consspike):
 // the Rt.* defuns are withheld from the compile entirely, so no used-prim
 // seed fires and the emitted .ssa is byte-identical to the pre-Rt baseline.
@@ -701,6 +708,7 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       qbeMidGcYoung: QBE_MIDGC_YOUNG,
       qbeCseLevel: QBE_NOCSE,
       qbeLeafFree: QBE_LEAFFREE,
+      qbeFastPayload: QBE_FASTPAYLOAD,
       qbeWordVal: true,
       qbeWordArmProbe: '',
       interpretEntry: entry,
@@ -828,6 +836,7 @@ function compileGroups(groups, opts) {
       qbeMidGcYoung: QBE_MIDGC_YOUNG,
       qbeCseLevel: QBE_NOCSE,
       qbeLeafFree: QBE_LEAFFREE,
+      qbeFastPayload: QBE_FASTPAYLOAD,
       qbeWordVal: QBE_WORDVAL,
       qbeWordArmProbe: process.env.QBE_WORDARM_PROBE || '',
       interpretEntry: '',

@@ -235,6 +235,7 @@ type alias Cold =
     -- ever stops passing slot addresses, that row is the only thing that will
     -- say so.
     , leafFree : Bool -- P5's A/B switch (QBE_NOLEAF=1 -> False = every surface defun keeps its pooled frame, i.e. the pre-P5 shape)
+    , shape : ShapeEnv -- perf payload u2: the payload-shape facts (see THE PAYLOAD-SHAPE FACT).  Module-wide halves seeded once, the two binder sets re-seeded per defun; `fastPayload` is QBE_NOFASTPAYLOAD's reader and the ONLY thing that turns the hint off
     , tailEmit : Bool -- Q1b: may this defun emit a real `tcall`?  TRUE only for an RtGeneric (closure-ABI) body, which is exactly the condition the backend's C4 re-checks — C4 demands the CALLEE's return class EQUAL the enclosing body's, and `closureRetClass` is the one statement of that class (`:val` on both arms)
     , pooledFrame : Bool -- (U1) does this defun hold a ROOTED frame (proKind PFrame)?  A DSL `tailcall` must see the block's own frame EXIT before it, and the two arms spell that exit differently (perf U-N2): the val arm's pooled block goes back to the pool and the CALLEE's frame-enter may pop and memset the very same block, so a tcall that skipped the leave would orphan (leak) the caller's frame per hop; the word arm's native block must be UNLINKED or the chain keeps pointing at a dead stack frame the collector then walks.  A PAlloc block (frame-free lean, rawAbi) dies with the C frame and needs no exit.
     , census : Census -- QBE_LOWCENSUS: the measurement counters (see THE LOWCENSUS INSTRUMENT below).  Bumped at the four lowering seats and READ only by `censusSummary` (which QbeModule emits under the flag), so no lowering decision can consult one and the hatch-OFF emit is byte-identical — the E1 bar
@@ -2317,6 +2318,22 @@ wordAreaWhat exp =
             "a construct the word arm has not ported"
 
 
+{-| THE EMISSION SWITCHES this defun's lowering reads that are NOT layout or
+ABI facts, packed into ONE parameter because the list is at the language's own
+16-argument ceiling (`RtLayout.maxArity`, the VR3b1 lesson: a 17th parameter is
+`err qbe: defun ... has arity > 16` the moment the compiler compiles itself).
+A new switch costs a FIELD here, never a positional slot.
+
+  * `leafFree` — P5's A/B switch (`QBE_NOLEAF=1`).
+  * `fastPayload` — perf payload u2's rollback (`QBE_NOFASTPAYLOAD=1`): every
+    payload read is `PAny`, which is the base tree's emit byte for byte.
+-}
+type alias Switches =
+    { leafFree : Bool
+    , fastPayload : Bool
+    }
+
+
 {-| The VAL-arm entry point — the layout this whole tree has always emitted,
 and what every existing caller (TestMain's pins included) means by `lower`.
 
@@ -2326,9 +2343,9 @@ this tree compiles today (this entry is unreachable from the self-host manifest,
 so the fixed point never lowers it), and VR3b1 already paid once for shipping a
 shape no oracle exercised.
 -}
-lower : MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
-lower runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey =
-    lowerWith RtLayout.valLayout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey
+lower : MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Switches -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
+lower runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey =
+    lowerWith RtLayout.valLayout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey
 
 
 {-| The SAME lowering, FOR A GIVEN LAYOUT INSTANCE (VR3b1).  The instance is
@@ -2346,10 +2363,10 @@ gate in `lowerArm`), so the loud error NAMES the construct that
 stopped it instead of always naming area 1.  The invariant is unchanged: one
 refusal means NO IL AT ALL.
 -}
-lowerWith : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
-lowerWith layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey =
+lowerWith : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Switches -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
+lowerWith layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey =
     Result.map Tuple.first
-        (lowerWithCensus layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey)
+        (lowerWithCensus layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey)
 
 
 {-| `lowerWith` plus the run's `QBE_LOWCENSUS` counters (`Census`, empty at
@@ -2357,9 +2374,9 @@ lowerWith layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseL
 one `S` threads through them, so there is no separate summing pass).  The
 module is `lowerWith`'s, byte for byte: the counters are written, never read.
 -}
-lowerWithCensus : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String ( Il.Module, Census )
-lowerWithCensus layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey =
-    lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey
+lowerWithCensus : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Switches -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String ( Il.Module, Census )
+lowerWithCensus layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey =
+    lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey
 
 
 {-| The val arm's body.  Its 9th positional slot is THE CONTRACTION FAMILY's
@@ -2373,8 +2390,8 @@ LADDER HEIGHT, so the shipping state is a NUMBER a caller spells rather than a
 bit it negates: `1` is C1's hoist (`0` is the pre-C1 bytes, and a level N emit
 is the attribution window for the rung before it).
 -}
-lowerArm : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Bool -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String ( Il.Module, Census )
-lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung leafFree table arityTable program entryKey =
+lowerArm : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Switches -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String ( Il.Module, Census )
+lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey =
     let
         defuns =
             Dict.fromList (List.map (\d -> ( d.key, d )) program)
@@ -2557,7 +2574,8 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                         , ptrRead = ptrReadKeys defuns arityTable
                         , paramPtr = Dict.empty
                         , noCollect = noCollect
-                        , leafFree = leafFree
+                        , leafFree = switches.leafFree
+                        , shape = shapeEnv switches.fastPayload defuns arityTable runtime.abi entryKey
                          -- Q1b: the MODULE-level seed.  False here and set per
                           -- defun by lowerFunBody: only an RtGeneric body may emit
                           -- a tcall, and nothing outside a defun body lowers an App.
@@ -3220,6 +3238,682 @@ closureRef key acc =
 isRtKey : String -> Bool
 isRtKey key =
     String.startsWith "Rt." key
+
+
+-- ================= THE PAYLOAD-SHAPE FACT (perf payload u2) =================
+--
+-- THE UNIT'S WHOLE RISK IS A WRONG HINT, AND A WRONG HINT IS A SILENT WRONG
+-- PAYLOAD READ.  So the hint is not a guess about a VALUE, it is a proof about
+-- the value's PRODUCER, and the proof is CLOSED-WORLD: it is computed once,
+-- over every defun of the program about to be lowered, and a producer this
+-- walk cannot read DENIES the hint instead of passing it.  The proof is only
+-- as wide as the walk — a producer reached in a form the walk does not admit
+-- (a closure value, a call through a code pointer, a taken symbol, a non-`val`
+-- ABI signature, the manifest's own entry) lands in `denied`, and a defun
+-- nobody calls is not proven at all.
+--
+-- THREE CLASSES, strongest first:
+--
+--   * `PFixnum` — the operand is provably an i61 FIXNUM WORD.  `mknum!(w)` is
+--     the runtime's OWN assertion that `w` fits (perf payload u1: the word arm
+--     shifts, round-trips and DIES by name when it does not), so reading such a
+--     word is `sar tagBits` and NOTHING else — no tag test, no branch, no
+--     refusal, because a fixnum is the only shape that answers.  A literal
+--     inside ±2^60 is the same fact at compile time.
+--   * `PNum` — the operand is provably a NUMBER: a fixnum, a code-13 boxed
+--     integer (a `mknum` whose word overflowed i61), or nil.  The read is
+--     fixnum -> `sar`, heap -> the body word, anything else -> 0: the `mknil`
+--     arm of a conditional VALUE, and no refusal, because none of those three
+--     shapes has anything to refuse.
+--   * `PAny` — everything else: the ladder, refusal arm intact.
+--
+-- THE INTERPROCEDURAL HALF is the parameter fact, and it is what makes the
+-- ALLOCATION PATH move at all: `Rt.gcAlloc`'s body reads `payload(kind, 0)` and
+-- `payload(count, 0)` of its PARAMETERS, and every word-arm call site passes
+-- `mknum!(..)` (perf payload u1 respelled them).  A parameter position is
+-- proven only when EVERY reference to that defun in the program is a SATURATED
+-- DIRECT CALL whose argument at that position is proven; the site list is the
+-- closed world, and TestMain's producer-enumeration row reads it so a new
+-- non-assert call site is visible rather than silently unsound.
+
+
+{-| WHAT THE HINT PROVES about a payload read's operand.  See the block above. -}
+type PayloadHint
+    = PFixnum
+    | PNum
+    | PAny
+
+
+{-| The facts the hint reads.  Module-wide halves are computed once (the module
+seed) and carried through `Cold`; the two binder sets are per DEFUN and are
+re-seeded in `lowerFunBody`. -}
+type alias ShapeEnv =
+    { fastPayload : Bool -- QBE_NOFASTPAYLOAD=1 -> False: every read is PAny (the byte-identical rollback)
+    , numResults : Set String -- the defuns whose result is ALWAYS a number (nil included)
+    , fixParams : Dict String (Set Int) -- defun key -> the param INDICES proven fixnum
+    , numParams : Dict String (Set Int) -- defun key -> the param INDICES proven a number
+    , fixBinders : Set Int -- THIS defun's binder ids proven fixnum
+    , numBinders : Set Int -- THIS defun's binder ids proven a number
+    }
+
+
+{-| A literal the word arm holds as a fixnum word: ±2^60, the boundary
+`storeWordCellWith` boxes outside of (`RtLayout.wordFixnumLimit`). -}
+fixnumLiteral : Int -> Bool
+fixnumLiteral n =
+    n > 0 - RtLayout.wordFixnumLimit && n < RtLayout.wordFixnumLimit
+
+
+{-| A producer that is provably a NUMBER: `mknum!`, a plain `mknum` (which may
+have boxed), `mknil`, an in-range literal, a proven binder, or a call to a
+defun whose every return is one of those. -}
+numShaped : Set String -> Set Int -> Exp -> Bool
+numShaped numResults known e =
+    case e of
+        Unsafe (RawMkNumAssert _) ->
+            True
+
+        Unsafe (RawMkValue mk) ->
+            mk.tag == RtLayout.tagNumber || mk.tag == RtLayout.tagNil
+
+        Lit (LNumber n) ->
+            fixnumLiteral n
+
+        Var id ->
+            Set.member id known
+
+        Unsafe (RawCall call) ->
+            Set.member call.sym numResults
+
+        _ ->
+            False
+
+
+{-| A producer that is provably a FIXNUM WORD — `mknum!`'s claim, or the same
+fact known at compile time. -}
+fixnumShaped : Set Int -> Exp -> Bool
+fixnumShaped known e =
+    case e of
+        Unsafe (RawMkNumAssert _) ->
+            True
+
+        Lit (LNumber n) ->
+            fixnumLiteral n
+
+        Var id ->
+            Set.member id known
+
+        _ ->
+            False
+
+
+{-| ONE defun body, read for the three things the proof needs: every `let`
+binder with its producer (in source order), every SATURATED DIRECT call, and
+every OTHER reference to a defun key — the last is what denies. -}
+type alias BodyScan =
+    { binds : List ( Int, Exp )
+    , calls : List ( String, List Exp )
+    , refs : List String
+    , syms : List String
+    }
+
+
+emptyScan : BodyScan
+emptyScan =
+    scanOf [] [] [] []
+
+
+{-| A full record LITERAL per shape.  Spelled out rather than as a record
+UPDATE of `emptyScan`: OSIER'S OWN CHECKER (which compiles this file) refuses an
+update whose base is not a LOCAL — "record update base must be a local variable"
+— and the emit-check found it here at the first run. -}
+scanOf : List ( Int, Exp ) -> List ( String, List Exp ) -> List String -> List String -> BodyScan
+scanOf binds calls refs syms =
+    { binds = binds, calls = calls, refs = refs, syms = syms }
+
+
+mergeScan : BodyScan -> BodyScan -> BodyScan
+mergeScan a b =
+    { binds = a.binds ++ b.binds
+    , calls = a.calls ++ b.calls
+    , refs = a.refs ++ b.refs
+    , syms = a.syms ++ b.syms
+    }
+
+
+scanBody : Dict String Int -> Exp -> BodyScan
+scanBody arities exp =
+    let
+        value e =
+            scanBody arities e
+
+        values es =
+            List.foldl (\e acc -> mergeScan acc (value e)) emptyScan es
+
+        bindersOf bs =
+            List.foldl
+                (\b acc ->
+                    case b of
+                        LetBind lb ->
+                            mergeScan (mergeScan acc (value lb.value))
+                                (scanOf [ ( lb.binder.id, lb.value ) ] [] [] [])
+
+                        LetDestruct ld ->
+                            mergeScan acc (value ld.value)
+                )
+                emptyScan
+                bs
+
+        unsafeScan node =
+            let
+                own =
+                    case node of
+                        RawCall call ->
+                            if Dict.get call.sym arities == Just (List.length call.args) then
+                                scanOf [] [ ( call.sym, call.args ) ] [] []
+
+                            else
+                                scanOf [] [] [ call.sym ] []
+
+                        RawCallRaw call ->
+                            scanOf [] [] [ call.sym ] []
+
+                        RawCallExtern call ->
+                            scanOf [] [] [ call.sym ] []
+
+                        RawTailCall tc ->
+                            case tc.target of
+                                TailKey k ->
+                                    if Dict.get k arities == Just (List.length tc.args) then
+                                        scanOf [] [ ( k, tc.args ) ] [] []
+
+                                    else
+                                        scanOf [] [] [ k ] []
+
+                                TailSym s ->
+                                    scanOf [] [] [ s ] []
+
+                        RawCallAgg call ->
+                            case call.fn of
+                                GRef ref ->
+                                    scanOf [] [] [ ref.key ] []
+
+                                _ ->
+                                    emptyScan
+
+                        RawSym s ->
+                            scanOf [] [] [] [ s ]
+
+                        _ ->
+                            emptyScan
+            in
+            mergeScan own (values (rawOperands node))
+    in
+    case exp of
+        Lit _ ->
+            emptyScan
+
+        Var _ ->
+            emptyScan
+
+        StreamRef _ ->
+            emptyScan
+
+        Break ->
+            emptyScan
+
+        Continue ->
+            emptyScan
+
+        GRef ref ->
+            scanOf [] [] [ ref.key ] []
+
+        Lam lambda ->
+            scanBody arities lambda.body
+
+        NoTail inner ->
+            value inner
+
+        App app ->
+            let
+                ( head, args ) =
+                    spine exp
+            in
+            case head of
+                GRef ref ->
+                    let
+                        argsScan =
+                            values args
+                    in
+                    if ref.force || Dict.get ref.key arities /= Just (List.length args) then
+                        mergeScan argsScan (scanOf [] [] [ ref.key ] [])
+
+                    else
+                        mergeScan argsScan (scanOf [] [ ( ref.key, args ) ] [] [])
+
+                _ ->
+                    mergeScan (value head) (values args)
+
+        PrimApp app ->
+            values app.args
+
+        Let block ->
+            mergeScan (bindersOf block.binders) (value block.body)
+
+        Case branch ->
+            mergeScan (value branch.scrutinee)
+                (List.foldl (\a acc -> mergeScan acc (value a.body)) emptyScan branch.alts)
+
+        Con con ->
+            values con.args
+
+        Tup es ->
+            values es
+
+        RecordLit setters ->
+            values (List.map Tuple.second setters)
+
+        RecordGet rec _ ->
+            value rec
+
+        RecordUpdate update ->
+            values (update.base :: List.map Tuple.second update.updates)
+
+        ListLit es ->
+            values es
+
+        If block ->
+            values [ block.cond, block.thenBranch, block.elseBranch ]
+
+        ShortAnd block ->
+            values [ block.left, block.right ]
+
+        ShortOr block ->
+            values [ block.left, block.right ]
+
+        NotEqual block ->
+            values [ block.left, block.right ]
+
+        Loop block ->
+            values [ block.cond, block.body ]
+
+        Unsafe node ->
+            unsafeScan node
+
+
+{-| THE BINDER CLASSES of one body, from its `let` binders alone.  LEFT TO
+RIGHT, and that is the whole closure: this language's `let` is SEQUENTIAL (a
+later binder sees an earlier one), so one fold sees every alias chain.  The
+seed carries the params already proven. -}
+binderClasses : Set Int -> Set Int -> Set String -> BodyScan -> { fix : Set Int, num : Set Int }
+binderClasses seedFix seedNum numResults scan =
+    List.foldl
+        (\( id, v ) acc ->
+            if fixnumShaped acc.fix v then
+                { fix = Set.insert id acc.fix, num = Set.insert id acc.num }
+
+            else if numShaped numResults acc.num v then
+                { fix = acc.fix, num = Set.insert id acc.num }
+
+            else
+                acc
+        )
+        { fix = seedFix, num = seedNum }
+        scan.binds
+
+
+{-| Every defun whose RESULT is always a number (nil included).  A fixpoint,
+because a defun's tail can be a call to another defun. -}
+numResultKeys : List ( String, Lambda ) -> Set String
+numResultKeys lams =
+    let
+        iterate known =
+            let
+                next =
+                    List.foldl
+                        (\( k, lambda ) acc ->
+                            if Set.member k acc then
+                                acc
+
+                            else if tailNum known lambda.body then
+                                Set.insert k acc
+
+                            else
+                                acc
+                        )
+                        known
+                        lams
+            in
+            if next == known then
+                known
+
+            else
+                iterate next
+    in
+    iterate Set.empty
+
+
+tailNum : Set String -> Exp -> Bool
+tailNum known e =
+    case e of
+        NoTail inner ->
+            tailNum known inner
+
+        Let block ->
+            tailNum known block.body
+
+        If block ->
+            tailNum known block.thenBranch && tailNum known block.elseBranch
+
+        Lit (LNumber n) ->
+            fixnumLiteral n
+
+        Unsafe node ->
+            case node of
+                RawMkNumAssert _ ->
+                    True
+
+                RawMkValue mk ->
+                    mk.tag == RtLayout.tagNumber || mk.tag == RtLayout.tagNil
+
+                RawCall call ->
+                    Set.member call.sym known
+
+                _ ->
+                    False
+
+        _ ->
+            False
+
+
+{-| The binder ids a lambda's proven parameter INDICES name. -}
+provenIds : Lambda -> Set Int -> Set Int
+provenIds lambda positions =
+    Set.fromList
+        (List.filterMap
+            (\( i, p ) ->
+                if Set.member i positions then
+                    Just p.id
+
+                else
+                    Nothing
+            )
+            (List.indexedMap Tuple.pair lambda.params)
+        )
+
+
+{-| ONE call site's argument at position `i`, read in the CALLER's context:
+a proven binder, a proven caller param, or a producer the class admits
+outright. -}
+siteArgOk :
+    ({ fix : Set Int, num : Set Int } -> Set Int)
+    -> (Set Int -> Exp -> Bool)
+    -> Set String
+    -> Dict String Int
+    -> Dict String (Set Int)
+    -> String
+    -> Lambda
+    -> Int
+    -> List Exp
+    -> Bool
+siteArgOk sel shaped numResults arities proven caller lambda i args =
+    case List.head (List.drop i args) of
+        Nothing ->
+            False
+
+        Just a ->
+            let
+                callerPositions =
+                    Maybe.withDefault Set.empty (Dict.get caller proven)
+
+                classes =
+                    binderClasses (provenIds lambda callerPositions) (provenIds lambda callerPositions)
+                        numResults
+                        (scanBody arities lambda.body)
+
+                known =
+                    sel classes
+            in
+            if shaped known a then
+                True
+
+            else
+                case a of
+                    Var id ->
+                        case Dict.get id (Dict.fromList (List.indexedMap (\j p -> ( p.id, j )) lambda.params)) of
+                            Just j ->
+                                Set.member j callerPositions
+
+                            Nothing ->
+                                False
+
+                    _ ->
+                        False
+
+
+{-| THE PARAMETER FIXPOINT.  `sites` is keyed by CALLEE and holds
+`(caller, args)` per call, so "every call site passes a proven argument at
+position i" is one `List.all`.  Positions are only ever ADDED, so the iteration
+is monotone and terminates. -}
+paramPositions :
+    List ( String, Lambda )
+    -> Dict String Int
+    -> Set String
+    -> Set String
+    -> Dict String (List ( String, List Exp ))
+    -> { fix : Dict String (Set Int), num : Dict String (Set Int) }
+paramPositions lams arities numResults denied sites =
+    let
+        lamMap =
+            Dict.fromList lams
+
+        step proven sel shaped =
+            Dict.foldl
+                (\key siteList acc ->
+                    if Set.member key denied then
+                        acc
+
+                    else
+                        case Dict.get key arities of
+                            Nothing ->
+                                acc
+
+                            Just n ->
+                                let
+                                    good =
+                                        List.filter
+                                            (\i ->
+                                                List.all
+                                                    (\( caller, args ) ->
+                                                        case Dict.get caller lamMap of
+                                                            Just lambda ->
+                                                                siteArgOk sel shaped numResults arities acc caller lambda i args
+
+                                                            Nothing ->
+                                                                False
+                                                    )
+                                                    siteList
+                                            )
+                                            (List.range 0 (n - 1))
+                                in
+                                Dict.insert key
+                                    (Set.union (Set.fromList good)
+                                        (Maybe.withDefault Set.empty (Dict.get key acc))
+                                    )
+                                    acc
+                )
+                proven
+                sites
+
+        fixpoint proven sel shaped =
+            let
+                next =
+                    step proven sel shaped
+            in
+            if next == proven then
+                proven
+
+            else
+                fixpoint next sel shaped
+    in
+    { fix = fixpoint Dict.empty .fix fixnumShaped
+    , num = fixpoint Dict.empty .num (numShaped numResults)
+    }
+
+
+{-| THE MODULE-WIDE FACTS, computed once at the module seed. -}
+shapeEnv : Bool -> Dict String Defun -> Dict String Int -> Dict String (List Int) -> String -> ShapeEnv
+shapeEnv fastPayload defuns arities abi entryKey =
+    let
+        lams =
+            List.filterMap
+                (\( k, d ) ->
+                    case d.value of
+                        Lam lambda ->
+                            Just ( k, lambda )
+
+                        _ ->
+                            Nothing
+                )
+                (Dict.toList defuns)
+
+        numResults =
+            numResultKeys lams
+
+        scans =
+            List.map (\( k, lambda ) -> ( k, scanBody arities lambda.body )) lams
+
+        sites =
+            List.foldl
+                (\( k, scan ) acc ->
+                    List.foldl
+                        (\( c, args ) a ->
+                            Dict.update c (\old -> Just (( k, args ) :: Maybe.withDefault [] old)) a
+                        )
+                        acc
+                        scan.calls
+                )
+                Dict.empty
+                scans
+
+        syms =
+            List.concatMap (\( _, scan ) -> scan.syms) scans
+
+        denied =
+            Set.fromList
+                (List.filterMap
+                    (\( k, scan ) ->
+                        if List.any (\s -> s == "q_" ++ mangle k) syms then
+                            Just k
+
+                        else
+                            Nothing
+                    )
+                    scans
+                    ++ [ entryKey ]
+                    ++ Dict.keys abi
+                    ++ List.filterMap
+                        (\r ->
+                            if Dict.member r arities then
+                                Just r
+
+                            else
+                                Nothing
+                        )
+                        (List.concatMap (\( _, scan ) -> scan.refs) scans)
+                )
+
+        positions =
+            paramPositions lams arities numResults denied sites
+    in
+    { fastPayload = fastPayload
+    , numResults = numResults
+    , fixParams = positions.fix
+    , numParams = positions.num
+    , fixBinders = Set.empty
+    , numBinders = Set.empty
+    }
+
+
+{-| THE HINT at a payload site.  `PAny` whenever the closed-world fact above
+cannot read the operand, and `PAny` EVERYWHERE under `QBE_NOFASTPAYLOAD` (the
+rollback: the word-arm emit is then byte-identical to the base tree's). -}
+payloadHint : Exp -> S -> PayloadHint
+payloadHint value s =
+    if not s.c.shape.fastPayload then
+        PAny
+
+    else
+        case value of
+            Var id ->
+                if Set.member id s.c.shape.fixBinders then
+                    PFixnum
+
+                else if Set.member id s.c.shape.numBinders then
+                    PNum
+
+                else
+                    PAny
+
+            Unsafe (RawMkNumAssert _) ->
+                PFixnum
+
+            Lit (LNumber n) ->
+                if fixnumLiteral n then
+                    PFixnum
+
+                else
+                    PAny
+
+            If block ->
+                if numShaped s.c.shape.numResults s.c.shape.numBinders block.thenBranch && numShaped s.c.shape.numResults s.c.shape.numBinders block.elseBranch then
+                    PNum
+
+                else
+                    PAny
+
+            _ ->
+                PAny
+
+
+{-| The per-defun re-seed as a full record LITERAL (see `scanOf`'s note: Osier's
+checker refuses an update whose base is a lambda-bound parameter). -}
+shapeEnvOf : ShapeEnv -> Set Int -> Set Int -> ShapeEnv
+shapeEnvOf env fixBinders numBinders =
+    { fastPayload = env.fastPayload
+    , numResults = env.numResults
+    , fixParams = env.fixParams
+    , numParams = env.numParams
+    , fixBinders = fixBinders
+    , numBinders = numBinders
+    }
+
+
+{-| THE PER-DEFUN RE-SEED of the shape facts: this body's `let` binders,
+plus the params planted for it — and NOTHING for a closure body, whose params
+are applied through `rt_apply` with values nobody here can read (its `key` is
+still the ENCLOSING defun's, whose proven positions are a different id space). -}
+shapeFor : Dict String Int -> ShapeEnv -> Bool -> Lambda -> String -> ShapeEnv
+shapeFor arities env entry lambda key =
+    if not env.fastPayload then
+        shapeEnvOf env Set.empty Set.empty
+
+    else
+        let
+            provenFor dict =
+                if entry then
+                    Maybe.withDefault Set.empty (Dict.get key dict)
+
+                else
+                    Set.empty
+
+            classes =
+                binderClasses (provenIds lambda (provenFor env.fixParams))
+                    (provenIds lambda (provenFor env.numParams))
+                    env.numResults
+                    (scanBody arities lambda.body)
+        in
+        shapeEnvOf env classes.fix classes.num
 
 
 {-| The prim names a defun's lowering will CALL — the used-prim census the Rt
@@ -3995,6 +4689,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                 , ptrRead = sOuter.c.ptrRead
                 , noCollect = sOuter.c.noCollect
                 , leafFree = sOuter.c.leafFree
+                , shape = shapeFor sOuter.c.arities sOuter.c.shape entry lambda key
                  -- Q1b: a `tcall` is legal exactly where OUR OWN return convention is
                   -- the one the callee must produce into — abi1 forwards OUR hidden
                   -- sret pointer to the callee and C4 re-checks that the two
@@ -6508,8 +7203,150 @@ REFUSES: an i32 FIELD exists only in a heap body (a fixnum's value lives in a
 register, and the val-arm sites that read `payload32` of a boolean are AREA 2's
 boolean test, which the word arm does on the TAG, not on a payload field).
 -}
-wordPayloadField32 : Il.Arg -> Int -> S -> ( Il.Arg, S )
-wordPayloadField32 base word s0 =
+wordPayloadField32 : PayloadHint -> Il.Arg -> Int -> S -> ( Il.Arg, S )
+wordPayloadField32 hint base word s0 =
+    case hint of
+        PAny ->
+            wordPayloadField32Ladder base word s0
+
+        PNum ->
+            wordPayloadField32Num base word s0
+
+        PFixnum ->
+            -- A PROVEN FIXNUM, word 0 only (`mknum!` says the word fits i61,
+            -- nothing about a body unit): `sar`, then the low half exactly as
+            -- the ladder's fixnum arm takes it.
+            if word == 0 then
+                let
+                    ( l, s1 ) =
+                        wordValueWord base s0
+
+                    ( w32, s2 ) =
+                        freshTmp s1
+
+                    ( r, s3 ) =
+                        freshTmp s2
+                in
+                ( Il.Tmp r
+                , s3
+                    |> emit (Bin (Just w32) L Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits))
+                    |> emit (Bin (Just w32) W And (Il.Tmp w32) (Il.Con -1))
+                    |> emit (Unary (Just r) L Extsw (Il.Tmp w32))
+                )
+
+            else
+                wordPayloadField32Ladder base word s0
+
+
+{-| THE PNum FIELD READ (perf payload u2): a number's i32 field.  Fixnum ->
+`sar` + low half, heap -> the body word's low half, anything else -> 0.  NO
+boolean arm and NO refusal: a `PNum` producer is a number or nil.
+
+THE BOOLEAN ARM IS WHAT MAKES THIS A SEPARATE SHAPE RATHER THAN A SHORTER
+LADDER: the ladder must answer `payload32(mkbool(x), 0)` (Rt.main's count read),
+and a boolean is not a `PNum` producer, so a hinted site can never be handed one
+without the hint being wrong.
+-}
+wordPayloadField32Num : Il.Arg -> Int -> S -> ( Il.Arg, S )
+wordPayloadField32Num base word s0 =
+    let
+        ( l, s1 ) =
+            wordValueWord base s0
+
+        ( t, s2 ) =
+            freshTmp s1
+
+        ( isFix, s3 ) =
+            freshTmp s2
+
+        ( isHeap, s4 ) =
+            freshTmp s3
+
+        ( heapLbl, s5 ) =
+            freshLbl "f2heap" s4
+
+        ( zeroLbl, s6 ) =
+            freshLbl "f2zero" s5
+
+        ( joinLbl, s7 ) =
+            freshLbl "f2join" s6
+
+        ( fixLbl, s8 ) =
+            freshLbl "f2fix" s7
+
+        ( chkLbl, s9 ) =
+            freshLbl "f2chk" s8
+
+        ( r, s10 ) =
+            freshTmp s9
+
+        ( rw, s10b ) =
+            freshTmp s10
+
+        s11 =
+            s10b |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s10b.c.layout.tagMask))
+
+        s12 =
+            if word == 0 then
+                s11
+                    |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s10b.c.layout.tagNumber))
+                    |> closeBlock (Jnz (Il.Tmp isFix) fixLbl chkLbl)
+                    |> startBlock chkLbl
+
+            else
+                s11
+
+        s13 =
+            s12
+                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s12.c.layout)))
+                |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl zeroLbl)
+                |> startBlock zeroLbl
+                |> emit (Bin (Just rw) W Xor (Il.Tmp t) (Il.Tmp t))
+                |> emit (Unary (Just r) L Extsw (Il.Tmp rw))
+                |> jumpTo joinLbl
+                |> startBlock heapLbl
+
+        s14 =
+            let
+                ( bodyArg, sa ) =
+                    wordBodyOf (Il.Tmp l) s13
+
+                ( a, sb ) =
+                    freshTmp sa
+
+                ( wT, sc ) =
+                    freshTmp sb
+            in
+            sc
+                |> emit (Bin (Just a) L Add (Il.Tmp bodyArg) (Il.Con (RtLayout.heapBodyUnitOffset sc.c.layout word)))
+                |> emit (Load (Just wT) W LoadW (Il.Tmp a))
+                |> emit (Unary (Just r) L Extsw (Il.Tmp wT))
+                |> jumpTo joinLbl
+
+        s15 =
+            if word == 0 then
+                let
+                    ( w32, sa ) =
+                        freshTmp (startBlock fixLbl s14)
+                in
+                sa
+                    |> emit (Bin (Just w32) L Sar (Il.Tmp l) (Il.Con s14.c.layout.tagBits))
+                    |> emit (Bin (Just w32) W And (Il.Tmp w32) (Il.Con -1))
+                    |> emit (Unary (Just r) L Extsw (Il.Tmp w32))
+                    |> jumpTo joinLbl
+
+            else
+                s14
+
+        s16 =
+            s15 |> startBlock joinLbl
+    in
+    ( Il.Tmp r, s16 )
+
+
+{-| THE FIELD LADDER — the `PAny` read, and the base tree's emit byte for byte. -}
+wordPayloadField32Ladder : Il.Arg -> Int -> S -> ( Il.Arg, S )
+wordPayloadField32Ladder base word s0 =
     let
         ( l, s1 ) =
             wordValueWord base s0
@@ -6736,8 +7573,39 @@ The two shapes need a branch (there is no arithmetic that covers both), and QBE
 has no `phi`, so the ONE result temp is assigned in each arm and used after the
 join — QBE's own SSA construction handles that.
 -}
-wordPayloadWord : Il.Arg -> Int -> S -> ( Il.Arg, S )
-wordPayloadWord base word s0 =
+wordPayloadWord : PayloadHint -> Il.Arg -> Int -> S -> ( Il.Arg, S )
+wordPayloadWord hint base word s0 =
+    case hint of
+        PAny ->
+            wordPayloadLadder base word s0
+
+        PNum ->
+            wordPayloadNum base word s0
+
+        PFixnum ->
+            -- A PROVEN FIXNUM: THE WHOLE READ IS `sar`.  `mknum!(w)` already
+            -- asserted the round trip (and dies by name when it fails), so the
+            -- tag bits are the only thing to take off, there is no second shape
+            -- to branch to, and there is nothing left to refuse.  A fixnum has
+            -- a payload word at word 0 only, so a `word` index above 0 keeps
+            -- the ladder: the assertion says nothing about a body unit.
+            if word == 0 then
+                let
+                    ( l, s1 ) =
+                        wordValueWord base s0
+
+                    ( r, s2 ) =
+                        freshTmp s1
+                in
+                ( Il.Tmp r, emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits)) s2 )
+
+            else
+                wordPayloadLadder base word s0
+
+
+{-| THE LADDER — the `PAny` read, and the base tree's emit byte for byte. -}
+wordPayloadLadder : Il.Arg -> Int -> S -> ( Il.Arg, S )
+wordPayloadLadder base word s0 =
     let
         ( l, s1 ) =
             wordValueWord base s0
@@ -6879,6 +7747,112 @@ wordPayloadWord base word s0 =
     ( Il.Tmp r, s17 )
 
 
+{-| THE `PNum` READ (perf payload u2): the operand is provably a NUMBER, so the
+tag test has two arms and NO refusal.
+
+  * `...000` fixnum: `sar` (word 0 only — a fixnum has no body unit).
+  * `...001` heap object: the body word, as the ladder reads it.
+  * anything else: `0`.  A `PNum` producer is `mknum`/`mknum!`/`mknil` (or a
+    conditional VALUE over them), and on this arm `mknil`'s payload word is
+    exactly what the ladder's own immediate arm answers — the val arm's
+    unwritten slot, i.e. zero — so the faithful read of `nil` is 0 and there is
+    nothing here to refuse.  That is the whole saving: two branches instead of
+    six compares, no die call and no refusal data item.
+-}
+wordPayloadNum : Il.Arg -> Int -> S -> ( Il.Arg, S )
+wordPayloadNum base word s0 =
+    let
+        ( l, s1 ) =
+            wordValueWord base s0
+
+        ( t, s2 ) =
+            freshTmp s1
+
+        ( isFix, s3 ) =
+            freshTmp s2
+
+        ( isHeap, s4 ) =
+            freshTmp s3
+
+        ( heapLbl, s5 ) =
+            freshLbl "nheap" s4
+
+        ( zeroLbl, s6 ) =
+            freshLbl "nzero" s5
+
+        ( joinLbl, s7 ) =
+            freshLbl "njoin" s6
+
+        ( fixLbl, s8 ) =
+            freshLbl "nfix" s7
+
+        ( chkLbl, s9 ) =
+            freshLbl "nchk" s8
+
+        ( r, s10 ) =
+            freshTmp s9
+
+        ( rw, s10b ) =
+            freshTmp s10
+
+        -- 1. the tag, and (word 0 only) the fixnum branch.
+        s11 =
+            s10b |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s10b.c.layout.tagMask))
+
+        s12 =
+            if word == 0 then
+                s11
+                    |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s10b.c.layout.tagNumber))
+                    |> closeBlock (Jnz (Il.Tmp isFix) fixLbl chkLbl)
+                    |> startBlock chkLbl
+
+            else
+                s11
+
+        -- 2. a heap object, or ZERO.  No die arm: a `PNum` value is a number or
+        -- nil, and both have an answer.
+        s13 =
+            s12
+                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s12.c.layout)))
+                |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl zeroLbl)
+                |> startBlock zeroLbl
+                -- the `w`-class zero, widened exactly as the ladder's zero arm is
+                |> emit (Bin (Just rw) W Xor (Il.Tmp t) (Il.Tmp t))
+                |> emit (Unary (Just r) L Extsw (Il.Tmp rw))
+                |> jumpTo joinLbl
+                |> startBlock heapLbl
+
+        -- 3. the heap arm: untag, past the header, `word` units in.
+        s14 =
+            let
+                ( bodyArg, sa ) =
+                    wordBodyOf (Il.Tmp l) s13
+
+                ( a, sb ) =
+                    freshTmp sa
+            in
+            sb
+                |> emit (Bin (Just a) L Add (Il.Tmp bodyArg) (Il.Con (RtLayout.heapBodyUnitOffset sb.c.layout word)))
+                |> emit (Load (Just r) L LoadL (Il.Tmp a))
+                |> jumpTo joinLbl
+
+        -- 4. the fixnum arm (word 0 only).
+        s15 =
+            if word == 0 then
+                s14
+                    |> startBlock fixLbl
+                    |> emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s10b.c.layout.tagBits))
+                    |> jumpTo joinLbl
+
+            else
+                s14
+
+        s16 =
+            s15 |> startBlock joinLbl
+    in
+    ( Il.Tmp r, s16 )
+
+
 {-| AREA 3, THE ELEMENT COUNT ON THE WORD ARM (perf word-arm-area3rt, the
 review's BLOCKER 2).
 
@@ -7001,8 +7975,100 @@ no `phi`, so each arm assigns `r` and the join reads it) — the two functions a
 SIBLINGS and deliberately not folded into one: a payload read returns the VALUE
 WORD at a body unit, this returns the ADDRESS of body unit 0.
 -}
-wordVecBody : Il.Arg -> S -> ( Il.Arg, S )
-wordVecBody base s0 =
+wordVecBody : PayloadHint -> Il.Arg -> S -> ( Il.Arg, S )
+wordVecBody hint base s0 =
+    case hint of
+        PAny ->
+            wordVecBodyLadder base s0
+
+        PNum ->
+            wordVecBodyNum base s0
+
+        PFixnum ->
+            -- A PROVEN FIXNUM: the base IS the word (`mknum(ptr)` is how the
+            -- runtime's own element bases travel), so the whole read is `sar`.
+            let
+                ( l, s1 ) =
+                    wordValueWord base s0
+
+                ( r, s2 ) =
+                    freshTmp s1
+            in
+            ( Il.Tmp r, emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits)) s2 )
+
+
+{-| THE `PNum` ELEMENT BASE (perf payload u2): fixnum -> `sar` (the base word),
+heap -> the untag (the body), anything else -> 0.  No refusal: a `PNum` value is
+a number or nil, and 0 is the base neither of them has.
+-}
+wordVecBodyNum : Il.Arg -> S -> ( Il.Arg, S )
+wordVecBodyNum base s0 =
+    let
+        ( l, s1 ) =
+            wordValueWord base s0
+
+        ( t, s2 ) =
+            freshTmp s1
+
+        ( isFix, s3 ) =
+            freshTmp s2
+
+        ( isHeap, s4 ) =
+            freshTmp s3
+
+        ( heapLbl, s5 ) =
+            freshLbl "bnheap" s4
+
+        ( zeroLbl, s6 ) =
+            freshLbl "bnzero" s5
+
+        ( joinLbl, s7 ) =
+            freshLbl "bnjoin" s6
+
+        ( fixLbl, s8 ) =
+            freshLbl "bnfix" s7
+
+        ( chkLbl, s9 ) =
+            freshLbl "bnchk" s8
+
+        ( r, s10 ) =
+            freshTmp s9
+
+        ( rw, s10b ) =
+            freshTmp s10
+
+        s11 =
+            s10b
+                |> emit (Bin (Just t) W And (Il.Tmp l) (Il.Con s10b.c.layout.tagMask))
+                |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s10b.c.layout.tagNumber))
+                |> closeBlock (Jnz (Il.Tmp isFix) fixLbl chkLbl)
+                |> startBlock chkLbl
+
+        s12 =
+            s11
+                |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s11.c.layout)))
+                |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl zeroLbl)
+                |> startBlock zeroLbl
+                |> emit (Bin (Just rw) W Xor (Il.Tmp t) (Il.Tmp t))
+                |> emit (Unary (Just r) L Extsw (Il.Tmp rw))
+                |> jumpTo joinLbl
+                |> startBlock heapLbl
+                |> emit (Bin (Just r) L And (Il.Tmp l) (Il.Con (RtLayout.untagMask s11.c.layout)))
+                |> jumpTo joinLbl
+                |> startBlock fixLbl
+                |> emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s11.c.layout.tagBits))
+                |> jumpTo joinLbl
+
+        s13 =
+            s12 |> startBlock joinLbl
+    in
+    ( Il.Tmp r, s13 )
+
+
+{-| THE ELEMENT-BASE LADDER — the `PAny` read, and the base tree's emit byte for
+byte. -}
+wordVecBodyLadder : Il.Arg -> S -> ( Il.Arg, S )
+wordVecBodyLadder base s0 =
     let
         ( l, s1 ) =
             wordValueWord base s0
@@ -8793,7 +9859,7 @@ rawWordArg exp s =
             -- shifted field of a 40-byte record.
             if wordArm s then
                 rawValueBase body.value s
-                    |> Result.map (\( base, s1 ) -> wordVecBody base s1)
+                    |> Result.map (\( base, s1 ) -> wordVecBody (payloadHint body.value s) base s1)
 
             else
                 rawValueBase body.value s
@@ -8887,7 +9953,7 @@ rawWordArg exp s =
             -- read on a word that has no payload refuses loudly.
             if wordArm s then
                 rawValueBase p.value s
-                    |> Result.map (\( base, s1 ) -> wordPayloadWord base p.word s1)
+                    |> Result.map (\( base, s1 ) -> wordPayloadWord (payloadHint p.value s) base p.word s1)
 
             else
                 rawValueBase p.value s
@@ -8919,7 +9985,7 @@ rawWordArg exp s =
                 -- LOW HALF of that 8-byte word: a string's `len` is body unit
                 -- `lenFieldWord`, read here with no string-specific arm.
                 rawValueBase p.value s
-                    |> Result.map (\( base, s1 ) -> wordPayloadField32 base p.word s1)
+                    |> Result.map (\( base, s1 ) -> wordPayloadField32 (payloadHint p.value s) base p.word s1)
 
             else
                 rawValueBase p.value s
@@ -9668,7 +10734,7 @@ rawWordArg exp s =
                         if wordArm s3 then
                             let
                                 ( aT, s4 ) =
-                                    wordPayloadWord (Il.Tmp (slotTmp vslot)) 0 s3
+                                    wordPayloadWord PAny (Il.Tmp (slotTmp vslot)) 0 s3
                             in
                             Ok
                                 (let
@@ -15706,16 +16772,16 @@ lowerStrLess xSlot ySlot s =
             if wordArm s30 then
                 let
                     ( dX, sA ) =
-                        wordPayloadWord (Il.Tmp (slotTmp xSlot)) 0 s30
+                        wordPayloadWord PAny (Il.Tmp (slotTmp xSlot)) 0 s30
 
                     ( dY, sB ) =
-                        wordPayloadWord (Il.Tmp (slotTmp ySlot)) 0 sA
+                        wordPayloadWord PAny (Il.Tmp (slotTmp ySlot)) 0 sA
 
                     ( lX, sC ) =
-                        wordPayloadField32 (Il.Tmp (slotTmp xSlot)) RtLayout.lenFieldWord sB
+                        wordPayloadField32 PAny (Il.Tmp (slotTmp xSlot)) RtLayout.lenFieldWord sB
 
                     ( lY, sD ) =
-                        wordPayloadField32 (Il.Tmp (slotTmp ySlot)) RtLayout.lenFieldWord sC
+                        wordPayloadField32 PAny (Il.Tmp (slotTmp ySlot)) RtLayout.lenFieldWord sC
                 in
                 { dx = dX, dy = dY, lx = lX, ly = lY, st = sD }
 
