@@ -2410,8 +2410,178 @@ checkAgainst ctx range expected argNode =
             -- a function type when the skolem meets it).
             checkAgainst ctx range expected inner
 
+        RecordExpr setters ->
+            -- A2b U2 — THE FIELD POSITION's check seat: an expected record
+            -- type whose FIELD zonks to a `TForall` cannot meet the literal
+            -- through the ordinary infer-then-unify route (the unifier refuses
+            -- `a -> a` vs `type a. a -> a` by name), so each such field is
+            -- CHECKED against the skolemised field type instead.
+            checkRecordAgainst ctx range expected argNode setters
+
         _ ->
             checkInferredArg ctx range expected argNode
+
+
+{-| A2b U2 — THE FIELD CHECK (record field, plan §3b/§4). An expected record
+type (the clause's signature, an alias expansion, or a constructor's argument)
+meets a record LITERAL here. When the expected FIELD type zonks to `TForall`,
+that field's value is checked exactly like a rank-2 ARGUMENT:
+
+  1. snapshot the substitution's keys; 2. skolemise the field's binder; 3. check
+the value against the skolemised field type (`checkAgainst` — a lambda is
+annotation-directed); 4. the escape check, with THE RECORD TYPE as the result
+surface (the record must not gain the skolem outside the field); 5. un-mark.
+
+Every other field is inferred and unified into the expected field type, and the
+row built from the expected field types is unified with the expected record —
+that final unify is what still refuses a MISSING or an EXTRA field, so the
+literal's shape is checked as before. The duplicate-label rule is the literal's
+own (`RecordExpr`'s seat, kept here because this path builds the row).
+-}
+checkRecordAgainst : Ctx -> Range -> Type -> Node Expression -> List (Node RecordSetter) -> M ()
+checkRecordAgainst ctx range expected argNode setters =
+    let* zexp = zonkM expected in
+    case zexp of
+        TRecord row ->
+            if List.any (\( _, ft ) -> isForall ft) row.fields then
+                checkRecordFields ctx range zexp row setters
+
+            else
+                checkInferredArg ctx range zexp argNode
+
+        _ ->
+            checkInferredArg ctx range zexp argNode
+
+
+checkRecordFields : Ctx -> Range -> Type -> Row -> List (Node RecordSetter) -> M ()
+checkRecordFields ctx range recType row setters =
+    foldM
+        (\setter fields ->
+            let
+                label =
+                    nodeString (setterField setter)
+            in
+            if List.any (\( l, _ ) -> l == LLit label) fields then
+                fail (duplicateFieldError (Node.range (setterField setter)) label)
+
+            else
+                case restrictField (LLit label) row of
+                    Nothing ->
+                        -- The label is not in the expected row: infer it and
+                        -- let the final unify report the shape (the same
+                        -- refusal the infer-then-unify path gives).
+                        inferExpr ctx (setterValue setter)
+                            |> map (\t -> fields ++ [ ( LLit label, t ) ])
+
+                    Just ( expectedField, _ ) ->
+                        case expectedField of
+                            TForall qs body ->
+                                checkFieldAgainst ctx range recType qs body (setterValue setter)
+                                    |> map (\_ -> fields ++ [ ( LLit label, expectedField ) ])
+
+                            _ ->
+                                inferExpr ctx (setterValue setter)
+                                    |> andThen (\t -> unifyUseM range t expectedField)
+                                    |> map (\_ -> fields ++ [ ( LLit label, expectedField ) ])
+        )
+        []
+        setters
+        |> andThen (\fields -> unifyUseM range (TRecord { fields = fields, tail = REmpty }) recType)
+
+
+{-| One `TForall` field of a checked record literal: the same five steps as
+`checkPolyArg`, with the record type as the escape surface.
+-}
+checkFieldAgainst : Ctx -> Range -> Type -> List VarId -> Type -> Node Expression -> M ()
+checkFieldAgainst ctx range recType qs body valNode =
+    let* preKeys = substKeys in
+    skolemiseM qs body
+        |> andThen
+            (\( skolems, skBody ) ->
+                checkAgainst ctx range skBody valNode
+                    |> andThen (\_ -> escapeCheck ctx range skolems recType preKeys)
+                    |> andThen (\_ -> unmarkSkolems skolems)
+            )
+
+
+{-| A2b U2 — THE RESULT CHECK (plan §3a/§4). The clause's expected RESULT type
+is the one position `peelArity` leaves after the clause's own arrows, so a
+nested binder there arrives as a bare `TForall`. The body is then CHECKED
+against the skolemised body (a lambda annotation-directed, exactly like a
+rank-2 argument) instead of inferred-then-unified — the unifier refuses the
+latter by name, and that refusal is what `rank2_posrefuse` pinned before this
+seat landed.
+
+The clause's recorded body type is the SIGNATURE's `TForall`, never the
+skolemised body: the skolem is check-local, and a clause type mentioning it
+would be a first-class polytype through the signature — which the escape
+check's result surface (the clause's own type) refuses.
+-}
+checkClauseResultM : Ctx -> Range -> List Type -> Node Expression -> Type -> M Type
+checkClauseResultM ctx range argTypes bodyNode resultExpected =
+    let* zexp = zonkM resultExpected in
+    if containsForall zexp then
+        checkResultAgainst ctx range (List.foldr TFun zexp argTypes) zexp bodyNode
+            |> map (\_ -> zexp)
+
+    else
+        inferExpr ctx bodyNode
+            |> andThen
+                (\bodyType ->
+                    unifyClauseResultM range bodyType resultExpected
+                        |> map (\_ -> bodyType)
+                )
+
+
+checkResultAgainst : Ctx -> Range -> Type -> Type -> Node Expression -> M ()
+checkResultAgainst ctx range surface expected bodyNode =
+    case expected of
+        TForall qs body ->
+            let* preKeys = substKeys in
+            skolemiseM qs body
+                |> andThen
+                    (\( skolems, skBody ) ->
+                        checkAgainst ctx range skBody bodyNode
+                            |> andThen (\_ -> escapeCheck ctx range skolems surface preKeys)
+                            |> andThen (\_ -> unmarkSkolems skolems)
+                    )
+
+        _ ->
+            checkAgainst ctx range expected bodyNode
+
+
+isForall : Type -> Bool
+isForall t =
+    case t of
+        TForall _ _ ->
+            True
+
+        _ ->
+            False
+
+
+{-| The base record's field, when that field IS a nested `type` binder: the
+`(fieldType, remainder)` pair the update seat needs. `Nothing` means "take the
+ordinary path" (the field is absent, the record is not known, or its type is a
+monotype).
+-}
+polyFieldOf : Label -> Type -> Maybe ( Type, Row )
+polyFieldOf label t =
+    case t of
+        TRecord row ->
+            case restrictField label row of
+                Just ( ft, remainder ) ->
+                    if isForall ft then
+                        Just ( ft, remainder )
+
+                    else
+                        Nothing
+
+                Nothing ->
+                    Nothing
+
+        _ ->
+            Nothing
 
 
 {-| The non-lambda argument: infer it, and if the result is ITSELF a polytype,
@@ -2495,15 +2665,19 @@ escapeCheck ctx range skolems resultType preKeys state =
         Ok ( (), state )
 
 
-{-| THE ESCAPE CHECK's refusal (rank-2 A2).
+{-| THE ESCAPE CHECK's refusal (rank-2 A2; A2b U2 generalized its wording to
+every checked position — a rank-2 argument, a record field, a clause result).
+BOTH strings are pinned: the SUMMARY names the general rule, the DETAIL keeps
+the argument-position sentence the pre-existing rows match verbatim.
 -}
 skolemEscapeError : Range -> TypeError
 skolemEscapeError range =
     Error.atRange range
-        "the polymorphic argument's type variable escapes its argument"
-        ("The argument was checked at a `type`-bound variable, and that variable then "
-            ++ "reached a type OUTSIDE the argument (the application's result, or a variable "
-            ++ "in scope). A rank-2 argument's type variable is universal for the argument "
+        "the polymorphic binder's type variable escapes its position"
+        ("the polymorphic argument's type variable escapes its argument: the value was checked "
+            ++ "at a `type`-bound variable, and that variable then reached a type OUTSIDE the "
+            ++ "checked position (the application's result, the clause's own type, a record type, "
+            ++ "or a variable in scope). A `type`-bound variable is universal for its position "
             ++ "only: pass a LAMBDA (`use (\\x -> x)`) or a value with its own `type a.` "
             ++ "signature, not a monomorphic value that would have to be specialized."
         )
@@ -2712,39 +2886,62 @@ inferSetter ctx baseType (Node r ( fieldNode, valNode )) =
                         ok (TRecord { fields = ( LLit f, tv ) :: row.fields, tail = row.tail })
 
         _ ->
-            let* tv = inferExpr ctx valNode in
-            let* zb = zonkM baseType in
-            case zb of
-                TRecord row ->
-                    case restrictField (LLit f) row of
-                        Nothing ->
-                            -- R-UPD discharge: the label may
-                            -- be present only through the
-                            -- branch's refinement equation;
-                            -- zonk through it ONCE (no
-                            -- binding) and update in place
-                            -- on the discharged shape.
-                            dischargeSetterM fieldNode r f row tv
+            -- A2b U2 — THE UPDATE SEAT, taken BEFORE the value is inferred: the
+            -- base's field is a nested `type` binder, so the value is CHECKED
+            -- against the skolemised field type (the record type is the escape
+            -- surface) instead of inferred and unified. The peek is read-only;
+            -- every other shape takes the pre-existing path VERBATIM, whose
+            -- order (value first, then the base zonk) is load-bearing: a value
+            -- like `p.y * k` EXTENDS an unbound base row through its access, so
+            -- the row must not be snapshotted before the value is inferred.
+            let* zbPeek = zonkM baseType in
+            case polyFieldOf (LLit f) zbPeek of
+                Just ( fieldType, remainder ) ->
+                    case fieldType of
+                        TForall qs body ->
+                            checkFieldAgainst ctx r zbPeek qs body valNode
+                                |> map
+                                    (\_ ->
+                                        TRecord { fields = ( LLit f, fieldType ) :: remainder.fields, tail = remainder.tail }
+                                    )
 
-                        Just ( oldT, remainder ) ->
-                            unifyM r tv oldT
-                                |> map (\_ -> TRecord { fields = ( LLit f, tv ) :: remainder.fields, tail = remainder.tail })
+                        _ ->
+                            ok (TRecord { fields = ( LLit f, fieldType ) :: remainder.fields, tail = remainder.tail })
 
-                -- An unbound base variable is constrained to
-                -- carry the field (Elm's own behavior for
-                -- `{ p | x = v }` with a fresh `p`).
-                TVar v ->
-                    let* tf = fresh KType FNone in
-                    let* beta = fresh KRow FNone in
-                    unifyM r (TVar v) (TRecord { fields = [ ( LLit f, TVar tf ) ], tail = RVar beta })
-                        |> andThen
-                            (\_ ->
-                                unifyM r tv (TVar tf)
-                                    |> map (\_ -> TRecord { fields = [ ( LLit f, tv ) ], tail = RVar beta })
-                            )
+                Nothing ->
+                    let* tv = inferExpr ctx valNode in
+                    let* zb = zonkM baseType in
+                    case zb of
+                        TRecord row ->
+                            case restrictField (LLit f) row of
+                                Nothing ->
+                                    -- R-UPD discharge: the label may
+                                    -- be present only through the
+                                    -- branch's refinement equation;
+                                    -- zonk through it ONCE (no
+                                    -- binding) and update in place
+                                    -- on the discharged shape.
+                                    dischargeSetterM fieldNode r f row tv
 
-                _ ->
-                    fail (Error.atNode valNode "expected a record for update" "")
+                                Just ( oldT, remainder ) ->
+                                    unifyM r tv oldT
+                                        |> map (\_ -> TRecord { fields = ( LLit f, tv ) :: remainder.fields, tail = remainder.tail })
+
+                        -- An unbound base variable is constrained to
+                        -- carry the field (Elm's own behavior for
+                        -- `{ p | x = v }` with a fresh `p`).
+                        TVar v ->
+                            let* tf = fresh KType FNone in
+                            let* beta = fresh KRow FNone in
+                            unifyM r (TVar v) (TRecord { fields = [ ( LLit f, TVar tf ) ], tail = RVar beta })
+                                |> andThen
+                                    (\_ ->
+                                        unifyM r tv (TVar tf)
+                                            |> map (\_ -> TRecord { fields = [ ( LLit f, tv ) ], tail = RVar beta })
+                                    )
+
+                        _ ->
+                            fail (Error.atNode valNode "expected a record for update" "")
 
 
 {-| The update-setter discharge: `restrictField` failed on the KNOWN fields,
@@ -5026,10 +5223,13 @@ inferClause ctx fn =
                                                     |> andThen (\_ ->
                                                         setPendingTypeHoles clauseTypeHoles
                                                             |> andThen (\_ ->
-                                                                inferExpr ctx2 impl.expression
+                                                                -- A2b U2: the RESULT position. When the
+                                                                -- expected result zonks to (or contains) a
+                                                                -- nested `type` binder the body is CHECKED
+                                                                -- against its skolemised body; otherwise
+                                                                -- this is the pre-existing infer-then-unify.
+                                                                checkClauseResultM ctx2 (Node.range fn.declaration) argTypes impl.expression resultExpected
                                                                     |> andThen (\bodyType ->
-                                                                        unifyClauseResultM (Node.range fn.declaration) bodyType resultExpected
-                                                                            |> andThen (\_ ->
                                                                                 -- M1 U2: the annotation holes are CLOSED
                                                                                 -- here, at the clause tail, immediately
                                                                                 -- after the result unify — the zonk must
@@ -5065,7 +5265,6 @@ inferClause ctx fn =
                                                                                                     )
                                                                                             )
                                                                                     )
-                                                                            )
                                                                     )
                                                                     |> orElse
                                                                         (\plainErr ->
