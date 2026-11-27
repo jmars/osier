@@ -45,6 +45,30 @@
 # refusal would turn the js batch into a process failure and a divergence would
 # pin a known wrong answer; both stay visible in the sweep record instead.
 #
+# THE WASM2JS FALLBACK'S ROWS (U4b).  The `jsfallback` rows pin the OTHER arm
+# of the same artifacts: each builds the sidecar the generated host loads when
+# the engine has no WebAssembly (`tools/wasm/wasm-fallback.sh` — binaryen's
+# wasm2js, W5b) and then runs the SAME js artifact with `OSIER_NO_WASM=1`,
+# which the host honours by forcing its no-wasm path; the sidecar is then
+# REQUIRED, so a missing or broken one is a loud named failure, not a quiet
+# wrong answer.  The set is the 13 fixtures W5b proved three ways (the wasm
+# path, the forced no-wasm path, and `WebAssembly` deleted): what it exists for
+# is `arraybasic` (the export name wasm2js MANGLES, `Rt.<-address`), the
+# `wasm2*` box/unbox boundary cases (i64 word pairs, string BYTES, records,
+# cons, ADT) and the two tail-call drivers.  Only 5 of the 13 are also `jsrun`
+# rows, so the other 8 register a js compile group of their own — in the SAME
+# PHASE 2b batch, which is one corpus parse either way, and their expected
+# values come from the same expected/<name>.txt pin their native arm would use.
+#
+# THE ENV VAR IS `OSIER_NO_WASM`.  MEASURED: the U4b brief's spelling
+# `OSI2ER_NO_WASM` is IGNORED by the artifact, and the run then silently takes
+# the wasm path and prints the right value — a false green no diff can catch.
+# So every jsfallback row sets `OSIER_NO_WASM=1`, and the arm's FIRST row also
+# runs its artifact with the sidecar ABSENT and requires a nonzero exit with
+# the host's `no WebAssembly and no wasm2js fallback sidecar` line: a check
+# that cannot pass if the override is misspelled or dropped, at the cost of one
+# run of a program the gate runs anyway.
+#
 # Usage:
 #   tests/elm-fixtures/run-elm-gate.sh [--jobs N|-jN|--serial] [osier-compiler-dir] [fixtures-dir]
 #
@@ -2757,6 +2781,66 @@ strings main
 subpartial main
 JSROWS
 
+# ==================== THE WASM2JS FALLBACK'S ROWS (U4b) ====================
+# Each row below is a `name fn` PAIR whose EXPECTED value is the pin of
+# tests/elm-fixtures/expected/<name>.txt — the same file the fixture's native
+# `run` row checks — and whose ARTIFACT is `$OUT/js/<name>.<fn>.js` from PHASE
+# 2b.  A pair that names no such fixture+pin is a hard `exit 2`, so a typo
+# cannot silently shrink the arm.
+#
+# WHY THE ARM REUSES THE js BATCH: 5 of the 13 pairs are also `jsrun` rows, and
+# those already compile this exact artifact; the other 8 (the `wasm2*` probes
+# and the two tail drivers, which the gate's native registry does not carry)
+# register a js group HERE, and PHASE 2b compiles them in the SAME process.  So
+# the whole arm costs one extra corpus parse for 8 groups, not 13 compiles.
+JSFB_FIRST=-1
+
+# jsfallback_register <name> <fn>: register the row's check, and its js compile
+# group unless the jsrun arm above already compiles this exact pair.
+jsfallback_register() {
+  local name="$1" fn="$2"
+  local fx="$FIX/$name.elm" out="$OUT/js/$name.$fn.js"
+  if [ ! -f "$fx" ] || [ ! -f "$FIX/expected/$name.txt" ]; then
+    echo "error: the jsfallback set names '$name $fn', but $name has no fixture + expected/$name.txt pin" >&2
+    echo "       (the set is the W5b-MEASURED 13: re-derive it, do not widen it by hand)" >&2
+    exit 2
+  fi
+  local i have=0
+  for ((i=0;i<ncheck;i++)); do
+    if [ "${CKIND[$i]}" = jsrun ] && [ "${CNAME[$i]}" = "$name" ] && \
+       [ "${CFN[$i]}" = "$fn" ]; then
+      have=1; break
+    fi
+  done
+  if [ "$have" -eq 0 ]; then
+    JGOUT[$jngroup]="$out"
+    JGSRC[$jngroup]="$fx"
+    JGENTRY[$jngroup]="$(module_name "$fx").$fn"
+    jngroup=$((jngroup+1))
+  fi
+  add_check jsfallback "$name" "$fn" "$(read_expected "$name")" "" "" "$fx" "$out" jsfallback
+  if [ "$JSFB_FIRST" -lt 0 ]; then JSFB_FIRST=$((ncheck-1)); fi
+}
+
+while read -r n f; do
+  [ -n "$n" ] || continue
+  jsfallback_register "$n" "$f"
+done <<'JSFBROWS'
+strings main
+records main
+listcase main
+adtcase main
+arraybasic main
+taildeep main
+tailswap main
+wasm2int main
+wasm2string main
+wasm2import main
+wasm2record main
+wasm2cons main
+wasm2adt main
+JSFBROWS
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any
@@ -3747,6 +3831,61 @@ dispatch() {
         echo "PASS $name (js $qname) -> $got"; pass=$((pass+1))
       else
         echo "FAIL $name (js $qname): exp[$exp] got[$got] rc=$jsrc err[$(head -c 200 "$ROW/$name.js.err" 2>/dev/null)]"; fail=$((fail+1))
+      fi
+      ;;
+    jsfallback)
+      # THE WASM2JS FALLBACK'S ROW (U4b): the SAME artifact as the jsrun twin,
+      # but run on the host's NO-WEBASSEMBLY path.  The sidecar is built here
+      # with `tools/wasm/wasm-fallback.sh` (deterministic — W5b cmp-proved it)
+      # at the name the host derives from `__filename`
+      # (`<artifact minus .js>.fallback.js`, i.e. beside it in $OUT/js), and the
+      # artifact is then run with `OSIER_NO_WASM=1` — the env var the host
+      # reads.  On that path the sidecar is REQUIRED, so a failed build or a
+      # broken sidecar is a named FAIL here, never a silent fall-back to wasm.
+      jsfile="$outfile"
+      if [ ! -f "$jsfile" ]; then
+        echo "FAIL $name (jsfallback build): no artifact at $jsfile"; fail=$((fail+1)); return
+      fi
+      if head -c 4 "$jsfile" | grep -q '^err '; then
+        echo "FAIL $name (jsfallback compile): $(cat "$jsfile")"; fail=$((fail+1)); return
+      fi
+      side="${jsfile%.js}.fallback.js"
+      if ! timeout 120 bash "$ROOT/tools/wasm/wasm-fallback.sh" "$jsfile" \
+             >"$ROW/$name.fb.build" 2>&1; then
+        echo "FAIL $name (jsfallback build): $(tail -c 300 "$ROW/$name.fb.build")"; fail=$((fail+1)); return
+      fi
+      if [ ! -f "$side" ]; then
+        echo "FAIL $name (jsfallback build): the tool wrote no sidecar at $side"; fail=$((fail+1)); return
+      fi
+      # THE ARM'S OWN LIVENESS PROBE, once per gate run on its first row: with
+      # the sidecar ABSENT the artifact must refuse loudly and print NOTHING.
+      # If `OSIER_NO_WASM=1` ever stopped being honoured the artifact would take
+      # the wasm path, print the right value and every row here would be a false
+      # green — this is the check that makes that impossible.
+      if [ "$i" -eq "$JSFB_FIRST" ]; then
+        rm -f "$side"
+        ( cd "$CDIR" && OSIER_NO_WASM=1 timeout 60 node "$jsfile" \
+            >"$ROW/$name.probe.out" 2>"$ROW/$name.probe.err" ); prc=$?
+        pout="$(cat "$ROW/$name.probe.out")"
+        if [ "$prc" -eq 0 ] || [ -n "$pout" ] || \
+           ! grep -q 'no WebAssembly and no wasm2js fallback sidecar' "$ROW/$name.probe.err"; then
+          echo "FAIL $name (jsfallback self-test): with no sidecar the artifact did NOT refuse: rc=$prc out[$pout] err[$(head -c 200 "$ROW/$name.probe.err" 2>/dev/null)]"
+          fail=$((fail+1)); return
+        fi
+        if ! timeout 120 bash "$ROOT/tools/wasm/wasm-fallback.sh" "$jsfile" \
+               >"$ROW/$name.fb.build" 2>&1; then
+          echo "FAIL $name (jsfallback build): $(tail -c 300 "$ROW/$name.fb.build")"; fail=$((fail+1)); return
+        fi
+      fi
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      ( cd "$CDIR" && OSIER_NO_WASM=1 timeout 60 node "$jsfile" \
+          >"$ROW/$name.fb.out" 2>"$ROW/$name.fb.err" ); jsrc=$?
+      got="$(cat "$ROW/$name.fb.out")"
+      if [ "$jsrc" -eq 0 ] && [ "$got" = "$exp" ]; then
+        echo "PASS $name (jsfallback $qname) -> $got"; pass=$((pass+1))
+      else
+        echo "FAIL $name (jsfallback $qname): exp[$exp] got[$got] rc=$jsrc err[$(head -c 200 "$ROW/$name.fb.err" 2>/dev/null)]"; fail=$((fail+1))
       fi
       ;;
   esac
