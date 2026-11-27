@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**552 registered checks.** Run from the repo root, the gate prints
-`PASS=552 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**565 registered checks.** Run from the repo root, the gate prints
+`PASS=565 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -51,6 +51,8 @@ fails loudly rather than letting this listing go stale.
 | `runhost` | `nathost` | stage 7D: as `run`, but for a `Platform.program` fixture that drives `TaskExec` through the EFFECT HOST (every pre-existing `exec*` row is a `Platform.worker`, which runs the plan SYNCHRONOUSLY through the `exec-plan` prim and never reaches the leaf). `exechost` covers the async arm (out accumulator growth past 64 KiB, non-empty captured stderr, a non-zero exit code from `WIFEXITED`); `execfallback` covers the plan-shape predicate's negative arm (a pipeline must take the synchronous fallback). Both build their own binary |
 | `sigdeath` | `natsig` | a child that dies BY SIGNAL must be reported as `128+signum` (builds its own binary; `expected` = the `<code>|<out>|<err>` tuple): `sh -c 'kill -9 $$'` is reaped WIFSIGNALED, so the code must be 137 — a decoder without `waitStatusCode`'s signal arm answers `EXITSTATUS(9) = 0` |
 | `natdepth` | `natdepth` | deep NON-tail recursion past the C-stack budget must be LOUD (builds its own binary via `tools/qbe/qbe-mk.sh`; `args` = control-depth past-depth deep-depth): the control prints `expected` under the check's own 1 MiB `ulimit -s` (`QBE_NO_RLIMIT=1`); past the boundary the process exits non-zero with the `native stack depth exceeded` diagnostic on stderr and no value on stdout; deep-depth must still complete at the driver's r
+| `jsrun` | `jsrun` | the fixture compiled a SECOND time through the JS backend (`OSIER_BACKEND=js QBE_VALREP=val`, one extra batch so the corpus is paid once) and run by `node`; its stdout must print `expected` — U4's MATCH set of the W4/W6 sweep (113 of the no-arg `natrun` rows; the rows that refuse at compile or diverge stay out, because a refusal would fail the batch and a divergence would pin a known wrong answer) |
+| `jsfallback` | `jsfallback` | as `jsrun`, on the host's NO-WEBASSEMBLY path: `tools/wasm/wasm-fallback.sh` builds the wasm2js sidecar beside the artifact, `OSIER_NO_WASM=1 node` runs it (the sidecar is then REQUIRED, so a missing or broken one is a named FAIL) and stdout must print `expected` — U4b's 13, the fixtures W5b proved three ways: the export name wasm2js mangles, the i64/box boundary, the tail drivers |
 
 ## The registered checks
 
@@ -608,6 +610,19 @@ fails loudly rather than letting this listing go stale.
 | 550 | `stageemit` | `jsrun` | `main` | `"hello, world!"` | — | — | `stageemit.elm` |
 | 551 | `strings` | `jsrun` | `main` | `"6:5:x, y, z"` | — | — | `strings.elm` |
 | 552 | `subpartial` | `jsrun` | `main` | `2` | — | — | `subpartial.elm` |
+| 553 | `strings` | `jsfallback` | `main` | `"6:5:x, y, z"` | — | — | `strings.elm` |
+| 554 | `records` | `jsfallback` | `main` | `40` | — | — | `records.elm` |
+| 555 | `listcase` | `jsfallback` | `main` | `15` | — | — | `listcase.elm` |
+| 556 | `adtcase` | `jsfallback` | `main` | `13` | — | — | `adtcase.elm` |
+| 557 | `arraybasic` | `jsfallback` | `main` | `20799` | — | — | `arraybasic.elm` |
+| 558 | `taildeep` | `jsfallback` | `main` | `10000000` | — | — | `taildeep.elm` |
+| 559 | `tailswap` | `jsfallback` | `main` | `21` | — | — | `tailswap.elm` |
+| 560 | `wasm2int` | `jsfallback` | `main` | `42` | — | — | `wasm2int.elm` |
+| 561 | `wasm2string` | `jsfallback` | `main` | `6` | — | — | `wasm2string.elm` |
+| 562 | `wasm2import` | `jsfallback` | `main` | `true` | — | — | `wasm2import.elm` |
+| 563 | `wasm2record` | `jsfallback` | `main` | `true` | — | — | `wasm2record.elm` |
+| 564 | `wasm2cons` | `jsfallback` | `main` | `true` | — | — | `wasm2cons.elm` |
+| 565 | `wasm2adt` | `jsfallback` | `main` | `true` | — | — | `wasm2adt.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 552 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 565 checks.
