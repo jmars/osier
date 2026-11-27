@@ -14576,6 +14576,7 @@ checks rt rawMidText =
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
         ++ midcWordTailRows rt rawMidText
+        ++ midcParamCellRows rt rawMidText
         ++ midcValTestRows rt rawMidText
         ++ midcArmBindRows rt rawMidText
         ++ midcBoolCondRows rt rawMidText
@@ -23859,6 +23860,131 @@ armBindCellReads fn =
     String.contains "alloc8 8" fn
         && List.length (String.indexes "loadl " fn)
         >= 3
+
+
+{-| PARAMCELL — a raw-word PARAM that is ASSIGNED anywhere in its defun.
+
+`St.cells` is every name assigned anywhere (`assignedNames`, :281) and `isCell`
+(:262) is name-keyed, so an ASSIGNED param name is treated as a CELL — but the
+cell protocol (binder holds the ADDRESS of a `RawAllocN` block; reads are
+`RawWordLoad` :1918, writes `RawWordStore` :1220) was only ever SET UP by
+`SBind`'s declaration (:857).  A param binder is a REGISTER (`paramBinders`
+:773), so nothing was allocated for it and the loop's `x = x + 1` stored
+THROUGH `%a0` while the next read loaded FROM `%a0`-as-pointer: a SIGSEGV on
+BOTH arms (MEASURED: rc=139, with the local-counter twin printing 5).
+
+The fix gives the param the same auto-cell the declaration path gets, in the
+defun PROLOGUE: `Let cell = RawAllocN 1 in (RawWordStore {ptr = Var cell, 0,
+Var param}; body)` and `scope[name]` repointed at the cell binder.  The Lam
+param list is unchanged (the backend ABI still materialises `%a0`); only the
+name mapping changes, so the name-keyed EVar/SVarStore paths route every read
+and write through the cell and `%a0` is the INITIALISER alone.
+-}
+midcParamCellRows : Rt.Runtime -> String -> List String
+midcParamCellRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "PARAMCELL (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every PARAMCELL row below reads it, so this row is the one that says why the rest could not run"
+                False
+            ]
+
+        Ok wordRt ->
+            [ check "PARAMCELL (a) THE SHAPE, on BOTH arms: a `-> word` param assigned in a loop is an AUTO-CELL allocated in the defun's prologue — `alloc8 8`, exactly ONE `storel %a0` (the param register is only the INITIALISER), reads back through `loadl`, and NOT ONE `add %a0`, so no read and no write goes through the param register as a pointer.  MEASURED before this unit: `%t1 =l add %a0, %t0` in the loop body and `storel %t8, %t10` against it, i.e. `x = x + 1` wrote through `%a0` and the next read loaded from it (SIGSEGV, rc=139, on both arms)"
+                (case ( paramCellFn (emitUserSsa rt paramCellMid) "Pc1", paramCellFn (emitUserSsaWord wordRt paramCellMid) "Pc1" ) of
+                    ( Just valFn, Just wordFn ) ->
+                        paramCellShape valFn && paramCellShape wordFn
+
+                    _ ->
+                        False
+                )
+            , check "PARAMCELL (b) INIT-ONCE, IN THE PROLOGUE: the cell's `alloc8 8` and its init `storel %a0` both precede the `@loop` label — the structural property the SBind cell rule has (:849-867): the allocation and the initialiser run once on entry and never on a back edge, so no iteration can re-alloc the counter or re-seed it"
+                (case paramCellFn (emitUserSsaWord wordRt paramCellMid) "Pc1" of
+                    Just fn ->
+                        let
+                            iAlloc =
+                                firstLineWhere (String.contains "alloc8 8") fn
+
+                            iInit =
+                                firstLineWhere (String.contains "storel %a0,") fn
+
+                            iLoop =
+                                firstLineWhere (String.startsWith "@loop") fn
+                        in
+                        iAlloc >= 0 && iInit > iAlloc && iLoop > iInit
+
+                    Nothing ->
+                        False
+                )
+            , check "PARAMCELL (c) THE CLASS IS THE WHOLE RAW-WORD FAMILY, not `word` alone: a `bool` param assigned in the body (`flag = c == 1;`) gets the same cell on BOTH arms — `alloc8 8`, one `storel %a0`, no `add %a0` — because the judgment is `scalarWordTy` (:241), the same one the SBind path asks.  MEASURED before this unit: the bool shape segfaulted too (rc=139), so the defect was the param CASE, not the `word` class"
+                (case ( paramCellFn (emitUserSsa rt paramCellBoolMid) "Pc2", paramCellFn (emitUserSsaWord wordRt paramCellBoolMid) "Pc2" ) of
+                    ( Just valFn, Just wordFn ) ->
+                        paramCellShape valFn && paramCellShape wordFn
+
+                    _ ->
+                        False
+                )
+            , check "PARAMCELL (d) THE PRECISION THAT KEEPS THE CORPUS'S BYTES: a param NOT assigned anywhere stays a plain REGISTER — no cell (`alloc8 8`), no `storel` at all in the defun, and the body `ret`s `%a0` directly.  The judgment is the defun-wide `cells` set, so the fix can only move a defun it selects; this row is what reds if the prologue ever starts allocating for every param"
+                (case paramCellFn (emitUserSsaWord wordRt paramCellFlatMid) "Pc3" of
+                    Just fn ->
+                        not (String.contains "alloc8 8" fn)
+                            && not (String.contains "storel" fn)
+                            && String.contains "ret %a0" fn
+
+                    Nothing ->
+                        False
+                )
+            ]
+
+
+{-| The probe: a `-> word` defun whose loop counter IS the first param.
+-}
+paramCellMid : String
+paramCellMid =
+    "module Pc1\ndefun Pc1.f(x : word, n : word) -> word {\n  while (x < n) {\n    x = x + 1;\n  }\n  return x;\n}"
+
+
+{-| The `bool` twin — the class coverage.
+-}
+paramCellBoolMid : String
+paramCellBoolMid =
+    "module Pc2\ndefun Pc2.f(flag : bool, c : word) -> word {\n  flag = c == 1;\n  if (flag) {\n    return 22;\n  }\n  return 11;\n}"
+
+
+{-| The CONTROL: the same defun with an UNASSIGNED param — no cell may appear.
+-}
+paramCellFlatMid : String
+paramCellFlatMid =
+    "module Pc3\ndefun Pc3.f(x : word) -> word {\n  return x;\n}"
+
+
+{-| One defun's SSA text out of an emitted bundle (the bundle carries the
+runtime shims and the module's metadata, so the defun is found by its mangled
+symbol); `Nothing` when the source does not emit, so no row can pass vacuously
+on a refusal.
+-}
+paramCellFn : Result String String -> String -> Maybe String
+paramCellFn emitted moduleName =
+    case emitted of
+        Ok ssa ->
+            ssa
+                |> String.split "function "
+                |> List.filter (String.startsWith ("l $q_" ++ moduleName ++ "_x2ef("))
+                |> List.head
+
+        Err _ ->
+            Nothing
+
+
+{-| One emitted defun: the cell exists, `%a0` is stored once and never used as a
+pointer base, and reads come back through a `loadl`.
+-}
+paramCellShape : String -> Bool
+paramCellShape fn =
+    String.contains "alloc8 8" fn
+        && List.length (String.indexes "storel %a0," fn)
+        == 1
+        && String.contains "loadl" fn
+        && not (String.contains "add %a0" fn)
 
 
 {-| (a): the `val` re-declaration in a FALLING arm.

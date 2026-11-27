@@ -1,0 +1,141 @@
+// user-mid-paramcell.mid — A `-> word` PARAM THAT IS ASSIGNED, on BOTH arms,
+// end to end.
+//
+// WHAT IS BEING PINNED.  The lowerer's auto-cell judgment is name-keyed: every
+// binder ASSIGNED anywhere in its defun is in `St.cells`, and an assignment to
+// a raw-word class name lowers to a CELL STORE (`RawWordStore` through the
+// binder) while every read lowers to a CELL LOAD.  The cell's storage was only
+// ever allocated by the DECLARATION path (`SBind` -> `RawAllocN 1` + an init
+// store), and a PARAM is not a declaration: its binder is a REGISTER, the one
+// the backend materialises for the ABI.  So an assigned param had the cell's
+// READS AND WRITES but no cell: `x = x + 1` stored THROUGH `%a0` and the next
+// read loaded FROM `%a0` as a pointer.  MEASURED before the fix: SIGSEGV
+// (rc=139) on BOTH arms, with the local-counter twin printing its value.
+//
+// The fix gives such a param the same auto-cell a declaration gets, in the
+// defun's PROLOGUE (the Lam param list is unchanged — the register is only the
+// INITIALISER):
+//
+//   %t0 =l alloc8 8
+//   %t2 =l add %t0, %t1
+//   storel %a0, %t2        <- the param register, once
+//   @loop_0 ... loadl/storel via %t0 ...
+//
+// Slots (the driver prints them in this order, and the golden is the list):
+//
+//   slot  defun        call             answer  why it is load-bearing
+//   0     counter      0, 5             50      the loop counter IS the param,
+//                                               and an EARLY RETURN follows
+//                                               the loop (the shape the
+//                                               wordtail review measured)
+//   1     counter      0, 3             3       the same defun, no early return
+//   2     pair         1, 2, 3          12      TWO assigned params in one loop
+//                                               (two cells, two init stores)
+//   3     flag         1               22       the class is scalarWordTy, not
+//   4     flag         2               11       `word` alone (a bool param)
+//   5     flat         7               7        THE CONTROL: an UNASSIGNED
+//                                               param stays a plain register,
+//                                               so the fix cannot move it
+//   6     arm          3, 1            7        the write is inside an `if` ARM
+//   7     arm          3, 2            5        (the judgment is DEFUN-WIDE) and
+//                                               the read after the construct
+//                                               must still see the cell; slot 7
+//                                               is the other arm's `return`
+//
+// qbe-check.sh's `user-mid-paramcell` row is the WORD arm and
+// `user-mid-paramcell-val` is the VAL arm; their goldens are the same file
+// twice, so an answer that depends on the arm moves exactly one of them.
+module UserMidParamcell
+
+export UserMidParamcell.cell : val -> val -> val
+export UserMidParamcell.pair : val -> val -> val -> val
+export UserMidParamcell.flag : val -> val -> val
+export UserMidParamcell.flat : val -> val
+export UserMidParamcell.arm : val -> val -> val
+
+// SLOTS 0/1 — the counter IS the first param, assigned in the loop body.  An
+// early return AFTER the loop is the shape the wordtail review measured: the
+// loop's back edge carries the counter, and the `return` reads it once more.
+defun UserMidParamcell.counter(x : word, n : word) -> word {
+  while (x < n) {
+    x = x + 1;
+  }
+  if (x == 5) {
+    return 50;
+  }
+  return x;
+}
+
+// SLOT 2 — TWO assigned params, both live across the back edge, beside an
+// ordinary local counter (which has its own cell, so the defun allocates three).
+defun UserMidParamcell.pairLoop(a : word, b : word, n : word) -> word {
+  word i = 0;
+  while (i < n) {
+    a = a + 1;
+    b = b + 2;
+    i = i + 1;
+  }
+  return a + b;
+}
+
+// SLOTS 3/4 — the bool param: the SAME judgment (`scalarWordTy`) covers the
+// class, so the defect was the param CASE and not the `word` spelling.
+defun UserMidParamcell.flagOf(flag : bool, c : word) -> word {
+  flag = c == 1;
+  if (flag) {
+    return 22;
+  }
+  return 11;
+}
+
+// SLOT 5 — THE CONTROL: nothing is assigned, so no cell may appear and the body
+// still `ret`s `%a0` directly.
+defun UserMidParamcell.flatWord(x : word) -> word {
+  return x;
+}
+
+// SLOTS 6/7 — the assignment is inside an ARM.  The judgment is DEFUN-WIDE, so
+// the cell exists even though the write is conditional, and ARMBIND's scope
+// restore hands the continuation the PRE-statement scope — which already maps
+// the name to the CELL, so the read after the construct loads the cell.
+//
+// NOTE (MEASURED, pre-existing, out of this unit's scope): `recur(x)` on an
+// ASSIGNED param is refused loudly at emit ("raw-abi self-tail arg 0 is not the
+// param register a0 — the word loop can only recur on its constant params"), on
+// the pre-fix compiler too.  A celled param is therefore not a self-tail
+// argument; that refusal is the word loop's constant-param rule, not this
+// unit's subject, and no fixture here exercises it.
+defun UserMidParamcell.armAssign(x : word, c : word) -> word {
+  if (c == 1) {
+    x = 7;
+    if (c == 9) {
+      return 3;
+    }
+  } else {
+    return 5;
+  }
+  return x;
+}
+
+// The `val -> val` wrappers: `a`'s payload word is the first argument, the
+// rest are their own `val`s — the same convention as the other user-mid
+// fixtures, so the driver stays a list of calls.
+defun UserMidParamcell.cell(a : val, b : val) -> val {
+  return mknum(UserMidParamcell.counter(payload(a, 0), payload(b, 0)));
+}
+
+defun UserMidParamcell.pair(a : val, b : val, c : val) -> val {
+  return mknum(UserMidParamcell.pairLoop(payload(a, 0), payload(b, 0), payload(c, 0)));
+}
+
+defun UserMidParamcell.flag(a : val, b : val) -> val {
+  return mknum(UserMidParamcell.flagOf(payload(a, 0) == 1, payload(b, 0)));
+}
+
+defun UserMidParamcell.flat(a : val) -> val {
+  return mknum(UserMidParamcell.flatWord(payload(a, 0)));
+}
+
+defun UserMidParamcell.arm(a : val, b : val) -> val {
+  return mknum(UserMidParamcell.armAssign(payload(a, 0), payload(b, 0)));
+}
