@@ -1,6 +1,9 @@
 module Mid.Wasm.Bin exposing
     ( Bytes
+    , activeElemSegment
     , base64
+    , funcTable
+    , funcref
     , moduleBytes
     , s64
     , section
@@ -39,9 +42,11 @@ module Mid.Wasm.Bin exposing
 -- WHAT IS DELIBERATELY NOT HERE (recorded, not faked): the f32/f64 bit
 -- encoders (W1's word-class slice has no float constants — a float literal is
 -- a LOUD refusal in Mid.Wasm.Emit, not a silently-misencoded double), the
--- `data` section (no static tables in W1; the boot's `qbe_meta` analog is W4),
--- and the `import` section (W1's module imports nothing — the host seats in
--- §2 D3(iii) are W2+).
+-- `import` section (W1's module imports nothing — the host seats in §2 D3(iii)
+-- are W2+), and the `start` section (the boot is an EXPORT the host calls, not
+-- the module's own entry).  The `data` section and the TABLE/ELEMENT pair have
+-- writers now — W4 and W8b filled them in — because both are content the
+-- emitter derives from the tree (static bytes; the reached defuns).
 
 
 {-| A byte string: values 0..255, in file order.
@@ -68,6 +73,45 @@ moduleBytes sections =
 section : Int -> Bytes -> Bytes
 section ident body =
     ident :: (u32 (List.length body) ++ body)
+
+
+-- ============================ THE FUNCTION TABLE ============================
+-- W8b (plan §2(a), the WASM-side closure route): a wasm CODE POINTER is an
+-- index into a TABLE, and the only instruction that calls through one is
+-- `call_indirect`.  Both halves live here for the same reason the sections do:
+-- the format's encoding, not a tool the build cannot reach.
+
+
+{-| The element type of a function table — `funcref`, the only reference type
+this module's tables carry.  Its own binding so the table and the element
+segment cannot spell it differently.
+-}
+funcref : Bytes
+funcref =
+    [ 0x70 ]
+
+
+{-| The table section's ONE table: `funcref` with a fixed size.  The limits
+flags byte is 0x00 — a minimum and NO maximum — so the table cannot grow: every
+slot this module can ever call is one the element segment filled, which is the
+index a `RawSym` bakes in.
+-}
+funcTable : Int -> Bytes
+funcTable n =
+    funcref ++ [ 0x00 ] ++ u32 n
+
+
+{-| One ACTIVE element segment over table 0: flags 0x00 (active, table 0, a
+function-index vector), the offset as an `i32.const` expression, then the
+function indices.  Element `k` of the vector lands in table slot
+`tableOffset + k`, so the vector's ORDER is the index mapping and the order must
+be deterministic (`Mid.Wasm.Emit` builds it in reach order).
+-}
+activeElemSegment : Int -> List Int -> Bytes
+activeElemSegment tableOffset funcIndices =
+    -- `i32.const`'s operand is signed LEB128; `s64` below IS that encoder (the
+    -- encoding is width-independent for a non-negative offset).
+    [ 0x00, 0x41 ] ++ s64 tableOffset ++ [ 0x0B ] ++ u32 (List.length funcIndices) ++ List.concatMap u32 funcIndices
 
 
 -- ============================ LEB128 ============================
