@@ -2426,6 +2426,17 @@ elmerr a2b_polyunify 'a polymorphic type may not be unified'
 # checked (`checkAgainst` does not descend into a `let` expression). Both were
 # MEASURED by the U2 review and pinned by no row.
 #
+# THE NOT-TOO-GENERAL RE-CHECK (`a2b_letgen_free`, A2b U3-FIX): the let seat
+# freshens the annotation's FREE generics FLEXIBLY (only a binder's own
+# variables are skolemised), so the RHS check could BIND one while the stored
+# scheme stayed the annotation — `let f : (type a. a -> b) -> b; f = \g -> 3`
+# COMPILED and printed `3` for a `main : String` (MEASURED on the branch before
+# the fix, native binary). The top level has refused exactly this shape since
+# OPTION-B soundness (`annotationNotTooGeneral`); `letAnnotationNotTooGeneral`
+# runs the same check on the let path before the scheme is stored. A free
+# generic the body does NOT pin (it arrives through a domain) stays a generic
+# and the binding keeps it — TestMain pins that side.
+#
 # NO row registers a compile group (the rank-2 shape), so the corpus baseline's
 # artifact set stays 170 and byte-identity keeps proving no live program moved.
 add_check natrun a2b_letpos main "$(read_expected a2b_letpos)" "" "" "$FIX/a2b_letpos.elm" "" a2b_letpos "$FIX/a2b_letpos.elm"
@@ -2435,6 +2446,7 @@ elmerr a2b_letgen 'a binding may not be let-generalized to a polytype'
 elmerr a2b_letescape "$A2B_ESCAPE_MSG"
 elmerr a2b_tupleescape "$A2B_ESCAPE_MSG"
 elmerr a2b_letfieldval 'a polymorphic type may not be unified'
+elmerr a2b_letgen_free 'annotation is too general'
 
 # --- RANK-2 U3: THE EXAMPLES (the trout handler + the flagship's rank-2 positive) ---
 #

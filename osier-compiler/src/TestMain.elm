@@ -15103,6 +15103,18 @@ rank2Rows =
         letGenSrc =
             header ++ "mk : { g : (type a. a -> a) }\nmk =\n    { g = \\x -> x }\n\n\nmain : String\nmain =\n    let\n        h =\n            mk.g\n    in\n    if h 1 == 1 then h \"x\" else \"no\"\n"
 
+        -- A2B U3-FIX: THE LET PATH'S "ANNOTATION IS TOO GENERAL" RE-CHECK. `b`
+        -- is a FREE generic of the annotation (not the binder's), so the seat
+        -- freshens it FLEXIBLY and the RHS can pin it — while the scheme the
+        -- binding stores IS the annotation.
+        letGenFreeSrc =
+            header ++ "main : String\nmain =\n    let\n        f : (type a. a -> b) -> b\n        f =\n            \\g -> 3\n    in\n    f (\\x -> \"s\")\n"
+
+        -- The other side of the same rule: a free generic the body does NOT pin
+        -- (it arrives through a DOMAIN) stays a generic and the binding keeps it.
+        letGenFreeOkSrc =
+            header ++ "main : Int\nmain =\n    let\n        f : b -> (type a. a -> a) -> b\n        f x g =\n            x\n    in\n    f 7 (\\y -> y)\n"
+
         -- A2B U3: THE TUPLE-NESTED FIELD, and its escape half.
         tupleFieldSrc =
             header ++ "use : ( { g : (type a. a -> a) }, Int ) -> String\nuse ( r, n ) =\n    if r.g n == n then r.g \"x\" else \"no\"\n\n\nmain : String\nmain =\n    use ( { g = \\x -> x }, 1 )\n"
@@ -15282,6 +15294,10 @@ rank2Rows =
         (String.contains escapePosMsg (summaryOf letEscapeSrc))
     , check "A2B U3 negative — THE F0 TWIN AT `let` GENERALIZATION, refused BY NAME: `let h = mk.g in ...` infers the field's `TForall` as the binding's WHOLE type, so generalizing it would make the binding a first-class POLYTYPE value — a shape this checker has no rule for (a polytype is checked at a position, never stored). MEASURED on main @8db3d7c: this program COMPILED, so the row pins a deliberate CONSERVATIVE refusal — the direct read (`mk.g 1`) and the ANNOTATED binding (`letPosSrc` above) both still work. The test is `isForall`, NOT `containsForall`: a value whose type merely HAS a polytyped field (`let r2 = { r | g = \\x -> x }`, U2's `a2b_fieldupdate`) is an ordinary value and still passes"
         (String.contains forallGenMsg (summaryOf letGenSrc))
+    , check "A2B U3-FIX negative + accept — A `let` ANNOTATION'S FREE GENERIC MAY NOT BE SPECIALIZED BY THE RHS: `let f : (type a. a -> b) -> b; f = \\g -> 3` refuses `annotation is too general`, the top level's own rule (`annotationNotTooGeneral`, the clause tail) replicated at the let seat. `instantiatePartial` freshens a FREE generic FLEXIBLY (only a binder's own variables are skolemised), so the RHS check bound `b` at `number` while the stored scheme still promised `forall b` — MEASURED before the fix: this program COMPILED and its native binary printed `3` for a `main : String`. The second half is the no-over-refusal side: a free generic the body does NOT pin (it arrives through a domain) stays a generic, and the binding keeps it"
+        (String.contains "annotation is too general" (summaryOf letGenFreeSrc)
+            && inferPasses letGenFreeOkSrc
+        )
     , check "A2B U3 accept — THE TUPLE-NESTED FIELD, SETTLED BY SEATING IT: `use : ( { g : (type a. a -> a) }, Int ) -> String` with `use ( r, n ) = if r.g n == n then r.g \"x\" else \"no\"` CHECKS and reads the SAME field at an Int and a String. The door legalized the spelling at U1 while the checker refused it at the unifier (`a polymorphic type may not be unified`, MEASURED on main @8db3d7c) — a door/checker split. `checkAgainst`'s TUPLE arm walks an expected `TTuple` whose elements contain a binder element by element, so the record reaches U2's field seat; a shared instantiation reds the second read with the rank-1 wall"
         (inferPasses tupleFieldSrc)
     , check "A2B U3 negative — THE TUPLE SEAT KEEPS THE ESCAPE DISCIPLINE: the same signature with the field's value taken from the enclosing lambda's parameter refuses with the generalized summary. The seated route CHECKs the record element (U2's field seat: skolemise → check → escape → unmark) instead of inferring and unifying it, so the escape check fires with the RECORD type as its result surface. Without the tuple arm the same program refuses EARLIER and for a different reason (`a polymorphic type may not be unified`, MEASURED on main @8db3d7c)"

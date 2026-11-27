@@ -3234,7 +3234,11 @@ signature SPELLS a nested `type` binder is CHECKED, not dropped:
   4. THE ESCAPE CHECK, with THE LET-BOUND SCHEME'S BODY as the result surface
      (plan §4): a skolem reaching the annotation would be a polytype leaking
      into a binding, the F0 shape;
-  5. un-mark the skolems.
+  5. un-mark the skolems;
+  6. THE NOT-TOO-GENERAL RE-CHECK (`letAnnotationNotTooGeneral`), the top-level
+     clause tail's `annotationNotTooGeneral` replicated here: the annotation's
+     FREE generics are freshened FLEXIBLY by step 1, so the body check can BIND
+     one, and the scheme stored below is the annotation.
 
 The binding's scheme is the ANNOTATION (quantifiers = its free variables), never
 whatever the body inferred: that is what makes the binding usable at two types,
@@ -3247,6 +3251,17 @@ inferAnnotatedLet ctx fn impl annotatedType =
     let
         range =
             Node.range fn.declaration
+
+        -- The re-check's refusal names the ANNOTATION, the thing the definition
+        -- over-promises about (the top-level one names the declaration, whose
+        -- range there starts at the signature; a `let`'s starts at the RHS).
+        annotRange =
+            case fn.signature of
+                Just (Node _ sig) ->
+                    Node.range sig.typeAnnotation
+
+                Nothing ->
+                    range
 
         scheme =
             { quantifiers = Env.freeVars annotatedType, body = annotatedType, bound = [] }
@@ -3264,12 +3279,43 @@ inferAnnotatedLet ctx fn impl annotatedType =
                                         |> andThen (\_ -> escapeCheck ctx range skolems annotatedType preKeys)
                                         |> andThen (\_ -> unmarkSkolems skolems)
                                 )
+                            |> andThen (\_ -> letAnnotationNotTooGeneral ctx annotRange scheme expected)
                             |> map (\_ -> scheme)
 
                     _ ->
                         checkLetBodyAgainst ctx range impl expected annotatedType
+                            |> andThen (\_ -> letAnnotationNotTooGeneral ctx annotRange scheme expected)
                             |> map (\_ -> scheme)
             )
+
+
+{-| A2b U3-FIX — THE "ANNOTATION IS TOO GENERAL" RE-CHECK ON THE LET PATH.
+
+`instantiatePartial` freshens the annotation's FREE generics FLEXIBLY (only a
+binder's own variables are skolemised), so the RHS check may BIND one — and the
+scheme this seat stores IS the annotation. A binding that specialized a generic
+the annotation promises to keep general therefore makes the stored scheme a lie:
+`let f : (type a. a -> b) -> b; f = \g -> 3` compiled and answered `3` for a
+`main : String`, because the call site instantiates `b` at its own choice. The
+top level has refused exactly this shape since OPTION-B soundness
+(`annotationNotTooGeneral`, the clause tail); a `let` annotation is a
+DECLARATION too, so the same check runs here, before the scheme is stored.
+
+`fullType` is the FRESHENED ANNOTATION after the check (zonked), not the body's
+inferred type: the body was CHECKED against this type, so every specialization
+it forced is exactly a binding of one of these fresh variables, and keeping the
+annotation's own shape is what makes the shapes that are legal ONLY at a `let`
+checkable — a `type` binder at the annotation's top is a legal `let` position
+(`a2b_letpos`) and an ILLEGAL top-level one, so the top level never sees it.
+
+`typeFixes` is empty: that exemption pins CLOSED holes, and this seat does not
+close holes (there is no `closeTypeHoles` on this path), so a hole here is an
+ordinary generic of the scheme.
+-}
+letAnnotationNotTooGeneral : Ctx -> Range -> Scheme -> Type -> M ()
+letAnnotationNotTooGeneral ctx range scheme expected =
+    zonkM expected
+        |> andThen (\zexp -> annotationNotTooGeneral ctx.env range [] [] scheme zexp)
 
 
 {-| The let seat's body check: the annotation's arrow spine peels by the number
