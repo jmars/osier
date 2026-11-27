@@ -1,0 +1,65 @@
+// THIS UNIT — C's `else if` CHAIN, end to end on BOTH arms.
+//
+// The surface used to accept exactly one spelling of an else: a braced block.
+// `else { if (c) {..} else {..} }` ran; `else if (c) {..}` was a syntax error
+// (`expected `{`` at the `if`).  The parser now DESUGARS the chain into the
+// nested spelling's exact AST, so the checker and the lowerer never see it —
+// and this fixture is written ONLY in the chain spelling, so a grammar
+// regression fails the COMPILE rather than moving a number.
+//
+// Every shape the sugar covers is reached (an unreached defun is pruned before
+// lowering, so it would measure nothing):
+//
+//   * `chain`    — a TERM-position chain, three arms + a final `else`: the
+//     block's terminator is the outer `if` and each `else if` is a nested
+//     `TIf` term inside its else block.
+//   * `onesided` — a chain with NO final `else` (the recursion hands back
+//     `Nothing` from the inner tail), followed by the block's own `return`.
+//   * `stmt`     — a chain in STATEMENT position (`SIf`): the `if` is not the
+//     block's terminator because `return r;` follows it.
+//
+// `answer` CALLS all three, so the value is load-bearing on every branch:
+// answer(0) = 10+11+100 = 121, answer(1) = 20+22+9 = 51,
+// answer(2) = 30+33+200 = 263, answer(3) = 40+33+9 = 82, and the row's main
+// sums them to 517.  The two rows (`user-mid-elseif` and its `-val` twin) are
+// the same program on the two arms and their goldens are the same bytes: an
+// answer that depends on the arm moves exactly one of them.
+module UserMidElseif
+
+export UserMidElseif.answer : val -> val
+
+defun UserMidElseif.chain(n : word) -> word {
+  if (n == 0) {
+    return 10;
+  } else if (n == 1) {
+    return 20;
+  } else if (n == 2) {
+    return 30;
+  } else {
+    return 40;
+  }
+}
+
+defun UserMidElseif.onesided(n : word) -> word {
+  if (n == 0) {
+    return 11;
+  } else if (n == 1) {
+    return 22;
+  }
+  return 33;
+}
+
+defun UserMidElseif.stmt(n : word) -> word {
+  word r = 9;
+  if (n == 0) {
+    return 100;
+  } else if (n == 2) {
+    return 200;
+  }
+  return r;
+}
+
+defun UserMidElseif.answer(a : val) -> val {
+  word x = payload(a, 0);
+  return mknum(UserMidElseif.chain(x) + UserMidElseif.onesided(x) + UserMidElseif.stmt(x));
+}

@@ -91,6 +91,25 @@ Citations — `TestMain` rows: ``B4 PARSE (exact AST): `while (c) {..}` is an `S
 (`while`), ``B4 PARSE (exact AST): `do {..} while (c);` keeps its CONDITION on the statement (`SDoWhile`) — C's continue-evaluates-the-condition rule needs it, so it is not desugared away in the parser`` (`do`/`while`, condition kept on the statement for C's
 continue-evaluates-the-condition rule), ``B4 PARSE (exact AST): `for (init; c; step) {..}` carries BOTH head statements — `init` (`i = 0;`) and `step` (`i = i + 1`, its `;` optional as in C) — and an EMPTY body is `TContinue` `` (`for`, both head statements, `;` optional), ``B4 PARSE (exact AST): `break;`/`continue;` are TERMS (they end the block, like `return`), so `if (c) { break; }` parses as the ordinary mid-block if with a diverging branch`` (`break`/`continue` are terminators).
 
+**`else if` chains are C's.** `if (a) { .. } else if (b) { .. } else { .. }` — and the
+one-sided `if (a) { .. } else if (b) { .. }` with no final `else` — parse in BOTH
+statement position and terminator position (`SIf` and `TIf`). The chain is PARSER SUGAR:
+`ifTail` desugars it into exactly the AST the nested spelling `else { if (b) { .. } }`
+builds (an else block with no statements whose terminator is the inner `if`, the
+synthesized node's span at the inner `if` keyword), so the checker and the lowerer never
+see a chain and the two spellings emit the same bytes. Citations — `TestMain` rows
+`ELSEIF (a)` (the whole parsed tree equals the nested spelling's), `(c)` (three deep),
+`(d)` (one-sided), `(b)` (the synthesized span points at the inner `if`), `(e)`/`(f)`
+(the two spellings' `.ssa` is the same string on the word arm AND the val arm),
+`(g)`/`(h)`/`(i)` (the rejects stay loud: a stray `else`, an `else` followed by
+something that is neither a block nor an `if` — the message names both spellings — and
+`else if` without the condition's parentheses), and fixture
+`tools/qbe/fixtures/user-mid-elseif.mid`, whose printed 517 takes every arm of a
+term-position chain, a one-sided chain and a statement-position chain. The block-branch
+`if` EXPRESSION (`EIfBlock`, §1.4) is NOT extended: its else is a braced VALUE block on
+both arms, so `if (c) { .. } else if (..) { .. }` in an expression slot stays a loud
+reject (row `ELSEIF (j)`).
+
 Two differences you must internalise:
 
 - **`break;` and `continue;` are TERMINATORS**, like `return`. They end the block; they
