@@ -3133,6 +3133,46 @@ elmerr a3_given_none  'no instance for A3GivenNone.Decode a'
 elmerr a3_given_wrong 'no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int'
 elmerr a3_given_rank2 'a `type` binder is allowed only in a function'"'"'s argument position'
 
+# ======================= A3 U4: THE EXAMPLES + THE WILDCARD PIN =============
+# U4 adds NO compiler behaviour: the rows below pin what U2/U3 already do, in
+# the two shapes the paper cites and in the one gap the U2 review found
+# unpinned.  Every row registers NO compile group (the `givenrow`/`elmerr`
+# shape), so the corpus baseline's artifact set stays at 170.
+#
+# (1) THE WILDCARD PIN (the U2 review's should-fix; plan §10-ii).  An instance
+# reachable ONLY through `import X exposing (..)` is not a candidate: the
+# scoped table is built from each import's EXPLICITLY bare-exposed names, and
+# a wildcard/absent exposing list contributes none.  The refusal is the SOUND
+# direction — a MISSING instance, never a silently chosen wrong one — and it
+# was measured but unpinned, so a regression that let a wildcard populate the
+# table (or that dropped the refusal) passed 605/605.  The row MOVES when the
+# M3 wildcard-import limitation is lifted; the fixture says so.
+#
+# (2) THE TROUT-ALTERNATIVE EXAMPLE (examples/research/given-alternative/):
+# the `Alt`-shaped class, one `given` instance, a PARAMETRIC consumer
+# (`(given Alt a) -> List a -> a`) resolved to it and run natively.  It pins
+# the class-shaped half of trout's Alternative; the HKT half is A5 (parked)
+# and the SECOND-instance case is the documented ambiguity (measured in the
+# example's README, not pinned here — an ambiguity row already exists).
+#
+# (3) THE I7 TIER-2 CODEC (examples/research/given-codec/): the dictionary the
+# resolver passes IS the Tier-1 `Codec a` GADT value — two instances of one
+# class coexisting because the constraints are CONCRETE, the resolver's
+# insertion visible in the emitted `main`, and a decode/encode round trip that
+# runs.  `given_codec_parametric` is the design's PARAMETRIC spelling, which
+# the checker refuses because the GADT index is rigid; it is pinned as a
+# boundary with teeth (the row goes RED the day the gap closes).
+#
+# The arithmetic from main's 605 registered checks is 605 + 4 = 609.
+givenreject a3_given_wildcard a3_given_wildcardlib 'no instance for A3GivenWildcard.Show a'
+
+GA="$ROOT/examples/research/given-alternative"
+GC="$ROOT/examples/research/given-codec"
+
+add_check natrun given_alt main "$(read_expected given_alt)" "" "" "$GA/GivenAlt.elm" "" given_alt "$GA/GivenAlt.elm"
+add_check natrun given_codec main "$(read_expected given_codec)" "" "" "$GC/GivenCodec.elm" "" given_codec "$GC/GivenCodec.elm"
+add_check natreject given_codec_parametric "" 'no instance for GivenCodecParametric.Codec a' "" "" "$GC/GivenCodecParametric.elm" "" elmerr
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any
