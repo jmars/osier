@@ -385,6 +385,142 @@ OWN sources.  A same-invocation consumption would need the driver to write the
 module before compiling the group — not wired, and not needed by the route
 generator, which reads the report to decide what to emit.
 
+## The route dispatch as staged text (M2)
+
+`examples/research/router-staging` generates trout's **route dispatch** — a
+`route : String -> String` with one case arm per route, plus the label-keyed
+table of per-route builders — from a reified route list, through the same
+`--stage` seam.  It is the reporting channel's first consumer: the request
+record the dispatch constructs is checked against the record the CHECKER
+inferred, not against a type the generator was told.
+
+### The two invocations
+
+Invocation 1 compiles the handlers with the flag ON; the report lands in the
+stage dir:
+
+```sh
+cd osier-compiler
+OSIER_TYPES_OUT=1 QBE_ENTRY=App.main OSIER_STAGE_DIR=/tmp/router-s1 \
+  node run.js --stage StageHookGen.emit core-libs/Staging.elm \
+    ../tests/elm-fixtures/stagehook_gen.elm \
+    -- ../examples/research/router-staging/Routes.elm \
+       ../examples/research/router-staging/App.elm /tmp/router.s1.ssa
+cat /tmp/router-s1/M1Types.elm
+```
+
+Invocation 2 runs the generator over that report with the flag OFF, in its own
+stage dir, and stage 2 re-parses and re-typechecks the module it emitted beside
+the consumer:
+
+```sh
+cd osier-compiler
+QBE_ENTRY=RouterMain.main OSIER_STAGE_DIR=/tmp/router-s2 \
+  node run.js --stage RouterGen.emit core-libs/Staging.elm \
+    /tmp/router-s1/M1Types.elm \
+    ../examples/research/router-staging/Routes.elm \
+    ../examples/research/router-staging/RouterGen.elm \
+    -- ../examples/research/router-staging/Routes.elm \
+       ../examples/research/router-staging/App.elm \
+       ../examples/research/router-staging/RouterMain.elm /tmp/router.s2.ssa
+```
+
+Two invocations, not one, because `M1Types.elm` is written after stage 1 has
+already typechecked its source list (the section above; the same-invocation
+`import M1Types` is refused).  The flag stays OFF on invocation 2: with it ON
+the driver would overwrite the stage dir's `M1Types.elm` from the group's own
+report, and stage 1 would read a report about the wrong program.
+
+### The generated module's shape
+
+`module RouterEmit exposing (route, table)`, and the parts a reader should
+check against `tests/elm-fixtures/expected/router_emit.module.txt`:
+
+- `import <App> exposing (<handler names…>)` — module and function names split
+  from the report's entry name at the FIRST dot (`App.handleUser`), so the
+  import is bound by stage 2, not trusted by the generator.
+- `route : String -> String` — `case splitPath path of` with one arm per route;
+  a param'd arm builds the request record from the segments
+  (`handleUser { id = toInt id }`), a static arm calls its handler with no
+  argument (a hole whose body demands no field is refused, so a static route's
+  handler is an ordinary value), and the fallback is `"404"`.
+- `table : { <label> : String -> String, … }` — one field per route label, each
+  a closure over `route`, consumed at a LITERAL `Label` term (the C3 wall: a
+  generic `getField` over an existential label is refused).
+- `splitPath` / `pathSegment` / `toInt` — hand-rolled over resolve-table rows
+  only (`String.isEmpty`/`startsWith`/`dropLeft`/`slice`/`length`/`toList`,
+  `List.foldl`, `Char.toCode`); no dotted `String.split`, which has no row.
+
+### The licence: every piece of raw text, and the door that would catch it
+
+The generated module is raw template text, so each category of text it carries
+is either cross-checked at stage 1 against the checker's own report or left to
+a FAIL-ABLE stage-2 refusal.  Both, in fact, for the first two:
+
+- **handler names and their module** — raw text from the route list and from the
+  report's entry name.  Stage 1: the handler must BE in the report (a param'd
+  route whose handler has no reported hole is refused), and stage 2 refuses a
+  name that does not resolve (`unknown name`).  This is the door
+  `router_mismatch` pins.
+- **request field names and their rendered types** — the route's `Param`s must
+  EQUAL the reported record: same names, same rendered types (`PInt` is `Int`,
+  `PStr` is `String`; any other rendered type is refused by name at stage 1).
+  The comparison is an equality against `Type.Synthesize.renderType`'s output —
+  the renderer the diagnostics use — so it cannot drift from the checker.
+  Stage 2 re-checks the construction against the handler's closed scheme
+  (`missing field` / unify), which is why a route list that lies cannot produce
+  a wrong-but-compiling dispatch.  `router_badparam` is the stage-1 half.
+- **route labels** (the table's field names) — raw text from the route list.
+  The consumer names the same label at a literal `Label` term, and a mismatch is
+  `missing field` at stage 2; two routes with ONE label are the duplicate-field
+  case below.
+- **path segment literals** — raw text; a bad literal is a parse error when
+  stage 2 re-parses the module, so the arm cannot compile while meaning
+  something else.
+- **the generator's own identifiers** (`route`, `table`, `splitPath`,
+  `pathSegment`, `toInt`) — generator-fixed literals, and the generator refuses
+  a handler of one of those names at stage 1 so the import cannot collide with
+  the definitions it emits.  Without the guard the collision is still refused,
+  but at stage 2 and by an unnamed class (measured both ways) — one full
+  invocation later.
+
+**How a stage-1 refusal surfaces (MEASURED).**  `emit` answers a sentence such
+as `router: route params do not match the reported record of <h>` as its TEXT;
+it has no `module` header, so the hook refuses to write a module and the build
+stops with
+`err --stage: the text RouterGen.emit emitted declares no \`module <Name>\` header, so it cannot be written as a module`.
+The generator's own sentence is its ANSWER, not the driver's payload — a
+`String`-returning generator cannot raise a message of its own through the hook
+— so the gate pins the hook's sentence (and, for the stage-1 door, that NO
+module was written), never a `router:` substring.
+
+**The duplicate-label guard (#550).**  Two routes with one label generate a
+table record with a duplicate field, and stage 2 refuses it:
+`a record field label must be defined once: \`user\` is defined twice`
+(`router_duplabel`).  This is the row that closes the gap the Links era had to
+record as a named limitation: the duplicate-field rule is a landed checker
+refusal, and the router's generated table is a fail-able instance of it.
+
+**Determinism.**  `emit` is a pure function of (`Routes.routes`,
+`M1Types.typesJson`): it reads no clock, no environment and no file.  The
+`router_det` row runs invocation 2 twice into separate stage dirs and compares
+the two generated modules byte for byte.
+
+| row | property |
+| --- | --- |
+| `router_app` | the handlers with no staging and no generated code (`"user 42\|index\|2"`) |
+| `router_types` | the sidecar AND `$OSIER_STAGE_DIR/M1Types.elm` are byte-identical to `expected/router_types.*` |
+| `router_main` | end to end through `--stage`: the generated dispatch and table, consumed beside the handlers (`"user 42\|404\|user 42"`) |
+| `router_emit_text` | the module the hook WROTE is byte-identical to `expected/router_emit.module.txt` |
+| `router_oracle` | every generated path answer == the hand-written twin's, and the table at a literal label, in one native binary (`user=ok:index=ok:miss=ok:table=ok`) |
+| `router_det` | two `--stage` runs write byte-identical generated text |
+| `router_mismatch` | a handler name that does not resolve FAILS THE BUILD at stage 2 (`unknown name: handleUserz`) |
+| `router_badparam` | a param whose type disagrees with the report stops the build at STAGE 1 (`… declares no \`module <Name>\` header …`) and writes no module |
+| `router_duplabel` | two routes with one label FAIL THE BUILD at stage 2 (`a record field label must be defined once`) |
+
+None of the nine registers a compile group, so the `.ssa` corpus baseline does
+not move.
+
 ## Not in v1 (recorded, not built)
 
 - **The selfhost/native driver twin** (`NativeMain --stage`) — H4b.  v1 is the
