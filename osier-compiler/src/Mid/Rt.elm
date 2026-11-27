@@ -2200,10 +2200,17 @@ on a shared defun is followed on both arms and the val arm would go "unknown
 global".  Same failure class, same remedy: roots here.  They have no `rtDeps`
 rows of their own because everything they call (`Rt.gcNumOut`/`Rt.gcNum`) is
 already emitted on every arm.
+
+THE SEAT CENSUS'S TWO (`Rt.censSeat`/`censSeatLine`, affine U0) ride the same
+list for the same reason: `censSeat` is called from the word-arm half of
+`Rt.allocVector`/`allocRaw` (SHARED defuns) and from `Rt.censDump`, and
+`censSeatLine` only from `censDump`.  Unseeded, the word arm links and dies
+(`undefined reference to q_Rt_x2ecensSeat`) — the `Rt.censTick` lesson above,
+so they are seeded with it rather than rediscovered.
 -}
 wordArmSeeds : List String
 wordArmSeeds =
-    keepRtDependencies [ "Rt.allocKind", "Rt.allocCons", "Rt.allocFloat", "Rt.allocSym", "Rt.allocRecord", "Rt.boxInt", "Rt.recEqGo", "Rt.kindHdr", "Rt.mkStream", "Rt.symToStr", "Rt.censInit", "Rt.censBump", "Rt.censTick", "Rt.censKind", "Rt.censDump" ]
+    keepRtDependencies [ "Rt.allocKind", "Rt.allocCons", "Rt.allocFloat", "Rt.allocSym", "Rt.allocRecord", "Rt.boxInt", "Rt.recEqGo", "Rt.kindHdr", "Rt.mkStream", "Rt.symToStr", "Rt.censInit", "Rt.censBump", "Rt.censTick", "Rt.censSeat", "Rt.censSeatLine", "Rt.censKind", "Rt.censDump" ]
 
 
 {-| THE SEATS LOWER NAMES DIRECTLY (zighost Z2/Z3): the plain vec-store writer

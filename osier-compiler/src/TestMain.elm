@@ -3891,6 +3891,118 @@ checks rt rawMidText =
             _ ->
                 False
         )
+    , check "AFFINE U0 — THE SEAT CENSUS'S IDS ARE ONE SET OF NUMBERS: runtime.mid's `// SEAT-CONTRACT:` rows, each tick site's `mknum(<id>)`, and censDump's `censSeatLine(mknum(<id>))` row all agree seat by seat, and the val arm carries NONE of it. The per-seat ranking that decides which seat the affine pass rewrites first is read off this table, so an id renumbered at one site and not the others would silently attribute a whole kind's volume to the wrong site — and the table is the only place the ids exist, because they are hand-assigned."
+        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+            ( Ok valText, Ok wordText ) ->
+                let
+                    rows =
+                        seatContractRows wordText
+
+                    col i =
+                        List.filterMap (List.head << List.drop i) rows
+
+                    seatIds =
+                        List.range 0 13
+
+                    tickCounts =
+                        List.map (\i -> countOf ("call Rt.censSeat(mknum(" ++ String.fromInt i ++ "),") wordText) seatIds
+
+                    dumpCounts =
+                        List.map (\i -> countOf ("call Rt.censSeatLine(mknum(" ++ String.fromInt i ++ "),") wordText) seatIds
+
+                    -- The dump row's OWN rawstr names the seat its id names, so
+                    -- the printed line cannot drift from the contract row.
+                    dumpNames r =
+                        case r of
+                            _ :: i :: n :: k :: _ ->
+                                String.contains
+                                    ("rawstr(\"alloc-census: seat " ++ i ++ " " ++ n ++ "(kind " ++ k ++ ") count=\")")
+                                    wordText
+
+                            _ ->
+                                False
+                in
+                List.length rows
+                    == 14
+                    && col 1
+                    == List.map String.fromInt seatIds
+                    && col 2
+                    == [ "Rt.allocCons"
+                       , "Rt.allocVector"
+                       , "Rt.allocRaw"
+                       , "Rt.allocRecord"
+                       , "Rt.allocSym"
+                       , "Rt.allocKind"
+                       , "Rt.allocFloat"
+                       , "Rt.cons"
+                       , "Rt.@p"
+                       , "Rt.con"
+                       , "Rt.absvector"
+                       , "Rt.closureCaps"
+                       , "Rt.closureBody"
+                       , "Rt.boxInt"
+                       ]
+                    && col 3
+                    == [ "4", "10", "1", "14", "2", "var", "12", "4", "4", "10", "10", "10", "6", "13" ]
+                    -- One tick per seat, except the two constructors whose
+                    -- `@consArr`/`@!consArr` twins are two spellings of one site.
+                    && tickCounts
+                    == [ 1, 1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1 ]
+                    && dumpCounts
+                    == List.repeat 14 1
+                    && List.all dumpNames rows
+                    -- WORD-ARM ONLY, in both directions: the splice is what
+                    -- keeps the val arm byte-identical, and a seat that leaked
+                    -- into it would move every val-arm fixture.
+                    && not (String.contains "censSeat" valText)
+                    && not (String.contains "SEAT-CONTRACT" valText)
+                    -- The seeds (the kindHdr lesson): a seat called from a SHARED
+                    -- defun cannot ride `rtDeps`, so it must be rooted here or
+                    -- the word arm links and dies on an undefined symbol.
+                    && List.member "Rt.censSeat" Rt.wordArmSeeds
+                    && List.member "Rt.censSeatLine" Rt.wordArmSeeds
+
+            _ ->
+                False
+        )
+    , check "AFFINE U0 — THE SEAT TICK IS EMITTED IN THE WORD ARM'S CONSTRUCTION SITE AND NOWHERE ON THE VAL ARM: lowering the runtime with `Rt.cons` as the entry, the word arm's `Rt.allocCons` body CALLS `q_Rt_x2ecensSeat` and the two seat defuns are emitted, while the val arm's module contains neither defun and its `Rt.cons` calls nothing of the kind. The tick is the instrument's whole presence in an emit, so this row is the fail-ability half: a seat that stopped being called (a lost tick, a splice that swallowed it) is RED here before any 40-minute census run can be wrong quietly."
+        (case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+            ( Ok valRt, Ok wordRt ) ->
+                let
+                    wordProg =
+                        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+
+                    valProg =
+                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
+                in
+                case
+                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities wordProg) wordProg "Rt.cons"
+                    , QbeLower.lower valRt False False False True True True True 1 False True QbeTypes.empty (rtArities valProg) valProg "Rt.cons"
+                    )
+                of
+                    ( Ok wordMod, Ok valMod ) ->
+                        case ( funcByName "q_Rt_x2eallocCons" wordMod, funcByName "q_Rt_x2econs" valMod ) of
+                            ( Just wordSeat, Just valCons ) ->
+                                callsSym "q_Rt_x2ecensSeat" wordSeat
+                                    && not (callsSym "q_Rt_x2ecensSeat" valCons)
+                                    && funcByName "q_Rt_x2ecensSeat" wordMod
+                                    /= Nothing
+                                    && funcByName "q_Rt_x2ecensSeatLine" wordMod
+                                    /= Nothing
+                                    && funcByName "q_Rt_x2ecensSeat" valMod
+                                    == Nothing
+                                    && funcByName "q_Rt_x2ecensSeatLine" valMod
+                                    == Nothing
+
+                            _ ->
+                                False
+
+                    _ ->
+                        False
+
+            _ ->
+                False
+        )
     , check "VR3c AREA 1 — THE BODY-SIZE RULE, STATED ONCE: `bodyWords` is 2 header words plus `count` body units of `1 + valuePayloadWords*scanKind` words, so the SAME expression is a 40-byte Value on the val arm (a cons = 2 + 2*5 = 12 words = 96 B) and ONE word on the word arm (a cons = 2 + 2 = 4 words = 32 B: 16 B of 2-word header plus 16 B of body). The `wordLayout` comment that said `a cons cell is 24 B` was the arithmetic of a ONE-word header and is CORRECTED here; a body rule that drifts from the layout's own `valuePayloadWords` is RED"
         (RtLayout.bodyWords RtLayout.valLayout 2 1
             == 12
@@ -16681,6 +16793,41 @@ kindContractRows text =
                 Nothing
         )
         (String.split "\n" text)
+
+
+-- ==================== AFFINE U0: the seat census's parse ====================
+{-| The `// SEAT-CONTRACT: <id> <name> <kind>` rows of a runtime text, as word
+lists (`["SEAT-CONTRACT:", "<id>", "<name>", "<kind>"]`), the `kindContractRows`
+shape.  A malformed row is returned as-is and the pin row's own comparisons turn
+RED — nothing is silently skipped.
+-}
+seatContractRows : String -> List (List String)
+seatContractRows text =
+    List.filterMap
+        (\line ->
+            if String.contains "// SEAT-CONTRACT:" line then
+                Just (List.filter (\w -> w /= "") (String.split " " (String.replace "//" " " line)))
+
+            else
+                Nothing
+        )
+        (String.split "\n" text)
+
+
+{-| How many times `needle` occurs in `hay` — the seat pin counts ONE tick per
+seat, so it needs the count and not a `String.contains`.
+-}
+countOf : String -> String -> Int
+countOf needle hay =
+    if String.isEmpty needle then
+        0
+
+    else
+        let
+            stripped =
+                String.length (String.replace needle "" hay)
+        in
+        (String.length hay - stripped) // String.length needle
 
 
 check : String -> Bool -> String
