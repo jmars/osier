@@ -26357,7 +26357,7 @@ midcElseifRows rt rawMidText =
             , check "ELSEIF (h) an `else` followed by something that is neither a braced block nor an `if` is LOUD and NAMES the grammar it wanted (`an `else` must be followed by a braced block ... or an `if (cond)` ...`) — the handback to `Nothing` is for an ABSENT else only, never for a malformed one"
                 (case Parse.parseBlock elseifGarbageElseSrc of
                     Err msg ->
-                        String.contains "else" msg && String.contains "braced block" msg && String.contains "`if (cond)`" msg
+                        String.contains "else" msg && String.contains "braced block" msg && String.contains "`if (cond)" msg
 
                     Ok _ ->
                         False
