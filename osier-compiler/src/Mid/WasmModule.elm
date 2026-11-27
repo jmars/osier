@@ -531,11 +531,28 @@ of being printed as `[vector 4]`.  Its closure is three defuns
 costs every artifact three functions and nothing else.  `Rt.hostRun` is
 DELIBERATELY NOT SEEDED: its closure is 208 defuns and does not lower (see
 `__boot`'s note), so seeding it would turn every program into a compile error.
+
+W8c ADDS the CLOSURE APPLIERS — `Rt.apply` and `Rt.hostCall` — so that a closure
+VALUE works inside wasm without waiting for W8e's `Rt.hostRun`.  What they reach
+is the whole apply family: `Rt.hostCall` -> `Rt.apply-at` -> `Rt.callArity` ->
+the `rt_callN` dispatchers (the table, W8b), and `Rt.apply-at`'s PARTIAL arm ->
+`Rt.applyPartGo` -> `allocvec`/`Rt.allocKind`/`Rt.copyWords`/`Rt.rootPushPtr`,
+plus `Rt.apply` -> `Rt.applyGo` (the captures-built cell).  MEASURED: the whole
+chain LOWERS with no refusal (no `Lam`/`GRef`/under-applied `App` appears in the
+runtime's reach — a closure cell there is built by `Rt.closure`/`Rt.applyPartGo`
+out of `mkval`/`wstore`, which this emitter already lowers), and it costs a
+front-end artifact +7,606 B on `rtl1.elm` (56,841 -> 64,447 B, both MEASURED at
+this cut: the base figure from a pristine 532009b tree, the fixed one from this
+branch).  The cost is why the seeds are here rather than in a probe: the day a
+servable seat applies a closure the chain is already emitted, and the day W8e
+seeds `Rt.hostRun` it is the same chain.
 -}
 bootSeeds : List String
 bootSeeds =
     [ "Rt.printValue"
     , "Rt.hostIsProgram"
+    , "Rt.apply"
+    , "Rt.hostCall"
     ]
 
 
@@ -1312,6 +1329,12 @@ with it.
 A call to a key that names NO defun of this program stays invisible here, so the
 emitter's `RawCall` arm (not reachability) is what names it — the native lane's
 rule.
+
+W8c's ONE DIVERGENCE FROM THE NATIVE COPY: a `RawSym` naming a defun of this
+program IS an edge here (see `rawCallEdges`), because this lane puts a closure
+body's KEY in the function table and nothing else reaches it.  The QBE copy does
+not take that edge; the two walks are separate, and the QBE side is recorded on
+the W8c result rather than changed.
 -}
 grefs : Dict String Defun -> Exp -> List String
 grefs defuns exp =
@@ -1417,6 +1440,35 @@ rawCallEdges defuns node =
 
                 TailSym _ ->
                     []
+
+        -- W8c: a `rawsym` naming a defun of this program is a reach edge, and
+        -- it is the ONLY edge a CLOSURE BODY has.  A closure is built by
+        -- naming its body — `wstore(body, 0, rawsym("M.f"))` — and never by
+        -- calling it, so without this edge `f` is not in the module and the
+        -- emitter's `RawSym` arm refuses it by name ("not in this module's
+        -- function table") before any closure value can exist.  The W8b probe
+        -- worked around exactly this by calling each body directly; it no
+        -- longer has to.
+        --
+        -- THE KEY IS THE `Mid` KEY (`M.f`), NOT THE QBE LANE'S MANGLED LABEL
+        -- (`q_M_x2ef`): the table is keyed by `Mid` key (W8b's
+        -- `Mid.Wasm.Emit.RawSym` resolves against `fx.table`, which holds the
+        -- reached defuns' keys and the synthesized `rt_callN`/`rt_call2r`
+        -- dispatchers).  A mangled spelling is therefore NOT a key here and is
+        -- refused by name rather than guessed — the W8b result's finding (B)
+        -- settled in the direction the table already keys.
+        --
+        -- `Mid.Qbe.Lower.rawCallEdges` does NOT take this edge (it answers `[]`
+        -- for every node it does not name), so a QBE-lane closure body still
+        -- has to be reached some other way.  That is a QBE-side finding
+        -- recorded on this unit's result, not a change here: this module's walk
+        -- is `Mid.WasmModule`'s own copy and the two lanes are separate.
+        RawSym sym ->
+            if Dict.member sym defuns then
+                [ sym ]
+
+            else
+                []
 
         _ ->
             []
