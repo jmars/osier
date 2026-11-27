@@ -8,36 +8,52 @@ the reference implementation (`osier-compiler/src/Type/`), the fixture matrix
 which reprints every number this paper cites), and the survey
 (`docs/research/osier-related-work.md`, which is the bibliography's source).*
 
-**Number freeze (2026-11-26, the G10-s3 unit — the post-rank-2 / links / holes refresh).** The
-paper-frozen hash is **`c4ebac6`**. Every count this draft prints was re-measured on it by
-`tools/osier-numbers.sh`, in one run, and the verbatim output is on the project's
-`handoff-g10s3-result` record node — gate `PASS=404 FAIL=0`; corpus `BYTE-IDENTICAL (167 artifacts
-= 167 baseline entries)`; `TestMain` `All 1423 assertions passed.`; `lake build` exit 0 with zero
-output, **224** Lean theorems over **3** axiom parameters, zero `sorry`/`admit`; the runTask recount
-reproduced at 16 of 20. The theorem count is the chain's own (`rg -c '^\s*theorem\b'`, which also
-matches theorems declared inside `mutual` blocks and four doc-comment sentences that begin with the
-word); a column-0 `^(theorem|lemma)` count answers **208**. Both numbers are printed here so that a
-referee's own count matches one of them, and the paper quotes 224 throughout — the chain's figure,
-so that the paper and the reproducibility script cannot drift. Three artifacts of the chain itself
-are recorded so its output is not misread: its hash line prints `osier-numbers @ no-git`, because a
-shell `git` is refused in this environment and the script cannot read `HEAD` (the hash above comes
-from the git tool); its `lean axioms` step counts four *lines* because a doc-comment sentence at
-`TypingStore.lean:611` begins with the word — the axioms are three (`Unifies`, `Captures`,
-`unifies_field_projection`); and its `seed status` line reads `none`, which is correct for a fresh
-checkout since the seed became a release-time artifact.
+**Number freeze (2026-11-27, the G10-s4 unit — the post-router / annotation-hole refresh).** The
+paper-frozen hash is **`29dc2cc`**. Every count this draft prints was re-measured on it by
+`tools/osier-numbers.sh`, in one run from a build inside a worktree (the build's working directory
+is load-bearing for the emit — the methods note in Section 8 says what that means), and the verbatim
+output is on the project's `handoff-g10s4-result` record node — gate `PASS=552 FAIL=0`; `TestMain`
+`All 1460 assertions passed.`; `lake build` exit 0 with zero output, **224** Lean theorems over **3**
+axiom parameters, zero `sorry`/`admit`; the runTask recount reproduced at 16 of 20. The corpus step
+reported `DIFFERS (168 artifacts vs 168 baseline entries)` with **exactly one mover**, `defuncv.ssa`
+— and that mover is a *tool* artifact, not compiler drift: twelve gate rows register that one output
+name, the batch script's dedupe cannot collapse them (its key is the whole plan line, which holds no
+space, so every line is its own key), and the artifact is therefore whichever of the twelve compiles
+writes last. The committed baseline pins `Defuncv.rawCap`'s emit (`8a345a4b…`); both runs here pinned
+`Defuncv.multiCap`'s (`a48bd88e…`); a serial compile of each of the twelve entries answers twelve
+distinct hashes, all quoted on the record node. The other 167 artifacts are byte-identical, nothing
+was re-frozen, and no source file of the compiler moved in this unit. The theorem count is the
+chain's own (`rg -c '^\s*theorem\b'`, which also matches theorems declared inside `mutual` blocks
+and four doc-comment sentences that begin with the word); a column-0 `^(theorem|lemma)` count
+answers **208**. Both numbers are printed here so that a referee's own count matches one of them,
+and the paper quotes 224 throughout — the chain's figure, so that the paper and the reproducibility
+script cannot drift. Three artifacts of the chain itself are recorded so its output is not misread:
+its hash line prints `osier-numbers @ no-git`, because a shell `git` is refused in this environment
+and the script cannot read `HEAD` (the hash above comes from the git tool); its `lean axioms` step
+counts four *lines* because a doc-comment sentence at `TypingStore.lean:611` begins with the word —
+the axioms are three (`Unifies`, `Captures`, `unifies_field_projection`); and its `seed status` line
+reads `none`, which is correct for a fresh checkout since the seed became a release-time artifact.
 
-**What moved since the previous freeze, and what did not.** The counts are **unchanged** from the
-2026-11-26 post-holes freeze at `d02da7c` (404 · 167 · 1423 · 224): the four units that landed
-between them — rank-2's examples and the render-name fix, links-via-staging, hole-synthesis — are
-already *in* those figures, and the wasm unit after them (`c4ebac6`) added no fixture row. What this
-unit adds is not a number but the *content*: §2.4's R-APP-POLY and with it `∀ B. t` in Figure 2,
-§5.4's rank-2 boundary row, §6.3's let-generalization finding and fix, §6.8–6.9 (rank-2 at the
-surface; the two djinn-style features), the §8 rows A2b / holes / #550 / C3, and the Appendix A
-rows `rank2_*` (14), `links_*` (8) and `hole_*` (11). The counts the previous freeze printed are
-superseded by this note only where they appear as *claims about the tree*; its method statements
-(the theorem count's two figures, the axiom artifact, the no-git artifact) stand and are repeated
-here verbatim. Every `file:line` citation in the sections this unit touched was re-grepped at
-`c4ebac6`; the stale ones elsewhere are listed on the same record node rather than fixed silently.
+**What moved since the previous freeze, and what did not.** The counts moved from the 2026-11-26
+post-rank-2 / links / holes freeze at `c4ebac6` (404 · 167 · 1423 · 224) to (552 · 168 · 1460 ·
+224). The Lean figure did **not** move: nothing in `lean/` changed in any of the units between the
+two hashes, which is itself the check that the annotation-hole and router work added no typing rule
+(Section 6.10 says why in the checker's terms). The other three moved by the units this unit folds
+in — the duplicate-field closure (#550, at its three seats), the annotation-hole arc (M1: U1 the
+surface, U2 the close, U3 the report) and the router arc (M2: U1 the route list and handlers, U2 the
+generator and the stage-2 wiring, U3 the oracle, determinism and the three negatives) — plus units
+between the freezes that this paper does not cite. By the registry, the growth is +11 `m1_*` rows,
++9 `router_*` rows and +3 duplicate-field rows (`dupfield`, `dupinsert`, and `links_dup`, which
+turns S18's named limitation into a gate row); the remaining 125 of the 148 new rows belong to units
+this paper does not cite, and that figure is by subtraction (552 − 404 − 23), not by reading each
+row's commit. What this unit adds is also *content*: Section 6.9's router block (S20) and its
+corrected #550 note, the new Section 6.10 (annotation holes, M1), Section 8's rewritten #550 and C3
+rows with the M1/M2 limits and the methods note, the Appendix A correction below, and Table 1's
+`m1_*` and `router_*` rows. The counts the previous freeze printed are superseded by this note only
+where they appear as *claims about the tree*; its method statements (the theorem count's two
+figures, the axiom artifact, the no-git artifact) stand and are repeated here verbatim. Every
+`file:line` citation in the sections this unit touched was re-grepped at `29dc2cc`; the stale ones
+elsewhere are listed on the same record node rather than fixed silently.
 
 ---
 
@@ -68,7 +84,8 @@ generic twin — staged both as emitted text and through typed quotes — carrie
 interpreter's symbols in the emitted artifact, and the raw route runs ~40×
 faster (39.6×, 40.8×, 41.0× across three sessions on one host; the typed route's timing is
 unmeasured). An Elm-family checker
-implements it: the pre-existing corpus compiles byte-identically against a committed manifest, 404
+implements it: the pre-existing corpus compiles byte-identically against a committed manifest (167 of
+its 168 artifacts; the one mover is a race in the batch check, not the compiler — Section 8), 552
 regression checks pass, and an external state machine translated from an OCaml thread now has its
 impossible match arms refuted at compile time. An adversarial hunt across three passes found five
 unsound accepts — two in the first escape check, two in the shipping checks, one in the coercion
@@ -362,8 +379,9 @@ the
    the equation lifecycle (Section 6.2).
 5. **A working reference implementation, measured against itself and an external program.** The
    discipline runs inside an Elm-family checker: the pre-existing corpus compiles
-   *byte-identically* after the change — 167 artifacts with zero moved — and the committed
-   sha256 manifest holds 167 entries; the gate passes 404/404, and the
+   *byte-identically* after the change — 168 artifacts, 167 with zero moved (the one mover is a race
+   in the batch check, not the compiler; Section 8) — and the committed
+   sha256 manifest holds 168 entries; the gate passes 552/552, and the
    compiler's own effect interpreter checks 16 of its 20 branches
    honestly (reproducible bisection script; the four holdouts named, one of them deliberate) —
    *(Section 6)*. The external program — a state machine translated from an OCaml discussion
@@ -433,8 +451,9 @@ Section 5 locates the principality boundary and its inversion, and 5.4 adds a se
 the same shape (rank-2: checkable, never inferable). Section 6 reports the
 implementation, the measured correspondence, the adversarial hunt, and — in 6.7 — the staging
 half: the typed-quote discipline in the checker and the flagship; 6.8 is the rank-2 surface and its
-two native examples, 6.9 the two djinn-style features (a library generated as text, holes filled by
-search), and 6.10 the provenance of the artifact. Section 7 organizes
+two native examples, 6.9 the djinn-style features (a library and a router generated as text, holes
+filled by search), 6.10 the annotation hole — a `_` in a type, closed over the body's demands and
+reported for the generator — and 6.11 the provenance of the artifact. Section 7 organizes
 related work by the feature-pair map — the organization itself is a contribution, because it
 makes the empty cell visible — and closes with the multi-stage line (7.6), the adjacent axis
 staging belongs to, and the synthesis line (7.7). Section 8 states limitations; Section 9 concludes.
@@ -846,7 +865,7 @@ conditional on the unifier being *sound* (it must not accept inconsistent constr
 the plain-selection case, on `unifies_field_projection` (the discharged-selection and update
 cases need no unifier axiom). The row-algebra theorems (H1, the domain rule, the update theorem,
 both counterexamples) never mention the axioms. The correspondence between the abstract relation
-and the implementation's unifier is *measured*, not proved: the gate's 404 checks, the
+and the implementation's unifier is *measured*, not proved: the gate's 552 checks, the
 approximation inventory of Section 6.5, and the three-way agreement of Section 4.7 stand on the
 same boundary. Mechanizing the concrete row unifier against these axioms is future work; it
 would discharge the assumption, not change any theorem's statement.
@@ -1004,7 +1023,7 @@ and would crash); and the five unsound accepts of Section 6.2 are the same class
 branch equation that should not survive its branch either escaping it or dying without its occurs
 check. So: the discipline
 is **necessary** (this theorem-shaped statement, with its mechanism measured) and **sufficient
-for every program in the corpus and the designed fixtures** (404 registered checks; of those, 42
+for every program in the corpus and the designed fixtures** (552 registered checks; of those, 43
 carry a staging name — `stage*` and `typedquote_*`: the raw hook, the typed quotes, the binder rows
 and both flagship routes — and the typing-surface rows are
 the fixtures Table 1 in Appendix A names; the three-pass hunt closed
@@ -1169,15 +1188,16 @@ artifact needed, not as a contribution.
 
 **The non-regression invariant.** The corpus — the compiler's own eight core libraries, the
 prelude, and the runtime, as compiled artifacts — must be **byte-identical** before and after
-the change: the 167 compiled artifacts match a committed sha256 manifest entry-for-entry
-with zero moved (re-measured, exit 0).
+the change: the 168 compiled artifacts match a committed sha256 manifest entry-for-entry
+— 167 with zero moved, the one mover a race in the batch check rather than the compiler
+(Section 8) — re-measured at this freeze.
 This invariant is what makes the discipline's addition safe to *adopt*, and the design pays for
 it deliberately: the historical inference path remains primary; the new machinery (branch-local
 capture, discharge, the declaration-directed retry) engages only where the historical path fails
 — so every pre-existing diagnostic is unchanged by construction. The regression gate passes
-404/404 (the designed-fixture matrix with expected outcomes is Table 1 in
+552/552 (the designed-fixture matrix with expected outcomes is Table 1 in
 Appendix A, the complete generated registry is `tests/elm-fixtures/MATRIX.md`, and the gate
-is `tests/elm-fixtures/run-elm-gate.sh`), and the unit suite passes 1423 assertions.
+is `tests/elm-fixtures/run-elm-gate.sh`), and the unit suite passes 1460 assertions.
 
 ### 6.1 What the build surfaced: kinds
 
@@ -1655,7 +1675,7 @@ the row that pins it is a neighbour of the row that celebrates the new type.
 **What is parked, and what moves when it lands (A2b).** A first-class polytype is not this feature:
 field, result and let-bound polytypes are refused *by name* today, which is sound and
 over-refusing. Two rows move when A2b lands, and nothing else: `rank2_aliasfield` (the alias route
-into a record field) and the alias check in the unit suite (`TestMain.elm:14461`, which asserts the
+into a record field) and the alias check in the unit suite (`TestMain.elm:14748`, which asserts the
 alias-composed field is refused). The ledger's parked-feature row names both, so a later unit
 cannot land A2b and leave the paper claiming a refusal that no longer fires.
 
@@ -1669,12 +1689,12 @@ recorded here because it is a class of defect the paper's own methodology keeps 
 identified by a name instead of a binding is measured wrong by exactly the program that renames it,
 and an example, not a fixture, is what surfaced this one.
 
-### 6.9 Two djinn-style features: a library as staged text, and holes filled by search
+### 6.9 Djinn-style features: a library and a router as staged text, and holes filled by search
 
-Both features below were built for the same practical question — *how much boilerplate can the
-checker licence rather than the programmer spell?* — and both are measured the same way: an oracle
-against a hand-written twin, a determinism pin, and a named failure. Neither adds a typing rule; the
-Lean development is untouched by either.
+The three features below were built for the same practical question — *how much boilerplate can the
+checker licence rather than the programmer spell?* — and they are measured the same way: an oracle
+against a hand-written twin, a determinism pin, and a named failure. None adds a typing rule; the
+Lean development is untouched by all three.
 
 **A library's boilerplate, generated as text the compiler then typechecks.** The trout route
 library's Links record — one field per route, each a function from that route's payload to its URL —
@@ -1704,14 +1724,20 @@ the hand-written twin *and* a generic builder in one native binary (`links_oracl
 Two walls shape the example, and both are gate rows. **C3** — a generic `getField` cannot be handed
 the `Alt` pattern's existential label: inside `apply` the label is rigid and `getField` must commit
 it, refused (`… cannot be unified with {l:Int -> String| a}`), so consumption happens at **literal**
-labels (`getField (Label "user") links 42`). And **the duplicate-field gap (#550)**, recorded
-rather than hidden: a route list with two same-labelled alternatives generates a record with a
-duplicate field and **stage 2 accepts it** — the re-check licenses a wrong field *name*, not a
-duplicate one, and plain source has the same gap (`{ user = 1, user = 2 }` compiles and the first
-field silently wins; `tests/elm-fixtures/links_dup.elm` is the reproducer, deliberately with no
-green row). That is a **named limitation** of this half, not a scoping sentence: the feature is
-exactly as sound as the checker it leans on, and the checker's duplicate-field hole is a checker
-unit's work.
+labels (`getField (Label "user") links 42`). And **the duplicate-field gap (#550)**, which the Links
+era had to record as a named limitation and which is now a refusal — at three seats. The checker
+refuses a duplicate field at the record literal, at the pattern, and at a concrete-base insertion,
+with one message — `a record field label must be defined once: \`user\` is defined twice` — and the
+gate carries a row for each: `dupfield`, `dupinsert`, and `links_dup`, the staging reproducer that
+used to have no green row. The closure cost a deliberate, accounted re-freeze of 2 of the 167
+artifacts then in the corpus baseline (`fea3326`), because a program that used to compile now
+answers a refusal. What stays open is a **named remainder, not a silence** (#588): the record **type
+annotation** seat (`f : { x : Int, x : Int } -> Int` still typechecks, because the annotation's
+conversion is pure and has no error channel) and the **row-polymorphic insertion** route
+(`upd r = { r | x <- 9 }` on a free row variable compiles and dies at run time), which would need a
+lacks-constraint on the row variable that the checker has no mechanism for. So the feature is still
+exactly as sound as the checker it leans on; the difference is that the licence's duplicate-field
+door is now fail-able, and the two doors that are not are named.
 
 | row | property (measured text) |
 |---|---|
@@ -1723,6 +1749,72 @@ unit's work.
 | `links_notlist` | a non-route-list never reaches the emit: `cannot unify number with` |
 | `links_openrender` | a field body without its binder: `open code cannot be rendered: bind n first` |
 | `links_rigid` | the generic payload-consuming walk: `type variable a is rigid (from the signature) and cannot be unified with String` |
+
+**A router's dispatch, generated against the records the checker inferred.** The trout HTTP API's
+route dispatch — a `route : String -> String` with one case arm per route, plus a label-keyed table
+of per-route builders — is generated the same way, from a reified route list
+(`examples/research/router-staging/`). The claim is one sentence: *the router dispatch is generated
+as text the compiler then typechecks against the checker's own inferred request records*. What makes
+that literal rather than rhetorical is the input. The record a handler receives is not written by
+the generator and not written by the route list; it is the closed type of an annotation hole,
+reported by the checker (§6.10) — `handleUser : _ -> String` whose body reads `req.id` is reported
+as `{id:Int}` — and the generator refuses at stage 1 unless the route's `Param "id" PInt` says the
+same thing, name for name and rendered type for rendered type. The comparison is an equality against
+`renderType`, the renderer the diagnostics use, so the two cannot drift. The construction the
+generated arm writes, `{ id = toInt seg }`, then meets the handler's closed scheme at stage 2.
+
+Two qualifiers, in the same discipline as the Links block. **Raw text is licensed by a cross-check
+that fails.** Every category of text the generated module carries is either compared at stage 1
+against the checker's report or left to a fail-able stage-2 refusal: handler and module names (in
+the report, and `unknown name` at stage 2 — `router_mismatch`), request field names and their
+rendered types (equality at stage 1, `missing field`/unify at stage 2 — `router_badparam` is the
+stage-1 half), route labels (the consumer names the same label at a literal `Label` term, `missing
+field` otherwise), and path segment literals (a parse error when stage 2 re-parses the module). And
+**the generator's own identifiers** — `route`, `table`, `splitPath`, `pathSegment`, `toInt` — are
+fixed literals behind a stage-1 reserved-name guard, whose effect was measured both ways: with the
+guard, stage 1 stops and writes no module; with that clause removed, stage 1 passes and the
+collision is refused one full invocation later at stage 2, by the defined-twice class and unnamed.
+
+**The duplicate-field case is a fail-able door here, not a named limitation.** Two routes with one
+label generate a table record with a duplicate field, and stage 2 refuses it —
+`a record field label must be defined once: \`user\` is defined twice` (`router_duplabel`). That is
+the same checker rule the Links paragraph above had to record as a gap; what closed it is stated
+there and in §8.
+
+**Determinism** is a corollary here too: `emit` is a pure function of the route list and the report
+text — no clock, no environment, no file read — and `router_det` runs the generating invocation
+twice into separate stage directories and compares the two modules byte for byte. The module itself
+is pinned byte for byte (1,648 B).
+
+**The driver is two invocations, and that is measured rather than preferred.** The report is written
+by the compile that produces it, after stage 1 has already typechecked its source list, so a
+generator cannot `import M1Types` in the same invocation — the import is refused
+(`unknown name: M1Types.typesJson`). Invocation 1 compiles the handlers with `OSIER_TYPES_OUT=1` and
+a stage directory set, which writes `M1Types.elm`; invocation 2 runs the generator over that file
+with the flag **off** (with it on, the driver would overwrite the stage directory's report from the
+group it is compiling), and stage 2 re-parses and re-typechecks the emitted module beside the
+handlers and the consumer. Measured end to end, natively: `router_main` →
+`"user 42|404|user 42"`, the oracle `user=ok:index=ok:miss=ok:table=ok`, and the handlers alone
+`"user 42|index|2"`.
+
+| row | property (measured text) |
+|---|---|
+| `router_app` | the handlers and the route list with no staging and no generated code: `"user 42\|index\|2"` |
+| `router_types` | the report, both artifacts (`<out>.types.json` and `$OSIER_STAGE_DIR/M1Types.elm`), byte-identical to their pins |
+| `router_main` | end to end through `--stage`: the generated dispatch and table, consumed beside the handlers: `"user 42\|404\|user 42"` |
+| `router_emit_text` | the module the hook WROTE is byte-identical to the 1,648 B pin |
+| `router_oracle` | every generated path answer == the hand-written twin's, and the table at a literal label, in one native binary: `user=ok:index=ok:miss=ok:table=ok` |
+| `router_det` | two generating runs write byte-identical text |
+| `router_mismatch` | a handler name that does not resolve fails the build at stage 2: `unknown name: handleUserz` |
+| `router_badparam` | a param whose type disagrees with the report stops the build at stage 1 (`… declares no \`module <Name>\` header …`) and writes no module |
+| `router_duplabel` | two routes with one label fail the build at stage 2: `a record field label must be defined once` |
+
+What the example is **not**, so the claim is not read past its scope: it is not HTTP serving — the
+deliverable is the generated pure function and its table, and the socket loop, request parsing off
+the wire, query parameters, a method matrix and body decoding are parked; the dispatch is
+`String -> String` with a `"404"` sentinel rather than a `Maybe`; and the tiny-model hole search
+(M3) and a second Tea example are not built. None of the nine rows registers a compile group, so the
+corpus artifact set does not move.
 
 **A hole is filled by search, committed, and re-checked.** An expression-position `_` is filled by a
 bounded type-directed search in the checker: depth 3; atoms are the default literals `0`/`0.0`/`""`/
@@ -1758,7 +1850,81 @@ with the candidates attached rather than a ranked suggestion. We did not run Dji
 does not claim it loops on these inputs; the comparison is about where each system's obligation
 stops, which is a difference in the rules, not in a measurement.
 
-### 6.10 Provenance: AI assistance in building this artifact
+### 6.10 The annotation hole: a `_` in a type, closed over the body's demands
+
+An expression-position `_` is filled by search (§6.9). A `_` in a **type annotation** is the other
+half of the same idea, and it is not a search: it is a *demand-driven closure*. `handle : _ ->
+String` puts a fresh flex type variable in the signature's scheme; the clause's freshening renames
+it to a fresh variable per clause; the body's selections constrain that variable through the
+ordinary record-access seat (each `req.user` extends the record's row with a field and a fresh flex
+tail); and at the clause's tail the row is **closed** over exactly the fields the body demanded —
+tail `REmpty` — and that closed record becomes the function's scheme. Measured: `handle : _ ->
+String` whose body reads `req.user` closes to `{user:String} -> String` with **zero** quantifiers,
+the handler runs (its fixture prints `"x"`), and a *later* SCC sees the narrowed type — a caller
+passing `{ user = "x", extra = 1 }` is refused with `missing field extra`, which is the narrowing
+made visible rather than asserted.
+
+**Where the close runs, and why there.** At the **clause tail**, immediately after the clause's
+result is unified, in *both* tails (the plain one and the GADT retry) — not at the end of the unit.
+The reason is a measured code fact: the variable the demands constrain is the per-clause freshening
+of the annotation's quantifier, so at end of unit the annotation-side identifier is never bound and
+a close there would answer *undetermined* for every hole. The close therefore zonks the clause's
+fresh variable and records the annotation-side identifier for the **scheme rewrite**, which runs
+once per SCC (drop the hole from the scheme's quantifiers, substitute the closed record, add the
+closed record's own free variables) so that every later SCC instantiates the narrowed type. The
+close only *inspects*: after the guards, the binding is an ordinary flex unification — no new typing
+rule, and no new Lean obligation. That was the plan's third ratification decision (mechanize nothing;
+the calculus states nothing new here) and the freeze note's unchanged Lean count is the check that
+it was kept.
+
+**The refusals are named, each at the `_`'s own range** — four of them, plus the two the ordinary
+unifier supplies:
+
+- ``an annotation hole `_` is not determined by its definition's demands`` — the hole is still a
+  bare flex variable when the close looks (`m1_undetermined`);
+- ``an annotation hole `_` cannot be closed over a shape containing a rigid type variable`` — a
+  rigid type variable anywhere in the zonked shape (`m1_rigid`);
+- ``an annotation hole `_` was constrained to a type that is not a record row`` (`m1_nonrow`);
+- ``two annotation holes `_` would share a row; the interaction is refused`` (`m1_twohole`) — holes
+  close in annotation source order, and a hole occurring inside another's row is refused rather than
+  closed over;
+- conflicting demands are the ordinary unifier's error, unchanged (`m1_conflicting`:
+  `cannot unify Int with String`);
+- a caller whose record is wider than the closed one gets the unifier's own words
+  (`m1_extra_field`: `missing field extra`).
+
+**The reporting channel is what a generator consumes, and it is off by default.** The checker
+reports every closed hole as (name, the `_`'s range, the rendered closed type) — in process as a
+field of the checked unit, and at file level as `<output>.types.json` beside the emitted program,
+plus `$OSIER_STAGE_DIR/M1Types.elm` (`typesJson : String`) in the `--stage` lane, all behind
+`OSIER_TYPES_OUT=1`. With the flag **off** the payload shape and the emitted bytes are untouched,
+which is why the corpus runs with it off and why the flag cannot be a non-regression risk. Measured
+for `tests/elm-fixtures/m1_stage.elm`: `{"name":"M1Stage.handle","range":[24,10],"type":
+"{user:String, role:String}"}`, with both artifacts byte-pinned. The reported type is the **hole's**
+closed record, not the function's arrow type — which is what a router needs, and is the interface
+§6.9's generator reads.
+
+| row | property (measured text) |
+|---|---|
+| `m1_handler` | `handle : _ -> String` closes and RUNS: `"x"` (scheme `{user:String} -> String`, 0 quantifiers) |
+| `m1_multifield`, `m1_nested` | two selectors close a two-field record (`"ab"`); `req.a.b` closes the nested rows (`"deep"`) |
+| `m1_undetermined`, `m1_rigid`, `m1_nonrow`, `m1_twohole` | the four named refusals, each at the `_`'s own range |
+| `m1_conflicting`, `m1_extra_field` | the unifier's two: conflicting demands (`cannot unify Int with String`) and a wider caller (`missing field extra`) |
+| `m1_unchecked` | the unit door, on a hole the close cannot reach (an alias body): ``an annotation hole `_` is not closed yet (M1 U2)`` |
+| `m1_stage` | the report's two artifacts (`<out>.types.json` and `M1Types.elm`) are byte-identical to their pins |
+
+**What this does not do**, stated so the claim is not read past its edge. The retry tail's close is
+the same two calls as the plain tail, but no fixture exercises it (no GADT case carries a type
+hole); the multi-clause case — two clauses closing the same annotation quantifier — is handled by
+unifying the later close with the earlier one, and is pinned by no fixture, only probed (the probe
+refuses `missing field title`); a rigid **label** variable in the zonked shape is not refused,
+because the close's rigid guard covers type variables only, and the measured consequence is that the
+hole adds nothing the explicit annotation lacks (the scheme rewrite quantifies the label rather than
+leaking it); the nested close is recursive, which the plan's sketch did not spell out; and the unit
+door is narrowed to alias, constructor and port holes, because a *signature* hole must be allowed to
+wait for its clause.
+
+### 6.11 Provenance: AI assistance in building this artifact
 
 The ACM Policy on Authorship requires AI use that *conducts the research* — designing the
 methodology, implementing, testing, validating, and archiving the artifacts the conclusions
@@ -1773,7 +1939,9 @@ Elm-family compiler and its Hindley–Milner checker over scoped-label rows
 (`osier-compiler/src/Frontend/Lift.elm`), and the host effect loop (`src/effectloop.zig`); the
 research extension itself — the branch-local refinement machinery in `Type/Unify.elm` and
 `Type/Infer.elm`, with its surface (the `type a.` binders, exhaustiveness and refutation
-checking); the Lean mechanization (`lean/`); the verification harness —
+checking), the annotation hole and the report it writes, and the staged generators that consume
+that report (the Links record and the router dispatch); the Lean mechanization (`lean/`); the
+verification harness —
 `tools/osier-numbers.sh`, the fixture gate (`tests/elm-fixtures/run-elm-gate.sh`), the corpus
 baseline (`tools/osier-corpus-baseline.sha256`), and the recount script
 (`tools/osier-recount-runTask.sh`); the adversarial test passes — the three-pass
@@ -2061,27 +2229,61 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   refusal is sound and over-refusing, and it is stated as the feature's boundary rather than as a
   defect: first-class polymorphism is a different feature, and the checker says so instead of
   silently dropping the binder to a monotype. **When A2b lands, exactly two citations move** —
-  `rank2_aliasfield` and the alias check in the unit suite (`TestMain.elm:14461`) — and the ledger's
+  `rank2_aliasfield` and the alias check in the unit suite (`TestMain.elm:14748`) — and the ledger's
   parked-feature row names both so the claim cannot outlive the refusal.
 - **A hole may be filled by a term that is sound but not the one you meant** *(holesynth v1's four
-  limits)*. Synthesis is a *search* whose result is re-inferred, so soundness is the ordinary
-  checking soundness; what it does not offer is completeness or taste: a polytype target is refused
-  defensively, a hole under a `let`-generalized body is honestly `undetermined`, a branch-refined
-  GADT index refuses as rigid, and the candidate list is a diagnostic (no `OSIER_SHOW_HOLES`). A
-  hole therefore never leaves a bottom in a program, but it can leave `0` where a reader wanted a
-  different `0`.
-- **The Links licence is the checker's licence, and the checker has a hole** *(#550: duplicate
-  record fields are accepted and the first silently wins)*. Stage 2 licenses a wrong field **name**
-  (`missing field user`) but not a duplicate one, so a route list with two same-labelled alternatives
-  generates a record whose second field never wins (`links_dup.elm` is the reproducer, deliberately
-  without a green gate row). Plain source has the same gap — `{ user = 1, user = 2 }` compiles — which is why this is
-  recorded as a limitation of the feature and a defect of the checker, not smoothed into a scoping
-  sentence. The feature's soundness is exactly the checker's.
+  limits, re-checked at this freeze)*. Synthesis is a *search* whose result is re-inferred, so
+  soundness is the ordinary checking soundness; what it does not offer is completeness or taste: a
+  polytype target is refused defensively (`PolyTarget`, `Synthesize.elm:124`/`:152`), a hole under a
+  `let`-generalized body is honestly `undetermined` (`hole_undetermined`), a branch-refined GADT
+  index refuses as rigid (`hole_rigid`), and the candidate list is a diagnostic — `OSIER_SHOW_HOLES`
+  is named in the documentation and appears in no source file. A hole therefore never leaves a
+  bottom in a program, but it can leave `0` where a reader wanted a different `0`.
+- **The annotation hole closes only what the body demands** *(M1's limits, each measured)*. The close
+  runs at the clause tail and only *inspects* — the binding is an ordinary flex unification, so there
+  is no new typing rule to mechanize and the Lean count is unchanged. Four limits bound it: the GADT
+  **retry** tail's close is the same two calls as the plain tail but is exercised by no fixture (no
+  GADT case carries a type hole); the **multi-clause** case (two clauses closing one annotation
+  quantifier) is handled by unifying the later close with the earlier one and is pinned by no
+  fixture, only probed (the probe refuses `missing field title`); a rigid **label** variable in the
+  zonked shape is not refused, because the close's rigid guard covers type variables only — measured
+  to add no power the explicit annotation lacks, since the scheme rewrite quantifies the label; and
+  the unit door refuses an unclosable hole by name. A hole never leaves an open row behind, but it
+  closes over *fewer* fields when the body demands fewer, and a caller passing a wider record is
+  refused (`missing field extra`) — by design, and pinned.
+- **The router is a dispatch generator, not a server, and its licence is the re-check** *(M2's
+  boundaries)*. The deliverable is a pure `route : String -> String` plus a label-keyed table; HTTP
+  serving, query parameters, a method matrix, body decoding, the tiny-model hole search (M3) and a
+  second Tea example are parked, and the miss is a `"404"` sentinel rather than a `Maybe`. The driver
+  is two invocations because the report is written after stage 1 has typechecked its source list (the
+  same-invocation `import M1Types` is refused, measured). The generated text's licence is a stage-1
+  cross-check against the checker's report **plus** a fail-able stage-2 re-check, with the
+  generator's own five identifiers fixed literals behind a reserved-name guard whose effect was
+  measured with and without it; determinism is pinned within one host and session (two runs, `cmp`),
+  not across machines.
+- **The Links licence is the checker's licence, and the duplicate-field hole it leaned on is now
+  closed — at three seats, with a named remainder** *(#550 closed; #588 remains)*. Stage 2 licenses a
+  wrong field **name** (`missing field user`), and the duplicate one is no longer accepted: a record
+  literal, a pattern and a concrete-base insertion all refuse with one message —
+  ``a record field label must be defined once: `user` is defined twice`` — and the gate carries a row
+  for each (`dupfield`, `dupinsert`, and `links_dup`, the staging reproducer that used to be a named
+  limitation). The closure cost an accounted re-freeze of 2 of the 167 artifacts then in the corpus
+  baseline (`fea3326`). Two doors stay open, stated as a remainder rather than smoothed into a
+  scoping sentence: the record **type annotation** seat (`f : { x : Int, x : Int } -> Int` still
+  typechecks — the annotation's conversion is pure and has no error channel), and the
+  **row-polymorphic insertion** route (`upd r = { r | x <- 9 }` on a free row variable compiles and
+  dies at run time), which would need a lacks-constraint on the row variable that the checker has no
+  mechanism for (#588). The feature's soundness is still exactly the checker's — the difference is
+  that the licence's duplicate-field door is fail-able now, and the two that are not are named.
 - **The label is consumed at literal labels, not through the route pattern** *(C3)*. Inside the
   Links example's `apply`, a generic `getField` cannot be handed the `Alt` pattern's existential
   label — the label is rigid and `getField` must commit it (`… cannot be unified with {l:Int ->
   String| a}`), so the record is read at `getField (Label "user") links 42` sites. That is the same
-  one-field discipline the label arc states elsewhere, measured again where a *library* uses it.
+  one-field discipline the label arc states elsewhere, measured again where a *library* uses it. The
+  router's generated `table` is the second instance, and there the wall pays a dividend: the table is
+  read at `getField (Label "user") table …`, and because each route's field is written by the
+  generator at a literal label, two routes with one label are a duplicate field the checker refuses
+  (`router_duplabel`) — the C3 wall and the #550 rule meeting in one row.
 - **Surface gaps** *(all completeness, not soundness)*: no type-level strings (labels are
   surface strings; `Has "x" t ρ` is inexpressible, so the example fixes `l` by the record's
   signature instead); record literals are closed (an open row can only be *named*, never
@@ -2191,6 +2393,20 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   not nest; `>.` and `.~` cannot appear literally in template text; a splice's closing `.` must not
   be followed by a lower-case letter; one generated module per invocation.
 
+**A methods note on where these measurements were taken** *(an artifact of the build, not a
+limitation of the language)*. Since the emit was made working-directory sensitive (`7554d0e`), every
+build, gate and corpus run the numbers in this paper rest on is performed **inside a git worktree**,
+and every corpus freeze is captured from a worktree build; a build at the repository root is scratch
+and its `.ssa` bytes are not comparable. Two consequences a referee reproducing the chain should
+know. First, the freeze note above was captured that way, and a run from a different directory can
+move artifact bytes with no source change. Second, the corpus check has **one racy artifact**:
+twelve gate rows register `defuncv.ssa`, the batch script's dedupe cannot collapse them (its key is
+the whole plan line, which holds no space), so twelve compiles write one path and the artifact is
+whichever of them writes last — the committed baseline pins `Defuncv.rawCap`'s emit, a run here pins
+`Defuncv.multiCap`'s, and the other 167 artifacts are byte-identical. Neither fact is a language
+limitation, and neither is fixed by re-freezing: the first is a build-provenance rule, the second is
+a defect in the batch script's dedupe key.
+
 ---
 
 ## 9 Conclusion
@@ -2213,14 +2429,14 @@ stated, not hidden.
 ## Appendix A: the fixture matrix (the evidence spine)
 
 Every designed program this paper cites, gate-registered and re-measured on the current tree
-(`tests/elm-fixtures/run-elm-gate.sh`, PASS=404 FAIL=0; the gate also holds the pre-existing
+(`tests/elm-fixtures/run-elm-gate.sh`, PASS=552 FAIL=0; the gate also holds the pre-existing
 corpus fixtures). The oracle is the compiler's output artifact, never the process exit code; the
 `run` rows execute the fixture natively and diff its printed value against the same pinned
 expected output (Section 6.6), while `clean`/`err` rows assert the compile outcome only.
 
 **Table 1.** The fixture matrix (the evidence spine). Source: the gate
 `tests/elm-fixtures/run-elm-gate.sh`, whose complete registry is generated as
-`tests/elm-fixtures/MATRIX.md` (404 rows, by `tools/gen-fixture-matrix.sh`; staleness check
+`tests/elm-fixtures/MATRIX.md` (552 rows, by `tools/gen-fixture-matrix.sh`; staleness check
 `tools/gen-fixture-matrix.sh --check`) — this table is the paper-cited subset, with the claim
 each row pins; where the two disagree, the registry and the gate win. The `measured` column is
 re-derived by `tools/osier-numbers.sh`.
@@ -2302,6 +2518,22 @@ re-derived by `tools/osier-numbers.sh`.
 | `hole_synth_adt`, `hole_synth_record`, `hole_synth_fun`, `hole_synth_deep`, `hole_synth_value` | hole synthesis's accepts: an ADT ctor, a record with defaults, a function, a two-level type, an in-scope value | run `"red"` · `"\|0"` · `0` · `"0\|0"` · `0` |
 | `hole_unchecked`, `hole_undetermined`, `hole_rigid`, `hole_toodeep`, `hole_never`, `hole_quote` | hole synthesis's six refusals, each named: undetermined (two spellings), at a rigid variable, deeper than the bound (candidates listed), no constructors, inside a typed quote | err `cannot synthesize a term for a hole whose type is not determined by its context` (×2) · `cannot synthesize a term at the rigid type variable` · `… after depth 3 - candidates tried: MkL1/1` · `… candidates tried: (none)` · `a synthesis hole inside a quote is not supported yet (holesynth U2)` |
 | `letgen_rigid_launder`, `letgen_alias_launder` | the F0 laundering, red-first and now closed: a `let` alias may not generalize a rigid/lambda-bound variable (§6.3) | intreject `cannot unify number with a` · `cannot unify Int with String` |
+| `dupfield`, `dupinsert` | the duplicate-field refusal at the record literal and at a concrete-base insertion (§6.9's #550 note) | err ``a record field label must be defined once: `user` is defined twice`` · ``… `x` is defined twice`` |
+| `links_dup` | the staging reproducer that used to have no green row: a generated record with a duplicate field now FAILS the build | err ``a record field label must be defined once: `user` is defined twice`` |
+| `m1_handler`, `m1_multifield`, `m1_nested` | the annotation hole closed over the body's demands and RUN: one field, two fields, a nested row | run `"x"` · `"ab"` · `"deep"` |
+| `m1_undetermined`, `m1_rigid`, `m1_nonrow`, `m1_twohole` | the close's four named refusals, each at the `_`'s own range (§6.10) | err ``an annotation hole `_` is not determined by its definition's demands`` · ``… cannot be closed over a shape containing a rigid type variable`` · ``… was constrained to a type that is not a record row`` · ``two annotation holes `_` would share a row; the interaction is refused`` |
+| `m1_conflicting`, `m1_extra_field` | conflicting demands are the ordinary unifier's; a caller wider than the closed record is refused | err `cannot unify Int with String` · `missing field extra` |
+| `m1_unchecked` | the unit door: a hole the close cannot reach (an alias body) is refused by name | err ``an annotation hole `_` is not closed yet (M1 U2)`` |
+| `m1_stage` | the report: `<out>.types.json` and `$OSIER_STAGE_DIR/M1Types.elm` are byte-identical to their pins | clean |
+| `router_app` | the handlers and the route list with no staging and no generated code (§6.9) | run `"user 42\|index\|2"` |
+| `router_types` | the report, both artifacts, byte-identical to their pins | clean |
+| `router_main` | the generated dispatch and table, consumed beside the handlers through `--stage` | run `"user 42\|404\|user 42"` |
+| `router_emit_text` | the module the hook WROTE == the 1,648 B pin | clean |
+| `router_oracle` | every generated path answer == the hand-written twin's, and the table at a literal label, in one native binary | run `"user=ok:index=ok:miss=ok:table=ok"` |
+| `router_det` | two generating runs write byte-identical text | clean |
+| `router_mismatch` | a handler name that does not resolve fails the build at stage 2 | err `unknown name: handleUserz` |
+| `router_badparam` | a param type that disagrees with the report stops the build at stage 1 and writes no module | err ``… declares no `module <Name>` header …`` |
+| `router_duplabel` | two routes with one label fail the build at stage 2 | err ``a record field label must be defined once: `user` is defined twice`` |
 
 Re-homed probes the paper cites (not gate-registered; reproducible from
 `examples/research/` with the documented one-liner): the typed-representation experiment
@@ -2712,3 +2944,46 @@ plus the two `letgen_*` rows that pin the §6.3 finding red-first.
 `sorry` count and the recount are unchanged. The staging half's economic spread is unchanged as a
 claim and is not re-measured here: no unit between the freezes touched the raw route's instrument,
 and this unit ran no timing.
+
+---
+
+### Appendix A correction (2026-11-27, G10-s4: the annotation hole, the router, and the #550 closure)
+
+**This correction supersedes nothing in the three corrections above; it extends their row lists and
+re-measures their counts at a later hash.** Between the G10-s3 freeze (`c4ebac6`) and this unit's
+freeze (`29dc2cc`) the duplicate-field hole (#550) was closed at its three seats, the annotation-hole
+arc landed end to end (M1: the surface, the close, the report) and the router arc landed end to end
+(M2: the route list and handlers, the generator and its stage-2 wiring, the oracle and the three
+negatives). Every count below was re-measured in one run of `tools/osier-numbers.sh` at `29dc2cc`,
+from a build inside a worktree; the verbatim output is on the record node `handoff-g10s4-result`.
+
+| figure | printed at `c4ebac6` | measured at `29dc2cc` |
+|---|---|---|
+| the fixture gate | `PASS=404 FAIL=0` | `PASS=552 FAIL=0` |
+| the generated registry | `MATRIX.md`, 404 rows | `MATRIX.md`, 552 rows |
+| the corpus byte anchor | `BYTE-IDENTICAL (167 artifacts = 167 baseline entries)` | `DIFFERS (168 artifacts vs 168 baseline entries)`, ONE mover — `defuncv.ssa`, a race in the batch check (the methods note in Section 8), the other 167 byte-identical |
+| the unit suite | `All 1423 assertions passed.` | `All 1460 assertions passed.` |
+| Lean theorems | **224** — 98 row-and-typing, 126 staging | **224** — unchanged (nothing in `lean/` moved; the file-by-file counts are identical) |
+| Lean axiom parameters | 3 | 3 (unchanged: `Unifies`, `Captures`, `unifies_field_projection`) |
+| Lean `sorry`/`admit` | 0 | 0 |
+| the runTask branch recount | 16 of 20 | 16 of 20 (reproduced by bisection) |
+
+**The gate's growth, by the unit that registered the row (measured from the registry, not inferred).**
++11 `m1_*` rows (the annotation hole's three positives, six refusals and the report row — one of them,
+`m1_unchecked`, MOVED from the surface unit's shape to the close unit's), +9 `router_*` rows (the
+router's six accepts, two stage-2 negatives and the stage-1 one) and +3 duplicate-field rows
+(`dupfield`, `dupinsert`, `links_dup`); the remaining 125 of the 148 new rows belong to units between
+the two freezes that this paper does not cite — that figure by subtraction (552 − 404 − 23), not by
+reading each row's commit. The corpus grew by one artifact (167 → 168) because a unit registered a
+program, not because anything moved under it.
+
+**Table 1's additions** are the rows §6.9/§6.10 cite: `dupfield`/`dupinsert`/`links_dup` (the #550
+closure), `m1_handler`/`_multifield`/`_nested` (accepts), `m1_undetermined`/`_rigid`/`_nonrow`/
+`_twohole`/`_conflicting`/`_extra_field`/`_unchecked` (refusals) and `m1_stage` (the report), and
+`router_app`/`_types`/`_main`/`_emit_text`/`_oracle`/`_det`/`_mismatch`/`_badparam`/`_duplabel`.
+
+**What did not move.** The Lean development (theorem count, axiom set, `sorry` count), the recount,
+and the corpus byte-identity *invariant* as a claim about the compiler: the single mover is the
+batch check's shared-output race, not a compiler output, and nothing was re-frozen. The staging
+half's economic spread is unchanged as a claim and is not re-measured here: no unit between the
+freezes touched the raw route's instrument, and this unit ran no timing.
