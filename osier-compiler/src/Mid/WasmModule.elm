@@ -80,7 +80,7 @@ import Elm.Syntax.File as File
 import Elm.Syntax.Range exposing (Range)
 import Frontend.Lift as Lift
 import Mid.Audit as Audit
-import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Match(..), TailTarget(..), UnsafeNode(..))
+import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Match(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
 import Mid.Js.Emit as JsEmit
 import Mid.Module as MidModule
 import Mid.Qbe.Types as QbeTypes
@@ -1123,8 +1123,10 @@ edges exp =
 
 
 {-| One `let` binder: its value's edges, plus the seat edges of a DESTRUCTURING
-binder's tests (`matches`).  The pattern BINDINGS are payload reads on this side
-(`VField` keeps its JS `assoc`), so they add no seat.
+binder's tests (`matches`) and of its BINDS.  A `VField` bind is the record
+lookup `snd (assoc (sym field) rec)` — emitted as a boundary call since W6b — so
+it needs the same two seats a `RecordGet` seeds.  (`VPath` is a pure payload
+chase on this side and adds nothing.)
 -}
 letBinderEdges : LetBinder -> List ( String, Maybe String )
 letBinderEdges binder =
@@ -1135,13 +1137,42 @@ letBinderEdges binder =
         LetDestruct x ->
             edges x.value
                 ++ List.concatMap matchSeats x.matches
+                ++ valuePathSeats (List.map Tuple.second x.binds)
 
 
-{-| One `case` alt: its tests, then its body.
+{-| One `case` alt: its tests, its pattern BINDS' seats, then its body.
 -}
 altEdges : Mid.Ir.Alt -> List ( String, Maybe String )
 altEdges alt =
-    List.concatMap matchSeats alt.matches ++ edges alt.body
+    List.concatMap matchSeats alt.matches
+        ++ valuePathSeats (List.map Tuple.second alt.binds)
+        ++ edges alt.body
+
+
+{-| A pattern BINDING's seats: `VField` is a record field read, which is
+`Rt.assoc` + `Rt.snd` across the boundary (`Mid.Js.Emit.emitValuePath`).  It is
+not a `PrimApp` and not an `Exp`, so the walk would never see it — and the
+emitted `$bnd` then names an export the module does not carry (the failure
+`$bnd` reports by name).  Same rule as `matchSeats`: the module is emitted from
+the JS half's OWN constructs, read backwards.
+-}
+valuePathSeats : List ValuePath -> List ( String, Maybe String )
+valuePathSeats paths =
+    if List.any isFieldPath paths then
+        seatEdges [ "snd", "assoc" ]
+
+    else
+        []
+
+
+isFieldPath : ValuePath -> Bool
+isFieldPath path =
+    case path of
+        VField _ _ ->
+            True
+
+        VPath _ ->
+            False
 
 
 {-| A pattern test's seat: `MTagEq`/`MLitEq` are the runtime's `=`
