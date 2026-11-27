@@ -382,6 +382,25 @@ engineStackDiagnostic =
         ++ "self-tail becomes a loop) or raise the budget at the top of this file"
 
 
+{-| The EFFECT-PROGRAM refusal (todo #4b).  A `Program` entry needs the effect
+loop, which is `Rt.hostRun` — 208 defuns of the runtime (the host lane, its GC
+and the apply family) that the wasm emitter does not lower.  `Rt.main` runs it;
+this arm cannot, so the boot asks the runtime's own `Rt.hostIsProgram` and, when
+the answer is yes, refuses HERE rather than printing the Program cell: `[vector
+4]` where the native arm prints `"file,ran"` is a silent wrong answer, and this
+lane's rule is a named refusal.  The message names what is missing, so the row
+that hits it is a diagnosis rather than a mystery.
+-}
+wasmEffectDiagnostic : String
+wasmEffectDiagnostic =
+    "wasm: the entry returned a Program (an effect program) and this arm does not "
+        ++ "run the effect loop yet: Rt.hostRun's closure is not lowered by the wasm "
+        ++ "emitter (it needs struct sub-word loads/stores, closure application "
+        ++ "through Rt.apply-at's code pointer, and the runtime's GC), so the boot "
+        ++ "refuses instead of printing the Program — run this program natively "
+        ++ "(the QBE arm) to see its answer"
+
+
 {-| The driver: the WASM module drives the boot.  There is no second driver —
 W6 deleted U2's `$printValue` lane (see this module's header).
 
@@ -1889,6 +1908,14 @@ wasmHost bridge entryFloat =
     , "function $wasmEntry() { return $boxVal(" ++ jsName bridge.entry ++ "()" ++ (if entryFloat then ", true" else "") ++ "); }"
     , "var $wasmEnv = {"
     , "  __osier_entry: function () { return $wasmEntry(); },"
+    , "  // THE EFFECT-PROGRAM REFUSAL (todo #4b): the boot calls this when the entry"
+    , "  // answered Rt.hostIsProgram yes.  The effect loop is Rt.hostRun, which this"
+    , "  // emitter does not lower, so printing the Program cell would be a silent"
+    , "  // wrong answer where the native arm prints the program's real result."
+    , "  __osier_no_effect_loop: function () {"
+    , "    process.stderr.write(" ++ jsString wasmEffectDiagnostic ++ " + String.fromCharCode(10));"
+    , "    process.exit(1); return 0n;"
+    , "  },"
     , "  osier_stack_overflow: function () {"
     , "    process.stderr.write(" ++ jsString wasmStackDiagnostic ++ " + String.fromCharCode(10));"
     , "    process.exit(1); return 0n;"

@@ -521,10 +521,22 @@ cStrLenGo/byteCopyGo/copyWords/copyWordsGo + die) — MEASURED, 24 defuns, and n
 allocator: the only allocations on the print path are `allocraw` (a node the
 emitter maps to the bump heap) and the libc `malloc`/`free` the buffer state
 block uses, which are host seats.
+
+`Rt.hostIsProgram` is the SECOND seed (todo #4b): `Rt.main` asks it before it
+decides whether to drive the effect loop, and the wasm boot asks the same
+predicate with the same defun so that a Program entry is REFUSED BY NAME
+(`Mid.Wasm.Emit`'s `__boot`, `Mid.Js.Emit`'s `__osier_no_effect_loop`) instead
+of being printed as `[vector 4]`.  Its closure is three defuns
+(hostIsProgram + cStrEq + cStrEqGo) and NO import — MEASURED — so seeding it
+costs every artifact three functions and nothing else.  `Rt.hostRun` is
+DELIBERATELY NOT SEEDED: its closure is 208 defuns and does not lower (see
+`__boot`'s note), so seeding it would turn every program into a compile error.
 -}
 bootSeeds : List String
 bootSeeds =
-    [ "Rt.printValue" ]
+    [ "Rt.printValue"
+    , "Rt.hostIsProgram"
+    ]
 
 
 {-| The wasm half: the reached mid defuns as a module (exported by key) and the
