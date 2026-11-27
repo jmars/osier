@@ -1,4 +1,4 @@
-module Mid.Js.Emit exposing (WasmBridge, emitProgram, emitProgramWasm)
+module Mid.Js.Emit exposing (FloatFacts, WasmBridge, emitProgram, emitProgramWasm)
 
 -- Mid.Js.Emit — `Mid.Ir` -> JavaScript text (JS backend, U2:
 -- handoff-jsbackend-u2).
@@ -56,9 +56,11 @@ module Mid.Js.Emit exposing (WasmBridge, emitProgram, emitProgramWasm)
 --   * the WORD arm (refused earlier, in run.js: i61 does not fit a double);
 --   * `LNumberBig` (an Int literal outside 2^53) and the runtime's i64 WRAP —
 --     both are the plan review's F1 gap, parked for a BigInt unit;
---   * a FLOAT's integral rendering: the runtime prints `2.0`, this backend
---     prints `2` (Int and Float are both JS numbers, so the val arm's two tags
---     are indistinguishable here).  RECORDED divergence, not fixed;
+--   * a FLOAT's integral rendering at the BOUNDARY: the runtime prints `2.0`,
+--     and this backend prints `2` for a float whose static type the checker's
+--     facts do not reach (see `FloatFacts` — an `LFloat` literal, a Float-typed
+--     parameter and a Float-valued entry DO cross as tagFloat now, which is
+--     todo #4a; a `let`-bound or computed one is the parked F1 class);
 --   * `Loop`/`Break`/`Continue` and every `Unsafe` (raw) node — they belong to
 --     the DSL/runtime lane, whose value model is the raw memory layout this
 --     backend does not implement (the mid half of it is wasm's — see THE
@@ -193,6 +195,42 @@ type alias WasmBridge =
     }
 
 
+{-| THE BOUNDARY'S FLOAT FACTS (todo #4a): which values are a `Float` by the
+CHECKER's word, so the boxing at the boundary can hand wasm a tag-12 cell
+instead of guessing from the JS number.
+
+THE GAP THIS CLOSES: Int and Float are ONE JS type, so `$boxVal` used to split
+on `Number.isInteger` (the recorded F1 rule) and boxed an INTEGRAL float as an
+Int — `2.0` crossed as tagNumber and the runtime's own printer answered "2"
+where native answers "2.0".  The tag is not recoverable at run time; it is
+recoverable at COMPILE time, from the same checker facts the QBE lane's
+typed-literal rule (Gap-E E2) reads: an `LFloat` node is Float BY EMIT, and a
+defun's parameters are typed by its checker SCHEME (`WasmModule.floatFacts`
+builds `params` from the scheme's argument types, position by position).  The
+flag rides `$bnd`'s third argument (`emitBndArgs`), so the boxing itself stays
+inside `$bnd` — see that helper for why it cannot move to the call site.
+
+  - `entry` — the entry defun's checker RESULT type is exactly `Float`, so
+    `$wasmEntry` boxes its value as tagFloat.  This is what fixes a `main`
+    that COMPUTES a float (`main = 1.5 + 2.5`), where no literal survives.
+  - `params` — defun key -> one flag per parameter, `True` when the checker
+    types that parameter `Float`.  A defun whose flag list does not match its
+    parameter count contributes NOTHING (deny, never guess).
+
+RESIDUAL GAP, stated rather than silent: a Float-typed value whose STATIC type
+this oracle cannot see — a `let`-bound float, a `case` alt, the result of a
+float-returning `App` — still boxes by the `Number.isInteger` rule, so an
+integral one still prints without the `.0`.  Those shapes are the parked F1
+class (`Mid.WasmModule`'s note names them); no row measured here depends on
+one, and the alternative — inferring types in the emitter — is the second
+type checker this file refuses to be.
+-}
+type alias FloatFacts =
+    { entry : Bool
+    , params : Dict String (List Bool)
+    }
+
+
 {-| What every emitter here threads: the defun arities AND the boundary this
 program is emitted against.  One record rather than a second parameter on
 twenty functions.
@@ -200,10 +238,19 @@ twenty functions.
 W6: the bridge is NOT optional.  Every artifact this backend emits now carries
 the wasm module (W4 made it the boot), so a program with no boundary has no
 runtime at all — which is a named refusal (`emitProgram`), not a second lane.
+
+`floatVars` is the CURRENT defun's Float-typed binders (`emitDefun` sets it
+from `floats.params`); it is a `Dict Int ()` set because a binder id is unique
+only within its defun.  `wrappers` maps a PRIM-WRAPPER defun key to the prim it
+wraps (`primWrapper`), so a saturated call to one can be emitted as the prim's
+own boundary call.
 -}
 type alias Ctx =
     { defuns : Dict String Int
     , bridge : WasmBridge
+    , floats : FloatFacts
+    , floatVars : Dict Int ()
+    , wrappers : Dict String String
     }
 
 
@@ -233,13 +280,34 @@ The result is `Err` on the FIRST construct this slice cannot lower, and no text
 is produced — a partial module would be the silent miscompile this package
 refuses.
 -}
-emitProgramWasm : WasmBridge -> List Defun -> String -> Result String String
-emitProgramWasm bridge defuns entryKey =
+emitProgramWasm : WasmBridge -> FloatFacts -> List Defun -> String -> Result String String
+emitProgramWasm bridge floats defuns entryKey =
     let
+        arities =
+            Dict.fromList (List.map (\d -> ( d.key, defunArity d )) defuns)
+
         ctx =
-            { defuns =
-                Dict.fromList (List.map (\d -> ( d.key, defunArity d )) defuns)
+            { defuns = arities
             , bridge = bridge
+            , floats = floats
+            , floatVars = Dict.empty
+            , wrappers =
+                Dict.fromList
+                    (List.filterMap
+                        (\d ->
+                            case primWrapper d of
+                                Just prim ->
+                                    if Dict.member prim bridge.seats then
+                                        Just ( d.key, prim )
+
+                                    else
+                                        Nothing
+
+                                Nothing ->
+                                    Nothing
+                        )
+                        defuns
+                    )
             }
     in
     case sequence (List.map (emitDefun ctx) defuns) of
@@ -250,7 +318,7 @@ emitProgramWasm bridge defuns entryKey =
             Result.map
                 (\driver ->
                     String.join "\n"
-                        (List.concat [ header defuns entryKey, shim, wasmHost bridge, bodies, [ driver, "" ] ])
+                        (List.concat [ header defuns entryKey, shim, wasmHost bridge floats.entry, bodies, [ driver, "" ] ])
                 )
                 (entryDriver ctx entryKey)
 
@@ -413,10 +481,124 @@ emitDefun arities d =
                         ++ String.fromInt (List.length l.params)
                         ++ ";"
                 )
-                (emitTail arities d.key l.params [] l.body)
+                (emitTail { arities | floatVars = floatParams arities d.key l.params } d.key l.params [] l.body)
 
         _ ->
             Err ("js: defun " ++ d.key ++ " is not a Lam")
+
+
+{-| A PRIM-WRAPPER defun: one that exists only to make a PRIM a first-class
+value — `Lam ps -> PrimApp prim (Var p | p <- ps)`, the parameters in order,
+nothing else.  `Mid.Module.wrapperDefuns` builds these from `Lower.Expr`'s prim
+tables (`str.curried` is the one `Str.fromFloat` rides).
+
+It is a `Just` only when the body is EXACTLY that shape: a permutation
+(`substring.curried`'s) or any other expression in the body is not a wrapper
+this emitter inlines, because inlining is only an identity when the call's
+arguments ARE the body's arguments.
+-}
+primWrapper : Defun -> Maybe String
+primWrapper d =
+    case d.value of
+        Lam l ->
+            case l.body of
+                PrimApp { prim, args } ->
+                    if List.map varId args == List.map (\b -> Just b.id) l.params then
+                        Just prim
+
+                    else
+                        Nothing
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
+
+
+varId : Exp -> Maybe Int
+varId exp =
+    case exp of
+        Var id ->
+            Just id
+
+        NoTail inner ->
+            varId inner
+
+        _ ->
+            Nothing
+
+
+{-| A SATURATED call to a served prim-wrapper, as the Rt key to call instead of
+the wrapper.  The call IS the prim applied to these arguments, so emitting the
+boundary call HERE is the same program — and it is the only place the arguments'
+checker types are still in hand (`emitBndArgs`), which the wrapper's synthetic
+parameters have no scheme for.  A partial application keeps the JS call.
+-}
+wrapperCall : Ctx -> { key : String, force : Bool } -> List Exp -> Maybe String
+wrapperCall ctx ref args =
+    if ref.force then
+        Nothing
+
+    else
+        case Dict.get ref.key ctx.wrappers of
+            Just prim ->
+                if Dict.get ref.key ctx.defuns == Just (List.length args) then
+                    Maybe.map Tuple.second (Dict.get prim ctx.bridge.seats)
+
+                else
+                    Nothing
+
+            Nothing ->
+                Nothing
+
+
+{-| The defun's Float-typed binders: the checker's flags for its parameters,
+zipped with the parameters themselves.  A flag list that does not match the
+parameter count is DENIED (an empty set) rather than truncated or padded — a
+mis-aligned flag would box an Int as a Float, which is a silent wrong answer
+of exactly the class this rule exists to remove.
+-}
+floatParams : Ctx -> String -> List Binder -> Dict Int ()
+floatParams ctx key params =
+    case Dict.get key ctx.floats.params of
+        Just flags ->
+            if List.length flags == List.length params then
+                List.map2 (\b isFloat -> ( b.id, isFloat )) params flags
+                    |> List.filterMap
+                        (\( id, isFloat ) -> if isFloat then Just ( id, () ) else Nothing)
+                    |> Dict.fromList
+
+            else
+                Dict.empty
+
+        Nothing ->
+            Dict.empty
+
+
+{-| Is this expression's value a `Float` by the checker's word?  Three shapes
+are DECIDABLE from the tree and the type facts, and every other shape answers
+`False` (the recorded residual gap in `FloatFacts`'s doc):
+
+  - an `LFloat` literal — the QBE lane's typed-literal rule (Gap-E E2) already
+    put the Float tag ON THE NODE, so no type lookup is needed;
+  - a `Var` whose binder the checker typed Float (a defun parameter);
+  - `NoTail`, which is transparent here exactly as it is in `emitTail`.
+-}
+isFloatExp : Ctx -> Exp -> Bool
+isFloatExp ctx exp =
+    case exp of
+        Lit (LFloat _) ->
+            True
+
+        Var id ->
+            Dict.member id ctx.floatVars
+
+        NoTail inner ->
+            isFloatExp ctx inner
+
+        _ ->
+            False
 
 
 paramName : Binder -> String
@@ -611,7 +793,7 @@ emitExp arities exp =
             -- for its value").  An unforced one is the closure itself.
             if isMidExport arities ref.key then
                 if ref.force then
-                    Ok (bndCall ref.key "")
+                    Ok (bndCall ref.key "" "")
 
                 else
                     Err
@@ -637,39 +819,45 @@ emitExp arities exp =
             emitExp arities inner
 
         App app ->
-            case emitArgs arities app.args of
-                Err msg ->
-                    Err msg
+            case app.fn of
+                -- A `GRef` applied at exactly its arity is a DIRECT JS
+                -- call: no `$app` dispatch for a statically-known
+                -- callee.  A forced 0-arity thunk with no args is its
+                -- own force; anything else dispatches through `$app`
+                -- ON THE UNFORCED NAME, so a thunk head is forced by
+                -- `$app`'s `f.a === 0` arm and the spine args apply to
+                -- the result (Qbe.Lower.lowerApp).
+                GRef ref ->
+                    case wrapperCall arities ref app.args of
+                        Just key ->
+                            Result.map (\( a, f ) -> bndCall key a f) (emitBndArgs arities app.args)
 
-                Ok argsText ->
-                    case app.fn of
-                        -- A `GRef` applied at exactly its arity is a DIRECT JS
-                        -- call: no `$app` dispatch for a statically-known
-                        -- callee.  A forced 0-arity thunk with no args is its
-                        -- own force; anything else dispatches through `$app`
-                        -- ON THE UNFORCED NAME, so a thunk head is forced by
-                        -- `$app`'s `f.a === 0` arm and the spine args apply to
-                        -- the result (Qbe.Lower.lowerApp).
-                        GRef ref ->
+                        Nothing ->
                             if isMidExport arities ref.key then
-                                Ok (bndCall ref.key argsText)
-
-                            else if (not ref.force) && Dict.get ref.key arities.defuns == Just (List.length app.args) then
-                                Ok (jsName ref.key ++ "(" ++ argsText ++ ")")
-
-                            else if ref.force && List.isEmpty app.args then
-                                Ok (jsName ref.key ++ "()")
-
-                            else if Dict.member ref.key arities.defuns then
-                                Ok ("$app(" ++ jsName ref.key ++ ", [" ++ argsText ++ "])")
+                                Result.map (\( a, f ) -> bndCall ref.key a f) (emitBndArgs arities app.args)
 
                             else
-                                Err ("js: unknown global referenced: " ++ ref.key)
+                                Result.andThen
+                                    (\argsText ->
+                                        if (not ref.force) && Dict.get ref.key arities.defuns == Just (List.length app.args) then
+                                            Ok (jsName ref.key ++ "(" ++ argsText ++ ")")
 
-                        _ ->
-                            Result.map
-                                (\fnText -> "$app(" ++ fnText ++ ", [" ++ argsText ++ "])")
-                                (emitExp arities app.fn)
+                                        else if ref.force && List.isEmpty app.args then
+                                            Ok (jsName ref.key ++ "()")
+
+                                        else if Dict.member ref.key arities.defuns then
+                                            Ok ("$app(" ++ jsName ref.key ++ ", [" ++ argsText ++ "])")
+
+                                        else
+                                            Err ("js: unknown global referenced: " ++ ref.key)
+                                    )
+                                    (emitArgs arities app.args)
+
+                _ ->
+                    Result.map2
+                        (\fnText argsText -> "$app(" ++ fnText ++ ", [" ++ argsText ++ "])")
+                        (emitExp arities app.fn)
+                        (emitArgs arities app.args)
 
         PrimApp app ->
             emitPrim arities app.prim app.args
@@ -707,6 +895,13 @@ emitExp arities exp =
         NotEqual block ->
             -- W6: `!=` is the RUNTIME's `=`, across the boundary (U2 compared
             -- with a JS transcription of Rt.=`'s deep-equality walk).
+            --
+            -- BOTH sides box by the RUNTIME's rule, deliberately not by the
+            -- checker's: `Rt.=` compares tag 0 with tag 0 and tag 12 with tag 12,
+            -- so the two sides must be tagged the SAME way to answer for equal
+            -- numbers — which the untyped split does (`2.0` and `2.0` both box as
+            -- Ints, `2.5` and `2.5` both as Floats).  Typing ONE side would make
+            -- `2.0 == 2.0` false.
             Result.map2
                 (\l r -> "(!$bnd(\"Rt.=\", [" ++ l ++ ", " ++ r ++ "]))")
                 (emitExp arities block.left)
@@ -752,6 +947,39 @@ emitExp arities exp =
 emitArgs : Ctx -> List Exp -> Result String String
 emitArgs arities args =
     Result.map (String.join ", ") (sequence (List.map (emitExp arities) args))
+
+
+{-| The argument list of a BOUNDARY CALL: the arguments themselves, plus one
+flag per argument — `1` when the checker types it `Float`.
+
+THE BOXING STAYS IN `$bnd`, and this is the reason: an argument's VALUE is a
+plain JS value, but a BOXED one is a cell in the wasm arena, and EVERY `$bnd`
+call RESETS that arena when it returns.  So a call site that boxed its own
+arguments would have the first argument's cell freed by any LATER argument that
+calls `$bnd` (`Rt.+`'s own inner `Rt.+`, MEASURED: the loop index read back as
+0).  `$bnd` boxes all of its arguments in one go, after every argument has been
+evaluated and before the export is called, which is the order this whole lane's
+rooting rule rests on.  The flags are the only thing the call site knows and
+`$bnd` does not.
+-}
+emitBndArgs : Ctx -> List Exp -> Result String ( String, String )
+emitBndArgs ctx args =
+    Result.map
+        (\pairs ->
+            ( String.join ", " (List.map Tuple.first pairs)
+            , String.join ", " (List.map Tuple.second pairs)
+            )
+        )
+        (sequence
+            (List.map
+                (\arg ->
+                    Result.map
+                        (\text -> ( text, if isFloatExp ctx arg then "1" else "0" ))
+                        (emitExp ctx arg)
+                )
+                args
+            )
+        )
 
 
 emitLam : Ctx -> Lambda -> Result String String
@@ -935,7 +1163,8 @@ emitMatch arities scrutId match =
         MTagEq steps tag ->
             -- W6: the tag test is the runtime's `=` against the tag SYMBOL, the
             -- route `lowerEqMatch` takes (the pointer-inline `lowerPtrEqMatch` is
-            -- a QBE optimisation with the same answer).
+            -- a QBE optimisation with the same answer).  Untyped boxing, for the
+            -- reason `NotEqual`'s comment gives: both sides must be tagged alike.
             Result.map
                 (\p -> "$bnd(\"Rt.=\", [" ++ p ++ ", $sym(" ++ jsString tag ++ ")])")
                 (emitPath arities scrutId steps)
@@ -980,7 +1209,8 @@ emitValuePath arities scrutId path =
             Result.map
                 (\p ->
                     bndCall "Rt.snd"
-                        (bndCall "Rt.assoc" ("$sym(" ++ jsString field ++ "), " ++ p))
+                        (bndCall "Rt.assoc" ("$sym(" ++ jsString field ++ "), " ++ p) "")
+                        ""
                 )
                 (emitPath arities scrutId steps)
 
@@ -1112,14 +1342,28 @@ isMidExport ctx key =
     List.member key ctx.bridge.exports
 
 
-{-| A boundary call: the host boxes every argument, calls the export, unboxes
-the result and resets the box arena (§2 D3's box-call-unbox-within-one-call
-rooting rule).  One host function, so the emitted text never repeats the
-marshalling.
+{-| A boundary call: `$bnd` boxes every argument, calls the export, unboxes the
+result and resets the box arena (§2 D3's box-call-unbox-within-one-call rooting
+rule).  One host function, so the emitted text never repeats the marshalling.
+
+`floatsText` is the per-argument Float flags from `emitBndArgs`, emitted as a
+third argument ONLY when at least one flag is set — a program that crosses no
+Float keeps the two-argument call it always had.
 -}
-bndCall : String -> String -> String
-bndCall key argsText =
-    "$bnd(" ++ jsString key ++ ", [" ++ argsText ++ "])"
+bndCall : String -> String -> String -> String
+bndCall key argsText floatsText =
+    "$bnd("
+        ++ jsString key
+        ++ ", ["
+        ++ argsText
+        ++ "]"
+        ++ (if String.contains "1" floatsText then
+                ", [" ++ floatsText ++ "]"
+
+            else
+                ""
+           )
+        ++ ")"
 
 
 {-| A prim: a BOUNDARY CALL when this compile's wasm module serves its seat,
@@ -1143,7 +1387,7 @@ emitPrim arities prim args =
                     )
 
             else
-                Result.map (\argsText -> bndCall key argsText) (emitArgs arities args)
+                Result.map (\( a, f ) -> bndCall key a f) (emitBndArgs arities args)
 
         Nothing ->
             emitPrimShim arities prim args
@@ -1261,7 +1505,9 @@ emitLit lit =
 {-| A JS number literal for a Float.  `String.fromFloat` is Elm's shortest
 round-trip form, which is what `Rt.floatText` prints (`fShortest` + the `.0`
 rule) — except that an INTEGRAL float loses its `.0` here, because Int and Float
-are one JS type: F1's recorded float-printing divergence.
+are one JS type.  The `.0` is not this text's job: the boundary re-tags the
+value from the checker's facts (`FloatFacts`), and `Rt.floatText` is what prints
+it.
 -}
 floatText : Float -> String
 floatText f =
@@ -1568,8 +1814,8 @@ shimText =
 -- box/unbox exports.  `$bnd` is the ONE call the emitted tree makes.
 
 
-wasmHost : WasmBridge -> List String
-wasmHost bridge =
+wasmHost : WasmBridge -> Bool -> List String
+wasmHost bridge entryFloat =
     [ "// ==================== THE WASM HALF (plan §2 D3, W2) ===================="
     , "// The compiler emitted the WebAssembly module below (Mid.Wasm.Emit): the mid"
     , "// defuns this program reached across the JS<->wasm boundary, exported by key,"
@@ -1640,7 +1886,7 @@ wasmHost bridge =
     , "// osier entry's value, boxed into the wasm heap.  The JS function it calls is"
     , "// the SPLIT's other half — the front-end defuns — so the osier program is"
     , "// still JS; what is wasm is the runtime (Rt.printValue and friends)."
-    , "function $wasmEntry() { return $boxVal(" ++ jsName bridge.entry ++ "()); }"
+    , "function $wasmEntry() { return $boxVal(" ++ jsName bridge.entry ++ "()" ++ (if entryFloat then ", true" else "") ++ "); }"
     , "var $wasmEnv = {"
     , "  __osier_entry: function () { return $wasmEntry(); },"
     , "  osier_stack_overflow: function () {"
@@ -2023,15 +2269,17 @@ wasmHost bridge =
     , "}"
     , "// BOXING: a JS-native osier value -> a :val cell in the wasm heap, through the"
     , "// module's OWN __box_* exports (the wasm side owns the heap)."
-    , "// Int and Float are ONE JS type (the recorded F1 gap), so an INTEGRAL number"
-    , "// boxes as an Int.  The served predicates answer the same for both (number?"
-    , "// tests tags 0 AND 12), and a float keeps its tag at the boundary when it is"
-    , "// non-integral or when it is a vector element (see the fixtures)."
-    , "function $boxVal(v) {"
+    , "// Int and Float are ONE JS type, so the tag cannot be read off the value:"
+    , "// `isFloat` is the CHECKER's answer, passed by the emit site that knows it"
+    , "// (an LFloat literal, a Float-typed parameter, the entry's result type —"
+    , "// see `Mid.Js.Emit`'s FloatFacts).  WITHOUT that answer the split is the"
+    , "// recorded F1 rule: an INTEGRAL number boxes as an Int, so a float the"
+    , "// oracle cannot see still prints without its `.0`."
+    , "function $boxVal(v, isFloat) {"
     , "  if (v === true) { return $wasmEx.__box_bool(1n); }"
     , "  if (v === false) { return $wasmEx.__box_bool(0n); }"
     , "  if (typeof v === \"number\") {"
-    , "    if (Number.isInteger(v) && Math.abs(v) <= 9007199254740992) { return $wasmEx.__box_int(BigInt(v)); }"
+    , "    if (!isFloat && Number.isInteger(v) && Math.abs(v) <= 9007199254740992) { return $wasmEx.__box_int(BigInt(v)); }"
     , "    return $wasmEx.__box_float($wasmF64Bits(v));"
     , "  }"
     , "  if (typeof v === \"string\") { var sb = $enc(v); return $wasmEx.__box_string($wasmStage(sb), BigInt(sb.length)); }"
@@ -2114,13 +2362,18 @@ wasmHost bridge =
     , "  $die(\"js: wasm boundary: cannot unbox value tag \" + tag);"
     , "}"
     , "// THE BOUNDARY CALL: box every argument, call the export, unbox, reset."
-    , "function $bnd(key, args) {"
+    , "// The BOXING IS HERE, not at the call site: every call resets the box arena,"
+    , "// so a cell built by one argument would be freed by a LATER argument that"
+    , "// itself crosses the boundary.  `floats` is the CHECKER's per-argument"
+    , "// answer (`1` = Float) and it is the only part of the tag this call cannot"
+    , "// work out for itself."
+    , "function $bnd(key, args, floats) {"
     , "  var f = $wasmEx[key];"
     , "  if (typeof f !== \"function\") {"
     , "    $die(\"js: wasm boundary: the emitted module does not export \" + key);"
     , "  }"
     , "  var ps = [];"
-    , "  for (var i = 0; i < args.length; i = i + 1) { ps.push($boxVal(args[i])); }"
+    , "  for (var i = 0; i < args.length; i = i + 1) { ps.push($boxVal(args[i], floats !== undefined && floats[i] === 1)); }"
     , "  var out = $unboxVal(f.apply(null, ps));"
     , "  $wasmEx.__reset();"
     , "  return out;"

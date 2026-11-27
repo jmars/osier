@@ -78,7 +78,6 @@ module Mid.WasmModule exposing (compileEntry)
 import Dict exposing (Dict)
 import Elm.Syntax.File as File
 import Elm.Syntax.Range exposing (Range)
-import Frontend.Lift as Lift
 import Mid.Audit as Audit
 import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Match(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
 import Mid.Js.Emit as JsEmit
@@ -93,20 +92,27 @@ import Mid.Wasm.Emit as WasmEmit
 import Set exposing (Set)
 import Type.Check as Check
 import Type.Env as Env exposing (Env)
-import Type.Infer as Infer
-import Type.Representation exposing (Type)
+import Type.Representation as Rep exposing (Type)
 
 
 {-| The program plus the KEY SETS that say which half each defun belongs to.
 `defuns` is the merged set the reaches walk (so a key that names nothing is
 still a loud error); `frontKeys` is the audited front end's output and
 `rtKeys` is `rt.programPair`'s two halves — the runtime's prim and GC seats.
+
+`floatParams` / `floatResults` are todo #4a's BOUNDARY FLOAT FACTS, computed
+from the checker's schemes (`floatFactsOf`): a defun's per-parameter `Float`-ness
+and the set of defuns whose RESULT type is exactly `Float`.  The JS half reads
+them where a value crosses into wasm (`Mid.Js.Emit`'s `FloatFacts`), because the
+JS number type cannot carry the tag itself.
 -}
 type alias Program =
     { defuns : Dict String Defun
     , frontKeys : Set String
     , rtKeys : Set String
     , userKeys : Set String
+    , floatParams : Dict String (List Bool)
+    , floatResults : Set String
     }
 
 
@@ -498,6 +504,9 @@ emitFront program entryKey =
                                         , seats = servedSeats
                                         , entry = entryKey
                                         }
+                                        { entry = Set.member entryKey program.floatResults
+                                        , params = program.floatParams
+                                        }
                                         frontDefuns
                                         entryKey
                                 )
@@ -756,9 +765,21 @@ groupProgram rt env corpusNodeTypes corpusUnits corpusGlobals typeCtlLit userMod
                                                                                     Err msg
 
                                                                                 Ok () ->
+                                                                                    let
+                                                                                        -- THE GROUP'S CHECKER FACTS, recovered ONCE:
+                                                                                        -- node types (Gap-E's literal flip reads
+                                                                                        -- them) AND the defun schemes the boundary
+                                                                                        -- float facts are built from.  This is
+                                                                                        -- `Mid.QbeModule.groupSchemes`, the native
+                                                                                        -- lane's own recovery — one inference pass,
+                                                                                        -- not two copies of it.
+                                                                                        groupTypes =
+                                                                                            QbeModule.groupSchemes envWithMids groupUnits0
+                                                                                    in
                                                                                     lowerUnits rt
                                                                                         (Dict.union (QbeModule.userArities userModules) globals0)
-                                                                                        (Dict.union (groupNodeTypes envWithMids groupUnits0) corpusNodeTypes)
+                                                                                        (Dict.union groupTypes.nodeTypes corpusNodeTypes)
+                                                                                        (floatFactsOf envWithMids groupTypes.schemes (Dict.keys globals0))
                                                                                         typeCtlLit
                                                                                         userModules
                                                                                         (corpusUnits ++ groupUnits)
@@ -788,11 +809,12 @@ lowerUnits :
     MidRt.Runtime
     -> Dict String Int
     -> Dict String (List ( Range, Type ))
+    -> { params : Dict String (List Bool), results : Set String }
     -> Bool
     -> List MidRt.UserModule
     -> List MidModule.Unit
     -> Result String Program
-lowerUnits rt globals nodeTypesByModule typeCtlLit userModules units =
+lowerUnits rt globals nodeTypesByModule floatFacts typeCtlLit userModules units =
     let
         infixes =
             MidModule.infixTableOf units
@@ -835,6 +857,8 @@ lowerUnits rt globals nodeTypesByModule typeCtlLit userModules units =
                                     , frontKeys = Set.fromList (List.map .key audited)
                                     , rtKeys = Set.fromList (List.map .key (primHalf ++ gcHalf))
                                     , userKeys = Set.fromList (List.map .key userProgram)
+                                    , floatParams = floatFacts.params
+                                    , floatResults = floatFacts.results
                                     }
                                 )
                                 (rt.programPair True True True)
@@ -848,41 +872,82 @@ lowerUnits rt globals nodeTypesByModule typeCtlLit userModules units =
             )
 
 
-{-| The GROUP's checker node types, recovered a SECOND time exactly as
-`Mid.Interp.groupNodeTypes` does (which itself mirrors
-`Mid.QbeModule.groupSchemes`): the PARSED group units are lifted, the env is the
-corpus env plus every group signature, and each unit's schemes are folded in
-for the next.  A failure here is recorded as "no node types for this unit" (a
-literal simply does not flip) and never propagates.
+{-| THE BOUNDARY FLOAT FACTS (todo #4a): for every defun key the program can
+name, the checker's `Float`-ness of each PARAMETER (by position) and of the
+RESULT.
+
+WHERE THEY COME FROM, and why this is the same seat the native lane reads: the
+checker's SCHEME for the defun.  `Mid.Qbe.Types` carries exactly these schemes
+for the QBE lane; the group half is recovered by `Mid.QbeModule.groupSchemes`
+and the corpus half is already in `env` (`Check.checkBuiltins`'s environment,
+which holds every builtin unit's signatures).  Group first, corpus second: a
+group defun shadows nothing the corpus defines (`userCollisions` already refused
+a collision).
+
+WHY THE SCHEME AND NOT THE BINDER JOIN: a defun whose body the checker SKIPS
+(`Type.Builtins.trustedBodies`, e.g. `Str.fromFloat`, whose body rides the `str`
+prim under a lie) records no binder types at all, so the binder join has nothing
+for its parameter — while its SIGNATURE is exactly the fact needed.  The scheme
+also needs no `Range`, which the Mid tree has already dropped by this point.
+
+DENY BY DEFAULT: a key with no scheme (a synthetic defun, an instantiated
+wrapper, an untested unit) simply gets no entry, and a scheme whose result is
+not exactly `Float` (`number`, a type variable, a function) is not a Float
+result.  Nothing here guesses.
 -}
-groupNodeTypes : Env -> List MidModule.Unit -> Dict String (List ( Range, Type ))
-groupNodeTypes env units =
+floatFactsOf : Env -> List ( String, Env.Scheme ) -> List String -> { params : Dict String (List Bool), results : Set String }
+floatFactsOf env groupSchemes keys =
     let
-        lifted =
-            List.map (\unit -> ( String.join "." unit.moduleName, Lift.liftFile unit.file )) units
+        groupDict =
+            Dict.fromList groupSchemes
 
-        env0 =
-            List.foldl (\( _, f ) e -> Env.merge e (Env.collectFile f)) env lifted
+        schemeFor key =
+            case Dict.get key groupDict of
+                Just scheme ->
+                    Just scheme
+
+                Nothing ->
+                    Env.lookupValue key env
+
+        one key =
+            case Maybe.map .body (schemeFor key) of
+                Just body ->
+                    Just ( key, argFloats body, body == floatType )
+
+                Nothing ->
+                    Nothing
+
+        rows =
+            List.filterMap one keys
     in
-    inferNodeTypes env0 lifted Dict.empty
+    { params = Dict.fromList (List.map (\( key, flags, _ ) -> ( key, flags )) rows)
+    , results =
+        Set.fromList
+            (List.filterMap (\( key, _, isFloat ) -> if isFloat then Just key else Nothing) rows)
+    }
 
 
-inferNodeTypes : Env -> List ( String, File.File ) -> Dict String (List ( Range, Type )) -> Dict String (List ( Range, Type ))
-inferNodeTypes env files nodeTypes =
-    case files of
-        [] ->
-            nodeTypes
+{-| The checker's `Float`, spelled as the checker spells it — the same
+comparison `Mid.Qbe.Lower.typeOfBinder` makes against `TCon "Int" []`.
+-}
+floatType : Type
+floatType =
+    Rep.TCon "Float" []
 
-        ( modName, f ) :: rest ->
-            case Infer.inferUnit env f of
-                Ok checked ->
-                    inferNodeTypes
-                        (List.foldl (\( n, s ) e -> Env.insert n s e) env checked.schemes)
-                        rest
-                        (Dict.insert modName checked.nodeTypes nodeTypes)
 
-                Err _ ->
-                    inferNodeTypes env rest nodeTypes
+{-| One flag per PARAMETER of a defun's type, `True` when that parameter is
+exactly `Float`.  A non-function type (a 0-arity defun's result) has no
+parameters, so the list is empty — which `Mid.Js.Emit.floatParams` accepts only
+for a defun with no parameters.
+-}
+argFloats : Type -> List Bool
+argFloats t =
+    case t of
+        Rep.TFun arg rest ->
+            (arg == floatType) :: argFloats rest
+
+        _ ->
+            []
 
 
 -- ============================ REACHABILITY ============================
