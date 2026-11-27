@@ -19,6 +19,7 @@ module Mid.Rt
         , hostSeeds
         , primImpl
         , activeSurf
+        , allocationSeats
         , rawAbi
         , rawAbiArity
         , rtDeps

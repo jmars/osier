@@ -1,4 +1,4 @@
-module Mid.Qbe.Liveness exposing (Analysis, Class, Site, Sites(..), allAcrossEmpty, allSitesEmpty, analyze, classify, frameFree)
+module Mid.Qbe.Liveness exposing (Analysis, Class, Site, Sites(..), allAcrossEmpty, allSitesEmpty, analyze, classify, frameFree, ptrReadStaged)
 
 -- Mid.Qbe.Liveness — THE SLOT-LIVENESS PRE-PASS (perf P5; the analysis P8's
 -- per-safepoint descriptor maps are built from).
@@ -167,7 +167,15 @@ type alias Site =
     , pc : Int
     , live : Set Int
     , across : Set Int
+    , callee : Maybe String
     }
+
+{- `callee` is the DIRECT call's target symbol (`Just "q_<key>"`), `Nothing`
+for an indirect call or a tcall — the two shapes whose target this analysis
+cannot name.  It exists for `ptrReadStaged`: whether a site's LIVE-IN set is a
+hazard depends on what the CALLEE does with its arguments, and that is a
+property of the callee (VR1's ptrRead set), not of the caller.
+-}
 
 
 {-| The map set, as a SUM rather than a list, because "not computed" must never
@@ -226,6 +234,55 @@ type alias Ctx =
     , noCollect : Set String
     , layout : RtLayout.ValLayout
     }
+
+
+{-| THE LIVE-IN HAZARD AT A POINTER-READING CALL (mid-c EMITTER6, door 2).
+
+`allAcrossEmpty` answers "does anything SURVIVE this call" and is the right key
+for a callee that blits its arguments into its own rooted frame at entry: the
+call's own argument slots are live-in but not across, and the callee roots them
+before it can collect.  A `ptrRead` callee (Mid.Qbe.Lower's VR1 set, handed in
+here as the CALL SYMBOLS it emits) does NOT blit: it reads its arguments
+through the incoming `l` pointer, lazily, across its OWN safepoints.  That is
+sound only because a direct call site stages each argument in a FRESH ROOTED
+frame slot of the caller — an invariant about the CALLER, and the frame-free
+`PAlloc` shape breaks it: its `alloc8` block is never linked into the root
+chain and never scanned, so a staged `val` in it is a copy the collector
+neither updates (moving) nor keeps alive (marking) while the callee reads it.
+
+So at a call to a ptrRead callee the predicate is the LIVE-IN set, not
+`across` — live-in is exactly "the slots the callee can reach through this
+frame".  This does NOT widen the general rule: a slot live-in AND live-out is
+already in `across` (refused), so the only sites this adds are the call's OWN
+argument slots.  A NOT-COMPUTED analysis answers `[]` here because
+`allAcrossEmpty` already refuses it — the refuse is the disjunction of the two.
+
+MEASURED (mid-c EMITTER6, val arm, QBE_HEAP_MB=16): the reproducer's
+`hold(p:word)` stages `val v` in its unscanned block, calls `read(x:val)` (no
+entry blit), and `read` churns before `payload(x, 0)`; the binary prints 0
+where the two reads must agree, with `midgc: scavenge s=1 copied=64 bodies=1`
+naming the promotion.  The SAME source on the word arm prints 1, because
+ptrRead is never enabled there.
+-}
+ptrReadStaged : Set String -> Analysis -> List Site
+ptrReadStaged callees a =
+    case a.sites of
+        Computed sites ->
+            List.filter
+                (\s ->
+                    not (Set.isEmpty s.live)
+                        && (case s.callee of
+                                Just c ->
+                                    Set.member c callees
+
+                                Nothing ->
+                                    False
+                           )
+                )
+                sites
+
+        NotComputed _ ->
+            []
 
 
 {-| THE EXPLICIT MAP REQUEST (P8's entry point; P5 never makes it).  `noCollect`
@@ -367,7 +424,12 @@ sitesInBlock ctx lbl liveOut body =
             in
             ( before
             , if allocCapable ctx inst then
-                { block = lbl, pc = i, live = before, across = Set.intersect before live } :: acc
+                { block = lbl
+                , pc = i
+                , live = before
+                , across = Set.intersect before live
+                , callee = callTarget inst
+                } :: acc
 
               else
                 acc
@@ -419,6 +481,16 @@ dropUntil pred xs =
 
 
 -- ============================ TRANSFER ============================
+
+
+callTarget : Inst -> Maybe String
+callTarget inst =
+    case inst of
+        Call _ _ (Sym s) _ ->
+            Just s
+
+        _ ->
+            Nothing
 
 
 allocCapable : { r | noCollect : Set String } -> Inst -> Bool

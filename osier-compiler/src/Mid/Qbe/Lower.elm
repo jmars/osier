@@ -2495,12 +2495,38 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                 -- Everything else — a surface defun, an indirect call, an
                 -- extern — is a safepoint.  Denying by default is what makes
                 -- the predicate conservative.
+                --
+                -- THE ALLOCATION SEATS ARE THE ONE EXCEPTION, AND IT IS NOT AN
+                -- OVERSIGHT (mid-c EMITTER6, door 1).  `runtime.allocating`
+                -- answers "does this defun hold a value across its OWN
+                -- safepoint", which is the FRAME question; `Mid.Rt`'s own
+                -- growth rule says so ("a defun that CALLS an allocation seat
+                -- can collect, so it must join; the seats THEMSELVES must
+                -- not"), and the seats are out of the set for exactly that
+                -- reason.  Deriving the SAFEPOINT set from it inherits the
+                -- exception, and a seat call DOES reach a safepoint (every
+                -- seat funnels into `Rt.gcAlloc`, whose trigger, scavenge and
+                -- grow paths all collect) — so a call to a seat is a
+                -- safepoint whether or not the seat holds anything itself.
+                -- MEASURED on the VAL arm before this line: `q_Rt_x2eallocRaw`
+                -- is in `keys` (a surface `allocraw(n)` lowers to it,
+                -- `midGcAllocSeat`), the val arm's `allocating` does not carry
+                -- the seats, so the symbol landed in `noCollect`, a PAlloc
+                -- defun holding a `val` across `allocraw(n)` was NOT refused,
+                -- and the binary read the poisoned body after the scavenge
+                -- (`tools/qbe/fixtures/user-mid-seatroot.mid`).  The WORD arm
+                -- already carried the seats in `allocating` (the AREA 4
+                -- `mknum` boxing move), so subtracting them here is a no-op
+                -- there and the corpus stays byte-identical.
+                seatKeys =
+                    Set.fromList MidRt.allocationSeats
+
                 noCollect =
                     Set.union
                         (Set.fromList
                             (List.filterMap
                                 (\k ->
-                                    if isRtKey k && not (Set.member k runtime.allocating) then
+                                    if isRtKey k && not (Set.member k runtime.allocating) && not (Set.member k seatKeys) then
                                         Just ("q_" ++ mangle k)
 
                                     else
@@ -3637,7 +3663,7 @@ behaviour.  The measured sites are recorded in
 `handoff-midc-correctness-b-result` (`stage=implement: FINDING`).
 -}
 pallocSlotRefusal :
-    { key : String, proKind : Pro, leaf : Bool, retInSlot0 : Bool }
+    { key : String, proKind : Pro, leaf : Bool, retInSlot0 : Bool, ptrReadCallees : Set String }
     -> S
     -> Result String ()
 pallocSlotRefusal opts s =
@@ -3659,12 +3685,63 @@ pallocSlotRefusal opts s =
                     , layout = s.c.layout
                     }
                     (List.reverse s.blocks)
+
+            staged =
+                Liveness.ptrReadStaged opts.ptrReadCallees analysis
         in
-        if Liveness.allAcrossEmpty analysis then
-            Ok ()
+        if not (Liveness.allAcrossEmpty analysis) then
+            Err (pallocSlotMessage opts.key analysis)
+
+        else if not (List.isEmpty staged) then
+            Err (pallocStagedMessage s opts.key staged)
 
         else
-            Err (pallocSlotMessage opts.key analysis)
+            Ok ()
+
+
+{-| THE SAME REFUSE, FOR THE SECOND KEY (mid-c EMITTER6, door 2): the call's
+OWN argument slots, staged for a callee that reads them through this frame.
+
+This is a SEPARATE message rather than a widening of `pallocSlotMessage`
+because the two causes have different remedies: an across-slot wants the value
+in a rooted frame or re-read after the call, while a staged argument wants a
+callee that BLITS at entry (i.e. one outside the ptrRead set) or a caller whose
+own frame is rooted.  `ptrReadStaged`'s note is the analysis half.
+-}
+pallocStagedMessage : S -> String -> List Liveness.Site -> String
+pallocStagedMessage s key sites =
+    let
+        siteText =
+            String.join ", "
+                (List.map
+                    (\site ->
+                        "slot "
+                            ++ String.join "/" (List.map String.fromInt (Set.toList site.live))
+                            ++ " staged for the call to '"
+                            ++ calleeKey s (Maybe.withDefault "" site.callee)
+                            ++ "' at "
+                            ++ site.block
+                            ++ ":"
+                            ++ String.fromInt site.pc
+                    )
+                    sites
+                )
+    in
+    "qbe: frame-free (PAlloc) defun '"
+        ++ key
+        ++ "' passes a value staged in its UNSCANNED frame to a pointer-reading callee — "
+        ++ siteText
+        ++ ".  Hint: that callee reads its arguments through the caller's slot instead of blitting them into its own rooted frame, so the slot must be rooted: pass the value to a defun that is not pointer-reading, or move the call into a rooted (`val`-ABI) defun"
+
+
+calleeKey : S -> String -> String
+calleeKey s sym =
+    case List.filter (\d -> "q_" ++ mangle d.key == sym) (Dict.values s.c.defuns) of
+        d :: _ ->
+            d.key
+
+        [] ->
+            sym
 
 
 pallocSlotMessage : String -> Liveness.Analysis -> String
@@ -4262,6 +4339,22 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                     , proKind = proKind
                     , leaf = leaf
                     , retInSlot0 = retInSlot0
+                    , ptrReadCallees =
+                        -- THE ARM IS DECIDED WHERE THE CALLEE READS (VR1's
+                        -- ptrReadD excludes the word arm: `%a<i>` there IS the
+                        -- value word), so the refuse must read the SAME fact —
+                        -- a word-arm "ptrRead" callee blits at entry and is
+                        -- safe, and refusing it would move the corpus.  An Rt
+                        -- key is never ptrRead (ptrReadD excludes it), so it is
+                        -- not a callee this rule can name.
+                        if wordArm s1 then
+                            Set.empty
+
+                        else
+                            Set.fromList
+                                (List.map (\k -> "q_" ++ mangle k)
+                                    (List.filter (\k -> not (isRtKey k)) (Set.toList s1.c.ptrRead))
+                                )
                     }
                     s1
                     |> Result.map (\_ -> ( s1, rawWordResult, leaf ))
