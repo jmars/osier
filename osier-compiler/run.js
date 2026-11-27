@@ -504,6 +504,32 @@ const QBE_LOWCENSUS = process.env.QBE_LOWCENSUS === '1';
 // the payload stays the bare array, no sidecar is written, and the corpus and
 // the gate run with it off (the corpus gate is the OFF-path oracle).
 const OSIER_TYPES_OUT = process.env.OSIER_TYPES_OUT === '1';
+// M3 U1 — THE HOLE MODEL HATCH. `OSIER_HOLE_MODEL=<path>` turns it ON: when a
+// hole's bounded Djinn-style search REFUSES (the one named refusal, never the
+// shape refusals), the group's compile records a REQUEST and this driver runs
+// the compile a SECOND time with the model's candidates supplied — the
+// two-phase driver below. `OSIER_HOLE_K` (default 8) bounds how many
+// candidates one hole is handed, and `OSIER_HOLE_SEED` (default 0) is the
+// sampler's seed. UNKNOWN OR EMPTY = OFF, and OFF is one invocation with the
+// payload unchanged, so the corpus and the gate (which never set any of the
+// three) are byte-identical: `rg OSIER_HOLE tools/ tests/elm-fixtures` is the
+// measurement that no script sets them.
+//
+// A BAD VALUE IS A LOUD REFUSAL, not a silent default: a K that parses as
+// nothing would otherwise mean "some number" and the run would pin a bound
+// nobody chose (the QBE_VALREP precedent).
+const OSIER_HOLE_MODEL = process.env.OSIER_HOLE_MODEL || '';
+function holeIntEnv(name, dflt, min) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return dflt;
+  if (!/^[0-9]+$/.test(raw) || parseInt(raw, 10) < min) {
+    console.error(`run.js: ${name}='${raw}' is not an integer >= ${min}`);
+    process.exit(2);
+  }
+  return parseInt(raw, 10);
+}
+const OSIER_HOLE_K = holeIntEnv('OSIER_HOLE_K', 8, 0);
+const OSIER_HOLE_SEED = holeIntEnv('OSIER_HOLE_SEED', 0, 0);
 const QBE_TYPECTLIT = process.env.QBE_NOTYPECTLIT !== '1';
 // splice ABOVE is what consumes it — see the flag's own comment there.
 // QBE_MIDDRIVER is GONE (stage 6 B4, "the shrink"): the Zig arm that flag
@@ -642,6 +668,14 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       // The reporting channel is a COMPILE-GROUP lane (see compileGroups): the
       // interpreter answers a result string, so `types` has no meaning here.
       reportTypes: false,
+      // M3's hatch is a COMPILE-GROUP lane too (the two-phase driver is
+      // `compileGroups`'): the interpreter never records a request, so these are
+      // the OFF values. They MUST be present — an Elm flag record with a missing
+      // field crashes at init, which is a stage-lane failure with no diagnostic.
+      holeModel: '',
+      holeK: OSIER_HOLE_K,
+      holeSeed: OSIER_HOLE_SEED,
+      holeCandidatesJson: '',
     },
   });
 
@@ -703,6 +737,28 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
 // a second out-of-band channel.
 function compileGroups(groups, opts) {
   opts = opts || {};
+  // THE M3 TWO-PHASE DRIVER (handoff-m3-plan §3 1e). With the hatch OFF (the
+  // default, and the corpus's and the gate's state) `phase` is 0 and this
+  // function is exactly the single invocation it always was. With it ON:
+  //
+  //   phase 1 — compile with the hatch, no candidates: every group whose hole
+  //             search refused answers its `requests`. NOTHING is written yet
+  //             (plan §5-vi): a refused group's artifact is the named refusal,
+  //             and writing it before the model has answered would leave a
+  //             stale "err ..." beside a hole phase 2 is about to fill.;
+  //   phase 2 — ONE batched call to the model's runner, then a second compile
+  //             of the SAME sources with `holeCandidatesJson` set, and only
+  //             THAT invocation's outputs are written.
+  //
+  // When phase 1 collects no request (no refused hole) the outputs it produced
+  // ARE the answer, so they are written and no second invocation runs — the
+  // "hatch on, nothing to ask" case costs one compile, exactly like the hatch
+  // off. A runner that throws falls back to the phase-1 outputs and exits
+  // nonzero: the artifact on disk stays the named refusal (never half filled),
+  // and the failure is louder than a compile that simply had no help.
+  const hatchOn = OSIER_HOLE_MODEL !== '';
+  const phase = opts.holePhase === undefined ? (hatchOn ? 1 : 0) : opts.holePhase;
+  const candidatesJson = opts.holeCandidatesJson || '';
   const app = Elm.Main.init({
     flags: {
       corpusSourcesJson: JSON.stringify(CORPUS),
@@ -735,6 +791,10 @@ function compileGroups(groups, opts) {
       interpretArgsJson: '[]',
       backend: OSIER_BACKEND,
       reportTypes: OSIER_TYPES_OUT,
+      holeModel: OSIER_HOLE_MODEL,
+      holeK: OSIER_HOLE_K,
+      holeSeed: OSIER_HOLE_SEED,
+      holeCandidatesJson: candidatesJson,
     },
   });
 
@@ -748,10 +808,13 @@ function compileGroups(groups, opts) {
     }
     // TWO PAYLOAD SHAPES, and the flag decides which Main sends: the bare
     // per-group ARRAY (the historical shape, and the OFF path's bytes) or
-    // `{bundles, types}` when OSIER_TYPES_OUT=1. Accepting both here keeps a
-    // stale compiler.js from being a mystery: an array simply carries no types.
+    // `{bundles, types}` when OSIER_TYPES_OUT=1 — and `{bundles, types,
+    // requests}` when the hole hatch is on (M3 U1). Accepting all three here
+    // keeps a stale compiler.js from being a mystery: an array simply carries
+    // neither channel.
     const bundles = Array.isArray(payload) ? payload : payload && payload.bundles;
     const types = (Array.isArray(payload) || !payload || !Array.isArray(payload.types)) ? [] : payload.types;
+    const requests = (Array.isArray(payload) || !payload || !Array.isArray(payload.requests)) ? [] : payload.requests;
     if (!Array.isArray(bundles) || bundles.length !== groups.length) {
       console.error(
         `run.js: expected ${groups.length} outputs, got ` +
@@ -759,31 +822,72 @@ function compileGroups(groups, opts) {
       );
       process.exit(1);
     }
-    for (let i = 0; i < groups.length; i++) {
-      // THE JS BACKEND'S REFUSAL IS A PROCESS FAILURE, never an artifact: a
-      // `.js` output file holding "err <msg>" would be a broken program that
-      // `node out.js` reports as a SyntaxError, far from the compiler error
-      // that caused it.  The QBE lane keeps writing its own error text into the
-      // .ssa (the corpus artifacts and the compile_error rows are read that
-      // way), so this branch is the JS arm only.
-      if (OSIER_BACKEND === 'js' && typeof bundles[i] === 'string' && bundles[i].startsWith('err ')) {
-        console.error(bundles[i].slice(4));
+    const writeAll = () => {
+      for (let i = 0; i < groups.length; i++) {
+        // THE JS BACKEND'S REFUSAL IS A PROCESS FAILURE, never an artifact: a
+        // `.js` output file holding "err <msg>" would be a broken program that
+        // `node out.js` reports as a SyntaxError, far from the compiler error
+        // that caused it.  The QBE lane keeps writing its own error text into the
+        // .ssa (the corpus artifacts and the compile_error rows are read that
+        // way), so this branch is the JS arm only.
+        if (OSIER_BACKEND === 'js' && typeof bundles[i] === 'string' && bundles[i].startsWith('err ')) {
+          console.error(bundles[i].slice(4));
+          process.exit(1);
+        }
+        fs.writeFileSync(groups[i].output, bundles[i]);
+        // M1 U3: the group's closed annotation holes, beside its output. The
+        // TEXT is Main's (`HoleReport.json`) — this driver writes the bytes it
+        // was handed, so the sidecar and the in-process report cannot render a
+        // type two ways. A group that refused carries `"[]"`: no hole was
+        // reported, which is the honest answer, not a missing file.
+        if (OSIER_TYPES_OUT) {
+          fs.writeFileSync(groups[i].output + '.types.json', (types[i] === undefined ? '[]' : types[i]) + '\n');
+        }
+      }
+      if (OSIER_TYPES_OUT && opts.typesModule) {
+        const all = types.length === 0 ? '[]' : types[0];
+        fs.writeFileSync(opts.typesModule, m1TypesModule(all));
+      }
+    };
+    if (phase === 1) {
+      const collected = [];
+      for (let i = 0; i < groups.length; i++) {
+        for (const request of (requests[i] || [])) collected.push(request);
+      }
+      if (collected.length === 0) {
+        writeAll();
+        process.exit(0);
+      }
+      let answer;
+      try {
+        // The runner is imported HERE, not at the top: with the hatch off this
+        // module is never loaded at all, so a broken runner cannot move an OFF
+        // run's bytes or its exit code.
+        const runner = require(path.join(__dirname, '..', 'tools', 'm3-stub.mjs'));
+        answer = runner.answer(collected, { k: OSIER_HOLE_K, seed: OSIER_HOLE_SEED, model: OSIER_HOLE_MODEL });
+        if (answer === null || typeof answer !== 'object' || Array.isArray(answer)) {
+          throw new Error('the runner did not answer an object');
+        }
+      } catch (e) {
+        // PHASE-1 BEHAVIOR, loudly: the refusal artifacts are written, the
+        // exit is nonzero, and nothing half-filled is left on disk.
+        console.error(`run.js: the hole model runner failed (${e && e.message ? e.message : e}); writing the phase-1 refusals`);
+        writeAll();
         process.exit(1);
       }
-      fs.writeFileSync(groups[i].output, bundles[i]);
-      // M1 U3: the group's closed annotation holes, beside its output. The
-      // TEXT is Main's (`HoleReport.json`) — this driver writes the bytes it
-      // was handed, so the sidecar and the in-process report cannot render a
-      // type two ways. A group that refused carries `"[]"`: no hole was
-      // reported, which is the honest answer, not a missing file.
-      if (OSIER_TYPES_OUT) {
-        fs.writeFileSync(groups[i].output + '.types.json', (types[i] === undefined ? '[]' : types[i]) + '\n');
+      if (Object.keys(answer).length === 0) {
+        // The model has nothing for any request: no second compile is needed,
+        // and phase 1's outputs are the whole answer.
+        writeAll();
+        process.exit(0);
       }
+      compileGroups(groups, Object.assign({}, opts, {
+        holePhase: 2,
+        holeCandidatesJson: JSON.stringify(answer),
+      }));
+      return;
     }
-    if (OSIER_TYPES_OUT && opts.typesModule) {
-      const all = types.length === 0 ? '[]' : types[0];
-      fs.writeFileSync(opts.typesModule, m1TypesModule(all));
-    }
+    writeAll();
     process.exit(0);
   });
 

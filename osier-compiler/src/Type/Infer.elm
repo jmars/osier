@@ -1,4 +1,4 @@
-module Type.Infer exposing ( inferUnit, CheckedUnit )
+module Type.Infer exposing ( inferUnit, inferUnitHatch, inferUnitCollectHoles, CheckedUnit )
 
 {-| Algorithm W over `Node Expression`/`Node Pattern`, reusing `Type.Unify`
 state threading (`Uni.State{ subst, fresh }`).
@@ -49,6 +49,7 @@ import Lower.Resolve as LowerModule
 import Type.Builtins as Builtins
 import Type.Env as Env exposing (Scheme, Env)
 import Type.Error as Error exposing (TypeError)
+import Type.HoleModel as HoleModel exposing (HoleHatch, HoleRequest)
 import Type.Representation as Rep exposing (Flex(..), Kind(..), Label(..), Row, RowTail(..), Type(..), VarId)
 import Type.Synthesize as Synth
 import Type.Unify as Uni
@@ -81,6 +82,7 @@ type alias CheckedUnit =
     , nodeTypes : List ( Range, Type )
     , refinedVars : List Int
     , inferredHoles : List ( String, Range, Type )
+    , holeRequests : List HoleRequest
     }
 
 
@@ -91,6 +93,13 @@ generator consumes (in-process here; U3 adds the `.types.json` sidecar). The
 type is the closed record the SCHEME now carries — the same value the clause's
 body was checked against, zonked against the unit's final substitution, so a
 consumer cannot see a shape the checker did not use.
+
+M3 U1 — `CheckedUnit.holeRequests` rides beside it: the holes the bounded
+search REFUSED while the hatch was on and no candidate had been supplied for
+them, in the order they were refused, each a `HoleModel.HoleRequest` (the
+driver's key, the clause, the `_`'s range, the prompt). It is EMPTY whenever
+the hatch is off — which is every existing caller — and empty for a hole a
+supplied candidate filled.
 -}
 inferredHolesOf : String -> InferState -> List ( String, Range, Type )
 inferredHolesOf selfStr finalState =
@@ -158,9 +167,39 @@ refinedVarsOf finalState =
 {-| Infer + rewrite one module. `env` is the MERGED environment (all units'
 signatures, ADT constructors, and aliases — `Env.collectFile`/`Env.merge`);
 it must already contain this unit's own signatures/ctors/aliases.
+
+The hatch is OFF here: this is the entry every pre-M3 caller uses, and with the
+hatch off `fillOne` behaves exactly as it did before M3 (the search's refusal is
+the unit's refusal, and no request is recorded).
 -}
 inferUnit : Env -> File.File -> Result TypeError CheckedUnit
 inferUnit env file =
+    inferUnitHatch HoleModel.noHatch env file
+
+
+{-| M3 U1 — THE COLLECTING PASS: infer the unit with the hatch in `collect`
+mode (a refused hole RECORDS its request and does not fail the clause) and hand
+back only the requests. Every other judgment is the ordinary one, and the FILE
+this pass produced is DISCARDED — a collect-mode unit still holds unfilled
+holes, so nothing may lower it. It exists for `Type.Check.checkUserGroupHatch`,
+which runs it over a unit that has ALREADY failed, purely to learn what the
+model should be asked (plan §3 1d).
+-}
+inferUnitCollectHoles : HoleHatch -> Env -> File.File -> List HoleRequest
+inferUnitCollectHoles hatch env file =
+    case inferUnitHatch { hatch | collect = True } env file of
+        Ok unit ->
+            unit.holeRequests
+
+        Err _ ->
+            []
+
+
+{-| The SAME inference with the M3 hatch's state in scope (`fillOne` reads it;
+nothing else does). `Type.Check.checkUserGroupHatch` is the caller.
+-}
+inferUnitHatch : HoleHatch -> Env -> File.File -> Result TypeError CheckedUnit
+inferUnitHatch hatch env file =
     let
         self =
             moduleNameOf file
@@ -264,7 +303,7 @@ inferUnit env file =
                     -- each non-recursive SCC before its dependents are checked — the authentic
                     -- HM/Elm treatment (a helper used at many types, like `show`, must be
                     -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-                    checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [] }
+                    checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [] }
                         |> Result.map
                             (\( rewritten, finalTop, finalState ) ->
                                 { file = rebuildFile rewritten file
@@ -274,6 +313,7 @@ inferUnit env file =
                                     List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
                                 , refinedVars = refinedVarsOf finalState
                                 , inferredHoles = inferredHolesOf selfStr finalState
+                                , holeRequests = finalState.holeRequests
                                 }
                             )
 
@@ -320,6 +360,8 @@ type alias InferState =
     , pendingHoles : List PendingHole
     , pendingTypeHoles : List PendingTypeHole
     , closedTypeHoles : List ClosedTypeHole
+    , hatch : HoleHatch
+    , holeRequests : List HoleRequest
     }
 
 
@@ -382,7 +424,7 @@ type alias M a =
 
 emptyInferState : InferState
 emptyInferState =
-    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [] }
+    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = HoleModel.noHatch, holeRequests = [] }
 
 
 {-| Record one node's/binder's type (monomorphisation S2/M0b — see
@@ -1506,25 +1548,121 @@ fillOne ctx clauseName hole rest acc state =
             in
             case attempt.found of
                 Nothing ->
-                    Err (searchRefusal hole.range target attempt.tried)
+                    -- M3 U1: the ONE seat the model may be consulted from. The
+                    -- three `blockOf` arms above and the quote refusal never
+                    -- reach it (plan §5-ii).
+                    modelSeat ctx clauseName hole rest acc target attempt.tried state
 
                 Just ( term, _ ) ->
                     synthAndRecheck ctx clauseName hole rest acc term state
 
 
-{-| Step 4 and 5 for one hole (§7-i, §7-v): RE-INFER the synthesized term with
-the ordinary `inferExpr`, UNIFY it with the hole's variable, and record the
-replacement. The term is wrapped in the HOLE's range so any lowering
-diagnostic on it points at the `_` the programmer wrote.
+{-| M3 U1 — THE MODEL SEAT, reached ONLY from the bounded search's own refusal
+(`Nothing` above): every other refusal a hole can earn is decided by the target
+type's SHAPE before the search runs, so rigid/undetermined/poly/quote never
+consult the model (plan §5-ii — the gate's hatch-on refusal rows are what pin
+that).
+
+Three cases, in the order they are decided:
+
+  * HATCH OFF — the pre-M3 behaviour, byte for byte: the search's named refusal,
+    no request, no candidate;
+  * CANDIDATES SUPPLIED — each one, in the FIXED order the driver sent them, is
+    parsed back and run through the ordinary re-check (`recheckTerm`, the same
+    two steps `synthAndRecheck` uses). The first that re-checks wins; if NONE
+    does, the refusal is extended with the labels of what the model proposed —
+    so a failed proposal is reported, never silently dropped (plan §5-i);
+  * NO CANDIDATES — the driver has not answered this hole yet. In a
+    COLLECTING pass (`Type.Infer.inferUnitCollectHoles`) the hole records a
+    request and the clause carries on; in any other pass the search's refusal
+    is the unit's error, exactly as before M3. `OSIER_HOLE_K` cuts the list, so
+    a driver that sends more than k has the excess ignored here too.
+
+A REFUSED hole in a COLLECTING pass records a `HoleRequest` and returns
+without filling it: the pass' file is discarded by its only caller
+(`Type.Check.checkUserGroupHatch`, which turns the unit's first hole refusal
+into the group's error), so the invariant that a hole never reaches the
+lowering is untouched. In a NON-collecting pass (every ordinary compile) the
+refusal is the unit's error exactly as before.
 -}
-synthAndRecheck : Ctx -> String -> PendingHole -> List PendingHole -> Dict NodeKey (Node Expression) -> Node Expression -> M (Dict NodeKey (Node Expression))
-synthAndRecheck ctx clauseName hole rest acc term state =
+modelSeat : Ctx -> String -> PendingHole -> List PendingHole -> Dict NodeKey (Node Expression) -> Type -> List String -> M (Dict NodeKey (Node Expression))
+modelSeat ctx clauseName hole rest acc target tried state =
+    let
+        hatch =
+            state.hatch
+
+        key =
+            HoleModel.requestKey hole.range clauseName
+
+        texts =
+            HoleModel.bounded hatch.k (Maybe.withDefault [] (Dict.get key hatch.candidates))
+    in
+    if not hatch.on then
+        Err (searchRefusal hole.range target tried [])
+
+    else
+        case texts of
+            [] ->
+                if hatch.collect then
+                    fillHoles ctx clauseName rest acc
+                        { state
+                            | holeRequests =
+                                state.holeRequests
+                                    ++ [ HoleModel.request key clauseName
+                                            hole.range
+                                            (HoleModel.prompt clauseName (Synth.renderType target) (holeValues ctx))
+                                       ]
+                        }
+
+                else
+                    Err (searchRefusal hole.range target tried [])
+
+            _ ->
+                tryModelCandidates ctx clauseName hole rest acc target tried (List.map HoleModel.label texts) texts state
+
+
+{-| Try the driver's candidates in the order it sent them: first that re-checks
+wins. A candidate that does not parse, or that parses but fails the re-check, is
+a FAILED PROPOSAL — its state is thrown away and the next one starts from the
+same `state`, so a failed attempt cannot leak a binding (or a fresh id) into the
+one after it. When the list is exhausted the refusal lists every proposal the
+model made (plan §5-i: the diagnostic names what was tried, never a bare "no").
+-}
+tryModelCandidates : Ctx -> String -> PendingHole -> List PendingHole -> Dict NodeKey (Node Expression) -> Type -> List String -> List String -> List String -> M (Dict NodeKey (Node Expression))
+tryModelCandidates ctx clauseName hole rest acc target tried labels texts state =
+    case texts of
+        [] ->
+            Err (searchRefusal hole.range target tried labels)
+
+        text :: more ->
+            case HoleModel.parseCandidate text of
+                Nothing ->
+                    tryModelCandidates ctx clauseName hole rest acc target tried labels more state
+
+                Just term ->
+                    case recheckTerm ctx hole term state of
+                        Err _ ->
+                            tryModelCandidates ctx clauseName hole rest acc target tried labels more state
+
+                        Ok ( termAt, state2 ) ->
+                            fillHoles ctx clauseName rest (Dict.insert (keyOf hole.range) termAt acc) state2
+
+
+{-| Step 4 for one hole (§7-i, §7-v): RE-INFER the term with the ordinary
+`inferExpr`, UNIFY it with the hole's variable, and record the replacement. The
+term is wrapped in the HOLE's range so any lowering diagnostic on it points at
+the `_` the programmer wrote.
+
+THE ONE RE-CHECK. Both accept paths go through here — the search's term
+(`synthAndRecheck`) and a model candidate (`tryModelCandidates`) — so there is
+no second typing rule to drift: a proposal is accepted if and only if the
+ordinary rules re-check it against the hole's variable.
+-}
+recheckTerm : Ctx -> PendingHole -> Node Expression -> InferState -> Result TypeError ( Node Expression, InferState )
+recheckTerm ctx hole term state =
     let
         termAt =
             Node hole.range (Node.value term)
-
-        done state2 =
-            fillHoles ctx clauseName rest (Dict.insert (keyOf hole.range) termAt acc) state2
     in
     case inferExpr ctx termAt state of
         Err err ->
@@ -1536,15 +1674,29 @@ synthAndRecheck ctx clauseName hole rest acc term state =
                     Err (recheckRefusal hole.range err)
 
                 Ok ( _, state3 ) ->
-                    done state3
+                    Ok ( termAt, state3 )
+
+
+synthAndRecheck : Ctx -> String -> PendingHole -> List PendingHole -> Dict NodeKey (Node Expression) -> Node Expression -> M (Dict NodeKey (Node Expression))
+synthAndRecheck ctx clauseName hole rest acc term state =
+    case recheckTerm ctx hole term state of
+        Err err ->
+            Err err
+
+        Ok ( termAt, state2 ) ->
+            fillHoles ctx clauseName rest (Dict.insert (keyOf hole.range) termAt acc) state2
 
 
 {-| The search's named failure (plan §3): the target type, the depth bound, and
 the candidates the search actually tried — a failed search says what it looked
 for, never a bare "no".
+
+`modelLabels` (M3 U1) extends it with what the MODEL proposed, and is empty on
+every path that did not consult one — so the pre-M3 refusal text is unchanged
+byte for byte when the model was never asked.
 -}
-searchRefusal : Range -> Type -> List String -> TypeError
-searchRefusal range target tried =
+searchRefusal : Range -> Type -> List String -> List String -> TypeError
+searchRefusal range target tried modelLabels =
     Error.atRange range
         ("cannot synthesize a term of type "
             ++ Synth.renderType target
@@ -1552,6 +1704,12 @@ searchRefusal range target tried =
             ++ String.fromInt Synth.depthLimit
             ++ " - candidates tried: "
             ++ Synth.describeCandidates tried
+            ++ (if List.isEmpty modelLabels then
+                    ""
+
+                else
+                    " + model: " ++ String.join ", " modelLabels
+               )
         )
         ""
 

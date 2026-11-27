@@ -66,6 +66,7 @@ import Mid.Rt as MidRt
 import Mid.RtLayout as RtLayout
 import Mid.WasmModule as WasmModule
 import Platform
+import Type.HoleModel as HoleModel
 
 
 port emit : String -> Cmd msg
@@ -102,6 +103,10 @@ type alias Flags =
     , interpretArgsJson : String
     , backend : String
     , reportTypes : Bool
+    , holeModel : String
+    , holeK : Int
+    , holeSeed : Int
+    , holeCandidatesJson : String
     }
 
 
@@ -177,27 +182,60 @@ compileAllEmit flags =
     -- entry per group (the group's `<output>.types.json` TEXT, rendered by
     -- `HoleReport` here so the sidecar's bytes have one producer). The OFF path
     -- is byte-untouched: the corpus and the gate run with it off.
+    --
+    -- M3 U1: with the hole hatch ON (`OSIER_HOLE_MODEL` set) the payload is
+    -- also an OBJECT, because the requests phase 2 needs must travel beside the
+    -- bundles — `{bundles, types, requests}`, `requests[i]` a JSON ARRAY of
+    -- request objects per group. run.js already accepts both shapes, and it
+    -- writes the `.types.json` sidecar on `OSIER_TYPES_OUT` alone, so the two
+    -- hatches stay independent.
     let
-        ( bundles, types ) =
+        ( bundles, types, requests ) =
             compileAllReport flags
+
+        object =
+            JE.object
+                ([ ( "bundles", JE.list JE.string bundles )
+                 , ( "types", JE.list JE.string types )
+                 ]
+                    ++ (if flags.holeModel /= "" then
+                            [ ( "requests", JE.list (JE.list encodeHoleRequest) requests ) ]
+
+                        else
+                            []
+                       )
+                )
     in
-    if flags.reportTypes then
-        JE.encode 0
-            (JE.object
-                [ ( "bundles", JE.list JE.string bundles )
-                , ( "types", JE.list JE.string types )
-                ]
-            )
+    if flags.reportTypes || flags.holeModel /= "" then
+        JE.encode 0 object
 
     else
         encodeStrings bundles
 
 
-{-| The per-group payload BEFORE encoding: `( bundles, types )`, both indexed by
-group. `types` is ALWAYS one entry per bundle (`"[]"` for a group that refused,
-so the two lists cannot fall out of step).
+{-| ONE hole request as JSON (M3 U1). The encoder lives HERE and not in
+`Type.HoleModel` for the subset reason: `Json.Encode` is not in the selfhost
+corpus (`selfhost/NativeMain.elm` states the corpus has no Json), and
+`Type.HoleModel` is a selfhost source.
 -}
-compileAllReport : Flags -> ( List String, List String )
+encodeHoleRequest : HoleModel.HoleRequest -> JE.Value
+encodeHoleRequest request =
+    JE.object
+        [ ( "key", JE.string request.key )
+        , ( "clause", JE.string request.clause )
+        , ( "row", JE.int request.range.start.row )
+        , ( "col", JE.int request.range.start.column )
+        , ( "prompt", JE.string request.prompt )
+        ]
+
+
+{-| The per-group payload BEFORE encoding: `( bundles, types, requests )`, all
+three indexed by group. `types` is ALWAYS one entry per bundle (`"[]"` for a
+group that refused, so the two lists cannot fall out of step); `requests` is one
+list per group, EMPTY unless the hatch is on and the group's hole search refused
+with no candidate supplied.
+-}
+compileAllReport : Flags -> ( List String, List String, List (List HoleModel.HoleRequest) )
 compileAllReport flags =
     -- M1: the runtime surface text is parsed ONCE per process, here — the
     -- hoist that keeps the corpus wall ~16 s-class (the O(n^2) re-parse wall
@@ -208,11 +246,11 @@ compileAllReport flags =
     -- the text this hoist always parsed.
     case MidRt.loadArm flags.qbeWordVal flags.runtimeMidJson of
         Err msg ->
-            ( [ "err " ++ msg ], [] )
+            ( [ "err " ++ msg ], [], [] )
 
         Ok rt ->
           if flags.qbeWordArmProbe /= "" then
-            ( [ probeModule rt flags.qbeWordArmProbe ], [] )
+            ( [ probeModule rt flags.qbeWordArmProbe ], [], [] )
 
           else
             case
@@ -225,7 +263,7 @@ compileAllReport flags =
             of
                 ( ( Ok corpusSources, Ok groups, Ok mids ), Ok entries ) ->
                     if List.length groups /= List.length entries || List.length groups /= List.length mids then
-                        ( [ "err internal: groups/entries/mids length mismatch" ], [] )
+                        ( [ "err internal: groups/entries/mids length mismatch" ], [], [] )
 
                     else
                         let
@@ -245,27 +283,43 @@ compileAllReport flags =
                                             -- checker's).
                                             case WasmModule.compileEntry rt corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
                                                 Ok js ->
-                                                    ( js, "[]" )
+                                                    ( js, "[]", [] )
 
                                                 Err msg ->
-                                                    ( "err " ++ msg, "[]" )
+                                                    ( "err " ++ msg, "[]", [] )
+
+                                        else if flags.holeModel /= "" then
+                                            -- M3 U1: the hatch's entry answers a
+                                            -- report that cannot fail (a refused
+                                            -- group's ssa IS "err <msg>"), so the
+                                            -- group's requests survive its own
+                                            -- refusal — which is the whole point
+                                            -- of phase 1.
+                                            let
+                                                report =
+                                                    QbeModule.compileEntryReportHatch rt corpusSources groupSources groupMids entry (toQbeFlags flags)
+                                            in
+                                            ( report.ssa, HoleReport.json report.holes, report.requests )
 
                                         else
                                             case QbeModule.compileEntryReport rt corpusSources groupSources groupMids entry (toQbeFlags flags) of
                                                 Ok report ->
-                                                    ( report.ssa, HoleReport.json report.holes )
+                                                    ( report.ssa, HoleReport.json report.holes, [] )
 
                                                 Err msg ->
-                                                    ( "err " ++ msg, "[]" )
+                                                    ( "err " ++ msg, "[]", [] )
                                     )
                                     groups
                                     mids
                                     entries
                         in
-                        ( List.map Tuple.first perGroup, List.map Tuple.second perGroup )
+                        ( List.map (\( ssa, _, _ ) -> ssa) perGroup
+                        , List.map (\( _, types, _ ) -> types) perGroup
+                        , List.map (\( _, _, requests ) -> requests) perGroup
+                        )
 
                 _ ->
-                    ( [ "err internal: bad flags" ], [] )
+                    ( [ "err internal: bad flags" ], [], [] )
 
 
 {-| THE PORT FLAGS -> the backend's PACKED FLAG VECTOR.  This is the ONE
@@ -298,6 +352,14 @@ toQbeFlags flags =
     , typeCensus = flags.qbeTypeCensus
     , lowCensus = flags.qbeLowCensus
     , typeCtlLit = flags.qbeTypeCtlLit
+    , holeModel = flags.holeModel
+    , holeK = flags.holeK
+    , holeSeed = flags.holeSeed
+    , holeCandidates =
+        -- The driver's answer, decoded here: JSON DECODING IS NOT AVAILABLE to
+        -- a selfhost source (see `encodeHoleRequest`), and Main is not one.
+        Result.withDefault Dict.empty
+            (JD.decodeString (JD.dict (JD.list JD.string)) flags.holeCandidatesJson)
     }
 
 
