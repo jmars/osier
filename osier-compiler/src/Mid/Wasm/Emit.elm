@@ -25,6 +25,7 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
 --     __box_symbol(i64 ptr, i64 len) -> i64    __unbox_len(i64) -> i64
 --     __box_cons(i64 car, i64 cdr) -> i64      __vec_get(i64 v, i64 i) -> i64
 --     __box_vector(i64 n, i64 args) -> i64
+--     __box_lambda(i64 handle) -> i64          __unbox_lambda(i64) -> i64  [W7d]
 --     __reset()
 --
 -- plus a BUMP HEAP (`__alloc`, a mutable i64 global, `memory.grow`) and the
@@ -134,10 +135,35 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, stackLimit)
 --     every backend that roots a whole frame: `Mid.Qbe.Lower`'s arm says so in
 --     as many words (`rt_frame_enter` registers the pooled frame as one
 --     ROOT_VALUE_ARRAY), and this backend has no collector at all.  Lowering it
---     is what lets `cons`/`@p`/`recToChain`/`shen.str->bytes` LOWER; the last
---     two become served seats in this unit, and `cons`/`@p` stay on the JS half
---     on a different bound (the boundary cannot carry a closure back out of
---     wasm — see `Mid.WasmModule.servedPrims`).
+--     is what lets `cons`/`@p`/`recToChain`/`shen.str->bytes` LOWER.
+--
+-- W7d ADDS THE CLOSURE HANDLE, which is what lets `cons`/`@p`/`assoc`/`snd` be
+-- served seats (W7b measured them off the list: a JS closure crossed into wasm
+-- as an INERT tag-6 cell, so a list or record BUILT on the wasm side that
+-- CARRIED one came back and died in the host's tag-6 unbox arm — four
+-- previously-matching sweep rows).
+--
+--   * `__box_lambda(handle)` — the cell now carries a CLOSURE HANDLE: payload
+--     word 0 is an id in the host's table of JS functions.  The host owns the
+--     table, so the cell can be COPIED anywhere in wasm memory (a cons, a
+--     vector, a record field) and still name the same function when it comes
+--     back;
+--   * `__unbox_lambda(cell)` — reads that id back for the host, which returns
+--     the JS function it registered.  Identity is preserved because the table is
+--     keyed by the closure: boxing one function twice yields one id.
+--
+-- WHY A HANDLE AND NOT THE PLAN'S TRAMPOLINE (§2 D3(iii)).  A trampoline is the
+-- form a closure takes when WASM has to CALL it: a wasm function forwarding to
+-- an `__host_call(fnTag, argc, argvPtr)` import.  Nothing in this emitter can
+-- call a value — `Lam`, an under-applied `App`, a bare `GRef` and `RawCallAgg`
+-- are all named refusals below, because a wasm call through a value is a
+-- `call_indirect` table index and this backend builds no table.  So the
+-- trampoline would be an import no reached defun can call, while the HANDLE is
+-- the part that is load-bearing: it is what makes a closure cell survive being
+-- carried through wasm and called again on the JS side (which is the direction
+-- that applies closures — the JS half's `$app`).  A trampoline becomes necessary
+-- the day some served seat APPLIES a closure argument; that seat cannot lower
+-- until this emitter grows `call_indirect`, and the two land together.
 --
 -- WHAT IS DELIBERATELY NOT HERE, each a NAMED refusal below: closures/lambdas as
 -- VALUES (`Lam`, an under-applied `App`, a bare `GRef`), `Case`, the aggregate
@@ -999,6 +1025,7 @@ boundaryHelpers =
     , "__unbox_bool"
     , "__unbox_data"
     , "__unbox_len"
+    , "__unbox_lambda"
     , "__reset"
     ]
 
@@ -1092,13 +1119,18 @@ helperFunc fx name =
                 |> Result.map (\a -> { name = name, arity = 0, results = 1, body = localGroups [ 1 ] ++ boxCell a 0 5 [] ++ [ 0x0B ] })
 
         "__box_lambda" ->
-            -- W4: a JS closure's cell on the wasm side.  It carries NO code
-            -- pointer (a wasm call needs a `call_indirect` table this emitter
-            -- does not build), so the cell is INERT: `Rt.pvV`'s tag-6 arm names
-            -- it ("a lambda prints as code/env ADDRESSES, refused by name" —
-            -- the runtime's own words), and nothing in this IR can call a value.
+            -- W7d: a JS closure's cell on the wasm side carries a CLOSURE HANDLE
+            -- in payload word 0 — an id in the host's table of JS functions
+            -- (`Mid.Js.Emit`'s `$fnTab`).  The cell still has no code pointer: a
+            -- wasm call needs a `call_indirect` table this emitter does not
+            -- build, and NOTHING in the ported set applies a value (every
+            -- closure-application node — `Lam`, an under-applied `App`, a bare
+            -- `GRef`, `RawCallAgg` — is a named refusal), so a handle is what a
+            -- closure cell has to be here.  The handle is what makes the cell
+            -- SURVIVE the round trip: `__unbox_lambda` reads it back and the host
+            -- returns the SAME JS function, so identity is preserved.
             allocCall
-                |> Result.map (\a -> { name = name, arity = 0, results = 1, body = localGroups [ 1 ] ++ boxCell a 0 6 [] ++ [ 0x0B ] })
+                |> Result.map (\a -> { name = name, arity = 1, results = 1, body = localGroups [ 1 ] ++ boxCell a 1 6 [ lget 0 ] ++ [ 0x0B ] })
 
         "__box_string" ->
             allocCall
@@ -1136,6 +1168,12 @@ helperFunc fx name =
 
         "__unbox_len" ->
             Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) (payloadBase + wordWidth)) ++ [ 0x0B ] }
+
+        "__unbox_lambda" ->
+            -- W7d: the CLOSURE HANDLE a tag-6 cell carries (payload word 0).
+            -- The host dereferences it in its own table; nothing on the wasm
+            -- side can call it (see `__box_lambda`).
+            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) payloadBase) ++ [ 0x0B ] }
 
         _ ->
             Ok { name = name, arity = 0, results = 0, body = localGroups [] ++ i64c fx.arena ++ gset 0 ++ [ 0x0B ] }

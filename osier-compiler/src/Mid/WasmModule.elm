@@ -196,9 +196,15 @@ below), so that `Rt.=`'s JS transcription is deleted and every equality the
 emitted program performs is the runtime's own — and every other prim keeps its
 U2 JS seat until the emitter covers its closure.  `assoc` was in this set and was
 TAKEN BACK OUT on measurement: its result is a record PAIR, a record field can
-hold a closure, and a closure cannot cross back from wasm, so serving it turned 7
-sweep rows into `a closure cannot cross back from wasm`.  The subset is a NAMED,
-measured blocker on `handoff-jsbackend-w6-result`, not a silent choice.
+hold a closure, and a closure could not cross back from wasm, so serving it
+turned 7 sweep rows into `a closure cannot cross back from wasm`.  The subset is
+a NAMED, measured blocker on `handoff-jsbackend-w6-result`, not a silent choice.
+
+W7d puts `assoc`, `snd`, `cons` and `@p` back on the list: the closure HANDLE in
+the boundary ABI (`Mid.Wasm.Emit`'s `__box_lambda`/`__unbox_lambda`,
+`Mid.Js.Emit`'s `$fnTab`) is what that blocker was waiting for, so a record PAIR
+or a list can now carry a closure out of wasm and still name the same JS
+function.
 -}
 servedSeats : Dict String ( Int, String )
 servedSeats =
@@ -233,12 +239,14 @@ THE EXCLUDED SEATS, by the answer that excluded them (W7b's re-probe re-ran
 this for all 74 prims AFTER the emitter gained its `WithRoots` arm: every one of
 them now LOWERS, so the "does not lower" class is empty):
 
-  * a closure crossing BACK out of wasm (the BOUNDARY's bound, not the
-    emitter's: `$boxVal` boxes a JS closure as an inert tag-6 `__box_lambda()`
-    cell, so a value that CARRIES one and is built on the wasm side dies in
-    `$unboxVal`): `assoc`, `snd` (W6's measurement), and `cons`/`@p` (W7b's —
-    serving them turned four previously-matching sweep rows hard-failed, which
-    is why the desugar seats stay on the JS half);
+  * a closure crossing BACK out of wasm — CLOSED BY W7d, and kept here as the
+    record of what the closure HANDLE was for: `$boxVal` used to box a JS
+    closure as an inert tag-6 `__box_lambda()` cell, so a value that CARRIED one
+    and was built on the wasm side died in `$unboxVal`'s tag-6 arm.  That is
+    what took `assoc`/`snd` off this list in W6 and `cons`/`@p` in W7b (serving
+    the latter turned four previously-matching sweep rows hard-failed:
+    arraybasic, arraystress, dictbasic, setops).  Those four seats are served
+    now;
   * an import the host does not provide: `open`/`read-file-as-string`
     (`openat`/`read`/`close`/`__errno_location`), `read-byte`/`close`
     (`read`/`close`/`rt_glob_addr`), `intern`/`value` (`rt_glob_addr` — the GC
@@ -266,6 +274,10 @@ baseline) and the fallback is `handoff-jsbackend-w5b-result`/U4b's path, so the
 defect is recorded on `handoff-jsbackend-w7a-result` rather than papered over by
 un-serving the seats: a served seat that the fallback cannot run is a finding
 for the fallback's owner, not a reason to keep a JS copy of the runtime.
+(W7d RE-MEASURED the first of those on a container that has binaryen: arraybasic
+is 3-way IDENTICAL — wasm, sidecar, WebAssembly-undefined — at 20799, so the
+arraybasic half of this bound no longer reproduces; the `Str.*` and
+`String.toFloat` halves were not re-run.)
 -}
 servedPrims : List String
 servedPrims =
@@ -320,21 +332,30 @@ servedPrims =
     -- WithRoots arm was the whole of their blocker.
     , "recToChain"
     , "shen.str->bytes"
-    -- NOT SERVED, and it is a MEASUREMENT rather than a preference: `cons` and
-    -- `@p` also lower now (the probe says EMIT-OK, and their closures import
-    -- nothing the host lacks), but serving them turned FOUR PREVIOUSLY-MATCHING
-    -- sweep rows into `js: wasm boundary: a closure cannot cross back from wasm`
-    -- — arraybasic, arraystress, dictbasic, setops — plus seven rows that were
-    -- already DIVERGE into the same hard failure.  The mechanism is the one W6
-    -- measured for `assoc`/`snd`, and it is the BOUNDARY's, not the emitter's:
-    -- `$boxVal` boxes a JS closure as `__box_lambda()`, a tag-6 cell with NO
-    -- code pointer ("inert in wasm"), so a list or record that carries a
-    -- closure and is built on the wasm side comes back to `$unboxVal`'s
-    -- tag-6 arm and dies there.  Today's JS half keeps every one of those
-    -- carriers on its own side of the boundary (`$cons`), which is why they
-    -- work.  Serving them needs a CLOSURE HANDLE in the boundary ABI (box ->
-    -- index into a JS table, unbox -> the function), which is a larger unit
-    -- than this one and is the same gap that keeps `assoc`/`snd` off the list.
+    -- W7d: THE CLOSURE-CARRYING SEATS, which W6 and W7b both had to leave on the
+    -- JS half.  `cons`/`@p` are the pair builders (so they carry whatever the
+    -- program puts in a list, a tuple or a record field — closures included) and
+    -- `assoc`/`snd` are the record desugars' readers (`buildRecordGet`, and the
+    -- record PAIR a `RecordLit` builds).  Serving them was blocked by the
+    -- BOUNDARY, not the emitter: a JS closure boxed as an inert tag-6 cell made
+    -- every wasm-built list/record that carried one die in the host's tag-6
+    -- unbox arm.  The closure HANDLE (`__box_lambda`/`__unbox_lambda` +
+    -- `Mid.Js.Emit`'s `$fnTab`) removes that bound.  Both rules above are
+    -- MEASURED on this tree: the seats LOWER (a program reaching all four emits,
+    -- so no node of their closures is refused) and every import the module then
+    -- declares is a host seat — read back from the emitted module with
+    -- `wasm2wat`, the import section of a program that reaches `cons`/`@p`/
+    -- `assoc`/`snd` is exactly `__osier_entry osier_stack_overflow getpid* write
+    -- exit rt_halt malloc free strtod strfromd`, all of them `$wasmEnv` keys
+    -- (`getpid` is not reached here, hence the star), so the module instantiates
+    -- instead of failing at link time.  END TO END: the four sweep rows W7b broke
+    -- (arraybasic/arraystress/dictbasic/setops) are MATCH again, and a /tmp probe
+    -- carries closures through all four seats and APPLIES them after
+    -- (`handoff-jsbackend-w7d-result` obs 2-4).
+    , "cons"
+    , "@p"
+    , "assoc"
+    , "snd"
     -- the float/number conversions and the I/O seats whose imports the host has
     , "str"
     , "strToFloat"
