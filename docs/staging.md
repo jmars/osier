@@ -686,13 +686,16 @@ refused group, so "filled" is "the group built".
 filled fixtures identical`; `model fills 0`; `proposals printed 16`.
 
 **Why the coverage cannot move on this set, stated as two measurements rather
-than a shrug:** 20 of the 22 refusals are SHAPE refusals (`hole_rigid`,
-`hole_undetermined`, `hole_quote`, the `m1_*` annotation holes) which never
-consult the model at all — the semantics table above is why — and the 2 that DO
+than a shrug:** the 22 fixtures are 8 filled by the search and 14 refused, and
+12 of those 14 refusals are SHAPE refusals (`hole_rigid`, `hole_undetermined`,
+`hole_quote`, `hole_unchecked`, the `m1_*` annotation holes) which never consult
+the model at all — the semantics table above is why — while the 2 that DO
 consult it cannot be answered: `hole_toodeep`'s term is
-`MkL1 (MkL2 (MkL3 (MkL4 0)))`, **25 bytes against the runner's 16-byte answer
-budget**, and `hole_never`'s target is uninhabited, so no candidate can ever be
-right.  The benchmark's value is therefore the two properties it does pin —
+`MkL1 (MkL2 (MkL3 (MkL4 0)))`, **27 bytes against the runner's 16-byte answer
+budget**, and `hole_never`'s target is uninhabited (`Never` is a concrete empty
+ADT, so `Synth.blockOf` answers Nothing, the search runs and refuses with
+`candidates tried: (none)`), so no candidate can ever be right.  The benchmark's
+value is therefore the two properties it does pin —
 Djinn-first byte-identity on every fixture the search already solves, and zero
 false accepts — plus the arms below.
 
@@ -803,7 +806,8 @@ unit's gate never touches it and why the trained artifact here is the small one.
 
 - **No completeness, and no "it fills holes" claim.** The measured benchmark
   coverage does not move: the fixtures' refusals are either shape refusals the
-  model may not see or a 25-byte answer the runner cannot emit.
+  model may not see or the two bounded-search refusals it cannot answer (a
+  27-byte term against a 16-byte budget, and an uninhabited target).
 - **No correctness claim about the accepted TERM.** Zero false accepts is a
   soundness property of the re-check (a candidate is accepted only if the
   ordinary rules re-infer it against the hole's variable); it says nothing about
