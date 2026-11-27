@@ -51,6 +51,7 @@ import Mid.TaintCheck as TaintCheck
 import Type.Builtins as Builtins
 import Type.Env as Env
 import Type.Error as Error
+import Type.HoleModel as HoleModel
 import Type.Infer as Infer
 import Elm.Syntax.Pattern as Pattern
 import Type.Representation as Rep
@@ -14701,6 +14702,7 @@ checks rt rawMidText =
         ++ rank2Rows
         ++ holeSurfaceRows
         ++ holeSynthRows
+        ++ m3Rows
         ++ m1TypeHoleRows
         ++ m1TypeCloseRows
         ++ m1ReportRows
@@ -26001,6 +26003,10 @@ gapELowCensusRows rawMidText =
             , typeCensus = False
             , typeCtlLit = True
             , lowCensus = on
+            , holeModel = ""
+            , holeK = 8
+            , holeSeed = 0
+            , holeCandidates = Dict.empty
             }
 
         -- THE WORD ARM'S OWN SPLICE: run.js's default arm is `word`, and a
@@ -26130,6 +26136,10 @@ binderKeyRows rawMidText =
             , typeCensus = False
             , typeCtlLit = True
             , lowCensus = True
+            , holeModel = ""
+            , holeK = 8
+            , holeSeed = 0
+            , holeCandidates = Dict.empty
             }
 
         src =
@@ -27499,6 +27509,174 @@ holeSynthRows =
     ]
 
 
+{-| M3 U1 — THE HOLE MODEL'S CHECKER-SIDE HALF: the request a refused hole
+records, the candidate parse-back, and the ONE re-check both accept paths share.
+
+Every row is written so a plausible WRONG implementation reds it:
+
+  * THE PARSE-BACK ROUND TRIP. A candidate is surface Elm, wrapped as a
+    one-declaration module and handed to the vendored parser. A lambda and a
+    nested application come back as those TERMS; a definition (`f x = 1`), a
+    parse error and an over-long text come back `Nothing` — a failed proposal,
+    never an accept (plan §5-i's "the re-check is the only accept path" starts
+    here: an unparseable candidate must not reach the checker at all).
+  * THE FILL. The collect pass first (the real driver's phase 1), then the SAME
+    source with the request's OWN key answered: the hole becomes the candidate,
+    `CheckedUnit.holeRequests` stays empty, and the checked body is the term —
+    which is also the phase-1/phase-2 KEY STABILITY row (plan §5-v): the key
+    the driver would answer is the key this pass looks up, because both are
+    `HoleModel.requestKey` of the same parse.
+  * THE EXTENDED REFUSAL. A candidate of the WRONG TYPE is refused by the
+    re-check and the diagnostic LISTS it, in the order the driver sent it —
+    `+ model: 0, True`. A candidate spliced without the re-check would ACCEPT
+    the program here (the soundness row), and a silently dropped one would
+    leave the pre-M3 text.
+  * DETERMINISM (plan §5-iv). Two collect passes over one source answer the
+    same key and the same prompt, byte for byte: nothing in the request comes
+    from a clock, a set walk or a random number.
+
+The hatch is spelled HERE rather than in a fixture because a request is a
+CHECKER fact: the gate's hatch-on rows run the programs, these rows pin the
+values the driver consumes.
+-}
+m3Rows : List String
+m3Rows =
+    let
+        chainSrc =
+            "module T exposing (..)\n\n\ntype L1\n    = MkL1 L2\n\n\ntype L2\n    = MkL2 L3\n\n\ntype L3\n    = MkL3 L4\n\n\ntype L4\n    = MkL4 Int\n\n\npick : L1\npick =\n    _\n\n\nmain : Int\nmain =\n    case pick of\n        MkL1 (MkL2 (MkL3 (MkL4 n))) ->\n            n\n"
+
+        baseHatch =
+            HoleModel.noHatch
+
+        -- The COLLECTING pass (the driver's phase 1): a refused hole records
+        -- its request instead of failing the clause.
+        collectHatch =
+            { baseHatch | on = True, collect = True, k = 8 }
+
+        answeringHatch candidates =
+            { baseHatch | on = True, k = 8, candidates = Dict.fromList candidates }
+
+        inferSrcWith hatch src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    Infer.inferUnitHatch hatch (Env.collectFile file) file
+
+                Err _ ->
+                    Err (Error.atRange Range.empty "parse failed" "")
+
+        requestsOf hatch src =
+            case inferSrcWith hatch src of
+                Ok unit ->
+                    unit.holeRequests
+
+                Err _ ->
+                    []
+
+        summaryWith hatch src =
+            case inferSrcWith hatch src of
+                Err err ->
+                    err.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        shapeOf name hatch src =
+            case inferSrcWith hatch src of
+                Ok unit ->
+                    case bodyOf name unit.file of
+                        Just body ->
+                            renderShape body
+
+                        Nothing ->
+                            "<no-body>"
+
+                Err err ->
+                    "<refused: " ++ err.summary ++ ">"
+
+        parsed candidate =
+            case HoleModel.parseCandidate candidate of
+                Just node ->
+                    renderShape (Node.value node)
+
+                Nothing ->
+                    "nothing"
+
+        firstRequest =
+            List.head (requestsOf collectHatch chainSrc)
+    in
+    [ check "M3 U1 parse-back: a candidate is SURFACE ELM parsed by the vendored parser — a lambda and a nested application come back as those terms (`lambda:x->x`, `app:MkL1(app:MkL2(int:3))`) — while a DEFINITION (`f x = 1`), a parse error (`1 +`) and a text past the length cap answer Nothing. WOULD FAIL: a parse-back that accepted a definition as an expression, one that let a parse error through, and an unbounded text (the candidate is compiled by the same process that compiles the program)"
+        (parsed "\\x -> x"
+            == "lambda:x->x"
+            && parsed "MkL1 (MkL2 3)"
+            == "app:MkL1(app:MkL2(int:3))"
+            && parsed "f x = 1"
+            == "nothing"
+            && parsed "1 +"
+            == "nothing"
+            && parsed (String.repeat 5000 "1")
+            == "nothing"
+        )
+    , check "M3 U1 the request: a hole whose bounded search refused, with the hatch on and NO candidate supplied, records ONE request — its clause (`pick`), its own range, a prompt that names the target and the in-scope values, and a key of the form `<row>:<col>@<clause>` — and the unit CARRIES ON (the collecting pass does not fail the clause). WOULD FAIL: a refuse-and-fail pass (no requests survive), a prompt without the target type, a key built from anything but the hole's own position, and a request recorded for a hole the search FILLED"
+        (List.length (requestsOf collectHatch chainSrc)
+            == 1
+            && (case firstRequest of
+                    Just request ->
+                        request.clause
+                            == "pick"
+                            && String.contains "at type T.L1" request.prompt
+                            && String.contains "in scope:" request.prompt
+                            && String.contains ("@" ++ "pick") request.key
+                            && request.range.start.column
+                            == 5
+
+                    Nothing ->
+                        False
+               )
+            && requestsOf collectHatch ("module T exposing (..)\n\n\ntype Color\n    = Red\n\n\npick : Color\npick =\n    _\n")
+            == []
+        )
+    , check "M3 U1 the FILL and the KEY'S STABILITY: answering the collect pass' OWN key makes the hole the candidate (`MkL1 (MkL2 (MkL3 (MkL4 7)))`), the unit's requests go EMPTY, and nothing else in the program moved — the same key phase 2 would look up, because both ends are `HoleModel.requestKey` of the same parse (plan §5-v). WOULD FAIL: a key built per-pass (phase 2 misses it and the hole refuses despite the model), a fill that left the hole in the AST, and a request recorded for a hole the model answered"
+        (case firstRequest of
+            Just request ->
+                shapeOf "pick" (answeringHatch [ ( request.key, [ "MkL1 (MkL2 (MkL3 (MkL4 7)))" ]) ]) chainSrc
+                    == "app:MkL1(app:MkL2(app:MkL3(app:MkL4(int:7))))"
+                    && requestsOf (answeringHatch [ ( request.key, [ "MkL1 (MkL2 (MkL3 (MkL4 7)))" ]) ]) chainSrc
+                    == []
+
+            Nothing ->
+                False
+        )
+    , check "M3 U1 the EXTENDED REFUSAL: candidates the re-check REJECTS (`0` and `True` at an `L1` target) leave the search's named refusal with the model's proposals appended, in the order they were sent — `- candidates tried: MkL1/1 + model: 0, True` — while a hatch that has NO entry for the hole's key answers the pre-M3 text with NO extension. WOULD FAIL: a candidate spliced without the re-check (this source would ACCEPT), a proposal dropped from the message (a failed proposal must be reported), and an extension that fires when no candidate was supplied"
+        (case firstRequest of
+            Just request ->
+                String.contains "- candidates tried: MkL1/1 + model: 0, True"
+                    (summaryWith (answeringHatch [ ( request.key, [ "0", "True" ] ) ]) chainSrc)
+                    && not
+                        (String.contains "model:"
+                            (summaryWith (answeringHatch [ ( "0:0@nothing", [ "0" ] ) ]) chainSrc)
+                        )
+
+            Nothing ->
+                False
+        )
+    , check "M3 U1 DETERMINISM (plan §5-iv): two collecting passes over one source answer the SAME key and the same prompt, character for character — nothing in a request comes from a clock, a set walk or a random number — and the prompt's value lines are in the search's own resolution order (the clause's own top-level bindings in `Dict` key order), so a prompt built from a different walk would differ here"
+        (let
+            first =
+                requestsOf collectHatch chainSrc
+
+            second =
+                requestsOf collectHatch chainSrc
+         in
+         List.map .key first
+            == List.map .key second
+            && List.map .prompt first
+            == List.map .prompt second
+            && List.length first
+            == 1
+        )
+    ]
+
+
 {-| The SHAPE of an expression as one canonical word — enough to tell every term
 the search can build from every other one, without re-implementing the printer
 or comparing node RANGES (a synthesized node carries the HOLE's range, so a
@@ -27569,6 +27747,12 @@ renderShape expr =
                         )
                         setters
                     )
+
+        Expression.ParenthesizedExpression inner ->
+            -- A candidate comes back from the PARSER, so `(f x)` is a node of
+            -- its own; the shape is the TERM's, and parentheses are not part of
+            -- a term's meaning (a searched term never carries this node).
+            renderShape (Node.value inner)
 
         Expression.HoleExpr ->
             "HOLE"

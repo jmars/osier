@@ -2545,6 +2545,82 @@ elmerr hole_never        'cannot synthesize a term of type Never after depth 3 -
 # resolve, exactly like every other typed-quote refusal row.)
 stagereject hole_quote   'a synthesis hole inside a quote is not supported yet (holesynth U2)'
 
+# --- M3 U1: THE HOLE MODEL HATCH — TWO-PHASE DRIVER, PARSE-BACK, RE-CHECK ---
+#
+# `OSIER_HOLE_MODEL=<path>` turns the hatch ON. When a hole's BOUNDED SEARCH
+# refuses (and ONLY then — the shape refusals `hole_rigid`/`hole_undetermined`/
+# `hole_never` never consult a model, which is why they are ALSO pinned with the
+# hatch ON below), the checker records a REQUEST and the driver makes a SECOND
+# invocation with the model's candidates supplied; each candidate is parsed back
+# and run through the SAME re-check (`Type.Infer.recheckTerm`), and the first
+# that types wins.
+#
+# U1's model is `tools/m3-stub.mjs` — a FIXED candidate table, no sampler, no
+# weights (U2 swaps it behind the same `answer(requests, opts)` interface). So
+# these rows pin the PLUMBING and nothing about a trained model: a fill that
+# runs natively, a refusal that names the model's rejected proposals, a
+# determinism row, and the hatch-on shape refusals.
+#
+# NO ROW HERE REGISTERS A COMPILE GROUP (`m3row`/`m3reject`/`m3det` own their
+# compiles, like `holerow`/`elmerr`), so the corpus baseline's batch artifact
+# set is unchanged and the corpus gate — which never sets the hatch — stays the
+# OFF-path oracle.
+M3_MODEL="$ROOT/tools/m3-stub.mjs"
+
+# m3row <name> <fn> <expected>: the hatch-ON end-to-end row. Compiles the
+# fixture with the model, then qbe + cc + run the .ssa THROUGH `run.js`'s own
+# two-phase driver — so the second invocation and the candidate's re-check are
+# part of the row, not a comment about it. Pins stdout exactly as `run` does.
+m3row() {
+  local name="$1" fn="$2" exp="$3"
+  add_check m3run "$name" "$fn" "$exp" "" "" "$FIX/$name.elm" "" m3row
+}
+
+# m3reject <name> <expected-substring>: the hatch-ON refusal row. The payload
+# must be an `err ` and must contain <expected-substring> (for the extended
+# refusal that is ` + model: <the candidate>`).
+m3reject() {
+  local name="$1" exp="$2"
+  add_check m3reject "$name" "" "$exp" "" "" "$FIX/$name.elm" "" m3reject
+}
+
+# m3det <name>: THE DETERMINISM ROW. The same fixture compiled TWICE with the
+# hatch ON must produce a byte-identical .ssa — the request key, the candidate
+# order and the re-check are all pure, so two runs cannot disagree.
+m3det() {
+  local name="$1"
+  # fn rides in the CFN column: the two compiles need an ENTRY KEY like any
+  # other compile (an empty one asks qbe for the global `Mod.`).
+  add_check m3det "$name" "main" "" "" "" "$FIX/$name.elm" "" m3det
+}
+
+# THE FILL: `hole_toodeep`'s hole is FOUR constructors deep — past the search's
+# D=3 bound, so the bounded search refuses it every time (the `elmerr` row
+# above pins that with the hatch OFF). The stub answers its key with the
+# five-deep term, the re-check accepts it, and the program runs: `0`. A driver
+# that wrote phase 1's "err ..." beside phase 2 (plan §5-vi), a parse-back that
+# rejected a valid application, or a re-check that disagreed with the search
+# would each leave this row without a binary or with another value.
+m3row hole_toodeep main "$(read_expected hole_toodeep)"
+
+# THE EXTENDED REFUSAL: `m3_refuse`'s hole is the same depth-bound shape, and
+# the stub answers it with `0` — an Int at an `L1` target. The re-check refuses
+# it, and the diagnostic must LIST it: `+ model: 0`. A model candidate spliced
+# without the re-check would compile this program (plan §5-i); one silently
+# dropped would leave the pre-M3 text.
+m3reject m3_refuse ' + model: 0'
+
+# THE DETERMINISM ROW (plan §5-iv).
+m3det hole_toodeep
+
+# THE HATCH-ON SHAPE REFUSALS (plan §5-ii): the model is consulted ONLY from the
+# bounded search's own refusal, so the shape refusals must answer EXACTLY what
+# they answer with the hatch off — same payload, and NO `+ model:` extension
+# (the stub has no entry for their keys, so even a wrongly-consulted model would
+# answer nothing; what these rows pin is that the refusal text did not move).
+m3reject hole_rigid        'cannot synthesize a term at the rigid type variable'
+m3reject hole_undetermined 'cannot synthesize a term for a hole whose type is not determined by its context'
+
 # --- M1 U1/U2: THE ANNOTATION HOLE — ITS SURFACE, ITS CLOSE, ITS REFUSALS ---
 #
 # U1 (landed 2141157) made the bare `_` in a TYPE ANNOTATION PARSE (`HoleType`,
@@ -3078,6 +3154,71 @@ dispatch() {
         err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
         *) echo "FAIL $name: expected err containing [$exp], got [$got]"; fail=$((fail+1));;
       esac
+      ;;
+    m3reject)
+      # THE HATCH-ON REFUSAL ROW (see m3reject): the SAME loud-refusal contract
+      # as `natreject`, with `OSIER_HOLE_MODEL` in the compile's environment.
+      mod=$(module_name "$fixfile")
+      ( cd "$CDIR" && OSIER_HOLE_MODEL="$M3_MODEL" QBE_ENTRY="$mod.main" \
+          timeout 120 node run.js "$fixfile" "$ROW/$name.reject.ssa" >/dev/null 2>&1 )
+      got="$(cat "$ROW/$name.reject.ssa" 2>/dev/null || true)"
+      case "$got" in
+        err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
+        *) echo "FAIL $name: expected err containing [$exp], got [$got]"; fail=$((fail+1));;
+      esac
+      ;;
+    m3run)
+      # THE HATCH-ON END-TO-END ROW (see m3row): `run.js` with the model, then
+      # qbe + cc + run on the artifact THAT invocation produced — so what runs
+      # is the model-filled program, not a hand-built one.
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      ( cd "$CDIR" && OSIER_HOLE_MODEL="$M3_MODEL" QBE_ENTRY="$qname" \
+          timeout 300 node run.js "$fixfile" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+      rc=$?
+      if [ "$rc" -ne 0 ]; then
+        echo "FAIL $name: the hatch-on invocation exited $rc: $(tail -c 300 "$ROW/$name.log")"
+        fail=$((fail+1)); return
+      fi
+      case "$(head -c 4 "$ROW/$name.ssa" 2>/dev/null)" in
+        "err "*) echo "FAIL $name: the hatch-on compile refused: $(cat "$ROW/$name.ssa")"; fail=$((fail+1)); return;;
+      esac
+      if ! "$ROOT/vendor/qbe/qbe" "$ROW/$name.ssa" > "$ROW/$name.s" 2>"$ROW/$name.qbeerr"; then
+        echo "FAIL $name: qbe: $(head -c 200 "$ROW/$name.qbeerr")"; fail=$((fail+1)); return
+      fi
+      if ! cc "$ROW/$name.s" -o "$ROW/$name.bin" -lc 2>"$ROW/$name.ccerr"; then
+        echo "FAIL $name: cc: $(head -c 200 "$ROW/$name.ccerr")"; fail=$((fail+1)); return
+      fi
+      got="$(timeout 60 "$ROW/$name.bin" "$qname" 2>&1)"
+      if [ "$got" = "$exp" ]; then
+        echo "PASS $name (hatch on, $qname) -> $got"; pass=$((pass+1))
+      else
+        echo "FAIL $name (hatch on, $qname): exp[$exp] got[$got]"; fail=$((fail+1))
+      fi
+      ;;
+    m3det)
+      # THE DETERMINISM ROW (see m3det): the SAME fixture compiled twice with the
+      # hatch on; the two .ssa must share a sha256. A request key that drifted,
+      # a candidate order that came from a set, or a seed leaking into the
+      # re-check would red here.
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      for r in 1 2; do
+        ( cd "$CDIR" && OSIER_HOLE_MODEL="$M3_MODEL" QBE_ENTRY="$qname" \
+            timeout 300 node run.js "$fixfile" "$ROW/$name.$r.ssa" ) >"$ROW/$name.$r.log" 2>&1
+        rc=$?
+        case "$(head -c 4 "$ROW/$name.$r.ssa" 2>/dev/null)" in
+          "err "*) echo "FAIL $name: run $r refused (exit $rc): $(cat "$ROW/$name.$r.ssa")"; fail=$((fail+1)); return;;
+          "") echo "FAIL $name: run $r wrote nothing (exit $rc): $(tail -c 300 "$ROW/$name.$r.log")"; fail=$((fail+1)); return;;
+        esac
+      done
+      s1="$(sha256sum "$ROW/$name.1.ssa" | cut -d' ' -f1)"
+      s2="$(sha256sum "$ROW/$name.2.ssa" | cut -d' ' -f1)"
+      if [ "$s1" = "$s2" ]; then
+        echo "PASS $name: two hatch-on compiles share sha256 $s1"; pass=$((pass+1))
+      else
+        echo "FAIL $name: two hatch-on compiles DISAGREE ($s1 vs $s2)"; fail=$((fail+1))
+      fi
       ;;
     stagereject)
       # The loud-refusal row for a STAGING fixture (see the stagereject helper):

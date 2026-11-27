@@ -49,6 +49,7 @@ Runtime.argv () (the *argv* pseudo-global the driver installs — run.js
 argv[2:] shape: the binary path is NOT an element).
 -}
 
+import Dict
 import Mid.Interp as Interp
 import Mid.QbeModule as QbeModule
 import Mid.Rt as Rt
@@ -629,6 +630,16 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     -- (`QBE_NOTYPECTLIT !== '1'`), so the seed's own emit is
                     -- what the hatch-OFF arm must reproduce.
                     , typeCtlLit = True
+                    -- M3 U1's HOLE MODEL hatch: OFF, matching run.js's default
+                    -- (`OSIER_HOLE_MODEL` unset), so the native driver compiles
+                    -- exactly what the node driver compiles with the hatch off.
+                    -- Non-empty here would ask this driver for a two-phase
+                    -- answer it has no driver half for; the empty candidates
+                    -- dict is the OFF state.
+                    , holeModel = ""
+                    , holeK = 8
+                    , holeSeed = 0
+                    , holeCandidates = Dict.empty
                     }
                 )
 

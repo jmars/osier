@@ -1,4 +1,4 @@
-module Type.Check exposing (checkUnits, checkBuiltins, checkUserGroup)
+module Type.Check exposing (checkUnits, checkBuiltins, checkUserGroup, checkUserGroupHatch)
 
 {-| S6 pipeline orchestration: typecheck every compilation unit in DEPENDENCY
 order and return the checker-REWRITTEN `File`s (the three surgical rewrites
@@ -49,6 +49,7 @@ import Elm.Syntax.Range exposing (Range)
 import Frontend.Lift as Lift
 import Type.Env as Env exposing (Env, Scheme)
 import Type.Error as Error
+import Type.HoleModel as HoleModel exposing (HoleHatch, HoleRequest)
 import Type.Infer as Infer
 import Type.Representation exposing (Type)
 
@@ -165,6 +166,21 @@ group (each group is independent).  Returns the rewritten group files.
 -}
 checkUserGroup : Env -> List File.File -> Result String (List File.File)
 checkUserGroup env files =
+    Tuple.first (checkUserGroupHatch HoleModel.noHatch env files)
+
+
+{-| M3 U1 — the SAME group check with the hole hatch in scope, and with the
+REQUESTS a refused hole produced handed back EVEN WHEN the group fails: the
+driver's phase 1 needs them for the group it is about to answer, and a group
+that failed is exactly the one that has them (plan §3 1d, §5-vi).
+
+The pair is deliberate. `Err` carries the group's refusal — the same
+`Error.render`ed message `checkUserGroup` gives — and the second component is
+whatever the run learned before it stopped, because a `Result` cannot carry
+both.
+-}
+checkUserGroupHatch : HoleHatch -> Env -> List File.File -> ( Result String (List File.File), List HoleRequest )
+checkUserGroupHatch hatch env files =
     let
         lifted =
             List.map Lift.liftFile files
@@ -172,8 +188,45 @@ checkUserGroup env files =
         env0 =
             List.foldl (\f e -> Env.merge e (Env.collectFile f)) env lifted
     in
-    topoUser lifted
-        |> Result.andThen (\ordered -> checkInOrder env0 ordered [])
+    case topoUser lifted of
+        Err msg ->
+            ( Err msg, [] )
+
+        Ok ordered ->
+            checkInOrderHatch hatch env0 ordered [] []
+
+
+{-| `checkInOrder` with the hatch, and with the request accumulator. A unit that
+fails gets ONE more inference — `Infer.inferUnitCollectHoles` — whose only
+product is the requests (its file is discarded; see that function), and then the
+group fails with the ORIGINAL message, unchanged. A unit that succeeds
+contributes no requests: a non-collecting pass never records one.
+-}
+checkInOrderHatch : HoleHatch -> Env -> List File.File -> List File.File -> List HoleRequest -> ( Result String (List File.File), List HoleRequest )
+checkInOrderHatch hatch env files acc requests =
+    case files of
+        [] ->
+            ( Ok (List.reverse acc), requests )
+
+        f :: rest ->
+            if isTrustedUnit (moduleNameStr f) then
+                checkInOrderHatch hatch env rest (f :: acc) requests
+
+            else
+                case Infer.inferUnitHatch hatch env f of
+                    Err err ->
+                        ( Err (Error.render err)
+                        , requests
+                            ++ (if hatch.on then
+                                    Infer.inferUnitCollectHoles hatch env f
+
+                                else
+                                    []
+                               )
+                        )
+
+                    Ok checked ->
+                        checkInOrderHatch hatch (insertSchemes checked.schemes env) rest (checked.file :: acc) (requests ++ checked.holeRequests)
 
 
 checkInOrder : Env -> List File.File -> List File.File -> Result String (List File.File)

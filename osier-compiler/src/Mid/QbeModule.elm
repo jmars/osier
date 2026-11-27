@@ -1,4 +1,4 @@
-module Mid.QbeModule exposing (Emitted, Flags, compileEntry, compileEntryIl, compileEntryReport, exportScheme, injectUserSchemes, loadUserMids, userArities, userCollisions, userSurface)
+module Mid.QbeModule exposing (Emitted, Flags, compileEntry, compileEntryIl, compileEntryReport, compileEntryReportHatch, exportScheme, injectUserSchemes, loadUserMids, userArities, userCollisions, userSurface)
 
 -- Mid.QbeModule — the NATIVE-backend driver: sources -> Mid.Ir -> QBE IL
 -- text (.ssa) for ONE entry key (native-backend stage 1; handoff-qbe-lower).
@@ -96,6 +96,7 @@ import Set exposing (Set)
 import Type.Check as Check
 import Type.Env as Env exposing (Env, Scheme)
 import Type.Error as Error
+import Type.HoleModel as HoleModel exposing (HoleHatch, HoleRequest)
 import Type.Infer as Infer
 import Type.Representation as Rep exposing (Flex(..), Kind(..), Type(..), VarId)
 
@@ -161,6 +162,10 @@ type alias Flags =
     , typeCensus : Bool -- QBE_TYPECENSUS=1 -> True (report the Gap-E E1 join census as a `#` note line; a MEASUREMENT hatch, off by default so the emitted bytes cannot move)
     , typeCtlLit : Bool -- QBE_NOTYPECTLIT=1 -> False (Gap-E E2's literal flip: OFF reproduces the pre-E2 corpus byte-for-byte)
     , lowCensus : Bool -- QBE_LOWCENSUS=1 -> True (report the lowering's record-read / arith / comparison / boxInt counters as ONE `# lowcensus:` note line; a MEASUREMENT hatch like typeCensus, off by default so the emitted bytes cannot move)
+    , holeModel : String -- OSIER_HOLE_MODEL=<path>, "" = OFF (M3 U1: the hole model hatch. Non-empty turns it ON; the checker never opens the path — the DRIVER does, and its candidates come back in `holeCandidates`)
+    , holeK : Int -- OSIER_HOLE_K (default 8): how many candidates one hole may be handed
+    , holeSeed : Int -- OSIER_HOLE_SEED (default 0): CARRIED for the driver's sampler; the checker (a pure function) never reads it
+    , holeCandidates : Dict String (List String) -- the answer phase 1's requests were given, keyed by `HoleModel.requestKey`; EMPTY on phase 1
     }
 
 
@@ -188,6 +193,31 @@ compileEntryReport rt corpusSources groupSources groupMids entryKey flags =
         (compileEmitted rt corpusSources groupSources groupMids entryKey flags)
 
 
+{-| M3 U1 — THE HATCH PATH'S ENTRY: the same compile as `compileEntryReport`,
+plus the hole REQUESTS the check collected before it refused, and NEVER a
+`Result` — a refused group hands back the same `"err <msg>"` text `Main`'s
+`Err` arm would write, so the OFF path and this path agree byte for byte about
+what a refused group's artifact is (plan §5-vi: the driver writes a whole
+artifact or none, never a half-filled one).
+
+The requests are EMPTY unless the hatch is on and a hole's bounded search
+refused with no candidate supplied for it (`Type.Infer.modelSeat`). With the
+hatch off this entry is not called at all.
+-}
+compileEntryReportHatch : MidRt.Runtime -> List String -> List String -> List String -> String -> Flags -> { ssa : String, holes : List ( String, Range, Type ), requests : List HoleRequest }
+compileEntryReportHatch rt corpusSources groupSources groupMids entryKey flags =
+    let
+        ( result, requests ) =
+            compileEmittedWith rt corpusSources groupSources groupMids entryKey flags
+    in
+    case result of
+        Err msg ->
+            { ssa = "err " ++ msg, holes = [], requests = requests }
+
+        Ok ( emitted, holes ) ->
+            { ssa = prependNote emitted.note (QbePrint.print emitted.il), holes = holes, requests = requests }
+
+
 {-| The SAME compile, handing back the post-peephole `Mid.Qbe.Il.Module`
 instead of its printed text — the `--obj` arm's entry (Mid.Qbe.Encode consumes
 the ADT, so there is no second representation of the program). The `.ssa` path
@@ -202,38 +232,44 @@ compileEntryIl rt corpusSources groupSources groupMids entryKey flags =
 {-| Parse + check the corpus and the group, then lower — the one pipeline both
 public entries share. The group's hole report rides the result: `compileGroup`
 computes it while filling the type seat, so no second pass is paid for it.
+
+M3 U1: this is the pair form, because the hatch's REQUESTS have to survive a
+refused group (a `Result` cannot carry them). `compileEmitted` is the same
+function with the second component dropped for every pre-M3 caller.
 -}
 compileEmitted : MidRt.Runtime -> List String -> List String -> List String -> String -> Flags -> Result String ( Emitted, List ( String, Range, Type ) )
 compileEmitted rt corpusSources groupSources groupMids entryKey flags =
-    case
-        MidModule.parseAll corpusSources
-            |> Result.andThen
-                (\corpusFiles ->
-                    MidModule.collectAll corpusFiles
-                        |> Result.andThen
-                            (\_ ->
-                                Check.checkBuiltins corpusFiles
-                                    |> Result.andThen
-                                        (\{ env, files, nodeTypes, refinedVars } ->
-                                            MidModule.collectAll files
-                                                |> Result.andThen
-                                                    (\corpusUnits ->
-                                                        case MidModule.mergedGlobals corpusUnits of
-                                                            Err msg ->
-                                                                Err msg
+    Tuple.first (compileEmittedWith rt corpusSources groupSources groupMids entryKey flags)
 
-                                                            Ok corpusGlobals ->
-                                                                compileGroup rt env nodeTypes refinedVars corpusUnits corpusGlobals ( groupSources, groupMids ) entryKey flags
-                                                    )
-                                        )
-                            )
-                )
-    of
-        Ok emitted ->
-            Ok emitted
 
+compileEmittedWith : MidRt.Runtime -> List String -> List String -> List String -> String -> Flags -> ( Result String ( Emitted, List ( String, Range, Type ) ), List HoleRequest )
+compileEmittedWith rt corpusSources groupSources groupMids entryKey flags =
+    case MidModule.parseAll corpusSources of
         Err msg ->
-            Err msg
+            ( Err msg, [] )
+
+        Ok corpusFiles ->
+            case MidModule.collectAll corpusFiles of
+                Err msg ->
+                    ( Err msg, [] )
+
+                Ok _ ->
+                    case Check.checkBuiltins corpusFiles of
+                        Err msg ->
+                            ( Err msg, [] )
+
+                        Ok { env, files, nodeTypes, refinedVars } ->
+                            case MidModule.collectAll files of
+                                Err msg ->
+                                    ( Err msg, [] )
+
+                                Ok corpusUnits ->
+                                    case MidModule.mergedGlobals corpusUnits of
+                                        Err msg ->
+                                            ( Err msg, [] )
+
+                                        Ok corpusGlobals ->
+                                            compileGroup rt env nodeTypes refinedVars corpusUnits corpusGlobals ( groupSources, groupMids ) entryKey flags
 
 
 compileGroup :
@@ -246,7 +282,7 @@ compileGroup :
     -> ( List String, List String )
     -> String
     -> Flags
-    -> Result String ( Emitted, List ( String, Range, Type ) )
+    -> ( Result String ( Emitted, List ( String, Range, Type ) ), List HoleRequest )
 compileGroup rt env corpusNodeTypes corpusRefinedVars corpusUnits corpusGlobals ( groupSources, groupMids ) entryKey flags =
     -- M3: load the group's user .mid modules FIRST — their exported keys'
     -- schemes join the env BEFORE the Elm sources are checked (an Elm source
@@ -254,7 +290,7 @@ compileGroup rt env corpusNodeTypes corpusRefinedVars corpusUnits corpusGlobals 
     -- parse/check/lower, or that trips a collision rule, fails the GROUP.
     case loadUserMids rt groupMids of
         Err msg ->
-            Err msg
+            ( Err msg, [] )
 
         Ok userModules ->
             let
@@ -281,52 +317,78 @@ compileGroup rt env corpusNodeTypes corpusRefinedVars corpusUnits corpusGlobals 
                             ++ Dict.keys (Dict.filter (\_ sig -> sig.taint) rt.exportedTypes)
                         )
             in
-            MidModule.parseAll groupSources
-                |> Result.andThen
-                    (\groupFiles ->
-                        MidModule.collectAll groupFiles
-                            |> Result.andThen
-                                (\groupUnits0 ->
-                                    Check.checkUserGroup envWithMids (List.map .file groupUnits0)
-                                        |> Result.andThen
-                                            (\checkedGroupFiles ->
-                                                TaintCheck.checkGroup taintedKeys groupFiles
-                                                    |> Result.andThen
-                                                        (\() ->
-                                                            MidModule.collectAll checkedGroupFiles
-                                                                |> Result.andThen
-                                                                    (\groupUnits ->
-                                                                        case MidModule.mergedGlobals (corpusUnits ++ groupUnits) of
+            case MidModule.parseAll groupSources of
+                Err msg ->
+                    ( Err msg, [] )
+
+                Ok groupFiles ->
+                    case MidModule.collectAll groupFiles of
+                        Err msg ->
+                            ( Err msg, [] )
+
+                        Ok groupUnits0 ->
+                            let
+                                -- M3 U1: the hatch's group check, in the PAIR
+                                -- form — a refused hole's requests must survive
+                                -- the refusal, and the tail below runs only when
+                                -- the check passed.
+                                ( checkedOutcome, requests ) =
+                                    Check.checkUserGroupHatch (hatchOf flags) envWithMids (List.map .file groupUnits0)
+                            in
+                            ( checkedOutcome
+                                |> Result.andThen
+                                    (\checkedGroupFiles ->
+                                        TaintCheck.checkGroup taintedKeys groupFiles
+                                            |> Result.andThen
+                                                (\() ->
+                                                    MidModule.collectAll checkedGroupFiles
+                                                        |> Result.andThen
+                                                            (\groupUnits ->
+                                                                case MidModule.mergedGlobals (corpusUnits ++ groupUnits) of
+                                                                    Err msg ->
+                                                                        Err msg
+
+                                                                    Ok globals0 ->
+                                                                        case userCollisions globals0 userModules of
                                                                             Err msg ->
                                                                                 Err msg
 
-                                                                            Ok globals0 ->
-                                                                                case userCollisions globals0 userModules of
-                                                                                    Err msg ->
-                                                                                        Err msg
+                                                                            Ok () ->
+                                                                                let
+                                                                                    globals =
+                                                                                        Dict.union (userArities userModules) globals0
 
-                                                                                    Ok () ->
-                                                                                        let
-                                                                                            globals =
-                                                                                                Dict.union (userArities userModules) globals0
+                                                                                    groupTypes =
+                                                                                        groupSchemes envWithMids groupUnits0
 
-                                                                                            groupTypes =
-                                                                                                groupSchemes envWithMids groupUnits0
+                                                                                    nodeTypesByModule =
+                                                                                        Dict.union groupTypes.nodeTypes corpusNodeTypes
 
-                                                                                            nodeTypesByModule =
-                                                                                                Dict.union groupTypes.nodeTypes corpusNodeTypes
+                                                                                    refinedVarsByModule =
+                                                                                        Dict.union groupTypes.refinedVars corpusRefinedVars
+                                                                                in
+                                                                                Result.map
+                                                                                    (\emitted -> ( emitted, groupTypes.holes ))
+                                                                                    (lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule (corpusUnits ++ groupUnits) ( userSurface userModules, userAbi userModules, userFloatRet userModules ) entryKey)
+                                                            )
+                                                )
+                                    )
+                            , requests
+                            )
 
-                                                                                            refinedVarsByModule =
-                                                                                                Dict.union groupTypes.refinedVars corpusRefinedVars
-                                                                                        in
-                                                                                        Result.map
-                                                                                            (\emitted -> ( emitted, groupTypes.holes ))
-                                                                                            (lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule (corpusUnits ++ groupUnits) ( userSurface userModules, userAbi userModules, userFloatRet userModules ) entryKey)
-                                                                    )
-                                                        )
-                                            )
-                                )
-                    )
+
+{-| The hatch's state, derived ONCE from the flag vector (the defaults live in
+`run.js`; `selfhost/NativeMain.elm` states the OFF twin). `collect` is never set
+here: a collecting pass is `Type.Infer.inferUnitCollectHoles`' alone.
+-}
+hatchOf : Flags -> HoleHatch
+hatchOf flags =
+    { on = flags.holeModel /= ""
+    , collect = False
+    , k = flags.holeK
+    , seed = flags.holeSeed
+    , candidates = flags.holeCandidates
+    }
 
 
 -- ============================ M3: user .mid modules ============================
