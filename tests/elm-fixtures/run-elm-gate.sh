@@ -2618,8 +2618,11 @@ stagereject hole_quote   'a synthesis hole inside a quote is not supported yet (
 #
 # `OSIER_HOLE_MODEL=<path>` turns the hatch ON. When a hole's BOUNDED SEARCH
 # refuses (and ONLY then — the shape refusals `hole_rigid`/`hole_undetermined`/
-# `hole_never` never consult a model, which is why they are ALSO pinned with the
-# hatch ON below), the checker records a REQUEST and the driver makes a SECOND
+# `hole_quote` never consult a model, which is why they are ALSO pinned with the
+# hatch ON below; `hole_never` is NOT one of them, because its `Never` is a
+# concrete empty ADT, so `Synth.blockOf` answers Nothing, the search runs and
+# refuses, and the model IS consulted — that is the `hole_never` row above), the
+# checker records a REQUEST and the driver makes a SECOND
 # invocation with the model's candidates supplied; each candidate is parsed back
 # and run through the SAME re-check (`Type.Infer.recheckTerm`), and the first
 # that types wins.

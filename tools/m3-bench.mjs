@@ -126,11 +126,17 @@ function proposals(message) {
 }
 
 // THE SYNTHETIC ACCEPTANCE ARM. The 22 fixtures cannot exercise the accept path
-// with a TRAINED model, and the reason is measured rather than chosen: 21 of
-// their 22 refusals are SHAPE refusals (`rigid` / `undetermined` / `never` /
-// `quote` / an annotation hole) that never consult the model at all (plan
-// §5-ii), and the one search refusal — `hole_toodeep` — needs a 25-byte term
-// (`MkL1 (MkL2 (MkL3 (MkL4 0)))`) against the runner's 16-byte answer budget.
+// with a TRAINED model, and the reason is measured rather than chosen: the set
+// is 8 filled by the search and 14 refused, and 12 of those 14 refusals are
+// SHAPE refusals (`rigid` / `undetermined` / `quote` / an annotation hole) that
+// never consult the model at all (plan §5-ii). The other 2 ARE bounded-search
+// refusals, so they do consult it and cannot be answered: `hole_toodeep` needs
+// a 27-byte term (`MkL1 (MkL2 (MkL3 (MkL4 0)))`) against the runner's 16-byte
+// answer budget, and `hole_never`'s target is uninhabited — its `Never` is a
+// concrete empty ADT, so `Synth.blockOf` answers Nothing, the search runs,
+// refuses with `candidates tried: (none)`, and the refusal is then EXTENDED
+// with the model's proposals (`+ model: …`), each of which the re-check
+// rejects.
 //
 // So the bench also compiles M generated four-constructor-chain modules whose
 // letter sets and literals were NOT in the trainer's data (the distiller's

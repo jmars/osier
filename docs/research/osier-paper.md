@@ -8,64 +8,72 @@ the reference implementation (`osier-compiler/src/Type/`), the fixture matrix
 which reprints every number this paper cites), and the survey
 (`docs/research/osier-related-work.md`, which is the bibliography's source).*
 
-**Number freeze (2026-11-27, the G10-s4 unit — the post-router / annotation-hole refresh, re-pinned
-after the corpus-tool repair).** The paper-frozen hash is **`e258d15`**. Every count this draft
-prints was re-measured on it by `tools/osier-numbers.sh`, in one run from a build inside a worktree
-(the build's working directory is load-bearing for the emit — the methods note in Section 8 says what
-that means), and the verbatim output is on the project's `handoff-g10s4fix-result` record node — gate
-`PASS=552 FAIL=0`; `TestMain` `All 1460 assertions passed.`; `lake build` exit 0 with zero output,
-**224** Lean theorems over **3** axiom parameters, zero `sorry`/`admit`; the runTask recount
-reproduced at 16 of 20; the corpus step `BYTE-IDENTICAL (168 artifacts = 168 baseline entries)`. The
-corpus line is the one figure that moved between this freeze's first cut and its landing, and the
-move is a *tool* repair, not compiler drift. At `29dc2cc` the step reported `DIFFERS (168 artifacts
-vs 168 baseline entries)` with exactly one mover, `defuncv.ssa`: twelve gate rows register that one
-output name, the batch script's dedupe keyed on the whole plan line (which holds no space), so every
-registration was its own key and twelve compiles raced on one output path — the artifact was
-whichever of them wrote last. The committed baseline then held `Defuncv.rawCap`'s emit
-(`8a345a4b…`), the run at that hash produced `Defuncv.multiCap`'s (`a48bd88e…`), and a serial compile
-of each of the twelve entries answers twelve distinct hashes (ledger #653; the frozen evidence is on
-`handoff-g10s4-result`). The same landing range carries `c6d33b2`, which keys the dedupe on the name
-field (`tools/osier-corpus-ssa.sh:84`, `-F'|'`, so the first registration wins), re-pins that one
-entry to `102c0bdb…` — the `main` entry's emit — and verified two consecutive `--freeze` runs
-byte-identical. The check is deterministic and green at this freeze; the other 167 artifacts never
-moved, this docs unit re-froze nothing, and no source file of the compiler moved. The theorem count
-is the chain's own (`rg -c '^\s*theorem\b'`, which also matches theorems declared inside `mutual`
-blocks and four doc-comment sentences that begin with the word); a column-0 `^(theorem|lemma)` count
-answers **208**. Both numbers are printed here so that a referee's own count matches one of them,
-and the paper quotes 224 throughout — the chain's figure, so that the paper and the reproducibility
-script cannot drift. Four artifacts of the chain itself are recorded so its output is not misread:
-its hash line prints `osier-numbers @ no-git`, because a shell `git` is refused in this environment
-and the script cannot read `HEAD` (the hash above comes from the git tool); its `lean axioms` step
-counts four *lines* because a doc-comment sentence at `TypingStore.lean:611` begins with the word —
-the axioms are three (`Unifies`, `Captures`, `unifies_field_projection`); its `seed status` line
-reads `none`, which is correct for a fresh checkout since the seed became a release-time artifact;
-and its `TestMain` line is whatever the suite printed last, not a guaranteed summary — the runner
-exits without draining a piped stdout, so the chain's line can be a `PASS` row (it was at this
-freeze) while the count above is from a direct `node test-run.js`, exit 0, `All 1460 assertions
-passed.`, the same suite and the same 1460 assertions.
+**Number freeze (2026-11-27, the G10-s5 unit — the M3 / hole-model refresh).** The paper-frozen
+hash is **`123f0f1`**. Every count this draft prints was re-measured on it by
+`tools/osier-numbers.sh`, in one run from a build inside a worktree (the build's working directory is
+load-bearing for the emit — the methods note in Section 8 says what that means), and the verbatim
+output is on the project's `handoff-g10s5-result` record node — gate `PASS=597 FAIL=0`; `TestMain`
+`All 1502 assertions passed.`; `lake build` exit 0 with zero output, **224** Lean theorems over **3**
+axiom parameters, zero `sorry`/`admit`; the runTask recount reproduced at 16 of 20; the corpus step
+`BYTE-IDENTICAL (170 artifacts = 170 baseline entries)`. This unit is a docs-and-comments pass: its
+commit sits on `123f0f1` and moves no source, so the numbers are identical on it, and it re-froze
+nothing. The corpus line was the *previous* freeze's one moving figure, and that move was a *tool*
+repair, not compiler drift; at `29dc2cc` the step reported `DIFFERS (168 artifacts vs 168 baseline
+entries)` with exactly one mover, `defuncv.ssa`: twelve gate rows register that one output name, the
+batch script's dedupe keyed on the whole plan line (which holds no space), so every registration was
+its own key and twelve compiles raced on one output path — the artifact was whichever of them wrote
+last. The committed baseline then held `Defuncv.rawCap`'s emit (`8a345a4b…`), the run at that hash
+produced `Defuncv.multiCap`'s (`a48bd88e…`), and a serial compile of each of the twelve entries
+answers twelve distinct hashes (ledger #653; the frozen evidence is on `handoff-g10s4-result`). The
+same landing range carries `c6d33b2`, which keys the dedupe on the name field
+(`tools/osier-corpus-ssa.sh:84`, `-F'|'`, so the first registration wins), re-pins that one entry to
+`102c0bdb…` — the `main` entry's emit — and verified two consecutive `--freeze` runs byte-identical.
+At this freeze the step is green on its first run and no artifact moved under it. The theorem count is
+the chain's own (`rg -c '^\s*theorem\b'`, which also matches theorems declared inside `mutual` blocks
+and four doc-comment sentences that begin with the word); a raw column-0 `^(theorem|lemma)` count
+answers **209**, of which one is a doc-comment line at `Preserve.lean:35` beginning with the word
+`lemmas`, so the declaration count is **208** — the previous note printed 208 and this note says which
+line it is. Both figures are printed here so that a referee's own count matches one of them, and the
+paper quotes 224 throughout — the chain's figure, so that the paper and the reproducibility script
+cannot drift. Four artifacts of the chain itself are recorded so its output is not misread: its hash
+line prints `osier-numbers @ no-git`, because a shell `git` is refused in this environment and the
+script cannot read `HEAD` (the hash above comes from the git tool); its `lean axioms` step counts four
+*lines* because a doc-comment sentence at `TypingStore.lean:611` begins with the word — the axioms are
+three (`Unifies`, `Captures`, `unifies_field_projection`); its `seed status` line reads `none`, which
+is correct for a fresh checkout since the seed became a release-time artifact; and its `TestMain` line
+is whatever the suite printed last, not a guaranteed summary — the runner exits without draining a
+piped stdout, so the chain's line can be a `PASS` row (it was at the previous freeze, whose count came
+from a direct `node test-run.js`) or the suite's own summary (it was the summary at this freeze, so the
+`All 1502 assertions passed.` above is the runner's last line, not a transcription).
 
-**What moved since the previous freeze, and what did not.** The counts moved from the 2026-11-26
-post-rank-2 / links / holes freeze at `c4ebac6` (404 · 167 · 1423 · 224) to (552 · 168 · 1460 ·
-224). The Lean figure did **not** move: nothing in `lean/` changed in any of the units between the
-two hashes, which is itself the check that the annotation-hole and router work added no typing rule
-(Section 6.10 says why in the checker's terms). The other three moved by the units this unit folds
-in — the duplicate-field closure (#550, at its three seats), the annotation-hole arc (M1: U1 the
-surface, U2 the close, U3 the report) and the router arc (M2: U1 the route list and handlers, U2 the
-generator and the stage-2 wiring, U3 the oracle, determinism and the three negatives) — plus units
-between the freezes that this paper does not cite. By the registry, the growth is +11 `m1_*` rows,
-+9 `router_*` rows and +3 duplicate-field rows (`dupfield`, `dupinsert`, and `links_dup`, which
-turns S18's named limitation into a gate row); the remaining 125 of the 148 new rows belong to units
-this paper does not cite, and that figure is by subtraction (552 − 404 − 23), not by reading each
-row's commit. What this unit adds is also *content*: Section 6.9's router block (S20) and its
-corrected #550 note, the new Section 6.10 (annotation holes, M1), Section 8's rewritten #550 and C3
-rows with the M1/M2 limits and the methods note, the Appendix A correction below, and Table 1's
-`m1_*` and `router_*` rows. The counts the previous freeze printed are superseded by this note only
-where they appear as *claims about the tree*; its method statements (the theorem count's two
-figures, the axiom artifact, the no-git artifact, the `TestMain`-line artifact) stand and are
-repeated here verbatim. Every `file:line` citation in the sections this unit touched was re-grepped
-at `e258d15`, and the two stale cites the previous pass disclosed — `Type/Infer.elm:448` and `:512`
-— are corrected here to `:626` and `:659` (the discharge consumer and `useDischarge`'s
-cross-variable retry); no other stale cite is known in the touched sections.
+**What moved since the previous freeze, and what did not.** The counts moved from the post-router /
+annotation-hole freeze at `e258d15` (552 · 168 · 1460 · 224) to (597 · 170 · 1502 · 224). The Lean
+figure did **not** move, again: `git diff e258d15..123f0f1 -- lean/` is empty, which is itself the
+check that the hole-model arc added no typing rule (the model proposes a TERM, and the ordinary
+re-check types it — Section 6.9's M3 block says why in the checker's terms). The other three moved by
+the units between the two hashes: the hole-model arc (M3: U1 the hatch and the two-phase driver, U2
+the real runner, U3 the offline distiller/trainer/benchmark and the docs), the affine arc's two rules
+(the per-cell and the cons-spine relink), and units this paper does not cite. By the registry the
+growth is +10 M3 rows (`m3row`, three `m3reject`, `m3det`, `m3rdet`, `m3k`, `m3seed`, `m3bad`,
+`m3bench`), +13 `affinev` and +9 `affince`; the remaining 13 of the 45 new rows belong to units this
+paper does not cite, and that figure is by subtraction (597 − 552 − 32), not by reading each row's
+commit. The corpus grew by two artifacts (`affinev.ssa`, `affince.ssa`, both NEW) and two existing
+artifacts moved (`appendres.ssa`, `strunit.ssa` — the affine arc's cons-spine relink); those changes
+were re-frozen by the affine units' own landing commits, and this docs unit re-froze nothing. What
+this unit adds is *content*: Section 6.9's M3 block (S21) with the honest benchmark table, the
+runner's measured cost, the retracted distillation premise and the GPU-deferred plan; Section 8's M3
+bullet; the S21 row in the plan with its reproduce block; and the w302 review's count and byte fixes —
+`tools/m3-bench.mjs`'s header (12 shape refusals / 2 bounded-search refusals, 27 bytes),
+`docs/staging.md` at two sites, and the gate's M3 preamble at
+`tests/elm-fixtures/run-elm-gate.sh:2620`. The counts the previous freeze printed are superseded by
+this note only where they appear as *claims about the tree*; its method statements (the theorem
+count's figures, the axiom artifact, the no-git artifact, the `TestMain`-line artifact) stand and are
+repeated here. Every `file:line` citation in the sections this unit touched was re-grepped at
+`123f0f1`, and the two cites the previous pass corrected have MOVED with the M3 landing: the
+record-bodied discharge consumer (`case Uni.dischargeRecord …`) is `Type/Infer.elm:668`, not the
+`:626` the last note printed, and `useDischarge`'s call for a type equation is still `:659`.
+`tools/osier-corpus-ssa.sh:84` and `TypingStore.lean:611` are unchanged. No other stale cite is known
+in the touched sections.
 
 ---
 
@@ -96,9 +104,10 @@ generic twin — staged both as emitted text and through typed quotes — carrie
 interpreter's symbols in the emitted artifact, and the raw route runs ~40×
 faster (39.6×, 40.8×, 41.0× across three sessions on one host; the typed route's timing is
 unmeasured). An Elm-family checker
-implements it: the pre-existing corpus compiles byte-identically against a committed manifest (168 of
-its 168 artifacts; the one artifact whose hash an earlier run saw move was a race in the batch
-check, repaired at `c6d33b2` — Section 8), 552
+implements it: the pre-existing corpus compiles byte-identically against a committed manifest (170 of
+its 170 artifacts at this freeze; the movers the affine arc's landings recorded are named in the
+number freeze note, and the one artifact whose hash an earlier run saw move was a race in the batch
+check, repaired at `c6d33b2` — Section 8), 597
 regression checks pass, and an external state machine translated from an OCaml thread now has its
 impossible match arms refuted at compile time. An adversarial hunt across three passes found five
 unsound accepts — two in the first escape check, two in the shipping checks, one in the coercion
@@ -392,9 +401,10 @@ the
    the equation lifecycle (Section 6.2).
 5. **A working reference implementation, measured against itself and an external program.** The
    discipline runs inside an Elm-family checker: the pre-existing corpus compiles
-   *byte-identically* after the change — 168 artifacts, zero moved (the one mover an earlier run
-   saw was a race in the batch check, repaired at `c6d33b2`; Section 8) — and the committed
-   sha256 manifest holds 168 entries; the gate passes 552/552, and the
+   *byte-identically* after the change — 170 artifacts, the check green at this freeze (the movers
+   since the previous freeze are the affine arc's and are named in the number freeze note; the one an
+   earlier run saw was a race in the batch check, repaired at `c6d33b2`; Section 8) — and the
+   committed sha256 manifest holds 170 entries; the gate passes 597/597, and the
    compiler's own effect interpreter checks 16 of its 20 branches
    honestly (reproducible bisection script; the four holdouts named, one of them deliberate) —
    *(Section 6)*. The external program — a state machine translated from an OCaml discussion
@@ -1201,7 +1211,7 @@ artifact needed, not as a contribution.
 
 **The non-regression invariant.** The corpus — the compiler's own eight core libraries, the
 prelude, and the runtime, as compiled artifacts — must be **byte-identical** before and after
-the change: the 168 compiled artifacts match a committed sha256 manifest entry-for-entry
+the change: the 170 compiled artifacts match a committed sha256 manifest entry-for-entry
 — zero moved, re-measured at this freeze (Section 8 records the batch check's dedupe defect, real
 when it was measured and repaired before this freeze landed).
 This invariant is what makes the discipline's addition safe to *adopt*, and the design pays for
@@ -1825,9 +1835,9 @@ handlers and the consumer. Measured end to end, natively: `router_main` →
 What the example is **not**, so the claim is not read past its scope: it is not HTTP serving — the
 deliverable is the generated pure function and its table, and the socket loop, request parsing off
 the wire, query parameters, a method matrix and body decoding are parked; the dispatch is
-`String -> String` with a `"404"` sentinel rather than a `Maybe`; and the tiny-model hole search
-(M3) and a second Tea example are not built. None of the nine rows registers a compile group, so the
-corpus artifact set does not move.
+`String -> String` with a `"404"` sentinel rather than a `Maybe`; the tiny-model hole search is a
+separate mechanism (the block below), not part of this router; and a second Tea example is not built.
+None of the nine rows registers a compile group, so the corpus artifact set does not move.
 
 **A hole is filled by search, committed, and re-checked.** An expression-position `_` is filled by a
 bounded type-directed search in the checker: depth 3; atoms are the default literals `0`/`0.0`/`""`/
@@ -1851,6 +1861,99 @@ documented v1 limits are four, and they are limits rather than defects: a polyty
 defensively (`PolyTarget`); a hole in a `let`-generalized body is honestly `undetermined`; a
 branch-refined GADT index refuses as rigid (the same discipline as `rank2_branch_neg`); and
 `OSIER_SHOW_HOLES` is not wired, so the candidate list is a diagnostic string only.
+
+**A refused hole can be offered to a tiny local model — and what that buys is a mechanism, not a
+capability.** The search above is bounded rather than complete (depth 3, a fixed atom set, the
+structural cases), so its refusals come in two kinds and the split is the whole design. A **shape
+refusal** is decided before the search runs — a signature skolem (`hole_rigid`), an undetermined
+target (`hole_undetermined`), a polytype (parked in v1), a quote's payload — and no model may be
+consulted there. A **bounded-search refusal** is the search's own `Nothing`, and that is the single
+seat where a learned filler is allowed to propose. The hatch
+(`OSIER_HOLE_MODEL=<local path>`, with `OSIER_HOLE_K` defaulting to 8 and `OSIER_HOLE_SEED` to 0) is
+therefore **Djinn-first, always**: the search runs exactly as before and its answer, when it
+has one, is spliced and re-checked with no model in the path; the model is asked only after the
+search has refused by name. Each proposal is surface Elm text, wrapped as a one-declaration module
+and parsed by the same vendored `Elm.Parser` the compiler uses, then **re-inferred against the live
+unifier and unified with the hole's variable by the same `recheckTerm` the search's own term goes
+through**. One accept path means there is no second typing rule to be wrong: a bad proposal can only
+be refused, and **false accepts are zero by construction** rather than by measurement. When every
+proposal fails, the refusal is *extended* rather than replaced, so the diagnostic still names what
+was tried (`… candidates tried: MkL1/1 + model: 0`). Hatch off — the default, and what every corpus
+and gate run in this paper uses — is byte-identical: the driver makes one invocation and the checker
+never reads a hatch field, which is the corpus's `BYTE-IDENTICAL (170 artifacts = 170 baseline
+entries)` with the variable unset. The two-invocation driver is the price of a pure synchronous
+checker: phase 1 compiles with the hatch on and **no candidates**, recording one request per refused
+hole and **writing nothing**; the model answers the whole batch in one in-process call; phase 2
+recompiles the same sources with the candidates supplied and writes only that invocation's outputs.
+If the runner dies, the phase-1 refusal is what lands on disk and the driver exits nonzero — never a
+half-filled artifact.
+
+**The benchmark, and why its headline is zero.** `tools/m3-bench.mjs` compiles the 22 `hole_*`/
+`m1_*` fixtures twice — hatch off, then hatch on with the trained model at `k=8`, `seed 0` — and the
+distiller excludes those 22 from its training pool, so nothing in the table was trained on.
+
+| measurement | value |
+|---|---|
+| coverage, search alone → search + model | **8/22 → 8/22** |
+| false accepts | **0** (by construction: the re-check is the only accept path) |
+| Djinn-first byte-identity, the 8 the search solves | **8/8** identical artifacts |
+| fills attributable to the model | 0 |
+| proposals printed across the set | 16 (8 for `hole_never`, 8 for `hole_toodeep`) |
+| accept path with the trained model, in-distribution (6 probes the trainer saw) | **6/6 filled** |
+| accept path out of distribution (8 generated chains, unseen letters and literals) | **0/8** |
+| training pairs behind the model | 121 (120 synthetic + 1 from the pool), `dataHash 0cf5738…` |
+
+The coverage cannot move on this set, and both reasons are measured. The 22 fixtures are 8 filled and
+14 refused, and 12 of those 14 refusals are shape refusals the model may not see. The 2 that do
+consult it cannot be answered: `hole_toodeep`'s term is `MkL1 (MkL2 (MkL3 (MkL4 0)))`, **27 bytes
+against the runner's 16-byte answer budget**, and `hole_never`'s target is uninhabited — its `Never`
+is a concrete empty ADT, so the search runs, refuses with `candidates tried: (none)`, and the model's
+proposals are appended and re-checked to no avail. The 6/6 arm is the first end-to-end proof that a
+sampled candidate survives the parse-back and the re-check with real weights; the 0/8 arm is why both
+are printed — the 40,960-parameter model learned the letter sets it saw, not the copy rule. Neither
+number is a claim about term quality: zero false accepts is a soundness property of the re-check, and
+it says nothing about whether the term is the one a programmer would have written.
+
+**The runner is plain node, and its cost is the shape of the problem.** `tools/m3-runner.mjs` is
+zero-dependency and imported in-process: an `.m3bin` is a JSON header (architecture, dims, seed,
+`dataHash`) plus one int8 per parameter, verified against the sha256 of the blob at load; the forward
+is an exact int32 int8 matmul with a KV cache; sampling is a per-request
+`mulberry32(mix32(OSIER_HOLE_SEED, fnv1a(key)))` seeded top-k by logit with a byte-value tie-break —
+no `Math.random`, no clock, no map iteration order, and the sampled alphabet excludes `,` so a
+proposal cannot forge the diagnostic's separator. **Determinism is claimed same-machine only**: the
+forward's softmax and RMSNorm are `Math.exp`/`Math.sqrt`, so a different libm could sample a
+different token at a near-tie. Measured on one forward pass at 99,483,648 parameters (dim 768, 14
+layers, 12 heads): **108.1 ms** per position and 79.9 ms to load a 100 MB file — ~920 M int8 MAC/s in
+plain JS — so a 16-token candidate costs ~1.7 s and `k=8` about 14 s per refused hole. The gate's own
+`m3bench` row re-measures the same shape every run and PRINTS the result rather than asserting a
+wall-clock threshold, because a timing threshold in a gate is flaky: its readings on this host are
+97.6 / 117.8 ms at one freeze and 122.5 / 150.4 ms at the next (load / forward), the spread of a
+shared machine rather than a different model. That is why the gate's model is 65,536 parameters
+(~0.5 ms a forward) and why **no gate row may depend on a trained model**: the rows pin the loader,
+the forward, `K`, the seed, determinism and the runner-failure fallback, and `m3bench` generates a
+100M file once, loads it and runs one forward.
+
+**The distillation premise is retracted at this answer budget.** The arc's own plan targeted 1e5–1e6
+pairs from a 153,554-line pool. MEASURED, over the whole pool: 429 modules scanned → 299 compile
+standalone → 901 annotations with a one-clause definition → 663 monomorphic → 651 whose body is not
+a hole → 278 with a body within the runner's 16-byte budget → 398 probes → 128 refused → **121
+pairs**, of which **120 are synthetic**. The cause is the pool's own shape: its short functions are
+literals (`valSizeBytes : Int = 8`, `tagNil : Int = 0`) and the search's atom defaults solve those at
+depth 0, so exactly **one** natural pair survives — and its prompt is 2,811 bytes of in-scope
+bindings, ~25× the model's context. Enlarging the data set is the first thing a bigger model would
+have to buy, and it is not a matter of more training time.
+
+**The sizing rationale, and the deferral.** The band the design names is 50–300M parameters in int8
+(100–300 MB — a file a compile can read and a CPU forward can serve), sampled top-k and verified; and
+the verification is the arc's one structural advantage, because **the checker is the reward model**:
+there is no reward model to train, no policy gradient and no acceptance judgement, since a candidate
+either re-checks or it does not. What stands in the way is throughput, measured rather than guessed:
+4,061 tokens/s at 40,960 MAC/token is ~166 M MAC/s of forward plus backward in plain node, so a
+100M-parameter model (~0.6 s/token) needs **~54 days for 1e5 pairs** of 78 tokens (~27 days at 50M,
+~162 at 300M) — a PROJECTION from that measured rate, not a measurement, and no 100M model was
+trained. The recorded decision is therefore to **defer training to GPU hardware** and to state what
+is landed instead: the mechanism — hatch, re-check, two-phase driver, runner, determinism, and the
+benchmark above — with the capability named as future work rather than implied by the mechanism.
 
 **The Djinn comparison, and what it is worth.** Djinn (Augustsson's tool; the citable source is its
 package page, https://hackage.haskell.org/package/djinn — the synopsis: "Djinn uses an theorem
@@ -2266,14 +2369,33 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   refused (`missing field extra`) — by design, and pinned.
 - **The router is a dispatch generator, not a server, and its licence is the re-check** *(M2's
   boundaries)*. The deliverable is a pure `route : String -> String` plus a label-keyed table; HTTP
-  serving, query parameters, a method matrix, body decoding, the tiny-model hole search (M3) and a
-  second Tea example are parked, and the miss is a `"404"` sentinel rather than a `Maybe`. The driver
+  serving, query parameters, a method matrix, body decoding, the tiny-model hole search (a separate
+  mechanism, the next bullet) and a second Tea example are parked, and the miss is a `"404"` sentinel
+  rather than a `Maybe`. The driver
   is two invocations because the report is written after stage 1 has typechecked its source list (the
   same-invocation `import M1Types` is refused, measured). The generated text's licence is a stage-1
   cross-check against the checker's report **plus** a fail-able stage-2 re-check, with the
   generator's own five identifiers fixed literals behind a reserved-name guard whose effect was
   measured with and without it; determinism is pinned within one host and session (two runs, `cmp`),
   not across machines.
+- **The hole model is a landed mechanism, not a capability — the coverage lift is ZERO, and that is
+  the result** *(M3's boundaries)*. With `OSIER_HOLE_MODEL` unset the compiler is byte-identical to
+  the pre-M3 one (the corpus's `BYTE-IDENTICAL (170 artifacts = 170 baseline entries)` with the
+  variable unset); the model is consulted only from the bounded search's own named refusal; and every
+  candidate it proposes is re-inferred and unified by the same re-check the search's own term goes
+  through, so **false accepts are zero by construction** rather than by measurement — which is a
+  soundness property, not a claim that the term is the one a programmer would write. On the 22
+  held-out fixtures the measured coverage does not move (**8/22 → 8/22**): 12 of the 14 refusals are
+  shape refusals the model may not see, and the 2 that do consult it cannot be answered (a 27-byte
+  term against a 16-byte answer budget, and an uninhabited target). The accept path with real weights
+  is proven in-distribution (**6/6** on probes the trainer saw) and fails out of distribution
+  (**0/8** on unseen constructor letters and literals), and the distillation premise of 1e5–1e6 pairs
+  is **retracted** at this answer budget: the pool yields one natural pair, whose prompt is ~25× the
+  model's context. Training a proper model is **deferred to GPU hardware**, and the cost of not
+  deferring it is printed as a PROJECTION rather than a result (~54 days for 1e5 pairs at 100M
+  parameters, from a measured 166 M MAC/s in plain node). The named levers, in value order: a bigger
+  pool or a wider answer budget (the data wall binds before the runner does); GPU training for the
+  50–300M band; and term quality, which no number in this paper claims.
 - **The Links licence is the checker's licence, and the duplicate-field hole it leaned on is now
   closed — at three seats, with a named remainder** *(#550 closed; #588 remains)*. Stage 2 licenses a
   wrong field **name** (`missing field user`), and the duplicate one is no longer accepted: a record
@@ -2421,7 +2543,7 @@ a run at `29dc2cc` produced `Defuncv.multiCap`'s, and the other 167 artifacts we
 (ledger #653). `c6d33b2`, inside the same landing range, keys the dedupe on the name field
 (`tools/osier-corpus-ssa.sh:84`, `-F'|'`, so the first registration wins) and re-froze that one entry
 to `102c0bdb…`, the `main` entry's emit; two consecutive `--freeze` runs are byte-identical since, and
-at this freeze the step prints `BYTE-IDENTICAL (168 artifacts = 168 baseline entries)`. The defect was
+at this freeze the step prints `BYTE-IDENTICAL (170 artifacts = 170 baseline entries)`. The defect was
 real when it was measured, and it is repaired rather than papered over.
 
 ---
@@ -2551,6 +2673,10 @@ re-derived by `tools/osier-numbers.sh`.
 | `router_mismatch` | a handler name that does not resolve fails the build at stage 2 | err `unknown name: handleUserz` |
 | `router_badparam` | a param type that disagrees with the report stops the build at stage 1 and writes no module | err ``… declares no `module <Name>` header …`` |
 | `router_duplabel` | two routes with one label fail the build at stage 2 | err ``a record field label must be defined once: `user` is defined twice`` |
+| `hole_toodeep` (hatch ON), `m3row` | a hole the bounded search REFUSES is filled by the model's candidate, re-checked, and RUN (§6.9's M3 block) | run `0` |
+| `m3_refuse` (`m3reject`) | the model's proposal is re-checked and refused, and the refusal LISTS it rather than dropping it | err `… after depth 3 - candidates tried: MkL1/1 + model: 0` |
+| `m3det`, `m3rdet`, `m3k`, `m3seed`, `m3bad` | determinism with the stub and with the real runner (one sha256 each), `K` respected, the seed moving the proposals only, and a missing model falling back to the phase-1 refusal with a nonzero exit | clean |
+| `m3bench` | a 100M-parameter int8 model loads and runs one forward; the timing is PRINTED into the gate log, never asserted | clean |
 
 Re-homed probes the paper cites (not gate-registered; reproducible from
 `examples/research/` with the documented one-liner): the typed-representation experiment
@@ -3009,3 +3135,51 @@ repaired the dedupe and re-pinned that one entry to the `main` entry's emit — 
 byte-identical 168/168 at this freeze, and no compiler source moved. This docs unit re-froze
 nothing. The staging half's economic spread is unchanged as a claim and is not re-measured here: no
 unit between the freezes touched the raw route's instrument, and this unit ran no timing.
+
+---
+
+### Appendix A correction (2026-11-27, G10-s5: the hole model, and a count refresh)
+
+**This correction supersedes nothing above; it re-measures the counts at a later hash and adds the
+hole-model block's rows to Table 1.** Between the G10-s4 freeze (`e258d15`) and this unit's freeze
+(`123f0f1`) the hole-model arc landed end to end (M3: U1 the hatch and the two-phase driver, U2 the
+real runner, U3 the offline distiller, trainer and benchmark) and the affine arc's two rules landed,
+plus units this paper does not cite. Every count below was re-measured in one run of
+`tools/osier-numbers.sh` at `123f0f1`, from a build inside a worktree; the verbatim output is on the
+record node `handoff-g10s5-result`. This unit changed no source, so no count is a consequence of its
+own diff, and it re-froze nothing.
+
+| figure | measured at `e258d15` | measured at `123f0f1` |
+|---|---|---|
+| the fixture gate | `PASS=552 FAIL=0` | `PASS=597 FAIL=0` |
+| the generated registry | `MATRIX.md`, 552 rows | `MATRIX.md`, 597 rows |
+| the corpus byte anchor | `BYTE-IDENTICAL (168 artifacts = 168 baseline entries)` | `BYTE-IDENTICAL (170 artifacts = 170 baseline entries)` — two NEW artifacts (`affinev.ssa`, `affince.ssa`) and two movers (`appendres.ssa`, `strunit.ssa`, the affine arc's cons-spine relink), all re-frozen by the affine units' own landing commits |
+| the unit suite | `All 1460 assertions passed.` | `All 1502 assertions passed.` |
+| Lean theorems | **224** — 98 row-and-typing, 126 staging | **224** — unchanged (`git diff e258d15..123f0f1 -- lean/` is empty) |
+| Lean axiom parameters | 3 | 3 (unchanged: `Unifies`, `Captures`, `unifies_field_projection`) |
+| Lean `sorry`/`admit` | 0 | 0 |
+| the runTask branch recount | 16 of 20 | 16 of 20 (reproduced by bisection) |
+
+**The gate's growth, by the unit that registered the row (measured from the registry, not inferred).**
++10 hole-model rows (`m3row`, three `m3reject`, `m3det`, `m3rdet`, `m3k`, `m3seed`, `m3bad`,
+`m3bench`), +13 `affinev` and +9 `affince` (the affine arc's two rules); the remaining 13 of the 45
+new rows belong to units between the two freezes that this paper does not cite — that figure by
+subtraction (597 − 552 − 32), not by reading each row's commit. The corpus grew by two artifacts
+because units registered programs, and the two movers are the affine relink's, not drift.
+
+**Table 1's additions** are the rows §6.9's M3 block cites: `hole_toodeep` under the hatch (a fill
+that RUNS), `m3_refuse` (the extended refusal), the determinism/`K`/seed/fallback rows and `m3bench`
+(the timing row, printed rather than asserted). The block's own *numbers* — the 8/22 → 8/22 table,
+the 6/6 in-distribution and 0/8 out-of-distribution arms, the 121 pairs and the `dataHash` — were
+measured by the M3 unit at `8c92057` and are quoted from its record node
+(`handoff-m3-u3-result`, reviewed by w302); they are **not** re-measured here, because they need the
+trained `.m3bin` and the distiller's pairs file, neither of which is committed (`*.m3bin` is
+gitignored and the pairs are `/tmp` artifacts). A clean checkout reproduces the rows above and the
+funnel, not those two arms — §6.9 says so in the same words.
+
+**What did not move.** The Lean development (theorem count, axiom set, `sorry` count), the recount,
+and the corpus byte-identity *invariant* as a claim about the compiler: the check is green on its
+first run at this freeze. The staging half's economic spread is unchanged as a claim and is not
+re-measured here. The counts printed inside Appendix A's introduction and in Sections 3 and 6
+("`PASS=552`", "552 rows", "the gate's 552 checks") are superseded by this correction and by the
+number freeze note, in the same way the previous pass's inline figures were.
