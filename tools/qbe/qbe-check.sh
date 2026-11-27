@@ -894,6 +894,29 @@ run_importref importbad ImportBad.main tools/qbe/fixtures/importbad.elm 'cannot 
 # expected fragment names the defun, so a row cannot pass on an unrelated
 # failure.
 run_midref pallocroot UserMidRootrefRun.main tools/qbe/fixtures/user-mid-rootref.elm tools/qbe/fixtures/user-mid-rootref.mid "frame-free (PAlloc) defun 'UserMidRootref.hold'"
+# EMITTER6 (mid-c) DOOR 1: THE RAW-ALLOCATION SEAT IS A SAFEPOINT ON THE VAL ARM.
+# `user-mid-seatroot.mid`'s `hold` is all-word (PAlloc, an unscanned `alloc8`
+# block) and its ONLY allocating call is `allocraw(24)` — the one `.mid`
+# spelling that reaches Mid.Ir's `RawAllocRaw`, which the QBE emitter lowers to
+# a `call $q_Rt_x2eallocRaw(...)`.  Whether that call counts is `noCollect`'s
+# question, and the seat landed there only because the val arm's
+# `runtime.allocating` omits the seats (the word arm carries them — it refused
+# this module before the fix).  MEASURED pre-fix on the val arm: the module
+# COMPILED and the binary printed 0 where the hand-computed answer is 1, with
+# `midgc: scavenge s=1 copied=64 bodies=1` naming the promotion.  The hatch
+# pins the arm the defect lived on; the word arm's refusal is `TestMain` row
+# `PALLOC (f)`.
+run_midref pallocseat UserMidSeatrootRun.main tools/qbe/fixtures/user-mid-seatroot.elm tools/qbe/fixtures/user-mid-seatroot.mid "'UserMidSeatroot.hold' holds a live reference across an allocating call" QBE_VALREP=val
+# EMITTER6 (mid-c) DOOR 2: A `val` STAGED FOR A POINTER-READING CALLEE.
+# `user-mid-ptrread.mid`'s `hold` is all-word (PAlloc, unscanned), stages `val v`
+# in its own block and passes the slot's ADDRESS to `read`, which is ptrRead (a
+# direct-only `val`-parameter callee, no self-tail, val arm) — so `read` reads
+# the caller's slot AFTER its own allocation.  The live-IN set at that call is
+# the hazard; the Fix-B across-check cannot see it (the callee consumes the
+# argument).  MEASURED pre-fix: the val arm compiled and the binary printed 0;
+# the same source on the word arm printed 1, because ptrRead is never enabled
+# there.  The hatch pins the val arm.
+run_midref pallocptrread UserMidPtrreadRun.main tools/qbe/fixtures/user-mid-ptrread.elm tools/qbe/fixtures/user-mid-ptrread.mid "'UserMidPtrread.hold' passes a value staged in its UNSCANNED frame to a pointer-reading callee" QBE_VALREP=val
 # M4 (goal 1): the LOUD header-mismatch refusal — importmis.elm imports
 # `Mismatch`, but Mismatch.mid declares `module Othername`; the reader refuses
 # because a .mid's module header must match the import name.

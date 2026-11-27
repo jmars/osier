@@ -475,6 +475,28 @@ all, still compiles — the check is the live set at the safepoint, not "this de
 allocates". Fixture `tools/qbe/fixtures/user-mid-rootref.mid` (refusal row `pallocroot`),
 `TestMain` rows `PALLOC (a)`–`PALLOC (e)`.
 
+**`allocraw(n)` IS AN ALLOCATION.** The one spelling that reaches the compiler's raw
+allocation node lowers to a `call` to the runtime's allocation seat
+(`q_Rt_x2eallocRaw`), so it is a safepoint exactly like any other `call` — a frame-free
+defun holding a reference across it is refused by the rule above, naming the seat call's
+site. There is no separate "raw allocation" exemption to remember: if the local is read
+after `allocraw`, root it or read it first. Fixture
+`tools/qbe/fixtures/user-mid-seatroot.mid` (refusal row `pallocseat`), `TestMain` rows
+`PALLOC (f)`/`PALLOC (f2)`.
+
+**A VALUE STAGED FOR A POINTER-READING CALLEE.** A callee that is called only directly,
+has a `val` parameter and no self-tail does not copy its parameter into its own frame at
+entry: it reads it through the caller's slot, lazily, across its own safepoints (VR1).
+That is sound only while the CALLER's slot is rooted — and a frame-free caller's slot is
+not scanned, so a `val` staged there and handed to such a callee is read after the
+collector has moved the referent. The compiler refuses that shape by name, and the key is
+the live-**IN** set at the call (the callee consumes the argument, so it is not live
+*across* it — the across-check above cannot see this one). The remedy is a rooted caller:
+move the call into a `val`-ABI defun, or pass a `word`. Fixture
+`tools/qbe/fixtures/user-mid-ptrread.mid` (refusal row `pallocptrread`), `TestMain` rows
+`PALLOC (g)`/`PALLOC (g2)` — and note the arm: pointer-reading is the value arm's, so the
+word arm (where a `val` parameter IS its word) is unchanged.
+
 **2. IMMUTABILITY.** Osier values are immutable; mid-c has `wstore`, `vecstore` and struct
 stores. Mutation must be reachable **only through `word`/raw, never through `val`** —
 otherwise handing an Osier value to mid-c breaks the language's core assumption. (Reading
@@ -520,6 +542,8 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | `x++` | a syntax problem at the `+` (there is no `++` token; `+` is a binary operator) | `x = x + 1;` |
 | `p + 1` on a pointer | `J12: pointer arithmetic on '+': address math must happen on a word binder` + hint `bind word w = p; first — struct-scaled math happens only through p[i]` | `word w = [word](p); ... w + 1` or `p[i]` |
 | a `call` to a key that is no defun and no extern of this program | `call target 'Rt.noSuchKey' resolves to no defun and no extern` + hint "spell an existing key, or declare the callee/`extern` in this module" / `-- Dang.f: J2` | check the module name, the export block, and the spelling |
+| `allocraw(n)` in an all-word defun with a `val` read AFTER it | `frame-free (PAlloc) defun 'M.f' holds a live reference across an allocating call — slot 2 live at allocslow_0:1` + hint | the raw allocation is a `call` to the runtime's allocation seat, so it is a safepoint: read the local BEFORE it, or root it (a `val`-ABI defun / `withroots`) |
+| an all-word defun staging a `val` and passing it to a direct-only `val`-parameter callee | `frame-free (PAlloc) defun 'M.f' passes a value staged in its UNSCANNED frame to a pointer-reading callee — slot 2 staged for the call to 'M.read' at body:3` + hint | that callee reads its argument through YOUR slot instead of copying it into its own rooted frame: move the call into a rooted (`val`-ABI) defun, or pass a `word` instead of a `val` |
 | `rawcall` with the wrong number of arguments | a J3 arity reject naming the symbol and the expected count | match the `rawcallArity` row or your `extern` declaration |
 | a bare call `getpid()` | accepted: the plain head IS the C symbol (`TestMain` row ``S2 bare call: `getpid()` IS `EBareCall "getpid" []` — a PLAIN head is the C symbol, exactly what `rawcall getpid()` names``) | nothing to fix — it means `rawcall getpid()` |
 | a local named like a C symbol, then a bare call to it | a **reject**: a bare head naming a local binder is loud (`TestMain` row ``S2 bare call SHADOW reject: a bare head naming a LOCAL BINDER is loud — the surface does not say which table it means, so it must not silently pick one``), because a bare head must never silently mean "the extern, not the local" | rename the local, or spell `rawcall` |

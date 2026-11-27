@@ -1,0 +1,71 @@
+// EMITTER6 (mid-c) — DOOR 2: A VALUE STAGED FOR A POINTER-READING CALLEE IS
+// REFUSED WHEN THE CALLER'S FRAME IS FRAME-FREE.
+//
+// VR1's pointer parameters (Mid.Qbe.Lower's `ptrReadKeys`) let a defun read
+// its `val` parameters through the incoming `l` pointer instead of blitting
+// them into its own rooted frame at entry.  That is sound only because a
+// DIRECT call site stages each argument in a FRESH ROOTED frame slot of the
+// CALLER — an invariant about the CALLER, and the frame-free `PAlloc` shape
+// breaks it: its `alloc8` block is never linked into the root chain and never
+// scanned.
+//
+// `hold` is all-word (`proKind` = `PAlloc`); it stages `val v` in its
+// unscanned block and passes the slot's ADDRESS to `read`, which is ptrRead
+// (one `val` parameter, called only directly, no self-tail, val arm).  `read`
+// does not blit: it churns (a real allocation) and THEN reads `x` through
+// `%a0` — the caller's unscanned slot, across its own safepoint.
+//
+// The live-IN set at the call is the hazard, and `allAcrossEmpty` cannot see
+// it: the argument slot is live-IN but dead after the call (the callee
+// consumes it), so the Fix-B across-check does not fire.
+//
+// MEASURED pre-fix: the val arm compiled and the binary printed 0 where the
+// two reads must agree (`midgc: scavenge s=1 copied=64 bodies=1`); the SAME
+// source on the word arm printed 1, because `ptrReadD` excludes the word arm
+// (`%a<i>` there IS the value word) and `read` blits at entry.
+//
+// AFTER THE FIX: the compile REFUSES, naming `UserMidPtrread.hold`, the slot
+// and the call to `UserMidPtrread.read`.
+module UserMidPtrread
+
+export UserMidPtrread.go : val -> val
+
+// THE HAZARD: the staged argument is read by the callee after ITS safepoint.
+defun UserMidPtrread.hold(p : word) -> word {
+  *val q = [*val](p);
+  val v = q[0];
+  word r = payload(call UserMidPtrread.read(v), 0);
+  return r;
+}
+
+// ptrRead: no entry blit, a direct-only callee, a `val` parameter.
+defun UserMidPtrread.read(x : val) -> val {
+  val junk = call UserMidPtrread.churn(mknum(200000));
+  return mknum(payload(x, 0));
+}
+
+defun UserMidPtrread.mk() -> val {
+  word raw = allocraw(8);
+  return mkstr(raw, 8);
+}
+
+defun UserMidPtrread.churn(n : val) -> val {
+  if (payload(n, 0) == 0) {
+    return mknil;
+  } else {
+    allocraw(24);
+    return call UserMidPtrread.churn(mknum(payload(n, 0) - 1));
+  }
+}
+
+// The rooted handle: `keep` is rewritten in place by the scavenge, so only the
+// caller's staged copy goes stale.
+defun UserMidPtrread.go(dummy : val) -> val {
+  val[1] arr;
+  val keep = call UserMidPtrread.mk();
+  arr[0] = keep;
+  word aw = arr;
+  word r = call UserMidPtrread.hold(aw);
+  word k = payload(keep, 0);
+  return mknum([word](r == k));
+}

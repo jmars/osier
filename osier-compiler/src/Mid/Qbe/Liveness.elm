@@ -1,4 +1,4 @@
-module Mid.Qbe.Liveness exposing (Analysis, Class, Site, Sites(..), allAcrossEmpty, allSitesEmpty, analyze, classify, frameFree)
+module Mid.Qbe.Liveness exposing (Analysis, Class, Site, Sites(..), allAcrossEmpty, allSitesEmpty, analyze, classify, frameFree, ptrReadStaged)
 
 -- Mid.Qbe.Liveness — THE SLOT-LIVENESS PRE-PASS (perf P5; the analysis P8's
 -- per-safepoint descriptor maps are built from).
@@ -167,7 +167,23 @@ type alias Site =
     , pc : Int
     , live : Set Int
     , across : Set Int
+    , callee : Maybe String
+    , args : List (Maybe Int)
     }
+
+{- `callee` is the DIRECT call's target symbol (`Just "q_<key>"`), `Nothing`
+for an indirect call or a tcall — the two shapes whose target this analysis
+cannot name.  It exists for `ptrReadStaged`: whether a site's LIVE-IN set is a
+hazard depends on what the CALLEE does with its arguments, and that is a
+property of the callee (VR1's ptrRead set), not of the caller.
+
+`args` is the call's ARGUMENT slots, in parameter order: the `%s<i>` address
+each argument was lowered into (`argOperands`' val-arm shape).  `Nothing` is an
+operand that is not a frame-slot temp.  It exists for the same consumer, which
+must name the argument slots a pointer-reading callee can reach rather than the
+whole live-in set — a scalar argument's slot is not a reference and cannot go
+stale, so refusing it is a false positive.
+-}
 
 
 {-| The map set, as a SUM rather than a list, because "not computed" must never
@@ -226,6 +242,113 @@ type alias Ctx =
     , noCollect : Set String
     , layout : RtLayout.ValLayout
     }
+
+
+{-| THE LIVE-IN HAZARD AT A POINTER-READING CALL (mid-c EMITTER6, door 2).
+
+`allAcrossEmpty` answers "does anything SURVIVE this call" and is the right key
+for a callee that blits its arguments into its own rooted frame at entry: the
+call's own argument slots are live-in but not across, and the callee roots them
+before it can collect.  A `ptrRead` callee (Mid.Qbe.Lower's VR1 set, handed in
+here as the CALL SYMBOLS it emits) does NOT blit: it reads its arguments
+through the incoming `l` pointer, lazily, across its OWN safepoints.  That is
+sound only because a direct call site stages each argument in a FRESH ROOTED
+frame slot of the caller — an invariant about the CALLER, and the frame-free
+`PAlloc` shape breaks it: its `alloc8` block is never linked into the root
+chain and never scanned, so a staged `val` in it is a copy the collector
+neither updates (moving) nor keeps alive (marking) while the callee reads it.
+
+So at a call to a ptrRead callee the predicate is the LIVE-IN set, not
+`across` — live-in is exactly "the slots the callee can reach through this
+frame".  This does NOT widen the general rule: a slot live-in AND live-out is
+already in `across` (refused), so the only sites this adds are the call's OWN
+argument slots.  A NOT-COMPUTED analysis answers `[]` here because
+`allAcrossEmpty` already refuses it — the refuse is the disjunction of the two.
+
+MEASURED (mid-c EMITTER6, val arm, QBE_HEAP_MB=16): the reproducer's
+`hold(p:word)` stages `val v` in its unscanned block, calls `read(x:val)` (no
+entry blit), and `read` churns before `payload(x, 0)`; the binary prints 0
+where the two reads must agree, with `midgc: scavenge s=1 copied=64 bodies=1`
+naming the promotion.  The SAME source on the word arm prints 1, because
+ptrRead is never enabled there.
+
+THE KEY IS THE CALLEE'S DECLARED PARAMETER CLASS, not the whole live-in set
+(mid-c EMITTER6 fix round F1).  A lazy read of a slot holding a SCALAR is not a
+hazard: the collector neither moves nor frees a fixnum or a raw word, and the
+`.mid` surface's `word`/`int`/`bool`/`float`/`*T` classes are exactly the ones
+the checker refuses to unify with a heap reference.  MEASURED (val arm, the
+literal-word probe): `holdw` stages the fixnum `3` for `readw(w : word)` and
+`readw` never reads it; the slot is a 40-byte boxed fixnum (`storew 0` +
+`storel 3`), so the unscanned copy cannot go stale — refusing it was the
+over-refusal this key removes.  A callee with NO entry in `valParams` keeps the
+old conservative answer (every parameter is a `:val` 40-byte slot), so only a
+callee whose DECLARED parameters are known to be scalar can narrow this.
+-}
+ptrReadStaged : { callees : Set String, valParams : Dict String (List Bool) } -> Analysis -> List ( Site, Set Int )
+ptrReadStaged opts a =
+    case a.sites of
+        Computed sites ->
+            List.filterMap (stagedAt opts) sites
+
+        NotComputed _ ->
+            []
+
+
+{-| One site's hazard, if it has one: the site and the `:val`-position argument
+slots that are LIVE-IN at it.
+
+`valParams` maps a callee KEY to its DECLARED parameters' classes (`True` = the
+`:val` class, a possible heap reference; Mid.Rt's `valParamsTable`).  A callee
+with no entry is ALL-`:val` by default — the conservative direction, and the
+only answer available for a defun whose declaration this compile does not hold
+(an Elm defun's parameters are all `:val`).
+
+An argument operand that is not a frame-slot temp (`Nothing`) is NOT a hazard
+here: the val arm stages every argument in a slot (`argOperands`), so a non-slot
+operand is a RAW-WORD hand-off (a struct value's address, a pointer temp), not a
+staged 40-byte slot — a different shape, outside this rule, and one the door-2
+refuse has never covered.  Counting it would WIDEN the refuse past F1's scope
+and redden the pre-existing `B6 STRUCT PARAM is CALLABLE` row.
+-}
+stagedAt : { callees : Set String, valParams : Dict String (List Bool) } -> Site -> Maybe ( Site, Set Int )
+stagedAt opts s =
+    case s.callee of
+        Just c ->
+            if not (Set.member c opts.callees) then
+                Nothing
+
+            else
+                let
+                    classes =
+                        Maybe.withDefault (List.repeat (List.length s.args) True) (Dict.get c opts.valParams)
+
+                    isValAt i =
+                        Maybe.withDefault True (List.head (List.drop i classes))
+
+                    hazard ( i, argSlot ) =
+                        isValAt i
+                            && (case argSlot of
+                                    Just slot ->
+                                        Set.member slot s.live
+
+                                    Nothing ->
+                                        False
+                               )
+
+                    slots =
+                        Set.fromList
+                            (List.filterMap Tuple.second
+                                (List.filter hazard (List.indexedMap (\i a -> ( i, a )) s.args))
+                            )
+                in
+                if Set.isEmpty slots then
+                    Nothing
+
+                else
+                    Just ( s, slots )
+
+        Nothing ->
+            Nothing
 
 
 {-| THE EXPLICIT MAP REQUEST (P8's entry point; P5 never makes it).  `noCollect`
@@ -367,7 +490,13 @@ sitesInBlock ctx lbl liveOut body =
             in
             ( before
             , if allocCapable ctx inst then
-                { block = lbl, pc = i, live = before, across = Set.intersect before live } :: acc
+                { block = lbl
+                , pc = i
+                , live = before
+                , across = Set.intersect before live
+                , callee = callTarget inst
+                , args = callArgSlots ctx inst
+                } :: acc
 
               else
                 acc
@@ -419,6 +548,60 @@ dropUntil pred xs =
 
 
 -- ============================ TRANSFER ============================
+
+
+callTarget : Inst -> Maybe String
+callTarget inst =
+    case inst of
+        Call _ _ (Sym s) _ ->
+            Just s
+
+        _ ->
+            Nothing
+
+
+{-| A call's ARGUMENT slots, in parameter order (`Site.args`): each operand that
+resolves to a frame slot (the `slotOf` map, so `%s<i>` and an address derived
+off it both count) becomes `Just i`, everything else `Nothing`.  This is the val
+arm's staging shape — `argOperands` passes `l %s<i>` for every argument there —
+and the word arm's operand is a loaded word temp, which reads as `Nothing`
+(harmless: `ptrReadStaged`'s callee set is empty on the word arm).
+-}
+callArgSlots : { r | offs : Dict String Int, layout : RtLayout.ValLayout } -> Inst -> List (Maybe Int)
+callArgSlots ctx inst =
+    case inst of
+        Call _ _ _ args ->
+            List.map (callArgSlot ctx) args
+
+        _ ->
+            []
+
+
+callArgSlot : { r | offs : Dict String Int, layout : RtLayout.ValLayout } -> CallArg -> Maybe Int
+callArgSlot ctx carg =
+    case carg of
+        ArgVal _ a ->
+            firstSlot ctx a
+
+        ArgEnv a ->
+            firstSlot ctx a
+
+        ArgEllipsis ->
+            Nothing
+
+
+{-| The operand's slot, when it names one: `slotOf` is a SET because one operand
+can cover a slot RANGE elsewhere, and an argument is a single slot, so its head
+is the answer.
+-}
+firstSlot : { r | offs : Dict String Int, layout : RtLayout.ValLayout } -> Arg -> Maybe Int
+firstSlot ctx a =
+    case Set.toList (slotOf ctx a) of
+        slot :: _ ->
+            Just slot
+
+        [] ->
+            Nothing
 
 
 allocCapable : { r | noCollect : Set String } -> Inst -> Bool

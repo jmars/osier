@@ -96,6 +96,65 @@ numIsFastProbeMid =
     "module Numisfast\ndefun Numisfast.g(v : val) -> val {\n  if (numIsFast(v)) { return mknum(1); }\n  return mknum(0);\n}"
 
 
+{-| EMITTER6 (door 1's row): `emitUserSsa` WITH the runtime program in the
+lowered set, the way `QbeModule` injects it.
+
+WHY THE PLAIN TWIN IS NOT ENOUGH, MEASURED: `noCollect` is built from the
+program's SEEDS (`keys`), and a bare user module does not seed the allocation
+seats — `allocraw(n)` lowers to a HARD-CODED `midGcAllocSeat "Rt.allocRaw"`
+call, not a `primImpl` mapping, so `MidRt.seeds` never names it and the seat
+symbol is absent from `keys` (hence from `noCollect`).  A door-1 row built on
+`emitUserSsa` was therefore GREEN on the PRE-FIX tree for the wrong reason: the
+seat call looked like a safepoint only because the seat was not in the program
+at all.  The shipped compile always has the Rt program, so the row must too.
+-}
+emitUserSsaSeeded : Rt.Runtime -> String -> Result String String
+emitUserSsaSeeded rt src =
+    case Rt.parseUserModule src of
+        Err e ->
+            Err e
+
+        Ok parsed ->
+            case Rt.checkLowerUserModule rt.exportedTypes parsed of
+                Err e ->
+                    Err e
+
+                Ok m ->
+                    case m.defuns of
+                        d :: _ ->
+                            let
+                                prog =
+                                    rtProgram rt True True True
+                                        ++ rtProgramGc rt True True True
+                                        ++ m.defuns
+                            in
+                            QbeLower.lowerWith
+                                RtLayout.valLayout
+                                { rt
+                                    | abi = Dict.union rt.abi m.abi
+                                    , floatRet = Set.union rt.floatRet m.floatRet
+                                    , valParams = Dict.union rt.valParams m.valParams
+                                }
+                                True
+                                False
+                                False
+                                True
+                                True
+                                True
+                                True
+                                0
+                                False
+                                True
+                                QbeTypes.empty
+                                (rtArities prog)
+                                prog
+                                d.key
+                                |> Result.map Print.print
+
+                        [] ->
+                            Err "lower: no defuns"
+
+
 {-| The 0-based LINE index of the first line satisfying `pred`, or -1.  Rows
 that pin an ORDER of emitted instructions need a line number: a byte offset
 matches inside data defs and comments.
@@ -15046,7 +15105,7 @@ checks rt rawMidText =
         ++ u6ParseRows
         ++ gapEJoinRows
         ++ gapELitRows
-        ++ midcPallocRootRows rt
+        ++ midcPallocRootRows rt rawMidText
         ++ gapEMonoRows
         ++ u2MonoRows
         ++ midcConvergeRows rt
@@ -18277,6 +18336,7 @@ emitUserSsa rt src =
                                     { rt
                                         | abi = Dict.union rt.abi m.abi
                                         , floatRet = Set.union rt.floatRet m.floatRet
+                                        , valParams = Dict.union rt.valParams m.valParams
                                     }
                                 True
                                 False
@@ -18322,6 +18382,7 @@ emitUserSsaWord rt src =
                                 { rt
                                     | abi = Dict.union rt.abi m.abi
                                     , floatRet = Set.union rt.floatRet m.floatRet
+                                    , valParams = Dict.union rt.valParams m.valParams
                                 }
                                 True
                                 False
@@ -18397,6 +18458,7 @@ b6SsaAt rt entryKey src =
                                     { rt
                                         | abi = Dict.union rt.abi m.abi
                                         , floatRet = Set.union rt.floatRet m.floatRet
+                                        , valParams = Dict.union rt.valParams m.valParams
                                     }
                                 True
                                 False
@@ -24020,6 +24082,7 @@ mkUser name keys =
     , defuns = List.map (\k -> { key = k, value = Lit (LNumber 0) }) keys
     , abi = Dict.empty
     , floatRet = Set.empty
+    , valParams = Dict.empty
     }
 
 
@@ -25544,8 +25607,8 @@ hazard, not a shape: measured on the pre-fix bundle the fixture's binary prints
 promoted (`midgc: scavenge s=1 copied=64 bodies=1`) and the frame-free copy was
 not updated.
 -}
-midcPallocRootRows : Rt.Runtime -> List String
-midcPallocRootRows rt =
+midcPallocRootRows : Rt.Runtime -> String -> List String
+midcPallocRootRows rt rawMidText =
     [ -- ---- (a) THE REFUSE ----
       check "PALLOC (a) a frame-free (PAlloc) defun that holds a `val` slot ACROSS an allocating call is a LOUD refuse that names the defun key, the live slot and the call site's label — and the hint names both ways out (root it in a `val`-ABI defun, or re-read after the call).  Keyed on the LIVE SET at the safepoint, never on `the defun allocates`"
         (case emitUserSsa rt pallocRootMid of
@@ -25603,7 +25666,152 @@ midcPallocRootRows rt =
                 String.contains "$q_Uprf_x2ehold" ssa
                     && (String.contains "frame_x2denter" ssa || String.contains "rt_glob" ssa)
         )
+
+    , -- ---- (f) DOOR 1: the RAW-ALLOC SEAT is a safepoint ----
+      check "PALLOC (f) DOOR 1 — the raw allocation is a SAFEPOINT on the VAL arm: `allocraw(n)` is the one `.mid` spelling that reaches Mid.Ir's `RawAllocRaw`, and it lowers to a CALL to the allocation seat (`q_Rt_x2eallocRaw`), so a PAlloc defun holding a `val` across it is the SAME refuse — the seat is in `noCollect` only when `runtime.allocating` omits it, which is exactly the val arm (the word arm already carries the seats, and refuses this shape too).  MEASURED pre-fix on the val arm: this module COMPILED and the binary read the scavenge-poisoned body (`midgc: scavenge s=1 copied=64 bodies=1`)"
+        (case Rt.loadArm False rawMidText of
+            Err _ ->
+                False
+
+            Ok valRt ->
+                -- THE VAL ARM'S RUNTIME RECORD, not `rt`'s: `noCollect` is
+                -- `runtime.allocating`'s complement, and `allocating` is
+                -- PER-ARM (each arm loads its own spliced program).  Paired with
+                -- the val layout here, this is exactly what `QBE_VALREP=val`
+                -- builds — a `rt` that already carries the word arm's seat
+                -- membership would answer the question on the wrong arm and
+                -- this row would pass on a tree with the door still open
+                -- MEASURED: the first version of this row used `rt` and stayed
+                -- GREEN pre-fix.
+                case emitUserSsaSeeded valRt pallocSeatMid of
+                    Err msg ->
+                        String.contains "'Usa.hold'" msg
+                            && String.contains "frame-free (PAlloc) defun" msg
+                            && String.contains "live at " msg
+
+                    Ok _ ->
+                        False
+        )
+
+    , -- ---- (f2) CONTROL: nothing live across the raw allocation ----
+      check "PALLOC (f2) CONTROL — the SAME PAlloc defun with the local read BEFORE `allocraw(n)` still COMPILES on the val arm: nothing is live across the seat call, so the seat being a safepoint costs the shape nothing.  This is what keeps (f) a live-set rule rather than `a PAlloc defun contains a raw allocation`"
+        (case Rt.loadArm False rawMidText of
+            Err _ ->
+                False
+
+            Ok valRt ->
+                case emitUserSsaSeeded valRt pallocSeatBeforeMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        String.contains "function l $q_Usb_x2ehold" ssa
+        )
+
+    , -- ---- (g) DOOR 2: the ptrRead callee's staged argument ----
+      check "PALLOC (g) DOOR 2 — a value STAGED for a POINTER-READING callee: `hold` (all-word signature -> PAlloc, an UNSCANNED `alloc8` block) stages `val v` in a frame slot and passes its ADDRESS to `read(x : val)`, which is ptrRead (a direct-only callee with a `val` parameter on the val arm) — so `read` reads the caller's slot LAZILY, across its own safepoint, and the live-IN set at that call is the hazard (`allAcrossEmpty` cannot see it: the argument slot is dead after the call).  MEASURED pre-fix: the binary printed 0 where the two reads must agree"
+        (case emitUserSsa rt pallocPtrReadMid of
+            Err msg ->
+                String.contains "'Upr2.hold'" msg
+                    && String.contains "pointer-reading callee" msg
+                    && String.contains "'Upr2.read'" msg
+                    && String.contains "staged for the call to" msg
+
+            Ok _ ->
+                False
+        )
+
+    , -- ---- (g2) CONTROL: the same call on the WORD arm ----
+      check "PALLOC (g2) CONTROL — the SAME module on the WORD arm COMPILES: VR1's `ptrReadD` excludes the word arm (`%a<i>` there IS the value word, so a lazy read would dereference a fixnum), so `read` blits at entry and the staged slot is consumed before any safepoint.  The refuse must read the SAME arm fact, or it would refuse a shape that is safe on the arm that ships"
+        (case Rt.loadArm True rawMidText of
+            Err _ ->
+                False
+
+            Ok wordRt ->
+                case emitUserSsaWord wordRt pallocPtrReadMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        String.contains "function l $q_Upr2_x2ehold" ssa
+        )
+
+    , -- ---- (i) FIX ROUND F1: a SCALAR staged argument is LEGAL ----
+      check "PALLOC (i) FIX ROUND F1 — a SCALAR argument staged for a POINTER-READING callee COMPILES: `holdw` (PAlloc, an unscanned `alloc8` block) stages the literal `3` for `readw(w : word)`, and `readw` is ptrRead (direct-only, val arm) — but its DECLARED parameter is `word`, so the slot holds a boxed fixnum, which the collector neither moves nor frees, and the callee's lazy read of it cannot go stale.  MEASURED pre-fix: the same module was REFUSED with the staged message (the refuse keyed on ANY non-empty live-in set), which is the over-refusal this row pins"
+        (case emitUserSsa rt pallocWordArgMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "function l $q_Uwp_x2eholdw" ssa
+                    && String.contains "call $q_Uwp_x2ereadw" ssa
+        )
+
+    , -- ---- (iii) FIX ROUND F1: the POINTER-argument verdict ----
+      check "PALLOC (iii) FIX ROUND F1 — THE POINTER VERDICT: `Mid.Rt.valParamsTable` classifies a `*T` parameter as NOT `:val`, so a pointer argument is exempt from the staged refuse — a pointer's slot holds the pointer VALUE, which the collector never rewrites (the `.mid` surface's `*T` class is a word the author roots explicitly), so a lazy read of it cannot go stale.  MEASURED, the END-TO-END shape is UNREACHABLE on the surface: a `*word` binder cannot cross in a value position at all (`[*word](p)` and `*word wq = [*word](p); call f(wq)` are both refused 'raw word binder read in a VALUE position'), so no `.mid` program can stage a pointer argument for a val-ABI callee today; this row pins the classifier that would admit it if the surface ever spells one.  `val` is `True` and `word`/`*T` are `False` for the same reason (a `float` parameter cannot appear here at all: J11 demands a word-class signature, MEASURED)"
+        (case Rt.parseUserModule pallocClassesMid of
+            Err _ ->
+                False
+
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.exportedTypes parsed of
+                    Err _ ->
+                        False
+
+                    Ok m ->
+                        Dict.get "Uvp.va" m.valParams
+                            == Just [ True ]
+                            && Dict.get "Uvp.wo" m.valParams
+                            == Just [ False ]
+                            && Dict.get "Uvp.pw" m.valParams
+                            == Just [ False ]
+        )
     ]
+
+
+{-| DOOR 1's reproducer (EMITTER6): the raw allocation is the ONLY allocating
+call in the defun, so the refuse can only fire if the seat call is a safepoint.
+-}
+pallocSeatMid : String
+pallocSeatMid =
+    "module Usa\ndefun Usa.hold(p : word) -> word {\n  *val q = [*val](p);\n  val v = q[0];\n  word w = allocraw(24);\n  return payload(v, 0);\n}"
+
+
+{-| CONTROL (f2): the read is before the raw allocation.
+-}
+pallocSeatBeforeMid : String
+pallocSeatBeforeMid =
+    "module Usb\ndefun Usb.hold(p : word) -> word {\n  *val q = [*val](p);\n  val v = q[0];\n  word r = payload(v, 0);\n  word w = allocraw(24);\n  return r;\n}"
+
+
+{-| FIX ROUND F1's legal shape (row (i)): the SAME PAlloc caller and the same
+ptrRead callee as `pallocPtrReadMid`, with the staged argument a WORD instead of
+a `val`.  The literal-word probe of the review (`WordArg.holdw` /
+`WordArg.readw`), reduced to the module shape the row can lower.
+-}
+pallocWordArgMid : String
+pallocWordArgMid =
+    "module Uwp\ndefun Uwp.holdw(p : word) -> word {\n  *val q = [*val](p);\n  val v = q[0];\n  word r = payload(call Uwp.readw(3), 0);\n  return r;\n}\ndefun Uwp.readw(w : word) -> val {\n  val junk = call Uwp.churn(mknum(200));\n  return junk;\n}\ndefun Uwp.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uwp.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| FIX ROUND F1's pointer verdict (row (iii)): one parameter per DECLARED class,
+so the row pins `valParamsTable`'s whole classification in one place.  Parsed
+and checked through the user lane, not hand-built: the table a compile carries
+is the one the row reads.
+-}
+pallocClassesMid : String
+pallocClassesMid =
+    "module Uvp\ndefun Uvp.va(a : val) -> val {\n  return mknil;\n}\ndefun Uvp.wo(w : word) -> val {\n  return mknil;\n}\ndefun Uvp.pw(w : *word) -> val {\n  return mknil;\n}"
+
+
+{-| DOOR 2's reproducer (EMITTER6): `hold` is the PAlloc caller and `read` is
+the ptrRead callee (direct-only, one `val` parameter, no self-tail).  `read`
+must be a LATER defun than `hold` (emitUserSsa lowers the first one) and must
+resolve for the module to check.
+-}
+pallocPtrReadMid : String
+pallocPtrReadMid =
+    "module Upr2\ndefun Upr2.hold(p : word) -> word {\n  *val q = [*val](p);\n  val v = q[0];\n  word r = payload(call Upr2.read(v), 0);\n  return r;\n}\ndefun Upr2.read(x : val) -> val {\n  val junk = call Upr2.churn(mknum(200));\n  return mknum(payload(x, 0));\n}\ndefun Upr2.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Upr2.churn(mknum(payload(n, 0) - 1));\n  }\n}"
 
 
 {-| The reproducer, inline (`emitUserSsa` lowers the FIRST defun, so `hold` is
