@@ -9883,13 +9883,13 @@ checks rt rawMidText =
     , check "M2 key agreement: exports naming existing defuns with agreeing arities ACCEPT"
         (Check.checkExports
             [ { key = "Rt.f", sig = { ty = Ast.OArrow Ast.OVal Ast.OVal, effects = [], taint = False } } ]
-            (Dict.fromList [ ( "Rt.f", 1 ) ])
+            (Dict.fromList [ ( "Rt.f", { arity = 1, types = Just ( [ Ast.TVal ], Ast.TVal ) } ) ])
             == Ok ()
         )
     , check "M2 key agreement: an export naming no defun is a LOUD reject"
         (case Check.checkExports
             [ { key = "Rt.ghost", sig = { ty = Ast.OVal, effects = [], taint = False } } ]
-            (Dict.fromList [ ( "Rt.f", 1 ) ])
+            (Dict.fromList [ ( "Rt.f", { arity = 1, types = Just ( [ Ast.TVal ], Ast.TVal ) } ) ])
          of
             Err msg ->
                 String.contains "names no defun" msg
@@ -9900,7 +9900,7 @@ checks rt rawMidText =
     , check "M2 key agreement: an export whose declared arity disagrees with the defun is a LOUD reject (J2 would check against a lying signature)"
         (case Check.checkExports
             [ { key = "Rt.f", sig = { ty = Ast.OArrow Ast.OVal Ast.OVal, effects = [], taint = False } } ]
-            (Dict.fromList [ ( "Rt.f", 2 ) ])
+            (Dict.fromList [ ( "Rt.f", { arity = 2, types = Just ( [ Ast.TVal, Ast.TVal ], Ast.TVal ) } ) ])
          of
             Err msg ->
                 String.contains "declares arity 1" msg
@@ -9913,7 +9913,7 @@ checks rt rawMidText =
             [ { key = "Rt.f", sig = { ty = Ast.OVal, effects = [], taint = False } }
             , { key = "Rt.f", sig = { ty = Ast.OVal, effects = [], taint = False } }
             ]
-            (Dict.fromList [ ( "Rt.f", 0 ) ])
+            (Dict.fromList [ ( "Rt.f", { arity = 0, types = Just ( [], Ast.TVal ) } ) ])
          of
             Err msg ->
                 String.contains "exported more than once" msg
@@ -24723,6 +24723,25 @@ u15BannerOfModule src =
             ""
 
 
+{-| The export judgment's SHAPE map for a parsed module: each defun's arity
+and its declared mid-c classes — the same record `Mid.Rt`'s two lanes build
+(`moduleShapes` / the user lane's `shapes`).
+-}
+exportShapes : List Ast.Defun -> Dict String Check.DefunSig
+exportShapes defuns =
+    Dict.fromList
+        (List.map
+            (\d ->
+                ( d.key
+                , { arity = List.length d.params
+                  , types = Just ( List.map .ty d.params, d.ret )
+                  }
+                )
+            )
+            defuns
+        )
+
+
 {-| A duplicate export at the module lane's export judgment — the record
 `Check.checkExportsMidc` builds, which is the one `Mid/Rt.elm` renders for a
 user `.mid`'s header.
@@ -24734,7 +24753,7 @@ u15DuplicateExportBanner =
             [ { key = "Wesc.f", sig = { ty = Ast.OVal, effects = [], taint = False } }
             , { key = "Wesc.f", sig = { ty = Ast.OVal, effects = [], taint = False } }
             ]
-            (Dict.fromList [ ( "Wesc.f", 0 ) ])
+            (Dict.fromList [ ( "Wesc.f", { arity = 0, types = Just ( [], Ast.TVal ) } ) ])
     of
         Err e ->
             u15Banner e
@@ -25020,7 +25039,7 @@ midcFloatRetRows rt =
                 False
 
             Ok m ->
-                case Check.checkExportsMidc m.header.exports (Dict.fromList (List.map (\d -> ( d.key, List.length d.params )) m.defuns)) of
+                case Check.checkExportsMidc m.header.exports (exportShapes m.defuns) of
                     Err e ->
                         e.tag
                             == "EXPORT"
@@ -25214,7 +25233,7 @@ dparamEmitRows rt wordRt =
                 False
 
             Ok m ->
-                case Check.checkExportsMidc m.header.exports (Dict.fromList (List.map (\d -> ( d.key, List.length d.params )) m.defuns)) of
+                case Check.checkExportsMidc m.header.exports (exportShapes m.defuns) of
                     Err e ->
                         e.tag
                             == "EXPORT"
@@ -25223,6 +25242,63 @@ dparamEmitRows rt wordRt =
 
                     Ok () ->
                         False
+        )
+
+    , -- ---- (g) THE DECLARED-SIGNATURE LIE (the review round's should-fix) ----
+      -- The rows below go through the USER LANE (`Rt.parseUserModule` ->
+      -- `Rt.checkLowerUserModule`), not `Check.checkExportsMidc` directly, so
+      -- they are the same black-box door a `.mid` file meets AND they compile
+      -- against the pre-fix tree: on fda531d both lies below reached `Ok` and
+      -- the row FAILED, which is the red-first measurement.
+      check "EXPORT-SIG (a) a LIE at the export boundary is refused AT THE DECLARATION: `export Pl.f : val -> val` over `defun Pl.f(x : float) -> word` compiled CLEAN on fda531d, emitted `call $q_Pla_x2ef(l %t0)` against `function l $q_Pl_x2ef(d %a0)`, and SEGFAULTED (MEASURED rc=139).  The reject names both sides and the `d` class the import cannot pass."
+        (case Rt.parseUserModule "module Pl\nexport Pl.f : val -> val\ndefun Pl.f(x : float) -> word {\n  if (x f< 2.5) {\n    return 1;\n  }\n  return 0;\n}" of
+            Err _ ->
+                False
+
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.externTypes parsed of
+                    Err msg ->
+                        -- fragments, not sentences: the user lane RENDERS
+                        -- (and wraps) the message, so an assertion spanning a
+                        -- line break would fail on the wrap, not the reject.
+                        String.contains "declares `val -> val`" msg
+                            && String.contains "defun's signature is `float -> word`" msg
+                            && String.contains "parameter 1 is `float`" msg
+                            && String.contains "a `d` register" msg
+
+                    Ok _ ->
+                        False
+        )
+
+    , check "EXPORT-SIG (b) the RESULT half of the same lie: `export Plb.h : val -> val` over `defun Plb.h(n : word) -> float` compiled CLEAN and printed 0 where 4.0 was meant (MEASURED pre-existing at ac746f6).  The reject names the `d` result the import would read as a `:val`."
+        (case Rt.parseUserModule "module Plb\nexport Plb.h : val -> val\ndefun Plb.h(n : word) -> float {\n  return [float](n) f* 2.0;\n}" of
+            Err _ ->
+                False
+
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.externTypes parsed of
+                    Err msg ->
+                        String.contains "declares `val -> val`" msg
+                            && String.contains "defun's signature is `word -> float`" msg
+                            && String.contains "the result is `float`" msg
+                            && String.contains "a `d` register" msg
+
+                    Ok _ ->
+                        False
+        )
+
+    , check "EXPORT-SIG (c) THE CONTROL: the CORRECT spelling still exports and lowers — `val -> val` over a `val -> val` defun is untouched by the new comparison (the same user-lane door the two lies are refused through)"
+        (case Rt.parseUserModule "module Plc\nexport Plc.answer : val -> val\ndefun Plc.answer(a : val) -> val {\n  return mknum(payload(a, 0) + 1);\n}" of
+            Err _ ->
+                False
+
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.externTypes parsed of
+                    Err _ ->
+                        False
+
+                    Ok _ ->
+                        True
         )
 
     , -- ---- the RUNTIME's set is empty ----

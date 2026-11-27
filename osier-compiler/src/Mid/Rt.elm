@@ -381,21 +381,32 @@ loadText wordVal source =
                 header =
                     module_.header
 
-                -- the surface AST's declared arities: (key, param count) per
-                -- defun, guard variants included (they share one key and never
-                -- differ in arity — TestMain's T7 flag-stable row pins that).
-                surfaceSigs =
-                    List.map (\d -> ( d.key, List.length d.params )) ast
+                -- the surface AST's declared shapes: arity + the mid-c
+                -- parameter classes and result the emitted signature is built
+                -- from, guard variants included (they share one key and never
+                -- differ — TestMain's T7 flag-stable row pins that).
+                surfaceShapes =
+                    List.map
+                        (\d ->
+                            ( d.key
+                            , { arity = List.length d.params
+                              , types = Just ( List.map .ty d.params, d.ret )
+                              }
+                            )
+                        )
+                        ast
 
-                -- the module's key -> arity map (surface defuns UNION DSL
-                -- seats) — the key agreement's known set AND the typed table's
-                -- arity-only fallback source.  The DSL entries come LAST in the
-                -- `fromList` fold, so for a key defined on BOTH sides the DSL
-                -- arity wins (a drift is a TestMain FAIL).
-                moduleArities =
+                -- the module's key -> declared shape map (surface defuns UNION
+                -- DSL seats) — the key agreement's known set AND the typed
+                -- table's arity-only fallback source.  The DSL entries come
+                -- LAST in the `fromList` fold, so for a key defined on BOTH
+                -- sides the DSL arity wins (a drift is a TestMain FAIL).  A DSL
+                -- seat's `Mid.Ir` binders carry no class, so its `types` is
+                -- `Nothing` and the export judgment compares its arity only.
+                moduleShapes =
                     Dict.fromList
-                        (surfaceSigs
-                            ++ List.map (\d -> ( d.key, lamArity d ))
+                        (surfaceShapes
+                            ++ List.map (\d -> ( d.key, { arity = lamArity d, types = Nothing } ))
                                 (primDefuns True True True ++ helperDefuns True ++ gcProgram)
                         )
 
@@ -420,18 +431,18 @@ loadText wordVal source =
                 -- brief's contract.
                 externTypes =
                     Dict.map
-                        (\key arity ->
+                        (\key decl ->
                             case Dict.get key exportedSigs of
                                 Just sig ->
                                     sig
 
                                 Nothing ->
-                                    { ty = RtAst.valArity arity
+                                    { ty = RtAst.valArity decl.arity
                                     , effects = []
                                     , taint = False
                                     }
                         )
-                        moduleArities
+                        moduleShapes
 
                 -- the ACTIVE surface defuns for one flag combo, keyed for the
                 -- splice.  Parse is the per-process `ast` above; check and
@@ -575,7 +586,7 @@ loadText wordVal source =
                     in
                     grow (Set.fromList (List.filter (directArm wordVal) rtProgram |> List.map .key))
             in
-            case RtCheck.checkExportsMidc header.exports moduleArities of
+            case RtCheck.checkExportsMidc header.exports moduleShapes of
                 -- U13: the RECORD, rendered — banner (`runtime.mid`), the law,
                 -- the `Hint:` line U8 wrote into it, and the own-runtime Note
                 -- above the banner.  U10 could only propagate the STRING here
@@ -969,8 +980,18 @@ the runtime's internal switches).
 checkLowerUserModule : Dict String RtAst.ExportSig -> ParsedUserModule -> Result String UserModule
 checkLowerUserModule externs parsed =
     let
-        arities =
-            Dict.fromList (List.map (\d -> ( d.key, List.length d.params )) parsed.ast)
+        shapes =
+            Dict.fromList
+                (List.map
+                    (\d ->
+                        ( d.key
+                        , { arity = List.length d.params
+                          , types = Just ( List.map .ty d.params, d.ret )
+                          }
+                        )
+                    )
+                    parsed.ast
+                )
 
         -- A2: a decl-carrying MODULE record — the SAME `Check.checkModuleMidc`
         -- the runtime lane uses, so a user `.mid`'s struct/enum decls reach
@@ -1001,7 +1022,7 @@ checkLowerUserModule externs parsed =
     -- the one family a USER hits directly and the only one rendered as a bare
     -- one-liner (`EXPORT: <rule>` — no banner, no file, no hint), because
     -- `Check.elm` exposed only the string adapter.
-    RtCheck.checkExportsMidc parsed.exports arities
+    RtCheck.checkExportsMidc parsed.exports shapes
         |> Result.mapError renderErr
         |> Result.andThen
             (\_ ->
@@ -1109,7 +1130,7 @@ activeFlags consArr rec eqPtrFast =
 
 
 {-| The arity of a DSL-built defun (the Lam param count) — `load`'s
-`moduleArities` (the typed extern table's fallback) reads it for the DSL half.
+`moduleShapes` (the typed extern table's fallback) reads it for the DSL half.
 -}
 lamArity : Defun -> Int
 lamArity d =
