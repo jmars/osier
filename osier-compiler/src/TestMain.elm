@@ -2901,6 +2901,109 @@ checks rt rawMidText =
                         False
         )
 
+    -- THE DYNAMIC HALF — THE HALF THE DIE EXISTS FOR (perf payload u1, the
+    -- review's SHOULD-FIX 1).  A constant the compiler can SEE is refused above;
+    -- a word COMPUTED at run time cannot be, so the emitted round trip is the
+    -- only guard, and until this row NOTHING executed it: every committed site
+    -- takes a provably in-range word, so a broken round trip (the `ceq`/`jnz`
+    -- swapped, the die call dropped) left every suite green.
+    --
+    -- MEASURED (w328, /tmp only — a `.mid` probe through tools/qbe/qbe-mk.sh, the
+    -- review's own method; the probe is not committed): the OVER probe
+    -- (`mknum!(2^29 * 2^32)` = 2^61) exits 1 with `MknumProbe.over: qbe-rt:
+    -- \`mknum!\` asserts an i61 fixnum and this word does not round-trip through
+    -- the tag bits ...`; the UNDER twin (2^59) exits 0 printing
+    -- 576460752303423489.  FAIL-ABILITY, both directions, on /tmp copies of the
+    -- emitted `.ssa`: replacing the emitted `jnz %t16, @asrtok_7, @asrtbad_8`
+    -- with `jmp @asrtok_7` makes the OVER probe exit 0 printing `1` (the
+    -- silently truncated number this arm exists to prevent), and DELETING that
+    -- `jnz` makes the die UNCONDITIONAL and kills the in-range control (exit 1).
+    -- Restored, both are green again.  So the row below is fail-able in the
+    -- direction that matters: it pins the CHECK, not just the presence of a die.
+    --
+    -- THE ROW PINS THE EMITTED SHAPE ON BOTH SIDES OF THE BOUNDARY: the dynamic
+    -- arm is NOT a compile-time refusal (the lowering SUCCEEDS — a lowering that
+    -- folded the product and refused would be red here), the body COMPUTES the
+    -- round trip and BRANCHES on it, the failure side calls the named die, and
+    -- it never boxes.  The in-range twin is asserted to the SAME shape, because
+    -- the check is unconditional: it has to be in the code of a site that will
+    -- never fail, which is exactly what makes the die reachable at all.
+    , check "A DYNAMIC mknum! WORD IS NOT REFUSED AT COMPILE TIME AND ITS EMITTED BODY CARRIES THE ROUND TRIP AND THE NAMED DIE — the arm the constant refusal above cannot reach (perf payload u1, review should-fix 1). A computed word is not an `Il.Con`, so Lower cannot see it and the emitted `shl`/`sar`/`ceq`/`jnz` is the ONLY guard on the assert's claim: the site dies by name instead of dropping the top three bits. MEASURED live-fire and fail-able both ways (the /tmp .ssa scratchings recorded above); the row asserts the check is IN the code of an in-range site too, because a check that only existed on the failing side would be no check at all. WOULD FAIL: a lowering that folded the product into a constant refusal, dropped the die call, made the die unconditional, or reintroduced the box the assert exists to remove"
+        (case Rt.loadArm True rawMidText of
+            Err _ ->
+                False
+
+            Ok wordRt ->
+                let
+                    shape probeDefun sym =
+                        let
+                            prog =
+                                rtProgram wordRt True True True
+                                    ++ rtProgramGc wordRt True True True
+                                    ++ [ probeDefun ]
+                        in
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False True QbeTypes.empty (rtArities prog) prog probeDefun.key of
+                            Err _ ->
+                                Nothing
+
+                            Ok mod ->
+                                funcByName sym mod
+                in
+                List.all
+                    (\( p, sym ) ->
+                        case shape p sym of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                callsSym "q_Rt_x2edie" f
+                                    && not (callsSym "q_Rt_x2eboxInt" f)
+                                    && hasRoundTrip f
+                    )
+                    [ ( mknumDynamicOverProbe, "q_Rt_x2emknumDynamicOverProbe" )
+                    , ( mknumDynamicUnderProbe, "q_Rt_x2emknumDynamicUnderProbe" )
+                    ]
+        )
+
+    -- THE GLOBAL SHAPE OF `allocating`, PINNED (perf payload u1, the review's
+    -- NICE-TO-HAVE 2).  The membership row above is a fixed enumeration (nine
+    -- names out of ~350 defuns), so a FUTURE respelling or classifier edit that
+    -- moves a SECOND defun out of `allocating` — the dropped-root poison class
+    -- this unit's design guards — would turn TestMain red only if the mover
+    -- happened to be one of the pinned keys.  The plan's own method ("dump
+    -- `allocating` per arm and diff") was a discipline, not a pin.
+    --
+    -- TWO NUMBERS, each deliberate: the SIZE of the word arm's allocating set
+    -- (so any second mover anywhere is red), and the DIFF the assert spelling
+    -- itself causes, measured against the `QBE_NOMKASSERT` twin (run.js's own
+    -- rollback hatch: `mknum!(` -> `mknum(` over the runtime text, applied here
+    -- to the same text the compiler reads).  MEASURED at this tree: 349
+    -- allocating defuns with the assert, 350 with it spelled as the box, and the
+    -- diff is exactly {Rt.gcAllocGo} — the reviewer's independent .ssa A/B over
+    -- two 369/439-defun graphs, and its prologue census (the nine respelled
+    -- defuns: allocCons 64, allocFloat 64, allocKind 72, allocRaw 64,
+    -- allocRecord 64, allocSym 64, allocVector 64, gcAlloc 80 unchanged;
+    -- gcAllocGo 56 -> 32), reproduced here on the runtime's own program.
+    -- WOULD FAIL: a second defun leaving `allocating` (either number moves), the
+    -- assert ceasing to be what moves gcAllocGo, or a classifier edit that
+    -- declassifies anything else.  A later unit that legitimately moves the set
+    -- must come HERE and change the number deliberately.
+    , check "EXACTLY ONE DEFUN IN THE WHOLE WORD-ARM PROGRAM LEAVES `allocating` BECAUSE OF THE ASSERT, AND THE SET'S SIZE IS PINNED — the global shape the fixed-enumeration membership row cannot see (perf payload u1, review nice-to-have 2). Two numbers, both measured at this tree: the word arm's allocating set is 349 defuns, and the `QBE_NOMKASSERT` twin's set is 350 — the difference is exactly {Rt.gcAllocGo}, whose emitted prologue block is 56 -> 32 bytes. WOULD FAIL: a second respelled or declassified defun (either number moves), or the assert no longer being what moves gcAllocGo"
+        (case
+            ( Rt.loadArm True rawMidText
+            , Rt.loadArm True (String.join "mknum(" (String.split "mknum!(" rawMidText))
+            )
+         of
+            ( Ok assertRt, Ok boxRt ) ->
+                Set.size assertRt.allocating
+                    == 349
+                    && Set.diff boxRt.allocating assertRt.allocating
+                    == Set.fromList [ "Rt.gcAllocGo" ]
+
+            _ ->
+                False
+        )
+
     -- THE LATENT SET IS EMPTY, AND THE PROLOGUE IS WHAT IS PINNED (perf
     -- word-arm-latent settle).  The class audit table in `Mid/Rt.elm` named
     -- `Rt.absvector`/`Rt.intern`/`Rt.intInsertAt` — plus `intInsert`/
@@ -21978,6 +22081,56 @@ assertOverflowProbe =
     }
 
 
+{-| `mknum!(2^29 * 2^32)` — 2^61, one word outside i61, and COMPUTED, so it is
+not an `Il.Con` and the compiler's constant refusal cannot see it: the emitted
+round trip is the only guard, which is the arm the die exists for.  MEASURED
+(w328, a /tmp `.mid` probe built by tools/qbe/qbe-mk.sh): the native binary
+exits 1 with `MknumProbe.over: qbe-rt: \`mknum!\` asserts an i61 fixnum and this
+word does not round-trip through the tag bits ...`, and the in-range twin below
+exits 0 printing 576460752303423489.  Neither probe enters a committed `.mid`.
+-}
+mknumDynamicOverProbe : Defun
+mknumDynamicOverProbe =
+    mknumDynamicProbe "Rt.mknumDynamicOverProbe" 536870912 4294967296
+
+
+{-| The IN-RANGE twin (`2^29 * 2^30` = 2^59): the same shape, so a row that
+only asserted the failing side would pass for a check that exists nowhere. -}
+mknumDynamicUnderProbe : Defun
+mknumDynamicUnderProbe =
+    mknumDynamicProbe "Rt.mknumDynamicUnderProbe" 536870912 1073741824
+
+
+{-| One `mknum!` of a computed product, bound to a raw temp (the
+`rawCallAggProbe` shape — the assert is a word producer, so it cannot sit in a
+`:val` tail).  The parameter is unused and present for the lean ABI's 1..3
+arity bound, which refuses a 0-arity `Rt.*` defun.
+-}
+mknumDynamicProbe : String -> Int -> Int -> Defun
+mknumDynamicProbe key a b =
+    { key = key
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "r" }
+                            , value =
+                                Unsafe
+                                    (RawMkNumAssert
+                                        { word = Unsafe (RawBin { op = RMul, a = Lit (LNumber a), b = Lit (LNumber b) })
+                                        }
+                                    )
+                            }
+                        ]
+                    , body = Lit (LNumber 0)
+                    }
+            }
+    }
+
+
 {-| The rawAbi VALUE-position probe (stage 6 U2): a hand-built defun whose
 TAIL is a rawAbi Rt call (Rt.die) — a word producer landed in a `:val`
 position.  Lower must reject it loudly (the `lowerRawVal` rawAbi arm), never
@@ -22796,6 +22949,42 @@ callsSym sym f =
                 b.body
         )
         f.blocks
+
+
+{-| THE ASSERT'S ROUND TRIP, as two instructions: a `Ceq` (the shifted-back
+word compared against the word the site handed in) and a `Jnz` (the branch
+that reaches the die).  Both are needed to read the emitted text as "checked":
+`callsSym die` alone passes for a die call that is UNCONDITIONAL, and the
+w328 /tmp live-fire MEASURED exactly that failure — deleting the emitted `jnz`
+made the die fire on the IN-RANGE control too, while the die call was still
+there for any presence-only row to find.
+-}
+hasRoundTrip : Il.Func -> Bool
+hasRoundTrip f =
+    List.any
+        (\b ->
+            List.any
+                (\i ->
+                    case i of
+                        Il.Cmp _ _ Il.Ceq _ _ ->
+                            True
+
+                        _ ->
+                            False
+                )
+                b.body
+        )
+        f.blocks
+        && List.any
+            (\b ->
+                case b.jump of
+                    Il.Jnz _ _ _ ->
+                        True
+
+                    _ ->
+                        False
+            )
+            f.blocks
 
 
 {-| DEFUNC U1: does the function call ANY symbol whose name starts with `prefix`,
