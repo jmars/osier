@@ -258,7 +258,7 @@ spelling exists yet to rewrite the runtime with.
   register its parameter is not. A `float` parameter is admitted only where the
   signature is WORD-ABI: a `val` anywhere in the signature keeps the value ABI, whose
   frame slots have no `d` class, and that stays a J11 (§4, §6). Citations — `TestMain`
-  rows `DPARAM (a)`…`(g)` and fixture `tools/qbe/fixtures/user-mid-dparam.mid`, whose
+  rows `DPARAM (a)`…`(f)` and fixture `tools/qbe/fixtures/user-mid-dparam.mid`, whose
   printed 32.5 is the behavioural proof on both arms.
 - **A float LITERAL in a float-word position**: `x f/ 2.0`, `2.0 f* y`, `x f== 2.0`,
   a one-sided `x f< 2.5`, and a literal as a declared `f64` extern's argument are all

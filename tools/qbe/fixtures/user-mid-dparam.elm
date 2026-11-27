@@ -10,7 +10,7 @@ module UserMidDparamRun exposing (main)
 -- the parameter BOXED at a value boundary (`mkflt(x)`).
 --
 -- The two arguments 2 and 5 take both sides of the compare, so the printed
--- 30.5 (10.75 + 19.75, exact in binary) is the BEHAVIOURAL proof: a `d`
+-- 32.5 (11.75 + 20.75, exact in binary) is the BEHAVIOURAL proof: a `d`
 -- argument passed as `l`, a parameter stored to a frame slot as a word, or a
 -- lost `d` register class across the call moves it.
 main =
