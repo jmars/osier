@@ -982,6 +982,38 @@ run affinev    nobind     "7"                10
 run affinev    pair       "34"               3 4
 run affinev    litArg     "17"               10
 run affinev    retRead    "15"               10
+# ==================== AFFINE U3: RULE C1 (the cons-spine relink) ====================
+# `tests/elm-fixtures/affince.elm` — one function per shape of RULE C1
+# (src/Mid/Qbe/Affine.elm): a list built in this frame and handed to a
+# SPINE-REBUILDING callee (`f xs = … y :: f rest …`) has its own cells relinked
+# in place instead of a fresh spine being allocated cell by cell.  THE GOLDENS
+# ARE THE KNOB-OFF ANSWERS: every value below was measured twice, with the pass
+# ON (the default word-arm compile) and with QBE_NOAFFINE=0, and the two runs
+# agree — the pass must not change what a program MEANS.  The structural half
+# (the lifted `affine$…` variant, the two barrier stores, and the four refused
+# shapes keeping their copying body) lives in TestMain's AFFINE U3 rows; these
+# rows are the differential.
+#
+#   main        the sum of every row below (376)
+#   relink      an APPEND-shaped seat with a fresh argument: the cdr relinks
+#   maphead     a MAP-shaped seat (the head is a CALL): BOTH slots rewritten
+#   trunc       a TAKE-shaped seat (base `[]`, behind an `if`): the tail is cut
+#   shared      the SAME list handed to TWO calls: NOT relinked
+#   callarg     the argument is a CALL RESULT, not a fresh list: NOT relinked
+#   emptyArg    the fresh list is EMPTY: the empty alt is taken
+#   consTail    a fresh `cons` whose tail is a fresh literal: fires
+#   deep        twenty cells relinked in one walk (the barrier's shape)
+# `param` is exercised through `main` only: its argument is a LIST, and the
+# native entry's argv decoding takes ints/floats, so it has no row of its own.
+run affince    main       "376"
+run affince    relink     "15"
+run affince    maphead    "36"
+run affince    trunc      "30"
+run affince    shared     "37"
+run affince    callarg    "10"
+run affince    emptyArg   "4"
+run affince    consTail   "10"
+run affince    deep       "231"
 # Self-tail INSIDE a lex frame: rebuilds lex[] in place at the tail, the path
 # that carries the whole lex[] win (the hot list loops are self-tail recursive).
 run lexselftail main       "$(read_expected lexselftail)"

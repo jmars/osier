@@ -19789,6 +19789,8 @@ affineWordRows rt =
 
     ++ affineCtorRows rt
 
+    ++ affineSpineRows rt
+
 
 -- ==================== AFFINE U2: RULE E-CTOR (THE REWRITE) ====================
 -- The structural half of the unit.  The value half is the gate's `affinev`
@@ -20187,6 +20189,394 @@ affineCtorRows rt =
             && String.contains "elided=1" out.note
             && String.contains "denied=0" out.note
             && not (String.contains "\n" out.note)
+        )
+    ]
+
+
+-- ==================== AFFINE U3: RULE C1 (THE SPINE RELINK) ====================
+-- The structural half of the unit.  The value half is the gate's `affince` rows
+-- (their goldens are the `QBE_NOAFFINE=0` answers); these rows pin WHAT THE PASS
+-- DID, which a value row cannot see: the seat is recognised, the lift is
+-- appended, the call site is retargeted, the lifted body relinks through the
+-- runtime's barrier seam and calls no `cons`, and the four refused shapes keep
+-- their copying body and their original callee.
+--
+-- The spine seat is the shape `Prelude.append` is written as — the ONE shape
+-- U3's measurement found 18 of on the compiler's own source — because the rule
+-- refuses to generalise past it.
+
+
+{-| THE SPINE SEAT: `Probe.app = \xs ys -> case xs of y :: rest -> cons y (app rest ys) ; [] -> ys`
+— `Prelude.append`'s own body, at the Ir level.
+-}
+affineSpineSeat : Defun
+affineSpineSeat =
+    { key = "Probe.app"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "xs" }, { id = 1, name = "ys" } ]
+            , body = affineSpineCase 0 1 2 3
+            }
+    }
+
+
+affineSpineCase : Int -> Int -> Int -> Int -> Exp
+affineSpineCase xsId ysId headId tailId =
+    Case
+        { scrutinee = Var xsId
+        , scrutId = { id = 9, name = "$case" }
+        , alts =
+            [ { kind = AltOther
+              , matches = [ MCons [] ]
+              , binds = [ ( { id = headId, name = "y" }, VPath [ HdStep ] ), ( { id = tailId, name = "rest" }, VPath [ TlStep ] ) ]
+              , body =
+                    PrimApp
+                        { prim = "cons"
+                        , args = [ Var headId, App { fn = GRef { key = "Probe.app", force = False }, args = [ Var tailId, Var ysId ] } ]
+                        }
+              , nextLabel = "n2"
+              }
+            , { kind = AltOther
+              , matches = [ MEmpty [] ]
+              , binds = []
+              , body = Var ysId
+              , nextLabel = "n3"
+              }
+            ]
+        , endLabel = "e1"
+        }
+
+
+{-| A FRESH list at the call site: `\n -> let xs = [ n ] in app xs []`.  The
+binder has ONE use, and its value is a list literal — the population the rule
+claims.
+-}
+affineSpineFreshProbe : Defun
+affineSpineFreshProbe =
+    { key = "Probe.spineFresh"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "n" } ]
+            , body =
+                Let
+                    { binders = [ LetBind { binder = { id = 1, name = "xs" }, value = ListLit [ Var 0 ] } ]
+                    , body = App { fn = GRef { key = "Probe.app", force = False }, args = [ Var 1, affineEmptyList ] }
+                    }
+            }
+    }
+
+
+affineEmptyList : Exp
+affineEmptyList =
+    PrimApp { prim = "emptylist", args = [ Lit (LNumber 0) ] }
+
+
+{-| REFUSED: the SAME fresh list handed to TWO calls, so it is not dead after
+either — both calls keep the copying body.
+-}
+affineSpineSharedProbe : Defun
+affineSpineSharedProbe =
+    { key = "Probe.spineShared"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "n" } ]
+            , body =
+                Let
+                    { binders = [ LetBind { binder = { id = 1, name = "xs" }, value = ListLit [ Var 0 ] } ]
+                    , body =
+                        Tup
+                            [ App { fn = GRef { key = "Probe.app", force = False }, args = [ Var 1, affineEmptyList ] }
+                            , App { fn = GRef { key = "Probe.app", force = False }, args = [ Var 1, affineEmptyList ] }
+                            ]
+                    }
+            }
+    }
+
+
+{-| REFUSED: the argument is the CALLER's own parameter.  Proving it dead needs
+whole-program ownership (every call site of `Probe.spineParam` giving it up),
+which this pass does not claim — U3 MEASURED that population at 2 sites on the
+self-compile, so the risk is not worth the reach.
+-}
+affineSpineParamProbe : Defun
+affineSpineParamProbe =
+    { key = "Probe.spineParam"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "xs" } ]
+            , body = App { fn = GRef { key = "Probe.app", force = False }, args = [ Var 0, affineEmptyList ] }
+            }
+    }
+
+
+{-| REFUSED: the argument is a CALL RESULT, not a list this frame built — it
+could be a list someone else still holds.
+-}
+affineSpineCallArgProbe : Defun
+affineSpineCallArgProbe =
+    { key = "Probe.spineCallArg"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "n" } ]
+            , body =
+                Let
+                    { binders =
+                        [ LetBind
+                            { binder = { id = 1, name = "xs" }
+                            , value = App { fn = GRef { key = "Probe.app", force = False }, args = [ ListLit [ Var 0 ], affineEmptyList ] }
+                            }
+                        ]
+                    , body = App { fn = GRef { key = "Probe.app", force = False }, args = [ Var 1, affineEmptyList ] }
+                    }
+            }
+    }
+
+
+{-| X-CTOR'S ALIAS: `Probe.aliasBox = \x -> Box x` — a SATURATED call to a
+constructor seat over its own parameter, i.e. the seat under another name.
+-}
+affineAliasDef : Defun
+affineAliasDef =
+    { key = "Probe.aliasBox"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body = affineCtorApp
+            }
+    }
+
+
+{-| …and a caller that takes the alias's result apart with a `case`: the shape
+the seat table's new entry makes elidable.
+-}
+affineAliasCaller : Defun
+affineAliasCaller =
+    { key = "Probe.aliasCase"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body = affineBoxCase (App { fn = GRef { key = "Probe.aliasBox", force = False }, args = [ Var 0 ] }) 2
+            }
+    }
+
+
+{-| …and the same alias handed to a CALL that does NOT take it apart: the
+"EVERY call site" half of X-CTOR's premise, refused.
+-}
+affineAliasEscProbe : Defun
+affineAliasEscProbe =
+    { key = "Probe.aliasEsc"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "x" } ]
+            , body = Tup [ App { fn = GRef { key = "Probe.aliasBox", force = False }, args = [ Var 0 ] } ]
+            }
+    }
+
+
+affineSpineRows : Rt.Runtime -> List String
+affineSpineRows rt =
+    let
+        run1 program =
+            QbeAffine.run program
+
+        countsOf program =
+            (QbeAffine.run program).counts
+
+        emitWith affineOn entry program =
+            let
+                passes =
+                    if affineOn then
+                        (QbeAffine.run program).program
+
+                    else
+                        program
+
+                arities =
+                    rtArities passes
+            in
+            QbeLower.lowerWith RtLayout.wordLayout rt False True True True True True True 1 True True QbeTypes.empty arities passes entry
+
+        moduleOf affineOn entry program =
+            case emitWith affineOn entry (affineSpineSeat :: program ++ rtProgram rt True True True ++ rtProgramGc rt True True True) of
+                Ok mod ->
+                    Just mod
+
+                Err _ ->
+                    Nothing
+
+        liftedKey =
+            "q_affine_x24Probe_x2eapp_x241"
+
+        callsLifted mod =
+            case funcByName "q_Probe_x2espineFresh" mod of
+                Just fn ->
+                    callsSymPrefix liftedKey fn
+
+                Nothing ->
+                    False
+
+        callsSeat mod =
+            case funcByName "q_Probe_x2espineFresh" mod of
+                Just fn ->
+                    callsSymPrefix "q_Probe_x2eapp" fn
+
+                Nothing ->
+                    False
+    in
+    [ check "AFFINE U3 THE SPINE SEAT IS RECOGNISED, AND ONLY THE SHAPE IT NAMES: `Probe.app`'s body (`case xs of y :: rest -> cons y (app rest ys) ; [] -> ys`) is a spine seat (`spineSeats=1`), its ONE call site in `Probe.spineFresh` passes a fresh list (`spineSites=1`, `spineArgs=fresh:1`) and the rule fires there (`elidedCons=1`) — the counter line is the same one the census reads off a real emit"
+        (let
+            c =
+                countsOf [ affineSpineSeat, affineSpineFreshProbe ]
+         in
+         c.spineSeats
+            == 1
+            && c.spineSites
+            == 1
+            && c.spineLocal
+            == 1
+            && c.elidedCons
+            == 1
+            && c.elided
+            == 0
+        )
+    , check "AFFINE U3 THE LIFTED VARIANT IS APPENDED, NOT SUBSTITUTED: the pass's OUTPUT is the input program plus ONE defun keyed `affine$Probe.app$1`, and the original `Probe.app` is still there — the copying body remains for every call site the rule did not rewrite, which is what makes a partial rewrite sound"
+        (let
+            out =
+                run1 [ affineSpineSeat, affineSpineFreshProbe ]
+
+            keys =
+                List.map .key out.program
+         in
+         List.length out.program
+            == 3
+            && List.member "Probe.app" keys
+            && List.member "affine$Probe.app$1" keys
+        )
+    , check "AFFINE U3 THE CALL SITE CHANGES CALLEE, NOT ARGUMENTS: the emit of `Probe.spineFresh` calls the lifted `q_affine$Probe.app$1` with the pass ON and calls the ORIGINAL `q_Probe.app` with it OFF — the knob-off arm is the control, so this row cannot pass with the pass disabled"
+        (case ( moduleOf False "Probe.spineFresh" [ affineSpineFreshProbe ], moduleOf True "Probe.spineFresh" [ affineSpineFreshProbe ] ) of
+            ( Just offMod, Just onMod ) ->
+                callsSeat offMod
+                    && not (callsLifted offMod)
+                    && callsLifted onMod
+                    && (funcByName "q_Probe_x2eapp" onMod == Nothing)
+
+            _ ->
+                False
+        )
+    , check "AFFINE U3 THE LIFTED BODY RELINKS THROUGH THE RUNTIME'S ONE BARRIER SEAT AND CALLS NO `cons`: the lifted function's own body calls `q_Rt.vecStoreYoung` (Lower's `RawVecStore` seat — the young-arm write barrier) and calls no `q_Rt.cons`/`q_Rt.allocCons`, where the original `Probe.app` body does the opposite. A rewrite that consed a fresh cell here would be the copying rule again; one that stored without the seam would skip the barrier"
+        (case ( moduleOf False "Probe.spineFresh" [ affineSpineFreshProbe ], moduleOf True "Probe.spineFresh" [ affineSpineFreshProbe ] ) of
+            ( Just offMod, Just onMod ) ->
+                (case funcByName liftedKey onMod of
+                    Just lifted ->
+                        callsSymPrefix "q_Rt_x2evecStoreYoung" lifted
+                            && not (callsSymPrefix "q_Rt_x2econs" lifted)
+
+                    Nothing ->
+                        False
+                )
+                    && (case funcByName "q_Probe_x2eapp" offMod of
+                            Just seat ->
+                                callsSymPrefix "q_Rt_x2econs" seat
+
+                            Nothing ->
+                                False
+                       )
+
+            _ ->
+                False
+        )
+    , check "AFFINE U3 A SHARED ARGUMENT IS NOT RELINKED: the SAME fresh list handed to two calls is not dead after either (`spineArgs=fresh:0,local:0,param:0,shared:1`), so `elidedCons=0`, no lifted defun is appended, and the emit still calls the original seat twice — a relink here would mutate a list a second reader is about to read"
+        (let
+            out =
+                run1 [ affineSpineSeat, affineSpineSharedProbe ]
+         in
+         out.counts.elidedCons
+            == 0
+            && out.counts.spineShared
+            == 2
+            && List.length out.program
+            == 2
+            && (case moduleOf True "Probe.spineShared" [ affineSpineSharedProbe ] of
+                    Just onMod ->
+                        funcByName liftedKey onMod
+                            == Nothing
+
+                    Nothing ->
+                        False
+               )
+        )
+    , check "AFFINE U3 A PARAMETER IS NOT CLAIMED: `\\xs -> app xs []` makes the caller's own parameter the argument, which is only dead if every call site of the CALLER gave it up — a whole-program ownership property this pass does not assert — so it is counted apart (`spineArgs=param:1`) and nothing is lifted (`elidedCons=0`, program length 2)"
+        (let
+            out =
+                run1 [ affineSpineSeat, affineSpineParamProbe ]
+         in
+         out.counts.spineParam
+            == 1
+            && out.counts.elidedCons
+            == 0
+            && List.length out.program
+            == 2
+        )
+    , check "AFFINE U3 A CALL RESULT IS NOT A FRESH LIST: `let xs = app [ n ] [] in app xs []` hands the second call a list the first call RETURNED, which someone else could hold — refused (`spineShared=1`, `elidedCons=0`), while the INNER call (whose argument IS the literal) fires — `spineArgs` counts one of each, and only the inner site's callee is retargeted"
+        (let
+            out =
+                run1 [ affineSpineSeat, affineSpineCallArgProbe ]
+         in
+         out.counts.spineFresh
+            == 1
+            && out.counts.elidedCons
+            == 1
+            && out.counts.spineShared
+            == 1
+        )
+    , check "AFFINE U3 X-CTOR NAMES ITS POPULATION AND ELIDES THE ALIAS: `Probe.aliasBox = \\x -> Box x` is a SATURATED call to a constructor seat over its own parameter, so it enters the seat table and `case (aliasBox x) of Box n -> n` elides the cell (`elided=1`) with no new transform; the alias is counted in BOTH counters (`retCased=1`, `retCasedAlias=1`) and NAMED (`retCasedAt=Probe.aliasBox`), because a counter nobody can name is a counter nobody can audit"
+        (let
+            c =
+                countsOf [ affineCtorSeat, affineAliasDef, affineAliasCaller ]
+         in
+         c.retCased
+            == 1
+            && c.retCasedAlias
+            == 1
+            && String.contains "retCasedAt=Probe.aliasBox" (QbeAffine.run [ affineCtorSeat, affineAliasDef, affineAliasCaller ]).note
+            && c.elided
+            == 1
+        )
+    , check "AFFINE U3 X-CTOR'S PREMISE IS EVERY CALL SITE, NOT ONE: adding a caller that hands the alias's result to a CALL (`Tup [ aliasBox x ]`) makes `Probe.aliasBox`'s population two sites, one of them not a `case`, so `retCased=0` — the defun is not claimed, which is the whole reason the counter says EVERY"
+        (let
+            c =
+                countsOf [ affineCtorSeat, affineAliasDef, affineAliasCaller, affineAliasEscProbe ]
+         in
+         c.retCased
+            == 0
+            && c.retCasedAlias
+            == 0
+        )
+    , check "AFFINE U3 THE NOTE LINE CARRIES THE NEW COUNTERS: `retCased=`, `retCasedAt=`, `retCasedAlias=`, `spineSeats=`, `spineSites=`, `spineArgs=` and `elidedCons=` ride the ONE `affine:` line beside the U1/U2 counters (so a census A/B reads the fire count off the emit), and the line still has NO newline"
+        (let
+            out =
+                QbeAffine.run [ affineSpineSeat, affineSpineFreshProbe ]
+         in
+         String.contains "retCased=" out.note
+            && String.contains "retCasedAt=" out.note
+            && String.contains "spineSeats=1" out.note
+            && String.contains "spineSites=1" out.note
+            && String.contains "spineArgs=fresh:0,local:1,param:0,shared:0" out.note
+            && String.contains "elidedCons=1" out.note
+            && not (String.contains "\n" out.note)
+        )
+    , check "AFFINE U3 THE ANALYSIS IS STILL ONE PASS OVER THE PROGRAM: a program with no spine seat and no constructor cell comes back DEFUN FOR DEFUN IDENTICAL (same keys, same length) — the lift table is empty, so the rewrite walk does not run and nothing is appended"
+        (let
+            out =
+                run1 [ affineReturnProbe, affineSharedProbe ]
+         in
+         List.length out.program
+            == 2
+            && List.map .key out.program
+            == [ "Probe.ident", "Probe.shared" ]
+            && out.counts.elidedCons
+            == 0
         )
     ]
 
