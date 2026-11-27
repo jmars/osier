@@ -2621,6 +2621,94 @@ m3det hole_toodeep
 m3reject hole_rigid        'cannot synthesize a term at the rigid type variable'
 m3reject hole_undetermined 'cannot synthesize a term for a hole whose type is not determined by its context'
 
+# --- M3 U2: THE REAL RUNNER — .m3bin LOADER, INT8 FORWARD, SEEDED TOP-K ---
+#
+# `tools/m3-runner.mjs` replaces U1's fixed table behind the SAME
+# `answer(requests, opts)` interface, and `run.js` picks between them by the
+# model path's EXTENSION: `.m3bin` is a weight file and only the runner can read
+# one, so the rows above (which point at `tools/m3-stub.mjs`) are untouched and
+# still pass unchanged.
+#
+# NO ROW HERE DEPENDS ON A TRAINED MODEL (plan R-i). The weights come from
+# `m3-runner.mjs --init`, a DETERMINISTIC random-weight model: same `--params`
+# and `--seed` give the same bytes, so the rows are reproducible without any
+# artifact. What they pin is the LOADER (magic, header, sha256 of the blob), the
+# FORWARD (int8 matmul, attention, MLP), the SEED and DETERMINISM. What they
+# cannot pin is a FILL: an untrained model's candidate does not type, so every
+# `.m3bin` row's artifact is the EXTENDED REFUSAL, and the accept path stays
+# U1's (same driver, same re-check, a stub candidate). The result node says so.
+#
+# The model is 65,536 params (dim 32, 4 layers, 1 head, 64-byte context):
+# generated in the row's own scratch, ~65 KiB, and a full forward — small enough
+# that k=8 candidates × 16 tokens is milliseconds, so no row pays the 100M cost
+# (that is `m3bench`, once, and it measures rather than samples).
+M3_RUNNER="$ROOT/tools/m3-runner.mjs"
+
+# m3_model <dir>: write the row's weight file and print its path. Deterministic
+# (`--params 65536 --seed 7`), so two rows' models are the same bytes and a
+# failure here is the runner's `--init`, not a fixture's.
+m3_model() {
+  node "$M3_RUNNER" --init "$1/m3-model.m3bin" --params 65536 --seed 7 >/dev/null || return 1
+  printf '%s\n' "$1/m3-model.m3bin"
+}
+
+# m3rdet <name>: THE REAL RUNNER'S DETERMINISM ROW. The same fixture compiled
+# twice with a `.m3bin` model, so the loader, the sha256 check, the forward, the
+# seeded sampler, the parse-back and the re-check all run twice — and the two
+# artifacts must share one sha256. Unlike `m3det` the artifact may be an `err `
+# (an untrained model's candidate does not type): the claim is byte-identity,
+# which is STRONGER here than U1's, because it covers the PRNG and the matmul.
+m3rdet() {
+  add_check m3rdet "$1" "main" "" "" "" "$FIX/$1.elm" "" m3rdet
+}
+
+# m3k <name>: K RESPECTED. The same refusal fixture compiled with
+# OSIER_HOLE_K=3 and OSIER_HOLE_K=1: the extended refusal must list EXACTLY 3 and
+# EXACTLY 1 proposal. The count is exact because the sampler's alphabet excludes
+# `,` (`m3-runner.mjs`'s header: a proposal must not be able to forge the
+# diagnostic's separator), so every `, ` in the tail IS a separator.
+m3k() {
+  add_check m3k "$1" "" "" "" "" "$FIX/$1.elm" "" m3k
+}
+
+# m3seed <name>: SEED RESPECTED. The same fixture compiled with
+# OSIER_HOLE_SEED=0 and =1: the proposals must DIFFER and everything before them
+# (the search's own refusal) must be identical — the seed moves the sample, not
+# the search. Nothing is accepted either way (an untrained model), so "the same
+# accepted term if the first types" is NOT what this row measures; the accept
+# path is seed-independent by construction (the re-check types the term, the
+# seed only orders the list) and U1's fill row is the accept path's witness.
+m3seed() {
+  add_check m3seed "$1" "" "" "" "" "$FIX/$1.elm" "" m3seed
+}
+
+# m3bad <name>: THE RUNNER-FAILURE FALLBACK (plan §5-vi) — U1's named gap, now
+# reachable because the real runner CAN fail. The model path does not exist, so
+# the runner throws: run.js must write the PHASE-1 refusal (the pre-M3 text, no
+# ` + model:`), name the failure, and exit nonzero — never leave a half-filled
+# artifact and never exit 0 on a model that never answered.
+m3bad() {
+  add_check m3bad "$1" "" "" "" "" "$FIX/$1.elm" "" m3bad
+}
+
+# m3bench: THE TIMING ROW (plan R-e). A ~100M-parameter int8 model is generated,
+# loaded (magic + header + sha256 over 100 MB) and run for one forward pass, and
+# the measurement is PRINTED into the gate's own log — a wall-clock threshold in
+# a gate is flaky, so the row asserts that the load and the forward COMPLETE (and
+# the bench line has the shape it claims), not how fast the machine is.
+m3bench() {
+  add_check m3bench "m3bench" "" "" "" "" "" "" m3bench
+}
+
+# THE REAL RUNNER'S ROWS. `hole_toodeep` and `m3_refuse` are the two fixtures
+# whose holes reach the model seat (the bounded search refuses both — the
+# `elmerr` rows above pin that with the hatch off).
+m3rdet hole_toodeep
+m3k m3_refuse
+m3seed m3_refuse
+m3bad m3_refuse
+m3bench
+
 # --- M1 U1/U2: THE ANNOTATION HOLE — ITS SURFACE, ITS CLOSE, ITS REFUSALS ---
 #
 # U1 (landed 2141157) made the bare `_` in a TYPE ANNOTATION PARSE (`HoleType`,
@@ -3219,6 +3307,129 @@ dispatch() {
       else
         echo "FAIL $name: two hatch-on compiles DISAGREE ($s1 vs $s2)"; fail=$((fail+1))
       fi
+      ;;
+    m3rdet)
+      # THE REAL RUNNER'S DETERMINISM ROW (see m3rdet): the same fixture twice
+      # with a `.m3bin`, one sha256 required. The artifact is an extended
+      # refusal (the model is untrained), and that is the point: the sampled
+      # proposals — PRNG, matmul, sampler — must be the same bytes twice.
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      model="$(m3_model "$ROW")" || { echo "FAIL $name: could not write the weight file"; fail=$((fail+1)); return; }
+      for r in 1 2; do
+        ( cd "$CDIR" && OSIER_HOLE_MODEL="$model" QBE_ENTRY="$qname" \
+            timeout 300 node run.js "$fixfile" "$ROW/$name.$r.ssa" ) >"$ROW/$name.$r.log" 2>&1
+        rc=$?
+        if [ ! -s "$ROW/$name.$r.ssa" ]; then
+          echo "FAIL $name: run $r wrote nothing (exit $rc): $(tail -c 300 "$ROW/$name.$r.log")"; fail=$((fail+1)); return
+        fi
+      done
+      s1="$(sha256sum "$ROW/$name.1.ssa" | cut -d' ' -f1)"
+      s2="$(sha256sum "$ROW/$name.2.ssa" | cut -d' ' -f1)"
+      if [ "$s1" = "$s2" ]; then
+        echo "PASS $name: two .m3bin compiles share sha256 $s1"; pass=$((pass+1))
+      else
+        echo "FAIL $name: two .m3bin compiles DISAGREE ($s1 vs $s2)"; fail=$((fail+1))
+      fi
+      ;;
+    m3k)
+      # K RESPECTED (see m3k): OSIER_HOLE_K=3 and =1, and the extended refusal
+      # must list exactly that many proposals. One verdict for the row (the
+      # gate's PASS total is the registry's count).
+      mod=$(module_name "$fixfile")
+      model="$(m3_model "$ROW")" || { echo "FAIL $name: could not write the weight file"; fail=$((fail+1)); return; }
+      ok=1; counts=""
+      for k in 3 1; do
+        ( cd "$CDIR" && OSIER_HOLE_K="$k" OSIER_HOLE_MODEL="$model" QBE_ENTRY="$mod.main" \
+            timeout 300 node run.js "$fixfile" "$ROW/$name.k$k.ssa" ) >"$ROW/$name.k$k.log" 2>&1
+        got="$(cat "$ROW/$name.k$k.ssa" 2>/dev/null || true)"
+        case "$got" in
+          *"+ model: "*)
+            tail_txt="${got#*+ model: }"
+            n=$(( $(printf '%s' "$tail_txt" | grep -o ', ' | wc -l) + 1 ))
+            counts="$counts K=$k:${n}"
+            [ "$n" -eq "$k" ] || ok=0
+            ;;
+          *) counts="$counts K=$k:no-extended-refusal"; ok=0;;
+        esac
+      done
+      if [ "$ok" = 1 ]; then
+        echo "PASS $name: proposals per K =$counts"; pass=$((pass+1))
+      else
+        echo "FAIL $name: expected K proposals, got$counts (artifact: $(head -c 200 "$ROW/$name.k3.ssa" 2>/dev/null))"; fail=$((fail+1))
+      fi
+      ;;
+    m3seed)
+      # SEED RESPECTED (see m3seed): SEED=0 vs =1 must move the PROPOSALS and
+      # leave the search's own refusal untouched.
+      mod=$(module_name "$fixfile")
+      model="$(m3_model "$ROW")" || { echo "FAIL $name: could not write the weight file"; fail=$((fail+1)); return; }
+      for s in 0 1; do
+        ( cd "$CDIR" && OSIER_HOLE_SEED="$s" OSIER_HOLE_MODEL="$model" QBE_ENTRY="$mod.main" \
+            timeout 300 node run.js "$fixfile" "$ROW/$name.s$s.ssa" ) >"$ROW/$name.s$s.log" 2>&1
+        got="$(cat "$ROW/$name.s$s.ssa" 2>/dev/null || true)"
+        case "$got" in
+          *"+ model: "*) : ;;
+          *) echo "FAIL $name (seed $s): expected an extended refusal, got [$got]"; fail=$((fail+1)); return;;
+        esac
+        # NOT `eval`: a proposal is arbitrary printable text, so the split is
+        # done per seed into named variables.
+        case "$s" in
+          0) t0="${got#*+ model: }"; p0="${got%%+ model: *}";;
+          1) t1="${got#*+ model: }"; p1="${got%%+ model: *}";;
+        esac
+      done
+      if [ "$p0" != "$p1" ]; then
+        echo "FAIL $name: the SEARCH's refusal moved with the seed (seeds must only move the proposals)"; fail=$((fail+1)); return
+      fi
+      if [ "$t0" = "$t1" ]; then
+        echo "FAIL $name: seeds 0 and 1 proposed the SAME list [$t0] — the seed is not reaching the sampler"; fail=$((fail+1)); return
+      fi
+      echo "PASS $name: seed 0 -> [$t0] / seed 1 -> [$t1] (same search prefix)"; pass=$((pass+1))
+      ;;
+    m3bad)
+      # THE RUNNER-FAILURE FALLBACK (see m3bad): a model path that does not
+      # exist. run.js must name the failure, keep the PHASE-1 refusal (no
+      # ` + model:`) and exit nonzero.
+      mod=$(module_name "$fixfile")
+      ( cd "$CDIR" && OSIER_HOLE_MODEL="$ROW/absent.m3bin" QBE_ENTRY="$mod.main" \
+          timeout 300 node run.js "$fixfile" "$ROW/$name.ssa" ) >"$ROW/$name.log" 2>&1
+      rc=$?
+      got="$(cat "$ROW/$name.ssa" 2>/dev/null || true)"
+      if [ "$rc" -eq 0 ]; then
+        echo "FAIL $name: a missing model must exit nonzero, got 0"; fail=$((fail+1)); return
+      fi
+      case "$got" in
+        err*"+ model: "*)
+          echo "FAIL $name: the fallback wrote a model-extended refusal, but the model never answered"; fail=$((fail+1));;
+        err*"cannot synthesize a term of type"*)
+          if grep -q 'the hole model runner failed' "$ROW/$name.log"; then
+            echo "PASS $name: exit $rc, phase-1 refusal kept, failure named"; pass=$((pass+1))
+          else
+            echo "FAIL $name: exit $rc, but the log does not name the runner failure: $(tail -c 200 "$ROW/$name.log")"; fail=$((fail+1))
+          fi
+          ;;
+        *) echo "FAIL $name: expected the phase-1 refusal, got [$got]"; fail=$((fail+1));;
+      esac
+      ;;
+    m3bench)
+      # THE TIMING ROW (see m3bench): generate ~100M int8 params, load them,
+      # run one forward pass, print the numbers. No wall-clock threshold — a
+      # timing bound in a gate is flaky; the assertions are that the load (magic,
+      # header, 100 MB sha256) and the forward COMPLETE.
+      init_line="$(node "$M3_RUNNER" --init "$ROW/m3-bench.m3bin" --params 100000000 --seed 0 2>&1)"
+      if [ $? -ne 0 ]; then
+        echo "FAIL $name: --init failed: $init_line"; fail=$((fail+1)); return
+      fi
+      bench="$(node "$M3_RUNNER" --bench "$ROW/m3-bench.m3bin" --reps 3 2>&1)"
+      if [ $? -ne 0 ]; then
+        echo "FAIL $name: --bench failed: $bench"; fail=$((fail+1)); return
+      fi
+      rm -f "$ROW/m3-bench.m3bin"
+      case "$bench" in
+        *"params=99"*"forward="*"ms"*) echo "PASS $name:${bench#m3bench:}"; pass=$((pass+1));;
+        *) echo "FAIL $name: unexpected bench line [$bench]"; fail=$((fail+1));;
+      esac
       ;;
     stagereject)
       # The loud-refusal row for a STAGING fixture (see the stagereject helper):
