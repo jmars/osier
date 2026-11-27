@@ -19578,6 +19578,10 @@ affineWordRows rt =
             , typeCensus = False
             , typeCtlLit = True
             , lowCensus = False
+            , holeModel = ""
+            , holeK = 8
+            , holeSeed = 0
+            , holeCandidates = Dict.empty
             }
 
         emit affineOn census wordVal =
