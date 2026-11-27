@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**605 registered checks.** Run from the repo root, the gate prints
-`PASS=605 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**609 registered checks.** Run from the repo root, the gate prints
+`PASS=609 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -663,6 +663,10 @@ fails loudly rather than letting this listing go stale.
 | 603 | `a3_given_none` | `elmerr` | — | `no instance for A3GivenNone.Decode a` | — | — | `a3_given_none.elm` |
 | 604 | `a3_given_wrong` | `elmerr` | — | `no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int` | — | — | `a3_given_wrong.elm` |
 | 605 | `a3_given_rank2` | `elmerr` | — | `a `type` binder is allowed only in a function's argument position` | — | — | `a3_given_rank2.elm` |
+| 606 | `a3_given_wildcard` | `givenreject` | — | `no instance for A3GivenWildcard.Show a` | — | — | `a3_given_wildcard.elm` |
+| 607 | `given_alt` | `given_alt` | `main` | `"7\|none"` | — | — | `GivenAlt.elm` |
+| 608 | `given_codec` | `given_codec` | `main` | `"42\|hi"` | — | — | `GivenCodec.elm` |
+| 609 | `given_codec_parametric` | `elmerr` | — | `no instance for GivenCodecParametric.Codec a` | — | — | `GivenCodecParametric.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 605 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 609 checks.

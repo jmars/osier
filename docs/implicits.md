@@ -1,0 +1,214 @@
+# Modular implicits in Osier (A3, v1) — the surface, the resolution rule, the boundaries
+
+A3 adds **modular implicits**: a class-shaped instance table, resolved at each use
+site to a UNIQUE instance, elaborated to **dictionary passing** (the dictionary is
+an ordinary record/ADT value passed as an ordinary argument). The design and its
+ratified decisions are the plan `handoff-a3-plan` (§2–§10); this document is the
+reader-facing summary of what is IMPLEMENTED, what is MEASURED, and what is
+deliberately absent.
+
+The correctness facts come from the primary, not from folklore: White, Bour &
+Yallop, *Modular implicits* (arXiv 1512.01895), as read and quoted in
+`docs/research/osier-related-work.md` §"Modular implicits and first-class modules"
+(:684–816).
+
+## 1. The surface
+
+Two seats, one marker token, `given`:
+
+```elm
+type Show a
+    = Show { show : a -> String }
+
+-- (a) THE INSTANCE DECLARATION: the marker makes the declaration a row of the
+-- instance table. The signature IS the class constraint; the value stays the
+-- ordinary dictionary it names.
+given showInt : Show Int
+showInt =
+    Show { show = \n -> String.fromInt n }
+
+-- (b) THE IMPLICIT PARAMETER: a `(given C τ)` prefix in a function signature's
+-- argument position, mirroring rank-2's `type` binder. The constraint is
+-- resolved ONCE at the clause, and the clause's pattern list still spells the
+-- dictionary binder like any other parameter.
+render : (given Show a) -> a -> String
+render d x =
+    case d of
+        Show r ->
+            r.show x
+
+main : String
+main =
+    render 7            -- the resolver inserts `showInt` here (U3)
+```
+
+Notes that matter:
+
+- **The dictionary is an ordinary value.** No new runtime construct: a record
+  dictionary lowers as the assoc list every other record lowers to, and a GADT
+  codec dictionary is the GADT value itself (§4). The insertion is a call-site
+  argument insertion, so `Lower`/`FromAst`/the runtime are untouched.
+- **Insertion is UNCONDITIONAL at a call site whose callee has a `given` domain.**
+  Spelling the dictionary yourself is therefore an OVER-APPLICATION
+  (`render showInt 7` → `cannot unify Int with Show Int`), not a no-op. This is
+  the loud reading and it is measured (U3's result).
+- **`given` is a new keyword**, so a user value named `given` is no longer
+  spellable. Zero corpus programs used the token (measured before U1).
+- **`src/` does not adopt `given`.** The parser module set is the bootstrap floor
+  (the two-grammar rule, TODOS standing rule (ii)), so fixtures and `examples/`
+  carry the spelling and the compiler's own source does not.
+- The surface is checked at every annotation→scheme site by the Given validator
+  (`Env.firstGiven` syntactically, `Env.firstBadGivenPosition` on the CONVERTED
+  type, so an alias cannot smuggle a `given` into a position the checker never
+  resolves).
+
+## 2. The resolution rule
+
+**The candidate set is the lexical instance table, in a fixed order** — the
+current unit's own `given` declarations, then each import's *explicitly
+bare-exposed* instances in source order, then the implicit Prelude
+(`Infer.instancesInScope`; the order mirrors `Lower/Resolve.elm`'s table order).
+
+**The requirement is uniqueness PER RESOLUTION** — not global uniqueness:
+
+> "In order to maintain coherence, modular implicits require the module returned by
+> resolution to be unique. Without a uniqueness requirement the result of
+> resolution (and hence the behaviour of the program) might depend on some
+> incidental aspect of type-checking." (§2.2, quoted at
+> `docs/research/osier-related-work.md:699-701`)
+
+**Canonicity is ABANDONED, and v1 claims nothing about it:**
+
+> "Haskell relies on canonicity to maintain coherence, whereas canonicity cannot
+> be preserved by our system due to OCaml's support for modular abstraction." (§4,
+> quoted at `docs/research/osier-related-work.md:703-704`)
+
+**Ambiguity refusals are ADMITTED INCOMPLETE** — over-refusal is the documented
+price, never a soundness hole:
+
+> "The possibility of non-termination and the interdependence between resolution
+> and type inference (Section 5.1) mean that checking uniqueness of solutions is
+> incomplete, and can report ambiguity errors in cases which are not actually
+> ambiguous." (§2.2, quoted at `docs/research/osier-related-work.md:720-722`)
+
+The search space is unqualified names only — "resolution is restricted to those
+modules which are accessible using unqualified names" (§2.2,
+`osier-related-work.md:725-726`) — which is exactly why §5's first boundary
+exists.
+
+**The four outcomes at a clause**, all by name and all pinned by gate rows:
+
+| outcome | message | row |
+| --- | --- | --- |
+| exactly one candidate unifies | resolved; the choice is recorded (`CheckedUnit.givenChoices`) and inserted at each call site | `a3_given_show`, `a3_given_decode`, `a3_given_here` |
+| more than one unifies | `ambiguous instance for M.C τ: M1, M2` | `a3_given_ambig` |
+| no candidate at all | `no instance for M.C τ` | `a3_given_none`, `a3_given_wildcard` |
+| candidates exist, none unifies | `no instance for M.C τ matches M.inst : C σ` | `a3_given_wrong`, `given_codec_parametric` |
+
+**Resolution runs ONCE per clause, before the body**, and the chosen instance is
+RECORDED — never re-resolved inside a branch or under a frozen-body re-check. The
+three frozen-body re-check seats (`unifyUseM`, the use discharge, `rebuildMatches`)
+are the reason: a per-recheck resolution would be order-sensitive there, and the
+symptom would be a residual typechecked against the wrong dictionary. The marker
+is also ERASED from the clause's types (zero `$given` bytes reach a `.ssa`,
+measured), so a re-check cannot re-resolve even in principle.
+
+## 3. What the elaborated program is
+
+Elaboration is the call-site half of the plan's §6: the clause's pattern list
+already carries the dictionary binder (the source spells it), and
+`Infer.spliceGivens` inserts the resolved instance's qualified name as the extra
+argument at every call site whose callee has a `given` domain. The same splice
+runs twice — once in the checker, so the dictionary's own type meets the erased
+`C τ` domain (the soundness seat), and once in the rewrite, so the tree the
+lowering sees is the tree the checker typed.
+
+Measured on `examples/research/given-alternative/GivenAlt.elm`, the emitted
+`main` calls `$q_GivenAlt_x2ealtFirst()` and passes the result as `choice`'s
+first argument — a direct call, no dispatch, no new runtime.
+
+**NOT claimed:** the WBY elaboration target is first-class FUNCTORS — "`{ M : S }
+-> t` become first-class functor types" (§2.3, `osier-related-work.md:736`) —
+which needs A2b's modules-as-records. v1 is dictionary passing, ratified as D3.
+
+## 4. The examples (and what they prove)
+
+- `examples/research/given-alternative/` — the trout `Alternative` shape: an
+  `Alt` class with `empty`/`orElse`, one `given` instance, and a PARAMETRIC
+  consumer `choice : (given Alt a) -> List a -> a` resolved to it. Prints
+  `"7|none"`; gate row `given_alt`.
+- `examples/research/given-codec/` — the I7 Tier-2 codec: the dictionary the
+  resolver passes IS the Tier-1 `Codec a` GADT value, with TWO instances of one
+  class coexisting (the constraints are concrete) and a decode/encode round trip
+  (`"42|hi"`); gate row `given_codec`. The same directory carries
+  `GivenCodecParametric.elm`, the design's parametric spelling, which is REFUSED
+  (see §5); gate row `given_codec_parametric`.
+
+## 5. The boundaries (each MEASURED, none of them a soundness hole)
+
+1. **Wildcard imports drop instances.** An instance reachable only through
+   `import X exposing (..)` is not a candidate — the table is built from
+   explicitly bare-exposed names. The refusal is `no instance for …`, the SOUND
+   direction, pinned by `a3_given_wildcard`. This is the M3 wildcard-import
+   limitation (TODOS 2026-11-24 (9)), not an A3 rule.
+2. **A constraint over a GADT INDEX is refused.** `(given Codec a)` where `a` is a
+   direct index of a GADT type constructor is RIGID in the signature
+   (`Env.gadtIndexVars`), so no candidate can unify and the wrong-type refusal
+   fires with a near-miss candidate quoted. Pinned by `given_codec_parametric`;
+   this is the first thing the I7 Tier-2 story needs next.
+3. **Cross-unit insertion is not implemented.** The table is the unit's: a caller
+   in another module must still pass the dictionary explicitly, and omitting it is
+   a type error (pinned by TestMain's cross-unit row). A U3b would merge the table
+   into `Env` the way schemes already merge.
+4. **A recursive `given` consumer is refused** (`annotation is too general`): the
+   inserted dictionary at the inner call site commits the constraint's flexible
+   variable to the instance's type, so the body specializes a variable the
+   annotation promises to keep general. Measured while writing
+   `given-alternative`; the working shape takes the record payload as an ordinary
+   argument in the recursion (`foldAlt`).
+5. **A `given` function used as a VALUE** (`f = render`, no application node) takes
+   no dictionary; its type is the erased `C a -> …` and the dictionary leaks as an
+   explicit parameter at that use. Not refused, not pinned.
+6. **A `given` in a `let`-bound function's signature** is not walked by the
+   validator (it walks top-level declarations). Harmless — such a clause resolves
+   nothing — but the marker there means nothing.
+7. **Two instances of one class make a PARAMETRIC consumer ambiguous**
+   (`Alt (First Int)` + `Alt (Last Int)` → `ambiguous instance for … .Alt a`).
+   Concrete constraints stay precise; this is the §2 incompleteness measured on
+   the trout shape (`examples/research/given-alternative/GivenAltTwoInstances.elm`
+   is the in-tree reproducer).
+
+## 6. The parked list (plan §9, unchanged)
+
+Superclass search; inductive search (an instance whose premise needs another
+resolution — WBY's point-wise strictly-smaller termination rule belongs here);
+defaulting; LOCAL instances (let-bound dictionaries — the table is top-level
+only); A2b-gated functor elaboration; row-polymorphic signatures (never claim
+"1ML-style": 1ML has no row polymorphism); global uniqueness/canonicity
+(abandoned, §2); the Lean `Resolves` relation (stage 4/5 — v1's soundness is
+GATE-level, not mechanized); the `{| r |}` bare-tail-first spelling (a parser
+gap).
+
+v1 has **no search**: one table pass, so the termination restriction is vacuous
+here and belongs to the inductive-search item above.
+
+## 7. Reproduce
+
+```sh
+cd vendor/qbe && make                       # once per checkout
+node osier-compiler/run.js examples/research/given-alternative/GivenAlt.elm /tmp/a.ssa
+cat /tmp/a.ssa                              # a bundle = accepted; "err …" = refused
+
+tools/qbe/qbe-mk.sh examples/research/given-alternative/GivenAlt.elm \
+    GivenAlt.main /tmp/alt && /tmp/alt/GivenAlt GivenAlt.main     # -> "7|none"
+
+tests/elm-fixtures/run-elm-gate.sh          # the rows: a3_given_*, given_alt, given_codec, given_codec_parametric
+```
+
+The gate rows are the register of what is pinned: `a3_given_show`,
+`a3_given_decode`, `a3_given_here` (positives), `a3_given_ambig`,
+`a3_given_none`, `a3_given_wrong`, `a3_given_parked`, `a3_given_rank2`,
+`a3_given_wildcard` (refusals), plus `given_alt`, `given_codec` and
+`given_codec_parametric` for the two examples. TestMain's `a3GivenU2Rows` /
+`a3GivenU3Rows` pin the table, the recorded choice, the insertion and the
+clause-shape invariants that a fixture cannot read.
