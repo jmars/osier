@@ -84,21 +84,42 @@ module Mid.Js.Emit exposing (WasmBridge, emitProgram, emitProgramWasm)
 --     `!=` are `$bnd("Rt.=", ..)` boundary calls, and `Mid.WasmModule`'s walk
 --     seeds that seat for exactly that reason (`matchSeats`).
 --
--- WHAT IS STILL HERE, and why it is not a preference: the remaining prim seats
--- (`shimNumbers`/`shimText`/`shimAggregates`/`shimPredicates`) are still JS
--- transcriptions, because the wasm emitter cannot lower their closures yet.  The
--- measurement is in `Mid.WasmModule.servedSeats` (the node that stops each one:
--- `RawVecStore`, `WithRoots`, the Bitwise `RawBin` family, `RawUn RFToI32`, the
--- condition class, then the GC ABI — `rt_glob_addr` and a closure crossing back
--- from wasm).  Serving all 84 rows and re-running the parity sweep moved 43 of
--- the 108 matching rows, so the shim stays until that unit lands; the sweep is
--- what keeps it honest in the meantime.
+-- WHAT IS STILL HERE (W6b's census).  The owner's rule — "no JS copies of the
+-- runtime" — now holds for the whole prim surface: W6b DELETED the JS
+-- transcription behind every primTable row whose prim `Mid.WasmModule`'s
+-- `servedPrims` serves (73 of the 74 in `Mid.Rt.impls`; `exec-plan` is refused
+-- by name there, with its 23 imports listed).  What this file still emits is the
+-- VALUE MODEL and the boundary mechanics, and neither is a runtime rule:
 --
--- `Rt.assoc`'s JS seat also STAYS, on measurement: `VField` needs it, its result
--- is a record PAIR, a record field can hold a CLOSURE (the effect host's
--- `{init, update, subscriptions}` is exactly that), and a closure cannot cross
--- BACK from wasm — serving `assoc` turned 7 sweep rows into `a closure cannot
--- cross back from wasm`.
+--   * the tagged-object constructors, accessors and encoder (`$NIL`/`$mkstr`/
+--     `$sym`/`$con`/`$isTag`/`$fst`/`$snd`/`$idx`/`$enc`) — a JS half builds
+--     its own literals and destructures its own binders with these, and the
+--     RULES that read and write those values are the wasm module's;
+--   * the closure idiom (`$app`/`$part`) — arity-tagged dispatch over the JS
+--     half's own function values (`Mid.Ir` is already closure-converted, so
+--     this is a dispatch helper, not a runtime defun's twin);
+--   * `$die` (the runtime's named-error channel) and the boundary host
+--     (`$bnd`, `$boxVal`/`$unboxVal`, `$fnTab`, `$wasmEnv`, the driver).
+--
+-- W6b'S DELETION, counted: 37 primTable rows over 41 emitted helpers.  The 35
+-- seat functions behind those rows (`$cons` serves `cons` and `@p`; `$snd`'s
+-- FUNCTION stays — see below) plus the 6 helpers only they reached (`$toI32`
+-- for the bitwise family, `$strOf`/`$numTextBytes`/`$concatBytes` for `cn`,
+-- `$keyEq` for `assoc`, `$vec` for `absvector`).  `$fst`/`$snd` keep their
+-- functions: the `snd` PRIM row is deleted, but both names are the value
+-- model's payload accessors, which `Step` reads emit on every binder — the
+-- transcribed seat merely shared their name.
+--
+-- THE ONE CALLER THAT WAS NOT A PrimApp: a record FIELD PATTERN (`ValuePath`'s
+-- `VField`) emitted `snd (assoc (sym field) rec)` as TEXT.  W6 left it on this
+-- side because a record field can hold a CLOSURE (the effect host's `{init,
+-- update, subscriptions}` is exactly that) and a closure could not cross BACK
+-- from wasm — serving `assoc` then turned 7 sweep rows into `a closure cannot
+-- cross back from wasm`.  W7d's closure handle (`__box_lambda`/`__unbox_lambda`
+-- + `$fnTab`) removed that bound, so W6b routes it through the same `$bnd` pair
+-- `buildRecordGet` emits for a `RecordGet`, and `Mid.WasmModule`'s walk seeds
+-- the two seats from the alt/let BINDS (`valuePathSeats`) — the module is
+-- emitted from the tree, and a `VField` lives in a bind, not in an `Exp`.
 --
 -- U2's note on `Rt.main` is kept because it is still the reason the boot is
 -- wasm's: it is a word-ABI driver whose first acts are `rawsym("qbe_meta")` and
@@ -949,19 +970,17 @@ emitValuePath arities scrutId path =
 
         VField steps field ->
             -- `Mid.Qbe.Lower.lowerPath`'s VField arm, on the assoc-chain route:
-            -- `snd (assoc (sym field) rec)`.  W6 leaves the `assoc` half on this
-            -- side ON PURPOSE, and it is MEASURED rather than preferred: a record
-            -- field can hold a CLOSURE (the effect host's `{init, update,
-            -- subscriptions}` is exactly that) and a closure cannot cross BACK
-            -- from wasm, so serving `assoc` turned 7 of the sweep's rows into
-            -- `js: wasm boundary: a closure cannot cross back from wasm`.
+            -- `snd (assoc (sym field) rec)` — the SAME pair of calls
+            -- `buildRecordGet` builds for a `RecordGet`, so both go through the
+            -- SERVED seats (`$bnd`) rather than a second JS transcription.
+            -- (W6 kept this one on the JS side; W7d's closure handle is what
+            -- admits a record field that carries a closure.  The module's
+            -- export for each key is seeded from the bind the pattern lives in
+            -- — `Mid.WasmModule`'s `valuePathSeats`.)
             Result.map
                 (\p ->
-                    "$snd($assoc($sym("
-                        ++ jsString field
-                        ++ "), "
-                        ++ p
-                        ++ "))"
+                    bndCall "Rt.snd"
+                        (bndCall "Rt.assoc" ("$sym(" ++ jsString field ++ "), " ++ p))
                 )
                 (emitPath arities scrutId steps)
 
@@ -1003,13 +1022,15 @@ stepText step soFar =
 -- build the same representation from the same tree — the Ir header's rule that
 -- the representation is a LOWERING choice, made the same way twice.
 --
--- W6 NOTE FOR WHOEVER SERVES MORE SEATS: these five emit `cons`/`@p`/
--- `emptylist`/`assoc`/`snd` PrimApps, and `Mid.WasmModule`'s reach walks the
--- ORIGINAL tree — so the day one of those prims becomes a wasm seat, its call is
--- a boundary call the walk cannot see and the module is emitted without the
--- export (MEASURED on W6's first sweep: `js: wasm boundary: the emitted module
--- does not export Rt.emptylist`).  The walk then has to walk the DESUGARED tree
--- through these same functions, not re-derive them.
+-- W6 NOTE, CLOSED BY W7d/W6b: these five emit `cons`/`@p`/`emptylist`/
+-- `assoc`/`snd` PrimApps, and `Mid.WasmModule`'s reach walks the ORIGINAL tree
+-- — so when a served prim is called by a desugar, the module would be emitted
+-- without the export (MEASURED on W6's first sweep: `js: wasm boundary: the
+-- emitted module does not export Rt.emptylist`).  The walk now carries the
+-- DESUGARED edges (`edges`' Tup/RecordLit/RecordGet/RecordUpdate/ListLit arms,
+-- read out of these same functions) plus, for a record field PATTERN, the
+-- `valuePathSeats` edge on the bind.  Every one of the five seats is served, so
+-- every one of these five is a `$bnd` call today.
 
 
 buildTuple : List Exp -> Exp
@@ -1147,7 +1168,7 @@ emitPrimShim arities prim args =
                     ++ "a mis-named prim is a front-end bug, refused rather than guessed"
                 )
 
-        Just ( arity, fn, ported ) ->
+        Just arity ->
             if arity /= List.length args then
                 Err
                     ("js: PrimApp '"
@@ -1158,118 +1179,40 @@ emitPrimShim arities prim args =
                         ++ String.fromInt (List.length args)
                     )
 
-            else if not ported then
+            else
                 Err
                     ("js: the prim '"
                         ++ prim
-                        ++ "' is declared by the runtime (Mid.Rt.impls) but has no route in this compile: no wasm seat "
-                        ++ "(Mid.WasmModule.servedSeats) and no JS seat (U2 ported the value core)"
+                        ++ "' is declared by the runtime (Mid.Rt.impls) but is NOT served by this compile's wasm module "
+                        ++ "(Mid.WasmModule.servedSeats) and has no JS seat any more (W6b deleted the last transcriptions)"
                     )
 
-            else
-                Result.map
-                    (\argsText -> "(" ++ fn ++ "(" ++ argsText ++ "))")
-                    (emitArgs arities args)
 
-
-{-| `(arity, shim function, ported)` for the prims that still have a JS seat.
-`=` and `assoc` are ABSENT on purpose: their seats are served on every compile,
-so their JS transcription is deleted (W6) rather than left dead — the JS half's
-own `Case` tests, `!=` and record patterns call them across the boundary.
+{-| The prims with NO route in this compile: `Mid.Rt.impls` declares them and
+`Mid.WasmModule.servedPrims` does not serve them, so there is nothing to emit —
+the row carries the runtime's arity so the refusal can name the SEAT rather than
+the tree (W6b: this table used to also carry `(shim function, ported)`; every
+ported row's prim is served now, `exec-plan` is the only row left, and its JS
+seat is gone with the rest).
 -}
-primSeat : String -> Maybe ( Int, String, Bool )
+primSeat : String -> Maybe Int
 primSeat prim =
     Dict.get prim primTable
 
 
-primTable : Dict String ( Int, String, Bool )
+primTable : Dict String Int
 primTable =
     Dict.fromList
-        [ ( "cons", ( 2, "$cons", True ) )
-        , ( "@p", ( 2, "$cons", True ) )
-        , ( "emptylist", ( 1, "$emptylist", True ) )
-        , ( "+", ( 2, "$add", True ) )
-        , ( "-", ( 2, "$sub", True ) )
-        , ( "*", ( 2, "$mul", True ) )
-        , ( "/", ( 2, "$idiv", True ) )
-        , ( "pow", ( 2, "$pow", True ) )
-        , ( "f/", ( 2, "$fdiv", True ) )
-        , ( "<", ( 2, "$lt", True ) )
-        , ( "<=", ( 2, "$le", True ) )
-        , ( ">", ( 2, "$gt", True ) )
-        , ( ">=", ( 2, "$ge", True ) )
-        , ( "bitwise-and", ( 2, "$bitAnd", True ) )
-        , ( "bitwise-or", ( 2, "$bitOr", True ) )
-        , ( "bitwise-xor", ( 2, "$bitXor", True ) )
-        , ( "bitwise-not", ( 1, "$bitNot", True ) )
-        , ( "bitwise-shift-left", ( 2, "$bitShl", True ) )
-        , ( "bitwise-shift-right", ( 2, "$bitShr", True ) )
-        , ( "bitwise-shift-right-zf", ( 2, "$bitShrZf", True ) )
-        , ( "number?", ( 1, "$numberP", True ) )
-        , ( "string?", ( 1, "$stringP", True ) )
-        , ( "cons?", ( 1, "$consP", True ) )
-        , ( "empty?", ( 1, "$emptyP", True ) )
-        , ( "c-strlen", ( 1, "$clen", True ) )
-        , ( "char-code", ( 2, "$charCode", True ) )
-        , ( "substring", ( 3, "$substring", True ) )
-        , ( "cn", ( 2, "$cn", True ) )
-        , ( "repeat", ( 2, "$repeat", True ) )
-        , ( "joinPrim", ( 2, "$join", True ) )
-        , ( "absvector", ( 1, "$absvector", True ) )
-        , ( "address->", ( 3, "$vecStore", True ) )
-        , ( "<-address", ( 2, "$vecLoad", True ) )
-        , ( "assoc", ( 2, "$assoc", True ) )
-        , ( "snd", ( 1, "$snd", True ) )
-        , ( "intern", ( 1, "$intern", True ) )
-        , ( "str", ( 1, "$str", True ) )
-
-        -- DECLARED BUT NOT PORTED (the arity is still the runtime's, so the
-        -- refusal is about the SEAT and not about the tree).  W7c SERVED most of
-        -- this block through the wasm half (`Mid.WasmModule.servedSeats`), so a
-        -- row here is only reached when the prim is NOT served — and then the
-        -- refusal names the prim.  ONE row is still genuinely unserved:
-        -- `exec-plan`, whose closure needs a PROCESS-SPAWNING host
-        -- (`fork`/`execvp`/`pipe`/`waitpid`/`dup`/`dup2`/`mkstemp`/`unlink`/
-        -- `kill`/`lseek`/`_exit`, 23 imports in all — `Mid.WasmModule`'s list
-        -- records the full set), so it is refused by name rather than linked
-        -- against a host that cannot honour it.
-        , ( "shen.str->bytes", ( 1, "?", False ) )
-        , ( "shen.bytes->string", ( 1, "?", False ) )
-        , ( "recGet", ( 2, "?", False ) )
-        , ( "recUpd", ( 3, "?", False ) )
-        , ( "recInsert", ( 3, "?", False ) )
-        , ( "recToChain", ( 1, "?", False ) )
-        , ( "write-byte", ( 2, "?", False ) )
-        , ( "read-byte", ( 1, "?", False ) )
-        , ( "open", ( 2, "?", False ) )
-        , ( "close", ( 1, "?", False ) )
-        , ( "value", ( 1, "?", False ) )
-        , ( "strToFloat", ( 1, "?", False ) )
-        , ( "sqrt", ( 1, "?", False ) )
-        , ( "log", ( 1, "?", False ) )
-        , ( "logBase", ( 2, "?", False ) )
-        , ( "sin", ( 1, "?", False ) )
-        , ( "cos", ( 1, "?", False ) )
-        , ( "tan", ( 1, "?", False ) )
-        , ( "asin", ( 1, "?", False ) )
-        , ( "acos", ( 1, "?", False ) )
-        , ( "atan", ( 1, "?", False ) )
-        , ( "atan2", ( 2, "?", False ) )
-        , ( "round", ( 1, "?", False ) )
-        , ( "floor", ( 1, "?", False ) )
-        , ( "ceiling", ( 1, "?", False ) )
-        , ( "truncate", ( 1, "?", False ) )
-        , ( "isNaN", ( 1, "?", False ) )
-        , ( "isInfinite", ( 1, "?", False ) )
-        , ( "getpid", ( 1, "?", False ) )
-        , ( "getcwd", ( 1, "?", False ) )
-        , ( "cd", ( 1, "?", False ) )
-        , ( "getenv", ( 1, "?", False ) )
-        , ( "setenv", ( 2, "?", False ) )
-        , ( "glob", ( 1, "?", False ) )
-        , ( "exec-plan", ( 1, "?", False ) )
-        , ( "read-file-as-string", ( 1, "?", False ) )
+        [ -- DECLARED, NOT SERVED: `exec-plan`'s closure needs a PROCESS-SPAWNING
+          -- host (`fork`/`execvp`/`pipe`/`waitpid`/`dup`/`dup2`/`mkstemp`/
+          -- `unlink`/`kill`/`lseek`/`_exit` plus `openat`/`read`/`close`/
+          -- `chdir`/`getenv`/`getcwd`/`rt_glob_addr` — 23 imports in all, the
+          -- full set in `Mid.WasmModule`'s note), so `servedPrims` refuses it BY
+          -- NAME and a program that calls it is refused here, by name.
+          ( "exec-plan", 1 )
         ]
+
+
 
 
 
@@ -1537,12 +1480,12 @@ header defuns entryKey =
 -- ============================ THE VALUE MODEL ============================
 -- What the JS HALF needs for its own literals, binders and closures, inline in
 -- the emitted file so `node out.js` is self-contained: the tagged objects of the
--- val arm, their accessors, the closure idiom and `$die`.  W6 deleted the rest
--- of U2's shim — the printer and the per-prim seats — because those were
--- TRANSCRIPTIONS of runtime.mid defuns, and the runtime now runs as wasm: a prim
--- is `$bnd`, printing is the module's `__boot`.  Nothing here decides runtime
--- behaviour; there are NO raw memory nodes (this backend has no byte-addressed
--- heap — the mid half's heap is the wasm module's linear memory).
+-- val arm, their accessors, the closure idiom and `$die`.  W6 deleted U2's
+-- printer and equality, and W6b deleted the LAST per-prim transcription (every
+-- prim `Mid.Rt.impls` declares but `exec-plan` is served by the wasm module, so
+-- a prim is `$bnd` and printing is the module's `__boot`).  Nothing here decides
+-- runtime behaviour; there are NO raw memory nodes (this backend has no
+-- byte-addressed heap — the mid half's heap is the wasm module's linear memory).
 
 
 shim : List String
@@ -1550,10 +1493,7 @@ shim =
     List.concat
         [ shimValues
         , shimClosures
-        , shimNumbers
         , shimText
-        , shimAggregates
-        , shimPredicates
         ]
 
 
@@ -1567,10 +1507,7 @@ shimValues =
     , "var $NIL = { t: 5, e: [] };"
     , "function $mkstr(b) { return { t: 1, b: b }; }"
     , "function $sym(name) { return { t: 2, e: [name] }; }"
-    , "function $cons(car, cdr) { return { t: 4, e: [car, cdr] }; }"
-    , "function $vec(elems) { return { t: 10, e: elems }; }"
     , "function $con(tag, args) { return { t: 10, e: [$sym(tag)].concat(args) }; }"
-    , "function $emptylist(dummy) { return $NIL; }"
     , "function $isTag(v, t) { return v !== null && typeof v === 'object' && v.t === t; }"
     , "function $fst(v) { return v.e[0]; }"
     , "function $snd(v) { return v.e[1]; }"
@@ -1610,203 +1547,15 @@ shimClosures =
 
 
 
-shimNumbers : List String
-shimNumbers =
-    [ "// ============ arithmetic (Rt.+ - * / pow f/ < <= > >=) ============"
-    , "// Ints are JS doubles here: exact to 2^53, and the runtime's i64 WRAP is a"
-    , "// recorded gap (plan F1).  The comparisons are the runtime's own: a non-"
-    , "// number operand answers false (Rt.<'s else arm) rather than a JS coercion."
-    , "function $add(a, b) { return a + b; }"
-    , "function $sub(a, b) { return a - b; }"
-    , "function $mul(a, b) { return a * b; }"
-    , "function $fdiv(a, b) { return a / b; }"
-    , "// Rt./ — the integer divide, whose two i64 corners halt BY NAME (L3-U2)."
-    , "function $idiv(a, b) {"
-    , "  if (b === 0) { $die('qbe-rt: division by zero: `// 0` has no i64 value'); }"
-    , "  if (b === -1 && a === -9007199254740992) {"
-    , "    $die('qbe-rt: division overflow: `INT64_MIN // -1` is 2^63, which is not an i64');"
-    , "  }"
-    , "  return Math.trunc(a / b);"
-    , "}"
-    , "// Rt.pow/Rt.powGo — exponentiation by squaring; a negative exponent halts"
-    , "// by name, and `0 ^ 0` is 1 (the accumulator's start)."
-    , "function $pow(b, e) {"
-    , "  if (e < 0) { $die('qbe-rt: negative exponent: `^` requires an exponent >= 0'); }"
-    , "  var acc = 1;"
-    , "  var base = b;"
-    , "  var n = e;"
-    , "  while (n > 0) {"
-    , "    if (n % 2 === 1) { acc = acc * base; }"
-    , "    base = base * base;"
-    , "    n = Math.floor(n / 2);"
-    , "  }"
-    , "  return acc;"
-    , "}"
-    , "function $lt(a, b) { return (typeof a === 'number' && typeof b === 'number') ? a < b : false; }"
-    , "function $le(a, b) { return (typeof a === 'number' && typeof b === 'number') ? a <= b : false; }"
-    , "function $gt(a, b) { return (typeof a === 'number' && typeof b === 'number') ? a > b : false; }"
-    , "function $ge(a, b) { return (typeof a === 'number' && typeof b === 'number') ? a >= b : false; }"
-    , "// The Bitwise family is i32 (Rt.bitwise-*), so each seat is a JS 32-bit op."
-    , "function $toI32(v) { return (v | 0); }"
-    , "function $bitAnd(a, b) { return $toI32(a) & $toI32(b); }"
-    , "function $bitOr(a, b) { return $toI32(a) | $toI32(b); }"
-    , "function $bitXor(a, b) { return $toI32(a) ^ $toI32(b); }"
-    , "function $bitNot(a) { return ~$toI32(a); }"
-    , "function $bitShl(c, v) { return $toI32(v) << ($toI32(c) & 31); }"
-    , "function $bitShr(c, v) { return $toI32(v) >> ($toI32(c) & 31); }"
-    , "function $bitShrZf(c, v) { return $toI32(v) >>> ($toI32(c) & 31); }"
-    , ""
-    ]
 
 
 shimText : List String
 shimText =
-    [ "// ============ the text path: BYTE-addressed UTF-8 ============"
-    , "// Rt.strOf: string -> itself, number -> Rt.numText, symbol -> its name's"
-    , "// bytes (Rt.symToStr), boolean -> true/false, nil -> [], else [?].  (The"
-    , "// runtime answers [?] for a FLOAT too: strOf has no float arm.)"
+    [ "// ============ the text path: the ONE encoder left ============"
+    , "// Rt.strOf/numText/cn/join/substring/charCode/repeat/intern are the wasm"
+    , "// module's now (W6b); this is the encoder a JS literal needs — a string"
+    , "// literal emits `$mkstr($enc(..))`, the byte-addressed text model."
     , "function $enc(s) { return new TextEncoder().encode(s); }"
-    , "function $numTextBytes(n) {"
-    , "  if (n !== n) { return $enc('NaN'); }"
-    , "  if (n === Infinity) { return $enc('Infinity'); }"
-    , "  if (n === -Infinity) { return $enc('-Infinity'); }"
-    , "  return $enc(String(n));"
-    , "}"
-    , "function $strOf(x) {"
-    , "  if ($isTag(x, 1)) { return x.b; }"
-    , "  if (typeof x === 'number') { return $numTextBytes(x); }"
-    , "  if ($isTag(x, 2)) { return $enc(x.e[0]); }"
-    , "  if (typeof x === 'boolean') { return $enc(x ? 'true' : 'false'); }"
-    , "  if ($isTag(x, 5)) { return $enc('[]'); }"
-    , "  return $enc('[?]');"
-    , "}"
-    , "function $concatBytes(a, b) {"
-    , "  var out = new Uint8Array(a.length + b.length);"
-    , "  out.set(a, 0);"
-    , "  out.set(b, a.length);"
-    , "  return out;"
-    , "}"
-    , "// Rt.cn = cn2(strOf a, strOf b)."
-    , "function $cn(a, b) { return $mkstr($concatBytes($strOf(a), $strOf(b))); }"
-    , "// Rt.c-strlen: the BYTE length of a string."
-    , "function $clen(s) { return s.b.length; }"
-    , "// Rt.substring: (start, len) clamped to the byte range, like the runtime."
-    , "function $substring(s, st, ln) {"
-    , "  var n = s.b.length;"
-    , "  var st0 = st < 0 ? 0 : (st > n ? n : st);"
-    , "  var ln0 = ln < 0 ? 0 : ((st0 + ln) > n ? (n - st0) : ln);"
-    , "  return $mkstr(s.b.slice(st0, st0 + ln0));"
-    , "}"
-    , "// Rt.char-code: byte i, or -1 outside the byte range."
-    , "function $charCode(s, i) {"
-    , "  if (i >= 0 && i < s.b.length) { return s.b[i]; }"
-    , "  return -1;"
-    , "}"
-    , "// Rt.repeat: cnt copies by doubling (repGo)."
-    , "function $repeat(cnt, s) {"
-    , "  if (!(cnt > 0) || s.b.length === 0) { return $mkstr($enc('')); }"
-    , "  var acc = $enc('');"
-    , "  var cur = s.b;"
-    , "  var n = cnt;"
-    , "  while (n > 0) {"
-    , "    if (n % 2 === 1) { acc = $concatBytes(acc, cur); }"
-    , "    cur = $concatBytes(cur, cur);"
-    , "    n = Math.floor(n / 2);"
-    , "  }"
-    , "  return $mkstr(acc);"
-    , "}"
-    , "// Rt.join: ONE length walk, ONE buffer, ONE copy per piece (the separator"
-    , "// only BETWEEN pieces) — the same O(total) shape as Rt.joinLen/joinFill."
-    , "function $join(sep, strs) {"
-    , "  var total = 0;"
-    , "  var first = true;"
-    , "  var l = strs;"
-    , "  while ($isTag(l, 4)) {"
-    , "    var piece = l.e[0];"
-    , "    if (!first) { total = total + sep.b.length; }"
-    , "    total = total + $strOf(piece).length;"
-    , "    first = false;"
-    , "    l = l.e[1];"
-    , "  }"
-    , "  if (!$isTag(l, 5)) { $die('qbe-rt: join: not a list'); }"
-    , "  var out = new Uint8Array(total);"
-    , "  var at = 0;"
-    , "  first = true;"
-    , "  l = strs;"
-    , "  while ($isTag(l, 4)) {"
-    , "    var p = $strOf(l.e[0]);"
-    , "    if (!first) { out.set(sep.b, at); at = at + sep.b.length; }"
-    , "    out.set(p, at);"
-    , "    at = at + p.length;"
-    , "    first = false;"
-    , "    l = l.e[1];"
-    , "  }"
-    , "  return $mkstr(out);"
-    , "}"
-    , "// Rt.intern: a string -> the SYMBOL of its name (the runtime's table makes"
-    , "// one canonical cell; the name text is this representation's identity)."
-    , "function $intern(s) {"
-    , "  if ($isTag(s, 2)) { return s; }"
-    , "  if ($isTag(s, 1)) { return $sym(new TextDecoder().decode(s.b)); }"
-    , "  $die('qbe-rt: intern: not a string');"
-    , "}"
-    , "// Rt.str: a FLOAT -> floatText, a number -> numText, else the named halt."
-    , "function $str(x) {"
-    , "  if (typeof x === 'number') { return $mkstr($numTextBytes(x)); }"
-    , "  $die('qbe-rt: halt (a Mid prim reached its halt arm)');"
-    , "}"
-    , ""
-    ]
-
-
-shimAggregates : List String
-shimAggregates =
-    [ "// ============ aggregates (Rt.con / assoc / vectors) ============"
-    , "// Rt.assocGo: the first (field . value) pair whose car NAME-equals the key,"
-    , "// nil on a miss, the named halt on a non-list."
-    , "function $assoc(k, l) {"
-    , "  var cur = l;"
-    , "  while (true) {"
-    , "    if ($isTag(cur, 4)) {"
-    , "      var pair = cur.e[0];"
-    , "      if ($isTag(pair, 4) && $keyEq(k, $fst(pair))) { return pair; }"
-    , "      cur = $snd(cur);"
-    , "    } else if ($isTag(cur, 5)) {"
-    , "      return $NIL;"
-    , "    } else {"
-    , "      $die('qbe-rt: halt (rt_halt: assoc over a non-list)');"
-    , "    }"
-    , "  }"
-    , "}"
-    , "// The record KEY test — a symbol compares by NAME (the runtime's `=`'s symbol"
-    , "// arm, which is what assoc needs).  It is NOT routed through the served `=`:"
-    , "// MEASURED, a `$bnd(\"Rt.=\", ..)` here needs the module to export Rt.= for"
-    , "// programs that reach no `Case` test at all (10 record rows died on 'the"
-    , "// emitted module does not export Rt.='), and seeding that from inside a JS"
-    , "// helper is the reach/emitter drift the walk exists to avoid.  So the seat"
-    , "// stays on this side with the rest of Rt.assoc — see the VField note."
-    , "function $keyEq(a, b) {"
-    , "  if ($isTag(a, 2) && $isTag(b, 2)) { return a.e[0] === b.e[0]; }"
-    , "  return a === b;"
-    , "}"
-    , "// Rt.absvector: the runtime's `allocvec` ZERO-FILLS the body (gc allocArray"
-    , "// zero-fills, and core-libs/JsArray.elm:27 depends on it: \"a fresh vector"
-    , "// reads as all-zeros\"), and a zeroed val-arm cell's tag is 0 — the number"
-    , "// 0.  So the JS twin is `fill(0)`, never a sparse array of `undefined`."
-    , "function $absvector(cnt) { return $vec(new Array(cnt).fill(0)); }"
-    , "function $vecStore(vec, i, x) { vec.e[i] = x; return vec; }"
-    , "function $vecLoad(vec, i) { return vec.e[i]; }"
-    , ""
-    ]
-
-
-shimPredicates : List String
-shimPredicates =
-    [ "// ============ the structural predicates (Rt.number?/string?/cons?/empty?) ============"
-    , "function $numberP(a) { return typeof a === 'number'; }"
-    , "function $stringP(a) { return $isTag(a, 1); }"
-    , "function $consP(a) { return $isTag(a, 4); }"
-    , "function $emptyP(a) { return $isTag(a, 5); }"
     , ""
     ]
 
