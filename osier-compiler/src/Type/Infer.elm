@@ -335,7 +335,7 @@ inferUnitHatch hatch env file =
                                 -- each non-recursive SCC before its dependents are checked — the authentic
                                 -- HM/Elm treatment (a helper used at many types, like `show`, must be
                                 -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-                                checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [], givenChoices = [] }
+                                checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [], givenChoices = [], givenTable = Dict.empty, givenSites = [] }
                                     |> Result.map
                                         (\( rewritten, finalTop, finalState ) ->
                                             { file = rebuildFile rewritten file
@@ -401,6 +401,8 @@ type alias InferState =
     , hatch : HoleHatch
     , holeRequests : List HoleRequest
     , givenChoices : List ( Range, String )
+    , givenTable : Dict String (List (Maybe GivenRef))
+    , givenSites : List ( Range, List (Maybe GivenRef) )
     }
 
 
@@ -455,6 +457,17 @@ type alias AppendSite =
     }
 
 
+{-| ONE RESOLVED DICTIONARY the elaboration passes (A3 U3): the instance's
+defining module and its top-level name. It is exactly the pair
+`Env.Instance` already carries, kept apart so the rewrite can build a
+`FunctionOrValue [ modName ] name` node without re-splitting a dotted string.
+-}
+type alias GivenRef =
+    { modName : String
+    , name : String
+    }
+
+
 {-| A monadic action threading `InferState` and failing with a `TypeError`.
 -}
 type alias M a =
@@ -463,7 +476,7 @@ type alias M a =
 
 emptyInferState : InferState
 emptyInferState =
-    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = HoleModel.noHatch, holeRequests = [], givenChoices = [] }
+    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = HoleModel.noHatch, holeRequests = [], givenChoices = [], givenTable = Dict.empty, givenSites = [] }
 
 
 {-| Record one node's/binder's type (monomorphisation S2/M0b — see
@@ -1297,7 +1310,8 @@ inferExprGo ctx (Node range expr) =
                                         |> orElse (\err state2 -> Err (openCodeError ctx state2 head ft argTypes err))
 
                                 else
-                                    applyTypes ctx range ft args
+                                    spliceCallSite ctx range head args
+                                        |> andThen (\args2 -> applyTypes ctx range ft args2)
 
         OperatorApplication op _ left right ->
             if op == "++" then
@@ -4640,33 +4654,76 @@ MONOMORPHICITY is the binder's (its type carries no quantifiers after the
 clause's flex instantiation), which is what makes a `let` alias of it generalize
 nothing (pinned by TestMain's `a3GivenU2Rows`).
 -}
-resolveClauseGivens : Ctx -> Range -> List (Maybe Range) -> List Type -> M ()
-resolveClauseGivens ctx fallback givenRanges argTypes state =
-    let
-        paired =
-            List.map2 Tuple.pair givenRanges argTypes
-
-        constraints =
-            List.filterMap
-                (\( maybeRange, t ) ->
-                    Maybe.map (\r -> ( r, t )) maybeRange
-                )
-                paired
-    in
-    resolveEach ctx fallback constraints state
+resolveClauseGivens : Ctx -> String -> Range -> List (Maybe Range) -> List Type -> M ()
+resolveClauseGivens ctx qualified fallback givenRanges argTypes state =
+    (resolveEach ctx fallback (List.map2 Tuple.pair givenRanges argTypes)
+        |> andThen (\shape -> recordGivenShape qualified shape)
+    )
+        state
 
 
-resolveEach : Ctx -> Range -> List ( Range, Type ) -> M ()
+{-| THE CLAUSE'S DOMAIN SHAPE goes into the unit's `givenTable`, keyed by the
+clause's QUALIFIED name, ONLY when at least one domain is a constraint: a
+function with no `(given C t)` parameter takes no dictionary argument, and a row
+of all `Nothing` would make every call site of it a rewrite site for nothing.
+This table is what `inferExpr`'s Application arm reads to splice the dictionary
+into a call — so it must be keyed exactly the way a call site derives the key
+(`givenCalleeKey`: `self.name` for a bare head, the alias-resolved
+`Module.name` for a qualified one).
+
+WITHIN-UNIT ONLY (A3 U3): the table lives in the unit's inference state, so a
+call site in ANOTHER unit does not see it and must pass the dictionary
+explicitly (U2's surface). Carrying it across units needs the driver to merge it
+into `Env` the way schemes are merged — a `Mid` change, out of this unit's file
+set; a cross-unit call with the dictionary omitted is a TYPE ERROR
+(`cannot unify …`), never a silent wrong call.
+-}
+recordGivenShape : String -> List (Maybe GivenRef) -> M ()
+recordGivenShape qualified shape state =
+    if List.any isGivenRef shape then
+        ok () { state | givenTable = Dict.insert qualified shape state.givenTable }
+
+    else
+        ok () state
+
+
+isGivenRef : Maybe GivenRef -> Bool
+isGivenRef entry =
+    case entry of
+        Just _ ->
+            True
+
+        Nothing ->
+            False
+
+
+{-| One entry per DECLARED arrow domain, in order: `Just` the resolved instance
+for a `(given C t)` domain, `Nothing` for an ordinary one. The pair list is
+`List.map2`'d, so a clause that spells fewer patterns than its signature has
+domains keeps the shape of the domains the patterns actually cover. -}
+resolveEach : Ctx -> Range -> List ( Maybe Range, Type ) -> M (List (Maybe GivenRef))
 resolveEach ctx fallback constraints state =
     case constraints of
         [] ->
-            ok () state
+            ok [] state
 
-        ( range, constraintType ) :: rest ->
-            (resolveOne ctx fallback range constraintType
-                |> andThen (\_ -> resolveEach ctx fallback rest)
-            )
-                state
+        ( maybeRange, constraintType ) :: rest ->
+            case maybeRange of
+                Nothing ->
+                    (resolveEach ctx fallback rest
+                        |> map (\refs -> Nothing :: refs)
+                    )
+                        state
+
+                Just range ->
+                    (resolveOne ctx fallback range constraintType
+                        |> andThen
+                            (\ref ->
+                                resolveEach ctx fallback rest
+                                    |> map (\refs -> Just ref :: refs)
+                            )
+                    )
+                        state
 
 
 {-| One constraint against the unit's scoped table, in table order:
@@ -4675,7 +4732,7 @@ than one is the AMBIGUITY refusal, BY NAME, listing the modules (the
 `ambiimperr` precedent); none is either "no instance" (no candidate for the
 class at all) or the wrong-type refusal (candidates exist, none unifies).
 -}
-resolveOne : Ctx -> Range -> Range -> Type -> M ()
+resolveOne : Ctx -> Range -> Range -> Type -> M GivenRef
 resolveOne ctx fallback range constraintType state =
     let
         zt =
@@ -4706,7 +4763,11 @@ resolveOne ctx fallback range constraintType state =
         [ chosen ] ->
             -- THE STORED CHOICE: recorded, and NOT unified into the clause's
             -- types (see `resolveClauseGivens` for why the binding is refused).
-            Ok ( (), { state | givenChoices = ( here, chosen.modName ++ "." ++ chosen.name ) :: state.givenChoices } )
+            -- The REFERENCE is what A3 U3's call-site splice passes.
+            Ok
+                ( { modName = chosen.modName, name = chosen.name }
+                , { state | givenChoices = ( here, chosen.modName ++ "." ++ chosen.name ) :: state.givenChoices }
+                )
 
         [] ->
             case candidates of
@@ -4774,6 +4835,107 @@ trialInstance ctx constraintType state row =
 
                 Err _ ->
                     False
+
+
+-- ======================= A3 U3: THE CALL-SITE SPLICE =======================
+
+
+{-| The key the unit's `givenTable` is keyed by, for one application HEAD, or
+`Nothing` when the head cannot be a top-level function with dictionary
+parameters.
+
+The LOCAL check is the load-bearing one: a parameter or `let` binding named
+`render` SHADOWS the top-level `render`, so `render 7` inside such a scope is an
+ordinary call of the local and must take no dictionary (the same rule
+`isRenderRef` follows by resolution, not by surface name).
+-}
+givenCalleeKey : Ctx -> Node Expression -> Maybe String
+givenCalleeKey ctx head =
+    case Node.value head of
+        FunctionOrValue modName name ->
+            if List.isEmpty modName then
+                case lookupLocal name ctx.locals of
+                    Just _ ->
+                        Nothing
+
+                    Nothing ->
+                        Just (joinName (ctx.self ++ [ name ]))
+
+            else
+                Just (joinName [ LowerExpr.resolveModuleAlias ctx.moduleAliases (joinName modName), name ])
+
+        _ ->
+            Nothing
+
+
+{-| THE SPLICE: walk the callee's DOMAIN SHAPE beside the source's argument
+list, emitting the dictionary node for a `given` domain and consuming one source
+argument for an ordinary one. The dictionary node is the resolved instance's
+qualified reference — an ordinary `FunctionOrValue`, which is exactly what makes
+the lowering need no change (the dictionary is an ordinary argument).
+
+A PARTIAL application that stops before a `given` domain emits nothing for it
+(the argument list ran out); one that stops AFTER it keeps the dictionary, which
+is the correct reading of `f 1` for `f : Int -> (given C a) -> …` — the
+dictionary is fixed by the DEFINITION, so `f 1 dict` is the partial application
+of the rest. The same function runs in the checker (before typechecking, so the
+dictionary's type meets the erased `C t` domain) and in the rewrite (so the tree
+the lowering sees is the tree the checker typed).
+-}
+spliceGivens : List (Maybe GivenRef) -> List (Node Expression) -> List (Node Expression)
+spliceGivens shape args =
+    case shape of
+        [] ->
+            args
+
+        entry :: rest ->
+            case entry of
+                Just ref ->
+                    Node.empty (FunctionOrValue [ ref.modName ] ref.name) :: spliceGivens rest args
+
+                Nothing ->
+                    case args of
+                        [] ->
+                            []
+
+                        arg :: rest2 ->
+                            arg :: spliceGivens rest rest2
+
+
+{-| The rewrite's view of the same splice: the shape recorded for THIS
+application node's range, if any. The node list here is the WHOLE application
+(head first), while the checker's is the argument TAIL — so the head is held
+aside and the splice walks the arguments, exactly as `inferExpr` does.
+-}
+spliceGivensAt : SiteMap -> Range -> List (Node Expression) -> List (Node Expression)
+spliceGivensAt sites range nodes =
+    case ( Dict.get (keyOf range) sites.givens, nodes ) of
+        ( Just shape, head :: args ) ->
+            head :: spliceGivens shape args
+
+        _ ->
+            nodes
+
+
+{-| The checker's half of the splice, at `inferExpr`'s Application arm: replace
+the source's argument list with the spliced one and RECORD the site so the
+rewrite reproduces it. Recording is skipped when the head is not a top-level
+function with constraints, which is every application in the corpus — so the
+pre-existing path is untouched.
+-}
+spliceCallSite : Ctx -> Range -> Node Expression -> List (Node Expression) -> M (List (Node Expression))
+spliceCallSite ctx range head args state =
+    case givenCalleeKey ctx head of
+        Nothing ->
+            Ok ( args, state )
+
+        Just key ->
+            case Dict.get key state.givenTable of
+                Nothing ->
+                    Ok ( args, state )
+
+                Just shape ->
+                    Ok ( spliceGivens shape args, { state | givenSites = ( range, shape ) :: state.givenSites } )
 
 
 inferClause : Ctx -> Function -> M Function
@@ -4850,7 +5012,7 @@ inferClause ctx fn =
                                                 -- parameter ONCE, here — after the
                                                 -- patterns meet the signature and
                                                 -- before the body.
-                                                resolveClauseGivens ctx (Node.range fn.declaration) givenRanges argExpecteds
+                                                resolveClauseGivens ctx qualified (Node.range fn.declaration) givenRanges argExpecteds
                                                )
                                             |> andThen (\_ ->
                                                 let
@@ -4989,18 +5151,35 @@ inferClause ctx fn =
 label-term mode. `labelBuiltin` is `Ctx.labelBuiltin` carried into the rewrite
 so a module that declares its OWN `Label` constructor never has its
 applications turned into bare String literals.
+
+`givens` is the A3 U3 call-site map: one entry per APPLICATION whose head is a
+top-level function with `(given C t)` parameters, holding that function's
+DOMAIN SHAPE (`Just` the resolved instance for a `given` domain, `Nothing` for
+an ordinary one). The rewrite splices the dictionary nodes into the argument
+list from that shape — the same splice the checker ran before typechecking, so
+the tree the lowering sees is the tree the checker typed.
 -}
 type alias SiteMap =
     { appends : Dict NodeKey ( String, Node Expression, Node Expression )
     , labelBuiltin : Bool
     , holes : Dict NodeKey ( Node Expression )
+    , givens : Dict NodeKey (List (Maybe GivenRef))
     }
 
 
 resolveAppends : Bool -> M SiteMap
 resolveAppends labelBuiltin state =
     resolveSites state.appends Dict.empty state
-        |> Result.map (Tuple.mapFirst (\acc -> { appends = acc, labelBuiltin = labelBuiltin, holes = Dict.empty }))
+        |> Result.map
+            (Tuple.mapFirst
+                (\acc ->
+                    { appends = acc
+                    , labelBuiltin = labelBuiltin
+                    , holes = Dict.empty
+                    , givens = Dict.fromList (List.map (\( r, shape ) -> ( keyOf r, shape )) state.givenSites)
+                    }
+                )
+            )
 
 
 resolveSites : List AppendSite -> Dict NodeKey ( String, Node Expression, Node Expression ) -> InferState -> Result TypeError ( Dict NodeKey ( String, Node Expression, Node Expression ), InferState )
@@ -5530,11 +5709,17 @@ rewriteNoHole sites (Node range expr) =
                         )
 
                 Nothing ->
-                    Node range (rewriteExprValue sites expr)
+                    Node range (rewriteExprValue sites range expr)
 
 
-rewriteExprValue : SiteMap -> Expression -> Expression
-rewriteExprValue sites expr =
+{-| The expression rewrite. `range` is the node's own range, needed only for the
+A3 U3 call-site map: the dictionary argument(s) of a `(given C t)` function are
+spliced into the head's argument list here, keyed by the APPLICATION's range —
+the same splice `inferExpr`'s Application arm ran before typechecking, so the
+tree the lowering sees is the tree the checker typed.
+-}
+rewriteExprValue : SiteMap -> Range -> Expression -> Expression
+rewriteExprValue sites range expr =
     case expr of
         UnitExpr ->
             UnitExpr
@@ -5562,7 +5747,7 @@ rewriteExprValue sites expr =
                             Literal name
 
                         _ ->
-                            Application (List.map (rewriteExpr sites) nodes)
+                            Application (List.map (rewriteExpr sites) (spliceGivensAt sites range nodes))
 
         OperatorApplication op dir l r ->
             OperatorApplication op dir (rewriteExpr sites l) (rewriteExpr sites r)

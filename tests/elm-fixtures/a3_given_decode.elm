@@ -39,7 +39,7 @@ encode n =
 
 main : String
 main =
-    case decode decodeLength "abcd" of
+    case decode "abcd" of
         Just n ->
             encode n
 
