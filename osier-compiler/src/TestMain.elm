@@ -144,7 +144,7 @@ emitUserSsaSeeded rt src =
                                 True
                                 0
                                 False
-                                True
+                                { leafFree = True, fastPayload = True }
                                 QbeTypes.empty
                                 (rtArities prog)
                                 prog
