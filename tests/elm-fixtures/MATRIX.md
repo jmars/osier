@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**717 registered checks.** Run from the repo root, the gate prints
-`PASS=717 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**723 registered checks.** Run from the repo root, the gate prints
+`PASS=723 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -446,335 +446,341 @@ fails loudly rather than letting this listing go stale.
 | 386 | `rank2_rigid_neg` | `elmerr` | — | `cannot unify number with a` | — | — | `rank2_rigid_neg.elm` |
 | 387 | `rank2_branch_neg` | `elmerr` | — | `is rigid (from the signature) and cannot be unified with {x:a\| b}` | — | — | `rank2_branch_neg.elm` |
 | 388 | `rank2_escape_neg` | `elmerr` | — | `the polymorphic argument's type variable escapes its argument` | — | — | `rank2_escape_neg.elm` |
-| 389 | `rank2_posrefuse` | `elmerr` | — | `a `type` binder is allowed only in a function's argument position` | — | — | `rank2_posrefuse.elm` |
+| 389 | `rank2_posrefuse` | `elmerr` | — | `a polymorphic type may not be unified` | — | — | `rank2_posrefuse.elm` |
 | 390 | `rank2_shadow` | `elmerr` | — | `a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)` | — | — | `rank2_shadow.elm` |
 | 391 | `rank2_alpha` | `rank2_alpha` | `main` | `1` | — | — | `rank2_alpha.elm` |
-| 392 | `rank2_aliasfield` | `elmerr` | — | `a `type` binder is allowed only in a function's argument position` | — | — | `rank2_aliasfield.elm` |
-| 393 | `rank2_handler` | `rank2_handler` | `main` | `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` | — | — | `Handler.elm` |
-| 394 | `rank2_flagship` | `rank2_flagship` | `main` | `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\\x -> (x + 3))"` | — | — | `StagedRank2.elm` |
-| 395 | `rank2_openbinder_neg` | `elmerr` | — | `open code cannot be rendered: bind x first` | — | — | `rank2_openbinder_neg.elm` |
-| 396 | `rank2_render_name` | `rank2_render_name` | `main` | `"2;1;0\|<hi>"` | — | — | `rank2_render_name.elm` |
-| 397 | `letgen_rigid_launder` | `intreject` | — | `cannot unify number with a` | — | — | `letgen_rigid_launder.elm` |
-| 398 | `letgen_alias_launder` | `intreject` | — | `cannot unify Int with String` | — | — | `letgen_alias_launder.elm` |
-| 399 | `stagehook_main` | `stagehook` | `main` | `"20:30:0"` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
-| 400 | `stagehook_main` | `stagehooktwin` | `main` | `"20:30:0"` | — | — | `stagehook_main.elm` |
-| 401 | `stagehook_main` | `stagetext` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
-| 402 | `stagehook_main` | `stagedet` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
-| 403 | `stagehook_bad` | `stagerefuse` | — | `type error at 4:1: cannot unify String with Int` | — | — | `stagehook_bad.elm` |
-| 404 | `stagehook_nomod` | `stagerefuse` | — | `declares no `module <Name>` header` | — | — | `stagehook_nomod.elm` |
-| 405 | `m1_stage` | `stagetypes` | `main` | `m1_stage` | `StageHookGen.emit stagehook_gen` | — | `m1_stage.elm` |
-| 406 | `stagedinterp_main` | `stagedinterp` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedMain.elm` |
-| 407 | `stagedinterp_main` | `stagedinterptwin` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTwin.elm` |
-| 408 | `stagedinterp_main` | `stagedinterpdet` | `main` | `StagedEmit` | — | — | `StagedMain.elm` |
-| 409 | `stagedinterp_main` | `stageinterptext` | `main` | `StagedEmit` | `StagedEmit stagedinterp.module` | — | `StagedMain.elm` |
-| 410 | `stagedtyped_main` | `stagedtyped` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTypedMain.elm` |
-| 411 | `stagedtyped_main` | `stagedtypedtext` | `main` | `StagedTypedEmit` | `text StagedTypedEmit stagedtyped.module` | — | `StagedTypedMain.elm` |
-| 412 | `stagedtyped_main` | `stagedtypeddet` | `main` | `StagedTypedEmit` | `det StagedTypedEmit` | — | `StagedTypedMain.elm` |
-| 413 | `stagedtyped_oracle` | `stagedtypedoracle` | `main` | `"p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok"` | — | — | `StagedTypedOracle.elm` |
-| 414 | `stagedtyped_open` | `stagedtypedopen` | — | `code cannot be rendered: bind x first` | `open code cannot be rendered: bind x first` | — | `StagedTypedMain.elm` |
-| 415 | `links_main` | `linkstab` | `main` | `"/user/42\|user=/user/42=>42;search=/search/q/cat=>cat;"` | — | — | `LinksMain.elm` |
-| 416 | `links_emit_text` | `linkstab` | `main` | `main` | `text LinksEmit links_emit.module` | — | `LinksMain.elm` |
-| 417 | `links_det` | `linkstab` | `main` | `main` | `det LinksEmit` | — | `LinksMain.elm` |
-| 418 | `links_oracle` | `linkstab` | `main` | `"user=ok:search=ok:link=ok"` | — | — | `LinksOracle.elm` |
-| 419 | `links_mismatch` | `linkstab` | `main` | — | `refuse missing field user` | — | `links_mismatch.elm` |
-| 420 | `links_notlist` | `linkstab` | `main` | — | `refuse cannot unify number with` | — | `links_notlist.elm` |
-| 421 | `links_dup` | `linkstab` | `main` | — | `refuse a record field label must be defined once: `user` is defined twice` | — | `links_dup.elm` |
-| 422 | `links_openrender` | `stagereject` | — | `open code cannot be rendered: bind n first` | — | — | `links_openrender.elm` |
-| 423 | `links_rigid` | `stagereject` | — | `type variable a is rigid (from the signature) and cannot be unified with String` | — | — | `links_rigid.elm` |
-| 424 | `router_app` | `routerstab` | `main` | `"user 42\|index\|2"` | `app` | — | `App.elm` |
-| 425 | `router_types` | `routerstab` | `main` | `router_types` | `types` | — | `App.elm` |
-| 426 | `router_main` | `routerstab` | `main` | `"user 42\|404\|user 42"` | `main` | — | `App.elm` |
-| 427 | `router_emit_text` | `routerstab` | `main` | `main` | `text RouterEmit router_emit.module` | — | `App.elm` |
-| 428 | `router_oracle` | `routerstab` | `main` | `"user=ok:index=ok:miss=ok:table=ok"` | `oracle` | — | `App.elm` |
-| 429 | `router_det` | `routerstab` | `main` | `main` | `det RouterEmit` | — | `App.elm` |
-| 430 | `router_mismatch` | `routerstab` | `main` | `main` | `refuse router_mismatch.elm unknown name: handleUserz` | — | `App.elm` |
-| 431 | `router_badparam` | `routerstab` | `main` | `main` | `refuse1 router_badparam.elm cannot be written as a module` | — | `App.elm` |
-| 432 | `router_duplabel` | `routerstab` | `main` | `main` | `refuse router_duplabel.elm a record field label must be defined once: `user` is defined twice` | — | `App.elm` |
-| 433 | `letstar` | `expandrow` | — | `expected/letstar.txt` | — | — | `letstar.elm` |
-| 434 | `argument` | `expandrow` | — | `expected/argument.txt` | — | — | `argument.elm` |
-| 435 | `nesting` | `expandrow` | — | `expected/nesting.txt` | — | — | `nesting.elm` |
-| 436 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
-| 437 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
-| 438 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
-| 439 | `hole_synth_adt` | `holerow` | `main` | `"red"` | — | — | `hole_synth_adt.elm` |
-| 440 | `hole_synth_record` | `holerow` | `main` | `"\|0"` | — | — | `hole_synth_record.elm` |
-| 441 | `hole_synth_fun` | `holerow` | `main` | `0` | — | — | `hole_synth_fun.elm` |
-| 442 | `hole_synth_deep` | `holerow` | `main` | `"0\|0"` | — | — | `hole_synth_deep.elm` |
-| 443 | `hole_synth_value` | `holerow` | `main` | `0` | — | — | `hole_synth_value.elm` |
-| 444 | `hole_unchecked` | `elmerr` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_unchecked.elm` |
-| 445 | `hole_undetermined` | `elmerr` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_undetermined.elm` |
-| 446 | `hole_rigid` | `elmerr` | — | `cannot synthesize a term at the rigid type variable` | — | — | `hole_rigid.elm` |
-| 447 | `hole_toodeep` | `elmerr` | — | `cannot synthesize a term of type HoleToodeep.L1 after depth 3 - candidates tried: MkL1/1` | — | — | `hole_toodeep.elm` |
-| 448 | `hole_never` | `elmerr` | — | `cannot synthesize a term of type Never after depth 3 - candidates tried: (none)` | — | — | `hole_never.elm` |
-| 449 | `hole_quote` | `stagereject` | — | `a synthesis hole inside a quote is not supported yet (holesynth U2)` | — | — | `hole_quote.elm` |
-| 450 | `hole_toodeep` | `m3row` | `main` | `0` | — | — | `hole_toodeep.elm` |
-| 451 | `m3_refuse` | `m3reject` | — | ` + model: 0` | — | — | `m3_refuse.elm` |
-| 452 | `hole_toodeep` | `m3det` | `main` | — | — | — | `hole_toodeep.elm` |
-| 453 | `hole_rigid` | `m3reject` | — | `cannot synthesize a term at the rigid type variable` | — | — | `hole_rigid.elm` |
-| 454 | `hole_undetermined` | `m3reject` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_undetermined.elm` |
-| 455 | `hole_toodeep` | `m3rdet` | `main` | — | — | — | `hole_toodeep.elm` |
-| 456 | `m3_refuse` | `m3k` | — | — | — | — | `m3_refuse.elm` |
-| 457 | `m3_refuse` | `m3seed` | — | — | — | — | `m3_refuse.elm` |
-| 458 | `m3_refuse` | `m3bad` | — | — | — | — | `m3_refuse.elm` |
-| 459 | `m3bench` | `m3bench` | — | — | — | — | — |
-| 460 | `m1_handler` | `holerow` | `main` | `"x"` | — | — | `m1_handler.elm` |
-| 461 | `m1_multifield` | `holerow` | `main` | `"ab"` | — | — | `m1_multifield.elm` |
-| 462 | `m1_nested` | `holerow` | `main` | `"deep"` | — | — | `m1_nested.elm` |
-| 463 | `m1_undetermined` | `elmerr` | — | `an annotation hole `_` is not determined by its definition's demands` | — | — | `m1_undetermined.elm` |
-| 464 | `m1_rigid` | `elmerr` | — | `an annotation hole `_` cannot be closed over a shape containing a rigid type variable` | — | — | `m1_rigid.elm` |
-| 465 | `m1_nonrow` | `elmerr` | — | `an annotation hole `_` was constrained to a type that is not a record row` | — | — | `m1_nonrow.elm` |
-| 466 | `m1_twohole` | `elmerr` | — | `two annotation holes `_` would share a row; the interaction is refused` | — | — | `m1_twohole.elm` |
-| 467 | `m1_conflicting` | `elmerr` | — | `cannot unify Int with String` | — | — | `m1_conflicting.elm` |
-| 468 | `m1_extra_field` | `elmerr` | — | `missing field extra` | — | — | `m1_extra_field.elm` |
-| 469 | `m1_unchecked` | `elmerr` | — | `an annotation hole `_` is not closed yet (M1 U2)` | — | — | `m1_unchecked.elm` |
-| 470 | `dupfield` | `elmerr` | — | `a record field label must be defined once: `user` is defined twice` | — | — | `dupfield.elm` |
-| 471 | `dupinsert` | `elmerr` | — | `a record field label must be defined once: `x` is defined twice` | — | — | `dupinsert.elm` |
-| 472 | `adtcase` | `jsrun` | `main` | `13` | — | — | `adtcase.elm` |
-| 473 | `adteval` | `jsrun` | `main` | `20` | — | — | `adteval.elm` |
-| 474 | `appendres` | `jsrun` | `main` | `5` | — | — | `appendres.elm` |
-| 475 | `applytwice` | `jsrun` | `main` | `12` | — | — | `applytwice.elm` |
-| 476 | `arraybasic` | `jsrun` | `main` | `20799` | — | — | `arraybasic.elm` |
-| 477 | `arraystress` | `jsrun` | `main` | `7947531` | — | — | `arraystress.elm` |
-| 478 | `biglist` | `jsrun` | `main` | `2003000` | — | — | `biglist.elm` |
-| 479 | `bitwise` | `jsrun` | `main` | `446` | — | — | `bitwise.elm` |
-| 480 | `boolcase` | `jsrun` | `main` | `0` | — | — | `boolcase.elm` |
-| 481 | `closure` | `jsrun` | `main` | `8` | — | — | `closure.elm` |
-| 482 | `cmporder` | `jsrun` | `main` | `"LT GT EQ LT EQ LT GT EQ LT EQ LT EQ GT LT EQ LT LT EQ"` | — | — | `cmporder.elm` |
-| 483 | `const` | `jsrun` | `answer` | `42` | — | — | `const.elm` |
-| 484 | `countcase` | `jsrun` | `main` | `0` | — | — | `countcase.elm` |
-| 485 | `crossref` | `jsrun` | `main` | `42` | — | — | `crossref.elm` |
-| 486 | `curry` | `jsrun` | `main` | `3` | — | — | `curry.elm` |
-| 487 | `d3row` | `jsrun` | `main` | `15` | — | — | `d3row.elm` |
-| 488 | `dictbasic` | `jsrun` | `main` | `-1956` | — | — | `dictbasic.elm` |
-| 489 | `dictstress` | `jsrun` | `main` | `1533354` | — | — | `dictstress.elm` |
-| 490 | `div` | `jsrun` | `main` | `14` | — | — | `div.elm` |
-| 491 | `eqlist` | `jsrun` | `main` | `true` | — | — | `eqlist.elm` |
-| 492 | `extrec` | `jsrun` | `main` | `29` | — | — | `extrec.elm` |
-| 493 | `floatcmp` | `jsrun` | `main` | `true` | — | — | `floatcmp.elm` |
-| 494 | `floatdiv` | `jsrun` | `main` | `3.5` | — | — | `floatdiv.elm` |
-| 495 | `floatineq` | `jsrun` | `main` | `true` | — | — | `floatineq.elm` |
-| 496 | `floatmix` | `jsrun` | `main` | `3.5` | — | — | `floatmix.elm` |
-| 497 | `floatpartial` | `jsrun` | `main` | `3.5` | — | — | `floatpartial.elm` |
-| 498 | `hole_synth_adt` | `jsrun` | `main` | `"red"` | — | — | `hole_synth_adt.elm` |
-| 499 | `hole_synth_deep` | `jsrun` | `main` | `"0\|0"` | — | — | `hole_synth_deep.elm` |
-| 500 | `hole_synth_fun` | `jsrun` | `main` | `0` | — | — | `hole_synth_fun.elm` |
-| 501 | `hole_synth_record` | `jsrun` | `main` | `"\|0"` | — | — | `hole_synth_record.elm` |
-| 502 | `hole_synth_value` | `jsrun` | `main` | `0` | — | — | `hole_synth_value.elm` |
-| 503 | `insrec` | `jsrun` | `main` | `105` | — | — | `insrec.elm` |
-| 504 | `labelnarrow` | `jsrun` | `main` | `"7:42"` | — | — | `labelnarrow.elm` |
-| 505 | `labeluser_ctor` | `jsrun` | `main` | `"x:y"` | — | — | `labeluser_ctor.elm` |
-| 506 | `labeluser_type` | `jsrun` | `main` | `"5"` | — | — | `labeluser_type.elm` |
-| 507 | `letcase` | `jsrun` | `main` | `4` | — | — | `letcase.elm` |
-| 508 | `letclosure` | `jsrun` | `main` | `18` | — | — | `letclosure.elm` |
-| 509 | `letdeeprec` | `jsrun` | `main` | `20000` | — | — | `letdeeprec.elm` |
-| 510 | `letread` | `jsrun` | `main` | `-1` | — | — | `letread.elm` |
-| 511 | `letstar` | `jsrun` | `andplus` | `42` | — | — | `letstar.elm` |
-| 512 | `letstar` | `jsrun` | `main` | `42` | — | — | `letstar.elm` |
-| 513 | `letstar` | `jsrun` | `shortcircuit` | `-1` | — | — | `letstar.elm` |
-| 514 | `letstar_res` | `jsrun` | `andplus` | `42` | — | — | `letstar_res.elm` |
-| 515 | `letstar_res` | `jsrun` | `main` | `42` | — | — | `letstar_res.elm` |
-| 516 | `letstar_res` | `jsrun` | `shortcircuit` | `-1` | — | — | `letstar_res.elm` |
-| 517 | `lexselftail` | `jsrun` | `main` | `500500` | — | — | `lexselftail.elm` |
-| 518 | `liftcapconfl` | `jsrun` | `main` | `51` | — | — | `liftcapconfl.elm` |
-| 519 | `liftcapconfl2` | `jsrun` | `main` | `51` | — | — | `liftcapconfl2.elm` |
-| 520 | `liftcycshadows` | `jsrun` | `main` | `0` | — | — | `liftcycshadows.elm` |
-| 521 | `liftdelegate` | `jsrun` | `main` | `5` | — | — | `liftdelegate.elm` |
-| 522 | `liftdelegmut` | `jsrun` | `main` | `0` | — | — | `liftdelegmut.elm` |
-| 523 | `liftdisjoint` | `jsrun` | `main` | `35` | — | — | `liftdisjoint.elm` |
-| 524 | `liftdisjointshadow` | `jsrun` | `main` | `3` | — | — | `liftdisjointshadow.elm` |
-| 525 | `liftenclosing` | `jsrun` | `main` | `100` | — | — | `liftenclosing.elm` |
-| 526 | `liftfirstclass` | `jsrun` | `main` | `100` | — | — | `liftfirstclass.elm` |
-| 527 | `liftfwd` | `jsrun` | `main` | `6` | — | — | `liftfwd.elm` |
-| 528 | `liftfwdback` | `jsrun` | `main` | `6` | — | — | `liftfwdback.elm` |
-| 529 | `liftfwdmix` | `jsrun` | `main` | `11` | — | — | `liftfwdmix.elm` |
-| 530 | `liftmodfwd` | `jsrun` | `main` | `999` | — | — | `liftmodfwd.elm` |
-| 531 | `liftmutual` | `jsrun` | `main` | `42` | — | — | `liftmutual.elm` |
-| 532 | `liftnested` | `jsrun` | `main` | `1002` | — | — | `liftnested.elm` |
-| 533 | `liftnestedfinal` | `jsrun` | `main` | `1002` | — | — | `liftnestedfinal.elm` |
-| 534 | `liftnestedrec` | `jsrun` | `main` | `100` | — | — | `liftnestedrec.elm` |
-| 535 | `liftnestedtuple` | `jsrun` | `main` | `1003` | — | — | `liftnestedtuple.elm` |
-| 536 | `liftprelfwdfn` | `jsrun` | `main` | `1000` | — | — | `liftprelfwdfn.elm` |
-| 537 | `liftprelude` | `jsrun` | `main` | `7` | — | — | `liftprelude.elm` |
-| 538 | `liftpreludefwd` | `jsrun` | `main` | `2` | — | — | `liftpreludefwd.elm` |
-| 539 | `liftrelaxleak` | `jsrun` | `main` | `999` | — | — | `liftrelaxleak.elm` |
-| 540 | `liftself` | `jsrun` | `main` | `515` | — | — | `liftself.elm` |
-| 541 | `liftseqcap` | `jsrun` | `main` | `2` | — | — | `liftseqcap.elm` |
-| 542 | `liftshadow` | `jsrun` | `main` | `13` | — | — | `liftshadow.elm` |
-| 543 | `liftstaycall` | `jsrun` | `main` | `702` | — | — | `liftstaycall.elm` |
-| 544 | `liftstayfwd` | `jsrun` | `main` | `999` | — | — | `liftstayfwd.elm` |
-| 545 | `listcase` | `jsrun` | `main` | `15` | — | — | `listcase.elm` |
-| 546 | `m1_handler` | `jsrun` | `main` | `"x"` | — | — | `m1_handler.elm` |
-| 547 | `m1_multifield` | `jsrun` | `main` | `"ab"` | — | — | `m1_multifield.elm` |
-| 548 | `m1_nested` | `jsrun` | `main` | `"deep"` | — | — | `m1_nested.elm` |
-| 549 | `mxint` | `jsrun` | `main` | `175` | — | — | `mxint.elm` |
-| 550 | `mxstring` | `jsrun` | `main` | `"2:Ann, Bo\|Hi Ann!"` | — | — | `mxstring.elm` |
-| 551 | `nested` | `jsrun` | `main` | `7` | — | — | `nested.elm` |
-| 552 | `opvalue` | `jsrun` | `main` | `3` | — | — | `opvalue.elm` |
-| 553 | `overapply` | `jsrun` | `main` | `10` | — | — | `overapply.elm` |
-| 554 | `p2pad` | `jsrun` | `main` | `"11111111111111\|========================================\|    ab\|ab    "` | — | — | `p2pad.elm` |
-| 555 | `partial` | `jsrun` | `main` | `8` | — | — | `partial.elm` |
-| 556 | `patterns` | `jsrun` | `main` | `1151` | — | — | `patterns.elm` |
-| 557 | `rank2_alpha` | `jsrun` | `main` | `1` | — | — | `rank2_alpha.elm` |
-| 558 | `rank2_flagship` | `jsrun` | `main` | `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\\x -> (x + 3))"` | — | — | `StagedRank2.elm` |
-| 559 | `rank2_handler` | `jsrun` | `main` | `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` | — | — | `Handler.elm` |
-| 560 | `rank2_id` | `jsrun` | `main` | `"1\|x"` | — | — | `rank2_id.elm` |
-| 561 | `rank2_nested` | `jsrun` | `main` | `2` | — | — | `rank2_nested.elm` |
-| 562 | `rank2_render_name` | `jsrun` | `main` | `"2;1;0\|<hi>"` | — | — | `rank2_render_name.elm` |
-| 563 | `rank2_spec` | `jsrun` | `main` | `"1\|x"` | — | — | `rank2_spec.elm` |
-| 564 | `recalias` | `jsrun` | `main` | `33` | — | — | `recalias.elm` |
-| 565 | `records` | `jsrun` | `main` | `40` | — | — | `records.elm` |
-| 566 | `refutpos` | `jsrun` | `main` | `5` | — | — | `refutpos.elm` |
-| 567 | `resultmaybe` | `jsrun` | `main` | `"42 7 12 N 1 0 7 N 123 O42 E 9 5 O42 E E4 77 N O8 E 1 0 O6"` | — | — | `resultmaybe.elm` |
-| 568 | `rowgadt_eval` | `jsrun` | `main` | `[cons 1 . true]` | — | — | `rowgadt_eval.elm` |
-| 569 | `rowgadt_fsm` | `jsrun` | `main` | `"open:42"` | — | — | `rowgadt_fsm.elm` |
-| 570 | `rowgadt_fsm_nested` | `jsrun` | `main` | `"open:42"` | — | — | `rowgadt_fsm_nested.elm` |
-| 571 | `rowgadt_het` | `jsrun` | `main` | `"hi3"` | — | — | `rowgadt_het.elm` |
-| 572 | `rowgadt_l3i` | `jsrun` | `main` | `"3"` | — | — | `rowgadt_l3i.elm` |
-| 573 | `rowgadt_l3iii` | `jsrun` | `main` | `1` | — | — | `rowgadt_l3iii.elm` |
-| 574 | `rowgadt_lvar` | `jsrun` | `main` | `"(1 + x)"` | — | — | `rowgadt_lvar.elm` |
-| 575 | `rowpoly` | `jsrun` | `main` | `34` | — | — | `rowpoly.elm` |
-| 576 | `rtl1` | `jsrun` | `main` | `7` | — | — | `rtl1.elm` |
-| 577 | `rtl2` | `jsrun` | `main` | `-7` | — | — | `rtl2.elm` |
-| 578 | `scopedup` | `jsrun` | `main` | `17` | — | — | `scopedup.elm` |
-| 579 | `selfqual` | `jsrun` | `main` | `42` | — | — | `selfqual.elm` |
-| 580 | `setops` | `jsrun` | `main` | `168` | — | — | `setops.elm` |
-| 581 | `shortcircuit` | `jsrun` | `main` | `1` | — | — | `shortcircuit.elm` |
-| 582 | `stageemit` | `jsrun` | `main` | `"hello, world!"` | — | — | `stageemit.elm` |
-| 583 | `strings` | `jsrun` | `main` | `"6:5:x, y, z"` | — | — | `strings.elm` |
-| 584 | `subpartial` | `jsrun` | `main` | `2` | — | — | `subpartial.elm` |
-| 585 | `strings` | `jsfallback` | `main` | `"6:5:x, y, z"` | — | — | `strings.elm` |
-| 586 | `records` | `jsfallback` | `main` | `40` | — | — | `records.elm` |
-| 587 | `listcase` | `jsfallback` | `main` | `15` | — | — | `listcase.elm` |
-| 588 | `adtcase` | `jsfallback` | `main` | `13` | — | — | `adtcase.elm` |
-| 589 | `arraybasic` | `jsfallback` | `main` | `20799` | — | — | `arraybasic.elm` |
-| 590 | `taildeep` | `jsfallback` | `main` | `10000000` | — | — | `taildeep.elm` |
-| 591 | `tailswap` | `jsfallback` | `main` | `21` | — | — | `tailswap.elm` |
-| 592 | `wasm2int` | `jsfallback` | `main` | `42` | — | — | `wasm2int.elm` |
-| 593 | `wasm2string` | `jsfallback` | `main` | `6` | — | — | `wasm2string.elm` |
-| 594 | `wasm2import` | `jsfallback` | `main` | `true` | — | — | `wasm2import.elm` |
-| 595 | `wasm2record` | `jsfallback` | `main` | `true` | — | — | `wasm2record.elm` |
-| 596 | `wasm2cons` | `jsfallback` | `main` | `true` | — | — | `wasm2cons.elm` |
-| 597 | `wasm2adt` | `jsfallback` | `main` | `true` | — | — | `wasm2adt.elm` |
-| 598 | `adteval` | `jsfallback` | `main` | `20` | — | — | `adteval.elm` |
-| 599 | `appendres` | `jsfallback` | `main` | `5` | — | — | `appendres.elm` |
-| 600 | `applytwice` | `jsfallback` | `main` | `12` | — | — | `applytwice.elm` |
-| 601 | `arraystress` | `jsfallback` | `main` | `7947531` | — | — | `arraystress.elm` |
-| 602 | `biglist` | `jsfallback` | `main` | `2003000` | — | — | `biglist.elm` |
-| 603 | `bitwise` | `jsfallback` | `main` | `446` | — | — | `bitwise.elm` |
-| 604 | `boolcase` | `jsfallback` | `main` | `0` | — | — | `boolcase.elm` |
-| 605 | `closure` | `jsfallback` | `main` | `8` | — | — | `closure.elm` |
-| 606 | `cmporder` | `jsfallback` | `main` | `"LT GT EQ LT EQ LT GT EQ LT EQ LT EQ GT LT EQ LT LT EQ"` | — | — | `cmporder.elm` |
-| 607 | `const` | `jsfallback` | `answer` | `42` | — | — | `const.elm` |
-| 608 | `countcase` | `jsfallback` | `main` | `0` | — | — | `countcase.elm` |
-| 609 | `crossref` | `jsfallback` | `main` | `42` | — | — | `crossref.elm` |
-| 610 | `curry` | `jsfallback` | `main` | `3` | — | — | `curry.elm` |
-| 611 | `d3row` | `jsfallback` | `main` | `15` | — | — | `d3row.elm` |
-| 612 | `dictbasic` | `jsfallback` | `main` | `-1956` | — | — | `dictbasic.elm` |
-| 613 | `dictstress` | `jsfallback` | `main` | `1533354` | — | — | `dictstress.elm` |
-| 614 | `div` | `jsfallback` | `main` | `14` | — | — | `div.elm` |
-| 615 | `eqlist` | `jsfallback` | `main` | `true` | — | — | `eqlist.elm` |
-| 616 | `extrec` | `jsfallback` | `main` | `29` | — | — | `extrec.elm` |
-| 617 | `floatcmp` | `jsfallback` | `main` | `true` | — | — | `floatcmp.elm` |
-| 618 | `floatdiv` | `jsfallback` | `main` | `3.5` | — | — | `floatdiv.elm` |
-| 619 | `floatineq` | `jsfallback` | `main` | `true` | — | — | `floatineq.elm` |
-| 620 | `floatmix` | `jsfallback` | `main` | `3.5` | — | — | `floatmix.elm` |
-| 621 | `floatpartial` | `jsfallback` | `main` | `3.5` | — | — | `floatpartial.elm` |
-| 622 | `hole_synth_adt` | `jsfallback` | `main` | `"red"` | — | — | `hole_synth_adt.elm` |
-| 623 | `hole_synth_deep` | `jsfallback` | `main` | `"0\|0"` | — | — | `hole_synth_deep.elm` |
-| 624 | `hole_synth_fun` | `jsfallback` | `main` | `0` | — | — | `hole_synth_fun.elm` |
-| 625 | `hole_synth_record` | `jsfallback` | `main` | `"\|0"` | — | — | `hole_synth_record.elm` |
-| 626 | `hole_synth_value` | `jsfallback` | `main` | `0` | — | — | `hole_synth_value.elm` |
-| 627 | `insrec` | `jsfallback` | `main` | `105` | — | — | `insrec.elm` |
-| 628 | `labelnarrow` | `jsfallback` | `main` | `"7:42"` | — | — | `labelnarrow.elm` |
-| 629 | `labeluser_ctor` | `jsfallback` | `main` | `"x:y"` | — | — | `labeluser_ctor.elm` |
-| 630 | `labeluser_type` | `jsfallback` | `main` | `"5"` | — | — | `labeluser_type.elm` |
-| 631 | `letcase` | `jsfallback` | `main` | `4` | — | — | `letcase.elm` |
-| 632 | `letclosure` | `jsfallback` | `main` | `18` | — | — | `letclosure.elm` |
-| 633 | `letdeeprec` | `jsfallback` | `main` | `20000` | — | — | `letdeeprec.elm` |
-| 634 | `letread` | `jsfallback` | `main` | `-1` | — | — | `letread.elm` |
-| 635 | `letstar` | `jsfallback` | `andplus` | `42` | — | — | `letstar.elm` |
-| 636 | `letstar` | `jsfallback` | `main` | `42` | — | — | `letstar.elm` |
-| 637 | `letstar` | `jsfallback` | `shortcircuit` | `-1` | — | — | `letstar.elm` |
-| 638 | `letstar_res` | `jsfallback` | `andplus` | `42` | — | — | `letstar_res.elm` |
-| 639 | `letstar_res` | `jsfallback` | `main` | `42` | — | — | `letstar_res.elm` |
-| 640 | `letstar_res` | `jsfallback` | `shortcircuit` | `-1` | — | — | `letstar_res.elm` |
-| 641 | `lexselftail` | `jsfallback` | `main` | `500500` | — | — | `lexselftail.elm` |
-| 642 | `liftcapconfl` | `jsfallback` | `main` | `51` | — | — | `liftcapconfl.elm` |
-| 643 | `liftcapconfl2` | `jsfallback` | `main` | `51` | — | — | `liftcapconfl2.elm` |
-| 644 | `liftcycshadows` | `jsfallback` | `main` | `0` | — | — | `liftcycshadows.elm` |
-| 645 | `liftdelegate` | `jsfallback` | `main` | `5` | — | — | `liftdelegate.elm` |
-| 646 | `liftdelegmut` | `jsfallback` | `main` | `0` | — | — | `liftdelegmut.elm` |
-| 647 | `liftdisjoint` | `jsfallback` | `main` | `35` | — | — | `liftdisjoint.elm` |
-| 648 | `liftdisjointshadow` | `jsfallback` | `main` | `3` | — | — | `liftdisjointshadow.elm` |
-| 649 | `liftenclosing` | `jsfallback` | `main` | `100` | — | — | `liftenclosing.elm` |
-| 650 | `liftfirstclass` | `jsfallback` | `main` | `100` | — | — | `liftfirstclass.elm` |
-| 651 | `liftfwd` | `jsfallback` | `main` | `6` | — | — | `liftfwd.elm` |
-| 652 | `liftfwdback` | `jsfallback` | `main` | `6` | — | — | `liftfwdback.elm` |
-| 653 | `liftfwdmix` | `jsfallback` | `main` | `11` | — | — | `liftfwdmix.elm` |
-| 654 | `liftmodfwd` | `jsfallback` | `main` | `999` | — | — | `liftmodfwd.elm` |
-| 655 | `liftmutual` | `jsfallback` | `main` | `42` | — | — | `liftmutual.elm` |
-| 656 | `liftnested` | `jsfallback` | `main` | `1002` | — | — | `liftnested.elm` |
-| 657 | `liftnestedfinal` | `jsfallback` | `main` | `1002` | — | — | `liftnestedfinal.elm` |
-| 658 | `liftnestedrec` | `jsfallback` | `main` | `100` | — | — | `liftnestedrec.elm` |
-| 659 | `liftnestedtuple` | `jsfallback` | `main` | `1003` | — | — | `liftnestedtuple.elm` |
-| 660 | `liftprelfwdfn` | `jsfallback` | `main` | `1000` | — | — | `liftprelfwdfn.elm` |
-| 661 | `liftprelude` | `jsfallback` | `main` | `7` | — | — | `liftprelude.elm` |
-| 662 | `liftpreludefwd` | `jsfallback` | `main` | `2` | — | — | `liftpreludefwd.elm` |
-| 663 | `liftrelaxleak` | `jsfallback` | `main` | `999` | — | — | `liftrelaxleak.elm` |
-| 664 | `liftself` | `jsfallback` | `main` | `515` | — | — | `liftself.elm` |
-| 665 | `liftseqcap` | `jsfallback` | `main` | `2` | — | — | `liftseqcap.elm` |
-| 666 | `liftshadow` | `jsfallback` | `main` | `13` | — | — | `liftshadow.elm` |
-| 667 | `liftstaycall` | `jsfallback` | `main` | `702` | — | — | `liftstaycall.elm` |
-| 668 | `liftstayfwd` | `jsfallback` | `main` | `999` | — | — | `liftstayfwd.elm` |
-| 669 | `m1_handler` | `jsfallback` | `main` | `"x"` | — | — | `m1_handler.elm` |
-| 670 | `m1_multifield` | `jsfallback` | `main` | `"ab"` | — | — | `m1_multifield.elm` |
-| 671 | `m1_nested` | `jsfallback` | `main` | `"deep"` | — | — | `m1_nested.elm` |
-| 672 | `mxint` | `jsfallback` | `main` | `175` | — | — | `mxint.elm` |
-| 673 | `mxstring` | `jsfallback` | `main` | `"2:Ann, Bo\|Hi Ann!"` | — | — | `mxstring.elm` |
-| 674 | `nested` | `jsfallback` | `main` | `7` | — | — | `nested.elm` |
-| 675 | `opvalue` | `jsfallback` | `main` | `3` | — | — | `opvalue.elm` |
-| 676 | `overapply` | `jsfallback` | `main` | `10` | — | — | `overapply.elm` |
-| 677 | `p2pad` | `jsfallback` | `main` | `"11111111111111\|========================================\|    ab\|ab    "` | — | — | `p2pad.elm` |
-| 678 | `partial` | `jsfallback` | `main` | `8` | — | — | `partial.elm` |
-| 679 | `patterns` | `jsfallback` | `main` | `1151` | — | — | `patterns.elm` |
-| 680 | `rank2_alpha` | `jsfallback` | `main` | `1` | — | — | `rank2_alpha.elm` |
-| 681 | `rank2_flagship` | `jsfallback` | `main` | `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\\x -> (x + 3))"` | — | — | `StagedRank2.elm` |
-| 682 | `rank2_handler` | `jsfallback` | `main` | `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` | — | — | `Handler.elm` |
-| 683 | `rank2_id` | `jsfallback` | `main` | `"1\|x"` | — | — | `rank2_id.elm` |
-| 684 | `rank2_nested` | `jsfallback` | `main` | `2` | — | — | `rank2_nested.elm` |
-| 685 | `rank2_render_name` | `jsfallback` | `main` | `"2;1;0\|<hi>"` | — | — | `rank2_render_name.elm` |
-| 686 | `rank2_spec` | `jsfallback` | `main` | `"1\|x"` | — | — | `rank2_spec.elm` |
-| 687 | `recalias` | `jsfallback` | `main` | `33` | — | — | `recalias.elm` |
-| 688 | `refutpos` | `jsfallback` | `main` | `5` | — | — | `refutpos.elm` |
-| 689 | `resultmaybe` | `jsfallback` | `main` | `"42 7 12 N 1 0 7 N 123 O42 E 9 5 O42 E E4 77 N O8 E 1 0 O6"` | — | — | `resultmaybe.elm` |
-| 690 | `rowgadt_eval` | `jsfallback` | `main` | `[cons 1 . true]` | — | — | `rowgadt_eval.elm` |
-| 691 | `rowgadt_fsm` | `jsfallback` | `main` | `"open:42"` | — | — | `rowgadt_fsm.elm` |
-| 692 | `rowgadt_fsm_nested` | `jsfallback` | `main` | `"open:42"` | — | — | `rowgadt_fsm_nested.elm` |
-| 693 | `rowgadt_het` | `jsfallback` | `main` | `"hi3"` | — | — | `rowgadt_het.elm` |
-| 694 | `rowgadt_l3i` | `jsfallback` | `main` | `"3"` | — | — | `rowgadt_l3i.elm` |
-| 695 | `rowgadt_l3iii` | `jsfallback` | `main` | `1` | — | — | `rowgadt_l3iii.elm` |
-| 696 | `rowgadt_lvar` | `jsfallback` | `main` | `"(1 + x)"` | — | — | `rowgadt_lvar.elm` |
-| 697 | `rowpoly` | `jsfallback` | `main` | `34` | — | — | `rowpoly.elm` |
-| 698 | `rtl1` | `jsfallback` | `main` | `7` | — | — | `rtl1.elm` |
-| 699 | `rtl2` | `jsfallback` | `main` | `-7` | — | — | `rtl2.elm` |
-| 700 | `scopedup` | `jsfallback` | `main` | `17` | — | — | `scopedup.elm` |
-| 701 | `selfqual` | `jsfallback` | `main` | `42` | — | — | `selfqual.elm` |
-| 702 | `setops` | `jsfallback` | `main` | `168` | — | — | `setops.elm` |
-| 703 | `shortcircuit` | `jsfallback` | `main` | `1` | — | — | `shortcircuit.elm` |
-| 704 | `stageemit` | `jsfallback` | `main` | `"hello, world!"` | — | — | `stageemit.elm` |
-| 705 | `subpartial` | `jsfallback` | `main` | `2` | — | — | `subpartial.elm` |
-| 706 | `a3_given_parked` | `elmerr` | — | `a `given` constraint inside a polymorphic `type` binder is parked (A2b)` | — | — | `a3_given_parked.elm` |
-| 707 | `a3_given_show` | `givenrow` | `main` | `"7!"` | — | — | `a3_given_show.elm` |
-| 708 | `a3_given_decode` | `givenrow` | `main` | `"40"` | — | — | `a3_given_decode.elm` |
-| 709 | `a3_given_here` | `givenrow` | `main` | `42` | — | — | `a3_given_here.elm` |
-| 710 | `a3_given_ambig` | `givenreject` | — | `ambiguous instance for A3GivenAmbiglib.Show a: A3GivenAmbig, A3GivenAmbiglib` | — | — | `a3_given_ambig.elm` |
-| 711 | `a3_given_none` | `elmerr` | — | `no instance for A3GivenNone.Decode a` | — | — | `a3_given_none.elm` |
-| 712 | `a3_given_wrong` | `elmerr` | — | `no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int` | — | — | `a3_given_wrong.elm` |
-| 713 | `a3_given_rank2` | `elmerr` | — | `a `type` binder is allowed only in a function's argument position` | — | — | `a3_given_rank2.elm` |
-| 714 | `a3_given_wildcard` | `givenreject` | — | `no instance for A3GivenWildcard.Show a` | — | — | `a3_given_wildcard.elm` |
-| 715 | `given_alt` | `given_alt` | `main` | `"7\|none"` | — | — | `GivenAlt.elm` |
-| 716 | `given_codec` | `given_codec` | `main` | `"42\|hi"` | — | — | `GivenCodec.elm` |
-| 717 | `given_codec_parametric` | `elmerr` | — | `no instance for GivenCodecParametric.Codec a` | — | — | `GivenCodecParametric.elm` |
+| 392 | `rank2_aliasfield` | `rank2_aliasfield` | `main` | `41` | — | — | `rank2_aliasfield.elm` |
+| 393 | `a2b_tuplepos` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_tuplepos.elm` |
+| 394 | `a2b_ctorarg` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_ctorarg.elm` |
+| 395 | `a2b_ctorresult` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_ctorresult.elm` |
+| 396 | `a2b_aliastop` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_aliastop.elm` |
+| 397 | `a2b_letsig` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_letsig.elm` |
+| 398 | `a2b_letsig_ok` | `a2b_letsig_ok` | `main` | `3` | — | — | `a2b_letsig_ok.elm` |
+| 399 | `rank2_handler` | `rank2_handler` | `main` | `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` | — | — | `Handler.elm` |
+| 400 | `rank2_flagship` | `rank2_flagship` | `main` | `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\\x -> (x + 3))"` | — | — | `StagedRank2.elm` |
+| 401 | `rank2_openbinder_neg` | `elmerr` | — | `open code cannot be rendered: bind x first` | — | — | `rank2_openbinder_neg.elm` |
+| 402 | `rank2_render_name` | `rank2_render_name` | `main` | `"2;1;0\|<hi>"` | — | — | `rank2_render_name.elm` |
+| 403 | `letgen_rigid_launder` | `intreject` | — | `cannot unify number with a` | — | — | `letgen_rigid_launder.elm` |
+| 404 | `letgen_alias_launder` | `intreject` | — | `cannot unify Int with String` | — | — | `letgen_alias_launder.elm` |
+| 405 | `stagehook_main` | `stagehook` | `main` | `"20:30:0"` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
+| 406 | `stagehook_main` | `stagehooktwin` | `main` | `"20:30:0"` | — | — | `stagehook_main.elm` |
+| 407 | `stagehook_main` | `stagetext` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
+| 408 | `stagehook_main` | `stagedet` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
+| 409 | `stagehook_bad` | `stagerefuse` | — | `type error at 4:1: cannot unify String with Int` | — | — | `stagehook_bad.elm` |
+| 410 | `stagehook_nomod` | `stagerefuse` | — | `declares no `module <Name>` header` | — | — | `stagehook_nomod.elm` |
+| 411 | `m1_stage` | `stagetypes` | `main` | `m1_stage` | `StageHookGen.emit stagehook_gen` | — | `m1_stage.elm` |
+| 412 | `stagedinterp_main` | `stagedinterp` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedMain.elm` |
+| 413 | `stagedinterp_main` | `stagedinterptwin` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTwin.elm` |
+| 414 | `stagedinterp_main` | `stagedinterpdet` | `main` | `StagedEmit` | — | — | `StagedMain.elm` |
+| 415 | `stagedinterp_main` | `stageinterptext` | `main` | `StagedEmit` | `StagedEmit stagedinterp.module` | — | `StagedMain.elm` |
+| 416 | `stagedtyped_main` | `stagedtyped` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTypedMain.elm` |
+| 417 | `stagedtyped_main` | `stagedtypedtext` | `main` | `StagedTypedEmit` | `text StagedTypedEmit stagedtyped.module` | — | `StagedTypedMain.elm` |
+| 418 | `stagedtyped_main` | `stagedtypeddet` | `main` | `StagedTypedEmit` | `det StagedTypedEmit` | — | `StagedTypedMain.elm` |
+| 419 | `stagedtyped_oracle` | `stagedtypedoracle` | `main` | `"p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok"` | — | — | `StagedTypedOracle.elm` |
+| 420 | `stagedtyped_open` | `stagedtypedopen` | — | `code cannot be rendered: bind x first` | `open code cannot be rendered: bind x first` | — | `StagedTypedMain.elm` |
+| 421 | `links_main` | `linkstab` | `main` | `"/user/42\|user=/user/42=>42;search=/search/q/cat=>cat;"` | — | — | `LinksMain.elm` |
+| 422 | `links_emit_text` | `linkstab` | `main` | `main` | `text LinksEmit links_emit.module` | — | `LinksMain.elm` |
+| 423 | `links_det` | `linkstab` | `main` | `main` | `det LinksEmit` | — | `LinksMain.elm` |
+| 424 | `links_oracle` | `linkstab` | `main` | `"user=ok:search=ok:link=ok"` | — | — | `LinksOracle.elm` |
+| 425 | `links_mismatch` | `linkstab` | `main` | — | `refuse missing field user` | — | `links_mismatch.elm` |
+| 426 | `links_notlist` | `linkstab` | `main` | — | `refuse cannot unify number with` | — | `links_notlist.elm` |
+| 427 | `links_dup` | `linkstab` | `main` | — | `refuse a record field label must be defined once: `user` is defined twice` | — | `links_dup.elm` |
+| 428 | `links_openrender` | `stagereject` | — | `open code cannot be rendered: bind n first` | — | — | `links_openrender.elm` |
+| 429 | `links_rigid` | `stagereject` | — | `type variable a is rigid (from the signature) and cannot be unified with String` | — | — | `links_rigid.elm` |
+| 430 | `router_app` | `routerstab` | `main` | `"user 42\|index\|2"` | `app` | — | `App.elm` |
+| 431 | `router_types` | `routerstab` | `main` | `router_types` | `types` | — | `App.elm` |
+| 432 | `router_main` | `routerstab` | `main` | `"user 42\|404\|user 42"` | `main` | — | `App.elm` |
+| 433 | `router_emit_text` | `routerstab` | `main` | `main` | `text RouterEmit router_emit.module` | — | `App.elm` |
+| 434 | `router_oracle` | `routerstab` | `main` | `"user=ok:index=ok:miss=ok:table=ok"` | `oracle` | — | `App.elm` |
+| 435 | `router_det` | `routerstab` | `main` | `main` | `det RouterEmit` | — | `App.elm` |
+| 436 | `router_mismatch` | `routerstab` | `main` | `main` | `refuse router_mismatch.elm unknown name: handleUserz` | — | `App.elm` |
+| 437 | `router_badparam` | `routerstab` | `main` | `main` | `refuse1 router_badparam.elm cannot be written as a module` | — | `App.elm` |
+| 438 | `router_duplabel` | `routerstab` | `main` | `main` | `refuse router_duplabel.elm a record field label must be defined once: `user` is defined twice` | — | `App.elm` |
+| 439 | `letstar` | `expandrow` | — | `expected/letstar.txt` | — | — | `letstar.elm` |
+| 440 | `argument` | `expandrow` | — | `expected/argument.txt` | — | — | `argument.elm` |
+| 441 | `nesting` | `expandrow` | — | `expected/nesting.txt` | — | — | `nesting.elm` |
+| 442 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
+| 443 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
+| 444 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
+| 445 | `hole_synth_adt` | `holerow` | `main` | `"red"` | — | — | `hole_synth_adt.elm` |
+| 446 | `hole_synth_record` | `holerow` | `main` | `"\|0"` | — | — | `hole_synth_record.elm` |
+| 447 | `hole_synth_fun` | `holerow` | `main` | `0` | — | — | `hole_synth_fun.elm` |
+| 448 | `hole_synth_deep` | `holerow` | `main` | `"0\|0"` | — | — | `hole_synth_deep.elm` |
+| 449 | `hole_synth_value` | `holerow` | `main` | `0` | — | — | `hole_synth_value.elm` |
+| 450 | `hole_unchecked` | `elmerr` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_unchecked.elm` |
+| 451 | `hole_undetermined` | `elmerr` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_undetermined.elm` |
+| 452 | `hole_rigid` | `elmerr` | — | `cannot synthesize a term at the rigid type variable` | — | — | `hole_rigid.elm` |
+| 453 | `hole_toodeep` | `elmerr` | — | `cannot synthesize a term of type HoleToodeep.L1 after depth 3 - candidates tried: MkL1/1` | — | — | `hole_toodeep.elm` |
+| 454 | `hole_never` | `elmerr` | — | `cannot synthesize a term of type Never after depth 3 - candidates tried: (none)` | — | — | `hole_never.elm` |
+| 455 | `hole_quote` | `stagereject` | — | `a synthesis hole inside a quote is not supported yet (holesynth U2)` | — | — | `hole_quote.elm` |
+| 456 | `hole_toodeep` | `m3row` | `main` | `0` | — | — | `hole_toodeep.elm` |
+| 457 | `m3_refuse` | `m3reject` | — | ` + model: 0` | — | — | `m3_refuse.elm` |
+| 458 | `hole_toodeep` | `m3det` | `main` | — | — | — | `hole_toodeep.elm` |
+| 459 | `hole_rigid` | `m3reject` | — | `cannot synthesize a term at the rigid type variable` | — | — | `hole_rigid.elm` |
+| 460 | `hole_undetermined` | `m3reject` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_undetermined.elm` |
+| 461 | `hole_toodeep` | `m3rdet` | `main` | — | — | — | `hole_toodeep.elm` |
+| 462 | `m3_refuse` | `m3k` | — | — | — | — | `m3_refuse.elm` |
+| 463 | `m3_refuse` | `m3seed` | — | — | — | — | `m3_refuse.elm` |
+| 464 | `m3_refuse` | `m3bad` | — | — | — | — | `m3_refuse.elm` |
+| 465 | `m3bench` | `m3bench` | — | — | — | — | — |
+| 466 | `m1_handler` | `holerow` | `main` | `"x"` | — | — | `m1_handler.elm` |
+| 467 | `m1_multifield` | `holerow` | `main` | `"ab"` | — | — | `m1_multifield.elm` |
+| 468 | `m1_nested` | `holerow` | `main` | `"deep"` | — | — | `m1_nested.elm` |
+| 469 | `m1_undetermined` | `elmerr` | — | `an annotation hole `_` is not determined by its definition's demands` | — | — | `m1_undetermined.elm` |
+| 470 | `m1_rigid` | `elmerr` | — | `an annotation hole `_` cannot be closed over a shape containing a rigid type variable` | — | — | `m1_rigid.elm` |
+| 471 | `m1_nonrow` | `elmerr` | — | `an annotation hole `_` was constrained to a type that is not a record row` | — | — | `m1_nonrow.elm` |
+| 472 | `m1_twohole` | `elmerr` | — | `two annotation holes `_` would share a row; the interaction is refused` | — | — | `m1_twohole.elm` |
+| 473 | `m1_conflicting` | `elmerr` | — | `cannot unify Int with String` | — | — | `m1_conflicting.elm` |
+| 474 | `m1_extra_field` | `elmerr` | — | `missing field extra` | — | — | `m1_extra_field.elm` |
+| 475 | `m1_unchecked` | `elmerr` | — | `an annotation hole `_` is not closed yet (M1 U2)` | — | — | `m1_unchecked.elm` |
+| 476 | `dupfield` | `elmerr` | — | `a record field label must be defined once: `user` is defined twice` | — | — | `dupfield.elm` |
+| 477 | `dupinsert` | `elmerr` | — | `a record field label must be defined once: `x` is defined twice` | — | — | `dupinsert.elm` |
+| 478 | `adtcase` | `jsrun` | `main` | `13` | — | — | `adtcase.elm` |
+| 479 | `adteval` | `jsrun` | `main` | `20` | — | — | `adteval.elm` |
+| 480 | `appendres` | `jsrun` | `main` | `5` | — | — | `appendres.elm` |
+| 481 | `applytwice` | `jsrun` | `main` | `12` | — | — | `applytwice.elm` |
+| 482 | `arraybasic` | `jsrun` | `main` | `20799` | — | — | `arraybasic.elm` |
+| 483 | `arraystress` | `jsrun` | `main` | `7947531` | — | — | `arraystress.elm` |
+| 484 | `biglist` | `jsrun` | `main` | `2003000` | — | — | `biglist.elm` |
+| 485 | `bitwise` | `jsrun` | `main` | `446` | — | — | `bitwise.elm` |
+| 486 | `boolcase` | `jsrun` | `main` | `0` | — | — | `boolcase.elm` |
+| 487 | `closure` | `jsrun` | `main` | `8` | — | — | `closure.elm` |
+| 488 | `cmporder` | `jsrun` | `main` | `"LT GT EQ LT EQ LT GT EQ LT EQ LT EQ GT LT EQ LT LT EQ"` | — | — | `cmporder.elm` |
+| 489 | `const` | `jsrun` | `answer` | `42` | — | — | `const.elm` |
+| 490 | `countcase` | `jsrun` | `main` | `0` | — | — | `countcase.elm` |
+| 491 | `crossref` | `jsrun` | `main` | `42` | — | — | `crossref.elm` |
+| 492 | `curry` | `jsrun` | `main` | `3` | — | — | `curry.elm` |
+| 493 | `d3row` | `jsrun` | `main` | `15` | — | — | `d3row.elm` |
+| 494 | `dictbasic` | `jsrun` | `main` | `-1956` | — | — | `dictbasic.elm` |
+| 495 | `dictstress` | `jsrun` | `main` | `1533354` | — | — | `dictstress.elm` |
+| 496 | `div` | `jsrun` | `main` | `14` | — | — | `div.elm` |
+| 497 | `eqlist` | `jsrun` | `main` | `true` | — | — | `eqlist.elm` |
+| 498 | `extrec` | `jsrun` | `main` | `29` | — | — | `extrec.elm` |
+| 499 | `floatcmp` | `jsrun` | `main` | `true` | — | — | `floatcmp.elm` |
+| 500 | `floatdiv` | `jsrun` | `main` | `3.5` | — | — | `floatdiv.elm` |
+| 501 | `floatineq` | `jsrun` | `main` | `true` | — | — | `floatineq.elm` |
+| 502 | `floatmix` | `jsrun` | `main` | `3.5` | — | — | `floatmix.elm` |
+| 503 | `floatpartial` | `jsrun` | `main` | `3.5` | — | — | `floatpartial.elm` |
+| 504 | `hole_synth_adt` | `jsrun` | `main` | `"red"` | — | — | `hole_synth_adt.elm` |
+| 505 | `hole_synth_deep` | `jsrun` | `main` | `"0\|0"` | — | — | `hole_synth_deep.elm` |
+| 506 | `hole_synth_fun` | `jsrun` | `main` | `0` | — | — | `hole_synth_fun.elm` |
+| 507 | `hole_synth_record` | `jsrun` | `main` | `"\|0"` | — | — | `hole_synth_record.elm` |
+| 508 | `hole_synth_value` | `jsrun` | `main` | `0` | — | — | `hole_synth_value.elm` |
+| 509 | `insrec` | `jsrun` | `main` | `105` | — | — | `insrec.elm` |
+| 510 | `labelnarrow` | `jsrun` | `main` | `"7:42"` | — | — | `labelnarrow.elm` |
+| 511 | `labeluser_ctor` | `jsrun` | `main` | `"x:y"` | — | — | `labeluser_ctor.elm` |
+| 512 | `labeluser_type` | `jsrun` | `main` | `"5"` | — | — | `labeluser_type.elm` |
+| 513 | `letcase` | `jsrun` | `main` | `4` | — | — | `letcase.elm` |
+| 514 | `letclosure` | `jsrun` | `main` | `18` | — | — | `letclosure.elm` |
+| 515 | `letdeeprec` | `jsrun` | `main` | `20000` | — | — | `letdeeprec.elm` |
+| 516 | `letread` | `jsrun` | `main` | `-1` | — | — | `letread.elm` |
+| 517 | `letstar` | `jsrun` | `andplus` | `42` | — | — | `letstar.elm` |
+| 518 | `letstar` | `jsrun` | `main` | `42` | — | — | `letstar.elm` |
+| 519 | `letstar` | `jsrun` | `shortcircuit` | `-1` | — | — | `letstar.elm` |
+| 520 | `letstar_res` | `jsrun` | `andplus` | `42` | — | — | `letstar_res.elm` |
+| 521 | `letstar_res` | `jsrun` | `main` | `42` | — | — | `letstar_res.elm` |
+| 522 | `letstar_res` | `jsrun` | `shortcircuit` | `-1` | — | — | `letstar_res.elm` |
+| 523 | `lexselftail` | `jsrun` | `main` | `500500` | — | — | `lexselftail.elm` |
+| 524 | `liftcapconfl` | `jsrun` | `main` | `51` | — | — | `liftcapconfl.elm` |
+| 525 | `liftcapconfl2` | `jsrun` | `main` | `51` | — | — | `liftcapconfl2.elm` |
+| 526 | `liftcycshadows` | `jsrun` | `main` | `0` | — | — | `liftcycshadows.elm` |
+| 527 | `liftdelegate` | `jsrun` | `main` | `5` | — | — | `liftdelegate.elm` |
+| 528 | `liftdelegmut` | `jsrun` | `main` | `0` | — | — | `liftdelegmut.elm` |
+| 529 | `liftdisjoint` | `jsrun` | `main` | `35` | — | — | `liftdisjoint.elm` |
+| 530 | `liftdisjointshadow` | `jsrun` | `main` | `3` | — | — | `liftdisjointshadow.elm` |
+| 531 | `liftenclosing` | `jsrun` | `main` | `100` | — | — | `liftenclosing.elm` |
+| 532 | `liftfirstclass` | `jsrun` | `main` | `100` | — | — | `liftfirstclass.elm` |
+| 533 | `liftfwd` | `jsrun` | `main` | `6` | — | — | `liftfwd.elm` |
+| 534 | `liftfwdback` | `jsrun` | `main` | `6` | — | — | `liftfwdback.elm` |
+| 535 | `liftfwdmix` | `jsrun` | `main` | `11` | — | — | `liftfwdmix.elm` |
+| 536 | `liftmodfwd` | `jsrun` | `main` | `999` | — | — | `liftmodfwd.elm` |
+| 537 | `liftmutual` | `jsrun` | `main` | `42` | — | — | `liftmutual.elm` |
+| 538 | `liftnested` | `jsrun` | `main` | `1002` | — | — | `liftnested.elm` |
+| 539 | `liftnestedfinal` | `jsrun` | `main` | `1002` | — | — | `liftnestedfinal.elm` |
+| 540 | `liftnestedrec` | `jsrun` | `main` | `100` | — | — | `liftnestedrec.elm` |
+| 541 | `liftnestedtuple` | `jsrun` | `main` | `1003` | — | — | `liftnestedtuple.elm` |
+| 542 | `liftprelfwdfn` | `jsrun` | `main` | `1000` | — | — | `liftprelfwdfn.elm` |
+| 543 | `liftprelude` | `jsrun` | `main` | `7` | — | — | `liftprelude.elm` |
+| 544 | `liftpreludefwd` | `jsrun` | `main` | `2` | — | — | `liftpreludefwd.elm` |
+| 545 | `liftrelaxleak` | `jsrun` | `main` | `999` | — | — | `liftrelaxleak.elm` |
+| 546 | `liftself` | `jsrun` | `main` | `515` | — | — | `liftself.elm` |
+| 547 | `liftseqcap` | `jsrun` | `main` | `2` | — | — | `liftseqcap.elm` |
+| 548 | `liftshadow` | `jsrun` | `main` | `13` | — | — | `liftshadow.elm` |
+| 549 | `liftstaycall` | `jsrun` | `main` | `702` | — | — | `liftstaycall.elm` |
+| 550 | `liftstayfwd` | `jsrun` | `main` | `999` | — | — | `liftstayfwd.elm` |
+| 551 | `listcase` | `jsrun` | `main` | `15` | — | — | `listcase.elm` |
+| 552 | `m1_handler` | `jsrun` | `main` | `"x"` | — | — | `m1_handler.elm` |
+| 553 | `m1_multifield` | `jsrun` | `main` | `"ab"` | — | — | `m1_multifield.elm` |
+| 554 | `m1_nested` | `jsrun` | `main` | `"deep"` | — | — | `m1_nested.elm` |
+| 555 | `mxint` | `jsrun` | `main` | `175` | — | — | `mxint.elm` |
+| 556 | `mxstring` | `jsrun` | `main` | `"2:Ann, Bo\|Hi Ann!"` | — | — | `mxstring.elm` |
+| 557 | `nested` | `jsrun` | `main` | `7` | — | — | `nested.elm` |
+| 558 | `opvalue` | `jsrun` | `main` | `3` | — | — | `opvalue.elm` |
+| 559 | `overapply` | `jsrun` | `main` | `10` | — | — | `overapply.elm` |
+| 560 | `p2pad` | `jsrun` | `main` | `"11111111111111\|========================================\|    ab\|ab    "` | — | — | `p2pad.elm` |
+| 561 | `partial` | `jsrun` | `main` | `8` | — | — | `partial.elm` |
+| 562 | `patterns` | `jsrun` | `main` | `1151` | — | — | `patterns.elm` |
+| 563 | `rank2_alpha` | `jsrun` | `main` | `1` | — | — | `rank2_alpha.elm` |
+| 564 | `rank2_flagship` | `jsrun` | `main` | `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\\x -> (x + 3))"` | — | — | `StagedRank2.elm` |
+| 565 | `rank2_handler` | `jsrun` | `main` | `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` | — | — | `Handler.elm` |
+| 566 | `rank2_id` | `jsrun` | `main` | `"1\|x"` | — | — | `rank2_id.elm` |
+| 567 | `rank2_nested` | `jsrun` | `main` | `2` | — | — | `rank2_nested.elm` |
+| 568 | `rank2_render_name` | `jsrun` | `main` | `"2;1;0\|<hi>"` | — | — | `rank2_render_name.elm` |
+| 569 | `rank2_spec` | `jsrun` | `main` | `"1\|x"` | — | — | `rank2_spec.elm` |
+| 570 | `recalias` | `jsrun` | `main` | `33` | — | — | `recalias.elm` |
+| 571 | `records` | `jsrun` | `main` | `40` | — | — | `records.elm` |
+| 572 | `refutpos` | `jsrun` | `main` | `5` | — | — | `refutpos.elm` |
+| 573 | `resultmaybe` | `jsrun` | `main` | `"42 7 12 N 1 0 7 N 123 O42 E 9 5 O42 E E4 77 N O8 E 1 0 O6"` | — | — | `resultmaybe.elm` |
+| 574 | `rowgadt_eval` | `jsrun` | `main` | `[cons 1 . true]` | — | — | `rowgadt_eval.elm` |
+| 575 | `rowgadt_fsm` | `jsrun` | `main` | `"open:42"` | — | — | `rowgadt_fsm.elm` |
+| 576 | `rowgadt_fsm_nested` | `jsrun` | `main` | `"open:42"` | — | — | `rowgadt_fsm_nested.elm` |
+| 577 | `rowgadt_het` | `jsrun` | `main` | `"hi3"` | — | — | `rowgadt_het.elm` |
+| 578 | `rowgadt_l3i` | `jsrun` | `main` | `"3"` | — | — | `rowgadt_l3i.elm` |
+| 579 | `rowgadt_l3iii` | `jsrun` | `main` | `1` | — | — | `rowgadt_l3iii.elm` |
+| 580 | `rowgadt_lvar` | `jsrun` | `main` | `"(1 + x)"` | — | — | `rowgadt_lvar.elm` |
+| 581 | `rowpoly` | `jsrun` | `main` | `34` | — | — | `rowpoly.elm` |
+| 582 | `rtl1` | `jsrun` | `main` | `7` | — | — | `rtl1.elm` |
+| 583 | `rtl2` | `jsrun` | `main` | `-7` | — | — | `rtl2.elm` |
+| 584 | `scopedup` | `jsrun` | `main` | `17` | — | — | `scopedup.elm` |
+| 585 | `selfqual` | `jsrun` | `main` | `42` | — | — | `selfqual.elm` |
+| 586 | `setops` | `jsrun` | `main` | `168` | — | — | `setops.elm` |
+| 587 | `shortcircuit` | `jsrun` | `main` | `1` | — | — | `shortcircuit.elm` |
+| 588 | `stageemit` | `jsrun` | `main` | `"hello, world!"` | — | — | `stageemit.elm` |
+| 589 | `strings` | `jsrun` | `main` | `"6:5:x, y, z"` | — | — | `strings.elm` |
+| 590 | `subpartial` | `jsrun` | `main` | `2` | — | — | `subpartial.elm` |
+| 591 | `strings` | `jsfallback` | `main` | `"6:5:x, y, z"` | — | — | `strings.elm` |
+| 592 | `records` | `jsfallback` | `main` | `40` | — | — | `records.elm` |
+| 593 | `listcase` | `jsfallback` | `main` | `15` | — | — | `listcase.elm` |
+| 594 | `adtcase` | `jsfallback` | `main` | `13` | — | — | `adtcase.elm` |
+| 595 | `arraybasic` | `jsfallback` | `main` | `20799` | — | — | `arraybasic.elm` |
+| 596 | `taildeep` | `jsfallback` | `main` | `10000000` | — | — | `taildeep.elm` |
+| 597 | `tailswap` | `jsfallback` | `main` | `21` | — | — | `tailswap.elm` |
+| 598 | `wasm2int` | `jsfallback` | `main` | `42` | — | — | `wasm2int.elm` |
+| 599 | `wasm2string` | `jsfallback` | `main` | `6` | — | — | `wasm2string.elm` |
+| 600 | `wasm2import` | `jsfallback` | `main` | `true` | — | — | `wasm2import.elm` |
+| 601 | `wasm2record` | `jsfallback` | `main` | `true` | — | — | `wasm2record.elm` |
+| 602 | `wasm2cons` | `jsfallback` | `main` | `true` | — | — | `wasm2cons.elm` |
+| 603 | `wasm2adt` | `jsfallback` | `main` | `true` | — | — | `wasm2adt.elm` |
+| 604 | `adteval` | `jsfallback` | `main` | `20` | — | — | `adteval.elm` |
+| 605 | `appendres` | `jsfallback` | `main` | `5` | — | — | `appendres.elm` |
+| 606 | `applytwice` | `jsfallback` | `main` | `12` | — | — | `applytwice.elm` |
+| 607 | `arraystress` | `jsfallback` | `main` | `7947531` | — | — | `arraystress.elm` |
+| 608 | `biglist` | `jsfallback` | `main` | `2003000` | — | — | `biglist.elm` |
+| 609 | `bitwise` | `jsfallback` | `main` | `446` | — | — | `bitwise.elm` |
+| 610 | `boolcase` | `jsfallback` | `main` | `0` | — | — | `boolcase.elm` |
+| 611 | `closure` | `jsfallback` | `main` | `8` | — | — | `closure.elm` |
+| 612 | `cmporder` | `jsfallback` | `main` | `"LT GT EQ LT EQ LT GT EQ LT EQ LT EQ GT LT EQ LT LT EQ"` | — | — | `cmporder.elm` |
+| 613 | `const` | `jsfallback` | `answer` | `42` | — | — | `const.elm` |
+| 614 | `countcase` | `jsfallback` | `main` | `0` | — | — | `countcase.elm` |
+| 615 | `crossref` | `jsfallback` | `main` | `42` | — | — | `crossref.elm` |
+| 616 | `curry` | `jsfallback` | `main` | `3` | — | — | `curry.elm` |
+| 617 | `d3row` | `jsfallback` | `main` | `15` | — | — | `d3row.elm` |
+| 618 | `dictbasic` | `jsfallback` | `main` | `-1956` | — | — | `dictbasic.elm` |
+| 619 | `dictstress` | `jsfallback` | `main` | `1533354` | — | — | `dictstress.elm` |
+| 620 | `div` | `jsfallback` | `main` | `14` | — | — | `div.elm` |
+| 621 | `eqlist` | `jsfallback` | `main` | `true` | — | — | `eqlist.elm` |
+| 622 | `extrec` | `jsfallback` | `main` | `29` | — | — | `extrec.elm` |
+| 623 | `floatcmp` | `jsfallback` | `main` | `true` | — | — | `floatcmp.elm` |
+| 624 | `floatdiv` | `jsfallback` | `main` | `3.5` | — | — | `floatdiv.elm` |
+| 625 | `floatineq` | `jsfallback` | `main` | `true` | — | — | `floatineq.elm` |
+| 626 | `floatmix` | `jsfallback` | `main` | `3.5` | — | — | `floatmix.elm` |
+| 627 | `floatpartial` | `jsfallback` | `main` | `3.5` | — | — | `floatpartial.elm` |
+| 628 | `hole_synth_adt` | `jsfallback` | `main` | `"red"` | — | — | `hole_synth_adt.elm` |
+| 629 | `hole_synth_deep` | `jsfallback` | `main` | `"0\|0"` | — | — | `hole_synth_deep.elm` |
+| 630 | `hole_synth_fun` | `jsfallback` | `main` | `0` | — | — | `hole_synth_fun.elm` |
+| 631 | `hole_synth_record` | `jsfallback` | `main` | `"\|0"` | — | — | `hole_synth_record.elm` |
+| 632 | `hole_synth_value` | `jsfallback` | `main` | `0` | — | — | `hole_synth_value.elm` |
+| 633 | `insrec` | `jsfallback` | `main` | `105` | — | — | `insrec.elm` |
+| 634 | `labelnarrow` | `jsfallback` | `main` | `"7:42"` | — | — | `labelnarrow.elm` |
+| 635 | `labeluser_ctor` | `jsfallback` | `main` | `"x:y"` | — | — | `labeluser_ctor.elm` |
+| 636 | `labeluser_type` | `jsfallback` | `main` | `"5"` | — | — | `labeluser_type.elm` |
+| 637 | `letcase` | `jsfallback` | `main` | `4` | — | — | `letcase.elm` |
+| 638 | `letclosure` | `jsfallback` | `main` | `18` | — | — | `letclosure.elm` |
+| 639 | `letdeeprec` | `jsfallback` | `main` | `20000` | — | — | `letdeeprec.elm` |
+| 640 | `letread` | `jsfallback` | `main` | `-1` | — | — | `letread.elm` |
+| 641 | `letstar` | `jsfallback` | `andplus` | `42` | — | — | `letstar.elm` |
+| 642 | `letstar` | `jsfallback` | `main` | `42` | — | — | `letstar.elm` |
+| 643 | `letstar` | `jsfallback` | `shortcircuit` | `-1` | — | — | `letstar.elm` |
+| 644 | `letstar_res` | `jsfallback` | `andplus` | `42` | — | — | `letstar_res.elm` |
+| 645 | `letstar_res` | `jsfallback` | `main` | `42` | — | — | `letstar_res.elm` |
+| 646 | `letstar_res` | `jsfallback` | `shortcircuit` | `-1` | — | — | `letstar_res.elm` |
+| 647 | `lexselftail` | `jsfallback` | `main` | `500500` | — | — | `lexselftail.elm` |
+| 648 | `liftcapconfl` | `jsfallback` | `main` | `51` | — | — | `liftcapconfl.elm` |
+| 649 | `liftcapconfl2` | `jsfallback` | `main` | `51` | — | — | `liftcapconfl2.elm` |
+| 650 | `liftcycshadows` | `jsfallback` | `main` | `0` | — | — | `liftcycshadows.elm` |
+| 651 | `liftdelegate` | `jsfallback` | `main` | `5` | — | — | `liftdelegate.elm` |
+| 652 | `liftdelegmut` | `jsfallback` | `main` | `0` | — | — | `liftdelegmut.elm` |
+| 653 | `liftdisjoint` | `jsfallback` | `main` | `35` | — | — | `liftdisjoint.elm` |
+| 654 | `liftdisjointshadow` | `jsfallback` | `main` | `3` | — | — | `liftdisjointshadow.elm` |
+| 655 | `liftenclosing` | `jsfallback` | `main` | `100` | — | — | `liftenclosing.elm` |
+| 656 | `liftfirstclass` | `jsfallback` | `main` | `100` | — | — | `liftfirstclass.elm` |
+| 657 | `liftfwd` | `jsfallback` | `main` | `6` | — | — | `liftfwd.elm` |
+| 658 | `liftfwdback` | `jsfallback` | `main` | `6` | — | — | `liftfwdback.elm` |
+| 659 | `liftfwdmix` | `jsfallback` | `main` | `11` | — | — | `liftfwdmix.elm` |
+| 660 | `liftmodfwd` | `jsfallback` | `main` | `999` | — | — | `liftmodfwd.elm` |
+| 661 | `liftmutual` | `jsfallback` | `main` | `42` | — | — | `liftmutual.elm` |
+| 662 | `liftnested` | `jsfallback` | `main` | `1002` | — | — | `liftnested.elm` |
+| 663 | `liftnestedfinal` | `jsfallback` | `main` | `1002` | — | — | `liftnestedfinal.elm` |
+| 664 | `liftnestedrec` | `jsfallback` | `main` | `100` | — | — | `liftnestedrec.elm` |
+| 665 | `liftnestedtuple` | `jsfallback` | `main` | `1003` | — | — | `liftnestedtuple.elm` |
+| 666 | `liftprelfwdfn` | `jsfallback` | `main` | `1000` | — | — | `liftprelfwdfn.elm` |
+| 667 | `liftprelude` | `jsfallback` | `main` | `7` | — | — | `liftprelude.elm` |
+| 668 | `liftpreludefwd` | `jsfallback` | `main` | `2` | — | — | `liftpreludefwd.elm` |
+| 669 | `liftrelaxleak` | `jsfallback` | `main` | `999` | — | — | `liftrelaxleak.elm` |
+| 670 | `liftself` | `jsfallback` | `main` | `515` | — | — | `liftself.elm` |
+| 671 | `liftseqcap` | `jsfallback` | `main` | `2` | — | — | `liftseqcap.elm` |
+| 672 | `liftshadow` | `jsfallback` | `main` | `13` | — | — | `liftshadow.elm` |
+| 673 | `liftstaycall` | `jsfallback` | `main` | `702` | — | — | `liftstaycall.elm` |
+| 674 | `liftstayfwd` | `jsfallback` | `main` | `999` | — | — | `liftstayfwd.elm` |
+| 675 | `m1_handler` | `jsfallback` | `main` | `"x"` | — | — | `m1_handler.elm` |
+| 676 | `m1_multifield` | `jsfallback` | `main` | `"ab"` | — | — | `m1_multifield.elm` |
+| 677 | `m1_nested` | `jsfallback` | `main` | `"deep"` | — | — | `m1_nested.elm` |
+| 678 | `mxint` | `jsfallback` | `main` | `175` | — | — | `mxint.elm` |
+| 679 | `mxstring` | `jsfallback` | `main` | `"2:Ann, Bo\|Hi Ann!"` | — | — | `mxstring.elm` |
+| 680 | `nested` | `jsfallback` | `main` | `7` | — | — | `nested.elm` |
+| 681 | `opvalue` | `jsfallback` | `main` | `3` | — | — | `opvalue.elm` |
+| 682 | `overapply` | `jsfallback` | `main` | `10` | — | — | `overapply.elm` |
+| 683 | `p2pad` | `jsfallback` | `main` | `"11111111111111\|========================================\|    ab\|ab    "` | — | — | `p2pad.elm` |
+| 684 | `partial` | `jsfallback` | `main` | `8` | — | — | `partial.elm` |
+| 685 | `patterns` | `jsfallback` | `main` | `1151` | — | — | `patterns.elm` |
+| 686 | `rank2_alpha` | `jsfallback` | `main` | `1` | — | — | `rank2_alpha.elm` |
+| 687 | `rank2_flagship` | `jsfallback` | `main` | `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\\x -> (x + 3))"` | — | — | `StagedRank2.elm` |
+| 688 | `rank2_handler` | `jsfallback` | `main` | `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` | — | — | `Handler.elm` |
+| 689 | `rank2_id` | `jsfallback` | `main` | `"1\|x"` | — | — | `rank2_id.elm` |
+| 690 | `rank2_nested` | `jsfallback` | `main` | `2` | — | — | `rank2_nested.elm` |
+| 691 | `rank2_render_name` | `jsfallback` | `main` | `"2;1;0\|<hi>"` | — | — | `rank2_render_name.elm` |
+| 692 | `rank2_spec` | `jsfallback` | `main` | `"1\|x"` | — | — | `rank2_spec.elm` |
+| 693 | `recalias` | `jsfallback` | `main` | `33` | — | — | `recalias.elm` |
+| 694 | `refutpos` | `jsfallback` | `main` | `5` | — | — | `refutpos.elm` |
+| 695 | `resultmaybe` | `jsfallback` | `main` | `"42 7 12 N 1 0 7 N 123 O42 E 9 5 O42 E E4 77 N O8 E 1 0 O6"` | — | — | `resultmaybe.elm` |
+| 696 | `rowgadt_eval` | `jsfallback` | `main` | `[cons 1 . true]` | — | — | `rowgadt_eval.elm` |
+| 697 | `rowgadt_fsm` | `jsfallback` | `main` | `"open:42"` | — | — | `rowgadt_fsm.elm` |
+| 698 | `rowgadt_fsm_nested` | `jsfallback` | `main` | `"open:42"` | — | — | `rowgadt_fsm_nested.elm` |
+| 699 | `rowgadt_het` | `jsfallback` | `main` | `"hi3"` | — | — | `rowgadt_het.elm` |
+| 700 | `rowgadt_l3i` | `jsfallback` | `main` | `"3"` | — | — | `rowgadt_l3i.elm` |
+| 701 | `rowgadt_l3iii` | `jsfallback` | `main` | `1` | — | — | `rowgadt_l3iii.elm` |
+| 702 | `rowgadt_lvar` | `jsfallback` | `main` | `"(1 + x)"` | — | — | `rowgadt_lvar.elm` |
+| 703 | `rowpoly` | `jsfallback` | `main` | `34` | — | — | `rowpoly.elm` |
+| 704 | `rtl1` | `jsfallback` | `main` | `7` | — | — | `rtl1.elm` |
+| 705 | `rtl2` | `jsfallback` | `main` | `-7` | — | — | `rtl2.elm` |
+| 706 | `scopedup` | `jsfallback` | `main` | `17` | — | — | `scopedup.elm` |
+| 707 | `selfqual` | `jsfallback` | `main` | `42` | — | — | `selfqual.elm` |
+| 708 | `setops` | `jsfallback` | `main` | `168` | — | — | `setops.elm` |
+| 709 | `shortcircuit` | `jsfallback` | `main` | `1` | — | — | `shortcircuit.elm` |
+| 710 | `stageemit` | `jsfallback` | `main` | `"hello, world!"` | — | — | `stageemit.elm` |
+| 711 | `subpartial` | `jsfallback` | `main` | `2` | — | — | `subpartial.elm` |
+| 712 | `a3_given_parked` | `elmerr` | — | `a `given` constraint inside a polymorphic `type` binder is parked (A2b)` | — | — | `a3_given_parked.elm` |
+| 713 | `a3_given_show` | `givenrow` | `main` | `"7!"` | — | — | `a3_given_show.elm` |
+| 714 | `a3_given_decode` | `givenrow` | `main` | `"40"` | — | — | `a3_given_decode.elm` |
+| 715 | `a3_given_here` | `givenrow` | `main` | `42` | — | — | `a3_given_here.elm` |
+| 716 | `a3_given_ambig` | `givenreject` | — | `ambiguous instance for A3GivenAmbiglib.Show a: A3GivenAmbig, A3GivenAmbiglib` | — | — | `a3_given_ambig.elm` |
+| 717 | `a3_given_none` | `elmerr` | — | `no instance for A3GivenNone.Decode a` | — | — | `a3_given_none.elm` |
+| 718 | `a3_given_wrong` | `elmerr` | — | `no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int` | — | — | `a3_given_wrong.elm` |
+| 719 | `a3_given_rank2` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a3_given_rank2.elm` |
+| 720 | `a3_given_wildcard` | `givenreject` | — | `no instance for A3GivenWildcard.Show a` | — | — | `a3_given_wildcard.elm` |
+| 721 | `given_alt` | `given_alt` | `main` | `"7\|none"` | — | — | `GivenAlt.elm` |
+| 722 | `given_codec` | `given_codec` | `main` | `"42\|hi"` | — | — | `GivenCodec.elm` |
+| 723 | `given_codec_parametric` | `elmerr` | — | `no instance for GivenCodecParametric.Codec a` | — | — | `GivenCodecParametric.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 717 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 723 checks.

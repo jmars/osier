@@ -2292,8 +2292,13 @@ elmerr rank2_branch_neg 'is rigid (from the signature) and cannot be unified wit
 # The escape check: the skolem reached a variable IN SCOPE that outlives the
 # argument (an enclosing lambda's parameter).
 elmerr rank2_escape_neg 'the polymorphic argument'"'"'s type variable escapes its argument'
-# The position rule, by name (the RESULT position; A2b's territory).
-elmerr rank2_posrefuse 'a `type` binder is allowed only in a function'"'"'s argument position'
+# The RESULT position — A2b U1 legalized it, so this row pins the refusal the
+# CHECKER still gives it: the clause's body is INFERRED (`\x -> x` at a fresh
+# variable) and then unified with the expected `(type a. a -> a)`, which the
+# unifier refuses by name. A2b U2's result-position CHECK SEAT is what flips
+# this row to a positive; until it lands, "the position rule no longer refuses
+# the result" is exactly what this message MEASURES.
+elmerr rank2_posrefuse 'a polymorphic type may not be unified'
 # No shadowing, by name.
 elmerr rank2_shadow 'a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)'
 # --- RANK-2 U2-FIX: THE TWO SOUNDNESS-REVIEW SHOULD-FIXES ---
@@ -2303,16 +2308,39 @@ elmerr rank2_shadow 'a nested `type` binder may not reuse a name that is used el
 # names and must COMPILE (the U2 rule counted occurrences annotation-wide and
 # refused it; `rank2_shadow` above stays red, which is the other side).
 #
-# `rank2_aliasfield` is the position rule's ALIAS BYPASS: `F` is legal on its
-# own, and `type alias R = { g : F }` used to compose it into a RECORD FIELD
-# with no named refusal (U2: this program COMPILED end-to-end). The refusal is
-# now the position rule's name, at the alias body.
+# `rank2_aliasfield` was the position rule's ALIAS BYPASS: `F` is legal on its
+# own, and `type alias R = { g : F }` composed it into a RECORD FIELD with no
+# named refusal, which U2 closed with the CONVERTED walk. It is now a POSITIVE:
+# A2b U1 makes a record field's type a legal position, so the row keeps its job
+# (the alias-composed route into a field, which only the converted walk can see)
+# and pins the accept instead of the refusal. `use r = r.g (\x -> x)` reads the
+# field and applies the polytyped argument, so the field's whole route is used.
 #
-# Both register NO compile group, like the rows above.  The merged registry's
-# arithmetic is 372 (main @ 0a7adac) - 1 (U1's row retired above) + 8 (U2's) +
-# 2 (the fix's) = 381.
+# Both register NO compile group, like the rows above.
 add_check natrun rank2_alpha main "$(read_expected rank2_alpha)" "" "" "$FIX/rank2_alpha.elm" "" rank2_alpha "$FIX/rank2_alpha.elm"
-elmerr rank2_aliasfield 'a `type` binder is allowed only in a function'"'"'s argument position'
+add_check natrun rank2_aliasfield main "$(read_expected rank2_aliasfield)" "" "" "$FIX/rank2_aliasfield.elm" "" rank2_aliasfield "$FIX/rank2_aliasfield.elm"
+
+# --- A2b U1: THE VALIDATOR WIDENING (the position set + the let walk) ---
+#
+# A2b legalizes three positions — a record field, an arrow's RESULT, and a
+# `let` annotation's own scheme — and CLOSES the `let` walk gap (§9-iii). The
+# rows below pin what the rule still refuses BY NAME, plus the let annotation
+# it newly sees (legal ones must not start refusing).
+#
+# `a2b_letsig` is the walk-gap proof: MEASURED on main @898f8ac, that program
+# COMPILED, because neither `Env.firstBadBinder` nor `Env.firstBadPolyPosition`
+# descended into an expression. `Env.letSignatures` makes both walks reach every
+# `let`-embedded signature.
+#
+# NO row registers a compile group (the rank-2 shape), so the corpus baseline's
+# artifact set stays 170 and byte-identity keeps proving no live program moved.
+A2B_POSITION_MSG='a `type` binder is allowed only in a function'"'"'s argument or result position, a record field, or a let annotation'
+elmerr a2b_tuplepos "$A2B_POSITION_MSG"
+elmerr a2b_ctorarg "$A2B_POSITION_MSG"
+elmerr a2b_ctorresult "$A2B_POSITION_MSG"
+elmerr a2b_aliastop "$A2B_POSITION_MSG"
+elmerr a2b_letsig "$A2B_POSITION_MSG"
+add_check natrun a2b_letsig_ok main "$(read_expected a2b_letsig_ok)" "" "" "$FIX/a2b_letsig_ok.elm" "" a2b_letsig_ok "$FIX/a2b_letsig_ok.elm"
 
 # --- RANK-2 U3: THE EXAMPLES (the trout handler + the flagship's rank-2 positive) ---
 #
@@ -3279,7 +3307,7 @@ givenrow a3_given_here   main "$(read_expected a3_given_here)"
 givenreject a3_given_ambig a3_given_ambiglib 'ambiguous instance for A3GivenAmbiglib.Show a: A3GivenAmbig, A3GivenAmbiglib'
 elmerr a3_given_none  'no instance for A3GivenNone.Decode a'
 elmerr a3_given_wrong 'no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int'
-elmerr a3_given_rank2 'a `type` binder is allowed only in a function'"'"'s argument position'
+elmerr a3_given_rank2 'a `type` binder is allowed only in a function'"'"'s argument or result position, a record field, or a let annotation'
 
 # ======================= A3 U4: THE EXAMPLES + THE WILDCARD PIN =============
 # U4 adds NO compiler behaviour: the rows below pin what U2/U3 already do, in

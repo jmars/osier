@@ -54,6 +54,7 @@ via `src/TestMain.elm`.
 
 import Dict exposing (Dict)
 import Elm.Syntax.Declaration as Declaration exposing (Declaration(..))
+import Elm.Syntax.Expression as Expression exposing (Expression)
 import Elm.Syntax.Exposing as Exposing exposing (Exposing(..), TopLevelExpose(..))
 import Elm.Syntax.File as File
 import Elm.Syntax.Import as Import
@@ -1256,11 +1257,13 @@ collectBareArgNames ann acc =
 -- ======================= THE NESTED BINDER'S VALIDATION =======================
 
 
-{-| THE POSITION RULE's name (A2's D2: argument position only).
+{-| THE POSITION RULE's name (A2b: the argument position, the arrow's RESULT
+position, a record field, and a `let` annotation — the positions A2b widens the
+rule to and gives a CHECK seat; everything else is still refused here).
 -}
 positionMessage : String
 positionMessage =
-    "a `type` binder is allowed only in a function's argument position"
+    "a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation"
 
 
 {-| THE NO-SHADOWING RULE's name.
@@ -1517,15 +1520,17 @@ givenField underBinder field =
 {-| The first nested `type <names>+ .` binder (`TypeAnnotation.Bound`) in a
 declaration list's ANNOTATIONS that the checker must REFUSE, with the message
 naming the rule it broke. The annotation sites walked are a function or port
-signature, a constructor's argument or result type, and an alias body.
+signature, a constructor's argument or result type, an alias body, and — A2b's
+walk-gap closure — every `let`-embedded signature in a declaration's body.
 
-TWO RULES, both by name (the plan's §2/D2):
+TWO RULES, both by name (the plan's §2):
 
-1. POSITION — a binder may appear only as the domain of a `TFun` chain,
-   transitively (`t -> (type a. ...) -> r`, and a domain that is itself such a
-   chain). Every other position is refused: the result, a record field, a tuple
-   element, a type-constructor argument. A binder in one of those would be a
-   first-class polytype, which this unit does not check (parked as A2b).
+1. POSITION — a binder may appear only in a function's argument position, an
+   arrow's result position, a record field, or a `let` annotation's own scheme.
+   Every other position is refused: a tuple element, a constructor argument or
+   result, a type-constructor argument, the top of a declaration's signature or
+   an alias body. A binder in one of those would be a first-class polytype,
+   which this unit does not check.
 2. NO SHADOWING — a binder's name may not COLLIDE with another occurrence of
    the same name that the converter cannot tell it apart from: a name an
    enclosing binder already binds, or a FREE occurrence elsewhere in the
@@ -1683,27 +1688,31 @@ declarationBadBinder : Node Declaration -> Maybe ( Node TA.TypeAnnotation, Strin
 declarationBadBinder decl =
     case Node.value decl of
         FunctionDeclaration fn ->
-            case fn.signature of
-                Just (Node _ sig) ->
-                    annotationBadBinder sig.typeAnnotation
+            firstFound
+                ((case fn.signature of
+                    Just (Node _ sig) ->
+                        [ annotationBadBinder False sig.typeAnnotation ]
 
-                Nothing ->
-                    Nothing
+                    Nothing ->
+                        []
+                 )
+                    ++ List.map (annotationBadBinder True) (letSignatures (Node.value fn.declaration).expression)
+                )
 
         AliasDeclaration alias ->
-            annotationBadBinder alias.typeAnnotation
+            annotationBadBinder False alias.typeAnnotation
 
         CustomTypeDeclaration custom ->
             firstFound (List.map constructorBadBinder custom.constructors)
 
         PortDeclaration sig ->
-            annotationBadBinder sig.typeAnnotation
+            annotationBadBinder False sig.typeAnnotation
 
         InfixDeclaration _ ->
             Nothing
 
-        Destructuring _ _ ->
-            Nothing
+        Destructuring _ e ->
+            firstFound (List.map (annotationBadBinder True) (letSignatures e))
 
 
 constructorBadBinder : Node SyntaxType.ValueConstructor -> Maybe ( Node TA.TypeAnnotation, String )
@@ -1712,22 +1721,22 @@ constructorBadBinder ctor =
         valueConstructor =
             Node.value ctor
     in
-    case firstFound (List.map annotationBadBinder valueConstructor.arguments) of
+    case firstFound (List.map (annotationBadBinder False) valueConstructor.arguments) of
         Just found ->
             Just found
 
         Nothing ->
             case valueConstructor.result of
                 Just result ->
-                    annotationBadBinder result
+                    annotationBadBinder False result
 
                 Nothing ->
                     Nothing
 
 
-annotationBadBinder : Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
-annotationBadBinder node =
-    case mispositioned False node of
+annotationBadBinder : Bool -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+annotationBadBinder topAllowed node =
+    case mispositioned True topAllowed node of
         Just binder ->
             Just ( binder, positionMessage )
 
@@ -1740,42 +1749,55 @@ annotationBadBinder node =
                     Nothing
 
 
-{-| The position walk. `inDomain` is True exactly when the node sits in the
-argument position of an arrow chain: the DOMAIN of any arrow is a domain
-position, and an arrow's RESULT side is one only because the chain continues
-there (the recursion re-enters with `inDomain = False`, and the arrow's own
-domain is walked with True). Everything inside a type constructor, tuple or
-record is NOT a domain position, even under a domain.
+{-| The position walk. TWO flags, the same pair `polyPositionsOk` (the walk on
+the CONVERTED type) carries, so the two halves of the rule cannot disagree:
+
+  - `onSpine` — the node is on a scheme's arrow spine: the DOMAIN of any arrow
+    reached on the spine is an argument position, and a `let` annotation's own
+    type and a record field's type open a spine of their own. Everything inside
+    a type constructor, tuple or `Typed` application is walked OFF the spine,
+    even under a legal position.
+  - `allowed` — a binder is legal exactly here: an argument position, an
+    arrow's RESULT side, a record field, or (A2b) the top of a `let`
+    annotation's own scheme.
+
+The top of a DECLARATION's annotation is `( True, False )` — on the spine but
+not itself a legal position, so a binder wrapping a whole signature or an alias
+body is still refused.
 -}
-mispositioned : Bool -> Node TA.TypeAnnotation -> Maybe (Node TA.TypeAnnotation)
-mispositioned inDomain node =
+mispositioned : Bool -> Bool -> Node TA.TypeAnnotation -> Maybe (Node TA.TypeAnnotation)
+mispositioned onSpine allowed node =
     case Node.value node of
         TA.Bound _ inner ->
-            if inDomain then
-                mispositioned True inner
+            if allowed then
+                mispositioned True True inner
 
             else
                 Just node
 
         -- A constraint's own annotation is the class application's ARGUMENT,
-        -- never a domain position, so the walk descends with `inDomain = False`
+        -- never a legal position, so the walk descends with both flags False
         -- (a `Bound` inside the constraint is refused there, at its own node).
         TA.Given inner ->
-            mispositioned False inner
+            mispositioned False False inner
 
+        -- The DOMAIN of an arrow on the spine is an argument position; its
+        -- RESULT side is one too (A2b), so a spine arrow opens both. An arrow
+        -- OFF the spine (inside a tuple, a constructor argument, a `List`)
+        -- opens nothing: both sides are refused.
         TA.FunctionTypeAnnotation left right ->
-            case mispositioned True left of
+            case mispositioned onSpine onSpine left of
                 Just found ->
                     Just found
 
                 Nothing ->
-                    mispositioned False right
+                    mispositioned onSpine onSpine right
 
         TA.Typed _ args ->
-            firstFound (List.map (mispositioned False) args)
+            firstFound (List.map (mispositioned False False) args)
 
         TA.Tupled ts ->
-            firstFound (List.map (mispositioned False) ts)
+            firstFound (List.map (mispositioned False False) ts)
 
         TA.Record fields ->
             firstFound (List.map fieldMispositioned fields)
@@ -1793,9 +1815,113 @@ mispositioned inDomain node =
             Nothing
 
 
+{-| A record field's type is a legal position of its own (A2b), and its arrow
+spine is legal under it.
+-}
 fieldMispositioned : Node TA.RecordField -> Maybe (Node TA.TypeAnnotation)
 fieldMispositioned field =
-    mispositioned False (Tuple.second (Node.value field))
+    mispositioned True True (Tuple.second (Node.value field))
+
+
+{-| Every `let`-embedded SIGNATURE in an expression, depth-first.
+
+THE GAP THIS CLOSES (A2b §9-iii, MEASURED): `firstBadBinder` and
+`firstBadPolyPosition` read DECLARATIONS, and a `let` function's signature lives
+inside an expression (`Elm.Syntax.Expression.LetBlock`), so before this walk
+`let f : ( (type a. a -> a), Int ) = …` COMPILED — a binder in a TUPLE inside a
+let annotation, a position the rule refuses in every other annotation site,
+because neither walk ever saw the annotation.
+
+The walk is only a COLLECTOR: the position and no-shadowing rules are the same
+functions the declaration sites use (`annotationBadBinder True`, where the top
+of a `let` annotation is a legal position), so the let position cannot drift
+from the rest of the rule.
+-}
+letSignatures : Node Expression -> List (Node TA.TypeAnnotation)
+letSignatures (Node _ expr) =
+    case expr of
+        Expression.LetExpression block ->
+            List.concatMap letDeclarationSignatures block.declarations
+                ++ letSignatures block.expression
+
+        Expression.LambdaExpression lam ->
+            letSignatures lam.expression
+
+        Expression.Application nodes ->
+            List.concatMap letSignatures nodes
+
+        Expression.OperatorApplication _ _ left right ->
+            letSignatures left ++ letSignatures right
+
+        Expression.IfBlock cond thenBranch elseBranch ->
+            letSignatures cond ++ letSignatures thenBranch ++ letSignatures elseBranch
+
+        Expression.CaseExpression block ->
+            letSignatures block.expression
+                ++ List.concatMap (\( _, branch ) -> letSignatures branch) block.cases
+
+        Expression.RecordExpr setters ->
+            List.concatMap (\setter -> letSignatures (recordSetterValue setter)) setters
+
+        Expression.RecordUpdateExpression _ setters ->
+            List.concatMap (\setter -> letSignatures (recordSetterValue setter)) setters
+
+        Expression.TypedQuote quote ->
+            letSignatures quote.body
+                ++ letSignatures quote.desugared
+                ++ (case quote.binder of
+                        Just binder ->
+                            letSignatures binder
+
+                        Nothing ->
+                            []
+                   )
+
+        Expression.Negation e ->
+            letSignatures e
+
+        Expression.ParenthesizedExpression e ->
+            letSignatures e
+
+        Expression.TupledExpression xs ->
+            List.concatMap letSignatures xs
+
+        Expression.ListExpr xs ->
+            List.concatMap letSignatures xs
+
+        Expression.RecordAccess e _ ->
+            letSignatures e
+
+        Expression.InsertionValue e ->
+            letSignatures e
+
+        Expression.SpliceHole e ->
+            letSignatures e
+
+        _ ->
+            []
+
+
+letDeclarationSignatures : Node Expression.LetDeclaration -> List (Node TA.TypeAnnotation)
+letDeclarationSignatures (Node _ decl) =
+    case decl of
+        Expression.LetFunction fn ->
+            (case fn.signature of
+                Just (Node _ sig) ->
+                    [ sig.typeAnnotation ]
+
+                Nothing ->
+                    []
+            )
+                ++ letSignatures (Node.value fn.declaration).expression
+
+        Expression.LetDestructuring _ e ->
+            letSignatures e
+
+
+recordSetterValue : Node Expression.RecordSetter -> Node Expression
+recordSetterValue (Node _ ( _, value )) =
+    value
 
 
 {-| The no-shadowing walk, SCOPE-AWARE: a binder is refused only where its name
@@ -1961,22 +2087,25 @@ that polytype into a RECORD FIELD — a parked A2b position — with no named
 refusal: MEASURED before this walk, `mk : F` / `use : R -> Int` /
 `main = use { g = mk }` COMPILED end-to-end. Same bypass through `List F`.
 
-THE RULE, on the expanded type: a `TForall` may sit only on the scheme's own
-arrow SPINE — the domain of the top `TFun` and, transitively, the domain of any
-`TFun` found on that spine (`τ -> (type a. …) -> r`). Everywhere else — a
-result, a record field, a tuple element, a constructor argument, and, the case
-the syntactic walk misses, INSIDE a `TFun` that is itself in one of those
-positions — it is refused with the position rule's message.
+THE RULE, on the expanded type: a `TForall` may sit only in a function's
+argument position, an arrow's RESULT position, or a record field — the
+positions A2b legalizes (a `let` annotation's own scheme is walked by
+`letBadPolyPosition`, which starts with the top allowed). Everywhere else — a
+tuple element, a constructor argument or result, a type-constructor argument,
+and, the case the syntactic walk misses, INSIDE a `TFun` that is itself in one
+of those positions — it is refused with the position rule's message.
 
-The two flags say which of the three states a position is in:
+The two flags say which of the two states a position is in:
 
-  - `onSpine` — we are still on the scheme's arrow spine, so a `TFun` HERE opens
-    a fresh domain (`inDomain` becomes True for its left side);
+  - `onSpine` — we are on a scheme's arrow spine, so a `TFun` HERE opens legal
+    positions on BOTH sides (its domain and its result);
   - `inDomain` — a binder is ALLOWED exactly here.
 
-The top of a scheme type is `( True, False )`: on the spine but not a domain, so
-a `TForall` wrapping the whole type (an alias body `(type a. a -> a)` with
-nothing outside it) is still refused.
+The top of a DECLARATION's scheme type is `( True, False )`: on the spine but
+not itself a legal position, so a `TForall` wrapping the whole type (an alias
+body `(type a. a -> a)` with nothing outside it) is still refused. A record
+field is `( True, True )`: the field's own type is legal and its arrow spine is
+legal under it.
 -}
 polyPositionsOk : Bool -> Bool -> Type -> Maybe Type
 polyPositionsOk onSpine inDomain t =
@@ -1995,16 +2124,17 @@ polyPositionsOk onSpine inDomain t =
                 Just t
 
         TFun a b ->
-            -- The domain of a `TFun` ON THE SPINE is an argument position; the
-            -- result side keeps the spine (a function returning a function is
-            -- still one arrow chain) but is not itself a domain, so a binder
-            -- there is refused while a `TFun` there opens its own domain.
+            -- A `TFun` ON THE SPINE opens a legal position on BOTH sides: its
+            -- domain is an argument position and its result is a result
+            -- position (A2b). OFF the spine (inside a tuple, a constructor
+            -- argument, a `List`) it opens nothing, so a binder in either side
+            -- is refused.
             case polyPositionsOk onSpine onSpine a of
                 Just bad ->
                     Just bad
 
                 Nothing ->
-                    polyPositionsOk onSpine False b
+                    polyPositionsOk onSpine onSpine b
 
         TCon _ args ->
             firstFound (List.map (polyPositionsOk False False) args)
@@ -2013,7 +2143,9 @@ polyPositionsOk onSpine inDomain t =
             firstFound (List.map (polyPositionsOk False False) ts)
 
         TRecord row ->
-            firstFound (List.map (\( _, ft ) -> polyPositionsOk False False ft) row.fields)
+            -- A record FIELD's type is a legal position of its own (A2b), and
+            -- its arrow spine is legal under it.
+            firstFound (List.map (\( _, ft ) -> polyPositionsOk True True ft) row.fields)
 
 
 {-| The CONVERTED half of `firstBadBinder`: the first declaration whose expanded
@@ -2031,10 +2163,11 @@ firstBadPolyPosition env file =
         self =
             String.join "." (moduleNameOf file)
 
-        -- Ports are not collected into the Env (see `collectFile`), so their
-        -- annotation is converted here. The row/label kind prescans
-        -- `signatureScheme` runs do not matter to a POSITION walk.
-        portCtx =
+        -- Ports and `let` signatures are not collected into the Env (see
+        -- `collectFile`), so their annotations are converted here. The
+        -- row/label kind prescans `signatureScheme` runs do not matter to a
+        -- POSITION walk.
+        ownCtx =
             { self = self
             , typeTable = buildTypeTable file.declarations file.imports
             , vars = Dict.empty
@@ -2045,19 +2178,23 @@ firstBadPolyPosition env file =
             , holes = []
             }
     in
-    firstFound (List.map (declarationBadPolyPosition env self portCtx) file.declarations)
+    firstFound (List.map (declarationBadPolyPosition env self ownCtx) file.declarations)
 
 
 declarationBadPolyPosition : Env -> String -> Ctx -> Node Declaration -> Maybe ( Node TA.TypeAnnotation, String )
-declarationBadPolyPosition env self portCtx decl =
+declarationBadPolyPosition env self ownCtx decl =
     case Node.value decl of
         FunctionDeclaration fn ->
-            case fn.signature of
-                Just (Node _ sig) ->
-                    schemeBadPolyPosition env sig.typeAnnotation env.values (self ++ "." ++ nodeString sig.name)
+            firstFound
+                ((case fn.signature of
+                    Just (Node _ sig) ->
+                        [ schemeBadPolyPosition env sig.typeAnnotation env.values (self ++ "." ++ nodeString sig.name) ]
 
-                Nothing ->
-                    Nothing
+                    Nothing ->
+                        []
+                 )
+                    ++ List.map (letBadPolyPosition env ownCtx) (letSignatures (Node.value fn.declaration).expression)
+                )
 
         AliasDeclaration aliasDecl ->
             case Dict.get (self ++ "." ++ nodeString aliasDecl.name) env.aliases of
@@ -2073,15 +2210,15 @@ declarationBadPolyPosition env self portCtx decl =
         PortDeclaration sig ->
             let
                 ( t, _ ) =
-                    convert portCtx (Node.value sig.typeAnnotation)
+                    convert ownCtx (Node.value sig.typeAnnotation)
             in
             typeBadPolyPosition env sig.typeAnnotation t
 
         InfixDeclaration _ ->
             Nothing
 
-        Destructuring _ _ ->
-            Nothing
+        Destructuring _ e ->
+            firstFound (List.map (letBadPolyPosition env ownCtx) (letSignatures e))
 
 
 ctorBadPolyPosition : Env -> String -> Node SyntaxType.ValueConstructor -> Maybe ( Node TA.TypeAnnotation, String )
@@ -2116,6 +2253,29 @@ schemeBadPolyPosition env ann table qname =
             typeBadPolyPosition env ann scheme.body
 
         Nothing ->
+            Nothing
+
+
+{-| A `let`-embedded signature's own scheme: the top of a LET annotation is a
+legal position (A2b), unlike the top of a declaration's signature, so the walk
+starts at `( True, True )`.
+-}
+letBadPolyPosition : Env -> Ctx -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+letBadPolyPosition env ctx ann =
+    let
+        ( t, _ ) =
+            convert ctx (Node.value ann)
+    in
+    case expandAliases env t Uni.emptyState of
+        Ok ( expanded, _ ) ->
+            case polyPositionsOk True True expanded of
+                Just _ ->
+                    Just ( ann, positionMessage )
+
+                Nothing ->
+                    Nothing
+
+        Err _ ->
             Nothing
 
 
