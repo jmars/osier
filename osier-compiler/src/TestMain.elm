@@ -14709,6 +14709,7 @@ checks rt rawMidText =
         ++ m1TypeHoleRows
         ++ m1TypeCloseRows
         ++ m1ReportRows
+        ++ a3GivenRows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -28345,6 +28346,11 @@ m1TypeHoleRows =
                 TypeAnnotation.Bound _ inner ->
                     holeNodes inner
 
+                -- A `given` constraint (A3 U1) is walked through, so a hole
+                -- spelled inside one is still found by this scan.
+                TypeAnnotation.Given inner ->
+                    holeNodes inner
+
                 TypeAnnotation.GenericType _ ->
                     []
 
@@ -29204,3 +29210,272 @@ patternShape pat =
 
         _ ->
             "pat"
+
+
+{-| A3 U1 — THE IMPLICIT-PARAMETER SURFACE (modular implicits). Two spellings,
+one token `given`: the INSTANCE-DECLARATION prefix on a top-level declaration
+(`given showInt : Show Int`) and the IMPLICIT-PARAMETER prefix inside a
+parenthesized type (`(given Decode a)`), which is the rank-2 `Bound`'s twin.
+
+WHAT THIS UNIT IS: the surface. The parser admits both spellings, the AST
+records them (`Function.isGiven`, `TypeAnnotation.Given`), and the checker
+refuses every annotation constraint BY NAME at the unit's door — the instance
+table that resolves one is A3 U2's, and a `Given` that `Env.convert` erased
+silently would typecheck at the explicit-dictionary reading and then change
+shape when U2 inserts the argument at call sites. The declaration MARKER is not
+refused: its declaration is checked as the ordinary definition it also is, and
+U2's table is what gives the marker meaning.
+
+Every row names the plausible WRONG implementation it reds:
+
+  * THE COMMITTING ARM. `(List Int)` must still parse: an arm that consumed
+    `given` and failed marks the failure COMMITTED (`map2WithStartLocation`) and
+    takes the whole parens arm with it — MEASURED while writing this unit: the
+    first draft refused every parenthesized type in `src/` with
+    `expecting the keyword given`.
+  * THE RESERVED TOKEN. `given` must stay an ordinary identifier: reserving it
+    in `Tokens.isNotReserved` would red rows (b)/(c).
+  * THE MARKER BY POSITION. `given = 1` and `given : Int` name a VALUE;
+    `given x = 1` is a marker on `x`. A parser that always/never read the marker
+    reds one side or the other.
+  * THE DOOR. Both refusals, each at the CONSTRAINT's own node, and the parked
+    one (a constraint under a nested `type` binder — A2b's seat) named
+    differently from the unresolved one.
+
+THE SPELLINGS ARE STRING LITERALS, never written in `src/`: `given` as a
+keyword is Osier-only surface (real elm cannot parse it — the two-grammar
+rule), so `src/` keeps zero such declarations and the parser file stays
+bootstrap floor. The fixture `tests/elm-fixtures/a3_given_parked.elm` is the
+same judgment end to end.
+-}
+a3GivenRows : List String
+a3GivenRows =
+    let
+        header =
+            "module T exposing (main)\n\n\n"
+
+        markerSrc =
+            header ++ "given showInt : Show Int\n\n\nshowInt =\n    { show = 1 }\n\n\nmain : Int\nmain =\n    0\n"
+
+        markerValueSrc =
+            header ++ "given x =\n    x\n\n\nmain : Int\nmain =\n    0\n"
+
+        plainValueSrc =
+            header ++ "given : Int\n\n\ngiven =\n    7\n\n\nmain : Int\nmain =\n    given\n"
+
+        givenxSrc =
+            header ++ "givenx : Int\n\n\ngivenx =\n    1\n\n\nmain : Int\nmain =\n    givenx\n"
+
+        markedOrdinarySrc =
+            header ++ "given answer : Int\n\n\nanswer =\n    42\n\n\nmain : Int\nmain =\n    answer\n"
+
+        paramSrc =
+            header ++ "decode : (given Decode a) -> String -> Int\ndecode d s =\n    0\n\n\nmain : Int\nmain =\n    0\n"
+
+        plainParensSrc =
+            header ++ "f : (List Int) -> Int\nf x =\n    0\n\n\nmain : Int\nmain =\n    0\n"
+
+        parkedSrc =
+            header ++ "use : (type a. (given Decode a) -> a -> a) -> Int\nuse g =\n    0\n\n\nmain : Int\nmain =\n    0\n"
+
+        aliasSrc =
+            header ++ "type alias R a =\n    (given Decode a)\n\n\nmain : Int\nmain =\n    0\n"
+
+        declarationsOf src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    file.declarations
+
+                Err _ ->
+                    []
+
+        -- "<marker>:<name>" per top-level FUNCTION declaration, in file order.
+        functionShapes src =
+            List.filterMap
+                (\decl ->
+                    case Node.value decl of
+                        Declaration.FunctionDeclaration fn ->
+                            Just
+                                ((if fn.isGiven then
+                                    "given:"
+
+                                  else
+                                    "plain:"
+                                 )
+                                    ++ Node.value (Node.value fn.declaration).name
+                                )
+
+                        _ ->
+                            Nothing
+                )
+                (declarationsOf src)
+
+        -- The FIRST arrow's DOMAIN, as the tree spells it: "given:<class>/<arity>"
+        -- when the parser produced the constraint prefix, "typed:<name>/<arity>"
+        -- for an ordinary parenthesized application, "other" otherwise.
+        domainShape src =
+            case List.filterMap signatureOf (declarationsOf src) of
+                (Node _ sig) :: _ ->
+                    case Node.value sig.typeAnnotation of
+                        TypeAnnotation.FunctionTypeAnnotation (Node _ domain) _ ->
+                            case domain of
+                                TypeAnnotation.Given (Node _ inner) ->
+                                    "given:" ++ headShape inner
+
+                                TypeAnnotation.Typed (Node _ ( _, name )) args ->
+                                    "typed:" ++ name ++ "/" ++ String.fromInt (List.length args)
+
+                                _ ->
+                                    "other"
+
+                        _ ->
+                            "not-a-function"
+
+                [] ->
+                    "no-signature"
+
+        signatureOf decl =
+            case Node.value decl of
+                Declaration.FunctionDeclaration fn ->
+                    fn.signature
+
+                _ ->
+                    Nothing
+
+        headShape node =
+            case node of
+                TypeAnnotation.Typed (Node _ ( _, name )) args ->
+                    name ++ "/" ++ String.fromInt (List.length args)
+
+                _ ->
+                    "not-typed"
+
+        -- The constraint node's own range, as the door reports it.
+        givenRangeOf src =
+            case firstGivenRange (declarationsOf src) of
+                Just range ->
+                    String.fromInt range.start.row ++ ":" ++ String.fromInt range.start.column
+
+                Nothing ->
+                    "no-constraint"
+
+        firstGivenRange decls =
+            case List.filterMap givenRangeInDeclaration decls of
+                range :: _ ->
+                    Just range
+
+                [] ->
+                    Nothing
+
+        givenRangeInDeclaration decl =
+            case Node.value decl of
+                Declaration.FunctionDeclaration fn ->
+                    case fn.signature of
+                        Just (Node _ sig) ->
+                            firstGivenRangeIn sig.typeAnnotation
+
+                        Nothing ->
+                            Nothing
+
+                Declaration.AliasDeclaration alias ->
+                    firstGivenRangeIn alias.typeAnnotation
+
+                _ ->
+                    Nothing
+
+        firstGivenRangeIn node =
+            case Node.value node of
+                TypeAnnotation.Given _ ->
+                    Just (Node.range node)
+
+                TypeAnnotation.FunctionTypeAnnotation left right ->
+                    case firstGivenRangeIn left of
+                        Just range ->
+                            Just range
+
+                        Nothing ->
+                            firstGivenRangeIn right
+
+                TypeAnnotation.Bound _ inner ->
+                    firstGivenRangeIn inner
+
+                TypeAnnotation.Typed _ args ->
+                    firstOfRanges args
+
+                TypeAnnotation.Tupled ts ->
+                    firstOfRanges ts
+
+                _ ->
+                    Nothing
+
+        firstOfRanges nodes =
+            case List.filterMap firstGivenRangeIn nodes of
+                range :: _ ->
+                    Just range
+
+                [] ->
+                    Nothing
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        unresolved =
+            "a `given` constraint is not resolved yet (A3 U2: the instance table)"
+
+        parked =
+            "a `given` constraint inside a polymorphic `type` binder is parked (A2b)"
+    in
+    [ check "A3 U1 parse: the INSTANCE MARKER is a field on the declaration it decorates — `given showInt : Show Int` + `showInt = { show = 1 }` parses as ONE `FunctionDeclaration` named `showInt` with `isGiven = True` — while the same declaration without the marker is `isGiven = False`. WOULD FAIL: a parser that dropped the marker (both shapes `plain:`), one that made it a separate declaration (two function shapes), and one that always set the flag"
+        (functionShapes markerSrc
+            == [ "given:showInt", "plain:main" ]
+            && functionShapes plainParensSrc
+            == [ "plain:f", "plain:main" ]
+        )
+    , check "A3 U1 parse: THE MARKER IS A KEYWORD BY POSITION, NOT A RESERVED WORD — `given : Int` + `given = 7` still declare a VALUE named `given` (`plain:given`, and `main = given` is an ordinary reference), `givenx` is an ordinary name (`plain:givenx`), while `given x = 1` IS a marker on `x` (`given:x`). WOULD FAIL: `given` in `Tokens.isNotReserved` (the first two spellings become parse errors), and a marker arm that fired on `givenx` or that swallowed a `given`-named declaration"
+        (functionShapes plainValueSrc
+            == [ "plain:given", "plain:main" ]
+            && functionShapes givenxSrc
+            == [ "plain:givenx", "plain:main" ]
+            && functionShapes markerValueSrc
+            == [ "given:x", "plain:main" ]
+        )
+    , check "A3 U1 parse: the IMPLICIT-PARAMETER prefix is a `Given` node wrapping the CONSTRAINT as written — `decode : (given Decode a) -> String -> Int`'s arrow DOMAIN is `Given (Typed Decode [a])` — while an ordinary parenthesized type is untouched (`(List Int)` is `Typed List [Int]`, NOT a parse error). WOULD FAIL: a prefix arm that committed on `(` and took every parenthesized type down with it (MEASURED while writing this unit: the first draft refused every `(…)` in `src/` with `expecting the keyword given`), and one that ate `given` and returned the bare inner annotation"
+        (domainShape paramSrc
+            == "given:Decode/1"
+            && domainShape plainParensSrc
+            == "typed:List/1"
+        )
+    , check "A3 U1 door: a `given` constraint in a PARAMETER position is refused BY NAME at the CONSTRAINT's own node (4:10 — the prefix's own paren), because nothing resolves it yet. WOULD FAIL: a door that admitted it (the constraint would convert to an ordinary dictionary argument and every call site would be one argument short when U2 lands), and a refusal reported at the declaration's or the signature's range instead of the constraint's"
+        (summaryOf paramSrc
+            == unresolved
+            && givenRangeOf paramSrc
+            == "4:10"
+        )
+    , check "A3 U1 door: the PARKED seat has its own name — a constraint under a nested `type` binder (`(type a. (given Decode a) -> a -> a)`) is refused `parked (A2b)`, not with the unresolved message, because resolving an instance against a SKOLEM is a rule of its own. WOULD FAIL: one message for both seats (A2b's seat then reads as U2's work), and a walk that did not descend through `Bound` (this source would be refused by the rank-2 position rule instead, or not at all)"
+        (summaryOf parkedSrc
+            == parked
+            && givenRangeOf parkedSrc
+            == "4:16"
+        )
+    , check "A3 U1 door: an ALIAS cannot smuggle a constraint — `type alias R a = (given Decode a)` is refused at the ALIAS BODY's node (5:5) with the unresolved name. WOULD FAIL: a walk that only looked at function signatures (the alias body would convert, and every use of `R` would carry an unresolved constraint with no door to catch it)"
+        (summaryOf aliasSrc
+            == unresolved
+            && givenRangeOf aliasSrc
+            == "5:5"
+        )
+    , check "A3 U1: the DECLARATION MARKER is NOT refused — `given answer : Int` + `answer = 42` + `main = answer` is ACCEPTED and the unit's schemes are the ordinary ones (the marker's meaning is U2's instance table; its declaration is also the ordinary definition it names). WOULD FAIL: a door that refused the marker with the constraint message (U2's whole table would have nothing to collect), and a parser that made the marked declaration vanish from the unit"
+        (summaryOf markedOrdinarySrc
+            == "<accepted>"
+            && functionShapes markedOrdinarySrc
+            == [ "given:answer", "plain:main" ]
+        )
+    , check "A3 U1: `given` stays a FREE IDENTIFIER in EXPRESSIONS — the `given`-named value from row (b) is usable (`main = given` accepts, no marker, no constraint), so the keyword-ness is positional and the surface change is confined to the two prefix seats. WOULD FAIL: a reservation or a parser change that made an expression-position `given` a syntax error"
+        (summaryOf plainValueSrc
+            == "<accepted>"
+        )
+    ]

@@ -3077,6 +3077,32 @@ wasm2cons main
 wasm2adt main
 JSFBROWS
 
+# ==================== A3 U1: THE IMPLICIT-PARAMETER SURFACE ====================
+#
+# `given` is the modular-implicits marker (A3, one token, TWO seats): the
+# instance-declaration prefix on a top-level declaration
+# (`given showInt : Show Int` — recorded on `Function.isGiven`) and the
+# implicit-parameter prefix inside a parenthesized type (`(given Decode a)` —
+# `TypeAnnotation.Given`, the rank-2 `Bound`'s twin).  U1 is the SURFACE: both
+# spellings parse, the AST records them, and the checker refuses every
+# ANNOTATION constraint BY NAME at the unit's door — the instance table that
+# resolves one is U2's, and a `Given` that `Env.convert` erased silently would
+# typecheck at the explicit-dictionary reading and then change shape when U2
+# inserts the argument at call sites.  The declaration MARKER is not refused:
+# its declaration is also the ordinary definition it names.
+#
+# ONE row here, and it is the durable half: the PARKED seat — a constraint under
+# a nested `type a.` binder, i.e. under a SKOLEM — has its own name and must
+# stay refused after U2 (`a `given` constraint inside a polymorphic `type`
+# binder is parked (A2b)`).  The U1 placeholder refusal (every other position)
+# is pinned in TestMain's `a3GivenRows`, because that is the one that MOVES when
+# U2 lands; a gate row pinning it would have to be retired, like rank-2 U1's.
+#
+# The row registers NO compile group (the `elmerr` shape: it owns its compile),
+# so the corpus baseline's artifact set is unchanged — the arithmetic from main's
+# 597 registered checks is 597 + 1 = 598.
+elmerr a3_given_parked 'a `given` constraint inside a polymorphic `type` binder is parked (A2b)'
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any

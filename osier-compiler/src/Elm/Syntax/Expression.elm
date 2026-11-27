@@ -43,6 +43,17 @@ type alias Function =
     { documentation : Maybe (Node Documentation)
     , signature : Maybe (Node Signature)
     , declaration : Node FunctionImplementation
+
+    -- THE INSTANCE MARKER (A3 U1): the `given` prefix on a top-level
+    -- declaration (`given showInt : Show Int`).  The declaration IS an
+    -- instance — the dictionary is the record value the marker's own
+    -- implementation names — but what a marker MEANS (which class, which
+    -- instance table entry, which argument the resolver inserts) is the
+    -- checker's business (A3 U2).  The surface unit only records it; the
+    -- parser is the one place that can tell `given x = …` (a marker on `x`)
+    -- from `given = …` (a value named `given`), because `given` is a keyword
+    -- by POSITION and stays a free identifier everywhere else.
+    , isGiven : Bool
     }
 
 

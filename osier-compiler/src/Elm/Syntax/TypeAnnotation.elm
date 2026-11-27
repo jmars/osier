@@ -36,6 +36,7 @@ import Elm.Syntax.Node as Node exposing (Node)
   - `FunctionTypeAnnotation`: `Int -> String`
   - `Bound`: `(type a. a -> a)` — the nested `type` binder (rank-2, A2)
   - `HoleType`: `_` — an annotation hole (M1 U1)
+  - `Given`: `(given Decode a)` — an implicit parameter (A3 U1)
 
 THE NESTED `type` BINDER (A2, rank-2): `Bound names inner` is the SAME
 `type <names>+ .` prefix a signature HEAD already carries (`type a. a -> a`,
@@ -54,6 +55,21 @@ close (M1 U2) lands, the checker refuses every `HoleType` BY NAME at the unit's
 door.  Exactly the bare underscore is admitted (`_x` in an annotation stays a
 parse error, the `HoleExpr` precedent in `Elm/Parser/Expression.elm`).
 
+THE IMPLICIT PARAMETER (A3, modular implicits): `Given constraint` is the
+`given` prefix written inside a parenthesized type — `(given Decode a)`, i.e.
+the class head applied to the type the instance is wanted at.  It carries the
+CONSTRAINT annotation exactly as written (a `Typed` whose head is the class
+name), and it is an OPTIONAL prefix of the parens arm — the same seat as the
+nested `type` binder, so `(given C a)` is one marker and `( (given C a), Int )`
+is a tuple whose first element is one.  The prefix is admitted in a SUPERSET of
+the positions it will mean something in (the rank-2 rule's shape): which
+position may carry it is the checker's business.  What the constraint MEANS —
+the instance the resolver returns, and the dictionary argument it elaborates to
+— is the checker's business too (A3 U2); until the instance table lands, the
+checker refuses every `Given` BY NAME at the unit's door, with the rank-2
+nesting (`(type a. (given C a) -> a -> a)`) named as the parked seat it is
+(A2b).
+
 -}
 type TypeAnnotation
     = GenericType String
@@ -65,6 +81,7 @@ type TypeAnnotation
     | FunctionTypeAnnotation (Node TypeAnnotation) (Node TypeAnnotation)
     | Bound (List (Node String)) (Node TypeAnnotation)
     | HoleType
+    | Given (Node TypeAnnotation)
 
 
 {-| A list of fields in-order of a record type annotation.

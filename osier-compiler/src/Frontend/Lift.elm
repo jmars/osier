@@ -1210,6 +1210,7 @@ snapshotDecl r sourceName snap =
     Node r
         (LetFunction
             { documentation = Nothing
+            , isGiven = False
             , signature = Nothing
             , declaration =
                 Node r
@@ -1297,6 +1298,11 @@ buildLifted group liftNames snaps slotPairs ( i, resMap ) =
 
                 newFn =
                     { documentation = Nothing
+
+                    -- A LIFTED let binding is never an instance: the `given`
+                    -- marker is a TOP-LEVEL declaration prefix (A3 U1), and
+                    -- local instances are parked (A3 §9).
+                    , isGiven = False
                     , signature = Nothing
                     , declaration = Node dr newImpl
                     }

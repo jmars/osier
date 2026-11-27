@@ -283,39 +283,59 @@ inferUnitHatch hatch env file =
             Err (Error.atNode binder message "")
 
         Nothing ->
-            case Env.firstUnclosableHole file.declarations of
-                Just hole ->
-                    -- M1 U2: a FUNCTION SIGNATURE's `_` is CLOSED at the clause
-                    -- (the body's demands determine it), so the door no longer
-                    -- refuses it. Every OTHER annotation position — a type
-                    -- alias's body, a constructor's argument or result, a port's
-                    -- type — has no clause to close at: a hole there would leak
-                    -- a free variable into an alias body or a constructor scheme
-                    -- (and, unlike the signature's quantifier, nothing would ever
-                    -- rewrite it away), so it is still refused BY NAME here, at
-                    -- the same seat and for the same reason as the binder rule
-                    -- above. Refusing the UNIT rather than the clause is what
-                    -- keeps a half-allowed hole out of the lowering.
-                    Err (Error.atNode hole "an annotation hole `_` is not closed yet (M1 U2)" "")
+            case Env.firstGiven file.declarations of
+                Just ( constraintNode, message ) ->
+                    -- A3 U1: the `given` SURFACE parses (the instance prefix on
+                    -- a declaration, the `(given C a)` parameter prefix) and the
+                    -- AST records it — but nothing resolves it yet. `Env.convert`
+                    -- is pure (no error channel) and its `Given` arm erases the
+                    -- marker to the constraint's own annotation, i.e. an ORDINARY
+                    -- dictionary argument; a program that relied on that would
+                    -- typecheck at the explicit-passing reading and then change
+                    -- shape when U2 inserts the argument at call sites. So every
+                    -- `Given` is refused BY NAME here, at the unit's door, with
+                    -- the parked seat (a constraint under a nested `type` binder,
+                    -- A2b's question) named differently from the unresolved one.
+                    -- The walk is `Env.firstGiven`; it covers every annotation
+                    -- site — signature, constructor argument and result, alias
+                    -- body, port — so no spelling of a constraint can slip past
+                    -- unconverted.
+                    Err (Error.atNode constraintNode message "")
 
                 Nothing ->
-                    -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
-                    -- each non-recursive SCC before its dependents are checked — the authentic
-                    -- HM/Elm treatment (a helper used at many types, like `show`, must be
-                    -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-                    checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [] }
-                        |> Result.map
-                            (\( rewritten, finalTop, finalState ) ->
-                                { file = rebuildFile rewritten file
-                                , schemes =
-                                    List.map (\( n, s ) -> ( selfStr ++ "." ++ n, s )) (Dict.toList finalTop)
-                                , nodeTypes =
-                                    List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
-                                , refinedVars = refinedVarsOf finalState
-                                , inferredHoles = inferredHolesOf selfStr finalState
-                                , holeRequests = finalState.holeRequests
-                                }
-                            )
+                    case Env.firstUnclosableHole file.declarations of
+                        Just hole ->
+                            -- M1 U2: a FUNCTION SIGNATURE's `_` is CLOSED at the clause
+                            -- (the body's demands determine it), so the door no longer
+                            -- refuses it. Every OTHER annotation position — a type
+                            -- alias's body, a constructor's argument or result, a port's
+                            -- type — has no clause to close at: a hole there would leak
+                            -- a free variable into an alias body or a constructor scheme
+                            -- (and, unlike the signature's quantifier, nothing would ever
+                            -- rewrite it away), so it is still refused BY NAME here, at
+                            -- the same seat and for the same reason as the binder rule
+                            -- above. Refusing the UNIT rather than the clause is what
+                            -- keeps a half-allowed hole out of the lowering.
+                            Err (Error.atNode hole "an annotation hole `_` is not closed yet (M1 U2)" "")
+
+                        Nothing ->
+                            -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
+                            -- each non-recursive SCC before its dependents are checked — the authentic
+                            -- HM/Elm treatment (a helper used at many types, like `show`, must be
+                            -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
+                            checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [] }
+                                |> Result.map
+                                    (\( rewritten, finalTop, finalState ) ->
+                                        { file = rebuildFile rewritten file
+                                        , schemes =
+                                            List.map (\( n, s ) -> ( selfStr ++ "." ++ n, s )) (Dict.toList finalTop)
+                                        , nodeTypes =
+                                            List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
+                                        , refinedVars = refinedVarsOf finalState
+                                        , inferredHoles = inferredHolesOf selfStr finalState
+                                        , holeRequests = finalState.holeRequests
+                                        }
+                                    )
 
 
 
