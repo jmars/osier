@@ -9546,13 +9546,32 @@ rawWordArg exp s =
 
 
 {-| Evaluate ONE float-word expression (the `d` register class): a
-float-producing raw node, nested.  A Var never appears — float words are not
+float-producing raw node, nested, or a float LITERAL (materialized as a `d`
+temp by `rawFloatOf`).  A Var never appears — float words are not
 let-bindable (recompute; they are pure) — and a Value or integer word is a
 loud register-class error.
 -}
 rawFltArg : Exp -> S -> Result String ( Il.Arg, S )
 rawFltArg exp s =
     case exp of
+        -- THE FLOAT LITERAL, on the RAW `d` class.  The checker types `2.0` as
+        -- a float and the lowerer emits `Lit (LFloat 2.0)`; this classifier was
+        -- the only thing between that literal and a `d` operand, and it
+        -- admitted raw PRODUCERS only, so `x f/ 2.0` refused with the
+        -- non-raw wildcard below.  `rawFloatOf` is the whole materialization
+        -- (a `d` temp loaded from the shared `flt:` static — the same
+        -- `floatData` key the val arm's heap-boxed literal path uses, so a
+        -- literal still has exactly ONE data item), and it is what the float
+        -- operand positions already call for a computed float; nothing about
+        -- the representation is new here, only the ADMISSION of the literal.
+        --
+        -- A `NoTail` wrapper never reaches this arm: `lowerTailWord` strips it
+        -- before dispatching, and the operand sites build bare nodes — but
+        -- `rawFloatOf` unwraps it anyway, so a future site that passes one
+        -- through still lands on the same temp.
+        Lit (LFloat _) ->
+            rawFloatOf exp s
+
         Unsafe node ->
             case node of
                 RawFltBin _ ->
