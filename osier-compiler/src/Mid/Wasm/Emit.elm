@@ -242,8 +242,36 @@ emitWith boundary rawAbiKeys defuns keys =
                 staticEnd =
                     List.foldl (\( _, addr, bs ) m -> max m (addr + List.length bs)) staticBase statics
 
-                arena =
+                -- W7c: THE FIXED CELL BLOCK.  Two host seats need an address in
+                -- linear memory that is STABLE for the life of the instance:
+                -- `__errno_location` (the runtime reads errno through it after a
+                -- syscall-shaped import) and `rt_glob_addr` (the runtime's
+                -- GLOBALS BLOCK — the string-stream registry at words 14/15 and
+                -- the intern table at words 8208..8210, runtime.mid's O5 notes).
+                -- The arena cannot hold them: `__reset` rewinds the bump pointer
+                -- after every boundary call, so a cell taken from it would be
+                -- overwritten by the next allocation.  So the block is reserved
+                -- BELOW the arena and exposed by one helper (`__host_cells`).
+                --
+                -- It is emitted ONLY when a reached defun calls one of the two
+                -- seats, so a module that needs neither keeps the byte-identical
+                -- layout it had before this unit (helper list, arena and pages
+                -- unchanged).
+                needsCells =
+                    boundary
+                        && List.any
+                            (\( s, _ ) -> s == "rt_glob_addr" || s == "__errno_location")
+                            imports
+
+                cellsBase =
                     alignUp staticEnd
+
+                arena =
+                    if needsCells then
+                        cellsBase + hostCellsBytes
+
+                    else
+                        alignUp staticEnd
             in
             case checkImports imports of
                 Err msg ->
@@ -256,7 +284,11 @@ emitWith boundary rawAbiKeys defuns keys =
 
                         helperNames =
                             if boundary then
-                                boundaryHelpers
+                                if needsCells then
+                                    boundaryHelpers ++ [ "__host_cells" ]
+
+                                else
+                                    boundaryHelpers
 
                             else
                                 []
@@ -292,6 +324,7 @@ emitWith boundary rawAbiKeys defuns keys =
                             , statics =
                                 Dict.fromList (List.map (\( s, addr, _ ) -> ( s, addr )) statics)
                             , arena = arena
+                            , cells = cellsBase
                             , depth =
                                 if boundary then
                                     Just 1
@@ -415,6 +448,13 @@ assemble boundary imports helpers funcs picked statics arena =
                         , -- the depth counter the guard increments (W4's pinned
                           -- stack bound); a mutable i64 global, index 1.
                           [ 0x7E, 0x01 ] ++ i64c 0 ++ [ 0x0B ]
+                        , -- W7c: THE IMMORTAL FLOOR, index 2.  The bump cursor
+                          -- (global 0) is rewound to THIS, not to `arena`, so a
+                          -- `malloc`'d block survives `__reset` while every box
+                          -- allocated after it is still reclaimed.  It starts at
+                          -- `arena`, so a module that never calls `malloc`
+                          -- behaves exactly as it did before this unit.
+                          [ 0x7E, 0x01 ] ++ i64c arena ++ [ 0x0B ]
                         ]
                     )
                 ]
@@ -477,6 +517,27 @@ load of a static is aligned.
 staticBase : Int
 staticBase =
     4096
+
+
+{-| W7c: the size of the FIXED CELL BLOCK `__host_cells` points at — 8 bytes for
+the errno cell (a C `int`, read through one byte by the runtime) plus the
+GLOBALS BLOCK the runtime addresses through `rt_glob_addr`.
+
+`globBlockWords` is 8211 because that is the runtime's own layout, not a number
+chosen here: `Rt.intTab` lazily publishes the intern table at GLOBALS words
+8208/8209/8210 (`wload(glob, 8208)` — a WORD offset), and the string-stream
+registry uses words 14/15.  The block is zero at boot (wasm memory starts
+zeroed), which is exactly the state those seats expect: a zero intern-table
+pointer means "malloc it", a zero stream count means "none registered".
+-}
+hostCellsBytes : Int
+hostCellsBytes =
+    8 + globBlockWords * 8
+
+
+globBlockWords : Int
+globBlockWords =
+    8211
 
 
 alignUp : Int -> Int
@@ -1026,6 +1087,8 @@ boundaryHelpers =
     , "__unbox_data"
     , "__unbox_len"
     , "__unbox_lambda"
+    , "__box_stream"
+    , "__malloc"
     , "__reset"
     ]
 
@@ -1175,8 +1238,57 @@ helperFunc fx name =
             -- side can call it (see `__box_lambda`).
             Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) payloadBase) ++ [ 0x0B ] }
 
+        "__host_cells" ->
+            -- W7c: the FIXED CELL BLOCK's base address (see `emitWith`'s note).
+            -- Word 0 of it is the 4-byte errno cell; the GLOBALS BLOCK starts at
+            -- byte 8, so `rt_glob_addr` is this value plus 8.  A constant, so a
+            -- module that does not need the block does not get the helper and
+            -- its bytes are unchanged.
+            Ok { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c fx.cells ++ [ 0x0B ] }
+
+        "__box_stream" ->
+            -- W7c: a STREAM (tag 11) crossing the boundary.  Unlike a cons or a
+            -- vector, its payload words are RAW values — `mkval(11, fd, flags)`,
+            -- the fd (or the string-stream index) and the packed flags word — so
+            -- the box is ONE cell carrying those two words verbatim, and the host
+            -- reads them back with `__unbox_data`/`__unbox_len` (the payload-WORD
+            -- accessors; `__vec_get` is the vector one and would dereference the
+            -- fd).  Nothing on either side dereferences them, so the round trip
+            -- is exact.
+            --
+            -- THE CELL LOCAL IS 2, NOT 1: the two parameters ARE locals 0 and 1,
+            -- so a `boxCell` that named local 1 would overwrite the flags word
+            -- with the cell pointer (MEASURED: the file arm's flags came back as
+            -- the cell address, which is `> 1`, so `read-byte` took the
+            -- string-stream arm and halted on a bogus index).
+            allocCall
+                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 1 ] ++ boxCell a 2 11 [ lget 0, lget 1 ] ++ [ 0x0B ] })
+
+        "__reset" ->
+            Ok { name = name, arity = 0, results = 0, body = localGroups [] ++ gget 2 ++ gset 0 ++ [ 0x0B ] }
+
+        "__malloc" ->
+            -- W7c: THE IMMORTAL ALLOCATION (`malloc`'s seat).  `__alloc` gives
+            -- the value arena, which `__reset` rewinds after every boundary call;
+            -- the runtime's `malloc` is IMMORTAL by design (the intern table, the
+            -- string-stream registry and their name buffers are read in LATER
+            -- boundary calls — `open` registers a stream, `read-byte` reads it).
+            -- So this arm is `__alloc` plus one store: the floor (global 2)
+            -- follows the cursor, and `__reset` rewinds only to the floor.  A
+            -- box allocated after a malloc is still reclaimed; the malloc'd block
+            -- never is, which is what "free is a no-op" already meant.
+            allocCall
+                |> Result.map
+                    (\_ ->
+                        { name = name
+                        , arity = 1
+                        , results = 1
+                        , body = localGroups [ 2 ] ++ allocBodyWith (gget 2 ++ gset 2) ++ [ 0x0B ]
+                        }
+                    )
+
         _ ->
-            Ok { name = name, arity = 0, results = 0, body = localGroups [] ++ i64c fx.arena ++ gset 0 ++ [ 0x0B ] }
+            Err ("wasm: the boundary helper " ++ name ++ " has no body (boundaryHelpers and helperFunc disagree)")
 
 
 {-| `__alloc(n)`: align n up to 8, take the bump pointer, grow memory by whole
@@ -1186,6 +1298,15 @@ Locals: 1 = p, 2 = end.
 -}
 allocBody : Bytes
 allocBody =
+    allocBodyWith []
+
+
+{-| `__alloc`'s body with an optional FLOOR ADVANCE appended after the cursor
+store.  W7c's `__malloc` passes `global.get 2; global.set 2` so the immortal
+floor follows the cursor; `__alloc` passes nothing.
+-}
+allocBodyWith : Bytes -> Bytes
+allocBodyWith floorAdvance =
     List.concat
         [ [ 0x23 ] ++ Bin.u32 0 ++ lset 1
         , lget 0
@@ -1208,6 +1329,7 @@ allocBody =
         , [ 0x80, 0xA7, 0x40, 0x00, 0x1A, 0x0B ]
         , lget 2
         , gset 0
+        , floorAdvance
         , lget 1
         ]
 
@@ -1397,6 +1519,7 @@ type alias Fx =
     , arities : Dict String Int
     , statics : Dict String Int
     , arena : Int
+    , cells : Int
     , depth : Maybe Int
     , rawAbi : Set String
     }
@@ -3114,6 +3237,15 @@ lset i =
 gset : Int -> Bytes
 gset i =
     0x24 :: Bin.u32 i
+
+
+{-| `global.get` — the read half of `gset`.  W7c needs it for the IMMORTAL
+FLOOR (global 2): `__reset` rewinds the bump cursor to the floor, not to the
+arena's base.
+-}
+gget : Int -> Bytes
+gget i =
+    0x23 :: Bin.u32 i
 
 
 callIdx : Int -> Bytes
