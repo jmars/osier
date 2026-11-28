@@ -392,6 +392,44 @@ and unary minus `-x`
 is still the variable `word` plus one
 (``S3 GROUPING IS PRESERVED: `(word) + 1` is still the grouped VARIABLE `word` plus one (binders may be named `word`) — the atom-start gate is what tells the two apart``).
 
+### 1.6 The by-name driver's entry class — `val -> val`, or it is refused
+
+A native binary built through `tools/qbe/qbe-mk.sh` takes its **entry name on the
+command line** (`./prog Mod.f 4`). That driver (`Rt.main`) looks the name up in the
+`qbe_meta` table and calls it through `rt_callN`, which passes the caller's argument
+**Values** in `l` registers and reads a `:val` result. So the only legal by-name entry
+is the driver's own class — a **value-ABI** (`val` parameters, `val` result) defun,
+which is what an Osier `main` is.
+
+An entry whose *signature* uses a `d` register — a `float` parameter (the DPARAM class)
+or a `float` result — is a different ABI, and calling it that way is a **silent
+miscompile**, not an error. Measured on the pre-fix tree (base `981def5`, real driver
+path): `UserMidFlt.half 4` printed `0` where `2` was meant, `UserMidDparam.add 1.0 2`
+printed `0` where `3` was meant, and `UserMidDparam.lt 1.0` **segfaulted** (rc=139).
+The meta row now carries the entry's ABI class in the 4-byte pad it always had
+(offset 20 — the stride is still 24 bytes, so `Rt.metaGo`'s `base + i * 24` and every
+offset above it are untouched), the emitter writes it from the *signature it emits*
+(`Lower.entryAbiClass` reads the same `paramWidths` and return class the prologue and
+every call site read, so the row cannot disagree with the `function` line), and the
+driver refuses before any dispatch, naming the entry and the cause:
+
+```
+qbe-rt: entry 'UserMidFlt.half' takes or returns a float (d register) - the by-name driver passes l registers only
+```
+
+exit 2, no binary output. **The way out is to call the defun from `.mid` code** (a
+direct `call Mod.half(n)` is correct — that is what DPARAM fixed), or to export it and
+call it through a `val` wrapper. The refuse is `d`-class **only**: a word-ABI
+`-> word` entry is not refused, and that is deliberate scope — but do not read it as
+supported: the driver hands such a callee a tagged **Value** where its raw-word
+signature reads a word (measured: `UserMidElseif.chain 3` prints `5`, not `40`). That
+misdispatch predates this rule, is not covered by it, and needs its own unit.
+Citations: `TestMain` rows ``F1 (a) THE META ROW CARRIES THE ENTRY'S ABI CLASS…``,
+``F1 (b) THE DRIVER REFUSES A `d`-CLASS ENTRY BY NAME…`` (the class test is a 64-bit
+compare against `2^32`, because Mid's `word` shift is 32-bit), ``F1 (c) THE CLASS
+CANNOT DRIFT FROM THE SIGNATURE…``; `qbe-check.sh` rows `err-f1-flt`, `err-f1-dparam`,
+`err-f1-add` (golden + exit 2) and `f1-wordentry-notrefused` (the narrowness row).
+
 ---
 
 ## 2. The delta list — every place mid-c is not C, and why

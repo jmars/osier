@@ -100,7 +100,7 @@ need() { command -v "$1" >/dev/null 2>&1 || { printf 'layout-census: %s not foun
 MID_ONLY_NAMES="descArityOffset descCacheOffset descCodeOffset descNcapsOffset descTotalBytes \
 heapKindMask heapKindShift wordFixnumLimit \
 direntNameOffset maxArity \
-metaArityOffset metaCodeOffset metaNameOffset metaSizeBytes \
+metaArityOffset metaClassOffset metaCodeOffset metaNameOffset metaSizeBytes \
 epChainOpIdx epChainPipeIdx epChainWords epCmdArgcIdx epCmdArgvIdx epCmdNredirsIdx epCmdRedirsIdx epCmdSubIdx epCmdWords epKindAppend epKindDup epKindHdoc epKindHstr epKindIn epKindOut epOpAnd epOpOr epOpSeq epPipeCmdArrIdx epPipeCmdCountIdx epProgChainsIdx epProgCountIdx epRedirBodyIdx epRedirDupfdIdx epRedirFdIdx epRedirKindIdx epRedirPathIdx epRedirTmpfdIdx epRedirWords"
 # COMPTIME: attested by a comptime row against layout_gen.zig, in a file the
 # probe cannot import (an `export fn main`/`pub fn main` collides with an

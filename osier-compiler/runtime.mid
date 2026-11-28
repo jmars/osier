@@ -9656,7 +9656,45 @@ defun Rt.main(argc : word, argv : word) -> word {
     return 0;
   };
   word code = wload(mblk, 3);
-  word arity = wload(mblk, 4);
+  // THE ROW'S THIRD 8-BYTE WORD IS TWO 32-BIT FIELDS (RtLayout: arity at
+  // offset 16, the ABI CLASS at offset 20 — the class sits in the 4-byte pad
+  // the row always had, so the 24-byte stride and every offset above it are
+  // unchanged).  Read together, then split.
+  //
+  // THE REFUSE (F1).  This driver passes the caller's argument VALUES in `l`
+  // registers and reads a `:val` result (rt_callN, below).  An entry whose
+  // signature uses a `d` register — a `float` parameter or a `float` result —
+  // is a different ABI, and calling it this way is a SILENT MISCOMPILE, not an
+  // error: MEASURED before this check, `UserMidFlt.half 4` printed 0 and
+  // `UserMidDparam.lt 1.0` SEGFAULTED (rc=139).  The class word is what lets
+  // the driver say so BY NAME, before any rt_callN dispatch and before the
+  // boot.  The message names the entry AND the cause, because the way out is
+  // not obvious from "0" or a segfault.
+  //
+  // A `-> word` entry is NOT refused here: this word classifies the `d`
+  // register only, and a word-ABI signature uses no `d`.
+  word arityRaw = wload(mblk, 4);
+  word arity = arityRaw & 4294967295;
+  // THE CLASS IS THE HIGH HALF, and it is tested as "any bit above the low 32"
+  // rather than by a shift: Mid's `word` arithmetic is 32-BIT (a `>>> 32`
+  // emits `=w shr`, which x86 masks to a shift of 0 — MEASURED, it read the
+  // ARITY back and refused every entry), while a COMPARE is 64-bit (`cnel`).
+  // The class is 0 or 1 and the arity is < 2^32, so `>= 2^32` is exactly
+  // "the class word is nonzero".
+  word ncls = if (mkbool(arityRaw >= 4294967296)) {
+    word cpre = rawstr("qbe-rt: entry '");
+    val cplen = call Rt.cStrLenGo(mknum(cpre), mknum(0));
+    rawcall write(2, cpre, payload(cplen, 0));
+    val celen = call Rt.cStrLenGo(mknum(entry), mknum(0));
+    rawcall write(2, entry, payload(celen, 0));
+    word csuf = rawstr("' takes or returns a float (d register) - the by-name driver passes l registers only\n");
+    val cslen = call Rt.cStrLenGo(mknum(csuf), mknum(0));
+    rawcall write(2, csuf, payload(cslen, 0));
+    rawcall exit(2);
+    return 0;
+  } else {
+    return 0;
+  };
   // ZIGHOST Z5: the boot is Mid's.  The old seat returned 1 after
   // "qbe-rt: gc init failed" when the Zig Gc could not map its reservation;
   // there is no Zig Gc to fail now, and a Mid malloc has no returnable
