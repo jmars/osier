@@ -3291,13 +3291,23 @@ checks rt rawMidText =
     -- block is still allocated (a frame-free word-arm defun keeps its scratch),
     -- it is simply never linked into the frame chain and never scanned.
     --
+    -- (mid-c F3) NINE OF THE 26 ARE NO LONGER FRAME-FREE, AND THAT IS THIS
+    -- UNIT'S CHANGE, NOT A REGRESSION.  F3 roots every defun whose live-ACROSS
+    -- set is non-empty; measured over the corpus, nine of these movers have one
+    -- (`Rt.allocFloat`/`allocKind`/`allocRaw`/`allocRecord`/`allocSym`/
+    -- `allocVector`, `Rt.gcClearClasses`, `Rt.gcGrow`, `Rt.gcNumOut` — every
+    -- one of them at a `rt_glob_addr` or `memset` call, which the P5
+    -- `noCollect` set (`free` only) still counts as a safepoint).  They are
+    -- asserted ROOTED in the list below instead of frame-free: the emit fact
+    -- the rtdeps unit pinned is still pinned, on the other side of the flip.
+    --
     -- `Rt.mkStream` IS THE CONTROL IN THE SAME ROW, not a separate claim: it is
     -- the one seat that MUST stay rooted (it holds two `:val`s across its own
     -- `allocKind` call), and its prologue is byte-identical before and after
     -- (alloc8 64 WITH the link) because its membership rides a SEAT edge, which
     -- no respelling of a body can remove.  A row that asserted only the movers
     -- could pass while the exception silently joined them.
-    , check "ALL 26 LEAN DEFUNS THIS UNIT TAKES OUT OF `allocating` OPEN THEIR EMITTED WORD PROLOGUE WITH THEIR OWN BLOCK AND NO FRAME LINK, AND `Rt.mkStream` KEEPS ITS LINK (perf rtDeps closure). One defun at a time, on the emitted text: a mover that still calls `frame-enter` or still stores the link is RED whatever the classifier says, and so is a frame-freed defun that lost its block. WOULD FAIL: a respelling that does not actually free its defun, a lowerer change that keeps a frame for a non-member, or `Rt.mkStream` losing its frame"
+    , check "ALL 26 LEAN DEFUNS THIS UNIT TAKES OUT OF `allocating` OPEN THEIR EMITTED WORD PROLOGUE WITH THEIR OWN BLOCK AND NO FRAME LINK — 17 STILL FRAME-FREE, 9 RE-ROOTED BY F3 (mid-c F3) — AND `Rt.mkStream` KEEPS ITS LINK (perf rtDeps closure). One defun at a time, on the emitted text: a mover that still calls `frame-enter` or still stores the link is RED whatever the classifier says, and so is a frame-freed defun that lost its block. WOULD FAIL: a respelling that does not actually free its defun, a lowerer change that keeps a frame for a non-member, or `Rt.mkStream` losing its frame"
         (case Rt.loadArm True rawMidText of
             Err _ ->
                 False
@@ -3325,36 +3335,53 @@ checks rt rawMidText =
                                     && not (wordFrameNative f)
                                     && not (callsSym "q_Rt_x2eframe_x2denter" f)
 
+                    -- THE 17 THAT STAY FRAME-FREE (mid-c F3: the nine with a
+                    -- non-empty across set moved to `rerooted` below).
                     movers =
                         [ ( "q_Rt_x2eallocCons", "Rt.allocCons" )
-                        , ( "q_Rt_x2eallocFloat", "Rt.allocFloat" )
-                        , ( "q_Rt_x2eallocKind", "Rt.allocKind" )
-                        , ( "q_Rt_x2eallocRaw", "Rt.allocRaw" )
-                        , ( "q_Rt_x2eallocRecord", "Rt.allocRecord" )
-                        , ( "q_Rt_x2eallocSym", "Rt.allocSym" )
-                        , ( "q_Rt_x2eallocVector", "Rt.allocVector" )
                         , ( "q_Rt_x2ecStrLenGo", "Rt.cStrLenGo" )
                         , ( "q_Rt_x2ecollect", "Rt.collect" )
                         , ( "q_Rt_x2egcAlloc", "Rt.gcAlloc" )
-                        , ( "q_Rt_x2egcClearClasses", "Rt.gcClearClasses" )
                         , ( "q_Rt_x2egcDrain", "Rt.gcDrain" )
                         , ( "q_Rt_x2egcEnvNum", "Rt.gcEnvNum" )
-                        , ( "q_Rt_x2egcGrow", "Rt.gcGrow" )
                         , ( "q_Rt_x2egcInit", "Rt.gcInit" )
                         , ( "q_Rt_x2egcMarkPtr", "Rt.gcMarkPtr" )
                         , ( "q_Rt_x2egcMarkRoots", "Rt.gcMarkRoots" )
                         , ( "q_Rt_x2egcMarkValue", "Rt.gcMarkValue" )
                         , ( "q_Rt_x2egcMarkValuesTab", "Rt.gcMarkValuesTab" )
                         , ( "q_Rt_x2egcNum", "Rt.gcNum" )
-                        , ( "q_Rt_x2egcNumOut", "Rt.gcNumOut" )
                         , ( "q_Rt_x2egcScanValueArray", "Rt.gcScanValueArray" )
                         , ( "q_Rt_x2egcSweep", "Rt.gcSweep" )
                         , ( "q_Rt_x2egcVD", "Rt.gcVD" )
                         , ( "q_Rt_x2egcVerify", "Rt.gcVerify" )
                         , ( "q_Rt_x2egcVerifyList", "Rt.gcVerifyList" )
                         ]
+
+                    -- THE NINE F3 RE-ROOTS (a non-empty live-ACROSS set at a
+                    -- `rt_glob_addr`/`memset` site): their word prologue is the
+                    -- NATIVE frame again — its own block WITH the chain link.
+                    rerooted =
+                        [ ( "q_Rt_x2eallocFloat", "Rt.allocFloat" )
+                        , ( "q_Rt_x2eallocKind", "Rt.allocKind" )
+                        , ( "q_Rt_x2eallocRaw", "Rt.allocRaw" )
+                        , ( "q_Rt_x2eallocRecord", "Rt.allocRecord" )
+                        , ( "q_Rt_x2eallocSym", "Rt.allocSym" )
+                        , ( "q_Rt_x2eallocVector", "Rt.allocVector" )
+                        , ( "q_Rt_x2egcClearClasses", "Rt.gcClearClasses" )
+                        , ( "q_Rt_x2egcGrow", "Rt.gcGrow" )
+                        , ( "q_Rt_x2egcNumOut", "Rt.gcNumOut" )
+                        ]
+
+                    rooted fn entry =
+                        case probe fn entry of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                wordFrameNative f && hasAlloc8 f
                 in
                 List.all (\( fn, entry ) -> frameFree fn entry) movers
+                    && List.all (\( fn, entry ) -> rooted fn entry) rerooted
                     && (case probe "q_Rt_x2emkStream" "Rt.mkStream" of
                             Nothing ->
                                 False
@@ -3559,7 +3586,7 @@ checks rt rawMidText =
     -- beside it (`absvector` rooted by its `allocvec` prim, the other five
     -- frame-free) so the arm asymmetry that made `absvector` invisible to the
     -- first single-arm table stays visible here.
-    , check "THE THREE LATENT FRAME-CLASS RISKS ARE ROOTED ON THE WORD ARM AND THEIR EMITTED PROLOGUES ARE PINNED (perf word-arm-latent settle). The audit table in Mid/Rt.elm named Rt.absvector/Rt.intern/Rt.intInsertAt as latent on the word arm, plus intInsert/intInsertGo/value reached one call deeper: defuns whose only allocation is an allocation-seat call, classified frame-free, and safe only by non-use, by-value or by-C-heap. At HEAD 1aa7a4c all six are allocating members and all six open their word prologue with frame-enter and allocate no stack block, because AREA 4's boxing seat (wordMkAllocSeat answering Just \"Rt.boxInt\" for tagNumber) makes every mknum a direct safepoint and every one of these bodies holds one. Nobody fixed them, so the frame class is pinned on the emitted text rather than inferred from the classifier, and the val arm is asserted beside it."
+    , check "THE THREE LATENT FRAME-CLASS RISKS ARE ROOTED ON THE WORD ARM AND THEIR EMITTED PROLOGUES ARE PINNED — and after mid-c F3 the VAL arm roots four of the five it used to leave frame-free (perf word-arm-latent settle). The audit table in Mid/Rt.elm named Rt.absvector/Rt.intern/Rt.intInsertAt as latent on the word arm, plus intInsert/intInsertGo/value reached one call deeper: defuns whose only allocation is an allocation-seat call, classified frame-free, and safe only by non-use, by-value or by-C-heap. At HEAD 1aa7a4c all six are allocating members and all six open their word prologue with frame-enter and allocate no stack block, because AREA 4's boxing seat (wordMkAllocSeat answering Just \"Rt.boxInt\" for tagNumber) makes every mknum a direct safepoint and every one of these bodies holds one. Nobody fixed them, so the frame class is pinned on the emitted text rather than inferred from the classifier, and the val arm is asserted beside it."
         ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 let
@@ -3611,13 +3638,27 @@ checks rt rawMidText =
                         , ( "q_Rt_x2eintInsertGo", "Rt.intInsertGo" )
                         , ( "q_Rt_x2evalue", "Rt.value" )
                         ]
+
+                    -- (mid-c F3) FOUR OF THE FIVE VAL-ARM FRAME-FREE ONES ARE
+                    -- ROOTED NOW.  The analysis this unit keys the frame class
+                    -- on finds a slot live across a `malloc`/`rt_glob_addr` call
+                    -- in intInsertAt/intInsert/intInsertGo/value, so they own a
+                    -- pooled frame; `Rt.intern` — whose body holds nothing
+                    -- across its calls — is the control that the flip follows
+                    -- the ANALYSIS, not the arm and not the name.
+                    f3RootedOnVal =
+                        [ ( "q_Rt_x2eintInsertAt", "Rt.intInsertAt" )
+                        , ( "q_Rt_x2eintInsert", "Rt.intInsert" )
+                        , ( "q_Rt_x2eintInsertGo", "Rt.intInsertGo" )
+                        , ( "q_Rt_x2evalue", "Rt.value" )
+                        ]
                 in
                 List.all (\( fn, entry ) -> rootedOn RtLayout.wordLayout wordRt wordProg fn entry) latent
                     && List.all (\( _, entry ) -> Set.member entry wordRt.allocating) latent
                     -- the arm asymmetry, stated from the other side
                     && rootedOn RtLayout.valLayout valRt valProg "q_Rt_x2eabsvector" "Rt.absvector"
-                    && List.all (\( fn, entry ) -> frameFreeOn RtLayout.valLayout valRt valProg fn entry)
-                        (List.drop 1 latent)
+                    && List.all (\( fn, entry ) -> rootedOn RtLayout.valLayout valRt valProg fn entry) f3RootedOnVal
+                    && frameFreeOn RtLayout.valLayout valRt valProg "q_Rt_x2eintern" "Rt.intern"
 
             _ ->
                 False
@@ -3701,6 +3742,160 @@ checks rt rawMidText =
                 False
         )
         )
+
+    -- ===== MID-C F3: THE FRAME CLASS THE LIVE-ACROSS SET DECIDES =====
+    --
+    -- RED-FIRST, MEASURED TWO WAYS.  (i) On a PRISTINE BASE (a worktree at main's
+    -- tip, the same bundles): the word arm's `Rt.main` opened `%f =l alloc8 48`
+    -- with NO chain link and NO live bump, `Rt.applyTailGo` the same (alloc8 48,
+    -- and both of its `tcall`s jumped out with no unlink), and the val arm's
+    -- `Rt.allocVector` opened `alloc8 320` with no frame-enter — so (a)'s every
+    -- conjunct and (b)'s two POOLED conjuncts were false there.  (ii) By
+    -- MUTATION on this tree: with the Rt arm of `pallocSlotRefusal` put back to
+    -- `Ok opts.proKind` (the pre-unit class), (a) and (b) go RED and (c) — the
+    -- control — stays green.  The rows read the EMIT, because a classifier
+    -- agreement is not a prologue: the defect this unit closes is a frame-free
+    -- body whose slot survives a collection.
+    --
+    -- (b)'s first two conjuncts and (c) are CONTROLS, not red-first assertions:
+    -- they were true before the unit and must stay true, which is what a blanket
+    -- "Rt is rooted now" rule would break.
+    --
+    -- AND THE OTHER DIRECTION IS PINNED IN THE SAME ROWS.  The flip is keyed on
+    -- the analysis, so a key with an EMPTY across set must not move: `Rt.boxInt`
+    -- (word arm, the hottest seat of all) and the val arm's `Rt.main`/
+    -- `Rt.applyTailGo` are the controls, and `Rt.address->` — the defun the
+    -- Fix-B note named beside `Rt.main` — has no allocation-capable call at all
+    -- today, so it stays frame-free on BOTH arms.  A row that only asserted the
+    -- movers could pass while a blanket "Rt is rooted now" rule shipped.
+    , check "MID-C F3 (a) THE WORD ARM ROOTS THE MEASURED LIVE-ACROSS SITES: `Rt.main` and `Rt.applyTailGo` emit a ROOTED NATIVE frame (their own block WITH the chain link), the frame's live bump covers the slot the across value lives in at the argvInstall safepoint, and BOTH of applyTailGo's tail calls carry the frame unlink — while `Rt.boxInt`, whose across set is EMPTY, stays frame-free. WOULD FAIL: an emit that classifies but does not root (no link), a rooted frame whose live word is never bumped at the safepoint (the across slot would be outside the scanned prefix), a tcall that leaves with the frame still linked (globals word 1 would point at a dead stack block), and a blanket rule that roots every Rt seat"
+        ((case Rt.loadArm True rawMidText of
+            Err _ ->
+                False
+
+            Ok wordRt ->
+                let
+                    wordProg =
+                        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+
+                    probe fn entry =
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg entry of
+                            Err _ ->
+                                Nothing
+
+                            Ok mod ->
+                                funcByName fn mod
+                in
+                (case probe "main" "Rt.main" of
+                    Nothing ->
+                        False
+
+                    Just f ->
+                        wordFrameNative f
+                            && hasAlloc8 f
+                            && liveBumpBeforeCall "q_Rt_x2eargvInstall" f
+                )
+                    && (case probe "q_Rt_x2eapplyTailGo" "Rt.applyTailGo" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                wordFrameNative f && unlinkedTailCalls f && tailCallCount f == 2
+                       )
+                    && (case probe "q_Rt_x2eboxInt" "Rt.boxInt" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                hasAlloc8 f && not (wordFrameNative f)
+                       )
+        )
+        )
+
+    , check "MID-C F3 (b) THE FLIP FOLLOWS THE ANALYSIS, NOT THE NAME (val arm): the same two defuns stay FRAME-FREE there because their across sets are EMPTY on that arm, while `Rt.allocVector` and `Rt.intInsert` — which do hold a slot across a call there — enter a POOLED frame. WOULD FAIL: a rule keyed on `isRtKey` or on the arm instead of on `allAcrossEmpty` (both arms would move together), and a val-arm frame-enter that the emitter never adds"
+        ((case Rt.loadArm False rawMidText of
+            Err _ ->
+                False
+
+            Ok valRt ->
+                let
+                    valProg =
+                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
+
+                    probe fn entry =
+                        case QbeLower.lowerWith RtLayout.valLayout valRt False True True True True True True 0 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg entry of
+                            Err _ ->
+                                Nothing
+
+                            Ok mod ->
+                                funcByName fn mod
+
+                    frameFree f =
+                        hasAlloc8 f && not (callsSym "q_Rt_x2eframe_x2denter" f) && not (wordFrameNative f)
+
+                    pooled f =
+                        callsSym "q_Rt_x2eframe_x2denter" f
+                in
+                (case probe "main" "Rt.main" of
+                    Nothing ->
+                        False
+
+                    Just f ->
+                        frameFree f
+                )
+                    && (case probe "q_Rt_x2eapplyTailGo" "Rt.applyTailGo" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                frameFree f
+                       )
+                    && (case probe "q_Rt_x2eallocVector" "Rt.allocVector" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                pooled f
+                       )
+                    && (case probe "q_Rt_x2eintInsert" "Rt.intInsert" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                pooled f
+                       )
+        )
+        )
+
+    , check "MID-C F3 (c) `Rt.address->` — the OTHER defun the Fix-B note named as a live-across site — stays FRAME-FREE on BOTH arms, because its body has no allocation-capable call at all (the analysis answers `Computed []`, and it escapes its own slot addresses and nothing else). The class is a measurement of the body, not a namespace rule, and this is the row that says so. WOULD FAIL: a flip keyed on `isRtKey` alone (this defun would take a frame it has no safepoint for), and a `NotComputed` analysis read as 'nothing survives' (it is read as NOT empty — fail closed)"
+        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+            ( Ok valRt, Ok wordRt ) ->
+                let
+                    frameFree layout runtime entry =
+                        let
+                            prog =
+                                rtProgram runtime True True True ++ rtProgramGc runtime True True True
+                        in
+                        case QbeLower.lowerWith layout runtime False True True True True True True 0 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog entry of
+                            Err _ ->
+                                False
+
+                            Ok mod ->
+                                case funcByName "q_Rt_x2eaddress_x2d_x3e" mod of
+                                    Nothing ->
+                                        False
+
+                                    Just f ->
+                                        hasAlloc8 f && not (callsSym "q_Rt_x2eframe_x2denter" f) && not (wordFrameNative f)
+                in
+                frameFree RtLayout.wordLayout wordRt "Rt.address->"
+                    && frameFree RtLayout.valLayout valRt "Rt.address->"
+
+            _ ->
+                False
+        )
+        )
+
 
     -- THE noCollect/escapesOf LANDMINE, NAMED (perf word-arm-records H1 review
     -- FINDING 6).  The allocation-seat split feeds `noCollect` — Lower's
@@ -24031,6 +24226,84 @@ countCallsSymPrefix prefix f =
         f.blocks
 
 
+{-| (mid-c F3) THE FRAME'S SCANNED PREFIX AT A CALL.  The word arm covers slots
+`[0, live)` where the live word (`%lp`) is bumped before every call; so "the slot
+the across value lives in is scanned at this safepoint" is the EMITTED fact that
+the last bump before `callee` is at least 1.  Read off the instructions, never
+off the analysis's belief.
+-}
+liveBumpBeforeCall : String -> Il.Func -> Bool
+liveBumpBeforeCall callee f =
+    List.any
+        (\b ->
+            let
+                step inst ( seen, hit ) =
+                    case inst of
+                        Il.Store Il.StoreL (Il.Con n) (Il.Tmp "lp") ->
+                            ( max seen n, hit )
+
+                        Il.Call _ _ (Il.Sym s) _ ->
+                            if s == callee then
+                                ( seen, hit || seen > 0 )
+
+                            else
+                                ( seen, hit )
+
+                        _ ->
+                            ( seen, hit )
+
+                ( _, found ) =
+                    List.foldl step ( 0, False ) b.body
+            in
+            found
+        )
+        f.blocks
+
+
+{-| (mid-c F3) EVERY `tailcall` IN THIS BODY CARRIES THE FRAME UNLINK BEFORE IT.
+The word arm's exit is inline (globals word 1 = hdr->next), emitted as
+`storel %fp, %fg`; a tcall that jumps without it leaves the chain pointing at a
+stack block the jump invalidates.
+-}
+unlinkedTailCalls : Il.Func -> Bool
+unlinkedTailCalls f =
+    List.all
+        (\b ->
+            let
+                step inst ( unlinked, ok ) =
+                    case inst of
+                        Il.Store Il.StoreL (Il.Tmp "fp") (Il.Tmp "fg") ->
+                            ( True, ok )
+
+                        Il.TailCall _ _ _ ->
+                            ( unlinked, ok && unlinked )
+
+                        _ ->
+                            ( unlinked, ok )
+
+                ( _, allOk ) =
+                    List.foldl step ( False, True ) b.body
+            in
+            allOk
+        )
+        (List.filter (\b -> List.any isTailCallInst b.body) f.blocks)
+
+
+isTailCallInst : Il.Inst -> Bool
+isTailCallInst i =
+    case i of
+        Il.TailCall _ _ _ ->
+            True
+
+        _ ->
+            False
+
+
+tailCallCount : Il.Func -> Int
+tailCallCount f =
+    List.length (List.filter isTailCallInst (List.concatMap .body f.blocks))
+
+
 {-| handoff vecfill — THE ZERO-AT-BIRTH PROPERTY of one emitted allocation seat:
 the body calls `memset` AFTER its allocation call (`allocSym`) and with NO
 further call before the function's `ret`.  Read off the IL, so a seat that stops
@@ -24084,8 +24357,19 @@ zeroedBodyBeforeRet allocSym f =
     in
     case ( firstIndex "memset", firstIndex allocSym ) of
         ( Just zm, Just al ) ->
+            -- (mid-c F3) A FRAME EXIT IS NOT AN ALLOCATION.  A seat the analysis
+            -- roots leaves its frame between the zeroing and the `ret`, and on
+            -- the val arm that exit is a `Rt.frame-leave` CALL (on the word arm
+            -- it is inline instructions, so nothing appears in the trace).  The
+            -- property is "nothing can ALLOCATE over the zeroed body before it
+            -- is handed back", and frame-leave only pools or frees the frame, so
+            -- the exit is dropped from the trace instead of read as a hole.
+            let
+                relevant =
+                    List.filter (\sym -> sym /= "q_Rt_x2eframe_x2dleave") (List.drop (zm + 1) trace)
+            in
             (zm > al)
-                && (case List.drop (zm + 1) trace of
+                && (case relevant of
                         "#ret" :: _ ->
                             True
 
