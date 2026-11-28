@@ -105,11 +105,11 @@
 # The native BUILD phase (PHASE 2.5) also widens with --jobs (its pool is
 # max(8, --jobs), ELM_GATE_J still overrides) — that is where most of the wall
 # time is, so a row pool alone would leave the cores idle through it.  PHASE 2
-# (the one batched compile) passes the same --jobs through to run.js's
-# `--jobs N` (handoff shard), so ONE knob sizes all three pools: N node
-# processes each compile a round-robin shard of the manifest and write their
-# own groups' artifacts; `--serial` (--jobs 1) is the pre-sharding single
-# process, byte for byte.
+# and PHASE 2b (the two batched compiles: the QBE one and the js one) pass the
+# same --jobs through to run.js's `--jobs N` (handoff shard), so ONE knob sizes
+# every pool: N node processes each compile a round-robin shard of the manifest
+# and write their own groups' artifacts; `--serial` (--jobs 1) is the
+# pre-sharding single process, byte for byte.
 #
 # Every check this script REGISTERS is listed, generated from the registration
 # calls below, in tests/elm-fixtures/MATRIX.md
@@ -3525,15 +3525,28 @@ fi
 # ====================== PHASE 2b: the js/wasm batch ======================
 # The `jsrun` rows' artifacts, compiled in ONE second batch exactly like PHASE
 # 2: the corpus is parsed+typechecked+lowered once more and every js group is
-# compiled against it.  NOT sharded (no --jobs): each shard of a batch
-# re-parses the corpus, and this phase's whole point is that the js arm pays
-# the corpus ONCE (MEASURED: 113 groups, 41 s, one process).
+# compiled against it.  SHARDED WITH PHASE 2'S OWN KNOB (handoff jsbackend
+# shard): `--jobs "$JOBS"` is the same N that sizes the QBE batch, the native
+# build pool and the row pool, so ONE knob still sizes every pool, and
+# `--serial` (--jobs 1) is the pre-sharding single process, byte for byte.
+#
+# EACH SHARD RE-PARSES THE CORPUS, which is the price of sharding — and it is
+# small, because the corpus parse is not this phase's bottleneck.  MEASURED at
+# this cut (121 groups): ONE group alone costs 1.2 s wall, so the parse is ~1 s
+# of a 51 s single-process batch and the js LOWERING of the 121 groups is the
+# rest.  Same manifest, three runs: N=1 51.2 s, N=4 16.4 s, N=8 12.6 s, and
+# all 121 artifacts `cmp`-identical pairwise at N=1/4/8 — run.js splits by
+# round-robin over the first occurrence of each output path, so a group is
+# compiled from the same sources with the same entry whatever shard owns it.
 #
 # A group the FRONT END refuses has `err <msg>` written into its .js (the
 # ok/err rows' convention) and the `jsrun` arm reports it BY NAME; a group the
 # js LOWERING refuses makes run.js exit non-zero — it never writes an "err "
 # bundle to a .js, because a broken .js would read as a SyntaxError far from
-# the compiler error — and that is the loud failure below.
+# the compiler error — and that is the loud failure below.  Under `--jobs N`
+# the verdict is per SHARD, so run.js's own stderr (one line per group, naming
+# the output path and the shard that died) is kept in $OUT/js-batch.err and
+# printed by the failure: the FAIL line alone would not say WHICH group.
 if [ "${jngroup:-0}" -gt 0 ]; then
   mkdir -p "$OUT/js"
   : > "$OUT/js-groups.jsonl"
@@ -3545,9 +3558,17 @@ if [ "${jngroup:-0}" -gt 0 ]; then
           '{sources: $srcs, output: $out, entry: $entry}' >> "$OUT/js-groups.jsonl"
   done
   jq -s '{groups: .}' "$OUT/js-groups.jsonl" > "$OUT/js-manifest.json"
-  OSIER_BACKEND=js QBE_VALREP=val node "$CDIR/run.js" --batch "$OUT/js-manifest.json" 2>/dev/null
+  OSIER_BACKEND=js QBE_VALREP=val node "$CDIR/run.js" --batch "$OUT/js-manifest.json" \
+      --jobs "$JOBS" 2> "$OUT/js-batch.err"
   if [ $? -ne 0 ]; then
     echo "FAIL: node run.js --batch (OSIER_BACKEND=js QBE_VALREP=val) failed" >&2
+    if [ -s "$OUT/js-batch.err" ]; then
+      echo "--- js batch: run.js stderr ---" >&2
+      grep -F 'FAILED' "$OUT/js-batch.err" | head -n 40 >&2
+      # the child's OWN diagnostic (a lowering refusal, or the stack of a shard
+      # that died), i.e. everything that is not a per-group verdict line
+      grep -v -F 'run.js: batch ' "$OUT/js-batch.err" | head -n 20 >&2
+    fi
     rm -rf "$OUT"
     exit 1
   fi
