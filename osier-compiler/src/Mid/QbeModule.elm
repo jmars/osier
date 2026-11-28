@@ -378,6 +378,8 @@ compileGroup rt env corpusNodeTypes corpusRefinedVars corpusUnits corpusGlobals 
                                                                                         , abi = userAbi userModules
                                                                                         , floatRet = userFloatRet userModules
                                                                                         , valParams = userValParams userModules
+                                                                                        , structRef = userStructRef userModules
+                                                                                        , structParam = userStructParam userModules
                                                                                         }
                                                                                         entryKey
                                                                                     )
@@ -1003,6 +1005,33 @@ userValParams modules =
     List.foldl Dict.union Dict.empty (List.map .valParams modules)
 
 
+{-| (mid-c F2b) the same merge for the STRUCT-FIELD-CLASS table.
+
+NOT a plain `Dict.union`, and the difference is the point: the keys here are
+STRUCT TYPE NAMES, which are FILE-SCOPED (a `struct S` in one `.mid` module is
+not another module's `S`), while `userAbi`'s keys are module-qualified defun
+keys.  Two modules may therefore declare one struct name with different fields,
+and a left-biased union would answer for whichever module came first.  The fold
+ORs instead: a name any module's declaration says MAY hold a reference stays
+`True`, so a name collision can only ever ADD a refusal, never silently drop
+one.  MEASURED: the corpus (170 groups) has no group with two same-named struct
+declarations, so this branch is a safety net, not a live collision.
+-}
+userStructRef : List MidRt.UserModule -> Dict String Bool
+userStructRef modules =
+    List.foldl (\m acc -> MidRt.structRefMerge acc m.structRef) Dict.empty modules
+
+
+{-| (mid-c F2b) the per-defun STRUCT-PARAMETER table's merge.  These keys ARE
+module-qualified defun keys (`userCollisions` already refuses two modules
+claiming one), so the plain union `userAbi` uses is collision-free for exactly
+the same reason.
+-}
+userStructParam : List MidRt.UserModule -> Dict String (List String)
+userStructParam modules =
+    List.foldl Dict.union Dict.empty (List.map .structParam modules)
+
+
 lowerAll :
     MidRt.Runtime
     -> Flags
@@ -1011,7 +1040,13 @@ lowerAll :
     -> GroupSchemes
     -> Dict String (List Int)
     -> List MidModule.Unit
-    -> { surf : Dict String Defun, abi : Dict String (List Int), floatRet : Set String, valParams : Dict String (List Bool) }
+    -> { surf : Dict String Defun
+       , abi : Dict String (List Int)
+       , floatRet : Set String
+       , valParams : Dict String (List Bool)
+       , structRef : Dict String Bool
+       , structParam : Dict String (List String)
+       }
     -> String
     -> Result String Emitted
 lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units userTables entryKey =
@@ -1213,6 +1248,8 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                             | abi = Dict.union rt.abi userTables.abi
                                                             , floatRet = Set.union rt.floatRet userTables.floatRet
                                                             , valParams = Dict.union rt.valParams userTables.valParams
+                                                            , structRef = MidRt.structRefMerge rt.structRef userTables.structRef
+                                                            , structParam = Dict.union rt.structParam userTables.structParam
                                                         }
                                                         flags.rep
                                                         flags.primDirect

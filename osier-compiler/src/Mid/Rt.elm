@@ -26,6 +26,9 @@ module Mid.Rt
         , seeds
         , spliceArm
         , spliceSurface
+        , structParamTable
+        , structRefMerge
+        , structRefTable
         )
 
 -- Mid.Rt — the MID-WRITTEN RUNTIME's program assembly (handoff
@@ -106,6 +109,8 @@ type alias Runtime =
     , abi : Dict String (List Int)
     , floatRet : Set String
     , valParams : Dict String (List Bool)
+    , structRef : Dict String Bool
+    , structParam : Dict String (List String)
     , hosted : Bool
     }
 
@@ -210,6 +215,155 @@ isValClass ty =
 
         RtAst.TArray _ _ ->
             True
+
+
+{-| (mid-c F2b) THE STRUCT-FIELD-CLASS TABLE: a struct TYPE's name -> "its
+storage may hold a heap REFERENCE".
+
+WHY IT EXISTS.  A `.mid` defun that takes a struct parameter BY VALUE lowers
+with the word ABI (`abiTable`'s `wordAbiSig`; a struct parameter is legal only
+where the whole signature is word-class), so `proKind` is `PAlloc` and the
+callee's entry copy (`Mid.Qbe.Lower`'s `structParamCopies`) is an `alloc8`
+block that is neither inside the frame's rooted slot range nor visible to
+`Liveness.analyze` (whose `slotOf` resolves only `f + k`).  Any reference the
+copy holds is therefore stale after the callee's first scavenge — MEASURED
+(both arms, default heap) as a silent wrong answer.  The refuse in
+`pallocSlotRefusal` keys on exactly one question about the struct: CAN it hold
+a reference?  `valParams` cannot answer it (it says `True` for the whole struct,
+whatever its fields), so the field TYPES come from the `.mid` AST's
+`StructDecl`s, through the SAME classifier `isValClass` states for a parameter.
+
+THE RULES, in the order they apply:
+  * `val` -> a reference.  This is the field the measured hazard used.
+  * `word`/`int`/`bool`/`float`/`*T` -> NOT a reference (a `*T` is a word the
+    author roots explicitly; the collector never rewrites the pointer VALUE).
+  * `T[n]` -> the ELEMENT's class (a `word[3]` field holds no handle, a
+    `val[3]` does), which is finer than `isValClass`'s parameter-level answer
+    and is what keeps an all-scalar array field out of the refuse.
+  * a nested STRUCT by value -> ITS fields' classes, transitively.  A by-value
+    cycle is a J11 reject, but the walk still NAMES one (`seen`) and answers
+    `True` there: a table that fails closed cannot mis-refuse a legal program
+    into stale pointers, only into a loud error.  An UNKNOWN struct name (a
+    decl this module does not carry) is `True` for the same reason.
+  * a UNION block (`MUnion`) -> any member's class.  Union members share the
+    block's offsets, so one reference member is enough.
+-}
+structRefTable : List RtAst.Decl -> Dict String Bool
+structRefTable decls =
+    let
+        fields =
+            structFieldTypes decls
+    in
+    Dict.map (\_ tys -> List.any (refType fields []) tys) fields
+
+
+{-| The struct declarations' field TYPES, flattened: a union block contributes
+its members' types (see `structRefTable`'s union rule).  Unions are flattened
+here rather than in the consumer because the block's SHAPE is irrelevant to the
+one question asked — may any word in the struct hold a reference.
+-}
+structFieldTypes : List RtAst.Decl -> Dict String (List RtAst.Type)
+structFieldTypes decls =
+    List.foldl
+        (\d acc ->
+            case d of
+                RtAst.StructDecl sd ->
+                    Dict.insert sd.name
+                        (List.concatMap
+                            (\m ->
+                                case m of
+                                    RtAst.MField f ->
+                                        [ f.ty ]
+
+                                    RtAst.MUnion fs ->
+                                        List.map .ty fs
+                            )
+                            sd.members
+                        )
+                        acc
+
+                _ ->
+                    acc
+        )
+        Dict.empty
+        decls
+
+
+refType : Dict String (List RtAst.Type) -> List String -> RtAst.Type -> Bool
+refType fields seen ty =
+    case ty of
+        RtAst.TVal ->
+            True
+
+        RtAst.TArray elem _ ->
+            refType fields seen elem
+
+        RtAst.TStruct name ->
+            if List.member name seen then
+                True
+
+            else
+                case Dict.get name fields of
+                    Nothing ->
+                        True
+
+                    Just tys ->
+                        List.any (refType fields (name :: seen)) tys
+
+        _ ->
+            False
+
+
+{-| The OR-UNION of two struct-field-class tables: a name either side calls
+reference-carrying stays `True`.
+
+WHY NOT `Dict.union`: its bias would answer for whichever module came first,
+and two `.mid` modules of one group MAY declare the same struct name with
+different fields (the names are FILE-SCOPED, not qualified).  A left-biased
+union could therefore DROP a reference and let a stale-pointer program through;
+the OR can only ever ADD a refusal.  The reverse collision (two modules, one
+name, one of them word-only) costs a loud error on a legal program, which is
+the direction a fail-closed table has to err in.
+-}
+structRefMerge : Dict String Bool -> Dict String Bool -> Dict String Bool
+structRefMerge a b =
+    Dict.foldl
+        (\name ref acc ->
+            Dict.insert name (ref || Maybe.withDefault False (Dict.get name acc)) acc
+        )
+        a
+        b
+
+
+{-| (mid-c F2b) THE PER-DEFUN STRUCT-PARAMETER TABLE: a defun key -> the
+STRUCT TYPE NAMES among its parameters, in declaration order.
+
+`structRefTable` answers what a struct may hold; this answers WHICH params of a
+defun are structs at all, which the lowerer cannot recover from the Mid.Ir
+lowering (a `Binder` carries an id and a name, no type — the same reason
+`valParamsTable` exists).  A struct parameter is admissible only in an all-word
+signature (Check's J11), so an entry here is always a word-ABI defun.
+-}
+structParamTable : RtAst.Program -> Dict String (List String)
+structParamTable defuns =
+    List.foldl
+        (\d acc ->
+            Dict.insert d.key
+                (List.filterMap
+                    (\p ->
+                        case p.ty of
+                            RtAst.TStruct name ->
+                                Just name
+
+                            _ ->
+                                Nothing
+                    )
+                    d.params
+                )
+                acc
+        )
+        Dict.empty
+        defuns
 
 
 {-| THE FLOAT-RESULT SET: the defun keys whose declared result is a raw `float`
@@ -660,6 +814,8 @@ loadText wordVal source =
                         , abi = abiTable module_.decls ast
                         , floatRet = floatRetTable ast
                         , valParams = valParamsTable ast
+                        , structRef = structRefTable module_.decls
+                        , structParam = structParamTable ast
                         , hosted = List.any (\d -> d.key == "Rt.hostRun") ast
                         }
 
@@ -929,6 +1085,8 @@ type alias UserModule =
     , abi : Dict String (List Int)
     , floatRet : Set String
     , valParams : Dict String (List Bool)
+    , structRef : Dict String Bool
+    , structParam : Dict String (List String)
     }
 
 
@@ -1089,6 +1247,8 @@ checkLowerUserModule externs parsed =
                 , abi = abiTable parsed.decls parsed.ast
                 , floatRet = floatRetTable parsed.ast
                 , valParams = valParamsTable parsed.ast
+                , structRef = structRefTable parsed.decls
+                , structParam = structParamTable parsed.ast
                 }
             )
 

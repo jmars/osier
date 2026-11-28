@@ -215,6 +215,8 @@ type alias Cold =
     , qname : String
     , abi : Dict String (List Int) -- B6: the WORD-ABI class table (key -> per-param word widths); MEMBERSHIP is the ABI class
     , valParams : Dict String (List Bool) -- EMITTER6 F1: each key's DECLARED parameter classes (`True` = the `:val` class — a possible heap reference); the pointer-read refuse reads it, and a key ABSENT here is all-`:val` (the conservative default)
+    , structRef : Dict String Bool -- F2b: each STRUCT TYPE's field class (`True` = its storage may hold a reference — Mid.Rt.structRefTable); read only by the entry-copy refuse, which cannot ask `valParams` (that answers for the whole struct)
+    , structParam : Dict String (List String) -- F2b: the STRUCT TYPE NAMES among each key's parameters (Mid.Rt.structParamTable) — the Mid.Ir binder carries no type, so the refuse cannot see them any other way
     , floatRet : Set String -- THIS UNIT: the defuns whose DECLARED result is a raw `float` (Rt.floatRetTable) — the result is a `d` register on the word tail, so it is NOT a word and NOT an aggregate; read by `rawAbiRetSigClass` and the two float/word argument classifiers
     , floatRetSlot : Maybe Int -- THIS UNIT: the ONE frame slot a `-> float` defun's tail writes its `d` into, and `@ret` loads back out.  The word tail has no phi, so a two-branch tail If joins its branches HERE instead (both store, both `jmp @ret`); a flat tail stores too, so the two shapes have ONE return path.  `Nothing` for every defun that does not return a float — those emit exactly as before
     , wordRetSlot : Maybe Int -- THIS UNIT: the same protocol for a WORD result, and reserved only when the tail CAN produce a two-ret join (`wordTailJoinsTwoRets`), so no defun that compiles today gains one — the corpus's byte identity is the proof of that estimator.  `Nothing` for every other defun, which emits exactly as before
@@ -2595,6 +2597,8 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                         , qname = ""
                         , abi = runtime.abi
                         , valParams = runtime.valParams
+                        , structRef = runtime.structRef
+                        , structParam = runtime.structParam
                         , floatRet = runtime.floatRet
                         , floatRetSlot = Nothing
                         , wordRetSlot = Nothing
@@ -4359,7 +4363,15 @@ behaviour.  The measured sites are recorded in
 `handoff-midc-correctness-b-result` (`stage=implement: FINDING`).
 -}
 pallocSlotRefusal :
-    { key : String, proKind : Pro, leaf : Bool, retInSlot0 : Bool, ptrReadCallees : Set String, valParams : Dict String (List Bool) }
+    { key : String
+    , proKind : Pro
+    , leaf : Bool
+    , retInSlot0 : Bool
+    , ptrReadCallees : Set String
+    , valParams : Dict String (List Bool)
+    , structRef : Dict String Bool
+    , structParam : Dict String (List String)
+    }
     -> S
     -> Result String ()
 pallocSlotRefusal opts s =
@@ -4385,14 +4397,108 @@ pallocSlotRefusal opts s =
             staged =
                 Liveness.ptrReadStaged { callees = opts.ptrReadCallees, valParams = opts.valParams } analysis
         in
-        if not (Liveness.allAcrossEmpty analysis) then
-            Err (pallocSlotMessage opts.key analysis)
+        -- F2b FIRST: the entry copy exists before the body runs, so it is the
+        -- earlier cause when a defun trips both rules; the slot rules below
+        -- are about what the body does with its OWN slots.
+        case structCopyRefusal opts analysis of
+            Just msg ->
+                Err msg
 
-        else if not (List.isEmpty staged) then
-            Err (pallocStagedMessage s opts.key staged)
+            Nothing ->
+                if not (Liveness.allAcrossEmpty analysis) then
+                    Err (pallocSlotMessage opts.key analysis)
 
-        else
-            Ok ()
+                else if not (List.isEmpty staged) then
+                    Err (pallocStagedMessage s opts.key staged)
+
+                else
+                    Ok ()
+
+
+{-| (mid-c F2b) THE STRUCT-PARAM ENTRY-COPY REFUSE.
+
+A `.mid` defun that takes a struct parameter BY VALUE lowers with the WORD ABI
+(Check's J11 admits a struct parameter only in an all-word signature, and
+`abiTable` derives the ABI from the signature), so `proKind` is `PAlloc` — and
+`structParamCopies` copies the incoming struct into an `alloc8` block.  That
+block is (i) OUTSIDE the frame's rooted slot range and (ii) INVISIBLE to
+`Liveness.analyze`, whose `slotOf` resolves only `f + k` addresses.  So no
+safepoint in the callee can be shown to be safe for it: any REFERENCE the copy
+holds is a stale pointer after the first collection, silently.
+
+MEASURED (w380, both arms, the shipping DEFAULT heap; `tools/qbe/qbe-mk.sh`):
+`struct S { v : val; n : word; }`, callee `val junk = call churn(mknum(300000));
+return payload(s.v, 0);` — the binary answers 0 at the default and 16 MB heaps
+(`midgc: scavenge s=1 copied=64 bodies=1`) and 1 at 2048 MB on the SAME source.
+Controls: a word-only struct prints 3 everywhere, a fixnum in the `val` field 41
+everywhere, and the SAME `val`-carrying struct with NO allocating call 1
+everywhere — so the conjunct this rule needs is exactly "may hold a reference"
+AND "can reach a safepoint".
+
+THE TWO CONJUNCTS, and why neither alone will do:
+  * `structRef` says the struct's FIELDS may hold a reference (from the `.mid`
+    AST's `StructDecl`s, Mid.Rt.structRefTable).  Without it every struct
+    parameter would refuse, reddening the measured-SAFE word-only hand-off
+    (`B6 STRUCT PARAM` rows, `Wsum.add`).
+  * `allocSiteExists` says the body can reach a GC safepoint at all.  Without
+    it a churn-free callee — measured CORRECT — would be refused.
+The caller's frame class is NOT part of the key: MEASURED, a ROOTED (val-ABI)
+caller still reads 0, because the stale copy is the CALLEE's.
+
+SCOPE: `.mid` surface only (the `isRtKey` early return in `pallocSlotRefusal`),
+the same lane the two slot rules cover.  Both ARMS are covered — unlike the
+door-2 pointer-read rule, `proKind` is `PAlloc` on the word arm too and the
+hazard reproduces there — so this check is arm-blind by construction.
+-}
+structCopyRefusal :
+    { r | key : String, structRef : Dict String Bool, structParam : Dict String (List String) }
+    -> Liveness.Analysis
+    -> Maybe String
+structCopyRefusal opts analysis =
+    let
+        refs =
+            List.filter (\name -> Maybe.withDefault False (Dict.get name opts.structRef))
+                (Maybe.withDefault [] (Dict.get opts.key opts.structParam))
+    in
+    case refs of
+        name :: _ ->
+            if allocSiteExists analysis then
+                Just (structCopyMessage opts.key name)
+
+            else
+                Nothing
+
+        [] ->
+            Nothing
+
+
+{-| "This body can reach a GC safepoint", read off the analysis
+`pallocSlotRefusal` has ALREADY run — no second pass over the body.
+
+`Liveness.analyze` returns `Computed []` exactly when its `anyAllocSite` was
+false (the lazy half of `analyze`), so a non-empty site list is the affirmative
+answer.  A NOT-COMPUTED analysis (the fixpoint did not converge) fails closed:
+it can only ADD a refusal, and the two slot rules below already refuse it
+through `allAcrossEmpty`.
+-}
+allocSiteExists : Liveness.Analysis -> Bool
+allocSiteExists analysis =
+    case analysis.sites of
+        Liveness.Computed sites ->
+            not (List.isEmpty sites)
+
+        Liveness.NotComputed _ ->
+            True
+
+
+structCopyMessage : String -> String -> String
+structCopyMessage key structName =
+    "qbe: defun '"
+        ++ key
+        ++ "' takes struct '"
+        ++ structName
+        ++ "' which may hold a reference while it is frame-free and allocating — its entry copy is never scanned"
+        ++ ", so a reference field in it is stale after the first collection.  Hint: root the frame, or remove the reference from the struct (pass it as its own `val` parameter, which the caller stages in a rooted slot)"
 
 
 {-| THE SAME REFUSE, FOR THE SECOND KEY (mid-c EMITTER6, door 2): the call's
@@ -4767,6 +4873,8 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                 , qname = qname
                 , abi = sOuter.c.abi
                 , valParams = sOuter.c.valParams
+                , structRef = sOuter.c.structRef
+                , structParam = sOuter.c.structParam
                 , floatRet = sOuter.c.floatRet
                 , floatRetSlot = Nothing
                 , wordRetSlot = Nothing
@@ -5052,6 +5160,8 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                 (\( k, classes ) -> ( "q_" ++ mangle k, classes ))
                                 (Dict.toList s1.c.valParams)
                             )
+                    , structRef = s1.c.structRef
+                    , structParam = s1.c.structParam
                     , ptrReadCallees =
                         -- THE ARM IS DECIDED WHERE THE CALLEE READS (VR1's
                         -- ptrReadD excludes the word arm: `%a<i>` there IS the
