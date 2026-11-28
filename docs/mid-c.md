@@ -156,6 +156,27 @@ arm) and `user-mid-shadow-val` (val arm) over
 `tools/qbe/fixtures/user-mid-shadow.{mid,elm}` — the same program twice, two goldens of
 the same bytes, so an arm-dependent answer moves exactly one.
 
+**A `withroots` EXPRESSION's block is a scope too (F6).** `EWithRoots` was the last
+expression boundary the lowerer did not restore: `Check` checks the block from a ctx it
+does not thread out (so a name the block DECLARES dies with it), but the lowering returned
+the state the block left, so those binders stayed in `scope`/`types` for the rest of the
+defun. A block LOCAL read after the expression never reached the lowerer (J5: `unbound
+name 'z'`), so the leak showed only through a **shadow** — a rebind of an outer name,
+which J5 allows — and there it was silent: `val k = mknum(1); val r = withroots [v] {
+val k = mknum(7); return v; }; return k;` CHECKS and the checker judges the last `k` the
+OUTER one, while the pre-fix emit copied the SHADOW's slot (val arm: `blit %s3, %s0, 40`
+before, `blit %s1, %s0, 40` after; word arm: `storel 56, %s2` before, `storel 56, %s3`
+after — the coalescer had reused the outer `k`'s slot because the leak left it unread) and
+printed `7424242` instead of `1424242` (the `7` is the shadow's, the `1` the outer `k`'s).
+The fix is the ARMBIND line at that boundary (`restoreScope st st2`, keeping the
+defun-wide `cells`); the ROOTS are unaffected — they are PRE-EXISTING binders (J10
+requires them in scope already), so only the block's own declarations are scoped out.
+`TestMain` rows `WSCOPE (a)` (the block-local after-use is a J5 reject), `(b)` (the shadow
+CHECKS — why the bug was silent), `(c)`/`(d)` the leak's emit on the val and word arms,
+`(e)` the control (an ordinary `withroots` program: byte-identical emit before and after,
+MEASURED with `cmp` on two control modules) and `(f)` the boundary (a root name read after
+its own block still checks).
+
 **A condition's class.** `if`, the `?:`, and `while`/`do`/`for` share ONE condition
 judgment: a `word` PRODUCER (a compare, `tagis`, a word builtin/`rawcall`) branches
 directly on the word, a `bool` branches on its 0/1 temp, and a `val` condition must be

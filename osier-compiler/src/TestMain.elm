@@ -15673,6 +15673,7 @@ checks rt rawMidText =
         ++ midcElseifRows rt rawMidText
         ++ midcFltLitRows rt rawMidText
         ++ midcFloatZeroRows rt rawMidText
+        ++ midcWithRootsScopeRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
@@ -32384,3 +32385,151 @@ a3GivenU3Rows =
             == "cannot unify number with LIB.Show a"
         )
     ]
+
+
+-- ==================== UNIT F6 — THE withroots EXPRESSION'S SCOPE ====================
+
+{-| UNIT F6 — the `withroots` EXPRESSION's block-scope, and the one line that
+made the lowerer disagree with the checker.
+
+THE RULE.  `EWithRoots`'s block is BLOCK-SCOPED: `Check`'s arm (`:5647`)
+checks the block from `{ ctx | scope = bindRoots ids ctx.scope }` and returns
+the block's TYPE — no ctx is threaded out — so a name the block DECLARES is not
+visible after the expression.  The roots themselves are PRE-EXISTING binders
+(J10 requires them in scope already), so they stay visible; the rule is about
+the block's own declarations.
+
+THE BUG.  `LowerToIr`'s arm (`:2169`) returned `st2` — the state the block's
+`lowerBlock` left — so every binder the block declared stayed in
+`scope`/`types` for the rest of the defun.  That is the ARMBIND rule
+(`restoreScope`, `:190`/`:202`) not applied at this expression boundary, and it
+made the lowerer and the checker disagree about WHICH binder a later name
+denotes whenever the block SHADOWED it (J5 allows a rebind, so such a program
+CHECKS).
+
+THE PROBE.  `wscopeLeakMid` shadows the outer `k` inside the block and reads
+`k` after it.  Check judges that read the OUTER binder; before the fix the
+lowerer judged it the SHADOW's, and the shadow's slot is the one the result is
+copied from — so the emitted value was the shadow's (MEASURED, val arm:
+`blit %s3, %s0, 40` before, `blit %s1, %s0, 40` after; word arm:
+`storel 56, %s2` before, `storel 56, %s3` after — the coalescer had reused the
+outer `k`'s slot because nothing read it).  At RUNTIME (QBE_HEAP_MB=16, a
+200000-iteration young churn) the same program printed 7424242 before the fix
+and 1424242 after: the `7` is the shadow's `mknum(7)`, the `1` the outer `k`'s
+`mknum(1)`.
+
+Rows: (a)/(b) the CHECK-side verdicts that make the leak a SILENT divergence
+(an after-use of a block LOCAL is a J5 reject, a SHADOW is accepted), (c)/(d)
+the leak's emit on both arms (RED before the fix), (e) the CONTROL — an
+ordinary `withroots` program, byte-identical emit before and after (MEASURED
+with `run.js`: `cmp` IDENTICAL on two control modules) — and (f) the boundary:
+a ROOT name is a pre-existing binder and stays visible after the expression.
+-}
+midcWithRootsScopeRows : Rt.Runtime -> String -> List String
+midcWithRootsScopeRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "WSCOPE (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — (d) reads the word arm, the rest the val arm" False ]
+
+        Ok wordRt ->
+            [ check "WSCOPE (a) CHECK-SIDE, the block-local: `val z` declared INSIDE a `withroots` block and read AFTER it is a J5 reject — the checker's EWithRoots arm checks the block from a ctx it does not thread out, so the block's own binders die with it (MEASURED: `unbound name 'z'`)"
+                (case chkModuleFlagsMidc [] wscopeAfterMid of
+                    Err e ->
+                        String.contains "unbound name 'z'" (MidErr.oneLine e)
+
+                    Ok () ->
+                        False
+                )
+
+            , check "WSCOPE (b) CHECK-SIDE, the SHADOW: a rebind of an OUTER name inside the block, read after it, is ACCEPTED (J5: shadowing is a rename, a fresh id) — this is the program the lowerer's leaked scope used to re-resolve to the SHADOW, which is why the bug was silent rather than a checker reject"
+                (chkModuleFlagsMidc [] wscopeLeakMid
+                    == Ok ()
+                )
+
+            , check "WSCOPE (c) THE LEAK, VAL ARM (RED before the fix): `val k` shadowed inside the block, `return k` after it — the result is the OUTER `k` (`blit %s1, %s0, 40`), and the shadow keeps its own slot (`storel 7, %t1`).  MEASURED before the fix: `blit %s3, %s0, 40` — the SHADOW's slot, i.e. the returned value was `mknum(7)`, not the `mknum(1)` the checker judges"
+                (case wscopeFn (emitUserSsa rt) wscopeLeakMid ":val $q_WsL_x2ef(l %a0)" of
+                    Just fn ->
+                        String.contains "storel 1, %t0" fn
+                            && String.contains "storel 7, %t1" fn
+                            && String.contains "blit %a0, %s2, 40" fn
+                            && String.contains "blit %s1, %s0, 40" fn
+                            && not (String.contains "blit %s3, %s0, 40" fn)
+
+                    Nothing ->
+                        False
+                )
+
+            , check "WSCOPE (d) THE LEAK, WORD ARM (RED before the fix): the same program on the word arm — the shadow's store goes to a slot of its OWN (`storel 56, %s3`) and the result copies the outer `k`'s (`blit %s2, %s0, 8`).  MEASURED before the fix: `storel 56, %s2` — both `k`s in one slot, because the leaked scope left the OUTER `k` unread and the coalescer reused it"
+                (case wscopeFn (emitUserSsaWord wordRt) wscopeLeakMid "l $q_WsL_x2ef(l %a0)" of
+                    Just fn ->
+                        String.contains "storel 8, %s2" fn
+                            && String.contains "storel 56, %s3" fn
+                            && String.contains "blit %s2, %s0, 8" fn
+                            && not (String.contains "storel 56, %s2" fn)
+
+                    Nothing ->
+                        False
+                )
+
+            , check "WSCOPE (e) THE CONTROL: an ORDINARY `withroots` program (the block declares its own `z`, nothing shadows, the outer `k` is read after) emits EXACTLY this and the fix does not touch it — MEASURED byte-identical before/after with `run.js` + `cmp` on two control modules, and the four pinned lines are the same text on the pre-fix tree, so this row is the regression pin for the restore: over-restoring (dropping the pre-expression `k`) fails it at the LOWERER (`name 'k' is unbound`), under-restoring is (c)/(d)"
+                (case wscopeFn (emitUserSsa rt) wscopeCtlMid ":val $q_WsC_x2ef(l %a0)" of
+                    Just fn ->
+                        String.contains "storel 1, %t0" fn
+                            && String.contains "storel 7, %t1" fn
+                            && String.contains "blit %a0, %s2, 40" fn
+                            && String.contains "blit %s1, %s0, 40" fn
+
+                    Nothing ->
+                        False
+                )
+
+            , check "WSCOPE (f) THE BOUNDARY — what the fix must NOT scope out: the ROOT name itself is a PRE-EXISTING binder (J10 requires it in scope already), so `withroots [v] { return v; }` followed by `return v;` still CHECKS — only the block's OWN declarations are block-scoped, not the ids the block roots"
+                (chkModuleFlagsMidc [] wscopeRootAfterMid
+                    == Ok ()
+                )
+            ]
+
+
+{-| The emitted text of ONE defun, from whichever arm's emitter is passed in —
+`loopRetFn`'s shape, parameterised so (c)/(e) can read the val arm and (d) the
+word arm. -}
+wscopeFn : (String -> Result String String) -> String -> String -> Maybe String
+wscopeFn emit src prefix =
+    case emit src of
+        Ok ssa ->
+            ssa
+                |> String.split "function "
+                |> List.filter (String.startsWith prefix)
+                |> List.head
+
+        Err _ ->
+            Nothing
+
+
+{-| (a) — a block LOCAL read after the expression.  Check refuses it, so this
+program never reaches the lowerer: the leak was latent for this shape. -}
+wscopeAfterMid : String
+wscopeAfterMid =
+    "module WsA\ndefun WsA.f(v : val) -> val {\n  val r = withroots [v] {\n    val z = mknum(7);\n    return v;\n  };\n  return z;\n}"
+
+
+{-| (b)(c)(d) — THE LEAK: the block SHADOWS the outer `k`, and `k` is read
+after the expression.  Check judges that read the outer binder; the lowerer
+used to judge it the shadow's. -}
+wscopeLeakMid : String
+wscopeLeakMid =
+    "module WsL\ndefun WsL.f(v : val) -> val {\n  val k = mknum(1);\n  val r = withroots [v] {\n    val k = mknum(7);\n    return v;\n  };\n  return k;\n}"
+
+
+{-| (e) — THE CONTROL: the same shape with the block's local renamed, so
+nothing shadows and the post-expression read is unambiguous. -}
+wscopeCtlMid : String
+wscopeCtlMid =
+    "module WsC\ndefun WsC.f(v : val) -> val {\n  val k = mknum(1);\n  val r = withroots [v] {\n    val z = mknum(7);\n    return v;\n  };\n  return k;\n}"
+
+
+{-| (f) — the root read after its own block: `v` was in scope BEFORE the
+expression, so it must still be after it. -}
+wscopeRootAfterMid : String
+wscopeRootAfterMid =
+    "module WsR\ndefun WsR.f(v : val) -> val {\n  val r = withroots [v] {\n    return v;\n  };\n  return v;\n}"

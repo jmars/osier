@@ -2177,7 +2177,14 @@ lowerExp st e =
                             Err msg
 
                         Ok ( st2, body ) ->
-                            Ok ( st2, Unsafe (WithRoots { binders = binders, body = body }) )
+                            -- ARMBIND at the expression boundary (:190): the
+                            -- block's OWN binders are block-scoped (Check's
+                            -- EWithRoots checks the block from a ctx it does
+                            -- not thread out, :5653), so a name the block
+                            -- declares must not stay in `scope`/`types` past
+                            -- the expression.  Only the counters flow out;
+                            -- `cells` are defun-wide and untouched.
+                            Ok ( restoreScope st st2, Unsafe (WithRoots { binders = binders, body = body }) )
 
         Ast.EField p f ->
             -- A2: `p->f` IS the `wload(p, off)` spelling (plan §3 — the
