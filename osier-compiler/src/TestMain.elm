@@ -15112,6 +15112,7 @@ checks rt rawMidText =
         ++ midcLoopReturnRows rt
         ++ midcFloatRetRows rt
         ++ midcDparamRows rt rawMidText
+        ++ midcF1Rows rt rawMidText
         ++ midcWordTailRows rt rawMidText
         ++ midcParamCellRows rt rawMidText
         ++ midcValTestRows rt rawMidText
@@ -26205,6 +26206,143 @@ dparamEmitRows rt wordRt =
     , -- ---- the RUNTIME's set is empty ----
       check "DPARAM the RUNTIME's float-parameter set is EMPTY: runtime.mid declares no defun with a `float` parameter, so the word-arm emission of every runtime defun is untouched and the corpus's byte identity rests on this"
         (List.all (\d -> List.all (\p -> p.ty /= Ast.TFloat) d.params) (Result.withDefault [] rt.parsedSource))
+    ]
+
+
+{-| F1 — the ENTRY-ABI-CLASS module.  `answer` (value-ABI) is FIRST because
+`emitUserSsa` lowers with the first defun as the entry, and it REACHES the other
+three: an unreached defun is pruned before lowering, so it would get no meta
+row and the row below would pass vacuously.  The four shapes are the four
+classes the row can carry — a `d` RESULT (`half`), a `d` PARAMETER (`use`), a
+word-ABI signature with NO `d` (`plain`, the narrowness control), and the
+driver's own value-ABI class (`answer`).
+-}
+f1Mid : String
+f1Mid =
+    String.join "\n"
+        [ "module F1"
+        , "defun F1.answer(a : val) -> val {"
+        , "  word n = payload(a, 0);"
+        , "  word r = F1.plain(n) + F1.use(1.5, n);"
+        , "  return mkflt(F1.half(n) f+ [float](r));"
+        , "}"
+        , "defun F1.half(n : word) -> float {"
+        , "  return [float](n) f/ [float](2);"
+        , "}"
+        , "defun F1.use(x : float, n : word) -> word {"
+        , "  if (x f< 2.0) {"
+        , "    return n;"
+        , "  }"
+        , "  return n + 1;"
+        , "}"
+        , "defun F1.plain(n : word) -> word {"
+        , "  return n + 1;"
+        , "}"
+        ]
+
+
+{-| One function's emitted text, found by its signature tail.  The split is on
+`function `, so a chunk runs from one signature to the next — and an
+`export function ` line leaves its `export ` on the PREVIOUS chunk, which is
+why the tail passed here starts at the return class.
+-}
+f1Chunk : String -> String -> Maybe String
+f1Chunk ssa sigTail =
+    ssa
+        |> String.split "function "
+        |> List.filter (String.startsWith sigTail)
+        |> List.head
+
+
+midcF1Rows : Rt.Runtime -> String -> List String
+midcF1Rows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "F1 (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — the driver row below reads the arm the native fixtures run, so this row is the one that says why it could not"
+                False
+            ]
+
+        Ok wordRt ->
+            f1EmitRows rt wordRt
+
+
+{-| F1 — THE BY-NAME ENTRY HAZARD.  `Rt.main` names the entry from argv and
+calls it through `rt_callN`, which passes the caller's argument VALUES in `l`
+registers and reads a `:val` result.  An entry whose signature uses a `d`
+register (a `float` parameter or a `float` result) is a different ABI, and
+calling it that way is a SILENT MISCOMPILE — MEASURED on the pre-fix tree
+(981def5): `UserMidFlt.half 4` printed `0`, `UserMidDparam.lt 1.0` SEGFAULTED
+(rc=139).  The rows below pin the ROW that carries the class and the DRIVER
+that reads it.
+-}
+f1EmitRows : Rt.Runtime -> Rt.Runtime -> List String
+f1EmitRows rt wordRt =
+    [ -- ---- (a) THE ROW ----
+      check "F1 (a) THE META ROW CARRIES THE ENTRY'S ABI CLASS in the 4-byte pad the row always had (offset 20), so the 24-byte stride and every existing offset are untouched — `Rt.metaGo`'s `row = base + i * 24` still walks it.  The emitted `$meta_rows` says 1 for a `d`-class entry (a `float` RESULT on `F1.half`, a `float` PARAMETER on `F1.use`) and 0 for a value-ABI one.  WOULD FAIL: a class word that moves the stride, a row that omits it, or a class that says `d` for a value-ABI defun"
+        (RtLayout.metaSizeBytes
+            == 24
+            && RtLayout.metaClassOffset
+            == 20
+            && RtLayout.metaArityOffset
+            == 16
+            && RtLayout.i32Bytes
+            == 4
+            && (case emitUserSsa rt f1Mid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        String.contains ", l $q_F1_x2ehalf, w 1, w 1" ssa
+                            && String.contains ", l $q_F1_x2euse, w 2, w 1" ssa
+                            && String.contains ", l $q_F1_x2eanswer, w 1, w 0" ssa
+               )
+        )
+
+    , -- ---- (b) THE DRIVER ----
+      -- The DRIVER's own emission, not a user module's: `Rt.main` is reached
+      -- only from `driverProg`, so `emitUserSsa`'s module does not contain it
+      -- (row (a) reads the meta table, which every module has).
+      check "F1 (b) THE DRIVER REFUSES A `d`-CLASS ENTRY BY NAME, before any `rt_callN` dispatch and before the boot: the emitted runtime carries the message (it names the entry AND the cause) and the class test is a 64-bit COMPARE against 2^32 — the class is the row word's HIGH half, and Mid's `word` arithmetic is 32-bit, so a `>>> 32` would read the ARITY back (MEASURED: it refused every entry, arity 1 read as the class).  WOULD FAIL: a refuse placed after the dispatch or the boot, a message that does not name the entry/cause, or the class read by a 32-bit shift"
+        (case QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg wordRt)) (driverProg wordRt) "Rt.main" of
+            Err _ ->
+                False
+
+            Ok mod ->
+                let
+                    ssa =
+                        Print.print mod
+                in
+                String.contains "' takes or returns a float (d register) - the by-name driver passes l registers only" ssa
+                    && (case f1Chunk ssa "w $main(l %a0, l %a1)" of
+                            Nothing ->
+                                False
+
+                            Just body ->
+                                String.contains "csgel" body
+                                    && (case ( List.head (String.indexes "4294967296" body), List.head (String.indexes "$q_Rt_x2eboot" body) ) of
+                                            ( Just classAt, Just bootAt ) ->
+                                                classAt < bootAt
+
+                                            _ ->
+                                                False
+                                       )
+                       )
+        )
+
+    , -- ---- (c) NO SECOND TABLE ----
+      check "F1 (c) THE CLASS CANNOT DRIFT FROM THE SIGNATURE IT IS WRITTEN FROM: in the SAME emit, the defuns whose `function` line uses a `d` register are exactly the ones whose row carries 1 (`F1.half` -> `function d $q_F1_x2ehalf(l %a0)`, `F1.use` -> `function l $q_F1_x2euse(d %a0, l %a1)`), and the all-`l` ones carry 0 (`F1.plain`, `F1.answer`) — the class is read from `paramWidths` and the return class, the same statements the prologue and every call site read.  WOULD FAIL: a hand-kept class list, or a class derived from a second table"
+        (case emitUserSsa rt f1Mid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "function d $q_F1_x2ehalf(l %a0)" ssa
+                    && String.contains "function l $q_F1_x2euse(d %a0, l %a1)" ssa
+                    && String.contains "function l $q_F1_x2eplain(l %a0)" ssa
+                    && String.contains ", l $q_F1_x2ehalf, w 1, w 1" ssa
+                    && String.contains ", l $q_F1_x2euse, w 2, w 1" ssa
+                    && String.contains ", l $q_F1_x2eplain, w 1, w 0" ssa
+        )
     ]
 
 

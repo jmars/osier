@@ -1,0 +1,1 @@
+qbe-rt: entry 'UserMidDparam.add' takes or returns a float (d register) - the by-name driver passes l registers only

@@ -14,7 +14,7 @@ module Mid.RtLayout exposing
     , epRedirBodyIdx, epRedirDupfdIdx, epRedirFdIdx, epRedirKindIdx, epRedirPathIdx, epRedirTmpfdIdx, epRedirWords
     , lenFieldOffset, lenFieldWord
     , maxArity
-    , metaArityOffset, metaCodeOffset, metaNameOffset, metaSizeBytes
+    , metaArityOffset, metaClassOffset, metaCodeOffset, metaNameOffset, metaSizeBytes
     , payloadBase, payloadWordOffset
     , tagBigInt, tagBoolean, tagCons, tagError, tagFloat, tagLambda, tagMark, tagNil, tagNumber, tagPrim, tagRecord, tagStream, tagString, tagSymbol, tagVector
     , untagMask
@@ -1556,11 +1556,21 @@ descCacheOffset =
 
 -- ============================ Meta (the entry table) ============================
 -- `qbe_meta` is an array of rows emitted as
--- `{ l <name>, l <code>, w <arity>, z 4 }` — `tools/qbe/rt.zig`'s
--- `extern struct Meta { name, code, arity }` at align 8 is the same 24 bytes
--- (20 rounded to the stride).  The rows MUST live in one data symbol: their
--- 24-byte stride is then a property of the emitter, not of QBE's placement of
--- separate symbols (the bug the emitter's own comment records).
+-- `{ l <name>, l <code>, w <arity>, w <class> }` — 24 bytes at align 8.  The
+-- rows MUST live in one data symbol: their 24-byte stride is then a property of
+-- the emitter, not of QBE's placement of separate symbols (the bug the
+-- emitter's own comment records).
+--
+-- THE CLASS WORD (F1) sits in the 4-byte PAD the row always had (offset 20,
+-- the high half of the row's third 8-byte word), so the stride and every
+-- existing field offset are untouched.  It is the ENTRY'S ABI CLASS, which is
+-- what `Rt.main` needs and the row did not carry: the by-name driver passes
+-- `l` arguments and prints a `:val` result, so an entry whose signature uses a
+-- `d` register (a `float` parameter or result) cannot be called that way, and
+-- before F1 the driver silently called it anyway (MEASURED: a `-> float` entry
+-- printed 0; a float-param entry segfaulted).  0 = value-ABI (the driver's own
+-- class), 1 = d-class.  `Mid.Qbe.Lower` writes it from the signature it emits
+-- (`entryAbiClass`), so the row and the emitted signature cannot disagree.
 
 
 metaSizeBytes : Int
@@ -1581,6 +1591,16 @@ metaCodeOffset =
 metaArityOffset : Int
 metaArityOffset =
     16
+
+
+{-| F1 — the row's ABI-class word: the 4-byte pad that always followed `arity`,
+so the row stays 24 bytes and no field above moves.  `Rt.main` reads it as the
+HIGH half of the row's third 8-byte word (`wload(row, 2) >>> 32`), which is why
+the two fields share one word and the stride is unchanged.
+-}
+metaClassOffset : Int
+metaClassOffset =
+    20
 
 
 

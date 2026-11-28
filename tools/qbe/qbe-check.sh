@@ -700,6 +700,74 @@ run_err() {
   echo "PASS $name: golden + exit $rc (${nat_out:0:80})"
 }
 
+# run_err_mid — `run_err` for a group that carries a user `.mid` (F1).  Same
+# contract: the merged stdout+stderr must equal the golden and the exit code
+# must equal the pinned one, and freeze mode never writes the exit code.
+run_err_mid() {
+  local name="$1" entry="$2" fixture="$3" mid="$4" want_rc="$5"; shift 5
+  local cli=("$@")
+  local bin
+  bin="$("$ROOT/tools/qbe/qbe-mk.sh" "$fixture" "$mid" "$entry" "$TMP/$name")" || {
+    echo "FAIL $name: qbe-mk"; FAIL=1; return
+  }
+  local nat_out rc exp
+  nat_out="$(timeout 60 "$bin" "${cli[@]}" 2>&1)"
+  rc=$?
+  if [ "$FREEZE" = 1 ]; then
+    printf '%s\n' "$nat_out" > "$GOLDEN/$name.txt"
+    exp="$nat_out"
+    echo "FROZE $name: golden <- the one backend's current output (${nat_out:0:80})"
+  else
+    exp="$(golden_read "$name")"
+    if [ "$exp" = "__NO_GOLDEN__" ]; then
+      echo "FAIL $name: no golden at $GOLDEN/$name.txt (a golden is frozen deliberately, in a commit that says why)"
+      FAIL=1; return
+    fi
+  fi
+  if [ "$nat_out" != "$exp" ]; then
+    echo "FAIL $name: golden='$exp' native='$nat_out'"
+    FAIL=1
+    return
+  fi
+  if [ "$rc" -ne "$want_rc" ]; then
+    echo "FAIL $name: exit=$rc want=$want_rc (output matched — the exit code is the pinned half)"
+    FAIL=1
+    return
+  fi
+  echo "PASS $name: golden + exit $rc (${nat_out:0:80})"
+}
+
+# run_norefuse_mid — the F1 NARROWNESS row: a group's `.mid` entry that the
+# new guard must NOT touch.  Asserts the two halves of "not refused" — the run
+# exits 0 and neither driver message (the F1 `d`-class refuse, the
+# not-in-qbe_meta one) appears — and prints what it DID print, because a
+# `-> word` (word-ABI, no `d`) entry is not a legal by-name entry either: the
+# driver passes VALUES where a raw-word signature expects a word (MEASURED on
+# 981def5: `UserMidElseif.chain 3` prints `5`, not 40).  That misdispatch is
+# PRE-EXISTING and OUT of this unit's scope — this row exists so a later
+# widening of the guard cannot land silently, not to pin the wrong output.
+run_norefuse_mid() {
+  local name="$1" entry="$2" fixture="$3" mid="$4"; shift 4
+  local cli=("$@")
+  local bin
+  bin="$("$ROOT/tools/qbe/qbe-mk.sh" "$fixture" "$mid" "$entry" "$TMP/$name")" || {
+    echo "FAIL $name: qbe-mk"; FAIL=1; return
+  }
+  local nat_out rc
+  nat_out="$(timeout 60 "$bin" "${cli[@]}" 2>&1)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL $name: exit=$rc — the guard refused an entry it must not (a word-ABI signature has no \`d\`)"
+    FAIL=1; return
+  fi
+  case "$nat_out" in
+    *"takes or returns a float"*|*"not in qbe_meta"*)
+      echo "FAIL $name: the driver printed a refusal ($nat_out)"
+      FAIL=1; return;;
+  esac
+  echo "PASS $name: NOT refused, exit 0 (prints '${nat_out:0:40}' — the pre-existing value/raw-word misdispatch, out of scope)"
+}
+
 # ---- the slice fixtures (in-scope constructs only) ----
 run fib        Fib.fib          tests/elm-fixtures/fib.elm 10
 run fib20      Fib.fib          tests/elm-fixtures/fib.elm 20
@@ -854,6 +922,35 @@ QBE_VALREP=val run_mid user-mid-fltlit-val UserMidFltlitRun.main tools/qbe/fixtu
 # the same bytes: an answer that depends on the arm moves exactly one of them.
 run_mid user-mid-dparam UserMidDparamRun.main tools/qbe/fixtures/user-mid-dparam.elm tools/qbe/fixtures/user-mid-dparam.mid
 QBE_VALREP=val run_mid user-mid-dparam-val UserMidDparamRun.main tools/qbe/fixtures/user-mid-dparam.elm tools/qbe/fixtures/user-mid-dparam.mid
+# F1 — THE BY-NAME ENTRY'S ABI CLASS.  The driver (`Rt.main`) names the entry
+# from argv and calls it through `rt_callN`, which passes the caller's argument
+# VALUES in `l` registers and reads a `:val` result.  A top-level defun whose
+# SIGNATURE uses a `d` register — a `float` parameter (DPARAM) or a `float`
+# result (FLTRET) — is a different ABI, and before this unit the driver called
+# it that way anyway: the miscompile was SILENT.  MEASURED on the base tree
+# (981def5, pristine worktree, real driver path): `UserMidFlt.half 4` printed
+# `0` where 2 was meant, `UserMidDparam.add 1.0 2` printed `0` where 3 was
+# meant, and `UserMidDparam.lt 1.0` SEGFAULTED (rc=139).  The meta row now
+# carries the entry's ABI class in the 4-byte PAD it always had (offset 20, so
+# the 24-byte stride and `Rt.metaGo`'s arithmetic are untouched), the emitter
+# writes it from the SIGNATURE it emits (`entryAbiClass` reads the same
+# `paramWidths`/return class the prologue and every call site read), and
+# `Rt.main` refuses BEFORE any dispatch with the entry's name and the cause.
+# The three rows below pin the message BYTES and the exit code; the two
+# `-val`-free controls are `user-mid-flt`/`user-mid-dparam` above (the same
+# groups' value-ABI `main` entries still print 1.625 and 32.5).
+run_err_mid err-f1-flt UserMidFltRun.main tools/qbe/fixtures/user-mid-flt.elm tools/qbe/fixtures/user-mid-flt.mid 2 UserMidFlt.half 4
+run_err_mid err-f1-dparam UserMidDparamRun.main tools/qbe/fixtures/user-mid-dparam.elm tools/qbe/fixtures/user-mid-dparam.mid 2 UserMidDparam.lt 1.0
+run_err_mid err-f1-add UserMidDparamRun.main tools/qbe/fixtures/user-mid-dparam.elm tools/qbe/fixtures/user-mid-dparam.mid 2 UserMidDparam.add 1.0 2
+# THE NARROWNESS ROW: the refuse is `d`-class ONLY.  A word-ABI `-> word` entry
+# has no `d` register, so the guard must not fire on it — and it does not.  What
+# such an entry DOES do by name is a SEPARATE, PRE-EXISTING defect (the driver
+# passes a tagged VALUE where the raw-word signature reads a word: MEASURED,
+# `UserMidElseif.chain 3` prints `5`, not 40; `onesided 1` segfaults), so this
+# row asserts only the two halves of "not refused" (exit 0, neither driver
+# message) and prints what it printed.  It is here so a later WIDENING of the
+# guard cannot land silently, and it does NOT pin the wrong output.
+run_norefuse_mid f1-wordentry-notrefused UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid UserMidElseif.chain 3
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED

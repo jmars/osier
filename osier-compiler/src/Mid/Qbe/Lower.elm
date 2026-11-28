@@ -20714,6 +20714,30 @@ rtCallTwoRange s =
     }
 
 
+-- F1 — THE ENTRY'S ABI CLASS, the meta row's class word (RtLayout.metaClassOffset).
+--
+-- WHY THE ROW NEEDS IT: `Rt.main` names the entry from argv and calls it
+-- through `rt_callN`, which passes the caller's argument VALUES in `l`
+-- registers and reads a `:val` result.  An entry whose signature uses a `d`
+-- register (a `float` parameter, or a `float` result) is a different ABI and
+-- cannot be called that way; before this word the driver called it anyway, and
+-- the miscompile was silent (MEASURED: `-> float` entry printed 0, float-param
+-- entry segfaulted rc=139).
+--
+-- DERIVED FROM THE EMITTED SIGNATURE, not from a second table: `paramWidths` is
+-- the same per-parameter width list `paramWords` (Mid.Rt, DPARAM's table) gave
+-- the prologue and every call site — width 0 IS the `d` register — and
+-- `func.ret` is the class `rawAbiRetSigClass` gave the signature.  So the row
+-- cannot say `d` where the emitted `function` line says `l`, or the reverse.
+entryAbiClass : PendingFunc -> Int
+entryAbiClass p =
+    if List.any (\w -> w == 0) p.paramWidths || p.func.ret == Base D then
+        1
+
+    else
+        0
+
+
 -- The driver's lookup table: one name string, one {name, code, arity} entry
 -- per top-level defun, plus the array + length the runtime walks.
 metaTable : List PendingFunc -> ( List DataDef, List Func )
@@ -20745,20 +20769,24 @@ metaTable pendings =
                 )
                 entries
 
-        -- One INLINE array of rows (name ptr, code ptr, arity w + 4 pad =
-        -- 24 B/row — exactly Zig's `extern struct Meta { name, code, arity }`
-        -- at align 8).  The rows live in a SINGLE data symbol so their 24-byte
-        -- stride holds by construction; the old `l $meta0, l $meta1` array of
-        -- per-row POINTERS only resolved because QBE happened to emit the
-        -- 20-byte row symbols contiguously at a 24-byte stride — a layout the
-        -- Zig `[*]const Meta` type did not actually describe.
+        -- One INLINE array of rows (name ptr, code ptr, arity w, class w = 24
+        -- B/row at align 8).  The rows live in a SINGLE data symbol so their
+        -- 24-byte stride holds by construction; the old `l $meta0, l $meta1`
+        -- array of per-row POINTERS only resolved because QBE happened to emit
+        -- the 20-byte row symbols contiguously at a 24-byte stride — a layout
+        -- the Zig `[*]const Meta` type did not actually describe.
+        --
+        -- F1: the row's last 4 bytes are the ENTRY'S ABI CLASS
+        -- (`entryAbiClass`, RtLayout.metaClassOffset) — they were the `z 4`
+        -- alignment pad, so the stride and every reader's offsets are
+        -- unchanged and the class costs the row nothing.
         metaRowsItems =
             List.concatMap
                 (\( i, ( p, _ ) ) ->
                     [ DRef ("mname" ++ String.fromInt i)
                     , DRef p.func.name
                     , DWord p.nparams
-                    , DZero (RtLayout.metaSizeBytes - RtLayout.metaArityOffset - RtLayout.i32Bytes)
+                    , DWord (entryAbiClass p)
                     ]
                 )
                 (List.indexedMap (\i e -> ( i, e )) entries)
