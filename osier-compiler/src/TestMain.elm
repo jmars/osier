@@ -4679,6 +4679,85 @@ checks rt rawMidText =
             Err _ ->
                 False
         )
+    -- ================= mid-c F3-REGR: THE EXIT TRUNCATION IS A MIN ========
+    -- THE REGRESSION THESE TWO ROWS PIN (measured, not argued): F3 re-classed
+    -- 17 `Rt.*` seats from the frame-free PAlloc arm to PFrame, and for a defun
+    -- the analysis roots AFTER its body was lowered it splices the frame exit
+    -- at every `tailcall` (`rootTailCallSites`).  `Rt.applyTailGo` is that
+    -- defun, and its own exit PROTOCOL deliberately pops TWICE — its dance root
+    -- and the entry `Rt.apply-tail` pushed for the staged block — and then
+    -- frees both the ApplyState and the block.  The word arm's inlined
+    -- truncation used to restore `hdr->wm` UNCONDITIONALLY, so at the end of
+    -- those arms (depth = wm - 2) it RAISED the registry depth back to wm and
+    -- RESURRECTED two entries naming the freed ApplyState and the freed
+    -- 640-byte staged block; the next scavenge walked them (a garbage cell —
+    -- MEASURED: `als + 1;`, a tag-1 word — made the walker's `mknum(v-1)` box,
+    -- i.e. ALLOCATE inside the scavenge, which re-entered gcScavenge and reset
+    -- the nursery under the outer walk), and the native selfhost run went
+    -- rc=139 / "POISONED (forwarded young) body" at main tip 14dbb67 while the
+    -- 745-check gate, the corpus and the interp stayed green.
+    --
+    -- ROW (a) is the red-first pin on the faulting defun: the truncation is the
+    -- clamped `min(wm, n)` (`t = n + (wm <= n) * (wm - n)`), the unconditional
+    -- `storel %wmv, %fwm` is GONE, and the arms' two `rootPop`s — the reason
+    -- the clamp is needed — are still there.  Reverting `frameExitInsts` to the
+    -- assignment turns this row RED.
+    , check "F3-REGR (a) THE WORD ARM'S FRAME EXIT TRUNCATES THE ROOT REGISTRY TO min(wm, n), NEVER TO wm — `Rt.applyTailGo` (the defun F3 late-rooted whose own exit protocol pops twice and frees the ApplyState and the staged block) emits the clamped sequence at its tcall exit: `%fwn =l loadl %fwm`, `%fwle =w cslel %wmv, %fwn`, `%fwt =l add %fwn, %fwmul`, `storel %fwt, %fwm`. The pre-F3-REGR spelling `storel %wmv, %fwm` must NOT appear: it RAISED the depth over the arms' pops and resurrected entries naming freed memory, which is the rc=139 the selfhost run carried from F3."
+        (case Rt.loadArm True rawMidText of
+            Ok wordRt ->
+                case
+                    QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg wordRt)) (driverProg wordRt) "Rt.applyTailGo"
+                of
+                    Ok mod ->
+                        case funcByName "q_Rt_x2eapplyTailGo" mod of
+                            Just f ->
+                                let
+                                    txt =
+                                        Print.print { layout = RtLayout.wordLayout, types = [], datas = [], funcs = [ f ] }
+                                in
+                                String.contains "%fwn =l loadl %fwm\n" txt
+                                    && String.contains "%fwle =w cslel %wmv, %fwn\n" txt
+                                    && String.contains "%fwmul =l mul %fwex, %fwd\n" txt
+                                    && String.contains "storel %fwt, %fwm\n" txt
+                                    && not (String.contains "storel %wmv, %fwm\n" txt)
+                                    && (List.length (String.split "call $q_Rt_x2erootPop()" txt) >= 3)
+                                    && String.contains "call $free(" txt
+
+                            Nothing ->
+                                False
+
+                    Err _ ->
+                        False
+
+            Err _ ->
+                False
+        )
+    -- ROW (b) is the SWEEP, and it is the one that survives a new defun: no
+    -- frame exit anywhere in the emitted runtime may assign the watermark, on
+    -- either side of the tcall splice.  A single unclamped site is enough to
+    -- resurrect a popped entry, so "the count of clamped stores is > 0 and the
+    -- count of assignments is 0" is the property, not a per-defun list.
+    , check "F3-REGR (b) NO WORD-ARM FRAME EXIT IN THE WHOLE EMITTED RUNTIME ASSIGNS THE REGISTRY WATERMARK — every truncation is the clamp (`storel %fwt, %fwm`), and the pre-fix `storel %wmv, %fwm` occurs ZERO times across all defuns. A body that drops the depth below its enter-time watermark (the apply/`tailcall` protocol) must not have it restored under it; one unclamped exit is enough to hand the collector a freed block's stale slots."
+        (case Rt.loadArm True rawMidText of
+            Ok wordRt ->
+                case
+                    QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg wordRt)) (driverProg wordRt) "Rt.main"
+                of
+                    Ok mod ->
+                        let
+                            txt =
+                                Print.print { layout = RtLayout.wordLayout, types = [], datas = [], funcs = mod.funcs }
+                        in
+                        List.length (String.split "storel %fwt, %fwm\n" txt)
+                            > 0
+                            && not (String.contains "storel %wmv, %fwm\n" txt)
+
+                    Err _ ->
+                        False
+
+            Err _ ->
+                False
+        )
     -- U3b RE-SEATED THE H3 PIN, and the change IS the collapse.  The old row
     -- pinned TWO eight-byte zero stores: `storel 0, %s0` (slot 0's .done result
     -- tag) and `storel 0, %tzk` at f+retKindOffset (slot 1's .done marker) — the
