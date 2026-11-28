@@ -12,6 +12,7 @@ module Type.Env exposing
     , labelTermBinders
     , firstBadBinder
     , firstBadPolyPosition
+    , letSignatureTypes
     , firstGiven
     , firstBadGivenPosition
     , givenParameterNodes
@@ -2164,19 +2165,9 @@ firstBadPolyPosition env file =
             String.join "." (moduleNameOf file)
 
         -- Ports and `let` signatures are not collected into the Env (see
-        -- `collectFile`), so their annotations are converted here. The
-        -- row/label kind prescans `signatureScheme` runs do not matter to a
-        -- POSITION walk.
+        -- `collectFile`), so their annotations are converted here.
         ownCtx =
-            { self = self
-            , typeTable = buildTypeTable file.declarations file.imports
-            , vars = Dict.empty
-            , next = 0
-            , step = 1
-            , labelBinders = []
-            , binders = 0
-            , holes = []
-            }
+            unitCtx file
     in
     firstFound (List.map (declarationBadPolyPosition env self ownCtx) file.declarations)
 
@@ -2277,6 +2268,117 @@ letBadPolyPosition env ctx ann =
 
         Err _ ->
             Nothing
+
+
+{-| A2b U3 — THE LET SEAT's input: every `let`-embedded signature that SPELLS a
+nested `type` binder, converted to a TYPE and keyed by the annotation's own
+range (`Type.Infer.inferLetFunction` looks its binding up there, because the
+converter and the unit's type table live in this module).
+
+Only annotations that spell a binder are converted. Every OTHER `let` signature
+is still IGNORED by the checker — the pre-existing drop-not-trust behaviour,
+unchanged by A2b: `inferLetFunction` reads `fn.signature` only when this table
+has an entry, so the table must not grow a monomorphic entry per `let` signature
+in the unit.
+
+The alias route is NOT covered: an alias composing a binder into a legal `let`
+position has no `Bound` node for this collector to see, so such an annotation
+keeps being dropped (the door's converted walk, `letBadPolyPosition`, is what
+still VALIDATES it).
+-}
+letSignatureTypes : File.File -> List ( Range, Type )
+letSignatureTypes file =
+    let
+        base =
+            unitCtx file
+    in
+    List.concatMap (declLetSignatureTypes base) file.declarations
+
+
+declLetSignatureTypes : Ctx -> Node Declaration -> List ( Range, Type )
+declLetSignatureTypes base decl =
+    let
+        anns =
+            case Node.value decl of
+                FunctionDeclaration fn ->
+                    letSignatures (Node.value fn.declaration).expression
+
+                Destructuring _ e ->
+                    letSignatures e
+
+                _ ->
+                    []
+    in
+    List.foldl
+        (\ann acc ->
+            if spellsBinder (Node.value ann) then
+                -- A FRESH converter context per annotation: `convert`'s name map
+                -- is first-use-wins, so one shared context would give two
+                -- independent `let` signatures' generics the SAME variable.
+                ( Node.range ann
+                , Tuple.first
+                    (convert
+                        { base | vars = Dict.empty, next = 0, step = 1, binders = 0, holes = [] }
+                        (Node.value ann)
+                    )
+                )
+                    :: acc
+
+            else
+                acc
+        )
+        []
+        anns
+
+
+{-| Does this annotation SPELL a nested `type <names> .` binder anywhere? The
+collector's filter (see `letSignatureTypes`).
+-}
+spellsBinder : TA.TypeAnnotation -> Bool
+spellsBinder ann =
+    case ann of
+        TA.Bound _ _ ->
+            True
+
+        TA.Typed _ args ->
+            List.any (\arg -> spellsBinder (Node.value arg)) args
+
+        TA.Tupled ts ->
+            List.any (\t -> spellsBinder (Node.value t)) ts
+
+        TA.Record fields ->
+            List.any (\( _, t ) -> spellsBinder (Node.value t)) (List.map Node.value fields)
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            List.any (\( _, t ) -> spellsBinder (Node.value t)) (List.map Node.value recordDef)
+
+        TA.FunctionTypeAnnotation left right ->
+            spellsBinder (Node.value left) || spellsBinder (Node.value right)
+
+        TA.Given inner ->
+            spellsBinder (Node.value inner)
+
+        _ ->
+            False
+
+
+{-| The converter context for THIS unit's own annotations: its type-name table
+and module name, with a fresh variable space. Ports, `let` signatures and alias
+bodies are not collected into the Env, so their annotations are converted here.
+The row/label kind prescans `signatureScheme` runs do not matter to a position
+walk or to a `let` annotation.
+-}
+unitCtx : File.File -> Ctx
+unitCtx file =
+    { self = String.join "." (moduleNameOf file)
+    , typeTable = buildTypeTable file.declarations file.imports
+    , vars = Dict.empty
+    , next = 0
+    , step = 1
+    , labelBinders = []
+    , binders = 0
+    , holes = []
+    }
 
 
 typeBadPolyPosition : Env -> Node TA.TypeAnnotation -> Type -> Maybe ( Node TA.TypeAnnotation, String )

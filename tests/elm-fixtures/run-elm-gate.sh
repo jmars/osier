@@ -2401,6 +2401,63 @@ elmerr a2b_resescape "$A2B_ESCAPE_MSG"
 elmerr a2b_holepoly 'cannot be closed over a shape containing a rigid type variable'
 elmerr a2b_polyunify 'a polymorphic type may not be unified'
 
+# --- A2b U3: THE LET SEAT + THE GENERALIZATION GUARD + THE TUPLE-NESTED FIELD ---
+#
+# U1 legalized three POSITIONS and U2 made two of them usable; U3 does the third
+# and settles the split the U1/U2 reviews left open.
+#
+# THE LET SEAT (`a2b_letpos`): an annotated `let` function's signature is no
+# longer dropped. `Env.letSignatureTypes` converts every `let` annotation that
+# SPELLS a binder, `inferAnnotatedLet` freshens it, skolemises its top binder,
+# checks the RHS against the skolemised body and runs the escape check with the
+# LET-BOUND SCHEME'S BODY as the result surface — and the binding's scheme IS
+# the annotation. A monomorphic `let` signature is still ignored (the
+# pre-existing drop-not-trust behaviour, unchanged).
+#
+# THE GENERALIZATION GUARD (`a2b_letgen`): an INFERRED `let` whose type IS a
+# `TForall` refuses BY NAME before the scheme is stored (the F0 twin). The test
+# is `isForall`, NOT `containsForall`: a value whose type merely HAS a polytyped
+# field is ordinary (`a2b_fieldupdate` binds one in a `let` and stays green) —
+# MEASURED, the wider test refused that landed positive. MEASURED on main
+# @8db3d7c: the row's program COMPILED, so it pins a deliberate conservative
+# refusal — the annotated form above is the checked way to bind one.
+#
+# THE TUPLE-NESTED FIELD (`a2b_tuplefield`, `a2b_tupleescape`): the door has
+# legalized `( { g : type a. a -> a }, Int )` since U1, but the checker only
+# descended into a record literal the expected type reached DIRECTLY, so the
+# record inside the tuple was inferred and its field refused by the unifier — a
+# door/checker split. `checkAgainst`'s TUPLE arm walks an expected `TTuple` whose
+# elements contain a binder element by element, so the record reaches U2's field
+# seat (and its escape check) instead.
+#
+# THE TWO PINNED DIVERGENCES (`a2b_fieldpat`, `a2b_letfieldval` — see each
+# fixture's header): a record PATTERN destructuring a polytyped field needs no
+# seat (each use instantiates), and a LET-BOUND field value is REFUSED, not
+# checked (`checkAgainst` does not descend into a `let` expression). Both were
+# MEASURED by the U2 review and pinned by no row.
+#
+# THE NOT-TOO-GENERAL RE-CHECK (`a2b_letgen_free`, A2b U3-FIX): the let seat
+# freshens the annotation's FREE generics FLEXIBLY (only a binder's own
+# variables are skolemised), so the RHS check could BIND one while the stored
+# scheme stayed the annotation — `let f : (type a. a -> b) -> b; f = \g -> 3`
+# COMPILED and printed `3` for a `main : String` (MEASURED on the branch before
+# the fix, native binary). The top level has refused exactly this shape since
+# OPTION-B soundness (`annotationNotTooGeneral`); `letAnnotationNotTooGeneral`
+# runs the same check on the let path before the scheme is stored. A free
+# generic the body does NOT pin (it arrives through a domain) stays a generic
+# and the binding keeps it — TestMain pins that side.
+#
+# NO row registers a compile group (the rank-2 shape), so the corpus baseline's
+# artifact set stays 170 and byte-identity keeps proving no live program moved.
+add_check natrun a2b_letpos main "$(read_expected a2b_letpos)" "" "" "$FIX/a2b_letpos.elm" "" a2b_letpos "$FIX/a2b_letpos.elm"
+add_check natrun a2b_tuplefield main "$(read_expected a2b_tuplefield)" "" "" "$FIX/a2b_tuplefield.elm" "" a2b_tuplefield "$FIX/a2b_tuplefield.elm"
+add_check natrun a2b_fieldpat main "$(read_expected a2b_fieldpat)" "" "" "$FIX/a2b_fieldpat.elm" "" a2b_fieldpat "$FIX/a2b_fieldpat.elm"
+elmerr a2b_letgen 'a binding may not be let-generalized to a polytype'
+elmerr a2b_letescape "$A2B_ESCAPE_MSG"
+elmerr a2b_tupleescape "$A2B_ESCAPE_MSG"
+elmerr a2b_letfieldval 'a polymorphic type may not be unified'
+elmerr a2b_letgen_free 'annotation is too general'
+
 # --- RANK-2 U3: THE EXAMPLES (the trout handler + the flagship's rank-2 positive) ---
 #
 # The two NATIVE rows pin the two programs the paper cites, and the third row

@@ -251,6 +251,7 @@ inferUnitHatch hatch env file =
             , openTypeModules = LowerModule.openTypeModules file.imports
             , labelBuiltin = not (List.member "Label" (ctorNames file.declarations))
             , instances = instancesInScope env self file.imports
+            , letTypes = Env.letSignatureTypes file
             }
 
         refs name =
@@ -865,6 +866,7 @@ type alias Ctx =
     , openTypeModules : List (List String)
     , labelBuiltin : Bool
     , instances : List Env.Instance
+    , letTypes : List ( Range, Type )
     }
 
 
@@ -2418,8 +2420,56 @@ checkAgainst ctx range expected argNode =
             -- CHECKED against the skolemised field type instead.
             checkRecordAgainst ctx range expected argNode setters
 
+        TupledExpression elems ->
+            -- A2b U3 — THE TUPLE-NESTED FIELD, SETTLED BY SEATING IT. The door
+            -- legalizes `( { g : type a. a -> a }, Int )` (a record field's type
+            -- is a legal position however the record is nested), but the checker
+            -- only descended into a record literal the expected type reached
+            -- DIRECTLY, so a record inside a TUPLE was inferred and the unifier
+            -- refused its field by name (`a polymorphic type may not be
+            -- unified`) — a door/checker split. The expected tuple is now
+            -- walked element by element.
+            let* zexp = zonkM expected in
+            case zexp of
+                TTuple ts ->
+                    if List.length ts == List.length elems && List.any containsForall ts then
+                        checkTupleAgainst ctx range ts elems
+
+                    else
+                        checkInferredArg ctx range zexp argNode
+
+                _ ->
+                    checkInferredArg ctx range zexp argNode
+
         _ ->
             checkInferredArg ctx range expected argNode
+
+
+{-| A2b U3 — one element at a time for an expected TUPLE that CONTAINS a nested
+`type` binder somewhere: an element whose expected type contains one is CHECKED
+(`checkAgainst`, so a record literal there reaches the field seat), every other
+element keeps the pre-existing infer-then-unify step. Nothing outside a tuple
+that contains a binder changes: the caller only routes a `TTuple` whose elements
+contain one here, so every other tuple argument is inferred exactly as before.
+-}
+checkTupleAgainst : Ctx -> Range -> List Type -> List (Node Expression) -> M ()
+checkTupleAgainst ctx range ts elems =
+    case ( ts, elems ) of
+        ( [], [] ) ->
+            ok ()
+
+        ( t :: restT, e :: restE ) ->
+            (if containsForall t then
+                checkAgainst ctx range t e
+
+             else
+                inferExpr ctx e
+                    |> andThen (\et -> unifyUseM range et t)
+            )
+                |> andThen (\_ -> checkTupleAgainst ctx range restT restE)
+
+        _ ->
+            ok ()
 
 
 {-| A2b U2 — THE FIELD CHECK (record field, plan §3b/§4). An expected record
@@ -3093,7 +3143,7 @@ inferLetDecl ctx (Node _ decl) =
                         unifyM (Node.range patNode) pt et
                             |> andThen
                                 (\_ state ->
-                                    generalizeBinds (generalizationRigid ctx state) binds state
+                                    generalizeBinds (Node.range patNode) (generalizationRigid ctx state) binds state
                                         |> Result.map (\( gens, state2 ) -> ( { ctx | locals = gens ++ ctx.locals }, state2 ))
                                 )
                     )
@@ -3104,23 +3154,205 @@ inferLetFunction ctx fn =
         impl =
             Node.value fn.declaration
     in
-    inferPatterns False ctx impl.arguments
-        |> andThen (\( argTypes, binds ) ->
-            inferExpr { ctx | locals = binds ++ ctx.locals } impl.expression
-                |> andThen
-                    (\bt ->
-                        zonkM (List.foldr TFun bt argTypes)
+    case letSignatureType ctx fn of
+        Just annotatedType ->
+            inferAnnotatedLet ctx fn impl annotatedType
+
+        Nothing ->
+            inferPatterns False ctx impl.arguments
+                |> andThen (\( argTypes, binds ) ->
+                    inferExpr { ctx | locals = binds ++ ctx.locals } impl.expression
+                        |> andThen
+                            (\bt ->
+                                zonkM (List.foldr TFun bt argTypes)
+                                    |> andThen
+                                        (\zt ->
+                                            -- A2b U3 — THE F0 TWIN at `let`: a body whose
+                                            -- inferred type IS a nested `type` binder would be
+                                            -- generalized into a first-class POLYTYPE value, a
+                                            -- shape with no rule behind it. Refused BY NAME,
+                                            -- before the scheme is stored.
+                                            noPolytypeGeneralization (Node.range impl.name) zt
+                                                |> andThen
+                                                    (\_ ->
+                                                        -- S2/M0b: record the let-function's own binder
+                                                        -- (its NAME node) at the type the checker just
+                                                        -- computed for it. Additive: the returned
+                                                        -- scheme is unchanged.
+                                                        recordNode (Node.range impl.name) zt
+                                                            |> andThen
+                                                                (\_ state2 ->
+                                                                    Ok ( generalizeLet (generalizationRigid ctx state2) zt, state2 )
+                                                                )
+                                                    )
+                                        )
+                            )
+                )
+
+
+{-| The `let` signature this binding has, CONVERTED, when the annotation SPELLS
+a nested `type` binder (`Env.letSignatureTypes` collects exactly those, keyed by
+the annotation's own range). Every other `let` signature stays ignored, the
+pre-existing behaviour.
+-}
+letSignatureType : Ctx -> Function -> Maybe Type
+letSignatureType ctx fn =
+    case fn.signature of
+        Just (Node _ sig) ->
+            lookupRangeType (Node.range sig.typeAnnotation) ctx.letTypes
+
+        Nothing ->
+            Nothing
+
+
+lookupRangeType : Range -> List ( Range, Type ) -> Maybe Type
+lookupRangeType range entries =
+    case entries of
+        [] ->
+            Nothing
+
+        ( r, t ) :: rest ->
+            if r == range then
+                Just t
+
+            else
+                lookupRangeType range rest
+
+
+{-| A2b U3 — THE LET SEAT (plan §3c/§4). An annotated `let` function whose
+signature SPELLS a nested `type` binder is CHECKED, not dropped:
+
+  1. the annotation is CONVERTED (by `Env.letSignatureTypes`) and FRESHENED into
+     this clause's variable space (`instantiatePartial`), so its generic ids
+     cannot collide with the unifier's own;
+  2. its top-level binder, if any, is SKOLEMISED (`Env.skolemise`: fresh rigid
+     ids, never one of the binder's own);
+  3. the arguments meet the annotation's arrow DOMAINS and the body is checked
+     against the codomain — a codomain that itself CONTAINS a binder takes the
+     result seat (`checkResultAgainst`), so a nested binder is checked, never
+     inferred;
+  4. THE ESCAPE CHECK, with THE LET-BOUND SCHEME'S BODY as the result surface
+     (plan §4): a skolem reaching the annotation would be a polytype leaking
+     into a binding, the F0 shape;
+  5. un-mark the skolems;
+  6. THE NOT-TOO-GENERAL RE-CHECK (`letAnnotationNotTooGeneral`), the top-level
+     clause tail's `annotationNotTooGeneral` replicated here: the annotation's
+     FREE generics are freshened FLEXIBLY by step 1, so the body check can BIND
+     one, and the scheme stored below is the annotation.
+
+The binding's scheme is the ANNOTATION (quantifiers = its free variables), never
+whatever the body inferred: that is what makes the binding usable at two types,
+and it is the whole difference from the pre-existing behaviour, where
+`inferLetFunction` never read `fn.signature` and the RHS was inferred and
+let-generalized instead.
+-}
+inferAnnotatedLet : Ctx -> Function -> Expression.FunctionImplementation -> Type -> M Scheme
+inferAnnotatedLet ctx fn impl annotatedType =
+    let
+        range =
+            Node.range fn.declaration
+
+        -- The re-check's refusal names the ANNOTATION, the thing the definition
+        -- over-promises about (the top-level one names the declaration, whose
+        -- range there starts at the signature; a `let`'s starts at the RHS).
+        annotRange =
+            case fn.signature of
+                Just (Node _ sig) ->
+                    Node.range sig.typeAnnotation
+
+                Nothing ->
+                    range
+
+        scheme =
+            { quantifiers = Env.freeVars annotatedType, body = annotatedType, bound = [] }
+    in
+    instantiatePartial ctx.env range scheme
+        |> andThen
+            (\expected ->
+                let* preKeys = substKeys in
+                case expected of
+                    TForall qs body ->
+                        skolemiseM qs body
                             |> andThen
-                                (\zt state ->
-                                    -- S2/M0b: record the let-function's own binder
-                                    -- (its NAME node) at the type the checker just
-                                    -- computed for it. Additive: the returned
-                                    -- scheme is unchanged.
-                                    recordNode (Node.range impl.name) zt state
-                                        |> Result.map (\( (), state2 ) -> ( generalizeLet (generalizationRigid ctx state) zt, state2 ))
+                                (\( skolems, skBody ) ->
+                                    checkLetBodyAgainst ctx range impl skBody annotatedType
+                                        |> andThen (\_ -> escapeCheck ctx range skolems annotatedType preKeys)
+                                        |> andThen (\_ -> unmarkSkolems skolems)
                                 )
-                    )
-        )
+                            |> andThen (\_ -> letAnnotationNotTooGeneral ctx annotRange scheme expected)
+                            |> map (\_ -> scheme)
+
+                    _ ->
+                        checkLetBodyAgainst ctx range impl expected annotatedType
+                            |> andThen (\_ -> letAnnotationNotTooGeneral ctx annotRange scheme expected)
+                            |> map (\_ -> scheme)
+            )
+
+
+{-| A2b U3-FIX — THE "ANNOTATION IS TOO GENERAL" RE-CHECK ON THE LET PATH.
+
+`instantiatePartial` freshens the annotation's FREE generics FLEXIBLY (only a
+binder's own variables are skolemised), so the RHS check may BIND one — and the
+scheme this seat stores IS the annotation. A binding that specialized a generic
+the annotation promises to keep general therefore makes the stored scheme a lie:
+`let f : (type a. a -> b) -> b; f = \g -> 3` compiled and answered `3` for a
+`main : String`, because the call site instantiates `b` at its own choice. The
+top level has refused exactly this shape since OPTION-B soundness
+(`annotationNotTooGeneral`, the clause tail); a `let` annotation is a
+DECLARATION too, so the same check runs here, before the scheme is stored.
+
+`fullType` is the FRESHENED ANNOTATION after the check (zonked), not the body's
+inferred type: the body was CHECKED against this type, so every specialization
+it forced is exactly a binding of one of these fresh variables, and keeping the
+annotation's own shape is what makes the shapes that are legal ONLY at a `let`
+checkable — a `type` binder at the annotation's top is a legal `let` position
+(`a2b_letpos`) and an ILLEGAL top-level one, so the top level never sees it.
+
+`typeFixes` is empty: that exemption pins CLOSED holes, and this seat does not
+close holes (there is no `closeTypeHoles` on this path), so a hole here is an
+ordinary generic of the scheme.
+-}
+letAnnotationNotTooGeneral : Ctx -> Range -> Scheme -> Type -> M ()
+letAnnotationNotTooGeneral ctx range scheme expected =
+    zonkM expected
+        |> andThen (\zexp -> annotationNotTooGeneral ctx.env range [] [] scheme zexp)
+
+
+{-| The let seat's body check: the annotation's arrow spine peels by the number
+of the binding's own arguments (a lambda-shaped `f x = ...`), the patterns meet
+the domains, and the body is checked against the codomain — through the RESULT
+seat when the codomain contains a binder, and by the ordinary infer-then-unify
+step otherwise. `surface` is the whole annotation: the escape check's result
+surface (plan §4).
+-}
+checkLetBodyAgainst : Ctx -> Range -> Expression.FunctionImplementation -> Type -> Type -> M ()
+checkLetBodyAgainst ctx range impl expected surface =
+    peelArity range expected (List.length impl.arguments)
+        |> andThen
+            (\( domains, codomain ) ->
+                inferPatterns False ctx impl.arguments
+                    |> andThen
+                        (\( argTypes, binds ) ->
+                            unifyEach range argTypes domains
+                                |> andThen
+                                    (\_ ->
+                                        let
+                                            ctx2 =
+                                                { ctx | locals = binds ++ ctx.locals }
+                                        in
+                                        zonkM codomain
+                                            |> andThen
+                                                (\zcod ->
+                                                    if containsForall zcod then
+                                                        checkResultAgainst ctx2 range surface zcod impl.expression
+
+                                                    else
+                                                        inferExpr ctx2 impl.expression
+                                                            |> andThen (\bt -> unifyUseM range bt codomain)
+                                                )
+                                    )
+                        )
+            )
 
 
 {-| Generalize a list of destructuring binds.  Each bind's body is ZONKED first:
@@ -3131,15 +3363,57 @@ losing the concrete record and making a later `{ y | f = ... }` update fail with
 "record does not have field f".  Zonking first turns such a body into the closed
 record, whose free-variable set is empty, so nothing is quantified.
 -}
-generalizeBinds : List Int -> List ( String, Scheme ) -> M (List ( String, Scheme ))
-generalizeBinds rigid binds =
+generalizeBinds : Range -> List Int -> List ( String, Scheme ) -> M (List ( String, Scheme ))
+generalizeBinds range rigid binds =
     case binds of
         [] ->
             ok []
 
         ( n, s ) :: rest ->
             let* zt = zonkM s.body in
-            generalizeBinds rigid rest |> map (\gens -> ( n, generalizeLet rigid zt ) :: gens)
+            noPolytypeGeneralization range zt
+                |> andThen
+                    (\_ ->
+                        generalizeBinds range rigid rest
+                            |> map (\gens -> ( n, generalizeLet rigid zt ) :: gens)
+                    )
+
+
+{-| A2b U3 — THE F0 TWIN AT GENERALIZATION. A binding whose inferred type IS a
+nested `type` binder would be generalized into a first-class POLYTYPE value,
+which this checker has no rule for: a polytype is CHECKED at a position (an
+argument, a record field, a result, a `let` annotation) and never stored as a
+value to be read at its own type. That is F0's shape at `let` — a universal
+carried into a scope that generalizes it — and `generalizationRigid` is the
+other half of the same fix (the variables rigid while a body is checked must not
+be quantified either). Only an ANNOTATED `let` signature — A2b U3's seat, which
+checks the RHS against the skolemised annotation — may bind a polytype.
+
+THE TEST IS `isForall`, NOT `containsForall`: a value whose type merely HAS a
+polytyped FIELD (`let r2 = { r | g = \x -> x }`, `let p = mk 1`) is an ordinary
+value whose field is read and instantiated per use, which is exactly what U2's
+seats support — MEASURED: the wider test refused the landed `a2b_fieldupdate`
+positive. A first-class polytype VALUE is the shape with no rule behind it.
+-}
+noPolytypeGeneralization : Range -> Type -> M ()
+noPolytypeGeneralization range t =
+    if isForall t then
+        fail (forallGeneralizeError range)
+
+    else
+        ok ()
+
+
+forallGeneralizeError : Range -> TypeError
+forallGeneralizeError range =
+    Error.atRange range
+        "a binding may not be let-generalized to a polytype"
+        ("the inferred type of this binding IS a nested `type <names> .` binder, so the binding "
+            ++ "would be a first-class POLYTYPE value, and a polytype is CHECKED at a position (an "
+            ++ "argument, a record field, a result, or a `let` annotation) rather than stored as a "
+            ++ "value. Apply it where it is read (`mk.g 1`), or give the binding its own `type a.` "
+            ++ "signature (`f : (type a. a -> a)`), which the checker CHECKS."
+        )
 
 
 {-| Let-generalization: quantify the free variables of `t` that are not rigid
@@ -4674,16 +4948,62 @@ checkSccs ctx unsig groups sccs state =
                 |> Result.andThen
                     (\( dict, s2 ) ->
                         let
-                            ctx2 =
-                                { ctx
-                                    | top =
-                                        applyClosedTypeHoles s2.closedTypeHoles
-                                            (generalizeScc scc unsig ctx.top s2.uni)
-                                }
+                            generalized =
+                                generalizeScc scc unsig ctx.top s2.uni
                         in
-                        checkSccs ctx2 unsig groups rest s2
-                            |> Result.map (\( dict2, finalTop, s3 ) -> ( Dict.union dict dict2, finalTop, s3 ))
+                        case firstPolytypeGeneralization scc unsig groups generalized of
+                            Just badRange ->
+                                -- A2b U3 — THE F0 TWIN at the SCC end: refused
+                                -- BEFORE the scheme is stored in `ctx.top`.
+                                Err (forallGeneralizeError badRange)
+
+                            Nothing ->
+                                let
+                                    ctx2 =
+                                        { ctx
+                                            | top =
+                                                applyClosedTypeHoles s2.closedTypeHoles generalized
+                                        }
+                                in
+                                checkSccs ctx2 unsig groups rest s2
+                                    |> Result.map (\( dict2, finalTop, s3 ) -> ( Dict.union dict dict2, finalTop, s3 ))
                     )
+
+
+{-| A2b U3 — the SCC-end half of the generalization guard: an UNSIGNATURED
+top-level binding whose zonked body IS a nested `type` binder must not be
+generalized either (the same `isForall` rule as `noPolytypeGeneralization`, at
+the one other place a scheme is stored). A SIGNATURED scheme is exempt BY
+CONSTRUCTION: its body may legally carry a binder at a record field or an arrow
+result, and this is not where it is generalized.
+-}
+firstPolytypeGeneralization : List String -> List String -> List ( String, List ( Node Declaration ) ) -> Dict String Scheme -> Maybe Range
+firstPolytypeGeneralization scc unsig groups top =
+    case List.filter (\n -> List.member n unsig) scc of
+        [] ->
+            Nothing
+
+        name :: others ->
+            case Dict.get name top of
+                Just scheme ->
+                    if isForall scheme.body then
+                        declarationRange groups name
+
+                    else
+                        firstPolytypeGeneralization others unsig groups top
+
+                Nothing ->
+                    firstPolytypeGeneralization others unsig groups top
+
+
+declarationRange : List ( String, List ( Node Declaration ) ) -> String -> Maybe Range
+declarationRange groups name =
+    case List.filter (\( n, _ ) -> n == name) groups of
+        ( _, node :: _ ) :: _ ->
+            Just (Node.range node)
+
+        _ ->
+            Nothing
 
 
 {-| M1 U2 — THE SCHEME REWRITE, at SCC end. For every annotation hole closed
