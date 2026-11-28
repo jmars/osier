@@ -1595,8 +1595,9 @@ metaArityOffset =
 
 {-| F1 — the row's ABI-class word: the 4-byte pad that always followed `arity`,
 so the row stays 24 bytes and no field above moves.  `Rt.main` reads it as the
-HIGH half of the row's third 8-byte word (`wload(row, 2) >>> 32`), which is why
-the two fields share one word and the stride is unchanged.
+HIGH half of the row's third 8-byte word (`wload(mblk, 4)` after `Rt.metaGo`
+copied that word out, tested with a 64-bit compare against `2^32` — NOT with a
+shift: Mid's `word` arithmetic is 32-bit, so `>>> 32` reads the arity back).
 -}
 metaClassOffset : Int
 metaClassOffset =
