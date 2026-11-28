@@ -15681,6 +15681,7 @@ checks rt rawMidText =
         ++ emit1BitsetRows
         ++ rank2SurfaceRows
         ++ rank2Rows
+        ++ a3fRows
         ++ holeSurfaceRows
         ++ holeSynthRows
         ++ m3Rows
@@ -16040,6 +16041,100 @@ rank2Rows =
         (inferPasses fieldPatSrc)
     , check "A2B U3 pinned divergence (b) — A LET-BOUND FIELD VALUE IS REFUSED, NOT CHECKED: `let y = \\x -> x in { g = y }` at a `{ g : (type a. a -> a) }` result refuses `a polymorphic type may not be unified`. `checkAgainst` does not descend into a `let` EXPRESSION, so the result seat falls through to infer-then-unify and the record literal INSIDE the let is inferred. A REFUSAL, never an unsound accept — MEASURED unchanged by this unit, because the let seat acts on the let's ANNOTATION and this binding has none"
         (String.contains "a polymorphic type may not be unified" (summaryOf letFieldValSrc))
+    ]
+
+
+{-| A3f U1 — THE PACKAGE / FUNCTOR SEAT. A2b legalized a nested `type` binder at
+a record FIELD, an arrow RESULT and a `let` annotation and added the CHECK at
+each; the functor shape `{ m : S } -> t` (S a record whose FIELDS are polytyped)
+composes them, so the package field's type CONTAINS a binder without BEING one.
+
+`checkRecordAgainst` dispatched on `isForall`, so such a field fell to
+infer-then-unify and the unifier refused its literal by name (`a polymorphic
+type may not be unified` — MEASURED on main @860ebf5, the `a3f_pkg_inline` /
+`a3f_pkg_result` gate rows). The dispatch is now `containsForall`, and a field
+whose type contains one is CHECKED against the field type (`checkAgainst`), so
+the literal re-enters the record seat one level down and each nested binder
+meets A2b U2's `checkFieldAgainst` (skolemise → check → escape against the
+IMMEDIATE enclosing record type → unmark).
+
+Every row names the plausible WRONG implementation it reds. The `a3f_*` gate
+rows are the same judgments end to end; these pin the JUDGMENT on source.
+-}
+a3fRows : List String
+a3fRows =
+    let
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        header =
+            "module T exposing (main)\n\n\n"
+
+        -- The package SIGNATURE: a record whose one field is a nested binder.
+        sigDecl =
+            "type alias S =\n    { twice : (type a. (a -> a) -> a -> a) }\n\n\n"
+
+        -- The functor: the domain is a one-field record whose FIELD TYPE is the
+        -- package. Two readers, one per INSTANTIATION (Int and String), so a
+        -- seat that shared one instantiation per field reds the second read.
+        -- (`String.fromInt` is NOT available to `inferSrc` — it infers a bare
+        -- single-module unit with no core libs — so the Int side is the value.)
+        applyDecl =
+            "apply : { m : S } -> Int\napply p =\n    p.m.twice (\\n -> n + 1) 1\n\n\napplyS : { m : S } -> String\napplyS p =\n    p.m.twice (\\s -> s ++ \"!\") \"x\"\n\n\n"
+
+        -- THE RED-FIRST SHAPE: the package written INLINE at the application.
+        -- On main the field's literal was inferred and the unifier refused it;
+        -- with the `containsForall` dispatch the field is CHECKED.
+        pkgInlineSrc =
+            header ++ sigDecl ++ applyDecl ++ "main : Int\nmain =\n    apply { m = { twice = \\f x -> f (f x) } }\n\n\ns : String\ns =\n    applyS { m = { twice = \\f x -> f (f x) } }\n"
+
+        -- The same shape as a clause RESULT (`mk : Int -> { m : S }`): the
+        -- result seat's non-`TForall` arm is `checkAgainst`, whose record arm
+        -- is the seat this unit widens.
+        pkgResultSrc =
+            header ++ sigDecl ++ "mk : Int -> { m : S }\nmk n =\n    { m = { twice = \\f x -> f (f x) } }\n\n\n" ++ "main : Int\nmain =\n    (mk 0).m.twice (\\x -> x + 1) 1\n"
+
+        -- The package as a NAMED value (green on main: the field's binder is at
+        -- the TOP of the field type, A2b U2's one-level seat).
+        pkgNamedSrc =
+            header ++ sigDecl ++ "impl : S\nimpl =\n    { twice = \\f x -> f (f x) }\n\n\n" ++ applyDecl ++ "main : Int\nmain =\n    apply { m = impl }\n\n\ns : String\ns =\n    applyS { m = impl }\n"
+
+        -- A package field that only works at `number`: the field is a CHECK, so
+        -- its binder is SKOLEMISED before the lambda is checked. The pre-fix
+        -- path refused the same program as a PolyUnify, which is exactly what
+        -- this row separates.
+        pkgRigidSrc =
+            header ++ sigDecl ++ applyDecl ++ "main : Int\nmain =\n    apply { m = { twice = \\f x -> f (f 1) } }\n"
+
+        -- An extra label in the package literal: the checked path builds the
+        -- row from the EXPECTED field types and still unifies it with the
+        -- expected record, so the shape refusal survives the dispatch change.
+        pkgShapeSrc =
+            header ++ sigDecl ++ "impl : S\nimpl =\n    { twice = \\f x -> f (f x) }\n\n\n" ++ applyDecl ++ "main : Int\nmain =\n    apply { m = impl, extra = 1 }\n"
+
+        -- A package field handed back as a first-class polytype: a polytype
+        -- flowing OUT of the checked position, refused by the result seat's
+        -- skolem. The sound direction; it stays red.
+        pkgEscapeSrc =
+            header ++ sigDecl ++ "esc : { m : S } -> (type a. a -> a)\nesc p =\n    p.m.twice\n\n\nmain : Int\nmain =\n    0\n"
+    in
+    [ check "A3f U1 accept — THE INLINE PACKAGE IS CHECKED, NOT INFERRED (the unit's RED-FIRST shape): `apply : { m : S } -> String` applied to `{ m = { twice = \\f x -> f (f x) } }` CHECKS, and the two reads of `p.m.twice` answer an Int and a String. The field's type CONTAINS a binder without BEING one, so the pre-U1 `isForall` dispatch inferred the literal and the unifier refused it (`a polymorphic type may not be unified`, MEASURED on main @860ebf5). The dispatch is `containsForall` now and the value is CHECKED against the field type, so the literal re-enters the record seat one level down and `twice`'s binder meets A2b U2's field seat"
+        (inferPasses pkgInlineSrc)
+    , check "A3f U1 accept — THE PACKAGE AS A CLAUSE RESULT: `mk : Int -> { m : S }` with `mk n = { m = { twice = ... } }` CHECKS. The expected result CONTAINS a binder, so `checkClauseResultM` already sent it to the result seat; the seat's non-`TForall` arm is `checkAgainst`, whose RECORD arm was the `isForall` dispatch this unit widens. MEASURED on main @860ebf5: `err type error at 4:1: a polymorphic type may not be unified`"
+        (inferPasses pkgResultSrc)
+    , check "A3f U1 accept — THE PACKAGE AS A NAMED VALUE (green on main, pinned): `impl : S` then `apply { m = impl }` CHECKS. The field's binder is at the TOP of the field type here, which is A2b U2's one-level seat — the row exists so the dispatch change cannot regress the route that already worked"
+        (inferPasses pkgNamedSrc)
+    , check "A3f U1 negative — THE INLINE PACKAGE IS A CHECK, NOT AN INFERENCE: `{ twice = \\f x -> f (f 1) }` against the package field refuses `cannot unify number with a`. The field's binder is SKOLEMISED before the lambda is checked, so `+`'s flex `number` meets a rigid `a`. A seat that inferred the package first would ALSO refuse this program, but as `a polymorphic type may not be unified` — the expected substring is what separates \"the check ran\" from \"the unifier happened to refuse\""
+        (String.contains "cannot unify number with a" (summaryOf pkgRigidSrc))
+    , check "A3f U1 negative — THE CHECKED PATH KEEPS THE PACKAGE'S SHAPE: an extra label in the literal refuses `missing field extra`, exactly as the infer-then-unify path did. The checked path builds the row from the EXPECTED field types and still unifies it with the expected record; a seat that checked only the fields it recognised and skipped that unify would accept a package carrying a field the functor never asked for"
+        (String.contains "missing field extra" (summaryOf pkgShapeSrc))
+    , check "A3f U1 negative — A PACKAGE FIELD MAY NOT ESCAPE AS THE RESULT: `esc : { m : S } -> (type a. a -> a)` with `esc p = p.m.twice` refuses with the signature-rigid message. Handing a package's field back as a first-class polytype is a polytype flowing OUT of the checked position; the result seat skolemises the result's `a` and the field's instantiation is a function type, so they cannot meet. The refusal is the SOUND direction and it stays red after the dispatch change"
+        (String.contains "is rigid (from the signature)" (summaryOf pkgEscapeSrc))
     ]
 
 

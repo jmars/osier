@@ -2483,6 +2483,45 @@ add_check natrun a2b_modrec main "$(read_expected a2b_modrec)" "" "" "$A2BEX/Rec
 add_check natreject a2b_modrec_rigid "" 'cannot unify number with a' "" "" "$A2BEX/RefuseRigid.elm" "" elmerr
 add_check natreject a2b_modrec_alias "" "$A2B_POSITION_MSG" "" "" "$A2BEX/RefuseAlias.elm" "" elmerr
 
+# --- A3f U1: THE PACKAGE / FUNCTOR SEAT (`{ m : S }`, S a record of binders) ---
+#
+# A2b legalized a nested `type` binder at a record FIELD, an arrow RESULT and a
+# `let` annotation, and added the CHECK at each. The functor shape composes
+# them: `{ m : S } -> t`, where S is a record whose FIELDS are polytyped, so the
+# field's type CONTAINS a binder without BEING one. `checkRecordAgainst`
+# dispatched on `isForall`, so such a field was inferred and its literal died in
+# the unifier (`a polymorphic type may not be unified` — MEASURED on main
+# @860ebf5 for a3f_pkg_inline and a3f_pkg_result, the two RED-FIRST rows). U1
+# dispatches on `containsForall` and CHECKS the field's value against the field
+# type, so the literal re-enters the record seat one level down and each nested
+# binder meets A2b U2's `checkFieldAgainst` (skolemise → check → escape against
+# the IMMEDIATE enclosing record type → unmark). Unify.elm is untouched: the fix
+# routes around the unifier at check seats only.
+#
+# FIVE POSITIVES, one per route into the shape: the package as a NAMED value
+# (`a3f_pkg_named`, green on main — pinned), written INLINE at the application
+# (`a3f_pkg_inline`, RED-FIRST), built as a clause RESULT (`a3f_pkg_result`,
+# RED-FIRST), passed as a HIGHER-ORDER argument (`a3f_pkg_hof`), and taken as the
+# DOMAIN itself (`a3f_pkg_direct` — A2b U2's one-level seat, the contrast).
+#
+# THREE NEGATIVES: a package field may not ESCAPE as the functor's result
+# (`a3f_pkg_escape` — the sound direction, stays red), the inline package is a
+# CHECK and not an inference (`a3f_pkg_rigid` — `cannot unify number with a`,
+# where the pre-fix path refused the same program as a PolyUnify), and the
+# checked path keeps the record's SHAPE (`a3f_pkg_shape` — `missing field
+# extra`, the same refusal the infer-then-unify path gave).
+#
+# NO row registers a compile group (the rank-2 shape), so the corpus baseline's
+# artifact set stays 170 and byte-identity keeps proving no live program moved.
+add_check natrun a3f_pkg_named main "$(read_expected a3f_pkg_named)" "" "" "$FIX/a3f_pkg_named.elm" "" a3f_pkg_named "$FIX/a3f_pkg_named.elm"
+add_check natrun a3f_pkg_inline main "$(read_expected a3f_pkg_inline)" "" "" "$FIX/a3f_pkg_inline.elm" "" a3f_pkg_inline "$FIX/a3f_pkg_inline.elm"
+add_check natrun a3f_pkg_result main "$(read_expected a3f_pkg_result)" "" "" "$FIX/a3f_pkg_result.elm" "" a3f_pkg_result "$FIX/a3f_pkg_result.elm"
+add_check natrun a3f_pkg_hof main "$(read_expected a3f_pkg_hof)" "" "" "$FIX/a3f_pkg_hof.elm" "" a3f_pkg_hof "$FIX/a3f_pkg_hof.elm"
+add_check natrun a3f_pkg_direct main "$(read_expected a3f_pkg_direct)" "" "" "$FIX/a3f_pkg_direct.elm" "" a3f_pkg_direct "$FIX/a3f_pkg_direct.elm"
+elmerr a3f_pkg_escape 'type variable a is rigid (from the signature) and cannot be unified with a -> a'
+elmerr a3f_pkg_rigid 'cannot unify number with a'
+elmerr a3f_pkg_shape 'missing field extra'
+
 # --- RANK-2 U3: THE EXAMPLES (the trout handler + the flagship's rank-2 positive) ---
 #
 # The two NATIVE rows pin the two programs the paper cites, and the third row
