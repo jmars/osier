@@ -94,3 +94,15 @@ Memory chain: `handoff-jsbackend-ctx` → `handoff-jsbackend-plan` (REV 1–4) �
 #718, #723, #730, #738, #791, #793. Sweep oracle: the 180-row no-arg natrun set through the js/wasm
 arm; final state 154 MATCH / 26 REFUSE / 0 DIVERGE (the 26 refusals are named: StreamRef, staging
 type errors, exec-redirect plans).
+
+## Perf vs native (measured 2026-11-28, tools/bench/osier-bench-js.sh, median of 3, arms alternated, host load 2.09/32 cores — a shared box, so treat ratios as indicative)
+
+| program | native ms | wasm ms | ratio | fallback ms | ratio | js artifact | wasm module | fallback sidecar |
+|---|---|---|---|---|---|---|---|---|
+| nestagg | 100 | 10507 | 105× | 35646 | 356× | 267,625 B | 154,558 B | 9,492,354 B |
+| numloop | 9 | 1586 | 176× | 8065 | 896× | 260,761 B | 150,401 B | 9,256,809 B |
+
+- Compile time is the js arm's win: 1.1–1.7 s vs 3.0–4.2 s for native qbe+cc per fixture (js total 5.1 s vs native 13.1 s over 4 fixtures); the wasm2js sidecar build costs 8–10 s per fixture.
+- Runtime: the wasm arm is ~100–180× slower than native on compute-heavy fixtures (boundary box/call/unbox per prim plus the bump heap; plan R4's predicted cost, now measured). The fallback is another ~3.4× on top.
+- `listbuild`/`mono_int` did NOT finish on the wasm arm within the 120 s probe timeout — reported as not-measured, not dropped; likely the 2000-frame depth guard or heap growth on those shapes (a finding, not hidden).
+- Every measured arm agreed byte-for-byte with native (the runner fails the pair on disagreement).
