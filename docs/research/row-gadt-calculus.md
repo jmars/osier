@@ -570,12 +570,28 @@ at four positions — a function's argument domain, a record field, an arrow's
 result and an annotated `let` (the last three landed with A2b) — and refuses a
 tuple element, a constructor argument or result, and a bare synonym's top BY
 NAME; the calculus states the constructor where the rule needs it and does not
-police the other positions. (ii) NO INFERENCE: rank-2 types are CHECKABLE where
-a signature puts the binder, NEVER inferable — each of the four seats checks its
-value against the skolemised binder, and its use-site
+police the other positions. Since A3f the same validator also admits the
+**package seat**: a functor's domain `{ m : S }` whose field type CONTAINS a
+binder rather than being one (`S` a record of polytyped fields), because
+`polyPositionsOk` recurses a `TFun` domain and a `TRecord` field at
+`(True, True)`, so `S`'s `TForall` fields are domain-legal. That is four
+positions **plus** the package seat, and the seat is a checker-dispatch fact
+(`isForall` → `containsForall` at the record seat) rather than a new position —
+the calculus needs no constructor for it. (ii) NO INFERENCE: rank-2 types are
+CHECKABLE where a signature puts the binder, NEVER inferable — each of the four
+seats checks its value against the skolemised binder, and its use-site
 instantiation is per-use FLEX (the `⟦s⟧` of §2.4's notation is that flex
-instantiation; no rule SYNTHESIZES a `∀ B. t`). Both restrictions are the
-design's honesty about what rank-2 buys (§8), not gaps in the rule.
+instantiation; no rule SYNTHESIZES a `∀ B. t`). The package seat is checked the
+same way, one record level down, with each nested binder skolemised against its
+immediate enclosing record type. Both restrictions are the design's honesty
+about what rank-2 buys (§8), not gaps in the rule. Three further places the
+implementation is stricter than the rule, all of them stated and measured rather
+than accidental: the package is **non-dependent** (a functor's result type may
+not mention its package's fields, so no rule needs the binder's scope to reach
+the result), the capitalised `{ M : S }` spelling does not PARSE (record type
+fields are lowercase-only), and a record **update** whose base field type
+contains a binder still refuses (`Infer.polyFieldOf` dispatches on `isForall`,
+the parked follow-up ledger #844).
 
 ```
 Γ ; Δ ; R ⊢ e : t       fresh a : Ty, β : Row
