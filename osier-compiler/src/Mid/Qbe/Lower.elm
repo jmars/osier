@@ -649,11 +649,14 @@ block in this defun's own machine frame, `24 + 8*nslots` bytes, linked into the
 frame chain that globals word 1 heads: the collector walks it, so it needs no
 registry entry and no pool), and still the POOLED, ZEROED block from
 `rt_frame_enter` on the val arm (the frozen differential oracle) — the generic
-closure ABI, and every body that can reach a GC safepoint.  `PAlloc` is the
+closure ABI, and every body whose live-ACROSS set is non-empty (mid-c F3: the
+same key the frame-free refuse reads).  `PAlloc` is the
 lean frame-FREE arm: a plain `alloc8` scratch block (a COMPILE-TIME QBE frame
 slot — vendor/qbe amd64/isel.c turns a constant-size alloc8 into Onop plus a
 slot assignment), unzeroed and unregistered as a root, which is sound exactly
-because the classification proved no safepoint is reachable in this body.
+because the classification proved no slot is live ACROSS a safepoint in this
+body (`allAcrossEmpty`; mid-c F3 — the weaker "no safepoint is reachable" is
+`PLeaf`'s).
 `PLeaf` is the SAME frame-free shape for a SURFACE defun (perf P5): it adds
 the one thing a surface defun needs that a lean one does not — slot 0 (the
 result) is read by the RETURN path WITHOUT a tag test, which the pooled frame
@@ -4347,20 +4350,37 @@ into `@ret` would make it live everywhere the body never defines it — i.e.
 every safepoint in every such defun, which is a refuse of the whole class
 instead of the hazard.
 
-THE RUNTIME'S OWN PALLOC DEFUNS ARE OUT OF REACH, AND THAT IS A MEASUREMENT,
-NOT A PREFERENCE.  MEASURED on this tree, on the corpus, both ways: keyed on the
-live set the compiler's OWN runtime refuses — `Rt.main` carries the boxed
-`argvInstall` arguments in frame slots 55/56 across the `Rt.boxInt` that stages
-the next one, and `Rt.address->` does the same — so every corpus group moves,
-because every entry reaches `Rt.main`.  Those sites are REAL stale-read
-candidates and not false positives (a code-13 cell in an unscanned slot is not
-updated by a scavenge; it is the same class as `$q_Rt_x2ehalt`'s `%s5`), and
-fixing them is the runtime lane's: rooting the lean/raw seat is the
-`PAlloc -> PFrame` ABI change this unit's plan explicitly ruled out, and
-`runtime.mid` is not edited here.  So the refuse covers the `.mid` SURFACE lane
-— the cold author's module — and the reserved `Rt.*` namespace keeps today's
-behaviour.  The measured sites are recorded in
-`handoff-midc-correctness-b-result` (`stage=implement: FINDING`).
+THE RUNTIME'S OWN PALLOC DEFUNS: ROOTED, NOT REFUSED (mid-c F3).  The `Rt.*`
+namespace keeps its exemption from the REFUSAL — a runtime seat is the runtime
+lane's code, and a `.mid`-surface error message about it would be the wrong
+lane's — but it is NOT exempt from the FRAME CLASS any more.  The same
+`allAcrossEmpty` answer that refuses a surface defun returns `PFrame` for an Rt
+key, so a runtime defun with a slot live across a safepoint owns a rooted,
+scanned frame and the hazard class is closed at the root instead of being
+documented as a known wrong answer.
+
+MEASURED (this unit, over the whole corpus, one probe per emitted group): 17 Rt
+keys have a non-empty across set — `Rt.main` (slots 66/67 across the `Rt.boxInt`
+that stages the next `argvInstall` argument, and 124 across the one after it:
+the sites the Fix-B note names at slots 55/56 before this revision's slot
+renumbering), `Rt.applyTailGo` (slot 3, the closure `f`, across `Rt.boxInt`),
+`Rt.apply`, the six lean allocation seats, the census seats, and
+`Rt.gcGrow`/`gcClearClasses`/`gcNumOut`/`hostDirIsDir`/`cStrEq`.  `Rt.address->`
+is NOT among them: its body has no allocation-capable call at all
+(`Computed []` — it escapes its own slot addresses and nothing else), so it has
+no safepoint to be live across.  Most of the 17 are `rt_glob_addr`/`memset`
+sites, which the P5 `noCollect` set (`free` only) does not yet exempt; widening
+that set is a candidate follow-up that would shrink this list to the sites that
+can really collect, and it is NOT this unit's change (it moves the surface
+refuse).
+
+A defun whose `PFrame` comes from THIS analysis becomes framed only after its
+body was lowered, so it cannot have spelled the `tailcall` exit the DSL demands
+of a framed body (that guard reads the STATIC class — `pooledFrame`).
+`rootTailCallSites` inserts the exit at every `tailcall` of exactly those
+bodies.  MEASURED: `Rt.applyTailGo` (two tcalls) is the only one today;
+`Rt.apply-tail`, whose tcalls are the same shape, has an EMPTY across set and
+keeps its frame-free protocol.
 -}
 pallocSlotRefusal :
     { key : String
@@ -4373,10 +4393,10 @@ pallocSlotRefusal :
     , structParam : Dict String (List String)
     }
     -> S
-    -> Result String ()
+    -> Result String Pro
 pallocSlotRefusal opts s =
-    if opts.leaf || opts.proKind /= PAlloc || isRtKey opts.key then
-        Ok ()
+    if opts.leaf || opts.proKind /= PAlloc then
+        Ok opts.proKind
 
     else
         let
@@ -4394,25 +4414,47 @@ pallocSlotRefusal opts s =
                     }
                     (List.reverse s.blocks)
 
-            staged =
-                Liveness.ptrReadStaged { callees = opts.ptrReadCallees, valParams = opts.valParams } analysis
+            -- THE ONE ANSWER THE CLASS AND THE REFUSE BOTH READ (F3): a defun
+            -- with a slot live ACROSS a safepoint must own a rooted frame, so
+            -- this is the frame-class key as well as the refusal's.  `NotComputed`
+            -- is "not empty" here (`allAcrossEmpty` is False for it), so a
+            -- failed analysis roots the frame: fail closed.
+            acrossEmpty =
+                Liveness.allAcrossEmpty analysis
         in
-        -- F2b FIRST: the entry copy exists before the body runs, so it is the
-        -- earlier cause when a defun trips both rules; the slot rules below
-        -- are about what the body does with its OWN slots.
-        case structCopyRefusal opts analysis of
-            Just msg ->
-                Err msg
+        if isRtKey opts.key then
+            -- THE RUNTIME'S OWN SEAT (F3): the analysis's answer is the CLASS,
+            -- not a refusal — `PFrame` when something is live across a
+            -- safepoint, `PAlloc` (unchanged) when nothing is.
+            Ok
+                (if acrossEmpty then
+                    opts.proKind
 
-            Nothing ->
-                if not (Liveness.allAcrossEmpty analysis) then
-                    Err (pallocSlotMessage opts.key analysis)
+                 else
+                    PFrame
+                )
 
-                else if not (List.isEmpty staged) then
-                    Err (pallocStagedMessage s opts.key staged)
+        else
+            let
+                staged =
+                    Liveness.ptrReadStaged { callees = opts.ptrReadCallees, valParams = opts.valParams } analysis
+            in
+            -- F2b FIRST: the entry copy exists before the body runs, so it is the
+            -- earlier cause when a defun trips both rules; the slot rules below
+            -- are about what the body does with its OWN slots.
+            case structCopyRefusal opts analysis of
+                Just msg ->
+                    Err msg
 
-                else
-                    Ok ()
+                Nothing ->
+                    if not acrossEmpty then
+                        Err (pallocSlotMessage opts.key analysis)
+
+                    else if not (List.isEmpty staged) then
+                        Err (pallocStagedMessage s opts.key staged)
+
+                    else
+                        Ok opts.proKind
 
 
 {-| (mid-c F2b) THE STRUCT-PARAM ENTRY-COPY REFUSE.
@@ -5180,11 +5222,44 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                 )
                     }
                     s1
-                    |> Result.map (\_ -> ( s1, rawWordResult, leaf ))
+                    |> Result.map
+                        (\proEff ->
+                            ( s1
+                            , rawWordResult
+                            , if leaf then
+                                PLeaf
+
+                              else
+                                proEff
+                            )
+                        )
             )
         |> Result.map
-            (\( s1, rawWordResult, leaf ) ->
+            (\( s1, rawWordResult, pro ) ->
                 let
+                    -- THE FRAME CLASS THIS DEFUN EMITS (mid-c F3) is carried in
+                    -- the tuple: it is the analysis's own answer, so a defun
+                    -- whose live-ACROSS set is non-empty is ROOTED even though
+                    -- the static `proKind` (the ABI) said frame-free.  `leaf`
+                    -- is the same fact read back (a PLeaf body has no frame).
+                    leaf =
+                        pro == PLeaf
+
+                    -- THE `@ret` EXIT FOR A LATE-ROOTED DEFUN.  The two
+                    -- frame-free ABIs' arms below never emit one — their static
+                    -- class said there was no frame — and the analysis can root
+                    -- them only after the body exists, so the exit is added
+                    -- here.  On the word arm this is the marker `withPrologue`
+                    -- splices the gated unlink into; on the val arm it is the
+                    -- `Rt.frame-leave` call, and it comes AFTER the result has
+                    -- been read out of its slot (the block is pooled at leave).
+                    exitFrame st =
+                        if pro == PFrame && proKind /= PFrame then
+                            emitFrameExit st
+
+                        else
+                            st
+
                     -- every tail path ended in a closed block (jmp @ret/@body)
                     sRet =
                         case rt of
@@ -5192,7 +5267,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                             -- so there is nothing to pop — the scratch block
                             -- dies with this C frame at `ret`.
                             RtLeanFree ->
-                                startBlock "ret" s1 |> closeRetValue
+                                startBlock "ret" s1 |> exitFrame |> closeRetValue
 
                             -- rawAbi returns the body's WORD; an aggregate
                             -- (i.e. VALUE-shaped) return hands slot 0 to sret —
@@ -5207,7 +5282,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                             RtRawWord ->
                                 case rawAbiRetClass key of
                                     Agg "val" ->
-                                        startBlock "ret" s1 |> closeRetValue
+                                        startBlock "ret" s1 |> exitFrame |> closeRetValue
 
                                     -- U3b: NO `Agg "ret"` ARM.  It was the
                                     -- 80-byte `.tail` blit (plus the P1a
@@ -5236,6 +5311,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                                 in
                                                 startBlock "ret" s2
                                                     |> emit (Load (Just rT) D LoadD (Il.Tmp (slotTmp slotN)))
+                                                    |> exitFrame
                                                     |> closeBlock (Ret (Just (Il.Tmp rT)))
 
                                             -- THIS UNIT: the WORD twin — the
@@ -5256,10 +5332,13 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                                         in
                                                         startBlock "ret" s2
                                                             |> emit (Load (Just rT) w.ty w.load (Il.Tmp (slotTmp slotN)))
+                                                            |> exitFrame
                                                             |> closeBlock (Ret (Just (Il.Tmp rT)))
 
                                                     Nothing ->
-                                                        startBlock "ret" s1 |> closeBlock (Ret (Just rawWordResult))
+                                                        startBlock "ret" s1
+                                                            |> exitFrame
+                                                            |> closeBlock (Ret (Just rawWordResult))
 
                             _ ->
                                 if leaf then
@@ -5308,7 +5387,17 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                             , ret = retTy
                             , envParam = ncaps > 0
                             , params = paramsList
-                            , blocks = List.reverse sRet.blocks
+                            , blocks =
+                                -- F3: a defun the analysis ROOTED after its
+                                -- body was lowered could not have spelled its
+                                -- own `tailcall` exit (the DSL guard reads the
+                                -- STATIC class), so the exit is inserted at
+                                -- every tcall of such a body.
+                                if pro == PFrame && proKind /= PFrame then
+                                    rootTailCallSites s1 (List.reverse sRet.blocks)
+
+                                else
+                                    List.reverse sRet.blocks
                             }
                         , nslots = s1.slot
                         , nparams = nparams
@@ -5322,12 +5411,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                    else
                                     nparams
                                   )
-                        , pro =
-                            if leaf then
-                                PLeaf
-
-                            else
-                                proKind
+                        , pro = pro
                         , rawAbi = rawAbi
                         , paramWords = paramWordsD
                         , ptrRead = ptrReadD
@@ -20065,6 +20149,58 @@ emitFrameExit s =
 
     else
         emit (Call Nothing (Base W) (Il.Sym ("q_" ++ mangle "Rt.frame-leave")) []) s
+
+
+{-| (mid-c F3) THE TAIL-CALL EXIT FOR A DEFUN THE ANALYSIS ROOTED LATE.
+
+`lowerRawTailCall`'s guard reads `pooledFrame`, the STATIC class from `rt`,
+because a `tailcall` is lowered while the body is still being built and the
+analysis that can root the defun needs the FINISHED body.  So a defun whose
+`PFrame` comes from that analysis never spelled the exit the DSL demands of a
+framed body — and it must not jump out with its frame still linked: on the val
+arm the pooled block would never go back to the pool (a leak per hop), and on
+the word arm globals word 1 would keep pointing at a stack block the tcall
+invalidates (the collector then walks a dead frame — a WRONG ANSWER).
+
+So the exit is inserted at every `tailcall`, which is exactly where the DSL's
+own protocol puts it: after the body's registry pops and frees, immediately
+before the jump.  Both arms use `emitFrameExit`'s shapes, spelled as the SAME
+instructions — the word arm's marker (spliced into the gated unlink by
+`withPrologue`) and the val arm's `Rt.frame-leave` call.
+
+MEASURED (this unit): exactly one defun takes this path today,
+`Rt.applyTailGo` — slot 3 holds the closure `f` across its `Rt.boxInt` staging
+call and it has two tcalls.  `Rt.apply-tail`'s tcalls are the same shape but its
+across set is EMPTY, so it stays frame-free and keeps its own protocol.
+-}
+rootTailCallSites : S -> List Block -> List Block
+rootTailCallSites s blocks =
+    let
+        exit =
+            if wordArm s then
+                Cmt frameUnlinkMarker
+
+            else
+                -- the literal `q_` symbol, never built with `mangle` at run
+                -- time: a top-level non-literal is recomputed at every use in
+                -- the selfhost (see `isApplyPushSym`'s note).
+                Call Nothing (Base W) (Il.Sym "q_Rt_x2eframe_x2dleave") []
+    in
+    List.map (\b -> { b | body = insertBeforeTailCalls exit b.body }) blocks
+
+
+insertBeforeTailCalls : Inst -> List Inst -> List Inst
+insertBeforeTailCalls exit body =
+    List.concatMap
+        (\i ->
+            case i of
+                TailCall _ _ _ ->
+                    [ exit, i ]
+
+                _ ->
+                    [ i ]
+        )
+        body
 
 
 {-| FM-3 — THE WORD ARM'S EXIT, built at SPLICE time so the two per-defun facts
