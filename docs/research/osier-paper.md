@@ -510,7 +510,8 @@ variables of *either* kind, **bound** in `t` — so `fv(∀ B. t) = fv(t) \ B`, 
 capture-avoiding under a binder that rebinds its target (in the mechanization the constructor is
 `Ty.poly`, because `forall` is a Lean keyword; the guard is `substTyVar_poly_rebind`, and with the
 naive arm the preservation theorem `substTyVar_fixes` is *unproved*, not merely inelegant). The
-implementation admits the form only where the rule can consume it — a function's argument position.
+implementation admits the form only where the rule can consume it — a function's argument or result
+position, a record field, or an annotated `let` (A2b's four positions; §5.4).
 
 Labels ℓ are surface strings (there are no type-level labels). Duplicate labels are legal and
 retained; the **first occurrence** of a label is the one selection, restriction, and update act
@@ -603,15 +604,16 @@ Figure 3:
   `labelenv_krow`). Nothing is bound, and Δ is unchanged in the conclusion: the equation is read,
   never consumed.
 - **R-APP-POLY** is the rank-2 application — the argument **checked**, not inferred. A nested
-  `type` binder is admitted in a function's *argument* position only (§2.1's grammar:
-  `t ::= … | ∀ B. t`), and an application whose callee's domain is such a polytype **checks** its
+  `type` binder is a type former (§2.1's grammar: `t ::= … | ∀ B. t`), and an application whose
+  callee's domain is such a polytype **checks** its
   argument at the skolemized binder: `B`'s variables become rigid for the argument, and the result
   may not mention them (the *escape premise*). Nothing is inferred from the argument's shape and
   nothing is bound, so Δ stays an index and the branch-local discipline is untouched. Its
   implementation is `HasType.appPoly` and the checking mode at the application's argument seat;
   the **fidelity note** is stated with the rule: the implementation is *stricter* than this
-  declarative form in two ways — it refuses every non-domain position of `∀ B. t` by name ("a
-  `type` binder is allowed only in a function's argument position"), and it offers **no
+  declarative form in two ways — it admits `∀ B. t` only at the positions a signature puts it (a
+  function's argument domain, a record field, an arrow's result, or an annotated `let`) and
+  refuses every other position **by name**, and it offers **no
   inference** at all: a rank-2 type is checkable where the signature puts it and is never the
   inferred type of a definition (§5.4).
 - **R-SEL** selects: unify the record with `{ ℓ : a | β }`; on a rigid-tail failure explained by
@@ -1146,7 +1148,8 @@ should-be-rigid-treated-as-solvable bug class at its root instead of per case.
 The boundary above is about a *row*. The rank-2 surface added since the previous freeze puts a
 second row of the same shape beside it, and the paper states it as the same kind of result rather
 than as a feature note: **a polytype is checkable where a signature puts it and is never the
-inferred type of a definition.** The measurement is four probes, and three of them are walls:
+inferred type of a definition.** The measurement is four probes, three of them walls, plus the
+position set A2b legalized and checked, measured on the landed tree:
 
 | shape | outcome | measured |
 |---|---|---|
@@ -1154,6 +1157,17 @@ inferred type of a definition.** The measurement is four probes, and three of th
 | the same two uses at rank 1 — `use : (a -> a) -> String`, body `String.fromInt (g 1) ++ "\|" ++ g "x"` | rejected: one monomorphic parameter cannot be both | `err type error at 5:36: cannot unify Int with String` **[M, probe at this draft's hash]** |
 | the same, with **no** signature — `f g = ( g 1, g "x" )` | rejected, and by *inference's* own words, not by a rigid guard | `err type error at 3:14: cannot unify number with String` **[M, probe]** |
 | a rank-2 argument that selects a record field, at a call made **inside** a GADT branch | refused by the row unifier: the skolem has no equation, and accepting it would let the callee read a field that need not exist | gate row `rank2_branch_neg` → `is rigid (from the signature) and cannot be unified with {x:a\| b}` |
+| a **record field** whose type is the binder (`mk : { g : (type a. a -> a) }`, read at `mk.g 1` and `mk.g "x"`) | **accepted, and it runs** — the field's value is checked against the skolemised binder, and each read instantiates it freshly (A2b) | gate row `a2b_fieldpos` → `"1\|x"` |
+| the binder at an arrow's **result** (`use : Int -> (type a. a -> a)`, `use n = \x -> x`, used at two types) | accepted — the body is checked against the skolemised result (A2b) | gate row `a2b_resrec` → `"2\|x"`; the flipped `rank2_posrefuse` → `"2\|x"` |
+| an annotated **`let`** function (`let f : (type a. a -> a); f = \x -> x`, used at two types) | accepted — the annotation is the binding's scheme, not a comment (A2b) | gate row `a2b_letpos` → `"1\|x"` |
+| a record **nested in a tuple** (`use : ( { g : (type a. a -> a) }, Int ) -> String`) | accepted — the tuple arm walks the element into the field seat (A2b) | gate row `a2b_tuplefield` → `"1\|x"` |
+| a **tuple element** that *is* the binder (`( (type a. a -> a), Int )`), a **constructor** argument or result, or a bare **synonym's top** | still refused **by name**, with the reworded position message | ``err …: a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation`` (`a2b_tuplepos`, `a2b_ctorarg`, `a2b_ctorresult`, `a2b_aliastop`) |
+| a `let` that would **infer** a polytype (`f = \x -> x` with no annotation) | refused by name — inference never produces a binder, so no value restriction is needed | `a binding may not be let-generalized to a polytype` (`a2b_letgen`) |
+
+The A2b rows are the gate's own pinned values, re-measured for this unit on the tree cut from
+`main @981def5` (the gate's transcript there reads `PASS=748 FAIL=0`; the only source edit is a
+comment, and the two bundles are byte-identical before and after it), and the four accepts are
+quoted from it verbatim. The pre-A2b refusals in the prose below are quoted at their own hash.
 
 The second and third rows are the honest control: without them, "one parameter at two
 instantiations" could be a claim about a program that never *needs* two. The pre-A2 tree could not
@@ -1165,14 +1179,20 @@ of inference recovers it. What rank-2 does **not** move is the P/Q line itself: 
 still rejected, because a position rule on arrows cannot reach an *unsignatured* definition whose
 two sibling branches refine a row. The two boundaries are independent, and both are located.
 
-Position, stated once here because §8 refers to it: the binder is admitted **only** as a
-function's argument domain. A result-position polytype (`Int -> (type a. a -> a)`), a record field
-(`{ g : (type a. a -> a) -> Int }`) and a tuple element (`( (type a. a -> a), Int )`) are each
-refused **by name** — "a `type` binder is allowed only in a function's argument position" —
-measured at 3:12, 3:5 and 3:7 respectively at this hash, and pinned as gate rows by
-`rank2_posrefuse` and `rank2_aliasfield`. Those are the parked A2b positions (§8), not oversights:
-a first-class polytype is a different feature, and the checker says so rather than silently
-dropping the binder to a monotype.
+Position, stated once here because §8 refers to it: since A2b the binder is admitted at **four**
+positions — a function's argument domain, a record field, an arrow's result, and an annotated
+`let` — and each of the four is a **check**, never an inference. Everything else is refused **by
+name**, with the reworded message (``a `type` binder is allowed only in a function's argument or
+result position, a record field, or a let annotation``): a tuple element, a constructor argument or
+result, and the top of a synonym body (`a2b_tuplepos`, `a2b_ctorarg`, `a2b_ctorresult`,
+`a2b_aliastop`), plus a `let` that would infer a polytype (`a2b_letgen`: `a binding may not be
+let-generalized to a polytype`). Before A2b the rule was argument-only: that is the state of main
+@ab75034, the tip the A2b-U1 landing (9dd9607) replaced, where the same three probes (result,
+field, tuple) refused with the then-current argument-only message, and it is what the pre-A2b
+`rank2_posrefuse` and `rank2_aliasfield` rows pinned — both are positives now. The remaining
+refusals are the parked A2b positions the earlier draft named (§8), not oversights: a first-class
+polytype is a different feature, and the checker says so rather than silently dropping the binder
+to a monotype.
 
 ---
 
@@ -1640,30 +1660,34 @@ environment too — `labelenvget` → `52`), while the twin's environment is a l
 bindings read by the label's own name: the environment's *typing* is row-indexed, its *runtime*
 form is name-keyed, and we say which is which.
 
-### 6.8 Rank-2 at the surface: the checker, the two examples, and a name-based door
+### 6.8 Rank-2 at the surface: the checker, the examples, and a name-based door
 
 Section 5.4 states the boundary; this subsection is where it is *built*. The surface reuses `type`:
-`(type a. a -> a) -> String` is a nested `type` binder inside a parenthesized **argument** type —
-not `forall`, because `forall` is already a keyword of the compiler's other front end (the Mid
-runtime language's `otype` grammar) and would suggest an impredicativity the checker does not offer.
+`(type a. a -> a) -> String` is a nested `type` binder inside a parenthesized type (here an
+**argument**) — not `forall`, because `forall` is already a keyword of the compiler's other front end
+(the Mid runtime language's `otype` grammar) and would suggest an impredicativity the checker does
+not offer.
 The representation gains one type former (`∀ B. t`, Figure 2), the parser admits the spelling
-anywhere a parenthesized type is allowed, and **the checker owns the positions**: a
-`type`-binder is admitted only on a function's arrow spine, every other position refused by name
-(§5.4 measured three: result, record field, tuple element), and a nested binder may not reuse a name
-from the same annotation (no shadowing; `rank2_shadow`).
+anywhere a parenthesized type is allowed, and **the checker owns the positions**: A2b admits a
+`type`-binder at four positions — a function's argument domain, a record field, an arrow's result
+and an annotated `let` — checks it at each, and refuses every other position by name (a tuple
+element, a constructor argument or result, a bare synonym's top: §5.4's table), and a nested binder
+may not reuse a name from the same annotation (no shadowing; `rank2_shadow`).
 
 The checking discipline is four rules, each with its seat: (i) a **use site** of a polytyped
 callee instantiates the binder with fresh flexible variables — that is what makes `g 1` and
 `g "x"` legal in one body, and sharing one instantiation instead is exactly the rank-1 wall, so
-the accept is the *proof* of per-use freshening; (ii) an **argument position** checks, rather than
-infers, its argument at the skolemized binder — a lambda's parameter meets a rigid variable, never
-a fresh flex one, so `use (\x -> x + 1)` is refused (`rank2_rigid_neg`: `cannot unify number with
+the accept is the *proof* of per-use freshening; (ii) a **checking seat** checks, rather than
+infers, its value at the skolemized binder — the argument position, and A2b's record field, arrow
+result and annotated `let` — so a lambda's parameter meets a rigid variable, never
+a fresh flex one, and `use (\x -> x + 1)` is refused (`rank2_rigid_neg`: `cannot unify number with
 a`) while `use (\x -> x)` checks; (iii) the **escape check** refuses a result or a substitution
-entry that mentions the argument's binder (`the polymorphic argument's type variable escapes its
-argument`, `rank2_escape_neg`); (iv) the **unifier never decomposes a polytype** — a flex variable
+entry that mentions the binder (`the polymorphic binder's type variable escapes its position`,
+`rank2_escape_neg`, and its A2b twins `a2b_fieldescape`/`a2b_resescape`); (iv) the **unifier never
+decomposes a polytype** — a flex variable
 is never bound to one, so there is no impredicativity and no silent monotype.
 
-**The two examples are the feature's evidence, and both are gate rows.** The trout-shaped handler
+**The examples are the feature's evidence, and each is a gate row.** The trout-shaped handler
 (`examples/research/rank2-handler/Handler.elm`) takes a `type a. Desc a -> String` argument and
 uses it at `Desc Int` in one alternative and `Desc String` in another, passing it along on the
 recursion; the native binary prints `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` (`rank2_handler`)
@@ -1678,6 +1702,15 @@ weaken the staging discipline, so open code is still refused unless a binder clo
 (`rank2_openbinder_neg`: `open code cannot render: bind x first`) — the L1c door is unchanged, and
 the row that pins it is a neighbour of the row that celebrates the new type.
 
+A2b's own example is the modules-as-records keystone
+(`examples/research/a2b-records/Records.elm`): a record whose fields are polytyped functions —
+`{ twice : type a. (a -> a) -> a -> a, pair : type b. b -> ( b, b ) }` — is the module's
+**signature**, the record literal is checked field by field against it, and the consumer reads each
+field at two instantiations; the native binary prints `"3|x!!|3|y"` (`a2b_modrec`). Its two refusal
+neighbours are the two ways to write it wrong: a field that is not as polymorphic as its signature
+promises (`a2b_modrec_rigid`: `cannot unify number with a`) and a module signature spelled as a
+bare polytype instead of a record (`a2b_modrec_alias`, the position rule's message).
+
 | row | property (measured text) |
 |---|---|
 | `rank2_id` | one parameter at two instantiations: `"1\|x"` |
@@ -1686,21 +1719,37 @@ the row that pins it is a neighbour of the row that celebrates the new type.
 | `rank2_alpha` | two **independent** annotations may use the same binder name (α-equivalence; the no-shadowing rule's false-positive guard): `1` |
 | `rank2_rigid_neg` | the argument is checked, not inferred: `cannot unify number with a` |
 | `rank2_branch_neg` | a field-select on the skolem inside a GADT branch stays red: `is rigid (from the signature) and cannot be unified with {x:a\| b}` |
-| `rank2_escape_neg` | the escape premise: `the polymorphic argument's type variable escapes its argument` |
-| `rank2_posrefuse` | a result-position polytype, refused by name |
-| `rank2_aliasfield` | the same, composed **through an alias** into a record field, refused by name |
+| `rank2_escape_neg` | the escape premise: `the polymorphic binder's type variable escapes its position` |
+| `rank2_posrefuse` | a result-position polytype, now **checked** (the flipped row): `"2\|x"` |
+| `rank2_aliasfield` | the alias route into a record field, now **checked** (the flipped row): `41` |
+| `a2b_fieldpos`, `a2b_resrec`, `a2b_letpos`, `a2b_tuplefield` | the A2b positions, checked: `"1\|x"`, `"2\|x"`, `"1\|x"`, `"1\|x"` |
+| `a2b_modrec` | the modules-as-records example, native: `"3\|x!!\|3\|y"` (see above) |
+| `a2b_letgen` | inference never produces a binder: `a binding may not be let-generalized to a polytype` |
+| `a2b_letescape` | the generalized escape premise at the let seat: `the polymorphic binder's type variable escapes its position` |
+| `a2b_holepoly` | M1's hole over a polytype: ``an annotation hole `_` cannot be closed over a shape containing a rigid type variable`` |
 | `rank2_shadow` | no shadowing inside one annotation: "a nested `type` binder may not reuse a name …" |
 | `rank2_handler` | the trout-shaped handler, native: `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` |
 | `rank2_flagship` | the flagship's `compile` at four instantiations, native: `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\x -> (x + 3))"` |
 | `rank2_openbinder_neg` | open code still needs its binder: `open code cannot be rendered: bind x first` |
 | `rank2_render_name` | a rank-2 parameter *named* `render` compiles: `"2;1;0\|<hi>"` (see below) |
 
-**What is parked, and what moves when it lands (A2b).** A first-class polytype is not this feature:
-field, result and let-bound polytypes are refused *by name* today, which is sound and
-over-refusing. Two rows move when A2b lands, and nothing else: `rank2_aliasfield` (the alias route
-into a record field) and the alias check in the unit suite (`TestMain.elm:14748`, which asserts the
-alias-composed field is refused). The ledger's parked-feature row names both, so a later unit
-cannot land A2b and leave the paper claiming a refusal that no longer fires.
+**What A2b changed, and what is still parked.** A first-class polytype is not this feature: the
+positions were the boundary, and A2b has moved it — a record field, an arrow's result and an
+annotated `let` are legal and **checked** now (landed in four units: U1 `9dd9607`, U2 `47db45c`,
+U3 `9e9f044`, U3-FIX `bfe91a6`), with the four positions measured in §5.4's table. The paragraph
+this replaces predicted that **two** citations would move
+and nothing else; the landed set is **three**, and saying so is the point of the ledger row:
+`rank2_posrefuse` moved as well, because the result position was one of the three A2b positions
+(`"2|x"`, the accept `a2b_resrec` pins too). The other two are `rank2_aliasfield` (the alias route
+into a record field, now `41`) and the alias check in the unit suite (`TestMain.elm:15415`, which
+now asserts the program CHECKS rather than that it is refused). The new rows
+(`a2b_fieldpos`, `a2b_resrec`, `a2b_letpos`, `a2b_tuplefield`, and the example `a2b_modrec`) pin the
+accepts; the still-refused positions keep their names — a tuple element, a constructor argument or
+result, a bare synonym's top, and an inferred `let` polytype — now with the reworded messages. One
+honesty note from the review round: the let seat's first cut could generalize a `let` annotation
+past its promise; `a2b_letgen_free` pins the refusal (`annotation is too general`) and the fix
+re-runs the top level's own check on the let path. What is genuinely still parked is the functor
+elaboration that would consume these records (`docs/implicits.md`), not the positions.
 
 **A name-based door, found by an example and fixed.** The flagship's handler initially named its
 rank-2 parameter `render` — and was refused. The cause was not rank-2: the checker's "`render` of
@@ -2338,15 +2387,19 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   so a cross-file bare row parameter could kind as a type variable — a soundness-relevant
   approximation, unexercised by the corpus and fixtures. The declarative spec states kinds;
   the elaboration is a front-end concern.
-- **Rank-2 types are checkable in argument position only, and never inferable** *(the parked
-  positions are A2b)*. A nested `type` binder is admitted as a function's argument domain and
-  refused **by name** everywhere else — result position, record field, tuple element, and a
-  let-bound polytype (§5.4's three measured refusals; `rank2_posrefuse`, `rank2_aliasfield`). The
-  refusal is sound and over-refusing, and it is stated as the feature's boundary rather than as a
-  defect: first-class polymorphism is a different feature, and the checker says so instead of
-  silently dropping the binder to a monotype. **When A2b lands, exactly two citations move** —
-  `rank2_aliasfield` and the alias check in the unit suite (`TestMain.elm:14748`) — and the ledger's
-  parked-feature row names both so the claim cannot outlive the refusal.
+- **Rank-2 types are checkable where a signature puts them, and never inferable** *(A2b's four
+  positions)*. A nested `type` binder is admitted — and **checked** — as a function's argument
+  domain, a record field, an arrow's result, and an annotated `let`; it is refused **by name**
+  everywhere else (a tuple element, a constructor argument or result, a bare synonym's top, and an
+  inferred `let` polytype: §5.4's table; `a2b_tuplepos`, `a2b_ctorarg`, `a2b_aliastop`,
+  `a2b_letgen`). The refusal is sound and over-refusing, and it is stated as the feature's boundary
+  rather than as a defect: first-class polymorphism is a different feature, and the checker says so
+  instead of silently dropping the binder to a monotype. **A2b landed and three citations moved** —
+  `rank2_posrefuse`, `rank2_aliasfield`, and the alias check in the unit suite
+  (`TestMain.elm:15415`) — one more than the pre-A2b paragraph predicted, and the ledger's
+  parked-feature row names all three so the claim cannot outlive the refusal. What remains parked is
+  the functor elaboration that would consume a record of polytyped fields (`docs/implicits.md`),
+  not the positions themselves.
 - **A hole may be filled by a term that is sound but not the one you meant** *(holesynth v1's four
   limits, re-checked at this freeze)*. Synthesis is a *search* whose result is re-inferred, so
   soundness is the ordinary checking soundness; what it does not offer is completeness or taste: a
@@ -2648,8 +2701,8 @@ re-derived by `tools/osier-numbers.sh`.
 | `rank2_handler` | the trout-shaped handler: one polymorphic argument at `Desc Int` and `Desc String`, passed along the recursion | run `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` |
 | `rank2_flagship` | the flagship's `compile` at four uses over three instantiations, incl. the open row through its quote binder | run `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\\x -> (x + 3))"` |
 | `rank2_render_name` | a rank-2 parameter *named* `render` compiles (the resolution-based door) | run `"2;1;0\|<hi>"` |
-| `rank2_rigid_neg`, `rank2_branch_neg`, `rank2_escape_neg` | rank-2's three sound refusals: the argument is checked not inferred; a field-select on the skolem inside a GADT branch; the escape premise | err `cannot unify number with a` · `is rigid (from the signature) and cannot be unified with {x:a\| b}` · `the polymorphic argument's type variable escapes its argument` |
-| `rank2_posrefuse`, `rank2_aliasfield`, `rank2_shadow` | the position rule and its alias closure, by name (result position; the alias-composed record field; a reused binder name) | err `a `type` binder is allowed only in a function's argument position` (×2) · `a nested `type` binder may not reuse a name …` |
+| `rank2_rigid_neg`, `rank2_branch_neg`, `rank2_escape_neg` | rank-2's three sound refusals: the argument is checked not inferred; a field-select on the skolem inside a GADT branch; the escape premise | err `cannot unify number with a` · `is rigid (from the signature) and cannot be unified with {x:a\| b}` · `the polymorphic binder's type variable escapes its position` |
+| `rank2_posrefuse`, `rank2_aliasfield`, `rank2_shadow` | the position rule and its alias closure (result position and the alias-composed record field are now **checked**; a reused binder name stays refused) | run `"2\|x"` · run `41` · err `a nested `type` binder may not reuse a name …` |
 | `rank2_openbinder_neg` | the L1c staging door unchanged by rank-2: open code still needs its binder | err `open code cannot be rendered: bind x first` |
 | `links_main`, `links_det`, `links_emit_text` | the Links record generated as text the compiler then typechecks: end to end; two runs byte-identical; the generated module == the 674 B pin | run `"/user/42\|user=/user/42=>42;search=/search/q/cat=>cat;"` · `LinksEmit` twice · `LinksEmit` = `links_emit.module` (674 B) |
 | `links_oracle` | every generated field == the hand-written twin == the generic builder, exact String, in one native binary | run `"user=ok:search=ok:link=ok"` |
