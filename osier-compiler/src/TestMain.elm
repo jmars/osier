@@ -135,6 +135,8 @@ emitUserSsaSeeded rt src =
                                     | abi = Dict.union rt.abi m.abi
                                     , floatRet = Set.union rt.floatRet m.floatRet
                                     , valParams = Dict.union rt.valParams m.valParams
+                                    , structRef = Rt.structRefMerge rt.structRef m.structRef
+                                    , structParam = Dict.union rt.structParam m.structParam
                                 }
                                 True
                                 False
@@ -18757,6 +18759,8 @@ emitUserSsa rt src =
                                         | abi = Dict.union rt.abi m.abi
                                         , floatRet = Set.union rt.floatRet m.floatRet
                                         , valParams = Dict.union rt.valParams m.valParams
+                                        , structRef = Rt.structRefMerge rt.structRef m.structRef
+                                        , structParam = Dict.union rt.structParam m.structParam
                                     }
                                 True
                                 False
@@ -18803,6 +18807,8 @@ emitUserSsaWord rt src =
                                     | abi = Dict.union rt.abi m.abi
                                     , floatRet = Set.union rt.floatRet m.floatRet
                                     , valParams = Dict.union rt.valParams m.valParams
+                                    , structRef = Rt.structRefMerge rt.structRef m.structRef
+                                    , structParam = Dict.union rt.structParam m.structParam
                                 }
                                 True
                                 False
@@ -18907,6 +18913,8 @@ b6SsaAt rt entryKey src =
                                         | abi = Dict.union rt.abi m.abi
                                         , floatRet = Set.union rt.floatRet m.floatRet
                                         , valParams = Dict.union rt.valParams m.valParams
+                                        , structRef = Rt.structRefMerge rt.structRef m.structRef
+                                        , structParam = Dict.union rt.structParam m.structParam
                                     }
                                 True
                                 False
@@ -24531,6 +24539,8 @@ mkUser name keys =
     , abi = Dict.empty
     , floatRet = Set.empty
     , valParams = Dict.empty
+    , structRef = Dict.empty
+    , structParam = Dict.empty
     }
 
 
@@ -26214,7 +26224,118 @@ midcPallocRootRows rt rawMidText =
                             && Dict.get "Uvp.pw" m.valParams
                             == Just [ False ]
         )
+
+    , -- ---- (F2b) THE STRUCT-PARAM ENTRY-COPY REFUSE ----
+      check "PALLOC (F2b-a) THE STRUCT-PARAM ENTRY COPY IS REFUSED BY NAME (val arm): a `.mid` defun that takes a STRUCT parameter BY VALUE lowers with the word ABI (so `proKind` is `PAlloc`), copies the incoming struct into an `alloc8` block that is (i) outside the frame's rooted slot range and (ii) invisible to `Liveness.analyze` (`slotOf` resolves only `f + k`), and then makes ONE allocating call — so a REFERENCE in the copy is stale after the first collection.  MEASURED before the refuse (w380, real binaries, `tools/qbe/qbe-mk.sh`, BOTH arms): `struct S { v : val; n : word; }` + a 300000-iteration churn printed 0 at the DEFAULT and 16 MB heaps (`midgc: scavenge s=1 copied=64 bodies=1 rs=0`) and 1 at 2048 MB on the SAME source; the word-only and no-allocation twins below are the measured-SAFE controls"
+        (case emitUserSsa rt f2bHazardMid of
+            Err msg ->
+                String.contains "defun 'Uf2b.read' takes struct 'S' which may hold a reference while it is frame-free and allocating" msg
+                    && String.contains "entry copy is never scanned" msg
+
+            Ok _ ->
+                False
+        )
+    , check "PALLOC (F2b-b) THE SAME REFUSAL ON THE WORD ARM: `proKind` is `PAlloc` there too and the hazard reproduces there (the F2 measurement printed 0 on both arms), so the refuse is ARM-BLIND — unlike the door-2 pointer-read rule, whose callee set is empty on the word arm.  A val-arm-only refuse would ship `closed` over a program that still miscompiles on the other arm"
+        (case Rt.loadArm True rawMidText of
+            Err _ ->
+                False
+
+            Ok wordRt ->
+                case emitUserSsaWord wordRt f2bHazardMid of
+                    Err msg ->
+                        String.contains "defun 'Uf2b.read' takes struct 'S' which may hold a reference while it is frame-free and allocating" msg
+
+                    Ok _ ->
+                        False
+        )
+    , check "PALLOC (F2b-c) CONTROL — a WORD-ONLY struct parameter with the SAME allocating call STAYS LEGAL: nothing in the entry copy can go stale (MEASURED: prints 3 on every arm and heap), so the refuse must key on the STRUCT'S FIELDS and not on `valParams` (which answers `True` for every struct parameter, whatever its fields).  If this row reddens, the field-class table stopped coming from the AST"
+        (case emitUserSsa rt f2bWordOnlyMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "%bx0 =l alloc8 16" ssa
+                    && String.contains "call $q_Uf2w_x2echurn" ssa
+        )
+    , check "PALLOC (F2b-d) CONTROL — the SAME `val`-CARRYING struct with NO allocating call in the callee STAYS LEGAL: with no safepoint there is nothing for the copy to go stale across (MEASURED: prints 1 on every arm and heap), so the second conjunct is the ALLOC-CAPABLE SITE and not the parameter's mere presence.  `allocSiteExists` reads the analysis the slot rules already ran (`Computed []` is `analyze`'s no-alloc-site answer; `NotComputed` fails closed)"
+        (case emitUserSsa rt f2bNoAllocMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "function l $q_Uf2n_x2eread(l %a0) {" ssa
+                    && String.contains "%bx0 =l alloc8 48" ssa
+                    && not (String.contains "call $q_Uf2n_x2echurn" ssa)
+        )
+    , check "PALLOC (F2b-e) THE FIELD-CLASS TABLE, pinned at its SOURCE: `Mid.Rt.structRefTable` reads the `.mid` AST's `StructDecl`s, so `val` is a reference and `word`/`int`/`bool`/`float`/`*T` are not; a nested struct is TRANSITIVE (`Outer` holds `Inner`, whose `k` is a `val`); an ARRAY field takes its ELEMENT's class (`word[3]` is not a reference — finer than `isValClass`'s parameter-level answer); and a UNION BLOCK counts if ANY member does (its members share the block's offsets).  `structParamTable` is the projection the lowerer reads: defun key -> the struct type names among its parameters, in declaration order, one per position that IS a struct"
+        (case Rt.parseUserModule f2bTableMid of
+            Err _ ->
+                False
+
+            Ok parsed ->
+                case Rt.checkLowerUserModule rt.exportedTypes parsed of
+                    Err _ ->
+                        False
+
+                    Ok m ->
+                        Dict.get "S" m.structRef
+                            == Just True
+                            && Dict.get "W" m.structRef
+                            == Just False
+                            && Dict.get "Inner" m.structRef
+                            == Just True
+                            && Dict.get "Outer" m.structRef
+                            == Just True
+                            && Dict.get "WA" m.structRef
+                            == Just False
+                            && Dict.get "U" m.structRef
+                            == Just True
+                            && Dict.get "Uf2t.va" m.structParam
+                            == Just [ "S" ]
+                            && Dict.get "Uf2t.wa" m.structParam
+                            == Just [ "W" ]
+                            && Dict.get "Uf2t.plain" m.structParam
+                            == Just []
+        )
     ]
+
+
+{-| (mid-c F2b) THE ENTRY-COPY REPRODUCER, inline: `read` is the FIRST defun
+(`emitUserSsa` lowers that one) and is word-ABI by DERIVATION — its only
+parameter is a struct VALUE, which Check's J11 admits only in an all-word
+signature — so its entry copy is an unscanned `alloc8` block.  The churn is the
+one allocating call; reading `s.v` AFTER it is the load-bearing order.
+-}
+f2bHazardMid : String
+f2bHazardMid =
+    "module Uf2b\nstruct S { v : val; n : word; }\ndefun Uf2b.read(s : S) -> word {\n  val junk = call Uf2b.churn(mknum(200));\n  return payload(s.v, 0);\n}\ndefun Uf2b.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uf2b.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| (mid+F2b) THE WORD-ONLY CONTROL: the same shape with a struct that cannot
+hold a reference, so the same allocating call is legal — the entry copy is
+`alloc8 16` (two words) and nothing in it moves.
+-}
+f2bWordOnlyMid : String
+f2bWordOnlyMid =
+    "module Uf2w\nstruct W { a : word; b : word; }\ndefun Uf2w.read(s : W) -> word {\n  val junk = call Uf2w.churn(mknum(200));\n  return s.a + s.b;\n}\ndefun Uf2w.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uf2w.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| (mid-c F2b) THE NO-ALLOCATION CONTROL: the hazard's own struct, with the
+allocating call removed — `S` is 6 words, so the entry copy is `alloc8 48`,
+and it stays legal because no safepoint can stale it.
+-}
+f2bNoAllocMid : String
+f2bNoAllocMid =
+    "module Uf2n\nstruct S { v : val; n : word; }\ndefun Uf2n.read(s : S) -> word {\n  return payload(s.v, 0);\n}"
+
+
+{-| (mid-c F2b) THE TABLE ROW'S SOURCE: one struct per classification rule (see
+the row) plus two defuns — one WITH a struct parameter and one without — so the
+projection (`structParamTable`) is pinned on both sides of its own boundary.
+-}
+f2bTableMid : String
+f2bTableMid =
+    "module Uf2t\nstruct S { v : val; n : word; }\nstruct W { a : word; b : word; }\nstruct Inner { k : val; }\nstruct Outer { a : word; inner : Inner; }\nstruct WA { xs : word[3]; }\nstruct U { union { n : word; v : val; }; }\ndefun Uf2t.va(s : S) -> word {\n  return payload(s.v, 0);\n}\ndefun Uf2t.wa(s : W) -> word {\n  return s.a + s.b;\n}\ndefun Uf2t.plain(w : word) -> word {\n  return w;\n}"
 
 
 {-| DOOR 1's reproducer (EMITTER6): the raw allocation is the ONLY allocating

@@ -1014,6 +1014,22 @@ run_midref pallocseat UserMidSeatrootRun.main tools/qbe/fixtures/user-mid-seatro
 # the same source on the word arm printed 1, because ptrRead is never enabled
 # there.  The hatch pins the val arm.
 run_midref pallocptrread UserMidPtrreadRun.main tools/qbe/fixtures/user-mid-ptrread.elm tools/qbe/fixtures/user-mid-ptrread.mid "'UserMidPtrread.hold' passes a value staged in its UNSCANNED frame to a pointer-reading callee" QBE_VALREP=val
+# mid-c F2b: A STRUCT PARAMETER'S ENTRY COPY IS AN UNSCANNED BLOCK.
+# `user-mid-structref.mid`'s `read` takes `struct S { v : val; n : word; }` BY
+# VALUE — which forces the word ABI (a struct parameter is legal only in an
+# all-word signature), so `proKind` is `PAlloc` and the entry copy
+# (`structParamCopies`) is an `alloc8` block outside the frame's rooted slot
+# range AND invisible to `Liveness`.  `read` then makes one allocating call and
+# reads `s.v`.  MEASURED pre-fix (w380, real binaries, `QBE_MIDGC_STATS=1`): the
+# module COMPILED and the binary printed 0 at the DEFAULT heap and at 16 MB on
+# BOTH arms (`midgc: scavenge s=1 copied=64 bodies=1 rs=0`), 1 at 2048 MB on the
+# same source, while a word-only struct printed 3 everywhere and a struct with
+# no allocating call printed 1.  TWO rows because the refuse must be ARM-BLIND:
+# unlike `pallocptrread`, the word arm is not exempt — `proKind` is `PAlloc`
+# there too and the hazard reproduced there.  The fragment names the defun, the
+# struct and the cause, so a row cannot pass on an unrelated failure.
+run_midref f2bstructref UserMidStructrefRun.main tools/qbe/fixtures/user-mid-structref.elm tools/qbe/fixtures/user-mid-structref.mid "'UserMidStructref.read' takes struct 'S' which may hold a reference" QBE_VALREP=val
+run_midref f2bstructrefword UserMidStructrefRun.main tools/qbe/fixtures/user-mid-structref.elm tools/qbe/fixtures/user-mid-structref.mid "'UserMidStructref.read' takes struct 'S' which may hold a reference"
 # M4 (goal 1): the LOUD header-mismatch refusal — importmis.elm imports
 # `Mismatch`, but Mismatch.mid declares `module Othername`; the reader refuses
 # because a .mid's module header must match the import name.

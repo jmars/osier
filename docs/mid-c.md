@@ -535,6 +535,27 @@ move the call into a `val`-ABI defun, or pass a `word`. Fixture
 `PALLOC (g)`/`PALLOC (g2)` — and note the arm: pointer-reading is the value arm's, so the
 word arm (where a `val` parameter IS its word) is unchanged.
 
+**A STRUCT PARAMETER'S ENTRY COPY IS NOT ROOTED.** A struct passed BY VALUE crosses as
+the address of the caller's storage, and the callee copies it into an `alloc8` block at
+entry. That copy is (i) outside the frame's rooted slot range and (ii) invisible to the
+liveness analysis (which resolves only `frame + k` slot addresses) — and a struct
+parameter is admissible only in an all-word signature, so the callee is the frame-free
+`PAlloc` shape and nothing roots the copy. Any reference in it is therefore stale after
+the callee's first collection, and the compiler refuses that shape by name: `defun 'M.f'
+takes struct 'S' which may hold a reference while it is frame-free and allocating — its
+entry copy is never scanned`, with a hint to root the frame or to pass the reference as
+its own `val` parameter. The key is two-fold, and both halves were measured: the STRUCT'S
+FIELDS must be able to hold a reference (`val`, a nested struct that does, an array of
+one — `word`/`int`/`bool`/`float`/`*T` fields and an array of those are fine) AND the
+callee must be able to reach a safepoint (one allocating `call`). So `struct W { a :
+word; b : word; }` by value with the same allocating call still compiles and prints 3,
+and a `val`-carrying struct with NO allocating call prints 1 and still compiles; only the
+two together are refused. Unlike the pointer-reading door below, this refuse is
+**arm-blind**: the word arm has the same `PAlloc` entry copy and the same hazard
+(measured, `midgc: scavenge s=1 copied=64 bodies=1` at the default heap on both arms).
+Fixture `tools/qbe/fixtures/user-mid-structref.mid` (refusal rows `f2bstructref` and
+`f2bstructrefword` — one per arm), `TestMain` rows `PALLOC (F2b-a)`–`PALLOC (F2b-e)`.
+
 **2. IMMUTABILITY.** Osier values are immutable; mid-c has `wstore`, `vecstore` and struct
 stores. Mutation must be reachable **only through `word`/raw, never through `val`** —
 otherwise handing an Osier value to mid-c breaks the language's core assumption. (Reading
@@ -582,6 +603,7 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | a `call` to a key that is no defun and no extern of this program | `call target 'Rt.noSuchKey' resolves to no defun and no extern` + hint "spell an existing key, or declare the callee/`extern` in this module" / `-- Dang.f: J2` | check the module name, the export block, and the spelling |
 | `allocraw(n)` in an all-word defun with a `val` read AFTER it | `frame-free (PAlloc) defun 'M.f' holds a live reference across an allocating call — slot 2 live at allocslow_0:1` + hint | the raw allocation is a `call` to the runtime's allocation seat, so it is a safepoint: read the local BEFORE it, or root it (a `val`-ABI defun / `withroots`) |
 | an all-word defun staging a `val` and passing it to a direct-only `val`-parameter callee | `frame-free (PAlloc) defun 'M.f' passes a value staged in its UNSCANNED frame to a pointer-reading callee — slot 2 staged for the call to 'M.read' at body:3` + hint | that callee reads its argument through YOUR slot instead of copying it into its own rooted frame: move the call into a rooted (`val`-ABI) defun, or pass a `word` instead of a `val` |
+| a struct parameter whose fields may hold a reference, in a defun that also allocates (`struct S { v : val; n : word; }` + one allocating `call`, then `s.v`) | `defun 'M.f' takes struct 'S' which may hold a reference while it is frame-free and allocating — its entry copy is never scanned` + hint | the entry copy is an `alloc8` block nothing roots or scans (a struct parameter forces the word ABI), so a reference in it is stale after the first collection: pass the reference as its own `val` parameter (staged and rooted by the caller) or make the struct's fields all scalar. A word-only struct with the same allocating call is legal, and so is a `val`-carrying struct with no allocating call |
 | `rawcall` with the wrong number of arguments | a J3 arity reject naming the symbol and the expected count | match the `rawcallArity` row or your `extern` declaration |
 | a bare call `getpid()` | accepted: the plain head IS the C symbol (`TestMain` row ``S2 bare call: `getpid()` IS `EBareCall "getpid" []` — a PLAIN head is the C symbol, exactly what `rawcall getpid()` names``) | nothing to fix — it means `rawcall getpid()` |
 | a local named like a C symbol, then a bare call to it | a **reject**: a bare head naming a local binder is loud (`TestMain` row ``S2 bare call SHADOW reject: a bare head naming a LOCAL BINDER is loud — the surface does not say which table it means, so it must not silently pick one``), because a bare head must never silently mean "the extern, not the local" | rename the local, or spell `rawcall` |
@@ -711,6 +733,7 @@ is a one-line answer rather than a mystery:
 | the judgments J1-J16 | `osier-compiler/src/Mid/RtLang/Check.elm:1-260` (J16, the `tailcall` terminator, is at `:3857`) |
 | a real user module, smallest | `tools/qbe/fixtures/user-mid.mid` (14 lines) |
 | a struct at the C boundary | `tools/qbe/fixtures/ffim-mem.mid` |
+| a struct parameter BY VALUE, and the entry-copy refuse it earns | `tools/qbe/fixtures/user-mid-structref.mid` |
 | the word ABI derived from a signature | `tools/qbe/fixtures/Wsum.mid` |
 | a `-> float` defun result on the word ABI | `tools/qbe/fixtures/user-mid-flt.mid` |
 | a conditional tail on a `-> word` defun | `tools/qbe/fixtures/user-mid-join.mid` |

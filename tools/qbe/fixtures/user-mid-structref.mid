@@ -1,0 +1,90 @@
+// mid-c F2b — A STRUCT PARAMETER'S ENTRY COPY IS AN UNSCANNED BLOCK.
+//
+// A `.mid` defun that takes a struct parameter BY VALUE lowers with the WORD
+// ABI: Check's J11 admits a struct parameter only where the whole signature is
+// word-class, and `abiTable` derives the ABI from the signature — so `proKind`
+// is `PAlloc`, the frame-FREE shape, whose block is never linked into the root
+// chain and never scanned.
+//
+// At entry the callee COPIES the incoming struct into its own `alloc8` block
+// (`structParamCopies`, Mid/Qbe/Lower.elm).  That block is (i) OUTSIDE the
+// frame's rooted slot range and (ii) INVISIBLE to `Liveness.analyze`, whose
+// `slotOf` resolves only `f + k` addresses.  So no safepoint in the callee can
+// be shown safe for it: any REFERENCE the copy holds is a stale pointer after
+// the first collection, silently.
+//
+// `read` below is exactly that: `struct S { v : val; n : word; }`, one
+// allocating call (`churn`), then a read of `s.v`.  The emit (measured, both
+// arms) is `function l $q_..read(l %a0) { @start %f =l alloc8 200 ... %bx0 =l
+// alloc8 48` + six load/store pairs from `%a0` into `%bx0` — no frame-enter,
+// and `%bx0` is not a slot of `%f`.
+//
+// MEASURED BEFORE THE FIX (w380, real binaries through tools/qbe/qbe-mk.sh,
+// `QBE_MIDGC_STATS=1`), on BOTH arms: the driver printed 0 — the two reads of
+// the same cell disagreed — at the DEFAULT heap and at 16 MB, with
+// `midgc: scavenge s=1 copied=64 bodies=1 rs=0` naming the promotion, and 1 at
+// 2048 MB (no scavenge) on the SAME source.  The caller's frame class is
+// irrelevant: a ROOTED (val-ABI) caller still reads 0, because the stale copy is
+// the CALLEE's.  Two controls stay CORRECT everywhere and must stay legal: a
+// word-only struct (`W { a : word; b : word; }` prints 3) and the same struct
+// with no allocating call (prints 1).
+//
+// AFTER THE FIX: this module never builds.  The compile REFUSES by name —
+// `defun 'UserMidStructref.read' takes struct 'S' which may hold a reference
+// while it is frame-free and allocating — its entry copy is never scanned` —
+// and the check is ARM-BLIND (unlike the pointer-read door, which is the value
+// arm's): `proKind` is `PAlloc` on the word arm too, and the hazard reproduces
+// there.
+module UserMidStructref
+
+export UserMidStructref.go : val -> val
+
+struct S { v : val; n : word; }
+
+// THE HAZARD: the entry copy of `s` is the unscanned block, and `s.v` is read
+// AFTER the allocating call.
+defun UserMidStructref.read(s : S) -> word {
+  val junk = call UserMidStructref.churn(mknum(300000));
+  return payload(s.v, 0);
+}
+
+// One real heap object: a string cell whose bytes are its own body.
+defun UserMidStructref.mk() -> val {
+  word raw = allocraw(8);
+  return mkstr(raw, 8);
+}
+
+// Garbage until the nursery fills: `allocraw` is a real allocation seat, so
+// this is what makes the collection happen.
+defun UserMidStructref.churn(n : val) -> val {
+  if (payload(n, 0) == 0) {
+    return mknil;
+  } else {
+    allocraw(24);
+    return call UserMidStructref.churn(mknum(payload(n, 0) - 1));
+  }
+}
+
+// The by-value hand-off itself: a struct local, one field a heap reference,
+// passed as ONE `l` register (its address — the copy is the callee's).
+defun UserMidStructref.hold(p : word) -> word {
+  *val q = [*val](p);
+  S o;
+  o.v = q[0];
+  o.n = 7;
+  word r = call UserMidStructref.read(o);
+  return r;
+}
+
+// The caller owns the handle (`keep`, a ROOTED `val` binder, read AFTER the
+// call so it is in the frame's live count at the safepoint) and hands the raw
+// element's address to the frame-free helper.
+defun UserMidStructref.go(dummy : val) -> val {
+  val[1] arr;
+  val keep = call UserMidStructref.mk();
+  arr[0] = keep;
+  word aw = arr;
+  word r = call UserMidStructref.hold(aw);
+  word k = payload(keep, 0);
+  return mknum([word](r == k));
+}
