@@ -82,38 +82,50 @@ count step =
 
 
 -- The membership witness (the crux this FSM reduces to): `Has l t rho` proves
--- the row rho carries field l : t. `read` is DEFINABLE and — since w151
--- (`785c3e79`, the D3b ADT-kind fix) — CALLABLE at a concrete witness: the
--- pre-w151 refusal `cannot unify a with {l:a| b}` was `bindVar`'s kind guard on a
--- FLEX row variable meeting a record outside branch mode, and that arm now binds
--- through `bindRowVar` (docs/research/label-variables.md §14 has the two-compiler
--- probe table). `read Here { n = 3, closed = 42, l = 7 }` prints 7.
+-- the row rho carries field l : t. Its read is the A7b shape — the witness
+-- CARRIES ITS LABEL, so the field is named by a label TERM and the record's
+-- head field is that same label variable, `{ l : t | rho }` written INLINE.
 --
--- IT IS STILL NOT A SAFE REDUCER, for a NEW reason: a call whose record does NOT
--- carry the field the witness names is also accepted (`read Here { n = 1 }`) and
--- then HALTS at run time (`qbe-rt: halt`), because a row variable that has been
--- bound to a record does not splice its fields when it is used as a row TAIL —
--- §14.7 measures it and names it as the D2 fix unit's first gate row. So `read`
--- stays the shape `readFrom` reduces to, not a working reducer.
+-- THE READ IS DEFINABLE AND HAS NO CALL. Both halves are measured:
+--   * the row-generic ALIAS spelling (`read : type l t rho. Has l t rho ->
+--     State rho -> t`, body `rec.l`) is REFUSED at its own declaration —
+--     `type variable a is rigid (from the signature) and cannot be unified with
+--     {l:a| b}` — because a row-tail alias applied to a bare variable now
+--     expands CONNECTED, so the body's literal `.l` is a field the type does
+--     not name (gate row `aliasrow_readl`; the halt that spelling used to
+--     reach is `aliasrow_tailread`);
+--   * the INLINE spelling below compiles clean (the gate's `rowgadt_fsm` pins
+--     it), but no call reaches it at a concrete record: the double-`l` call
+--     `read (Label "l") (Here (Label "l")) { l = 7, n = 1 }` errs `missing
+--     field l` (probe `s1`, measured — label-variables.md §14.9). In a
+--     `State rho` the witness's field sits in the record's TAIL behind
+--     `n : Int` anyway, where `getField`'s commit discipline cannot reach it
+--     (§11.4).
+-- So `read` stays the shape `readFrom` reduces to, not a working reducer.
 --
--- The rigid
--- `type l t rho.` binder is NOT forced by this declaration — the record-tail
--- second argument lets the plain-signature form check; the binder is forced
--- where the second argument's row position is a bare TCon arg (the hget/HList
--- form, cf. examples/research/hlist2.elm and fixture rowgadt_l3ii).
+-- The `There` arm is DEAD CODE: its `{ k : s | rho }` result index meets a
+-- non-empty record outside branch mode, so no `Has l t rho`-typed parameter can
+-- receive a constructed witness (gate row `rowgadt_hget_bare` pins the wall).
+--
+-- MEASURED: the binder IS forced here — dropping `type l t rho.` from the
+-- signature above refuses the same declaration with the same `is rigid …
+-- {l:a| b}` message. INTERPRETATION: it is the label variable's FIELD position
+-- (`{ l : t | rho }`) that forces it; `readFrom`'s terminal branches need no
+-- binder, and the form that forces one through a bare TCon arg is the hget/HList
+-- one (examples/research/hlist2.elm, fixture rowgadt_l3ii).
 type Has l t rho
-    = Here : Has l t { l : t | rho }
+    = Here : Label l -> Has l t { l : t | rho }
     | There : Has l t rho -> Has l t { k : s | rho }
 
 
-read : type l t rho. Has l t rho -> State rho -> t
-read w rec =
+read : type l t rho. Label l -> Has l t rho -> { l : t | rho } -> t
+read lbl w rec =
     case w of
-        Here ->
-            rec.l
+        Here _ ->
+            getField lbl rec
 
         There rest ->
-            read rest rec
+            read lbl rest rec
 
 
 -- Load-bearing row refinement: read the FROM-state's marker field. Matching

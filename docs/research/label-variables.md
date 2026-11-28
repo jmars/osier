@@ -664,9 +664,15 @@ for no behavioural gain (a deliberate divergence, reported).
 ### 11.4 The FSM, restored — and the `There` wall, measured
 
 `rowgadt_fsm` is GREEN again with the SAME stdout (`"open:42"`), its read now witness-driven
-(§11.2's shape). **SUPERSEDED — see §14.6: the claims in this subsection were measured on
-the pre-w151 compiler (`785c3e79`); on `b0f3cbd` `read` IS callable at a concrete witness
-and both its arms are live.** The `There` arm is the PRE-A7b shape (`read lbl rest rec`, the record passed
+(§11.2's shape). **SUPERSEDED TWICE — see §14.9, the fix that landed.** This subsection's
+claims were measured on the pre-w151 compiler (`785c3e79`), and §14.6 then measured that
+on `b0f3cbd` `read` WAS callable at a concrete witness. That is not true of the tree
+either: on `main` @ `d3085ef` a row-tail alias applied to a bare variable expands
+CONNECTED, so the FSM's alias-spelling `read` is REFUSED at its own declaration (gate row
+`aliasrow_readl`), and the INLINE A7b shape compiles clean but has no call at a concrete
+record — `read (Label "l") (Here (Label "l")) { l = 7, n = 1 }` errs `missing field l`
+(probe `s1`). A read at a concrete record is a SHAPE on this tree, as this subsection said
+of its own tree, for a different reason. The `There` arm is the PRE-A7b shape (`read lbl rest rec`, the record passed
 unchanged), and it is **DEAD CODE, not a pre-A7b "recorded limit"**: the A7b review
 MEASURED (17 program shapes) that `There` cannot be applied to any constructed witness and
 `read` cannot be called AT ALL — a `Has l t rho`-typed parameter cannot receive a
@@ -675,7 +681,8 @@ record outside branch mode and hits `bindVar`'s `v.kind /= KType` wall (the same
 `rowgadt_hget_bare` pins). So BOTH arms of `read` are type-checked dead code, the gate's
 `open:42` comes from `readFrom`, and a regression in `read`'s RUNTIME cannot be seen by the
 gate — only in its typing. Falsifier for anyone who doubts it: any program that calls
-`read`; every shape tried is refused `cannot unify a with {l:a| b}`.
+`read`; every shape tried is refused (`cannot unify a with {l:a| b}` pre-w151, `missing
+field l` on `main` @ `d3085ef` — probe `s1`).
 
 Why the arm was not rewritten anyway: dropping the head field to recurse needs record-REMOVE
 through the branch's refined rigid row tail. `Record.remove` EXISTS as an expression
@@ -1180,7 +1187,9 @@ guard refusing a FLEX `KRow` variable bound to a `TRecord` OUTSIDE branch mode, 
 incidentally** while fixing D3. D2 was never fixed by name and no record updated
 §1/§11.4/§13's pointer. One part of D2 did NOT dissolve and is now the more important
 finding: the same arm accepts calls whose witness the record cannot satisfy, and the
-accepted program halts at run time (§14.7).
+accepted program halts at run time (§14.7). **THAT HOLE IS NOW CLOSED** — the row-tail
+alias fix landed on `main` @ `d3085ef`; §14.7 keeps the measurement, §14.8 the rows, and
+§14.9 the mechanism, the soundness enumeration and what is still open.
 
 Provenance and method. Tree `main` @ `b0f3cbd`, worktree `w407`. Two compilers were
 built, each from its own tree, through the seam (`ELM_HOME` on a copy of `.elm-cache`
@@ -1281,7 +1290,7 @@ message). The kind restriction is unchanged: a row variable's only value is a re
 **order-independence** — the pair `( TVar v, TRecord row )` and its mirror now agree —
 which is a well-formedness property, not a new typing power.
 
-**But the relaxation's neighbourhood is not sound (MEASURED, §14.7).** The soundness
+**But the relaxation's neighbourhood is not sound (MEASURED, §14.7; CLOSED, §14.9).** The soundness
 question the brief asks for is not "does binding a flex row var to a record admit an
 unsound program" — it is "does the row comparison SEE the fields of a row variable that
 has been bound to a record, when that variable is used as a row TAIL". It does not, and
@@ -1298,19 +1307,25 @@ that is the one thing in this section that outranks the doc work.
   `read (There Here) { n = 3, closed = 42 }` (pre-D3b: `cannot unify a with {a:b| c}` at
   the call, the recorded refusal). Both arms of `read` are therefore reachable and
   typechecked on this tree. What §11.4 measured was the pre-w151 compiler.
+  **AND SUPERSEDED AGAIN by §14.9:** on `main` @ `d3085ef` both of those calls are
+  REFUSED — the declaration itself is refused first (`aliasrow_readl`), because its body
+  reads a literal field the witness's label does not name. The paragraph above is true of
+  `b0f3cbd`; the refusal is the fix working, not a regression.
 - **The record-REMOVE blind spot (§11.4's second half) is untouched** and is a
   different mechanism (`Record.remove` reads the ZONKED row, so a branch-captured
   equation is not spliced into it). w151 did not change it; this section did not
   re-measure it.
-- The three stale claims above live in `examples/research/fsm/door.elm:85-89` (the
-  "DEFINABLE but NOT CALLABLE" comment), §11.4, and `examples/research/README.md`'s FSM
-  section. The `door.elm` comment is corrected in this unit (comment-only); §11.4
-  carries a pointer here.
+- The three stale claims above live in `examples/research/fsm/door.elm:84-115` (the
+  "DEFINABLE and CALLABLE … prints 7" comment), §11.4, and `examples/research/README.md`'s
+  FSM section. All three are corrected by U2 (§14.9's landing): `door.elm`'s `read` is now
+  the A7b inline shape with the measured truth in its comment, and §11.4 carries a
+  pointer here.
 
 ### 14.7 THE FINDING THAT OUTRANKS THE DOC WORK: the accepted call can halt
 
 Three calls, one difference each, native pipeline (`vendor/qbe/qbe f.ssa > f.s`,
-`cc f.s -o f.bin -lc`, `./f.bin <Entry.main>`), probes `p16`/`p18`/`p19`/`r3`/`r4`:
+`cc f.s -o f.bin -lc`, `./f.bin <Entry.main>`), probes `p16`/`p18`/`p19`/`r3`/`r4`,
+measured on the PRE-FIX compiler (`main` @ `b0f3cbd`):
 
 | probe | call | typecheck | native run |
 |---|---|---|---|
@@ -1325,48 +1340,133 @@ $8`; `r6` the same at `{ y : Int }` -> `missing field $8`; `r7` (the row fully
 polymorphic) compiles, which is sound because the callee cannot read a field it does
 not have.
 
-INTERPRETATION (not measured): the difference is the row-TAIL position. In `r5`/`r6`
-the witness's row meets a record DIRECTLY (`Has l t {}`), and the comparison sees the
-missing field. In `r3`/`p19` the row reaches the comparison as the TAIL of
-`{ rho | n : Int }` after `rho` has been bound to the record `{ l : t | rho' }`; a bound
-record in a tail position does not splice its fields into the enclosing row's field
-list, so the enclosing row compares as `{ n : Int }` and the witness's field is
-invisible. w151's arm is what makes the binding possible in the first place; the
-pre-w151 kind guard refused this class before the comparison could run, which is why
-D2's wall was, accidentally, also a guard on this hole.
+**THE FALSIFIER THIS SECTION CUT WAS WRONG, and `k1` is the measurement that shows it.**
+The section closed by telling the D2 fix unit to "keep `p18`/`r4` green (`"7"`), and turn
+`r3`, `p16`, `p19` RED". `k1` is `r4`'s DECLARATION verbatim, called at a record whose
+extra field is named `k` instead of `l`:
 
-**Falsifier for the D2 fix unit** (this is its first gate row, and it should be its
-first unit): keep `p18`/`r4` green (`"7"`), and turn `r3`, `p16`, `p19` RED. The
-second oracle is a probe that forms `{ rho | n : Int }` AFTER `rho` is bound to a
-record with fields, in a position that does not go through a call — the call shape is
-`r3` and is not the mechanism itself.
+    read Here { n = 1, k = 7 }
+
+On the PRISTINE compiler that COMPILES and the binary HALTS (`qbe-rt: halt`, rc=1). `r4`
+prints `"7"` only because its one call happens to spell the extra field `l`: the
+declaration is unsound as a FUNCTION, and no reference-site checking can repair it.
+Mechanism (INTERPRETATION over the measured verdicts and `Type/Unify.elm:874-892`): at
+the call the witness `Here : Has l' t' { l' : t' | rho' }` meets the record
+`{ n : number, k : number | b }`, and `rewrite`'s `LVar` arm COMMITS the label variable
+`l'` to the record's next literal field — `k` — so the body's `rec.l` runs with its
+abstract label instantiated to `k` while the record has no `l` at all. Under the
+CONNECTED scheme `forall l t rho. Has l t rho -> { n : Int | rho } -> t`, `k1`'s call is
+CORRECT (`l := "k"`, `rho := { k : Int | {} }`, and `Has "k" Int { k : Int | {} }` is
+true) — so any fix that keeps `r4`'s body ACCEPTED admits `k1`'s call. "Keep r4 green" is
+therefore not a hard requirement but an impossible one: it contradicts the fix's own
+soundness.
+
+**THE CORRECTED ORACLE**, the one the fix is held to and every row in §14.8 pins: *the
+ALIAS spelling's verdict must EQUAL the INLINE spelling's* — `State rho` must behave
+exactly like `{ rho | n : Int }`, on every probe. `r4`-REFUSED is part of it (its inline
+twin `i3` is refused); `r4`-green is not.
+
+The diagnosis as it stood, SUPERSEDED BY §14.9's MECHANISM: the difference is the
+row-TAIL position. In `r5`/`r6` the witness's row meets a record DIRECTLY (`Has l t {}`),
+and the comparison sees the missing field. In `r3`/`p19` the row reaches the comparison
+as the TAIL of `{ rho | n : Int }` after `rho` has been bound to the record
+`{ l : t | rho' }`; a bound record in a tail position does not splice its fields into the
+enclosing row's field list, so the enclosing row compares as `{ n : Int }` and the
+witness's field is invisible. That reading is right about WHERE the fields are lost and
+wrong about the repair: the splice-at-comparison seat is unreachable (w410, ledger #865),
+and the fix never forms an unconnected tail in the first place.
 
 ### 14.8 Which rows move
 
-- **No gate row moves** from the diagnosis (this unit changes no `src/` and no
-  fixture). The gate's `rowgadt_*` set is green on this tree and its `There` arms are
-  the branch-refined ones (`rowgadt_hget*`, `rowgadt_fsm`), which w151 never touched.
-- `rowgadt_dup_fewer` keeps its pinned message (the rigid case is untouched).
-- `rowgadt_hget_bare`'s comment ("Before this change the bare form failed … `cannot
-  unify a with {l:a| b}`") stays TRUE as history — that change was the position-directed
-  rigidity one, a different unit.
-- A FIX unit would add: the `r4`/`p18` accept (green), the `r3`/`p16`/`p19` refuses
-  (red-first), and — if the fix is the tail splice — one row per tail position.
-- `examples/research/fsm/door.elm`'s comment block (85-89) is corrected in this unit.
+MEASURED on `main` @ `d3085ef` — the fix landed by w415 (`e21086c` the mechanism,
+`df9e6df` the rows, `277b298` the corpus freeze) and reconciled there; the gate's own
+run on that tree is `PASS=770 FAIL=0` (base 759) and the corpus is 181 = 181
+BYTE-IDENTICAL. ELEVEN rows, all `aliasrow_*`, registered in
+`tests/elm-fixtures/run-elm-gate.sh:1449-1473`. Five are RED-FIRST: the PRISTINE
+verdict is quoted beside each, because a refusal only counts as a fix where the pristine
+compiler ACCEPTED.
 
-### 14.9 What this section does not settle
+| row | pins | pristine verdict |
+|---|---|---|
+| `aliasrow_readl` | the FSM's alias-spelling `read` (`type l t rho. Has l t rho -> State rho -> t`, body `rec.l`) refused at its DECLARATION: `is rigid (from the signature) and cannot be unified with {l:a\| b}` (22:13) | COMPILED, `"7"` |
+| `aliasrow_tailread` | the same hole with NO witness: `f : type rho. State rho -> Int`, body `rec.l` — the same `is rigid … {l:a\| b}` message (15:5), the inline twin `i1`'s | COMPILED, HALT rc=1 |
+| `aliasrow_plainread` | the same hole with a PLAIN signature (no binder): `annotation is too general: the definition specializes a type variable the annotation promises to keep general` (13:1) — the HM rule; no inline twin, because a plain signature has no binder to keep the tail abstract | COMPILED, HALT rc=1 |
+| `aliasrow_boguswitness` | a SATISFIABLE body (reads `n`) at an UNSATISFIABLE witness: `cannot determine label a from a row with no fields` (30:21) | COMPILED, `"1"` |
+| `aliasrow_twocalls` | one declaration at two row shapes, the second missing the witness's field: `missing field l` (25:21) | COMPILED, `"4"` |
 
-- **Where exactly the tail comparison loses the fields** is INTERPRETATION here, not a
-  read: the next unit should read `unifyRow`/`rewrite`'s empty-left and shared-tail
-  arms (`Type/Unify.elm:728` `unifyRow`, `:867` `rewrite`, `:908` `rewriteLiteral`)
-  against `r3`, and decide whether the fix is a
-  splice at binding time or a refusal at the tail comparison.
-- Whether the accepted-and-halting class has other members. `r3`'s looseness (accepted,
-  harmless) suggests the hole is wider than the calls that visibly halt.
-- Whether the right answer is to REFUSE `p19` (the pre-w151 behaviour, via the kind
-  guard or a row check) or to make the tail splice the fields (which would make `r4`
-  the only accepted form and `p19` a `missing field`). The second is the sound one; the
-  first is what the tree did before w151 and is cheaper.
+Four STAY-GREEN positives run natively at their pins — the body reads only what the type
+spells, and connecting the tail must not CLOSE it: `aliasrow_known` `"7"` (its second
+call `{ n = 4, l = 7 }` proves the tail is still an open row), `aliasrow_fsm`
+`"open:42|open:42"` (the FSM's own `readFrom`/`readCurrent` — the in-tree idiom the fix
+must keep; its `readCurrent` call was a PROJECTION in the plan and is MEASURED to agree),
+`aliasrow_witnessok` `"1"` (`k2`: `k1`'s `k`-call with a body that reads `n` — sound, and
+it prints), `aliasrow_twook` `"4"` (both calls carry the witness's field).
+
+Two further rows are the invariant rather than the fix. `aliasrow_inline_twin` is the
+`twocalls` program written inline — PRE-EXISTING red on BOTH compilers with the same
+`missing field l`, the pair that makes the oracle a gate check and not a sentence.
+`aliasrow_xmodule` (`compile_error2`, two modules) is a KNOWN FALSE REJECT pinned for
+A5's cross-module-kinds unit P1: an alias IMPORTED from another module has no kinds entry
+(`typeKinds` is per-file), so its row generic stays `KType` and the connected tail is
+ill-kinded — `cannot unify a with {| a}`, a LOUD refusal of a sound program. The pristine
+compiler COMPILED it loosely, i.e. it was the same hole, cross-module.
+
+Also moved: `tests/elm-fixtures/MATRIX.md` regenerated 759 -> 770;
+`tools/osier-corpus-baseline.ssa.sha256` re-frozen 170 -> 181 (eleven `+` lines, ZERO `-`
+lines, so no pre-existing emit moved); `TestMain.elm` +5 assertions (t1-t5, t2 the
+connection test, which was RED before the `zonkRow` arm: 1637 -> 1642). No `rowgadt_*`
+row moved, and `rowgadt_dup_fewer` keeps its pinned message (the rigid case is
+untouched).
+
+### 14.9 What this section does not settle — and what the landed fix settled
+
+The question left open here was "REFUSE `p19` (the pre-w151 behaviour) or make the tail
+splice the fields". The answer is NEITHER: **CONNECT the alias**. The tail was not losing
+fields at the comparison; it was never connected to the argument, and the
+splice-at-comparison seat is unreachable (w410, ledger #865). Two hunks, `main` @
+`d3085ef`:
+
+- `Type/Env.elm:899-925` — `collectTypeKind` gains an `AliasDeclaration` arm: a type
+  alias's generics are kinded like an ADT's, `KRow` iff the name is a row TAIL in the
+  alias body (`collectRowTailNames`, `:911`), keyed `self ++ "." ++ name` like the ADT
+  arm. That is what makes a signature's `State rho` convert `rho` as `KRow`
+  (`collectRowNames`) instead of `KType`.
+- `Type/Representation.elm:329-337` — `zonkRow`'s tail arm follows a VAR-TO-VAR binding:
+  `Just (TVar w) -> { fields = fields, tail = RVar w }`. `Env.expandAliasBody` (`:3146`)
+  is the only writer of such a binding (every unifier row bind wraps a `TRecord`), and
+  `freshenSentinels` (`:3220`) then has no sentinel to freshen.
+
+After them `State rho` IS `{ rho | n : Int }` at every expansion, so the alias spelling
+and the inline spelling are checked by the same rules.
+
+**THE SOUNDNESS ENUMERATION, AS BUILT** — every way a value reaches the body, and why
+each is checked CONNECTED. The probes are the reviewer's independent ones (w419 on
+`277b298`, each with an inline twin built beside it) plus the gate rows:
+
+| how a value reaches the body | why it is checked | probe (pristine -> tip) |
+|---|---|---|
+| the declaration, under `instantiatePartial` with the alias generic RIGID (a `type rho.` binder) | the body's literal field must be licensed by the equation store, whose head is the WITNESS's label variable, and a literal cannot discharge it (`Unify.dischargeRow`) | `k1`/`d4`/`p16`/`p19`: COMPILED + HALT -> `is rigid … {l:a\| b}`; `r4` `"7"` -> refused |
+| the declaration with NO binder (flex generic) | `annotationNotTooGeneral` refuses a definition that specializes the variable the annotation promises to keep general | `d4b`: COMPILED + HALT -> `annotation is too general` |
+| a DIRECT call | the caller is checked against the scheme (`instantiate`), so the witness's equation must be satisfiable by the record | `r3`: `"1"` -> `cannot determine label a from a row with no fields`; `k2`: `"1"` -> `"1"` (sound, kept) |
+| a higher-order pass-through / partial application | the same scheme at the use site; no re-expansion with a free marker | `hof_pair`: `"5"` -> `"5"` (tip == inline twin) |
+| a LET-BOUND alias of the function | a let-bound name gets the instantiated type's scheme (`monoScheme`/generalize), never a fresh expansion | `vi_letbound`: `"1"` -> refused, same message as its inline twin |
+| RECURSION inside the declaration's own body, at a locally-built record | the recursive occurrence is the same scheme, so it carries the same equation | `vi_recurse`: COMPILED and the binary **HANGS (timeout rc=124)** -> refused, same message as its inline twin |
+| a FROZEN-BODY re-check (`unifyUseM`'s recovery, `useDischarge`, `freezeBody`) | the store holds the branch's `rho ~ { l : t \| rho' }`, not the alias — a connected tail enters it exactly as the inline spelling does | gate rows `rowgadt_escape`, `escape_launder`, `escape_wildcard`, `noescape`, `hget_escape` all PASS with their pinned messages |
+
+What the body CANNOT do is reach a record of type `{ n : Int | rho }` whose tail lacks the
+witness's field: every value of that type is either built at a reference (checked against
+the scheme) or is the parameter itself. REMAINING LOOSENESS, named and not this unit's:
+`rewrite`'s label-variable COMMIT (`Type/Unify.elm:874-892`) picks the record's next
+field while the witness's label is still a variable — `k2` runs with `l := "k"`, soundly,
+because the body reads `n`; and the sound WITNESS read has no admitted spelling through
+the alias at all (`f2` = `f2i`: the witness's field sits in the record's TAIL behind
+`n`, where `getField`'s commit discipline cannot reach it — §11.4), so the A7b inline
+shape is the shape — and it too has no call at a concrete record (§11.4's `s1`).
+
+Still unsettled, and out of scope here: the CROSS-MODULE repair (an alias's kinds do not
+cross a module boundary — `aliasrow_xmodule` pins the over-refusal for A5's P1); an
+ill-kinded alias application (`Named Int`) still silently freshens (§11.4's second half
+is untouched); O1's flex-literal discharge (§15).
 
 ---
 
