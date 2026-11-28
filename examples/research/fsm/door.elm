@@ -82,11 +82,21 @@ count step =
 
 
 -- The membership witness (the crux this FSM reduces to): `Has l t rho` proves
--- the row rho carries field l : t. `read` is DEFINABLE but NOT CALLABLE at any
--- concrete witness (`read Here { n = 1, closed = 2 }` errs "cannot unify a
--- with {l:a| b}" — the global bare-KRow-vs-TRecord gap); its row index is
--- constructible only inside branch refinement or at an abstract row. It is
--- kept as the shape readFrom reduces to, not as a working reducer. The rigid
+-- the row rho carries field l : t. `read` is DEFINABLE and — since w151
+-- (`785c3e79`, the D3b ADT-kind fix) — CALLABLE at a concrete witness: the
+-- pre-w151 refusal `cannot unify a with {l:a| b}` was `bindVar`'s kind guard on a
+-- FLEX row variable meeting a record outside branch mode, and that arm now binds
+-- through `bindRowVar` (docs/research/label-variables.md §14 has the two-compiler
+-- probe table). `read Here { n = 3, closed = 42, l = 7 }` prints 7.
+--
+-- IT IS STILL NOT A SAFE REDUCER, for a NEW reason: a call whose record does NOT
+-- carry the field the witness names is also accepted (`read Here { n = 1 }`) and
+-- then HALTS at run time (`qbe-rt: halt`), because a row variable that has been
+-- bound to a record does not splice its fields when it is used as a row TAIL —
+-- §14.7 measures it and names it as the D2 fix unit's first gate row. So `read`
+-- stays the shape `readFrom` reduces to, not a working reducer.
+--
+-- The rigid
 -- `type l t rho.` binder is NOT forced by this declaration — the record-tail
 -- second argument lets the plain-signature form check; the binder is forced
 -- where the second argument's row position is a bare TCon arg (the hget/HList

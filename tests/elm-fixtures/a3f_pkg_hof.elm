@@ -9,7 +9,7 @@ module A3fPkgHof exposing (main)
 -- `applyPolyArgs` predates U1); the row PINS it so U1's dispatch change cannot
 -- regress it.
 --
--- Output: "2".
+-- Output: "3".
 
 
 type alias S =

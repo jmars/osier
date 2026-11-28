@@ -584,14 +584,18 @@ instantiation is per-use FLEX (the `⟦s⟧` of §2.4's notation is that flex
 instantiation; no rule SYNTHESIZES a `∀ B. t`). The package seat is checked the
 same way, one record level down, with each nested binder skolemised against its
 immediate enclosing record type. Both restrictions are the design's honesty
-about what rank-2 buys (§8), not gaps in the rule. Three further places the
+about what rank-2 buys (§8), not gaps in the rule. Two further places the
 implementation is stricter than the rule, all of them stated and measured rather
 than accidental: the package is **non-dependent** (a functor's result type may
 not mention its package's fields, so no rule needs the binder's scope to reach
-the result), the capitalised `{ M : S }` spelling does not PARSE (record type
-fields are lowercase-only), and a record **update** whose base field type
-contains a binder still refuses (`Infer.polyFieldOf` dispatches on `isForall`,
-the parked follow-up ledger #844).
+the result), and the capitalised `{ M : S }` spelling does not PARSE (record type
+fields are lowercase-only). A record **update** whose base field type CONTAINS a
+binder now ACCEPTS: A3f U3 (`b0f3cbd`) moved `Infer.polyFieldOf` from `isForall`
+to `containsForall` (`Type/Infer.elm:2640-2662`), so the field reaches the
+update seat's CHECK instead of the unifier's `PolyUnify` refusal. That was the
+parked follow-up ledger #844, and `examples/research/a3f-functors/RefuseUpdate.elm`
+is its before/after record (it refuses on the pristine build and compiles at the
+tip).
 
 ```
 Γ ; Δ ; R ⊢ e : t       fresh a : Ty, β : Row

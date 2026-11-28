@@ -15,7 +15,7 @@ module A3fPkgInline exposing (main)
 -- down and `twice`'s binder meets A2b U2's field seat (skolemise → check →
 -- escape against the immediate enclosing record type → unmark).
 --
--- Output: "2|x!!" — and both halves matter: the two reads instantiate
+-- Output: "3|x!!" — and both halves matter: the two reads instantiate
 -- `twice`'s binder independently (a seat that shared one instantiation reds the
 -- String read with the rank-1 wall).
 
