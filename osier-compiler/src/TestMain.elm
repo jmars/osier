@@ -49,6 +49,7 @@ import Mid.RtLayout as RtLayout
 import Mid.RtPrims as RtPrims
 import Mid.RtLang.Parse as Parse
 import Mid.TaintCheck as TaintCheck
+import Mid.Wasm.Emit as WasmEmit
 import Type.Builtins as Builtins
 import Type.Env as Env
 import Type.Error as Error
@@ -2693,7 +2694,11 @@ checks rt rawMidText =
                     -- canary, all in the WORD splice ...
                     && String.contains "numClasses >= 4194304" wordText
                     && String.contains "heapBytes > 137438953472" wordText
-                    && String.contains "(capWanted > 137438953472) ? mknum(137438953472)" wordText
+                    -- (re-spelled by the rtDeps closure unit: gcInit's clamp arm
+                    -- is one of the 170 assert sites, so the WORD text now says
+                    -- `mknum!` there; the val splice is still asserted free of it
+                    -- on the next line, which is what this pair is for)
+                    && String.contains "(capWanted > 137438953472) ? mknum!(137438953472)" wordText
                     -- ... AND NONE OF THEM IN THE VAL SPLICE: the clamp is an
                     -- arm-spliced decision, and the legacy val arm's emit must
                     -- not move for it (MEASURED byte-identical).
@@ -2802,7 +2807,27 @@ checks rt rawMidText =
                     -- separate unit — it needs a checker row and a lowering row
                     -- and it must emit the val arm byte-identically — and it is
                     -- NOT done here.
-                    && List.all (\k -> Set.member k wordRt.allocating)
+                    --
+                    -- ===== PERF RTDEPS CLOSURE: THE FOLLOW-UP IS DONE, AND THE
+                    -- LIST BELOW IS INVERTED RATHER THAN DELETED.  The collector's
+                    -- own bodies are now respelled (170 `mknum` sites across 20
+                    -- defuns of the seats' declared `rtDeps` closure, inside the
+                    -- QBE_WORDVAL-ONLY and shared sections), so the DECLARED edges
+                    -- that carried the seats into `allocating` (`allocKind` ->
+                    -- {gcInit, gcAlloc, die}, `gcAlloc` -> {gcAllocGo, collect,
+                    -- die, gcNumOut, gcGrow}, ...) all leave the set and the seats
+                    -- go with them.  MEASURED on this tree's word load: 349 -> 318
+                    -- members, and the emitted word prologues of all seven seats
+                    -- and `Rt.gcAlloc` lose the frame LINK (alloc8 64 -> 40 for
+                    -- six seats, 72 -> 48 allocKind, 80 -> 56 gcAlloc, no
+                    -- `storel %lp, %fg`).  `Rt.mkStream` STAYS, and the reason it
+                    -- stays is now the SEAT rule rather than a body node: its
+                    -- declared edge names `Rt.allocKind`, a SEAT, and the fixed
+                    -- point admits a seat edge unconditionally — so the stated
+                    -- exception is pinned by the classifier, not by a `mknum` this
+                    -- unit could have moved.  Its two sites are deliberately left
+                    -- as plain `mknum` (see the dedicated row below).
+                    && List.all (\k -> not (Set.member k wordRt.allocating))
                         [ "Rt.allocKind"
                         , "Rt.allocRecord"
                         , "Rt.allocCons"
@@ -2811,8 +2836,8 @@ checks rt rawMidText =
                         , "Rt.allocRaw"
                         , "Rt.allocFloat"
                         , "Rt.gcAlloc"
-                        , "Rt.mkStream"
                         ]
+                    && Set.member "Rt.mkStream" wordRt.allocating
                     -- THE ROW'S ORIGINAL CLAIM, still asserted and still the
                     -- point: the seat half is NOT what makes a caller root.
                     -- `Rt.recAppend`/`Rt.recUpd` are rooted by their SEAT
@@ -2847,6 +2872,14 @@ checks rt rawMidText =
                     -- after it), and it is asserted in the list above with the
                     -- rest — so a future reader cannot "restore" it to
                     -- frame-free to match the old invariant.
+                    --
+                    -- ===== AND THE RTDEPS CLOSURE UNIT SUPERSEDED THE PARAGRAPH
+                    -- ABOVE, WHICH IS WHY THE LIST IS INVERTED (see the paragraph
+                    -- before it): the declared edges it names were the LAST thing
+                    -- holding these defuns in the set, and respelling the bodies
+                    -- they point AT removes them.  The measurement it records
+                    -- ("exactly one defun changes class") is what was true of the
+                    -- assert spelling ALONE; it is not a claim about this tree.
 
             _ ->
                 False
@@ -2900,9 +2933,14 @@ checks rt rawMidText =
                     -- (a val-arm `mknum` allocates nothing) and the assert's val
                     -- lowering is `mknum`'s tree byte for byte.
                     && not (Set.member "Rt.gcAllocGo" valRt.allocating)
-                    -- THE CORRECTION, PINNED: the seats and gcAlloc are STILL
-                    -- members, and by the named edges rather than by a body.
-                    && List.all (\k -> Set.member k wordRt.allocating)
+                    -- ===== THE RTDEPS CLOSURE UNIT INVERTS THIS CORRECTION, AND
+                    -- THE INVERSION IS THE MEASUREMENT THAT UNIT EXISTS FOR: the
+                    -- named edges were the last holders, and the bodies they point
+                    -- at are respelled, so the seats and `Rt.gcAlloc` LEAVE the set
+                    -- (word 349 -> 318) and drop their frame links.  Asserted as a
+                    -- NEGATIVE rather than deleted, so this row still fails if a
+                    -- seat silently rejoins.
+                    && List.all (\k -> not (Set.member k wordRt.allocating))
                         [ "Rt.allocKind"
                         , "Rt.allocRecord"
                         , "Rt.allocCons"
@@ -3144,30 +3182,40 @@ checks rt rawMidText =
                     ]
         )
 
-    -- THE GLOBAL SHAPE OF `allocating`, PINNED (perf payload u1, the review's
-    -- NICE-TO-HAVE 2).  The membership row above is a fixed enumeration (nine
-    -- names out of ~350 defuns), so a FUTURE respelling or classifier edit that
-    -- moves a SECOND defun out of `allocating` — the dropped-root poison class
-    -- this unit's design guards — would turn TestMain red only if the mover
-    -- happened to be one of the pinned keys.  The plan's own method ("dump
-    -- `allocating` per arm and diff") was a discipline, not a pin.
+    -- THE GLOBAL SHAPE OF `allocating`, PINNED (perf payload u1's review
+    -- nice-to-have 2, RE-STATED DELIBERATELY by the rtDeps closure unit — that
+    -- row's own last sentence says a later unit that moves the set must come
+    -- here and change the number).  The membership rows above are fixed
+    -- enumerations, so a FUTURE respelling or classifier edit that moves a
+    -- defun out of `allocating` — the dropped-root poison class both units
+    -- guard — would turn TestMain red only if the mover happened to be a pinned
+    -- key.  The plan's own method ("dump `allocating` per arm and diff") was a
+    -- discipline, not a pin.
     --
-    -- TWO NUMBERS, each deliberate: the SIZE of the word arm's allocating set
-    -- (so any second mover anywhere is red), and the DIFF the assert spelling
-    -- itself causes, measured against the `QBE_NOMKASSERT` twin (run.js's own
-    -- rollback hatch: `mknum!(` -> `mknum(` over the runtime text, applied here
-    -- to the same text the compiler reads).  MEASURED at this tree: 349
-    -- allocating defuns with the assert, 350 with it spelled as the box, and the
-    -- diff is exactly {Rt.gcAllocGo} — the reviewer's independent .ssa A/B over
-    -- two 369/439-defun graphs, and its prologue census (the nine respelled
-    -- defuns: allocCons 64, allocFloat 64, allocKind 72, allocRaw 64,
-    -- allocRecord 64, allocSym 64, allocVector 64, gcAlloc 80 unchanged;
-    -- gcAllocGo 56 -> 32), reproduced here on the runtime's own program.
-    -- WOULD FAIL: a second defun leaving `allocating` (either number moves), the
-    -- assert ceasing to be what moves gcAllocGo, or a classifier edit that
-    -- declassifies anything else.  A later unit that legitimately moves the set
-    -- must come HERE and change the number deliberately.
-    , check "EXACTLY ONE DEFUN IN THE WHOLE WORD-ARM PROGRAM LEAVES `allocating` BECAUSE OF THE ASSERT, AND THE SET'S SIZE IS PINNED — the global shape the fixed-enumeration membership row cannot see (perf payload u1, review nice-to-have 2). Two numbers, both measured at this tree: the word arm's allocating set is 349 defuns, and the `QBE_NOMKASSERT` twin's set is 350 — the difference is exactly {Rt.gcAllocGo}, whose emitted prologue block is 56 -> 32 bytes. WOULD FAIL: a second respelled or declassified defun (either number moves), or the assert no longer being what moves gcAllocGo"
+    -- TWO NUMBERS AND ONE SET, each deliberate: the SIZE of the word arm's
+    -- allocating set (so any mover anywhere is red), the size of its
+    -- `QBE_NOMKASSERT` twin (run.js's own rollback hatch: `mknum!(` -> `mknum(`
+    -- over the runtime text, applied here to the same text the compiler reads),
+    -- and the DIFF between them, PINNED BY NAME.
+    --
+    -- HISTORY, because the numbers moved twice.  At perf payload u1 this row
+    -- read 349 / 350 with the diff {Rt.gcAllocGo}.  The rtDeps closure unit
+    -- respelled the collector's own bodies, so it now reads 318 / 350 and the
+    -- diff is the 32 names below: the 26 defuns that ALSO lose their frame link
+    -- (the seven seats, gcAlloc, cStrLenGo, collect, die, gcClearClasses,
+    -- gcDrain, gcEnvNum, gcGrow, gcInit, gcMarkPtr, gcMarkRoots, gcMarkValue,
+    -- gcMarkValuesTab, gcNum, gcNumOut, gcScanValueArray, gcSweep, gcVD,
+    -- gcVerify, gcVerifyList), the 5 whose membership was INERT because their
+    -- ABI is the raw-word one (`rawAbi`: die, frame-leave, rootPop, rootPopTo,
+    -- vecStoreYoung — measured: their prologues are byte-identical either way),
+    -- and `Rt.gcAllocGo` from u1.  `Rt.boxInt` is NOT in the diff and its six
+    -- sites were left as `mknum` on purpose: it is `rawAbi` too, so it was
+    -- already frame-free (alloc8 32, no link, both sides of this unit).
+    --
+    -- WOULD FAIL: a second defun leaving `allocating` (any of the three
+    -- assertions moves), the assert ceasing to be what moves these keys, or a
+    -- classifier edit that declassifies anything else.
+    , check "THE WORD ARM'S `allocating` SET IS 318, ITS `QBE_NOMKASSERT` TWIN IS 350, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys"
         (case
             ( Rt.loadArm True rawMidText
             , Rt.loadArm True (String.join "mknum(" (String.split "mknum!(" rawMidText))
@@ -3175,9 +3223,312 @@ checks rt rawMidText =
          of
             ( Ok assertRt, Ok boxRt ) ->
                 Set.size assertRt.allocating
-                    == 349
+                    == 318
+                    && Set.size boxRt.allocating
+                    == 350
                     && Set.diff boxRt.allocating assertRt.allocating
-                    == Set.fromList [ "Rt.gcAllocGo" ]
+                    == Set.fromList
+                        [ "Rt.allocCons"
+                        , "Rt.allocFloat"
+                        , "Rt.allocKind"
+                        , "Rt.allocRaw"
+                        , "Rt.allocRecord"
+                        , "Rt.allocSym"
+                        , "Rt.allocVector"
+                        , "Rt.cStrLenGo"
+                        , "Rt.collect"
+                        , "Rt.die"
+                        , "Rt.frame-leave"
+                        , "Rt.gcAlloc"
+                        , "Rt.gcAllocGo"
+                        , "Rt.gcClearClasses"
+                        , "Rt.gcDrain"
+                        , "Rt.gcEnvNum"
+                        , "Rt.gcGrow"
+                        , "Rt.gcInit"
+                        , "Rt.gcMarkPtr"
+                        , "Rt.gcMarkRoots"
+                        , "Rt.gcMarkValue"
+                        , "Rt.gcMarkValuesTab"
+                        , "Rt.gcNum"
+                        , "Rt.gcNumOut"
+                        , "Rt.gcScanValueArray"
+                        , "Rt.gcSweep"
+                        , "Rt.gcVD"
+                        , "Rt.gcVerify"
+                        , "Rt.gcVerifyList"
+                        , "Rt.rootPop"
+                        , "Rt.rootPopTo"
+                        , "Rt.vecStoreYoung"
+                        ]
+
+            _ ->
+                False
+        )
+
+    -- ===== PERF RTDEPS CLOSURE: THE FRAME-CLASS MOVERS, ON THE EMITTED TEXT
+    --
+    -- The membership rows say what the CLASSIFIER thinks.  This row says what
+    -- the EMITTER did with it, ONE DEFUN AT A TIME, because the whole point of
+    -- the unit is a prologue and a classifier agreement is not a prologue.
+    -- 26 defuns, not 31: the five whose membership was INERT are excluded on
+    -- purpose — `Rt.die`, `Rt.frame-leave`, `Rt.rootPop`, `Rt.rootPopTo` and
+    -- `Rt.vecStoreYoung` declare the raw-WORD ABI (`rawAbi`), which decides
+    -- their prologue before `allocating` is ever consulted, so their frames were
+    -- already absent and their emitted prologues are byte-identical either way
+    -- (measured).  A row that listed them would be asserting a property of the
+    -- ABI table, not of this unit.
+    -- MEASURED on this tree (word arm, `vecfill.elm`'s .ssa): each of the 27
+    -- opens `%f =l alloc8 N` with NO `storel %lp, %fg` link and NO
+    -- `q_Rt_x2eframe_x2denter` call, and N is 24 bytes smaller than before —
+    -- alloc8 64 -> 40 for the six seats that were 64, 72 -> 48 allocKind,
+    -- 80 -> 56 gcAlloc, 64 -> 40 cStrLenGo/gcEnvNum/gcNum/gcScanValueArray,
+    -- 56 -> 32 gcDrain/gcMarkRoots/gcInit/gcNumOut, 48 -> 24 gcClearClasses/
+    -- gcMarkValue/gcMarkValuesTab/gcSweep, 72 -> 48 gcGrow/gcVerify,
+    -- 80 -> 56 gcVD/gcVerifyList.  The 24 bytes ARE the frame header: the
+    -- block is still allocated (a frame-free word-arm defun keeps its scratch),
+    -- it is simply never linked into the frame chain and never scanned.
+    --
+    -- `Rt.mkStream` IS THE CONTROL IN THE SAME ROW, not a separate claim: it is
+    -- the one seat that MUST stay rooted (it holds two `:val`s across its own
+    -- `allocKind` call), and its prologue is byte-identical before and after
+    -- (alloc8 64 WITH the link) because its membership rides a SEAT edge, which
+    -- no respelling of a body can remove.  A row that asserted only the movers
+    -- could pass while the exception silently joined them.
+    , check "ALL 26 LEAN DEFUNS THIS UNIT TAKES OUT OF `allocating` OPEN THEIR EMITTED WORD PROLOGUE WITH THEIR OWN BLOCK AND NO FRAME LINK, AND `Rt.mkStream` KEEPS ITS LINK (perf rtDeps closure). One defun at a time, on the emitted text: a mover that still calls `frame-enter` or still stores the link is RED whatever the classifier says, and so is a frame-freed defun that lost its block. WOULD FAIL: a respelling that does not actually free its defun, a lowerer change that keeps a frame for a non-member, or `Rt.mkStream` losing its frame"
+        (case Rt.loadArm True rawMidText of
+            Err _ ->
+                False
+
+            Ok wordRt ->
+                let
+                    wordProg =
+                        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+
+                    probe fn entry =
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg entry of
+                            Err _ ->
+                                Nothing
+
+                            Ok mod ->
+                                funcByName fn mod
+
+                    frameFree fn entry =
+                        case probe fn entry of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                hasAlloc8 f
+                                    && not (wordFrameNative f)
+                                    && not (callsSym "q_Rt_x2eframe_x2denter" f)
+
+                    movers =
+                        [ ( "q_Rt_x2eallocCons", "Rt.allocCons" )
+                        , ( "q_Rt_x2eallocFloat", "Rt.allocFloat" )
+                        , ( "q_Rt_x2eallocKind", "Rt.allocKind" )
+                        , ( "q_Rt_x2eallocRaw", "Rt.allocRaw" )
+                        , ( "q_Rt_x2eallocRecord", "Rt.allocRecord" )
+                        , ( "q_Rt_x2eallocSym", "Rt.allocSym" )
+                        , ( "q_Rt_x2eallocVector", "Rt.allocVector" )
+                        , ( "q_Rt_x2ecStrLenGo", "Rt.cStrLenGo" )
+                        , ( "q_Rt_x2ecollect", "Rt.collect" )
+                        , ( "q_Rt_x2egcAlloc", "Rt.gcAlloc" )
+                        , ( "q_Rt_x2egcClearClasses", "Rt.gcClearClasses" )
+                        , ( "q_Rt_x2egcDrain", "Rt.gcDrain" )
+                        , ( "q_Rt_x2egcEnvNum", "Rt.gcEnvNum" )
+                        , ( "q_Rt_x2egcGrow", "Rt.gcGrow" )
+                        , ( "q_Rt_x2egcInit", "Rt.gcInit" )
+                        , ( "q_Rt_x2egcMarkPtr", "Rt.gcMarkPtr" )
+                        , ( "q_Rt_x2egcMarkRoots", "Rt.gcMarkRoots" )
+                        , ( "q_Rt_x2egcMarkValue", "Rt.gcMarkValue" )
+                        , ( "q_Rt_x2egcMarkValuesTab", "Rt.gcMarkValuesTab" )
+                        , ( "q_Rt_x2egcNum", "Rt.gcNum" )
+                        , ( "q_Rt_x2egcNumOut", "Rt.gcNumOut" )
+                        , ( "q_Rt_x2egcScanValueArray", "Rt.gcScanValueArray" )
+                        , ( "q_Rt_x2egcSweep", "Rt.gcSweep" )
+                        , ( "q_Rt_x2egcVD", "Rt.gcVD" )
+                        , ( "q_Rt_x2egcVerify", "Rt.gcVerify" )
+                        , ( "q_Rt_x2egcVerifyList", "Rt.gcVerifyList" )
+                        ]
+                in
+                List.all (\( fn, entry ) -> frameFree fn entry) movers
+                    && (case probe "q_Rt_x2emkStream" "Rt.mkStream" of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                wordFrameNative f
+                       )
+        )
+
+    -- ===== PERF RTDEPS CLOSURE: THE R3 ROOTING RE-VERIFICATION
+    --
+    -- WHY THIS ROW IS A TABLE AND NOT A PROOF.  A defun that leaves `allocating`
+    -- gets no frame, so every `:val` it holds across a collection point becomes
+    -- an UNSCANNED slot — the forwarded-young poison (runtime.mid:6960-6985) or
+    -- a stale body read.  The classifier cannot see that hazard: `rtDeps` is a
+    -- DECLARED edge list, not the call graph (`Rt.collect` calls `Rt.gcScavenge`
+    -- with no declared edge at all), so the walk that admits a defun is not the
+    -- walk that would keep it.  The unit's answer was to walk every frame-freed
+    -- body by hand and write the result down; this row PINS the result.
+    --
+    -- THE TABLE IS THE WHOLE `:val` SURFACE OF THE 27 DEFUNS THIS UNIT'S CHANGE
+    -- TOUCHES (the 20 whose bodies were respelled + the 7 seats that ride them;
+    -- `Rt.die` is one of the 20 and is raw-word-ABI, so its membership change is
+    -- inert but its body moved), closed-world: 11 of them hold a `:val` binder at
+    -- all, and 16 hold none.  A NEW `val` in any of these
+    -- bodies turns this row RED, which is the anti-staleness oracle the hazard
+    -- needs (the audit table in Mid/Rt.elm cannot see a body).
+    --
+    -- AND EVERY ENUMERATED BINDER'S SAFETY REASON, because a table of names is
+    -- not a proof either:
+    --   * `region` (the seven seats): `mknum!`-spelled, i.e. a FIXNUM-tagged
+    --     word carrying an mmap address.  The scavenger follows no tag-0 word,
+    --     and the region lives outside the GC heap (mmap'd, pinned by globals
+    --     word 0, never moved), so it needs no root.  It IS live across the
+    --     seat's own `gcAlloc`/`gcInit` call, and that is exactly why the row
+    --     asserts the `mknum!` spelling of both of those sites below.
+    --   * `censSeatN` (the seven seats): the census line's value, never read
+    --     again — dead after its own statement, and the census makes no
+    --     allocation.
+    --   * `body`/`bodyV`/`cellV` (allocKind/allocVector/allocRaw): the FRESH
+    --     allocation, consumed by the very next statement with no call between.
+    --   * `len` (die), `start`/`llen` (gcNumOut), `heapArgV`/`capArgV`/
+    --     `ymbArgV` (gcInit): reduced to a `word` by `payload(...)` on the next
+    --     line, and none of die/gcNumOut/gcInit makes a collecting call at all.
+    --   * `cens`/`first`/`retry` (gcAlloc): `cens` is dead; `first`/`retry` are
+    --     reduced by `payload(...)` on the very next line, and gcAlloc's own
+    --     collecting calls (collect, gcScavenge) come LATER, after those words
+    --     are taken.
+    -- The two defuns that DO call a collecting target from a frame-freed body
+    -- are `Rt.collect` (-> gcScavenge) and `Rt.gcAlloc` (-> collect, gcScavenge);
+    -- both are in the table above and neither holds a `:val` across it.
+    , check "THE COLLECTOR DEFUNS THIS UNIT FRAME-FREES HOLD NO `:val` BINDER OUTSIDE THE ENUMERATED TABLE — the closed-world half of the R3 rooting re-verification (perf rtDeps closure). 11 of the 27 hold a `:val` at all (the seven seats' `region`, the seats' dead census value, the fresh `body`, and the four `payload`-reduced locals of die/gcNumOut/gcInit/gcAlloc); 16 hold none. The row reads the SAME runtime text the compiler reads, so a `val` added to any of these bodies is RED rather than silently unscanned. WOULD FAIL: a new `:val` binder in a frame-freed body (the exact shape that would need the frame this unit removed), or a table entry going stale against the text"
+        (let
+            valBinders key =
+                String.lines (defunText key rawMidText)
+                    |> List.filterMap
+                        (\l ->
+                            case String.words l of
+                                "val" :: name :: _ ->
+                                    Just name
+
+                                _ ->
+                                    Nothing
+                        )
+
+            expected =
+                        [ ( "Rt.allocCons"
+                          , [ "region", "censSeat0" ]
+                          )
+                        , ( "Rt.allocFloat"
+                          , [ "region", "censSeat6" ]
+                          )
+                        , ( "Rt.allocKind"
+                          , [ "region", "censSeat5", "body" ]
+                          )
+                        , ( "Rt.allocRaw"
+                          , [ "region", "censSeat2", "cellV" ]
+                          )
+                        , ( "Rt.allocRecord"
+                          , [ "region", "censSeat3" ]
+                          )
+                        , ( "Rt.allocSym"
+                          , [ "region", "censSeat4" ]
+                          )
+                        , ( "Rt.allocVector"
+                          , [ "region", "bodyV", "censSeat1", "body" ]
+                          )
+                        , ( "Rt.die"
+                          , [ "len" ]
+                          )
+                        , ( "Rt.gcAlloc"
+                          , [ "cens", "first", "retry" ]
+                          )
+                        , ( "Rt.gcInit"
+                          , [ "heapArgV", "capArgV", "ymbArgV" ]
+                          )
+                        , ( "Rt.gcNumOut"
+                          , [ "start", "llen" ]
+                          )
+                        ]
+
+            actual =
+                List.filter (\( _, vs ) -> not (List.isEmpty vs))
+                    (List.map (\( k, _ ) -> ( k, valBinders k )) expected)
+         in
+         List.length actual
+            == 11
+            && actual
+            == expected
+            && List.all
+                (\k ->
+                    String.contains "return mknum!(rw0);" (defunText k rawMidText)
+                        && String.contains "call Rt.gcInit(mknum!(0));" (defunText k rawMidText)
+                )
+                [ "Rt.allocKind"
+                , "Rt.allocCons"
+                , "Rt.allocVector"
+                , "Rt.allocRaw"
+                , "Rt.allocRecord"
+                , "Rt.allocSym"
+                , "Rt.allocFloat"
+                ]
+        )
+
+    -- `Rt.mkStream`'s SITES ARE LEFT ALONE ON PURPOSE, and this row is the pin.
+    -- It must stay rooted (it holds two `:val`s across its own seat call), and
+    -- it does — through its declared `Rt.allocKind` edge, which the fixed point
+    -- admits unconditionally because `allocKind` is a SEAT.  So its two `mknum`
+    -- sites buy nothing and were NOT respelled: a `mknum` of a constant (11, 2)
+    -- emits the same shift-and-store on both spellings, and touching the one
+    -- seat that must stay rooted to gain zero bytes would be the definition of
+    -- churn.  WOULD FAIL: a later unit respelling them and "restoring" the seat
+    -- to frame-free to match the old comment (the H1 review's FINDING 2).
+    , check "`Rt.mkStream` STAYS ROOTED, ITS TWO SITES STAY PLAIN `mknum`, AND ITS PROLOGUE IS UNCHANGED BY THIS UNIT (perf rtDeps closure). The stated exception from the H1 review: it holds two `:val`s across its own `allocKind` call, so a frame-free `mkStream` is the poison SEGV class. It is a member through a SEAT edge, which no body respelling can remove — measured: alloc8 64 WITH the link, before and after. WOULD FAIL: a respell that takes it out, a classifier change that drops the seat rule, or a reader `restoring` it to frame-free"
+        (case Rt.loadArm True rawMidText of
+            Err _ ->
+                False
+
+            Ok wordRt ->
+                Set.member "Rt.mkStream" wordRt.allocating
+                    && String.contains "call Rt.allocKind(mknum(11), mknum(2))" (defunText "Rt.mkStream" rawMidText)
+                    && not (String.contains "call Rt.allocKind(mknum!(11), mknum!(2))" (defunText "Rt.mkStream" rawMidText))
+        )
+
+    -- ===== PERF RTDEPS CLOSURE: THE WASM ARM (the scope decision this unit was
+    -- re-briefed for)
+    --
+    -- WHY A ROW IS OWED HERE AT ALL.  The respelling moved `mknum!` sites out of
+    -- the QBE_WORDVAL-ONLY sections and into SHARED ones, so the VAL text — the
+    -- text the js/wasm lane compiles — now carries the node.  `Mid.Wasm.Emit`
+    -- refused it BY NAME, and the gate's js batch row went RED with that refusal
+    -- (MEASURED on the respelled tree with the old emitter: `wasm:
+    -- RawMkNumAssert (the asserted fixnum ...) is not ported by this emitter`).
+    -- The arm is the fix; this row is its pin.
+    --
+    -- WHAT IT PINS, AND WHAT IT DOES NOT.  Both spellings must reach the SAME
+    -- sentence in W1's mode: `mknum` has always answered "the heap cell a value
+    -- is built in — the boundary heap is W2's", so `mknum!` answering it too is
+    -- the emitter saying "same cell writer, nothing else in the way".  On the
+    -- HEAD emitter the assert answered its OWN un-ported sentence, which is the
+    -- RED this row goes back to if the arm is reverted.  NOT pinned here: the
+    -- emitted BYTES (W1's mode emits nothing) — the gate's js rows and the QBE
+    -- val arm's byte-identity pin those.
+    , check "THE WASM ARM LOWERS `mknum!` AS `mknum`'s OWN CELL — THE NODE IS PORTED, NOT REFUSED BY NAME (perf rtDeps closure, the scope decision). In W1's mode (a module emitted without the boundary heap) BOTH spellings must answer the SAME heap sentence; an `mknum!` that answers its own `is not ported` sentence is RED, which is exactly what the HEAD emitter did and what turned the gate's js batch row red. WOULD FAIL: reverting the arm, or an arm that lowers the assert to some other shape (a second cell writer)."
+        (let
+            heapSentence =
+                "(the heap cell a value is built in — the boundary heap is W2's)"
+         in
+         case
+            ( wasmEmitUser rt "module M\ndefun M.f(a : val) -> val {\n  return mknum!(7);\n}"
+            , wasmEmitUser rt "module M\ndefun M.f(a : val) -> val {\n  return mknum(7);\n}"
+            )
+         of
+            ( Err assertMsg, Err plainMsg ) ->
+                String.contains heapSentence assertMsg
+                    && String.contains heapSentence plainMsg
 
             _ ->
                 False
@@ -4944,7 +5295,11 @@ checks rt rawMidText =
                     && String.contains "the word arm's class field is bits 2..23" wordText
                     && not (String.contains "numClasses >= 4194304" valText)
                     && String.contains "heapBytes > 137438953472" wordText
-                    && String.contains "(capWanted > 137438953472) ? mknum(137438953472)" wordText
+                    -- (re-spelled by the rtDeps closure unit: gcInit's clamp arm
+                    -- is one of the 170 assert sites, so the WORD text now says
+                    -- `mknum!` there; the val splice is still asserted free of it
+                    -- on the next line, which is what this pair is for)
+                    && String.contains "(capWanted > 137438953472) ? mknum!(137438953472)" wordText
                     && not (String.contains "137438953472" valText)
                     && 4194304
                     == 1024
@@ -18466,6 +18821,34 @@ emitUserSsaWord rt src =
 
                         [] ->
                             Err "lower: no defuns"
+
+
+{-| PERF RTDEPS CLOSURE: the WASM twin of `emitUserSsa` — ONE user defun through
+`Mid.Wasm.Emit`, in W1's mode (a module with NO boundary heap).  The answer is
+the emitter's own `Result`, so a row can read the NODE-level verdict: what the
+emitter says about the node before W2's heap exists.
+
+W1's mode is the right instrument for the question "is the node PORTED?": the
+only thing between it and an emitted cell is the heap, so a node that is ported
+answers the heap sentence and an un-ported one answers its own `is not ported`
+sentence.  The EMITTED BYTES are pinned end to end by the gate's js rows and by
+the QBE val arm's byte-identity, not here.
+-}
+wasmEmitUser : Rt.Runtime -> String -> Result String (List Int)
+wasmEmitUser rt src =
+    case Rt.parseUserModule src of
+        Err e ->
+            Err e
+
+        Ok parsed ->
+            case Rt.checkLowerUserModule rt.exportedTypes parsed of
+                Err e ->
+                    Err e
+
+                Ok m ->
+                    WasmEmit.emitModule Rt.rawAbi
+                        (Dict.fromList (List.map (\d -> ( d.key, d )) m.defuns))
+                        (List.map .key m.defuns)
 
 
 {-| B6: the SIGNATURE line of a one-defun user `.mid` through the real

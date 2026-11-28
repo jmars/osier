@@ -64,6 +64,10 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, pinnedMaxPages, s
 --     i32 payload word at `v + payloadBase + wordBytes*w`;
 --   * `Unsafe (RawMkValue tag words)` — `__alloc(40)` + the tag + the payload
 --     words (the heap cell every mknum/mkbool builds);
+--   * `Unsafe (RawMkNumAssert word)` — the runtime's ASSERTED fixnum, i.e. the
+--     same cell at the number tag: this lane has no overflow concept to assert,
+--     so `mknum!` and `mknum` are one lowering here (the QBE val arm's
+--     byte-identical emit of both is the measurement);
 --   * `Unsafe (RawVecBody v)` — the element base (payload word 0);
 --   * `Unsafe (RawVecLoad {vec,index})` — the element ADDRESS, 40-byte stride
 --     (the value is that cell; the host unboxes it);
@@ -2615,11 +2619,13 @@ stackLimit =
 -- `Mid.WasmModule`'s seed walk STOPS at those keys: a defun whose body this
 -- emitter replaces contributes no call edges, because its emitted body calls
 -- only the bump heap.  Without that, seeding `Rt.gcAlloc` would drag in the
--- region collector's half of the runtime (`gcAllocGo`/`gcSweep`/...), which
--- contains `RawMkNumAssert` nodes this emitter does not port — MEASURED: the
--- emit refuses by name the moment those two are seeded without the stop.  The
--- same stop would keep `Rt.gcInit`'s `mmap`/`memset` seats out of an artifact
--- that reaches it (W8e) — no served row does today (see the bullet above).
+-- region collector's half of the runtime (`gcAllocGo`/`gcSweep`/...), which the
+-- replacement exists precisely so an artifact never carries — and the walk that
+-- SEEDS a tree is not the walk that replaces it.  (The `RawMkNumAssert` nodes
+-- that half carries are ported now — see the `RawMkNumAssert` arm — but porting
+-- a node is not a reason to link the defuns the replacement leaves out.)  The
+-- same stop keeps `Rt.gcInit`'s `mmap`/`memset` seats out of an artifact that
+-- reaches it (W8e) — no served row does today (see the bullet above).
 synthesizedKeys : List String
 synthesizedKeys =
     [ "Rt.gcAlloc", "Rt.collect", "Rt.gcInit" ]
@@ -3923,45 +3929,19 @@ emitUnsafe st node =
                         )
                     )
 
-        RawMkNumAssert _ ->
-            -- THE ASSERT (perf payload u1): `mknum`'s cell on the val arm, which
-            -- this emitter refuses for the same reason it refuses `RawMkValue`
-            -- (the Mid value cell is the boundary heap's, W2's).  It refuses BY
-            -- NAME so a `.mid` carrying the spelling cannot reach wasm
-            -- silently; no runtime.mid site is compiled by this lane.
-            refuse "RawMkNumAssert (the asserted fixnum — the same cell writer as RawMkValue; the boundary heap is W2's)"
+        RawMkNumAssert a ->
+            -- THE ASSERT (perf payload u1) IS THE SAME CELL WRITER, AT THE NUMBER
+            -- TAG: on the val arm `mknum!` lowers exactly as `mknum` (the QBE
+            -- lane's 170/170 byte-identical emit is the measurement), because
+            -- this lane has no overflow concept to assert — the boundary heap is
+            -- a bump allocator and a fixnum is a cell on either spelling.  It was
+            -- refused BY NAME until the runtime's own collector internals carried
+            -- the spelling: the js lane links those defuns, so the refusal turned
+            -- a shipping gate row red.
+            emitValueCell st "RawMkNumAssert (the asserted fixnum — the same cell writer as RawMkValue)" RtLayout.valLayout.tagNumber [ a.word ]
 
         RawMkValue mk ->
-            case st.fx.alloc of
-                Nothing ->
-                    refuse "RawMkValue (the heap cell a value is built in — the boundary heap is W2's)"
-
-                Just allocIdx ->
-                    emitExps st mk.words
-                        |> Result.map
-                            (\( wordBytes, st1 ) ->
-                                let
-                                    cell =
-                                        st1.next
-
-                                    st2 =
-                                        { st1 | next = cell + 1 }
-                                in
-                                ( i64c valSize
-                                    ++ callIdx allocIdx
-                                    ++ lset cell
-                                    ++ store32 (lget cell) (i32c mk.tag)
-                                    ++ List.concat
-                                        (List.indexedMap
-                                            (\i w ->
-                                                store64 (off (lget cell) (payloadBase + wordWidth * i)) w
-                                            )
-                                            wordBytes
-                                        )
-                                    ++ lget cell
-                                , st2
-                                )
-                            )
+            emitValueCell st "RawMkValue" mk.tag mk.words
 
         RawVecBody r ->
             emitExp st r.value
@@ -5015,6 +4995,47 @@ refuse what =
             ++ what
             ++ " is not ported by this emitter (Mid.Wasm.Emit's header lists the ported set: word/string/symbol/bool literals, binders, let, a classed if, ShortOr/ShortAnd, App/GRef (a saturated self-tail becomes a loop, any other saturated call a direct wasm call), the whole RawBin family (the integer ops at i64, the bitwise six at i32 between a wrap and an extension), RawCmp, RawUn, the word/byte load-store family, the width-typed struct field (RawMemLoad/RawMemStore: i8/u8/i16/u16/i32/u32), RawTagIs/RawPayload/RawPayload32/RawMkValue/RawVecBody/RawVecLoad/RawVecAddr/RawVecStore/RawVecLen/RawStrByte/RawCStr, RawAllocRaw/RawAllocVector (the bump heap), RawCall/RawCallRaw/RawCallExtern, RawIToF/RawFltBin/RawFltCmp/RawLoadFlt (the float word), WithRoots (the rooted-frame no-op), RawSym/RawCallAgg (the function table and call_indirect). STILL REFUSED BY NAME: the aggregate/closure forms (Lam, an under-applied App, a bare GRef), Case/Con/Tup/Record*/ListLit, Loop/Break/Continue, RawTagOf/RawTailCall/RawDataAddr/RawAllocN, and LFloat)"
         )
+
+
+{-| THE VALUE CELL WRITER, and the reason `RawMkValue` and `RawMkNumAssert` are
+one arm's worth of code: on this lane they are the SAME cell.  `__alloc(valSize)`
++ the tag at offset 0 + one payload word per word at `payloadBase + wordWidth*i`
+(the boundary heap's `valSize` block, plan §2 D3).  `what` is the name a refusal
+reports when the module was emitted without a heap (W1's mode) — the only way
+this writer can fail.
+-}
+emitValueCell : St -> String -> Int -> List Exp -> Result String ( Bytes, St )
+emitValueCell st what tag words =
+    case st.fx.alloc of
+        Nothing ->
+            refuse (what ++ " (the heap cell a value is built in — the boundary heap is W2's)")
+
+        Just allocIdx ->
+            emitExps st words
+                |> Result.map
+                    (\( wordBytes, st1 ) ->
+                        let
+                            cell =
+                                st1.next
+
+                            st2 =
+                                { st1 | next = cell + 1 }
+                        in
+                        ( i64c valSize
+                            ++ callIdx allocIdx
+                            ++ lset cell
+                            ++ store32 (lget cell) (i32c tag)
+                            ++ List.concat
+                                (List.indexedMap
+                                    (\i w ->
+                                        store64 (off (lget cell) (payloadBase + wordWidth * i)) w
+                                    )
+                                    wordBytes
+                                )
+                            ++ lget cell
+                        , st2
+                        )
+                    )
 
 
 -- ============================ SMALL HELPERS ============================
