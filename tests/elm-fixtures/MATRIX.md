@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**771 registered checks.** Run from the repo root, the gate prints
-`PASS=771 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**783 registered checks.** Run from the repo root, the gate prints
+`PASS=783 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -828,7 +828,19 @@ fails loudly rather than letting this listing go stale.
 | 768 | `given_alt` | `given_alt` | `main` | `"7\|none"` | — | — | `GivenAlt.elm` |
 | 769 | `given_codec` | `given_codec` | `main` | `"42\|hi"` | — | — | `GivenCodec.elm` |
 | 770 | `given_codec_parametric` | `elmerr` | — | `no instance for GivenCodecParametric.Codec a` | — | — | `GivenCodecParametric.elm` |
-| 771 | `hkt_door` | `elmerr` | — | `a type constructor variable is applied to arguments — higher-kinded types are checked from A5 U2` | — | — | `hkt_door.elm` |
+| 771 | `hkt_id` | `run` | `main` | `"ok"` | — | — | `hkt_id.elm` |
+| 772 | `hkt_wrap` | `run` | `main` | `"5"` | — | — | `hkt_wrap.elm` |
+| 773 | `hkt_param` | `run` | `main` | `"1:2"` | — | — | `hkt_param.elm` |
+| 774 | `hkt_flip` | `run` | `main` | `"1"` | — | — | `hkt_flip.elm` |
+| 775 | `hkt_alias` | `run` | `main` | `"1"` | — | — | `hkt_alias.elm` |
+| 776 | `hkt_arity` | `elmerr` | — | `f is applied to 1 argument and to 2` | — | — | `hkt_arity.elm` |
+| 777 | `hkt_role` | `elmerr` | — | `type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail` | — | — | `hkt_role.elm` |
+| 778 | `hkt_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_typepos.elm` |
+| 779 | `hkt_domain` | `elmerr` | — | `a type constructor variable may not take a constructor variable as an argument` | — | — | `hkt_domain.elm` |
+| 780 | `hkt_binder` | `elmerr` | — | `a type constructor variable cannot be bound by a nested `type` binder` | — | — | `hkt_binder.elm` |
+| 781 | `hkt_wrongarg` | `elmerr` | — | `Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type` | — | — | `hkt_wrongarg.elm` |
+| 782 | `hkt_overapply` | `elmerr` | — | `f has kind Type -> Type but is applied to 2 arguments` | — | — | `hkt_overapply.elm` |
+| 783 | `hkt_mismatch` | `elmerr` | — | `cannot unify Prelude.Maybe with List` | — | — | `hkt_mismatch.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 771 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 783 checks.

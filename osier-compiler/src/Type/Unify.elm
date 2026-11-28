@@ -19,6 +19,7 @@ module Type.Unify exposing
     , typeOccursIn
     , describe
     , kindName
+    , kindSpelling
     )
 
 {-| Row/type unification: Robinson unification (the paper's Fig-2) extended
@@ -418,6 +419,50 @@ unifyGeneral branch state t1 t2 =
             else
                 unifyList branch state a1 a2
 
+        ( TApp h1 as1, TApp h2 as2 ) ->
+            -- A5 U2, rule (i): CONSTRUCTOR APPLICATION IS INJECTIVE (the
+            -- standard HKT rule — GHC's, and sound here because type
+            -- constructors are injective and a constructor variable ranges
+            -- over constructors): `f a ~ g b` is `f ~ g` and `a ~ b`. The
+            -- arities must already agree; a mismatch is a refusal, never a
+            -- guess.
+            if List.length as1 /= List.length as2 then
+                Err (CannotUnify z1 z2)
+
+            else
+                unifyGeneral branch state h1 h2
+                    |> Result.andThen (\s -> unifyList branch s as1 as2)
+
+        ( TApp (TVar f) as1, TCon n args ) ->
+            -- A5 U2, rule (ii): an application whose head is still a VARIABLE
+            -- meets a RESOLVED constructor — the head BECOMES that constructor
+            -- (`f a ~ List Int` binds `f := List`), which requires the arities
+            -- to agree. `bindVar`'s kind guard is what makes the binding legal:
+            -- a bare `TCon n []` is the only type a `Type -> …` variable may
+            -- hold.
+            if List.length as1 /= List.length args then
+                Err (CannotUnify z1 z2)
+
+            else
+                bindVar branch state f (TCon n [])
+                    |> Result.andThen (\s -> unifyList branch s as1 args)
+
+        ( TCon n args, TApp (TVar f) as1 ) ->
+            -- The mirror of rule (ii); `unifyGeneral` has no symmetry of its
+            -- own, so both orders are spelled out.
+            if List.length as1 /= List.length args then
+                Err (CannotUnify z1 z2)
+
+            else
+                bindVar branch state f (TCon n [])
+                    |> Result.andThen (\s -> unifyList branch s as1 args)
+
+        -- Any OTHER pairing — a `TApp` against a function, a tuple, a record, a
+        -- label, a resolved application with a non-variable head, or an arity
+        -- mismatch above — falls through to the fail-closed `_ ->` arm at the
+        -- bottom (and a `TApp` against a `TForall` to the polytype refusals
+        -- below them, which stay in front of every guess).
+
         ( TFun p1 q1, TFun p2 q2 ) ->
             unifyGeneral branch state p1 p2 |> Result.andThen (\s -> unifyGeneral branch s q1 q2)
 
@@ -553,17 +598,21 @@ unifyList branch state ts1 ts2 =
             Err (CannotUnify (TTuple ts1) (TTuple ts2))
 
 
-{-| Which variable-KIND pairs `unifyVarVar` may identify: two value types, or
-two LABELS (a label variable's only value is `TLabel`, and the LVar ~ LVar
-alias of the label-unification rule is this very case). `KRow` pairs are
-handled by the row-variable arm before this test; every CROSS-kind pair is the
-well-formedness violation (a `KLabel` variable outside label position, or a
-`KType` variable in it) and stays an error.
+{-| Which variable-KIND pairs `unifyVarVar` may identify: two value types, two
+LABELS (a label variable's only value is `TLabel`, and the LVar ~ LVar alias of
+the label-unification rule is this very case), or two CONSTRUCTOR variables of
+the SAME kind (A5 U2: `f a` and `g b` may share a head only when `f` and `g`
+have the same arity — kind equality is structural, so `Type -> Type` never
+aliases `Type -> Type -> Type`). `KRow` pairs are handled by the row-variable
+arm before this test; every CROSS-kind pair is the well-formedness violation (a
+`KLabel` variable outside label position, a `KType` variable in it, a value type
+in a constructor position) and stays an error.
 -}
 sameKindUnifiable : VarId -> VarId -> Bool
 sameKindUnifiable v1 v2 =
     (v1.kind == KType && v2.kind == KType)
         || (v1.kind == KLabel && v2.kind == KLabel)
+        || (Rep.isArrowKind v1.kind && v1.kind == v2.kind)
 
 
 unifyVarVar : Bool -> State -> VarId -> VarId -> Result UnifyError State
@@ -659,7 +708,15 @@ bindVar branch state v t =
             _ ->
                 Err (CannotUnify (TVar v) t)
 
-    else if v.kind /= KType then
+    else if not (kindAdmitsBinding v.kind t) then
+        -- THE KIND GUARD (plan §4-iii, §7-iii). `KRow`: only `bindRowVar` binds
+        -- a row variable, and this is the historical refusal
+        -- `rowgadt_dup_fewer` pins as its known false reject. `KArrow`: a
+        -- constructor variable may hold ONLY a BARE constructor name (`TCon n
+        -- []` — a constructor VALUE with no arguments yet, the shape P18 made
+        -- legal); a saturated `TCon`, a record, a function, a tuple or another
+        -- application is a COMPLETE type, and equating one with a constructor
+        -- variable is the direction that is unsound.
         Err (CannotUnify (TVar v) t)
 
     else if isLabelValue t then
@@ -700,6 +757,28 @@ bindVar branch state v t =
             flex ->
                 propagate flex t state
                     |> Result.map (\( t2, st ) -> addSubst st v t2)
+
+
+{-| May `bindVar` commit a variable of this kind to `t`? A VALUE type (`KType`)
+admits any value type (the label/label-value guards are separate arms); a
+CONSTRUCTOR variable (`KArrow`) admits only a bare `TCon n []`; a `KRow`
+variable is bound by `bindRowVar`, never here, and `KLabel` has its own arm.
+-}
+kindAdmitsBinding : Kind -> Type -> Bool
+kindAdmitsBinding kind t =
+    if kind == KType then
+        True
+
+    else if Rep.isArrowKind kind then
+        case t of
+            TCon _ [] ->
+                True
+
+            _ ->
+                False
+
+    else
+        False
 
 
 
@@ -1188,6 +1267,11 @@ flexName flex =
 reads `cannot unify a with a` — a message with no information in it (MEASURED
 on `f : Label l -> l -> Int`). Two variables of the SAME kind say nothing new,
 so the note is empty there and every other message is unchanged.
+
+A5 U2 extends the note to a CONSTRUCTOR variable against a NON-variable: with a
+`Type -> Type` variable on one side, `cannot unify a with List` would otherwise
+hide that the clash is a KIND one, and `a Int` against `Int Int` would read as
+two value types.
 -}
 kindNote : Type -> Type -> String
 kindNote t1 t2 =
@@ -1199,8 +1283,27 @@ kindNote t1 t2 =
             else
                 " (kind mismatch: " ++ kindName a.kind ++ " vs " ++ kindName b.kind ++ ")"
 
+        ( TVar a, _ ) ->
+            arrowKindNote a
+
+        ( _, TVar b ) ->
+            arrowKindNote b
+
         _ ->
             ""
+
+
+{-| The one-sided half of `kindNote`: only a CONSTRUCTOR variable says anything
+a reader cannot see (a value/row/label variable meeting a non-variable type is
+the shape every ordinary refusal has).
+-}
+arrowKindNote : VarId -> String
+arrowKindNote v =
+    if Rep.isArrowKind v.kind then
+        " (kind mismatch: a type-constructor variable of kind " ++ kindSpelling v.kind ++ " vs a value type)"
+
+    else
+        ""
 
 
 kindName : Kind -> String

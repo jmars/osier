@@ -3631,26 +3631,45 @@ add_check natrun given_alt main "$(read_expected given_alt)" "" "" "$GA/GivenAlt
 add_check natrun given_codec main "$(read_expected given_codec)" "" "" "$GC/GivenCodec.elm" "" given_codec "$GC/GivenCodec.elm"
 add_check natreject given_codec_parametric "" 'no instance for GivenCodecParametric.Codec a' "" "" "$GC/GivenCodecParametric.elm" "" elmerr
 
-# ==================== A5 U1: THE HIGHER-KINDED SURFACE ====================
+# ==================== A5 U2: KIND INFERENCE + THE UNIFIER ====================
 #
-# A5 (higher-kinded types) U1 is PARSE + REPRESENT + DOOR.  The parser gains a
-# lower-head arm — a type CONSTRUCTOR VARIABLE applied to arguments (`f a`) —
-# through a NON-COMMITTING same-line peek, because ParserFast commits on the
-# smallest consumption and the uppercase arm's separator crosses newlines (a
-# head that ate across a line break would eat the next declaration: the measured
-# `u : List` + blank line + `main : …` greed).  The representation gains
-# `Type.TApp` and `Kind.KArrow`; the checker gains NO rule — every lower-head
-# application is refused BY NAME at the unit's door until U2 kinds the variable.
+# A5 U2 is the unit that OPENS the door A5 U1 closed. U1 made `f a` PARSE (a
+# non-committing same-line peek), added `Type.TApp` + `Kind.KArrow`, gave
+# `zonk` its reduction, and refused every lower-head application BY NAME. U2
+# kinds the constructor variable (a syntactic PRESCAN — `VarId.kind` is
+# immutable, so kinds cannot flow through the unifier), gives the unifier its
+# two `TApp` rules, and keeps only the refusals v1 deliberately does not admit.
 #
-# RED-FIRST: on main @ b0f3cbd this fixture is a PARSE error (`genericTypeAnnotation`
-# takes the head, the declaration parser trips on the argument).  The row is the
-# durable half of U1 only until U2: it is RETIRED there and `hkt_id` (a natrun
-# printing `ok`) replaces it, so it is pinned once, deliberately.
+# RED-FIRST (MEASURED on the base, main @ 2a929e7 = A5 U1 landed, a compiler.js
+# built from that tree): every POSITIVE below answers
+#   err type error at <n>:<m>: a type constructor variable is applied to
+#   arguments — higher-kinded types are checked from A5 U2; this unit only
+#   parses them …
+# and every NEGATIVE below, which on the base answers that same U1 sentence,
+# answers ITS OWN named rule after U2. That flip is the unit's proof.
 #
-# The row registers NO compile group (the `elmerr` shape: it owns its compile),
-# so the corpus baseline's artifact set stays 170.
-HKT_DOOR_MSG='a type constructor variable is applied to arguments — higher-kinded types are checked from A5 U2'
-elmerr hkt_door "$HKT_DOOR_MSG"
+# The positives are `run` rows (a natrun builds the binary and diffs
+# expected/<name>.txt), so each registers a compile group; the negatives are
+# `elmerr` (natreject — it owns its compile and registers no group, so the
+# corpus baseline's artifact set moves by exactly the five positives).
+#
+# `hkt_door` (U1) is RETIRED here, not re-pinned: its fixture became `hkt_id`.
+run hkt_id main "$(read_expected hkt_id)"
+run hkt_wrap main "$(read_expected hkt_wrap)"
+run hkt_param main "$(read_expected hkt_param)"
+run hkt_flip main "$(read_expected hkt_flip)"
+run hkt_alias main "$(read_expected hkt_alias)"
+
+# THE NEGATIVES, each pinning ONE rule of `Env.firstHigherKinded` (or the
+# unifier behind it) that v1 does not admit.
+elmerr hkt_arity 'f is applied to 1 argument and to 2'
+elmerr hkt_role 'type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail'
+elmerr hkt_typepos 'f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type'
+elmerr hkt_domain 'a type constructor variable may not take a constructor variable as an argument'
+elmerr hkt_binder 'a type constructor variable cannot be bound by a nested `type` binder'
+elmerr hkt_wrongarg "Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type"
+elmerr hkt_overapply 'f has kind Type -> Type but is applied to 2 arguments'
+elmerr hkt_mismatch 'cannot unify Prelude.Maybe with List'
 
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
