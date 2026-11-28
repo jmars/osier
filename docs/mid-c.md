@@ -546,7 +546,8 @@ takes struct 'S' which may hold a reference while it is frame-free and allocatin
 entry copy is never scanned`, with a hint to root the frame or to pass the reference as
 its own `val` parameter. The key is two-fold, and both halves were measured: the STRUCT'S
 FIELDS must be able to hold a reference (`val`, a nested struct that does, an array of
-one — `word`/`int`/`bool`/`float`/`*T` fields and an array of those are fine) AND the
+one — `word`/`int`/`bool`/`*T` fields and an array of those are fine, and a `float` field
+cannot be declared at all: J11, §6) AND the
 callee must be able to reach a safepoint (one allocating `call`). So `struct W { a :
 word; b : word; }` by value with the same allocating call still compiles and prints 3,
 and a `val`-carrying struct with NO allocating call prints 1 and still compiles; only the
@@ -711,16 +712,21 @@ Do not write these; each is a loud reject, and each is here so that "the model t
 is a one-line answer rather than a mystery:
 
 - **`+ - * / < >` on floats.** `f+ f- f* f/ f< f<= f> f>= f== f!=` only. No promotion, no
-  overloading.
-- **Tabs.** Space, `\n`, `\r` only.
-- **`++` / `--`.**
+  overloading — and the reject NAMES the spelling to write (`TestMain` row
+  `S5 teaching reject (float at a word operator)`).
+- **Tabs.** Space, `\n`, `\r` only — `skipWhileWhitespace` handles exactly those three
+  (`Parse.elm:99-101`).
+- **`++` / `--`.** There is no `++` token at all; `--x` is refused BY NAME with the fix
+  (`x = x - 1`, `TestMain` row ``S4 `--x` REJECTS naming the fix``).
 - **A C function-header spelling for `defun`.** There is no valid C spelling for a
-  module-qualified key.
+  module-qualified key (`TestMain` row `check: REJECT — a defun keyed without a namespace`).
 - **Implicit conversion between `val`, `word`, `float`, `bool`.** One explicit step
   (`mknum`/`payload`/`[word](..)`/`[val](..)`).
-- **Pointer arithmetic.** `word` binder first, or `p[i]`.
+- **Pointer arithmetic.** `word` binder first, or `p[i]` — `p + 1` is a J12 reject
+  (`TestMain` row `check A1 reject: *S pointer arithmetic`).
 - **`goto`.** Break/continue have exactly two targets and the IL gives them structurally
-  (`Parse.elm:297-300`).
+  (`Parse.elm:301-305`), and the keyword is refused by name with the whole reason
+  (`Parse.elm:3477-3486`).
 - **Early return from a loop.** A `return`/`recur` whose value would be DISCARDED inside
   a loop body is a J17 reject (`RETURN INSIDE A LOOP`), not a lowered early exit: the
   loop stores the body's value in a scratch slot and takes the back edge, so a
@@ -728,19 +734,60 @@ is a one-line answer rather than a mystery:
   `if`, an effect-position block) would be silently ignored. A `return` inside a VALUE
   block is not discarded — `val v = if (c) { return a; } else { return b; };` and
   `val v = withroots [xs] { return a; };` are legal inside a loop. Use a flag + `break;`
-  and return the result after the loop.
-- **A `float` parameter.** A `float` is a `d` register class, not a word, and the word
-  ABI carries word-class parameters in `l` registers — so `defun f(k : float)` is a J11
-  reject. Take a `word` and convert (`[float](n)`), or call a declared `f64` extern.
+  and return the result after the loop. `TestMain` rows `LOOPRET (a)` (the body
+  terminator), `LOOPRET (b)` (a nested `if` arm — the rule sees through the nesting),
+  `LOOPRET (c)` (`recur` is the same reject), `LOOPRET (d1)`/`LOOPRET (d2)`
+  (`for`/`do-while` bodies) and `LOOPRET (e1)`/`LOOPRET (e2)` (the controls: an early
+  return OUTSIDE a loop is untouched).
+- **A `float` in a VALUE-ABI position.** A `float` is a `d` register class, and on the
+  WORD ABI that is a legal second class — a `float` PARAMETER is a `d` register beside
+  the `l` ones (`defun M.f(x : float, n : word) -> float` emits `function d
+  $q_M_x2ef(d %a0, l %a1)`, the DPARAM class) and a `float` RESULT is the same `d` class
+  (FLTRET). ONE table entry decides both ends: `Mid.Rt.paramWords` encodes the class as a
+  per-parameter width (0 = `d`) and the callee's signature and every call site read it,
+  so an argument cannot be passed in a register its parameter is not (§1.3; fixture
+  `tools/qbe/fixtures/user-mid-dparam.mid`, whose printed 32.5 is the behavioural proof
+  on both arms; `TestMain` rows `DPARAM (a)`…`(f)`). What is still J11 is a `float` in a
+  signature the VALUE ABI owns — any `val` parameter or a `val` result keeps the value
+  ABI, whose frame slots have no `d` class, so `defun M.f(k : float, v : val) -> word` is
+  a `BAD SIGNATURE` reject naming the parameter and the class (`TestMain` rows
+  `FLTRET (b)`, `DPARAM (e)`). A float LOCAL is the separate J1 (`float x = ..;` is not
+  let-bindable — row `check: J1 REJECT — a float binder`), and a float struct FIELD or
+  ARRAY element is the J11 of the bullet below. Take a `word` and convert
+  (`[float](n)`), or call a declared `f64` extern.
 - **An exported `-> float` defun.** The import boundary has no `d` -> `Float` boxing, so
   an Osier caller would read the `d` as a `:val`. Export a `val` wrapper:
-  `defun M.fv(n : val) -> val { return mkflt(M.f(payload(n, 0))); }`.
-- **A `float` struct field or a `float` array.** No raw-memory f64 load node exists
-  (`TestMain` row ``B3 check REJECT: a FLOAT array — no raw-memory f64 seat (the J11 float-field rule, same reason); U13: its hint offers ONLY spellings that typecheck — the dropped `float f = itof(n);` is the float-BINDER J1 reject, pinned by the 'a float binder' row above``).
+  `defun M.fv(n : val) -> val { return mkflt(M.f(payload(n, 0))); }`. A correctly-spelled
+  `float` export is refused at the same judgment (the mirror case is a `float`
+  PARAMETER, whose import has no `Float` -> `d` unboxing) — `TestMain` rows
+  `FLTRET (c) an exported` and `DPARAM (f)`.
+- **An export whose declared types disagree with the defun's own signature.** The Osier
+  side classifies every argument and the result from the export's DECLARED types, while
+  the callee's registers come from ITS signature, so a disagreement is a silent ABI
+  clash: `export Pla.f : val -> val` over `defun Pla.f(x : float) -> word` used to
+  compile and SEGFAULT (rc=139), and `export Plb.h : val -> val` over `defun Plb.h(n :
+  word) -> float` printed `0` where 4.0 was meant. It is now a `BAD SIGNATURE` reject AT
+  the declaration (`Mid.RtLang.Check.exportMismatch`, `Check.elm:932`, called at `:834`),
+  naming both whole signatures and every mismatched position: ``key 'Pla.f' declares `val
+  -> val` but the defun's signature is `float -> word`: parameter 1 is `float` where the
+  export declares `val` — a `d` register, which the value-ABI import cannot pass; the
+  result is `word` where the export declares `val` — a different representation, so the
+  callee would read the other class``. The comparison is EXACT after the import's own
+  projection, not merely the register class, so a `val` where the defun says `word` is
+  refused too (`TestMain` rows `EXPORT-SIG (a)` the parameter lie, `EXPORT-SIG (b)` the
+  result lie, `EXPORT-SIG (c)` the control). And a defun whose signature uses a `d`
+  register cannot be the by-name DRIVER's entry either: `qbe-rt: entry '<name>' takes or
+  returns a float (d register) - the by-name driver passes l registers only`, exit 2
+  (§1.6; `qbe-check` rows `err-f1-flt`/`err-f1-dparam`/`err-f1-add`).
+- **A `float` struct field or a `float` array.** No raw-memory f64 load node exists — the
+  field reject names it (`TestMain` row `check A1 reject: a float struct field`), and so
+  does the array reject (`TestMain` row ``B3 check REJECT: a FLOAT array — no raw-memory f64 seat (the J11 float-field rule, same reason); U13: its hint offers ONLY spellings that typecheck — the dropped `float f = itof(n);` is the float-BINDER J1 reject, pinned by the 'a float binder' row above``).
 - **A narrow (`u8[256]`) array element.** Field widths only; a narrow array element is a
-  loud reject (`Parse.elm:2365-2367`).
+  loud reject that spells the way out (`word` array + `byteload`) — `Parse.elm:2382-2384`,
+  message at `Parse.elm:2405-2410`.
 - **`i32`/`i64` as a variable type.** They are field widths and `extern` FFI widths; a
-  local is `word`/`int`.
+  local is `word`/`int`, so `i32 x = 5;` is the parser's own type reject naming the
+  admissible set (`Parse.elm:3244`).
 
 ---
 
@@ -755,6 +802,7 @@ is a one-line answer rather than a mystery:
 | a struct parameter BY VALUE, and the entry-copy refuse it earns | `tools/qbe/fixtures/user-mid-structref.mid` |
 | the word ABI derived from a signature | `tools/qbe/fixtures/Wsum.mid` |
 | a `-> float` defun result on the word ABI | `tools/qbe/fixtures/user-mid-flt.mid` |
+| a `float` PARAMETER on the word ABI (a mixed class list, `d` beside `l`) | `tools/qbe/fixtures/user-mid-dparam.mid` |
 | a conditional tail on a `-> word` defun | `tools/qbe/fixtures/user-mid-join.mid` |
 | rooting across a real collection | `tools/qbe/fixtures/Whost.mid` |
 | the interface contracts | `plan.md` §2.5 |
