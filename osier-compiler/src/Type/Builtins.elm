@@ -12,6 +12,7 @@ module Type.Builtins exposing
     , isTrusted
     , primWrapperSchemes
     , uncoveredPrimRows
+    , typeConstructorArities
     )
 
 {-| Builtin schemes: the special-variable (flex-super) operator schemes from
@@ -221,6 +222,32 @@ rhoVar =
 ctxVar : Rep.VarId
 ctxVar =
     Rep.var 3 KType FNone
+
+
+{-| THE BUILTIN TYPE-CONSTRUCTOR ARITIES (A5, plan §1 D4). A type constructor's
+KIND is `KArrow^n KType KType` with `n` its arity — `List : Type -> Type`,
+`Result : Type -> Type -> Type` — and the arity of a name the unit did not
+declare itself is not in `Env`'s per-file kind table, so this is where it comes
+from.
+
+DECLARED here in U1, CONSUMED from U2: the declaration seat (`kindOfAnn`) reads
+it to refuse a KNOWN constructor applied at the wrong arity at a constructor-
+variable position (`given fm : Functor Map`). An unknown name gets no row — and
+in U2 that is a REFUSAL, never a default, which is what keeps `Functor Foreign`
+from being admitted at a use site with someone else's message.
+-}
+typeConstructorArities : Dict String Int
+typeConstructorArities =
+    Dict.fromList
+        [ ( "List", 1 )
+        , ( "Maybe", 1 )
+        , ( "Result", 2 )
+        , ( "Array", 1 )
+        , ( "Dict", 2 )
+        , ( "Set", 1 )
+        , ( "Code", 2 )
+        , ( "Label", 1 )
+        ]
 
 
 {-| Is a qualified function name's body trusted (skipped by the checker)?

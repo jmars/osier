@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**770 registered checks.** Run from the repo root, the gate prints
-`PASS=770 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**771 registered checks.** Run from the repo root, the gate prints
+`PASS=771 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -828,6 +828,7 @@ fails loudly rather than letting this listing go stale.
 | 768 | `given_alt` | `given_alt` | `main` | `"7\|none"` | — | — | `GivenAlt.elm` |
 | 769 | `given_codec` | `given_codec` | `main` | `"42\|hi"` | — | — | `GivenCodec.elm` |
 | 770 | `given_codec_parametric` | `elmerr` | — | `no instance for GivenCodecParametric.Codec a` | — | — | `GivenCodecParametric.elm` |
+| 771 | `hkt_door` | `elmerr` | — | `a type constructor variable is applied to arguments — higher-kinded types are checked from A5 U2` | — | — | `hkt_door.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 770 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 771 checks.

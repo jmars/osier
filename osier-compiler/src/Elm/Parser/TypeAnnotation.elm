@@ -151,7 +151,7 @@ typeAnnotationNoFnIncludingTypedWithArguments =
     ParserFast.oneOf5
         parensTypeAnnotation
         typedTypeAnnotationWithArgumentsOptimisticLayout
-        genericTypeAnnotation
+        lowerHeadTypeAnnotation
         recordTypeAnnotation
         holeTypeAnnotation
 
@@ -337,6 +337,147 @@ genericTypeAnnotation =
                 Node range (TypeAnnotation.GenericType var)
             }
         )
+
+
+{-| THE LOWER-HEAD ARM (A5 U1, plan §2 A / D1b): a LOWERCASE type variable
+APPLIED to arguments — `f a`, the spelling of a HIGHER-KINDED type variable.
+
+It SUBSUMES `genericTypeAnnotation` (which the Excluding variant keeps): the
+name is the same token, and only after it does the arm decide. The decision is
+a NON-COMMITTING peek at the SOURCE (`offsetSourceAndThenOrSucceed`, the
+`holeTypeAnnotation` precedent) because ParserFast COMMITS on the smallest
+consumption — an arm that consumed the name and then backtracked would take the
+whole declaration down with it.
+
+THE PEEK IS SAME-LINE, and that is load-bearing, not a convenience: the
+uppercase arm's separator is `Layout.optimisticLayout`, which crosses
+newlines, so a head that consumed across a line break would EAT the next
+declaration (`u : List` + a blank line + `main : …` already fails that way
+today — the measured P20/P21 greed). Here every argument — the first and every
+later one — must be preceded by `[ \t]+` and start on the SAME line. The price
+is the v1 spelling limit: a constructor-variable application is written on one
+line (`f\n    a` stays a parse error at the same seat it always was).
+
+With no same-line argument the arm yields the bare `GenericType` with the SAME
+range and value `genericTypeAnnotation` yields — `Tokens.functionNameNode` is
+the token parser `functionNameMapWithRange` wraps, and the argument parser
+consumes nothing in that case — so every existing annotation parses to the
+byte-identical node.
+-}
+lowerHeadTypeAnnotation : Parser (WithComments (Node TypeAnnotation))
+lowerHeadTypeAnnotation =
+    ParserFast.map2
+        (\nameNode argsResult ->
+            let
+                nameRange : Range
+                nameRange =
+                    Node.range nameNode
+
+                name : String
+                name =
+                    Node.value nameNode
+            in
+            case argsResult.syntax of
+                [] ->
+                    { comments = Rope.empty
+                    , syntax = Node nameRange (TypeAnnotation.GenericType name)
+                    }
+
+                args ->
+                    let
+                        typeRange : Range
+                        typeRange =
+                            List.foldl
+                                (\arg range -> { start = range.start, end = (Node.range arg).end })
+                                nameRange
+                                args
+                    in
+                    { comments = argsResult.comments
+                    , syntax =
+                        Node typeRange
+                            (TypeAnnotation.Typed (Node nameRange ( [], name )) args)
+                    }
+        )
+        Tokens.functionNameNode
+        lowerHeadArguments
+
+
+{-| Zero or more arguments of a lower-head application, each consumed only when
+a same-line argument START follows (the peek repeats per argument, so the
+argument list cannot run on across a line break either).
+-}
+lowerHeadArguments : Parser (WithComments (List (Node TypeAnnotation)))
+lowerHeadArguments =
+    ParserFast.offsetSourceAndThenOrSucceed
+        (\offset source ->
+            if sameLineArgumentStart offset source then
+                Just
+                    (ParserFast.map2
+                        (\arg rest ->
+                            { comments = arg.comments |> Rope.prependTo rest.comments
+                            , syntax = arg.syntax :: rest.syntax
+                            }
+                        )
+                        (ParserFast.map2
+                            (\_ arg -> arg)
+                            sameLineSpaces
+                            typeAnnotationNoFnExcludingTypedWithArguments
+                        )
+                        (ParserFast.lazy (\() -> lowerHeadArguments))
+                    )
+
+            else
+                Nothing
+        )
+        { comments = Rope.empty, syntax = [] }
+
+
+sameLineSpaces : Parser ()
+sameLineSpaces =
+    ParserFast.map
+        (\_ -> ())
+        (ParserFast.atLeastOneWhileWithoutLinebreak (\c -> c == ' ' || c == '\t'))
+
+
+{-| Does a same-line argument start at `offset`? At least one space/tab, then a
+character an ATOMIC type can start with — and NO line break, which is what
+keeps the arm from eating the next declaration (P20/P21). A `{` that opens a
+COMMENT (a brace followed by a dash) is not an argument start: comments stay
+the caller's layout to consume, so a comment between a type variable and the
+arrow keeps its current parse.
+-}
+sameLineArgumentStart : Int -> String -> Bool
+sameLineArgumentStart offset source =
+    let
+        afterSpaces : Int
+        afterSpaces =
+            skipSameLineSpaces offset source
+    in
+    afterSpaces
+        > offset
+        && case String.uncons (String.slice afterSpaces (afterSpaces + 2) source) of
+            Nothing ->
+                False
+
+            Just ( c, rest ) ->
+                if c == '{' then
+                    not (String.startsWith "-" rest)
+
+                else
+                    c == '(' || c == '_' || Char.isAlpha c
+
+
+skipSameLineSpaces : Int -> String -> Int
+skipSameLineSpaces offset source =
+    case String.uncons (String.slice offset (offset + 1) source) of
+        Just ( ' ', _ ) ->
+            skipSameLineSpaces (offset + 1) source
+
+        Just ( '\t', _ ) ->
+            skipSameLineSpaces (offset + 1) source
+
+        _ ->
+            offset
 
 
 {-| THE ANNOTATION HOLE (M1 U1): the BARE `_` in a type annotation parses to

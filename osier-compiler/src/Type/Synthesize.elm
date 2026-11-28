@@ -298,6 +298,21 @@ closeType uni others t =
             -- A literal label carries no variable, so nothing to guard.
             Ok (TLabel name)
 
+        TApp head args ->
+            -- A stuck application closes like a constructor's: the head is a
+            -- variable (a rigid one refuses exactly as a bare variable does).
+            case closeType uni others head of
+                Err block ->
+                    Err block
+
+                Ok chead ->
+                    case closeList uni others args of
+                        Err block ->
+                            Err block
+
+                        Ok closed ->
+                            Ok (TApp chead closed)
+
         TForall _ _ ->
             Err CloseRigid
 

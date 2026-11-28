@@ -18,6 +18,7 @@ module Type.Unify exposing
     , pendingTypeOccurs
     , typeOccursIn
     , describe
+    , kindName
     )
 
 {-| Row/type unification: Robinson unification (the paper's Fig-2) extended
@@ -1213,3 +1214,39 @@ kindName kind =
 
         KLabel ->
             "a label variable"
+
+        KArrow domain codomain ->
+            kindDomainSpelling domain ++ " -> " ++ kindSpelling codomain
+
+
+{-| A kind as the LEFT of an arrow: a `KArrow` there needs parentheses
+(`(Type -> Type) -> Type`), everything else reads as itself.
+-}
+kindDomainSpelling : Kind -> String
+kindDomainSpelling kind =
+    case kind of
+        KArrow _ _ ->
+            "(" ++ kindSpelling kind ++ ")"
+
+        _ ->
+            kindSpelling kind
+
+
+{-| The kind as the SURFACE spells it (`Type`, `Type -> Type`) — the arm
+`kindName`'s arrow case composes with, since the scalar arms are prose
+("a value type variable").
+-}
+kindSpelling : Kind -> String
+kindSpelling kind =
+    case kind of
+        KType ->
+            "Type"
+
+        KRow ->
+            "Row"
+
+        KLabel ->
+            "Label"
+
+        KArrow domain codomain ->
+            kindDomainSpelling domain ++ " -> " ++ kindSpelling codomain

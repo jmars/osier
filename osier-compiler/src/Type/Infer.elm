@@ -266,15 +266,26 @@ inferUnitHatch hatch env file =
         -- owns what a NAME can hide — an alias composing a polytype into a
         -- refused position (`type alias L = List F`) is refused here, and A2b
         -- U1's legal field position is what lets `{ g : F }` through.
-        badBinder =
+        --
+        -- A5 U1's higher-kinded door is the THIRD link of the same chain, in
+        -- the place the plan fixes (after the position rule, before `given`):
+        -- the parser now accepts a constructor VARIABLE applied to arguments
+        -- (`f a`), and until A5 U2 kinds it every such application is refused
+        -- BY NAME here.
+        badAnnotation =
             case Env.firstBadBinder file.declarations of
                 Just found ->
                     Just found
 
                 Nothing ->
-                    Env.firstBadPolyPosition env file
+                    case Env.firstBadPolyPosition env file of
+                        Just found ->
+                            Just found
+
+                        Nothing ->
+                            Env.firstHigherKinded file.declarations
     in
-    case badBinder of
+    case badAnnotation of
         Just ( binder, message ) ->
             -- RANK-2 (A2 U2) + A2B U1: the nested `type <names>+ .` binder
             -- PARSES (U1) and `Env.convert` turns it into a `TForall` — but
@@ -288,6 +299,9 @@ inferUnitHatch hatch env file =
             -- result, alias body, port, and (A2b) every `let`-embedded
             -- signature in a body — so a binder in a tuple or a constructor
             -- cannot slip through unconverted, however it is spelled.
+            --
+            -- A5 U1's link reports the same way: the application's own node and
+            -- its own sentence (see `Env.firstHigherKinded`).
             Err (Error.atNode binder message "")
 
         Nothing ->
@@ -2284,6 +2298,9 @@ containsForall t =
         TCon _ args ->
             List.any containsForall args
 
+        TApp head args ->
+            containsForall head || List.any containsForall args
+
         TFun a b ->
             containsForall a || containsForall b
 
@@ -3896,6 +3913,9 @@ replaceVar id body t =
 
             TCon n args ->
                 TCon n (List.map (replaceVar id body) args)
+
+            TApp head args ->
+                TApp (replaceVar id body head) (List.map (replaceVar id body) args)
 
             TFun p q ->
                 TFun (replaceVar id body p) (replaceVar id body q)
@@ -5873,6 +5893,9 @@ labelFieldVars t =
         TCon _ args ->
             List.concatMap labelFieldVars args
 
+        TApp head args ->
+            labelFieldVars head ++ List.concatMap labelFieldVars args
+
         TFun a b ->
             labelFieldVars a ++ labelFieldVars b
 
@@ -6218,6 +6241,9 @@ residualAppendable t =
 
         TCon _ args ->
             firstJust (List.map residualAppendable args)
+
+        TApp head args ->
+            firstJust (residualAppendable head :: List.map residualAppendable args)
 
         TFun a b ->
             firstJust [ residualAppendable a, residualAppendable b ]

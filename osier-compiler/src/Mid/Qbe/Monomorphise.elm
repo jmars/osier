@@ -922,6 +922,14 @@ matchInto sigma pattern concrete =
             TLabel _ ->
                 Nothing
 
+            -- A STUCK CONSTRUCTOR APPLICATION (A5) is denied the same way: the
+            -- head is a VARIABLE, so matching it first-order would have to bind
+            -- a constructor variable, which this monomorphiser has no rule for
+            -- (deny-by-default, the same stance as the row above). A resolved
+            -- head never reaches here — `Rep.zonk` reduces it to a `TCon`.
+            TApp _ _ ->
+                Nothing
+
             -- A POLYTYPE IS NEVER SPECIALIZED (rank-2, A2): a `TForall` has no
             -- runtime representation of its own — the value is the ORIGINAL
             -- generic closure (CLONE, DO NOT REPLACE) — so the monomorphiser

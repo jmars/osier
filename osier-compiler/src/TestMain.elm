@@ -16282,6 +16282,7 @@ checks rt rawMidText =
         ++ a3GivenRows
         ++ a3GivenU2Rows
         ++ a3GivenU3Rows
+        ++ a5HktU1Rows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -33358,3 +33359,208 @@ expression, so it must still be after it. -}
 wscopeRootAfterMid : String
 wscopeRootAfterMid =
     "module WsR\ndefun WsR.f(v : val) -> val {\n  val r = withroots [v] {\n    return v;\n  };\n  return v;\n}"
+
+
+-- ==================== UNIT A5 U1 — THE HIGHER-KINDED SURFACE ====================
+
+{-| A5 U1 (higher-kinded types: PARSE + REPRESENT + DOOR) — the surface the
+parser now accepts, the representation it lands in, and the normalization that
+makes every READER behind `zonk` agree about it.
+
+THE ROWS, and the plausible wrong implementation each one reds:
+
+  (a) `f a` PARSES to the EXISTING `Typed ([], "f") [ GenericType "a" ]` — no
+      new AST node (plan D1b). A parser that produced a new node, or that
+      produced a `GenericType "f"` and dropped the argument, reds here.
+  (b) a BARE lowercase variable is UNCHANGED: `f -> a` is still
+      `FunctionTypeAnnotation (GenericType f) (GenericType a)`. An arm that
+      consumed the name and then needed a rollback reds on the SHAPE.
+  (c) P22's NEWLINE-ARROW shape is unchanged: `a ->` with the result on the
+      next line still parses (the arm's peek must not disturb the arrow).
+  (d) THE SPELLING LIMIT, pinned as a PARSE ERROR: a constructor-variable
+      application indented onto a second line inside parens does not parse. An
+      arm that crossed the newline would red here — and would be the shape that
+      eats the next declaration (the measured P20/P21 greed), which is why the
+      corpus gate is the other half of this row.
+  (e)(f)(g) `zonk`'s THREE cases (plan D1c): a resolved head absorbs the
+      arguments (`f := List` makes `f a` READ `List a`), a nested application
+      FLATTENS, and a still-variable head stays stuck. The zonk short-circuit
+      is the file's own rule (an EMPTY substitution changes nothing), so each
+      row carries a substitution that touches the type it reduces.
+  (h) `pretty` of a stuck application is the surface spelling.
+  (i) `occurs` counts the HEAD variable (`generalize` must quantify it).
+  (j) `kindName` renders a `KArrow` (`Type -> Type`) — the message half of the
+      kind machinery U2 completes.
+-}
+a5HktU1Rows : List String
+a5HktU1Rows =
+    let
+        header =
+            "module T exposing (use)\n\n\n"
+
+        signatureOf src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    List.filterMap
+                        (\decl ->
+                            case Node.value decl of
+                                Declaration.FunctionDeclaration fn ->
+                                    fn.signature
+
+                                _ ->
+                                    Nothing
+                        )
+                        file.declarations
+                        |> List.head
+
+                Err _ ->
+                    Nothing
+
+        annotationOf src =
+            case signatureOf src of
+                Just (Node _ sig) ->
+                    Just sig.typeAnnotation
+
+                Nothing ->
+                    Nothing
+
+        -- The node as a comparable STRING, so a row pins the SHAPE the parser
+        -- produced rather than a boolean about one node kind.
+        shapeOf node =
+            case Node.value node of
+                TypeAnnotation.GenericType name ->
+                    name
+
+                TypeAnnotation.Typed (Node _ ( modName, name )) args ->
+                    (case modName of
+                        [] ->
+                            ""
+
+                        _ ->
+                            String.join "." modName ++ "."
+                    )
+                        ++ name
+                        ++ "["
+                        ++ String.join "," (List.map shapeOf args)
+                        ++ "]"
+
+                TypeAnnotation.FunctionTypeAnnotation left right ->
+                    shapeOf left ++ "->" ++ shapeOf right
+
+                TypeAnnotation.Unit ->
+                    "()"
+
+                TypeAnnotation.Tupled ts ->
+                    "(" ++ String.join "," (List.map shapeOf ts) ++ ")"
+
+                TypeAnnotation.Record _ ->
+                    "{...}"
+
+                TypeAnnotation.GenericRecord _ _ ->
+                    "{...|...}"
+
+                TypeAnnotation.Bound names inner ->
+                    "type " ++ String.join " " (List.map Node.value names) ++ ". " ++ shapeOf inner
+
+                TypeAnnotation.Given inner ->
+                    "given " ++ shapeOf inner
+
+                TypeAnnotation.HoleType ->
+                    "_"
+
+        shapeOfSrc src =
+            case annotationOf src of
+                Just ann ->
+                    shapeOf ann
+
+                Nothing ->
+                    "<parse failed>"
+
+        lowerHeadSrc =
+            header ++ "use : f a -> f a\nuse x =\n    x\n"
+
+        bareLowerSrc =
+            header ++ "use : f -> a\nuse x =\n    x\n"
+
+        -- P22: an arrow continuation after a lowercase variable, on its own
+        -- (positively indented) line. MEASURED to compile before this unit.
+        newlineArrowSrc =
+            header ++ "use : a ->\n    a\nuse x =\n    x\n"
+
+        -- THE SPELLING LIMIT: the same application, indented. Inside parens so
+        -- the argument is unambiguous.
+        splitApplicationSrc =
+            header ++ "use : (f\n    a) -> Int\nuse x =\n    0\n"
+
+        headVar =
+            Rep.var 900 Rep.KType Rep.FNone
+
+        argVar =
+            Rep.var 901 Rep.KType Rep.FNone
+
+        otherVar =
+            Rep.var 902 Rep.KType Rep.FNone
+
+        stuckApp =
+            Rep.TApp (Rep.TVar headVar) [ Rep.TVar argVar ]
+
+        listBinding =
+            Dict.fromList [ ( headVar.id, Rep.TCon "List" [] ) ]
+
+        argBinding =
+            Dict.fromList [ ( argVar.id, Rep.tInt ) ]
+
+        unrelatedBinding =
+            Dict.fromList [ ( otherVar.id, Rep.tInt ) ]
+    in
+    [ check "A5 U1 (a) `f a` parses to the EXISTING Typed node — head `([], \"f\")`, one argument `GenericType \"a\"` — with no new AST constructor (plan D1b). A parser that minted a new node kind, or that read the head and dropped the argument, reds here"
+        (shapeOfSrc lowerHeadSrc
+            == "f[a]->f[a]"
+        )
+    , check "A5 U1 (b) a BARE lowercase variable is byte-identical to what it was: `f -> a` stays `FunctionTypeAnnotation (GenericType f) (GenericType a)`. An arm that consumed the name and then needed a rollback reds on the shape (it would eat the arrow, or the type after it)"
+        (shapeOfSrc bareLowerSrc
+            == "f->a"
+        )
+    , check "A5 U1 (c) P22's NEWLINE-ARROW shape still parses: `a ->` with the result on the next (positively indented) line. The same-line peek must be a decision about an ARGUMENT, never about the arrow continuation — an arm that required the next token on the same line reds here"
+        (shapeOfSrc newlineArrowSrc
+            == "a->a"
+        )
+    , check "A5 U1 (d) THE SPELLING LIMIT is a parse error, not a silent reparse: a constructor-variable application indented onto a second line does not parse. This is the price of the same-line peek (the arm that crosses a line break eats the next declaration — the measured P20/P21 greed), and the corpus gate is its other half"
+        (shapeOfSrc splitApplicationSrc
+            == "<parse failed>"
+        )
+    , check "A5 U1 (e) `zonk` REDUCTION BY RESOLUTION (plan D1c-i): with the head variable bound, `f a` reads `List Int` — a reader (Exhaustive, Monomorphise, pretty) never meets a stuck application whose head is known. A zonk that recursed into the head and left the `TApp` standing reds here"
+        (Rep.zonk listBinding (Rep.TApp (Rep.TVar headVar) [ Rep.tInt ])
+            == Rep.TCon "List" [ Rep.tInt ]
+        )
+    , check "A5 U1 (e2) the reduction also fires when the head ARRIVES resolved and the substitution touches only an ARGUMENT (`TApp (TCon \"List\" []) [a]` with `a := Int` reads `List Int`) — the invariant is about the SHAPE, not about how the head came to be known. A reduction wired to the head's touch test alone reds here"
+        (Rep.zonk argBinding (Rep.TApp (Rep.TCon "List" []) [ Rep.TVar argVar ])
+            == Rep.TCon "List" [ Rep.tInt ]
+        )
+    , check "A5 U1 (f) `zonk` FLATTENS a nested application (plan D1c-ii): `(f a) b` reads `f a b`, never `TApp (TApp f [a]) [b]` — a lowered reader would otherwise see one application where the surface wrote two, and the ARITY of the head's kind would be miscounted"
+        (Rep.zonk argBinding (Rep.TApp (Rep.TApp (Rep.TVar headVar) [ Rep.TVar argVar ]) [ Rep.TVar argVar ])
+            == Rep.TApp (Rep.TVar headVar) [ Rep.tInt, Rep.tInt ]
+        )
+    , check "A5 U1 (g) a STUCK application stays stuck (plan D1c-iii): with nothing bound in it, `f a` is unchanged, and an unrelated binding does not rebuild it. A zonk that reduced an unbound head would have to guess a constructor"
+        (Rep.zonk Dict.empty stuckApp
+            == stuckApp
+            && Rep.zonk unrelatedBinding stuckApp
+            == stuckApp
+        )
+    , check "A5 U1 (h) `pretty` of a stuck application is the surface spelling (`a Int` for the first-named variable) — this is the text a refusal quotes, so a printer that rendered `$app` or dropped the head reds here"
+        (Rep.pretty (Rep.TApp (Rep.TVar headVar) [ Rep.tInt ])
+            == "a Int"
+        )
+    , check "A5 U1 (i) `occurs` counts the HEAD variable: `occurs f (f a)` is True. A walk that visited only the arguments would let `bindVar` perform the cycle it exists to refuse (`f := f a`)"
+        (Rep.occurs headVar (Rep.TApp (Rep.TVar headVar) [ Rep.TVar otherVar ])
+            == True
+            && Rep.occurs argVar (Rep.TApp (Rep.TVar headVar) [ Rep.TVar otherVar ])
+            == False
+        )
+    , check "A5 U1 (j) `kindName` renders the new kind as the surface spells it: `Type -> Type`. The scalar arms stay prose (`a value type variable`) because a var-vs-var clash quotes them; the arrow arm composes, so a nested arrow parenthesizes its domain"
+        (Uni.kindName (Rep.KArrow Rep.KType Rep.KType)
+            == "Type -> Type"
+            && Uni.kindName (Rep.KArrow Rep.KType (Rep.KArrow Rep.KType Rep.KType))
+            == "Type -> Type -> Type"
+        )
+    ]

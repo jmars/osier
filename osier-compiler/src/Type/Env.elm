@@ -13,6 +13,7 @@ module Type.Env exposing
     , labelTermBinders
     , firstBadBinder
     , firstBadPolyPosition
+    , firstHigherKinded
     , letSignatureTypes
     , firstGiven
     , firstBadGivenPosition
@@ -54,6 +55,7 @@ via `src/TestMain.elm`.
 
 -}
 
+import Char.Extra
 import Dict exposing (Dict)
 import Elm.Syntax.Declaration as Declaration exposing (Declaration(..))
 import Elm.Syntax.Expression as Expression exposing (Expression)
@@ -688,6 +690,11 @@ gadtIndexVars gadtNames t =
                         []
             in
             direct ++ List.concatMap (gadtIndexVars gadtNames) args
+
+        TApp head args ->
+            -- An application's arguments are not DIRECT GADT indices; the head
+            -- is a variable, which `isTVarId` never counts at that position.
+            gadtIndexVars gadtNames head ++ List.concatMap (gadtIndexVars gadtNames) args
 
         TFun a b ->
             gadtIndexVars gadtNames a ++ gadtIndexVars gadtNames b
@@ -1372,6 +1379,9 @@ stripGiven t =
         TFun a b ->
             TFun (stripGiven a) (stripGiven b)
 
+        TApp head args ->
+            TApp (stripGiven head) (List.map stripGiven args)
+
         TTuple ts ->
             TTuple (List.map stripGiven ts)
 
@@ -1544,6 +1554,142 @@ givenIn underBinder onSpine inDomain node =
 givenField : Bool -> Node TA.RecordField -> Maybe ( Node TA.TypeAnnotation, String )
 givenField underBinder field =
     givenIn underBinder False False (Tuple.second (Node.value field))
+
+
+{-| A5 U1 — THE HIGHER-KINDED DOOR. The parser accepts a type-constructor
+VARIABLE applied to arguments (`f a`); until kind inference and the unifier
+rules land (A5 U2) the checker refuses every such application BY NAME, here,
+at the same seat the binder/hole/given rules use and for the same reason:
+`Env.convert` is PURE, so a refusal needs a caller with an error channel.
+
+A lower-head application is not a parse error any more,
+so a program that used to fail at `parse error` now fails with a sentence that
+says WHAT it is and WHEN it will be checked.
+
+The message also states the v1 SPELLING LIMIT, because the parser's same-line
+peek is what keeps the arm from eating the next declaration: an application has
+to be written on one line, and a programmer who indented the argument the way
+any other multi-line type is written meets this refusal instead of an
+indentation error.
+-}
+firstHigherKinded : List (Node Declaration) -> Maybe ( Node TA.TypeAnnotation, String )
+firstHigherKinded decls =
+    firstFound (List.map declarationHigherKinded decls)
+
+
+higherKindedMessage : String
+higherKindedMessage =
+    "a type constructor variable is applied to arguments — higher-kinded types are checked from A5 U2; this unit only parses them (and a constructor-variable application must be written on one line)"
+
+
+declarationHigherKinded : Node Declaration -> Maybe ( Node TA.TypeAnnotation, String )
+declarationHigherKinded decl =
+    case Node.value decl of
+        FunctionDeclaration fn ->
+            firstFound
+                ((case fn.signature of
+                    Just (Node _ sig) ->
+                        [ lowerHeadApplication sig.typeAnnotation ]
+
+                    Nothing ->
+                        []
+                 )
+                    ++ List.map lowerHeadApplication (letSignatures (Node.value fn.declaration).expression)
+                )
+
+        AliasDeclaration alias ->
+            lowerHeadApplication alias.typeAnnotation
+
+        CustomTypeDeclaration custom ->
+            firstFound (List.map constructorHigherKinded custom.constructors)
+
+        PortDeclaration sig ->
+            lowerHeadApplication sig.typeAnnotation
+
+        InfixDeclaration _ ->
+            Nothing
+
+        Destructuring _ e ->
+            firstFound (List.map lowerHeadApplication (letSignatures e))
+
+
+constructorHigherKinded : Node SyntaxType.ValueConstructor -> Maybe ( Node TA.TypeAnnotation, String )
+constructorHigherKinded ctor =
+    let
+        valueConstructor =
+            Node.value ctor
+    in
+    case firstFound (List.map lowerHeadApplication valueConstructor.arguments) of
+        Just found ->
+            Just found
+
+        Nothing ->
+            case valueConstructor.result of
+                Just result ->
+                    lowerHeadApplication result
+
+                Nothing ->
+                    Nothing
+
+
+{-| The first node that is a lower-head application, pre-order, so the refusal
+carries that application's own range.
+-}
+lowerHeadApplication : Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+lowerHeadApplication node =
+    case Node.value node of
+        TA.Typed (Node _ ( modName, name )) args ->
+            if List.isEmpty modName && lowercaseFirst name && not (List.isEmpty args) then
+                Just ( node, higherKindedMessage )
+
+            else
+                firstFound (List.map lowerHeadApplication args)
+
+        TA.Tupled ts ->
+            firstFound (List.map lowerHeadApplication ts)
+
+        TA.Record fields ->
+            lowerHeadApplicationFields fields
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            lowerHeadApplicationFields recordDef
+
+        TA.FunctionTypeAnnotation left right ->
+            firstFound [ lowerHeadApplication left, lowerHeadApplication right ]
+
+        TA.Bound _ inner ->
+            lowerHeadApplication inner
+
+        TA.Given inner ->
+            lowerHeadApplication inner
+
+        TA.Unit ->
+            Nothing
+
+        TA.GenericType _ ->
+            Nothing
+
+        TA.HoleType ->
+            Nothing
+
+
+lowerHeadApplicationFields : List (Node TA.RecordField) -> Maybe ( Node TA.TypeAnnotation, String )
+lowerHeadApplicationFields fields =
+    firstFound (List.map (\field -> lowerHeadApplication (Tuple.second (Node.value field))) fields)
+
+
+{-| A type VARIABLE's spelling — a lowercase first letter, the same predicate the
+parser's `Tokens.functionName` applies (`Char.Extra.unicodeIsLowerFast`), so a
+name that parses as a variable is read as one here.
+-}
+lowercaseFirst : String -> Bool
+lowercaseFirst name =
+    case String.uncons name of
+        Just ( c, _ ) ->
+            Char.Extra.unicodeIsLowerFast c
+
+        Nothing ->
+            False
 
 
 {-| The first nested `type <names>+ .` binder (`TypeAnnotation.Bound`) in a
@@ -2170,6 +2316,16 @@ polyPositionsOk onSpine inDomain t =
         TCon _ args ->
             firstFound (List.map (polyPositionsOk False False) args)
 
+        TApp head args ->
+            -- A `TApp` opens no position of its own: recurse with the flags it
+            -- was handed, as a constructor application does.
+            case polyPositionsOk onSpine inDomain head of
+                Just bad ->
+                    Just bad
+
+                Nothing ->
+                    firstFound (List.map (polyPositionsOk False False) args)
+
         TTuple ts ->
             firstFound (List.map (polyPositionsOk False False) ts)
 
@@ -2616,6 +2772,14 @@ givenPositionsOk onSpine inDomain t =
 
                 Nothing ->
                     givenPositionsOk onSpine False b
+
+        TApp head args ->
+            case givenPositionsOk onSpine inDomain head of
+                Just message ->
+                    Just message
+
+                Nothing ->
+                    firstFound (List.map (givenPositionsOk False False) args)
 
         TTuple ts ->
             firstFound (List.map (givenPositionsOk False False) ts)
@@ -3110,6 +3274,17 @@ expandAliases env t state =
                             |> Result.map (\( b2, st2 ) -> ( TFun a2 b2, st2 ))
                     )
 
+        TApp head args ->
+            -- An ALIAS as an application's HEAD is refused by the unit's door
+            -- (`Env.firstHigherKinded`); the head here is a variable, so the
+            -- walk only descends into it and the arguments.
+            expandAliases env head state
+                |> Result.andThen
+                    (\( head2, st1 ) ->
+                        expandAliasesList env args st1
+                            |> Result.map (\( args2, st2 ) -> ( TApp head2 args2, st2 ))
+                    )
+
         TTuple ts ->
             expandAliasesList env ts state
                 |> Result.map (\( ts2, st1 ) -> ( TTuple ts2, st1 ))
@@ -3252,6 +3427,16 @@ freshen renames t state =
                     freshen r1 b st1
             in
             ( TFun a2 b2, r2, st2 )
+
+        TApp head args ->
+            let
+                ( head2, r1, st1 ) =
+                    freshen renames head state
+
+                ( args2, r2, st2 ) =
+                    freshenList r1 args st1
+            in
+            ( TApp head2 args2, r2, st2 )
 
         TTuple ts ->
             let
@@ -3430,6 +3615,11 @@ collect t acc =
 
         TCon _ args ->
             List.foldl collect acc args
+
+        TApp head args ->
+            -- A stuck application's HEAD var is a free variable (it is what
+            -- `generalize` must quantify for `f a` to become a scheme).
+            List.foldl collect (collect head acc) args
 
         TFun a b ->
             -- Left-to-right (argument then result), matching Rep.collectVars.
@@ -3652,8 +3842,24 @@ convert ctx ann =
             ( TVar v, ctx2 )
 
         TA.Typed (Node _ ( modName, name )) args ->
-            case ( codeBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Code", args ) of
-                ( True, [ arg ] ) ->
+            -- A5 U1 (plan §2 E): a LOWERCASE head with arguments is a
+            -- type-CONSTRUCTOR VARIABLE applied — `f a`. The unit's door
+            -- (`firstHigherKinded`) refuses every such program by name until A5
+            -- U2 kinds the variable, so this arm exists to keep the
+            -- representation honest rather than to admit anything: the head is
+            -- a VARIABLE, never a `TCon` name.
+            case ( List.isEmpty modName && lowercaseFirst name && not (List.isEmpty args), codeBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Code", args ) of
+                ( True, _, _ ) ->
+                    let
+                        ( v, ctx1 ) =
+                            typeVar KType name ctx
+
+                        ( argTs, ctx2 ) =
+                            convertList ctx1 args
+                    in
+                    ( TApp (TVar v) argTs, ctx2 )
+
+                ( False, True, [ arg ] ) ->
                     -- `Code : KType -> KType` — the TYPED code type
                     -- constructor (TODOS H2). Its argument is an ordinary
                     -- VALUE type, so it converts at KType like any other
@@ -3677,7 +3883,7 @@ convert ctx ann =
                     in
                     ( TCon "Code" [ closedCodeContext, t ], ctx2 )
 
-                ( True, [ ctxArg, arg ] ) ->
+                ( False, True, [ ctxArg, arg ] ) ->
                     -- `Code : KType -> KType -> KType` (L1d U2) — the CONTEXT
                     -- index of a typed quote: the row of labels its free
                     -- references name. The context is an ordinary VALUE type (a
@@ -3695,7 +3901,7 @@ convert ctx ann =
                     in
                     ( TCon "Code" [ c, t ], ctx3 )
 
-                _ ->
+                ( False, _, _ ) ->
                     case ( labelBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Label", args ) of
                         ( True, [ arg ] ) ->
                             -- `Label : KLabel -> KType` — the builtin label type
@@ -4107,6 +4313,9 @@ rename m t =
 
         TFun a b ->
             TFun (rename m a) (rename m b)
+
+        TApp head args ->
+            TApp (rename m head) (List.map (rename m) args)
 
         TTuple ts ->
             TTuple (List.map (rename m) ts)

@@ -58,11 +58,17 @@ variables range over ordinary value types.
 The well-formedness rule is the analogue of the row calculus's WF-VAR-TAIL: a
 `KLabel` variable may occur only in label position, and a `KType`/`KRow`
 variable may not (enforced at `Type.Unify.bindVar`/`unifyVarVar`).
+
+`KArrow` is the kind of a type CONSTRUCTOR variable (A5): `List` has kind
+`KArrow KType KType`, `Result` is `KArrow KType (KArrow KType KType)`. It is
+curried, so kind equality stays structural `==`. A `KArrow`-kinded variable is
+applied through `TApp` (`f a`), never by `TCon`.
 -}
 type Kind
     = KType
     | KRow
     | KLabel
+    | KArrow Kind Kind
 
 
 {-| A flex marker on a `KType` variable, mirroring Elm 0.19's special built-in
@@ -116,10 +122,16 @@ in `body`, not free variables: `occurs` and the free-variable walks SKIP them
 its target), every READ of the polytype freshens it (skolemised at an
 argument check, flex-instantiated at an application head), and the unifier
 never decomposes one (`Type.Unify.unifyGeneral`'s explicit refusal).
+
+`TApp head args` (A5) is a type-constructor application whose head is a
+VARIABLE — the higher-kinded spelling `f a` — and, transiently, a head the
+substitution has already resolved (`zonk` reduces that to `TCon n (as ++ args)`,
+so no reader ever meets a stuck application whose head is known).
 -}
 type Type
     = TVar VarId
     | TCon String (List Type)
+    | TApp Type (List Type)
     | TFun Type Type
     | TTuple (List Type)
     | TRecord Row
@@ -256,6 +268,19 @@ zonk s t =
                 else
                     t
 
+            TApp head args ->
+                -- THE REDUCTION (plan D1c): a constructor VARIABLE the
+                -- substitution has resolved makes the application READ as the
+                -- resolved constructor's own, so every reader behind zonk
+                -- (Exhaustive, Monomorphise, `pretty`) meets `List a`, never
+                -- `(f a)` with `f := List`. Fires HERE and nowhere else: zonk is
+                -- the one point every read goes through.
+                if appIsStuck s head args then
+                    t
+
+                else
+                    reduceApp (zonk s head) (List.map (zonk s) args)
+
             TFun a b ->
                 if typeTouches s a || typeTouches s b then
                     TFun (zonk s a) (zonk s b)
@@ -297,6 +322,41 @@ zonk s t =
 
                 else
                     t
+
+
+{-| Is this application already in its NORMAL form — a head that is still a
+VARIABLE, with nothing in it the substitution can touch? Only that form
+survives a zonk: a head that is already a constructor (or another application)
+REDUCES even when the substitution is empty, which is what makes "no reader
+meets a stuck application whose head is known" an invariant rather than a
+side effect of how the head came to be known.
+-}
+appIsStuck : Subst -> Type -> List Type -> Bool
+appIsStuck s head args =
+    case head of
+        TVar _ ->
+            not (typeTouches s head || substTouches s args)
+
+        _ ->
+            False
+
+
+{-| The reduction `zonk`'s `TApp` arm applies to an application whose head has
+been zonked: a resolved constructor ABSORBS the arguments into its own (a
+nested application FLATTENS), so the stuck form — a head that is still a
+variable — is the only `TApp` that survives a zonk.
+-}
+reduceApp : Type -> List Type -> Type
+reduceApp head args =
+    case head of
+        TCon name headArgs ->
+            TCon name (headArgs ++ args)
+
+        TApp inner innerArgs ->
+            TApp inner (innerArgs ++ args)
+
+        _ ->
+            TApp head args
 
 
 {-| Zonk a row: zonk each field's label and type, then splice a bound row
@@ -394,6 +454,9 @@ typeTouches s t =
         TCon _ args ->
             substTouches s args
 
+        TApp head args ->
+            typeTouches s head || substTouches s args
+
         TFun a b ->
             typeTouches s a || typeTouches s b
 
@@ -451,6 +514,10 @@ occurs target t =
 
         TCon _ args ->
             List.any (occurs target) args
+
+        TApp head args ->
+            -- The head var IS an occurrence: `occurs f (f a)` is True.
+            occurs target head || List.any (occurs target) args
 
         TFun a b ->
             occurs target a || occurs target b
@@ -556,6 +623,9 @@ render names t =
             else
                 name ++ " " ++ String.join " " (List.map (renderAtomic names) args)
 
+        TApp head args ->
+            renderAtomic names head ++ " " ++ String.join " " (List.map (renderAtomic names) args)
+
         TFun a b ->
             renderAtomic names a ++ " -> " ++ render names b
 
@@ -645,6 +715,11 @@ collectVars t acc =
 
         TCon _ args ->
             List.foldl collectVars acc args
+
+        TApp head args ->
+            -- The head is a free variable of the type, so `freeVars`/
+            -- `generalize` quantify a constructor variable like any other.
+            List.foldl collectVars (collectVars head acc) args
 
         TFun a b ->
             -- Left-to-right (argument then result) so `a -> b` names its

@@ -863,6 +863,12 @@ collectTypeVars t =
         Rep.TCon _ args ->
             List.concatMap collectTypeVars args
 
+        Rep.TApp head args ->
+            -- A stuck application's HEAD is a free variable like any other
+            -- (the same reason `Rep.collectVars` counts it), and a resolved one
+            -- has already been reduced by `Rep.zonk`.
+            collectTypeVars head ++ List.concatMap collectTypeVars args
+
         Rep.TTuple ts ->
             List.concatMap collectTypeVars ts
 

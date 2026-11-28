@@ -237,6 +237,13 @@ complete env next matrix types =
                             -- Unreachable: a label is never a value's type.
                             Ok ()
 
+                        TApp _ _ ->
+                            -- A stuck constructor application is as ABSTRACT as
+                            -- a bare variable's scrutinee: only a wildcard
+                            -- covers it (A5 U1; the resolution that would make
+                            -- it a `TCon` happens at `zonk`).
+                            complete env next (specializeWild matrix) rest
+
                         TForall _ _ ->
                             -- Unreachable: a polytype is never a value's type
                             -- (rank-2 types live in argument position only), so
@@ -547,6 +554,16 @@ freshenVars next ren t =
 
         TLabel _ ->
             ( t, next, ren )
+
+        TApp head args ->
+            let
+                ( head2, n2, ren2 ) =
+                    freshenVars next ren head
+
+                ( args2, n3, ren3 ) =
+                    freshenList n2 ren2 args
+            in
+            ( TApp head2 args2, n3, ren3 )
 
         TForall qs body ->
             -- Unreachable by the argument-position rule; kept total. The

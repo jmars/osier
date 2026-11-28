@@ -3631,6 +3631,27 @@ add_check natrun given_alt main "$(read_expected given_alt)" "" "" "$GA/GivenAlt
 add_check natrun given_codec main "$(read_expected given_codec)" "" "" "$GC/GivenCodec.elm" "" given_codec "$GC/GivenCodec.elm"
 add_check natreject given_codec_parametric "" 'no instance for GivenCodecParametric.Codec a' "" "" "$GC/GivenCodecParametric.elm" "" elmerr
 
+# ==================== A5 U1: THE HIGHER-KINDED SURFACE ====================
+#
+# A5 (higher-kinded types) U1 is PARSE + REPRESENT + DOOR.  The parser gains a
+# lower-head arm — a type CONSTRUCTOR VARIABLE applied to arguments (`f a`) —
+# through a NON-COMMITTING same-line peek, because ParserFast commits on the
+# smallest consumption and the uppercase arm's separator crosses newlines (a
+# head that ate across a line break would eat the next declaration: the measured
+# `u : List` + blank line + `main : …` greed).  The representation gains
+# `Type.TApp` and `Kind.KArrow`; the checker gains NO rule — every lower-head
+# application is refused BY NAME at the unit's door until U2 kinds the variable.
+#
+# RED-FIRST: on main @ b0f3cbd this fixture is a PARSE error (`genericTypeAnnotation`
+# takes the head, the declaration parser trips on the argument).  The row is the
+# durable half of U1 only until U2: it is RETIRED there and `hkt_id` (a natrun
+# printing `ok`) replaces it, so it is pinned once, deliberately.
+#
+# The row registers NO compile group (the `elmerr` shape: it owns its compile),
+# so the corpus baseline's artifact set stays 170.
+HKT_DOOR_MSG='a type constructor variable is applied to arguments — higher-kinded types are checked from A5 U2'
+elmerr hkt_door "$HKT_DOOR_MSG"
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any
