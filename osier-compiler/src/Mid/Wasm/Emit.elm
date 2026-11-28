@@ -251,6 +251,21 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, pinnedMaxPages, s
 --     result used to be dropped (`0x1A`) and the first store into the block
 --     trapped with an unnamed `memory access out of bounds`.
 --
+-- W8f ADDS THE EXEC SEAM, and it is one special case plus one seat:
+--
+--   * `rawcall fork()` does NOT become an import.  The `RawCallExtern` arm lowers
+--     it to the unconditional `__osier_spawn(argc, argv)` seat, whose host
+--     implementation starts a real child (`child_process.spawn`) wired to the
+--     pipes the host's own `pipe` seat made, and answers a REAL pid — so the
+--     runtime's `pid == 0` child arm (`Rt.hostExecChild`: dup2/execvp/_exit) is
+--     COMPILED BUT UNREACHABLE, and the PARENT path (`close` the write ends,
+--     poll the read ends, `waitpid`) is the one that runs.  No `runtime.mid`
+--     edit: the interception is an emitter-side reading of one rawcall node,
+--     exactly as `__boot`'s Program arm reads `Rt.hostRun`.
+--   * the operands come from the enclosing binders `argc`/`argv`, which is the
+--     one place this backend names a runtime VARIABLE rather than a defun —
+--     see the arm for why, and for the loud refusal when they are absent.
+--
 -- WHAT IS DELIBERATELY NOT HERE, each a NAMED refusal below: closures/lambdas as
 -- VALUES (`Lam`, an under-applied `App`, a bare `GRef`), `Case`, the aggregate
 -- builders (`Con`/`Tup`/`RecordLit`/...), `Loop`/`Break`/`Continue`,
@@ -327,6 +342,14 @@ emitWith boundary rawAbiKeys defuns keys =
                 -- Deleting the row here and its seat in `Mid.Js.Emit` is the
                 -- cleanup that belongs to W8f, when there is nothing left to
                 -- refuse.
+                --
+                -- W8f: `__osier_spawn(argc, argv)` is the SEVENTH
+                -- unconditional seat and the one that replaces `fork`.  It is
+                -- unconditional (not collected from the tree) because the arm
+                -- that emits it is a special case of `RawCallExtern`, and
+                -- `collectUnsafe` deliberately does NOT contribute a `fork`
+                -- import: no artifact declares a seat the host must supply for
+                -- nothing (W8e's rule at `collectImports`).
                 imports =
                     if boundary then
                         ("__osier_entry", 0)
@@ -334,6 +357,7 @@ emitWith boundary rawAbiKeys defuns keys =
                             :: ("__osier_no_effect_loop", 0)
                             :: ("osier_out_of_memory", 0)
                             :: ("__host_call", 3)
+                            :: ("__osier_spawn", 2)
                             :: collectImports picked
 
                     else
@@ -1550,7 +1574,15 @@ collectUnsafe node =
             ( sym, List.length args ) :: List.concatMap collectIn args
 
         RawCallExtern r ->
-            ( r.sym, List.length r.args ) :: List.concatMap collectIn r.args
+            -- W8f: `fork` is INTERCEPTED (the `RawCallExtern` arm emits
+            -- `__osier_spawn`), so it contributes no import of its own — the
+            -- seat is unconditional in the boundary list, and a declared `fork`
+            -- would be a seat the host supplies for nothing.
+            if r.sym == "fork" then
+                List.concatMap collectIn r.args
+
+            else
+                ( r.sym, List.length r.args ) :: List.concatMap collectIn r.args
 
         RawCall r ->
             List.concatMap collectIn r.args
@@ -1791,14 +1823,16 @@ helperFunc fx name =
             -- keeps this arm from ever disagreeing with the native one about
             -- what a Program is (todo #4b's property).
             --
-            -- WHAT THE LOOP NEEDS, and where it comes from (W8a-W8e): the
+            -- THE LOOP NEEDS, and where it comes from (W8a-W8f): the
             -- 180-defun reach now LOWERS — the last gap was `RawAllocN` (the
             -- frame block behind `Stat st;`/`HostTs t;`/the loop-carried word
-            -- locals), ported in this unit — and the host lane's syscall seats
-            -- (clock_gettime, poll, getdents64, fstatat, memset) are hosted over
-            -- node in `Mid.Js.Emit`'s `$wasmEnv`.  The EXEC path (fork/execvp/
-            -- pipe/dup2/_exit, W8f) has seats that REFUSE BY NAME, so an effect
-            -- program that execs still fails loudly instead of silently.
+            -- locals), ported in W8e — and the host lane's syscall seats
+            -- (clock_gettime, poll, getdents64, fstatat, memset, pipe) are
+            -- hosted over node in `Mid.Js.Emit`'s `$wasmEnv`.  The EXEC path's
+            -- `fork` is intercepted into `__osier_spawn` (W8f), so an effect
+            -- program that execs runs a REAL child; only the unreachable child
+            -- arm's own steps (dup2/execvp/_exit) and the process seats
+            -- (dup/kill/lseek) still refuse by name.
             let
                 entryImport =
                     Dict.get "__osier_entry" fx.imports
@@ -2388,6 +2422,12 @@ type alias St =
       -- tells an `if`'s two condition CLASSES apart when the condition is a
       -- `Var`.  Populated at the binder (`emitLet`), read by `condClass`.
       rawWords : Dict Int ()
+    , -- W8f: the binders IN SCOPE by NAME (a `Mid.Ir` binder carries both an
+      -- id and the source name), the mirror of the QBE lane's `s.c.env`.  The
+      -- ONE reader is the `fork` arm, which needs the exec leaf's own
+      -- `argc`/`argv` operands at a site where the runtime passes neither (see
+      -- that arm for why the name, and not a struct offset, is the anchor).
+      names : Dict String Int
     }
 
 
@@ -2436,6 +2476,7 @@ emitFuncFromTree fx defun =
                     , selfKey = defun.key
                     , selfArity = arity
                     , rawWords = Dict.empty
+                    , names = Dict.fromList (List.indexedMap (\i b -> ( b.name, i )) lambda.params)
                     }
             in
             emitExp st0 lambda.body
@@ -3784,6 +3825,7 @@ emitLet st binders body =
                                         { st1
                                             | next = idx + 1
                                             , index = Dict.insert bind.binder.id idx st1.index
+                                            , names = Dict.insert bind.binder.name idx st1.names
                                             , tail = st.tail
                                             , rawWords =
                                                 if isRawWordExp st.fx st.rawWords bind.value then
@@ -4388,45 +4430,97 @@ emitUnsafe st node =
         -- extension — the width fix the QBE lane's `RawCallExtern` exists for.
         -- A float-width (FF64) argument or result is i64 BITS here, which is
         -- this emitter's float-word convention, so it needs no conversion.
+        --
+        -- W8f: THE FORK INTERCEPT, and it lands HERE because `fork` is an
+        -- `extern` in runtime.mid's header (`extern fork() -> i32;`), so
+        -- `rawcall fork()` reaches this emitter as a `RawCallExtern` and never
+        -- as a `RawCallRaw` (MEASURED — the plan named the other node).
+        -- One wasm instance cannot fork, so the child arm below it
+        -- (`Rt.hostExecChild`'s dup2/execvp/_exit) is COMPILED BUT
+        -- UNREACHABLE: the host's `__osier_spawn` starts a real process and
+        -- answers a REAL pid, so `pid == 0` is never true.
+        --
+        -- WHY THE ARGUMENTS ARE THE LEAF'S OWN BINDERS.  `fork` takes none, and
+        -- the child's command line lives only in the enclosing frame
+        -- (`Rt.hostLeafExec`'s `argc`/`argv`, read off the decoded plan's
+        -- `*CmdState`), so there is nothing at this site to read it out of
+        -- memory from.  The arm therefore passes those two binders BY NAME.
+        -- (The pipes the child inherits are not passed: the host's `pipe` seat
+        -- created them and the exec leaf forks immediately after making its
+        -- two, so the host pairs them itself.)
+        --
+        -- THE OTHER FORKS IN THE REACH GET `(0, 0)`, and that is a RUNTIME
+        -- refusal, not an emit-time one: `Rt.execGo` — the SYNCHRONOUS prim
+        -- runner behind a plan that is not a single plain command (a pipeline,
+        -- a subshell, a redirect) — is reached from `Rt.exec-plan` and so is in
+        -- every effect artifact's reach, with `argc0`/`argv0` locals of its
+        -- own and a dup2-wired child this host does not serve.  Refusing it at
+        -- EMIT time would fail every effect program's compile; passing `(0, 0)`
+        -- makes `__osier_spawn` refuse BY NAME (`[seat: __osier_spawn]`) only
+        -- if such a plan is ever actually executed.  No served row executes
+        -- one (MEASURED: the sweep's two exec rows are single commands).
         RawCallExtern r ->
-            case Dict.get r.sym st.fx.imports of
-                Nothing ->
-                    refuse ("the extern seat " ++ r.sym ++ " (no wasm import was declared for it)")
+            if r.sym == "fork" then
+                case Dict.get "__osier_spawn" st.fx.imports of
+                    Nothing ->
+                        Err "wasm: rawcall fork reached the emitter with no __osier_spawn import declared (the boundary import list and this arm disagree)"
 
-                Just idx ->
-                    emitExps st r.args
-                        |> Result.map
-                            (\( argBytes, st1 ) ->
-                                ( List.concat
-                                    (List.map2
-                                        (\width bytes ->
-                                            case width of
+                    Just spawnIdx ->
+                        -- the declaration's own result width (i32), applied to
+                        -- the i64 the seat answers — the same normalisation the
+                        -- arm below applies to every FW32S extern result.
+                        Ok
+                            ( (case ( Dict.get "argc" st.names, Dict.get "argv" st.names ) of
+                                ( Just argcIdx, Just argvIdx ) ->
+                                    lget argcIdx ++ lget argvIdx
+
+                                _ ->
+                                    i64c 0 ++ i64c 0
+                              )
+                                ++ callIdx spawnIdx
+                                ++ [ 0xA7, 0xAC ]
+                            , st
+                            )
+
+            else
+                case Dict.get r.sym st.fx.imports of
+                    Nothing ->
+                        refuse ("the extern seat " ++ r.sym ++ " (no wasm import was declared for it)")
+
+                    Just idx ->
+                        emitExps st r.args
+                            |> Result.map
+                                (\( argBytes, st1 ) ->
+                                    ( List.concat
+                                        (List.map2
+                                            (\width bytes ->
+                                                case width of
+                                                    Mid.Ir.FW32S ->
+                                                        bytes ++ [ 0xA7, 0xAC ]
+
+                                                    Mid.Ir.FW32U ->
+                                                        bytes ++ [ 0xA7, 0xAD ]
+
+                                                    _ ->
+                                                        bytes
+                                            )
+                                            r.argWidths
+                                            argBytes
+                                        )
+                                        ++ callIdx idx
+                                        ++ (case r.result of
                                                 Mid.Ir.FW32S ->
-                                                    bytes ++ [ 0xA7, 0xAC ]
+                                                    [ 0xA7, 0xAC ]
 
                                                 Mid.Ir.FW32U ->
-                                                    bytes ++ [ 0xA7, 0xAD ]
+                                                    [ 0xA7, 0xAD ]
 
                                                 _ ->
-                                                    bytes
-                                        )
-                                        r.argWidths
-                                        argBytes
+                                                    []
+                                           )
+                                    , st1
                                     )
-                                    ++ callIdx idx
-                                    ++ (case r.result of
-                                            Mid.Ir.FW32S ->
-                                                [ 0xA7, 0xAC ]
-
-                                            Mid.Ir.FW32U ->
-                                                [ 0xA7, 0xAD ]
-
-                                            _ ->
-                                                []
-                                       )
-                                , st1
                                 )
-                            )
 
         other ->
             refuse ("the raw node " ++ unsafeLabel other)
