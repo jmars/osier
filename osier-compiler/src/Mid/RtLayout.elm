@@ -20,7 +20,8 @@ module Mid.RtLayout exposing
     , untagMask
     , ValLayout, valLayout
     , WordTagShape(..), wordHeapCodes, wordLitAllocSeat, wordMkAllocSeat, wordTagShape
-    , bigLiteralFitsFixnum, wordFixnumLimit, wordLayout
+    , bigLiteralFitsFixnum, bigLiteralFitsFixnumOf, wordFixnumLimit, wordFixnumLimitOf, wordLayout
+    , isWord32Layout, word32Layout
     , valQbeFields, valSizeBytes, valuePayloadWords, valueTagBytes, wordBytes
     )
 
@@ -736,7 +737,7 @@ type alias ValLayout =
     { valSizeBytes : Int -- FLIPS 40 -> 8 (the cell IS a word)
     , valuePayloadWords : Int -- FLIPS 4 -> 0
     , payloadBase : Int -- FLIPS 8 -> 0 (no tag word before the payload)
-    , wordBytes : Int -- UNCHANGED: the `l` width every offset is counted in
+    , wordBytes : Int -- THE WORD WIDTH: 8 on `valLayout`/`wordLayout` (QBE `l`), 4 on `word32Layout` (QBE `w`, VAL-REMOVAL V1/U1a). Every byte offset derived from this record is counted in it, so the three instances cannot disagree about what a word is.
     , valueTagBytes : Int -- FLIPS 4 -> 0 (the tag moves into the low 3 bits)
     , valQbeFields : List String -- FLIPS { w, l, l, l, l } -> { l }
     , maxArity : Int -- UNCHANGED: the rt_callN dispatch bound, not a cell size
@@ -1412,6 +1413,85 @@ wordLayout =
 
 
 
+{-| THE THIRD INSTANCE — THE 4-BYTE WORD (VAL-REMOVAL V1/U1a).
+
+The SAME representation as `wordLayout` (a Value IS one tagged word: the tag is
+the low 3 bits, there is no tag word before the payload, the GC header is two
+words) one word narrower: `wordBytes` 4 so every offset derived from this record
+is counted in `w` rather than `l`, the frame stride (`valSizeBytes`) halves to
+4, and the fixnum bound is the i29 one — `wordFixnumLimitOf` derives 2^28 here
+against 2^60 on the 8-byte word.
+
+THE GC HEADER'S KIND FIELD DOES *NOT* MOVE, AND THAT IS MEASURED, NOT INHERITED.
+The header is still TWO words (8 bytes here) and the kind code still sits at
+`heapKindShift`/`heapKindMask` — bits 24..27 of the flags word — because
+`runtime.mid`'s `Rt.kindHdr` (:6207) packs `scan * 2 + class * 4 + kind *
+16777216`, i.e. the kind's weight IS 2^24, and the KIND-CONTRACT rows
+(:6162-6169) put the class ladder in bits 2..23 (22 bits, mask 4194303), so the
+kind field starts ABOVE the class field.  A 32-bit flags word holds all of it:
+bits 2..23 class, 24..27 kind, 28..31 the collector's RS/forwarded bits (bits
+61/62 on the 64-bit word).  Nothing needs re-bitting, because the class field
+never needs more than 22 bits here — a 32-bit address space caps the heap at
+4 GiB, i.e. ~2^17 size classes at gcInit's ladder (numClasses ~= capBytes /
+32768).  (The plan's suggested shift 8 / mask 15 would place the kind code
+INSIDE the class field; the measurement above is why this instance reads the
+constants instead.)
+
+WHAT THIS INSTANCE DOES NOT BUY YET (U1a's boundary).  The emitter's
+instruction spellings (`Mid.Qbe.Lower`'s `l` sites, Il/Print/Encode/Liveness)
+are U1b's and `runtime.mid`'s width-dependent text is U1c's, so selecting this
+instance REFUSES loudly in `Mid.Qbe.Lower.lowerWithCensus` rather than emitting
+a half-w32 module that links cleanly and reads the wrong bytes.  The one
+question this instance must already answer correctly is "is this the word
+FAMILY?" — `Mid.Qbe.Lower.wordArm` is a family predicate (not record equality
+against `wordLayout`) for exactly that reason.
+-}
+word32Layout : ValLayout
+word32Layout =
+    { valSizeBytes = 4
+    , valuePayloadWords = 0
+    , payloadBase = 0
+    , wordBytes = 4
+    , valueTagBytes = 0
+    , valQbeFields = [ "w" ]
+    , maxArity = maxArity
+    , tagMask = 7
+    , tagBits = 3
+    , tagTrue = 3
+    , tagFalse = 4
+    , booleanSplit = True
+    , heapTagIsKind = True
+    , heapKindShift = heapKindShift
+    , heapKindMask = heapKindMask
+    , tagNumber = 0
+    , tagString = 1
+    , tagSymbol = 1
+    , tagBoolean = 3
+    , tagCons = 1
+    , tagNil = 2
+    , tagLambda = 1
+    , tagMark = 1
+    , tagPrim = 1
+    , tagError = 5
+    , tagVector = 1
+    , tagStream = 1
+    , tagFloat = 1
+    , tagRecord = 1
+    }
+
+
+{-| IS THIS THE 4-BYTE WORD INSTANCE?  An INSTANCE test, not a family test
+(`Mid.Qbe.Lower.wordArm` is the family one): at U1a the emitter's spellings are
+still 8-byte, so the ONE thing this must separate is "the w32 layout was
+selected" from "a word-family layout was selected", and record equality against
+the instance is exact for that.
+-}
+isWord32Layout : ValLayout -> Bool
+isWord32Layout layout =
+    layout == word32Layout
+
+
+
 -- ==================== THE WORD ARM'S FIXNUM RANGE (VR3b2) ====================
 -- A word-arm fixnum is an i61: the low 3 bits are the tag, so a value outside
 -- [-2^60, 2^60-1] does not fit the tag-shifted word.  SINCE AREA 4 (perf
@@ -1448,6 +1528,36 @@ wordFixnumLimit : Int
 wordFixnumLimit =
     1152921504606846976
 
+
+{-| THE SAME BOUND, DERIVED FROM THE INSTANCE (VAL-REMOVAL V1/U1a).
+
+A word-arm fixnum is the value word ARITHMETIC-SHIFTED DOWN by `tagBits`, so
+its payload has `wordBits - tagBits` bits and the bound is EXCLUSIVE IN
+MAGNITUDE at `2^(wordBits - tagBits - 1)`: 2^60 on the 8-byte word (i61) and
+2^28 on the 4-byte one (i29).  Both are powers of two, i.e. exact as this
+compiler's doubles, which is why the bound is a NUMBER at all.
+
+THE NUMBER IS NOT ITS DECIMAL.  `String.fromInt (wordFixnumLimitOf layout)` is
+NOT the bound's digit string on the host this compiler runs on: node prints the
+SHORTEST decimal that round-trips, so 2^60 spells as `1152921504606847000` — 24
+ABOVE the bound — and a lexical check against that string would pass the first
+out-of-range literal, i.e. the exact VR3b2 defect this whole function exists to
+prevent (MEASURED at VAL-REMOVAL U1a by the row that pinned the derivation:
+`String.fromInt RtLayout.wordFixnumLimit /= "1152921504606846976"`).  The digit
+string is therefore written out in `fixnumLimitDigits` below, per width, and the
+BOUNDARY DECISIONS — not the string — are what TestMain pins.
+
+A FUNCTION of the instance, never a second `name = <digits>` constant:
+`wordFixnumLimit` is in the layout census's name set (see the parse-contract
+note above `bodyWords`), so a new top-level digit constant is a census failure.
+The val instance has no fixnum word encoding at all (`tagBits` 0), so this is a
+WORD-FAMILY function: its readers are the word arm's literal path and the
+round-trip test, never a val-arm site.
+-}
+wordFixnumLimitOf : ValLayout -> Int
+wordFixnumLimitOf layout =
+    2 ^ (layout.wordBytes * 8 - layout.tagBits - 1)
+
 {-| DOES A BIG LITERAL FIT THE WORD ARM'S i61 FIXNUM?  DECIDED ON THE DIGITS.
 
 The bound is `Mid/RtLayout.wordFixnumLimit` (2^60) and it is EXCLUSIVE IN
@@ -1456,9 +1566,13 @@ arithmetic — this compiler's `Int` is a double, so 2^60-1 rounds UP to 2^60 an
 the comparison would pass the first out-of-range value (the VR3b2 defect,
 MEASURED).  So the decision is LEXICAL, on the same decimal digit string the
 parser validated: strip leading zeros, compare lengths, then compare
-lexicographically.  `String.fromInt wordFixnumLimit` is exact (2^60 IS
-representable as a double), which is what makes the bound spellable as a digit
-string at all.
+lexicographically.  THE DIGIT STRING IS WRITTEN OUT (`fixnumLimitDigits`), NOT
+DERIVED BY `String.fromInt`: the number is exact as a double, its DECIMAL is
+not — see `wordFixnumLimitOf`'s note for the measurement (node spells 2^60 as
+1152921504606847000, 24 above the bound).  The emitted compiler's own
+`Prelude.fromInt` would be exact (`Rt.numText`'s loop is integer division on a
+64-bit word, runtime.mid:1489-1498), but the ELM side is what writes this
+string, so the literal is the only spelling that is right on both.
 
 `limit` itself fits when the literal is NEGATIVE (`-2^60 << 3` is INT64_MIN,
 which sar-round-trips) and does not when it is positive (`2^60 << 3` overflows).
@@ -1466,6 +1580,17 @@ That asymmetry is the bound's whole content and it is stated once here.
 -}
 bigLiteralFitsFixnum : String -> Bool
 bigLiteralFitsFixnum digits =
+    bigLiteralFitsFixnumOf wordLayout digits
+
+
+{-| The SAME decision, for a GIVEN layout instance (VAL-REMOVAL V1/U1a): the
+bound is `wordFixnumLimitOf layout`, so the 4-byte word's i29 limit (2^28) is
+decided by the same lexical rule rather than by a second copy of it.  The
+8-byte word's answers are unchanged: its digit string is the same literal this
+function used to carry, and TestMain pins the boundary decisions on both widths.
+-}
+bigLiteralFitsFixnumOf : ValLayout -> String -> Bool
+bigLiteralFitsFixnumOf layout digits =
     let
         ( negative, magnitude ) =
             if String.startsWith "-" digits then
@@ -1474,9 +1599,8 @@ bigLiteralFitsFixnum digits =
             else
                 ( False, digits )
 
-        -- the decimal of `wordFixnumLimit`, exact on this host (a power of two)
         limitDigits =
-            "1152921504606846976"
+            fixnumLimitDigits layout
 
         leadingZeros str =
             if String.startsWith "0" str then
@@ -1509,6 +1633,22 @@ bigLiteralFitsFixnum digits =
 
     else
         False
+
+
+{-| THE BOUND AS A DIGIT STRING, per instance — WRITTEN OUT, not derived by
+`String.fromInt` (see `bigLiteralFitsFixnumOf`'s note: the host's shortest
+round-trip decimal for 2^60 is 24 too high).  2^28 is small enough that
+`String.fromInt` WOULD be exact, but the two spellings are stated together so a
+reader cannot think the rule is "derive it when it happens to be exact"; the
+boundary decisions TestMain pins are what holds each string to its width.
+-}
+fixnumLimitDigits : ValLayout -> String
+fixnumLimitDigits layout =
+    if layout.wordBytes == 4 then
+        "268435456"
+
+    else
+        "1152921504606846976"
 
 
 

@@ -495,6 +495,46 @@ if (OSIER_BACKEND === 'js' && process.env.QBE_VALREP !== 'val') {
   );
   process.exit(2);
 }
+// QBE_WORDWIDTH=32|64 — THE WORD ARM'S WORD WIDTH (VAL-REMOVAL V1/U1a).  The
+// word representation is ONE tagged word per value; 64 is the shipping width
+// (`Mid.RtLayout.wordLayout`, QBE `l`) and 32 selects the narrower instance
+// (`word32Layout`, QBE `w`) that the js/wasm lane will port onto.  UNSET IS 64,
+// and the default must not move a byte: the instance is chosen at the ONE
+// selection site (`Mid.QbeModule.layoutOf`), and `wordLayout` is unchanged by
+// the knob existing.
+//
+// AN UNKNOWN VALUE IS REFUSED, never resolved to 64 (the QBE_VALREP precedent
+// above): a typo must not measure the other width and print a headline about
+// the one that was asked for.
+const QBE_WORDWIDTH_RAW = process.env.QBE_WORDWIDTH;
+if (QBE_WORDWIDTH_RAW !== undefined && !['32', '64'].includes(QBE_WORDWIDTH_RAW)) {
+  console.error(`run.js: QBE_WORDWIDTH='${QBE_WORDWIDTH_RAW}' is not a word width (expected '32' or '64')`);
+  process.exit(2);
+}
+const QBE_WORDWIDTH = QBE_WORDWIDTH_RAW === undefined ? 64 : parseInt(QBE_WORDWIDTH_RAW, 10);
+// THE TWO COMBINATIONS THAT HAVE NO MEANING ARE REFUSED BY NAME, not ignored.
+// The val arm's cell is 40 bytes and has no word width, and the js backend still
+// models that cell (VAL-REMOVAL V1's boundary: V2 ports it), so either pairing
+// would otherwise compile a representation nobody asked for.  THE JS CHECK
+// COMES FIRST on purpose: a js run is val-only (see the refusal above), so
+// `js + 32` would otherwise report the val-arm message and hide the backend
+// that has to change.  U1a's w32 lowering then refuses LOUDLY in
+// `Mid.Qbe.Lower` until U1b/U1c land — a 32 here is a named failure, never a
+// half-w32 emit.
+if (OSIER_BACKEND === 'js' && QBE_WORDWIDTH === 32) {
+  console.error(
+    'run.js: OSIER_BACKEND=js has no 32-bit word yet (VAL-REMOVAL V1) — the js/wasm emitters ' +
+    'still model the 40-byte val cell; QBE_WORDWIDTH=32 is the QBE arm only until V2 ports them'
+  );
+  process.exit(2);
+}
+if (!QBE_WORDVAL && QBE_WORDWIDTH === 32) {
+  console.error(
+    'run.js: QBE_WORDWIDTH=32 cannot be asked for with QBE_VALREP=val — the val arm\'s 40-byte ' +
+    'cell has no word width; set QBE_VALREP=word for a 32-bit-word compile'
+  );
+  process.exit(2);
+}
 // QBE_NOCONSARR=1 RESTORES the pre-(A) two-word cons representation (cons as
 // two interior pointers into a 2-element array, the old fused-pair shape).
 // It is the corpus attribution hatch for (A): QBE_NOCONSARR=1 must reproduce
@@ -710,6 +750,10 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       qbeLeafFree: QBE_LEAFFREE,
       qbeFastPayload: QBE_FASTPAYLOAD,
       qbeWordVal: true,
+      // THE HOST INTERPRETER IS THE 64-BIT WORD (VAL-REMOVAL O3): it evaluates Mid on
+      // this machine and emits nothing, so the width knob has no reader here.  Stated as
+      // 64 rather than threaded, so the flag record says what the lane does.
+      qbeWordWidth: 64,
       qbeWordArmProbe: '',
       interpretEntry: entry,
       interpretMode: mode,
@@ -838,6 +882,7 @@ function compileGroups(groups, opts) {
       qbeLeafFree: QBE_LEAFFREE,
       qbeFastPayload: QBE_FASTPAYLOAD,
       qbeWordVal: QBE_WORDVAL,
+      qbeWordWidth: QBE_WORDWIDTH,
       qbeWordArmProbe: process.env.QBE_WORDARM_PROBE || '',
       interpretEntry: '',
       interpretMode: '',

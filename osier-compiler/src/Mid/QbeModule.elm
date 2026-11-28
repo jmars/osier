@@ -1,4 +1,4 @@
-module Mid.QbeModule exposing (Emitted, Flags, GroupSchemes, compileEntry, compileEntryIl, compileEntryReport, compileEntryReportHatch, exportScheme, groupSchemes, injectUserSchemes, loadUserMids, userArities, userCollisions, userSurface)
+module Mid.QbeModule exposing (Emitted, Flags, GroupSchemes, compileEntry, compileEntryIl, compileEntryReport, compileEntryReportHatch, exportScheme, groupSchemes, injectUserSchemes, layoutOf, loadUserMids, userArities, userCollisions, userSurface)
 
 -- Mid.QbeModule — the NATIVE-backend driver: sources -> Mid.Ir -> QBE IL
 -- text (.ssa) for ONE entry key (native-backend stage 1; handoff-qbe-lower).
@@ -154,6 +154,7 @@ type alias Flags =
     , affine : Bool -- QBE_NOAFFINE=0 -> False (the affine/use-count ANALYSIS, U1: it rewrites NOTHING, it reports; WORD ARM ONLY — see Mid/Qbe/Affine.elm)
     , affineCensus : Bool -- QBE_AFFINECENSUS=1 -> True (prepend the pass's ONE `# affine: …` counter line; a MEASUREMENT hatch like typeCensus/lowCensus, off by default so the emitted bytes cannot move)
     , wordVal : Bool -- QBE_VALREP=word -> True (THE WORD ARM, VR3b1: Lower stops loudly, no IL)
+    , wordWidth : Int -- QBE_WORDWIDTH=32|64 (default 64): the WORD ARM's word width (VAL-REMOVAL V1/U1a). 64 selects `wordLayout` (QBE `l`), 32 selects `word32Layout` (QBE `w`, U1a: refused loudly by Lower until U1b/U1c). It does not apply to the val arm (`QBE_VALREP=val` + 32 is refused by the driver) and an unknown value is refused by `layoutOf` below, never resolved to 64.
     , consArr : Bool -- QBE_NOCONSARR=1 -> False (the pre-(A) 2-word cons)
     , rec : Bool -- QBE_NOREC=1 -> False (the pre-(E) assoc-chain records)
     , typeSpec : Bool -- QBE_NOTYPESPEC=1 -> False (unit B's binder-map specialization)
@@ -171,6 +172,39 @@ type alias Flags =
     , holeSeed : Int -- OSIER_HOLE_SEED (default 0): CARRIED for the driver's sampler; the checker (a pure function) never reads it
     , holeCandidates : Dict String (List String) -- the answer phase 1's requests were given, keyed by `HoleModel.requestKey`; EMPTY on phase 1
     }
+
+
+{-| THE ONE PLACE the knob selects the layout INSTANCE (VR3b1; widened by
+VAL-REMOVAL V1/U1a).
+
+`QBE_VALREP` picks the ARM and `QBE_WORDWIDTH` picks the word arm's WIDTH:
+val -> `valLayout` (a 40-byte cell has no word width), word + 64 ->
+`wordLayout` (`l`), word + 32 -> `word32Layout` (`w`).  A `Result` rather than
+an instance because the two combinations the drivers refuse must be refused HERE
+too — `selfhost/NativeMain.elm` builds the flag record directly and never passes
+through `run.js`, so a silent default in this function would be reachable from
+the native driver with no loud line anywhere.  The refusals mirror run.js's
+word-for-word (same shapes, exit 2 there): an unknown width is NEVER resolved to
+64 (the `QBE_VALREP` precedent, run.js:468-473), and 32 with the val arm is
+refused rather than ignored.
+-}
+layoutOf : Flags -> Result String RtLayout.ValLayout
+layoutOf flags =
+    if flags.wordWidth /= 32 && flags.wordWidth /= 64 then
+        Err ("qbe: QBE_WORDWIDTH=" ++ String.fromInt flags.wordWidth ++ " is not a word width (expected 32 or 64)")
+
+    else if not flags.wordVal then
+        if flags.wordWidth == 32 then
+            Err "qbe: QBE_WORDWIDTH=32 cannot be asked for with QBE_VALREP=val — the val arm's 40-byte cell has no word width (VAL-REMOVAL V1); set QBE_VALREP=word for a 32-bit-word compile"
+
+        else
+            Ok RtLayout.valLayout
+
+    else if flags.wordWidth == 32 then
+        Ok RtLayout.word32Layout
+
+    else
+        Ok RtLayout.wordLayout
 
 
 compileEntry : MidRt.Runtime -> List String -> List String -> List String -> String -> Flags -> Result String String
@@ -1231,48 +1265,46 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                     -- collide with a runtime one (the
                                                     -- `Rt.*` namespace is reserved), so the
                                                     -- union's order cannot matter.
-                                                    QbeLower.lowerWithCensus
-                                                        -- VR3b1: THE ONE PLACE the knob
-                                                        -- selects the layout INSTANCE.
-                                                        -- `QBE_VALREP=word` hands
-                                                        -- `wordLayout` down, and Lower
-                                                        -- stops at its choke point with a
-                                                        -- loud error naming the construct.
-                                                        (if flags.wordVal then
-                                                            RtLayout.wordLayout
+                                                    case layoutOf flags of
+                                                        Err msg ->
+                                                            Err msg
 
-                                                         else
-                                                            RtLayout.valLayout
-                                                        )
-                                                        { rt
-                                                            | abi = Dict.union rt.abi userTables.abi
-                                                            , floatRet = Set.union rt.floatRet userTables.floatRet
-                                                            , valParams = Dict.union rt.valParams userTables.valParams
-                                                            , structRef = MidRt.structRefMerge rt.structRef userTables.structRef
-                                                            , structParam = Dict.union rt.structParam userTables.structParam
-                                                        }
-                                                        flags.rep
-                                                        flags.primDirect
-                                                        flags.midCons
-                                                        flags.rtLean
-                                                        flags.consArr
-                                                        flags.rec
-                                                        flags.typeSpec
-                                                        flags.cseLevel
-                                                        flags.midGcYoung
-                                                        { leafFree = flags.leafFree
-                                                        , fastPayload = flags.fastPayload
-                                                        }
-                                                        specialised.table
-                                                        (completeArities globals affined.program)
-                                                        affined.program
-                                                        entryKey
-                                                        |> Result.map
-                                                            (\( il, lowCensus ) ->
-                                                                { note = noteOf flags joined.census (QbeLower.censusSummary lowCensus) specialised.note affined.note
-                                                                , il = QbePeephole.optimize il
+                                                        Ok layout ->
+                                                            QbeLower.lowerWithCensus
+                                                                -- VR3b1: THE ONE PLACE the knob
+                                                                -- selects the layout INSTANCE.  VAL-REMOVAL U1a:
+                                                                -- `QBE_WORDWIDTH` picks the WORD instance's width, and
+                                                                -- Lower refuses the w32 one loudly until U1b/U1c.
+                                                                layout
+                                                                { rt
+                                                                    | abi = Dict.union rt.abi userTables.abi
+                                                                    , floatRet = Set.union rt.floatRet userTables.floatRet
+                                                                    , valParams = Dict.union rt.valParams userTables.valParams
+                                                                    , structRef = MidRt.structRefMerge rt.structRef userTables.structRef
+                                                                    , structParam = Dict.union rt.structParam userTables.structParam
                                                                 }
-                                                            )
+                                                                flags.rep
+                                                                flags.primDirect
+                                                                flags.midCons
+                                                                flags.rtLean
+                                                                flags.consArr
+                                                                flags.rec
+                                                                flags.typeSpec
+                                                                flags.cseLevel
+                                                                flags.midGcYoung
+                                                                { leafFree = flags.leafFree
+                                                                , fastPayload = flags.fastPayload
+                                                                }
+                                                                specialised.table
+                                                                (completeArities globals affined.program)
+                                                                affined.program
+                                                                entryKey
+                                                                |> Result.map
+                                                                    (\( il, lowCensus ) ->
+                                                                        { note = noteOf flags joined.census (QbeLower.censusSummary lowCensus) specialised.note affined.note
+                                                                        , il = QbePeephole.optimize il
+                                                                        }
+                                                                    )
                                                 )
                                 )
                         )
