@@ -339,6 +339,30 @@ spelling exists yet to rewrite the runtime with.
   prologue, so the register is only the initialiser and `x = x + 1` in a loop never stores
   through it (before this unit it did: reads and writes went through `%a0` as a pointer and
   the program segfaulted, rc=139 on both arms). Citations: `TestMain` row ``PARAMCELL (a) THE SHAPE, on BOTH arms: a `-> word` param assigned in a loop is an AUTO-CELL allocated in the defun's prologue — `alloc8 8`, exactly ONE `storel %a0` (the param register is only the INITIALISER), reads back through `loadl`, and NOT ONE `add %a0`, so no read and no write goes through the param register as a pointer``, the precision row ``PARAMCELL (d)`` (an UNASSIGNED param stays a plain register — `ret %a0`, no cell), and the gate rows `user-mid-paramcell` / `user-mid-paramcell-val` (fixture `tools/qbe/fixtures/user-mid-paramcell.mid`, both arms, same golden). A `recur(..)` whose argument is an assigned param is a loud emit-time refusal (the word loop's constant-param rule), not a miscompile.
+- **A `word` parameter in a VALUE-ABI signature** (F7): `defun M.f(w : word) -> val { return
+  mknum(w); }` is legal AND works. `word` is the one scalar class the checker admits in a
+  signature that is not all-word (J11 refuses `bool`/`float`/a struct VALUE/an array there by
+  name — §4 — and lets `word` and `*T` through), the value ABI carries it as an ordinary
+  frame slot, and the CALLER boxes it, so a raw use of the parameter reads its **payload**:
+  `loadl slot + 8` on the val arm (through the incoming `%a<i>` pointer when the body is a
+  ptrRead one and owns no slot), and the untag of the tagged Value word on the word arm
+  (`sar` — a word can only be boxed as a fixnum on that arm, and `mknum`'s assert is the
+  caller's bound). The read is emitted **at the use**, not hoisted into the prologue: a
+  self-tail (`recur`) rebinds the parameter slots and an assignment rewrites them (the
+  auto-cell's INITIALISER is exactly this read — the PARAMCELL interaction). Before F7 the
+  first raw use died at emit with ``qbe: binder id N is not a raw word``. Citations —
+  `TestMain` rows `F7 RAW WORD-PARAM (both arms)` (`mknum(w)`), `F7 RAW WORD-PARAM (an
+  ASSIGNED parameter`, `F7 THE SELF-TAIL BASE (a non-ptrRead body)` (the slot base),
+  `F7 THE OTHER SCALAR CLASS` (`*word`, emission-only), `F7 THE CONTROL — an ALL-WORD
+  signature is UNTOUCHED`, `F7 THE BACKSTOP SURVIVES` (a genuine VALUE binder is still the
+  loud error), and fixture `tools/qbe/fixtures/user-mid-wordparam.mid`, whose printed
+  `41 42 77 100 82 43 8` is the behavioural proof on both arms (`qbe-check` rows
+  `user-mid-wordparam` and its `-val` twin, same golden bytes). **The caller's half is still
+  open, and the row pins it**: a value-ABI call site stages every argument as a Value, so a
+  raw word PRODUCER cannot be passed — `word k = payload(a, 0); f(k)` is a loud "raw word
+  binder read in a VALUE position" at the CALLER — while a literal or a literal-initialised
+  `word` local is accepted (row `F7 THE CALLER'S HALF IS STILL OPEN`). The same staging rule
+  is why a `*T` argument cannot be spelled at a value-ABI call site at all.
 - `struct S { f : i32; g : u16; tab : word[3]; }` — real C layout, declaration order,
   per-field alignment from the declared width. A struct **value** binder is `S s;`
   (frame memory, memset to zero) and assignment between two struct values is a copy.
@@ -838,6 +862,7 @@ is a one-line answer rather than a mystery:
 | a struct parameter BY VALUE, and the entry-copy refuse it earns | `tools/qbe/fixtures/user-mid-structref.mid` |
 | the word ABI derived from a signature | `tools/qbe/fixtures/Wsum.mid` |
 | a `-> float` defun result on the word ABI | `tools/qbe/fixtures/user-mid-flt.mid` |
+| a `word` parameter in a VALUE-ABI signature, used raw | `tools/qbe/fixtures/user-mid-wordparam.mid` |
 | a `float` PARAMETER on the word ABI (a mixed class list, `d` beside `l`) | `tools/qbe/fixtures/user-mid-dparam.mid` |
 | a conditional tail on a `-> word` defun | `tools/qbe/fixtures/user-mid-join.mid` |
 | rooting across a real collection | `tools/qbe/fixtures/Whost.mid` |
