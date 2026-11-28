@@ -2493,7 +2493,13 @@ checkRecordAgainst ctx range expected argNode setters =
     let* zexp = zonkM expected in
     case zexp of
         TRecord row ->
-            if List.any (\( _, ft ) -> isForall ft) row.fields then
+            -- A3f U1 — `containsForall`, NOT `isForall`: a field whose type
+            -- merely CONTAINS a binder (the functor's package shape `{ m : S }`,
+            -- S a record of polytyped fields) has to reach the field seat too.
+            -- Under `isForall` such a field fell to infer-then-unify and the
+            -- unifier refused its literal by name (`a polymorphic type may not
+            -- be unified`, MEASURED: a3f_pkg_inline/a3f_pkg_result).
+            if List.any (\( _, ft ) -> containsForall ft) row.fields then
                 checkRecordFields ctx range zexp row setters
 
             else
@@ -2530,9 +2536,25 @@ checkRecordFields ctx range recType row setters =
                                     |> map (\_ -> fields ++ [ ( LLit label, expectedField ) ])
 
                             _ ->
-                                inferExpr ctx (setterValue setter)
-                                    |> andThen (\t -> unifyUseM range t expectedField)
-                                    |> map (\_ -> fields ++ [ ( LLit label, expectedField ) ])
+                                if containsForall expectedField then
+                                    -- A3f U1 — a field type that CONTAINS a
+                                    -- binder without being one (the package
+                                    -- shape): CHECK the value against the field
+                                    -- type, so a record literal re-enters
+                                    -- `checkRecordAgainst` one level down and
+                                    -- each binder inside meets its own
+                                    -- `checkFieldAgainst` (skolemise → check →
+                                    -- escape against the IMMEDIATE enclosing
+                                    -- record type → unmark). There is no binder
+                                    -- at THIS level, so no skolem is created
+                                    -- and no escape surface is owed here.
+                                    checkAgainst ctx range expectedField (setterValue setter)
+                                        |> map (\_ -> fields ++ [ ( LLit label, expectedField ) ])
+
+                                else
+                                    inferExpr ctx (setterValue setter)
+                                        |> andThen (\t -> unifyUseM range t expectedField)
+                                        |> map (\_ -> fields ++ [ ( LLit label, expectedField ) ])
         )
         []
         setters
