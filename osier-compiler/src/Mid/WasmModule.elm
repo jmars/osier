@@ -745,7 +745,7 @@ escapes, but the escaping is written out rather than assumed away.
 -}
 jsStr : String -> String
 jsStr s =
-    "\"" ++ String.concat (List.map jsStrChar (String.toList s)) ++ "\""
+    "\"" ++ String.join "" (List.map jsStrChar (String.toList s)) ++ "\""
 
 
 jsStrChar : Char -> String

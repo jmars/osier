@@ -280,7 +280,7 @@ base64 bytes =
     -- inside `base64Chunks` when the printer's closure joined the module.  A
     -- 3072-byte block keeps each recursion's depth at ~1 KiB of frames and the
     -- outer walk at n/3072 frames.
-    String.concat (base64Blocks bytes)
+    String.join "" (base64Blocks bytes)
 
 
 base64Blocks : Bytes -> List String
