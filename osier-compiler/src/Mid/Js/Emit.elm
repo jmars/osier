@@ -1,4 +1,4 @@
-module Mid.Js.Emit exposing (FloatFacts, WasmBridge, emitProgram, emitProgramWasm)
+module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, emitProgram, emitProgramWasm)
 
 -- Mid.Js.Emit — `Mid.Ir` -> JavaScript text (JS backend, U2:
 -- handoff-jsbackend-u2).
@@ -210,25 +210,63 @@ builds `params` from the scheme's argument types, position by position).  The
 flag rides `$bnd`'s third argument (`emitBndArgs`), so the boxing itself stays
 inside `$bnd` — see that helper for why it cannot move to the call site.
 
-  - `entry` — the entry defun's checker RESULT type is exactly `Float`, so
-    `$wasmEntry` boxes its value as tagFloat.  This is what fixes a `main`
-    that COMPUTES a float (`main = 1.5 + 2.5`), where no literal survives.
-  - `params` — defun key -> one flag per parameter, `True` when the checker
-    types that parameter `Float`.  A defun whose flag list does not match its
+  - `entry` — the entry defun's checker RESULT type is `Float`, so
+    `$wasmEntry` boxes its value as tagFloat; since R1 it is the result's SHAPE
+    (`FloatShape`), so a `main` whose result is a `List Float` carries the
+    element tag down the whole list.  This is what fixes a `main` that
+    COMPUTES a float (`main = 1.5 + 2.5`), where no literal survives.
+  - `params` — defun key -> one SHAPE per parameter, read off the checker's
+    type for that position.  A defun whose shape list does not match its
     parameter count contributes NOTHING (deny, never guess).
 
-RESIDUAL GAP, stated rather than silent: a Float-typed value whose STATIC type
+RESIDUAL GAP, stated rather than silent: a Float-typed SCALAR whose static type
 this oracle cannot see — a `let`-bound float, a `case` alt, the result of a
 float-returning `App` — still boxes by the `Number.isInteger` rule, so an
 integral one still prints without the `.0`.  Those shapes are the parked F1
 class (`Mid.WasmModule`'s note names them); no row measured here depends on
 one, and the alternative — inferring types in the emitter — is the second
-type checker this file refuses to be.
+type checker this file refuses to be.  A CONTAINER's elements are no longer in
+that class when the container's type is known (R1, `FloatShape`).
 -}
 type alias FloatFacts =
-    { entry : Bool
-    , params : Dict String (List Bool)
+    { entry : FloatShape
+    , params : Dict String (List FloatShape)
     }
+
+
+{-| THE BOXING SHAPE OF A VALUE: what `$boxVal` needs to know to put the right
+tag on a value AND on everything the value CONTAINS (todo R1 — w324's residual,
+MEASURED: `main = [ 2.0, 1.5 ]` boxed its head as an Int because `$boxVal`'s
+cons recursion had no flags, so an integral float inside any container lost its
+`.0`).
+
+  - `FScalar True` — this value is a `Float`; `FScalar False` — it is not one
+    (and is boxed by the `Number.isInteger` rule, exactly as before).
+  - `FCons head tail` — this value is a cons CHAIN (a list or a tuple — the two
+    containers the js half builds out of `cons`), so its `t: 4` cell's two
+    words are boxed with `head` and `tail`.
+  - `FSelf` — "the same shape as the container that contains me".  A list is
+    SELF-SIMILAR (`List Float` = a cons whose tail is a `List Float`), so a
+    shape tree without this marker could only describe a list to a fixed depth
+    — and a 10-element `[Float]` would then lose the tag on element 11.
+
+The shapes are READ OFF THE CHECKER's type (`Mid.WasmModule.shapeOf`), never
+inferred here; a type this file cannot describe (`TRecord` — see below, a type
+variable, a function) is `FScalar False`, i.e. the F1 rule, which is what every
+value got before this unit.
+
+STILL OPEN, named: a RECORD's fields.  The js half builds a record as the
+pre-(E) assoc chain (`buildRecord`), while the native lane is positional, so a
+record value already diverges from native on its REPRESENTATION (`{ x = 3 }`
+prints `[cons [cons x . 3] . []]` here and `[record 3]` natively, MEASURED) —
+a shape for its fields would fix the `.0` on a value that is not otherwise
+byte-identical, and it would have to GUESS the field order (the checker's row
+is a `Dict`; the emitted chain is source order), so it is not attempted.
+-}
+type FloatShape
+    = FScalar Bool
+    | FCons FloatShape FloatShape
+    | FSelf
 
 
 {-| What every emitter here threads: the defun arities AND the boundary this
@@ -239,19 +277,44 @@ W6: the bridge is NOT optional.  Every artifact this backend emits now carries
 the wasm module (W4 made it the boot), so a program with no boundary has no
 runtime at all — which is a named refusal (`emitProgram`), not a second lane.
 
-`floatVars` is the CURRENT defun's Float-typed binders (`emitDefun` sets it
-from `floats.params`); it is a `Dict Int ()` set because a binder id is unique
-only within its defun.  `wrappers` maps a PRIM-WRAPPER defun key to the prim it
-wraps (`primWrapper`), so a saturated call to one can be emitted as the prim's
-own boundary call.
+`binderShapes` is the CURRENT defun's typed binders (`emitDefun` sets it from
+`floats.params`) — a `Dict Int FloatShape`, not a set, because a binder id is
+unique only within its defun and the SHAPE of a parameter (not just its
+Float-ness) is what a nested box needs.  `wrappers` maps a WRAPPER defun key to
+what kind of wrapper it is (`WrapperKind`), so a saturated call to one can be
+emitted as the prim's own boundary call — and so `shapeOfExp` can see through
+an identity.
 -}
 type alias Ctx =
     { defuns : Dict String Int
     , bridge : WasmBridge
     , floats : FloatFacts
-    , floatVars : Dict Int ()
-    , wrappers : Dict String String
+    , binderShapes : Dict Int FloatShape
+    , wrappers : Dict String WrapperKind
     }
+
+
+{-| What a wrapper defun is (see `wrapperKind`):
+
+  - `DirectPrim prim` — the body IS the prim applied to the parameters in
+    order (`str.curried`), so a saturated call to it is the prim's own
+    boundary call.
+  - `OneHopPrim prim` — the body is a saturated call to a `DirectPrim` wrapper
+    with its own parameters in order (`Str.fromFloat`, whose body is
+    `strPrim f`).  Also the prim applied to the arguments, one hop removed —
+    inlined ONLY when every argument's shape is decidable (`wrapperCall`), so
+    that the argument's own tag wins over the parameter's declared one: that is
+    todo R2 (MEASURED: `Str.fromFloat (Basics.toFloat 4)` printed `4.0` where
+    native prints `4`, because `toFloat`'s trusted body keeps the INT word
+    while `fromFloat`'s parameter is declared `Float`).
+  - `Identity` — the body is the parameter itself (`Prelude.basicsToFloat`),
+    so the value returned IS the argument's value: its tag is the ARGUMENT's,
+    which is what `shapeOfExp` reads through.
+-}
+type WrapperKind
+    = DirectPrim String
+    | OneHopPrim String
+    | Identity
 
 
 {-| THE JS-ONLY LANE IS GONE (W6).  U2 emitted a program with no wasm module and
@@ -290,24 +353,8 @@ emitProgramWasm bridge floats defuns entryKey =
             { defuns = arities
             , bridge = bridge
             , floats = floats
-            , floatVars = Dict.empty
-            , wrappers =
-                Dict.fromList
-                    (List.filterMap
-                        (\d ->
-                            case primWrapper d of
-                                Just prim ->
-                                    if Dict.member prim bridge.seats then
-                                        Just ( d.key, prim )
-
-                                    else
-                                        Nothing
-
-                                Nothing ->
-                                    Nothing
-                        )
-                        defuns
-                    )
+            , binderShapes = Dict.empty
+            , wrappers = wrapperTable bridge defuns
             }
     in
     case sequence (List.map (emitDefun ctx) defuns) of
@@ -321,6 +368,52 @@ emitProgramWasm bridge floats defuns entryKey =
                         (List.concat [ header defuns entryKey, shim, wasmHost bridge floats.entry, bodies, [ driver, "" ] ])
                 )
                 (entryDriver ctx entryKey)
+
+
+{-| The wrapper table: every defun that is a prim applied to its parameters, in
+two passes so a ONE-HOP wrapper (`Str.fromFloat`) resolves against the direct
+ones (`str.curried`) — one hop only, and a longer chain is simply not resolved
+(deny, never guess).  Only a wrapper whose prim this compile's module actually
+serves goes in.
+-}
+wrapperTable : WasmBridge -> List Defun -> Dict String WrapperKind
+wrapperTable bridge defuns =
+    let
+        direct =
+            Dict.fromList
+                (List.filterMap
+                    (\d ->
+                        case wrapperKind d of
+                            Just (DirectPrim prim) ->
+                                if Dict.member prim bridge.seats then
+                                    Just ( d.key, DirectPrim prim )
+
+                                else
+                                    Nothing
+
+                            _ ->
+                                Nothing
+                    )
+                    defuns
+                )
+
+        hop d =
+            case wrapperKind d of
+                Just (OneHopPrim target) ->
+                    case Dict.get target direct of
+                        Just (DirectPrim prim) ->
+                            Just ( d.key, OneHopPrim prim )
+
+                        _ ->
+                            Nothing
+
+                Just Identity ->
+                    Just ( d.key, Identity )
+
+                _ ->
+                    Nothing
+    in
+    Dict.union direct (Dict.fromList (List.filterMap hop defuns))
 
 
 defunArity : Defun -> Int
@@ -535,39 +628,74 @@ emitDefun arities d =
                         ++ String.fromInt (List.length l.params)
                         ++ ";"
                 )
-                (emitTail { arities | floatVars = floatParams arities d.key l.params } d.key l.params [] l.body)
+                (emitTail { arities | binderShapes = floatParams arities d.key l.params } d.key l.params [] l.body)
 
         _ ->
             Err ("js: defun " ++ d.key ++ " is not a Lam")
 
 
-{-| A PRIM-WRAPPER defun: one that exists only to make a PRIM a first-class
+{-| What a wrapper defun is: one that exists only to make a PRIM a first-class
 value — `Lam ps -> PrimApp prim (Var p | p <- ps)`, the parameters in order,
 nothing else.  `Mid.Module.wrapperDefuns` builds these from `Lower.Expr`'s prim
 tables (`str.curried` is the one `Str.fromFloat` rides).
 
-It is a `Just` only when the body is EXACTLY that shape: a permutation
-(`substring.curried`'s) or any other expression in the body is not a wrapper
-this emitter inlines, because inlining is only an identity when the call's
-arguments ARE the body's arguments.
+Two more shapes are wrappers of the same kind, and both are `Just` only when the
+body is EXACTLY that shape — a permutation (`substring.curried`'s) or any other
+expression is not a wrapper this emitter inlines, because inlining is only an
+identity when the call's arguments ARE the body's arguments:
+
+  - a saturated call to another wrapper, its own parameters in order
+    (`Str.fromFloat f = strPrim f`, a TRUSTED body — `WrapperKind.OneHopPrim`);
+  - the parameter itself (`Prelude.basicsToFloat n = n`, also trusted — the
+    value returned IS the argument's, `WrapperKind.Identity`).
 -}
-primWrapper : Defun -> Maybe String
-primWrapper d =
+wrapperKind : Defun -> Maybe WrapperKind
+wrapperKind d =
     case d.value of
         Lam l ->
             case l.body of
                 PrimApp { prim, args } ->
-                    if List.map varId args == List.map (\b -> Just b.id) l.params then
-                        Just prim
+                    if inOrder l.params args then
+                        Just (DirectPrim prim)
 
                     else
                         Nothing
+
+                App { fn, args } ->
+                    case fn of
+                        GRef ref ->
+                            if inOrder l.params args then
+                                Just (OneHopPrim ref.key)
+
+                            else
+                                Nothing
+
+                        _ ->
+                            Nothing
+
+                Var id ->
+                    case l.params of
+                        [ p ] ->
+                            if p.id == id then
+                                Just Identity
+
+                            else
+                                Nothing
+
+                        _ ->
+                            Nothing
 
                 _ ->
                     Nothing
 
         _ ->
             Nothing
+
+
+{-| Are these the defun's parameters, in order, exactly? -}
+inOrder : List Binder -> List Exp -> Bool
+inOrder params args =
+    List.map varId args == List.map (\b -> Just b.id) params
 
 
 varId : Exp -> Maybe Int
@@ -583,45 +711,63 @@ varId exp =
             Nothing
 
 
-{-| A SATURATED call to a served prim-wrapper, as the Rt key to call instead of
-the wrapper.  The call IS the prim applied to these arguments, so emitting the
+{-| A SATURATED call to a served wrapper, as the Rt key to call instead of the
+wrapper.  The call IS the prim applied to these arguments, so emitting the
 boundary call HERE is the same program — and it is the only place the arguments'
 checker types are still in hand (`emitBndArgs`), which the wrapper's synthetic
 parameters have no scheme for.  A partial application keeps the JS call.
+
+A ONE-HOP wrapper (`Str.fromFloat`) is inlined only when EVERY argument's shape
+is decidable: the un-inlined call boxes by the wrapper's declared parameter
+types, which is the right answer for a genuine float and the wrong one for a
+trusted `toFloat` (R2).  When a shape is unknown the JS call is kept, so
+`fromFloat (1.5 + 0.5)` keeps the parameter's `Float` and still prints `2.0`.
 -}
 wrapperCall : Ctx -> { key : String, force : Bool } -> List Exp -> Maybe String
 wrapperCall ctx ref args =
     if ref.force then
         Nothing
 
+    else if Dict.get ref.key ctx.defuns /= Just (List.length args) then
+        Nothing
+
     else
         case Dict.get ref.key ctx.wrappers of
-            Just prim ->
-                if Dict.get ref.key ctx.defuns == Just (List.length args) then
-                    Maybe.map Tuple.second (Dict.get prim ctx.bridge.seats)
+            Just (DirectPrim prim) ->
+                Maybe.map Tuple.second (Dict.get prim ctx.bridge.seats)
+
+            Just (OneHopPrim prim) ->
+                if List.all (\a -> shapeOfExp ctx a /= Nothing) args then
+                    case Dict.get prim ctx.bridge.seats of
+                        Just ( arity, seat ) ->
+                            if arity == List.length args then
+                                Just seat
+
+                            else
+                                Nothing
+
+                        Nothing ->
+                            Nothing
 
                 else
                     Nothing
 
-            Nothing ->
+            _ ->
                 Nothing
 
 
-{-| The defun's Float-typed binders: the checker's flags for its parameters,
-zipped with the parameters themselves.  A flag list that does not match the
-parameter count is DENIED (an empty set) rather than truncated or padded — a
-mis-aligned flag would box an Int as a Float, which is a silent wrong answer
-of exactly the class this rule exists to remove.
+{-| The defun's typed binders: the checker's shapes for its parameters, zipped
+with the parameters themselves.  A shape list that does not match the parameter
+count is DENIED (an empty map) rather than truncated or padded — a mis-aligned
+shape would box an Int as a Float, which is a silent wrong answer of exactly the
+class this rule exists to remove.
 -}
-floatParams : Ctx -> String -> List Binder -> Dict Int ()
+floatParams : Ctx -> String -> List Binder -> Dict Int FloatShape
 floatParams ctx key params =
     case Dict.get key ctx.floats.params of
-        Just flags ->
-            if List.length flags == List.length params then
-                List.map2 (\b isFloat -> ( b.id, isFloat )) params flags
-                    |> List.filterMap
-                        (\( id, isFloat ) -> if isFloat then Just ( id, () ) else Nothing)
-                    |> Dict.fromList
+        Just shapes ->
+            if List.length shapes == List.length params then
+                Dict.fromList (List.map2 (\b shape -> ( b.id, shape )) params shapes)
 
             else
                 Dict.empty
@@ -630,29 +776,79 @@ floatParams ctx key params =
             Dict.empty
 
 
-{-| Is this expression's value a `Float` by the checker's word?  Three shapes
-are DECIDABLE from the tree and the type facts, and every other shape answers
-`False` (the recorded residual gap in `FloatFacts`'s doc):
+{-| The BOXING SHAPE of this expression's value, when the tree and the checker's
+facts decide it, and `Nothing` when they do not (the recorded residual gap in
+`FloatFacts`'s doc).  Decidable:
 
   - an `LFloat` literal — the QBE lane's typed-literal rule (Gap-E E2) already
-    put the Float tag ON THE NODE, so no type lookup is needed;
-  - a `Var` whose binder the checker typed Float (a defun parameter);
-  - `NoTail`, which is transparent here exactly as it is in `emitTail`.
+    put the Float tag ON THE NODE, so no type lookup is needed; every other
+    literal is not a Float;
+  - a `Var` whose binder is a defun parameter (its shape is the scheme's);
+  - `NoTail`, transparent here exactly as it is in `emitTail`;
+  - a call to an IDENTITY defun (`Basics.toFloat n = n`) — the value returned
+    is the argument's, so its shape is the argument's.  This is what makes
+    `Str.fromFloat (Basics.toFloat 4)` box as the Int the native arm keeps.
 -}
-isFloatExp : Ctx -> Exp -> Bool
-isFloatExp ctx exp =
+shapeOfExp : Ctx -> Exp -> Maybe FloatShape
+shapeOfExp ctx exp =
     case exp of
         Lit (LFloat _) ->
-            True
+            Just (FScalar True)
+
+        Lit _ ->
+            Just (FScalar False)
 
         Var id ->
-            Dict.member id ctx.floatVars
+            Dict.get id ctx.binderShapes
 
         NoTail inner ->
-            isFloatExp ctx inner
+            shapeOfExp ctx inner
+
+        App { fn, args } ->
+            case ( fn, args ) of
+                ( GRef ref, [ arg ] ) ->
+                    case Dict.get ref.key ctx.wrappers of
+                        Just Identity ->
+                            shapeOfExp ctx arg
+
+                        _ ->
+                            Nothing
+
+                _ ->
+                    Nothing
 
         _ ->
-            False
+            Nothing
+
+
+{-| The shape a box site uses for an expression it cannot decide: the F1 rule's
+"not a Float", which is what every value got before the shapes existed.
+-}
+shapeOrZero : Ctx -> Exp -> FloatShape
+shapeOrZero ctx exp =
+    Maybe.withDefault (FScalar False) (shapeOfExp ctx exp)
+
+
+{-| A shape as the JavaScript literal `$boxVal` reads: `1`/`0` for a scalar (the
+pre-R1 convention, so a scalar box is byte-identical to what it was), an object
+for a cons chain, and `"s"` for `FSelf` — resolved by the cons arm against the
+descriptor that CONTAINS it, which is what makes a list's tail carry the same
+shape as the list without describing the list to a fixed depth.
+-}
+shapeText : FloatShape -> String
+shapeText shape =
+    case shape of
+        FScalar True ->
+            "1"
+
+        FScalar False ->
+            "0"
+
+        FSelf ->
+            "\"s\""
+
+        FCons head tail ->
+            "{c: [" ++ shapeText head ++ ", " ++ shapeText tail ++ "]}"
 
 
 paramName : Binder -> String
@@ -1004,7 +1200,9 @@ emitArgs arities args =
 
 
 {-| The argument list of a BOUNDARY CALL: the arguments themselves, plus one
-flag per argument — `1` when the checker types it `Float`.
+SHAPE per argument (`shapeText`) — `1` when the checker types it `Float`, a cons
+descriptor when it is a container whose elements have a decidable shape, and
+`0` when nothing is known (the F1 rule).
 
 THE BOXING STAYS IN `$bnd`, and this is the reason: an argument's VALUE is a
 plain JS value, but a BOXED one is a cell in the wasm arena, and EVERY `$bnd`
@@ -1013,22 +1211,33 @@ arguments would have the first argument's cell freed by any LATER argument that
 calls `$bnd` (`Rt.+`'s own inner `Rt.+`, MEASURED: the loop index read back as
 0).  `$bnd` boxes all of its arguments in one go, after every argument has been
 evaluated and before the export is called, which is the order this whole lane's
-rooting rule rests on.  The flags are the only thing the call site knows and
+rooting rule rests on.  The shapes are the only thing the call site knows and
 `$bnd` does not.
+
+The shape list is returned as `""` when every argument is a plain `0`, so a call
+that crosses no Float keeps the two-argument `$bnd` it always had.
 -}
 emitBndArgs : Ctx -> List Exp -> Result String ( String, String )
 emitBndArgs ctx args =
     Result.map
         (\pairs ->
+            let
+                shapes =
+                    List.map Tuple.second pairs
+            in
             ( String.join ", " (List.map Tuple.first pairs)
-            , String.join ", " (List.map Tuple.second pairs)
+            , if List.all (\s -> s == "0") shapes then
+                ""
+
+              else
+                String.join ", " shapes
             )
         )
         (sequence
             (List.map
                 (\arg ->
                     Result.map
-                        (\text -> ( text, if isFloatExp ctx arg then "1" else "0" ))
+                        (\text -> ( text, shapeText (shapeOrZero ctx arg) ))
                         (emitExp ctx arg)
                 )
                 args
@@ -1400,22 +1609,22 @@ isMidExport ctx key =
 result and resets the box arena (§2 D3's box-call-unbox-within-one-call rooting
 rule).  One host function, so the emitted text never repeats the marshalling.
 
-`floatsText` is the per-argument Float flags from `emitBndArgs`, emitted as a
-third argument ONLY when at least one flag is set — a program that crosses no
-Float keeps the two-argument call it always had.
+`shapesText` is the per-argument SHAPE list from `emitBndArgs`, emitted as a
+third argument only when `emitBndArgs` decided at least one of them — a program
+that crosses no shaped value keeps the two-argument call it always had.
 -}
 bndCall : String -> String -> String -> String
-bndCall key argsText floatsText =
+bndCall key argsText shapesText =
     "$bnd("
         ++ jsString key
         ++ ", ["
         ++ argsText
         ++ "]"
-        ++ (if String.contains "1" floatsText then
-                ", [" ++ floatsText ++ "]"
+        ++ (if shapesText == "" then
+                ""
 
             else
-                ""
+                ", [" ++ shapesText ++ "]"
            )
         ++ ")"
 
@@ -1868,8 +2077,8 @@ shimText =
 -- box/unbox exports.  `$bnd` is the ONE call the emitted tree makes.
 
 
-wasmHost : WasmBridge -> Bool -> List String
-wasmHost bridge entryFloat =
+wasmHost : WasmBridge -> FloatShape -> List String
+wasmHost bridge entryShape =
     [ "// ==================== THE WASM HALF (plan §2 D3, W2) ===================="
     , "// The compiler emitted the WebAssembly module below (Mid.Wasm.Emit): the mid"
     , "// defuns this program reached across the JS<->wasm boundary, exported by key,"
@@ -1940,7 +2149,7 @@ wasmHost bridge entryFloat =
     , "// osier entry's value, boxed into the wasm heap.  The JS function it calls is"
     , "// the SPLIT's other half — the front-end defuns — so the osier program is"
     , "// still JS; what is wasm is the runtime (Rt.printValue and friends)."
-    , "function $wasmEntry() { return $boxVal(" ++ jsName bridge.entry ++ "()" ++ (if entryFloat then ", true" else "") ++ "); }"
+    , "function $wasmEntry() { return $boxVal(" ++ jsName bridge.entry ++ "()" ++ (if entryShape == FScalar False then "" else ", " ++ shapeText entryShape) ++ "); }"
     , "var $wasmEnv = {"
     , "  __osier_entry: function () { return $wasmEntry(); },"
     , "  // THE HOST-CLOSURE BRIDGE (plan §2 D3(iii), W8e): a JS function that has to"
@@ -2800,16 +3009,19 @@ wasmHost bridge entryFloat =
     , "// BOXING: a JS-native osier value -> a :val cell in the wasm heap, through the"
     , "// module's OWN __box_* exports (the wasm side owns the heap)."
     , "// Int and Float are ONE JS type, so the tag cannot be read off the value:"
-    , "// `isFloat` is the CHECKER's answer, passed by the emit site that knows it"
-    , "// (an LFloat literal, a Float-typed parameter, the entry's result type —"
-    , "// see `Mid.Js.Emit`'s FloatFacts).  WITHOUT that answer the split is the"
-    , "// recorded F1 rule: an INTEGRAL number boxes as an Int, so a float the"
-    , "// oracle cannot see still prints without its `.0`."
-    , "function $boxVal(v, isFloat) {"
+    , "// `fl` is the CHECKER's answer for this position, passed by the emit site"
+    , "// that knows it (see `Mid.Js.Emit`'s FloatFacts / FloatShape):"
+    , "//   `1` a Float, `0` not one (the recorded F1 rule: an INTEGRAL number boxes"
+    , "// as an Int, so a float the oracle cannot see still prints without `.0`),"
+    , "//   `{c: [h, t]}` a cons CHAIN whose head/tail carry those shapes, where the"
+    , "// marker `\"s\"` means \"the same shape as the container that holds me\" (a"
+    , "// list is self-similar, so its tail re-uses this descriptor),"
+    , "//   `{e: s}` a vector whose elements all carry `s`."
+    , "function $boxVal(v, fl) {"
     , "  if (v === true) { return $wasmEx.__box_bool(1n); }"
     , "  if (v === false) { return $wasmEx.__box_bool(0n); }"
     , "  if (typeof v === \"number\") {"
-    , "    if (!isFloat && Number.isInteger(v) && Math.abs(v) <= 9007199254740992) { return $wasmEx.__box_int(BigInt(v)); }"
+    , "    if (fl !== 1 && Number.isInteger(v) && Math.abs(v) <= 9007199254740992) { return $wasmEx.__box_int(BigInt(v)); }"
     , "    return $wasmEx.__box_float($wasmF64Bits(v));"
     , "  }"
     , "  if (typeof v === \"string\") { var sb = $enc(v); return $wasmEx.__box_string($wasmStage(sb), BigInt(sb.length)); }"
@@ -2825,7 +3037,16 @@ wasmHost bridge entryFloat =
     , "  if (v === null || typeof v !== \"object\") { $die(\"js: wasm boundary: cannot box a \" + typeof v); }"
     , "  if (v.t === 1) { return $wasmEx.__box_string($wasmStage(v.b), BigInt(v.b.length)); }"
     , "  if (v.t === 2) { var nb = $enc(v.e[0]); return $wasmEx.__box_symbol($wasmStage(nb), BigInt(nb.length)); }"
-    , "  if (v.t === 4) { return $wasmEx.__box_cons($boxVal(v.e[0]), $boxVal(v.e[1])); }"
+    , "  if (v.t === 4) {"
+    , "    // R1: a cons CHAIN is boxed with its element shapes, not untyped.  The"
+    , "    // head takes `h`; the tail takes `t` — and `t === \"s\"` is resolved"
+    , "    // HERE, against the descriptor this cell was boxed with, which is what"
+    , "    // carries a list's shape down its whole spine."
+    , "    var fc = (fl !== null && typeof fl === \"object\" && fl.c !== undefined) ? fl.c : null;"
+    , "    var fh = fc === null ? 0 : fc[0];"
+    , "    var ft = fc === null ? 0 : (fc[1] === \"s\" ? fl : fc[1]);"
+    , "    return $wasmEx.__box_cons($boxVal(v.e[0], fh), $boxVal(v.e[1], ft));"
+    , "  }"
     , "  if (v.t === 5) { return $wasmEx.__box_nil(); }"
     , "  if (v.t === 11) {"
     , "    // W7c: a STREAM (`open`'s result, `readByte`'s argument).  Its payload"
@@ -2837,7 +3058,8 @@ wasmHost bridge entryFloat =
     , "  if (v.t === 10) {"
     , "    var n = v.e.length;"
     , "    var ps = [];"
-    , "    for (var i = 0; i < n; i = i + 1) { ps.push($boxVal(v.e[i])); }"
+    , "    var fe = (fl !== null && typeof fl === \"object\" && fl.e !== undefined) ? fl.e : 0;"
+    , "    for (var i = 0; i < n; i = i + 1) { ps.push($boxVal(v.e[i], fe)); }"
     , "    var arr = $wasmEx.__alloc(BigInt(8 * (n === 0 ? 1 : n)));"
     , "    var mv = $wasmMem();"
     , "    for (var j = 0; j < n; j = j + 1) { mv.setBigInt64(Number(arr) + 8 * j, ps[j], true); }"
@@ -2897,15 +3119,16 @@ wasmHost bridge entryFloat =
     , "// The BOXING IS HERE, not at the call site: every call resets the box arena,"
     , "// so a cell built by one argument would be freed by a LATER argument that"
     , "// itself crosses the boundary.  `floats` is the CHECKER's per-argument"
-    , "// answer (`1` = Float) and it is the only part of the tag this call cannot"
-    , "// work out for itself."
+    , "// answer (`1` = Float, `{c: …}` = a cons chain's element shapes, `0`/absent"
+    , "// = the F1 rule) and it is the only part of the tag this call cannot work"
+    , "// out for itself."
     , "function $bnd(key, args, floats) {"
     , "  var f = $wasmEx[key];"
     , "  if (typeof f !== \"function\") {"
     , "    $die(\"js: wasm boundary: the emitted module does not export \" + key);"
     , "  }"
     , "  var ps = [];"
-    , "  for (var i = 0; i < args.length; i = i + 1) { ps.push($boxVal(args[i], floats !== undefined && floats[i] === 1)); }"
+    , "  for (var i = 0; i < args.length; i = i + 1) { ps.push($boxVal(args[i], floats === undefined ? 0 : floats[i])); }"
     , "  var out = $unboxVal(f.apply(null, ps));"
     , "  $wasmEx.__reset();"
     , "  return out;"
