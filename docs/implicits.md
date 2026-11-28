@@ -127,12 +127,28 @@ Measured on `examples/research/given-alternative/GivenAlt.elm`, the emitted
 `main` calls `$q_GivenAlt_x2ealtFirst()` and passes the result as `choice`'s
 first argument — a direct call, no dispatch, no new runtime.
 
-**NOT claimed:** the WBY elaboration target is first-class FUNCTORS — "`{ M : S }
--> t` become first-class functor types" (§2.3, `osier-related-work.md:736`) —
-which needs first-class modules over A2b's modules-as-records. A2b has landed the
-record-of-polytyped-fields positions and their checks (`examples/research/a2b-records/`),
-but the functor ELABORATION itself is still parked. v1 is dictionary passing,
-ratified as D3.
+**The TYPE-level seat has landed; the ELABORATION has not.** The WBY target is
+first-class FUNCTORS — "`{ M : S } -> t` become first-class functor types"
+(§2.3, `osier-related-work.md:736`) — and its two halves are now split cleanly.
+The **type-level half landed** as A3f (`main @7c1dbfe`): a functor whose domain
+is a one-field record whose field type **contains** a binder
+(`{ m : S } -> t`, `S` a record of polytyped fields) is admitted and **checked**,
+so an inline package literal is a legal argument and a package may be built as a
+clause result — the seat A2b's `isForall` dispatch could not reach, now
+dispatched on `containsForall`. Its example is
+`examples/research/a3f-functors/` (gate row `a3f_example`), and its accepts are
+pinned by `a3f_pkg_named`/`a3f_pkg_inline`/`a3f_pkg_result`/`a3f_pkg_hof`/
+`a3f_pkg_direct`. The surface is the ordinary record spelling with a lowercase
+field; WBY's capitalised `{ M : S }` does not parse (record fields are
+lowercase-only), and v1 is **non-dependent** — a functor's result type may not
+mention its package's fields.
+
+What is still parked is the **given re-elaboration**: making the implicit
+arguments of A3's `given` resolution BECOME package applications (the splice
+inserting `F { m = inst }` instead of a dictionary value). That is
+**A3b-functor-reelab**, its own unit, and nothing above needs it. v1 elaboration
+of `given` is dictionary passing, ratified as D3, and the two halves **coexist**:
+a functor may take a dictionary as an ordinary argument.
 
 ## 4. The examples (and what they prove)
 
@@ -194,12 +210,14 @@ ratified as D3.
 Superclass search; inductive search (an instance whose premise needs another
 resolution — WBY's point-wise strictly-smaller termination rule belongs here);
 defaulting; LOCAL instances (let-bound dictionaries — the table is top-level
-only); the functor elaboration over A2b's modules-as-records (A2b landed the
-positions and checks; the elaboration is still parked); row-polymorphic signatures (never claim
-"1ML-style": 1ML has no row polymorphism); global uniqueness/canonicity
-(abandoned, §2); the Lean `Resolves` relation (stage 4/5 — v1's soundness is
-GATE-level, not mechanized); the `{| r |}` bare-tail-first spelling (a parser
-gap).
+only); the functor **elaboration** over the package seat — A2b landed the
+positions and checks, A3f landed the functor TYPE and its application check
+(`{ m : S } -> t`, §3), and what remains is the given re-elaboration that would
+splice package applications instead of dictionaries (**A3b-functor-reelab**);
+row-polymorphic signatures (never claim "1ML-style": 1ML has no row
+polymorphism); global uniqueness/canonicity (abandoned, §2); the Lean
+`Resolves` relation (stage 4/5 — v1's soundness is GATE-level, not mechanized);
+the `{| r |}` bare-tail-first spelling (a parser gap).
 
 v1 has **no search**: one table pass, so the termination restriction is vacuous
 here and belongs to the inductive-search item above.

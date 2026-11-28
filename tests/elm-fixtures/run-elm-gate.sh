@@ -2522,6 +2522,32 @@ elmerr a3f_pkg_escape 'type variable a is rigid (from the signature) and cannot 
 elmerr a3f_pkg_rigid 'cannot unify number with a'
 elmerr a3f_pkg_shape 'missing field extra'
 
+# --- A3f U2: THE EXAMPLE (`examples/research/a3f-functors/`) ---
+#
+# The keystone shape the A3f seat exists for, as a program rather than a
+# fixture: `examples/research/a3f-functors/Functors.elm` is a signature alias
+# `S` (a record of polytyped fields), an `impl : S` checked field by field, and
+# a FUNCTOR `mk : { m : S } -> String` applied THREE ways — to the named package
+# (`{ m = impl }`), to an INLINE package literal (the route U1's dispatch adds),
+# and passed as a higher-order argument (`run : ({ m : S } -> String) -> String`).
+# The printed line is the same value from all three, so a seat that accepted one
+# route and monomorphised another cannot produce it: each read of `twice`/`pair`
+# instantiates that field's binder independently (Int and String halves).
+#
+# The two refusals beside it are the boundaries a reader hits first, both
+# measured and quoted in the example's README: `RefuseCapitalM.elm` — WBY's
+# capitalised `{ M : S }` is a PARSE refusal (record fields are lowercase-only),
+# so the surface is the ordinary record spelling; `RefuseUpdate.elm` — a record
+# UPDATE whose base field type CONTAINS a binder still dies in `PolyUnify`
+# (ledger #844, its own unit). Neither carries a row: the first refuses before
+# the checker, the second would move the matrix past the ratified count.
+#
+# Like the a3f_* block above, this row registers NO compile group, so the corpus
+# baseline's artifact set stays 170 and byte-identity keeps proving no live
+# program moved.
+A3FEX="$ROOT/examples/research/a3f-functors"
+add_check natrun a3f_example main "$(read_expected a3f_example)" "" "" "$A3FEX/Functors.elm" "" a3f_example "$A3FEX/Functors.elm"
+
 # --- RANK-2 U3: THE EXAMPLES (the trout handler + the flagship's rank-2 positive) ---
 #
 # The two NATIVE rows pin the two programs the paper cites, and the third row

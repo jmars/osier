@@ -1161,13 +1161,20 @@ position set A2b legalized and checked, measured on the landed tree:
 | the binder at an arrow's **result** (`use : Int -> (type a. a -> a)`, `use n = \x -> x`, used at two types) | accepted — the body is checked against the skolemised result (A2b) | gate row `a2b_resrec` → `"2\|x"`; the flipped `rank2_posrefuse` → `"2\|x"` |
 | an annotated **`let`** function (`let f : (type a. a -> a); f = \x -> x`, used at two types) | accepted — the annotation is the binding's scheme, not a comment (A2b) | gate row `a2b_letpos` → `"1\|x"` |
 | a record **nested in a tuple** (`use : ( { g : (type a. a -> a) }, Int ) -> String`) | accepted — the tuple arm walks the element into the field seat (A2b) | gate row `a2b_tuplefield` → `"1\|x"` |
+| a **package**: a functor's domain whose field type *contains* a binder (`mk : { m : S } -> String` with `S = { twice : type a. (a -> a) -> a -> a }`), applied to an **inline** package literal `{ m = { twice = \f x -> f (f x) } }` | **accepted, and it runs** — the field's value is CHECKED against `S`, so the literal re-enters the record seat one level down and the nested binder is skolemised there; before A3f the same program was `a polymorphic type may not be unified` | gate row `a3f_pkg_inline` → `"3\|x!!"`; the example `a3f_example` → `"3\|x!!\|3\|y/3\|x!!\|3\|y/3\|x!!\|3\|y#3\|x!!\|3\|y"` |
 | a **tuple element** that *is* the binder (`( (type a. a -> a), Int )`), a **constructor** argument or result, or a bare **synonym's top** | still refused **by name**, with the reworded position message | ``err …: a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation`` (`a2b_tuplepos`, `a2b_ctorarg`, `a2b_ctorresult`, `a2b_aliastop`) |
 | a `let` that would **infer** a polytype (`f = \x -> x` with no annotation) | refused by name — inference never produces a binder, so no value restriction is needed | `a binding may not be let-generalized to a polytype` (`a2b_letgen`) |
 
 The A2b rows are the gate's own pinned values, re-measured for this unit on the tree cut from
 `main @981def5` (the gate's transcript there reads `PASS=748 FAIL=0`; the only source edit is a
 comment, and the two bundles are byte-identical before and after it), and the four accepts are
-quoted from it verbatim. The pre-A2b refusals in the prose below are quoted at their own hash.
+quoted from it verbatim. The package row and the `a3f_*` rows it cites were re-measured on the
+A3f-U2 tree cut from `main @7c1dbfe` (that tree's transcript reads `PASS=757 FAIL=0`, corpus
+`BYTE-IDENTICAL (170 artifacts = 170 baseline entries)`); its pre-A3f refusal was re-measured on
+the same tree by reverting the one dispatch arm in a scratch build — the example refuses
+`err type error at 86:5: a polymorphic type may not be unified — annotate the argument ((a -> a) ->
+a -> a vs (type a. (a -> a) -> a -> a))`, and the result-seat twin `a3f_pkg_result.elm` refuses the
+same message at `26:1`. The pre-A2b refusals in the prose below are quoted at their own hash.
 
 The second and third rows are the honest control: without them, "one parameter at two
 instantiations" could be a claim about a program that never *needs* two. The pre-A2 tree could not
@@ -1193,6 +1200,24 @@ field, tuple) refused with the then-current argument-only message, and it is wha
 refusals are the parked A2b positions the earlier draft named (§8), not oversights: a first-class
 polytype is a different feature, and the checker says so rather than silently dropping the binder
 to a monotype.
+
+**The package seat is a second axis on the same table.** The four positions say *where a binder may
+be written*. A3f adds the shape where the binder is not written at the position at all but one
+level **inside** it: a functor's domain `{ m : S }`, with `S` an ordinary record alias whose fields
+carry the binders. `S` is a legal record type since A2b, so nothing in the position rule had to
+move — what moved is the checker's **dispatch**: the record seat asked whether a field's type *is*
+a `TForall` (`isForall`) and now asks whether it *contains* one (`containsForall`), so a field
+whose type is a record of binders is CHECKED rather than inferred-and-unified, and the literal
+re-enters the record seat one level down with each nested binder skolemised against its immediate
+enclosing record. The measured consequence is one row of the table above and the example
+`examples/research/a3f-functors/` (`a3f_example`), whose three applications — a named package, an
+inline package literal, and the functor passed as a higher-order argument — print one line, so a
+seat that accepted one route and monomorphised another cannot produce it. Two boundaries are
+measured with it and stated rather than papered over: WBY's capitalised `{ M : S }` does not parse
+(record fields are lowercase-only, so the surface is the ordinary record spelling), and v1 is
+**non-dependent** — a functor's result type may not mention its package's fields. The package seat
+is the *type-level* half of WBY's functor story; the given re-elaboration that would splice package
+applications instead of dictionaries stays parked (`docs/implicits.md` §3/§6).
 
 ---
 
@@ -1748,8 +1773,15 @@ accepts; the still-refused positions keep their names — a tuple element, a con
 result, a bare synonym's top, and an inferred `let` polytype — now with the reworded messages. One
 honesty note from the review round: the let seat's first cut could generalize a `let` annotation
 past its promise; `a2b_letgen_free` pins the refusal (`annotation is too general`) and the fix
-re-runs the top level's own check on the let path. What is genuinely still parked is the functor
-elaboration that would consume these records (`docs/implicits.md`), not the positions.
+re-runs the top level's own check on the let path. The **type-level** half of what was parked — the
+functor that consumes these records — landed as A3f (`main @7c1dbfe`): a domain whose field type
+**contains** a binder (`{ m : S } -> t`, §5.4) is checked, so an inline package literal is a legal
+argument and a package may be a clause result; its example is
+`examples/research/a3f-functors/` (row `a3f_example`) and the accepts are pinned by the five
+`a3f_pkg_*` rows. What is genuinely still parked is the given **re-elaboration** that would splice
+package applications instead of dictionaries (A3b-functor-reelab, `docs/implicits.md` §3/§6), not the
+positions and not the package type. Two boundaries ride with it and are measured: WBY's capitalised
+`{ M : S }` does not parse (record fields are lowercase-only), and v1 is non-dependent.
 
 **A name-based door, found by an example and fixed.** The flagship's handler initially named its
 rank-2 parameter `render` — and was refused. The cause was not rank-2: the checker's "`render` of
@@ -2388,18 +2420,23 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   approximation, unexercised by the corpus and fixtures. The declarative spec states kinds;
   the elaboration is a front-end concern.
 - **Rank-2 types are checkable where a signature puts them, and never inferable** *(A2b's four
-  positions)*. A nested `type` binder is admitted — and **checked** — as a function's argument
-  domain, a record field, an arrow's result, and an annotated `let`; it is refused **by name**
-  everywhere else (a tuple element, a constructor argument or result, a bare synonym's top, and an
-  inferred `let` polytype: §5.4's table; `a2b_tuplepos`, `a2b_ctorarg`, `a2b_aliastop`,
-  `a2b_letgen`). The refusal is sound and over-refusing, and it is stated as the feature's boundary
-  rather than as a defect: first-class polymorphism is a different feature, and the checker says so
-  instead of silently dropping the binder to a monotype. **A2b landed and three citations moved** —
-  `rank2_posrefuse`, `rank2_aliasfield`, and the alias check in the unit suite
+  positions, plus A3f's package seat)*. A nested `type` binder is admitted — and **checked** — as a
+  function's argument domain, a record field, an arrow's result, and an annotated `let`; it is
+  refused **by name** everywhere else (a tuple element, a constructor argument or result, a bare
+  synonym's top, and an inferred `let` polytype: §5.4's table; `a2b_tuplepos`, `a2b_ctorarg`,
+  `a2b_aliastop`, `a2b_letgen`). The refusal is sound and over-refusing, and it is stated as the
+  feature's boundary rather than as a defect: first-class polymorphism is a different feature, and
+  the checker says so instead of silently dropping the binder to a monotype. **A2b landed and three
+  citations moved** — `rank2_posrefuse`, `rank2_aliasfield`, and the alias check in the unit suite
   (`TestMain.elm:15415`) — one more than the pre-A2b paragraph predicted, and the ledger's
-  parked-feature row names all three so the claim cannot outlive the refusal. What remains parked is
-  the functor elaboration that would consume a record of polytyped fields (`docs/implicits.md`),
-  not the positions themselves.
+  parked-feature row names all three so the claim cannot outlive the refusal. **A3f then added the
+  package seat** — a functor domain `{ m : S }` whose field type *contains* a binder rather than
+  being one, checked field-by-field with the nested binder skolemised one level down (§5.4;
+  `a3f_pkg_inline`, `a3f_pkg_result`, `a3f_example`) — which moves the checker's dispatch, not the
+  position rule: the capitalised `{ M : S }` still does not parse, and v1 is non-dependent. What
+  remains parked is the given **re-elaboration** that would consume a record of polytyped fields by
+  splicing package applications (`docs/implicits.md` §3/§6, A3b-functor-reelab), not the positions
+  and not the package type.
 - **A hole may be filled by a term that is sound but not the one you meant** *(holesynth v1's four
   limits, re-checked at this freeze)*. Synthesis is a *search* whose result is re-inferred, so
   soundness is the ordinary checking soundness; what it does not offer is completeness or taste: a
