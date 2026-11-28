@@ -1,0 +1,149 @@
+// user-mid-wordparam.mid — F7: a `word` (or `*T`) PARAMETER of a VALUE-ABI
+// defun, USED IN A RAW POSITION, on BOTH arms.
+//
+// WHAT IS BEING PINNED.  `word` is the one scalar class the checker ADMITS in a
+// signature that is not all-word (J11 refuses `bool`/`float`/a struct VALUE/an
+// array there BY NAME, and lets `word` and `*T` through), and the value ABI
+// carries every parameter as a 40-byte Value slot — so the CALLER boxes the
+// word (a number tag plus the payload word) and the parameter's slot holds the
+// box, not the word.  Before F7 nothing anywhere bound that parameter's raw
+// word, so the FIRST raw use died at emit with
+//
+//   qbe: binder id 1 is not a raw word — value binders cannot appear in raw-argument positions
+//
+// on BOTH arms, for every one of the shapes below (MEASURED: `mknum(w)`,
+// `w + 1`, `w` as a raw-call argument, `w < 3`).  The cold-start author writing
+// `defun f(w : word) -> val { return mknum(w); }` got a cryptic backend error
+// instead of working code.
+//
+// THE FIX (Lower's `paramPayload` + `rawWordArg`'s Var arm) resolves such a
+// parameter to a PAYLOAD READ — `loadl slot + payloadBase`, or through the
+// incoming `%a<i>` pointer for a ptrRead body — emitted AT THE USE.  At the use
+// is the correctness property: a self-tail (`recur`) rebinds the parameter
+// slots, so a prologue temp would hand every later pass the FIRST iteration's
+// payload.  The offset is the layout's payload base: 8 on the val arm, 0 on the
+// word arm, where the slot already holds the word itself.
+//
+// SLOTS (the driver prints them in this order; the golden is the list):
+//
+//   0  boxUp      mknum(w)         41   the formerly-pinned shape, verbatim
+//   1  incUp      w + 1            42   a raw ARITHMETIC operand
+//   2  echoUp     w as a rawcall    77   the CALLEE hands the parameter to a
+//                                      declared extern (`labs`) and returns
+//                                      what came back — the number is what the
+//                                      extern actually received
+//   3  cmpUp      w < 3           100   a raw COMPARE operand
+//   4  aliasUp    word z = w;      82   the raw-Var ALIAS of a boxed param
+//   5  flatWord   all-word control 43   UNCHANGED by F7: an all-word signature
+//                                      already had a register (`ret %a0`)
+//   6  assignUp   an ASSIGNED param 8   the auto-cell's INITIALISER is the
+//                                      payload read, so the cell starts at the
+//                                      caller's word (41) and the assignment
+//                                      (7) is a raw store into it
+//
+// THE `*word` CLASS IS PINNED IN TestMain, NOT HERE, and the reason is a
+// MEASUREMENT: the callee-side rule covers it (`valParams` says scalar, the
+// payload read is the pointer), and `emitUserSsa`'s row shows the read, but no
+// value-ABI CALL SITE can stage the argument — a `*word` argument is an array
+// or a struct ADDRESS, i.e. a raw word producer, and staging it as a Value is
+// the same caller-side refusal as the computed-word argument below.  The
+// emission is pinned; the end-to-end run is unreachable until that seat moves.
+//
+// THE CALLER'S SHAPE, measured and stated: every call below passes a LITERAL
+// (`boxUp(41)`), because a value-ABI call site stages an argument as a Value and
+// a RAW word PRODUCER cannot be staged that way — `word k = payload(a, 0);
+// boxUp(k)` is still refused, at the CALLER, with "raw word binder read in a
+// VALUE position".  That is a separate seat (argument staging) and a separate
+// defect; F7 is the callee's half, and a caller CAN spell the argument as a
+// literal or a literal-initialised `word` local (both MEASURED to compile).
+module UserMidWordparam
+
+export UserMidWordparam.box : val -> val
+export UserMidWordparam.inc : val -> val
+export UserMidWordparam.echo : val -> val
+export UserMidWordparam.cmp : val -> val
+export UserMidWordparam.alias : val -> val
+export UserMidWordparam.flat : val -> val
+export UserMidWordparam.assign : val -> val
+
+extern labs(x : i64) -> i64;
+
+// SLOT 0 — `mknum(w)`: the pinned gap, verbatim.
+defun UserMidWordparam.boxUp(w : word) -> val {
+  return mknum(w);
+}
+
+// SLOT 1 — `w + 1` inside a word expression, the result boxed.  The arithmetic
+// seat reads its operand through `rawWordArg`, which is where the pre-fix error
+// came from.
+defun UserMidWordparam.incUp(w : word) -> val {
+  word x = w + 1;
+  return mknum(x);
+}
+
+// SLOT 2 — the parameter as a RAW CALL ARGUMENT: the callee hands it to a
+// declared extern and returns what the extern gave back, so the golden carries
+// the ARGUMENT itself, not a value derived from it.
+defun UserMidWordparam.echoUp(w : word) -> val {
+  return mknum(rawcall labs(w));
+}
+
+// SLOT 3 — `w < 3`: a raw compare operand.
+defun UserMidWordparam.cmpUp(w : word) -> val {
+  if (w < 3) {
+    return mknum(100);
+  }
+  return mknum(200);
+}
+
+// SLOT 4 — `word z = w;`: the B6 raw-Var alias rule, now reachable for a boxed
+// parameter (the alias is the payload read).
+defun UserMidWordparam.aliasUp(w : word) -> val {
+  word z = w;
+  return mknum(z * 2);
+}
+
+// SLOT 6 — THE CONTROL: an ALL-WORD signature.  It already had a register (B6
+// RAW-VAR), so F7 must not move it.
+defun UserMidWordparam.flatWord(w : word) -> word {
+  return w + 1;
+}
+
+// SLOT 7 — the ASSIGNED parameter: LowerToIr's PARAMCELL gives it an auto-cell,
+// whose INITIALISER is the parameter read — i.e. exactly the payload read this
+// unit adds — and the assignment then stores a raw word into that cell.
+defun UserMidWordparam.assignUp(w : word) -> val {
+  w = 7;
+  return mknum(w + 1);
+}
+
+// The `val -> val` wrappers (the user-mid convention: the driver is an Osier
+// module and only `val` crosses the export block).  The argument is unused: the
+// callee is driven with literals for the reason the header states.
+defun UserMidWordparam.box(a : val) -> val {
+  return UserMidWordparam.boxUp(41);
+}
+
+defun UserMidWordparam.inc(a : val) -> val {
+  return UserMidWordparam.incUp(41);
+}
+
+defun UserMidWordparam.echo(a : val) -> val {
+  return UserMidWordparam.echoUp(77);
+}
+
+defun UserMidWordparam.cmp(a : val) -> val {
+  return UserMidWordparam.cmpUp(2);
+}
+
+defun UserMidWordparam.alias(a : val) -> val {
+  return UserMidWordparam.aliasUp(41);
+}
+
+defun UserMidWordparam.flat(a : val) -> val {
+  return mknum(UserMidWordparam.flatWord(42));
+}
+
+defun UserMidWordparam.assign(a : val) -> val {
+  return UserMidWordparam.assignUp(41);
+}

@@ -861,6 +861,26 @@ QBE_VALREP=val run_mid user-mid-shadow-val UserMidShadowRun.main tools/qbe/fixtu
 # are the same bytes: an answer that depends on the arm moves exactly one.
 run_mid user-mid-paramcell UserMidParamcellRun.main tools/qbe/fixtures/user-mid-paramcell.elm tools/qbe/fixtures/user-mid-paramcell.mid
 QBE_VALREP=val run_mid user-mid-paramcell-val UserMidParamcellRun.main tools/qbe/fixtures/user-mid-paramcell.elm tools/qbe/fixtures/user-mid-paramcell.mid
+# THIS UNIT (F7): a `word` PARAMETER of a VALUE-ABI defun used in a RAW
+# position, end to end on BOTH arms.  `word` is the one scalar class the
+# checker ADMITS in a signature that is not all-word (J11 refuses
+# bool/float/a struct VALUE/an array there by name), and the value ABI carries
+# every parameter as a boxed Value — so the parameter's slot holds the BOX, and
+# before F7 nothing bound its raw word: the first raw use died at emit with
+# "qbe: binder id 1 is not a raw word — value binders cannot appear in
+# raw-argument positions" on BOTH arms.  user-mid-wordparam.mid drives every
+# shape the brief named — `mknum(w)`, `w + 1`, `w` as a declared extern's
+# argument, `w < 3`, `word z = w;`, an ASSIGNED parameter (the auto-cell's
+# initialiser IS the payload read) — beside the CONTROL, an all-word signature
+# that already had a register (`ret %a0`), so the fix cannot move a defun it
+# does not select.  The golden is BEHAVIOURAL: 41 42 77 100 82 43 8.  The TWO
+# rows are the same program on the two arms and their goldens are the same
+# bytes: an answer that depends on the arm moves exactly one of them.  (The
+# `*word` half of the rule is pinned at EMISSION in TestMain, not here: a
+# value-ABI call site cannot stage a pointer argument — measured, see the
+# fixture header.)
+run_mid user-mid-wordparam UserMidWordparamRun.main tools/qbe/fixtures/user-mid-wordparam.elm tools/qbe/fixtures/user-mid-wordparam.mid
+QBE_VALREP=val run_mid user-mid-wordparam-val UserMidWordparamRun.main tools/qbe/fixtures/user-mid-wordparam.elm tools/qbe/fixtures/user-mid-wordparam.mid
 # THIS UNIT: C's `else if` CHAIN, end to end on BOTH arms.  The surface used to
 # accept one else spelling only — a braced block — so `else if (c) {..}` was a
 # syntax error (`expected `{`` at the `if`) and `else { if (c) {..} }` was the
