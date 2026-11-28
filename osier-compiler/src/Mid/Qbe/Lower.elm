@@ -20667,14 +20667,36 @@ frameExitInsts keepTrunc keepUnlink =
         -- THE REGISTRY TRUNCATION, INLINED (Rt.rootPopTo's body, which is what
         -- frame-leave ran): restore the depth this frame entered at.  The apply
         -- arms' entries point INTO this block, so they must go before the block
-        -- does.  The val arm keeps the LOUD `wm > n` guard (frame-leave dies);
-        -- here the truncation is branchless, and the lost tripwire is named in
-        -- the U-N2 report — an inline die would cost a block and a message
-        -- datum per defun.
+        -- does.
+        --
+        -- IT IS A MIN, NOT AN ASSIGNMENT (mid-c F3-REGR).  The watermark is
+        -- `min(wm, n)`, never `wm`: a body may LEGITIMATELY have dropped the
+        -- depth below its own enter-time watermark by the time the exit runs,
+        -- and then `storel wm, glob+40` RAISES it and resurrects entries whose
+        -- cells have already been popped — and freed.  MEASURED (F3-REGR): the
+        -- selfhost SEGVed because `Rt.applyTailGo`'s own exit protocol pops
+        -- TWICE (its dance root and the entry `Rt.apply-tail` pushed for the
+        -- staged block) and then frees both the ApplyState and the block; F3's
+        -- spliced tcall exit then restored the pre-pop depth, so the next
+        -- collect walked the freed 640-byte block (garbage cells, one of them
+        -- "als + 1;" — a tag-1 word that made the walker's `mknum(v-1)` box,
+        -- i.e. ALLOCATE inside the scavenge, which re-entered gcScavenge and
+        -- reset the nursery under the outer walk) and the freed ApplyState.
+        -- The val arm's frame-leave keeps its LOUD `wm > n` guard, which is the
+        -- same condition expressed as a die; this arm cannot afford a call or
+        -- a block per exit, so the clamp is branchless arithmetic: `t = n +
+        -- (wm <= n) * (wm - n)` is exactly `min wm n` for the small
+        -- non-negative depths this reads.
         [ Bin (Just "fwm") L Add (Il.Sym RtGc.globDataSym) (Il.Con registryDepthOff)
+        , Load (Just "fwn") L LoadL (Il.Tmp "fwm")
         , Bin (Just "fwa") L Sub (Il.Tmp "f") (Il.Con 8)
         , Load (Just "wmv") L LoadL (Il.Tmp "fwa")
-        , Store StoreL (Il.Tmp "wmv") (Il.Tmp "fwm")
+        , Cmp (Just "fwle") L Csle (Il.Tmp "wmv") (Il.Tmp "fwn")
+        , Unary (Just "fwex") L Extsw (Il.Tmp "fwle")
+        , Bin (Just "fwd") L Sub (Il.Tmp "wmv") (Il.Tmp "fwn")
+        , Bin (Just "fwmul") L Mul (Il.Tmp "fwex") (Il.Tmp "fwd")
+        , Bin (Just "fwt") L Add (Il.Tmp "fwn") (Il.Tmp "fwmul")
+        , Store StoreL (Il.Tmp "fwt") (Il.Tmp "fwm")
         ]
 
      else
