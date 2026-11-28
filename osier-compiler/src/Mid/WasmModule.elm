@@ -524,13 +524,29 @@ block uses, which are host seats.
 
 `Rt.hostIsProgram` is the SECOND seed (todo #4b): `Rt.main` asks it before it
 decides whether to drive the effect loop, and the wasm boot asks the same
-predicate with the same defun so that a Program entry is REFUSED BY NAME
-(`Mid.Wasm.Emit`'s `__boot`, `Mid.Js.Emit`'s `__osier_no_effect_loop`) instead
-of being printed as `[vector 4]`.  Its closure is three defuns
-(hostIsProgram + cStrEq + cStrEqGo) and NO import — MEASURED — so seeding it
-costs every artifact three functions and nothing else.  `Rt.hostRun` is
-DELIBERATELY NOT SEEDED: its closure is 208 defuns and does not lower (see
-`__boot`'s note), so seeding it would turn every program into a compile error.
+predicate with the same defun, so this arm can never disagree with the native
+one about what a Program is.  Its closure is three defuns (hostIsProgram +
+cStrEq + cStrEqGo) and NO import — MEASURED — so seeding it costs every
+artifact three functions and nothing else.
+
+W8e ADDS `Rt.hostRun` — THE EFFECT LOOP ITSELF — and that is the unit's whole
+point: `__boot` now takes the same branch `Rt.main` takes (Program ->
+`Rt.hostRun(entry, modelslot)`, then print the model), so a `Platform.program`
+runs inside wasm instead of being refused.  The reach it brings is the host
+lane: MEASURED 180 defuns over this tree's runtime.mid (the loop, the Cek
+core, the effect leaves, the exec plan, the appliers, the heap policy), and it
+LOWERS — the only node the emitter still lacked was `RawAllocN` (the frame
+block behind `Stat st;`/`HostTs t;` and the auto-cells of loop-carried word
+locals), ported in `Mid.Wasm.Emit` for this unit.  The walk stops at the three
+`synthesizedKeys` (`Rt.gcAlloc`/`Rt.collect`/`Rt.gcInit`), so the region
+collector's own half of the runtime — and its `mmap` — never enters an
+artifact.
+
+THE COST IS PAID BY EVERY ARTIFACT, not only effect ones: the seeds are
+unconditional, so a plain program's module carries the host lane too (the
+alternative — deciding at compile time — would move sweep verdicts, which the
+plan's W8e forbids).  `rtl1.elm`'s artifact is the size measurement in the
+result node.
 
 W8c ADDS the CLOSURE APPLIERS — `Rt.apply` and `Rt.hostCall` — so that a closure
 VALUE works inside wasm without waiting for W8e's `Rt.hostRun`.  What they reach
@@ -548,14 +564,17 @@ servable seat applies a closure the chain is already emitted, and the day W8e
 seeds `Rt.hostRun` it is the same chain.
 
 W8d ADDS THE HEAP POLICY'S TWO DOORS — `Rt.gcAlloc` and `Rt.collect` — which
-are also the two defuns whose BODIES `Mid.Wasm.Emit` replaces
+are also two of the defuns whose BODIES `Mid.Wasm.Emit` replaces
 (`Mid.Wasm.Emit.synthesizedKeys`): the bump allocation and the documented
 collecting no-op.  They are seeded for the same reason the appliers are, plus
 one of their own: with the bodies replaced, the only way to compile them at all
 is the seed, and the seed is also what makes them addressable from a probe
 (exported by key, exactly as every picked defun is).  The walk STOPS at them
 (`reach`), because their trees name the region collector, which this emitter
-does not port.
+does not port.  W8e adds the THIRD key to that list, `Rt.gcInit` — the region
+allocator's init, which the host lane reaches (`Rt.allocCons` -> `gcInit`) and
+whose real body mmaps hundreds of MiB — for the same reason and with the same
+stop.
 -}
 bootSeeds : List String
 bootSeeds =
@@ -565,6 +584,7 @@ bootSeeds =
     , "Rt.hostCall"
     , "Rt.gcAlloc"
     , "Rt.collect"
+    , "Rt.hostRun"
     ]
 
 
