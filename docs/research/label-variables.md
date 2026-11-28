@@ -1210,17 +1210,17 @@ label LITERAL (`d2_p3`, `d2_p6`) failed identically on the pre-D3b compiler, whi
 
 | probe | what it is | pre-D3b (`d0912eb`) | this tree (`b0f3cbd`) |
 |---|---|---|---|
-| `d2_p1` | the §1 pa4 shape: `Var (Label "l") (There (Label "k") (Here (Label "l")))` at `Expr { k : Int, l : Int } Int` | `err type error at 19:22: cannot unify a with {l:a| b}` | **compiles** |
-| `d2_p3` | the LABEL-FREE declaration (`There : Has l t rho -> Has l t { k : s | rho }`), `Var (There Here)`, same row | `err type error at 20:10: cannot unify a with {a:b| c}` | **compiles** |
-| `d2_p6` | rowgadt_lvar's DSL: `Var : String -> Has l a rho -> Expr rho a`, `Var "k" (There Here)`, row `{ k : Int, l : Int }` | `err type error at 19:14: cannot unify a with {a:b| c}` | **compiles** |
-| `d2_p11` | three-deep walk `There (Label "k") (There (Label "l") (Here (Label "m")))` at a three-field row | `err type error at 17:41: cannot unify a with {m:a| b}` | **compiles** |
-| `d2_p12` | a CONSUMER with a rigid tail (`pick : type l t rho. Has l t rho -> Int`) called with a constructed witness | `err type error at 23:11: cannot unify a with {l:a| b}` | **compiles** |
-| `d2_p13` | THE FLAGSHIP'S MISSING HALF: a two-field `{ k : Int, l : Int }` environment, both fields read through `There`, the residual naming them off their label terms | `err type error at 33:27: cannot unify a with {k:a| b}` | **compiles**, and the js arm RUNS it: `"k+l"`, rc=0 |
-| `d2_p14` | the record's own Bool-valued shape, well-typed: read the Bool field `k` out of `{ k : Bool, l : Int }` past `l` | `err type error at 19:22: cannot unify a with {k:a| b}` | **compiles** |
-| `d2_p4` | §1's pa7 control: `g : Has l Int rho -> Has l Int { k : Bool | rho }`, `g h = There (Label "k") h` | compiles | compiles |
+| `d2_p1` | the §1 pa4 shape: `Var (Label "l") (There (Label "k") (Here (Label "l")))` at `Expr { k : Int, l : Int } Int` | `err type error at 19:22: cannot unify a with {l:a\| b}` | **compiles** |
+| `d2_p3` | the LABEL-FREE declaration (`There : Has l t rho -> Has l t { k : s \| rho }`), `Var (There Here)`, same row | `err type error at 20:10: cannot unify a with {a:b\| c}` | **compiles** |
+| `d2_p6` | rowgadt_lvar's DSL: `Var : String -> Has l a rho -> Expr rho a`, `Var "k" (There Here)`, row `{ k : Int, l : Int }` | `err type error at 19:14: cannot unify a with {a:b\| c}` | **compiles** |
+| `d2_p11` | three-deep walk `There (Label "k") (There (Label "l") (Here (Label "m")))` at a three-field row | `err type error at 17:41: cannot unify a with {m:a\| b}` | **compiles** |
+| `d2_p12` | a CONSUMER with a rigid tail (`pick : type l t rho. Has l t rho -> Int`) called with a constructed witness | `err type error at 23:11: cannot unify a with {l:a\| b}` | **compiles** |
+| `d2_p13` | THE FLAGSHIP'S MISSING HALF: a two-field `{ k : Int, l : Int }` environment, both fields read through `There`, the residual naming them off their label terms | `err type error at 33:27: cannot unify a with {k:a\| b}` | **compiles**, and the js arm RUNS it: `"k+l"`, rc=0 |
+| `d2_p14` | the record's own Bool-valued shape, well-typed: read the Bool field `k` out of `{ k : Bool, l : Int }` past `l` | `err type error at 19:22: cannot unify a with {k:a\| b}` | **compiles** |
+| `d2_p4` | §1's pa7 control: `g : Has l Int rho -> Has l Int { k : Bool \| rho }`, `g h = There (Label "k") h` | compiles | compiles |
 | `d2_p9` | pa7 with the explicit `type rho.` binder | compiles | compiles |
 | `d2_p5` | two `Here` reads, no `There` | compiles | compiles |
-| `d2_p7` | `Var "k" (There Here)` at `{ k : Bool, l : Int }` with `Var : String -> Has l a rho -> Expr rho a` — genuinely ill-typed (the witness says the row has `l : Bool`, the target says `l : Int`) | `err type error at 17:14: cannot unify a with {a:b| c}` (the wall, so it does not reach the real error) | `err type error at 16:1: cannot unify Int with Bool` — a REAL type error, not the wall |
+| `d2_p7` | `Var "k" (There Here)` at `{ k : Bool, l : Int }` with `Var : String -> Has l a rho -> Expr rho a` — genuinely ill-typed (the witness says the row has `l : Bool`, the target says `l : Int`) | `err type error at 17:14: cannot unify a with {a:b\| c}` (the wall, so it does not reach the real error) | `err type error at 16:1: cannot unify Int with Bool` — a REAL type error, not the wall |
 
 The last row matters: the one shape in this set that still refuses on this tree is
 refused for a type-correctness reason, and the message names the two field types. It is
@@ -1315,7 +1315,7 @@ Three calls, one difference each, native pipeline (`vendor/qbe/qbe f.ssa > f.s`,
 | probe | call | typecheck | native run |
 |---|---|---|---|
 | `p18`/`r4` | `read Here { n = 3, closed = 42, l = 7 }` | accepted | **`"7"`, rc=0** — sound: the record HAS the field the witness names, and `rec.l` is a run-time name lookup that works |
-| `r3` | `read Here { n = 1 }` with a body that reads only the KNOWN field `rec.n` | accepted | `"1"`, rc=0 — the witness `Here : Has l t { l : t | rho }` is NOT a witness for the row `{}`, and the call is accepted anyway: harmless only because nothing reads through it |
+| `r3` | `read Here { n = 1 }` with a body that reads only the KNOWN field `rec.n` | accepted | `"1"`, rc=0 — the witness `Here : Has l t { l : t \| rho }` is NOT a witness for the row `{}`, and the call is accepted anyway: harmless only because nothing reads through it |
 | `p16`/`p19` | `read Here { n = 3, closed = 42 }` / `read Here { n = 1 }` with the real body (`rec.l`) | accepted | **`qbe-rt: halt (a Mid prim reached its halt arm)`, rc=1**; the js arm traps (`memory access out of bounds`) |
 
 A well-typed program that halts is the soundness question, MEASURED rather than
@@ -1405,15 +1405,15 @@ type error, MEASURED). Probes in `/tmp/o1/`.
 |---|---|---|
 | `o1_a` | the flagship shape: `compile : type env a. Expr env a -> Code a`, the `Var` arm answering `.[ 1 ].` | `err type error at 31:13: cannot unify Bool with Int` (the `Lt` arm) |
 | `o1_b` | the same with `codeOfInt 1` in that arm | **compiles** |
-| `y1` | **the minimal reproducer**: `type E a = I : E Int | J : E Int`; `f : type a. E a -> Code a`; `I -> .[ 1 ].`, `J -> .[ 2 ].` | `err type error at 12:1: cannot unify number with a` |
+| `y1` | **the minimal reproducer**: `type E a = I : E Int \| J : E Int`; `f : type a. E a -> Code a`; `I -> .[ 1 ].`, `J -> .[ 2 ].` | `err type error at 12:1: cannot unify number with a` |
 | `y2` | `y1` with `codeOfInt 1` / `codeOfInt 2` | **compiles** |
 | `y5` | `y1` with `.[ 1 + 2 ].` / `.[ 3 + 4 ].` (`+` is a `number` too) | `cannot unify number with a` |
 | `y3` | `y1` with `B : E Bool` and `.[ 1 ].` on the Int side, `codeOfInt 0` on the Bool side | `escaping row equation: this branch's refinement of a (to Int) is needed to type the result` — the OTHER mask |
 | `x1` | NO BRANCH AT ALL: `f : type a. a -> Code a`, `f x = .[ 1 ].` | `cannot unify number with a` |
 | `x4` | a ONE-constructor GADT: `type E a = I : E Int`, `f : type a. E a -> Code a`, `I -> .[ 1 ].` | `cannot unify number with a` |
-| `y6` | NO QUOTE AT ALL: `type E a = I : E Int | J : E Int`, `f : type a. E a -> a`, `I -> 1`, `J -> 2` | `cannot unify number with a` |
-| `y4` | NO QUOTE: `I : E Int | B : E Bool`, `f : type a. E a -> a`, `I -> 1`, `B -> True` | `cannot unify number with Bool` (at the `True`) |
-| `z3` | NO QUOTE, the SOUND twin: `I : E Int | S : E String`, `f : type a. E a -> a`, `I -> 1`, `S -> "x"` | `cannot unify number with String` (the plain path's mask; the retry never runs because the plain path is what is reported) |
+| `y6` | NO QUOTE AT ALL: `type E a = I : E Int \| J : E Int`, `f : type a. E a -> a`, `I -> 1`, `J -> 2` | `cannot unify number with a` |
+| `y4` | NO QUOTE: `I : E Int \| B : E Bool`, `f : type a. E a -> a`, `I -> 1`, `B -> True` | `cannot unify number with Bool` (at the `True`) |
+| `z3` | NO QUOTE, the SOUND twin: `I : E Int \| S : E String`, `f : type a. E a -> a`, `I -> 1`, `S -> "x"` | `cannot unify number with String` (the plain path's mask; the retry never runs because the plain path is what is reported) |
 | `z2` | NO QUOTE, the NEGATIVE: the same, `S -> 2` (a `number` answer at a `String` index) | `cannot unify number with a` — must STAY red after any fix, with the message moving to `number with String` |
 | `m2` | the flagship shape with a flex literal in BOTH arms | `cannot unify number with a` |
 | `x3` | `q : Code Int`, `q = .[ 1 ].` (no rigid index) | **compiles** |
