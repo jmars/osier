@@ -2632,10 +2632,10 @@ isForall t =
             False
 
 
-{-| The base record's field, when that field IS a nested `type` binder: the
-`(fieldType, remainder)` pair the update seat needs. `Nothing` means "take the
-ordinary path" (the field is absent, the record is not known, or its type is a
-monotype).
+{-| The base record's field, when that field IS or CONTAINS a nested `type`
+binder: the `(fieldType, remainder)` pair the update seat needs. `Nothing`
+means "take the ordinary path" (the field is absent, the record is not known,
+or its type is a monotype).
 -}
 polyFieldOf : Label -> Type -> Maybe ( Type, Row )
 polyFieldOf label t =
@@ -2643,7 +2643,15 @@ polyFieldOf label t =
         TRecord row ->
             case restrictField label row of
                 Just ( ft, remainder ) ->
-                    if isForall ft then
+                    -- A3f U3 — `containsForall`, NOT `isForall`, the same
+                    -- dispatch U1 made at the record-LITERAL seat: a field whose
+                    -- type merely CONTAINS a binder (the functor's package shape
+                    -- `{ m : S }`, S a record of polytyped fields) has to reach
+                    -- the update seat's CHECK too. Under `isForall` such a field
+                    -- fell to infer-then-unify and the unifier refused its
+                    -- value by name (`a polymorphic type may not be unified`,
+                    -- MEASURED: examples/research/a3f-functors/RefuseUpdate.elm).
+                    if containsForall ft then
                         Just ( ft, remainder )
 
                     else
@@ -2978,7 +2986,21 @@ inferSetter ctx baseType (Node r ( fieldNode, valNode )) =
                                     )
 
                         _ ->
-                            ok (TRecord { fields = ( LLit f, fieldType ) :: remainder.fields, tail = remainder.tail })
+                            -- A3f U3 — a field type that CONTAINS a binder
+                            -- without being one (the package shape): CHECK the
+                            -- value against the field type, so a record literal
+                            -- re-enters `checkRecordAgainst` one level down and
+                            -- each binder inside meets its own
+                            -- `checkFieldAgainst` (skolemise → check → escape
+                            -- against the IMMEDIATE enclosing record type →
+                            -- unmark). There is no binder at THIS level, so no
+                            -- skolem is created and no escape surface is owed —
+                            -- the same shape as `checkRecordFields`'s arm.
+                            checkAgainst ctx r fieldType valNode
+                                |> map
+                                    (\_ ->
+                                        TRecord { fields = ( LLit f, fieldType ) :: remainder.fields, tail = remainder.tail }
+                                    )
 
                 Nothing ->
                     let* tv = inferExpr ctx valNode in

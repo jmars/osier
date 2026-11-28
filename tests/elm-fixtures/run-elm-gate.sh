@@ -2522,6 +2522,33 @@ elmerr a3f_pkg_escape 'type variable a is rigid (from the signature) and cannot 
 elmerr a3f_pkg_rigid 'cannot unify number with a'
 elmerr a3f_pkg_shape 'missing field extra'
 
+# --- A3f U3: THE RECORD-UPDATE SEAT ---
+#
+# `Infer.polyFieldOf` (the update seat's peek at the BASE record's field)
+# dispatched on `isForall`, so `{ p | m = { twice = ... } }` — a PACKAGE literal
+# written into a field whose type CONTAINS a binder without BEING one — was not
+# recognised, the value was inferred and the unifier refused it by name
+# (`a polymorphic type may not be unified` — MEASURED on main @351c9cc for
+# examples/research/a3f-functors/RefuseUpdate.elm and for a3f_upd_inline, the
+# RED-FIRST row). U3 dispatches on `containsForall` and CHECKS the value against
+# the field type: the literal re-enters `checkRecordAgainst` one level down, so
+# each nested binder meets A2b U2's `checkFieldAgainst` (skolemise → check →
+# escape against the IMMEDIATE enclosing record type → unmark). Unify.elm is
+# untouched — the fix routes around the unifier at check seats only, exactly as
+# U1 did at the record-LITERAL seat.
+#
+# THE POSITIVE uses `twice` at TWO instantiations (Int and String), so a seat
+# that shared one instantiation per field would red the second read. THE
+# NEGATIVE is the discriminator that separates "the check ran" from "the
+# unifier happened to refuse": the pre-fix path refused the same program as a
+# PolyUnify, the checked path refuses it as `cannot unify number with a` (the
+# binder is skolemised before the lambda is checked).
+#
+# Neither row registers a compile group, so the corpus baseline's artifact set
+# stays 170.
+add_check natrun a3f_upd_inline main "$(read_expected a3f_upd_inline)" "" "" "$FIX/a3f_upd_inline.elm" "" a3f_upd_inline "$FIX/a3f_upd_inline.elm"
+elmerr a3f_upd_rigid 'cannot unify number with a'
+
 # --- A3f U2: THE EXAMPLE (`examples/research/a3f-functors/`) ---
 #
 # The keystone shape the A3f seat exists for, as a program rather than a
@@ -2537,10 +2564,11 @@ elmerr a3f_pkg_shape 'missing field extra'
 # The two refusals beside it are the boundaries a reader hits first, both
 # measured and quoted in the example's README: `RefuseCapitalM.elm` — WBY's
 # capitalised `{ M : S }` is a PARSE refusal (record fields are lowercase-only),
-# so the surface is the ordinary record spelling; `RefuseUpdate.elm` — a record
-# UPDATE whose base field type CONTAINS a binder still dies in `PolyUnify`
-# (ledger #844, its own unit). Neither carries a row: the first refuses before
-# the checker, the second would move the matrix past the ratified count.
+# so the surface is the ordinary record spelling; `RefuseUpdate.elm` — since U3
+# the package-valued UPDATE is a CHECK, and what still refuses at that seat is a
+# value that only works at one instantiation (the `a3f_upd_rigid` class, ledger
+# #844). Neither example file carries its own row: the first refuses before the
+# checker, the second is pinned by the fixture row above it.
 #
 # Like the a3f_* block above, this row registers NO compile group, so the corpus
 # baseline's artifact set stays 170 and byte-identity keeps proving no live

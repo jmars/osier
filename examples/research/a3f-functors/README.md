@@ -125,19 +125,33 @@ the positive row are the first things a reader tries:
    field. Introducing a `Package` AST node and a capitalised binder parse was
    ruled out for v1: the parser module set is the bootstrap floor, and the
    record encoding is semantically exact (above).
-3. **The record-UPDATE seat still refuses.** A3f widened the record-LITERAL
-   seat and its result twin; `Infer.polyFieldOf` still dispatches on `isForall`,
-   so updating a field whose type contains a binder still takes
-   infer-then-unify (`RefuseUpdate.elm`, ledger **#844**):
+3. **The record UPDATE accepts a package, and still refuses one instantiation.**
+   A3f U1 widened the record-LITERAL seat and its result twin; A3f **U3** made
+   the same widening at the update seat (`Infer.polyFieldOf` dispatches on
+   `containsForall` now), so a package-valued update is CHECKED — gate row
+   `a3f_upd_inline`:
+
+   ```elm
+   bump : { m : S } -> { m : S }
+   bump p =
+       { p | m = { twice = \f x -> f (f x) } }
+   ```
+
+   What still refuses there is a value that only works at ONE instantiation:
+   the field's binder is skolemised before the lambda is checked, so
+   `RefuseUpdate.elm` (`{ p | m = { twice = \f x -> f 1 } }`, ledger **#844**,
+   row `a3f_upd_rigid`) answers
 
    ```
-   err type error at 30:11: a polymorphic type may not be unified — annotate
-   the argument ((a -> a) -> a -> a vs (type a. (a -> a) -> a -> a))
+   err type error at 34:33: cannot unify number with a
    ```
 
-   The same one-arm treatment (`containsForall` + `checkAgainst`) fixes it; it
-   is its own unit because it moves the matrix past this unit's ratified count.
-   Sound direction: an over-refusal, not a hole.
+   Before U3 the same program was refused one seat earlier and for a different
+   reason — `a polymorphic type may not be unified — annotate the argument
+   ((number -> a) -> b -> a vs (type a. (a -> a) -> a -> a))` at 30:11 — which
+   is exactly the difference between "the value was inferred and the unifier
+   refused it" and "the value was checked". Sound direction: an over-refusal,
+   not a hole.
 
 What is **not** here, and is not claimed: inference (a package type is never a
 definition's inferred type — every route above is annotation-directed), HKT
