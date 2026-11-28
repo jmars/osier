@@ -113,6 +113,7 @@ import Mid.RtLayout as RtLayout
 import Dict exposing (Dict)
 import Mid.Qbe.Il as Il exposing (Module, Func, Block, Inst(..), Jump(..), Ty(..), AbiTy(..), BinOp(..), CmpOp(..), UnaryOp(..), LoadOp(..), StoreTy(..), CallArg(..), TypeDef, DataDef, DataItem(..))
 import Mid.Qbe.Liveness as Liveness
+import Mid.Qbe.Print as Print
 import Set exposing (Set)
 -- `andThen` is EXPOSED because the `let*` desugar emits it BARE; the explicit
 -- `Result.andThen` call sites below keep the qualification and still resolve.
@@ -12871,10 +12872,18 @@ reboxBoolean dest raw s =
 {-| ONE definition of the static data item a Float value lives in, shared by
 the literal arm (`lowerLit`) and the raw read (`rawFloatOf`) so that the same
 float always resolves to the same `$dN` — `freshData` dedups on this key.
+
+THE KEY IS THE ITEM'S OWN SPELLING (`Print.printFloat`), not a second
+rendering: two formatters for one value is how `-0.0` and `0.0` ended up
+sharing one item — `String.fromFloat` prints both as "0", so the negative
+zero's item was a POSITIVE zero (MEASURED: `1.0 f/ -0.0` printed `Infinity`).
+Keying on the printed text makes the dedup question and the value question the
+same question, so `0.0` and `-0.0` are two items and two equal values are
+still one.
 -}
 floatData : Float -> S -> ( String, S )
 floatData f s =
-    freshData ("flt:" ++ String.fromFloat f)
+    freshData ("flt:" ++ Print.printFloat f)
         (\n -> { name = n, align = Just 8, items = [ DDouble f ], export_ = False })
         s
 
