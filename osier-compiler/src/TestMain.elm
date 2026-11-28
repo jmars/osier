@@ -16122,6 +16122,31 @@ a3fRows =
         -- skolem. The sound direction; it stays red.
         pkgEscapeSrc =
             header ++ sigDecl ++ "esc : { m : S } -> (type a. a -> a)\nesc p =\n    p.m.twice\n\n\nmain : Int\nmain =\n    0\n"
+
+        -- A3f U3 — THE RECORD-UPDATE SEAT. The setter writes a package LITERAL
+        -- into a field whose type CONTAINS a binder; the pre-U3 `isForall`
+        -- dispatch in `polyFieldOf` did not recognise the field, so the value
+        -- was inferred and the unifier refused it.
+        updDecl =
+            "bump : { m : S } -> { m : S }\nbump p =\n    { p | m = { twice = \\f x -> f (f x) } }\n\n\n"
+
+        -- The same update with a NAMED package value: the route that already
+        -- worked on main (the value's own annotation carried the binder), pinned
+        -- so the dispatch change cannot regress it.
+        updNamedDecl =
+            "impl : S\nimpl =\n    { twice = \\f x -> f (f x) }\n\n\nbumpN : { m : S } -> { m : S }\nbumpN p =\n    { p | m = impl }\n\n\n"
+
+        updInlineSrc =
+            header ++ sigDecl ++ applyDecl ++ updDecl ++ "main : Int\nmain =\n    apply (bump { m = { twice = \\f x -> f (f x) } })\n\n\ns : String\ns =\n    applyS (bump { m = { twice = \\f x -> f (f x) } })\n"
+
+        updNamedSrc =
+            header ++ sigDecl ++ applyDecl ++ updNamedDecl ++ "main : Int\nmain =\n    apply (bumpN { m = impl })\n\n\ns : String\ns =\n    applyS (bumpN { m = impl })\n"
+
+        -- The update value that only works at `number`: a CHECK skolemises the
+        -- field's binder first, so this refuses as `cannot unify number with a`
+        -- where the pre-U3 path refused the same program as a PolyUnify.
+        updRigidSrc =
+            header ++ sigDecl ++ applyDecl ++ "bumpR : { m : S } -> { m : S }\nbumpR p =\n    { p | m = { twice = \\f x -> f (f 1) } }\n\n\nmain : Int\nmain =\n    0\n"
     in
     [ check "A3f U1 accept — THE INLINE PACKAGE IS CHECKED, NOT INFERRED (the unit's RED-FIRST shape): `apply : { m : S } -> String` applied to `{ m = { twice = \\f x -> f (f x) } }` CHECKS, and the two reads of `p.m.twice` answer an Int and a String. The field's type CONTAINS a binder without BEING one, so the pre-U1 `isForall` dispatch inferred the literal and the unifier refused it (`a polymorphic type may not be unified`, MEASURED on main @860ebf5). The dispatch is `containsForall` now and the value is CHECKED against the field type, so the literal re-enters the record seat one level down and `twice`'s binder meets A2b U2's field seat"
         (inferPasses pkgInlineSrc)
@@ -16135,6 +16160,12 @@ a3fRows =
         (String.contains "missing field extra" (summaryOf pkgShapeSrc))
     , check "A3f U1 negative — A PACKAGE FIELD MAY NOT ESCAPE AS THE RESULT: `esc : { m : S } -> (type a. a -> a)` with `esc p = p.m.twice` refuses with the signature-rigid message. Handing a package's field back as a first-class polytype is a polytype flowing OUT of the checked position; the result seat skolemises the result's `a` and the field's instantiation is a function type, so they cannot meet. The refusal is the SOUND direction and it stays red after the dispatch change"
         (String.contains "is rigid (from the signature)" (summaryOf pkgEscapeSrc))
+    , check "A3f U3 accept — THE RECORD-UPDATE SEAT IS CHECKED, NOT INFERRED (the unit's RED-FIRST shape): `bump : { m : S } -> { m : S }` with `bump p = { p | m = { twice = \\f x -> f (f x) } }` CHECKS, and the two reads of the updated package answer an Int and a String. `polyFieldOf` dispatched on `isForall`, so a field whose type CONTAINS a binder was not recognised, the value was inferred and the unifier refused it (`a polymorphic type may not be unified`, MEASURED on main @351c9cc at examples/research/a3f-functors/RefuseUpdate.elm). The dispatch is `containsForall` now and the value is CHECKED against the field type"
+        (inferPasses updInlineSrc)
+    , check "A3f U3 accept — THE UPDATE WITH A NAMED PACKAGE (green before U3, pinned): `{ p | m = impl }` with `impl : S` CHECKS. The value's own annotation carried the binder here, so this route already worked; the row exists so the `containsForall` dispatch cannot regress the update that never needed it"
+        (inferPasses updNamedSrc)
+    , check "A3f U3 negative — THE UPDATE IS A CHECK, NOT AN INFERENCE: `{ p | m = { twice = \\f x -> f (f 1) } }` refuses `cannot unify number with a`. The field's binder is SKOLEMISED before the lambda is checked, so `+`'s flex `number` meets a rigid `a`. A seat that inferred the update value first would ALSO refuse this program, but as `a polymorphic type may not be unified` — the expected substring is what separates \"the check ran\" from \"the unifier happened to refuse\""
+        (String.contains "cannot unify number with a" (summaryOf updRigidSrc))
     ]
 
 
