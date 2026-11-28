@@ -376,6 +376,17 @@ compile_error() {
   add_check err "$name" "" "$exp" "" "" "$FIX/$name.elm" "$OUT/$name.ssa" compile_error
 }
 
+# compile_error2 <name> <auxname> <expected-substring>: the multi-module twin of
+# compile_error — <aux>.elm is compiled TOGETHER WITH <name>.elm (a cross-module
+# import) and the PAIR must ERR with the given message. (aliasrow_xmodule: a
+# row-tail alias imported from another module, whose kinds entry is per-file.)
+compile_error2() {
+  local name="$1" aux="$2" exp="$3"
+  register_group "$OUT/$name.ssa" "$FIX/$aux.elm" "$FIX/$name.elm"
+  GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").main"
+  add_check err "$name" "" "$exp" "" "" "$FIX/$name.elm" "$OUT/$name.ssa" compile_error2
+}
+
 # out_cmp <name> <file>: compare the raw file the fixture's native run wrote
 # (under "$FIX/out/") against "expected/<file>.txt".  <file> rides in the
 # COUT column, which no other kind uses.
@@ -1423,6 +1434,43 @@ compile_error rowgadt_fsm_narrow   "cannot be unified with {broken:a| b}"
 # field its refinement does not expose still errs.
 run rowgadt_fsm_nested main "$(read_expected rowgadt_fsm_nested)"
 compile_error rowgadt_fsm_nested_bad  "cannot be unified with {broken:a| b}"
+
+# --- U1: A ROW-TAIL TYPE ALIAS APPLIED TO A BARE VARIABLE (ledger #861/#865) ---
+# `type alias State marker = { marker | n : Int }` used as `State rho` with `rho`
+# a bare type variable. Before U1 the expansion DISCONNECTED the tail: the
+# signature's `rho` was converted KType and the body's row sentinel was
+# FRESHENED to an independent variable, so a declaration was checked against a
+# row it never had to satisfy — the five negatives below typechecked on the
+# pristine compiler and HALTED natively instead of being refused. After U1 the
+# expanded tail IS the argument variable, and the verdicts below are the INLINE
+# spelling's verdicts (the ORACLE: `{ rho | n : Int }` written out).
+# RED-FIRST, five — PRISTINE compiled every one of them (quoted verdicts are in
+# handoff-alias-row-sound-u1-result), and the fix must refuse by name.
+compile_error aliasrow_readl        "is rigid (from the signature) and cannot be unified with {l:a| b}"
+compile_error aliasrow_tailread     "is rigid (from the signature) and cannot be unified with {l:a| b}"
+compile_error aliasrow_boguswitness "cannot determine label a from a row with no fields"
+compile_error aliasrow_twocalls     "missing field l"
+compile_error aliasrow_plainread    "annotation is too general"
+# STAY-GREEN, four — the sound programs: the body reads only what the type
+# spells, and connecting the tail must not CLOSE the row (the second call in
+# aliasrow_known carries an `l`). Every one runs natively at its pin; the FSM's
+# two reducers (`readFrom`/`readCurrent`, the alias at a bare `from`/`to`) are
+# the in-tree idiom the fix must keep, and their readCurrent call is the
+# program the plan flagged as a PROJECTION — MEASURED, it agrees.
+run aliasrow_known      main "$(read_expected aliasrow_known)"
+run aliasrow_fsm        main "$(read_expected aliasrow_fsm)"
+run aliasrow_witnessok  main "$(read_expected aliasrow_witnessok)"
+run aliasrow_twook      main "$(read_expected aliasrow_twook)"
+# CONTROL: aliasrow_twocalls' program inline — PRE-EXISTING red on both
+# compilers, and the message the alias spelling must now match (the invariant
+# pinned as a row pair).
+compile_error aliasrow_inline_twin  "missing field l"
+# KNOWN FALSE REJECT (A5's cross-module kinds, P1): the alias imported from
+# another module has no kinds entry (typeKinds is per-file), so its row generic
+# stays KType and the connected tail is ill-kinded — a LOUD refusal of a sound
+# program, pinned so A5's interface work has a row to flip. PRISTINE compiled
+# it (loosely: the same hole, cross-module).
+compile_error2 aliasrow_xmodule aliasrow_xmodule_other "cannot unify a with {| a}"
 
 # --- A7a: LABEL VARIABLES in rows (docs/research/label-variables.md §8) ---
 # rowgadt_lvar: the acceptance program — `Here : Has l t { l : t | rho }` with

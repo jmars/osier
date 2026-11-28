@@ -326,6 +326,15 @@ zonkRow s row =
                         , tail = spliced.tail
                         }
 
+                    Just (TVar w) ->
+                        -- A row variable bound to ANOTHER VARIABLE. The only
+                        -- writer of a row-var-to-var binding is the alias
+                        -- expansion (`Env.expandAliasBody`), which binds the
+                        -- body's tail sentinel to the caller's argument var:
+                        -- the unifier always wraps a row bind in a `TRecord`
+                        -- (the arm above). So the expanded tail IS `w`.
+                        { fields = fields, tail = RVar w }
+
                     _ ->
                         -- Unbound (or a kind violation, which the unifier forbids).
                         { fields = fields, tail = RVar v }

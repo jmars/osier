@@ -2143,6 +2143,70 @@ checks rt rawMidText =
             Err err ->
                 False
         )
+    , check "env kinds a row-tail alias generic KRow (the connection's S1)"
+        (case Elm.Parser.parseToFile "module Mini exposing (..)\n\ntype alias Named r = { name : String | r }\n\ntype alias Weird a r = { value : a | r }\n" of
+            Ok file ->
+                let
+                    kinds =
+                        Env.collectFileTypeKinds "Mini" file.declarations
+                in
+                (Dict.get "Mini.Named" kinds == Just [ Rep.KRow ])
+                    && (Dict.get "Mini.Weird" kinds == Just [ Rep.KType, Rep.KRow ])
+
+            Err _ ->
+                False
+        )
+    , check "env expands a row-tail alias applied to a bare variable CONNECTED (t2)"
+        (case Elm.Parser.parseToFile "module Mini exposing (..)\n\ntype alias Named r = { name : String | r }\n" of
+            Ok file ->
+                let
+                    env =
+                        Env.collectFile file
+
+                    arg =
+                        Rep.var 9001 Rep.KRow Rep.FNone
+                in
+                case Env.expandAliases env (Rep.TCon "Mini.Named" [ Rep.TVar arg ]) Uni.emptyState of
+                    Ok ( Rep.TRecord row, _ ) ->
+                        (row.tail == Rep.RVar arg)
+                            && (row.fields == [ ( Rep.LLit "name", Rep.tString ) ])
+
+                    _ ->
+                        False
+
+            Err _ ->
+                False
+        )
+    , check "zonk follows a row-var-to-var tail binding (the expansion's write)"
+        (let
+            marker =
+                Rep.var -1 Rep.KRow Rep.FNone
+
+            w =
+                Rep.var 9002 Rep.KRow Rep.FNone
+
+            zonked =
+                Rep.zonk
+                    (Rep.extend marker (Rep.TVar w) Rep.emptySubst)
+                    (Rep.TRecord { fields = [ ( Rep.LLit "n", Rep.tInt ) ], tail = Rep.RVar marker })
+         in
+         case zonked of
+            Rep.TRecord row ->
+                row.tail == Rep.RVar w
+
+            _ ->
+                False
+        )
+    , check "alias: a row-tail alias body reading a field the type does not name is refused"
+        (case inferSrc "module Main exposing (..)\n\ntype alias State marker =\n    { marker | n : Int }\n\n\nf : type rho. State rho -> Int\nf rec =\n    rec.l\n\n\na =\n    f { n = 3 }\n" of
+            Err err ->
+                String.contains "is rigid" err.summary
+
+            Ok _ ->
+                False
+        )
+    , check "alias: a row-tail alias body reading the KNOWN field passes"
+        (inferPasses "module Main exposing (..)\n\ntype alias State marker =\n    { marker | n : Int }\n\n\nf : type rho. State rho -> Int\nf rec =\n    rec.n\n\n\na =\n    f { n = 3 }\n\n\nb =\n    f { n = 4, l = 7 }\n")
     , check "Record.remove as a value gives a clear diagnostic"
         (case inferSrc "module Main exposing (..)\n\nf =\n    Record.remove \"x\"\n" of
             Err err ->

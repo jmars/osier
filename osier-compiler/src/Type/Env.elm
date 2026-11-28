@@ -5,6 +5,7 @@ module Type.Env exposing
     , Instance
     , empty
     , collectFile
+    , collectFileTypeKinds
     , merge
     , insert, insertCtor, insertAlias
     , infixImpls
@@ -892,6 +893,33 @@ collectTypeKind self (Node _ decl) acc =
                                 KType
                         )
                         generics
+            in
+            Dict.insert qname kinds acc
+
+        AliasDeclaration aliasDecl ->
+            -- A type ALIAS's generics are kinded like an ADT's: `KRow` iff the
+            -- name appears at a record-tail position in the alias body. This
+            -- is what makes a signature's `State rho` convert `rho` as `KRow`
+            -- (`collectRowNames`), so the expansion's tail stays CONNECTED to
+            -- the argument instead of being freshened away (see
+            -- `expandAliases`/`freshenSentinels`).
+            let
+                qname =
+                    self ++ "." ++ nodeString aliasDecl.name
+
+                rowNames =
+                    collectRowTailNames (Node.value aliasDecl.typeAnnotation) []
+
+                kinds =
+                    List.map
+                        (\g ->
+                            if List.member g rowNames then
+                                KRow
+
+                            else
+                                KType
+                        )
+                        (List.map nodeString aliasDecl.generics)
             in
             Dict.insert qname kinds acc
 
@@ -3031,13 +3059,21 @@ accepting anything), and an alias given too many arguments has no meaning.
 The arity check fires here, at expansion, so the Infer pass can attach the use
 site's source range to the message.
 
-Any NEGATIVE-id sentinel that survives a legal expansion (a row-kind generic
-applied to a BARE type variable — its row tail is not a concrete record, so
-`Rep.zonk`'s row-splice does not fire) is FRESHENED to a fresh non-negative id
-drawn from the unification state's counter. This keeps sentinel ids out of the
-shared substitution: `unify` can never bind one, so a later independent use of
-the same alias can never observe an earlier use's binding through the same
-negative key.
+Any NEGATIVE-id sentinel that survives a legal expansion is FRESHENED to a
+fresh non-negative id drawn from the unification state's counter. This keeps
+sentinel ids out of the shared substitution: `unify` can never bind one, so a
+later independent use of the same alias can never observe an earlier use's
+binding through the same negative key.
+
+A row-kind generic applied to a BARE TYPE VARIABLE does NOT leave a sentinel:
+`collectTypeKind` kinds the alias's row-tail generics `KRow`, so the
+signature's variable is converted `KRow` too, and `expandAliasBody`'s
+substitution binds the body's tail sentinel to THAT variable — `Rep.zonkRow`
+follows the var-to-var binding, so the expanded tail IS the caller's variable
+(one row, not two disconnected ones). What still leaves a sentinel is an
+ILL-KINDED application — a row generic applied to something that is neither a
+record nor a variable (`Named Int`): the arity check below does not catch it,
+and freshening it keeps today's silent accept (see `freshenSentinels`).
 -}
 expandAliases : Env -> Type -> Uni.State -> Result String ( Type, Uni.State )
 expandAliases env t state =
@@ -3161,24 +3197,25 @@ fresh non-negative variable of the same kind and flex. The mapping is memoized
 per expansion so a sentinel appearing in several positions (a row generic used
 as two row tails) stays a single shared variable.
 
-A sentinel is only left by `expandAliasBody` when a row-kind generic is applied
-to a BARE type variable (e.g. signature `f : Named r -> String` with
-`type alias Named r = { name : String | r }`): `Rep.zonk` splices a row generic
-only when its argument is a concrete `TRecord`, so a bare-var argument leaves
-the `KRow` sentinel in the tail. Freshening it here to a fresh row var is what
-makes `f` POLYMORPHIC in its row tail (`forall r'. { name : String | r' } ->
-String`), which matches real Elm's reading of the signature.
+A sentinel is left by `expandAliasBody` only when a row-kind generic is applied
+to something that is NEITHER a record NOR a type variable (e.g. `Named Int`, an
+ill-kinded application the arity check at `expandAliases` does not catch):
+`Rep.zonk` splices a row generic when its argument is a concrete `TRecord`, and
+`Rep.zonkRow` follows it when the argument is a bare variable, so only the
+remaining shapes reach here. Freshening such a sentinel to a fresh row var
+keeps today's SILENT ACCEPT of the ill-kinded application (it ignores the
+argument rather than refusing it) — unchanged by the connection fix, which
+only covers the variable case.
 
-LIMITATION (kind inference, not a leak): the bare `r` in the signature is
-converted as `KType` (signatures do not know an alias's generic kinds at
-conversion time), so it does NOT survive into the expanded type — the fresh row
-var replaces it. For the common `Named r -> String` shape this is exactly right,
-but a signature that ALSO uses the SAME variable at a `KType` position
-(`f : Named r -> r -> String`) is ill-kinded and is silently accepted with the
-two occurrences DISCONNECTED (the row occurrence becomes an independent row var,
-the value occurrence stays `KType`). Rejecting it would need a full kind check
-over type variables, which this kindless HM variant deliberately omits; it is
-not reachable in the corpus/fixtures.
+The bare `r` of a signature is converted `KRow` when it is the argument of an
+alias whose generic is a row tail (`collectTypeKind`), so it survives into the
+expanded type: `f : Named r -> String` is `forall r. { name : String | r } ->
+String` with the SAME variable on both sides. A signature that ALSO uses `r` at
+a value position (`f : Named r -> r -> String`) is ill-kinded; the two
+occurrences are now one variable rather than two disconnected ones, but no
+kind check refuses the signature (kindless HM). Rejecting the remaining
+ill-kinded shapes would need a full kind check over type variables, which this
+variant deliberately omits; none is reachable in the corpus/fixtures.
 -}
 freshenSentinels : Type -> Uni.State -> ( Type, Uni.State )
 freshenSentinels t state =
