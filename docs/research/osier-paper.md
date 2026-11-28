@@ -331,11 +331,19 @@ external FSM translated to rows where per-state field reads use branch-local row
 not "the FSM expressed directly". (ii) A reducer whose *result* is a record at the refined row is
 rejected by the escape rule — including the state-*preserving* `Jiggle` update, because the
 refined variable there is the result index; the FSM keeps its state type-level, as the OCaml
-original does. (iii) The membership-witness reducer `read` is definable but not *callable* at a
-concrete witness (`read Here { n = 1, closed = 2 }` errs `cannot unify a with {l:a| b}` — a
-global bare-row-variable gap in the implementation, outside branch mode); the example keeps the
-witness as the shape `readFrom` reduces to, not as a working reducer. The example demonstrates
-capability where it holds and names the boundary where it does not.
+original does. (iii) The membership-witness reducer `read` is *not definable through the
+row-generic alias*. With `read : type l t rho. Has l t rho -> State rho -> t` and body `rec.l`,
+the declaration is refused — `type variable a is rigid (from the signature) and cannot be
+unified with {l:a| b}`, gate row `aliasrow_readl`, measured on `main` @ `d3085ef` (gate
+`PASS=770 FAIL=0`) — and the refusal is *sound* rather than a gap: a declaration whose body
+selects a literal field the witness's label does not name accepts a call at a record lacking
+that field and halts there (measured on the same declaration before the fix:
+`read Here { n = 1, k = 7 }` compiled and `qbe-rt` halted, rc=1). The only admitted spelling
+is the *inline* A7b shape — `Here : Label l -> Has l t { l : t | rho }`, record parameter
+`{ l : t | rho }`, body `getField lbl rec`, the gate's `rowgadt_fsm` — which compiles clean
+but likewise has no call at a concrete record (`missing field l`, probe `s1`). The example
+keeps the witness as the shape `readFrom` reduces to, not as a working reducer. The example
+demonstrates capability where it holds and names the boundary where it does not.
 
 ### 1.5 Why the cell stayed empty
 
@@ -2512,11 +2520,18 @@ or fixture-backed boundaries (marked), and none is silently hedged.
 - **Surface gaps** *(all completeness, not soundness)*: no type-level strings (labels are
   surface strings; `Has "x" t ρ` is inexpressible, so the example fixes `l` by the record's
   signature instead); record literals are closed (an open row can only be *named*, never
-  constructed); `{ | ρ }` bare-open does not parse; the update base must be a local variable.
-- **The membership-witness reducer is definable but not callable at a concrete witness** —
-  `read Here { n = 1, closed = 2 }` errs `cannot unify a with {l:a| b}`, the global
-  bare-`KRow`-variable-vs-record gap outside branch mode (Section 1.4); the FSM example keeps
-  the witness as a shape, not a working reducer. Relatedly, argument order matters for the
+  constructed — and a named open row has only the fields its type spells, so a body that
+  reads a literal the row does not name is refused rather than read at run time: gate row
+  `aliasrow_readl`); `{ | ρ }` bare-open does not parse; the update base must be a local
+  variable.
+- **The membership-witness reducer is not definable through a row-generic alias, and its inline
+  form has no call** — with `read : type l t rho. Has l t rho -> State rho -> t` and body `rec.l`
+  the declaration is refused (`is rigid (from the signature) and cannot be unified with
+  {l:a| b}`, gate row `aliasrow_readl`, `main` @ `d3085ef`), and the refusal is *sound*: before
+  the fix the same declaration compiled and `qbe-rt` halted at a call whose record lacked the
+  witness's field (`read Here { n = 1, k = 7 }`, rc=1). The inline A7b shape compiles clean and
+  errs `missing field l` at a concrete call (probe `s1`); the FSM example keeps the witness as a
+  shape, not a working reducer (Section 1.4). Relatedly, argument order matters for the
   FSM reducers (record-first checks; the symmetric event-first form is rejected at its call
   site) — an inference-order artifact of the implementation, which we report and do not
   attribute to typing-rule bias.

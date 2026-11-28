@@ -125,16 +125,21 @@ state-*preserving* `Jiggle` update (`{ rec | n = rec.n + 1 }`, `from = to =
 Closed`) is rejected, because the refined variable is the *result* index `to`,
 not the argument row: this is the paper's own `tier_R` rule. The FSM therefore
 keeps its state type-level (as OCaml does) and threads no record. (2) The
-membership-witness `read` is **definable AND, since w151 (`785c3e79`, the D3b
-ADT-kind fix), callable** at a concrete witness: the pre-w151 refusal
-`cannot unify a with {l:a| b}` was `bindVar`'s kind guard on a FLEX row variable
-meeting a record outside branch mode, and that arm now binds through `bindRowVar`
-(`docs/research/label-variables.md` §14 has the two-compiler probe table).
-`read Here { n = 3, closed = 42, l = 7 }` prints 7. **It is still not a SAFE
-reducer**: a call whose record does NOT carry the field the witness names
-(`read Here { n = 1 }`) is also accepted and then HALTS at run time — §14.7
-measures it and names it as the D2 fix unit's first gate row — so it stays the
-crux shape `readFrom` reduces to, not a working reducer. (3) The argument order
+membership-witness `read` is **not definable through the row-generic alias**, and the
+reason is soundness rather than a gap: `read : type l t rho. Has l t rho -> State rho ->
+t` with body `rec.l` is now REFUSED at its declaration (`type variable a is rigid (from
+the signature) and cannot be unified with {l:a| b}`, gate row `aliasrow_readl`), because a
+row-tail alias applied to a bare variable expands CONNECTED — `State rho` IS
+`{ rho | n : Int }` (`docs/research/label-variables.md` §14.9). Before the fix that same
+declaration compiled, and a call at a record which lacks the field its body reads HALTED
+at run time (`read Here { n = 1, k = 7 }`, probe `k1`, quoted in `aliasrow_readl`'s
+header; §14.7 has the table). The only admitted spelling is the *inline* A7b shape — the
+witness carries its label (`Here : Label l -> Has l t { l : t | rho }`) and the record
+parameter is `{ l : t | rho }` with body `getField lbl rec` — which compiles clean but has
+no call at a concrete record either:
+`read (Label "l") (Here (Label "l")) { l = 7, n = 1 }` errs `missing field l` (probe
+`s1`). So `read` stays the crux shape `readFrom` reduces to, not a working reducer. (3)
+The argument order
 matters as a *kinding + global-mode* artifact of argument-unification order:
 `readFrom` (record *first*) compiles; the symmetric `readTo` (event first) is
 rejected at its call site. This is an inference-order artifact of Osier's
