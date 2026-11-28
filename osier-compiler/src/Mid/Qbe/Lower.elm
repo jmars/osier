@@ -190,6 +190,7 @@ type alias Cold =
     , rawInt : Dict Int Il.Arg -- binder id -> the RAW `l` operand holding it (S4)
     , rawFloat : Dict Int Il.Arg -- binder id -> the RAW `d` operand holding it (S4f)
     , rawWord : Dict Int Il.Arg -- binder id -> raw word temp (Rt raw nodes; see lowerRawArg)
+    , paramPayload : Dict Int ( Il.Arg, Int ) -- F7: binder id -> (the ADDRESS of the parameter's boxed Value, the payload's byte offset), for a WORD-CLASS parameter of a VALUE-ABI defun — a raw use reads the payload AT THE USE (see rawWordArg's Var arm; the map is built by lowerFunBody's `wordParamReads`)
     , intBinders : Set Int -- binder ids whose value IS an Int (S4; boxed or raw)
     , table : Dict String QbeTypes.Entry -- the S1 side table (S4 reads it)
     , rep : Bool -- S4's pass switch (QBE_NOREP=1 -> False)
@@ -2575,6 +2576,7 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                         , rawInt = Dict.empty
                         , rawFloat = Dict.empty
                         , rawWord = Dict.empty
+                        , paramPayload = Dict.empty
                         , intBinders = Set.empty
                         , table = table.defuns
                         , rep = rep
@@ -4750,6 +4752,65 @@ lowerFunBody entry key qname lambda captures rt sOuter =
         slotBase =
             resultSlotBase sOuter.c.layout
 
+        -- F7 — A WORD-CLASS PARAMETER OF A VALUE-ABI DEFUN.  The checker
+        -- ADMITS `word`/`*T` parameters in a signature that is not all-word
+        -- (J11 refuses bool/float/struct/array there by name and lets these two
+        -- through), and the value ABI carries them as ordinary frame slots with
+        -- the CALLER boxing the word — a number tag plus the payload word,
+        -- MEASURED on the caller's staging.  A raw use of such a parameter
+        -- (`mknum(w)`, `w + 1`, `w < 3`, a raw call argument) therefore needs
+        -- the PAYLOAD, and before F7 there was no entry for it anywhere, so it
+        -- died at rawWordArg with "binder id N is not a raw word".
+        --
+        -- THE READ IS AT THE USE, NOT HOISTED INTO THE PROLOGUE, and that is
+        -- the correctness property: `lowerSelfTail` REBINDS the parameter slots
+        -- (`recur` blits the newest argument into them) and an assignment would
+        -- rewrite the slot too, so a prologue temp would hand every later pass
+        -- the FIRST iteration's payload.  The base is the parameter's SLOT, or
+        -- the incoming `%a<i>` pointer for a ptrRead body (which owns no slot —
+        -- `ptrReadKeys` excludes self-tails, so that read cannot go stale), and
+        -- the offset is the layout's payload base: 8 on the val arm, where the
+        -- payload word IS the word.  The word arm has no payload WORD at a
+        -- fixed offset — its box is a tagged Value word — so there the read is
+        -- `wordPayloadWord` (the arm's one payload-extraction seat), which
+        -- untags a fixnum; a word can only be boxed on that arm as a fixnum,
+        -- because `mknum`'s assert is the caller's bound.
+        --
+        -- The declared CLASS comes from `valParams` (the .mid signature), whose
+        -- `False` is exactly a scalar class: on a non-all-word signature the
+        -- checker admits only `word`/`*T` of the scalar classes, so a `False`
+        -- here IS word-class.  A key ABSENT from the table is all-`:val` (the
+        -- Elm-lane defuns and the conservative default), so it contributes
+        -- nothing.
+        wordParamReads =
+            if entry && rt == RtGeneric && not rawAbi then
+                let
+                    classes =
+                        Maybe.withDefault [] (Dict.get key sOuter.c.valParams)
+                in
+                List.indexedMap
+                    (\i p ->
+                        if (List.drop i classes |> List.head) == Just False then
+                            Just
+                                ( p.id
+                                , ( if ptrReadD then
+                                        Il.Tmp ("a" ++ String.fromInt i)
+
+                                    else
+                                        Il.Tmp (slotTmp (i + slotBase))
+                                  , sOuter.c.layout.payloadBase
+                                  )
+                                )
+
+                        else
+                            Nothing
+                    )
+                    lambda.params
+                    |> List.filterMap identity
+
+            else
+                []
+
         s0 =
             { blocks = []
             , curLabel = "start"
@@ -4872,6 +4933,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
 
                     else
                         Dict.empty
+                , paramPayload = Dict.fromList wordParamReads
                 , intBinders = intParams
                 , layout = sOuter.c.layout
                 , table = sOuter.c.table
@@ -10115,7 +10177,49 @@ rawWordArg exp s =
                             Ok ( a, s )
 
                         Nothing ->
-                            Err ("qbe: binder id " ++ String.fromInt id ++ " is not a raw word — value binders cannot appear in raw-argument positions")
+                            case Dict.get id s.c.paramPayload of
+                                Just ( base, off ) ->
+                                    -- F7: a WORD-CLASS parameter of a VALUE-ABI
+                                    -- defun — its slot holds the boxed Value
+                                    -- the CALLER built, so the raw word is the
+                                    -- box's PAYLOAD.  Read at the use, so a
+                                    -- self-tail's parameter rebind is visible
+                                    -- on every pass.
+                                    if wordArm s then
+                                        -- THE WORD ARM boxes a word as a
+                                        -- tagged Value WORD (MEASURED: the
+                                        -- caller stages the literal 41 as
+                                        -- `storel 328`), so the read is the
+                                        -- arm's ONE payload-extraction seat:
+                                        -- a fixnum comes back `sar`-ed, and a
+                                        -- shape with no payload word refuses
+                                        -- loudly there rather than returning a
+                                        -- tag.  `mknum`'s assert at the CALL
+                                        -- is the arm's bound: an i61 word is
+                                        -- the only word a 64-bit tagged Value
+                                        -- can carry.
+                                        Ok (wordPayloadWord PAny base 0 s)
+
+                                    else
+                                        let
+                                            ( addr, s1 ) =
+                                                if off == 0 then
+                                                    ( base, s )
+
+                                                else
+                                                    let
+                                                        ( pa, s2 ) =
+                                                            freshTmp s
+                                                    in
+                                                    ( Il.Tmp pa, emit (Bin (Just pa) L Add base (Il.Con off)) s2 )
+
+                                            ( pv, s3 ) =
+                                                freshTmp s1
+                                        in
+                                        Ok ( Il.Tmp pv, emit (Load (Just pv) L LoadL addr) s3 )
+
+                                Nothing ->
+                                    Err ("qbe: binder id " ++ String.fromInt id ++ " is not a raw word — value binders cannot appear in raw-argument positions")
 
         Unsafe (RawAllocVector len) ->
             rawWordArg len s
@@ -13831,12 +13935,17 @@ isRawWordExp abi exp =
 `isRawWordExp` cannot see (it is a pure node test): `Var id` where `id` is in
 `s.c.rawWord`.  `rawWordArg`'s `Var` arm resolves such a read, so the binding is
 a straight alias of the same `l` operand — no temp, no slot, no copy.
+
+F7 adds `paramPayload`: a WORD-CLASS parameter of a VALUE-ABI defun is not raw
+itself (its slot holds a boxed Value), but `rawWordArg` resolves it to the
+payload read, so `word z = w;` binds z to that raw operand — the same alias
+rule, one map over.
 -}
 isRawVarAlias : S -> Exp -> Bool
 isRawVarAlias s exp =
     case exp of
         Var id ->
-            Dict.member id s.c.rawWord
+            Dict.member id s.c.rawWord || Dict.member id s.c.paramPayload
 
         _ ->
             False
