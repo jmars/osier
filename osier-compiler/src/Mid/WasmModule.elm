@@ -101,18 +101,19 @@ still a loud error); `frontKeys` is the audited front end's output and
 `rtKeys` is `rt.programPair`'s two halves — the runtime's prim and GC seats.
 
 `floatParams` / `floatResults` are todo #4a's BOUNDARY FLOAT FACTS, computed
-from the checker's schemes (`floatFactsOf`): a defun's per-parameter `Float`-ness
-and the set of defuns whose RESULT type is exactly `Float`.  The JS half reads
-them where a value crosses into wasm (`Mid.Js.Emit`'s `FloatFacts`), because the
-JS number type cannot carry the tag itself.
+from the checker's schemes (`floatFactsOf`): the BOXING SHAPE of each
+parameter (`Mid.Js.Emit.FloatShape`) and of each defun's result.  The JS half
+reads them where a value crosses into wasm (`Mid.Js.Emit`'s `FloatFacts`),
+because the JS number type cannot carry the tag itself.  R1 (w324's residual)
+is why they are SHAPES and not flags: a container's ELEMENTS need the tag too.
 -}
 type alias Program =
     { defuns : Dict String Defun
     , frontKeys : Set String
     , rtKeys : Set String
     , userKeys : Set String
-    , floatParams : Dict String (List Bool)
-    , floatResults : Set String
+    , floatParams : Dict String (List JsEmit.FloatShape)
+    , floatResults : Dict String JsEmit.FloatShape
     }
 
 
@@ -504,7 +505,9 @@ emitFront program entryKey =
                                         , seats = servedSeats
                                         , entry = entryKey
                                         }
-                                        { entry = Set.member entryKey program.floatResults
+                                        { entry =
+                                            Maybe.withDefault (JsEmit.FScalar False)
+                                                (Dict.get entryKey program.floatResults)
                                         , params = program.floatParams
                                         }
                                         frontDefuns
@@ -870,7 +873,7 @@ lowerUnits :
     MidRt.Runtime
     -> Dict String Int
     -> Dict String (List ( Range, Type ))
-    -> { params : Dict String (List Bool), results : Set String }
+    -> { params : Dict String (List JsEmit.FloatShape), results : Dict String JsEmit.FloatShape }
     -> Bool
     -> List MidRt.UserModule
     -> List MidModule.Unit
@@ -933,9 +936,9 @@ lowerUnits rt globals nodeTypesByModule floatFacts typeCtlLit userModules units 
             )
 
 
-{-| THE BOUNDARY FLOAT FACTS (todo #4a): for every defun key the program can
-name, the checker's `Float`-ness of each PARAMETER (by position) and of the
-RESULT.
+{-| THE BOUNDARY FLOAT FACTS (todo #4a, shapes since R1): for every defun key
+the program can name, the BOXING SHAPE of each PARAMETER (by position) and of
+the RESULT.
 
 WHERE THEY COME FROM, and why this is the same seat the native lane reads: the
 checker's SCHEME for the defun.  `Mid.Qbe.Types` carries exactly these schemes
@@ -952,11 +955,10 @@ for its parameter — while its SIGNATURE is exactly the fact needed.  The schem
 also needs no `Range`, which the Mid tree has already dropped by this point.
 
 DENY BY DEFAULT: a key with no scheme (a synthetic defun, an instantiated
-wrapper, an untested unit) simply gets no entry, and a scheme whose result is
-not exactly `Float` (`number`, a type variable, a function) is not a Float
-result.  Nothing here guesses.
+wrapper, an untested unit) simply gets no entry, and a type `shapeOf` cannot
+describe is `FScalar False` — the F1 rule.  Nothing here guesses.
 -}
-floatFactsOf : Env -> List ( String, Env.Scheme ) -> List String -> { params : Dict String (List Bool), results : Set String }
+floatFactsOf : Env -> List ( String, Env.Scheme ) -> List String -> { params : Dict String (List JsEmit.FloatShape), results : Dict String JsEmit.FloatShape }
 floatFactsOf env groupSchemes keys =
     let
         groupDict =
@@ -973,7 +975,7 @@ floatFactsOf env groupSchemes keys =
         one key =
             case Maybe.map .body (schemeFor key) of
                 Just body ->
-                    Just ( key, argFloats body, body == floatType )
+                    Just ( key, argShapes body, shapeOf body )
 
                 Nothing ->
                     Nothing
@@ -981,10 +983,8 @@ floatFactsOf env groupSchemes keys =
         rows =
             List.filterMap one keys
     in
-    { params = Dict.fromList (List.map (\( key, flags, _ ) -> ( key, flags )) rows)
-    , results =
-        Set.fromList
-            (List.filterMap (\( key, _, isFloat ) -> if isFloat then Just key else Nothing) rows)
+    { params = Dict.fromList (List.map (\( key, shapes, _ ) -> ( key, shapes )) rows)
+    , results = Dict.fromList (List.map (\( key, _, shape ) -> ( key, shape )) rows)
     }
 
 
@@ -996,16 +996,45 @@ floatType =
     Rep.TCon "Float" []
 
 
-{-| One flag per PARAMETER of a defun's type, `True` when that parameter is
-exactly `Float`.  A non-function type (a 0-arity defun's result) has no
-parameters, so the list is empty — which `Mid.Js.Emit.floatParams` accepts only
-for a defun with no parameters.
+{-| The BOXING SHAPE of a value of this type — `Mid.Js.Emit.FloatShape`, read
+off the checker's type rather than inferred (the emitter refuses to be a second
+type checker; this is a reading of a fact it was handed).
+
+  - `Float` is a float scalar; anything else is not, so it keeps the F1 rule;
+  - `List a` is a cons chain whose head is an `a` and whose TAIL IS THE SAME
+    LIST — spelled `FCons (shapeOf a) FSelf`, the self marker that keeps a
+    10-element list from being described only to a fixed depth;
+  - a tuple is a cons chain of its parts (`buildTuple`).
+
+A record is deliberately NOT described: the js half builds one as the pre-(E)
+assoc chain while the native lane is positional, so the value already differs
+from native on its representation (`Mid.Js.Emit.FloatShape`'s note has the
+measurement), and a positional field shape would have to guess the field order.
+A user ADT (`Con`, boxed as a tag-plus-fields vector) is not described either:
+the scheme gives the type's parameters, not the constructor's field types.
 -}
-argFloats : Type -> List Bool
-argFloats t =
+shapeOf : Type -> JsEmit.FloatShape
+shapeOf t =
+    case t of
+        Rep.TCon "List" [ a ] ->
+            JsEmit.FCons (shapeOf a) JsEmit.FSelf
+
+        Rep.TTuple parts ->
+            List.foldr (\p acc -> JsEmit.FCons (shapeOf p) acc) JsEmit.FSelf parts
+
+        _ ->
+            JsEmit.FScalar (t == floatType)
+
+
+{-| One shape per PARAMETER of a defun's type.  A non-function type (a 0-arity
+defun's result) has no parameters, so the list is empty — which
+`Mid.Js.Emit.floatParams` accepts only for a defun with no parameters.
+-}
+argShapes : Type -> List JsEmit.FloatShape
+argShapes t =
     case t of
         Rep.TFun arg rest ->
-            (arg == floatType) :: argFloats rest
+            shapeOf arg :: argShapes rest
 
         _ ->
             []

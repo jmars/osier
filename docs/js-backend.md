@@ -74,9 +74,16 @@ WebAssembly-undefined all byte-identical).
 - Word arm on the JS side: refused by design (i61 > 2^53); Int literals > 2^53 refuse at emit. The
   wasm side would take i64 natively but the osier JS side cannot — parked BigInt unit.
 - Floats: type-aware boxing (W#4a) fixed the `.0` divergences (19-float zoo byte-identical to native).
-  Residuals: R1 a float inside a container still loses `.0` (box recursion carries no flags); R2
-  `Str.fromFloat (Basics.toFloat 4)` prints `4.0` on js vs `4` native (the word-arm toFloat lie) —
-  owner decision pending.
+  The two residuals w324 recorded are CLOSED (w382): R1 a float inside a container (`[ 2.0, 1.5 ]`,
+  `[ [ 2.0 ], … ]`, a float in a list's TAIL) now boxes with the container's element SHAPES read off
+  the checker's type (`Mid.Js.Emit.FloatShape`), so it is byte-identical to native; R2
+  `Str.fromFloat (Basics.toFloat 4)` prints `4` on both arms — a wrapper defun whose body is a
+  saturated call to a prim wrapper (`Str.fromFloat f = strPrim f`) is inlined at its call site when
+  every argument's shape is decidable, so the argument's own tag wins over the declared `Float`
+  parameter, while an undecidable argument (`fromFloat (1.5 + 0.5)`) keeps the parameter's tag.
+  Still open, named: a RECORD value differs from native on its REPRESENTATION (the js half builds
+  the pre-(E) assoc chain, native is positional: `{ x = 3 }` prints `[cons [cons x . 3] . []]` vs
+  `[record 3]`), so `{ x = 2.0 }` is not byte-identical for that reason and not for the tag's.
 - 64 MiB heap ceiling (loud OOM past it); node reaps spawned children only at exit (zombies per exec
   in a long-running exec loop); `/proc`-based waitpid is Linux-only; the wasm2js sidecar needs
   BigInt (any modern engine).
