@@ -619,6 +619,14 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     -- the val arm while the stock one emits the word arm, i.e.
                     -- the .ssa fixed point would stop closing on its first run.
                     , wordVal = True
+                    -- (VAL-REMOVAL U1a) THE WORD WIDTH: 64, matching run.js's
+                    -- default (`QBE_WORDWIDTH` unset -> 64).  Hand-copied like
+                    -- every other default here, and it MUST agree: the seed is
+                    -- this file's own emit, so a twin left at 32 would make the
+                    -- native compiler emit `word32Layout` while the stock one
+                    -- emits `wordLayout` — the .ssa fixed point would stop
+                    -- closing (and U1a's w32 lowering refuses anyway).
+                    , wordWidth = 64
                     , consArr = True
                     , rec = True
                     , typeSpec = True

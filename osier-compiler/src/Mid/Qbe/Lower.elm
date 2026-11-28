@@ -1,4 +1,4 @@
-module Mid.Qbe.Lower exposing (Census, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmUnported, wordSurfaceUnported, wordSurfaceUnportedWith)
+module Mid.Qbe.Lower exposing (Census, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmLayout, wordArmUnported, wordSurfaceUnported, wordSurfaceUnportedWith)
 
 -- Mid.Qbe.Lower — Mid.Ir -> Qbe.Il (native-backend stage 1; handoff-qbe-lower).
 --
@@ -985,18 +985,45 @@ wordArmUnsupported what =
         ++ " — the word arm stops at its un-ported constructs instead of emitting half-word code (nothing was emitted). The worklist is beside `wordLayout` in Mid/RtLayout.elm; the ported/un-ported table is in handoff-perf-vr3b2-result."
 
 
+{-| THE 4-BYTE WORD INSTANCE'S LOUD GATE (VAL-REMOVAL V1/U1a).
+
+`QBE_WORDWIDTH=32` selects `RtLayout.word32Layout` — the instance exists, its
+constants are pinned, and the FAMILY predicates below already answer "word arm"
+for it.  What does NOT exist yet is the EMITTER for a 4-byte word: `Lower`'s
+instruction spellings (the `l` sites), `Il`/`Print`/`Encode`/`Liveness`'s
+type tables (U1b) and `runtime.mid`'s width-dependent text (U1c) are still
+8-byte.  So a w32 compile stops HERE, before any IL, for the same reason the
+word arm's own choke point exists: a half-w32 emit LINKS CLEANLY and then reads
+another width's bytes at the wrong offset.  The refusal is one sentence naming
+the unit that removes it, and nothing is emitted.
+-}
+word32Unsupported : String
+word32Unsupported =
+    "qbe: QBE_WORDWIDTH=32 is NOT IMPLEMENTED yet (VAL-REMOVAL V1/U1a): the `word32Layout` instance exists and is selected, but the emitter's instruction spellings and the runtime's width-dependent text are still 8-byte-word (`l`) — those are U1b's (readers/emitter) and U1c's (runtime text). Nothing was emitted: a 32-bit-word compile fails here rather than producing a half-w32 module."
+
+
 {-| Is this emit running for the 8-byte tagged-word instance?  ONE predicate,
 read by every per-construct gate, so a gate cannot disagree with the arm it is
 guarding.
 -}
 wordArm : S -> Bool
 wordArm s =
-    s.c.layout == RtLayout.wordLayout
+    wordArmLayout s.c.layout
 
 
+{-| THE WORD FAMILY, NOT ONE INSTANCE (VAL-REMOVAL V1/U1a).  This used to be
+`s.c.layout == RtLayout.wordLayout`, which was the whole family while there were
+TWO instances.  With a THIRD — `word32Layout`, the same representation one word
+narrower — record equality answers False for it and every per-construct gate
+would flip to the VAL path on a word-family layout: the silent-wrong the plan
+named as this unit's likeliest defect.  So the predicate is the two fields that
+DEFINE the family — the tag names the kind (`heapTagIsKind`) and a body unit is
+ONE word (`valuePayloadWords` 0) — and both word instances answer True while
+`valLayout` answers False (TestMain pins all three).
+-}
 wordArmLayout : RtLayout.ValLayout -> Bool
 wordArmLayout layout =
-    layout == RtLayout.wordLayout
+    layout.heapTagIsKind && layout.valuePayloadWords == 0
 
 
 {-| U3b — THE RESULT AREA'S WIDTH IN SLOTS, the ONE statement of it.  A
@@ -2383,7 +2410,15 @@ module is `lowerWith`'s, byte for byte: the counters are written, never read.
 -}
 lowerWithCensus : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Switches -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String ( Il.Module, Census )
 lowerWithCensus layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey =
-    lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey
+    if RtLayout.isWord32Layout layout then
+        -- U1a: the instance is selected by the knob, the emitter for it is
+        -- U1b's and the runtime text is U1c's.  Refuse HERE, before any IL —
+        -- the same invariant as the word arm's choke point (one refusal means
+        -- NO module), and the reason a w32 compile cannot half-work.
+        Err word32Unsupported
+
+    else
+        lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey
 
 
 {-| The val arm's body.  Its 9th positional slot is THE CONTRACTION FAMILY's

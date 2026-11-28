@@ -11,10 +11,14 @@ port module Main exposing (main)
 --   {entriesJson}       — a JSON array of strings, one ENTRY DEFUN KEY per
 --     group ("<Mod>.<fn>"): the QBE backend roots reachability at the
 --     group's own entry, so a batch can lower every group in one process.
---   {qbeFlatten}/{qbeRep}/{...}/{qbeMono}/{qbeWordVal} — the QBE backend's
---     A/B switches (see run.js).  `qbeWordVal` is `QBE_VALREP=word` (VR3b1):
---     it selects the WORD value-representation instance, which the emitter
---     does not lower yet — it stops with a loud error naming the construct.
+--   {qbeFlatten}/{qbeRep}/{...}/{qbeMono}/{qbeWordVal}/{qbeWordWidth} — the
+--     QBE backend's A/B switches (see run.js).  `qbeWordVal` is
+--     `QBE_VALREP=word` (VR3b1): it selects the WORD value-representation
+--     instance, which the emitter does not lower yet — it stops with a loud
+--     error naming the construct.  `qbeWordWidth` is `QBE_WORDWIDTH=32|64`
+--     (default 64, VAL-REMOVAL V1/U1a): the word arm's WIDTH, mapped to its
+--     instance by `Mid.QbeModule.layoutOf` (32 is refused by the lowering
+--     until U1b/U1c).
 --   {qbeWordArmProbe} — `QBE_WORDARM_PROBE=<name>` (perf VR3b3): emit ONE
 --     word-arm BEHAVIOUR PROBE (`Mid.Qbe.WordArmProbe`) instead of compiling
 --     the groups.  This is the CLI route `tools/qbe/word-arm-probe.sh` uses to
@@ -100,6 +104,7 @@ type alias Flags =
     , qbeLeafFree : Bool
     , qbeFastPayload : Bool
     , qbeWordVal : Bool
+    , qbeWordWidth : Int
     , qbeWordArmProbe : String
     , interpretEntry : String
     , interpretMode : String
@@ -346,6 +351,7 @@ toQbeFlags flags =
     , affine = flags.qbeAffine
     , affineCensus = flags.qbeAffineCensus
     , wordVal = flags.qbeWordVal
+    , wordWidth = flags.qbeWordWidth
     , consArr = flags.qbeConsArr
     , rec = flags.qbeRec
     , typeSpec = flags.qbeTypeSpec

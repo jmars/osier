@@ -4746,6 +4746,186 @@ checks rt rawMidText =
             && String.contains "type :val = align 8 { w, l, l, l, l }\n"
                 (Print.print { layout = RtLayout.valLayout, types = [], datas = [], funcs = [] })
         )
+    -- ============ VAL-REMOVAL V1/U1a — THE 4-BYTE WORD INSTANCE ============
+    -- The THIRD layout instance (`word32Layout`) behind `QBE_WORDWIDTH=32|64`.
+    -- Four things this unit must state, and one it must NOT: the instance's own
+    -- numbers, the DERIVED fixnum bound (2^28 here, 2^60 there), the arm
+    -- predicate staying a FAMILY predicate with a third instance in the tree,
+    -- and the knob's ONE mapping including its two refusals — so a width nobody
+    -- chose cannot be silently resolved.  NOT here: any emitter change (U1b) or
+    -- any runtime-text change (U1c); a w32 LOWERING refuses, and the last row
+    -- pins that it does.
+    , check "VAL-REMOVAL U1a — THE 4-BYTE WORD INSTANCE: `word32Layout` is the word arm ONE WORD NARROWER (wordBytes 4, valSizeBytes 4, `:val` = { w }, the i29 fixnum bound) and the SAME representation (tag in the low 3 bits, no tag word before the payload, a 2-word GC header), so every field that must NOT move with the width is asserted against `wordLayout` rather than restated. THE KIND FIELD IS MEASURED, NOT INHERITED: `heapKindShift`/`heapKindMask` stay bits 24..27 of the flags word because runtime.mid's `Rt.kindHdr` packs `kind * 16777216` (2^24) ABOVE a 22-bit class ladder — a 32-bit flags word holds class 2..23, kind 24..27 and the collector's high bits, and a 4 GiB address space never needs a 23rd class bit, so the plan's suggested shift 8 (which lands INSIDE the class field) is not the number the packing implies"
+        (RtLayout.word32Layout.wordBytes
+            == 4
+            && RtLayout.word32Layout.valSizeBytes
+            == 4
+            && RtLayout.word32Layout.valQbeFields
+            == [ "w" ]
+            && RtLayout.word32Layout.payloadBase
+            == 0
+            && RtLayout.word32Layout.valuePayloadWords
+            == 0
+            && RtLayout.word32Layout.valueTagBytes
+            == 0
+            && RtLayout.word32Layout.tagMask
+            == 7
+            && RtLayout.word32Layout.tagBits
+            == 3
+            && RtLayout.word32Layout.heapTagIsKind
+            && RtLayout.word32Layout.booleanSplit
+            -- THE KIND FIELD: the same bits as the 8-byte word (see the title)
+            && RtLayout.word32Layout.heapKindShift
+            == RtLayout.heapKindShift
+            && RtLayout.word32Layout.heapKindMask
+            == RtLayout.heapKindMask
+            && RtLayout.heapKindShift
+            == 24
+            && RtLayout.heapKindMask
+            == 15
+            -- the immediates are VALUES, not widths: unchanged
+            && RtLayout.word32Layout.tagNumber
+            == 0
+            && RtLayout.word32Layout.tagTrue
+            == 3
+            && RtLayout.word32Layout.tagFalse
+            == 4
+            && RtLayout.word32Layout.tagNil
+            == 2
+            && RtLayout.word32Layout.tagError
+            == 5
+            -- NOT the width: the rt_callN dispatch bound (RtLayout boundaries 2/3)
+            && RtLayout.word32Layout.maxArity
+            == RtLayout.wordLayout.maxArity
+            -- DERIVED, not restated: one body unit is one 4-byte word, the
+            -- 2-word header is 8 bytes, the untag mask is the low 3 bits' complement
+            && RtLayout.bodyWords RtLayout.word32Layout 2 1
+            == 4
+            && RtLayout.heapHeaderBytes RtLayout.word32Layout
+            == 8
+            && RtLayout.heapBodyStride RtLayout.word32Layout
+            == 4
+            && RtLayout.untagMask RtLayout.word32Layout
+            == -8
+            -- THE DEFAULT-64 IDENTITY: `wordLayout` itself did not move
+            && RtLayout.wordLayout.wordBytes
+            == 8
+            && RtLayout.wordLayout.valSizeBytes
+            == 8
+            && RtLayout.wordLayout.valQbeFields
+            == [ "l" ]
+            && RtLayout.wordLayout
+            /= RtLayout.word32Layout
+        )
+    , check "VAL-REMOVAL U1a — THE FIXNUM BOUND IS DERIVED FROM THE INSTANCE AND ITS DECIMAL IS NOT: `wordFixnumLimitOf` is 2^(wordBits - tagBits - 1) — 2^60 on the 8-byte word (the census-pinned `wordFixnumLimit`, unchanged) and 2^28 on the 4-byte one (i29) — and `bigLiteralFitsFixnumOf` decides the SAME lexical bound per instance, so one literal is in range on the 8-byte word and out of it on the 4-byte one. THE DERIVATION STOPS AT THE NUMBER: `String.fromInt` of 2^60 is the host's SHORTEST round-trip decimal, 1152921504606847000 — 24 ABOVE the bound — so deriving the digit string that way would pass the first out-of-range literal (the VR3b2 defect returning through a refactor). This row pins that inexactness as a MEASURED fact, so the tempting simplification is RED rather than silent, and pins the boundary DECISIONS that hold the written-out digits to their width"
+        (RtLayout.wordFixnumLimitOf RtLayout.wordLayout
+            == RtLayout.wordFixnumLimit
+            -- MEASURED: the host's decimal for the bound is NOT the bound
+            && String.fromInt RtLayout.wordFixnumLimit
+            == "1152921504606847000"
+            && String.fromInt RtLayout.wordFixnumLimit
+            /= "1152921504606846976"
+            && RtLayout.wordFixnumLimitOf RtLayout.word32Layout
+            == 268435456
+            -- the 8-byte word: UNCHANGED, through both spellings
+            && RtLayout.bigLiteralFitsFixnum "1152921504606846975"
+            && not (RtLayout.bigLiteralFitsFixnum "1152921504606846976")
+            && RtLayout.bigLiteralFitsFixnum "-1152921504606846976"
+            && not (RtLayout.bigLiteralFitsFixnum "-1152921504606846977")
+            && RtLayout.bigLiteralFitsFixnumOf RtLayout.wordLayout "1152921504606846975"
+            && not (RtLayout.bigLiteralFitsFixnumOf RtLayout.wordLayout "1152921504606846976")
+            -- the 4-byte word: the i29 bound, decided on the DIGITS
+            && RtLayout.bigLiteralFitsFixnumOf RtLayout.word32Layout "268435455"
+            && not (RtLayout.bigLiteralFitsFixnumOf RtLayout.word32Layout "268435456")
+            && RtLayout.bigLiteralFitsFixnumOf RtLayout.word32Layout "-268435456"
+            && not (RtLayout.bigLiteralFitsFixnumOf RtLayout.word32Layout "-268435457")
+            && not (RtLayout.bigLiteralFitsFixnumOf RtLayout.word32Layout "1152921504606846975")
+            -- leading zeros are the same rule, not a second one
+            && RtLayout.bigLiteralFitsFixnumOf RtLayout.word32Layout "000268435455"
+            && not (RtLayout.bigLiteralFitsFixnumOf RtLayout.word32Layout "000268435456")
+        )
+    , check "VAL-REMOVAL U1a — THE ARM PREDICATE IS THE WORD FAMILY, NOT ONE INSTANCE: with a THIRD layout in the tree `wordArmLayout` must answer True for BOTH word instances and False for val, or every per-construct gate flips to the VAL path on a w32 layout — the silent-wrong the plan named as this unit's likeliest defect. The row pins all three answers plus the two fields that DEFINE the family, so the predicate cannot be re-narrowed to record equality without going red"
+        (QbeLower.wordArmLayout RtLayout.wordLayout
+            && QbeLower.wordArmLayout RtLayout.word32Layout
+            && not (QbeLower.wordArmLayout RtLayout.valLayout)
+            && RtLayout.word32Layout.heapTagIsKind
+            && RtLayout.word32Layout.valuePayloadWords
+            == 0
+            && not RtLayout.valLayout.heapTagIsKind
+            && RtLayout.valLayout.valuePayloadWords
+            /= 0
+        )
+    , check "VAL-REMOVAL U1a — THE KNOB HAS ONE MAPPING AND TWO REFUSALS: `Mid.QbeModule.layoutOf` maps (arm, width) to the instance — word+64 -> `wordLayout`, word+32 -> `word32Layout`, val -> `valLayout` — and REFUSES the two pairings that have no meaning: an unknown width is never resolved to 64, and 32 with the val arm is never ignored. A silent default here would be reachable from the NATIVE driver, which builds the flag record without passing through run.js at all"
+        (let
+            flags wordVal wordWidth =
+                { flatten = True
+                , rep = True
+                , primDirect = True
+                , midRt = True
+                , midCons = True
+                , rtLean = True
+                , mono = True
+                , defunc = True
+                , affine = True
+                , affineCensus = False
+                , wordVal = wordVal
+                , wordWidth = wordWidth
+                , consArr = True
+                , rec = True
+                , typeSpec = True
+                , midGc = True
+                , cseLevel = 1
+                , midGcYoung = True
+                , leafFree = True
+                , fastPayload = True
+                , eqPtrFast = True
+                , typeCensus = False
+                , typeCtlLit = True
+                , lowCensus = False
+                , holeModel = ""
+                , holeK = 8
+                , holeSeed = 0
+                , holeCandidates = Dict.empty
+                }
+         in
+         QbeModule.layoutOf (flags True 64)
+            == Ok RtLayout.wordLayout
+            && QbeModule.layoutOf (flags True 32)
+            == Ok RtLayout.word32Layout
+            && QbeModule.layoutOf (flags False 64)
+            == Ok RtLayout.valLayout
+            && (case QbeModule.layoutOf (flags True 31) of
+                    Err m ->
+                        String.contains "QBE_WORDWIDTH=31 is not a word width" m
+
+                    Ok _ ->
+                        False
+               )
+            && (case QbeModule.layoutOf (flags False 32) of
+                    Err m ->
+                        String.contains "QBE_VALREP=val" m
+
+                    Ok _ ->
+                        False
+               )
+        )
+    , check "VAL-REMOVAL U1a — A 32-BIT-WORD COMPILE FAILS LOUDLY, IT DOES NOT HALF-EMIT: the same probe that lowers on the 8-byte word REFUSES on `word32Layout`, with ONE sentence naming QBE_WORDWIDTH=32 and the units that remove the refusal (U1b/U1c), and NO module comes back. This is the pin that makes 'w32 is not supported yet' a measured property instead of a comment — a half-w32 emit links cleanly and then reads another width's bytes at the wrong offset"
+        (case QbeLower.lowerWith RtLayout.word32Layout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ leafProbe ]) [ leafProbe ] "Lf.f" of
+            Err msg ->
+                String.contains "QBE_WORDWIDTH=32 is NOT IMPLEMENTED yet" msg
+                    && String.contains "U1b" msg
+                    && String.contains "U1c" msg
+                    && (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ leafProbe ]) [ leafProbe ] "Lf.f" of
+                            Ok _ ->
+                                True
+
+                            Err _ ->
+                                False
+                       )
+
+            Ok _ ->
+                False
+        )
     -- AREA 6 DELETED THE LAST OF IT.  U3b had narrowed this row to
     -- `retKindOffset` — the one `:ret` offset with a live reader (the word
     -- arm's frame-free kind-word store).  AREA 6 measured that arm's `:ret`
@@ -20860,6 +21040,9 @@ affineWordRows rt =
             , affine = affineOn
             , affineCensus = census
             , wordVal = wordVal
+            -- (VAL-REMOVAL U1a) the width knob: 64 keeps these rows on the
+            -- shipping `wordLayout`/`valLayout` pair (a w32 layout refuses).
+            , wordWidth = 64
             , consArr = True
             , rec = True
             , typeSpec = True
@@ -30064,6 +30247,7 @@ gapELowCensusRows rawMidText =
             , affine = False
             , affineCensus = False
             , wordVal = True
+            , wordWidth = 64
             , consArr = True
             , rec = True
             , typeSpec = True
@@ -30205,6 +30389,7 @@ binderKeyRows rawMidText =
             , affine = False
             , affineCensus = False
             , wordVal = True
+            , wordWidth = 64
             , consArr = True
             , rec = True
             , typeSpec = True
