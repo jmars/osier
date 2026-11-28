@@ -89,8 +89,11 @@ WebAssembly-undefined all byte-identical).
   BigInt (any modern engine).
 - `execfallback` silently exits 1 (pre-existing `rt_halt` after mkstemp/unlink); the O_DIRECTORY
   listing is a snapshot, not live.
-- Selfhost: the `Mid/Js*`/`Mid/Wasm*` modules are NOT in `selfhost/manifest.json` today (owner
-  decision pending) — `--emit-check` does not compile them with the compiler itself.
+- Selfhost: the `Mid/Js*`/`Mid/Wasm*` modules ARE in `selfhost/manifest.json` since `762d43a` —
+  `--emit-check` typechecks them with the compiler itself (it caught six non-subset constructs,
+  all fixed in Osier-subset). They are not lowered by the selfhost emit because `NativeMain.elm`
+  does not import them (entry probe: 55 MB emit with 1,892 `Mid_x2eWasm` names); wiring
+  `NativeMain` to drive the js/wasm lane is the remaining selfhost decision.
 
 ## Records
 
