@@ -9,7 +9,7 @@ module A3fPkgDirect exposing (main)
 -- show the difference between a field type that IS a binder and one that
 -- CONTAINS one.
 --
--- Output: "2|x!!".
+-- Output: "3|x!!".
 
 
 type alias S =

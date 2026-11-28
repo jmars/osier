@@ -255,6 +255,10 @@ the reproducers):
   literal whose type is a flex var: with `.[ 1 ].` (a `number`) in an
   `Int`-indexed branch, the same function is refused `cannot unify Bool with
   Int` at a later `Bool`-indexed branch.  Answer `codeOfInt n`, not `.[ 1 ].`.
+  (Diagnosed in `label-variables.md` §15: the refusal is the unifier's
+  `FlexConflict` at the RIGID result index, not a staging rule — the
+  `Bool`-vs-`Int` message is the plain path's, masking it, and a plain literal
+  at a rigid GADT index refuses identically.)
 - **The emit is a RAW quote with `render` splices.**  The module text is text,
   so the template stays H1a's `.< … >.` and each body is
   `.~ render (compile p) .`; the text pieces around the holes are the SOURCE

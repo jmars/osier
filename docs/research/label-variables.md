@@ -664,7 +664,9 @@ for no behavioural gain (a deliberate divergence, reported).
 ### 11.4 The FSM, restored — and the `There` wall, measured
 
 `rowgadt_fsm` is GREEN again with the SAME stdout (`"open:42"`), its read now witness-driven
-(§11.2's shape). The `There` arm is the PRE-A7b shape (`read lbl rest rec`, the record passed
+(§11.2's shape). **SUPERSEDED — see §14.6: the claims in this subsection were measured on
+the pre-w151 compiler (`785c3e79`); on `b0f3cbd` `read` IS callable at a concrete witness
+and both its arms are live.** The `There` arm is the PRE-A7b shape (`read lbl rest rec`, the record passed
 unchanged), and it is **DEAD CODE, not a pre-A7b "recorded limit"**: the A7b review
 MEASURED (17 program shapes) that `There` cannot be applied to any constructed witness and
 `read` cannot be called AT ALL — a `Has l t rho`-typed parameter cannot receive a
@@ -1164,3 +1166,384 @@ probes.**
   a b {a:b| c}`). The corrected file reports the same error on both. Nothing here depends
   on that difference, but the lesson is on record: **the QBE path is the authority**, and
   `node run.js`'s exit code is not a verdict.
+
+---
+
+## 14. D2 — the `There` second wall, diagnosed: it was `bindVar`'s kind guard on a
+FLEX row variable, and w151 dissolved it
+
+§1/§11.4/§13 left D2 open: "composing `There Here` against a concrete two-field row
+refuses `cannot unify a with {l:a| b}`, undiagnosed". This section closes it, and the
+answer is that **the wall is no longer live on this tree**: it was the `bindVar` kind
+guard refusing a FLEX `KRow` variable bound to a `TRecord` OUTSIDE branch mode, and
+**w151 (785c3e79, "D3b: the ADT-level kind fix", 2026-11-25) removed that path
+incidentally** while fixing D3. D2 was never fixed by name and no record updated
+§1/§11.4/§13's pointer. One part of D2 did NOT dissolve and is now the more important
+finding: the same arm accepts calls whose witness the record cannot satisfy, and the
+accepted program halts at run time (§14.7).
+
+Provenance and method. Tree `main` @ `b0f3cbd`, worktree `w407`. Two compilers were
+built, each from its own tree, through the seam (`ELM_HOME` on a copy of `.elm-cache`
+on the workspace fs): the CURRENT tree (`compiler.js` 3,273,360 B) and **pre-D3b**
+`d0912eb` = `785c3e79^` in a scratch worktree (`compiler.js` 2,509,585 B). Every
+verdict is `QBE_ENTRY=<M>.<e> node run.js <f>.elm <f>.ssa` from `osier-compiler/`, and
+**the verdict is the `.ssa` PAYLOAD** (`err type error at …`), never the exit code
+(which is 0 for a refusal). Probes are in `/tmp/d2o1/`; the DSL is the §1/§11.4 one,
+with `Label` as the BUILTIN (`Label : KLabel -> KType`) — a local `type Label l` shadows
+it and changes the verdict (MEASURED: both probes then refuse with a label-vs-value kind
+mismatch, which is the A7c F2 rule doing its job).
+
+### 14.1 The verdict in one paragraph
+
+The wall was one unifier arm. `unifyGeneral`'s `( TVar v, TRecord row )` case asked
+`bindVar` outside branch mode, and `bindVar`'s first kind guard refuses ANY non-`KType`
+variable bound to a value type — records included — so a FLEX row variable meeting a
+record was `CannotUnify`. w151 changed the arm to route a FLEX row variable to
+`bindRowVar` in BOTH modes (the mirror of the `( t, TVar v )` arm, which already did
+it), keeping the `bindVar` refusal for a RIGID row variable. After that, `There Here`
+against a concrete row types; before it, it was the recorded refusal. **No label, no
+`There` arm shape, and no record-remove was involved**: the same program with every
+label LITERAL (`d2_p3`, `d2_p6`) failed identically on the pre-D3b compiler, which is
+§1's own reading of the wall, now confirmed at the unifier step.
+
+### 14.2 The probe table, both compilers, verbatim
+
+| probe | what it is | pre-D3b (`d0912eb`) | this tree (`b0f3cbd`) |
+|---|---|---|---|
+| `d2_p1` | the §1 pa4 shape: `Var (Label "l") (There (Label "k") (Here (Label "l")))` at `Expr { k : Int, l : Int } Int` | `err type error at 19:22: cannot unify a with {l:a\| b}` | **compiles** |
+| `d2_p3` | the LABEL-FREE declaration (`There : Has l t rho -> Has l t { k : s \| rho }`), `Var (There Here)`, same row | `err type error at 20:10: cannot unify a with {a:b\| c}` | **compiles** |
+| `d2_p6` | rowgadt_lvar's DSL: `Var : String -> Has l a rho -> Expr rho a`, `Var "k" (There Here)`, row `{ k : Int, l : Int }` | `err type error at 19:14: cannot unify a with {a:b\| c}` | **compiles** |
+| `d2_p11` | three-deep walk `There (Label "k") (There (Label "l") (Here (Label "m")))` at a three-field row | `err type error at 17:41: cannot unify a with {m:a\| b}` | **compiles** |
+| `d2_p12` | a CONSUMER with a rigid tail (`pick : type l t rho. Has l t rho -> Int`) called with a constructed witness | `err type error at 23:11: cannot unify a with {l:a\| b}` | **compiles** |
+| `d2_p13` | THE FLAGSHIP'S MISSING HALF: a two-field `{ k : Int, l : Int }` environment, both fields read through `There`, the residual naming them off their label terms | `err type error at 33:27: cannot unify a with {k:a\| b}` | **compiles**, and the js arm RUNS it: `"k+l"`, rc=0 |
+| `d2_p14` | the record's own Bool-valued shape, well-typed: read the Bool field `k` out of `{ k : Bool, l : Int }` past `l` | `err type error at 19:22: cannot unify a with {k:a\| b}` | **compiles** |
+| `d2_p4` | §1's pa7 control: `g : Has l Int rho -> Has l Int { k : Bool \| rho }`, `g h = There (Label "k") h` | compiles | compiles |
+| `d2_p9` | pa7 with the explicit `type rho.` binder | compiles | compiles |
+| `d2_p5` | two `Here` reads, no `There` | compiles | compiles |
+| `d2_p7` | `Var "k" (There Here)` at `{ k : Bool, l : Int }` with `Var : String -> Has l a rho -> Expr rho a` — genuinely ill-typed (the witness says the row has `l : Bool`, the target says `l : Int`) | `err type error at 17:14: cannot unify a with {a:b\| c}` (the wall, so it does not reach the real error) | `err type error at 16:1: cannot unify Int with Bool` — a REAL type error, not the wall |
+
+The last row matters: the one shape in this set that still refuses on this tree is
+refused for a type-correctness reason, and the message names the two field types. It is
+not a kind/row artifact.
+
+### 14.3 The exact unifier step, at file:line on this tree
+
+The failing pair, on the pre-D3b compiler, is a **FLEX `KRow` variable against a
+`TRecord`**, outside branch mode:
+
+- `Type/Unify.elm:345-377` — `unifyGeneral`'s `( TVar v, TRecord row )` arm.
+  - `:346-352` the `rho ~ { | rho }` identity;
+  - `:354-374` **w151's arm**: `v.kind == KRow && not (isRigid state v)` -> `bindRowVar`;
+  - `:377` the fall-through: `bindVar branch state v (TRecord row)`.
+- `Type/Unify.elm:643` `bindVar`; `:661-662` the kind guard
+  `else if v.kind /= KType then Err (CannotUnify (TVar v) t)` — the recorded refusal,
+  which on the pre-D3b compiler was reached for a FLEX row variable because `:354`'s
+  test was `branch && v.kind == KRow`, so any non-branch pair fell to `:377`.
+- `Type/Unify.elm:562-566` `sameKindUnifiable` (`KType~KType`, `KLabel~KLabel`) is not
+  reached for this pair: the failure is the KIND GUARD, not the var-var test — which is
+  why the message has no `(kind mismatch: …)` note.
+
+The pair is produced by the `There`-over-`Here` composition itself: instantiating
+`There : Has l t rho -> Has l t { k : s | rho }` at the use gives a FLEX `KRow` `rho`;
+the argument `Here : Has l t { l : t | rho }` then meets it as
+`( TVar rho, TRecord { l : t | rho' } )`. On this tree that is `bindRowVar` (`:374`) and
+the composition types. The pre-D3b refusal's printed row is `{l:a| b}` — Here's own
+`{ l : t | rho }` — which is exactly what the message names.
+
+### 14.4 The fix that landed, and what it did not touch
+
+w151's own message says why the arm moved: *"the `( TVar v, TRecord row )` arm called
+`bindVar` outside a branch, and bindVar refuses a KRow var bound to ANY value type,
+records included — while the mirrored `( t, TVar v )` arm already bound a KRow var to a
+TRecord. The fix makes the pair order-independent for FLEX row variables … a RIGID row
+var keeps today's `bindVar` refusal and message, which `rowgadt_dup_fewer` pins."*
+Three consequences for this diagnosis:
+
+1. D2's wall and D3's wall are the SAME commit's work, seen from two sides: D3's
+   ADT-level kind pre-binding made `env`/`rho` `KRow` in every constructor, which is
+   what put a row variable into that arm in the first place, and the arm's repair is
+   what lets the `There` composition through.
+2. The fix is a **relaxation in one direction only** (FLEX), and the rigid case keeps
+   its refusal BY DESIGN — so §11.4's "the There arm keeps the pre-A7b shape" is not a
+   dead-code artifact of a kind guard any more (see §14.6).
+3. **Nothing in §1/§11.4/§13.3 was updated.** §1 still says "undiagnosed … out of A7's
+   scope", §11.4 still says the `There` construction wall blocks the FSM's `read`, and
+   §13.3's D3 oracle table has no D2 row. This section is the correction.
+
+### 14.5 Is a flex row variable bound to a record SOUND?
+
+The relaxation is the mirror of an arm that already existed, and it carries the same
+discipline: `bindRowVar` (`Type/Unify.elm:784`) binds a FLEX row variable to a
+`TRecord` and keeps the rigid/flex rules for the TAIL it introduces; a RIGID row
+variable still cannot be bound (`:368-373`'s comment and `rowgadt_dup_fewer`'s pinned
+message). The kind restriction is unchanged: a row variable's only value is a record
+(`bindVar`'s guard still says so for every other path). What the relaxation buys is
+**order-independence** — the pair `( TVar v, TRecord row )` and its mirror now agree —
+which is a well-formedness property, not a new typing power.
+
+**But the relaxation's neighbourhood is not sound (MEASURED, §14.7).** The soundness
+question the brief asks for is not "does binding a flex row var to a record admit an
+unsound program" — it is "does the row comparison SEE the fields of a row variable that
+has been bound to a record, when that variable is used as a row TAIL". It does not, and
+that is the one thing in this section that outranks the doc work.
+
+### 14.6 The residual wall, and why §11.4's "dead code" claim is now stale
+
+- **The RIGID row variable bound to a record still refuses**, deliberately, and
+  `rowgadt_dup_fewer` pins its message (`cannot unify a with {x:Int| a}`). That is the
+  documented FALSE REJECT of the duplicate-label rebuild, not a D2 residue.
+- **§11.4's "`read` cannot be called AT ALL" is FALSE on this tree.** MEASURED: the
+  FSM's own `read : type l t rho. Has l t rho -> State rho -> t` with
+  `State marker = { marker | n : Int }` now ACCEPTS `read Here { n = 1 }` and
+  `read (There Here) { n = 3, closed = 42 }` (pre-D3b: `cannot unify a with {a:b| c}` at
+  the call, the recorded refusal). Both arms of `read` are therefore reachable and
+  typechecked on this tree. What §11.4 measured was the pre-w151 compiler.
+- **The record-REMOVE blind spot (§11.4's second half) is untouched** and is a
+  different mechanism (`Record.remove` reads the ZONKED row, so a branch-captured
+  equation is not spliced into it). w151 did not change it; this section did not
+  re-measure it.
+- The three stale claims above live in `examples/research/fsm/door.elm:85-89` (the
+  "DEFINABLE but NOT CALLABLE" comment), §11.4, and `examples/research/README.md`'s FSM
+  section. The `door.elm` comment is corrected in this unit (comment-only); §11.4
+  carries a pointer here.
+
+### 14.7 THE FINDING THAT OUTRANKS THE DOC WORK: the accepted call can halt
+
+Three calls, one difference each, native pipeline (`vendor/qbe/qbe f.ssa > f.s`,
+`cc f.s -o f.bin -lc`, `./f.bin <Entry.main>`), probes `p16`/`p18`/`p19`/`r3`/`r4`:
+
+| probe | call | typecheck | native run |
+|---|---|---|---|
+| `p18`/`r4` | `read Here { n = 3, closed = 42, l = 7 }` | accepted | **`"7"`, rc=0** — sound: the record HAS the field the witness names, and `rec.l` is a run-time name lookup that works |
+| `r3` | `read Here { n = 1 }` with a body that reads only the KNOWN field `rec.n` | accepted | `"1"`, rc=0 — the witness `Here : Has l t { l : t \| rho }` is NOT a witness for the row `{}`, and the call is accepted anyway: harmless only because nothing reads through it |
+| `p16`/`p19` | `read Here { n = 3, closed = 42 }` / `read Here { n = 1 }` with the real body (`rec.l`) | accepted | **`qbe-rt: halt (a Mid prim reached its halt arm)`, rc=1**; the js arm traps (`memory access out of bounds`) |
+
+A well-typed program that halts is the soundness question, MEASURED rather than
+projected. The controls that REFUSE (so the accept is not "everything goes"): `r5`
+`f : type l t. Has l t {} -> Int` + `f Here` -> `err type error at 14:5: missing field
+$8`; `r6` the same at `{ y : Int }` -> `missing field $8`; `r7` (the row fully
+polymorphic) compiles, which is sound because the callee cannot read a field it does
+not have.
+
+INTERPRETATION (not measured): the difference is the row-TAIL position. In `r5`/`r6`
+the witness's row meets a record DIRECTLY (`Has l t {}`), and the comparison sees the
+missing field. In `r3`/`p19` the row reaches the comparison as the TAIL of
+`{ rho | n : Int }` after `rho` has been bound to the record `{ l : t | rho' }`; a bound
+record in a tail position does not splice its fields into the enclosing row's field
+list, so the enclosing row compares as `{ n : Int }` and the witness's field is
+invisible. w151's arm is what makes the binding possible in the first place; the
+pre-w151 kind guard refused this class before the comparison could run, which is why
+D2's wall was, accidentally, also a guard on this hole.
+
+**Falsifier for the D2 fix unit** (this is its first gate row, and it should be its
+first unit): keep `p18`/`r4` green (`"7"`), and turn `r3`, `p16`, `p19` RED. The
+second oracle is a probe that forms `{ rho | n : Int }` AFTER `rho` is bound to a
+record with fields, in a position that does not go through a call — the call shape is
+`r3` and is not the mechanism itself.
+
+### 14.8 Which rows move
+
+- **No gate row moves** from the diagnosis (this unit changes no `src/` and no
+  fixture). The gate's `rowgadt_*` set is green on this tree and its `There` arms are
+  the branch-refined ones (`rowgadt_hget*`, `rowgadt_fsm`), which w151 never touched.
+- `rowgadt_dup_fewer` keeps its pinned message (the rigid case is untouched).
+- `rowgadt_hget_bare`'s comment ("Before this change the bare form failed … `cannot
+  unify a with {l:a| b}`") stays TRUE as history — that change was the position-directed
+  rigidity one, a different unit.
+- A FIX unit would add: the `r4`/`p18` accept (green), the `r3`/`p16`/`p19` refuses
+  (red-first), and — if the fix is the tail splice — one row per tail position.
+- `examples/research/fsm/door.elm`'s comment block (85-89) is corrected in this unit.
+
+### 14.9 What this section does not settle
+
+- **Where exactly the tail comparison loses the fields** is INTERPRETATION here, not a
+  read: the next unit should read `unifyRow`/`rewrite`'s empty-left and shared-tail
+  arms (`Type/Unify.elm:728` `unifyRow`, `:867` `rewrite`, `:908` `rewriteLiteral`)
+  against `r3`, and decide whether the fix is a
+  splice at binding time or a refusal at the tail comparison.
+- Whether the accepted-and-halting class has other members. `r3`'s looseness (accepted,
+  harmless) suggests the hole is wider than the calls that visibly halt.
+- Whether the right answer is to REFUSE `p19` (the pre-w151 behaviour, via the kind
+  guard or a row check) or to make the tail splice the fields (which would make `r4`
+  the only accepted form and `p19` a `missing field`). The second is the sound one; the
+  first is what the tree did before w151 and is cheaper.
+
+---
+
+## 15. O1 — the flex-literal discharge defect, diagnosed: it is not about quotes and
+nothing "survives" the branch; it is `FlexConflict` at the rigid result index
+
+O1 (`TestMain.elm`'s `typedLiftRows` row 8, `staging.md`'s "two shape constraints",
+`StagedTypedGen`'s module comment, `LANE-TROUT` O1): *a FLEX `number` literal in a typed
+quote `.[ 1 ].` under one Int-indexed GADT branch poisons a later Bool-indexed branch's
+discharge — `cannot unify Bool with Int` at the `Lt` arm; with `.[ n ].` it compiles.*
+This section diagnoses it, and the measurement corrects the framing twice:
+
+1. **The defect is not specific to typed quotes and nothing "survives the branch".** A
+   PLAIN integer literal at a rigid GADT result index is refused identically, with no
+   quote and no staging in the program (`y6`, `y4` below). The typed quote merely
+   INHERITS it, because a quote's result type is its body's type.
+2. **The refusal is the unifier's `FlexConflict`, not the discharge's escape rule** —
+   and in the multi-index shape the message the user sees is a THIRD error, the plain
+   path's, which MASKS the real one. `cannot unify Bool with Int` is not the defect's
+   message; it is the masking.
+
+The same root cause is already on record one file over: `row-gadt.md:594` —
+*"`TaskNow` — `Ok 0` is a number literal that hits `FlexConflict` (`number` vs rigid
+`a`) **before** the rigid-var discharge can fire"* — where it is one of the Task
+interpreter's four honest branch failures. A fix unit should serve both.
+
+Provenance and method. Tree `main` @ `b0f3cbd`, worktree `w407`, `compiler.js`
+3,273,360 B. Verdicts are `.ssa` payloads from `node run.js` with `Staging` IN THE
+SOURCE LIST (`node run.js core-libs/Staging.elm <f>.elm <f>.ssa` — a stagereject row's
+own recipe; without the lib the desugar's `Staging.text` is `unknown name` and masks the
+type error, MEASURED). Probes in `/tmp/o1/`.
+
+### 15.1 The probe table, verbatim
+
+| probe | program (the differing line) | verdict |
+|---|---|---|
+| `o1_a` | the flagship shape: `compile : type env a. Expr env a -> Code a`, the `Var` arm answering `.[ 1 ].` | `err type error at 31:13: cannot unify Bool with Int` (the `Lt` arm) |
+| `o1_b` | the same with `codeOfInt 1` in that arm | **compiles** |
+| `y1` | **the minimal reproducer**: `type E a = I : E Int \| J : E Int`; `f : type a. E a -> Code a`; `I -> .[ 1 ].`, `J -> .[ 2 ].` | `err type error at 12:1: cannot unify number with a` |
+| `y2` | `y1` with `codeOfInt 1` / `codeOfInt 2` | **compiles** |
+| `y5` | `y1` with `.[ 1 + 2 ].` / `.[ 3 + 4 ].` (`+` is a `number` too) | `cannot unify number with a` |
+| `y3` | `y1` with `B : E Bool` and `.[ 1 ].` on the Int side, `codeOfInt 0` on the Bool side | `escaping row equation: this branch's refinement of a (to Int) is needed to type the result` — the OTHER mask |
+| `x1` | NO BRANCH AT ALL: `f : type a. a -> Code a`, `f x = .[ 1 ].` | `cannot unify number with a` |
+| `x4` | a ONE-constructor GADT: `type E a = I : E Int`, `f : type a. E a -> Code a`, `I -> .[ 1 ].` | `cannot unify number with a` |
+| `y6` | NO QUOTE AT ALL: `type E a = I : E Int \| J : E Int`, `f : type a. E a -> a`, `I -> 1`, `J -> 2` | `cannot unify number with a` |
+| `y4` | NO QUOTE: `I : E Int \| B : E Bool`, `f : type a. E a -> a`, `I -> 1`, `B -> True` | `cannot unify number with Bool` (at the `True`) |
+| `z3` | NO QUOTE, the SOUND twin: `I : E Int \| S : E String`, `f : type a. E a -> a`, `I -> 1`, `S -> "x"` | `cannot unify number with String` (the plain path's mask; the retry never runs because the plain path is what is reported) |
+| `z2` | NO QUOTE, the NEGATIVE: the same, `S -> 2` (a `number` answer at a `String` index) | `cannot unify number with a` — must STAY red after any fix, with the message moving to `number with String` |
+| `m2` | the flagship shape with a flex literal in BOTH arms | `cannot unify number with a` |
+| `x3` | `q : Code Int`, `q = .[ 1 ].` (no rigid index) | **compiles** |
+| `x2` | `f : type a. a -> Code a`, `f x = codeOfInt 1` (no branch to discharge) | `type variable a is rigid (from the signature) and cannot be unified with Int` — the OTHER side of the same coin: a concrete `Int` needs a branch equation to discharge |
+
+`y1`/`y2` are the minimal pair: one program, one token changed, accept vs refuse.
+`x1`/`x3` locate the trigger at the RIGID RESULT, not at the quote; `y6`/`y4` show the
+quote is not even needed.
+
+### 15.2 The mechanism, at file:line on this tree
+
+1. **A literal's type is a FLEX `number` variable.** `inferExprGo`'s `Integer _` arm is
+   `fresh KType FNumber |> map TVar` (`Type/Infer.elm:1246-1247`). Nothing in the quote
+   rule defaults it.
+2. **A typed quote's type is `Code Λ τ` with τ the BODY's type**, Λ a fresh context
+   variable (`inferTypedQuote`, `Type/Infer.elm:1951-1958`), and the body is inferred at
+   the AMBIENT store (`inferQuoteBody`, `:1987-2008`) — the store as it was before the
+   nearest branch. So `.[ 1 ].` is `Code Λ number` at the quote site. (This is the
+   "flex binding" the brief looks for: there is none. The variable is created at the
+   quote and never bound.)
+3. **The branch's result unify meets `τ ~ a`** where `a` is the branch's LIFTED index:
+   `inferCaseClause` (`:3520-3563`) lifts a signature index that the ctor result fixes
+   to a concrete type (`liftRefinedIndicesM`, `:3628-3699` — note `:3670` lifts only a
+   `FNone` variable), then calls `unifyResultM` (`:3733-3860`).
+4. **`unifyVarVar` refuses the pair by design.** A FLEX-marked variable against a RIGID
+   one is `FlexConflict` (`Type/Unify.elm:597-614`; the message is `:1155-1156`,
+   `"cannot unify " ++ flexName flex ++ " with " ++ …`). This is the SAME rule that
+   makes `f : a -> a / f x = x + 1` red — it is not an accident, and that is why the
+   fix is not "drop the marker".
+5. **The discharge never sees the pair.** `R-RESULT-DISCHARGE` — the rule that exists
+   to make a branch knowing `a ~ Int` return an `Int` at type `a` — is keyed on
+   `Err (Uni.RigidVar a t)` (`Type/Infer.elm:3777`), and only that arm re-checks with
+   `replaceVar target.id body` on both sides (`:3802-3824`). A `FlexConflict` falls to
+   the generic `Err err` (`:3859-3860`). **That is the defect in one sentence: the
+   discharge's door is shaped for `RigidVar`, and a literal arrives as `FlexConflict`.**
+   A CONCRETE `Int` (from `codeOfInt`, or from `.[ n ].` with `n : Int`) meets the rigid
+   as `RigidVar a Int`, so the discharge fires and the program compiles — which is why
+   the brief's `.[ n ].` works.
+6. **The flagship's `Bool with Int` is the plain path's error, reported instead.** A
+   multi-index GADT case cannot be joined bottom-up: the plain path
+   (`CaseExpression`, `:1353-1359`) unifies every branch against ONE fresh `resultVar`,
+   so the first Int-indexed branch fixes it (`Code {} Int`) and the Bool-indexed branch
+   fails `Bool ~ Int`. The declaration-directed RETRY (`:5649-5661`, each branch
+   checked against the declared `Code env a` with its own equation discharged) is the
+   path that makes such a case work — and when the retry ALSO fails (the FlexConflict
+   above), `orElse (\_ -> fail plainErr)` (`:5699`) reports the PLAIN path's error. So
+   the user sees `cannot unify Bool with Int` at the `Lt` arm and the real refusal is
+   invisible. `y3` shows the same masking with the other message.
+
+### 15.3 The smallest fix shape, and the semantic choice each makes
+
+**(B) — the general fix, and the one this section recommends.** In `unifyResultM`, add
+one arm beside the `RigidVar` one: on `Err (Uni.FlexConflict flex (TVar rigid))` where
+`rigid` has a dischargeable TYPE equation in scope, run the SAME discharge —
+`replaceVar target.id body` into both sides and re-unify (`:3802-3824`'s shape, reused,
+not copied). Then `number ~ a` becomes `number ~ Int`: the flex variable is BOUND to the
+equation's concrete body and `propagate` validates the marker, so a branch whose
+equation says `a ~ String` still refuses (`cannot unify number with String`) — the
+marker is not dropped, it is checked against the body it meets. ~6 lines at one seat.
+*Semantic choice:* none about defaulting — a literal's type becomes the branch's index,
+which is exactly what the equation says. `.[ 1 ].` in a Float-indexed branch would
+still refuse, correctly.
+
+**(A) — the quote-local fix.** Default a bare flex class variable at the quote's τ
+(`number -> Int`) in `inferTypedQuote`. Three lines, quotes only. *Semantic choice:*
+this is REAL defaulting — it decides that an integer literal inside a typed quote is an
+`Int` regardless of the branch's index (so a Float-indexed quote would silently be an
+Int). It also does NOT fix `y6`/`y4`, i.e. it fixes the symptom the brief names and
+leaves the cause.
+
+**(C) — the brief's "zonk/default flex class vars at branch exit".** This is (B) with a
+wider blast radius: it would change every flex variable live in the branch, not only the
+one the result unify meets. More rows move, and the `f : a -> a / f x = x + 1` rule is
+the thing that could be weakened by accident. Not recommended.
+
+### 15.4 Soundness
+
+(B) reuses the discharge that already exists and whose soundness argument is §13.1.4's:
+a ONE-WAY coercion at the branch result, the equation still dying at branch end
+(`restoreEqsM`, `:3557`). The new part is that the flex MARKER must survive the
+coercion: `bindVar`'s `propagate flex t` (`Type/Unify.elm:700`, `propagate` at `:980`) is what refuses
+`number ~ String`, so the fix must let the pair reach `bindVar`/`propagate` (bind the
+flex var to the equation body) rather than shortcutting to `addSubst`. The unit's
+oracle must include BOTH directions, and they are easy to confuse:
+`z2` (`S -> 2`, a `number` answer at a `String` index) must stay RED — today it is
+`cannot unify number with a`, and after (B) it must be `cannot unify number with String`
+(the marker meeting the equation's body); while `y4` (`I -> 1`, `B -> True`) and `z3`
+(`I -> 1`, `S -> "x"`) are SOUND programs that (B) turns GREEN — today both refuse with
+the plain path's mask. A fix that leaves `y4`/`z3` red has not reached the retry; a fix
+that turns `z2` green has dropped the marker.
+
+### 15.5 Which rows move
+
+- `src/TestMain.elm:16578-16579` — `typedLiftRows`' row 8 is the DELETE-OR-INVERT
+  boundary ("DELETE OR INVERT this row when the discharge handles a flex literal"). A
+  fix unit INVERTS it (`inferPasses flexLitSrc`), and its comment's "a `number` literal
+  in an `Int`-indexed branch poisons a later `Bool`-indexed branch" sentence becomes
+  false as written.
+- `docs/staging.md:255-260` — the bullet "every branch must answer a CONCRETE `Code τ`
+  … Answer `codeOfInt n`, not `.[ 1 ].`" is true TODAY and becomes false after the fix;
+  it should point at this section in the meantime (a one-line pointer is added in this
+  unit).
+- `examples/research/staged-interp/StagedTypedGen.elm:28-31` — the module comment's
+  "THE TWO SHAPE CONSTRAINTS L1c MEASURED STILL HOLD … `.[ 1 ].`, whose flex `number`
+  poisons a later `Bool` branch" is the same claim, same fate.
+- `docs/research/row-gadt.md:594` — `TaskNow`'s `Ok 0` is this defect, and the fix
+  should move that failure: the interpreter's honest-branch count (4 failing) becomes
+  3, and that doc's paragraph must be re-measured with it.
+- **No GATE row pins the refusal.** The `cannot unify number with a` rows in
+  `run-elm-gate.sh` (`rank2_rigid_neg`, `a2b_fieldrigid`, `a3f_pkg_rigid`,
+  `a3f_upd_rigid`, `letgen_rigid_launder`) are all rank-2/A2b RIGIDITY refusals — a
+  different rule (a skolem may not be specialized). A fix unit should ADD rows
+  (`y1`/`y2` as a TestMain pair, plus a gate row if the shape is worth a fixture).
+
+### 15.6 What this section does not settle
+
+- **The masking is a second, independent defect.** `fail plainErr` (`:5699`) reports an
+  error from a path that was abandoned, so a fix unit debugging the retry will see the
+  wrong message. Whether the retry's error should be reported when it is more specific
+  is a diagnostics decision, and it is why O1's message is about `Bool`/`Int` rather
+  than about `number`/`a`.
+- **The fix turns SOUND programs green, and that is the point:** `y4` and `z3` (a
+  `number`/Int answer on one index and a `Bool`/String answer on the other) compile
+  after (B) and refuse today, with only the plain path's message to show for it.
+- **`.[ 1 ].`'s τ is not the only flex source.** `.[ 1 + 2 ].` (`y5`) and any other
+  `number`-returning body behave identically; a fix should be keyed on the RIGID
+  result, not on the literal.
+- Whether `number` defaulting (A) is wanted ANYWHERE is a language question this
+  section does not answer; (B) avoids it.
+- The `x2` shape (`codeOfInt 1` at `Code a` with no branch) refuses — a concrete type
+  at a rigid index with no equation to discharge it. That is the SAME door from the
+  other side and (B) does not change it; a unit that wants `f : type a. a -> Code a`
+  to accept a concrete answer would be a different (and unsound-looking) decision.

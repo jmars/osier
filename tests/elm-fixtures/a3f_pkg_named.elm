@@ -14,7 +14,7 @@ module A3fPkgNamed exposing (main)
 -- U2's seat). The row PINS that route while the INLINE twin below
 -- (`a3f_pkg_inline`) is the one U1's dispatch makes work.
 --
--- Output: "2|x!!".
+-- Output: "3|x!!".
 
 
 type alias S =

@@ -14,7 +14,7 @@ module A3fPkgResult exposing (main)
 -- With U1's `containsForall` dispatch the same route CHECKS the field, so a
 -- function can RETURN a package (the `mk : Int -> { m : S }` shape).
 --
--- Output: "2|x!!".
+-- Output: "3|x!!".
 
 
 type alias S =

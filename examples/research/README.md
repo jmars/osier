@@ -6,7 +6,8 @@ compiled by the same checker the gate exercises. The loose probes are **not**
 registered in `tests/elm-fixtures/run-elm-gate.sh`; they are reproducible here,
 from a clean checkout, with the one-liner below. (Some of the DIRECTORIES are
 gate-registered — `staged-interp/`, `rank2-handler/`, `links-staging/`,
-`router-staging/`, `given-alternative/`, `given-codec/`; `../README.md` names
+`router-staging/`, `given-alternative/`, `given-codec/`, `a2b-records/`,
+`a3f-functors/`; `../README.md` names
 each one's rows. This sentence used to say "not registered" without that
 qualification, which stopped being true as those units landed.) (This includes
 the external FSM
@@ -124,12 +125,16 @@ state-*preserving* `Jiggle` update (`{ rec | n = rec.n + 1 }`, `from = to =
 Closed`) is rejected, because the refined variable is the *result* index `to`,
 not the argument row: this is the paper's own `tier_R` rule. The FSM therefore
 keeps its state type-level (as OCaml does) and threads no record. (2) The
-membership-witness `read` is **definable but not callable** at any concrete
-witness: `read Here { n = 1, closed = 2 }` errs
-`cannot unify a with {l:a| b}` — the global bare-`KRow`-variable vs concrete
-`TRecord` gap (`Type/Unify.elm:266-270`); its row index is constructible only
-inside branch refinement or at an abstract row. It is kept as the crux shape
-`readFrom` reduces to, not as a working reducer. (3) The argument order
+membership-witness `read` is **definable AND, since w151 (`785c3e79`, the D3b
+ADT-kind fix), callable** at a concrete witness: the pre-w151 refusal
+`cannot unify a with {l:a| b}` was `bindVar`'s kind guard on a FLEX row variable
+meeting a record outside branch mode, and that arm now binds through `bindRowVar`
+(`docs/research/label-variables.md` §14 has the two-compiler probe table).
+`read Here { n = 3, closed = 42, l = 7 }` prints 7. **It is still not a SAFE
+reducer**: a call whose record does NOT carry the field the witness names
+(`read Here { n = 1 }`) is also accepted and then HALTS at run time — §14.7
+measures it and names it as the D2 fix unit's first gate row — so it stays the
+crux shape `readFrom` reduces to, not a working reducer. (3) The argument order
 matters as a *kinding + global-mode* artifact of argument-unification order:
 `readFrom` (record *first*) compiles; the symmetric `readTo` (event first) is
 rejected at its call site. This is an inference-order artifact of Osier's
@@ -195,11 +200,16 @@ body. (C18's "compare retirement error" half.)
 - `hlist2.elm` — the HList-of-witness `hget` with a **plain** signature
   (`hget : Has l t rho -> HList rho -> t`, no `type l t rho.` binder). The two
   branches refine `rho` to different heads; with a flexible `rho` they conflict.
-  **Rejected**: `err type error at 23:13: cannot unify a with {l:a| b}`.
+  **Now COMPILES** (`QBE_ENTRY=HList2.main node run.js examples/research/hlist2.elm
+  /tmp/out.ssa` emits a bundle, MEASURED at `b0f3cbd`): position-directed rigidity
+  makes a GADT parameter RIGID at the body check, so the two forms behave
+  identically (`tests/elm-fixtures/rowgadt_hget_bare.elm` is the gate's row for
+  exactly that). The pre-change rejection was
+  `err type error at 23:13: cannot unify a with {l:a| b}`.
 
   *Drift:* an earlier `/tmp` snapshot read `cannot unify {l:a| b} with {k:a| b}`
-  (the row-vs-row form). The current tree reports the type-variable-vs-row form
-  above, at the same 23:13. The rejection is unchanged; only the message drifted.
+  (the row-vs-row form). The rejection is GONE, not merely re-worded — a reader
+  treating this claim as current would plan a fix that is already landed.
 
 ## Retry completeness (paper claim C24)
 
