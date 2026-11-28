@@ -129,7 +129,10 @@ first argument — a direct call, no dispatch, no new runtime.
 
 **NOT claimed:** the WBY elaboration target is first-class FUNCTORS — "`{ M : S }
 -> t` become first-class functor types" (§2.3, `osier-related-work.md:736`) —
-which needs A2b's modules-as-records. v1 is dictionary passing, ratified as D3.
+which needs first-class modules over A2b's modules-as-records. A2b has landed the
+record-of-polytyped-fields positions and their checks (`examples/research/a2b-records/`),
+but the functor ELABORATION itself is still parked. v1 is dictionary passing,
+ratified as D3.
 
 ## 4. The examples (and what they prove)
 
@@ -191,7 +194,8 @@ which needs A2b's modules-as-records. v1 is dictionary passing, ratified as D3.
 Superclass search; inductive search (an instance whose premise needs another
 resolution — WBY's point-wise strictly-smaller termination rule belongs here);
 defaulting; LOCAL instances (let-bound dictionaries — the table is top-level
-only); A2b-gated functor elaboration; row-polymorphic signatures (never claim
+only); the functor elaboration over A2b's modules-as-records (A2b landed the
+positions and checks; the elaboration is still parked); row-polymorphic signatures (never claim
 "1ML-style": 1ML has no row polymorphism); global uniqueness/canonicity
 (abandoned, §2); the Lean `Resolves` relation (stage 4/5 — v1's soundness is
 GATE-level, not mechanized); the `{| r |}` bare-tail-first spelling (a parser

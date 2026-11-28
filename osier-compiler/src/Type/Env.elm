@@ -2084,13 +2084,15 @@ every scheme boundary — the half the syntactic walk (`mispositioned`) cannot d
 `mispositioned` reads the annotation the program WROTE, where an alias is just a
 name. So `type alias F = (type a. a -> a) -> Int` is legal on its own (the
 binder is F's own arrow domain), but `type alias R = { g : F }` then composes
-that polytype into a RECORD FIELD — a parked A2b position — with no named
-refusal: MEASURED before this walk, `mk : F` / `use : R -> Int` /
-`main = use { g = mk }` COMPILED end-to-end. Same bypass through `List F`.
+that polytype into a RECORD FIELD, which only this walk can see: MEASURED
+before this walk existed, `mk : F` / `use : R -> Int` / `main = use { g = mk }`
+COMPILED end-to-end. Same bypass through `List F`. A2b U1 then made the field
+position legal and U2 added its CHECK, so the walk admits a field; the
+positions below are what it still refuses by name.
 
 THE RULE, on the expanded type: a `TForall` may sit only in a function's
 argument position, an arrow's RESULT position, or a record field — the
-positions A2b legalizes (a `let` annotation's own scheme is walked by
+positions A2b legalized (a `let` annotation's own scheme is walked by
 `letBadPolyPosition`, which starts with the top allowed). Everywhere else — a
 tuple element, a constructor argument or result, a type-constructor argument,
 and, the case the syntactic walk misses, INSIDE a `TFun` that is itself in one

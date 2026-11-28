@@ -2458,6 +2458,31 @@ elmerr a2b_tupleescape "$A2B_ESCAPE_MSG"
 elmerr a2b_letfieldval 'a polymorphic type may not be unified'
 elmerr a2b_letgen_free 'annotation is too general'
 
+# --- A2b U4: THE EXAMPLE (modules as records) ---
+#
+# `a2b_modrec` is examples/research/a2b-records/Records.elm: a record whose
+# FIELDS are polytyped functions, used as a module. The signature is a record
+# alias (`Module`) with a `type` binder at each field's top; the implementation
+# is a record literal CHECKED against it (the U2 field seat: skolemise → check →
+# escape → unmark per field), and the consumer reads each field at two
+# instantiations (`twice` at Int and String, `pair` at Int and String). The
+# printed line's four quarters are those four uses, so a checker that shared one
+# instantiation per field would red the second read with the rank-1 wall.
+#
+# The two refusals are the two ways to write the example wrong: a field that is
+# not as polymorphic as its signature promises (`a2b_modrec_rigid` — the check
+# is a CHECK, the same class as `a2b_fieldrigid`), and a module signature
+# spelled as a bare polytype instead of a record (`a2b_modrec_alias` — the top
+# of a synonym is still refused by name, the same rule as `a2b_aliastop`).
+#
+# The positive registers NO compile group (the rank-2 shape), so the corpus
+# baseline's artifact set stays 170 and byte-identity keeps proving no live
+# program moved.
+A2BEX="$ROOT/examples/research/a2b-records"
+add_check natrun a2b_modrec main "$(read_expected a2b_modrec)" "" "" "$A2BEX/Records.elm" "" a2b_modrec "$A2BEX/Records.elm"
+add_check natreject a2b_modrec_rigid "" 'cannot unify number with a' "" "" "$A2BEX/RefuseRigid.elm" "" elmerr
+add_check natreject a2b_modrec_alias "" "$A2B_POSITION_MSG" "" "" "$A2BEX/RefuseAlias.elm" "" elmerr
+
 # --- RANK-2 U3: THE EXAMPLES (the trout handler + the flagship's rank-2 positive) ---
 #
 # The two NATIVE rows pin the two programs the paper cites, and the third row

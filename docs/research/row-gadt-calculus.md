@@ -565,13 +565,14 @@ scheme quantifier that occurs free inside a nested polytype whose binder θ move
 scheme in the mechanization today.
 
 **FIDELITY NOTE — the implementation is STRICTER than the declarative rule.**
-(i) NON-DOMAIN POSITIONS are refused: the implementation's validator admits a
-nested `type` only as the domain of a function chain and refuses a field, result,
-tuple or `let`-bound polytype BY NAME; the calculus states the constructor where
-the rule needs it and does not police the other positions (those positions are
-A2b's, not this rule's). (ii) NO INFERENCE: rank-2 types are CHECKABLE in
-argument position, NEVER inferable — the implementation's argument check runs
-only when the expected domain zonks to a polytype, and its use-site
+(i) POSITIONS are policed: the implementation's validator admits a nested `type`
+at four positions — a function's argument domain, a record field, an arrow's
+result and an annotated `let` (the last three landed with A2b) — and refuses a
+tuple element, a constructor argument or result, and a bare synonym's top BY
+NAME; the calculus states the constructor where the rule needs it and does not
+police the other positions. (ii) NO INFERENCE: rank-2 types are CHECKABLE where
+a signature puts the binder, NEVER inferable — each of the four seats checks its
+value against the skolemised binder, and its use-site
 instantiation is per-use FLEX (the `⟦s⟧` of §2.4's notation is that flex
 instantiation; no rule SYNTHESIZES a `∀ B. t`). Both restrictions are the
 design's honesty about what rank-2 buys (§8), not gaps in the rule.
