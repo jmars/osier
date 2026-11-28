@@ -285,7 +285,7 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, pinnedMaxPages, s
 -- chain — so the refusal stays and the cell shape is the runtime's own.
 
 import Dict exposing (Dict)
-import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
+import Mid.Ir exposing (Binder, Defun, Exp(..), LetBinder(..), Lit(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
 import Mid.RtLayout as RtLayout
 import Mid.Wasm.Bin as Bin exposing (Bytes)
 import Set exposing (Set)
@@ -1105,8 +1105,17 @@ checkTableUnique entries =
                     Ok ()
 
                 ( name, _ ) :: more ->
+                    let
+                        -- SUBSET ORDER: the message is built BEFORE the
+                        -- `Set.member` test.  The subset's `member` carries a
+                        -- `comparable` constraint (real elm's `List.member` does
+                        -- not), and a `++` on that same value afterwards is
+                        -- refused (`cannot unify comparable with appendable`).
+                        dupMsg =
+                            "wasm: the function table lists \"" ++ name ++ "\" twice — one name, two slots, so rawsym would name the wrong function"
+                    in
                     if Set.member name seen then
-                        Err ("wasm: the function table lists \"" ++ name ++ "\" twice — one name, two slots, so rawsym would name the wrong function")
+                        Err dupMsg
 
                     else
                         go (Set.insert name seen) more
@@ -2431,6 +2440,59 @@ type alias St =
     }
 
 
+{-| SUBSET: a MULTI-FIELD record update inside a CLOSURE needs a base whose type
+is KNOWN when the update is inferred.  The subset infers a lambda body BEFORE
+unifying the lambda against the caller's argument type, so the `St` a
+`\( bytes, st1 ) ->` pattern binds is still an unbound variable; a multi-field
+update on it narrows the base to its FIRST field and the second is refused
+(`record does not have field blocks` — real elm accepts the same code).  These
+top-level spellings of the updates the closures make give the base a known type
+and are otherwise the same expressions.
+-}
+ifBranchSt : St -> St -> Int -> St
+ifBranchSt st st1 next =
+    { st1 | next = next, blocks = st.blocks + 1, tail = st.tail }
+
+
+ifElseSt : St -> St -> St
+ifElseSt st st2 =
+    { st2 | blocks = st.blocks + 1, tail = st.tail }
+
+
+boolStepSt : St -> Int -> St
+boolStepSt st1 next =
+    { st1 | next = next, tail = False }
+
+
+loopStepSt : St -> St -> Int -> St
+loopStepSt st st1 next =
+    { st1
+        | next = next
+        , tail = False
+        , loopBases = st.blocks :: st.loopBases
+    }
+
+
+letStepSt : St -> St -> Binder -> Exp -> St
+letStepSt st st1 binder value =
+    let
+        idx =
+            st1.next
+    in
+    { st1
+        | next = idx + 1
+        , index = Dict.insert binder.id idx st1.index
+        , names = Dict.insert binder.name idx st1.names
+        , tail = st.tail
+        , rawWords =
+            if isRawWordExp st.fx st.rawWords value then
+                Dict.insert binder.id () st1.rawWords
+
+            else
+                st1.rawWords
+    }
+
+
 {-| One defun -> its arity and its CODE BODY (the local declarations, the
 expression, and the closing `end`; the enclosing code entry's length prefix is
 the caller's).
@@ -3257,10 +3319,10 @@ emitIf st block =
             emitExp { st | tail = False } block.cond
                 |> Result.andThen
                     (\( condBytes, st1 ) ->
-                        emitExp { st1 | next = slot + 1, blocks = st.blocks + 1, tail = st.tail } block.thenBranch
+                        emitExp (ifBranchSt st st1 (slot + 1)) block.thenBranch
                             |> Result.andThen
                                 (\( thenBytes, st2 ) ->
-                                    emitExp { st2 | blocks = st.blocks + 1, tail = st.tail } block.elseBranch
+                                    emitExp (ifElseSt st st2) block.elseBranch
                                         |> Result.map
                                             (\( elseBytes, st3 ) ->
                                                 ( condBytes
@@ -3277,10 +3339,10 @@ emitIf st block =
             emitExp { st | tail = False } block.cond
                 |> Result.andThen
                     (\( condBytes, st1 ) ->
-                        emitExp { st1 | next = slot + 1, blocks = st.blocks + 1, tail = st.tail } block.thenBranch
+                        emitExp (ifBranchSt st st1 (slot + 1)) block.thenBranch
                             |> Result.andThen
                                 (\( thenBytes, st2 ) ->
-                                    emitExp { st2 | blocks = st.blocks + 1, tail = st.tail } block.elseBranch
+                                    emitExp (ifElseSt st st2) block.elseBranch
                                         |> Result.map
                                             (\( elseBytes, st3 ) ->
                                                 -- `i64.eqz` -> an i32 "is the test
@@ -3343,11 +3405,7 @@ emitLoop st block =
                 |> Result.andThen
                     (\( condBytes, st1 ) ->
                         emitExp
-                            { st1
-                                | next = slot + 1
-                                , tail = False
-                                , loopBases = st.blocks :: st.loopBases
-                            }
+                            (loopStepSt st st1 (slot + 1))
                             block.body
                             |> Result.map
                                 (\( bodyBytes, st2 ) ->
@@ -3715,7 +3773,7 @@ emitShortOr st block =
     emitExp { st | next = lslot + 1, tail = False } block.left
         |> Result.andThen
             (\( lBytes, st1 ) ->
-                emitExp { st1 | next = rslot + 1, tail = False } block.right
+                emitExp (boolStepSt st1 (rslot + 1)) block.right
                     |> Result.map
                         (\( rBytes, st2 ) ->
                             ( lBytes
@@ -3755,7 +3813,7 @@ emitShortAnd st block =
     emitExp { st | next = lslot + 1, tail = False } block.left
         |> Result.andThen
             (\( lBytes, st1 ) ->
-                emitExp { st1 | next = rslot + 1, tail = False } block.right
+                emitExp (boolStepSt st1 (rslot + 1)) block.right
                     |> Result.map
                         (\( rBytes, st2 ) ->
                             ( lBytes
@@ -3822,18 +3880,7 @@ emitLet st binders body =
                                         st1.next
 
                                     st2 =
-                                        { st1
-                                            | next = idx + 1
-                                            , index = Dict.insert bind.binder.id idx st1.index
-                                            , names = Dict.insert bind.binder.name idx st1.names
-                                            , tail = st.tail
-                                            , rawWords =
-                                                if isRawWordExp st.fx st.rawWords bind.value then
-                                                    Dict.insert bind.binder.id () st1.rawWords
-
-                                                else
-                                                    st1.rawWords
-                                        }
+                                        letStepSt st st1 bind.binder bind.value
                                 in
                                 emitLet st2 rest body
                                     |> Result.map

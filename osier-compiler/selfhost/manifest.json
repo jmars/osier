@@ -85,7 +85,12 @@
         "osier-compiler/src/Mid/RtLang/Parse.elm",
         "osier-compiler/src/Mid/RtLang/Check.elm",
         "osier-compiler/src/Mid/RtLang/LowerToIr.elm",
-        "osier-compiler/src/Mid/Interp.elm"
+        "osier-compiler/src/Mid/Interp.elm",
+        "osier-compiler/src/Mid/Wasm/Bin.elm",
+        "osier-compiler/src/Mid/Wasm/Emit.elm",
+        "osier-compiler/src/Mid/Js/Emit.elm",
+        "osier-compiler/src/Mid/JsModule.elm",
+        "osier-compiler/src/Mid/WasmModule.elm"
       ],
       "output": "zig-out/selfhost.ssa",
       "entry": "NativeMain.main"

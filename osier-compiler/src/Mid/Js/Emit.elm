@@ -948,12 +948,12 @@ emitSelfTail arities params args =
         Ok pairs ->
             Ok
                 ("{ "
-                    ++ String.concat
+                    ++ String.join ""
                         (List.map
                             (\( i, a ) -> "var $t" ++ String.fromInt i ++ " = " ++ a ++ "; ")
                             pairs
                         )
-                    ++ String.concat
+                    ++ String.join ""
                         (List.map2
                             (\b ( i, _ ) -> paramName b ++ " = $t" ++ String.fromInt i ++ "; ")
                             params
@@ -1385,7 +1385,7 @@ emitGuardedTests : Ctx -> Binder -> List Match -> String -> Result String String
 emitGuardedTests arities scrutId matches label =
     Result.map
         (\tests ->
-            String.concat
+            String.join ""
                 (List.map (\t -> "if (!(" ++ t ++ ")) { break " ++ label ++ "; } ") tests)
         )
         (sequence (List.map (emitMatch arities scrutId) matches))
@@ -1441,7 +1441,7 @@ emitMatch arities scrutId match =
 
 emitBinds : Ctx -> Binder -> List ( Binder, ValuePath ) -> Result String String
 emitBinds arities scrutId binds =
-    Result.map (String.concat)
+    Result.map (String.join "")
         (sequence
             (List.map
                 (\( binder, path ) ->
@@ -1777,8 +1777,13 @@ floatText f =
     let
         shown =
             String.fromFloat f
+
+        -- SUBSET: `String.contains` is not in the surface's String rows, so a
+        -- one-character needle is a membership test over the characters.
+        has c =
+            List.member c (String.toList shown)
     in
-    if String.contains "e" shown || String.contains "." shown then
+    if has 'e' || has '.' then
         shown
 
     else
@@ -1794,7 +1799,7 @@ floatText f =
 
 jsName : String -> String
 jsName key =
-    "$" ++ String.concat (List.map jsNameChar (String.toList key))
+    "$" ++ String.join "" (List.map jsNameChar (String.toList key))
 
 
 jsNameChar : Char -> String
@@ -1811,7 +1816,7 @@ jsNameChar c =
 
 jsString : String -> String
 jsString s =
-    "\"" ++ String.concat (List.map jsStringChar (String.toList s)) ++ "\""
+    "\"" ++ String.join "" (List.map jsStringChar (String.toList s)) ++ "\""
 
 
 jsStringChar : Char -> String
