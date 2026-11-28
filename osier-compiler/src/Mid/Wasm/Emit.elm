@@ -250,10 +250,11 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, pinnedMaxPages, s
 -- WHAT IS DELIBERATELY NOT HERE, each a NAMED refusal below: closures/lambdas as
 -- VALUES (`Lam`, an under-applied `App`, a bare `GRef`), `Case`, the aggregate
 -- builders (`Con`/`Tup`/`RecordLit`/...), `Loop`/`Break`/`Continue`,
--- `RawAllocN` (a stack-storage block: the frame it is carved from has no wasm
--- analogue here), `RawTagOf`, and
+-- `RawTagOf`, and
 -- `LFloat` (an f64 constant would
 -- need a compile-time bit encoder; no servable seat's closure contains one).
+-- W8e ported `RawAllocN` (the frame block whose address is taken), so it is no
+-- longer on this list.
 --
 -- A CLOSURE VALUE IS BUILT BY THE RUNTIME, NOT BY THIS EMITTER, and that is why
 -- no `Lam` arm was needed for W8c: `Rt.closure`/`Rt.applyPartGo` are mid defuns
@@ -311,12 +312,24 @@ emitWith boundary rawAbiKeys defuns keys =
                 -- they are declared before the module's own rawcall seats and
                 -- every later index shifts by three (the import list, not a
                 -- constant, is the source of the indices).
+                --
+                -- W8e: `__boot` NO LONGER CALLS `__osier_no_effect_loop` (a
+                -- Program entry now runs `Rt.hostRun`), so the seat is
+                -- DECLARED AND UNUSED in every artifact.  It stays because the
+                -- property it names is still the lane's rule — an arm that
+                -- cannot run refuses BY NAME, never by printing a `[vector 4]`
+                -- — and the exec path (W8f) is the arm that owns the question
+                -- now: its host seats refuse with the same one-line diagnostic.
+                -- Deleting the row here and its seat in `Mid.Js.Emit` is the
+                -- cleanup that belongs to W8f, when there is nothing left to
+                -- refuse.
                 imports =
                     if boundary then
                         ("__osier_entry", 0)
                             :: ("osier_stack_overflow", 0)
                             :: ("__osier_no_effect_loop", 0)
                             :: ("osier_out_of_memory", 0)
+                            :: ("__host_call", 3)
                             :: collectImports picked
 
                     else
@@ -843,14 +856,51 @@ dispatcherFunc fx ( name, arity ) =
 
     else
         typeAt fx (typeKey (arity - 2) 1)
-            |> Result.map
+            |> Result.andThen
                 (\ti ->
-                    ( arity
-                    , localGroups []
-                        ++ List.concatMap lget (List.range 2 (arity - 1))
-                        ++ callIndirect (lget 0) ti
-                        ++ [ 0x0B ]
-                    )
+                    let
+                        -- the callee's argument count, and this dispatcher's own
+                        -- first LOCAL (params are 0 .. arity-1): the argument
+                        -- block the host call needs.
+                        nargs =
+                            arity - 2
+
+                        block =
+                            arity
+                    in
+                    case ( fx.alloc, Dict.get "__host_call" fx.imports ) of
+                        ( Just allocIdx, Just hostIdx ) ->
+                            Ok
+                                ( arity
+                                , localGroups [ 1 ]
+                                    ++ lget 0
+                                    ++ i64c 0
+                                    ++ [ 0x53 ] -- i64.lt_s: a HOST closure (see hostCodeMarker)
+                                    ++ [ 0x04, 0x7E ]
+                                    ++ i64c (wordWidth * max 1 nargs)
+                                    ++ callIdx allocIdx
+                                    ++ lset block
+                                    ++ List.concat
+                                        (List.indexedMap
+                                            (\k _ ->
+                                                store64
+                                                    (off (lget block) (wordWidth * k))
+                                                    (lget (2 + k))
+                                            )
+                                            (List.range 0 (nargs - 1))
+                                        )
+                                    ++ lget 1
+                                    ++ i64c nargs
+                                    ++ lget block
+                                    ++ callIdx hostIdx
+                                    ++ [ 0x05 ]
+                                    ++ List.concatMap lget (List.range 2 (arity - 1))
+                                    ++ callIndirect (lget 0) ti
+                                    ++ [ 0x0B, 0x0B ]
+                                )
+
+                        _ ->
+                            Err "wasm: the rt_callN dispatchers need the boundary heap and the __host_call import"
                 )
 
 
@@ -1722,56 +1772,84 @@ helperFunc fx name =
             -- like any other defun, whose `write` is the host's `env.write`
             -- seat.  Nothing on this path is a JS copy of runtime behaviour.
             --
-            -- THE EFFECT-PROGRAM ARM (todo #4b, and the ONE thing this lane can
-            -- do about it today).  `Rt.main` asks the RUNTIME's own
-            -- `Rt.hostIsProgram` and drives `Rt.hostRun` when the answer is yes;
-            -- this boot asks the same predicate with the same defun, but it
-            -- CANNOT call `Rt.hostRun`: that closure is 208 defuns (the host
-            -- lane, the runtime's GC and the apply family) and it does not
-            -- lower — the first refusal is `Rt.hostInit`'s `RawMemStore`, and
-            -- behind it stand closure application (`Rt.apply-at`'s code pointer,
-            -- which needs a `call_indirect` table this emitter does not build)
-            -- and `Rt.gcAlloc`'s heap (this arm allocates from a bump heap).
-            -- So a Program entry REFUSES BY NAME through the
-            -- `__osier_no_effect_loop` import instead of being printed: a
-            -- `[vector 4]` on stdout where the native arm prints `"file,ran"` is
-            -- a SILENT WRONG ANSWER, and this lane's rule is a named refusal.
+            -- THE EFFECT-PROGRAM ARM (todo #4b; W8e makes it RUN).  `Rt.main`
+            -- asks the RUNTIME's own `Rt.hostIsProgram` and, when the answer is
+            -- yes, drives `Rt.hostRun(fptr, modelslot)` and prints
+            -- `vecload(modelslot, 0)` — the final model (runtime.mid:9856-9859).
+            -- This boot mirrors that EXACTLY: same predicate, same call, same
+            -- read of the destination cell, same printer.  The destination is a
+            -- 40-byte cell from the bump heap (`__alloc`), because `hostRun`
+            -- stores a `:val` into it (`vecstore(outAddr, 0, ...)`).
+            --
+            -- WHY IT IS A RUNTIME BRANCH, not a compile-time one: the entry's
+            -- SHAPE decides (a `Platform.program` returns a
+            -- `vector[Program, m0, c0, update]`), and the same predicate is what
+            -- keeps this arm from ever disagreeing with the native one about
+            -- what a Program is (todo #4b's property).
+            --
+            -- WHAT THE LOOP NEEDS, and where it comes from (W8a-W8e): the
+            -- 180-defun reach now LOWERS — the last gap was `RawAllocN` (the
+            -- frame block behind `Stat st;`/`HostTs t;`/the loop-carried word
+            -- locals), ported in this unit — and the host lane's syscall seats
+            -- (clock_gettime, poll, getdents64, fstatat, memset) are hosted over
+            -- node in `Mid.Js.Emit`'s `$wasmEnv`.  The EXEC path (fork/execvp/
+            -- pipe/dup2/_exit, W8f) has seats that REFUSE BY NAME, so an effect
+            -- program that execs still fails loudly instead of silently.
             let
                 entryImport =
                     Dict.get "__osier_entry" fx.imports
 
-                refuseImport =
-                    Dict.get "__osier_no_effect_loop" fx.imports
-
                 unboxHelper =
                     Dict.get "__unbox_bool" fx.helpers
 
-                -- Maybe.map5, not a 5-tuple: Elm's language has 2- and
-                -- 3-tuples only.
                 bootBody =
                     Maybe.map5
-                        (\entryIdx refuseIdx unboxIdx pvIdx isProgIdx ->
-                            { name = name
-                            , arity = 0
-                            , results = 1
-                            , body =
-                                localGroups [ 1 ]
-                                    ++ callIdx entryIdx
-                                    ++ lset 0
-                                    ++ lget 0
-                                    ++ callIdx isProgIdx
-                                    ++ callIdx unboxIdx
-                                    ++ i64c 0
-                                    ++ [ 0x52 ] -- i64.ne: a Program entry is the refuse arm
-                                    ++ ifShape (callIdx refuseIdx) (lget 0 ++ callIdx pvIdx)
-                                    ++ [ 0x0B ]
-                            }
+                        (\entryIdx unboxIdx pvIdx isProgIdx allocIdx ->
+                            \runIdx boxIdx ->
+                                { name = name
+                                , arity = 0
+                                , results = 1
+                                , body =
+                                    localGroups [ 2 ]
+                                        ++ callIdx entryIdx
+                                        ++ lset 0
+                                        ++ lget 0
+                                        ++ callIdx isProgIdx
+                                        ++ callIdx unboxIdx
+                                        ++ i64c 0
+                                        ++ [ 0x52 ] -- i64.ne: a Program entry takes the loop arm
+                                        ++ ifShape
+                                            (-- Rt.main's two arguments are `mknum(..)`
+                                             -- VALUES, and `Rt.hostRun` reads each
+                                             -- with `payload(x, 0)`, so the entry
+                                             -- cell and the model cell are BOXED
+                                             -- here exactly as the QBE arm boxes
+                                             -- them.
+                                             i64c valSize
+                                                ++ callIdx allocIdx
+                                                ++ lset 1
+                                                ++ lget 0
+                                                ++ callIdx boxIdx
+                                                ++ lget 1
+                                                ++ callIdx boxIdx
+                                                ++ callIdx runIdx
+                                                ++ [ 0x1A ] -- drop hostRun's nil answer
+                                                ++ lget 1
+                                                ++ callIdx pvIdx
+                                            )
+                                            (lget 0 ++ callIdx pvIdx)
+                                        ++ [ 0x0B ]
+                                }
                         )
                         entryImport
-                        refuseImport
                         unboxHelper
                         (Dict.get "Rt.printValue" fx.funcs)
                         (Dict.get "Rt.hostIsProgram" fx.funcs)
+                        fx.alloc
+                        -- map5, then the other two through andThen: elm/core's
+                        -- Maybe stops at map5.
+                        |> Maybe.andThen (\mk -> Maybe.map mk (Dict.get "Rt.hostRun" fx.funcs))
+                        |> Maybe.andThen (\mk -> Maybe.map mk (Dict.get "__box_int" fx.helpers))
             in
             case bootBody of
                 Just helper ->
@@ -1779,19 +1857,12 @@ helperFunc fx name =
 
                 Nothing ->
                     Err
-                        ("wasm: the boot export needs the __osier_entry and __osier_no_effect_loop imports, the __unbox_bool helper, and the Rt.printValue and Rt.hostIsProgram defuns (got "
+                        ("wasm: the boot export needs the __osier_entry import, the __unbox_bool helper, the boundary heap, and the Rt.printValue, Rt.hostIsProgram and Rt.hostRun defuns (got "
                             ++ (if Dict.member "__osier_entry" fx.imports then
                                     "the entry import"
 
                                 else
                                     "NO entry import"
-                               )
-                            ++ ", "
-                            ++ (if Dict.member "__osier_no_effect_loop" fx.imports then
-                                    "the refusal import"
-
-                                else
-                                    "NO refusal import"
                                )
                             ++ ", "
                             ++ (if Dict.member "__unbox_bool" fx.helpers then
@@ -1807,12 +1878,26 @@ helperFunc fx name =
                                 else
                                     "NO printer — the reach did not seed it"
                                )
-                            ++ " and "
+                            ++ ", "
                             ++ (if Dict.member "Rt.hostIsProgram" fx.funcs then
                                     "the Program predicate"
 
                                 else
                                     "NO Program predicate — the reach did not seed it"
+                               )
+                            ++ ", "
+                            ++ (if Dict.member "Rt.hostRun" fx.funcs then
+                                    "the effect loop"
+
+                                else
+                                    "NO effect loop — the reach did not seed Rt.hostRun"
+                               )
+                            ++ (case fx.alloc of
+                                    Just _ ->
+                                        " and the heap"
+
+                                    Nothing ->
+                                        " and NO heap — this module was emitted without the boundary helpers"
                                )
                             ++ ")"
                         )
@@ -1834,18 +1919,58 @@ helperFunc fx name =
                 |> Result.map (\a -> { name = name, arity = 0, results = 1, body = localGroups [ 1 ] ++ boxCell a 0 5 [] ++ [ 0x0B ] })
 
         "__box_lambda" ->
-            -- W7d: a JS closure's cell on the wasm side carries a CLOSURE HANDLE
-            -- in payload word 0 — an id in the host's table of JS functions
-            -- (`Mid.Js.Emit`'s `$fnTab`).  The cell still has no code pointer: a
-            -- wasm call needs a `call_indirect` table this emitter does not
-            -- build, and NOTHING in the ported set applies a value (every
-            -- closure-application node — `Lam`, an under-applied `App`, a bare
-            -- `GRef`, `RawCallAgg` — is a named refusal), so a handle is what a
-            -- closure cell has to be here.  The handle is what makes the cell
-            -- SURVIVE the round trip: `__unbox_lambda` reads it back and the host
-            -- returns the SAME JS function, so identity is preserved.
+            -- W7d/W8e: a JS closure's cell on the wasm side is the RUNTIME'S OWN
+            -- CLOSURE SHAPE, with a host marker where a code pointer goes:
+            --
+            --     cell  : tag 6, payload [desc, arity, handle, 0]
+            --     desc  : [HOST_CODE_MARKER, arity | ncaps<<32, cache]
+            --
+            -- The marker is what `rt_callN` tests (`fn < 0`): a table slot is
+            -- never negative, so a negative code word means "this body lives in
+            -- the JS half" and the dispatcher forwards to `__host_call`
+            -- (plan §2 D3(iii)'s `__host_call` bridge, which is what makes a
+            -- front-end closure APPLICABLE from inside wasm — the effect loop
+            -- applies the `Platform.program` update and every continuation the
+            -- front end built, and those are JS functions).
+            --
+            -- WHY THE DESC BLOCK AND NOT JUST A HANDLE: `Rt.apply-at` reads
+            -- `wload(desc, 1)` for the ARITY and `wload(desc, 0)` for the code,
+            -- and `payload32(cell, 1)` for the remaining arity — the runtime's
+            -- own three reads (runtime.mid:12781-12784).  A handle alone leaves
+            -- all three reading garbage, which is exactly the trap this unit
+            -- hit ("function signature mismatch") before the shape was right.
+            -- The remaining arity equals the full arity, so a JS closure is
+            -- always SATURATED here (its captures are the JS function's own, so
+            -- no wasm-side partial application is representable).
+            --
+            -- `__unbox_lambda` reads the handle back out of payload word 2, so a
+            -- cell that returns to the host still names the SAME JS function.
             allocCall
-                |> Result.map (\a -> { name = name, arity = 1, results = 1, body = localGroups [ 1 ] ++ boxCell a 1 6 [ lget 0 ] ++ [ 0x0B ] })
+                |> Result.map
+                    (\a ->
+                        { name = name
+                        , arity = 2
+                        , results = 1
+                        , body =
+                            localGroups [ 2 ]
+                                ++ i64c 24
+                                ++ a
+                                ++ lset 2
+                                ++ store64 (lget 2) (i64c hostCodeMarker)
+                                ++ store64 (off (lget 2) 8) (lget 1)
+                                ++ store64 (off (lget 2) 16) (i64c 0)
+                                ++ i64c valSize
+                                ++ a
+                                ++ lset 3
+                                ++ store32 (lget 3) (i32c 6)
+                                ++ store64 (off (lget 3) payloadBase) (lget 2)
+                                ++ store64 (off (lget 3) (payloadBase + wordWidth)) (lget 1)
+                                ++ store64 (off (lget 3) (payloadBase + 2 * wordWidth)) (lget 0)
+                                ++ store64 (off (lget 3) (payloadBase + 3 * wordWidth)) (i64c 0)
+                                ++ lget 3
+                                ++ [ 0x0B ]
+                        }
+                    )
 
         "__box_string" ->
             allocCall
@@ -1885,10 +2010,10 @@ helperFunc fx name =
             Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) (payloadBase + wordWidth)) ++ [ 0x0B ] }
 
         "__unbox_lambda" ->
-            -- W7d: the CLOSURE HANDLE a tag-6 cell carries (payload word 0).
-            -- The host dereferences it in its own table; nothing on the wasm
-            -- side can call it (see `__box_lambda`).
-            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) payloadBase) ++ [ 0x0B ] }
+            -- W7d/W8e: the CLOSURE HANDLE a tag-6 cell carries.  It lives in
+            -- payload word 2 (the runtime's CAPTURES word — see `__box_lambda`
+            -- for the cell shape); the host dereferences it in its own table.
+            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) (payloadBase + 2 * wordWidth)) ++ [ 0x0B ] }
 
         "__host_cells" ->
             -- W7c: the FIXED CELL BLOCK's base address (see `emitWith`'s note).
@@ -1938,7 +2063,7 @@ helperFunc fx name =
                                     { name = name
                                     , arity = 1
                                     , results = 1
-                                    , body = localGroups [ 2 ] ++ allocBodyWith oom (gget 2 ++ gset 2) ++ [ 0x0B ]
+                                    , body = localGroups [ 2 ] ++ allocBodyWith oom (gget 0 ++ gset 2) ++ [ 0x0B ]
                                     }
                                 )
                     )
@@ -1972,8 +2097,22 @@ allocBody oom =
 
 
 {-| `__alloc`'s body with an optional FLOOR ADVANCE appended after the cursor
-store.  W7c's `__malloc` passes `global.get 2; global.set 2` so the immortal
-floor follows the cursor; `__alloc` passes nothing.
+store.  W7c's `__malloc` passes `global.get 0; global.set 2` so the immortal
+floor follows the cursor — the CURSOR AFTER the block just handed out, which is
+what makes that block (and everything below it) survive `__reset`.  `__alloc`
+passes nothing.
+
+W8e FOUND THIS ARM WRONG: it used to pass `global.get 2; global.set 2`, which
+writes the floor back to itself and therefore never advances it.  The defect was
+INVISIBLE while nothing malloc'd on a path that later allocated again (the
+printer's buffer block is used within the one call that malloc'd it), and it is
+FATAL the moment it is not: `Rt.hostInit` mallocs the 1.9 MB host blob through
+this seat, `__reset` then rewinds the cursor to the OLD floor, and every arena
+allocation after that lands INSIDE the blob.  MEASURED as the effect loop's
+first wrong answer: a cons whose pair array was allocated at the blob's own
+base (71848) — the model came back as a string with three NUL bytes on the end
+because the update's cells were being written over the host state.  The fix is
+the one the doc always claimed; it is one `global.get`'s operand.
 
 W8d: THE GROW IS BOUNDS-CHECKED, and a failed one is the NAMED out-of-memory
 diagnostic.  `memory.grow` answers the PREVIOUS page count, or -1 when the
@@ -2232,6 +2371,12 @@ type alias St =
     , -- the number of enclosing wasm BLOCKS (`if` bodies) between this site and
       -- the function's `loop` — the label depth a `br` needs.
       blocks : Int
+    , -- W8e: the `st.blocks` value at every enclosing `Loop` node's site, the
+      -- innermost first.  A `Loop` opens TWO wasm labels (a void `block` for
+      -- `break` and a void `loop` for the back edge), so a `Break`/`Continue`
+      -- inside one needs `(st.blocks - base)` plus the label it targets, and a
+      -- self-tail `br` has to step over both labels of every enclosing Loop.
+      loopBases : List Int
     , selfKey : String
     , selfArity : Int
     , -- W7a: the binders this defun's own `let`s proved to hold a RAW WORD —
@@ -2283,6 +2428,7 @@ emitFuncFromTree fx defun =
                     , fx = fx
                     , tail = True
                     , blocks = 0
+                    , loopBases = []
                     , selfKey = defun.key
                     , selfArity = arity
                     , rawWords = Dict.empty
@@ -2451,16 +2597,32 @@ stackLimit =
 --     sides reading the old address.  The nil it answers is the value the val
 --     arm's own callers discard (`payload(call Rt.collect(..), 0)` reads 0).
 --
+--   * `Rt.gcInit` [W8e] — the region allocator's INIT, replaced by "publish a
+--     non-zero region word and answer it".  The real body mmaps a collector
+--     region of hundreds of MiB — a reservation this arm neither has nor
+--     needs, since the collector it initialises is the no-op above.  See
+--     `gcInitCore` for what is kept and what is dropped.
+--
+--     THIS STOP IS DEFENSIVE, NOT EXERCISED (MEASURED at 92993c6, the W8e
+--     rescue): with the key REMOVED every one of the 177-row sweep's 151
+--     artifacts is BYTE-IDENTICAL, and no artifact imports `mmap` either way —
+--     so no served row reaches `Rt.gcInit` today (the val arm's allocation goes
+--     through the `allocvec`/`mkval`/`allocraw` nodes, not through the
+--     `Rt.alloc*` seats).  It stays because the stop is what keeps the walk out
+--     of the region collector's half the day something does reach it.
+--
 -- WHY THIS IS SAFE TO DO BY KEY.  `synthesizedKeys` is the one list, and
 -- `Mid.WasmModule`'s seed walk STOPS at those keys: a defun whose body this
 -- emitter replaces contributes no call edges, because its emitted body calls
 -- only the bump heap.  Without that, seeding `Rt.gcAlloc` would drag in the
 -- region collector's half of the runtime (`gcAllocGo`/`gcSweep`/...), which
 -- contains `RawMkNumAssert` nodes this emitter does not port — MEASURED: the
--- emit refuses by name the moment those two are seeded without the stop.
+-- emit refuses by name the moment those two are seeded without the stop.  The
+-- same stop would keep `Rt.gcInit`'s `mmap`/`memset` seats out of an artifact
+-- that reaches it (W8e) — no served row does today (see the bullet above).
 synthesizedKeys : List String
 synthesizedKeys =
-    [ "Rt.gcAlloc", "Rt.collect" ]
+    [ "Rt.gcAlloc", "Rt.collect", "Rt.gcInit" ]
 
 
 {-| The replaced body of a `synthesizedKeys` defun, or `Nothing` for every
@@ -2507,6 +2669,28 @@ synthesizedBody fx defun =
                     )
                 )
                 (collectCore fx)
+            )
+
+    else if defun.key == "Rt.gcInit" then
+        Just
+            (Result.map
+                (\core ->
+                    let
+                        ( extra, wrapped ) =
+                            wrapBody fx 1 core
+                    in
+                    ( 1
+                    , localGroups
+                        (if extra <= 0 then
+                            []
+
+                         else
+                            [ extra ]
+                        )
+                        ++ wrapped
+                    )
+                )
+                (gcInitCore fx)
             )
 
     else
@@ -2587,6 +2771,88 @@ collectCore fx =
 
         Nothing ->
             Err "wasm: Rt.collect's replacement body needs the boundary heap (__alloc)"
+
+
+{-| `Rt.gcInit(dummy)`: the REGION allocator's init, replaced (W8e).
+
+The runtime's `Rt.gcInit` mmaps a region for the moving collector — the
+default budget is 64 MiB of heap plus its mark stack, block map and class
+table, i.e. a `regionSize` in the hundreds of MiB — and every allocation entry
+point (`Rt.allocVector`/`allocRecord`/`allocCons`/`allocKind`/`allocSymbol`)
+calls it ONCE, through the region word at `rt_glob_addr()` slot 0, before it
+hands that word to `Rt.gcAlloc`.  This backend has no collector (`Rt.collect`
+is the no-op above, `Rt.gcAlloc` bumps `__malloc`), so there is nothing to
+initialise and nothing a reservation could hold: an `mmap` seat large enough
+to be honest would blow the pinned 64 MiB ceiling on the first call.
+
+WHAT IS KEPT, and why it is enough: the region word is published in slot 0 and
+returned as the `:val` the callers pass along (`mknum(region)` — a number cell
+whose payload word 0 is the region), which is EXACTLY the two things the
+callers read.  `Rt.gcAlloc`'s replaced body ignores the argument (its docstring
+says so), and no defun in this arm's reach dereferences the region — MEASURED
+by the reach walk: every other reader of it is the collector
+(`gcAllocGo`/`gcSweep`/`gcMarkRoots`/...), which the reach does not enter
+because it stops at these three keys.
+
+WHAT IS NOT DONE: the census table (`Rt.censInit`, glob slot 7) and the stats
+knobs (slots 8/13) are never initialised, so the allocation census reads as
+OFF on this arm.  That is the same state the native arm is in when
+`QBE_ALLOC_CENSUS` is unset, and the census is a native-arm measurement knob
+(`Rt.censSeat` reads slot 7 and answers nil when it is 0).
+
+The MARKER is a fixed non-zero word: slot 0 only ever answers "has the region
+been initialised" for these callers, and a pointer would name memory that does
+not exist.
+
+Locals: none — local 0 is the parameter and it is reused as the answer cell.
+-}
+gcInitCore : Fx -> Result String Bytes
+gcInitCore fx =
+    case fx.alloc of
+        Just allocIdx ->
+            Ok
+                (List.concat
+                    [ (case Dict.get "rt_glob_addr" fx.imports of
+                        -- wstore(rt_glob_addr(), 0, marker): the address is
+                        -- already on the stack from the import call.
+                        Just globIdx ->
+                            callIdx globIdx ++ i64c regionMarker ++ [ 0x37, 0x03, 0x00 ]
+
+                        -- No defun in the module reads the glob word, so there
+                        -- is nothing to publish to (and no caller could take
+                        -- the early path either).
+                        Nothing ->
+                            []
+                      )
+                    , i64c valSize
+                    , callIdx allocIdx
+                    , lset 0
+                    , store32 (lget 0) (i32c RtLayout.valLayout.tagNumber)
+                    , store64 (off (lget 0) payloadBase) (i64c regionMarker)
+                    , lget 0
+                    ]
+                )
+
+        Nothing ->
+            Err "wasm: Rt.gcInit's replacement body needs the boundary heap (__alloc)"
+
+
+{-| The non-zero region word `gcInitCore` publishes.  Any non-zero value means
+"initialised" to every caller; 1 is the smallest.
+-}
+regionMarker : Int
+regionMarker =
+    1
+
+
+{-| W8e: the code word a JS-half closure's descriptor carries.  A table slot is
+a non-negative index into the function table, so a NEGATIVE code word can only
+mean "this body is a JS function" — which is the one bit `rt_callN` needs to
+decide between `call_indirect` and `__host_call`.
+-}
+hostCodeMarker : Int
+hostCodeMarker =
+    -1
 
 
 {-| The depth guard's two halves around a body: the entry bump (and the named
@@ -2730,6 +2996,31 @@ emitExp st exp =
         ShortAnd block ->
             emitShortAnd st block
 
+        Loop block ->
+            emitLoop st block
+
+        Break ->
+            case st.loopBases of
+                base :: _ ->
+                    -- `br` to the enclosing Loop's EXIT block: the labels
+                    -- between this site and that block are the `if`s opened
+                    -- inside the loop body, and the block sits just outside the
+                    -- loop — one more than the loop itself.
+                    Ok ( [ 0x0C ] ++ Bin.u32 (st.blocks - base + 1) ++ [ 0x00 ], st )
+
+                [] ->
+                    refuse "Break (a break outside any loop — the surface checker must reject this first)"
+
+        Continue ->
+            case st.loopBases of
+                base :: _ ->
+                    -- `br` to the loop's TOP (the condition test), which is what
+                    -- makes a `for`'s step part of the body (C semantics).
+                    Ok ( [ 0x0C ] ++ Bin.u32 (st.blocks - base) ++ [ 0x00 ], st )
+
+                [] ->
+                    refuse "Continue (a continue outside any loop — the surface checker must reject this first)"
+
         App app ->
             emitApp st app
 
@@ -2859,7 +3150,7 @@ emitSelfTail st args =
                             slots
                         )
                     ++ [ 0x0C ]
-                    ++ Bin.u32 st.blocks
+                    ++ Bin.u32 (st.blocks + 2 * List.length st.loopBases)
                 , st1
                 )
             )
@@ -2952,6 +3243,87 @@ emitIf st block =
                                                 , { st3 | blocks = st.blocks }
                                                 )
                                             )
+                                )
+                    )
+
+
+{-| `Loop { cond, body }` — the B4 loop family (`Mid.Ir`:228), whose QBE shape is
+
+    @loopN: <cond test>  jnz @exitN
+    @bodyN: <body>       jmp @loopN
+    @exitN: <the continuation>
+
+and whose wasm shape is the same three blocks, spelled with the two labels wasm
+gives a loop:
+
+    block                     ;; the BREAK target   (br 1 from the top)
+      loop                    ;; the back edge      (br 0)
+        <cond> <is-false> br_if 1
+        <body>
+        br 0
+      end
+    end
+    <a nil cell>              ;; the node's value
+
+THE CONDITION IS TESTED WITH `emitIf`'s OWN two classes (`condClass`), and the
+`br_if` is on "is the test FALSE" — the same polarity `ifShape`'s first slot
+carries, so the two control forms can never disagree about what a false
+condition is.
+
+WHY THE BODY IS EMITTED ONCE (Mid.Ir's INIT-ONCE rule): a binder declared in
+the body is initialised once per ENTRY to the block and the back edge re-enters
+at the CONDITION, never at the declarations — which is exactly what the QBE
+arm's labels give, and why the node is not desugared to `if { body; recur }`.
+
+THE VALUE IS DEAD in every surface use (Mid.Ir says so, and the QBE arm stores
+`nil` into the dest slot to keep a scanned frame slot from holding garbage), so
+it is one nil cell from the bump heap: it must be a valid `:val` pointer because
+a `let` binder would hold it, and it costs one allocation per loop ENTRY, not
+per iteration.
+-}
+emitLoop : St -> { cond : Exp, body : Exp } -> Result String ( Bytes, St )
+emitLoop st block =
+    let
+        slot =
+            st.next
+    in
+    case st.fx.alloc of
+        Nothing ->
+            refuse "Loop (its value is a nil cell — this module was emitted without the boundary helpers)"
+
+        Just allocIdx ->
+            emitExp { st | tail = False } block.cond
+                |> Result.andThen
+                    (\( condBytes, st1 ) ->
+                        emitExp
+                            { st1
+                                | next = slot + 1
+                                , tail = False
+                                , loopBases = st.blocks :: st.loopBases
+                            }
+                            block.body
+                            |> Result.map
+                                (\( bodyBytes, st2 ) ->
+                                    ( [ 0x02, 0x40, 0x03, 0x40 ]
+                                        ++ condBytes
+                                        ++ (case condClass st block.cond of
+                                                CondBoxedBool ->
+                                                    lset slot ++ isFalse slot
+
+                                                CondWordTest ->
+                                                    [ 0x50 ]
+                                           )
+                                        ++ [ 0x0D, 0x01 ]
+                                        ++ bodyBytes
+                                        ++ [ 0x0C, 0x00, 0x0B, 0x0B ]
+                                        ++ i64c valSize
+                                        ++ callIdx allocIdx
+                                        ++ lset slot
+                                        ++ store32 (lget slot) (i32c RtLayout.valLayout.tagNil)
+                                        ++ store64 (off (lget slot) payloadBase) (i64c 0)
+                                        ++ lget slot
+                                    , { st2 | loopBases = st.loopBases }
+                                    )
                                 )
                     )
 
@@ -3697,6 +4069,33 @@ emitUnsafe st node =
                 Just allocIdx ->
                     emitExp st len
                         |> Result.map (\( bytes, st1 ) -> ( bytes ++ callIdx allocIdx, st1 ))
+
+        -- W8e: `allocN(n)` — n WORDS of storage whose ADDRESS is taken
+        -- (`Mid.Ir`:721).  Two uses: the AUTO-CELL of a loop-carried word
+        -- local (`RawAllocN 1` — a register cannot be live across a back edge
+        -- without a phi), and a declared struct/array local (`Stat st;` in
+        -- `Rt.hostLeafStat`/`Rt.hostDirIsDir`, `HostTs t;` in
+        -- `Rt.hostNowMs`).  The QBE arm carves the block from the FRAME
+        -- (`allocN 8n`) and the frame's exit reclaims it; this arm has no
+        -- frame, so the block comes from the bump heap at 8n bytes.
+        --
+        -- THE LIFETIME OBLIGATION IS THE QBE ARM'S, and it still holds: the
+        -- address must not outlive the frame (Mid.Ir's note — the surface
+        -- rejects `return &local` for exactly this reason).  Here a block
+        -- lives until `__reset`, which is the END of the boundary call, and a
+        -- frame is strictly shorter than that, so every use the language
+        -- permits is still in range.  What this arm does NOT get is the
+        -- reclamation: a RECURSIVE defun allocates one block per frame (depth
+        -- bounded by `stackLimit`), and a LOOP allocates one block per
+        -- INVOCATION, not per iteration, because the cell is declared before
+        -- the loop and reused by every back edge.
+        RawAllocN count ->
+            case st.fx.alloc of
+                Nothing ->
+                    refuse "RawAllocN (the frame block — this module was emitted without the boundary helpers)"
+
+                Just allocIdx ->
+                    Ok ( i64c (wordWidth * count) ++ callIdx allocIdx, st )
 
         -- W4: `allocvec(n)` — the element body of an n-element vector
         -- (`__allocVector`), zero-filled exactly as `Rt.allocVector` memsets it.
