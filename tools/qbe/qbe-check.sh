@@ -873,10 +873,11 @@ QBE_VALREP=val run_mid user-mid-paramcell-val UserMidParamcellRun.main tools/qbe
 # is BEHAVIOURAL: answer(0)=121, answer(1)=51, answer(2)=263, answer(3)=82, and
 # main sums them to 517.  The TWO rows are the same program on the two arms and
 # their goldens are the same bytes: an answer that depends on the arm moves
-# exactly one of them.  `TestMain` rows `ELSEIF (a)`…`(j)` pin the desugar (the
+# exactly one of them.  `TestMain` rows `ELSEIF (a)`…`(k)` pin the desugar (the
 # whole tree against the nested spelling's, and the two spellings' .ssa equal on
 # BOTH arms) and the rejects (stray `else`, `else` + garbage, `else if` without
-# parens, and the expression-position `EIfBlock` staying braced-else only).
+# parens, the expression-position `EIfBlock` staying braced-else only, and the
+# glued `elseif` refused by name).
 run_mid user-mid-elseif UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid
 QBE_VALREP=val run_mid user-mid-elseif-val UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid
 # THIS UNIT: a float LITERAL in a raw float-word (`d`) OPERAND position, end to
@@ -887,7 +888,7 @@ QBE_VALREP=val run_mid user-mid-elseif-val UserMidElseifRun.main tools/qbe/fixtu
 # ONE arm (`Lit (LFloat _) -> rawFloatOf exp s`), which loads the value from the
 # shared `flt:` static data item into a `d` temp: the same `floatData` key the
 # val arm's heap-boxed literal path uses, so one VALUE is one data item however
-# many times it is written (the fixture writes 2.0 six times across its defuns).
+# many times it is written (the fixture writes 2.0 seven times across its defuns).
 # The fixture reaches every position the classifier serves — the divisor of
 # `f/`, the LEFT operand of `f*`, a `-> float` defun's TAIL, two uses in one
 # defun, a `f==` operand, a one-sided `f<` operand, and the arguments of a
