@@ -1,0 +1,1 @@
+[cons 41 . [cons 42 . [cons 77 . [cons 100 . [cons 82 . [cons 43 . [cons 8 . []]]]]]]]

@@ -14602,10 +14602,149 @@ checks rt rawMidText =
             Ok _ ->
                 False
         )
-    , check "B6 PINNED PRE-EXISTING GAP (not widened by this unit): a WORD parameter in a VALUE-ABI signature is still a 40-byte Value slot, so `mknum(w)` dies at emit with 'binder id 1 is not a raw word' — MEASURED IDENTICALLY before B6 (a word param in a -> val defun was always a slot); the fix is to make the signature all-word"
+    , check "B6 PINNED PRE-EXISTING GAP — CLOSED BY F7 (see the F7 rows below): this row used to pin that a WORD parameter in a VALUE-ABI signature is a 40-byte Value slot, so `mknum(w)` died at emit with 'binder id 1 is not a raw word'.  F7 binds the parameter's raw word (its PAYLOAD), so the shape now emits on both arms; the row is kept as a LIVENESS pin — it must NOT die, and it must NOT be a silent empty emit either"
         (case emitUserSsa rt "module Vf\ndefun Vf.t(w : word) -> val {\n  return mknum(w);\n}" of
             Err e ->
-                String.contains "is not a raw word" e
+                String.contains "not a raw word" e
+
+            Ok ssa ->
+                String.contains "add %a0, 8" ssa && String.contains "loadl" ssa
+        )
+
+    -- ---- F7: THE VALUE-ABI WORD PARAMETER'S RAW WORD ----
+    -- `word` is the one scalar class the .mid checker ADMITS in a signature
+    -- that is not all-word (J11 refuses bool/float/struct-value/array there by
+    -- name), and the value ABI carries every parameter as a boxed Value, so
+    -- before F7 nothing bound the parameter's raw word: every raw use died at
+    -- rawWordArg.  The rows below pin the read on BOTH arms, the classes it is
+    -- driven by, the cell interaction, and the one shape that stays a loud
+    -- error.  Every assertion is scoped to the DEFUN's own text (`f7Funcs`):
+    -- the printed `.ssa` carries the whole reachable runtime, whose own defuns
+    -- contain `sar`/`alloc8` too, so an unscoped `contains` would pass for a
+    -- reason that has nothing to do with this fix.
+    , check "F7 RAW WORD-PARAM (both arms): `mknum(w)` — the VAL arm reads the parameter's PAYLOAD through the incoming pointer (`add %a0, 8` + `loadl`: a ptrRead body owns no slot), and the WORD arm UNTAGS the tagged Value word the caller handed it (`storel %a0, %s1` then `sar ..., 3`) — a word can only be boxed as a fixnum on that arm, and `mknum`'s assert is the caller's bound"
+        (case f7Funcs rt rawMidText "$q_F7_x2et" f7BoxMid of
+            ( Just fv, Just fw ) ->
+                String.contains "function :val $q_F7_x2et(l %a0) {" fv
+                    && String.contains "add %a0, 8" fv
+                    && String.contains "loadl" fv
+                    && String.contains "function l $q_F7_x2et(l %a0) {" fw
+                    && String.contains "storel %a0, %s1" fw
+                    && String.contains " sar " fw
+
+            _ ->
+                False
+        )
+    , check "F7 RAW WORD-PARAM (`w + 1`): a raw ARITHMETIC operand reads the same payload — the val arm's add operand is the LOADED payload, not the slot address and not the tag"
+        (case f7Funcs rt rawMidText "$q_F7a_x2ef" "module F7a\ndefun F7a.f(w : word) -> val {\n  word x = w + 1;\n  return mknum(x);\n}" of
+            ( Just fv, Just fw ) ->
+                String.contains "add %a0, 8" fv
+                    && String.contains "add %t1, 1" fv
+                    && String.contains "loadl %s1" fw
+                    && String.contains " sar " fw
+
+            _ ->
+                False
+        )
+    , check "F7 RAW WORD-PARAM (`w < 3`): a raw COMPARE operand — the condition tests the payload"
+        (case f7Funcs rt rawMidText "$q_F7c_x2ef" "module F7c\ndefun F7c.f(w : word) -> val {\n  if (w < 3) {\n    return mknum(100);\n  }\n  return mknum(200);\n}" of
+            ( Just fv, Just fw ) ->
+                String.contains "add %a0, 8" fv
+                    && String.contains "csltl" fv
+                    && String.contains "loadl %s1" fw
+                    && String.contains " sar " fw
+
+            _ ->
+                False
+        )
+    , check "F7 RAW WORD-PARAM (a DECLARED EXTERN's argument): `rawcall labs(w)` passes the PAYLOAD to the extern — the argument the C side receives is the word, not the box"
+        (case f7Funcs rt rawMidText "$q_F7e_x2ef" "module F7e\nextern labs(x : i64) -> i64;\ndefun F7e.f(w : word) -> val {\n  return mknum(rawcall labs(w));\n}" of
+            ( Just fv, Just fw ) ->
+                String.contains "add %a0, 8" fv
+                    && String.contains "call $labs(l %t1)" fv
+                    && String.contains "loadl %s1" fw
+                    && String.contains " sar " fw
+
+            _ ->
+                False
+        )
+    , check "F7 RAW WORD-PARAM (`word z = w;`): the B6 raw-Var ALIAS rule reaches a boxed parameter — z is bound to the payload read (no slot, no copy), so the alias is one register class over from the parameter"
+        (case f7Funcs rt rawMidText "$q_F7z_x2ef" "module F7z\ndefun F7z.f(w : word) -> val {\n  word z = w;\n  return mknum(z);\n}" of
+            ( Just fv, Just fw ) ->
+                String.contains "add %a0, 8" fv
+                    && String.contains " sar " fw
+
+            _ ->
+                False
+        )
+    , check "F7 RAW WORD-PARAM (an ASSIGNED parameter, the PARAMCELL interaction): LowerToIr's auto-cell INITIALISER is the parameter read — i.e. exactly the payload read F7 adds — and the assignment then stores a raw word into the cell (`alloc8 8` + the payload read beside it); the cell holds the WORD, so every later raw use reads the cell, never the box"
+        (case f7Funcs rt rawMidText "$q_F7s2_x2ef" "module F7s2\ndefun F7s2.f(w : word) -> val {\n  w = 7;\n  return mknum(w + 1);\n}" of
+            ( Just fv, Just fw ) ->
+                String.contains "alloc8 8" fv
+                    && String.contains "add %a0, 8" fv
+                    && String.contains "alloc8 8" fw
+                    && String.contains "loadl %s1" fw
+
+            _ ->
+                False
+        )
+    , check "F7 THE CONTROL — an ALL-WORD signature is UNTOUCHED: `defun F7k.g(w : word) -> word { return w + 1; }` already had a register (B6 RAW-VAR), so NEITHER arm gains a payload read, an untag or a cell — the body is `add %a0, 1` on both, with no `add %a0, 8`, no `loadl %s` and no `sar`.  (The frame widths differ BY ARM — `alloc8 80` against `alloc8 16` — and that is the arm's own slot stride, the pre-existing shape for an all-word user defun, not this unit's: the pinned fact is that no READ was added)"
+        (case f7Funcs rt rawMidText "$q_F7k_x2eg" "module F7k\ndefun F7k.g(w : word) -> word {\n  return w + 1;\n}" of
+            ( Just fv, Just fw ) ->
+                String.contains "function l $q_F7k_x2eg(l %a0) {" fv
+                    && String.contains "add %a0, 1" fv
+                    && String.contains "add %a0, 1" fw
+                    && not (String.contains "add %a0, 8" fv)
+                    && not (String.contains "add %a0, 8" fw)
+                    && not (String.contains "loadl %s" fv)
+                    && not (String.contains "loadl %s" fw)
+                    && not (String.contains " sar " fv)
+                    && not (String.contains " sar " fw)
+
+            _ ->
+                False
+        )
+    , check "F7 THE SELF-TAIL BASE (a non-ptrRead body): `recur(w)` excludes the defun from ptrRead, so its parameters live in SLOTS and the read must come from the slot (`add %s1, 8` after `blit %a0, %s1, 40`), not from `%a0` — and the read sits in `@body`, which the `jmp @body` back edge re-executes, so a later iteration reads the newest argument rather than the first one's payload"
+        (case f7Funcs rt rawMidText "$q_F7r_x2eg" "module F7r\ndefun F7r.g(w : word) -> val {\n  if (w < 3) {\n    recur(w);\n  }\n  return mknum(w);\n}" of
+            ( Just fv, _ ) ->
+                String.contains "blit %a0, %s1, 40" fv
+                    && String.contains "add %s1, 8" fv
+                    && String.contains "jmp @body" fv
+
+            _ ->
+                False
+        )
+    , check "F7 THE OTHER SCALAR CLASS (`*word`): the rule is CLASS-driven, not `word`-spelling-driven — `valParams` says scalar for a pointer too, so `p[0]` resolves through the payload.  EMISSION-ONLY, and the row says why: a value-ABI CALL SITE cannot stage a pointer argument (an array/struct address is a raw word producer, refused at the caller — pinned by the row below), so the callee's read is the only half that can be measured here"
+        (case f7Funcs rt rawMidText "$q_F7p_x2ef" "module F7p\ndefun F7p.f(p : *word) -> val {\n  return mknum(p[0]);\n}" of
+            ( Just fv, Just fw ) ->
+                String.contains "add %a0, 8" fv
+                    && String.contains "loadl" fv
+                    && String.contains "storel %a0, %s1" fw
+                    && String.contains " sar " fw
+
+            _ ->
+                False
+        )
+    , check "F7 THE CLASS IS THE DECLARED ONE (`int`): an `int` parameter in a value-ABI signature is the same scalar class and the same box, so it takes the same payload read — the rule reads `valParams`, never the `word` token"
+        (case f7Funcs rt rawMidText "$q_F7i_x2ef" "module F7i\ndefun F7i.f(n : int) -> val {\n  return mknum(n + 1);\n}" of
+            ( Just fv, _ ) ->
+                String.contains "add %a0, 8" fv && String.contains "add %t1, 1" fv
+
+            _ ->
+                False
+        )
+    , check "F7 THE CALLER'S HALF IS STILL OPEN (a PINNED LIMITATION, not a regression): a value-ABI call site stages every argument as a Value, so a RAW word producer cannot be passed — `word k = payload(a, 0); f(k)` is a loud 'raw word binder read in a VALUE position' at the CALLER on both arms.  A caller CAN spell the argument as a literal or a literal-initialised `word` local (both MEASURED to compile), which is what the fixture drives; this row is here so that a future fix of the staging seat flips a test instead of a golden"
+        (case b6SsaAt rt "F7c.caller" "module F7c\ndefun F7c.f(w : word) -> val {\n  return mknum(w + 1);\n}\ndefun F7c.caller(a : val) -> val {\n  word k = payload(a, 0);\n  return F7c.f(k);\n}" of
+            Err msg ->
+                String.contains "raw word binder read in a VALUE position" msg
+
+            Ok _ ->
+                False
+        )
+    , check "F7 THE BACKSTOP SURVIVES: a genuinely VALUE binder in a raw position is STILL the loud 'is not a raw word' error — F7 adds a binding for word-CLASS PARAMETERS, not for value binders.  Reached with a HAND-BUILT defun because the .mid checker refuses every val->word spelling by name (`mknum(v)` is J1, `word z = v;` is a class mismatch), so checked surface code cannot construct the shape; the emitter's arm is the last line of defence"
+        (case QbeLower.lower rt False False False True True True True 0 False { leafFree = True, fastPayload = True } QbeTypes.empty Dict.empty [ f7ValBinderProbe ] "F7.valBinder" of
+            Err msg ->
+                String.contains "is not a raw word" msg
 
             Ok _ ->
                 False
@@ -19419,6 +19558,109 @@ b6CheckErr rt src =
         Ok parsed ->
             Rt.checkLowerUserModule rt.exportedTypes parsed
                 |> Result.map (\_ -> "ok")
+
+
+{-| F7: one source emitted on BOTH arms — the val arm's `.ssa` and the word
+arm's.  The word runtime is loaded per call (`Rt.loadArm True`, the same door the
+word-arm rows use), so a row can state both arms' facts in one assertion.
+-}
+f7Arms : Rt.Runtime -> String -> String -> ( Result String String, Result String String )
+f7Arms rt rawMidText src =
+    ( emitUserSsa rt src
+    , case Rt.loadArm True rawMidText of
+        Ok wordRt ->
+            emitUserSsaWord wordRt src
+
+        Err e ->
+            Err e
+    )
+
+
+{-| F7's canonical probe: `mknum(w)` on a `word` parameter of a VALUE-ABI
+defun — the shape the B6 row pinned as a gap.
+-}
+f7BoxMid : String
+f7BoxMid =
+    "module F7\ndefun F7.t(w : word) -> val {\n  return mknum(w);\n}"
+
+
+{-| F7: ONE defun's text out of a printed `.ssa`.  The whole module is not a
+scope an assertion can be about — the printed text carries every reachable
+runtime defun, and those contain `sar`/`alloc8`/`call` of their own, so an
+unscoped `String.contains` would pass for a reason unrelated to the row's
+claim.  Slices from the `function` line naming `sym` to its closing `}` (a
+top-level one: the emitted blocks close at column 0), `Nothing` when absent.
+-}
+ssaFuncText : String -> String -> Maybe String
+ssaFuncText sym ssa =
+    let
+        isHeader line =
+            String.startsWith "function " line && String.contains (" " ++ sym ++ "(") line
+
+        go acc lines =
+            case ( acc, lines ) of
+                ( Nothing, [] ) ->
+                    Nothing
+
+                ( Nothing, line :: rest ) ->
+                    go
+                        (if isHeader line then
+                            Just [ line ]
+
+                         else
+                            Nothing
+                        )
+                        rest
+
+                ( Just ls, [] ) ->
+                    Just (String.join "\n" ls)
+
+                ( Just ls, line :: rest ) ->
+                    if line == "}" then
+                        Just (String.join "\n" (ls ++ [ line ]))
+
+                    else
+                        go (Just (ls ++ [ line ])) rest
+    in
+    go Nothing (String.lines ssa)
+
+
+{-| F7: the `sym` defun's text on BOTH arms, from one source — `Nothing` for an
+arm whose emit failed, so a row can never pass on a compile error.
+-}
+f7Funcs : Rt.Runtime -> String -> String -> String -> ( Maybe String, Maybe String )
+f7Funcs rt rawMidText sym src =
+    let
+        ( valRes, wordRes ) =
+            f7Arms rt rawMidText src
+
+        pick res =
+            case res of
+                Ok ssa ->
+                    ssaFuncText sym ssa
+
+                Err _ ->
+                    Nothing
+    in
+    ( pick valRes, pick wordRes )
+
+
+{-| F7's BACKSTOP probe: a HAND-BUILT defun whose raw argument is a VALUE binder.
+The .mid checker refuses every val->word spelling by name (`mknum(v)` is J1,
+`word z = v;` is a class mismatch), so checked surface code cannot construct
+this shape — the emitter's arm is the last line of defence and this is how it is
+reached.  `valParams` has no entry for the key, which is the all-`:val`
+conservative default: no `paramPayload` binding, so the read refuses.
+-}
+f7ValBinderProbe : Defun
+f7ValBinderProbe =
+    { key = "F7.valBinder"
+    , value =
+        Lam
+            { params = [ { id = 1, name = "v" } ]
+            , body = Unsafe (RawMkNumAssert { word = Var 1 })
+            }
+    }
 
 
 {-| cffi U6 — the WORD slots 0..n-1 as BYTE offsets: `Check.fieldOffset` is
