@@ -16283,6 +16283,7 @@ checks rt rawMidText =
         ++ a3GivenU2Rows
         ++ a3GivenU3Rows
         ++ a5HktU1Rows
+        ++ a5HktU2Rows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -33562,5 +33563,196 @@ a5HktU1Rows =
             == "Type -> Type"
             && Uni.kindName (Rep.KArrow Rep.KType (Rep.KArrow Rep.KType Rep.KType))
             == "Type -> Type -> Type"
+        )
+    ]
+
+
+-- ==================== UNIT A5 U2 — KIND INFERENCE + THE UNIFIER ====================
+
+{-| A5 U2 (higher-kinded types: KIND INFERENCE, THE UNIFIER's `TApp` rules and
+the v1 VALIDATORS) — the seats the plan's §2 E/F/G name, each row pinning the
+plausible WRONG implementation it reds.
+
+The gate's `hkt_*` fixtures are the same judgments end to end; these rows pin
+them on SOURCE (the door's rules, the prescans, the unifier's two `TApp` rules
+and the kind guard), which a fixture cannot do for every branch.
+
+  (a) `collectFileTypeKinds`' DECLARATION clause kinds a head-applied generic
+      `KArrow^n` (the D3b authority).
+  (b) the two-roles refusal at the DECLARATION (its own sentence, naming the
+      type).
+  (c) the arity prescan's two-arities refusal.
+  (d) the arity/parameter AGREEMENT (`f has kind Type -> Type but is applied to
+      2 arguments`).
+  (e) `kindOfAnn` DEQUALIFIES a builtin before the arity table (`Maybe` is
+      `Prelude.Maybe` after conversion) and refuses an unknown name.
+  (f) `signatureScheme`'s `ctx0` PRE-BINDS the head kind (a scheme quantifier
+      carries `Type -> Type`, not U1's first-use `KType`).
+  (g) `unifyGeneral` rule (i): `f a ~ g b` decomposes.
+  (h) rule (ii): `f a ~ List Int` binds the head to the resolved constructor,
+      and the application then ZONKS to `List Int`.
+  (i) `bindVar`'s kind guard refuses a SATURATED constructor for a `KArrow`
+      variable and admits a bare one.
+  (j) `sameKindUnifiable` admits equal arrow kinds and refuses different
+      arities.
+  (k) `kindNote` names the kind for a constructor variable against a
+      non-variable.
+  (l) the door ADMITS a well-kinded program (U1's blanket refusal is gone),
+      and still refuses the type position and the constructor-variable domain.
+-}
+a5HktU2Rows : List String
+a5HktU2Rows =
+    let
+        parsed src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    Just file
+
+                Err _ ->
+                    Nothing
+
+        doorMessage src =
+            case parsed src of
+                Just file ->
+                    case Env.firstHigherKinded Builtins.typeConstructorArities file of
+                        Just ( _, message ) ->
+                            message
+
+                        Nothing ->
+                            "ADMITTED"
+
+                Nothing ->
+                    "PARSE FAILED"
+
+        doorAdmits src =
+            case parsed src of
+                Just file ->
+                    Env.firstHigherKinded Builtins.typeConstructorArities file
+                        == Nothing
+
+                Nothing ->
+                    False
+
+        karrowVar id =
+            Rep.var id (Rep.KArrow Rep.KType Rep.KType) Rep.FNone
+
+        karrowTwoVar id =
+            Rep.var id (Rep.KArrow Rep.KType (Rep.KArrow Rep.KType Rep.KType)) Rep.FNone
+
+        wrapperType =
+            "type Wrapped f\n    = W (f Int)\n\n"
+
+        wrapperModule =
+            "module Mini exposing (..)\n\n" ++ wrapperType
+    in
+    [ check "A5 U2 (a) `collectFileTypeKinds`' DECLARATION clause kinds a head-applied generic `KArrow^n`: `type Wrapped f = W (f Int)` gives f `Type -> Type`, `type Flip f g = F (f (g Int))` gives BOTH parameters that kind, and a generic the declaration never applies stays `KType`. A table that kinded every generic `KType` (U1's state) reds here"
+        (case parsed "module Mini exposing (..)\n\ntype Wrapped f\n    = W (f Int)\n\ntype Flip f g\n    = F (f (g Int))\n\ntype Plain a\n    = P a\n" of
+            Just file ->
+                let
+                    kinds =
+                        Env.collectFileTypeKinds "Mini" file.declarations
+                in
+                (Dict.get "Mini.Wrapped" kinds == Just [ Rep.KArrow Rep.KType Rep.KType ])
+                    && (Dict.get "Mini.Flip" kinds == Just [ Rep.KArrow Rep.KType Rep.KType, Rep.KArrow Rep.KType Rep.KType ])
+                    && (Dict.get "Mini.Plain" kinds == Just [ Rep.KType ])
+
+            Nothing ->
+                False
+        )
+    , check "A5 U2 (b) the DECLARATION-level TWO-ROLES refusal: `type Bad f = B (f Int) { x : Int | f }` gives f both `Type -> Type` and `KRow`, and the refusal names the TYPE (a per-annotation rule could not see a role split across two constructors). A precedence that silently picked `KRow` (the pre-U2 table) reds here"
+        (String.contains "type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail" (doorMessage "module Mini exposing (..)\n\ntype Bad f\n    = B (f Int) { x : Int | f }\n"))
+    , check "A5 U2 (c) the ARITY prescan refuses one name applied at two arities: `f a` and `f a b` is `f is applied to 1 argument and to 2`. A prescan that took the last (or the largest) arity, or that ignored the second use, reds here"
+        (String.contains "f is applied to 1 argument and to 2" (doorMessage "module Mini exposing (..)\n\nbad : f a -> f a b -> Int\nbad x y =\n    0\n"))
+    , check "A5 U2 (d) clause (1) and clause (2) must AGREE: `Wrapped f` makes f a `Type -> Type` parameter, and `f Int Int` applies it to two arguments, so the refusal is `f has kind Type -> Type but is applied to 2 arguments`. A prescan that let the head arity override the declaration's parameter kind reds here"
+        (String.contains "f has kind Type -> Type but is applied to 2 arguments" (doorMessage (wrapperModule ++ "use : Wrapped f -> f Int Int -> Int\nuse w x =\n    0\n")))
+    , check "A5 U2 (e) `kindOfAnn` DEQUALIFIES a builtin before the arity table: the converter qualifies `Maybe` to `Prelude.Maybe`, the table keys `Maybe`, so `Wrapped Maybe` must be ADMITTED. A lookup on the qualified name misses and refuses a correct program here — and an UNKNOWN name is a refusal, never a default (`Wrapped Foreign` would otherwise reach a use site with someone else's message)"
+        (doorAdmits (wrapperModule ++ "w : Wrapped Maybe\nw =\n    W Nothing\n")
+            && String.contains "Foreign is a type, not a type constructor: Wrapped's parameter f expects Type -> Type"
+                (doorMessage (wrapperModule ++ "w : Wrapped Foreign\nw =\n    W 0\n"))
+        )
+    , check "A5 U2 (f) `signatureScheme`'s `ctx0` PRE-BINDS a head-applied generic at its kind: the scheme for `w : Wrapped f -> f Int -> Int` quantifies f as `Type -> Type`, where first-use order alone (the bare `f` of `Wrapped f` is converted first) would say `KType`. A prescan folded after conversion, or not at all, reds here"
+        (case parsed (wrapperModule ++ "w : Wrapped f -> f Int -> Int\nw x y =\n    0\n") of
+            Just file ->
+                case Env.lookupValue "Mini.w" (Env.collectFile file) of
+                    Just scheme ->
+                        List.map .kind scheme.quantifiers == [ Rep.KArrow Rep.KType Rep.KType ]
+
+                    Nothing ->
+                        False
+
+            Nothing ->
+                False
+        )
+    , check "A5 U2 (g) `unifyGeneral` rule (i): `f a ~ g b` DECOMPOSES — the heads are unified and the arguments pointwise (constructor application is injective). U1's unifier had no `TApp` rule, so the pair fell to the `CannotUnify` catch-all and this row was red"
+        (let
+            f1 =
+                karrowVar 101
+
+            f2 =
+                karrowVar 102
+
+            a1 =
+                Rep.var 103 Rep.KType Rep.FNone
+
+            a2 =
+                Rep.var 104 Rep.KType Rep.FNone
+         in
+         case Uni.unify Uni.emptyState (Rep.TApp (Rep.TVar f1) [ Rep.TVar a1 ]) (Rep.TApp (Rep.TVar f2) [ Rep.TVar a2 ]) of
+            Ok state ->
+                (Rep.zonk state.subst (Rep.TVar f1) == Rep.zonk state.subst (Rep.TVar f2))
+                    && (Rep.zonk state.subst (Rep.TVar a1) == Rep.zonk state.subst (Rep.TVar a2))
+                    && (Rep.zonk state.subst (Rep.TVar a1) /= Rep.TVar a1)
+
+            Err _ ->
+                False
+        )
+    , check "A5 U2 (h) `unifyGeneral` rule (ii): `f a ~ List Int` BINDS THE HEAD to the resolved constructor and its argument, so the application ZONKS to `List Int` — the binding and `zonk`'s reduction together are what make a stuck application read as its resolution everywhere behind the checker"
+        (case Uni.unify Uni.emptyState (Rep.TApp (Rep.TVar (karrowVar 111)) [ Rep.tInt ]) (Rep.TCon "List" [ Rep.tInt ]) of
+            Ok state ->
+                Rep.zonk state.subst (Rep.TApp (Rep.TVar (karrowVar 111)) [ Rep.tInt ])
+                    == Rep.TCon "List" [ Rep.tInt ]
+
+            Err _ ->
+                False
+        )
+    , check "A5 U2 (i) `bindVar`'s KIND GUARD refuses a SATURATED constructor: a `Type -> Type` variable may hold only a BARE `TCon n []`, so `f ~ List Int` is `CannotUnify`. Equating a constructor variable with a complete type is the unsound direction (plan §4-iii)"
+        (case Uni.unify Uni.emptyState (Rep.TVar (karrowVar 121)) (Rep.TCon "List" [ Rep.tInt ]) of
+            Err _ ->
+                True
+
+            Ok _ ->
+                False
+        )
+    , check "A5 U2 (i2) the same guard ADMITS a BARE constructor — the shape P18 made legal (`TCon n []` for an arity-n constructor is a type constructor VALUE), which is how `f := List` is ever bound"
+        (case Uni.unify Uni.emptyState (Rep.TVar (karrowVar 122)) (Rep.TCon "List" []) of
+            Ok state ->
+                Rep.zonk state.subst (Rep.TVar (karrowVar 122)) == Rep.TCon "List" []
+
+            Err _ ->
+                False
+        )
+    , check "A5 U2 (j) `sameKindUnifiable` admits CONSTRUCTOR variables of the SAME kind and refuses a different ARITY: `Type -> Type` unifies with `Type -> Type`, and never with `Type -> Type -> Type`. A guard that admitted every `KArrow` pair would let one variable be two arities' constructor"
+        (case Uni.unify Uni.emptyState (Rep.TVar (karrowVar 131)) (Rep.TVar (karrowVar 132)) of
+            Ok _ ->
+                case Uni.unify Uni.emptyState (Rep.TVar (karrowVar 133)) (Rep.TVar (karrowTwoVar 134)) of
+                    Err _ ->
+                        True
+
+                    Ok _ ->
+                        False
+
+            Err _ ->
+                False
+        )
+    , check "A5 U2 (k) `kindNote` names the kind when a CONSTRUCTOR variable meets a NON-variable, where `Rep.pretty` can only say `a` for it. A note that fired only for var-vs-var (U1's) reds here"
+        (Uni.describe (Uni.CannotUnify (Rep.TVar (karrowVar 141)) (Rep.TCon "List" [ Rep.tInt ]))
+            == "cannot unify a with List Int (kind mismatch: a type-constructor variable of kind Type -> Type vs a value type)"
+        )
+    , check "A5 U2 (l) THE DOOR OPENS: `idk : f a -> f a` is ADMITTED now (U1 refused every lower-head application by name), and the two rules the door keeps still refuse — a constructor variable used as a TYPE, and one taking a constructor variable as an argument"
+        (doorAdmits "module Mini exposing (..)\n\nidk : f a -> f a\nidk x =\n    x\n"
+            && String.contains "f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type"
+                (doorMessage "module Mini exposing (..)\n\nbad : f -> f a -> Int\nbad x y =\n    0\n")
+            && String.contains "a type constructor variable may not take a constructor variable as an argument"
+                (doorMessage "module Mini exposing (..)\n\nbad : f g a -> g b -> Int\nbad x y =\n    0\n")
         )
     ]

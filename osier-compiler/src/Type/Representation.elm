@@ -8,6 +8,7 @@ module Type.Representation exposing
     , RowTail(..)
     , Subst
     , var
+    , isArrowKind
     , tInt, tFloat, tBool, tChar, tString, tUnit, tNever, tList
     , emptySubst, extend, lookup, compose, zonk, zonkRow, zonkLabel, labelName
     , occurs, occursRow
@@ -96,6 +97,21 @@ type alias VarId =
 var : Int -> Kind -> Flex -> VarId
 var id kind flex =
     { id = id, kind = kind, flex = flex }
+
+
+{-| Is this the kind of a type CONSTRUCTOR variable (`Type -> Type`, …)? The
+one predicate every kind-aware seat asks (`Unify.bindVar`'s guard,
+`sameKindUnifiable`, `kindNote`, `Env`'s kind prescans), so no seat can drift
+from the others about which kinds are arrows.
+-}
+isArrowKind : Kind -> Bool
+isArrowKind kind =
+    case kind of
+        KArrow _ _ ->
+            True
+
+        _ ->
+            False
 
 
 {-| A field label: a literal name, or a `KLabel` VARIABLE — the label-variable
@@ -326,10 +342,15 @@ zonk s t =
 
 {-| Is this application already in its NORMAL form — a head that is still a
 VARIABLE, with nothing in it the substitution can touch? Only that form
-survives a zonk: a head that is already a constructor (or another application)
-REDUCES even when the substitution is empty, which is what makes "no reader
-meets a stuck application whose head is known" an invariant rather than a
-side effect of how the head came to be known.
+survives a zonk; a head that is already a constructor (or another application)
+REDUCES (`reduceApp`), whatever the substitution touches.
+
+"NO READER MEETS A STUCK APPLICATION WHOSE HEAD IS KNOWN" therefore holds BY
+CONSTRUCTION, not by these touch tests: `TApp` is built at exactly one site
+(`Env.convert`'s lowercase-head arm, a `TVar` head), and this arm is the one
+point every read goes through (`zonk`). The touch test below is the same
+sharing short-circuit the file's other arms use — an application nothing can
+change is returned as the shared node, never rebuilt.
 -}
 appIsStuck : Subst -> Type -> List Type -> Bool
 appIsStuck s head args =

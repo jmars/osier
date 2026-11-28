@@ -283,7 +283,7 @@ inferUnitHatch hatch env file =
                             Just found
 
                         Nothing ->
-                            Env.firstHigherKinded file.declarations
+                            Env.firstHigherKinded Builtins.typeConstructorArities file
     in
     case badAnnotation of
         Just ( binder, message ) ->

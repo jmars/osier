@@ -569,13 +569,39 @@ signatureScheme self typeTable typeKinds gadtNames bound annNode =
         labelNames =
             collectLabelArgNames typeTable self typeKinds ann []
 
+        -- A5 U2's two constructor-variable prescans, both pre-bound for the
+        -- same reason the row/label ones are (kind is IMMUTABLE on a `VarId`,
+        -- and `typeVar` is first-use-wins):
+        --
+        --   (1) a generic APPLIED AS A HEAD to `n` arguments has kind
+        --       `Type -> … -> Type` (`collectHeadArities`);
+        --   (2) a BARE generic at a `KArrow` PARAMETER position of a known ADT
+        --       (`Functor f`) has that parameter's kind
+        --       (`collectKarrowArgNames`).
+        --
+        -- Where both speak for one name the door refuses a disagreement
+        -- (`f has kind Type -> Type but is applied to 2 arguments`), so the
+        -- fold order here can never pick between two answers for an accepted
+        -- program.
+        headArities =
+            collectHeadArities ann []
+
+        karrowNames =
+            collectKarrowArgNames typeTable self typeKinds ann []
+
         ctx0 =
-            List.foldl (\n c -> Tuple.second (typeVar KRow n c))
-                (List.foldl (\n c -> Tuple.second (typeVar KLabel n c))
-                    { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0, holes = [] }
-                    labelNames
+            List.foldl (\( n, arity ) c -> Tuple.second (typeVar (arrowKindOf arity) n c))
+                (List.foldl (\( n, kind ) c -> Tuple.second (typeVar kind n c))
+                    (List.foldl (\n c -> Tuple.second (typeVar KRow n c))
+                        (List.foldl (\n c -> Tuple.second (typeVar KLabel n c))
+                            { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0, holes = [] }
+                            labelNames
+                        )
+                        rowNames
+                    )
+                    karrowNames
                 )
-                rowNames
+                headArities
 
         -- The FIELD-position half (§5.2's signature case), keyed to the label
         -- TERM: `type l. Label l -> { l : t | rho }` makes the record's head
@@ -830,10 +856,36 @@ infixDeclStep self (Node _ decl) acc =
             acc
 
 
+{-| The generic NAMES of every type declared in the file, keyed by qualified
+type name — `collectFileTypeKinds`' companion: the same declarations in the
+same order, so each list pairs with the other's kinds (`List.map2`). A5 U2's
+door reads it for the name a kind message quotes ("`Wrapped`'s parameter `f`").
+-}
+collectFileTypeGenerics : String -> List (Node Declaration) -> Dict String (List String)
+collectFileTypeGenerics self decls =
+    List.foldl (collectTypeGenerics self) Dict.empty decls
+
+
+collectTypeGenerics : String -> Node Declaration -> Dict String (List String) -> Dict String (List String)
+collectTypeGenerics self (Node _ decl) acc =
+    case decl of
+        CustomTypeDeclaration typeDecl ->
+            Dict.insert (self ++ "." ++ nodeString typeDecl.name) (List.map nodeString typeDecl.generics) acc
+
+        AliasDeclaration aliasDecl ->
+            Dict.insert (self ++ "." ++ nodeString aliasDecl.name) (List.map nodeString aliasDecl.generics) acc
+
+        _ ->
+            acc
+
+
 {-| The generic kinds of every ADT declared in the file, keyed by qualified
 type name. An ADT generic is `KRow` iff its name appears at a record-tail
 position in ANY of the type's constructor annotations (the same test
-`ctorScheme` uses to kind the ADT's own generics).
+`ctorScheme` uses to kind the ADT's own generics), `KLabel` iff it is a label
+index, `KArrow^n` iff it is applied as a type constructor to `n` arguments
+(A5 U2's clause (4): the DECLARATION is the authority on its generics' kinds,
+`docs/research/label-variables.md` §13.1.4) and `KType` otherwise.
 -}
 collectFileTypeKinds : String -> List (Node Declaration) -> Dict String (List Kind)
 collectFileTypeKinds self decls =
@@ -887,6 +939,31 @@ collectTypeKind self (Node _ decl) acc =
                         []
                         typeDecl.constructors
 
+                -- A5 U2 clause (4): the ADT's own generics applied as type
+                -- CONSTRUCTORS anywhere in ANY of its constructor annotations
+                -- (`type Wrapped f = W (f Int)`). The declaration is the
+                -- authority, over EVERY ctor, for the same reason the row/label
+                -- clauses are: a per-ctor prescan cannot see a sibling.
+                headArities =
+                    List.foldl
+                        (\ctorNode arities ->
+                            let
+                                valueConstructor =
+                                    Node.value ctorNode
+
+                                arities2 =
+                                    List.foldl (\a pair -> collectHeadArities (Node.value a) pair) arities valueConstructor.arguments
+                            in
+                            case valueConstructor.result of
+                                Just (Node _ resultAnn) ->
+                                    collectHeadArities resultAnn arities2
+
+                                Nothing ->
+                                    arities2
+                        )
+                        []
+                        typeDecl.constructors
+
                 kinds =
                     List.map
                         (\g ->
@@ -897,7 +974,12 @@ collectTypeKind self (Node _ decl) acc =
                                 KLabel
 
                             else
-                                KType
+                                case headArityOf g headArities of
+                                    Just n ->
+                                        arrowKindOf n
+
+                                    Nothing ->
+                                        KType
                         )
                         generics
             in
@@ -905,10 +987,13 @@ collectTypeKind self (Node _ decl) acc =
 
         AliasDeclaration aliasDecl ->
             -- A type ALIAS's generics are kinded like an ADT's: `KRow` iff the
-            -- name appears at a record-tail position in the alias body. This
-            -- is what makes a signature's `State rho` convert `rho` as `KRow`
-            -- (`collectRowNames`), so the expansion's tail stays CONNECTED to
-            -- the argument instead of being freshened away (see
+            -- name appears at a record-tail position in the alias body, and
+            -- `KArrow^n` iff the body applies it as a type constructor
+            -- (`type alias Hk g = g Int` — A5 U2, so a caller's bare argument
+            -- at that parameter position is kinded a constructor variable too).
+            -- The row clause is what makes a signature's `State rho` convert
+            -- `rho` as `KRow` (`collectRowNames`), so the expansion's tail stays
+            -- CONNECTED to the argument instead of being freshened away (see
             -- `expandAliases`/`freshenSentinels`).
             let
                 qname =
@@ -917,6 +1002,9 @@ collectTypeKind self (Node _ decl) acc =
                 rowNames =
                     collectRowTailNames (Node.value aliasDecl.typeAnnotation) []
 
+                headArities =
+                    collectHeadArities (Node.value aliasDecl.typeAnnotation) []
+
                 kinds =
                     List.map
                         (\g ->
@@ -924,7 +1012,12 @@ collectTypeKind self (Node _ decl) acc =
                                 KRow
 
                             else
-                                KType
+                                case headArityOf g headArities of
+                                    Just n ->
+                                        arrowKindOf n
+
+                                    Nothing ->
+                                        KType
                         )
                         (List.map nodeString aliasDecl.generics)
             in
@@ -1290,6 +1383,183 @@ collectBareArgNames ann acc =
             collectBareArgNames (Node.value inner) acc
 
 
+{-| `n` value-type domains to a value-type result: the kind of a type
+constructor VARIABLE applied to `n` arguments (A5 plan D2/D3). v1 admits only
+`KType` domains — a constructor variable taking a constructor variable is
+refused by the unit's door — so an arity is the whole kind: `1` is
+`Type -> Type`, `2` is `Type -> Type -> Type`.
+-}
+arrowKindOf : Int -> Kind
+arrowKindOf arity =
+    if arity <= 0 then
+        KType
+
+    else
+        KArrow KType (arrowKindOf (arity - 1))
+
+
+{-| How many arrows a kind carries (`Type -> Type -> Type` is 2, `Type` is 0).
+-}
+arrowArity : Kind -> Int
+arrowArity kind =
+    case kind of
+        KArrow _ codomain ->
+            1 + arrowArity codomain
+
+        _ ->
+            0
+
+
+{-| The first arity collected for a name (`Nothing` when it is never applied).
+-}
+headArityOf : String -> List ( String, Int ) -> Maybe Int
+headArityOf name arities =
+    List.filterMap
+        (\( n, arity ) ->
+            if n == name then
+                Just arity
+
+            else
+                Nothing
+        )
+        arities
+        |> List.head
+
+
+{-| Every occurrence of a type-CONSTRUCTOR VARIABLE applied to arguments
+(`f a`, `f a b`) as `(name, arity)`, in source order — A5 U2's clause (1)
+prescan, the twin of `collectRowTailNames`. A lower-head application is the
+parser's `Typed` node with a lowercase head (`Elm/Parser/TypeAnnotation.elm`'s
+same-line arm), recognised by the same predicate `convert` branches on.
+
+One name may appear at two arities; that is an ill-kinded signature the unit's
+door refuses by name, and `signatureScheme`'s pre-bind takes the FIRST
+occurrence because such a program never reaches conversion.
+-}
+collectHeadArities : TA.TypeAnnotation -> List ( String, Int ) -> List ( String, Int )
+collectHeadArities ann acc =
+    case ann of
+        TA.GenericType _ ->
+            acc
+
+        TA.Typed (Node _ ( modName, name )) args ->
+            let
+                acc2 =
+                    if List.isEmpty modName && lowercaseFirst name && not (List.isEmpty args) then
+                        acc ++ [ ( name, List.length args ) ]
+
+                    else
+                        acc
+            in
+            List.foldl (\a acc3 -> collectHeadArities (Node.value a) acc3) acc2 args
+
+        TA.Unit ->
+            acc
+
+        TA.Tupled ts ->
+            List.foldl (\a acc2 -> collectHeadArities (Node.value a) acc2) acc ts
+
+        TA.Record fields ->
+            List.foldl (\f acc2 -> collectHeadArities (Node.value (Tuple.second (Node.value f))) acc2) acc fields
+
+        TA.GenericRecord (Node _ _) (Node _ recordDef) ->
+            List.foldl (\f acc2 -> collectHeadArities (Node.value (Tuple.second (Node.value f))) acc2) acc recordDef
+
+        TA.FunctionTypeAnnotation left right ->
+            collectHeadArities (Node.value left) acc
+                |> collectHeadArities (Node.value right)
+
+        TA.HoleType ->
+            acc
+
+        TA.Bound _ inner ->
+            collectHeadArities (Node.value inner) acc
+
+        TA.Given inner ->
+            collectHeadArities (Node.value inner) acc
+
+
+{-| Every BARE generic used as an argument at a `KArrow` PARAMETER position of
+a KNOWN ADT (`Functor f`, `Wrapped f`), paired with that parameter's kind —
+A5 U2's clause (2) prescan. It is `collectRowNames`' row-parameter clause one
+kind over, with the same job: a signature's bare spelling of a constructor
+variable must kind it the way the declaration does. Where clause (1) has an
+arity for the same name too, the two must agree; the door refuses a pair that
+does not.
+-}
+collectKarrowArgNames : TypeTable -> String -> Dict String (List Kind) -> TA.TypeAnnotation -> List ( String, Kind ) -> List ( String, Kind )
+collectKarrowArgNames typeTable self typeKinds ann acc =
+    case ann of
+        TA.GenericType _ ->
+            acc
+
+        TA.Typed (Node _ ( modName, name )) args ->
+            let
+                kinds =
+                    Maybe.withDefault [] (Dict.get (qualifyTypeName typeTable self modName name) typeKinds)
+
+                argAnnos =
+                    List.map Node.value args
+
+                paramKinds =
+                    kinds ++ List.repeat (max 0 (List.length argAnnos - List.length kinds)) KType
+
+                found =
+                    List.filterMap
+                        (\( a, k ) ->
+                            case a of
+                                TA.GenericType gname ->
+                                    if Rep.isArrowKind k then
+                                        Just ( gname, k )
+
+                                    else
+                                        Nothing
+
+                                _ ->
+                                    Nothing
+                        )
+                        (List.map2 Tuple.pair argAnnos paramKinds)
+
+                acc2 =
+                    List.foldl
+                        (\( n, k ) a2 ->
+                            if List.any (\( n2, _ ) -> n2 == n) a2 then
+                                a2
+
+                            else
+                                a2 ++ [ ( n, k ) ]
+                        )
+                        acc
+                        found
+            in
+            List.foldl (\a acc3 -> collectKarrowArgNames typeTable self typeKinds (Node.value a) acc3) acc2 args
+
+        TA.Unit ->
+            acc
+
+        TA.Tupled ts ->
+            List.foldl (\a acc2 -> collectKarrowArgNames typeTable self typeKinds (Node.value a) acc2) acc ts
+
+        TA.Record fields ->
+            List.foldl (\f acc2 -> collectKarrowArgNames typeTable self typeKinds (Node.value (Tuple.second (Node.value f))) acc2) acc fields
+
+        TA.GenericRecord (Node _ _) (Node _ recordDef) ->
+            List.foldl (\f acc2 -> collectKarrowArgNames typeTable self typeKinds (Node.value (Tuple.second (Node.value f))) acc2) acc recordDef
+
+        TA.FunctionTypeAnnotation left right ->
+            collectKarrowArgNames typeTable self typeKinds (Node.value left) acc
+                |> collectKarrowArgNames typeTable self typeKinds (Node.value right)
+
+        TA.HoleType ->
+            acc
+
+        TA.Bound _ inner ->
+            collectKarrowArgNames typeTable self typeKinds (Node.value inner) acc
+
+        TA.Given inner ->
+            collectKarrowArgNames typeTable self typeKinds (Node.value inner) acc
+
+
 -- ======================= THE NESTED BINDER'S VALIDATION =======================
 
 
@@ -1556,112 +1826,269 @@ givenField underBinder field =
     givenIn underBinder False False (Tuple.second (Node.value field))
 
 
-{-| A5 U1 — THE HIGHER-KINDED DOOR. The parser accepts a type-constructor
-VARIABLE applied to arguments (`f a`); until kind inference and the unifier
-rules land (A5 U2) the checker refuses every such application BY NAME, here,
-at the same seat the binder/hole/given rules use and for the same reason:
-`Env.convert` is PURE, so a refusal needs a caller with an error channel.
+{-| A5 — THE HIGHER-KINDED DOOR, and the v1 kind rules that keep the fragment
+sound. U1's link refused every lower-head application (`f a` parsed; nothing
+knew its kind); U2 kinds the variable (`collectHeadArities`,
+`collectKarrowArgNames`, `collectFileTypeKinds`' KArrow clauses) and ADMITS a
+well-kinded program, so this link keeps only the rules v1 deliberately does not
+admit — each refused BY NAME, at the same seat the binder/hole/given rules use
+and for the same reason: `Env.convert` is PURE, so a refusal needs a caller
+with an error channel.
 
-A lower-head application is not a parse error any more,
-so a program that used to fail at `parse error` now fails with a sentence that
-says WHAT it is and WHEN it will be checked.
+The rules, in the order the walk reports them:
 
-The message also states the v1 SPELLING LIMIT, because the parser's same-line
-peek is what keeps the arm from eating the next declaration: an application has
-to be written on one line, and a programmer who indented the argument the way
-any other multi-line type is written meets this refusal instead of an
-indentation error.
+  (1) A constructor variable BOUND by a nested `type <names>+ .` binder
+      (`type f. f a -> f a`). `bindBinderNames` kinds a binder's names `KRow`
+      or `KType`, and v1 has no kind-polymorphic binder (plan §8), so the
+      binder cannot carry the kind its body needs.
+  (2) One name applied at TWO arities (`f a` and `f a b`). A variable's kind is
+      its first-use arity and `VarId.kind` is immutable, so the second arity is
+      a refusal, never a unification.
+  (3) One name both APPLIED as a constructor and used as a record TAIL or a
+      LABEL: two kinds for one name.
+  (4) A DECLARATION giving one of its generics two roles — the ADT-level twin
+      of (3), and not implied by it: the two roles may sit in DIFFERENT
+      constructors, which no per-annotation walk can see.
+  (5) A constructor variable taking a CONSTRUCTOR VARIABLE as an argument
+      (`f g a`). Every v1 arrow domain is `KType` (plan D2: the representation
+      holds the higher-rank kind, the rule does not admit it).
+  (6) A constructor variable used as a TYPE (`f -> f a -> Int`): a bare
+      occurrence has no argument to apply its kind to.
+  (7) THE DECLARATION SEAT (plan §4-v): a KNOWN type constructor applied to an
+      argument of the WRONG KIND (`Wrapped Int`, `Functor Map`). Refused HERE
+      because a signature whose only mention of the application is its own
+      annotation — no use site, so no unification — would otherwise be
+      ACCEPTED. An argument whose kind cannot be read (an unknown name) is a
+      refusal too, never a default: a default would admit `Functor Foreign` and
+      move the failure to a use site with someone else's message.
+
+NOT here: a general convert-time arity check on type constructors (`List Int
+Int` keeps its unifier message — plan §9 P2 parks the tightening), and the
+alias-as-head rule: a `TApp`'s head is a VARIABLE by construction (`convert`'s
+lowercase arm is its only builder), so an alias can never be one, while an
+alias applied to the wrong number of arguments is refused by `expandAliases`'
+own named error before this link matters.
 -}
-firstHigherKinded : List (Node Declaration) -> Maybe ( Node TA.TypeAnnotation, String )
-firstHigherKinded decls =
-    firstFound (List.map declarationHigherKinded decls)
+firstHigherKinded : Dict String Int -> File.File -> Maybe ( Node TA.TypeAnnotation, String )
+firstHigherKinded builtinArities file =
+    let
+        self =
+            String.join "." (moduleNameOf file)
+
+        typeTable =
+            buildTypeTable file.declarations file.imports
+
+        tables =
+            { self = self
+            , typeTable = typeTable
+            , typeKinds = collectFileTypeKinds self file.declarations
+            , typeGenerics = collectFileTypeGenerics self file.declarations
+            , builtinArities = builtinArities
+            }
+    in
+    firstFound (List.map (declarationHigherKinded tables) file.declarations)
 
 
-higherKindedMessage : String
-higherKindedMessage =
-    "a type constructor variable is applied to arguments — higher-kinded types are checked from A5 U2; this unit only parses them (and a constructor-variable application must be written on one line)"
+{-| What the door's rules read: the file's own two qualified type tables (the
+same ones `collectFile` computes, so a signature cannot disagree with its own
+declaration about a generic's kind) plus the BUILTIN arity table, which
+`Type.Builtins` owns and this module cannot import (`Builtins` imports `Env`),
+so the caller passes it.
+-}
+type alias KindTables =
+    { self : String
+    , typeTable : TypeTable
+    , typeKinds : Dict String (List Kind)
+    , typeGenerics : Dict String (List String)
+    , builtinArities : Dict String Int
+    }
 
 
-declarationHigherKinded : Node Declaration -> Maybe ( Node TA.TypeAnnotation, String )
-declarationHigherKinded decl =
+declarationHigherKinded : KindTables -> Node Declaration -> Maybe ( Node TA.TypeAnnotation, String )
+declarationHigherKinded tables decl =
     case Node.value decl of
         FunctionDeclaration fn ->
             firstFound
                 ((case fn.signature of
                     Just (Node _ sig) ->
-                        [ lowerHeadApplication sig.typeAnnotation ]
+                        [ annotationHigherKinded tables sig.typeAnnotation ]
 
                     Nothing ->
                         []
                  )
-                    ++ List.map lowerHeadApplication (letSignatures (Node.value fn.declaration).expression)
+                    ++ List.map (annotationHigherKinded tables) (letSignatures (Node.value fn.declaration).expression)
                 )
 
         AliasDeclaration alias ->
-            lowerHeadApplication alias.typeAnnotation
+            annotationHigherKinded tables alias.typeAnnotation
 
         CustomTypeDeclaration custom ->
-            firstFound (List.map constructorHigherKinded custom.constructors)
+            case declarationKindFinding tables custom of
+                Just found ->
+                    Just found
+
+                Nothing ->
+                    firstFound (List.map (constructorHigherKinded tables) custom.constructors)
 
         PortDeclaration sig ->
-            lowerHeadApplication sig.typeAnnotation
+            annotationHigherKinded tables sig.typeAnnotation
 
         InfixDeclaration _ ->
             Nothing
 
         Destructuring _ e ->
-            firstFound (List.map lowerHeadApplication (letSignatures e))
+            firstFound (List.map (annotationHigherKinded tables) (letSignatures e))
 
 
-constructorHigherKinded : Node SyntaxType.ValueConstructor -> Maybe ( Node TA.TypeAnnotation, String )
-constructorHigherKinded ctor =
+constructorHigherKinded : KindTables -> Node SyntaxType.ValueConstructor -> Maybe ( Node TA.TypeAnnotation, String )
+constructorHigherKinded tables ctor =
     let
         valueConstructor =
             Node.value ctor
     in
-    case firstFound (List.map lowerHeadApplication valueConstructor.arguments) of
+    case firstFound (List.map (annotationHigherKinded tables) valueConstructor.arguments) of
         Just found ->
             Just found
 
         Nothing ->
             case valueConstructor.result of
                 Just result ->
-                    lowerHeadApplication result
+                    annotationHigherKinded tables result
 
                 Nothing ->
                     Nothing
 
 
-{-| The first node that is a lower-head application, pre-order, so the refusal
-carries that application's own range.
+{-| Rules (2) and (4) over ONE custom type, BEFORE its annotations are walked:
+the two roles may sit in different constructors, so only the declaration sees
+both — and the refusal can name the type, which is what makes it a declaration
+rule rather than an annotation rule.
 -}
-lowerHeadApplication : Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
-lowerHeadApplication node =
-    case Node.value node of
-        TA.Typed (Node _ ( modName, name )) args ->
-            if List.isEmpty modName && lowercaseFirst name && not (List.isEmpty args) then
-                Just ( node, higherKindedMessage )
+declarationKindFinding : KindTables -> SyntaxType.Type -> Maybe ( Node TA.TypeAnnotation, String )
+declarationKindFinding tables custom =
+    let
+        annotations =
+            List.concatMap
+                (\ctorNode ->
+                    let
+                        valueConstructor =
+                            Node.value ctorNode
+                    in
+                    valueConstructor.arguments
+                        ++ (case valueConstructor.result of
+                                Just result ->
+                                    [ result ]
 
-            else
-                firstFound (List.map lowerHeadApplication args)
+                                Nothing ->
+                                    []
+                           )
+                )
+                custom.constructors
+
+        heads =
+            List.concatMap (\a -> collectHeadApplications a []) annotations
+
+        rowTails =
+            List.concatMap (\a -> collectRowTailNames (Node.value a) []) annotations
+
+        labelNames =
+            List.foldl
+                (\ctorNode names ->
+                    case (Node.value ctorNode).result of
+                        Just (Node _ resultAnn) ->
+                            collectLabelNames (\n -> List.member n (collectBareArgNames resultAnn [])) resultAnn names
+
+                        Nothing ->
+                            names
+                )
+                []
+                custom.constructors
+    in
+    case arityConflictFinding heads of
+        Just found ->
+            Just found
+
+        Nothing ->
+            roleFinding (nodeString custom.name) heads rowTails labelNames
+
+
+{-| A5's per-ANNOTATION rules, in report order: (1) the binder, (2) the two
+arities, (5) the constructor-variable domain, (3) the two roles, the arity/param
+agreement, (6) the type position, (7) the declaration seat.
+-}
+annotationHigherKinded : KindTables -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+annotationHigherKinded tables node =
+    let
+        ann =
+            Node.value node
+
+        heads =
+            collectHeadApplications node []
+
+        arities =
+            collectHeadArities ann []
+
+        karrowArgs =
+            collectKarrowArgNames tables.typeTable tables.self tables.typeKinds ann []
+    in
+    firstFound
+        [ binderFinding node
+        , arityConflictFinding heads
+        , domainFinding heads (List.map Tuple.first arities ++ List.map Tuple.first karrowArgs)
+        , roleFinding "" heads (collectRowTailNames ann []) (collectLabelArgNames tables.typeTable tables.self tables.typeKinds ann [])
+        , overapplyFinding heads karrowArgs
+        , typeposFinding tables node arities
+        , declarationSeatFinding tables node
+        ]
+
+
+{-| Rule (1): a name a nested `type <names>+ .` binder binds, applied as a type
+constructor inside the binder's body.
+-}
+binderFinding : Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+binderFinding node =
+    case Node.value node of
+        TA.Bound names inner ->
+            let
+                boundNames =
+                    List.map nodeString names
+            in
+            case
+                firstFound
+                    (List.map
+                        (\( appNode, name, _ ) ->
+                            if List.member name boundNames then
+                                Just ( appNode, "a type constructor variable cannot be bound by a nested `type` binder (" ++ name ++ ")" )
+
+                            else
+                                Nothing
+                        )
+                        (collectHeadApplications inner [])
+                    )
+            of
+                Just found ->
+                    Just found
+
+                Nothing ->
+                    binderFinding inner
+
+        TA.Typed _ args ->
+            firstFound (List.map binderFinding args)
 
         TA.Tupled ts ->
-            firstFound (List.map lowerHeadApplication ts)
+            firstFound (List.map binderFinding ts)
 
         TA.Record fields ->
-            lowerHeadApplicationFields fields
+            firstFound (List.map (\field -> binderFinding (Tuple.second (Node.value field))) fields)
 
         TA.GenericRecord _ (Node _ recordDef) ->
-            lowerHeadApplicationFields recordDef
+            firstFound (List.map (\field -> binderFinding (Tuple.second (Node.value field))) recordDef)
 
         TA.FunctionTypeAnnotation left right ->
-            firstFound [ lowerHeadApplication left, lowerHeadApplication right ]
-
-        TA.Bound _ inner ->
-            lowerHeadApplication inner
+            firstFound [ binderFinding left, binderFinding right ]
 
         TA.Given inner ->
-            lowerHeadApplication inner
+            binderFinding inner
 
         TA.Unit ->
             Nothing
@@ -1673,10 +2100,500 @@ lowerHeadApplication node =
             Nothing
 
 
-lowerHeadApplicationFields : List (Node TA.RecordField) -> Maybe ( Node TA.TypeAnnotation, String )
-lowerHeadApplicationFields fields =
-    firstFound (List.map (\field -> lowerHeadApplication (Tuple.second (Node.value field))) fields)
+{-| Rule (2): the first name applied at a second, different arity.
+-}
+arityConflictFinding : List ( Node TA.TypeAnnotation, String, List ( Node TA.TypeAnnotation ) ) -> Maybe ( Node TA.TypeAnnotation, String )
+arityConflictFinding heads =
+    arityConflictHelp [] heads
 
+
+arityConflictHelp : List ( String, Int ) -> List ( Node TA.TypeAnnotation, String, List ( Node TA.TypeAnnotation ) ) -> Maybe ( Node TA.TypeAnnotation, String )
+arityConflictHelp seen heads =
+    case heads of
+        [] ->
+            Nothing
+
+        ( node, name, args ) :: rest ->
+            let
+                arity =
+                    List.length args
+            in
+            case List.filter (\( n, _ ) -> n == name) seen |> List.head of
+                Just ( _, first ) ->
+                    if first == arity then
+                        arityConflictHelp seen rest
+
+                    else
+                        Just ( node, name ++ " is applied to " ++ argumentCount first ++ " and to " ++ String.fromInt arity )
+
+                Nothing ->
+                    arityConflictHelp (seen ++ [ ( name, arity ) ]) rest
+
+
+argumentCount : Int -> String
+argumentCount n =
+    String.fromInt n
+        ++ (if n == 1 then
+                " argument"
+
+            else
+                " arguments"
+           )
+
+
+{-| Rule (3): a name applied as a constructor at one place and used as a record
+tail or a label at another. `typeName` is empty for a signature/alias/ctor
+annotation, where the name is a generic rather than one of a type's own.
+-}
+roleFinding : String -> List ( Node TA.TypeAnnotation, String, List ( Node TA.TypeAnnotation ) ) -> List String -> List String -> Maybe ( Node TA.TypeAnnotation, String )
+roleFinding typeName heads rowTails labelNames =
+    case heads of
+        [] ->
+            Nothing
+
+        ( node, name, _ ) :: rest ->
+            if List.member name rowTails then
+                Just ( node, roleMessage typeName name "a record tail" )
+
+            else if List.member name labelNames then
+                Just ( node, roleMessage typeName name "a label" )
+
+            else
+                roleFinding typeName rest rowTails labelNames
+
+
+roleMessage : String -> String -> String -> String
+roleMessage typeName name role =
+    if typeName == "" then
+        name
+            ++ " is applied as a type constructor and used as "
+            ++ role
+            ++ " — one name cannot have two kinds"
+
+    else
+        "type "
+            ++ typeName
+            ++ " gives "
+            ++ name
+            ++ " two kind roles: it is applied as a type constructor and used as "
+            ++ role
+
+
+{-| The arity clause (1) and the parameter clause (2) must AGREE about one
+name: if the declaration says `f` has kind `Type -> Type` and the annotation
+applies it to two arguments, the use contradicts the declaration.
+-}
+overapplyFinding : List ( Node TA.TypeAnnotation, String, List ( Node TA.TypeAnnotation ) ) -> List ( String, Kind ) -> Maybe ( Node TA.TypeAnnotation, String )
+overapplyFinding heads karrowArgs =
+    case heads of
+        [] ->
+            Nothing
+
+        ( node, name, args ) :: rest ->
+            case List.filter (\( n, _ ) -> n == name) karrowArgs |> List.head of
+                Just ( _, expected ) ->
+                    if arrowArity expected == List.length args then
+                        overapplyFinding rest karrowArgs
+
+                    else
+                        Just
+                            ( node
+                            , name
+                                ++ " has kind "
+                                ++ Uni.kindSpelling expected
+                                ++ " but is applied to "
+                                ++ argumentCount (List.length args)
+                            )
+
+                Nothing ->
+                    overapplyFinding rest karrowArgs
+
+
+{-| Rule (5): a constructor variable applied to a name that is ITSELF a
+constructor variable (by clause (1)'s arity or clause (2)'s parameter kind).
+-}
+domainFinding : List ( Node TA.TypeAnnotation, String, List ( Node TA.TypeAnnotation ) ) -> List String -> Maybe ( Node TA.TypeAnnotation, String )
+domainFinding heads constructorNames =
+    firstFound
+        (List.map
+            (\( node, _, args ) ->
+                firstFound
+                    (List.map
+                        (\arg ->
+                            case Node.value arg of
+                                TA.GenericType gname ->
+                                    if List.member gname constructorNames then
+                                        Just ( node, "a type constructor variable may not take a constructor variable as an argument" )
+
+                                    else
+                                        Nothing
+
+                                _ ->
+                                    Nothing
+                        )
+                        args
+                    )
+            )
+            heads
+        )
+
+
+{-| Rule (6): a name clause (1) applies as a constructor, used BARE — not at a
+known ADT's constructor parameter (that is the legal spelling, clause (2)).
+-}
+typeposFinding : KindTables -> Node TA.TypeAnnotation -> List ( String, Int ) -> Maybe ( Node TA.TypeAnnotation, String )
+typeposFinding tables node arities =
+    firstFound
+        (List.map
+            (\( bareNode, name ) ->
+                if List.any (\( n, _ ) -> n == name) arities then
+                    Just ( bareNode, name ++ " is applied as a type constructor elsewhere in this annotation and cannot also be used as a type" )
+
+                else
+                    Nothing
+            )
+            (bareTypePositions tables False node [])
+        )
+
+
+{-| Every BARE generic occurrence that is NOT the argument of a known type
+constructor's `KArrow` parameter — those are clause (2)'s constructor variables,
+and a bare occurrence is exactly how the surface spells them. `(node, name)` in
+source order.
+-}
+bareTypePositions : KindTables -> Bool -> Node TA.TypeAnnotation -> List ( Node TA.TypeAnnotation, String ) -> List ( Node TA.TypeAnnotation, String )
+bareTypePositions tables atConstructorParameter node acc =
+    case Node.value node of
+        TA.GenericType name ->
+            if atConstructorParameter then
+                acc
+
+            else
+                acc ++ [ ( node, name ) ]
+
+        TA.Typed (Node _ ( modName, name )) args ->
+            let
+                paramKinds =
+                    parameterKinds tables modName name
+
+                flags =
+                    List.map Rep.isArrowKind
+                        (paramKinds
+                            ++ List.repeat (max 0 (List.length args - List.length paramKinds)) KType
+                        )
+            in
+            List.foldl (\( a, flag ) acc2 -> bareTypePositions tables flag a acc2)
+                acc
+                (List.map2 Tuple.pair args flags)
+
+        TA.Unit ->
+            acc
+
+        TA.Tupled ts ->
+            List.foldl (\a acc2 -> bareTypePositions tables False a acc2) acc ts
+
+        TA.Record fields ->
+            List.foldl (\f acc2 -> bareTypePositions tables False (Tuple.second (Node.value f)) acc2) acc fields
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            List.foldl (\f acc2 -> bareTypePositions tables False (Tuple.second (Node.value f)) acc2) acc recordDef
+
+        TA.FunctionTypeAnnotation left right ->
+            List.foldl (\a acc2 -> bareTypePositions tables False a acc2) acc [ left, right ]
+
+        TA.HoleType ->
+            acc
+
+        TA.Bound _ inner ->
+            bareTypePositions tables False inner acc
+
+        TA.Given inner ->
+            bareTypePositions tables False inner acc
+
+
+{-| Rule (7), THE DECLARATION SEAT: every application of a KNOWN type
+constructor whose parameter at that position is a `KArrow` checks its argument's
+kind — and an argument whose kind cannot be read, or that is a complete type,
+is refused. A BARE VARIABLE argument is legal (its kind is the parameter's, and
+`signatureScheme` pre-binds it); everything else must be a constructor.
+-}
+declarationSeatFinding : KindTables -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+declarationSeatFinding tables node =
+    case Node.value node of
+        TA.Typed (Node _ ( modName, name )) args ->
+            let
+                params =
+                    parameterNamesAndKinds tables modName name
+
+                checks =
+                    List.map2 Tuple.pair
+                        args
+                        (params ++ List.repeat (max 0 (List.length args - List.length params)) ( "", KType ))
+            in
+            case
+                firstFound
+                    (List.map
+                        (\( argNode, ( paramName, expected ) ) ->
+                            if Rep.isArrowKind expected then
+                                checkConstructorArgument tables (surfaceName modName name) paramName expected argNode
+
+                            else
+                                Nothing
+                        )
+                        checks
+                    )
+            of
+                Just found ->
+                    Just found
+
+                Nothing ->
+                    firstFound (List.map (declarationSeatFinding tables) args)
+
+        TA.Tupled ts ->
+            firstFound (List.map (declarationSeatFinding tables) ts)
+
+        TA.Record fields ->
+            firstFound (List.map (\field -> declarationSeatFinding tables (Tuple.second (Node.value field))) fields)
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            firstFound (List.map (\field -> declarationSeatFinding tables (Tuple.second (Node.value field))) recordDef)
+
+        TA.FunctionTypeAnnotation left right ->
+            firstFound [ declarationSeatFinding tables left, declarationSeatFinding tables right ]
+
+        TA.Bound _ inner ->
+            declarationSeatFinding tables inner
+
+        TA.Given inner ->
+            declarationSeatFinding tables inner
+
+        TA.Unit ->
+            Nothing
+
+        TA.GenericType _ ->
+            Nothing
+
+        TA.HoleType ->
+            Nothing
+
+
+checkConstructorArgument : KindTables -> String -> String -> Kind -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+checkConstructorArgument tables typeName paramName expected argNode =
+    case Node.value argNode of
+        TA.GenericType _ ->
+            -- A variable: its kind IS the parameter's (`collectKarrowArgNames`
+            -- pre-binds it), so there is nothing to compare.
+            Nothing
+
+        _ ->
+            let
+                written =
+                    writtenTypeName argNode
+
+                notAConstructor =
+                    written
+                        ++ " is a type, not a type constructor: "
+                        ++ typeName
+                        ++ "'s parameter "
+                        ++ paramName
+                        ++ " expects "
+                        ++ Uni.kindSpelling expected
+
+                kindMismatch actual =
+                    written
+                        ++ " has kind "
+                        ++ Uni.kindSpelling actual
+                        ++ " but "
+                        ++ typeName
+                        ++ "'s parameter "
+                        ++ paramName
+                        ++ " expects "
+                        ++ Uni.kindSpelling expected
+            in
+            case kindOfAnn tables argNode of
+                Nothing ->
+                    Just ( argNode, notAConstructor )
+
+                Just actual ->
+                    if actual == expected then
+                        Nothing
+
+                    else if actual == KType then
+                        Just ( argNode, notAConstructor )
+
+                    else
+                        Just ( argNode, kindMismatch actual )
+
+
+{-| The kind of a type ANNOTATION node, from the file's declaration tables and
+the builtin arity table. `Nothing` means "not readable here": a bare variable
+(its kind is the position's) or a name no table knows.
+-}
+kindOfAnn : KindTables -> Node TA.TypeAnnotation -> Maybe Kind
+kindOfAnn tables node =
+    case Node.value node of
+        TA.Typed (Node _ ( modName, name )) args ->
+            if List.isEmpty modName && lowercaseFirst name && not (List.isEmpty args) then
+                -- A constructor variable's application is saturated by its own
+                -- arguments (`f a` is a value type), so the kind here is KType.
+                Just KType
+
+            else
+                kindOfName tables modName name (List.length args)
+
+        TA.GenericType _ ->
+            Nothing
+
+        _ ->
+            -- A tuple, record, function, unit, hole, binder or `given` wrapper
+            -- is a value type at this position.
+            Just KType
+
+
+kindOfName : KindTables -> List String -> String -> Int -> Maybe Kind
+kindOfName tables modName name nArgs =
+    let
+        qname =
+            qualifyTypeName tables.typeTable tables.self modName name
+    in
+    case Dict.get qname tables.typeKinds of
+        Just kinds ->
+            if nArgs <= List.length kinds then
+                Just (arrowKindOf (List.length kinds - nArgs))
+
+            else
+                Nothing
+
+        Nothing ->
+            -- A BUILTIN constructor is keyed BARE in
+            -- `Builtins.typeConstructorArities` while the converter QUALIFIES
+            -- (`Maybe` is `Prelude.Maybe`), so dequalify before the lookup —
+            -- without this the table misses exactly the names a program spells
+            -- bare and the "unknown name is a refusal" rule misfires on
+            -- `Wrapped Maybe` (the U1 review's finding 3).
+            case Dict.get (bareName qname) tables.builtinArities of
+                Just arity ->
+                    if nArgs <= arity then
+                        Just (arrowKindOf (arity - nArgs))
+
+                    else
+                        Nothing
+
+                Nothing ->
+                    Nothing
+
+
+bareName : String -> String
+bareName qualified =
+    -- HAND-ROLLED: `String.split` is not in the selfhost subset (the compiler
+    -- compiles itself, and `Mid/Interp`'s SUBSET SPELLINGS note records the
+    -- absence), so the last dot-separated component is taken by a fold.
+    String.toList qualified
+        |> List.foldl
+            (\c acc ->
+                if c == '.' then
+                    []
+
+                else
+                    c :: acc
+            )
+            []
+        |> List.reverse
+        |> String.fromList
+
+
+parameterKinds : KindTables -> List String -> String -> List Kind
+parameterKinds tables modName name =
+    Maybe.withDefault []
+        (Dict.get (qualifyTypeName tables.typeTable tables.self modName name) tables.typeKinds)
+
+
+parameterNamesAndKinds : KindTables -> List String -> String -> List ( String, Kind )
+parameterNamesAndKinds tables modName name =
+    let
+        qname =
+            qualifyTypeName tables.typeTable tables.self modName name
+    in
+    case ( Dict.get qname tables.typeGenerics, Dict.get qname tables.typeKinds ) of
+        ( Just names, Just kinds ) ->
+            List.map2 Tuple.pair names kinds
+
+        _ ->
+            []
+
+
+writtenTypeName : Node TA.TypeAnnotation -> String
+writtenTypeName node =
+    case Node.value node of
+        TA.GenericType name ->
+            name
+
+        TA.Typed (Node _ ( modName, name )) _ ->
+            surfaceName modName name
+
+        TA.Unit ->
+            "()"
+
+        TA.HoleType ->
+            "_"
+
+        _ ->
+            "this type"
+
+
+surfaceName : List String -> String -> String
+surfaceName modName name =
+    if List.isEmpty modName then
+        name
+
+    else
+        String.join "." modName ++ "." ++ name
+
+
+{-| Every lower-head application in an annotation — the parser's `Typed` node
+with a lowercase head and at least one argument — as `(node, name, args)` in
+SOURCE order, so a refusal carries that application's own range.
+-}
+collectHeadApplications : Node TA.TypeAnnotation -> List ( Node TA.TypeAnnotation, String, List ( Node TA.TypeAnnotation ) ) -> List ( Node TA.TypeAnnotation, String, List ( Node TA.TypeAnnotation ) )
+collectHeadApplications node acc =
+    case Node.value node of
+        TA.Typed (Node _ ( modName, name )) args ->
+            let
+                acc2 =
+                    if List.isEmpty modName && lowercaseFirst name && not (List.isEmpty args) then
+                        acc ++ [ ( node, name, args ) ]
+
+                    else
+                        acc
+            in
+            List.foldl (\a acc3 -> collectHeadApplications a acc3) acc2 args
+
+        TA.Tupled ts ->
+            List.foldl (\a acc2 -> collectHeadApplications a acc2) acc ts
+
+        TA.Record fields ->
+            List.foldl (\f acc2 -> collectHeadApplications (Tuple.second (Node.value f)) acc2) acc fields
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            List.foldl (\f acc2 -> collectHeadApplications (Tuple.second (Node.value f)) acc2) acc recordDef
+
+        TA.FunctionTypeAnnotation left right ->
+            List.foldl (\a acc2 -> collectHeadApplications a acc2) acc [ left, right ]
+
+        TA.Bound _ inner ->
+            collectHeadApplications inner acc
+
+        TA.Given inner ->
+            collectHeadApplications inner acc
+
+        TA.Unit ->
+            acc
+
+        TA.GenericType _ ->
+            acc
+
+        TA.HoleType ->
+            acc
 
 {-| A type VARIABLE's spelling — a lowercase first letter, the same predicate the
 parser's `Tokens.functionName` applies (`Char.Extra.unicodeIsLowerFast`), so a
@@ -3842,17 +4759,18 @@ convert ctx ann =
             ( TVar v, ctx2 )
 
         TA.Typed (Node _ ( modName, name )) args ->
-            -- A5 U1 (plan §2 E): a LOWERCASE head with arguments is a
-            -- type-CONSTRUCTOR VARIABLE applied — `f a`. The unit's door
-            -- (`firstHigherKinded`) refuses every such program by name until A5
-            -- U2 kinds the variable, so this arm exists to keep the
-            -- representation honest rather than to admit anything: the head is
-            -- a VARIABLE, never a `TCon` name.
+            -- A5 (plan §2 E): a LOWERCASE head with arguments is a
+            -- type-CONSTRUCTOR VARIABLE applied — `f a`. U1 kept the head at
+            -- `KType` (it admitted nothing: the door refused every such
+            -- program); U2 kinds it: the arity IS the kind (`Type -> … ->
+            -- Type`), and `typeVar` is first-use-wins, so a name the
+            -- signature's prescan already bound (`ctx0`) keeps the PRE-BOUND
+            -- kind and this is only the fallback for a name no prescan saw.
             case ( List.isEmpty modName && lowercaseFirst name && not (List.isEmpty args), codeBuiltinIn ctx.typeTable && List.isEmpty modName && name == "Code", args ) of
                 ( True, _, _ ) ->
                     let
                         ( v, ctx1 ) =
-                            typeVar KType name ctx
+                            typeVar (arrowKindOf (List.length args)) name ctx
 
                         ( argTs, ctx2 ) =
                             convertList ctx1 args
