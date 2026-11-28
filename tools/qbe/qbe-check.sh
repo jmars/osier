@@ -901,6 +901,18 @@ QBE_VALREP=val run_mid user-mid-elseif-val UserMidElseifRun.main tools/qbe/fixtu
 # extern-argument route, the tail, and the arm-independence of the classifier.
 run_mid user-mid-fltlit UserMidFltlitRun.main tools/qbe/fixtures/user-mid-fltlit.elm tools/qbe/fixtures/user-mid-fltlit.mid
 QBE_VALREP=val run_mid user-mid-fltlit-val UserMidFltlitRun.main tools/qbe/fixtures/user-mid-fltlit.elm tools/qbe/fixtures/user-mid-fltlit.mid
+# F5 — THE FLOAT LITERAL `-0.0`'s SIGN, end to end on BOTH arms.  Two losses
+# had to be fixed for the printed value to be `-Infinity`: the PARSER negated
+# every negative literal as `0 - f` (for a zero that is +0, so `-0.0` was a
+# positive zero before any backend saw it) and the DATA ITEM went through
+# `String.fromFloat` (whose `-0.0` is "0"), so it read `d_0.0` and shared
+# `0.0`'s static.  The float arm is `f * -1.0` now and the item is spelled by
+# `printFloat` (and keyed on that spelling by `floatData`), so the two zeros
+# are two bit-exact items.  `TestMain` rows `FZERO (a)`…`(d)` pin the shape;
+# these two rows are the behaviour, and their goldens are the same bytes
+# because the sign must not depend on which arm's literal path ran.
+run_mid user-mid-negzero UserMidNegzeroRun.main tools/qbe/fixtures/user-mid-negzero.elm tools/qbe/fixtures/user-mid-negzero.mid
+QBE_VALREP=val run_mid user-mid-negzero-val UserMidNegzeroRun.main tools/qbe/fixtures/user-mid-negzero.elm tools/qbe/fixtures/user-mid-negzero.mid
 # DPARAM: a `float` PARAMETER on the word ABI — a MIXED class parameter list
 # (C's `double f(double x, long y)`), end to end on BOTH arms.  The checker
 # used to refuse every float parameter (J11, "a float parameter is not a
@@ -2809,7 +2821,7 @@ fi
 # suffix appended and die as `d_Infinity.0`); `denorm` is the other end
 # (5e-324); `nan` is produced (0.0/0.0), which is the only way a NaN can
 # reach printValue at all (there is no literal spelling for it).
-for e in lit neg add sub mul div ltc lec gtc gec eqc neq tiny big bigNeg infLit negInfLit denorm fromIntF recField tupleF listSum viaFn strF strI nan loop negZeroEq negZeroInv infArith infCmp nanEq nanLt nanGe maxF denormSum recFieldRaw listRaw intAtFloat floatCmpChain fdivIntTokens fdivZero fdivMixed; do
+for e in lit neg add sub mul div ltc lec gtc gec eqc neq tiny big bigNeg infLit negInfLit denorm fromIntF recField tupleF listSum viaFn strF strI nan loop negZeroEq negZeroInv negZeroLit infArith infCmp nanEq nanLt nanGe maxF denormSum recFieldRaw listRaw intAtFloat floatCmpChain fdivIntTokens fdivZero fdivMixed; do
   run "float-$e" "Flt.$e" tools/qbe/fixtures/float.elm
 done
 run float-main Flt.main tools/qbe/fixtures/float.elm

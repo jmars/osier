@@ -1,0 +1,28 @@
+// F5 — THE FLOAT LITERAL `-0.0`'s SIGN, end to end on BOTH arms.
+//
+// The literal `-0.0` lost its sign twice, and both losses had to be fixed for
+// this file's one printed value to be `-Infinity`:
+//
+//   1. THE PARSER (`Mid/RtLang/Parse.elm`'s `negNumberLitParser`) negated every
+//      negative literal as `0 - f`.  For f = 0.0 that is (+0) - (+0) = +0, so
+//      the literal `-0.0` was a POSITIVE zero before it ever reached a
+//      backend.  The float arm is `f * -1.0` now (exact negation: it flips the
+//      sign bit and nothing else), and integers keep `0 - n` (they have no -0).
+//   2. THE DATA ITEM (`Qbe/Lower.elm`'s `floatData` and `Qbe/Print.elm`'s
+//      `printFloat`) rendered the item through `String.fromFloat`, whose
+//      `-0.0` is "0".  The item read `d_0.0` — a positive zero — AND shared
+//      one static with `0.0`'s item.  `printFloat` spells `-0.0` explicitly
+//      and `floatData` keys the item on that spelling, so the two zeros are
+//      two items.
+//
+// `1.0 f/ -0.0` is the whole observable: IEEE says -Infinity, and both losses
+// turn it into +Infinity.  The row is run twice (`user-mid-negzero` and its
+// `-val` twin) and the two goldens are the same bytes: a sign that survives on
+// only one arm's literal path moves exactly one of them.
+module UserMidNegzero
+
+export UserMidNegzero.inv : val -> val
+
+defun UserMidNegzero.inv(a : val) -> val {
+  return mkflt(1.0 f/ -0.0);
+}

@@ -1,4 +1,4 @@
-module Mid.Qbe.Print exposing (print)
+module Mid.Qbe.Print exposing (print, printFloat)
 
 -- Mid.Qbe.Print — Qbe.Il -> QBE IL text.
 --
@@ -106,6 +106,15 @@ printItem item =
 -- round-trip decimal (Elm/JS String.fromFloat guarantees the round trip),
 -- with an explicit ".0"/exponent so the token stays a float literal.
 --
+-- NEGATIVE ZERO IS THE ONE VALUE String.fromFloat CANNOT RENDER: it prints
+-- `-0.0` as "0", so the sign died in the formatter and the data item read
+-- `d_0.0` (a POSITIVE zero) — MEASURED: `1.0 f/ -0.0` printed `Infinity`.
+-- `1 / f < 0` is the IEEE sign test (`1 / -0.0` is -Infinity, `1 / 0.0` is
+-- +Infinity, and `f == 0` is TRUE for both zeros), so the one spelling that
+-- needs a sign is spelled here.  It is BIT-EXACT: QBE's data lexer runs C's
+-- strtod (vendor/qbe/parse.c:266), which keeps the sign bit — MEASURED
+-- `d d_-0.0` -> `.quad -9223372036854775808` (= 0x8000000000000000).
+--
 -- NON-FINITE IS ALREADY A FLOAT TOKEN, SO IT GETS NO ".0": String.fromFloat
 -- renders an overflowed literal as "Infinity" (and a NaN as "NaN"), and
 -- appending the suffix produced `d_Infinity.0`.  QBE's data lexer runs C's
@@ -120,7 +129,10 @@ printFloat f =
         s =
             String.fromFloat f
     in
-    if String.any (\c -> c == '.' || c == 'e' || c == 'E') s then
+    if f == 0 && 1 / f < 0 then
+        "-0.0"
+
+    else if String.any (\c -> c == '.' || c == 'e' || c == 'E') s then
         s
 
     else if s == "Infinity" || s == "-Infinity" || s == "NaN" then

@@ -1214,11 +1214,20 @@ negNumberAtom tok =
 (the repo's selfhost-safe negation style, Prelude.elm:1262), so a `-2`
 in operand position lowers to the single `Lit (LNumber -2)` node
 `Rt.close`'s comparison needs, not a `RawBin RSub`.
+
+THE FLOAT ARM IS `f * -1.0`, NOT `0 - f`, because `0 - 0.0` is +0.0: the
+subtraction rule for zeros is (+0) - (+0) = +0, so `0 - f` DROPPED the sign of
+a `-0.0` literal and the item was a positive zero (MEASURED: `1.0 f/ -0.0`
+printed `Infinity`, and the literal's data item read `d_0.0`).  Multiplication
+by -1.0 is EXACT negation for every f64 — it flips the sign bit and nothing
+else, so `-0.0` stays -0.0 and `0.0 * -1.0` is -0.0 — and it is the same
+arithmetic in both lanes (`-1.0` here is an ordinary non-zero literal).
+Integers have no -0, so their `0 - n` is unchanged.
 -}
 negNumberLitParser : ParserFast.Parser Exp
 negNumberLitParser =
     ParserFast.floatOrIntegerDecimalOrHexadecimalMapWithRange
-        (\_ f -> EFlt (0 - f))
+        (\_ f -> EFlt (f * -1.0))
         (\_ n -> EInt (0 - n))
         (\_ n -> EInt (0 - n))
 

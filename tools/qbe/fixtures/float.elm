@@ -3,7 +3,7 @@ module Flt exposing
     , tiny, big, bigNeg, infLit, negInfLit, denorm
     , fromIntF, recField, tupleF, listSum, viaFn, idF
     , strF, strI, nan, loop
-    , negZeroEq, negZeroInv, infArith, infCmp, nanEq, nanLt, nanGe
+    , negZeroEq, negZeroInv, negZeroLit, infArith, infCmp, nanEq, nanLt, nanGe
     , maxF, denormSum, recFieldRaw, listRaw, intAtFloat, floatCmpChain
     , fdivIntTokens, fdivZero, fdivMixed
     )
@@ -281,9 +281,13 @@ nanGe =
 
 
 -- SIGNED ZERO: `-0.0 == 0.0` is TRUE (IEEE), and the sign still reaches a
--- division (`1.0 / -0.0` is -Infinity).  The literal `-0.0` is unspellable in
--- both backends (String.fromFloat -0.0 is "0"), so the zero is PRODUCED
--- arithmetically — which is also what the arith fast path must get right.
+-- division (`1.0 / -0.0` is -Infinity).  These two entries PRODUCE the zero
+-- arithmetically (`-1.0 * 0.0`), which is also what the arith fast path must
+-- get right.  F5 added `negZeroLit` below for the LITERAL spelling: it used to
+-- be unspellable — the literal `-0.0` was negated as `0 - f` at parse time
+-- (+0) and rendered through `String.fromFloat` (whose `-0.0` is "0"), so it
+-- was a POSITIVE zero with `0.0`'s data item.  Both ends are fixed, so the
+-- literal is a distinct, bit-exact item now and this entry is the pin.
 negZeroEq : Bool
 negZeroEq =
     (-1.0 * 0.0) == 0.0
@@ -292,6 +296,15 @@ negZeroEq =
 negZeroInv : Float
 negZeroInv =
     1.0 / (-1.0 * 0.0)
+
+
+-- F5: the LITERAL `-0.0`, which is -Infinity's dividend only if the sign
+-- survived parsing (`f * -1.0`, not `0 - f`) and the data item
+-- (`printFloat`'s explicit `-0.0`, keyed by `floatData` so it does NOT share
+-- `0.0`'s static).  MEASURED before the fix: `Infinity`.
+negZeroLit : Float
+negZeroLit =
+    1.0 / -0.0
 
 
 -- INFINITY, produced (not a literal): 1.0e308 * 10.0 overflows to Infinity,

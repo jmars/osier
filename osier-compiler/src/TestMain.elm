@@ -15672,6 +15672,7 @@ checks rt rawMidText =
         ++ midcBoolCondRows rt rawMidText
         ++ midcElseifRows rt rawMidText
         ++ midcFltLitRows rt rawMidText
+        ++ midcFloatZeroRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
         ++ expandQuoteRows
@@ -28952,6 +28953,94 @@ fltlitFfiMid =
 fltlitTailMid : String
 fltlitTailMid =
     "module FltlG\ndefun FltlG.g(n : word) -> float {\n  return 2.0;\n}"
+
+
+{-| UNIT F5 — THE FLOAT DATA ITEM'S SIGN, and the two zeros' distinctness.
+
+`floatData` (Qbe/Lower.elm) minted the item's NAME and `Print.printFloat`
+minted its VALUE, both through `String.fromFloat`, whose `-0.0` is `"0"`.  So
+`-0.0` emitted `{ d d_0.0 }`, SHARED one item with `0.0`, and every use of the
+negative zero read a positive zero — MEASURED before the fix, both arms:
+`1.0 f/ -0.0` printed `Infinity`.  The fix renders the item (and its dedup key)
+with the sign, so the two zeros are two items and each is bit-exact.
+
+The rows pin the three things a fix can get wrong independently: the SIGNED
+spelling, the DISTINCTNESS of the two zeros (one item for both IS the old bug),
+and that ordinary dedup still holds (equal values are still one item — a fix
+that keyed the item on its POSITION would pass (a) and fail (d)).  The module
+names carry the `Fltl` prefix so the existing entry-scoping helper
+(`fltlitEntry`) reads them; that is a naming convention, not a claim.
+-}
+midcFloatZeroRows : Rt.Runtime -> String -> List String
+midcFloatZeroRows rt rawMidText =
+    case Rt.loadArm True rawMidText of
+        Err _ ->
+            [ check "FZERO (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every row here reads the word arm except (c), which reads the val arm" False ]
+
+        Ok wordRt ->
+            [ check "FZERO (a) `-0.0 f+ 0.0` on the WORD arm emits TWO data items, `{ d d_-0.0 }` and `{ d d_0.0 }` — the sign of the zero is part of the VALUE, so it has to survive the item's spelling; before this unit both literals keyed `flt:0` and shared ONE `{ d d_0.0 }`, which is why `-0.0` read a POSITIVE zero"
+                (case emitUserSsaWord wordRt fzeroSumMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        fltlitCount "{ d d_-0.0 }" ssa
+                            == 1
+                            && fltlitCount "{ d d_0.0 }" ssa
+                            == 1
+                )
+
+            , check "FZERO (b) the signed zero reaches the item from a RAW float OPERAND too (`1.0 f/ -0.0`, `rawFloatOf`'s Lit arm): the divisor's item is `{ d d_-0.0 }` — the raw read and the boxed literal share `floatData`, so a fix applied only to the val arm's boxed literal would fail here"
+                (case emitUserSsaWord wordRt fzeroDivMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        fltlitCount "{ d d_-0.0 }" ssa
+                            == 1
+                )
+
+            , check "FZERO (c) the VAL arm emits the same two items for `-0.0 f+ 0.0` — the sign is a property of the DATA ITEM, not of an arm's literal path, so both arms' boxed-literal route (`lowerLit`'s LFloat arm) and the raw route must agree"
+                (case emitUserSsa rt fzeroSumMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        fltlitCount "{ d d_-0.0 }" ssa
+                            == 1
+                            && fltlitCount "{ d d_0.0 }" ssa
+                            == 1
+                )
+
+            , check "FZERO (d) DEDUP IS UNCHANGED for equal values and only the two ZEROS split: `2.5 f+ 2.5` is ONE `{ d d_2.5 }` item loaded twice, while `-0.0 f+ 0.0` is TWO items — a fix that gave every literal its own item (or keyed the item on its position) would fail this row"
+                (case ( emitUserSsaWord wordRt fzeroTwiceMid, emitUserSsaWord wordRt fzeroSumMid ) of
+                    ( Ok twice, Ok both ) ->
+                        fltlitCount "{ d d_2.5 }" twice
+                            == 1
+                            && fltlitCount " =d loadd $d" (fltlitEntry twice)
+                            == 2
+                            && fltlitCount "{ d d_-0.0 }" both
+                            == 1
+
+                    _ ->
+                        False
+                )
+            ]
+
+
+fzeroSumMid : String
+fzeroSumMid =
+    "module FltlZ1\ndefun FltlZ1.f(a : val) -> val {\n  word n = payload(a, 0);\n  return mkflt([float](n) f+ -0.0 f+ 0.0);\n}"
+
+
+fzeroDivMid : String
+fzeroDivMid =
+    "module FltlZ2\ndefun FltlZ2.f(a : val) -> val {\n  word n = payload(a, 0);\n  return mkflt(1.0 f/ -0.0);\n}"
+
+
+fzeroTwiceMid : String
+fzeroTwiceMid =
+    "module FltlZ3\ndefun FltlZ3.f(a : val) -> val {\n  word n = payload(a, 0);\n  return mkflt(2.5 f+ 2.5);\n}"
 
 
 {-| J17 — `return`/`recur` INSIDE A LOOP BODY is a LOUD REJECT (the loop

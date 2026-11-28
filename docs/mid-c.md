@@ -272,10 +272,25 @@ spelling exists yet to rewrite the runtime with.
   (the literal as the LEFT operand), `(d)` (`ceqd`), `(e)` (`cltd`), `(f)` (the `f64`
   extern argument, the `rawFfiArg` FF64 route), `(g)` (the tail), `(h)` (the val arm),
   and fixture `tools/qbe/fixtures/user-mid-fltlit.mid`, whose printed 33.5 is the
-  behavioural proof on both arms. One spelling caveat, MEASURED and pre-existing (it is
-  the same `floatData`/`printFloat` path the val arm has always used): `-0.0` emits as
-  `d d_0.0`, i.e. the negative zero's SIGN is not carried into the data item — and it
-  dedups onto `0.0`'s item, so the two share one static.
+  behavioural proof on both arms. **The negative zero is a distinct, bit-exact item**
+  (F5): `-0.0` used to emit as `d d_0.0` and dedup onto `0.0`'s static, so the sign was
+  gone twice over — the `.mid` PARSER negated every negative literal as `0 - f`, and
+  `(+0) - (+0)` is `+0`, so `-0.0` was a POSITIVE zero before any backend saw it; and the
+  data item was rendered by `String.fromFloat`, whose `-0.0` is `"0"`. The float arm of
+  `negNumberLitParser` is `f * -1.0` now (exact negation: it flips the sign bit and
+  nothing else; integers keep `0 - n` because they have no `-0`), `printFloat` spells
+  `-0.0` explicitly, and `floatData` keys the item on that spelling, so the two zeros are
+  two statics and equal values still share one. The spelling is bit-exact because QBE's
+  data lexer reads it through C's `strtod`, which keeps the sign bit — MEASURED
+  `d d_-0.0` -> `.quad -9223372036854775808` (= `0x8000000000000000`), and the same probe
+  round-trips `5e-324` (`.quad 1`), `1.7976931348623157e+308` (`.quad 0x7FEFFFFFFFFFFFFF`)
+  and the signed-exponent decimals `1.5e-7` / `-1e-400` (the latter is `-0.0`). Citations — `TestMain` rows `FZERO (a)` (two items for `-0.0 f+ 0.0`),
+  `(b)` (the signed zero as a RAW `d` operand, `rawFloatOf`'s Lit arm), `(c)` (the val
+  arm emits the same two), `(d)` (dedup unchanged for equal values, only the zeros
+  split), fixture `tools/qbe/fixtures/user-mid-negzero.mid` — whose printed `-Infinity`
+  from `1.0 f/ -0.0` is the behavioural proof on both arms (`user-mid-negzero` and its
+  `-val` twin, same golden bytes) — and fixture entry `Flt.negZeroLit` in
+  `tools/qbe/fixtures/float.elm` for the ELM front end's literal path.
 - **A conditional tail on `-> word`**: a defun whose parameters are all word-class may
   end in a conditional — C's early return `if (c) { return a; } return b;`, the
   two-armed final `if`, and `return c ? a : b;`. The word tail has no phi, so each
