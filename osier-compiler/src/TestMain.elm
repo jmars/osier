@@ -4909,13 +4909,142 @@ checks rt rawMidText =
                         False
                )
         )
-    , check "VAL-REMOVAL U1a — A 32-BIT-WORD COMPILE FAILS LOUDLY, IT DOES NOT HALF-EMIT: the same probe that lowers on the 8-byte word REFUSES on `word32Layout`, with ONE sentence naming QBE_WORDWIDTH=32 and the units that remove the refusal (U1b/U1c), and NO module comes back. This is the pin that makes 'w32 is not supported yet' a measured property instead of a comment — a half-w32 emit links cleanly and then reads another width's bytes at the wrong offset"
-        (case QbeLower.lowerWith RtLayout.word32Layout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ leafProbe ]) [ leafProbe ] "Lf.f" of
-            Err msg ->
-                String.contains "QBE_WORDWIDTH=32 is NOT IMPLEMENTED yet" msg
-                    && String.contains "U1b" msg
-                    && String.contains "U1c" msg
-                    && (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ leafProbe ]) [ leafProbe ] "Lf.f" of
+    -- ============ VAL-REMOVAL V1/U1b — THE EMITTER'S WIDTH ============
+    -- U1a's head refusal is GONE: `word32Layout` lowers.  These rows are the
+    -- proof that "lowers" means "lowers at the width": the SAME defun, lowered
+    -- for BOTH word instances, differs in exactly the ways the instance says it
+    -- must (the QBE type of a Value word, the load/store that reads one, the
+    -- frame slot stride) and in NO other way (an address is still an address).
+    -- They are also the w64 pure-refactor pin: at 8 bytes every derived spelling
+    -- is the `l` the site used to hardcode, which is why the corpus stays
+    -- byte-identical.
+    , check "VAL-REMOVAL U1b — A 4-BYTE WORD LOWERS, AND ITS VALUE WORDS ARE `w`: the same zero-parameter defun (`Lf.f`, one fixnum literal) lowers on `word32Layout` with a `w` SIGNATURE, a `storew` of the tagged fixnum, a `loadw` of the result slot, and a frame slot stride of `valSizeBytes` (4) — while the 8-byte word lowers the SAME defun with `l`/`storel`/`loadl` and stride 8. One defun, two instances, and the ONLY differences are the ones `wordBytes` decides"
+        (let
+            w64 =
+                QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ leafProbe ]) [ leafProbe ] "Lf.f"
+
+            w32 =
+                QbeLower.lowerWith RtLayout.word32Layout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ leafProbe ]) [ leafProbe ] "Lf.f"
+
+            slice res =
+                case res of
+                    Ok m ->
+                        ssaFuncText "$q_Lf_x2ef" (Print.print m)
+
+                    Err _ ->
+                        Nothing
+         in
+         case ( slice w64, slice w32 ) of
+            ( Just t64, Just t32 ) ->
+                -- the SIGNATURE follows the layout: `function w` vs `function l`
+                String.contains "function w " t32
+                    && not (String.contains "function l " t32)
+                    && String.contains "function l " t64
+                    -- the FIXNUM WRITE (42 * 8 = 336) is a value store, both widths
+                    && String.contains "storew 336, %s0" t32
+                    && String.contains "storel 336, %s0" t64
+                    -- the RESULT read is a value load
+                    && String.contains "loadw %s0" t32
+                    && String.contains "loadl %s0" t64
+                    -- THE STRIDE follows valSizeBytes; the ADDRESS ITSELF does
+                    -- not (a slot address is a machine pointer at both widths)
+                    && String.contains "%s0 =l add %f, 0" t32
+                    && String.contains "%s0 =l add %f, 0" t64
+                    -- and NO 8-byte spelling of a value word survives in the
+                    -- 4-byte body: the stores/loads above are the only ones it has
+                    && not (String.contains "storel 336" t32)
+                    && not (String.contains "loadl %s0" t32)
+
+            _ ->
+                False
+        )
+    , check "VAL-REMOVAL U1b — THE FRAME SLOT STRIDE IS THE INSTANCE'S (4 vs 8), READ FROM `valSizeBytes`: a TWO-parameter defun's slot address table steps 4 bytes per slot on the 4-byte word and 8 on the 8-byte one — the same `%s<i> =l add %f, <i * valSizeBytes>` shape, because a slot ADDRESS is 64-bit at both widths and only the stride moves"
+        (let
+            twoParam =
+                { key = "Lf.g"
+                , value =
+                    Lam
+                        { params = [ { id = 0, name = "a" }, { id = 1, name = "b" } ]
+                        , body = Var 1
+                        }
+                }
+
+            slice layout =
+                case QbeLower.lowerWith layout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ twoParam ]) [ twoParam ] "Lf.g" of
+                    Ok m ->
+                        ssaFuncText "$q_Lf_x2eg" (Print.print m)
+
+                    Err _ ->
+                        Nothing
+         in
+         case ( slice RtLayout.wordLayout, slice RtLayout.word32Layout ) of
+            ( Just t64, Just t32 ) ->
+                String.contains "%s2 =l add %f, 16" t64
+                    && String.contains "%s2 =l add %f, 8" t32
+                    && not (String.contains "%s2 =l add %f, 16" t32)
+                    -- the parameter arrives as a VALUE (a `w` register at 4 bytes)
+                    && String.contains "storew %a1, %s2" t32
+                    && String.contains "storel %a1, %s2" t64
+
+            _ ->
+                False
+        )
+    , check "VAL-REMOVAL U1b — THE i29 LITERAL BOUND: at 4 bytes a fixnum literal is bounded by the INSTANCE (2^28), not by the 8-byte word's 2^60 — 268435455 (2^28 - 1) lowers, 268435456 (2^28) REFUSES by name before any IL, and the SAME 2^28 literal still lowers on the 8-byte word (where it is a legal i61). This is the literal half of 'read the record, never the constant'"
+        (let
+            lit n =
+                { key = "Lf.h"
+                , value = Lam { params = [], body = Lit (LNumber n) }
+                }
+
+            lower layout n =
+                QbeLower.lowerWith layout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ lit n ]) [ lit n ] "Lf.h"
+         in
+         (case lower RtLayout.word32Layout 268435455 of
+            Ok m ->
+                String.contains "storew 2147483640, %s0" (Print.print m)
+
+            Err _ ->
+                False
+         )
+            && (case lower RtLayout.word32Layout 268435456 of
+                    Err msg ->
+                        String.contains "outside i29" msg
+
+                    Ok _ ->
+                        False
+               )
+            && (case lower RtLayout.wordLayout 268435456 of
+                    Ok m ->
+                        String.contains "storel 2147483648, %s0" (Print.print m)
+
+                    Err _ ->
+                        False
+               )
+        )
+    , check "VAL-REMOVAL U1b — THE 4-BYTE WORD STILL REFUSES WHAT IT CANNOT LOWER, BY NAME (no silent half-emit): a heap construct (a STRING literal here) and a call/primitive refuse BEFORE any IL, with a sentence naming QBE_WORDWIDTH=32, the construct, and U1c — so a 4-byte compile of a real program stops loudly at the runtime's own text instead of linking a module that reads 8-byte fields out of 4-byte words"
+        (let
+            w32StrProbe =
+                { key = "Lf.s"
+                , value = Lam { params = [], body = Lit (LString "hi") }
+                }
+
+            w32AppProbe =
+                { key = "Lf.a"
+                , value = Lam { params = [], body = App { fn = GRef { key = "Lf.s", force = False }, args = [] } }
+                }
+
+            lower prog key =
+                QbeLower.lowerWith RtLayout.word32Layout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog key
+         in
+         case ( lower [ w32StrProbe ] "Lf.s", lower [ w32StrProbe, w32AppProbe ] "Lf.a" ) of
+            ( Err m1, Err m2 ) ->
+                String.contains "QBE_WORDWIDTH=32 cannot lower" m1
+                    && String.contains "a STRING literal" m1
+                    && String.contains "QBE_WORDWIDTH=32 cannot lower" m2
+                    && String.contains "an APPLICATION" m2
+                    -- and the 8-byte word still lowers the same probes: the
+                    -- refusal is the WIDTH's, not the arm's
+                    && (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ w32StrProbe ]) [ w32StrProbe ] "Lf.s" of
                             Ok _ ->
                                 True
 
@@ -4923,7 +5052,7 @@ checks rt rawMidText =
                                 False
                        )
 
-            Ok _ ->
+            _ ->
                 False
         )
     -- AREA 6 DELETED THE LAST OF IT.  U3b had narrowed this row to

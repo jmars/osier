@@ -986,21 +986,17 @@ wordArmUnsupported what =
         ++ " — the word arm stops at its un-ported constructs instead of emitting half-word code (nothing was emitted). The worklist is beside `wordLayout` in Mid/RtLayout.elm; the ported/un-ported table is in handoff-perf-vr3b2-result."
 
 
-{-| THE 4-BYTE WORD INSTANCE'S LOUD GATE (VAL-REMOVAL V1/U1a).
-
-`QBE_WORDWIDTH=32` selects `RtLayout.word32Layout` — the instance exists, its
-constants are pinned, and the FAMILY predicates below already answer "word arm"
-for it.  What does NOT exist yet is the EMITTER for a 4-byte word: `Lower`'s
-instruction spellings (the `l` sites), `Il`/`Print`/`Encode`/`Liveness`'s
-type tables (U1b) and `runtime.mid`'s width-dependent text (U1c) are still
-8-byte.  So a w32 compile stops HERE, before any IL, for the same reason the
-word arm's own choke point exists: a half-w32 emit LINKS CLEANLY and then reads
-another width's bytes at the wrong offset.  The refusal is one sentence naming
-the unit that removes it, and nothing is emitted.
+{-| THE 4-BYTE WORD'S UNPORTED PAYLOAD (VAL-REMOVAL V1/U1b).  An 8-byte payload
+— an f64 body word, a boxed i64, a limb-rebuilt literal — does not fit a 4-byte
+body unit, and what the width's answer to it should be (two body units? a
+boxed-integer body of one `w`?) is a REPRESENTATION decision that belongs with
+`runtime.mid`'s width text (U1c), not with this unit.  So every site that would
+emit one refuses here, by name, instead of emitting a 4-byte store of an 8-byte
+value — the same loud-off-switch discipline as the word arm's own choke point.
 -}
-word32Unsupported : String
-word32Unsupported =
-    "qbe: QBE_WORDWIDTH=32 is NOT IMPLEMENTED yet (VAL-REMOVAL V1/U1a): the `word32Layout` instance exists and is selected, but the emitter's instruction spellings and the runtime's width-dependent text are still 8-byte-word (`l`) — those are U1b's (readers/emitter) and U1c's (runtime text). Nothing was emitted: a 32-bit-word compile fails here rather than producing a half-w32 module."
+word32PayloadRefusal : String -> String
+word32PayloadRefusal what =
+    "qbe: QBE_WORDWIDTH=32 cannot lower " ++ what ++ " yet (VAL-REMOVAL V1/U1b): a 4-byte Value word has no 8-byte payload slot, and this width's answer for that payload is U1c's runtime text. Nothing was emitted."
 
 
 {-| Is this emit running for the 8-byte tagged-word instance?  ONE predicate,
@@ -1025,6 +1021,112 @@ ONE word (`valuePayloadWords` 0) — and both word instances answer True while
 wordArmLayout : RtLayout.ValLayout -> Bool
 wordArmLayout layout =
     layout.heapTagIsKind && layout.valuePayloadWords == 0
+
+
+-- ==================== THE VALUE WORD'S WIDTH (VAL-REMOVAL V1/U1b) ====================
+-- ONE statement of "how wide is a Value word in the IL", read by every
+-- spelling that used to hardcode `l`.  The ARM is no longer the question:
+-- `wordLayout` and `word32Layout` are the SAME representation one word apart,
+-- so the type letter, the load, the store and the call class all follow
+-- `wordBytes` (8 -> `l`/loadl/storel, 4 -> `w`/loadw/storew) and nothing else.
+--
+-- WHAT DOES NOT FOLLOW IT.  An ADDRESS is a machine pointer, not a Value: a
+-- slot's address, the frame pointer, a body address and the header address
+-- stay `l` at both widths (a 4-byte Value word HOLDS a 32-bit heap address,
+-- but the register it is added to is 64-bit).  So `Bin ... L Add` on an
+-- address is untouched, and only the sites that carry a VALUE word read the
+-- functions below.
+
+{-| The QBE type of a VALUE WORD on this instance: `l` at 8 bytes, `w` at 4. -}
+valueTyOf : RtLayout.ValLayout -> Ty
+valueTyOf layout =
+    if layout.wordBytes == 4 then
+        W
+
+    else
+        L
+
+
+{-| The load that reads a VALUE WORD (`loadl`/`loadw`). -}
+valueLoadOf : RtLayout.ValLayout -> LoadOp
+valueLoadOf layout =
+    if layout.wordBytes == 4 then
+        LoadW
+
+    else
+        LoadL
+
+
+{-| The store that writes a VALUE WORD (`storel`/`storew`). -}
+valueStoreOf : RtLayout.ValLayout -> StoreTy
+valueStoreOf layout =
+    if layout.wordBytes == 4 then
+        StoreW
+
+    else
+        StoreL
+
+
+{-| The ABI CLASS of a value word (a parameter, a call argument, a result). -}
+valueClassOf : RtLayout.ValLayout -> AbiTy
+valueClassOf layout =
+    Base (valueTyOf layout)
+
+
+{-| A value-word binary op: `%t =<ty> op a, b`. -}
+emitValueBin : String -> BinOp -> Il.Arg -> Il.Arg -> S -> S
+emitValueBin t op a b s =
+    emit (Bin (Just t) (valueTyOf s.c.layout) op a b) s
+
+
+{-| A value-word comparison: the OPERAND type selects `ceql`/`ceqw`. -}
+emitValueCmp : String -> CmpOp -> Il.Arg -> Il.Arg -> S -> S
+emitValueCmp t op a b s =
+    emit (Cmp (Just t) (valueTyOf s.c.layout) op a b) s
+
+
+{-| A value-word LOAD from an address, into temp `t`. -}
+emitValueLoad : String -> Il.Arg -> S -> S
+emitValueLoad t addr s =
+    emit (Load (Just t) (valueTyOf s.c.layout) (valueLoadOf s.c.layout) addr) s
+
+
+{-| A value-word STORE to an address. -}
+emitValueStore : Il.Arg -> Il.Arg -> S -> S
+emitValueStore v addr s =
+    emit (Store (valueStoreOf s.c.layout) v addr) s
+
+
+{-| WIDEN a 32-bit computation into a VALUE WORD — the `sar`/`and`/`extsw` and
+`cmp`/`extsw` idioms that re-enter a word from an i32 temp.
+
+At 8 bytes the word is 64 bits, so the temp is SIGN- or ZERO-extended into it
+(`extsw`/`extuw`).  At 4 bytes the word IS 32 bits, so the extension would be
+the identity — and it is emitted AS one (`and %t, -1` at `w`) rather than
+dropped, because the destination temp must EXIST: every caller goes on to name
+it, and a temp that w32 never defines is an undefined operand qbe rejects (or,
+worse, a stale one).  One `and` with an all-ones mask is the cheapest way to
+keep the shape and the names, and it is where a reader sees the width
+difference.
+-}
+emitValueExtend : String -> Il.Arg -> S -> S
+emitValueExtend t arg s =
+    if valueTyOf s.c.layout == W then
+        emit (Bin (Just t) W And arg (Il.Con -1)) s
+
+    else
+        emit (Unary (Just t) L Extsw arg) s
+
+
+{-| `emitValueExtend` as ONE list element, for the list-shaped emitters
+(`preFrameGuard`/`preFrameFast` build `List Inst` directly). -}
+widenInst : RtLayout.ValLayout -> String -> String -> Inst
+widenInst layout t src =
+    if valueTyOf layout == W then
+        Bin (Just t) W And (Il.Tmp src) (Il.Con -1)
+
+    else
+        Unary (Just t) L Extsw (Il.Tmp src)
 
 
 {-| U3b — THE RESULT AREA'S WIDTH IN SLOTS, the ONE statement of it.  A
@@ -1080,7 +1182,10 @@ they forward to will be emitted with).
 valueRetClassOf : RtLayout.ValLayout -> AbiTy
 valueRetClassOf layout =
     if wordArmLayout layout then
-        Base L
+        -- THE WORD, AT THIS INSTANCE'S WIDTH (VAL-REMOVAL V1/U1b): `l` on the
+        -- 8-byte word, `w` on the 4-byte one.  A width-blind `l` here would
+        -- make every closure body return 8 bytes into a 4-byte word.
+        valueClassOf layout
 
     else
         Agg "val"
@@ -1121,8 +1226,16 @@ rawAbiRetSigClass s key =
         -- the two cannot drift into two spellings of `d`.
         Base D
 
-    else
+    else if key == "Rt.main" then
+        -- Rt.main's result is the EXIT CODE — a C `int`, `w` at both widths,
+        -- which is why `rawAbiRetClass` states it and this function keeps it.
         rawAbiRetClass key
+
+    else
+        -- EVERY other word-returning rawAbi defun returns a VALUE WORD, so
+        -- the spelling follows the width (`rawAbiRetClass` stays the
+        -- arm-independent "does it return a value" answer).
+        valueClassOf s.c.layout
 
 
 {-| FM-1 — the WORD a VALUE-classed call returned, as an operand.  On the word
@@ -1141,7 +1254,7 @@ callResultWord s tmp =
             ( v, s1 ) =
                 freshTmp s
         in
-        ( Il.Tmp v, emit (Load (Just v) L LoadL (Il.Tmp tmp)) s1 )
+        ( Il.Tmp v, emit (Load (Just v) (valueTyOf s.c.layout) (valueLoadOf s.c.layout) (Il.Tmp tmp)) s1 )
 
 
 {-| FM-1 — store a call's RESULT into slot `dest`.  The value arm copies the
@@ -1152,7 +1265,7 @@ word it is: one instruction, and a copy qbe's own optimizer can see and forward
 storeCallResult : S -> String -> Int -> S -> S
 storeCallResult s tmp dest =
     if wordArm s then
-        emit (Store StoreL (Il.Tmp tmp) (Il.Tmp (slotTmp dest)))
+        emit (Store (valueStoreOf s.c.layout) (Il.Tmp tmp) (Il.Tmp (slotTmp dest)))
 
     else
         emit (Blit (Il.Tmp tmp) (Il.Tmp (slotTmp dest)) s.c.layout.valSizeBytes)
@@ -1173,7 +1286,7 @@ closeRetValue s =
             ( t, s1 ) =
                 freshTmp s
         in
-        emit (Load (Just t) L LoadL (Il.Tmp (slotTmp 0))) s1
+        emit (Load (Just t) (valueTyOf s.c.layout) (valueLoadOf s.c.layout) (Il.Tmp (slotTmp 0))) s1
             |> closeBlock (Ret (Just (Il.Tmp t)))
 
     else
@@ -1959,7 +2072,7 @@ readTag t base s =
                 freshTmp s
         in
         s1
-            |> emit (Load (Just v) L LoadL base)
+            |> emit (Load (Just v) (valueTyOf s.c.layout) (valueLoadOf s.c.layout) base)
             |> emit (Bin (Just t) W And (Il.Tmp v) (Il.Con s.c.layout.tagMask))
 
     else
@@ -1990,6 +2103,157 @@ dedupStrings xs =
             []
             xs
         )
+
+
+-- ============ WHAT A 4-BYTE WORD CANNOT LOWER YET (VAL-REMOVAL V1/U1b) ============
+{-| THE WIDTH'S OWN ADMISSION LIST — the width dimension of the arm's classifier.
+
+`wordArmUnportedList` above answers "is this construct ported on the WORD ARM?".
+This one answers the question U1b raises on top of it: "is it ported on the
+4-BYTE word?" — and the answer is a strict subset, for a reason that is
+measured rather than stylistic.  A 4-byte Value word HOLDS ITS HEAP ADDRESS IN
+THE WORD (the tag is the low three bits), so a 4-byte word leaves a 29-bit
+address; dereferencing one means WIDENING that 32-bit word into the 64-bit
+register an `add`/`load` takes, and a payload has to fit 4 bytes.  Both are
+representation decisions that belong with `runtime.mid`'s width text (U1c), not
+with an emitter spelling sweep — a `storew` of an address the emitter widened
+the wrong way is exactly the silent-wrong this arc exists to prevent.  So the
+ported-at-4-bytes set is the IMMEDIATE core (literals inside i29, booleans,
+variables, slots, `let`, `if`/`and`/`or`/`!=`), and everything that touches a
+heap object or a 64-bit quantity refuses HERE, by name, before any IL.
+
+THE POLARITY IS THE SAME AS `wordArmUnportedList`'S: a construct listed here as
+un-ported refuses even if its emit site happens to work, so a missed spelling
+site cannot be reached.  Every refusal names the construct and points at U1c.
+-}
+word32UnportedList : Exp -> List String
+word32UnportedList exp =
+    case exp of
+        Var _ ->
+            []
+
+        NoTail inner ->
+            word32UnportedList inner
+
+        Lit (LNumber n) ->
+            if n < 0 - RtLayout.wordFixnumLimitOf RtLayout.word32Layout || n >= RtLayout.wordFixnumLimitOf RtLayout.word32Layout then
+                [ "the literal " ++ String.fromInt n ++ " (outside i29: a 4-byte word's fixnum payload is 29 bits, and its boxed-integer body is U1c's)" ]
+
+            else
+                []
+
+        Lit (LNumberBig digits) ->
+            if RtLayout.bigLiteralFitsFixnumOf RtLayout.word32Layout digits then
+                []
+
+            else
+                [ "the literal " ++ digits ++ " (outside i29: a 4-byte word's fixnum payload is 29 bits, and its boxed-integer body is U1c's)" ]
+
+        Lit (LBoolean _) ->
+            []
+
+        Let block ->
+            List.concatMap
+                (\b ->
+                    case b of
+                        LetBind bind ->
+                            word32UnportedList bind.value
+
+                        LetDestruct _ ->
+                            [ "a let DESTRUCTURING pattern (its tag and field reads are HEAP reads, and a 4-byte word's 32-bit heap address needs a widening U1c has not decided)" ]
+                )
+                block.binders
+                ++ word32UnportedList block.body
+
+        If block ->
+            word32UnportedList block.cond ++ word32UnportedList block.thenBranch ++ word32UnportedList block.elseBranch
+
+        ShortAnd block ->
+            word32UnportedList block.left ++ word32UnportedList block.right
+
+        ShortOr block ->
+            word32UnportedList block.left ++ word32UnportedList block.right
+
+        NotEqual block ->
+            word32UnportedList block.left ++ word32UnportedList block.right
+
+        App _ ->
+            [ "an APPLICATION (every call reaches the closure ABI's descriptor or the runtime's prim seats, both HEAP)" ]
+
+        PrimApp app ->
+            [ "the primitive `" ++ app.prim ++ "` (the word arm routes arithmetic through the runtime's prim seats, which are HEAP)" ]
+
+        Case _ ->
+            [ "a CASE (its tag and field reads are HEAP reads)" ]
+
+        Con _ ->
+            [ "a CONSTRUCTOR (a HEAP cell)" ]
+
+        Tup _ ->
+            [ "a TUPLE (a cons chain)" ]
+
+        RecordLit _ ->
+            [ "a RECORD LITERAL (HEAP cells)" ]
+
+        RecordGet _ _ ->
+            [ "a RECORD FIELD READ (HEAP cells)" ]
+
+        RecordUpdate _ ->
+            [ "a RECORD UPDATE (HEAP cells)" ]
+
+        ListLit _ ->
+            [ "a LIST LITERAL (a cons chain)" ]
+
+        Lit (LString _) ->
+            [ "a STRING literal (a HEAP cell)" ]
+
+        Lit (LSymbol _) ->
+            [ "a SYMBOL literal (a HEAP cell)" ]
+
+        Lit (LFloat _) ->
+            [ "a FLOAT literal (an 8-byte payload does not fit a 4-byte body unit)" ]
+
+        Lam _ ->
+            [ "a LAMBDA (a closure descriptor is a static HEAP pointer)" ]
+
+        GRef _ ->
+            [ "a GLOBAL REFERENCE (a closure descriptor)" ]
+
+        StreamRef _ ->
+            [ "a STREAM reference (a symbol cell)" ]
+
+        Loop _ ->
+            [ "a LOOP (its condition and step are value tests the runtime owns)" ]
+
+        Break ->
+            [ "a BREAK" ]
+
+        Continue ->
+            [ "a CONTINUE" ]
+
+        Unsafe _ ->
+            [ "a RAW node (an i64 quantity is not a 4-byte word)" ]
+
+
+{-| `word32UnportedList` over a key list, prefixed with the defun's name — the
+width twin of `wordSurfaceUnported`. -}
+word32Unported : Dict String Defun -> List String -> List String
+word32Unported defuns keys =
+    List.concatMap
+        (\k ->
+            case Dict.get k defuns of
+                Nothing ->
+                    []
+
+                Just defun ->
+                    case defun.value of
+                        Lam lambda ->
+                            List.map (\what -> k ++ ": " ++ what) (word32UnportedList lambda.body)
+
+                        _ ->
+                            []
+        )
+        keys
 
 
 {-| The same classifier over the whole reachable SURFACE, returning EVERY
@@ -2411,15 +2675,7 @@ module is `lowerWith`'s, byte for byte: the counters are written, never read.
 -}
 lowerWithCensus : RtLayout.ValLayout -> MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Switches -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String ( Il.Module, Census )
 lowerWithCensus layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey =
-    if RtLayout.isWord32Layout layout then
-        -- U1a: the instance is selected by the knob, the emitter for it is
-        -- U1b's and the runtime text is U1c's.  Refuse HERE, before any IL —
-        -- the same invariant as the word arm's choke point (one refusal means
-        -- NO module), and the reason a w32 compile cannot half-work.
-        Err word32Unsupported
-
-    else
-        lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey
+    lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey
 
 
 {-| The val arm's body.  Its 9th positional slot is THE CONTRACTION FAMILY's
@@ -2762,12 +3018,31 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
             -- needs is over the SET of blockers, and the surface-only form hid
             -- every Rt blocker behind the first surface one.
             if wordArmLayout layout then
-                case dedupStrings (wordSurfaceUnported defuns surfaceKeys ++ rtUnported) of
-                    [] ->
-                        lowerAllKeys
+                -- THE WIDTH GATE (VAL-REMOVAL V1/U1b): at 4 bytes a construct the
+                -- width cannot lower refuses BEFORE any IL, exactly like the
+                -- arm's own un-ported set, and over the SAME reachable key set —
+                -- so the refusal names the construct the program actually needs
+                -- (the runtime's own text included, which is where a 4-byte
+                -- compile of anything real stops until U1c makes it width-aware).
+                let
+                    widthRefusals =
+                        if valueTyOf layout == W then
+                            List.map (\what -> "QBE_WORDWIDTH=32 cannot lower " ++ what) (word32Unported defuns keys)
 
-                    whats ->
-                        Err (wordArmUnsupported (String.join "; " whats))
+                        else
+                            []
+                in
+                case dedupStrings (wordSurfaceUnported defuns surfaceKeys ++ rtUnported) of
+                    _ :: _ ->
+                        Err (wordArmUnsupported (String.join "; " (dedupStrings (wordSurfaceUnported defuns surfaceKeys ++ rtUnported))))
+
+                    [] ->
+                        case dedupStrings widthRefusals of
+                            [] ->
+                                lowerAllKeys
+
+                            whats ->
+                                Err (String.join "; " whats)
 
             else
                 lowerAllKeys
@@ -5426,7 +5701,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                                                 freshTmp s1
 
                                                             w =
-                                                                wordRetWidth key
+                                                                wordRetWidth s1.c.layout key
                                                         in
                                                         startBlock "ret" s2
                                                             |> emit (Load (Just rT) w.ty w.load (Il.Tmp (slotTmp slotN)))
@@ -5745,7 +6020,7 @@ storeWordRetTail : ( Il.Arg, S ) -> ( Il.Arg, S )
 storeWordRetTail ( a, s ) =
     case s.c.wordRetSlot of
         Just slotN ->
-            ( a, emit (Store (wordRetWidth s.c.defunKey).store a (Il.Tmp (slotTmp slotN))) s )
+            ( a, emit (Store (wordRetWidth s.c.layout s.c.defunKey).store a (Il.Tmp (slotTmp slotN))) s )
 
         Nothing ->
             ( a, s )
@@ -5756,14 +6031,17 @@ storeWordRetTail ( a, s ) =
 signature: `l` for every user defun and `w` for `Rt.main` (whose exit code is a
 `w` word).  Both are one frame word.
 -}
-wordRetWidth : String -> { ty : Ty, store : StoreTy, load : LoadOp }
-wordRetWidth key =
+wordRetWidth : RtLayout.ValLayout -> String -> { ty : Ty, store : StoreTy, load : LoadOp }
+wordRetWidth layout key =
     case rawAbiRetClass key of
+        -- Rt.main's exit code is a C `int` at BOTH widths.
         Base W ->
             { ty = W, store = StoreW, load = LoadW }
 
         _ ->
-            { ty = L, store = StoreL, load = LoadL }
+            -- Every other rawAbi word result is a VALUE WORD, so its slot's
+            -- width is the instance's (VAL-REMOVAL V1/U1b).
+            { ty = valueTyOf layout, store = valueStoreOf layout, load = valueLoadOf layout }
 
 
 {-| THIS UNIT — does a rawAbi WORD tail NEED the result slot?  A pure SYNTACTIC
@@ -6399,7 +6677,7 @@ lowerRawVal node dest s =
                                                     ( aT, s4 ) =
                                                         wordAddr pT iT s3
                                                 in
-                                                emit (Store StoreL vT (Il.Tmp aT)) s4
+                                                emitValueStore vT (Il.Tmp aT) s4
                                             )
                                 )
                     )
@@ -6695,7 +6973,7 @@ wordBodyOf valueWord s =
         ( b, s1 ) =
             freshTmp s
     in
-    ( b, emit (Bin (Just b) L And valueWord (Il.Con (RtLayout.untagMask s.c.layout))) s1 )
+    ( b, emitValueBin b And valueWord (Il.Con (RtLayout.untagMask s.c.layout)) s1 )
 
 
 {-| The header's KIND CODE of a word-arm heap object, into a `w` temp — the ONE
@@ -6733,7 +7011,7 @@ wordKindCode valueWord s =
         -- untagged address saw the body's first word as a "header" (code 0) and
         -- refused a good cons; reading `block - 16` was off by a whole object.
         |> emit (Bin (Just hdrA) L Add (Il.Tmp body) (Il.Con (RtLayout.heapHeaderOffset s.c.layout)))
-        |> emit (Load (Just hdr) L LoadL (Il.Tmp hdrA))
+        |> emitValueLoad hdr (Il.Tmp hdrA)
         |> emit (Bin (Just code) W Shr (Il.Tmp hdr) (Il.Con s.c.layout.heapKindShift))
         |> emit (Bin (Just code) W And (Il.Tmp code) (Il.Con s.c.layout.heapKindMask))
     )
@@ -6843,7 +7121,7 @@ storeWordCellWith assertFits code words dest s0 =
             case words of
                 [] ->
                     -- nil / error: the tag ALONE is the value.
-                    Ok (emit (Store StoreL (Il.Con (Maybe.withDefault 0 (List.head tags))) (Il.Tmp (slotTmp dest))) s0)
+                    Ok (emitValueStore (Il.Con (Maybe.withDefault 0 (List.head tags))) (Il.Tmp (slotTmp dest)) s0)
 
                 [ w ] ->
                     if code == RtLayout.tagNumber then
@@ -6883,7 +7161,7 @@ storeWordCellWith assertFits code words dest s0 =
                         -- `mk*`-as-safepoint rule has had to hold).
                         case w of
                             Il.Con n ->
-                                if n < 0 - RtLayout.wordFixnumLimit || n >= RtLayout.wordFixnumLimit then
+                                if n < 0 - RtLayout.wordFixnumLimitOf s0.c.layout || n >= RtLayout.wordFixnumLimitOf s0.c.layout then
                                     if assertFits then
                                         -- A `mknum!` SITE WHOSE CONSTANT IS OUTSIDE i61:
                                         -- the assertion is FALSE and the compiler can
@@ -6898,6 +7176,16 @@ storeWordCellWith assertFits code words dest s0 =
                                                         ++ "`mknum!` asserts an i61 fixnum, and this site's constant "
                                                         ++ String.fromInt n
                                                         ++ " does not fit it — write `mknum` (which boxes) or fix the constant"
+                                                    )
+                                                )
+                                            )
+
+                                    else if valueTyOf s0.c.layout == W then
+                                        Err
+                                            (wordArmUnsupported
+                                                (wordArea "AREA 4 (THE BOXED INTEGER)"
+                                                    ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
+                                                        ++ word32PayloadRefusal ("the boxed integer for " ++ String.fromInt n)
                                                     )
                                                 )
                                             )
@@ -6930,7 +7218,7 @@ storeWordCellWith assertFits code words dest s0 =
                                     -- `SmallInteger`, and `fromInt` is exact there —
                                     -- but the comment above it was false at the top
                                     -- of its own range.)
-                                    Ok (emit (Store StoreL (Il.Con (n * 8)) (Il.Tmp (slotTmp dest))) s0)
+                                    Ok (emitValueStore (Il.Con (n * 8)) (Il.Tmp (slotTmp dest)) s0)
 
                                 else
                                     -- INSIDE i61 BUT ABOVE 2^50: `n * 8` is up to
@@ -6948,7 +7236,7 @@ storeWordCellWith assertFits code words dest s0 =
                                         ( sh, s2 ) =
                                             freshTmp s1
                                     in
-                                    Ok (emit (Bin (Just sh) L Shl v (Il.Con s0.c.layout.tagBits)) s2
+                                    Ok (emitValueBin sh Shl v (Il.Con s0.c.layout.tagBits) s2
                                             |> (\st -> storeWordWord (Il.Tmp sh) dest st)
                                        )
 
@@ -6987,15 +7275,25 @@ storeWordCellWith assertFits code words dest s0 =
                                     in
                                     Ok
                                         (s6
-                                            |> emit (Bin (Just sh) L Shl w (Il.Con s0.c.layout.tagBits))
-                                            |> emit (Bin (Just back) L Sar (Il.Tmp sh) (Il.Con s0.c.layout.tagBits))
-                                            |> emit (Cmp (Just fits) L Ceq (Il.Tmp back) w)
+                                            |> emitValueBin sh Shl w (Il.Con s0.c.layout.tagBits)
+                                            |> emitValueBin back Sar (Il.Tmp sh) (Il.Con s0.c.layout.tagBits)
+                                            |> emitValueCmp fits Ceq (Il.Tmp back) w
                                             |> closeBlock (Jnz (Il.Tmp fits) okLbl badLbl)
                                             |> startBlock badLbl
                                             |> emit (Call Nothing (Base L) (Il.Sym ("q_" ++ mangle "Rt.die")) [ ArgVal (Base L) (Il.Sym msgName) ])
                                             |> closeBlock Hlt
                                             |> startBlock okLbl
                                             |> storeWordWord (Il.Tmp sh) dest
+                                        )
+
+                                else if valueTyOf s0.c.layout == W then
+                                    Err
+                                        (wordArmUnsupported
+                                            (wordArea "AREA 4 (THE BOXED INTEGER)"
+                                                ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
+                                                    ++ word32PayloadRefusal "the fixnum overflow box"
+                                                )
+                                            )
                                         )
 
                                 else
@@ -7020,9 +7318,9 @@ storeWordCellWith assertFits code words dest s0 =
                                     in
                                     Ok
                                         (s6
-                                            |> emit (Bin (Just sh) L Shl w (Il.Con s0.c.layout.tagBits))
-                                            |> emit (Bin (Just back) L Sar (Il.Tmp sh) (Il.Con s0.c.layout.tagBits))
-                                            |> emit (Cmp (Just fits) L Ceq (Il.Tmp back) w)
+                                            |> emitValueBin sh Shl w (Il.Con s0.c.layout.tagBits)
+                                            |> emitValueBin back Sar (Il.Tmp sh) (Il.Con s0.c.layout.tagBits)
+                                            |> emitValueCmp fits Ceq (Il.Tmp back) w
                                             |> closeBlock (Jnz (Il.Tmp fits) okLbl boxLbl)
                                             |> startBlock boxLbl
                                             |> (\st -> boxWordInt "dyn" w dest st)
@@ -7058,9 +7356,9 @@ storeWordCellWith assertFits code words dest s0 =
                                     -- add` - the text pins could not see this,
                                     -- the assembler could), so the flag is
                                     -- widened before it is added.
-                                    |> emit (Cmp (Just isZero) L Ceq w (Il.Con 0))
-                                    |> emit (Unary (Just isZeroL) L Extsw (Il.Tmp isZero))
-                                    |> emit (Bin (Just v) L Add (Il.Tmp isZeroL) (Il.Con s0.c.layout.tagTrue))
+                                    |> emitValueCmp isZero Ceq w (Il.Con 0)
+                                    |> emitValueExtend isZeroL (Il.Tmp isZero)
+                                    |> emitValueBin v Add (Il.Tmp isZeroL) (Il.Con s0.c.layout.tagTrue)
                                 )
                             )
 
@@ -7102,7 +7400,7 @@ storeWordCellWith assertFits code words dest s0 =
                         in
                         Ok
                             (s1
-                                |> emit (Bin (Just w) L Or body (Il.Con (RtLayout.heapPtrTag s1.c.layout)))
+                                |> emitValueBin w Or body (Il.Con (RtLayout.heapPtrTag s1.c.layout))
                                 |> storeWordWord (Il.Tmp w) dest
                             )
 
@@ -7124,7 +7422,7 @@ storeWordCellWith assertFits code words dest s0 =
 arm so the tag has ONE writer. -}
 storeWordWord : Il.Arg -> Int -> S -> S
 storeWordWord value dest s =
-    emit (Store StoreL value (Il.Tmp (slotTmp dest))) s
+    emitValueStore value (Il.Tmp (slotTmp dest)) s
 
 
 {-| THE RUNTIME'S `mkstr(bytes, len)` — the tag of a string cell `Rt.allocRaw`
@@ -7168,7 +7466,7 @@ storeWordStringCell words dest s0 =
                 -- one whole object too low, and the real allocator then aborted
                 -- on the resulting body write).
                 (s3
-                    |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s3.c.layout)))
+                    |> emitValueBin taggedWord Or bodyArg (Il.Con (RtLayout.heapPtrTag s3.c.layout))
                     |> storeWordWord (Il.Tmp taggedWord) dest
                 )
 
@@ -7229,7 +7527,7 @@ storeWordStringLiteral byteSym nbytes dest s0 =
     in
     Ok
         (s5
-            |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s5.c.layout)))
+            |> emitValueBin taggedWord Or bodyArg (Il.Con (RtLayout.heapPtrTag s5.c.layout))
             |> storeWordWord (Il.Tmp taggedWord) dest
         )
 
@@ -7289,7 +7587,7 @@ storeWordSymbolLiteral bytes dest s0 =
     in
     Ok
         (s3
-            |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s3.c.layout)))
+            |> emitValueBin taggedWord Or bodyArg (Il.Con (RtLayout.heapPtrTag s3.c.layout))
             |> storeWordWord (Il.Tmp taggedWord) dest
         )
 
@@ -7330,7 +7628,7 @@ storeWordFloatCell words dest s0 =
             in
             Ok
                 (s4
-                    |> emit (Bin (Just taggedWord) L Or bodyArg (Il.Con (RtLayout.heapPtrTag s4.c.layout)))
+                    |> emitValueBin taggedWord Or bodyArg (Il.Con (RtLayout.heapPtrTag s4.c.layout))
                     |> storeWordWord (Il.Tmp taggedWord) dest
                 )
 
@@ -7569,7 +7867,7 @@ storeWordBodyWord bodyArg word value s0 =
     in
     s1
         |> emit (Bin (Just a) L Add bodyArg (Il.Con (RtLayout.heapBodyUnitOffset s0.c.layout word)))
-        |> emit (Store StoreL value (Il.Tmp a))
+        |> emitValueStore value (Il.Tmp a)
 
 
 {-| S3 (VR3b3 FIX): the vec family's input contract is a RAW ELEMENT-ARRAY
@@ -7632,7 +7930,7 @@ wordPayloadField32 hint base word s0 =
                 in
                 ( Il.Tmp r
                 , s3
-                    |> emit (Bin (Just w32) L Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits))
+                    |> emitValueBin w32 Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits)
                     |> emit (Bin (Just w32) W And (Il.Tmp w32) (Il.Con -1))
                     |> emit (Unary (Just r) L Extsw (Il.Tmp w32))
                 )
@@ -7733,7 +8031,7 @@ wordPayloadField32Num base word s0 =
                         freshTmp (startBlock fixLbl s14)
                 in
                 sa
-                    |> emit (Bin (Just w32) L Sar (Il.Tmp l) (Il.Con s14.c.layout.tagBits))
+                    |> emitValueBin w32 Sar (Il.Tmp l) (Il.Con s14.c.layout.tagBits)
                     |> emit (Bin (Just w32) W And (Il.Tmp w32) (Il.Con -1))
                     |> emit (Unary (Just r) L Extsw (Il.Tmp w32))
                     |> jumpTo joinLbl
@@ -7899,7 +8197,7 @@ wordPayloadField32Ladder base word s0 =
                         freshTmp (startBlock fixLbl s16)
                 in
                 sa
-                    |> emit (Bin (Just w32) L Sar (Il.Tmp l) (Il.Con s13.c.layout.tagBits))
+                    |> emitValueBin w32 Sar (Il.Tmp l) (Il.Con s13.c.layout.tagBits)
                     |> emit (Bin (Just w32) W And (Il.Tmp w32) (Il.Con -1))
                     |> emit (Unary (Just r) L Extsw (Il.Tmp w32))
                     |> jumpTo joinLbl
@@ -8000,7 +8298,7 @@ wordPayloadWord hint base word s0 =
                     ( r, s2 ) =
                         freshTmp s1
                 in
-                ( Il.Tmp r, emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits)) s2 )
+                ( Il.Tmp r, emitValueBin r Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits) s2 )
 
             else
                 wordPayloadLadder base word s0
@@ -8130,7 +8428,7 @@ wordPayloadLadder base word s0 =
             in
             sb
                 |> emit (Bin (Just a) L Add (Il.Tmp bodyArg) (Il.Con (RtLayout.heapBodyUnitOffset sb.c.layout word)))
-                |> emit (Load (Just r) L LoadL (Il.Tmp a))
+                |> emitValueLoad r (Il.Tmp a)
                 |> jumpTo joinLbl
 
         -- 4. the fixnum arm (word 0 only): shift the tag bits off.
@@ -8138,7 +8436,7 @@ wordPayloadLadder base word s0 =
             if word == 0 then
                 s15
                     |> startBlock fixLbl
-                    |> emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s11.c.layout.tagBits))
+                    |> emitValueBin r Sar (Il.Tmp l) (Il.Con s11.c.layout.tagBits)
                     |> jumpTo joinLbl
 
             else
@@ -8236,7 +8534,7 @@ wordPayloadNum base word s0 =
             in
             sb
                 |> emit (Bin (Just a) L Add (Il.Tmp bodyArg) (Il.Con (RtLayout.heapBodyUnitOffset sb.c.layout word)))
-                |> emit (Load (Just r) L LoadL (Il.Tmp a))
+                |> emitValueLoad r (Il.Tmp a)
                 |> jumpTo joinLbl
 
         -- 4. the fixnum arm (word 0 only).
@@ -8244,7 +8542,7 @@ wordPayloadNum base word s0 =
             if word == 0 then
                 s14
                     |> startBlock fixLbl
-                    |> emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s10b.c.layout.tagBits))
+                    |> emitValueBin r Sar (Il.Tmp l) (Il.Con s10b.c.layout.tagBits)
                     |> jumpTo joinLbl
 
             else
@@ -8397,7 +8695,7 @@ wordVecBody hint base s0 =
                 ( r, s2 ) =
                     freshTmp s1
             in
-            ( Il.Tmp r, emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits)) s2 )
+            ( Il.Tmp r, emitValueBin r Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits) s2 )
 
 
 {-| THE `PNum` ELEMENT BASE (perf payload u2): fixnum -> `sar` (the base word),
@@ -8459,7 +8757,7 @@ wordVecBodyNum base s0 =
                 |> emit (Bin (Just r) L And (Il.Tmp l) (Il.Con (RtLayout.untagMask s11.c.layout)))
                 |> jumpTo joinLbl
                 |> startBlock fixLbl
-                |> emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s11.c.layout.tagBits))
+                |> emitValueBin r Sar (Il.Tmp l) (Il.Con s11.c.layout.tagBits)
                 |> jumpTo joinLbl
 
         s13 =
@@ -8551,7 +8849,7 @@ wordVecBodyLadder base s0 =
         s15 =
             s14
                 |> startBlock fixLbl
-                |> emit (Bin (Just r) L Sar (Il.Tmp l) (Il.Con s12.c.layout.tagBits))
+                |> emitValueBin r Sar (Il.Tmp l) (Il.Con s12.c.layout.tagBits)
                 |> jumpTo joinLbl
 
         s16 =
@@ -8875,7 +9173,7 @@ storeValueCell code words dest s0 =
                 s1
 
             Err _ ->
-                emit (Store StoreL (Il.Con s0.c.layout.tagMask) (Il.Tmp (slotTmp dest))) s0
+                emitValueStore (Il.Con s0.c.layout.tagMask) (Il.Tmp (slotTmp dest)) s0
 
     else
         let
@@ -8896,7 +9194,7 @@ storeValueCell code words dest s0 =
                             acc2 =
                                 acc1
                                     |> emit (Bin (Just pT) L Add (Il.Tmp (slotTmp dest)) (Il.Con (RtLayout.payloadWordOffset s0.c.layout i)))
-                                    |> emit (Store StoreL w (Il.Tmp pT))
+                                    |> emitValueStore w (Il.Tmp pT)
                         in
                         go (i + 1) acc2 rest
         in
@@ -9355,14 +9653,14 @@ midGcAllocSeatCall seatKey lenA s =
         ( Il.Tmp body
         , -- THE SEAT RETURNS `mknum(BODY)`, so the fixnum untag IS the body
           -- address: `sar tagBits`, and NO header arithmetic (BLOCKER 1).
-          emit (Bin (Just body) L Sar word (Il.Con s.c.layout.tagBits)) s7
+          emitValueBin body Sar word (Il.Con s.c.layout.tagBits) s7
         )
 
     else
         ( Il.Tmp t
         , emit (Call (Just vp) (Agg "val") (Il.Sym ("q_" ++ mangle seatKey)) (padded ++ [ ArgVal (Base W) (Il.Con 1) ])) s5
             |> emit (Bin (Just aT) L Add (Il.Tmp vp) (Il.Con (RtLayout.payloadWordOffset s.c.layout 0)))
-            |> emit (Load (Just t) L LoadL (Il.Tmp aT))
+            |> emitValueLoad t (Il.Tmp aT)
         )
 
 
@@ -9668,7 +9966,7 @@ binArg op a b s =
         ( t, s1 ) =
             freshTmp s
     in
-    ( t, emit (Bin (Just t) L op a b) s1 )
+    ( t, emitValueBin t op a b s1 )
 
 
 cmpArg : CmpOp -> Il.Arg -> Il.Arg -> S -> ( String, S )
@@ -9677,7 +9975,7 @@ cmpArg op a b s =
         ( t, s1 ) =
             freshTmp s
     in
-    ( t, emit (Cmp (Just t) L op a b) s1 )
+    ( t, emitValueCmp t op a b s1 )
 
 
 binFlag : BinOp -> String -> String -> S -> ( String, S )
@@ -9704,7 +10002,7 @@ loadWordAt addr s =
         ( t, s1 ) =
             freshTmp s
     in
-    ( t, emit (Load (Just t) L LoadL (Il.Tmp addr)) s1 )
+    ( t, emitValueLoad t (Il.Tmp addr) s1 )
 
 
 {-| THE HEADER WORD AND THE BLOCK SIZE (in BYTES, as gcAlloc's `phys * 8`) for a
@@ -9818,8 +10116,8 @@ wordAllocResult plan res body s0 =
                 binArg Add body (Il.Con (RtLayout.heapBodyUnitOffset s0.c.layout 1)) s1
         in
         s2
-            |> emit (Store StoreL (Il.Tmp base) body)
-            |> emit (Store StoreL (Il.Con 0) (Il.Tmp lenUnit))
+            |> emitValueStore (Il.Tmp base) body
+            |> emitValueStore (Il.Con 0) (Il.Tmp lenUnit)
             |> emit (Bin (Just res) L Add (Il.Tmp base) (Il.Con 0))
 
     else
@@ -10112,10 +10410,10 @@ midGcAllocYoung plan seatKey lenA s0 =
 
         fastDone =
             s31
-                |> emit (Store StoreL hdrA (Il.Tmp hdrAt))
-                |> emit (Store StoreL countA (Il.Tmp cntAt))
-                |> emit (Store StoreL (Il.Tmp nextT) (Il.Tmp ycAt))
-                |> emit (Store StoreL (Il.Tmp bumpedT) (Il.Tmp alAt))
+                |> emitValueStore hdrA (Il.Tmp hdrAt)
+                |> emitValueStore countA (Il.Tmp cntAt)
+                |> emitValueStore (Il.Tmp nextT) (Il.Tmp ycAt)
+                |> emitValueStore (Il.Tmp bumpedT) (Il.Tmp alAt)
                 |> wordAllocResult plan res (Il.Tmp cursorW)
                 |> jumpTo joinLbl
                 |> startBlock slowLbl
@@ -10251,7 +10549,7 @@ rawWordArg exp s =
                                             ( pv, s3 ) =
                                                 freshTmp s1
                                         in
-                                        Ok ( Il.Tmp pv, emit (Load (Just pv) L LoadL addr) s3 )
+                                        Ok ( Il.Tmp pv, emitValueLoad pv addr s3 )
 
                                 Nothing ->
                                     Err ("qbe: binder id " ++ String.fromInt id ++ " is not a raw word — value binders cannot appear in raw-argument positions")
@@ -10319,7 +10617,7 @@ rawWordArg exp s =
                             in
                             ( Il.Tmp t
                             , emit (Bin (Just aT) L Add base (Il.Con (RtLayout.payloadWordOffset s.c.layout 0))) s3
-                                |> emit (Load (Just t) L LoadL (Il.Tmp aT))
+                                |> emitValueLoad t (Il.Tmp aT)
                             )
                         )
 
@@ -10413,7 +10711,7 @@ rawWordArg exp s =
                             in
                             ( Il.Tmp t
                             , emit (Bin (Just aT) L Add base (Il.Con (RtLayout.payloadWordOffset s.c.layout p.word))) s3
-                                |> emit (Load (Just t) L LoadL (Il.Tmp aT))
+                                |> emitValueLoad t (Il.Tmp aT)
                             )
                         )
 
@@ -10687,7 +10985,7 @@ rawWordArg exp s =
                                             freshTmp s3
                                     in
                                     ( Il.Tmp t
-                                    , emit (Load (Just t) L LoadL (Il.Tmp aT)) s4
+                                    , emitValueLoad t (Il.Tmp aT) s4
                                     )
                                 )
                     )
@@ -11746,7 +12044,7 @@ lowerLitWord lit dest s =
             -- "under" was the wrong word, and `storeWordCell`'s parallel
             -- comment says "at or below"), the zone every host prints exactly.
             if n <= 1125899906842624 && n >= -1125899906842624 then
-                Ok (emit (Store StoreL (Il.Con (n * 8)) (Il.Tmp (slotTmp dest))) s)
+                Ok (emitValueStore (Il.Con (n * 8)) (Il.Tmp (slotTmp dest)) s)
 
             else if n <= 9007199254740992 && n >= -9007199254740992 then
                 -- INSIDE i61 (so still an UNBOXED fixnum — the value semantics
@@ -11760,7 +12058,7 @@ lowerLitWord lit dest s =
                     ( sh, s2 ) =
                         freshTmp s1
                 in
-                Ok (emit (Bin (Just sh) L Shl v (Il.Con s1.c.layout.tagBits)) s2
+                Ok (emitValueBin sh Shl v (Il.Con s1.c.layout.tagBits) s2
                         |> (\st -> storeWordWord (Il.Tmp sh) dest st)
                    )
 
@@ -11841,7 +12139,7 @@ lowerLitWord lit dest s =
                             ( sh, s8 ) =
                                 freshTmp s7
                         in
-                        Ok (emit (Bin (Just sh) L Shl value (Il.Con s7.c.layout.tagBits)) s8
+                        Ok (emitValueBin sh Shl value (Il.Con s7.c.layout.tagBits) s8
                                 |> (\st -> storeWordWord (Il.Tmp sh) dest st)
                            )
 
@@ -11849,7 +12147,7 @@ lowerLitWord lit dest s =
                         Ok (boxWordInt "biglit" value dest s7)
 
         LBoolean b ->
-            Ok (emit (Store StoreL (Il.Con (if b then s.c.layout.tagTrue else s.c.layout.tagFalse)) (Il.Tmp (slotTmp dest))) s)
+            Ok (emitValueStore (Il.Con (if b then s.c.layout.tagTrue else s.c.layout.tagFalse)) (Il.Tmp (slotTmp dest)) s)
 
         LFloat f ->
             -- AREA 5, THE HEAP-BOXED FLOAT LITERAL (perf word-arm-floats).  The
@@ -11936,7 +12234,7 @@ lowerLitVal lit dest s =
                 ( d8, s1 ) =
                     afterTag (storeTag s.c.layout.tagNumber)
             in
-            Ok (emit (Store StoreL (Il.Con n) (Il.Tmp d8)) s1)
+            Ok (emitValueStore (Il.Con n) (Il.Tmp d8) s1)
 
         LNumberBig digits ->
             -- THE EXACT EMISSION (L3-U1).  The digits are the value; they reach
@@ -12011,7 +12309,7 @@ lowerLitVal lit dest s =
                             else
                                 Il.Tmp t4
                     in
-                    Ok (emit (Store StoreL stored (Il.Tmp d8)) s11)
+                    Ok (emitValueStore stored (Il.Tmp d8) s11)
 
         LBoolean b ->
             let
@@ -12049,7 +12347,7 @@ lowerLitVal lit dest s =
                         (\n -> { name = n, align = Just 8, items = [ DStr name, DByte 0 ], export_ = False })
                         s1
             in
-            Ok (emit (Store StoreL (Il.Sym sname) (Il.Tmp d8)) s2)
+            Ok (emitValueStore (Il.Sym sname) (Il.Tmp d8) s2)
 
         LString str ->
             let
@@ -12816,7 +13114,7 @@ rawIntWordOf base s0 =
         |> emit (Load (Just r) L LoadL (Il.Tmp addr))
         |> jumpTo joinLbl
         |> startBlock fixLbl
-        |> emit (Bin (Just r) L Sar (Il.Tmp w) (Il.Con s9.c.layout.tagBits))
+        |> emitValueBin r Sar (Il.Tmp w) (Il.Con s9.c.layout.tagBits)
         |> jumpTo joinLbl
         |> startBlock joinLbl
     )
@@ -12898,7 +13196,7 @@ reboxArg dest raw s =
         Ok
             (emit (Store StoreW (Il.Con s.c.layout.tagNumber) (Il.Tmp (slotTmp dest))) s1
                 |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
-                |> emit (Store StoreL raw (Il.Tmp d8))
+                |> emitValueStore raw (Il.Tmp d8)
             )
 
 
@@ -13416,7 +13714,7 @@ argOperands slots s =
                         freshTmp st
                 in
                 ( acc ++ [ ArgVal (Base L) (Il.Tmp v) ]
-                , emit (Load (Just v) L LoadL (Il.Tmp (slotTmp sl))) st1
+                , emitValueLoad v (Il.Tmp (slotTmp sl)) st1
                 )
             )
             ( [], s )
@@ -15017,9 +15315,9 @@ lowerPtrEqMatch steps scrutSlot tag failLbl s =
                 in
                 emit (Bin (Just pp) L Add (Il.Tmp (slotTmp p)) (Il.Con 8)) s9
                     |> emit (Bin (Just lp) L Add (Il.Tmp (slotTmp l)) (Il.Con 8))
-                    |> emit (Load (Just sp) L LoadL (Il.Tmp pp))
-                    |> emit (Load (Just lp2) L LoadL (Il.Tmp lp))
-                    |> emit (Cmp (Just eq) L Ceq (Il.Tmp sp) (Il.Tmp lp2))
+                    |> emitValueLoad sp (Il.Tmp pp)
+                    |> emitValueLoad lp2 (Il.Tmp lp)
+                    |> emitValueCmp eq Ceq (Il.Tmp sp) (Il.Tmp lp2)
                     |> closeBlock (Jnz (Il.Tmp eq) passLbl failLbl)
                     |> startBlock passLbl
             )
@@ -15181,7 +15479,7 @@ fieldBase n src s =
                 freshTmp s
 
             ( body, s2 ) =
-                wordBodyOf (Il.Tmp v) (emit (Load (Just v) L LoadL (Il.Tmp (slotTmp src))) s1)
+                wordBodyOf (Il.Tmp v) (emitValueLoad v (Il.Tmp (slotTmp src)) s1)
 
             ( baseT, s3 ) =
                 freshTmp s2
@@ -15287,7 +15585,7 @@ storeNil dst s =
     if wordArm s then
         -- perf VR3b2 (area 2): nil is the `...010` IMMEDIATE and the slot IS
         -- one word, so there is no payload word to clear — one store.
-        emit (Store StoreL (Il.Con s.c.layout.tagNil) (Il.Tmp (slotTmp dst))) s
+        emitValueStore (Il.Con s.c.layout.tagNil) (Il.Tmp (slotTmp dst)) s
 
     else
         let
@@ -15296,7 +15594,7 @@ storeNil dst s =
         in
         emit (Store StoreW (Il.Con s.c.layout.tagNil) (Il.Tmp (slotTmp dst))) s1
             |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dst)) (Il.Con 8))
-            |> emit (Store StoreL (Il.Con 0) (Il.Tmp d8))
+            |> emitValueStore (Il.Con 0) (Il.Tmp d8)
 
 
 -- The VM's jmpf test (interp.zig .jmpf): false iff the slot is a boolean with
@@ -16003,7 +16301,7 @@ lowerRecordLitPos setters dest s =
                                                     elemAddr dataArg (Il.Con n) s4
 
                                                 s6 =
-                                                    emit (Store StoreL namesArg (Il.Tmp aT)) s5
+                                                    emitValueStore namesArg (Il.Tmp aT) s5
                                             in
                                             -- the slot holds the TAGGED BODY: the
                                             -- one-word heap arm of `storeWordCell`
@@ -16378,7 +16676,7 @@ lowerRecordUpdateClosed baseB baseNames resultNames updPairs dest s =
                                 ( aT, st2 ) =
                                     elemAddr ndArg (Il.Con n) st1
                             in
-                            storeWordCell RtLayout.tagRecord [ ndArg ] dest (emit (Store StoreL namesArg (Il.Tmp aT)) st2)
+                            storeWordCell RtLayout.tagRecord [ ndArg ] dest (emitValueStore namesArg (Il.Tmp aT) st2)
                                 |> Result.map (jumpTo joinLbl)
 
                         else
@@ -16807,13 +17105,13 @@ lowerArith prim args dest s0 =
                         |> closeBlock (Jnz (Il.Tmp anyf) fLbl iLbl)
                         |> startBlock iLbl
                         |> emit (Bin (Just pa) L Add (Il.Tmp (slotTmp a1)) (Il.Con 8))
-                        |> emit (Load (Just xa) L LoadL (Il.Tmp pa))
+                        |> emitValueLoad xa (Il.Tmp pa)
                         |> emit (Bin (Just pb) L Add (Il.Tmp (slotTmp a2)) (Il.Con 8))
-                        |> emit (Load (Just xb) L LoadL (Il.Tmp pb))
+                        |> emitValueLoad xb (Il.Tmp pb)
                         |> emit (Bin (Just r) L op (Il.Tmp xa) (Il.Tmp xb))
                         |> emit (Store StoreW (Il.Con s.c.layout.tagNumber) (Il.Tmp (slotTmp dest)))
                         |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
-                        |> emit (Store StoreL (Il.Tmp r) (Il.Tmp d8))
+                        |> emitValueStore (Il.Tmp r) (Il.Tmp d8)
                         |> jumpTo jLbl
                         |> startBlock fLbl
                     )
@@ -16865,7 +17163,7 @@ lowerCompare op args dest s0 =
                         ( c, s2 ) =
                             freshTmp s1
                     in
-                    reboxBoolean dest (Il.Tmp c) (emit (Cmp (Just c) L op aa bb) s2)
+                    reboxBoolean dest (Il.Tmp c) (emitValueCmp c op aa bb s2)
                 )
 
     else if List.length args == 2 && List.all (isStrExp s) args then
@@ -17000,10 +17298,10 @@ lowerCompare op args dest s0 =
                         |> closeBlock (Jnz (Il.Tmp ok) iLbl fLbl)
                         |> startBlock iLbl
                         |> emit (Bin (Just pa) L Add (Il.Tmp (slotTmp a1)) (Il.Con 8))
-                        |> emit (Load (Just xa) L LoadL (Il.Tmp pa))
+                        |> emitValueLoad xa (Il.Tmp pa)
                         |> emit (Bin (Just pb) L Add (Il.Tmp (slotTmp a2)) (Il.Con 8))
-                        |> emit (Load (Just xb) L LoadL (Il.Tmp pb))
-                        |> emit (Cmp (Just c) L op (Il.Tmp xa) (Il.Tmp xb))
+                        |> emitValueLoad xb (Il.Tmp pb)
+                        |> emitValueCmp c op (Il.Tmp xa) (Il.Tmp xb)
                         |> emit (Store StoreW (Il.Con s.c.layout.tagBoolean) (Il.Tmp (slotTmp dest)))
                         |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
                         |> emit (Store StoreW (Il.Tmp c) (Il.Tmp d8))
@@ -17251,9 +17549,9 @@ lowerStrLess xSlot ySlot s =
                 , st =
                     s30
                         |> emit (Bin (Just x8) L Add (Il.Tmp (slotTmp xSlot)) (Il.Con 8))
-                        |> emit (Load (Just dxT) L LoadL (Il.Tmp x8))
+                        |> emitValueLoad dxT (Il.Tmp x8)
                         |> emit (Bin (Just y8) L Add (Il.Tmp (slotTmp ySlot)) (Il.Con 8))
-                        |> emit (Load (Just dyT) L LoadL (Il.Tmp y8))
+                        |> emitValueLoad dyT (Il.Tmp y8)
                         |> emit (Bin (Just x16) L Add (Il.Tmp (slotTmp xSlot)) (Il.Con 16))
                         |> emit (Load (Just lxw) W LoadW (Il.Tmp x16))
                         |> emit (Unary (Just lxT) L Extsw (Il.Tmp lxw))
@@ -17264,12 +17562,12 @@ lowerStrLess xSlot ySlot s =
     in
     Ok
         ( resT
-        , emit (Store StoreL (Il.Con 0) (Il.Tmp (slotTmp idxSlot))) reads.st
+        , emitValueStore (Il.Con 0) (Il.Tmp (slotTmp idxSlot)) reads.st
             |> closeBlock (Jmp loopLbl)
             |> startBlock loopLbl
-            |> emit (Load (Just iT) L LoadL (Il.Tmp (slotTmp idxSlot)))
-            |> emit (Cmp (Just geX) L Csle reads.lx (Il.Tmp iT))
-            |> emit (Cmp (Just geY) L Csle reads.ly (Il.Tmp iT))
+            |> emitValueLoad iT (Il.Tmp (slotTmp idxSlot))
+            |> emitValueCmp geX Csle reads.lx (Il.Tmp iT)
+            |> emitValueCmp geY Csle reads.ly (Il.Tmp iT)
             |> emit (Bin (Just doneT) W Or (Il.Tmp geX) (Il.Tmp geY))
             |> closeBlock (Jnz (Il.Tmp doneT) tieLbl bodyLbl)
             |> startBlock bodyLbl
@@ -17280,15 +17578,15 @@ lowerStrLess xSlot ySlot s =
             |> emit (Cmp (Just neT) W Cne (Il.Tmp baT) (Il.Tmp bbT))
             |> closeBlock (Jnz (Il.Tmp neT) diffLbl nextLbl)
             |> startBlock nextLbl
-            |> emit (Bin (Just i1T) L Add (Il.Tmp iT) (Il.Con 1))
-            |> emit (Store StoreL (Il.Tmp i1T) (Il.Tmp (slotTmp idxSlot)))
+            |> emitValueBin i1T Add (Il.Tmp iT) (Il.Con 1)
+            |> emitValueStore (Il.Tmp i1T) (Il.Tmp (slotTmp idxSlot))
             |> jumpTo loopLbl
             |> startBlock diffLbl
             |> emit (Cmp (Just ltDiff) W Cslt (Il.Tmp baT) (Il.Tmp bbT))
             |> emit (Store StoreW (Il.Tmp ltDiff) (Il.Tmp (slotTmp resSlot)))
             |> jumpTo joinLbl
             |> startBlock tieLbl
-            |> emit (Cmp (Just ltTie) L Cslt reads.lx reads.ly)
+            |> emitValueCmp ltTie Cslt reads.lx reads.ly
             |> emit (Store StoreW (Il.Tmp ltTie) (Il.Tmp (slotTmp resSlot)))
             |> jumpTo joinLbl
             |> startBlock joinLbl
@@ -17331,7 +17629,7 @@ lowerNumEq tag args dest s0 =
                         ( c, s2 ) =
                             freshTmp s1
                     in
-                    reboxBoolean dest (Il.Tmp c) (emit (Cmp (Just c) L Ceq aa bb) s2)
+                    reboxBoolean dest (Il.Tmp c) (emitValueCmp c Ceq aa bb s2)
                 )
 
     else if wordArm s && List.length args == 2 && List.all (isIntWExp s) args then
@@ -17411,10 +17709,10 @@ lowerNumEq tag args dest s0 =
                         |> closeBlock (Jnz (Il.Tmp ok) iLbl fLbl)
                         |> startBlock iLbl
                         |> emit (Bin (Just pa) L Add (Il.Tmp (slotTmp a1)) (Il.Con 8))
-                        |> emit (Load (Just xa) L LoadL (Il.Tmp pa))
+                        |> emitValueLoad xa (Il.Tmp pa)
                         |> emit (Bin (Just pb) L Add (Il.Tmp (slotTmp a2)) (Il.Con 8))
-                        |> emit (Load (Just xb) L LoadL (Il.Tmp pb))
-                        |> emit (Cmp (Just c) L Ceq (Il.Tmp xa) (Il.Tmp xb))
+                        |> emitValueLoad xb (Il.Tmp pb)
+                        |> emitValueCmp c Ceq (Il.Tmp xa) (Il.Tmp xb)
                         |> emit (Store StoreW (Il.Con s.c.layout.tagBoolean) (Il.Tmp (slotTmp dest)))
                         |> emit (Bin (Just d8) L Add (Il.Tmp (slotTmp dest)) (Il.Con 8))
                         |> emit (Store StoreW (Il.Tmp c) (Il.Tmp d8))
@@ -19719,10 +20017,10 @@ The tag test is ONE branch, not two: a word is a fixnum iff its low three bits
 are zero, and `(a | b) & 7 == 0` iff both are — an OR of the low bits is zero
 exactly when each operand's is.
 -}
-preFrameGuard : List Inst
-preFrameGuard =
-    [ Load (Just "pfa") L LoadL (Il.Tmp "a0")
-    , Load (Just "pfb") L LoadL (Il.Tmp "a1")
+preFrameGuard : RtLayout.ValLayout -> List Inst
+preFrameGuard layout =
+    [ Load (Just "pfa") (valueTyOf layout) (valueLoadOf layout) (Il.Tmp "a0")
+    , Load (Just "pfb") (valueTyOf layout) (valueLoadOf layout) (Il.Tmp "a1")
     , Bin (Just "pfo") W Or (Il.Tmp "pfa") (Il.Tmp "pfb")
     , Bin (Just "pft") W And (Il.Tmp "pfo") (Il.Con 7)
     , Cmp (Just "pfc") W Ceq (Il.Tmp "pft") (Il.Con 0)
@@ -19739,11 +20037,11 @@ preFrameFast : RtLayout.ValLayout -> PreFrame -> List Inst
 preFrameFast layout pf =
     [ Bin (Just "pfqa") L Sar (Il.Tmp "pfa") (Il.Con 3)
     , Bin (Just "pfqb") L Sar (Il.Tmp "pfb") (Il.Con 3)
-    , Cmp (Just "pfcm") L pf.op (Il.Tmp "pfqa") (Il.Tmp "pfqb")
-    , Unary (Just "pfw") L Extsw (Il.Tmp "pfcm")
-    , Cmp (Just "pfz") L Ceq (Il.Tmp "pfw") (Il.Con 0)
-    , Unary (Just "pfzl") L Extsw (Il.Tmp "pfz")
-    , Bin (Just "pfr") L Add (Il.Tmp "pfzl") (Il.Con layout.tagTrue)
+    , Cmp (Just "pfcm") (valueTyOf layout) pf.op (Il.Tmp "pfqa") (Il.Tmp "pfqb")
+    , widenInst layout "pfw" "pfcm"
+    , Cmp (Just "pfz") (valueTyOf layout) Ceq (Il.Tmp "pfw") (Il.Con 0)
+    , widenInst layout "pfzl" "pfz"
+    , Bin (Just "pfr") (valueTyOf layout) Add (Il.Tmp "pfzl") (Il.Con layout.tagTrue)
     ]
 
 
@@ -19805,9 +20103,9 @@ withPrologue layout pending0 =
                                     -- plausible; the .s showed `movq 0(%rsp), %rax` /
                                     -- `movq %rax, 0(%rsp)`).
                                     [ Bin (Just ("ca" ++ sfx)) L Add (Il.Tmp ("a" ++ String.fromInt b.reg)) (Il.Con (8 * k))
-                                    , Load (Just ("cv" ++ sfx)) L LoadL (Il.Tmp ("ca" ++ sfx))
+                                    , Load (Just ("cv" ++ sfx)) (valueTyOf layout) (valueLoadOf layout) (Il.Tmp ("ca" ++ sfx))
                                     , Bin (Just ("ba" ++ sfx)) L Add (Il.Tmp ("bx" ++ String.fromInt b.reg)) (Il.Con (8 * k))
-                                    , Store StoreL (Il.Tmp ("cv" ++ sfx)) (Il.Tmp ("ba" ++ sfx))
+                                    , Store (valueStoreOf layout) (Il.Tmp ("cv" ++ sfx)) (Il.Tmp ("ba" ++ sfx))
                                     ]
                                 )
                                 (List.range 0 (b.width - 1))
@@ -19840,7 +20138,7 @@ withPrologue layout pending0 =
 
             else if pending.paramWords then
                 List.map
-                    (\i -> Store StoreL (Il.Tmp ("a" ++ String.fromInt i)) (Il.Tmp (slotTmp (i + resultSlotBase layout))))
+                    (\i -> Store (valueStoreOf layout) (Il.Tmp ("a" ++ String.fromInt i)) (Il.Tmp (slotTmp (i + resultSlotBase layout))))
                     (List.range 0 (pending.nparams - 1))
 
             else
@@ -19933,7 +20231,7 @@ withPrologue layout pending0 =
         leafTailZero =
             case pending.pro of
                 PLeaf ->
-                    [ Store StoreL (Il.Con 0) (Il.Tmp (slotTmp 0)) ]
+                    [ Store (valueStoreOf layout) (Il.Con 0) (Il.Tmp (slotTmp 0)) ]
 
                 _ ->
                     []
@@ -20052,7 +20350,7 @@ withPrologue layout pending0 =
                 []
 
         zeroStores =
-            List.map (\k -> Store StoreL (Il.Con 0) (Il.Tmp (slotTmp k))) zeroSlots
+            List.map (\k -> Store (valueStoreOf layout) (Il.Con 0) (Il.Tmp (slotTmp k))) zeroSlots
 
         -- U-N2 — THE NATIVE FRAME'S TWO PROLOGUE WRITES, both word-arm-only.
         --
@@ -20072,7 +20370,7 @@ withPrologue layout pending0 =
         --     hold a GC-safe word.  The ORDER is the correctness property.
         liveZero =
             if nativeFrame && not zeroBump then
-                [ Store StoreL (Il.Con 0) (Il.Tmp livePtrTmp) ]
+                [ Store (valueStoreOf layout) (Il.Con 0) (Il.Tmp livePtrTmp) ]
 
             else
                 []
@@ -20181,7 +20479,7 @@ withPrologue layout pending0 =
             case ( pending.preFrame, nativeFrame, spliced ) of
                 ( Just pf, True, b0 :: rest ) ->
                     [ { label = "preframe"
-                      , body = enterInsts ++ preFrameGuard
+                      , body = enterInsts ++ preFrameGuard layout
                       , jump = Jnz (Il.Tmp "pfc") "preframe_fast" "preframe_slow"
                       }
                     , { label = "preframe_fast"
@@ -20838,7 +21136,7 @@ rtCallFuncs layout =
                 -- either way.
                 loadArgs =
                     if wordArmLayout layout then
-                        List.map (\a -> Load (Just ("v" ++ a)) L LoadL (Il.Tmp a)) argNames
+                        List.map (\a -> Load (Just ("v" ++ a)) (valueTyOf layout) (valueLoadOf layout) (Il.Tmp a)) argNames
 
                     else
                         []
@@ -20948,7 +21246,7 @@ rtCallTwoRange s =
         argLoad : Int -> List Inst
         argLoad i =
             paramPtr i
-                ++ [ Load (Just ("pv" ++ String.fromInt i)) L LoadL (Il.Tmp ("p" ++ String.fromInt i)) ]
+                ++ [ Load (Just ("pv" ++ String.fromInt i)) (valueTyOf layout) (valueLoadOf layout) (Il.Tmp ("p" ++ String.fromInt i)) ]
 
         arityBlock : Int -> Block
         arityBlock n =
