@@ -556,6 +556,25 @@ two together are refused. Unlike the pointer-reading door below, this refuse is
 Fixture `tools/qbe/fixtures/user-mid-structref.mid` (refusal rows `f2bstructref` and
 `f2bstructrefword` — one per arm), `TestMain` rows `PALLOC (F2b-a)`–`PALLOC (F2b-e)`.
 
+**THE RUNTIME'S OWN SEATS ARE ROOTED, NOT REFUSED (mid-c F3).** The `Rt.*` namespace is
+the runtime lane's, so the three refusals above stop at its boundary — a runtime defun
+that holds a reference across an allocation is not an author's error message. It is
+instead **rooted**: the frame class is decided by the SAME liveness analysis the refusals
+read (`allAcrossEmpty` over the per-safepoint live sets), so a runtime defun with a slot
+live across a safepoint emits a ROOTED, SCANNED frame (the native linked block on the
+word arm, the pooled `frame-enter` block on the value arm) instead of the frame-free
+scratch block, and a defun with nothing live across a safepoint is untouched. Measured
+over the corpus: 17 runtime keys root on the word arm (`Rt.main` — the boxed
+`argvInstall` arguments — `Rt.applyTailGo` — the closure across its `boxInt` staging call
+— the six lean allocation seats, the census seats and `Rt.gcGrow`/`gcClearClasses`/
+`gcNumOut`/`hostDirIsDir`/`cStrEq`), and a defun with no allocation-capable call at all
+(`Rt.address->`) stays frame-free on both arms. A defun the analysis roots AFTER its body
+was lowered cannot have spelled its own `tailcall` exit, so the emitter inserts it at
+every `tailcall` of that body (`Rt.applyTailGo`'s two). Nothing here changes what a
+`.mid` author writes: the refusals above, their messages and their fixtures are
+unchanged, and the corpus `.ssa` baseline was re-frozen in the same unit. `TestMain` rows
+`MID-C F3 (a)`–`MID-C F3 (c)`.
+
 **2. IMMUTABILITY.** Osier values are immutable; mid-c has `wstore`, `vecstore` and struct
 stores. Mutation must be reachable **only through `word`/raw, never through `val`** —
 otherwise handing an Osier value to mid-c breaks the language's core assumption. (Reading
