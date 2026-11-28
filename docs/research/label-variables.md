@@ -1273,7 +1273,7 @@ Three consequences for this diagnosis:
 ### 14.5 Is a flex row variable bound to a record SOUND?
 
 The relaxation is the mirror of an arm that already existed, and it carries the same
-discipline: `bindRowVar` (`Type/Unify.elm:654-…`) binds a FLEX row variable to a
+discipline: `bindRowVar` (`Type/Unify.elm:784`) binds a FLEX row variable to a
 `TRecord` and keeps the rigid/flex rules for the TAIL it introduces; a RIGID row
 variable still cannot be bound (`:368-373`'s comment and `rowgadt_dup_fewer`'s pinned
 message). The kind restriction is unchanged: a row variable's only value is a record
@@ -1358,7 +1358,8 @@ record with fields, in a position that does not go through a call — the call s
 
 - **Where exactly the tail comparison loses the fields** is INTERPRETATION here, not a
   read: the next unit should read `unifyRow`/`rewrite`'s empty-left and shared-tail
-  arms (`Type/Unify.elm:504-…`, `:653-…`) against `r3`, and decide whether the fix is a
+  arms (`Type/Unify.elm:728` `unifyRow`, `:867` `rewrite`, `:908` `rewriteLiteral`)
+  against `r3`, and decide whether the fix is a
   splice at binding time or a refusal at the tail comparison.
 - Whether the accepted-and-halting class has other members. `r3`'s looseness (accepted,
   harmless) suggests the hole is wider than the calls that visibly halt.
@@ -1412,6 +1413,8 @@ type error, MEASURED). Probes in `/tmp/o1/`.
 | `x4` | a ONE-constructor GADT: `type E a = I : E Int`, `f : type a. E a -> Code a`, `I -> .[ 1 ].` | `cannot unify number with a` |
 | `y6` | NO QUOTE AT ALL: `type E a = I : E Int | J : E Int`, `f : type a. E a -> a`, `I -> 1`, `J -> 2` | `cannot unify number with a` |
 | `y4` | NO QUOTE: `I : E Int | B : E Bool`, `f : type a. E a -> a`, `I -> 1`, `B -> True` | `cannot unify number with Bool` (at the `True`) |
+| `z3` | NO QUOTE, the SOUND twin: `I : E Int | S : E String`, `f : type a. E a -> a`, `I -> 1`, `S -> "x"` | `cannot unify number with String` (the plain path's mask; the retry never runs because the plain path is what is reported) |
+| `z2` | NO QUOTE, the NEGATIVE: the same, `S -> 2` (a `number` answer at a `String` index) | `cannot unify number with a` — must STAY red after any fix, with the message moving to `number with String` |
 | `m2` | the flagship shape with a flex literal in BOTH arms | `cannot unify number with a` |
 | `x3` | `q : Code Int`, `q = .[ 1 ].` (no rigid index) | **compiles** |
 | `x2` | `f : type a. a -> Code a`, `f x = codeOfInt 1` (no branch to discharge) | `type variable a is rigid (from the signature) and cannot be unified with Int` — the OTHER side of the same coin: a concrete `Int` needs a branch equation to discharge |
@@ -1491,12 +1494,16 @@ the thing that could be weakened by accident. Not recommended.
 (B) reuses the discharge that already exists and whose soundness argument is §13.1.4's:
 a ONE-WAY coercion at the branch result, the equation still dying at branch end
 (`restoreEqsM`, `:3557`). The new part is that the flex MARKER must survive the
-coercion: `bindVar`'s `propagate flex t` (`Type/Unify.elm:695-701`) is what refuses
+coercion: `bindVar`'s `propagate flex t` (`Type/Unify.elm:700`, `propagate` at `:980`) is what refuses
 `number ~ String`, so the fix must let the pair reach `bindVar`/`propagate` (bind the
 flex var to the equation body) rather than shortcutting to `addSubst`. The unit's
-oracle must include the negative: a `number` literal at a branch whose equation is
-`a ~ String` (or `a ~ Bool`) stays RED. `y4`'s `cannot unify number with Bool` is the
-shape of that negative today, and the fix must not turn it green.
+oracle must include BOTH directions, and they are easy to confuse:
+`z2` (`S -> 2`, a `number` answer at a `String` index) must stay RED — today it is
+`cannot unify number with a`, and after (B) it must be `cannot unify number with String`
+(the marker meeting the equation's body); while `y4` (`I -> 1`, `B -> True`) and `z3`
+(`I -> 1`, `S -> "x"`) are SOUND programs that (B) turns GREEN — today both refuse with
+the plain path's mask. A fix that leaves `y4`/`z3` red has not reached the retry; a fix
+that turns `z2` green has dropped the marker.
 
 ### 15.5 Which rows move
 
@@ -1528,6 +1535,9 @@ shape of that negative today, and the fix must not turn it green.
   wrong message. Whether the retry's error should be reported when it is more specific
   is a diagnostics decision, and it is why O1's message is about `Bool`/`Int` rather
   than about `number`/`a`.
+- **The fix turns SOUND programs green, and that is the point:** `y4` and `z3` (a
+  `number`/Int answer on one index and a `Bool`/String answer on the other) compile
+  after (B) and refuse today, with only the plain path's message to show for it.
 - **`.[ 1 ].`'s τ is not the only flex source.** `.[ 1 + 2 ].` (`y5`) and any other
   `number`-returning body behave identically; a fix should be keyed on the RIGID
   result, not on the literal.
