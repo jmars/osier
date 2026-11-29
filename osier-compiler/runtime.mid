@@ -9105,11 +9105,21 @@ defun Rt.con(tag : val, argsPtr : val, cnt : val) -> val {
   val censSeat9 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(9), mknum((cntW + 3) * 8)) : mknil;
   word body = vecbody(call Rt.allocKind(mknum(10), mknum(cntW + 1)));
   vecstore(body, 0, tag);
+  // >>> QBE_W32-ONLY
+  // (VAL-REMOVAL V1/U1c-3) THE FIXNUM-ADDRESS RULE: `body` reaches the fill as
+  // a RAW MACHINE WORD.  `mknum(body)` is a FIXNUM at 4 bytes (low three bits
+  // 000), so no tag-1 scan sees it and no scavenge relocates it; the word form
+  // has nothing to box and nothing to lose.  See `Rt.conFill` for the rule.
+  call Rt.conFill(body, payload(argsPtr, 0), cntW);
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   call Rt.conFill(mknum(body), argsPtr, mknum(cntW));
+  // <<< QBE_W64-ONLY
   return mkval(10, body);
 }
 // <<< QBE_WORDVAL-ONLY
 
+// >>> QBE_W64-ONLY
 defun Rt.conFill(data : val, argsPtr : val, idx : val) -> val {
   word dataW = payload(data, 0);
   word argsW = payload(argsPtr, 0);
@@ -9121,6 +9131,44 @@ defun Rt.conFill(data : val, argsPtr : val, idx : val) -> val {
     return call Rt.conFill(mknum(dataW), mknum(argsW), mknum(idxW - 1));
   }
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+// (VAL-REMOVAL V1/U1c-3) THE FIXNUM-ADDRESS RULE AT THE CON SEAT — the ONLY
+// shape the 4-byte arm has (`Rt.con` calls it from a QBE_W32-ONLY region).
+//
+// THE HAZARD, MEASURED.  At 4 bytes a heap body address inside a `val` is a
+// FIXNUM (`mknum(body)` = `body << 3`, low three bits 000), and a fixnum is
+// invisible to every tag-1 scan and never relocated — so any allocation
+// between the conversion and the use leaves it naming an EVACUATED block
+// (header FWD bit set, body word 0 = the copier's poison 15).  The word form
+// here boxes nothing and has nothing to relocate, which is the same reason the
+// allocation seats hand their address back for an immediate `vecbody`.
+//
+// THE AUDIT (the whole 4-byte text, every `mknum(`/`mkval(` of an address):
+//   RESPELLED to raw words here and in `Rt.closureFill`: the two FILL seats —
+//     the address crossed a CALL inside a val at four sites (`Rt.con`, this
+//     recursion, `Rt.closure`, the closure recursion).
+//   JUSTIFIED, untouched: (a) the ALLOCATION SEATS' `mknum!(cursor)` /
+//     `mknum!(cell + 8)` / `mknum(head)` returns — a val whose address the
+//     caller untags IMMEDIATELY (`vecbody`/`payload`) with no call between;
+//     (b) `mkval(code, body)` — a TAGGED pointer, which every scan relocates,
+//     so it is the representation, not the hazard (Rt.intern's `mkval(2,
+//     symHit)` is this form and needs no change); (c) the string-builder
+//     buffers (`mknum(bufW)` into `Rt.cStrFill` and friends) — the same val
+//     shape, safe only because those helpers are allocation-free by contract;
+//     (d) C-heap and static addresses (`malloc`: the region struct, the host
+//     blob, the intern/stream tables, `rawstr(..)` under `-no-pie`) — they
+//     never move, so boxing them is wasteful but not stale; (e) OFFSETS
+//     (`mknum(ptr - heapStart)`) — numbers, not addresses.
+defun Rt.conFill(dataW : word, argsW : word, idxW : word) -> word {
+  if (idxW == 0) {
+    return 0;
+  } else {
+    vecstore(dataW, idxW, vecload(argsW, idxW - 1));
+    return call Rt.conFill(dataW, argsW, idxW - 1);
+  }
+}
+// <<< QBE_W32-ONLY
 
 // >>> QBE_VAL-ONLY
 defun Rt.closure(desc : val, capBase : val, cnt : val) -> val {
@@ -9212,7 +9260,14 @@ defun Rt.closure(desc : val, capBase : val, cnt : val) -> val {
   val censSeat11 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(11), mknum((2 + cntW) * 8)) : mknil;
   val capsV = mkval(10, vecbody(call Rt.allocKind(mknum(10), mknum(cntW))));
   return withroots [capsV] {
+    // >>> QBE_W32-ONLY
+    // (VAL-REMOVAL V1/U1c-3) The capture array crosses as a RAW MACHINE WORD —
+    // `Rt.closureFill`'s header carries the rule and the audit.
+    call Rt.closureFill(vecbody(capsV), payload(capBase, 0), cntW);
+    // <<< QBE_W32-ONLY
+    // >>> QBE_W64-ONLY
     call Rt.closureFill(mknum(vecbody(capsV)), capBase, mknum(cntW));
+    // <<< QBE_W64-ONLY
     word descW = payload(desc, 0);
     word arityW = wload(descW, 1);
     // THE SEAT CENSUS (QBE_ALLOC_CENSUS, affine U0): seat 12 — the closure
@@ -9229,6 +9284,7 @@ defun Rt.closure(desc : val, capBase : val, cnt : val) -> val {
 }
 // <<< QBE_WORDVAL-ONLY
 
+// >>> QBE_W64-ONLY
 defun Rt.closureFill(data : val, capBase : val, idx : val) -> val {
   word dataW = payload(data, 0);
   word capW = payload(capBase, 0);
@@ -9240,6 +9296,21 @@ defun Rt.closureFill(data : val, capBase : val, idx : val) -> val {
     return call Rt.closureFill(mknum(dataW), mknum(capW), mknum(idxW - 1));
   }
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+// (VAL-REMOVAL V1/U1c-3) THE FIXNUM-ADDRESS RULE AT THE CLOSURE SEAT — see
+// `Rt.conFill` for the rule and the whole-text audit.  BOTH addresses (the
+// capture array being filled and the caller's base) cross as RAW MACHINE
+// WORDS; the 8-byte text keeps the val form above, byte for byte.
+defun Rt.closureFill(dataW : word, capW : word, idxW : word) -> word {
+  if (idxW == 0) {
+    return 0;
+  } else {
+    vecstore(dataW, idxW - 1, vecload(capW, idxW - 1));
+    return call Rt.closureFill(dataW, capW, idxW - 1);
+  }
+}
+// <<< QBE_W32-ONLY
 
 // Rt.globalClosure: THE PER-DESC CLOSURE CACHE (zighost Z3) — the native
 // mirror of the VM's defun table (one closure per defun, built once).  The

@@ -5566,6 +5566,67 @@ checks rt rawMidText =
             , ( "and the 8-byte splice carries none of those deaths", List.all (\k -> not (String.contains "is width-ported but NOT yet proven" (defunText k (splicedOr True 64 rawMidText)))) [ "Rt.collect", "Rt.gcScavenge" ] )
             ]
         )
+    , check "VAL-REMOVAL U1c-3 R10 (THE FIXNUM-ADDRESS RULE, the CON seat) — at 4 bytes `Rt.con` hands its body address to the fill as a RAW MACHINE WORD: the 4-byte `Rt.conFill` takes THREE `word`s and returns `word` (a raw-ABI defun, so its recursion passes the addresses straight through with NO `mknum`), `Rt.con`'s call is `Rt.conFill(body, payload(argsPtr, 0), cntW)`, and the val form `Rt.conFill(mknum(` is GONE from the 4-byte text. The 8-byte text is the exact inverse — the val form and the `mknum` call, with the word form absent — because `mknum` is exact there and the bytes are what they always were. The STORE is unchanged on both (`vecstore(dataW, idxW, vecload(argsW, idxW - 1))`), so the write barrier is the same node, and `mkval(10, body)` (the TAGGED Value, which every scan relocates) is untouched: the rule respells the val carriage, not the representation."
+        (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
+            ( Ok w32, Ok w64 ) ->
+                let
+                    f32 =
+                        defunText "Rt.conFill" w32
+
+                    f64 =
+                        defunText "Rt.conFill" w64
+
+                    c32 =
+                        defunText "Rt.con" w32
+
+                    c64 =
+                        defunText "Rt.con" w64
+                in
+                allChecks
+                    [ ( "the 4-byte fill takes raw words and returns a word", String.contains "dataW : word, argsW : word, idxW : word) -> word" f32 )
+                    , ( "and its body holds NO fixnum conversion", not (String.contains "mknum(dataW)" f32) && not (String.contains "mknum(argsW)" f32) )
+                    , ( "and keeps the value-unit store (the barrier is the same node)", String.contains "vecstore(dataW, idxW, vecload(argsW, idxW - 1))" f32 )
+                    , ( "and recurses on the raw words", String.contains "return call Rt.conFill(dataW, argsW, idxW - 1);" f32 )
+                    , ( "`Rt.con`'s 4-byte call passes the raw body word", String.contains "call Rt.conFill(body, payload(argsPtr, 0), cntW);" c32 )
+                    , ( "and the `mknum(body)` val form is GONE from the 4-byte text", countOf "Rt.conFill(mknum(" w32 == 0 )
+                    , ( "the 8-byte fill is the val form it always was", String.contains "data : val, argsPtr : val, idx : val) -> val" f64 && String.contains "Rt.conFill(mknum(dataW), mknum(argsW), mknum(idxW - 1))" f64 )
+                    , ( "and the 8-byte `Rt.con` still calls it with mknum", String.contains "call Rt.conFill(mknum(body), argsPtr, mknum(cntW));" c64 )
+                    , ( "the word form does not exist at 8 bytes", not (String.contains "argsW : word" f64) )
+                    , ( "the TAGGED Value form is untouched at 4 bytes", String.contains "return mkval(10, body);" c32 )
+                    ]
+            _ ->
+                False
+        )
+    , check "VAL-REMOVAL U1c-3 R11 (THE FIXNUM-ADDRESS RULE, the CLOSURE seat) — the same respell for the capture array: `Rt.closureFill`'s 4-byte form takes three `word`s, its body holds no `mknum`, and `Rt.closure` calls `Rt.closureFill(vecbody(capsV), payload(capBase, 0), cntW)` inside its `withroots [capsV]` block (so the rooted Value, not the raw word, is what holds the capture array across the closure BODY's allocation). The 8-byte text keeps the val form and its `mknum(vecbody(capsV))` call."
+        (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
+            ( Ok w32, Ok w64 ) ->
+                allChecks
+                    [ ( "the 4-byte fill takes raw words", String.contains "dataW : word, capW : word, idxW : word) -> word" (defunText "Rt.closureFill" w32) )
+                    , ( "and holds NO fixnum conversion", not (String.contains "mknum(dataW)" (defunText "Rt.closureFill" w32)) && not (String.contains "mknum(capW)" (defunText "Rt.closureFill" w32)) )
+                    , ( "and keeps the value-unit store", String.contains "vecstore(dataW, idxW - 1, vecload(capW, idxW - 1))" (defunText "Rt.closureFill" w32) )
+                    , ( "`Rt.closure`'s 4-byte call passes the raw capture address", String.contains "call Rt.closureFill(vecbody(capsV), payload(capBase, 0), cntW);" (defunText "Rt.closure" w32) )
+                    , ( "and calls it from inside the withroots block (the root is the Value)", countOf "withroots [capsV]" (defunText "Rt.closure" w32) == 1 )
+                    , ( "neither `mknum(vecbody(capsV))` nor `mknum(capW)` survives at 4 bytes", countOf "mknum(vecbody(capsV))" w32 == 0 && countOf "mknum(capW)" w32 == 0 )
+                    , ( "the 8-byte fill is the val form it always was", String.contains "data : val, capBase : val, idx : val) -> val" (defunText "Rt.closureFill" w64) )
+                    , ( "and the 8-byte `Rt.closure` still calls it with mknum", String.contains "call Rt.closureFill(mknum(vecbody(capsV)), capBase, mknum(cntW));" (defunText "Rt.closure" w64) )
+                    ]
+            _ ->
+                False
+        )
+    , check "VAL-REMOVAL U1c-3 R12 (THE AUDIT, both directions) — the 4-byte text carries NO fixnum-carried block address at a FILL seat (`mknum(dataW)` / `mknum(argsW)` / `mknum(capW)` are zero) while the JUSTIFIED classes the census keeps are still there and are NOT vacuous: the allocation seats' val returns (`mknum!(cursor)`), the byte-base return (`mknum!(cell + 8)`), the C-heap tables (`mknum(fresh)`) and the TAGGED Value form (`mkval(`) all remain. The census, in full: the four fill-seat sites are RESPELLED; justified and untouched are (a) the allocation seats' `mknum!(cursor)`/`mknum!(cell + 8)`/`mknum(head)` returns (untagged by the caller immediately, no call between), (b) `mkval(code, body)` - the tagged encoding every scan relocates, (c) the string-builder `mknum(bufW)` into the allocation-free `Rt.cStrFill` family, (d) C-heap/static addresses (the region struct, the host blob, the intern and stream tables, `rawstr` under -no-pie), (e) offsets like `mknum(ptr - heapStart)`."
+        (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
+            ( Ok w32, Ok w64 ) ->
+                allChecks
+                    [ ( "no fill seat carries a fixnum address any more", countOf "mknum(dataW)" w32 == 0 && countOf "mknum(argsW)" w32 == 0 && countOf "mknum(capW)" w32 == 0 )
+                    , ( "the allocation seats' val return is still there (a vacuous census is the trap)", countOf "mknum!(cursor)" w32 >= 2 )
+                    , ( "and the byte-base return too", countOf "mknum!(cell + 8)" w32 >= 1 )
+                    , ( "the C-heap table seats are untouched", countOf "mknum(fresh)" w32 >= 3 )
+                    , ( "the TAGGED Value form is untouched", countOf "mkval(" w32 >= 20 )
+                    , ( "the 8-byte text still carries the fixnum form at the fill seats", countOf "mknum(dataW)" w64 == 2 && countOf "mknum(capW)" w64 == 1 )
+                    ]
+            _ ->
+                False
+        )
     , check "VAL-REMOVAL U1c-1 R9 (D1, the U1b review's F1) — THE PROVEN-INT COMPARE IS A VALUE-WORD COMPARE: `a != b` on two typed `int` parameters with `rep` ON (run.js's default) lowers at `word32Layout` to `=w ceqw` and NOT `=l ceql` — the hardcoded `=l ceql` was `invalid type for first operand %s in ceql` at qbe for a construct the width gate ADMITS, i.e. a 4-byte compile that died at assembly. The widening that follows stays `=l extuw` (the flag word is a `w` at both widths). At 8 bytes the compare is `=l ceql`, byte-identical to its pre-unit spelling"
         (let
             -- THE F1 SHAPE, in the form a hand-built probe can carry: the
