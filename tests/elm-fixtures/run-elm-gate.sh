@@ -3671,6 +3671,35 @@ elmerr hkt_wrongarg "Int is a type, not a type constructor: Wrapped's parameter 
 elmerr hkt_overapply 'f has kind Type -> Type but is applied to 2 arguments'
 elmerr hkt_mismatch 'cannot unify Prelude.Maybe with List'
 
+# ==================== A5 U3: THE GIVEN-FUNCTOR COMPOSITION ==================
+#
+# A5 U3 is the PROVE unit (plan §6 U3, "EXPECT ZERO src change"): HKT (U1's
+# `TApp`, U2's kinds and unifier rules) composed with A3's `given` instances —
+# a class over a TYPE CONSTRUCTOR, an instance, one parametric consumer, run.
+# The unit wrote NO checker code: the A5 U2 worker measured the D6 program
+# compiling and printing `1,2` on the U2 tree already (handoff-a5-u2-result
+# F8), so these rows are NOT red-first. They are the pins that make a
+# regression in the kind prescan, the TApp rules or the resolver LOUD, and the
+# two rows at the end are the U2 review's missing pins (handoff-a5-u2-review,
+# findings 1 and 2).
+#
+# The two positives are separate MODULES for a measured reason (plan §0 P19):
+# resolution runs ONCE per callee clause against the scoped table, so two
+# `Functor` instances in one module make the parametric consumer refuse
+# (`hkt_functor_ambig`) — one instance per parametric consumer per module is
+# v1's rule, and the pair pins both halves of it.
+#
+# The `run` rows register a compile group each, so the corpus baseline's
+# artifact set gains three groups (list/maybe/peruse); the negatives are
+# `elmerr` (natreject — they own their compile and register no group).
+run hkt_functor_list main "$(read_expected hkt_functor_list)"
+run hkt_functor_maybe main "$(read_expected hkt_functor_maybe)"
+elmerr hkt_functor_wrongarity "Map has kind Type -> Type -> Type but Functor's parameter f expects Type -> Type"
+elmerr hkt_functor_wrongtype 'cannot unify List Int with Prelude.Maybe number'
+elmerr hkt_functor_ambig 'ambiguous instance for HktFunctorAmbig.Functor a: HktFunctorAmbig, HktFunctorAmbig'
+run hkt_peruse main "$(read_expected hkt_peruse)"
+elmerr hkt_noarity 'cannot unify number with List Int Int'
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any

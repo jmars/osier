@@ -16284,6 +16284,7 @@ checks rt rawMidText =
         ++ a3GivenU3Rows
         ++ a5HktU1Rows
         ++ a5HktU2Rows
+        ++ a5HktU3Rows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -33756,3 +33757,66 @@ a5HktU2Rows =
                 (doorMessage "module Mini exposing (..)\n\nbad : f g a -> g b -> Int\nbad x y =\n    0\n")
         )
     ]
+
+
+{-| A5 U3 (the PROVE unit) — the A3 RESOLVER over a KARROW constraint.
+
+The unit writes no checker code (plan §6 U3); its claim is that a class over a
+TYPE CONSTRUCTOR is an ordinary class as far as resolution is concerned: the
+constraint `Functor f` converts to `TCon "T.Functor" [ TVar f ]` with f a
+`Type -> Type` variable, `classHeadOf` reads the outer constructor and that
+argument like any other, and the clause records exactly ONE choice. The
+fixtures (`hkt_functor_list` / `_maybe` / `_ambig`) pin the same judgment end
+to end through the corpus; this row pins it on SOURCE, where the recorded
+choice is readable (`CheckedUnit.givenChoices`) — the fixtures cannot show it.
+-}
+a5HktU3Rows : List String
+a5HktU3Rows =
+    let
+        header =
+            "module T exposing (main)\n\n\n"
+
+        classDecl =
+            "type Functor f\n    = Functor { fmap : (a -> b) -> f a -> f b }\n\n\n"
+
+        -- The dictionary is written out because `inferSrc` has NO corpus: a
+        -- Prelude name (`map`) would fail on the NAME, not on the row.
+        instanceDecl =
+            "given functorList : Functor List\n\n\nfunctorList =\n    Functor { fmap = \\g xs -> xs }\n\n\n"
+
+        consumerDecl =
+            "fmap : (given Functor f) -> (a -> b) -> f a -> f b\nfmap d g xs =\n    case d of\n        Functor r ->\n            r.fmap g xs\n\n\n"
+
+        -- The call site omits the dictionary (A3 U3's insertion) and instantiates
+        -- the constructor variable to List: the composition in one program.
+        resolvedSrc =
+            header
+                ++ classDecl
+                ++ instanceDecl
+                ++ consumerDecl
+                ++ "main : List Int\nmain =\n    fmap (\\n -> n + 1) [ 1 ]\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        choicesOf src =
+            case inferSrc src of
+                Ok unit ->
+                    List.map Tuple.second unit.givenChoices
+
+                Err _ ->
+                    []
+    in
+    [ check "A5 U3 (a) a class over a TYPE CONSTRUCTOR resolves like any other: `given functorList : Functor List` enters the table, the consumer's `(given Functor f)` (f a `Type -> Type` variable) RESOLVES to it, the unit is accepted and the clause's STORED CHOICE is exactly one entry naming the instance (`T.functorList`). WOULD FAIL: a resolver that skipped a constraint whose argument is a CONSTRUCTOR variable (the `no instance` refusal), one that recorded the choice per branch or per call, and one that needed the class parameter's kind to be `KType` to enter the table"
+        (summaryOf resolvedSrc
+            == "<accepted>"
+            && choicesOf resolvedSrc
+            == [ "T.functorList" ]
+        )
+    ]
+
