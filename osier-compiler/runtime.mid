@@ -9860,9 +9860,9 @@ defun Rt.main(argc : word, argv : word) -> word {
     return 0;
   };
   // >>> QBE_VAL-ONLY
-  // CLASS 2 ON THE VALUE ARM IS REFUSED BY NAME (F9).  The word-ABI path above
-  // is a `>>> QBE_WORDVAL-ONLY` region: on the value arm there is no
-  // `rt_callwN` family and no `payload(v, 0)` untag that means anything (a
+  // CLASS 2 ON THE VALUE ARM IS REFUSED BY NAME (F9).  The word-ABI dispatch
+  // further down sits in a word-arm-only splice region: on the value arm there
+  // is no `rt_callwN` family and no `payload(v, 0)` untag that means anything (a
   // Value here is a 40-byte cell, not a tagged word), and the arm is being
   // dropped — so this driver says so instead of calling the entry through
   // `rt_callN` and miscompiling it silently, which is what it did before this

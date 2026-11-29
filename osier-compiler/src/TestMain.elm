@@ -16775,6 +16775,7 @@ checks rt rawMidText =
         ++ midcFloatRetRows rt
         ++ midcDparamRows rt rawMidText
         ++ midcF1Rows rt rawMidText
+        ++ midcF9Rows rt rawMidText
         ++ midcWordTailRows rt rawMidText
         ++ midcParamCellRows rt rawMidText
         ++ midcValTestRows rt rawMidText
@@ -28725,7 +28726,7 @@ that reads it.
 f1EmitRows : Rt.Runtime -> Rt.Runtime -> List String
 f1EmitRows rt wordRt =
     [ -- ---- (a) THE ROW ----
-      check "F1 (a) THE META ROW CARRIES THE ENTRY'S ABI CLASS in the 4-byte pad the row always had (offset 20), so the 24-byte stride and every existing offset are untouched — `Rt.metaGo`'s `row = base + i * 24` still walks it.  The emitted `$meta_rows` says 1 for a `d`-class entry (a `float` RESULT on `F1.half`, a `float` PARAMETER on `F1.use`) and 0 for a value-ABI one.  WOULD FAIL: a class word that moves the stride, a row that omits it, or a class that says `d` for a value-ABI defun"
+      check "F1 (a) THE META ROW CARRIES THE ENTRY'S ABI CLASS in the 4-byte pad the row always had (offset 20), so the 24-byte stride and every existing offset are untouched — `Rt.metaGo`'s `row = base + i * 24` still walks it.  The emitted `$meta_rows` says 1 for a `d`-class entry (a `float` RESULT on `F1.half`, a `float` PARAMETER on `F1.use`) and 0 for a value-ABI one; F9 then widened the word with a THIRD value — 2 is the WORD ABI, so `F1.plain` (all-word, arity 1) carries 2 and `F1.answer` (`val` in the signature) still carries 0.  WOULD FAIL: a class word that moves the stride, a row that omits it, a class that says `d` for a value-ABI defun, or a word-ABI defun left at 0"
         (RtLayout.metaSizeBytes
             == 24
             && RtLayout.metaClassOffset
@@ -28742,6 +28743,7 @@ f1EmitRows rt wordRt =
                         String.contains ", l $q_F1_x2ehalf, w 1, w 1" ssa
                             && String.contains ", l $q_F1_x2euse, w 2, w 1" ssa
                             && String.contains ", l $q_F1_x2eanswer, w 1, w 0" ssa
+                            && String.contains ", l $q_F1_x2eplain, w 1, w 2" ssa
                )
         )
 
@@ -28777,7 +28779,7 @@ f1EmitRows rt wordRt =
         )
 
     , -- ---- (c) NO SECOND TABLE ----
-      check "F1 (c) THE CLASS CANNOT DRIFT FROM THE SIGNATURE IT IS WRITTEN FROM: in the SAME emit, the defuns whose `function` line uses a `d` register are exactly the ones whose row carries 1 (`F1.half` -> `function d $q_F1_x2ehalf(l %a0)`, `F1.use` -> `function l $q_F1_x2euse(d %a0, l %a1)`), and the all-`l` ones carry 0 (`F1.plain`, `F1.answer`) — the class is read from `paramWidths` and the return class, the same statements the prologue and every call site read.  WOULD FAIL: a hand-kept class list, or a class derived from a second table"
+      check "F1 (c) THE CLASS CANNOT DRIFT FROM THE SIGNATURE IT IS WRITTEN FROM: in the SAME emit, the defuns whose `function` line uses a `d` register are exactly the ones whose row carries 1 (`F1.half` -> `function d $q_F1_x2ehalf(l %a0)`, `F1.use` -> `function l $q_F1_x2euse(d %a0, l %a1)`), the all-`l` WORD-ABI `F1.plain` carries 2 (F9's third value) and the value-ABI `F1.answer` — whose `function` line is also all-`l` on the word arm — carries 0 — the class is read from `paramWidths` and the return class, the same statements the prologue and every call site read.  WOULD FAIL: a hand-kept class list, or a class derived from a second table"
         (case emitUserSsa rt f1Mid of
             Err _ ->
                 False
@@ -28788,10 +28790,220 @@ f1EmitRows rt wordRt =
                     && String.contains "function l $q_F1_x2eplain(l %a0)" ssa
                     && String.contains ", l $q_F1_x2ehalf, w 1, w 1" ssa
                     && String.contains ", l $q_F1_x2euse, w 2, w 1" ssa
-                    && String.contains ", l $q_F1_x2eplain, w 1, w 0" ssa
+                    && String.contains ", l $q_F1_x2eplain, w 1, w 2" ssa
         )
     ]
 
+
+{-| F9 — THE WORD-ABI ENTRY module.  `answer` (value-ABI) is FIRST because
+`emitUserSsa` lowers with the first defun as the entry, and it REACHES the other
+three: an unreached defun is pruned before lowering, so it would get no meta row
+and the rows below would pass vacuously.  The four shapes are exactly what the
+class rule must separate — an arity-0 word-ABI defun (`zero`), an arity-2 one
+(`add2`), a STRUCT-VALUE parameter (`take`: width 2, and its callee reads a
+block ADDRESS, so it must NOT be class 2) — plus the value-ABI class itself
+(`answer`).
+-}
+f9Mid : String
+f9Mid =
+    String.join "\n"
+        [ "module F9"
+        , "struct Pair {"
+        , "  a : word;"
+        , "  b : word;"
+        , "}"
+        , "defun F9.answer(a : val) -> val {"
+        , "  word n = payload(a, 0);"
+        , "  Pair p = { a = n; b = 2; };"
+        , "  return mknum(F9.zero() + F9.add2(n, 2) + F9.take(p));"
+        , "}"
+        , "defun F9.zero() -> word {"
+        , "  return 7;"
+        , "}"
+        , "defun F9.add2(a : word, b : word) -> word {"
+        , "  return a + b;"
+        , "}"
+        , "defun F9.take(p : Pair) -> word {"
+        , "  return p.a;"
+        , "}"
+        ]
+
+
+midcF9Rows : Rt.Runtime -> String -> List String
+midcF9Rows rt rawMidText =
+    case ( Rt.loadArm True 64 rawMidText, Rt.loadArm False 64 rawMidText, Rt.loadArm True 32 rawMidText ) of
+        ( Err _, _, _ ) ->
+            [ check "F9 (0) the word-arm runtime loads (`Rt.loadArm True 64`) — every row below reads that arm, so this row says why it could not" False ]
+
+        ( _, Err _, _ ) ->
+            [ check "F9 (0) the VALUE-arm runtime loads (`Rt.loadArm False 64`) — row (d) reads the arm the class-2 refuse belongs to" False ]
+
+        ( _, _, Err _ ) ->
+            [ check "F9 (0) the 4-byte-word runtime loads (`Rt.loadArm True 32`) — row (b) reads that arm's by-name die" False ]
+
+        ( Ok wordRt, Ok valRt, Ok w32Rt ) ->
+            f9EmitRows rt wordRt valRt w32Rt
+
+{-| The DRIVER's own module (word arm): `Rt.main` is reached only from
+`driverProg`, so a user module's emit does not contain the ladder.
+-}
+f9DriverMod : Rt.Runtime -> Maybe Il.Module
+f9DriverMod wordRt =
+    case
+        QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg wordRt)) (driverProg wordRt) "Rt.main"
+    of
+        Err _ ->
+            Nothing
+
+        Ok mod ->
+            Just mod
+
+
+{-| Does this function pass a QBE `env` argument anywhere?  A word-ABI callee is
+a top-level defun whose signature has no environment parameter, so the family
+must NOT (rt_callN does, for the closure bodies it forwards to).
+-}
+f9CallsWithEnvArg : Il.Func -> Bool
+f9CallsWithEnvArg f =
+    List.any
+        (\b ->
+            List.any
+                (\i ->
+                    case i of
+                        Il.Call _ _ _ args ->
+                            List.any
+                                (\a ->
+                                    case a of
+                                        Il.ArgEnv _ ->
+                                            True
+
+                                        _ ->
+                                            False
+                                )
+                                args
+
+                        _ ->
+                            False
+                )
+                b.body
+        )
+        f.blocks
+
+
+f9EmitRows : Rt.Runtime -> Rt.Runtime -> Rt.Runtime -> Rt.Runtime -> List String
+f9EmitRows rt wordRt valRt w32Rt =
+    [ -- ---- (a) THE CLASS RULE ----
+      check "F9 (a) THE META ROW'S CLASS IS 2 FOR A WORD-ABI ENTRY — every parameter ONE raw word and a machine-word result, read from `rawAbi` (the SAME `Mid.Rt.abiTable` membership that decides this defun's prologue and every call site), so the row cannot name an ABI the emitted `function` line does not have.  The emitted `$meta_rows` says 2 for the arity-0 `zero` and the arity-2 `add2`, and 0 for `take` — a STRUCT VALUE parameter is width 2, an ADDRESS the callee reads, so the driver's unboxed integer must not be passed as one — and 0 for the value-ABI `answer`.  WOULD FAIL: a class derived from a second table, a struct parameter admitted to class 2, or a stride move"
+        (case emitUserSsaWord wordRt f9Mid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains ", l $q_F9_x2ezero, w 0, w 2" ssa
+                    && String.contains ", l $q_F9_x2eadd2, w 2, w 2" ssa
+                    && String.contains ", l $q_F9_x2etake, w 1, w 0" ssa
+                    && String.contains ", l $q_F9_x2eanswer, w 1, w 0" ssa
+                    && RtLayout.metaSizeBytes
+                    == 24
+        )
+
+    , -- ---- (b) THE DISPATCH FAMILY ON THE WORD ARM ----
+      check "F9 (b) THE WORD ARM DISPATCHES A CLASS-2 ENTRY THROUGH `rt_callwN`: the emitted driver's `$main` calls `rt_callw0`/`rt_callw1`/`rt_callw16` by name, and the family itself is what a word-ABI defun needs — every parameter `l`, the result the VALUE-WORD class (`l` at 8 bytes), each argument passed THROUGH untouched (`l %a<i>` in the inner call, no load, no `:val` staging), the raw result stored into the caller's `out` cell, and NO QBE `env` argument (a top-level defun's signature has no environment parameter, unlike the closure bodies rt_callN forwards to).  The class-2 test is a 64-bit COMPARE against 2*2^32 placed AFTER `Rt.boot` (it needs the argument buffer), while the `d`-class refuse stays BEFORE it.  WOULD FAIL: a class-2 entry going through rt_callN, an `env` argument on a word-ABI callee, or a second ladder that re-dispatches"
+        (case f9DriverMod wordRt of
+            Nothing ->
+                False
+
+            Just mod ->
+                let
+                    ssa =
+                        Print.print mod
+                in
+                (case funcByName "main" mod of
+                    Just f ->
+                        callsSym "rt_callw0" f
+                            && callsSym "rt_callw1" f
+                            && callsSym "rt_callw16" f
+                            && callsSym "rt_call1" f
+
+                    Nothing ->
+                        False
+                )
+                    && (case funcByName "rt_callw2" mod of
+                            Just fam ->
+                                fam.ret
+                                    == Il.Base Il.L
+                                    && fam.export_
+                                    && List.map Tuple.first fam.params
+                                    == [ "fn", "e", "out", "a0", "a1" ]
+                                    && List.all (\( _, t ) -> t == Il.Base Il.L) fam.params
+                                    && not (f9CallsWithEnvArg fam)
+
+                            Nothing ->
+                                False
+                       )
+                    && (case ( List.head (String.indexes "$q_Rt_x2eboot" ssa), List.head (String.indexes "8589934592" ssa) ) of
+                            ( Just bootAt, Just class2At ) ->
+                                bootAt < class2At
+
+                            _ ->
+                                False
+                       )
+                    && (case ( List.head (String.indexes "4294967296" ssa), List.head (String.indexes "$q_Rt_x2eboot" ssa) ) of
+                            ( Just dAt, Just bootAt ) ->
+                                dAt < bootAt
+
+                            _ ->
+                                False
+                       )
+        )
+
+    , -- ---- (c) NO SECOND TABLE ----
+      check "F9 (c) THE CLASS CANNOT DRIFT FROM THE SIGNATURE IT IS WRITTEN FROM: in the SAME emit, the defuns whose `function` line is the all-`l` word ABI (`zero()`, `add2(l, l)`, `take(l)`) carry 2/2/0 and the value-ABI `answer` carries 0 — `take` is the discriminating case, because its PARAMETER LIST is word-class while its parameter is TWO words (a struct value crosses as an address, not a word).  WOULD FAIL: a hand-kept class table, or a width rule that counted a struct parameter as one word"
+        (case emitUserSsaWord wordRt f9Mid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "function l $q_F9_x2ezero()" ssa
+                    && String.contains "function l $q_F9_x2eadd2(l %a0, l %a1)" ssa
+                    && String.contains "function l $q_F9_x2etake(l %a0)" ssa
+                    && String.contains ", l $q_F9_x2ezero, w 0, w 2" ssa
+                    && String.contains ", l $q_F9_x2eadd2, w 2, w 2" ssa
+                    && String.contains ", l $q_F9_x2etake, w 1, w 0" ssa
+        )
+
+    , -- ---- (d) THE VAL ARM REFUSES CLASS 2 ----
+      check "F9 (d) THE VALUE ARM REFUSES A CLASS-2 ENTRY BY NAME and emits NO `rt_callwN` family at all (there is no tagged-word untag and no raw-word dispatch on that arm, and the arm is being dropped): the emitted driver carries the message that names the entry and the way out, and `rt_callw1` is absent from the module.  WOULD FAIL: a class-2 path emitted on the val arm, or 17 symbols nothing can call"
+        (case
+            QbeLower.lowerWith RtLayout.valLayout valRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg valRt)) (driverProg valRt) "Rt.main"
+         of
+            Err _ ->
+                False
+
+            Ok mod ->
+                String.contains "' has a raw-word signature - the by-name driver passes Values (word arm: supported); export a val wrapper" (Print.print mod)
+                    && (funcByName "rt_callw1" mod == Nothing)
+        )
+
+    , -- ---- (e) THE 4-BYTE WORD IS NOT PORTED HERE ----
+      check "F9 (e) AT A 4-BYTE VALUE WORD THE CLASS-2 PATH DIES BY NAME instead of reading a 4-byte word through an 8-byte load: the word-arm/W32 emit carries the refusal and calls no `rt_callwN`.  The family may still be emitted there (it is the word arm); what must NOT exist is the dispatch.  WOULD FAIL: a width-blind result read, which would box garbage in the top half"
+        (case
+            QbeLower.lowerWith RtLayout.word32Layout w32Rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg w32Rt)) (driverProg w32Rt) "Rt.main"
+         of
+            Err _ ->
+                False
+
+            Ok mod ->
+                String.contains "a word-ABI entry is not dispatchable at a 4-byte value word" (Print.print mod)
+                    && (case funcByName "main" mod of
+                            Just f ->
+                                not (callsSym "rt_callw1" f)
+
+                            Nothing ->
+                                False
+                       )
+        )
+    ]
 
 {-| THIS UNIT — a CONDITIONAL TAIL on a `-> word` defun: C's early return, the
 `?:` terminator, a nested one-sided `if`, and the two-armed final `if`.  The
