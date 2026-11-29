@@ -5151,6 +5151,10 @@ checks rt rawMidText =
             lower layout n =
                 QbeLower.lowerWith layout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ lit n ]) [ lit n ] "Lf.h"
          in
+         -- (VAL-REMOVAL V1/U1c-2a D7) THE BOUND IS i32 NOW, NOT i29: the boxed
+         -- integer at 4 bytes IS an i32, so [2^28, 2^31) lowers through the box
+         -- and only a literal with no 32-bit body refuses.  2^28 is the row that
+         -- MOVED (it was the U1b refusal's own witness).
          (case lower RtLayout.word32Layout 268435455 of
             Ok m ->
                 String.contains "storew 2147483640, %s0" (Print.print m)
@@ -5159,8 +5163,15 @@ checks rt rawMidText =
                 False
          )
             && (case lower RtLayout.word32Layout 268435456 of
+                    Ok _ ->
+                        True
+
+                    Err _ ->
+                        False
+               )
+            && (case lower RtLayout.word32Layout 2147483648 of
                     Err msg ->
-                        String.contains "outside i29" msg
+                        String.contains "outside i32" msg
 
                     Ok _ ->
                         False
@@ -5185,15 +5196,29 @@ checks rt rawMidText =
                 , value = Lam { params = [], body = App { fn = GRef { key = "Lf.s", force = False }, args = [] } }
                 }
 
+            w32FloatProbe =
+                { key = "Lf.f"
+                , value = Lam { params = [], body = Lit (LFloat 1.5) }
+                }
+
+            w32SymProbe =
+                { key = "Lf.y"
+                , value = Lam { params = [], body = Lit (LSymbol "hi") }
+                }
+
             lower prog key =
                 QbeLower.lowerWith RtLayout.word32Layout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog key
          in
-         case ( lower [ w32StrProbe ] "Lf.s", lower [ w32StrProbe, w32AppProbe ] "Lf.a" ) of
-            ( Err m1, Err m2 ) ->
+         -- (VAL-REMOVAL V1/U1c-2a) THE RESIDUE IS THREE CLASSES, AND IT IS
+         -- EXACTLY THREE: a float literal, a symbol literal and a stream
+         -- reference.  THE TWO U1b WITNESSES (a string literal, an application)
+         -- ARE ADMITTED NOW — that is the unit — so the row asserts BOTH
+         -- directions and cannot pass by refusing everything.
+         case ( lower [ w32FloatProbe ] "Lf.f", lower [ w32SymProbe ] "Lf.y", ( lower [ w32StrProbe ] "Lf.s", lower [ w32StrProbe, w32AppProbe ] "Lf.a" ) ) of
+            ( Err m1, Err m2, ( Ok _, Ok _ ) ) ->
                 String.contains "QBE_WORDWIDTH=32 cannot lower" m1
-                    && String.contains "a STRING literal" m1
-                    && String.contains "QBE_WORDWIDTH=32 cannot lower" m2
-                    && String.contains "an APPLICATION" m2
+                    && String.contains "a FLOAT literal" m1
+                    && String.contains "a SYMBOL literal" m2
                     -- and the 8-byte word still lowers the same probes: the
                     -- refusal is the WIDTH's, not the arm's
                     && (case QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ w32StrProbe ]) [ w32StrProbe ] "Lf.s" of
@@ -5336,7 +5361,16 @@ checks rt rawMidText =
             [ ( "b32 emitted", b32 /= "" )
             , ( "b64 emitted", b64 /= "" )
             , ( "the 4-byte fit test is the BOUND: csgel/cslel against the i29 edges", String.contains "=w csgel" b32 && String.contains "=w cslel" b32 && String.contains "268435455" b32 && String.contains "-268435456" b32 )
-            , ( "and NOT the round trip (no `=w shl`, no `=w ceql`)", not (String.contains "=w shl" b32) && not (String.contains "=w ceql" b32) )
+            -- THE OK ARM STILL HAS TO DEFINE THE TAGGED WORD (the U1c-1
+            -- review's F1): the 4-byte READERS untag with `sar tagBits`, so the
+            -- writer shifts — `=w shl` IS the fix, and the round trip's
+            -- give-away is the `=w sar` + `=w ceql` PAIR, not the shift.  The
+            -- first cut of this pin demanded no `=w shl` and would have kept the
+            -- `mknum!` callers' `sh` unassigned (vendor/qbe rc=1 at 4 bytes).
+            -- (The `=w sar` is NOT a tell: the payload ladder's fixnum untag is a
+            -- `sar` at the value width on both paths.  The round trip's give-away
+            -- is the COMPARE of the shifted-and-shifted-back word.)
+            , ( "and NOT the round trip (no `=w ceql`), but the tagged word IS shifted", not (String.contains "=w ceql" b32) && String.contains "=w shl" b32 )
             , ( "the 8-byte arm keeps the round trip", String.contains "=l shl" b64 && String.contains "=l sar" b64 && String.contains "=w ceql" b64 )
             ]
             )
@@ -5392,7 +5426,7 @@ checks rt rawMidText =
             && List.any (\( _, tokens, _ ) -> List.member "FWDBIT" tokens) walk
             && List.all (\( _, tokens, _ ) -> List.member "RSBIT" tokens || List.member "FWDBIT" tokens || List.member "VALBYTES" tokens) walk
         )
-    , check "VAL-REMOVAL U1c-1 R7 (D4/D11) — gcInit's 4-BYTE RESERVATION: the w32 text asks for FOUR LOW HINTS in ascending order (16/32/64/128 MiB) instead of `mmap(0, ..)`, and dies BY NAME when none of them fits below 2^28; it also checks its own STATIC DATA (`rt_glob_addr() < 2^28`) and names `-no-pie` when it does not. The 8-byte text is unchanged: the anonymous mmap and the 128 GiB ceiling refusal"
+    , check "VAL-REMOVAL U1c-1 R7 (D4/D11) — gcInit's 4-BYTE RESERVATION: the w32 text asks for TWO LOW HINTS in ascending order (16 MiB then 64 MiB), each attempt BOUNDED by 2^28, and picks the first that fits by ARITHMETIC over raw words (a conditional VALUE cannot carry an mmap answer); it dies BY NAME when neither fits below 2^28; it also checks its own STATIC DATA (`rt_glob_addr() < 2^28`) and names `-no-pie` when it does not. TWO is the bound and not an accident: an unselected attempt keeps its reservation for the life of the process. The 8-byte text is unchanged: the anonymous mmap and the 128 GiB ceiling refusal"
         (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok w32, Ok w64 ) ->
                 let
@@ -5403,7 +5437,9 @@ checks rt rawMidText =
                         defunText "Rt.gcInit" w64
                 in
                 allChecks
-                    [ ( "four low hints in ascending order", String.contains "mmap(16777216" g32 && String.contains "mmap(33554432" g32 && String.contains "mmap(67108864" g32 && String.contains "mmap(134217728" g32 )
+                    [ ( "two low hints, in ascending order", countOf "rawcall mmap(" g32 == 2 && String.contains "mmap(16777216" g32 && String.contains "mmap(67108864" g32 && firstIndexOf "mmap(16777216" g32 < firstIndexOf "mmap(67108864" g32 )
+                    , ( "EACH attempt is bounded by 2^28", String.contains "mkbool(a1 + regionSize <= 268435456)" g32 && String.contains "mkbool(a2 + regionSize <= 268435456)" g32 )
+                    , ( "the pick is arithmetic over raw words, not a conditional value", String.contains "word base = ok1 * a1 + (1 - ok1) * ok2 * a2;" g32 )
                     , ( "the reservation's die names the 256 MiB bound", String.contains "the 4-byte word needs its heap below 256 MiB" g32 )
                     , ( "the static-data check names the bound AND -no-pie", String.contains "this program's static data is above 256 MiB" g32 && String.contains "-no-pie" g32 )
                     , ( "the ceiling rule refuses QBE_HEAP_MB above 128 MiB by name", String.contains "QBE_HEAP_MB asks for a heap larger than the 4-byte word arm's ceiling (128 MiB)" g32 )
@@ -5415,18 +5451,35 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "VAL-REMOVAL U1c-1 R8 (the width gate) — `Unsafe` IS ADMITTED AT 4 BYTES AND EVERY HEAP-SHAPED NODE STILL REFUSES BY NAME: the width classifier answers [] for a RAW probe and still names `App` (the reachable-set classifier is what makes the whole-runtime refusal happen at 4 bytes, which is the fail-closed half). The 8-byte word lowers the SAME probes, so the refusal is the WIDTH's"
+    , check "VAL-REMOVAL U1c-1 R8 (the width gate) — `Unsafe` IS ADMITTED AT 4 BYTES AND THE UNIT'S OWN CLASSES ARE TOO, WHILE THE FAIL-CLOSED REMAINDER STILL REFUSES BY NAME: the width classifier answers [] for a RAW probe AND for an `App` (U1c-2a ported the call ABI, so the row's old `App still refuses` claim is false by design), and it still NAMES the three classes no unit has ported — a float literal, a symbol literal, a stream reference — plus a literal with no 32-bit body. The COLLECTOR's refusal is the runtime's own, by name, in the w32 text (`Rt.collect`/`Rt.gcScavenge`/`Rt.gcGrow` die), and the 8-byte splice carries none of those deaths — so `unsafe` is admitted and every shape the width cannot lower still stops loudly"
         (let
             rawNode =
                 Unsafe (RawWordLoad { ptr = Lit (LNumber 0), index = Lit (LNumber 0) , unit = UnitMachine})
 
             callNode =
                 App { fn = GRef { key = "Lf.s", force = False }, args = [] }
+
+            floatList =
+                QbeLower.word32UnportedList (Lit (LFloat 1.5))
+
+            symbolList =
+                QbeLower.word32UnportedList (Lit (LSymbol "hi"))
+
+            streamList =
+                QbeLower.word32UnportedList (StreamRef { varName = "*stoutput*" })
+
+            bigList =
+                QbeLower.word32UnportedList (Lit (LNumber 2147483648))
          in
          allChecks
             [ ( "an `Unsafe` node is admitted at four bytes", List.isEmpty (QbeLower.word32UnportedList rawNode) )
-            , ( "an APPLICATION still refuses by name", not (List.isEmpty (QbeLower.word32UnportedList callNode)) )
-            , ( "and the name is the construct's", List.any (String.contains "APPLICATION") (QbeLower.word32UnportedList callNode) )
+            , ( "an APPLICATION is admitted at four bytes (U1c-2a)", List.isEmpty (QbeLower.word32UnportedList callNode) )
+            , ( "a FLOAT literal still refuses by name", List.any (String.contains "a FLOAT literal") floatList )
+            , ( "a SYMBOL literal still refuses by name", List.any (String.contains "a SYMBOL literal") symbolList )
+            , ( "a STREAM reference still refuses by name", List.any (String.contains "a STREAM reference") streamList )
+            , ( "a literal outside i32 still refuses by name", List.any (String.contains "outside i32") bigList )
+            , ( "the COLLECTOR still dies by name at four bytes", List.all (\k -> String.contains "is not width-ported yet" (defunText k (splicedOr True 32 rawMidText))) [ "Rt.collect", "Rt.gcScavenge", "Rt.gcGrow" ] )
+            , ( "and the 8-byte splice carries none of those deaths", List.all (\k -> not (String.contains "is not width-ported yet" (defunText k (splicedOr True 64 rawMidText)))) [ "Rt.collect", "Rt.gcScavenge", "Rt.gcGrow" ] )
             ]
         )
     , check "VAL-REMOVAL U1c-1 R9 (D1, the U1b review's F1) — THE PROVEN-INT COMPARE IS A VALUE-WORD COMPARE: `a != b` on two typed `int` parameters with `rep` ON (run.js's default) lowers at `word32Layout` to `=w ceqw` and NOT `=l ceql` — the hardcoded `=l ceql` was `invalid type for first operand %s in ceql` at qbe for a construct the width gate ADMITS, i.e. a 4-byte compile that died at assembly. The widening that follows stays `=l extuw` (the flag word is a `w` at both widths). At 8 bytes the compare is `=l ceql`, byte-identical to its pre-unit spelling"
@@ -5503,6 +5556,125 @@ checks rt rawMidText =
             , ( "the two operands are compared at the VALUE width", List.any (\l -> String.contains "=w ceqw %t" l && String.contains ", %t" l) (String.lines b32) )
             , ( "the 8-byte arm keeps its own spelling", List.any (\l -> String.contains "=w ceql %t" l && String.contains ", %t" l) (String.lines b64) )
             ]
+        )
+    -- ============ VAL-REMOVAL V1/U1c-2a — THE VALUE UNIT AND THE NON-COLLECTOR PATH ============
+    , check "VAL-REMOVAL U1c-2a R10 (D10) — `vload`/`vstore` ARE THE VALUE UNIT AND `wload`/`wstore` STAY MACHINE: at 4 bytes `vload(p, 1)` is `loadw` at `p + 4` (the value word's width AND stride) and `vstore(p, 2, q)` is `storew` at `p + 8`, while `wload(p, 1)` is STILL `loadl` at `p + 8` (host bookkeeping: a header, a descriptor, a free-list link — D1). At 8 bytes the SAME two probes emit BYTE-IDENTICAL defun text, which is the identity the whole unit rests on and the reason the corpus cannot see it: `vload` is `wload` there"
+        (let
+            vProbe =
+                "module Probe\ndefun Probe.v(p : word) -> word {\n  word q = vload(p, 1);\n  vstore(p, 2, q);\n  return q;\n}"
+
+            wProbe =
+                "module Probe\ndefun Probe.v(p : word) -> word {\n  word q = wload(p, 1);\n  wstore(p, 2, q);\n  return q;\n}"
+
+            body layout probe =
+                case emitUserSsaAt layout False rt probe of
+                    Ok ssa ->
+                        Maybe.withDefault "" (ssaFuncText "$q_Probe_x2ev" ssa)
+
+                    Err e ->
+                        "ERR:" ++ e
+
+            v32 =
+                body RtLayout.word32Layout vProbe
+
+            m32 =
+                body RtLayout.word32Layout wProbe
+
+            v8 =
+                body RtLayout.wordLayout vProbe
+
+            m8 =
+                body RtLayout.wordLayout wProbe
+         in
+         allChecks
+            [ ( "b32 emitted", v32 /= "" )
+            , ( "b64 emitted", v8 /= "" )
+            , ( "at 4 bytes the value load is a VALUE-WORD load", String.contains "=w loadw" v32 )
+            , ( "at 4 bytes the value load's address steps by ONE value cell (4)", List.any (\l -> String.contains "=l mul 4," l) (String.lines v32) )
+            , ( "at 4 bytes the value store is a value-word store at the value stride", String.contains "storew %t" v32 && List.any (\l -> String.contains "=l mul 4, 2" l) (String.lines v32) )
+            , ( "at 4 bytes wload is STILL a machine word (loadl)", String.contains "=l loadl" m32 && not (String.contains "=w loadw" m32) )
+            , ( "and its address steps by the MACHINE word (8)", List.any (\l -> String.contains "=l mul 8, 1" l) (String.lines m32) )
+            , ( "at 4 bytes wstore is still a machine word (storel, and p + 16)", String.contains "storel %t" m32 && List.any (\l -> String.contains "=l mul 8, 2" l) (String.lines m32) )
+            -- AT 8 BYTES THE TWO ARE THE SAME INSTRUCTION SET (the corpus is
+            -- the byte-identity oracle: 189/189 groups at 8 bytes cannot move,
+            -- and the runtime's own v-sites are IN it).  The probe's temp
+            -- NAMES may differ because the two seats compute their address
+            -- through different helpers, so this row pins the SHAPE.  The
+            -- address shape is the MEASURED one: `=l mul <stride>, <index>`
+            -- then `=l add <base>, <offset>` (a constant add only when the
+            -- stride is folded, which it is not at a variable index).
+            , ( "at 8 bytes vload is the same machine load at the same stride", String.contains "=l loadl" v8 && not (String.contains "=w " v8) && List.any (\l -> String.contains "=l mul 8," l) (String.lines v8) )
+            , ( "at 8 bytes vstore is the same machine store at the same stride", String.contains "storel " v8 && List.any (\l -> String.contains "=l mul 8, 2" l) (String.lines v8) )
+            , ( "b32's two probes differ (the width is what separates them)", v32 /= m32 )
+            ]
+        )
+    , check "VAL-REMOVAL U1c-2a R11 (D2/D6, THE MEASURED FIX) — THE INLINE ALLOCATION'S HEADER COUNT IS WRITTEN AT THE INSTANCE'S WORD: at 4 bytes the count lands at `cursor - 4` and the flags at `cursor - 8` (an 8-byte header of two 4-byte words), so `veclen` reads the count it was given. THE DEFECT THIS ROW IS THE FAIL-BEFORE FOR: the count's step was `RtLayout.wordBytes`, the MODULE constant (8), so at 4 bytes the address was `cursor - 0` — the count was written AT the body, `veclen` answered whatever body unit 0 later held, and `Rt.recGetGo` refused its own record (`0 >= veclen - 1`). MEASURED on the w32 smoke. At 8 bytes the constant IS the instance's word, which is why the defect was latent"
+        (let
+            txt layout =
+                case QbeLower.lowerWith layout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l" of
+                    Ok m ->
+                        Print.print m
+
+                    Err e ->
+                        "ERR:" ++ e
+
+            b32 =
+                txt RtLayout.word32Layout
+
+            b64 =
+                txt RtLayout.wordLayout
+
+            subs text =
+                List.filter (\l -> String.contains "=l sub %t" l) (String.lines text)
+         in
+         allChecks
+            [ ( "b32 emitted", b32 /= "" )
+            , ( "b64 emitted", b64 /= "" )
+            , ( "at 4 bytes the COUNT's address is cursor - 4", List.any (\l -> String.endsWith ", 4" l) (subs b32) )
+            , ( "at 4 bytes NO header address is cursor - 0", not (List.any (\l -> String.endsWith ", 0" l) (subs b32)) )
+            , ( "at 4 bytes the flags word is the same KIND-CONTRACT number", String.contains "storew 234881030, %t" b32 )
+            , ( "at 4 bytes the count word is the seat's n + 1", String.contains "storew 3, %t" b32 )
+            , ( "at 8 bytes the count is cursor - 8", List.any (\l -> String.endsWith ", 8" l) (subs b64) )
+            , ( "at 8 bytes the header text is the pre-unit one", String.contains "storel 234881030, %t" b64 && String.contains "storel 3, %t" b64 )
+            ]
+        )
+    , check "VAL-REMOVAL U1c-2a R12 (D2) — A RECORD'S NAMES ARRAY IS AN ARRAY OF 8-BYTE NAME POINTERS, SO ITS ELEMENT READ IS A MACHINE WORD: the word splice reads `mknum(wload(nw - (nw & 7), ..))` and NO `mknum(vload(nw` survives. THE DEFECT THIS ROW IS THE FAIL-BEFORE FOR: the U1c-2a rename took these four sites with it (`vload`), which at 4 bytes reads the LOW HALF of pointer i and the HIGH HALF of pointer i-1 — MEASURED as a SIGSEGV in `Rt.symEq` on the w32 smoke. At 8 bytes the two spellings are the same IL, which is why the corpus is blind to it"
+        (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
+            ( Ok w32, Ok w64 ) ->
+                let
+                    reads text =
+                        List.filter (\l -> String.contains "mknum(" l && String.contains "nw - (nw & 7)" l) (String.lines text)
+                in
+                allChecks
+                    [ ( "the names read is a MACHINE word at 4 bytes", List.all (\l -> String.contains "wload" l) (reads w32) && not (List.isEmpty (reads w32)) )
+                    , ( "the names read is a MACHINE word at 8 bytes", List.all (\l -> String.contains "wload" l) (reads w64) && not (List.isEmpty (reads w64)) )
+                    , ( "no names read is a value-unit read", not (String.contains "mknum(vload(nw" w32) && not (String.contains "mknum(vload(nw" w64) )
+                    , ( "the record INSERTION path dies by name at 4 bytes", String.contains "record INSERTION" (defunText "Rt.recAppend" w32) )
+                    , ( "and it is KEPT at 8 bytes", not (String.contains "record INSERTION" (defunText "Rt.recAppend" w64)) )
+                    ]
+            _ ->
+                False
+        )
+    , check "VAL-REMOVAL U1c-2a R13 (D1/D9) — THE VALUE-CELL COPY EXISTS ONLY IN THE 4-BYTE TEXT: `Rt.copyVals`/`copyValsGo` are inside a QBE_W32-ONLY region (the 8-byte text has no such defun and no caller names one), the apply family calls it at 4 bytes and `Rt.copyWords` at 8, and `MidRt.word32Seeds` is the width-gated root that makes the 4-byte walk reach it. WHY A ROOT AND NOT A `rtDeps` EDGE: `Rt.applyPartGo` is SHARED, so an edge there is followed at 8 bytes too and names an absent defun — MEASURED: `unknown global Rt.copyVals` at 64"
+        (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
+            ( Ok w32, Ok w64 ) ->
+                allChecks
+                    [ ( "the 4-byte text defines the value-cell copy", String.contains "defun Rt.copyVals(" w32 && String.contains "defun Rt.copyValsGo(" w32 )
+                    -- NOT `not (contains "copyVals")`: a SHARED comment names
+                    -- the seat (that is how a reader finds it).  The DEFUN is
+                    -- what must be absent.
+                    , ( "the 8-byte text does NOT define it", not (String.contains "defun Rt.copyVals(" w64) )
+                    -- THE CALL SITES ARE READ THROUGH `codeLines`: the defun's
+                    -- own header comment NAMES both seats (that is how the
+                    -- reader finds them), and a pin that matched prose would
+                    -- go red on a comment edit and green on a lost call.
+                    , ( "at 4 bytes applyPartGo copies VALUE cells", String.contains "call Rt.copyVals(" (codeLines (defunText "Rt.applyPartGo" w32)) )
+                    , ( "at 8 bytes the same defun copies machine words", String.contains "call Rt.copyWords(" (codeLines (defunText "Rt.applyPartGo" w64)) && not (String.contains "copyVals" (codeLines (defunText "Rt.applyPartGo" w64))) )
+                    , ( "at 4 bytes applyTailGo's copies are value cells", String.contains "call Rt.copyVals(" (codeLines (defunText "Rt.applyTailGo" w32)) )
+                    , ( "the seed is the width-gated root", List.member "Rt.copyVals" Rt.word32Seeds && List.member "Rt.copyValsGo" Rt.word32Seeds )
+                    ]
+            _ ->
+                False
         )
     -- AREA 6 DELETED THE LAST OF IT.  U3b had narrowed this row to
     -- `retKindOffset` — the one `:ret` offset with a live reader (the word
@@ -5778,7 +5950,14 @@ checks rt rawMidText =
                     -- zeroes it before returning, and `codeW` is hoisted for the
                     -- same reason (the die and the zeroing test share it).
                     && String.contains "val body = call Rt.gcAlloc(region, mknum!(10), mknum!(countW));" wordText
+                    -- THE TOKEN IS RESOLVED IN THE SPLICE: the file spells
+                    -- `countW * VALBYTES` / `cell + HDRBYTES`, and each arm's
+                    -- text carries that arm's NUMBER — 8 and 16 at the 8-byte
+                    -- word, 4 and 8 at the 4-byte one.  BOTH WIDTHS are
+                    -- asserted, so the pin is the width-following property and
+                    -- not one arm's arithmetic.
                     && String.contains "rawcall memset(payload(body, 0), 0, countW * 8);" wordText
+                    && String.contains "rawcall memset(payload(body, 0), 0, countW * 4);" (splicedOr True 32 rawMidText)
                     && String.contains "rawcall memset(payload(bodyV, 0), 0, countW * 40);" valText
                     -- CODE 0 HAS ONE OWNER (the reviewer's SHOULD-FIX 2): no
                     -- word-arm allocator writes it.  allocRaw is a BYTE BUFFER
@@ -5786,8 +5965,13 @@ checks rt rawMidText =
                     -- spelling keeps 0; the general seat REFUSES 0 by name.
                     && String.contains "return call Rt.gcAlloc(region, mknum(0), mknum(bodyWords));" valText
                     && String.contains "val cellV = call Rt.gcAlloc(region, mknum!(1), mknum!(2 + bodyWords));" wordText
-                    && String.contains "wstore(cell, 0, cell + 16);" wordText
+                    -- the byte cell's two body units and its return: the
+                    -- token resolves to HDRBYTES (2 value words) = 16 at 8
+                    -- bytes and 8 at 4, so both widths are pinned.
+                    && String.contains "vstore(cell, 0, cell + 16);" wordText
+                    && String.contains "vstore(cell, 0, cell + 8);" (splicedOr True 32 rawMidText)
                     && String.contains "return mknum!(cell + 16);" wordText
+                    && String.contains "return mknum!(cell + 8);" (splicedOr True 32 rawMidText)
                     && not (String.contains "mknum(1), mknum(bodyWords)" valText)
                     && String.contains "if (mkbool(codeW == 0)) {" wordText
                     && String.contains "code 0 means NO CODE (a val-arm header)" wordText
@@ -5884,7 +6068,7 @@ checks rt rawMidText =
                     -- twins spell.  An unmasked read here is a walk read of an
                     -- INSERTED record misaligned by one (MEASURED: `mknum
                     -- overflow` on the word arm, correct on the val arm).
-                    && String.contains "word nw = wload(vecbody(rec), veclen(rec) - 1);" wordGet
+                    && String.contains "word nw = vload(vecbody(rec), veclen(rec) - 1);" wordGet
                     && String.contains "val nameSym = mknum(wload(nw - (nw & 7), payload(i, 0)));" wordGet
                     && not (String.contains "wload(wload(vecbody(rec)" wordGet)
                     && not (String.contains "payload(rec, 2)" wordGet)
@@ -5917,7 +6101,7 @@ checks rt rawMidText =
                     && String.contains "call Rt.allocRecord(mknum(veclen(rec)))" (wordOnly "Rt.recAppend")
                     && String.contains "call Rt.allocRecord(mknum(veclen(rec) - 1))" (wordOnly "Rt.recUpd")
                     && not (String.contains "allocRecord" valText)
-                    && String.contains "word nw = wload(vecbody(rec), veclen(rec) - 1);" (wordOnly "Rt.recUpdFind")
+                    && String.contains "word nw = vload(vecbody(rec), veclen(rec) - 1);" (wordOnly "Rt.recUpdFind")
                     && String.contains "nw - (nw & 7)" (wordOnly "Rt.recAppendFind")
                     && String.contains "val nameSym = vecload(payload(rec, 2), payload(i, 0));" (valOnly "Rt.recUpdFind")
                     -- `Rt.recInsert` is ONE shared body: it only forwards to
@@ -6268,7 +6452,8 @@ checks rt rawMidText =
                     -- (a) code 0's single owner, both halves
                     && String.contains "allocKind(0): code 0 means NO CODE" wordText
                     && String.contains "val cellV = call Rt.gcAlloc(region, mknum!(1), mknum!(2 + bodyWords));" wordText
-                    && String.contains "wstore(cell, 0, cell + 16);" wordText
+                    -- HDRBYTES is resolved in the splice: 16 at the 8-byte word
+                    && String.contains "vstore(cell, 0, cell + 16);" wordText
                     && String.contains "return mknum!(cell + 16);" wordText
                     && String.contains "return call Rt.gcAlloc(region, mknum(0), mknum(bodyWords));" valText
 
@@ -6817,7 +7002,8 @@ checks rt rawMidText =
         (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 String.contains "val cellV = call Rt.gcAlloc(region, mknum!(1), mknum!(2 + bodyWords));" wordText
-                    && String.contains "wstore(cell, 0, cell + 16);" wordText
+                    -- HDRBYTES is resolved in the splice: 16 at the 8-byte word
+                    && String.contains "vstore(cell, 0, cell + 16);" wordText
                     && String.contains "return mknum!(cell + 16);" wordText
                     -- the fixup: the ownership test AND the re-derivation
                     && String.contains "if (mkbool(kind == 1) && mkbool(wload(nw, 0) == ptr + 16)) {" wordText
@@ -10141,8 +10327,14 @@ checks rt rawMidText =
                             [ "Rt.closure", "Rt.applyPartGo", "Rt.globalClosure" ]
                             |> List.filter
                                 (\l ->
-                                    String.contains "wstore(body," l
-                                        || List.any (\i -> String.contains ("wstore(slot, " ++ i ++ ",") l) [ "2", "3", "4", "5" ]
+                                    -- (VAL-REMOVAL V1/U1c-2a) the closure body is a
+                                    -- block of VALUE cells, so its writers are the
+                                    -- value unit (`vstore`) — the row names BOTH
+                                    -- spellings, because the property is about what
+                                    -- is STORED, not about which seat wrote it.
+                                    String.contains "vstore(body," l
+                                        || String.contains "wstore(body," l
+                                        || List.any (\i -> String.contains ("wstore(slot, " ++ i ++ ",") l || String.contains ("vstore(slot, " ++ i ++ ",") l) [ "2", "3", "4", "5" ]
                                 )
                 in
                 String.contains "defun Rt.applyGo(" wordText
@@ -10150,11 +10342,15 @@ checks rt rawMidText =
                     && List.all legalBodyStore bodyStores
                     && List.all (\( key, v, idx ) -> String.contains (read ( key, v, idx ) ++ " / 8") (wCode key)) countReads
                     && List.all (\( key, v, idx ) -> not (String.contains (read ( key, v, idx ) ++ ";") (wCode key))) countReads
-                    && String.contains "wstore(body, 1, (arityW & 4294967295) * 8);" (wCode "Rt.closure")
-                    && String.contains "wstore(body, 3, cntW * 8);" (wCode "Rt.closure")
-                    && String.contains "wstore(body, 1, (rem - nargs) * 8);" (wCode "Rt.applyPartGo")
-                    && String.contains "wstore(body, 3, total * 8);" (wCode "Rt.applyPartGo")
-                    && String.contains "wstore(slot, 3, (wload(desc, 1) & 4294967295) * 8);" (wCode "Rt.globalClosure")
+                    && String.contains "vstore(body, 1, (arityW & 4294967295) * 8);" (wCode "Rt.closure")
+                    && String.contains "vstore(body, 3, cntW * 8);" (wCode "Rt.closure")
+                    && String.contains "vstore(body, 1, (rem - nargs) * 8);" (wCode "Rt.applyPartGo")
+                    && String.contains "vstore(body, 3, total * 8);" (wCode "Rt.applyPartGo")
+                    -- (VAL-REMOVAL V1/U1c-2a) the hand-built block's writers are
+                    -- the VALUE unit now (`vstore`), the same rename the body
+                    -- store list above names; the COUNT is still scaled to a
+                    -- fixnum (`* 8`), which is what makes it a legal value.
+                    && String.contains "vstore(slot, 3, (wload(desc, 1) & 4294967295) * 8);" (wCode "Rt.globalClosure")
                     && -- THE VAL ARM DID NOT MOVE: the same five defuns keep the
                        -- bare reads there, and the raw `mkval` cells are untouched
                        List.all (\( key, v, idx ) -> String.contains (read ( key, v, idx ) ++ ";") (vCode key)) countReads
@@ -12757,7 +12953,11 @@ checks rt rawMidText =
     , check
         "T7 extern arities: every key rtDeps mentions (subject or target) has a declared arity (J2's extern table is total over the Rt call graph) — EXCEPT the WORD-ARM-ONLY seats, which by construction are absent from the val-spliced text the table is derived from; for those the row requires the stronger thing instead: each is DECLARED in the word-spliced text (perf word-arm-area3rt)"
         (List.all
-            (\k -> Dict.member k rt.externTypes || List.member k Rt.wordArmSeeds)
+            -- (VAL-REMOVAL V1/U1c-2a) `Rt.word32Seeds` joins the exception for
+            -- the SAME reason `wordArmSeeds` is here: its defuns exist only in
+            -- the 4-byte runtime text, so no extern table derived from the
+            -- val-spliced text can carry them.
+            (\k -> Dict.member k rt.externTypes || List.member k Rt.wordArmSeeds || List.member k Rt.word32Seeds)
             (List.concatMap (\( k, deps ) -> k :: deps) (Dict.toList Rt.rtDeps))
             && List.all
                 (\k ->
@@ -34281,4 +34481,5 @@ a5HktU3Rows =
             == [ "T.functorList" ]
         )
     ]
+
 

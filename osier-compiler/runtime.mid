@@ -10215,7 +10215,12 @@ defun Rt.stage-apply(fslot : word, argblock : word, nargs : word) -> word {
   // block Rt.apply-tail is handed.  See the guard there for what it proves and
   // why `args == fslot + 40` could not.
   wstore(blk, 0, 1447119948);
-  word buf = blk + VALBYTES;
+  // THE CANARY IS 8 BYTES ON BOTH ARMS AT 64 (one raw machine word), and this
+  // line lives inside a QBE_W64-ONLY region, so the offset is a LITERAL: a
+  // width token here would be spelled in SHARED text, where the val arm's
+  // substitution is the 8-byte word's number (U1c-1 R6).  The enclosing
+  // malloc spells the same 8 for the canary.
+  word buf = blk + 8;
   // >>> QBE_VAL-ONLY
   call Rt.copyWords(buf, fslot, 5);
   call Rt.copyWords(buf + 40, argblock, nargs * 5);
@@ -10581,11 +10586,13 @@ defun Rt.applyTailGo(state : word, fslot : word) -> val {
 //     it).  `code` needs no such care: a desc is static data.
 defun Rt.applyPartGo(state : val, f : val) -> val {
   // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN IS WIDTH-FOLLOWING: the capture block is
-  // a code-10 body of VALUE cells, so every offset is `* VALBYTES` (the 8-byte
-  // text substitutes the same `* 8` it always spelled) and every copy is the
-  // VALUE-unit copy at 4 bytes (`Rt.copyVals`) and `Rt.copyWords` at 8 — one
-  // cell is one machine word there, so the two agree in effect and the 8-byte
-  // emit is byte-identical (the corpus is the proof).
+  // a code-10 body of VALUE cells, so every offset is the instance's value-word
+  // size (8 bytes at the 8-byte word, 4 at the 4-byte one) and every copy is
+  // the VALUE-unit copy at 4 bytes (`Rt.copyVals`) and `Rt.copyWords` at 8 —
+  // one cell is one machine word there, so the two agree in effect and the
+  // 8-byte emit is byte-identical (the corpus is the proof).  The widths are
+  // stated in PROSE here: a width token in this shared header would be
+  // substituted into both arms' text (U1c-1 R6).
   *ApplyState sp = payload(state, 0);
   word code = payload(f, 0);
   // >>> QBE_VAL-ONLY
