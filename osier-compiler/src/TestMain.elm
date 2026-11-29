@@ -28801,8 +28801,8 @@ three: an unreached defun is pruned before lowering, so it would get no meta row
 and the rows below would pass vacuously.  The four shapes are exactly what the
 class rule must separate — an arity-0 word-ABI defun (`zero`), an arity-2 one
 (`add2`), a STRUCT-VALUE parameter (`take`: width 2, and its callee reads a
-block ADDRESS, so it must NOT be class 2) — plus the value-ABI class itself
-(`answer`).
+block ADDRESS, so it must NOT be class 2 — it is class 3, refused by name) —
+plus the value-ABI class itself (`answer`).
 -}
 f9Mid : String
 f9Mid =
@@ -28893,7 +28893,7 @@ f9CallsWithEnvArg f =
 f9EmitRows : Rt.Runtime -> Rt.Runtime -> Rt.Runtime -> Rt.Runtime -> List String
 f9EmitRows rt wordRt valRt w32Rt =
     [ -- ---- (a) THE CLASS RULE ----
-      check "F9 (a) THE META ROW'S CLASS IS 2 FOR A WORD-ABI ENTRY — every parameter ONE raw word and a machine-word result, read from `rawAbi` (the SAME `Mid.Rt.abiTable` membership that decides this defun's prologue and every call site), so the row cannot name an ABI the emitted `function` line does not have.  The emitted `$meta_rows` says 2 for the arity-0 `zero` and the arity-2 `add2`, and 0 for `take` — a STRUCT VALUE parameter is width 2, an ADDRESS the callee reads, so the driver's unboxed integer must not be passed as one — and 0 for the value-ABI `answer`.  WOULD FAIL: a class derived from a second table, a struct parameter admitted to class 2, or a stride move"
+      check "F9 (a) THE META ROW'S CLASS IS 2 FOR A WORD-ABI ENTRY — every parameter ONE raw word and a machine-word result, read from `rawAbi` (the SAME `Mid.Rt.abiTable` membership that decides this defun's prologue and every call site), so the row cannot name an ABI the emitted `function` line does not have.  The emitted `$meta_rows` says 2 for the arity-0 `zero` and the arity-2 `add2`, and 3 for `take` — a STRUCT VALUE parameter is width 2, an ADDRESS the callee reads, so no by-name route can build the argument (class 3, refused by name) — and 0 for the value-ABI `answer`.  WOULD FAIL: a class derived from a second table, a struct parameter admitted to class 2 or 0, or a stride move"
         (case emitUserSsaWord wordRt f9Mid of
             Err _ ->
                 False
@@ -28901,7 +28901,7 @@ f9EmitRows rt wordRt valRt w32Rt =
             Ok ssa ->
                 String.contains ", l $q_F9_x2ezero, w 0, w 2" ssa
                     && String.contains ", l $q_F9_x2eadd2, w 2, w 2" ssa
-                    && String.contains ", l $q_F9_x2etake, w 1, w 0" ssa
+                    && String.contains ", l $q_F9_x2etake, w 1, w 3" ssa
                     && String.contains ", l $q_F9_x2eanswer, w 1, w 0" ssa
                     && RtLayout.metaSizeBytes
                     == 24
@@ -28958,7 +28958,7 @@ f9EmitRows rt wordRt valRt w32Rt =
         )
 
     , -- ---- (c) NO SECOND TABLE ----
-      check "F9 (c) THE CLASS CANNOT DRIFT FROM THE SIGNATURE IT IS WRITTEN FROM: in the SAME emit, the defuns whose `function` line is the all-`l` word ABI (`zero()`, `add2(l, l)`, `take(l)`) carry 2/2/0 and the value-ABI `answer` carries 0 — `take` is the discriminating case, because its PARAMETER LIST is word-class while its parameter is TWO words (a struct value crosses as an address, not a word).  WOULD FAIL: a hand-kept class table, or a width rule that counted a struct parameter as one word"
+      check "F9 (c) THE CLASS CANNOT DRIFT FROM THE SIGNATURE IT IS WRITTEN FROM: in the SAME emit, the defuns whose `function` line is the all-`l` word ABI (`zero()`, `add2(l, l)`, `take(l)`) carry 2/2/3 and the value-ABI `answer` carries 0 — `take` is the discriminating case, because its PARAMETER LIST is word-class while its parameter is TWO words (a struct value crosses as an address, not a word), so it is class 3.  WOULD FAIL: a hand-kept class table, a width rule that counted a struct parameter as one word, or a class 3 that drifted back to 0"
         (case emitUserSsaWord wordRt f9Mid of
             Err _ ->
                 False
@@ -28969,7 +28969,7 @@ f9EmitRows rt wordRt valRt w32Rt =
                     && String.contains "function l $q_F9_x2etake(l %a0)" ssa
                     && String.contains ", l $q_F9_x2ezero, w 0, w 2" ssa
                     && String.contains ", l $q_F9_x2eadd2, w 2, w 2" ssa
-                    && String.contains ", l $q_F9_x2etake, w 1, w 0" ssa
+                    && String.contains ", l $q_F9_x2etake, w 1, w 3" ssa
         )
 
     , -- ---- (d) THE VAL ARM REFUSES CLASS 2 ----
@@ -29003,7 +29003,80 @@ f9EmitRows rt wordRt valRt w32Rt =
                                 False
                        )
         )
+
+    , -- ---- (f) THE MIXED SIGNATURE BESIDE A WORD RESULT ----
+      check "F9 (f) A STRUCT-VALUE PARAMETER BESIDE A WORD RESULT IS CLASS 3 AND THE DRIVER REFUSES IT BY NAME RATHER THAN DISPATCHING IT: the emitted `$meta_rows` says 3 for `take` (it said 0 before the fix round — MEASURED on c789891, `UserMidWordStruct.take 5` named by name SIGSEGVed, rc=139), the WORD-ARM driver carries the class-3 sentence, and the class-2 ladder's interval carries BOTH bounds — `3*2^32` appears TWICE in the word-arm driver, once in the refuse (`>= 3*2^32`) and once as the ladder's upper bound — so a class-3 entry cannot reach the ladder.  The VALUE arm carries the class >= 2 sentence instead: its refuse is `>= 2^33`, which covers class 3.  WOULD FAIL: class 0 for a mixed signature (the miscompile), or a ladder that would still dispatch it"
+        (case ( emitUserSsaWord wordRt f9Mid, f9DriverMod wordRt ) of
+            ( Ok ssa, Just mod ) ->
+                let
+                    drv =
+                        Print.print mod
+                in
+                String.contains ", l $q_F9_x2etake, w 1, w 3" ssa
+                    && String.contains "' takes a struct or value parameter with a word result - the by-name driver cannot pass it (word arm: supported for all-word signatures); export a val wrapper" drv
+                    && (List.length (String.indexes "12884901888" drv) == 2)
+                    && (case
+                            QbeLower.lowerWith RtLayout.valLayout valRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg valRt)) (driverProg valRt) "Rt.main"
+                        of
+                            Err _ ->
+                                False
+
+                            Ok vmod ->
+                                let
+                                    vdrv =
+                                        Print.print vmod
+                                in
+                                not (String.contains "takes a struct or value parameter" vdrv)
+                                    && String.contains "has a raw-word signature" vdrv
+                       )
+
+            _ ->
+                False
+        )
+
+    , -- ---- (g) THE `val` PARAMETER BESIDE A WORD RESULT ----
+      check "F9 (g) A `val` PARAMETER BESIDE A WORD RESULT IS NOT CLASS 3 — IT IS CLASS 0 AND IS SERVED CORRECTLY: a `val` keeps the VALUE ABI (`wordAbiSig` is false for it), so the row says 0, the emitted `function` line is the value-ABI one (`l %a0` in, `l` out) and the value boundary TAGS the returned word (`return 7` stores 56) — which is why the value ladder's `:val` read is right (MEASURED: `UserMidWordStruct.valw 5` -> 7, exit 0).  The shape cannot be a raw word: a body that reads one is refused loudly at lowering.  WOULD FAIL: folding this shape into class 3 (a working entry turned into a refuse), or a class-0 row that lies about the ABI"
+        (case ( emitUserSsaWord wordRt f9ValWordMid, emitUserSsaWord wordRt f9ValWordExprMid ) of
+            ( Ok ssa, Err e ) ->
+                String.contains "function l $q_F9VW_x2evalw(l %a0)" ssa
+                    && String.contains ", l $q_F9VW_x2evalw, w 1, w 0" ssa
+                    && String.contains "storel 56" ssa
+                    && String.contains "raw WORD node in a value position" e
+
+            _ ->
+                False
+        )
     ]
+
+{-| THE FIX ROUND'S `val`-PARAMETER-BESIDE-A-WORD-RESULT PROBE: one defun, and
+it is FIRST so `emitUserSsaWord` lowers IT as the entry (that is what puts its
+meta row in the emit).  `return 7` is the only body shape this signature admits:
+the value boundary must tag the result, so a word EXPRESSION there is the loud
+`raw WORD node in a value position` refusal `f9ValWordExprMid` pins.
+-}
+f9ValWordMid : String
+f9ValWordMid =
+    String.join "\n"
+        [ "module F9VW"
+        , "defun F9VW.valw(v : val) -> word {"
+        , "  return 7;"
+        , "}"
+        ]
+
+
+{-| The refusal beside it: reading a raw word of the `val` parameter is what a
+`-> word` body would want to do, and it cannot be spelled — the checker admits
+the SIGNATURE, the lowering refuses the raw read by name.
+-}
+f9ValWordExprMid : String
+f9ValWordExprMid =
+    String.join "\n"
+        [ "module F9VX"
+        , "defun F9VX.bad(v : val) -> word {"
+        , "  return payload(v, 0);"
+        , "}"
+        ]
+
 
 {-| THIS UNIT — a CONDITIONAL TAIL on a `-> word` defun: C's early return, the
 `?:` terminator, a nested one-sided `if`, and the two-armed final `if`.  The

@@ -9832,11 +9832,14 @@ defun Rt.main(argc : word, argv : word) -> word {
   // boot.  The message names the entry AND the cause, because the way out is
   // not obvious from "0" or a segfault.
   //
-  // THE CLASS HAS THREE VALUES (F9 widened F1's pair): 0 = the VALUE ABI (the
-  // rt_callN path below), 1 = a `d` register somewhere (refused right here),
-  // 2 = the WORD ABI (all params one raw word, the result one raw word —
-  // dispatched by the class-2 ladder further down).  This region refuses ONLY
-  // class 1: a word-ABI entry uses no `d`, and on this arm it is SUPPORTED.
+  // THE CLASS HAS FOUR VALUES (F9 widened F1's pair; the fix round split the
+  // word-ABI arm in two): 0 = the VALUE ABI (the rt_callN path below), 1 = a
+  // `d` register somewhere (refused right here), 2 = the WORD ABI (all params
+  // one raw word, the result one raw word — dispatched by the class-2 ladder
+  // further down), 3 = a word RESULT beside a STRUCT VALUE parameter (an
+  // argument no by-name route can build — refused by name below).  This region
+  // refuses ONLY class 1: a word-ABI entry uses no `d`, and on this arm it is
+  // SUPPORTED.
   word arityRaw = wload(mblk, 4);
   word arity = arityRaw & 4294967295;
   // THE CLASS IS THE HIGH HALF, and it is tested by COMPARISON rather than by a
@@ -9860,13 +9863,16 @@ defun Rt.main(argc : word, argv : word) -> word {
     return 0;
   };
   // >>> QBE_VAL-ONLY
-  // CLASS 2 ON THE VALUE ARM IS REFUSED BY NAME (F9).  The word-ABI dispatch
-  // further down sits in a word-arm-only splice region: on the value arm there
-  // is no `rt_callwN` family and no `payload(v, 0)` untag that means anything (a
-  // Value here is a 40-byte cell, not a tagged word), and the arm is being
-  // dropped — so this driver says so instead of calling the entry through
-  // `rt_callN` and miscompiling it silently, which is what it did before this
-  // check (MEASURED on F1's tree: `UserMidElseif.chain 3` printed 5).
+  // CLASS 2 OR 3 ON THE VALUE ARM IS REFUSED BY NAME (F9; the fix round made
+  // it class >= 2).  The word-ABI dispatch further down sits in a
+  // word-arm-only splice region: on the value arm there is no `rt_callwN`
+  // family and no `payload(v, 0)` untag that means anything (a Value here is a
+  // 40-byte cell, not a tagged word), and the arm is being dropped — so this
+  // driver says so instead of calling the entry through `rt_callN` and
+  // miscompiling it silently, which is what it did before this check (MEASURED
+  // on F1's tree: `UserMidElseif.chain 3` printed 5).  The test is `>= 2^33`,
+  // i.e. class >= 2: it covers the class-3 signature too, whose own message
+  // below is a word-arm one.
   word nw = if (mkbool(arityRaw >= 8589934592)) {
     word wpre = rawstr("qbe-rt: entry '");
     val wplen = call Rt.cStrLenGo(mknum(wpre), mknum(0));
@@ -9882,6 +9888,31 @@ defun Rt.main(argc : word, argv : word) -> word {
     return 0;
   };
   // <<< QBE_VAL-ONLY
+  // >>> QBE_WORDVAL-ONLY
+  // CLASS 3 ON THE WORD ARM IS REFUSED BY NAME (F9 fix round).  Its signature
+  // is a word ABI with a STRUCT VALUE parameter: the callee reads a block
+  // ADDRESS for that parameter, and the driver has only the caller's parsed
+  // argument words — `rt_callwN` would pass the word where the address belongs
+  // (MEASURED before this refuse, c789891: a struct-param `-> word` entry named
+  // by name SIGSEGVed, rc=139).  There is no value route for it either (the
+  // entry is not value-ABI), so the only honest answer is this sentence.
+  // NOTE the interval: class 2 is [2^33, 3*2^32) and its ladder below says so,
+  // so a class-3 row never enters it.
+  word n3 = if (mkbool(arityRaw >= 12884901888)) {
+    word tpre = rawstr("qbe-rt: entry '");
+    val tplen = call Rt.cStrLenGo(mknum(tpre), mknum(0));
+    rawcall write(2, tpre, payload(tplen, 0));
+    val telen = call Rt.cStrLenGo(mknum(entry), mknum(0));
+    rawcall write(2, entry, payload(telen, 0));
+    word tsuf = rawstr("' takes a struct or value parameter with a word result - the by-name driver cannot pass it (word arm: supported for all-word signatures); export a val wrapper\n");
+    val tslen = call Rt.cStrLenGo(mknum(tsuf), mknum(0));
+    rawcall write(2, tsuf, payload(tslen, 0));
+    rawcall exit(2);
+    return 0;
+  } else {
+    return 0;
+  };
+  // <<< QBE_WORDVAL-ONLY
   // ZIGHOST Z5: the boot is Mid's.  The old seat returned 1 after
   // "qbe-rt: gc init failed" when the Zig Gc could not map its reservation;
   // there is no Zig Gc to fail now, and a Mid malloc has no returnable
@@ -9979,7 +10010,11 @@ defun Rt.main(argc : word, argv : word) -> word {
   // `vecstore` (the layout's value-word store) and `fslot` carries its address —
   // exactly the shape the d-arms get for free from an aggregate call result.
   word rcell = rawcall malloc(8);
-  word wsel = if (mkbool(arityRaw >= 8589934592)) {
+  // THE INTERVAL IS CLASS 2'S ALONE: [2^33, 3*2^32).  Class 3 (a struct-VALUE
+  // parameter beside a word result) is refused above, so it can never reach
+  // this ladder — and the upper bound says so in the code, not just in the
+  // refuse's position.
+  word wsel = if (mkbool(arityRaw >= 8589934592) && mkbool(arityRaw < 12884901888)) {
     word wa0 = if (mkbool(arity == 0)) {
       word wr0 = aggcall val rawsym("rt_callw0")(code, 0, wout);
       vecstore(rcell, 0, mknum(wload(wout, 0)));

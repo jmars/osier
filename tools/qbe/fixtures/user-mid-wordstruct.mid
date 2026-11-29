@@ -1,0 +1,48 @@
+// THIS UNIT (F9 fix round) — the MIXED SIGNATURE beside a word result.
+//
+// F9 gave the all-word signature (every parameter ONE raw word, a word result)
+// its own meta class, 2, and the by-name driver a dispatch for it.  A signature
+// that is *nearly* that is the hazard this fixture pins: a `-> word` defun with
+// a STRUCT VALUE parameter.
+//
+//   * `take(p : Pair) -> word` is WORD-ABI (`Mid.Rt.wordAbiSig`: a struct is
+//     word-class, so the defun takes `l` registers and a word tail) but its
+//     parameter is TWO words (the struct's layout size), because the callee
+//     reads a block ADDRESS for it.  Class 0 (the value ladder) dispatched it
+//     anyway: MEASURED on c789891, `UserMidWordStruct.take 5` SIGSEGVed (rc=139)
+//     — the tagged fixnum 5 was dereferenced as a Pair address.  It is class 3
+//     now and the driver refuses it by name on both arms.
+//   * `valw(v : val) -> word` is the NEAR-MISS that must NOT be class 3: a
+//     `val` keeps the VALUE ABI (`wordAbiSig` is false), so the value boundary
+//     TAGS the returned word (the emitted `return 7` stores 56) and the
+//     `rt_callN` path's `:val` read is correct — MEASURED `valw 5` -> 7, exit 0.
+//     A body that reads a raw word of its `val` parameter is a loud compile
+//     error, so the shape can only ever return a value-boundary word.
+//
+// `answer` is the value-ABI control that CALLS `take` (an unreached defun is
+// pruned before lowering and would get no meta row): answer(1) = take({1,2}) =
+// 1, so the group's own value route is pinned beside the by-name rows.  It
+// cannot call `valw` in a word position — a non-`rawAbi` call is a `:val`
+// producer (MEASURED: "rawCall to UserMidWordStruct.valw in a word position"),
+// which is the same value-boundary tagging the class-0 row rests on.
+module UserMidWordStruct
+
+export UserMidWordStruct.answer : val -> val
+
+struct Pair {
+  a : word;
+  b : word;
+}
+
+defun UserMidWordStruct.take(p : Pair) -> word {
+  return p.a;
+}
+
+defun UserMidWordStruct.valw(v : val) -> word {
+  return 7;
+}
+
+defun UserMidWordStruct.answer(a : val) -> val {
+  Pair p = { a = payload(a, 0); b = 2; };
+  return mknum(UserMidWordStruct.take(p));
+}

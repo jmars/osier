@@ -1033,6 +1033,35 @@ run_err_mid f9-word-big UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wor
 run_err_mid f9-word-elseif-chain UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid 0 UserMidElseif.chain 3
 run_err_mid f9-word-elseif-onesided UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid 0 UserMidElseif.onesided 1
 QBE_VALREP=val run_err_mid err-f9-val-wordentry UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wordentry.elm tools/qbe/fixtures/user-mid-wordentry.mid 2 UserMidWordEntry.neg 5
+# F9 FIX ROUND — THE MIXED SIGNATURE BESIDE A WORD RESULT (class 3).  A `->
+# word` defun with a STRUCT VALUE parameter is WORD-ABI but not all-words: its
+# parameter is the struct's LAYOUT SIZE (2 here), because the callee reads a
+# block ADDRESS.  The row used to say class 0 — the value ladder — and the call
+# was a SILENT MISCOMPILE: MEASURED on c789891, `UserMidWordStruct.take 5` named
+# by name SIGSEGVed (rc=139; the tagged fixnum 5 dereferenced as a Pair
+# address).  It is class 3 now and the driver refuses it BY NAME on both arms
+# (the value arm's `class >= 2` refuse covers it, since its test is `>= 2^33`).
+# `valw` is the NEAR-MISS that must stay class 0: a `val` keeps the VALUE ABI,
+# so the value boundary TAGS its word result and the value ladder serves it —
+# by name `valw 5` -> 7, exit 0 (turning it into a class-3 refuse would break a
+# working entry, which is the cost this pair of rows pins).
+run_mid user-mid-wordstruct UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid
+run_err_mid f9-word-structparam UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 2 UserMidWordStruct.take 5
+run_err_mid f9-word-valparam UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 0 UserMidWordStruct.valw 5
+QBE_VALREP=val run_err_mid err-f9-val-wordstruct UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 2 UserMidWordStruct.take 5
+# F9 NICE-TO-HAVE (F2) — THE 4-BYTE-WORD REFUSE HAS NO BY-NAME ROW, ON PURPOSE.
+# The class-2 ladder is W64-only (`Rt.main` reads the raw result cell as one
+# machine word), so at QBE_WORDWIDTH=32 a word-ABI entry dies by name through
+# `Rt.die` and exits 1 (MEASURED by hand: "qbe-rt: w32: a word-ABI entry is not
+# dispatchable at a 4-byte value word (F9 = W64 only) - the driver reads the raw
+# result as one machine word. Refusing.", rc=1).  A row CANNOT pin it: the
+# 4-byte reservation before it (Rt.gcInit asks mmap for two LOW hints under
+# 2^28) is address-space luck on this host — MEASURED 29/30 and 36/40 runs
+# reached the class-2 die and the rest died in gcInit with "no low reservation
+# was free", on an IDENTICAL .ssa (md5 d1bf19c0...).  A ~3% flaky FAIL in the
+# gate is worse than no row, so the refuse stays pinned by the EMIT text
+# instead (`TestMain` row "F9 (e) AT A 4-BYTE VALUE WORD THE CLASS-2 PATH DIES
+# BY NAME") plus that hand measurement.
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED

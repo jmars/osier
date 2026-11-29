@@ -22137,29 +22137,45 @@ rtCallTwoRange s =
 -- `func.ret` is the class `rawAbiRetSigClass` gave the signature.  So the row
 -- cannot say `d` where the emitted `function` line says `l`, or the reverse.
 --
--- F9 ADDED THE THIRD CLASS: 2 IS THE WORD ABI.  A defun whose every parameter
--- is ONE raw word and whose result is one raw word (`defun chain(n : word) ->
--- word`) is called correctly by NO other route: `rt_callN` hands it the
--- caller's tagged VALUES (MEASURED on F1's tree: `UserMidElseif.chain 3`
+-- F9 ADDED THE TWO WORD-ABI CLASSES.  2 IS THE WORD ABI: a defun whose every
+-- parameter is ONE raw word and whose result is one raw word (`defun chain(n :
+-- word) -> word`) is called correctly by NO other route: `rt_callN` hands it
+-- the caller's tagged VALUES (MEASURED on F1's tree: `UserMidElseif.chain 3`
 -- printed 5 instead of 40, `chain 0` printed `[]`, `onesided 1` SIGSEGVed) and
 -- the float class is a different register file.  The signal is `rawAbi` — the
 -- SAME `Mid.Rt.abiTable` membership (`wordAbiSig`) that decides this defun's
 -- prologue and every call site — so the class cannot name an ABI the emitted
--- signature does not have.  Two exclusions keep it honest:
+-- signature does not have.  Two exclusions keep it honest, and the first one
+-- has a class of its own since the fix round:
 --
---   * width /= 1 is NOT class 2.  A width-0 parameter is the `d` class (class
---     1 already claims it) and a width>1 one is a STRUCT VALUE, whose callee
---     reads a block ADDRESS; the driver's unboxed argument is an integer, so
---     class 0 (the `rt_callN` path, `d`-refused by class 1) stays the loud-ish
---     answer there rather than a new silent-wrong one.
+--   * width > 1 with a word result is CLASS 3, not 0.  A width-0 parameter is
+--     the `d` class (class 1 already claims it); a width>1 one is a STRUCT
+--     VALUE, so `rawAbi` still holds (a struct parameter FORCES the word ABI)
+--     while the callee reads a block ADDRESS — an argument the by-name driver
+--     can build on NEITHER arm: `rt_callwN` would pass a word where the
+--     address belongs, and `rt_callN` a tagged Value where the word belongs.
+--     Class 0 here was a SILENT MISCOMPILE (MEASURED, c789891: a struct-param
+--     `-> word` entry named by name SIGSEGVed, rc=139), so `Rt.main` refuses
+--     class 3 by name instead.
 --   * a non-word result is NOT class 2.  `rt_callwN` returns the raw word and
 --     the driver boxes it with `mknum`, which is a NUMBER constructor; an
 --     aggregate result (the `rawAbi` OVERRIDE keys, Rt-only and never in this
 --     table) has no box.
+--
+-- CLASS 0 IS THEREFORE EXACTLY THE VALUE ABI (`rt_callN` in, `:val` out): every
+-- signature this table can hand it is one the value ladder serves, and a
+-- word-ABI signature is class 2 or class 3 — never 0.  A `val` PARAMETER beside
+-- a word RESULT stays class 0, and correctly so: a `val` keeps the VALUE ABI
+-- (`wordAbiSig`), so the value boundary TAGS the returned word (`return 7`
+-- stores 56) and the driver's `:val` read is right (MEASURED: class-0 row,
+-- `UserMidWordStruct.valw 5` -> 7).
 entryAbiClass : PendingFunc -> Int
 entryAbiClass p =
     if List.any (\w -> w == 0) p.paramWidths || p.func.ret == Base D then
         1
+
+    else if p.rawAbi && isWordRetClass p.func.ret && not (List.all (\w -> w == 1) p.paramWidths) then
+        3
 
     else if p.rawAbi && List.all (\w -> w == 1) p.paramWidths && isWordRetClass p.func.ret then
         2
