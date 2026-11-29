@@ -20943,7 +20943,19 @@ withPrologue layout pending0 =
         --     hold a GC-safe word.  The ORDER is the correctness property.
         liveZero =
             if nativeFrame && not zeroBump then
-                [ Store (valueStoreOf layout) (Il.Con 0) (Il.Tmp livePtrTmp) ]
+                -- THE LIVE WORD IS A MACHINE WORD, so the zero store is a
+                -- MACHINE store at both widths (VAL-REMOVAL V1/U1c-2b).  At 8
+                -- bytes `valueStoreOf` IS StoreL, so this changes nothing
+                -- there, and at 4 it is the only correct store: the word is
+                -- read by both chain walkers with `wload` (a 64-bit load), so
+                -- a `storew` left its high half as stack garbage and a collect
+                -- between the link and the frame's first bump scanned a
+                -- garbage-length slot range.  MEASURED as a defect (a w32 frame
+                -- walk read 0x7fff… as a length) — but NOTE it was NOT the
+                -- whole of the w32 corruption: with this fixed the collector
+                -- still fails above ~150k live objects, which is why Rt.collect
+                -- and Rt.gcScavenge remain fail-closed at 4 bytes.
+                [ Store StoreL (Il.Con 0) (Il.Tmp livePtrTmp) ]
 
             else
                 []
