@@ -1,0 +1,63 @@
+// F10 — A CALL TO A `-> float` DEFUN IS A FLOAT WORD, end to end on the WORD
+// arm.
+//
+// `isFloatExp` (LowerToIr) had no `Ast.ECall` arm, so its wildcard classified
+// every call as a WORD: `-(Mod.f(x))` lowered to the integer `0 - n` over a `d`
+// temp and the emitter refused it —
+//
+//   qbe: float-word position holds a non-float raw node (rawBin)
+//
+// MEASURED on the pristine base (main @ ecd6ba7, one build): this fixture did
+// not compile at all.  The fix is the arm that reads `st.floatRet`, the
+// module's `-> float` table — the surface mirror of the same rule
+// `Mid.Rt.floatRetTable` applies for the QBE side, so the class the negation
+// sees and the class the call is emitted with cannot drift.
+//
+// The four shapes below cover the positions a float operand can appear in, and
+// `answer` reaches them all (an unreached defun is pruned before lowering, so
+// it would measure nothing):
+//
+//   * `neg`    — `-f(x)`: the negation of the call, the shape that used to die
+//   * `mulneg` — `f(x) f* -1.0`: the hand-written spelling `neg` must agree
+//                with (this one already reached `rawFltArg`'s RawCall arm; the
+//                row says so, so the unit's half is visible)
+//   * `argpos` — `h(f(x))` with `h` taking a `float`: the float ARGUMENT seat
+//   * `f`      — `1.5`: the call whose result is boxed by `mkflt`
+//
+// `answer` is `inv(neg(0.0)) + argpos(2.5) + f(1.5)`: neg(+0) = -0, inv(-0) =
+// -Infinity, and -Infinity + 2.5 + 1.5 stays -Infinity.  The negation's SIGN is
+// the observable (a word-subtract spelling is the compile failure above, and an
+// integer subtract of the call would be the same failure), while `argpos` and
+// `f` are compiled and executed in the same group — a class regression in
+// either is a compile failure of this fixture, never a silent pass.
+module UserMidFloatcall
+
+export UserMidFloatcall.answer : val -> val
+
+defun UserMidFloatcall.f(x : float) -> float {
+  return x;
+}
+
+defun UserMidFloatcall.h(x : float) -> float {
+  return x;
+}
+
+defun UserMidFloatcall.inv(x : float) -> float {
+  return 1.0 f/ x;
+}
+
+defun UserMidFloatcall.neg(x : float) -> float {
+  return -UserMidFloatcall.f(x);
+}
+
+defun UserMidFloatcall.mulneg(x : float) -> float {
+  return UserMidFloatcall.f(x) f* -1.0;
+}
+
+defun UserMidFloatcall.argpos(x : float) -> float {
+  return UserMidFloatcall.h(UserMidFloatcall.f(x));
+}
+
+defun UserMidFloatcall.answer(a : val) -> val {
+  return mkflt(UserMidFloatcall.inv(UserMidFloatcall.neg(0.0)) f+ UserMidFloatcall.argpos(2.5) f+ UserMidFloatcall.mulneg(1.5));
+}

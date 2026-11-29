@@ -946,6 +946,19 @@ QBE_VALREP=val run_mid user-mid-negzero-val UserMidNegzeroRun.main tools/qbe/fix
 # pin the shape, the identity against `x f* -1.0`, the integer control and the
 # double flip.
 run_mid user-mid-floatneg UserMidFloatnegRun.main tools/qbe/fixtures/user-mid-floatneg.elm tools/qbe/fixtures/user-mid-floatneg.mid
+# F10: A CALL TO A `-> float` DEFUN IS A FLOAT WORD (word arm only — the val arm
+# is being dropped, so there is deliberately NO `-val` twin here).  `isFloatExp`
+# had no `ECall` arm, so `-(Mod.f(x))` lowered to the integer `0 - n` over a `d`
+# temp and DIED at the emitter: `qbe: float-word position holds a non-float raw
+# node (rawBin)` (MEASURED on the base tree — this fixture did not compile).
+# The fixture reaches every float position a call can appear in: the negation
+# (`neg`), the hand-written `f* -1.0` twin (`mulneg`), the float ARGUMENT seat
+# (`argpos`) and `mkflt` of a call result (`f`), and `answer` adds all three
+# evaluated shapes so an unreached one cannot hide.  The golden `-Infinity` is
+# the negation's SIGN reaching the printed value: `neg(+0) = -0` and
+# `1.0 f/ -0.0 = -Infinity`.  `TestMain` rows `FCALL (a)`-`(e)` pin the emit
+# shapes and the `-> word` control.
+run_mid user-mid-floatcall UserMidFloatcallRun.main tools/qbe/fixtures/user-mid-floatcall.elm tools/qbe/fixtures/user-mid-floatcall.mid
 # DPARAM: a `float` PARAMETER on the word ABI — a MIXED class parameter list
 # (C's `double f(double x, long y)`), end to end on BOTH arms.  The checker
 # used to refuse every float parameter (J11, "a float parameter is not a

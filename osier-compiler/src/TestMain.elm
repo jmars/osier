@@ -16866,6 +16866,7 @@ checks rt rawMidText =
         ++ midcFltLitRows rt rawMidText
         ++ midcFloatZeroRows rt rawMidText
         ++ midcFloatNegRows rt rawMidText
+        ++ midcFloatCallRows rt rawMidText
         ++ midcWithRootsScopeRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
@@ -31026,6 +31027,156 @@ f8DblNegMid =
 f8IntNegMid : String
 f8IntNegMid =
     "module FltlN5\ndefun FltlN5.f(n : word) -> word {\n  return -n;\n}"
+
+
+{-| F10 — a CALL to a `-> float` defun (`Mod.f(x)`) is a FLOAT word.
+
+`isFloatExp` had no `Ast.ECall` arm, so its wildcard classified every call as a
+WORD: `-(Mod.f(x))` lowered to the integer `0 - n` over a `d` temp and the
+emitter refused it at its own float-word position.  MEASURED on the pristine
+base (main @ ecd6ba7, one build, `/tmp/f10probe`): `qbe-mk: compile failed: err
+qbe: float-word position holds a non-float raw node (rawBin)` for BOTH the
+return position (`g(x) = -f(x)`) and the float ARGUMENT position
+(`inv(-(f(0.0)))`).  The fix is the arm reading `st.floatRet` — the module's
+`-> float` table (`LowerToIr.floatRetTable`, the surface mirror of
+`Mid.Rt.floatRetTable`), so the class the negation sees and the class the call
+is emitted with are ONE fact.
+
+THE KEY SPELLING is load-bearing: `Parse` makes `Mod.f(..)` one
+`ECall "Mod.f"` key and a defun's own `key` is that same dotted string, so row
+(a)'s `=d mul` can only appear where the two spellings meet (a bare-key table
+would leave the body the base's word subtract — the rows are the detector).
+
+The BEHAVIOUR is the qbe-check row `user-mid-floatcall` (golden `-Infinity`).
+-}
+midcFloatCallRows : Rt.Runtime -> String -> List String
+midcFloatCallRows rt rawMidText =
+    case Rt.loadArm True 64 rawMidText of
+        Err _ ->
+            [ check "FCALL (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every row here reads the word arm" False ]
+
+        Ok wordRt ->
+            [ check "FCALL (a) `-(Mod.f(x))` with `f` a `-> float` defun is a FLOAT negation: the call emits `=d call $q_..f(d %..)` and the negation is `=d mul` against the `{ d d_-1.0 }` item, and the defun carries NO `=l sub 0,`/`=d sub`.  The arm's KEY is the dotted spelling `Parse` builds (`Mod.f`) against the defun's own `key` — a bare-key table would leave this body a word subtract, i.e. exactly the base's loud failure"
+                (case emitUserSsaWord wordRt f10CallNegMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        let
+                            fn =
+                                f10Entry "$q_FltlC1_x2eg" ssa
+                        in
+                        String.contains "=d call $q_FltlC1_x2ef(d %" fn
+                            && String.contains "=d mul" fn
+                            && String.contains "{ d d_-1.0 }" ssa
+                            && not (String.contains "=l sub 0," fn)
+                            && not (String.contains "=d sub" fn)
+                )
+
+            , check "FCALL (b) `Mod.f(x) f* -1.0` — the hand-written spelling row (a) must agree with — reaches the same emit: the call is `=d call` and the multiply is `=d mul` against the `-1.0` item.  (`EFltBin`'s operands already reached `rawFltArg`'s RawCall arm; this row says so, so a reader knows which half the unit fixed)"
+                (case emitUserSsaWord wordRt f10CallMulMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        let
+                            fn =
+                                f10Entry "$q_FltlC2_x2eg" ssa
+                        in
+                        String.contains "=d call $q_FltlC2_x2ef(d %" fn
+                            && String.contains "=d mul" fn
+                            && String.contains "{ d d_-1.0 }" ssa
+                            && not (String.contains "=l sub 0," fn)
+                )
+
+            , check "FCALL (c) `mkflt(Mod.f(1.5))`: the call's result temp is written into the Value cell with `stored` (8 bytes) and never `storel` — the `d` class the call site decided is the class the cell writer reads, so a float result cannot be stored as a word"
+                (case emitUserSsaWord wordRt f10CallBoxMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        let
+                            fn =
+                                f10Entry "$q_FltlC3_x2eg" ssa
+                        in
+                        String.contains "=d call $q_FltlC3_x2ef(d %" fn
+                            && String.contains "stored %t1, " fn
+                            && not (String.contains "storel %t1, " fn)
+                )
+
+            , check "FCALL (d) FLOAT ARGUMENT POSITION: `Mod.h(Mod.f(x))`, both `-> float`, passes the call's `d` temp as the second call's `d` parameter (`=d call $q_..h(d %t..)`) — the callee's declared class is read from the ABI table at both ends, so a float result cannot enter a call as a word"
+                (case emitUserSsaWord wordRt f10CallArgMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        let
+                            fn =
+                                f10Entry "$q_FltlC4_x2eg" ssa
+                        in
+                        String.contains "=d call $q_FltlC4_x2ef(d %" fn
+                            && String.contains "=d call $q_FltlC4_x2eh(d %t" fn
+                            && not (String.contains "=l sub 0," fn)
+                )
+
+            , check "FCALL (e) THE CONTROL — a `-> word` defun call STILL classifies as a word: `-(Mod.w(n))` keeps the integer `=l sub 0, %t` over an `=l call`, and carries no `d` node.  This is the row that says the new arm is a MEMBERSHIP test on the module's `-> float` set, not `a call is a float`"
+                (case emitUserSsaWord wordRt f10CallWordMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        let
+                            fn =
+                                f10Entry "$q_FltlC5_x2eg" ssa
+                        in
+                        String.contains "=l call $q_FltlC5_x2ew(l %a0)" fn
+                            && String.contains "=l sub 0, %t0" fn
+                            && not (String.contains "=d " fn)
+                            && not (String.contains "loadd" fn)
+                )
+            ]
+
+
+{-| ONE emitted defun body, by the mangled symbol in its `function` line — the
+rows above read the body of a SPECIFIC defun (the probe), where `fltlitEntry`
+takes the first `Fltl` function it finds.
+-}
+f10Entry : String -> String -> String
+f10Entry sym ssa =
+    ssa
+        |> String.split "\nfunction "
+        |> List.filter
+            (\chunk ->
+                (String.lines chunk |> List.head |> Maybe.withDefault "")
+                    |> String.contains sym
+            )
+        |> List.head
+        |> Maybe.withDefault ""
+
+
+f10CallNegMid : String
+f10CallNegMid =
+    "module FltlC1\nexport FltlC1.box : val -> val\ndefun FltlC1.g(x : float) -> float {\n  return -FltlC1.f(x);\n}\ndefun FltlC1.f(x : float) -> float {\n  return x;\n}\ndefun FltlC1.box(a : val) -> val {\n  return mkflt(FltlC1.g(0.0));\n}"
+
+
+f10CallMulMid : String
+f10CallMulMid =
+    "module FltlC2\nexport FltlC2.box : val -> val\ndefun FltlC2.g(x : float) -> float {\n  return FltlC2.f(x) f* -1.0;\n}\ndefun FltlC2.f(x : float) -> float {\n  return x;\n}\ndefun FltlC2.box(a : val) -> val {\n  return mkflt(FltlC2.g(0.0));\n}"
+
+
+f10CallBoxMid : String
+f10CallBoxMid =
+    "module FltlC3\nexport FltlC3.box : val -> val\ndefun FltlC3.g(a : val) -> val {\n  return mkflt(FltlC3.f(1.5));\n}\ndefun FltlC3.f(x : float) -> float {\n  return x;\n}\ndefun FltlC3.box(a : val) -> val {\n  return FltlC3.g(a);\n}"
+
+
+f10CallArgMid : String
+f10CallArgMid =
+    "module FltlC4\nexport FltlC4.box : val -> val\ndefun FltlC4.g(x : float) -> float {\n  return FltlC4.h(FltlC4.f(x));\n}\ndefun FltlC4.f(x : float) -> float {\n  return x;\n}\ndefun FltlC4.h(x : float) -> float {\n  return x;\n}\ndefun FltlC4.box(a : val) -> val {\n  return mkflt(FltlC4.g(0.0));\n}"
+
+
+f10CallWordMid : String
+f10CallWordMid =
+    "module FltlC5\nexport FltlC5.box : val -> val\ndefun FltlC5.g(n : word) -> word {\n  return -FltlC5.w(n);\n}\ndefun FltlC5.w(x : word) -> word {\n  return x;\n}\ndefun FltlC5.box(a : val) -> val {\n  return mknum(FltlC5.g(7));\n}"
 
 
 {-| J17 — `return`/`recur` INSIDE A LOOP BODY is a LOUD REJECT (the loop
