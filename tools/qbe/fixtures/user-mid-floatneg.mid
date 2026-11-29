@@ -1,0 +1,54 @@
+// F8 — UNARY MINUS ON A FLOAT EXPRESSION is a SIGN FLIP, end to end on the
+// WORD arm.
+//
+// `-x` on a float used to lower to `itof(0) f- x`, i.e. (+0) - x.  For x = +0
+// that is (+0) - (+0) = +0, so the negation of a zero was a POSITIVE zero:
+// `1.0 f/ (-x)` with x = +0.0 printed `Infinity`, while the LITERAL `-0.0`
+// printed `-Infinity` (F5 fixed the literal's path: the parser's float arm is
+// `f * -1.0` and the data item keeps its sign).  Two spellings of one value
+// disagreed; this unit gives the expression path the literal path's
+// arithmetic: `-x` lowers to `x f* -1.0`.
+//
+// Multiplication by -1.0 is EXACT negation for every f64 — it flips the sign
+// bit and nothing else, so (+0) -> (-0), (-0) -> (+0), +inf -> -inf, and a NaN
+// stays a NaN (the payload does not change, the sign does).  The old
+// `itof(0) f- x` shape is right for every value EXCEPT the zeros, which is the
+// one class IEEE distinguishes and the only place the two spellings disagree.
+//
+// Every shape below is REACHED from `answer` (an unreached defun is pruned
+// before lowering, so it would measure nothing):
+//
+//   * `half` — `1.0 f/ (-x)`: the negation in a float OPERAND position, which
+//              is the shape the unit is about (the value this probe prints is
+//              the whole observable)
+//   * `dbl`  — `-(-x)`, the DOUBLE flip: `-(-(+0))` must be `+0`.  A rewrite
+//              that collapsed two negations, or that negated the wrong
+//              operand, reads -0 here
+//   * `inv`  — `1.0 f/ x`: turns a zero's SIGN into ±Infinity, so the sign
+//              `dbl` produced is visible in the printed value
+//
+// `answer` is `half(0.0) f* inv(dbl(0.0))`: half(+0) = -inf, dbl(+0) = +0,
+// inv(+0) = +inf, and (-inf) * (+inf) = `-Infinity`.  Both factors are
+// load-bearing: losing EITHER sign makes that factor +inf and the product
+// `Infinity`, which is exactly what the base tree printed (every negation was
+// (+0) - x, so half(+0) = +inf and dbl(+0) = +0) — the red-first output this
+// fixture was written against.
+module UserMidFloatneg
+
+export UserMidFloatneg.answer : val -> val
+
+defun UserMidFloatneg.half(x : float) -> float {
+  return 1.0 f/ (-x);
+}
+
+defun UserMidFloatneg.dbl(x : float) -> float {
+  return -(-x);
+}
+
+defun UserMidFloatneg.inv(x : float) -> float {
+  return 1.0 f/ x;
+}
+
+defun UserMidFloatneg.answer(a : val) -> val {
+  return mkflt(UserMidFloatneg.half(0.0) f* UserMidFloatneg.inv(UserMidFloatneg.dbl(0.0)));
+}

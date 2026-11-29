@@ -933,6 +933,21 @@ QBE_VALREP=val run_mid user-mid-fltlit-val UserMidFltlitRun.main tools/qbe/fixtu
 # because the sign must not depend on which arm's literal path ran.
 run_mid user-mid-negzero UserMidNegzeroRun.main tools/qbe/fixtures/user-mid-negzero.elm tools/qbe/fixtures/user-mid-negzero.mid
 QBE_VALREP=val run_mid user-mid-negzero-val UserMidNegzeroRun.main tools/qbe/fixtures/user-mid-negzero.elm tools/qbe/fixtures/user-mid-negzero.mid
+# F8 — UNARY MINUS ON A FLOAT EXPRESSION, word arm only (the val arm is being
+# dropped, so there is deliberately NO `-val` twin on this row).  `-x` on a
+# float lowered to `itof(0) f- x`, i.e. (+0) - x; for x = +0 that is +0, so the
+# negation of a zero was a POSITIVE zero and the same expression that F5's
+# LITERAL path printed as `-Infinity` (`1.0 f/ -0.0`) printed `Infinity`
+# (`1.0 f/ (-x)`, x = +0.0) — MEASURED on the base tree, that disagreement is
+# this unit.  The rewrite is `x f* -1.0` (EXACT negation: it flips the sign bit
+# and nothing else), the same arithmetic `negNumberLitParser`'s float arm uses.
+# The golden `-Infinity` is the behaviour, and it is load-bearing on BOTH
+# negations the fixture reaches: `half(+0)` must be -inf AND `dbl(+0) = -(-(+0))`
+# must be +0, because `answer` is `half(0.0) f* inv(dbl(0.0))` and losing either
+# sign makes the product `+Infinity`.  `TestMain` rows `FNEG (a)`,`(c)`-`(e)`
+# pin the shape, the identity against `x f* -1.0`, the integer control and the
+# double flip.
+run_mid user-mid-floatneg UserMidFloatnegRun.main tools/qbe/fixtures/user-mid-floatneg.elm tools/qbe/fixtures/user-mid-floatneg.mid
 # DPARAM: a `float` PARAMETER on the word ABI — a MIXED class parameter list
 # (C's `double f(double x, long y)`), end to end on BOTH arms.  The checker
 # used to refuse every float parameter (J11, "a float parameter is not a
