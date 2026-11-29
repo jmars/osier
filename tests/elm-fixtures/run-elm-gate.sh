@@ -3700,6 +3700,30 @@ elmerr hkt_functor_ambig 'ambiguous instance for HktFunctorAmbig.Functor a: HktF
 run hkt_peruse main "$(read_expected hkt_peruse)"
 elmerr hkt_noarity 'cannot unify number with List Int Int'
 
+# ==================== A5 U4: THE EXAMPLE (examples/research/a5-hkt/) =======
+#
+# The arc's program, as a program rather than a fixture:
+# `examples/research/a5-hkt/Functor.elm` is the WBY/Kmett `Functor` shape at
+# v1's size — the class ADT `type Functor f = Functor { fmap : (a -> b) -> f a
+# -> f b }` (its parameter is a `Type -> Type` constructor), the instance
+# `given functorList : Functor List`, the parametric consumer
+# `fmap : (given Functor f) -> (a -> b) -> f a -> f b`, and THREE uses at two
+# element types, one of them NESTED (`fmap String.fromInt (fmap double [ 3, 4
+# ])`) — so a seat that shared one instantiation per clause, or that resolved
+# the dictionary per branch, would red the printed line.
+#
+# The twin `FunctorMaybe.elm` is the SAME class over `Maybe` in its own module:
+# v1 allows one instance per parametric consumer per MODULE, because resolution
+# runs once per callee clause against the scoped table (`hkt_functor_ambig`
+# pins the refusal of the two-instance module). It carries its own `main` and
+# is not a row — the directory's README quotes its measured line.
+#
+# Like `a3f_example` this is an `add_check natrun` over a file OUTSIDE
+# tests/elm-fixtures: it registers NO compile group, so the corpus baseline's
+# artifact set stays 189 and byte-identity keeps proving no live program moved.
+A5HKT="$ROOT/examples/research/a5-hkt"
+add_check natrun hkt_example main "$(read_expected hkt_example)" "" "" "$A5HKT/Functor.elm" "" hkt_example "$A5HKT/Functor.elm"
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any

@@ -162,6 +162,15 @@ a functor may take a dictionary as an ordinary argument.
   (`"42|hi"`); gate row `given_codec`. The same directory carries
   `GivenCodecParametric.elm`, the design's parametric spelling, which is REFUSED
   (see §5); gate row `given_codec_parametric`.
+- `examples/research/a5-hkt/` — the `Functor` class over a type CONSTRUCTOR: the
+  second class shape after §1's `Show a` (the first is a class over a type, this
+  is a class over a constructor). `type Functor f = Functor { fmap : (a -> b) ->
+  f a -> f b }` with `f : Type -> Type`, one instance `given functorList :
+  Functor List`, the parametric consumer `fmap : (given Functor f) -> (a -> b) ->
+  f a -> f b`, and a program reading it at two element types (`"1,2|6,8"`); the
+  Maybe twin is a separate module because resolution runs once per callee clause
+  (§5.7's rule); gate row `hkt_example`. The kind machinery behind it is A5's and
+  is documented in `docs/hkt.md`.
 
 ## 5. The boundaries (each MEASURED, none of them a soundness hole)
 

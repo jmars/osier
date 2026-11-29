@@ -991,6 +991,14 @@ argument [M].
    free variable of the body rigid. The RESULT rule is untouched — that is what keeps
    `tier_R`'s seat.
 
+**Update (A5 U2, `main` @ `e28f9c1`).** The kind guard these rules cite
+(`Type/Unify.elm:470-473` in this section's numbering) is `bindVar`'s
+`kindAdmitsBinding` test at `Type/Unify.elm:711`, with the predicate at `:767-781`:
+A5 added a **`KArrow` branch** — a `Type -> Type` variable binds ONLY a bare
+`TCon _ []` or a same-kind variable — and the `KRow`/`KLabel` branches are unchanged,
+so rules 2-3 read as written. The constructor-variable surface that branch serves is
+`docs/hkt.md`.
+
 #### 13.2.3 The mechanism
 
 D4 is **the builtin's selection precondition meeting rigidity**, in two measured variants,

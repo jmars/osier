@@ -1522,6 +1522,29 @@ affecting only completeness or diagnostics.
    the bare `∀ Q, ¬ Q.row ρ → Unifies Q …` is refuted at `Q := Rigid.addRow R β`;
    and the rule is PERMISSIVE against the checker in two ways §2.4's RESIDUE names
    (permanent freeze marks; the nested `useDischarge` recursion).
+12. **Higher-kinded application (R-KIND-APP) — implemented, not mechanized, with its
+   injectivity premise named — [S, with one named premise].** A5 landed constructor
+   variables: `Kind += KArrow Kind Kind` (`Type/Representation.elm:68-72`), `Type +=
+   TApp head args` (`:147-151`), a syntactic kind prescan, and the unifier's two
+   application rules (`Type/Unify.elm:422-458`; `bindVar`'s `KArrow` branch at `:711`,
+   predicate `kindAdmitsBinding` `:767-781`). **This spec has no kind judgement** —
+   `Ty`, `Row` and `Label` are the only kinds and a type is never applied — so `f a` is
+   outside the calculus as written, and two obligations are NAMED rather than discharged:
+   (i) **R-KIND-APP**: `Γ ⊢ τ₁ : κ₁ → κ₂` and `Γ ⊢ τ₂ : κ₁` imply `Γ ⊢ τ₁ τ₂ : κ₂`, which
+   needs a kind judgement `lean/Typing.lean` does not have today (the calculus is
+   mono-kinded except for rows and labels); and (ii) the unifier lemma that
+   `Unifies (τ₁ τ₂) (τ₁' τ₂')` under constructor-variable heads decomposes to
+   `Unifies τ₁ τ₁'` and `Unifies τ₂ τ₂'` — the **injectivity premise**: constructor
+   variables range over injective type constructors. It is stated as a premise, the way
+   `appPoly`'s escape premise is, and it is exactly the standard HKT rule the unifier's
+   rule (i) implements. Why this is [S] and not a hole: v1's fragment is `KArrow` with
+   `KType` domains ONLY (no higher-rank kinds, no kind polymorphism — both refused by
+   name), every unifier pairing outside the two rules is `CannotUnify`, and the
+   declaration seat refuses an unknown constructor name rather than defaulting. So the
+   implementation is fail-closed, the mechanization is absent, and A5's soundness claim is
+   gate-level (`docs/hkt.md` §7). Item 3's per-file approximation is this item's
+   front-end twin: an imported ADT's kind is unknown, and the seat REFUSES (a loud false
+   reject, pinned) rather than guessing. Parked as A5's P7.
 
 ---
 

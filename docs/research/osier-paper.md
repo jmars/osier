@@ -2427,6 +2427,23 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   so a cross-file bare row parameter could kind as a type variable — a soundness-relevant
   approximation, unexercised by the corpus and fixtures. The declarative spec states kinds;
   the elaboration is a front-end concern.
+- **Higher-kinded types are a v1 fragment, and their soundness is gate-level** *(A5, four units;
+  landed, not mechanized)*. A class may be parameterized by a type **constructor**
+  (`type Functor f = Functor { fmap : (a -> b) -> f a -> f b }`), an instance names a bare
+  constructor (`given functorList : Functor List`), and a consumer `(given Functor f) -> (a -> b)
+  -> f a -> f b` resolves once per callee clause and runs — `examples/research/a5-hkt/`, rows
+  `hkt_id` … `hkt_functor_*` … `hkt_example`; the reference is `docs/hkt.md`. What is NOT
+  claimed, each refused by name: **kind polymorphism** (no `type f.` binder over a constructor
+  variable — `hkt_binder`), **higher-rank kinds** (`f g a` — `hkt_domain`), **kind-annotation
+  syntax** (inference only), and **cross-module classes/kinds** — the kinds table is per FILE,
+  so an imported ADT's kind is unknown and the declaration seat refuses *loudly* rather than
+  guessing (a pinned false reject; the per-file approximation above, seen from the constructor
+  side). Two consequences are stated as limits, not hedges: a constructor-variable application
+  must be written on **one line** (the parser's same-line peek; the alternative consumes the
+  next declaration — measured), and the unifier's injectivity rule is **implemented and not
+  mechanized** — R-KIND-APP is named with its injectivity premise in
+  `docs/research/row-gadt-calculus.md` §8 item 12 — so the mode is fail-closed checking with
+  gate-level evidence, not a typing theorem.
 - **Rank-2 types are checkable where a signature puts them, and never inferable** *(A2b's four
   positions, plus A3f's package seat)*. A nested `type` binder is admitted — and **checked** — as a
   function's argument domain, a record field, an arrow's result, and an annotated `let`; it is
@@ -3288,3 +3305,53 @@ first run at this freeze. The staging half's economic spread is unchanged as a c
 re-measured here. The counts printed inside Appendix A's introduction and in Sections 3 and 6
 ("`PASS=552`", "552 rows", "the gate's 552 checks") are superseded by this correction and by the
 number freeze note, in the same way the previous pass's inline figures were.
+
+---
+
+### Appendix A correction (2026-11-29, A5: higher-kinded types, and a count refresh)
+
+**This correction supersedes nothing above; it re-measures the counts at a later hash and adds the HKT
+row to §8.** Between the G10-s5 freeze (`123f0f1`) and this unit's freeze (`fcf2130`) the A5 arc landed
+end to end — U1 the parser arm and the representation (`Kind += KArrow`, `Type += TApp`), U2 kind
+inference, the unifier's two application rules and the by-name door, U3 the given-Functor composition (a
+PROVE unit, zero checker change), U4 the example and `docs/hkt.md` — plus units this paper does not cite.
+Every count below was re-measured in one run at `fcf2130`, from a seam-built compiler in a worktree
+(ledger #599); the corpus and the gate are the same commands Appendix A names.
+
+| figure | measured at `123f0f1` | measured at `fcf2130` |
+|---|---|---|
+| the fixture gate | `PASS=597 FAIL=0` | `PASS=791 FAIL=0` |
+| the generated registry | `MATRIX.md`, 597 rows | `MATRIX.md`, 791 rows |
+| the corpus byte anchor | `BYTE-IDENTICAL (170 artifacts = 170 baseline entries)` | `BYTE-IDENTICAL (189 artifacts = 189 baseline entries)` |
+| the unit suite | `All 1502 assertions passed.` | `All 1669 assertions passed.` |
+| Lean theorems | **224** — 98 row-and-typing, 126 staging | **224** — unchanged by measurement: the diff of `lean/` between `123f0f1` and `fcf2130` is empty (A5 touched no Lean file) |
+| Lean axiom parameters | 3 | 3 (unchanged: `Unifies`, `Captures`, `unifies_field_projection`) |
+| Lean `sorry`/`admit` | 0 | 0 |
+| the runTask branch recount | 16 of 20 | 16 of 20 — **not re-run** at this freeze; no source it reads moved |
+
+**The gate's growth, by the unit that registered the row (measured from the registry).** A5 registered 21
+of the 194 new rows: the 20 `hkt_*` rows (13 in U2 — five positives, eight named refusals — and seven in
+U3) plus `hkt_example` in U4, net of U1's `hkt_door` (retired in U2; its fixture became `hkt_id`). The
+remaining 173 belong to units between the two freezes that this paper does not cite — that figure by
+subtraction (791 − 597 − 21), not by reading each row's commit. The corpus grew by 19 artifacts, and the
+attribution is measured: 11 are the alias-row arc's (`aliasrow_*`, 170 → 181 at `d3085ef`), five are A5
+U2's positive rows (`181 → 186` at `d0aa1ce`), and three are A5 U3's (`186 → 189` at `6dbd15a`); A5 U4
+registers NO compile group (`hkt_example` is the `a3f_example` shape), so the anchor stays 189 and the
+check is green on its first run at this freeze. No artifact moved under any of those re-freezes — every
+one was a `+`-only hunk.
+
+**The HKT datum this correction adds** (§8's new bullet): `examples/research/a5-hkt/Functor.elm` prints
+`"1,2|6,8"` natively and its Maybe twin `"7"` — the class-over-a-constructor composition (A5 × A3) as a
+running program, pinned by the single row `hkt_example`. Its artifact is byte-identical across two
+compiles (1,871,472 B) and carries no kind byte at all (`rg -c 'KArrow|TApp'` on it = 0), which is the
+erasure claim: a constructor application is a type-checker fact and nothing behind it. What is **not**
+claimed is the mechanization: R-KIND-APP is named with its injectivity premise in
+`docs/research/row-gadt-calculus.md` §8 item 12, so A5's soundness is gate-level, and the v1 fragment
+refuses kind polymorphism, higher-rank kinds, kind annotations and cross-module classes by name (rows
+`hkt_binder`, `hkt_domain`, the two-instance module, and the imported-ADT false reject).
+
+**What did not move.** The Lean development (theorem count, axiom set, `sorry` count) — empty diff, not a
+re-run. The corpus byte-identity *invariant* as a claim about the compiler: green on its first run here.
+The staging half's economic spread is unchanged as a claim and is not re-measured. The counts printed
+inside Appendix A's introduction and in Sections 3 and 6 are superseded by this correction, in the same
+way the previous passes' inline figures were.
