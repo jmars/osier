@@ -6390,6 +6390,28 @@ checks rt rawMidText =
             _ ->
                 False
         )
+    , check "VAL-REMOVAL U1c-3b (c) — THE RECORD-LITERAL SEAT IS THE BARRIER AT 4 BYTES AND THE PLAIN STORE AT 8. The seat's premise was 'the block was allocated one statement ago, so it cannot be old' — TRUE for a nursery-sized request and FALSE for one the nursery cannot hold: gcAlloc's old path takes it (MEASURED at the seat: `Rt.allocRecord(400000)` answers OLD at w32 under QBE_MIDGC_YOUNG_MB=1), and an old record whose fields are young Values is never recorded if the store is plain, so the next scavenge reclaims them. The w32 seat is therefore `Rt.vecStoreYoung` (the same pair the runtime's OWN record builders already reach through `vecstore`); the 8-byte seat keeps `Rt.vecStorePlain`, which is also the young-OFF build's seat on both widths (row 6325 above pins that side). WOULD FAIL: the unconditional `Rt.vecStorePlain` this replaced at both record-literal seats."
+        (case
+            ( QbeLower.lowerWith RtLayout.word32Layout rt False False False True True True True 1 True { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
+            , QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 True { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
+            )
+         of
+            ( Ok w32Mod, Ok w64Mod ) ->
+                let
+                    w32Txt =
+                        Print.print w32Mod
+
+                    w64Txt =
+                        Print.print w64Mod
+                in
+                String.contains "call $q_Rt_x2evecStoreYoung(" w32Txt
+                    && not (String.contains "call $q_Rt_x2evecStorePlain(" w32Txt)
+                    && String.contains "call $q_Rt_x2evecStorePlain(" w64Txt
+                    && not (String.contains "call $q_Rt_x2evecStoreYoung(" w64Txt)
+
+            _ ->
+                False
+        )
     , check "THE EMITTED SYMBOL CELL: a code-2 block with a ONE-WORD raw body (the name pointer), tagged `...001` (perf word-arm-records R1). `Rt.allocSym` (the seat, whose header carries code 2) then ONE body store and the tag. THE SHAPE IS THE RUNTIME'S, MEASURED, not the design's two-word `[bytes, length]`: `Rt.intern`'s word splice builds `allocKind(mknum(2), mknum(1))` + one store, and a two-word literal beside a one-word interned symbol would make any future length reader an OVERRUN on the interned one.  THE VAL ARM keeps its 40-byte record (`storew 2` + a payload pointer) and names no seat - the two arms' cells are pinned as the DIFFERENT shapes they are"
         (case
             ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Sym)) (WordArmProbe.defuns WordArmProbe.Sym) "Sy.f"
@@ -9748,6 +9770,41 @@ checks rt rawMidText =
     -- into an ALWAYS-PRESENT rtDeps row would drag an absent defun into a
     -- plain MIDGC build's seed closure and Lower would die "unknown global" —
     -- the loud end of the rule; the pin makes the rule itself a test.
+    , check "VAL-REMOVAL U1c-3b (a) — THE 4-BYTE COPIER READS THE WHOLE NURSERY AND REDIRECTS A FORWARDED BLOCK. The width-ported `Rt.gcScavPtr` answered every pointer >= youngCursor UNCHANGED; the scavenge RESETS the cursor to youngStart, so a stale reference to an ALREADY-EVACUATED block (FWD set, a live old copy — the crash-state probe measured exactly that) sat above the reset cursor and was never repaired. The text now admits the whole range and redirects a forwarded block to its copy, bounds-checked to old space so a garbage header word in the unallocated tail cannot fabricate an answer. WOULD FAIL (red-first, the pre-fix w32 text): `ptr >= region->youngCursor` in the guard, no `word fwd = vload(ptr, -1)` bind, no `fwd < region->cursor` bound. The 8-byte twins must NOT gain any of it — they keep their own `youngCursor` guard, so this row also pins the w64 text still."
+        (let
+            w32 =
+                codeLines (defunText "Rt.gcScavPtr" (splicedOr True 32 rawMidText))
+
+            w64word =
+                codeLines (defunText "Rt.gcScavPtr" (splicedOr True 64 rawMidText))
+
+            w64val =
+                codeLines (defunText "Rt.gcScavPtr" (splicedOr False 64 rawMidText))
+         in
+         String.contains "if (mkbool(ptr < region->youngStart) || mkbool(ptr >= region->youngEnd)) {" w32
+            && String.contains "word fwd = vload(ptr, -1);" w32
+            && String.contains "if (mkbool(fwd >= region->heapStart) && mkbool(fwd < region->cursor)) {" w32
+            && String.contains "if (mkbool(ptr >= region->youngCursor)) {" w32
+            && not (String.contains "youngEnd" w64word)
+            && not (String.contains "youngEnd" w64val)
+            && not (String.contains "word fwd" w64word)
+        )
+    , check "VAL-REMOVAL U1c-3b (b) — THE 4-BYTE WRITE BARRIER RECORDS BY RANGE, NOT BY CURSOR. `Rt.vecStoreYoung`'s refs guard was `(p >= ys) * (p < yc)`, i.e. it answered 'does this Value name a LIVE young block' — the pre-scavenge question — so a young-range pointer stored into an OLD block AFTER a scavenge (every previous-epoch block is above the reset cursor) was silently dropped and the block never entered the remembered set. The w32 twin's guard is the whole range, spelled as two DISJOINT terms added (the surface's 0/1 arithmetic — no `||`, which would box a Value per test). WOULD FAIL: the one-term cursor guard. The w64 twins keep the cursor form byte for byte."
+        (let
+            w32 =
+                codeLines (defunText "Rt.vecStoreYoung" (splicedOr True 32 rawMidText))
+
+            w64word =
+                codeLines (defunText "Rt.vecStoreYoung" (splicedOr True 64 rawMidText))
+
+            w64val =
+                codeLines (defunText "Rt.vecStoreYoung" (splicedOr False 64 rawMidText))
+         in
+         String.contains "word refs = ((p >= ys) * (p < yc)) + ((p >= yc) * (p < region->youngEnd));" w32
+            && String.contains "word refs = (p >= ys) * (p < yc);" w64word
+            && not (String.contains "word refs = ((p >= ys)" w64word)
+            && String.contains "word refs = ((p1 >= ys) * (p1 < yc)) + ((p2 >= ys) * (p2 < yc));" w64val
+        )
     , check "NURSERY PIN: the QBE_MIDGC_YOUNG-ONLY region of runtime.mid holds EXACTLY the twelve nursery defuns (the eleven scavenge-family ones + zighost Z2's Rt.vecStoreYoung, the write barrier's record half (balanced markers, every young defun inside, no young defun outside)"
         (let
             youngKeys =
