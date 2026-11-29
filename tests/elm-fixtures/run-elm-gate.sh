@@ -3821,6 +3821,35 @@ elmerr hkt_noarity 'cannot unify number with List Int Int'
 A5HKT="$ROOT/examples/research/a5-hkt"
 add_check natrun hkt_example main "$(read_expected hkt_example)" "" "" "$A5HKT/Functor.elm" "" hkt_example "$A5HKT/Functor.elm"
 
+# ==================== A4 U2: THE LENS LIBRARY (examples/research/lenses/) ===
+#
+# `examples/research/lenses/Lens.elm` is van Laarhoven's lens at the size the
+# LANDED checker admits: `Lens s t a b = { run : (type f. Functor f -> (a -> f
+# b) -> s -> f t), get : s -> a }`, the Identity instance, a `lens` BUILDER,
+# `view`/`over`/`set` and `compose` (inner lens first). `LensExample.elm` is the
+# program: two lenses, a pair lens, a composition, the SEVEN laws, and one
+# TYPE-CHANGING use — it prints `"36|7|37|36|jo!|TTTTTTT|n=36"`, where `37` is
+# an Int and `jo!` a String computed through the SAME `run`, so a checker that
+# shared one instantiation of the field would red the line.
+#
+# The shape is the MEASURED boundary, not the plan's scratch shape (handoff-a4-
+# u1-review F2): a `case` on the dictionary taken INSIDE the polytype record
+# field refuses (`lens_dict_case` below pins it), so every dictionary case lives
+# in `mapD` — a plain top-level function whose `f` is a flexible variable — and
+# the field is an APPLICATION of `runFor`, never a lambda (`annotation is too
+# general` otherwise). The README states all of it with the refused probes.
+#
+# Like `a3f_example`/`hkt_example` this registers NO compile group (it owns its
+# native build), so the corpus baseline's artifact set is unchanged and
+# byte-identity keeps proving no existing program's emit moved.
+LEX="$ROOT/examples/research/lenses"
+add_check natrun lens_example main "$(read_expected lens_example)" "" "" "$LEX/LensExample.elm" "" lens_example "$LEX/Lens.elm $LEX/LensExample.elm"
+
+# THE BOUNDARY PIN (the future checker unit's red-first row): the same lens with
+# the dictionary CASED inside its `run` field. The row asserts the compiler
+# refuses it, and the fixture's header quotes the measured verdict verbatim.
+elmerr lens_dict_case 'type variable a is rigid (from the signature) and cannot be unified with'
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any
