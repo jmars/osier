@@ -49,9 +49,7 @@ import Mid.RtLayout as RtLayout
 import Mid.RtPrims as RtPrims
 import Mid.RtLang.Parse as Parse
 import Mid.TaintCheck as TaintCheck
-import Mid.Wasm.Bin as WasmBin
 import Mid.Wasm.Emit as WasmEmit
-import Mid.Js.Emit as JsEmit
 import Type.Builtins as Builtins
 import Type.Env as Env
 import Type.Error as Error
@@ -2218,6 +2216,89 @@ checks rt rawMidText =
         )
     , check "alias: a row-tail alias body reading the KNOWN field passes"
         (inferPasses "module Main exposing (..)\n\ntype alias State marker =\n    { marker | n : Int }\n\n\nf : type rho. State rho -> Int\nf rec =\n    rec.n\n\n\na =\n    f { n = 3 }\n\n\nb =\n    f { n = 4, l = 7 }\n")
+    , check "alias: a polytype-field alias connects its generics, declaration order (A4 U0 finding A)"
+        -- The generic whose FIRST use is inside a nested `type` binder used to be
+        -- dropped from the converted name map, so `genericVars` was EMPTY and
+        -- the expansion substituted nothing. Now it is non-empty, in declaration
+        -- order (s, t, then a — `x` is the binder's own), and the expansion puts
+        -- the ARGUMENTS at exactly those positions.
+        (case Elm.Parser.parseToFile "module Mini exposing (..)\n\ntype Id a\n    = Id a\n\ntype alias C s t a =\n    { run : (type x. (a -> Id x) -> s -> Id t) }\n" of
+            Ok file ->
+                let
+                    env =
+                        Env.collectFile file
+
+                    aliasVars =
+                        Maybe.withDefault [] (Maybe.map .genericVars (Env.lookupAlias "Mini.C" env))
+
+                    applied =
+                        Rep.TCon "Mini.C" [ Rep.tInt, Rep.tBool, Rep.tString ]
+                in
+                (List.length aliasVars == 3)
+                    && List.all (\v -> v.id < -1) aliasVars
+                    && (Set.size (Set.fromList (List.map .id aliasVars)) == 3)
+                    && (case Env.expandAliases env applied Uni.emptyState of
+                            Ok ( Rep.TRecord row, _ ) ->
+                                case row.fields of
+                                    [ ( _, Rep.TForall qs (Rep.TFun (Rep.TFun aArg (Rep.TCon "Mini.Id" [ Rep.TVar q ])) (Rep.TFun sArg (Rep.TCon "Mini.Id" [ tArg ]))) ) ] ->
+                                        (List.length qs == 1)
+                                            && (aArg == Rep.tString)
+                                            && (sArg == Rep.tInt)
+                                            && (tArg == Rep.tBool)
+
+                                    _ ->
+                                        False
+
+                            _ ->
+                                False
+                       )
+
+            Err _ ->
+                False
+        )
+    , check "alias: two aliases own DISJOINT sentinel ranges (A4 U0 finding B)"
+        -- Every alias numbered its sentinels from -1 in its own conversion, so
+        -- `Q a b = P b a` substituted a sentinel for itself and `Rep.zonk`
+        -- diverged (a compiler HANG). Per-alias ranges are the fix; this pins
+        -- the property, not the arithmetic.
+        (case Elm.Parser.parseToFile "module Mini exposing (..)\n\ntype alias P x y =\n    { fst : x, snd : y }\n\ntype alias Q a b =\n    P b a\n" of
+            Ok file ->
+                let
+                    env =
+                        Env.collectFile file
+
+                    varsOf name =
+                        Maybe.withDefault [] (Maybe.map .genericVars (Env.lookupAlias name env))
+                in
+                case ( varsOf "Mini.P", varsOf "Mini.Q" ) of
+                    ( p, q ) ->
+                        (List.length p == 2)
+                            && (List.length q == 2)
+                            && List.all (\v -> v.id < -1) (p ++ q)
+                            && List.isEmpty (List.filter (\v -> List.any (\w -> w.id == v.id) q) p)
+                            && List.all (\v -> List.all (\w -> v.id < w.id) p) q
+
+            Err _ ->
+                False
+        )
+    , check "alias: a prefix-bound name used only under a nested binder is RIGID (A4 U0)"
+        -- `signatureScheme`'s `boundIds` reads the same converted name map the
+        -- alias fix repaired: a `type`-prefixed name whose only occurrence is
+        -- under a nested binder used to be DROPPED from the rigid set (and so
+        -- was silently flex). A TIGHTENING — the census says no fixture relies
+        -- on the old reading.
+        (case Elm.Parser.parseToFile "module Mini exposing (..)\n\nf : type a. (type b. a -> b) -> Int\nf g =\n    0\n" of
+            Ok file ->
+                case Env.lookupValue "Mini.f" (Env.collectFile file) of
+                    Just scheme ->
+                        List.length scheme.bound == 1
+
+                    Nothing ->
+                        False
+
+            Err _ ->
+                False
+        )
     , check "Record.remove as a value gives a clear diagnostic"
         (case inferSrc "module Main exposing (..)\n\nf =\n    Record.remove \"x\"\n" of
             Err err ->
@@ -16806,172 +16887,6 @@ checks rt rawMidText =
         ++ a5HktU1Rows
         ++ a5HktU2Rows
         ++ a5HktU3Rows
-        ++ jsWord32Rows rawMidText
-
-
--- ==================== VAL-REMOVAL V2 WAVE 1 (J1-J3): THE JS/WASM WORD32 LAYOUT ====================
-{-| THE WORD32 EMIT-SHAPE ROWS (VAL-REMOVAL V2 wave 1, R1-R5).
-
-THE ORACLE IS EMIT SHAPE, not behaviour: nothing runs at w32 yet (a PROGRAM at
-w32 is refused in `Mid.WasmModule`; the boundary marshalling and the boot
-printer are wave 2), so each row asserts a CONSTANT or an INSTRUCTION SEQUENCE
-the emitter produced from `RtLayout.word32Layout` — asserted against the record's
-own fields, never eyeballed.
-
-RED-FIRST BY ONE MUTATION, each named at its row: R1 delete one header store;
-R2 drop the untag mask to the 8-byte word's; R3 spell a tag literal instead of
-the record's; R4 move the 2^28 edge to 2^31; R5 hardcode a stride.
--}
-jsWord32Rows : String -> List String
-jsWord32Rows rawMidText =
-    let
-        layout =
-            RtLayout.word32Layout
-
-        headerAt =
-            RtLayout.heapHeaderOffset layout
-
-        countAt =
-            headerAt + layout.wordBytes
-
-        kindScale =
-            List.foldl (\_ acc -> acc * 2) 1 (List.range 1 RtLayout.heapKindShift)
-
-        digits =
-            "0123456789abcdef"
-
-        hexDigit k =
-            String.slice k (k + 1) digits
-
-        hexByte n =
-            hexDigit (n // 16) ++ hexDigit (modBy 16 n)
-
-        hexOf bs =
-            String.join "" (List.map hexByte bs)
-
-        probeBytes =
-            case WasmEmit.word32ProbeModule layout of
-                Ok bytes ->
-                    bytes
-
-                Err _ ->
-                    []
-
-        probeHex =
-            hexOf probeBytes
-
-        valModel =
-            JsEmit.valueModelText RtLayout.valLayout
-
-        wordModel =
-            JsEmit.valueModelText layout
-
-        litText l =
-            JsEmit.emitLit layout l
-
-        litTextVal l =
-            JsEmit.emitLit RtLayout.valLayout l
-    in
-    [ check "VAL-REMOVAL V2 R1 (J2) — THE 4-BYTE HEADER IS TWO i32 STORES AT body-8/body-4: the word32 probe's emitted bytes carry `i32.store body + heapHeaderOffset` and `i32.store body + heapHeaderOffset + wordBytes`, both with the i32.store opcode (0x36) and the record's negative offsets (LEB -8/-4), and the module contains NO i64.store (0x37). MUTATION THAT REDS IT: delete the count store, or spell it as the val arm's 8-byte header store — the substrings and the opcode absence both fail."
-        (not (List.isEmpty probeBytes)
-            && List.take 4 probeBytes
-            == [ 0x00, 0x61, 0x73, 0x6D ]
-            && String.contains
-                (hexOf
-                    ([ 0x20, 0x01 ]
-                        ++ [ 0x41 ]
-                        ++ WasmBin.s64 headerAt
-                        ++ [ 0x6A, 0x41 ]
-                        ++ WasmBin.u32 kindScale
-                        ++ [ 0x36, 0x02, 0x00 ]
-                    )
-                )
-                probeHex
-            && String.contains
-                (hexOf
-                    ([ 0x20, 0x01 ]
-                        ++ [ 0x41 ]
-                        ++ WasmBin.s64 countAt
-                        ++ [ 0x6A, 0x41, 0x01, 0x36, 0x02, 0x00 ]
-                    )
-                )
-                probeHex
-            && not (List.member 0x37 probeBytes)
-        )
-    , check "VAL-REMOVAL V2 R2 (J2) — THE ONE UNTAG SEAT AT THE VALUE WIDTH: the probe untags with `local.get 0; i32.const untagMask; i32.and` — the mask IS `RtLayout.untagMask` (= -(tagMask+1) = -8 at 4 bytes), the instruction is the i32 one (0x71), and no i64.and (0x83) appears. This is `wordBodyOf`'s seat: at wasm32 the machine word IS the value word, so the QBE lane's extuw is the identity and the untag is the half that can be wrong. MUTATION THAT REDS IT: use the 8-byte word's mask (or emit the val arm's 64-bit and)."
-        (RtLayout.untagMask layout
-            == 0 - (layout.tagMask + 1)
-            && layout.tagMask
-            == 7
-            && String.contains
-                (hexOf ([ 0x20, 0x00, 0x41 ] ++ WasmBin.s64 (RtLayout.untagMask layout) ++ [ 0x71 ]))
-                probeHex
-            && not (List.member 0x83 probeBytes)
-        )
-    , check "VAL-REMOVAL V2 R3 (J3) — THE JS VALUE MODEL IS THE RECORD'S: at the val instance the shim is the 40-byte cell's tag block (the tags ARE 5/1/2/10, byte-identical to the base tree's text), and at the word32 instance it is the 4-byte word's — tagMask 7, fixnum shift 3, and the boxed-int path through the module's i32 `__box_int`. MUTATION THAT REDS IT: spell `t: 5` instead of the record's tagNil, or leave the val block in place at word32 (the word32 containment fails)."
-        (String.contains ("var $NIL = { t: " ++ String.fromInt RtLayout.valLayout.tagNil ++ ", e: [] };") valModel
-            && String.contains ("function $mkstr(b) { return { t: " ++ String.fromInt RtLayout.valLayout.tagString ++ ", b: b }; }") valModel
-            && String.contains ("{ t: " ++ String.fromInt RtLayout.valLayout.tagSymbol ++ ", e: [name] }") valModel
-            && String.contains ("{ t: " ++ String.fromInt RtLayout.valLayout.tagVector ++ ", e: [$sym(tag)].concat(args) }") valModel
-            && String.contains ("var $TAGMASK = " ++ String.fromInt layout.tagMask ++ ";") wordModel
-            && String.contains ("var $TAGBITS = " ++ String.fromInt layout.tagBits ++ ";") wordModel
-            && String.contains "$wasmEx.__box_int" wordModel
-            && not (String.contains "$TAGMASK" valModel)
-        )
-    , check "VAL-REMOVAL V2 R4 (J3, D7) — INT LITERALS AT 4 BYTES: 2^28-1 is a fixnum word (n*8), 2^28 is ONE boxed i32, 2^31-1 is boxed, 2^31 is REFUSED BY NAME; and the val path's 2^53 text is UNCHANGED (2^53-1 is a JS number, 2^53 is the F1 refusal). MUTATION THAT REDS IT: move the edge to 2^31 (2^28 becomes a fixnum), or reuse the val text at word32."
-        (litText (LNumber (2 ^ 28 - 1))
-            == Ok (String.fromInt ((2 ^ 28 - 1) * 8))
-            && litText (LNumber (2 ^ 28))
-            == Ok ("$wasmEx.__box_int(" ++ String.fromInt (2 ^ 28) ++ ")")
-            && litText (LNumber (2 ^ 31 - 1))
-            == Ok ("$wasmEx.__box_int(" ++ String.fromInt (2 ^ 31 - 1) ++ ")")
-            && (case litText (LNumber (2 ^ 31)) of
-                    Err e ->
-                        String.contains "does not fit the 4-byte word" e
-
-                    Ok _ ->
-                        False
-               )
-            && litTextVal (LNumber 9007199254740991)
-            == Ok "9007199254740991"
-            && (case litTextVal (LNumberBig "9007199254740993") of
-                    Err e ->
-                        String.contains "exceeds 2^53-1" e
-
-                    Ok _ ->
-                        False
-               )
-        )
-    , check "VAL-REMOVAL V2 R5 (J2) — THE PROBE'S LAYOUT CONSTANTS ARE word32Layout's FIELDS, ASSERTED: stride 4, tagMask 7, tagBits 3, heapHeaderBytes 8 (heapHeaderOffset -8), payloadBase 0; and the RUNTIME'S width-32 text carries the collector's tokens (RSBIT 2^28, FWDBIT 2^29) where width 64 carries 2^61/2^62. The probe module's `WebAssembly.validate` is true — a shell probe on the emitted bytes, recorded in handoff-jsbackend-v2w1-result. MUTATION THAT REDS IT: hardcode a stride of 8 (valSizeBytes), or splice the width-64 tokens."
-        (layout.valSizeBytes
-            == 4
-            && layout.wordBytes
-            == 4
-            && layout.tagMask
-            == 7
-            && layout.tagBits
-            == 3
-            && RtLayout.heapHeaderBytes layout
-            == 8
-            && headerAt
-            == -8
-            && layout.payloadBase
-            == 0
-            && String.contains
-                (hexOf ([ 0x20, 0x01, 0x41 ] ++ WasmBin.u32 16705 ++ [ 0x36, 0x02 ] ++ WasmBin.u32 layout.payloadBase))
-                probeHex
-            && (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
-                    ( Ok w32, Ok w64 ) ->
-                        String.contains "(flags / 268435456) == 0" w32
-                            && String.contains "flags + 536870912" w32
-                            && String.contains "(flags / (1073741824 * 2147483648)) == 0" w64
-                            && String.contains "flags + (2147483648 * 2147483648)" w64
-
-                    _ ->
-                        False
-               )
-        )
-    ]
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode

@@ -20953,7 +20953,19 @@ withPrologue layout pending0 =
         --     hold a GC-safe word.  The ORDER is the correctness property.
         liveZero =
             if nativeFrame && not zeroBump then
-                [ Store (valueStoreOf layout) (Il.Con 0) (Il.Tmp livePtrTmp) ]
+                -- THE LIVE WORD IS A MACHINE WORD, so the zero store is a
+                -- MACHINE store at both widths (VAL-REMOVAL V1/U1c-2b).  At 8
+                -- bytes `valueStoreOf` IS StoreL, so this changes nothing
+                -- there, and at 4 it is the only correct store: the word is
+                -- read by both chain walkers with `wload` (a 64-bit load), so
+                -- a `storew` left its high half as stack garbage and a collect
+                -- between the link and the frame's first bump scanned a
+                -- garbage-length slot range.  MEASURED as a defect (a w32 frame
+                -- walk read 0x7fff… as a length) — but NOTE it was NOT the
+                -- whole of the w32 corruption: with this fixed the collector
+                -- still fails above ~150k live objects, which is why Rt.collect
+                -- and Rt.gcScavenge remain fail-closed at 4 bytes.
+                [ Store StoreL (Il.Con 0) (Il.Tmp livePtrTmp) ]
 
             else
                 []
@@ -21401,6 +21413,25 @@ fullSlotWrite slots valBytes inst =
     case inst of
         Store StoreL _ (Il.Tmp a) ->
             Dict.get a slots
+
+        Store StoreW _ (Il.Tmp a) ->
+            -- THE 4-BYTE ARM'S FULL WRITE (VAL-REMOVAL V1/U1c-2b-fix).  A
+            -- Value is `layout.valSizeBytes` wide, and at 4 bytes that width
+            -- IS `storew` (`valueStoreOf` -> StoreW), so a `storew` writes the
+            -- whole slot and covers it.  Recognising only StoreL/StoreD/Blit
+            -- here left the pass blind to 5,759 of the 5,802 value-slot writes
+            -- in vecfill's 4-byte emit (MEASURED), so `live` stayed at the
+            -- prologue's blits and every young block named by a BODY slot was
+            -- left un-relocated by the scavenge: a stale root, MEASURED as
+            -- Rt.symEq reading a poisoned body at ~124k live objects.  At 8
+            -- bytes this arm is UNREACHABLE by construction (a storew there is
+            -- half a slot — the trap the note below names), so the w64 emit is
+            -- unchanged and the corpus stays byte-identical.
+            if valBytes == 4 then
+                Dict.get a slots
+
+            else
+                Nothing
 
         Store StoreD _ (Il.Tmp a) ->
             Dict.get a slots

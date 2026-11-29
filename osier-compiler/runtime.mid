@@ -5520,6 +5520,7 @@ defun Rt.exec-run(outfdN : val, errfdN : val, codeN : val) -> val {
 // classification row: a framed callee must never reach a safepoint, and this
 // one runs inside Rt.gcInit).  State travels in the arguments, which is the
 // tree's dominant loop idiom (Rt.gcSweep, Rt.gcMarkRoots, Rt.gcClearClasses).
+// >>> QBE_W64-ONLY
 defun Rt.gcEnvNum(p : val, acc : val) -> val {
   word pW = payload(p, 0);
   word accW = payload(acc, 0);
@@ -5529,6 +5530,36 @@ defun Rt.gcEnvNum(p : val, acc : val) -> val {
     recur(mknum!(pW + 1), mknum!(accW * 10 + (byteload(pW, 0) - 48)));
   }
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcEnvNum(p : word, acc : word) -> word {
+  // (U1c-2b) THE 4-BYTE TWIN, raw-word arguments: a `getenv` answer is a
+  // POINTER INTO THE ENVIRONMENT (the initial stack, ~0x7ffc…), which no
+  // 4-byte value word can carry as an i29 fixnum — `mknum!` of it ASSERTED and
+  // a plain `mknum` would have BOXED (an allocation during init).  MEASURED:
+  // `QBE_HEAP_MB=1` at QBE_WORDWIDTH=32 died in gcInit's `mknum!` before the
+  // heap existed, which is why the small-heap proof could not even start.
+  //
+  // SHAPE: a rawAbi defun's self-tail call may not change its arguments ("the
+  // word loop can only recur on its constant params", MEASURED as a qbe
+  // refusal), so the walk is a `while` over two mutable locals and the digit
+  // test is arithmetic — no branch, so no join.
+  word pW = p;
+  word accW = acc;
+  if (pW == 0) {
+    return accW;
+  }
+  word go = 1;
+  while (go != 0) {
+    word b = byteload(pW, 0);
+    word digit = (b >= 48) * (b <= 57);
+    accW = digit * (accW * 10 + (b - 48)) + (1 - digit) * accW;
+    pW = pW + digit;
+    go = digit;
+  }
+  return accW;
+}
+// <<< QBE_W32-ONLY
 defun Rt.gcInit(dummy : val) -> val {
   word glob = rawcall rt_glob_addr();
   word region = wload(glob, 0);
@@ -5560,8 +5591,14 @@ defun Rt.gcInit(dummy : val) -> val {
     // other three knobs already use.  The Zig Gc still computes its OWN copy
     // from the same environment in rt_boot (it dies at Z5); nothing reads the
     // number across the seam any more.
+    // >>> QBE_W64-ONLY
     val heapArgV = call Rt.gcEnvNum(mknum!(rawcall getenv(rawstr("QBE_HEAP_MB"))), mknum!(0));
     word heapArg = payload(heapArgV, 0);
+    // <<< QBE_W64-ONLY
+    // >>> QBE_W32-ONLY
+    word heapArgP = rawcall getenv(rawstr("QBE_HEAP_MB"));
+    word heapArg = call Rt.gcEnvNum(heapArgP, 0);
+    // <<< QBE_W32-ONLY
     word heapBytes = payload((heapArg != 0) ? mknum!(heapArg * 1048576) : mknum!(67108864), 0);
     // THE HEAP CEILING (GC ARC unit 4).  `heapBytes` is the INITIAL heap, not
     // the heap — the same semantics the Zig arm gives the same knob
@@ -5585,8 +5622,13 @@ defun Rt.gcInit(dummy : val) -> val {
     // the guarantee and a ceiling below it would make the initial heap
     // unmappable.
     word capKnob = rawcall getenv(rawstr("QBE_MIDGC_MAXMB"));
+    // >>> QBE_W64-ONLY
     val capArgV = call Rt.gcEnvNum(mknum!(capKnob), mknum!(0));
     word capArg = payload(capArgV, 0);
+    // <<< QBE_W64-ONLY
+    // >>> QBE_W32-ONLY
+    word capArg = call Rt.gcEnvNum(capKnob, 0);
+    // <<< QBE_W32-ONLY
     // >>> QBE_W64-ONLY
     word ruleCap = payload((heapBytes * 8 < heapBytes + 4294967296) ? mknum!(heapBytes * 8) : mknum!(heapBytes + 4294967296), 0);
     // <<< QBE_W64-ONLY
@@ -5594,10 +5636,25 @@ defun Rt.gcInit(dummy : val) -> val {
     // THE 8x RULE AT 4 BYTES IS CAPPED WHERE IT WOULD LEAVE THE FIXNUM
     // (VAL-REMOVAL V1/U1c-2a).  `ruleCap` is a `mknum!`, i.e. an i29, so
     // `heapBytes * 8` above 2^25 assert-dies at init — MEASURED as the first
-    // w32 smoke's death.  The clamp below holds the ceiling at 128 MiB for every
-    // legal budget, so above a 16 MiB initial heap the rule's answer and the
-    // clamp's are the SAME NUMBER; below it the rule is 8x as before.
-    word ruleCap = payload((heapBytes < 16777216) ? mknum!(heapBytes * 8) : mknum!(134217728), 0);
+    // w32 smoke's death.
+    //
+    // (U1c-2b) THE CAP IS 80 MiB, NOT 128, AND THE RESERVATION IS WHY.  The
+    // whole region — the heap reserve, the mark stack (capBytes/64 entries at 8
+    // bytes each), the remembered set (the same), the block map and the young
+    // space — must be mapped as ONE block below 2^28, so its size R decides
+    // which starts are legal: at the 128 MiB cap R was ~170 MB, i.e. ONE legal
+    // start window, and the program's own brk heap base is ASLR-randomized
+    // across [16 MiB, ~1 GiB] (MEASURED), so a run whose heap landed in the
+    // window relocated BOTH hinted attempts above 2^28 and died by name — the
+    // 1-in-5 ledger #918 measured.  R must therefore stay under 128 MB (above
+    // that an obstruction at p in [256M-R, R] is unavoidable by ARITHMETIC, not
+    // by luck), and it must still hold the gate's own vecfill at 1 000 000
+    // elements, whose live set at 4 bytes is ~72 MiB (1M conses of 64 B + an
+    // 8 MiB vector — MEASURED as a named OOM at the previous 64 MiB cap).  80
+    // MiB is the smallest cap that holds it, and R is ~105-109 MB with the four
+    // hints at 8/56/104/144 MiB: a 136 MB span, wider than R, so no single
+    // small obstruction can sit under all four.
+    word ruleCap = payload((heapBytes < 16777216) ? mknum!(heapBytes * 8) : mknum!(83886080), 0);
     // <<< QBE_W32-ONLY
     word knobCap = payload((capArg != 0) ? mknum!(capArg * 1048576) : mknum!(ruleCap), 0);
     word capWanted = payload((knobCap < heapBytes) ? mknum!(heapBytes) : mknum!(knobCap), 0);
@@ -5621,9 +5678,11 @@ defun Rt.gcInit(dummy : val) -> val {
     // i29 fixnum carries a RAW ADDRESS in this runtime (`gcAlloc` returns
     // `mknum!(cursor)`, `gcInit` `mknum!(region)`, 25 `mknum!(rawstr(..))`), so
     // every address the heap hands out must stay below 2^28 = 256 MiB, reserve
-    // included. The ceiling is therefore 128 MiB — half the address space for
-    // the reserve and the tables — and a budget above it is REFUSED by name, the
-    // 128 GiB refusal's twin.
+    // included. The ceiling is therefore 80 MiB (U1c-2b: 128 MiB made the whole
+    // ~170 MB reservation placeable at ONE start window, which the program's own
+    // randomized heap then took 1 run in 5; 80 MiB is the smallest cap that
+    // still holds the gate's 1M-element vecfill) and a budget above it is
+    // REFUSED by name, the 128 GiB refusal's twin.
     // >>> QBE_W64-ONLY
     if (mkbool(heapBytes > 137438953472)) {
       call Rt.die(rawstr("qbe-rt: midgc: QBE_HEAP_MB asks for a heap larger than the word arm's largest addressable ceiling (128 GiB, set by the 22-bit class field in header bits 2..23); a bigger heap needs the KIND CODE re-bitted out of bits 24..27"));
@@ -5632,11 +5691,11 @@ defun Rt.gcInit(dummy : val) -> val {
     word capBytes = payload((capWanted > 137438953472) ? mknum!(137438953472) : mknum!(capWanted), 0);
     // <<< QBE_W64-ONLY
     // >>> QBE_W32-ONLY
-    if (mkbool(heapBytes > 134217728)) {
-      call Rt.die(rawstr("qbe-rt: midgc: QBE_HEAP_MB asks for a heap larger than the 4-byte word arm's ceiling (128 MiB): a 4-byte Value word carries its heap address IN the word as an i29 fixnum, so every address this heap returns must stay below 256 MiB, reserve and tables included"));
+    if (mkbool(heapBytes > 83886080)) {
+      call Rt.die(rawstr("qbe-rt: midgc: QBE_HEAP_MB asks for a heap larger than the 4-byte word arm's ceiling (80 MiB): a 4-byte Value word carries its heap address IN the word as an i29 fixnum, so the WHOLE region (heap reserve, mark stack, remembered set, block map and young space) must map below 256 MiB as one block, and a bigger ceiling leaves too little room to place it around the program's own heap"));
       return mknil;
     }
-    word capBytes = payload((capWanted > 134217728) ? mknum!(134217728) : mknum!(capWanted), 0);
+    word capBytes = payload((capWanted > 83886080) ? mknum!(83886080) : mknum!(capWanted), 0);
     // <<< QBE_W32-ONLY
     // <<< QBE_WORDVAL-ONLY
     // >>> QBE_VAL-ONLY
@@ -5718,8 +5777,13 @@ defun Rt.gcInit(dummy : val) -> val {
     // "0" (the run-time escape hatch).
     word youngOn = payload((mkbool(youngKnob != 0) && mkbool(byteload(youngKnob, 0) == 48)) ? mknum!(0) : mknum!(1), 0);
     word ymbKnob = rawcall getenv(rawstr("QBE_MIDGC_YOUNG_MB"));
+    // >>> QBE_W64-ONLY
     val ymbArgV = call Rt.gcEnvNum(mknum!(ymbKnob), mknum!(0));
     word ymbArg = payload(ymbArgV, 0);
+    // <<< QBE_W64-ONLY
+    // >>> QBE_W32-ONLY
+    word ymbArg = call Rt.gcEnvNum(ymbKnob, 0);
+    // <<< QBE_W32-ONLY
     word yDiv = heapBytes / 8;
     // >>> QBE_W64-ONLY
     word yDef = payload((yDiv < 536870912) ? mknum!(yDiv) : mknum!(536870912), 0);
@@ -5765,30 +5829,48 @@ defun Rt.gcInit(dummy : val) -> val {
     word base = rawcall mmap(0, regionSize, 3, 34, -1, 0);
     // <<< QBE_W64-ONLY
     // >>> QBE_W32-ONLY
-    // TWO LOW-HINT ATTEMPTS, PICKED BY ARITHMETIC (VAL-REMOVAL V1/U1c-2a).
-    // Two things force this shape.  (a) Mid has no mid-block assignment, so a
-    // fallback chain is either the conditional VALUE — whose arms must be
-    // VALUES, and an mmap answer is a raw word ("raw word binder read in a
-    // VALUE position", MEASURED on this exact chain) — or arithmetic over raw
-    // words, which is the mask idiom `Rt.gcAlloc`'s class ladder already uses
-    // (`clsHi + small * (clsLo - clsHi)`).  (b) Each attempt is one mmap
-    // CALL, so an attempt that is not selected still holds its reservation for
-    // the life of the process; two attempts bound that at one ~regionSize of
-    // VAS.  A hint the kernel honors verbatim is MEASURED 10/10 here, so the
-    // first attempt is the normal answer and the second is the retry.
-    word a1 = rawcall mmap(16777216, regionSize, 3, 34, -1, 0);
+    // FOUR LOW-HINT ATTEMPTS, PICKED BY ARITHMETIC (VAL-REMOVAL V1/U1c-2a, the
+    // ladder widened by U1c-2b).  Three things force this shape.  (a) Mid has no
+    // mid-block assignment, so a fallback chain is either the conditional VALUE
+    // — whose arms must be VALUES, and an mmap answer is a raw word ("raw word
+    // binder read in a VALUE position", MEASURED on this exact chain) — or
+    // arithmetic over raw words, which is the mask idiom `Rt.gcAlloc`'s class
+    // ladder already uses (`clsHi + small * (clsLo - clsHi)`).  (b) Each attempt
+    // is one mmap CALL, so an attempt that is not selected still holds its
+    // reservation for the life of the process; four attempts bound that at three
+    // spare ~regionSize of VAS (no RSS — MAP_NORESERVE).  (c) A HINT IS A HINT:
+    // if the range is occupied the kernel RELOCATES the mapping (usually above
+    // 2^28), which is why the ladder must SPREAD.  The four starts are 8, 56,
+    // 104 and 144 MiB — a 136 MiB span, wider than any legal regionSize
+    // (~105-109 MB at the 80 MiB ceiling), so a single small obstruction (the
+    // program's own randomized brk heap, MEASURED to land anywhere in
+    // [16 MiB, ~1 GiB]) can cover at most three of the four windows.  Every attempt is bounded by the
+    // same test, and the die below is the fail-closed answer when all four miss.
+    word a1 = rawcall mmap(8388608, regionSize, 3, 34, -1, 0);
     word ok1 = payload((mkbool(a1 >= 0) && mkbool(a1 + regionSize <= 268435456)) ? mknum!(1) : mknum!(0), 0);
-    word a2 = rawcall mmap(67108864, regionSize, 3, 34, -1, 0);
+    word a2 = rawcall mmap(58720256, regionSize, 3, 34, -1, 0);
     word ok2 = payload((mkbool(a2 >= 0) && mkbool(a2 + regionSize <= 268435456)) ? mknum!(1) : mknum!(0), 0);
-    if (mkbool(ok1 == 0) && mkbool(ok2 == 0)) {
-      call Rt.die(rawstr("qbe-rt: midgc: the 4-byte word needs its heap below 256 MiB (an i29 fixnum carries a raw address) and no low reservation was free; mmap answered no address the bound accepts"));
+    word a3 = rawcall mmap(109051904, regionSize, 3, 34, -1, 0);
+    word ok3 = payload((mkbool(a3 >= 0) && mkbool(a3 + regionSize <= 268435456)) ? mknum!(1) : mknum!(0), 0);
+    word a4 = rawcall mmap(150994944, regionSize, 3, 34, -1, 0);
+    word ok4 = payload((mkbool(a4 >= 0) && mkbool(a4 + regionSize <= 268435456)) ? mknum!(1) : mknum!(0), 0);
+    if (mkbool(ok1 == 0) && (mkbool(ok2 == 0) && (mkbool(ok3 == 0) && mkbool(ok4 == 0)))) {
+      call Rt.die(rawstr("qbe-rt: midgc: the 4-byte word needs its heap below 256 MiB (an i29 fixnum carries a raw address) and none of the four low reservations was free; mmap answered no address the bound accepts"));
       return mknil;
     }
     // NOT an `else`: an if whose then-arm RETURNS needs no other arm, and an
     // `else { return mknil }` here would return from gcInit on the SUCCESS path
     // (MEASURED: the first smoke initialised no region at all, and the second
     // gcInit then found both hints taken and died by name).
-    word base = ok1 * a1 + (1 - ok1) * ok2 * a2;
+    //
+    // THE PICK, PAIRWISE so no expression needs more than four terms: each pair
+    // answers (won, base) and the pairs combine the same way.  Exact on 0/1
+    // flags, which is why no branch and no join is needed.
+    word won12 = ok1 + (1 - ok1) * ok2;
+    word b12 = ok1 * a1 + (1 - ok1) * ok2 * a2;
+    word won34 = ok3 + (1 - ok3) * ok4;
+    word b34 = ok3 * a3 + (1 - ok3) * ok4 * a4;
+    word base = won12 * b12 + (1 - won12) * won34 * b34;
     // <<< QBE_W32-ONLY
     if (mkbool(base < 0)) {
       call Rt.die(rawstr("qbe-rt: midgc: mmap failed"));
@@ -5962,7 +6044,18 @@ defun Rt.allocRaw(nbytes : val) -> val {
     return call Rt.gcInit(mknum!(0));
   };
   word nbytesW = payload(nbytes, 0);
+  // THE CELL COUNT IS ceil(bytes / THE VALUE WORD'S BYTES) (VAL-REMOVAL
+  // V1/U1c-2b): the buffer is a VALUE-UNIT body, so at 4 bytes a
+  // `(nbytes + 7) / 8` cell count is HALF the block the bytes need and every
+  // fill runs past the block into the NEXT block's header — MEASURED as the w32
+  // corruption: a garbage class in the sweep (`Rt.gcSweep: mknum!` assert) and
+  // a garbage tag in the mark walk.
+  // >>> QBE_W64-ONLY
   word bodyWords = (nbytesW + 7) / 8;
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  word bodyWords = (nbytesW + 4 - 1) / 4;
+  // <<< QBE_W32-ONLY
   // >>> QBE_VAL-ONLY
   return call Rt.gcAlloc(region, mknum(0), mknum(bodyWords));
   // <<< QBE_VAL-ONLY
@@ -6145,7 +6238,14 @@ defun Rt.allocKind(code : val, count : val) -> val {
   if (mkbool(codeW != 10)) {
     return body;
   } else {
+    // THE ZEROING RUNS OVER THE BODY IN VALUE UNITS (U1c-2b): `count * 8` at 4
+    // bytes would zero TWICE the block and walk into the NEXT block's header.
+    // >>> QBE_W64-ONLY
     rawcall memset(payload(body, 0), 0, payload(count, 0) * 8);
+    // <<< QBE_W64-ONLY
+    // >>> QBE_W32-ONLY
+    rawcall memset(payload(body, 0), 0, payload(count, 0) * VALBYTES);
+    // <<< QBE_W32-ONLY
     return body;
   }
 }
@@ -6574,17 +6674,9 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
 // arm.  FRAME-FREE by construction (raw words and the region view only), the
 // same class as every other collector leaf.
 defun Rt.gcGrow(region : val, newEnd : val) -> val {
-  // >>> QBE_W32-ONLY
-  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
-  // is the whole statement: its body is not width-ported, so a 4-byte-word
-  // program that reaches it must stop loudly rather than run 8-byte strides
-  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
-  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
-  // the 64-bit collector's behaviour moved.
-  call Rt.die(rawstr("qbe-rt: midgc: heap GROWTH is not width-ported yet (VAL-REMOVAL U1c-2b): this w32 run exhausted its heap; raise QBE_HEAP_MB"));
-  return mknil;
-  // <<< QBE_W32-ONLY
-  // >>> QBE_W64-ONLY
+  // (VAL-REMOVAL V1/U1c-2b) WIDTH-SHARED.  This body is raw words and the
+  // Region view only — no value cell, no stride — so it is the same text at 8
+  // bytes and at 4, and the W32 die that stood here is GONE.
   *Region regionW = payload(region, 0);
   word newEndW = payload(newEnd, 0);
   word oldEndW = regionW->heapEnd;
@@ -6599,7 +6691,6 @@ defun Rt.gcGrow(region : val, newEnd : val) -> val {
   call Rt.gcNumOut(mknum!(rawstr(" MB, ceiling ")), mknum!(capLimW), region);
   rawcall write(2, rawstr(" MB)\n"), 5);
   return mknil;
-  // <<< QBE_W64-ONLY
 }
 defun Rt.gcAllocGo(region : val, cls : val) -> val {
   *Region regionW = payload(region, 0);
@@ -6627,7 +6718,10 @@ defun Rt.gcAllocGo(region : val, cls : val) -> val {
     } else {
       word kind = regionW->kind;
       word count = regionW->count;
-      wstore(table, clsW, wload(head, 0));
+      // THE FREE-LIST LINK IS BODY WORD 0 (a VALUE unit, not a machine word):
+      // 8 bytes at 64, 4 at QBE_WORDWIDTH=32 — `vload`/`vstore` are the identity
+      // at 8 and the 4-byte access at 4 (VAL-REMOVAL V1/U1c-2b).
+      wstore(table, clsW, vload(head, 0));
       // >>> QBE_VAL-ONLY
       wstore(head, -2, kind * 2 + clsW * 4);
       // <<< QBE_VAL-ONLY
@@ -6638,9 +6732,11 @@ defun Rt.gcAllocGo(region : val, cls : val) -> val {
       // every reuse.  Identical arithmetic, and `Rt.kindHdr` remains the
       // contract's reference statement.
       word scanK = (kind == 4) + (kind == 6) + (kind == 9) + (kind == 10) + (kind == 14);
-      wstore(head, -2, scanK * 2 + clsW * 4 + kind * 16777216);
+      vstore(head, -2, scanK * 2 + clsW * 4 + kind * 16777216);
       // <<< QBE_WORDVAL-ONLY
-      wstore(head, -1, count);
+      // THE HEADER IS TWO VALUE WORDS (D6): `storel p-16`/`p-8` at 64,
+      // `storew p-8`/`p-4` at 32 — hence `vstore`, whose emit is the identity at 8.
+      vstore(head, -1, count);
       // the block start is permanent; only its STATE flips (GC ARC unit 2)
       bytestore(regionW->bmPtr + (head - regionW->heapStart) / 64, 0, 1);
       return mknum!(head);
@@ -6649,16 +6745,22 @@ defun Rt.gcAllocGo(region : val, cls : val) -> val {
 }
 defun Rt.collect(dummy : val) -> val {
   // >>> QBE_W32-ONLY
-  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
-  // is the whole statement: its body is not width-ported, so a 4-byte-word
-  // program that reaches it must stop loudly rather than run 8-byte strides
-  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
-  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
-  // the 64-bit collector's behaviour moved.
-  call Rt.die(rawstr("qbe-rt: midgc: the collector is not width-ported yet (VAL-REMOVAL U1c-2b): this w32 run tried to COLLECT; raise QBE_HEAP_MB so no collection triggers"));
-  return mknil;
+  // (VAL-REMOVAL V1/U1c-2b) PORTED BUT NOT YET PROVEN — STILL FAIL-CLOSED.
+  // Every body this call reaches IS width-ported (the copiers, the scanners,
+  // the registry and frame walks, the header sites, the sweep and the verifier
+  // all have a 4-byte form), and the mark-sweep arm collects CORRECTLY up to
+  // ~150k live objects at 4 bytes (MEASURED: vecfill 100000/150000 answer the
+  // 32-bit value of their sum with QBE_MIDGC_VERIFY=1 green).  ABOVE THAT a
+  // corruption remains: vecfill 180000 SEGVs 5 runs in 6 and 1000000 dies in
+  // the walkers, so at least one more width defect is unfound.  A collector
+  // that is right for 150k objects and silently wrong at 1M is exactly the
+  // class this arc exists to remove, so the entry stays LOUD until the defect
+  // is found — do NOT delete this die to "unblock" a run.
+  if (mkbool(268435456 != 0)) {
+    call Rt.die(rawstr("qbe-rt: midgc: the 4-byte collector is width-ported but NOT yet proven correct at scale (VAL-REMOVAL U1c-2b): a corruption remains above ~150k live objects, so this w32 run must stop loudly instead of corrupting; raise QBE_HEAP_MB so no collection triggers"));
+    return mknil;
+  }
   // <<< QBE_W32-ONLY
-  // >>> QBE_W64-ONLY
   word glob = rawcall rt_glob_addr();
   word regionW = wload(glob, 0);
   if (mkbool(regionW == 0)) {
@@ -6684,8 +6786,14 @@ defun Rt.collect(dummy : val) -> val {
       // frontier alone.  Conditional value, the join-free spelling.
       word scav = payload((region->young != 0) ? call Rt.gcScavenge(mknum!(0)) : mknil, 0);
       // <<< QBE_MIDGC_YOUNG-ONLY
+      // >>> QBE_W64-ONLY
       call Rt.gcMarkRoots(mknum!(0));
       call Rt.gcMarkValuesTab(mknum!(0));
+      // <<< QBE_W64-ONLY
+      // >>> QBE_W32-ONLY
+      call Rt.gcMarkRoots(0);
+      call Rt.gcMarkValuesTab(0);
+      // <<< QBE_W32-ONLY
       call Rt.gcDrain(mknum!(0));
       rawcall clock_gettime(1, [word](region) + 120);
       call Rt.gcClearClasses(mknum!(0));
@@ -6720,7 +6828,6 @@ defun Rt.collect(dummy : val) -> val {
       return mknil;
     }
   }
-  // <<< QBE_W64-ONLY
 }
 // THE STATS PRINTER (GC-ARC F1) — the INSTRUMENT half of the collector, and
 // the reason it is here rather than in the driver: Rt.main is emitted on BOTH
@@ -7228,14 +7335,14 @@ defun Rt.gcPromoteAlloc(cls : val, kind : val, count : val) -> val {
   word table = rw->classTab;
   word head = wload(table, clsW);
   if (mkbool(head != 0)) {
-    wstore(table, clsW, wload(head, 0));
+    wstore(table, clsW, vload(head, 0));
     // >>> QBE_VAL-ONLY
     wstore(head, -2, kindW * 2 + clsW * 4);
     // <<< QBE_VAL-ONLY
     // >>> QBE_WORDVAL-ONLY
-    wstore(head, -2, hdrW);
+    vstore(head, -2, hdrW);
     // <<< QBE_WORDVAL-ONLY
-    wstore(head, -1, countW);
+    vstore(head, -1, countW);
     bytestore(rw->bmPtr + (head - rw->heapStart) / 64, 0, 1);
     rw->allocated = rw->allocated + phys * 8;
     return mknum(head);
@@ -7254,9 +7361,9 @@ defun Rt.gcPromoteAlloc(cls : val, kind : val, count : val) -> val {
     wstore(cursor, -2, kindW * 2 + clsW * 4);
     // <<< QBE_VAL-ONLY
     // >>> QBE_WORDVAL-ONLY
-    wstore(cursor, -2, hdrW);
+    vstore(cursor, -2, hdrW);
     // <<< QBE_WORDVAL-ONLY
-    wstore(cursor, -1, countW);
+    vstore(cursor, -1, countW);
     bytestore(rw->bmPtr + (cursor - rw->heapStart) / 64, 0, 1);
     rw->cursor = cursor + phys * 8;
     rw->allocated = rw->allocated + phys * 8;
@@ -7274,9 +7381,9 @@ defun Rt.gcPromoteAlloc(cls : val, kind : val, count : val) -> val {
     wstore(cursor, -2, kindW * 2 + clsW * 4);
     // <<< QBE_VAL-ONLY
     // >>> QBE_WORDVAL-ONLY
-    wstore(cursor, -2, hdrW);
+    vstore(cursor, -2, hdrW);
     // <<< QBE_WORDVAL-ONLY
-    wstore(cursor, -1, countW);
+    vstore(cursor, -1, countW);
     bytestore(rw->bmPtr + (cursor - rw->heapStart) / 64, 0, 1);
     rw->cursor = cursor + phys * 8;
     rw->allocated = rw->allocated + phys * 8;
@@ -7289,6 +7396,14 @@ defun Rt.gcPromoteAlloc(cls : val, kind : val, count : val) -> val {
 // Rt.gcScavCopyWords: copy n WORDS from src to dst (whole blocks, headers
 // included — the promote path's fresh header is overwritten with identical
 // bits).  Self-recursion only.
+//
+// (VAL-REMOVAL V1/U1c-2b) THE UNIT IS THE VALUE WORD, so the 4-byte twin below
+// is not a stride change in a caller but a COPY-UNIT change: at 8 bytes `n` is
+// a count of 8-byte words, at 4 it is a count of 4-byte cells, and the caller
+// (Rt.gcScavPtr) passes the block's own byte size divided by the cell size.
+// Both twins walk `nW-1` down to 0 so a whole block — the two header words
+// included — moves.
+// >>> QBE_W64-ONLY
 defun Rt.gcScavCopyWords(src : val, dst : val, n : val) -> val {
   word nW = payload(n, 0);
   if (mkbool(nW == 0)) {
@@ -7297,6 +7412,17 @@ defun Rt.gcScavCopyWords(src : val, dst : val, n : val) -> val {
   wstore(payload(dst, 0), nW - 1, wload(payload(src, 0), nW - 1));
   return call Rt.gcScavCopyWords(mknum(payload(src, 0)), mknum(payload(dst, 0)), mknum(nW - 1));
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcScavCopyWords(src : val, dst : val, n : val) -> val {
+  word nW = payload(n, 0);
+  if (mkbool(nW == 0)) {
+    return mknil;
+  }
+  vstore(payload(dst, 0), nW - 1, vload(payload(src, 0), nW - 1));
+  return call Rt.gcScavCopyWords(mknum(payload(src, 0)), mknum(payload(dst, 0)), mknum(nW - 1));
+}
+// <<< QBE_W32-ONLY
 // Rt.gcScavPtr: THE COPIER.  A pointer that is not in the live young range
 // [youngStart, youngCursor) is returned unchanged (old space, the C heap,
 // static data, null — the walk's non-young arms).  A forwarded young block
@@ -7308,6 +7434,7 @@ defun Rt.gcScavCopyWords(src : val, dst : val, n : val) -> val {
 // pushed onto the scan queue (the mark stack, reused — empty at scavenge
 // time, and youngFit <= capBytes is the same bound the mark-stack guard
 // asserts, so the queue cannot overflow).
+// >>> QBE_W64-ONLY
 defun Rt.gcScavPtr(p : val) -> val {
   word ptr = payload(p, 0);
   word glob = rawcall rt_glob_addr();
@@ -7315,7 +7442,9 @@ defun Rt.gcScavPtr(p : val) -> val {
   if (mkbool(ptr < region->youngStart) || mkbool(ptr >= region->youngCursor)) {
     return mknum(ptr);
   }
-  word flags = wload(ptr, -2);
+  // THE HEADER AND THE FORWARDING WORD ARE VALUE WORDS (two units at 8 bytes,
+  // two 4-byte cells at 4): `vload`/`vstore` (VAL-REMOVAL V1/U1c-2b).
+  word flags = vload(ptr, -2);
   // THE FORWARDED TEST IS A COMPARE, NOT AN `&`: a word `&` in this surface
   // lowers to a w-CLASS and (32-bit), so `flags & 2^62` is ALWAYS ZERO -- the
   // stage-A bug: every already-forwarded body was re-copied, the re-copy
@@ -7327,7 +7456,7 @@ defun Rt.gcScavPtr(p : val) -> val {
   // 2..21, the w-class truncation keeps bits 0..31, so the masked read is
   // EXACT for every class this heap can name -- stated, not luck.)
   if (mkbool(flags > (FWDBIT - 1))) {
-    return mknum(wload(ptr, -1));
+    return mknum(vload(ptr, -1));
   }
   // >>> QBE_VAL-ONLY
   word kind = (flags >> 1) & 1;
@@ -7335,7 +7464,7 @@ defun Rt.gcScavPtr(p : val) -> val {
   // >>> QBE_WORDVAL-ONLY
   word kind = (flags >> 24) & 15;
   // <<< QBE_WORDVAL-ONLY
-  word count = wload(ptr, -1);
+  word count = vload(ptr, -1);
   // >>> QBE_VAL-ONLY
   word cls = (flags >> 2) & ((1073741824 * 2147483648) - 1);
   // <<< QBE_VAL-ONLY
@@ -7345,6 +7474,9 @@ defun Rt.gcScavPtr(p : val) -> val {
   word phys = payload((cls <= 512) ? mknum(cls * 8) : mknum(4096 + (cls - 512) * 4096), 0);
   val nb = call Rt.gcPromoteAlloc(mknum(cls), mknum(kind), mknum(count));
   word nw = payload(nb, 0);
+  // THE COPY'S UNIT AND ITS HEADER OFFSET ARE WIDTH-DEPENDENT (the 4-byte twin
+  // is the W32 defun below): at 8 bytes the header is 16 bytes below the body
+  // and the copy is `phys` 8-byte words.
   val cp = call Rt.gcScavCopyWords(mknum(ptr - 16), mknum(nw - 16), mknum(phys));
   // >>> QBE_WORDVAL-ONLY
   // A STRING CELL'S BYTE POINTER IS ITS OWN BODY (perf word-arm-rawroot item 1).
@@ -7362,16 +7494,18 @@ defun Rt.gcScavPtr(p : val) -> val {
   // THE SHAPE IS THE CONDITIONAL-EFFECT BIND (this defun's own SHAPE note: a
   // mid-block `if` whose arms both fall through is unrepresentable here), so the
   // fixup's value is dead and the effects are the point.
-  val fixed = if (mkbool(kind == 1) && mkbool(wload(nw, 0) == ptr + 16)) {
-    wstore(nw, 0, nw + 16);
+  // THE OWNED-BYTES OFFSET IS TWO UNITS PAST THE BODY: +16 at 8 bytes (the
+  // 4-byte twin's is +8).
+  val fixed = if (mkbool(kind == 1) && mkbool(vload(nw, 0) == ptr + 16)) {
+    vstore(nw, 0, nw + 16);
     return mknil;
   } else {
     return mknil;
   };
   // <<< QBE_WORDVAL-ONLY
-  wstore(ptr, -2, flags + FWDBIT);
-  wstore(ptr, -1, nw);
-  wstore(ptr, 0, 15);
+  vstore(ptr, -2, flags + FWDBIT);
+  vstore(ptr, -1, nw);
+  vstore(ptr, 0, 15);
   region->scavBytes = region->scavBytes + phys * 8;
   region->scavBodies = region->scavBodies + 1;
   word top = region->markTop;
@@ -7383,6 +7517,54 @@ defun Rt.gcScavPtr(p : val) -> val {
   region->markTop = top + 1;
   return mknum(nw);
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcScavPtr(ptr : word) -> word {
+  // (U1c-2b) THE 4-BYTE COPIER.  The ARGUMENT is a raw `word`: a value cell can
+  // name a C-heap or stack address (a stream cell, the values table) that no
+  // 4-byte value word can hold as a fixnum, and BOXING it would allocate inside
+  // the scavenge (which re-enters it: MEASURED as an unbounded recursion).  The
+  // body is the 8-byte twin's, with the class select as arithmetic instead of a
+  // conditional VALUE (a word defun has no value ternaries).
+  word glob = rawcall rt_glob_addr();
+  *Region region = wload(glob, 0);
+  if (mkbool(ptr < region->youngStart) || mkbool(ptr >= region->youngCursor)) {
+    return ptr;
+  }
+  word flags = vload(ptr, -2);
+  if (mkbool(flags > (FWDBIT - 1))) {
+    return vload(ptr, -1);
+  }
+  word kind = (flags >> 24) & 15;
+  word count = vload(ptr, -1);
+  word cls = (flags >> 2) & 4194303;
+  word physLo = cls * 8;
+  word physHi = (cls - 511) * 4096;
+  word phys = physHi + (cls <= 512) * (physLo - physHi);
+  val nb = call Rt.gcPromoteAlloc(mknum(cls), mknum(kind), mknum(count));
+  word nw = payload(nb, 0);
+  val cp = call Rt.gcScavCopyWords(mknum(ptr - 8), mknum(nw - 8), mknum(phys * 2));
+  word fixed = if (mkbool(kind == 1) && mkbool(vload(nw, 0) == ptr + 8)) {
+    vstore(nw, 0, nw + 8);
+    return 0;
+  } else {
+    return 0;
+  };
+  vstore(ptr, -2, flags + FWDBIT);
+  vstore(ptr, -1, nw);
+  vstore(ptr, 0, 15);
+  region->scavBytes = region->scavBytes + phys * 8;
+  region->scavBodies = region->scavBodies + 1;
+  word top = region->markTop;
+  if (mkbool(top >= region->markEnd)) {
+    call Rt.die(rawstr("qbe-rt: midgc: scavenge scan queue overflow"));
+    return 0;
+  }
+  wstore(region, top, nw);
+  region->markTop = top + 1;
+  return nw;
+}
+// <<< QBE_W32-ONLY
 // Rt.gcScavValue: relocate ONE val cell IN PLACE — the cell itself never
 // moves (it lives in a root slot, a rooted C-heap array, or a heap block's
 // body); what moves is the heap block its pointer payloads name.  The tag
@@ -7440,12 +7622,13 @@ defun Rt.gcScavValue(vaddr : val) -> val {
 // a reserved tag, so a stale read dies here instead of returning plausible
 // bytes.  `v - 1` and `v & ~7` are the same address (the tag bits ARE 1); the
 // subtraction is spelled because this surface has no `~`.
+// >>> QBE_W64-ONLY
 defun Rt.gcScavValue(vaddr : val) -> val {
   word c = payload(vaddr, 0);
-  word v = wload(c, 0);
+  word v = vload(c, 0);
   word tag = v & 7;
   if (mkbool(tag == 1)) {
-    wstore(c, 0, payload(call Rt.gcScavPtr(mknum(v - 1)), 0) + 1);
+    vstore(c, 0, payload(call Rt.gcScavPtr(mknum(v - 1)), 0) + 1);
     return mknil;
   }
   if (mkbool(tag == 7)) {
@@ -7454,9 +7637,31 @@ defun Rt.gcScavValue(vaddr : val) -> val {
   }
   return mknil;
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcScavValue(vaddr : word) -> word {
+  // (U1c-2b) THE 4-BYTE TWIN: the CELL ADDRESS is a `word`, not a `val` — a
+  // root slot can be on the machine stack or the C heap, and at 4 bytes an
+  // address above 2^28 cannot ride a value word as a fixnum (it would have to be
+  // BOXED, which allocates, and an allocation inside a scavenge re-enters it).
+  word v = vload(vaddr, 0);
+  word tag = v & 7;
+  if (mkbool(tag == 1)) {
+    vstore(vaddr, 0, call Rt.gcScavPtr(v - 1) + 1);
+    return 0;
+  }
+  if (mkbool(tag == 7)) {
+    *Region region = wload(rawcall rt_glob_addr(), 0);
+    call Rt.gcVD(mknum(rawstr("qbe-rt: midgc: scavenge read a POISONED (forwarded young) body at heap offset ")), mknum(vaddr - region->heapStart), mknum([word](region)));
+    return 0;
+  }
+  return 0;
+}
+// <<< QBE_W32-ONLY
 // <<< QBE_WORDVAL-ONLY
 // Rt.gcScavValueArray: relocate each val cell of an array — self-recursion
 // only, one jmp per element (the gcScanValueArray shape).
+// >>> QBE_W64-ONLY
 defun Rt.gcScavValueArray(base : val, cnt : val) -> val {
   word baseW = payload(base, 0);
   word cntW = payload(cnt, 0);
@@ -7468,9 +7673,19 @@ defun Rt.gcScavValueArray(base : val, cnt : val) -> val {
   return call Rt.gcScavValueArray(mknum(baseW + 40), mknum(cntW - 1));
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  return call Rt.gcScavValueArray(mknum(baseW + 8), mknum(cntW - 1));
+  return call Rt.gcScavValueArray(mknum(baseW + VALBYTES), mknum(cntW - 1));
   // <<< QBE_WORDVAL-ONLY
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcScavValueArray(base : word, cnt : word) -> word {
+  if (mkbool(cnt == 0)) {
+    return 0;
+  }
+  call Rt.gcScavValue(base);
+  return call Rt.gcScavValueArray(base + 4, cnt - 1);
+}
+// <<< QBE_W32-ONLY
 // Rt.gcScavRoots: THE ROOT WALK — exactly Rt.gcMarkRoots' root set, but a
 // young pointer is COPIED and the slot that names it is UPDATED IN PLACE
 // (that update is what makes movement visible to the language: the frame's
@@ -7478,6 +7693,7 @@ defun Rt.gcScavValueArray(base : val, cnt : val) -> val {
 // THE ROOT SET IS THE MID REGISTRY (ZIGHOST Z1): base/count from the globals
 // block words 4/5, entries `{kind, slot, np}` at a 3-word stride.  Same walk,
 // different source of the three words — the Zig shadow stack is GONE.
+// >>> QBE_W64-ONLY
 defun Rt.gcScavRoots(i : val) -> val {
   word iW = payload(i, 0);
   word glob = rawcall rt_glob_addr();
@@ -7523,7 +7739,9 @@ defun Rt.gcScavRoots(i : val) -> val {
   word slot = wload(base, iW * 3 + 1);
   word np = wload(base, iW * 3 + 2);
   if (mkbool(kind == 0)) {
-    wstore(slot, 0, payload(call Rt.gcScavPtr(mknum(wload(slot, 0))), 0));
+    // A kind-0 slot is a VALUE cell whose word is a RAW pointer (a rooted
+    // C/Mid struct field), so it moves with the value unit, not the machine word.
+    vstore(slot, 0, payload(call Rt.gcScavPtr(mknum(vload(slot, 0))), 0));
     return call Rt.gcScavRoots(mknum(iW + 1));
   }
   if (mkbool(kind == 1)) {
@@ -7554,10 +7772,50 @@ defun Rt.gcScavRoots(i : val) -> val {
   return mknil;
   // <<< QBE_WORDVAL-ONLY
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcScavRoots(i : word) -> word {
+  word glob = rawcall rt_glob_addr();
+  word base = wload(glob, 4);
+  word nRoots = wload(glob, 5);
+  if (mkbool(i < nRoots)) {
+    word kind = wload(base, i * 3);
+    word slot = wload(base, i * 3 + 1);
+    word np = wload(base, i * 3 + 2);
+    if (mkbool(kind == 0)) {
+      vstore(slot, 0, call Rt.gcScavPtr(vload(slot, 0)));
+      return call Rt.gcScavRoots(i + 1);
+    }
+    if (mkbool(kind == 1)) {
+      call Rt.gcScavValue(slot);
+      return call Rt.gcScavRoots(i + 1);
+    }
+    if (mkbool(kind == 3)) {
+      call Rt.gcScavValue(slot);
+      return call Rt.gcScavRoots(i + 1);
+    }
+    if (mkbool(kind == 2)) {
+      word count = byteload(np, 0) + (byteload(np, 1) * 256 + (byteload(np, 2) * 65536 + byteload(np, 3) * 16777216));
+      call Rt.gcScavValueArray(slot, count);
+      return call Rt.gcScavRoots(i + 1);
+    }
+    call Rt.die(rawstr("qbe-rt: midgc: unknown root kind in scavenge"));
+    return 0;
+  }
+  word f = wload(glob, 1);
+  while (f != 0) {
+    word next = wload(f, 1);
+    call Rt.gcScavValueArray(f + 24, wload(f, 0));
+    f = next;
+  }
+  return 0;
+}
+// <<< QBE_W32-ONLY
 // Rt.gcScavValuesTab: the values table's SCAVENGE twin — exactly
 // Rt.gcMarkValuesTab's 48-byte bounded walk, relocating each live entry's
 // Value IN PLACE (the entry lives on the C heap, so the slot never moves;
 // what moves is the Mid-heap block its payloads name).
+// >>> QBE_W64-ONLY
 defun Rt.gcScavValuesTab(i : val) -> val {
   word iW = payload(i, 0);
   if (mkbool(iW >= 256)) {
@@ -7579,6 +7837,24 @@ defun Rt.gcScavValuesTab(i : val) -> val {
   }
   return call Rt.gcScavValuesTab(mknum(iW + 1));
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcScavValuesTab(i : word) -> word {
+  if (mkbool(i >= 256)) {
+    return 0;
+  }
+  word tab = wload(rawcall rt_glob_addr(), 3);
+  if (mkbool(tab == 0)) {
+    return 0;
+  }
+  word e = tab + i * 16;
+  if (mkbool(wload(e, 0) != 0)) {
+    call Rt.gcScavValue(e + 8);
+    return call Rt.gcScavValuesTab(i + 1);
+  }
+  return call Rt.gcScavValuesTab(i + 1);
+}
+// <<< QBE_W32-ONLY
 // Rt.gcScavRemembered: walk the remembered set.  Each entry is an OLD BLOCK
 // address the barrier recorded (an old value-array that received a store of a
 // young-referencing value).  Validation before the scan, because the entry can
@@ -7599,7 +7875,7 @@ defun Rt.gcScavOne(blk : val) -> val {
     return mknil;
   }
   word state = byteload(region->bmPtr + (b - region->heapStart) / 64, 0);
-  word flags = wload(b, -2);
+  word flags = vload(b, -2);
   // RS test by DIVISION (an `&` here lowers w-class and truncates bit 61
   // away): flags / 2^61 == 1 iff RS is set and FWD is clear.
   if (mkbool(state == 1) && mkbool((flags / RSBIT) == 1)) {
@@ -7607,9 +7883,14 @@ defun Rt.gcScavOne(blk : val) -> val {
       call Rt.gcVD(mknum(rawstr("qbe-rt: midgc: a REMEMBERED block is not a value array at heap offset ")), mknum(b - region->heapStart), mknum([word](region)));
       return mknil;
     }
-    wstore(b, -2, flags - RSBIT);
-    word count = wload(b, -1);
+    vstore(b, -2, flags - RSBIT);
+    word count = vload(b, -1);
+    // >>> QBE_W64-ONLY
     call Rt.gcScavValueArray(mknum(b), mknum(count));
+    // <<< QBE_W64-ONLY
+    // >>> QBE_W32-ONLY
+    call Rt.gcScavValueArray(b, count);
+    // <<< QBE_W32-ONLY
     return mknil;
   }
   return mknil;
@@ -7637,11 +7918,16 @@ defun Rt.gcScavDrain(dummy : val) -> val {
   word newTop = top - 1;
   word p = wload(region, newTop);
   region->markTop = newTop;
-  word flags = wload(p, -2);
+  word flags = vload(p, -2);
   word kind = (flags >> 1) & 1;
-  word count = wload(p, -1);
+  word count = vload(p, -1);
   word scanCount = payload((kind == 1) ? mknum(count) : mknum(0), 0);
+  // >>> QBE_W64-ONLY
   call Rt.gcScavValueArray(mknum(p), mknum(scanCount));
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  call Rt.gcScavValueArray(p, scanCount);
+  // <<< QBE_W32-ONLY
   return call Rt.gcScavDrain(mknum(0));
 }
 // Rt.gcScavenge: THE SCAVENGE.  Roots first (copy + update the root slots),
@@ -7653,16 +7939,14 @@ defun Rt.gcScavDrain(dummy : val) -> val {
 // with the SAME knob and printer as the collect line.
 defun Rt.gcScavenge(dummy : val) -> val {
   // >>> QBE_W32-ONLY
-  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
-  // is the whole statement: its body is not width-ported, so a 4-byte-word
-  // program that reaches it must stop loudly rather than run 8-byte strides
-  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
-  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
-  // the 64-bit collector's behaviour moved.
-  call Rt.die(rawstr("qbe-rt: midgc: the YOUNG scavenger is not width-ported yet (VAL-REMOVAL U1c-2b): this w32 run tried to SCAVENGE; run with QBE_MIDGC_YOUNG=0 and a QBE_HEAP_MB large enough that no collection triggers"));
-  return mknil;
+  // (VAL-REMOVAL V1/U1c-2b) PORTED BUT NOT YET PROVEN — see Rt.collect's die for
+  // the measurement.  The scavenge is where the remaining corruption shows
+  // first, so it is the LOUDEST of the two.
+  if (mkbool(268435456 != 0)) {
+    call Rt.die(rawstr("qbe-rt: midgc: the 4-byte YOUNG scavenger is width-ported but NOT yet proven correct at scale (VAL-REMOVAL U1c-2b): a corruption remains above ~150k live objects; run with QBE_MIDGC_YOUNG=0 and a QBE_HEAP_MB large enough that no collection triggers"));
+    return mknil;
+  }
   // <<< QBE_W32-ONLY
-  // >>> QBE_W64-ONLY
   word glob = rawcall rt_glob_addr();
   *Region region = wload(glob, 0);
   rawcall clock_gettime(1, [word](region) + 104);
@@ -7670,8 +7954,14 @@ defun Rt.gcScavenge(dummy : val) -> val {
   region->scavBytes = 0;
   region->scavBodies = 0;
   word rsHad = region->rsTop;
+  // >>> QBE_W64-ONLY
   call Rt.gcScavRoots(mknum(0));
   call Rt.gcScavValuesTab(mknum(0));
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  call Rt.gcScavRoots(0);
+  call Rt.gcScavValuesTab(0);
+  // <<< QBE_W32-ONLY
   call Rt.gcScavRemembered(mknum(0));
   call Rt.gcScavDrain(mknum(0));
   region->youngCursor = region->youngStart;
@@ -7690,9 +7980,9 @@ defun Rt.gcScavenge(dummy : val) -> val {
     return mknil;
   }
   return mknil;
-  // <<< QBE_W64-ONLY
 }
 // <<< QBE_MIDGC_YOUNG-ONLY
+// >>> QBE_W64-ONLY
 defun Rt.gcMarkRoots(i : val) -> val {
   word iW = payload(i, 0);
   word glob = rawcall rt_glob_addr();
@@ -7793,6 +8083,45 @@ defun Rt.gcMarkRoots(i : val) -> val {
   return mknil;
   // <<< QBE_WORDVAL-ONLY
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcMarkRoots(i : word) -> word {
+  word glob = rawcall rt_glob_addr();
+  word base = wload(glob, 4);
+  word nRoots = wload(glob, 5);
+  if (mkbool(i < nRoots)) {
+    word kind = wload(base, i * 3);
+    word slot = wload(base, i * 3 + 1);
+    word np = wload(base, i * 3 + 2);
+    if (mkbool(kind == 0)) {
+      call Rt.gcMarkPtr(vload(slot, 0));
+      return call Rt.gcMarkRoots(i + 1);
+    }
+    if (mkbool(kind == 1)) {
+      call Rt.gcMarkValue(slot);
+      return call Rt.gcMarkRoots(i + 1);
+    }
+    if (mkbool(kind == 3)) {
+      call Rt.gcMarkValue(slot);
+      return call Rt.gcMarkRoots(i + 1);
+    }
+    if (mkbool(kind == 2)) {
+      word count = byteload(np, 0) + (byteload(np, 1) * 256 + (byteload(np, 2) * 65536 + byteload(np, 3) * 16777216));
+      call Rt.gcScanValueArray(slot, count);
+      return call Rt.gcMarkRoots(i + 1);
+    }
+    call Rt.die(rawstr("qbe-rt: midgc: unknown root kind"));
+    return 0;
+  }
+  word f = wload(glob, 1);
+  while (f != 0) {
+    word next = wload(f, 1);
+    call Rt.gcScanValueArray(f + 24, wload(f, 0));
+    f = next;
+  }
+  return 0;
+}
+// <<< QBE_W32-ONLY
 // Rt.gcMarkValuesTab: THE VALUES-TABLE ROOT WALK (ZIGHOST Z1's found hole).
 // The values table (globals word 3) holds `*argv*` — a Mid-heap cons chain
 // built by Rt.argvInstall — plus the three host stream Values.  It was
@@ -7812,6 +8141,7 @@ defun Rt.gcMarkRoots(i : val) -> val {
 //
 // It reads the base out of glob word 3, so it works under BOTH the Vm-owned
 // storage (today) and the Mid-owned one (Z5).
+// >>> QBE_W64-ONLY
 defun Rt.gcMarkValuesTab(i : val) -> val {
   word iW = payload(i, 0);
   if (mkbool(iW >= 256)) {
@@ -7833,6 +8163,25 @@ defun Rt.gcMarkValuesTab(i : val) -> val {
   }
   return call Rt.gcMarkValuesTab(mknum!(iW + 1));
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcMarkValuesTab(i : word) -> word {
+  if (mkbool(i >= 256)) {
+    return 0;
+  }
+  word tab = wload(rawcall rt_glob_addr(), 3);
+  if (mkbool(tab == 0)) {
+    return 0;
+  }
+  word e = tab + i * 16;
+  if (mkbool(wload(e, 0) != 0)) {
+    call Rt.gcMarkValue(e + 8);
+    return call Rt.gcMarkValuesTab(i + 1);
+  }
+  return call Rt.gcMarkValuesTab(i + 1);
+}
+// <<< QBE_W32-ONLY
+// >>> QBE_W64-ONLY
 defun Rt.gcScanValueArray(base : val, cnt : val) -> val {
   word baseW = payload(base, 0);
   word cntW = payload(cnt, 0);
@@ -7844,10 +8193,20 @@ defun Rt.gcScanValueArray(base : val, cnt : val) -> val {
     return call Rt.gcScanValueArray(mknum(baseW + 40), mknum(cntW - 1));
     // <<< QBE_VAL-ONLY
     // >>> QBE_WORDVAL-ONLY
-    return call Rt.gcScanValueArray(mknum!(baseW + 8), mknum!(cntW - 1));
+    return call Rt.gcScanValueArray(mknum!(baseW + VALBYTES), mknum!(cntW - 1));
     // <<< QBE_WORDVAL-ONLY
   }
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcScanValueArray(base : word, cnt : word) -> word {
+  if (mkbool(cnt == 0)) {
+    return 0;
+  }
+  call Rt.gcMarkValue(base);
+  return call Rt.gcScanValueArray(base + 4, cnt - 1);
+}
+// <<< QBE_W32-ONLY
 defun Rt.gcDrain(dummy : val) -> val {
   word glob = rawcall rt_glob_addr();
   *Region region = wload(glob, 0);
@@ -7865,16 +8224,21 @@ defun Rt.gcDrain(dummy : val) -> val {
   }
   word newTop = top - 1;
   word p = wload(region, newTop);
-  word flags = wload(p, -2);
+  word flags = vload(p, -2);
   word kind = (flags >> 1) & 1;
-  word count = wload(p, -1);
+  word count = vload(p, -1);
   region->markTop = newTop;
   // The conditional effect from gcAlloc's trigger, same spelling (GC ARC unit
   // 1b): the SCAN COUNT is the conditional value (0 for a raw body, whose
   // words are not values), and `gcScanValueArray` is a no-op at count 0 — so
   // the call needs no branch and the drain below runs on both paths.
   word scanCount = payload((kind == 1) ? mknum!(count) : mknum!(0), 0);
+  // >>> QBE_W64-ONLY
   call Rt.gcScanValueArray(mknum!(p), mknum!(scanCount));
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  call Rt.gcScanValueArray(p, scanCount);
+  // <<< QBE_W32-ONLY
   return call Rt.gcDrain(mknum!(0));
 }
 defun Rt.gcSweep(cursor : val) -> val {
@@ -7886,7 +8250,7 @@ defun Rt.gcSweep(cursor : val) -> val {
   if (mkbool(cursorW >= heapCursor)) {
     return mknil;
   } else {
-    word flags = wload(cursorW, -2);
+    word flags = vload(cursorW, -2);
     word marked = flags & 1;
     // THE CLASS IS MASKED (GC NURSERY unit): a LIVE block may carry the RS
     // bit (61) — it was remembered between scavenges — and FORWARDED (62)
@@ -7901,7 +8265,7 @@ defun Rt.gcSweep(cursor : val) -> val {
     // <<< QBE_WORDVAL-ONLY
     word phys = payload((cls <= 512) ? mknum!(cls * 8) : mknum!(4096 + (cls - 512) * 4096), 0);
     if (mkbool(marked == 1)) {
-      wstore(cursorW, -2, flags - 1);
+      vstore(cursorW, -2, flags - 1);
       return call Rt.gcSweep(mknum!(cursorW + phys * 8));
     } else {
       // A FREED block leaves the remembered set (GC NURSERY unit): clear the
@@ -7910,8 +8274,8 @@ defun Rt.gcSweep(cursor : val) -> val {
       // it under is the masked (true) class.  SUBTRACT, never `&`: the and
       // lowers w-class, and storel of a w temp's register stores an
       // unspecified high half.
-      wstore(cursorW, -2, flags - (flags / RSBIT) * RSBIT);
-      wstore(cursorW, 0, wload(table, cls));
+      vstore(cursorW, -2, flags - (flags / RSBIT) * RSBIT);
+      vstore(cursorW, 0, wload(table, cls));
       wstore(table, cls, cursorW);
       // FREE it in the block map and COUNT it (GC ARC unit 2): the marker reads
       // the state, so a stale pointer to this block is refused by name instead
@@ -7936,6 +8300,7 @@ defun Rt.gcClearClasses(i : val) -> val {
     return call Rt.gcClearClasses(mknum!(iW + 1));
   }
 }
+// >>> QBE_W64-ONLY
 defun Rt.gcMarkPtr(p : val) -> val {
   word ptr = payload(p, 0);
   word glob = rawcall rt_glob_addr();
@@ -7990,13 +8355,13 @@ defun Rt.gcMarkPtr(p : val) -> val {
       call Rt.gcVD(mknum!(rawstr("qbe-rt: midgc: VERIFY: mark of a pointer to a FREED block at heap offset ")), mknum!(ptr - heapStart), mknum!(regW));
       return mknil;
     }
-    word flags = wload(ptr, -2);
+    word flags = vload(ptr, -2);
     word marked = flags & 1;
     word top = region->markTop;
     word markEnd = region->markEnd;
     if (mkbool(marked == 0)) {
       if (mkbool(top < markEnd)) {
-        wstore(ptr, -2, flags + 1);
+        vstore(ptr, -2, flags + 1);
         wstore(region, top, ptr);
         region->markTop = top + 1;
         region->marked = region->marked + 1;
@@ -8012,6 +8377,57 @@ defun Rt.gcMarkPtr(p : val) -> val {
     return mknil;
   }
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcMarkPtr(ptr : word) -> word {
+  // (U1c-2b) THE 4-BYTE MARKER, raw-word argument for Rt.gcScavPtr's reason.
+  // Every address printed on a die path is an OFFSET or the region base, both
+  // below 2^28, so no diagnostic has to box.
+  word glob = rawcall rt_glob_addr();
+  *Region region = wload(glob, 0);
+  word heapStart = region->heapStart;
+  word heapEnd = region->heapEnd;
+  word regW = [word](region);
+  if (mkbool(ptr >= region->youngStart) && mkbool(ptr < region->youngCursor)) {
+    call Rt.gcVD(mknum(rawstr("qbe-rt: midgc: VERIFY: mark of a YOUNG pointer (a root the scavenge missed) at heap offset ")), mknum(ptr - heapStart), mknum(regW));
+    return 0;
+  }
+  if (mkbool(ptr != 0) && (mkbool(ptr >= heapStart) && mkbool(ptr < heapEnd))) {
+    word off = ptr - heapStart;
+    word idx = off / 64;
+    word state = byteload(region->bmPtr + idx, 0);
+    word stateW = payload((state == 0) ? mknum!(0) : mknum!(state), 0);
+    if (mkbool(stateW == 0) || mkbool(idx * 64 != off)) {
+      call Rt.gcVD(mknum(rawstr("qbe-rt: midgc: VERIFY: mark of a NON-BLOCK-START pointer at heap offset ")), mknum(ptr - heapStart), mknum(regW));
+      return 0;
+    }
+    if (mkbool(stateW == 2)) {
+      call Rt.gcVD(mknum(rawstr("qbe-rt: midgc: VERIFY: mark of a pointer to a FREED block at heap offset ")), mknum(ptr - heapStart), mknum(regW));
+      return 0;
+    }
+    word flags = vload(ptr, -2);
+    word marked = flags & 1;
+    word top = region->markTop;
+    word markEnd = region->markEnd;
+    if (mkbool(marked == 0)) {
+      if (mkbool(top < markEnd)) {
+        vstore(ptr, -2, flags + 1);
+        wstore(region, top, ptr);
+        region->markTop = top + 1;
+        region->marked = region->marked + 1;
+        return 0;
+      } else {
+        call Rt.die(rawstr("qbe-rt: midgc: mark stack overflow"));
+        return 0;
+      }
+    } else {
+      return 0;
+    }
+  } else {
+    return 0;
+  }
+}
+// <<< QBE_W32-ONLY
 // >>> QBE_VAL-ONLY
 defun Rt.gcMarkValue(vaddr : val) -> val {
   word tag = byteload(payload(vaddr, 0), 0) + (byteload(payload(vaddr, 0), 1) * 256 + (byteload(payload(vaddr, 0), 2) * 65536 + byteload(payload(vaddr, 0), 3) * 16777216));
@@ -8060,8 +8476,9 @@ defun Rt.gcMarkValue(vaddr : val) -> val {
 // so the mark walk marks the block and stops — the object's BODY is the drain's
 // job (gcDrain reads the header's scan bit and walks `count` words), which is
 // why the val arm's per-constructor payload ladder has no word-arm counterpart.
+// >>> QBE_W64-ONLY
 defun Rt.gcMarkValue(vaddr : val) -> val {
-  word v = wload(payload(vaddr, 0), 0);
+  word v = vload(payload(vaddr, 0), 0);
   word tag = v & 7;
   if (mkbool(tag == 1)) {
     return call Rt.gcMarkPtr(mknum!(v - 1));
@@ -8072,6 +8489,22 @@ defun Rt.gcMarkValue(vaddr : val) -> val {
   }
   return mknil;
 }
+// <<< QBE_W64-ONLY
+// >>> QBE_W32-ONLY
+defun Rt.gcMarkValue(vaddr : word) -> word {
+  word v = vload(vaddr, 0);
+  word tag = v & 7;
+  if (mkbool(tag == 1)) {
+    call Rt.gcMarkPtr(v - 1);
+    return 0;
+  }
+  if (mkbool(tag == 7)) {
+    call Rt.die(rawstr("qbe-rt: midgc: unknown value tag in mark walk"));
+    return 0;
+  }
+  return 0;
+}
+// <<< QBE_W32-ONLY
 // <<< QBE_WORDVAL-ONLY
 // ==================== THE VERIFIER (GC ARC unit 2) ====================
 // QBE_MIDGC_VERIFY=1 turns these on: after EVERY sweep, walk the swept range
@@ -8130,7 +8563,7 @@ defun Rt.gcVerify(p : val, n : val) -> val {
     }
     return call Rt.gcVerifyList(mknum!(wload(region->classTab, 0)), mknum!(0), mknum!(0));
   }
-  word flags = wload(pw, -2);
+  word flags = vload(pw, -2);
   // masked (GC NURSERY unit): a live remembered block carries the RS bit and
   // the unmasked shift would fail the class checks below spuriously.
   // >>> QBE_VAL-ONLY
@@ -8209,7 +8642,7 @@ defun Rt.gcVerifyList(node : val, cls : val, acc : val) -> val {
     call Rt.gcVD(mknum!(rawstr("qbe-rt: midgc: VERIFY V5: a free-list link is NOT a freed block start (state) at heap offset ")), mknum!(nd - region->heapStart), mknum!(regW));
     return mknil;
   }
-  word flags = wload(nd, -2);
+  word flags = vload(nd, -2);
   // >>> QBE_VAL-ONLY
   if (mkbool(((flags >> 2) & ((1073741824 * 2147483648) - 1)) != clsW)) {
   // <<< QBE_VAL-ONLY
@@ -8219,7 +8652,7 @@ defun Rt.gcVerifyList(node : val, cls : val, acc : val) -> val {
     call Rt.gcVD(mknum!(rawstr("qbe-rt: midgc: VERIFY V5: a free-list link is on the WRONG CLASS list at heap offset ")), mknum!(nd - region->heapStart), mknum!(regW));
     return mknil;
   }
-  return call Rt.gcVerifyList(mknum!(wload(nd, 0)), mknum!(clsW), mknum!(accW + 1));
+  return call Rt.gcVerifyList(mknum!(vload(nd, 0)), mknum!(clsW), mknum!(accW + 1));
 }
 
 defun Rt.+(a : val, bb : val) -> val {
