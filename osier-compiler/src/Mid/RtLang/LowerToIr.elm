@@ -122,6 +122,7 @@ emit-inert oracle.
 -}
 
 import Dict exposing (Dict)
+import Set exposing (Set)
 import Mid.Ir exposing (Binder, Defun, Exp(..), FfiWidth(..), LetBinder(..), Lit(..), MemWidth(..), RawUnit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
 import Mid.RtLang.Ast as Ast
 import Mid.RtLang.Ast
@@ -161,8 +162,10 @@ the WHOLE defun — the backend keys its slot dicts by them, plan fact F1);
 `nextLbl` hands out the If/ShortAnd/ShortOr label strings (IGNORED by the
 backend — readability only); `scope` maps surface names to binder ids; `key`
 is the defun's own key (L4's self-GRef target); `types` is the DECLARED class
-of every binder in scope; `decls` is the file's struct/enum table; `ret` is
-the defun's declared result class (B1: the `return` site needs it to know
+of every binder in scope; `decls` is the file's struct/enum table; `floatRet`
+is the MODULE's `-> float` defun keys (F10: the surface mirror of
+`Mid.Rt.floatRetTable`, so a call to one classifies as a float word); `ret`
+is the defun's declared result class (B1: the `return` site needs it to know
 whether a bool operand goes through the bool→val BOX).
 -}
 type alias St =
@@ -172,6 +175,7 @@ type alias St =
     , scope : Dict String Int
     , types : Dict String Ast.Type
     , decls : List Decl
+    , floatRet : Set String
     , ret : Ast.Type
     , cells : Dict String () -- B4: the AUTO-CELL set — every binder assigned anywhere in this defun
     }
@@ -708,7 +712,7 @@ runtime lane, which uses none of the A2 spellings yet).
 -}
 lowerProgram : Program -> Result MidcError (List Defun)
 lowerProgram program =
-    lowerAll [] [] program
+    lowerAll [] (floatRetTable program) [] program
 
 
 {-| Lower a whole MODULE — the decl-carrying entry the user lane and the
@@ -719,30 +723,59 @@ second copy to skew).
 -}
 lowerModule : Module -> Result MidcError (List Defun)
 lowerModule module_ =
-    lowerAll module_.decls [] module_.defuns
+    lowerAll module_.decls (floatRetTable module_.defuns) [] module_.defuns
 
 
-lowerAll : List Decl -> List Defun -> Program -> Result MidcError (List Defun)
-lowerAll decls acc program =
+{-| F10 — the MODULE's `-> float` defun keys: the surface mirror of
+`Mid.Rt.floatRetTable` (Rt.elm:383), which builds the same set from the
+LOWERED program for the readers on the QBE side (`rawAbiRetSigClass`,
+`rawFltArg`/`isFloatWordExp`).  A copy, not a call: `Mid.Rt` imports this
+module, so the dependency runs the wrong way, and the two ASTs are different
+types (`Ast.Type` here, `RtAst.Type` there).
+
+The rule is `floatRetTable`'s verbatim — every parameter word-class or
+`float`, and the result `float` — which is exactly `Ast.wordAbiSig`'s
+admission, i.e. the signature the lowered call actually gets.  A `-> float`
+defun with a `val` parameter is deliberately OUT of the set: its result
+crosses the value ABI, so a float word would be the wrong class there (and
+its body refuses at the value-position gate).  Keeping the two sets equal is
+what makes the call's class ONE fact instead of two spellings that can drift.
+-}
+floatRetTable : List Ast.Defun -> Set String
+floatRetTable defuns =
+    List.foldl
+        (\d acc ->
+            if List.all (\p -> Ast.wordClassTy p.ty || p.ty == Ast.TFloat) d.params && d.ret == Ast.TFloat then
+                Set.insert d.key acc
+
+            else
+                acc
+        )
+        Set.empty
+        defuns
+
+
+lowerAll : List Decl -> Set String -> List Defun -> Program -> Result MidcError (List Defun)
+lowerAll decls floatRet acc program =
     case program of
         [] ->
             Ok (List.reverse acc)
 
         d :: rest ->
-            case lowerDefun decls d of
+            case lowerDefun decls floatRet d of
                 Err msg ->
                     Err msg
 
                 Ok idef ->
-                    lowerAll decls (idef :: acc) rest
+                    lowerAll decls floatRet (idef :: acc) rest
 
 
 {-| L3's defun shape, identical to the DSL's `lam` (RtPrims.elm:388-393):
 params are binders with ids 1..n in order (the DSL's `p1..p5` convention),
 the body is the block's lowered value.
 -}
-lowerDefun : List Decl -> Ast.Defun -> Result MidcError Defun
-lowerDefun decls d =
+lowerDefun : List Decl -> Set String -> Ast.Defun -> Result MidcError Defun
+lowerDefun decls floatRet d =
     let
         params =
             paramBinders 1 d.params
@@ -754,6 +787,7 @@ lowerDefun decls d =
             , scope = paramScope params
             , types = paramTypes d.params
             , decls = decls
+            , floatRet = floatRet
             , ret = d.ret
             , cells = assignedNames d.body
             }
@@ -2404,13 +2438,14 @@ isBoolExp st e =
             False
 
 
-{-| Is this expression a FLOAT word (`d`)?  Only the cast rows need it: the
+{-| Is this expression a FLOAT word (`d`)?  The cast rows need it (the
 `[word]`/`[int]` cast is the identity for a word operand and `ftoi32` for a
-float one.  Float words are never let-bound (`Check` J1), so the binding
-shapes are the four expression forms plus a float PARAMETER (a stage-6 rawAbi
-seat; a user defun's float param is B6's).  A shape this misses is a shape
-whose cast would be an identity on a `d` temp — a loud QBE-layer type error,
-never a silent wrong value.
+float one), and so do `ENeg`'s class split and the F10 call arm below.  Float
+words are never let-bound (`Check` J1), so the shapes are the expression forms
+plus a float PARAMETER (a stage-6 rawAbi seat; a user defun's float param is
+B6's) plus a CALL whose declared result is `float` (F10).  A shape this
+misses is a shape whose class is decided as a WORD — a loud error at the
+emitter's own float-word position, never a silent wrong value.
 -}
 isFloatExp : St -> Ast.Exp -> Bool
 isFloatExp st e =
@@ -2445,6 +2480,22 @@ isFloatExp st e =
 
         Ast.EBareCall sym _ ->
             externResultIsF64 st sym
+
+        Ast.ECall key _ ->
+            -- F10: a call to a `-> float` DEFUN is a float word, the same way
+            -- a declared-`f64` extern is above.  Without this arm the wildcard
+            -- below classified the call as a WORD, so `-(Mod.f(x))` lowered to
+            -- the integer `0 - n` and died loudly at the float-word position
+            -- (MEASURED on the pristine base: `qbe: float-word position holds
+            -- a non-float raw node (rawBin)`).
+            --
+            -- The KEY is the module-qualified spelling: `Parse` makes `Mod.f`
+            -- one `ECall "Mod.f"` key (Parse.elm:1110, the token it read), and
+            -- a defun's own `key` is that same dotted string, so the set and
+            -- the call site agree by construction.  `st.floatRet` is the
+            -- module's `-> float` table (`floatRetTable` above), the surface
+            -- mirror of the QBE side's `Mid.Rt.floatRetTable`.
+            Set.member key st.floatRet
 
         Ast.EVar name ->
             Dict.get name st.types == Just Ast.TFloat
