@@ -16886,6 +16886,7 @@ checks rt rawMidText =
         ++ a5HktU1Rows
         ++ a5HktU2Rows
         ++ a5HktU3Rows
+        ++ a4U1Rows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -34627,6 +34628,147 @@ a5HktU2Rows =
                 (doorMessage "module Mini exposing (..)\n\nbad : f -> f a -> Int\nbad x y =\n    0\n")
             && String.contains "a type constructor variable may not take a constructor variable as an argument"
                 (doorMessage "module Mini exposing (..)\n\nbad : f g a -> g b -> Int\nbad x y =\n    0\n")
+        )
+    ]
+
+
+-- ==================== UNIT A4 U1 — THE BODY-KINDED `type f.` BINDER ====================
+
+{-| A4 U1 (P5) — a nested `type f.` binder's CONSTRUCTOR VARIABLE takes its
+KIND from its USES in the binder's body: a head-applied name is
+`Type -> … -> Type` (its FIRST arity), a record tail is `KRow`, everything else
+`KType`. The rule is body-determined and kind-MONOMORPHIC (no kind variables).
+
+The seats: `bindBinderNames`' prescans (the converter's kind), the door's
+retired rule (1) (`firstHigherKinded`), and the skolem machinery — which needs
+NOTHING, because `skolemise` allocates at `q.kind` and `instantiatePoly` does the
+same with a FLEX marker. The gate's six `hkt_binder*` fixtures are the same
+judgments end to end.
+
+Each row names the plausible WRONG implementation it reds.
+-}
+a4U1Rows : List String
+a4U1Rows =
+    let
+        header =
+            "module T exposing (main)\n\n\n"
+
+        parsed src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    Just file
+
+                Err _ ->
+                    Nothing
+
+        doorAdmits src =
+            case parsed src of
+                Just file ->
+                    Env.firstHigherKinded Builtins.typeConstructorArities file
+                        == Nothing
+
+                Nothing ->
+                    False
+
+        doorMessage src =
+            case parsed src of
+                Just file ->
+                    case Env.firstHigherKinded Builtins.typeConstructorArities file of
+                        Just ( _, message ) ->
+                            message
+
+                        Nothing ->
+                            "ADMITTED"
+
+                Nothing ->
+                    "PARSE FAILED"
+
+        -- Every `TForall` under a scheme body, in order, with the KIND of each
+        -- of its quantifiers: a nested binder's kind is what the converter
+        -- allocated for it (`bindBinderNames`).
+        forallKinds t =
+            case t of
+                Rep.TForall qs inner ->
+                    List.map .kind qs ++ forallKinds inner
+
+                Rep.TFun l r ->
+                    forallKinds l ++ forallKinds r
+
+                Rep.TCon _ args ->
+                    List.concatMap forallKinds args
+
+                Rep.TApp h args ->
+                    forallKinds h ++ List.concatMap forallKinds args
+
+                Rep.TTuple ts ->
+                    List.concatMap forallKinds ts
+
+                Rep.TRecord row ->
+                    List.concatMap (\( _, ft ) -> forallKinds ft) row.fields
+
+                Rep.TLabel _ ->
+                    []
+
+                Rep.TVar _ ->
+                    []
+
+        binderKindsOf qname src =
+            case inferSrc src of
+                Ok unit ->
+                    case schemeFor qname unit of
+                        Just scheme ->
+                            Just (forallKinds scheme.body)
+
+                        Nothing ->
+                            Nothing
+
+                Err _ ->
+                    Nothing
+
+        karrowQ =
+            Rep.var 7 (Rep.KArrow Rep.KType Rep.KType) Rep.FNone
+    in
+    [ check "A4 U1 (a) `bindBinderNames` kinds a binder name by the BODY's head arity: `(type f. f a -> f a) -> String` carries the binder quantifier at kind `Type -> Type`, where v1 kinded every binder name `KType` and then refused the shape by name. A prescan folded at the annotation's head instead of the binder's body reds here, and so does one that leaves the binder `KType`"
+        (binderKindsOf "T.use"
+            (header ++ "use : (type f. f a -> f a) -> String\nuse g =\n    \"ok\"\n\n\nmain : String\nmain =\n    \"y\"\n")
+            == Just [ Rep.KArrow Rep.KType Rep.KType ]
+        )
+    , check "A4 U1 (b) the SAME rule for an ARITY-2 body and for a ROW binder: `f Int Int` is `Type -> Type -> Type`, and a record tail `r` stays `KRow`. The arity comes from the uses (nothing is fixed at one), and the row kind v1 already had is not lost. A rule that hard-coded `Type -> Type`, or that dropped the row-tail prescan, reds here"
+        ((binderKindsOf "T.use"
+            (header ++ "use : (type f. f Int Int -> f Int Int) -> Int\nuse g =\n    1\n\n\nmain : String\nmain =\n    \"y\"\n")
+            == Just [ Rep.KArrow Rep.KType (Rep.KArrow Rep.KType Rep.KType) ]
+         )
+            && (binderKindsOf "T.use"
+                    (header ++ "use : (type r. { x : Int | r } -> Int) -> Int\nuse g =\n    0\n\n\nmain : String\nmain =\n    \"y\"\n")
+                    == Just [ Rep.KRow ]
+               )
+        )
+    , check "A4 U1 (c) THE DOOR's rule (1) is RETIRED, and its siblings still walk UNDER a binder: `(type f. f a -> f a)` is ADMITTED, while the same binder shape with one name at two arities and with a constructor variable used as a type keeps each rule's own sentence. A door that stopped the whole walk at a binder reds the two refusals; one that kept rule (1) reds the admission"
+        (doorAdmits "module Mini exposing (..)\n\nbad : (type f. f a -> f a) -> Int\nbad g =\n    0\n"
+            && String.contains "f is applied to 1 argument and to 2"
+                (doorMessage "module Mini exposing (..)\n\nbad : (type f. f Int -> (f Int Int -> Int) -> Int) -> Int\nbad g =\n    0\n")
+            && String.contains "f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type"
+                (doorMessage "module Mini exposing (..)\n\nbad : (type f. f -> f Int -> Int) -> Int\nbad g =\n    0\n")
+        )
+    , check "A4 U1 (d) THE SKOLEM IS A RIGID `Type -> Type` VARIABLE WITH ZERO NEW CODE: `skolemise` allocates at `q.kind` AND marks it rigid — the property `checkPolyArg` rests on, since a rigid KArrow skolem is what refuses a body that needs `f = List`. A `skolemise` allocating at `KType`, or one without the rigid mark, reds here"
+        (case Env.skolemise [ karrowQ ] (Rep.TVar karrowQ) Uni.emptyState of
+            ( _, skolemised, st ) ->
+                case skolemised of
+                    Rep.TVar v ->
+                        (v.kind == Rep.KArrow Rep.KType Rep.KType) && Uni.isRigid st v
+
+                    _ ->
+                        False
+        )
+    , check "A4 U1 (e) PER-USE INSTANTIATION IS THE FLEX MIRROR: `instantiatePoly` on the same quantifier allocates the SAME kind and does NOT mark it rigid, so a use site may bind the constructor variable (the `f := Identity` route). An instantiation carrying the skolem's rigid mark reds here — it would make every use of a binder-valued argument unusable"
+        (case Env.instantiatePoly [ karrowQ ] (Rep.TVar karrowQ) Uni.emptyState of
+            ( instantiated, st ) ->
+                case instantiated of
+                    Rep.TVar v ->
+                        (v.kind == Rep.KArrow Rep.KType Rep.KType) && not (Uni.isRigid st v)
+
+                    _ ->
+                        False
         )
     ]
 

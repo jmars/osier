@@ -1869,10 +1869,15 @@ with an error channel.
 
 The rules, in the order the walk reports them:
 
-  (1) A constructor variable BOUND by a nested `type <names>+ .` binder
-      (`type f. f a -> f a`). `bindBinderNames` kinds a binder's names `KRow`
-      or `KType`, and v1 has no kind-polymorphic binder (plan §8), so the
-      binder cannot carry the kind its body needs.
+  (1) RETIRED (A4 U1): a nested binder's constructor variable is kinded by its
+      body. `bindBinderNames` reads each binder name's kind from the INNER
+      annotation's prescans (`collectRowTailNames` for a row tail,
+      `collectHeadArities` + `arrowKindOf` for a head application, else
+      `KType`), so `type f. f a -> f a` is ADMITTED and the rules below are
+      what keep a binder's body sound. Rule (1) was v1's refusal of exactly
+      that shape (`a type constructor variable cannot be bound by a nested
+      `type` binder (f)`), and its number is kept so the rules that follow keep
+      the names the rest of this file uses for them.
   (2) One name applied at TWO arities (`f a` and `f a b`). A variable's kind is
       its first-use arity and `VarId.kind` is immutable, so the second arity is
       a refusal, never a unification.
@@ -2044,9 +2049,13 @@ declarationKindFinding tables custom =
             roleFinding (nodeString custom.name) heads rowTails labelNames
 
 
-{-| A5's per-ANNOTATION rules, in report order: (1) the binder, (2) the two
-arities, (5) the constructor-variable domain, (3) the two roles, the arity/param
-agreement, (6) the type position, (7) the declaration seat.
+{-| A5's per-ANNOTATION rules, in report order: (2) the two arities, (5) the
+constructor-variable domain, (3) the two roles, the arity/param agreement,
+(6) the type position, (7) the declaration seat. Rule (1) — the binder
+refusal — is RETIRED by A4 U1: a nested binder's constructor variable is
+kinded by its body (`bindBinderNames`), so it is not a refusal any more. Each
+rule below reads the WHOLE annotation with its own prescan, and every prescan
+descends into `TA.Bound`, so the rules keep walking under a binder.
 -}
 annotationHigherKinded : KindTables -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
 annotationHigherKinded tables node =
@@ -2064,72 +2073,13 @@ annotationHigherKinded tables node =
             collectKarrowArgNames tables.typeTable tables.self tables.typeKinds ann []
     in
     firstFound
-        [ binderFinding node
-        , arityConflictFinding heads
+        [ arityConflictFinding heads
         , domainFinding heads (List.map Tuple.first arities ++ List.map Tuple.first karrowArgs)
         , roleFinding "" heads (collectRowTailNames ann []) (collectLabelArgNames tables.typeTable tables.self tables.typeKinds ann [])
         , overapplyFinding heads karrowArgs
         , typeposFinding tables node arities
         , declarationSeatFinding tables node
         ]
-
-
-{-| Rule (1): a name a nested `type <names>+ .` binder binds, applied as a type
-constructor inside the binder's body.
--}
-binderFinding : Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
-binderFinding node =
-    case Node.value node of
-        TA.Bound names inner ->
-            let
-                boundNames =
-                    List.map nodeString names
-            in
-            case
-                firstFound
-                    (List.map
-                        (\( appNode, name, _ ) ->
-                            if List.member name boundNames then
-                                Just ( appNode, "a type constructor variable cannot be bound by a nested `type` binder (" ++ name ++ ")" )
-
-                            else
-                                Nothing
-                        )
-                        (collectHeadApplications inner [])
-                    )
-            of
-                Just found ->
-                    Just found
-
-                Nothing ->
-                    binderFinding inner
-
-        TA.Typed _ args ->
-            firstFound (List.map binderFinding args)
-
-        TA.Tupled ts ->
-            firstFound (List.map binderFinding ts)
-
-        TA.Record fields ->
-            firstFound (List.map (\field -> binderFinding (Tuple.second (Node.value field))) fields)
-
-        TA.GenericRecord _ (Node _ recordDef) ->
-            firstFound (List.map (\field -> binderFinding (Tuple.second (Node.value field))) recordDef)
-
-        TA.FunctionTypeAnnotation left right ->
-            firstFound [ binderFinding left, binderFinding right ]
-
-        TA.Given inner ->
-            binderFinding inner
-
-        TA.Unit ->
-            Nothing
-
-        TA.GenericType _ ->
-            Nothing
-
-        TA.HoleType ->
-            Nothing
 
 
 {-| Rule (2): the first name applied at a second, different arity.
@@ -5075,12 +5025,23 @@ binderVarBase =
 
 
 {-| Bind a nested binder's names to variables in the private binder range for
-the inner conversion. The kind is inferred from the inner annotation's
-record-TAIL positions (the same prescan `signatureScheme` runs at the head,
-restricted to the binder's body): a name used as a row tail is `KRow`,
-everything else `KType`. The name is REMOVED from the context first so a
-shadowing binder gets a distinct variable even if the name was already bound,
-and `binders` advances so two binders in one annotation never share an id.
+the inner conversion. A name's KIND is read from the inner annotation's
+prescans — A5 U2's clause (1), restricted to the binder's body (A4 U1):
+
+  - a name used as a record TAIL is `KRow` (the prescan `signatureScheme` runs
+    at the head, `collectRowTailNames`);
+  - a name APPLIED AS A HEAD to `n` arguments has kind
+    `Type -> … -> Type` (`collectHeadArities`, the FIRST arity: a second arity
+    is the door's refusal, so such a program never reaches conversion);
+  - anything else is `KType`.
+
+Clause (2) — a BARE binder variable at a class position (`Functor f`) — is not
+read here: it needs `typeKinds` inside `Ctx` (today a `signatureScheme`
+parameter) and is U4's prerequisite.
+
+The name is REMOVED from the context first so a shadowing binder gets a
+distinct variable even if the name was already bound, and `binders` advances so
+two binders in one annotation never share an id.
 -}
 bindBinderNames : List (Node String) -> TA.TypeAnnotation -> Ctx -> ( List VarId, Ctx )
 bindBinderNames names inner ctx =
@@ -5088,17 +5049,27 @@ bindBinderNames names inner ctx =
         rowNames =
             collectRowTailNames inner []
 
+        headArities =
+            collectHeadArities inner []
+
+        binderKind name =
+            if List.member name rowNames then
+                KRow
+
+            else
+                case headArityOf name headArities of
+                    Just arity ->
+                        arrowKindOf arity
+
+                    Nothing ->
+                        KType
+
         ( qs, nextBinder ) =
             List.foldl
                 (\(Node _ name) ( acc, n ) ->
                     ( acc
                         ++ [ Rep.var (binderVarBase - n)
-                                (if List.member name rowNames then
-                                    KRow
-
-                                 else
-                                    KType
-                                )
+                                (binderKind name)
                                 (specialFlex name)
                            ]
                     , n + 1
