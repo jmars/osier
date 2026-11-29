@@ -16890,6 +16890,7 @@ checks rt rawMidText =
         ++ a5HktU2Rows
         ++ a5HktU3Rows
         ++ a4U1Rows
+        ++ a4SeatRows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -35210,6 +35211,154 @@ a4U1Rows =
     ]
 
 
+{-| A4's EXISTENTIAL PAYLOAD SEAT — the case-projection wall.
+
+`type Functor f = Functor { fmap : (a -> b) -> f a -> f b }` writes the
+dictionary's field at two variables that are free in the ARGUMENT and absent
+from the RESULT. Quantified at the CONSTRUCTOR (rank-1), a `case` binds them as
+rigid branch skolems and the projection inside the branch cannot be used at a
+concrete type; the same field written with an explicit `(type a b. …)` binder
+projects fine, because the binder is instantiated per PROJECTION.
+
+`Env.ctorScheme` now quantifies a variable that is private to one function-typed
+field of a record argument AT THAT FIELD, so the implicit spelling means what
+the explicit one means. The rows below pin the judgment on source; the gate's
+`lens_dict_proj` / `lens_dict_case` rows are the same judgment end to end.
+
+Every row names the plausible WRONG implementation it reds.
+-}
+a4SeatRows : List String
+a4SeatRows =
+    let
+        header =
+            "module T exposing (main)\n\n\n"
+
+        classDecl =
+            "type Identity a\n    = Identity a\n\n\ntype Functor f\n    = Functor { fmap : (a -> b) -> f a -> f b }\n\n\n"
+
+        identityDecl =
+            "functorIdentity : Functor Identity\nfunctorIdentity =\n    Functor { fmap = \\g (Identity a) -> Identity (g a) }\n\n\n"
+
+        fmapIDecl =
+            "fmapI : Functor Identity -> (Int -> Int) -> Identity Int -> Identity Int\nfmapI d g xs =\n    case d of\n        Functor r ->\n            r.fmap g xs\n\n\n"
+
+        -- `inferSrc` has NO corpus (no Prelude, no core libs), so every
+        -- accepted program below is written in Int only: `String.fromInt`
+        -- would fail on the NAME, not on the judgment the row pins.
+        mainOf body =
+            "main : Int\nmain =\n" ++ body
+
+        seatSrc =
+            header
+                ++ classDecl
+                ++ identityDecl
+                ++ fmapIDecl
+                ++ mainOf "    case fmapI functorIdentity (\\n -> n + 1) (Identity 41) of\n        Identity n ->\n            n\n"
+
+        -- The payload record pattern: the field is projected through a
+        -- PATTERN instead of a case-bound variable (both must see the same
+        -- polytype — a record pattern's fresh field variable takes the Forall
+        -- whole, and the use instantiates it).
+        patternSrc =
+            header
+                ++ classDecl
+                ++ identityDecl
+                ++ "fmapI : Functor Identity -> (Int -> Int) -> Identity Int -> Identity Int\nfmapI d g xs =\n    case d of\n        Functor { fmap } ->\n            fmap g xs\n\n\n"
+                ++ mainOf "    case fmapI functorIdentity (\\n -> n + 1) (Identity 41) of\n        Identity n ->\n            n\n"
+
+        -- THE TIGHTENING (the soundness half): a dictionary whose field only
+        -- works at ONE instantiation is refused at the CONSTRUCTOR, because the
+        -- projection the seat opens may be used at any.
+        restrictedSrc =
+            header
+                ++ classDecl
+                ++ "restricted : (Int -> Int) -> Identity Int -> Identity Int\nrestricted g (Identity a) =\n    Identity (g a)\n\n\nbad : Functor Identity\nbad =\n    Functor { fmap = restricted }\n\n\n"
+                ++ mainOf "    0\n"
+
+        -- THE SHARED-VARIABLE BOUNDARY: the variable occurs in TWO fields, so
+        -- it is NOT private to either and keeps the existential reading. Both
+        -- fields then carry the SAME rigid variable: using the payload's own
+        -- parts together is fine, forcing one to a concrete type refuses. A
+        -- rule that quantified each field separately would disconnect them and
+        -- accept the second program (unsound).
+        sharedDecl =
+            "type Two\n    = Two { v : a, f : a -> Int }\n\n\n"
+
+        sharedOkSrc =
+            header
+                ++ sharedDecl
+                ++ "use : Two -> Int\nuse t =\n    case t of\n        Two r ->\n            r.f r.v\n\n\n"
+                ++ mainOf "    use (Two { v = 1, f = \\x -> x })\n"
+
+        sharedBadSrc =
+            header
+                ++ sharedDecl
+                ++ "use : Two -> Int\nuse t =\n    case t of\n        Two r ->\n            r.f 1\n\n\n"
+                ++ mainOf "    use (Two { v = 1, f = \\x -> x })\n"
+
+        -- THE NON-FUNCTION BOUNDARY: a variable private to a NON-function field
+        -- is not quantified (a riderless polytype field would be uninhabited),
+        -- so this stays the existential it always was.
+        boxSrc =
+            header
+                ++ "type Box\n    = Box { v : a }\n\n\nunbox : Box -> Int\nunbox b =\n    case b of\n        Box r ->\n            r.v\n\n\n"
+                ++ mainOf "    unbox (Box { v = 1 })\n"
+
+        -- The ctor scheme's payload field types, in field order. Read from the
+        -- ENV's ctor table, not `CheckedUnit.schemes` (a ctor is not a value
+        -- scheme: `collectFile` keys it `Mod.Ctor` in `env.ctors`).
+        payloadFieldTypes qname src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    case Dict.get qname (Env.collectFile file).ctors of
+                        Just scheme ->
+                            case scheme.body of
+                                Rep.TFun (Rep.TRecord row) _ ->
+                                    List.map Tuple.second row.fields
+
+                                _ ->
+                                    []
+
+                        Nothing ->
+                            []
+
+                Err _ ->
+                    []
+
+        polyFieldArities t =
+            case t of
+                Rep.TForall qs (Rep.TFun _ _) ->
+                    [ List.length qs ]
+
+                _ ->
+                    []
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+    in
+    [ check "A4 SEAT (a) THE WALL OPENS: `fmapI : Functor Identity -> (Int -> Int) -> Identity Int -> Identity Int` with `case d of Functor r -> r.fmap g xs` is ACCEPTED, because `type Functor f = Functor { fmap : (a -> b) -> f a -> f b }` now quantifies `a`/`b` AT THE FIELD (one `TForall` over exactly the two private variables) and the projection inside the branch re-instantiates them flexibly. WOULD FAIL: the rank-1 reading (the field monomorphic, the branch binding rigid skolems — the measured `type variable a is rigid (from the signature) and cannot be unified with Int`), a rewrite that quantified the whole ARGUMENT instead (the pattern cannot bind a `TForall`), and one that quantified a variable the result also mentions (`f`, which would disconnect the payload from the scrutinee)"
+        (inferPasses seatSrc
+            && (List.concatMap polyFieldArities (payloadFieldTypes "T.Functor" seatSrc) == [ 2 ])
+        )
+    , check "A4 SEAT (b) THE TIGHTENING, which is what makes the projection SOUND: a dictionary whose `fmap` works only at `Int -> Int` is now REFUSED at the constructor, because the field promises to work at every instantiation the branch may project it at. WOULD FAIL: a fix that quantified at DESTRUCTION only (or that left the ctor's existential rigid and merely un-rigidified the projection), which would accept a dictionary and then use it at another instantiation — the hole this seat closes was measured on main (`Functor { fmap = restricted }` at `Int -> Int`, projected at `String -> Int`, accepted and 853-byte .ssa emitted)"
+        (not (inferPasses restrictedSrc) && String.contains "is rigid (from the signature)" (summaryOf restrictedSrc))
+    , check "A4 SEAT (c) THE SHARED-VARIABLE BOUNDARY: a variable in TWO fields of the payload is not private to either, so it stays an existential and both fields carry the SAME rigid variable — using them together is accepted (`r.f r.v`), while forcing one to a concrete type is refused (`cannot unify number with a`). WOULD FAIL: a rule that quantified each field SEPARATELY, which disconnects the two fields (`r.f : b -> Int` at `b ~ Int` next to `r.v : a` rigid) and turns the second program green — an unsound connection loss"
+        (inferPasses sharedOkSrc
+            && not (inferPasses sharedBadSrc)
+            && String.contains "cannot unify number with a" (summaryOf sharedBadSrc)
+        )
+    , check "A4 SEAT (d) THE NON-FUNCTION BOUNDARY: a variable private to a NON-function field is NOT quantified (`type Box = Box { v : a }`), so `unbox : Box -> Int` still refuses — a polytype field over a bare variable is uninhabited, so quantifying it would refuse the CONSTRUCTOR instead and move a judgment nobody asked to move. WOULD FAIL: a rule that wrapped every field containing a private variable"
+        (not (inferPasses boxSrc) && String.contains "is rigid (from the signature)" (summaryOf boxSrc))
+    , check "A4 SEAT (e) THE RECORD-PATTERN SPELLING sees the same seat: `case d of Functor { fmap } -> fmap g xs` is ACCEPTED, i.e. the pattern's fresh field variable takes the payload's `TForall` whole and the use instantiates it. WOULD FAIL: a rewrite that put the `TForall` at the ARGUMENT (a record pattern could then never bind it), or one whose field variable met the polytype in the unifier (the `a polymorphic type may not be unified` refusal)"
+        (inferPasses patternSrc)
+    ]
+
+
 {-| A5 U3 (the PROVE unit) — the A3 RESOLVER over a KARROW constraint.
 
 The unit writes no checker code (plan §6 U3); its claim is that a class over a
@@ -35231,9 +35380,13 @@ a5HktU3Rows =
             "type Functor f\n    = Functor { fmap : (a -> b) -> f a -> f b }\n\n\n"
 
         -- The dictionary is written out because `inferSrc` has NO corpus: a
-        -- Prelude name (`map`) would fail on the NAME, not on the row.
+        -- Prelude name (`map`) would fail on the NAME, not on the row. The
+        -- field body is PARAMETRIC in `a`/`b` because the payload field is a
+        -- polytype (A4's existential payload seat): `\g xs -> xs` forces
+        -- `a ~ b` and is refused at the constructor, which would red this row
+        -- on the DICTIONARY instead of on the resolution it exists to test.
         instanceDecl =
-            "given functorList : Functor List\n\n\nfunctorList =\n    Functor { fmap = \\g xs -> xs }\n\n\n"
+            "given functorList : Functor List\n\n\nfunctorList =\n    Functor { fmap = mapList }\n\n\nmapList : (a -> b) -> List a -> List b\nmapList g xs =\n    case xs of\n        [] ->\n            []\n\n        x :: rest ->\n            g x :: mapList g rest\n\n\n"
 
         consumerDecl =
             "fmap : (given Functor f) -> (a -> b) -> f a -> f b\nfmap d g xs =\n    case d of\n        Functor r ->\n            r.fmap g xs\n\n\n"

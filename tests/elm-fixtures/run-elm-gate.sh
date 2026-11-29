@@ -3833,11 +3833,11 @@ add_check natrun hkt_example main "$(read_expected hkt_example)" "" "" "$A5HKT/F
 # shared one instantiation of the field would red the line.
 #
 # The shape is the MEASURED boundary, not the plan's scratch shape (handoff-a4-
-# u1-review F2): a `case` on the dictionary taken INSIDE the polytype record
-# field refuses (`lens_dict_case` below pins it), so every dictionary case lives
-# in `mapD` — a plain top-level function whose `f` is a flexible variable — and
-# the field is an APPLICATION of `runFor`, never a lambda (`annotation is too
-# general` otherwise). The README states all of it with the refused probes.
+# u1-review F2): EVERY dictionary case lives in `mapD` — a plain top-level
+# function whose `f` is a flexible variable — and the field is an APPLICATION of
+# `runFor`. That was forced while a case inside the polytype record field
+# refused; the existential payload seat (A4: `Env.quantifyPayloadFields`) now
+# admits the DIRECT spelling too, and the two rows below are that flip.
 #
 # Like `a3f_example`/`hkt_example` this registers NO compile group (it owns its
 # native build), so the corpus baseline's artifact set is unchanged and
@@ -3845,10 +3845,31 @@ add_check natrun hkt_example main "$(read_expected hkt_example)" "" "" "$A5HKT/F
 LEX="$ROOT/examples/research/lenses"
 add_check natrun lens_example main "$(read_expected lens_example)" "" "" "$LEX/LensExample.elm" "" lens_example "$LEX/Lens.elm $LEX/LensExample.elm"
 
-# THE BOUNDARY PIN (the future checker unit's red-first row): the same lens with
-# the dictionary CASED inside its `run` field. The row asserts the compiler
-# refuses it, and the fixture's header quotes the measured verdict verbatim.
-elmerr lens_dict_case 'type variable a is rigid (from the signature) and cannot be unified with'
+# ==================== A4: THE EXISTENTIAL PAYLOAD SEAT ====================
+#
+# THE WALL, AND ITS FLIP. On the rank-1 reading of a ctor's payload a PROJECTION
+# TAKEN INSIDE A `case` could not be used at a concrete type: the dictionary's
+# `a`/`b` were quantified at the CONSTRUCTOR and the branch bound them as rigid
+# existentials (`fmapI : Functor Identity -> (Int -> Int) -> Identity Int ->
+# Identity Int` refused `type variable a is rigid (from the signature) and
+# cannot be unified with Int` at the projection, with NO binder and NO record
+# field in sight). `Env.quantifyPayloadFields` quantifies a variable PRIVATE to
+# one FUNCTION-typed field of a record argument AT THAT FIELD, so the branch
+# binds a record whose field is a POLYTYPE and each projection instantiates it.
+#
+# `lens_dict_proj` is the smallest wall (the concrete `Functor Identity`, no
+# binder, no alias) and ALSO pins per-use instantiation: it projects the SAME
+# captured field twice in one branch, at `Int -> Int` and at `Int -> String`, so
+# a checker that shared one instantiation reds the line. `lens_dict_case` is the
+# library's own shape with the dictionary CASED inside the polytype record field
+# — the exact refusals A4 U2 pinned (`err type error at 55:21: type variable a
+# is rigid (from the signature) and cannot be unified with {name:String, age:a}`)
+# — and prints the same value the library's helper spelling prints.
+#
+# Both register NO compile group (like `lens_example`), so the corpus baseline's
+# artifact set is unchanged.
+add_check natrun lens_dict_proj main "$(read_expected lens_dict_proj)" "" "" "$FIX/lens_dict_proj.elm" "" lens_dict_proj "$FIX/lens_dict_proj.elm"
+add_check natrun lens_dict_case main "$(read_expected lens_dict_case)" "" "" "$FIX/lens_dict_case.elm" "" lens_dict_case "$FIX/lens_dict_case.elm"
 
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in

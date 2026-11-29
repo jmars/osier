@@ -537,7 +537,123 @@ ctorScheme self typeTable typeKinds typeName generics argAnnos maybeResult =
                     in
                     TCon (self ++ "." ++ typeName) (List.map TVar genVars)
     in
-    generalize (List.foldr TFun resultType argTypes)
+    generalize (List.foldr TFun resultType (quantifyPayloadFields resultType argTypes))
+
+
+{-| THE EXISTENTIAL PAYLOAD SEAT: where a constructor-argument variable is
+QUANTIFIED, for a record payload.
+
+A variable free in a constructor's arguments but NOT in its result is an
+EXISTENTIAL of that constructor: a `case` binds it as a branch-scoped skolem
+(`Env.instantiateExistential`), which is right when the payload carries the
+variable as a VALUE (`Some : Witness a -> a -> Any`) — the constructor's caller
+chose it and only that one choice is visible.
+
+A RECORD argument is different. `type Functor f = Functor { fmap : (a -> b) ->
+f a -> f b }` means the CALLER supplies `fmap`, and a `case` projects it. Checked
+with `a`/`b` quantified at the CONSTRUCTOR (rank-1), the projection inside the
+branch meets the branch's rigid `a`/`b` and any use at a concrete type refuses
+(`type variable a is rigid (from the signature) and cannot be unified with Int`)
+— while the same field written with an explicit `(type a b. …)` binder, which
+quantifies AT THE FIELD, projects fine: each `r.fmap` re-instantiates the
+binder with fresh flexible variables (the A2b field position).
+
+So a variable that is PRIVATE to one FUNCTION-typed field of a record argument
+is quantified at that field here, which makes the implicit spelling mean exactly
+what the explicit `type` binder means. Two consequences, both wanted:
+
+  - the branch binds the payload as a record whose field is a POLYTYPE, so a
+    projection inside the `case` instantiates per use instead of meeting a
+    skolem;
+  - CONSTRUCTION is now checked against that polytype, i.e. the supplied field
+    must be PARAMETRIC in the variable. Without that the projection would be
+    unsound: the plain rank-1 reading accepted a field restricted to one
+    instantiation and a top-level generic-`f` `case` then used it at another
+    (measured: `Functor { fmap = restricted }` at `Int -> Int`, projected at
+    `String -> Int`).
+
+The rule is deliberately narrow — the variable must occur in exactly ONE field
+of the record (`outside` below is the rest of the constructor's type — the
+sibling fields, the other arguments and the result — and a variable it also
+mentions is NOT quantified, so sharing keeps today's existential reading), and
+that field must be a FUNCTION. A non-function field would quantify to a polytype no
+value can inhabit, and a variable shared with the result is the ADT's own
+generic, which was never quantified here anyway.
+-}
+quantifyPayloadFields : Type -> List Type -> List Type
+quantifyPayloadFields resultType argTypes =
+    List.indexedMap (quantifyArg resultType argTypes) argTypes
+
+
+quantifyArg : Type -> List Type -> Int -> Type -> Type
+quantifyArg resultType argTypes index arg =
+    case arg of
+        TRecord row ->
+            TRecord { row | fields = List.indexedMap (quantifyField resultType argTypes index) row.fields }
+
+        _ ->
+            arg
+
+
+quantifyField : Type -> List Type -> Int -> Int -> ( Label, Type ) -> ( Label, Type )
+quantifyField resultType argTypes argIndex fieldIndex ( label, fieldType ) =
+    case fieldType of
+        TFun _ _ ->
+            let
+                -- Everything the constructor mentions OUTSIDE this one field:
+                -- the other arguments, the sibling fields of this record, and
+                -- the result type. A variable occurring here is shared, and a
+                -- shared variable must keep the existential reading.
+                outside =
+                    freeVars
+                        (List.foldr TFun resultType
+                            (List.indexedMap
+                                (\i a ->
+                                    if i == argIndex then
+                                        removeField fieldIndex a
+
+                                    else
+                                        a
+                                )
+                                argTypes
+                            )
+                        )
+
+                private =
+                    List.filter (\v -> not (memberById v.id outside)) (freeVars fieldType)
+            in
+            if List.isEmpty private then
+                ( label, fieldType )
+
+            else
+                ( label, TForall private fieldType )
+
+        _ ->
+            ( label, fieldType )
+
+
+removeField : Int -> Type -> Type
+removeField fieldIndex arg =
+    case arg of
+        TRecord row ->
+            TRecord { fields = dropIndex fieldIndex row.fields, tail = row.tail }
+
+        _ ->
+            arg
+
+
+dropIndex : Int -> List a -> List a
+dropIndex i xs =
+    case xs of
+        [] ->
+            []
+
+        x :: rest ->
+            if i <= 0 then
+                rest
+
+            else
+                x :: dropIndex (i - 1) rest
 
 
 makeGeneric : String -> ( List VarId, Ctx ) -> ( List VarId, Ctx )
