@@ -35,9 +35,10 @@ The oracle for a compile is the OUTPUT FILE, never the exit code:
     resolver passes IS the Tier-1 GADT value (`given_codec`), plus the design's
     parametric spelling that is refused today (`given_codec_parametric`).
   - `research/lenses/` — van Laarhoven's lens at the size the landed checker
-    admits (the seven laws print, `compose` and a type-changing lens run) and
-    the boundary that shaped it (`lens_example`; the refused spelling is the
-    `lens_dict_case` row).
+    admits (the seven laws print, `compose` and a type-changing lens run)
+    (`lens_example`; the dictionary cased inside the field now runs too —
+    `lens_dict_case`, the projection-at-a-concrete-dictionary twin
+    `lens_dict_proj`).
 - `research/fsm/`, `research/dup-hunt/` and the loose `research/*.elm` probes are
   verified by hand and pinned indirectly by condensed gate fixtures; their
   `research/README.md` sections say which.

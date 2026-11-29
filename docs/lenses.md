@@ -9,13 +9,13 @@ every law checked by one gate row and the boundary pinned by another.
 
 The one-sentence version: **a lens is `{ run : (type f. Functor f -> (a -> f b) -> s -> f t),
 get : s -> a }`; `run` is rank-2 over a constructor variable, the dictionary is an ordinary
-explicit argument, the one `case` on a dictionary lives in a plain top-level function whose `f`
-is flexible, and a projection inside a `case` on a dictionary whose constructor parameter is not
-a flexible variable is refused — by name, with no binder and no record field involved.**
+explicit argument, and the `case` on that dictionary may project its field at ANY instantiation —
+concrete or skolem — because the constructor's payload variables are quantified AT THE FIELD that
+mentions them, not at the constructor.**
 
-Everything below was re-measured on this unit's build (`main @ecd6ba7` + docs only; seam-built
-`compiler.js`, 3,371,062 B). The gate rows are the register; the probe sentences are quoted
-verbatim from the compiler's own first line.
+Everything below was re-measured on this docs unit's build (`main @16e5dc9` + docs only;
+seam-built `compiler.js`, 3,374,108 B). The gate rows are the register; the probe sentences are
+quoted verbatim from the compiler's own first line.
 
 ## 1. The surface
 
@@ -37,8 +37,10 @@ type alias Lens s t a b =
 - **`Lens'` does not parse.** Primes are not identifier characters: `type alias Lens' s a = …`
   → `err parse error at row 4 column 16: unexpected character`. `Lens_` parses and is the
   spelling the library uses.
-- The record-alias **CONSTRUCTOR** is available too: `age = Lens run get` typechecks and runs
-  (MEASURED, `"36"`), so a literal, the constructor and `lens get set` are all admitted.
+- The record-alias **CONSTRUCTOR** is available too: `age = Lens runA getA` (plain top-level
+  functions as the arguments) typechecks and runs (MEASURED, `"36"`), so a literal, the
+  constructor and `lens get set` are all admitted. An alias ctor over a POLYTYPE FIELD is the
+  one shape §3 still refuses.
 - The **class** is A5's, declared beside its instance in the library module:
   `type Functor f = Functor { fmap : (a -> b) -> f a -> f b }`, `given functorIdentity :
   Functor Identity`. The dictionary is an **ordinary explicit argument** (`Functor f -> …`
@@ -97,13 +99,15 @@ promises to keep general*. Re-measured here with the **consistent** setter type 
 So the wall in that family is the **setter's type**, never the lambda: `s -> b -> s` cannot
 produce an `f t` with `t` distinct from `s`. The library still spells the field as an
 application of `runFor` because that is what keeps the dictionary case in `mapD` at one named
-seat; it is a choice, not a requirement. The genuinely refused field spelling is §3's case.
+seat; it is a choice, not a requirement. The OTHER refused field spelling — the dictionary
+cased inside the field — was §3's case, and §3 is that wall opened.
 
-## 3. The wall, verbatim
+## 3. The wall, opened
 
-**The refused class: a projection taken inside a `case` on a dictionary whose constructor
-parameter is not a flexible variable — concrete or skolem.** The gate row `lens_dict_case` pins
-it with the natural lens spelling:
+**The class that used to be refused: a projection taken inside a `case` on a dictionary whose
+constructor parameter is not a flexible variable — concrete or skolem.** It is ADMITTED now, and
+the row that pinned it (`lens_dict_case`) is a positive. The program is the natural lens spelling,
+unchanged:
 
 ```elm
 age : Lens Person Person Int Int
@@ -113,27 +117,79 @@ age =
     }
 ```
 
-> `err type error at 55:21: type variable a is rigid (from the signature) and cannot be unified with {name:String, age:a}`
+> `PASS lens_dict_case (native LensDictCase.main ) -> "36"`
 
-Calibrated by probes one variable away from the boundary (all five MEASURED on this build):
+**What the seat was.** Not the case, not the binder, not the record field: the QUANTIFICATION
+POSITION of the constructor argument's variables. `Env.ctorScheme` built
+`generalize (List.foldr TFun resultType argTypes)`, so a variable free in a ctor's RECORD argument
+and absent from its RESULT (`Functor`'s `a`/`b`) was quantified at the CONSTRUCTOR (rank-1); the
+`case` then bound it RIGID through the existential reading, and the projection's application
+forced `a ~ Int` into the rigid ladder. `Env.quantifyPayloadFields` now wraps a variable PRIVATE
+to one FUNCTION-typed field of a RECORD argument in a `TForall` AT THAT FIELD, so the branch binds
+a record whose field is a POLYTYPE and every projection instantiates it fresh. The implicit
+spelling now equals the explicit `(type a b. …)` field spelling, which already worked — the seat
+adds no new form, it makes the default match the explicit one.
+
+Calibrated by probes one variable away from the boundary, all re-measured on this build (the
+`.ssa` verdict, then the native stdout):
 
 | probe | verdict |
 | --- | --- |
 | `fmapGen : Functor f -> (a -> b) -> f a -> f b`, body `case d of Functor r -> r.fmap g xs` (generic `f`, plain function) | compiles, native `"1,2"` |
-| `fmapI : Functor Identity -> (Int -> Int) -> Identity Int -> Identity Int`, same body (**concrete `f`**, no binder, no field) | `err type error at 20:13: type variable a is rigid (from the signature) and cannot be unified with Int` |
+| `fmapI : Functor Identity -> (Int -> Int) -> Identity Int -> Identity Int`, same body (**concrete `f`**, no binder, no field) | **compiles, native `"42"`** — was `err type error at 20:13: type variable a is rigid (from the signature) and cannot be unified with Int` |
+| the SAME program with an EXPLICIT `{ fmap : (type a b. …) }` field | compiles, native `"42"` — the two spellings now agree |
 | `ignore : Functor Identity -> Int`, body `case d of Functor r -> 0` (**case only**) | compiles |
 | record-alias dictionary, `d.fmap g xs` at a concrete `f` (**projection only**, no case) | compiles |
-| the same four in a **polytype record field** | the case+projection refuses (`lens_dict_case`, §3); the helper field compiles (the library) |
+| `lens_dict_proj`: the SAME captured field projected TWICE in one branch, at `Int -> Int` and at `Int -> String` | **compiles, native `"42\|42\|7"`** — a checker that shared one instantiation reds the line |
 
-So the case alone is fine, the projection alone is fine, and a dictionary at a **concrete type**
-refuses with no binder, no skolem and no record field at all. The seat is the **pair** —
-branch capture of the constructor's field generics (`Infer.elm`'s case unification) meeting the
-rigid ladder (`Unify.elm`'s `bindVar`) — and it is PRE-EXISTING (the reviewer measured it on the
-pre-U1 base build). `lens_dict_case` is the next checker unit's **red-first row**; its minimal
-twin is `fmapI` above.
+**The tightening, and why the opening is sound.** Construction is now checked against the field's
+POLYTYPE, so the supplied field must be PARAMETRIC in the variables the projection will
+instantiate. A dictionary field restricted to one instantiation was an UNSOUND ACCEPT before the
+seat — it could still be used at another instantiation afterwards — and is refused AT THE
+CONSTRUCTOR now:
 
-That is why the library never cases on a concrete dictionary: every `case` is in `mapD`, and
-`over`/`set` only ever pass the dictionary through the field's polytype.
+> `err type error at 24:5: type variable a is rigid (from the signature) and cannot be unified with Int`
+
+**What remains refused**, each with its row or probe, all MEASURED on this build:
+
+1. **The record-ALIAS ctor spelling keeps the EXISTENTIAL reading.** `recordAliasCtorScheme`
+   (`Env.elm:336-353`) builds its scheme with its own `generalize` and does not run the field
+   quantification, so `type alias W = { f : a -> a }` with `W (\x -> x)`, then
+   `case w of W f -> f 1`, refuses while the ADT twin (`type T = T { f : a -> a }`) compiles:
+
+   > `err type error at 14:13: cannot unify number with a`
+
+   No in-tree row hits it. It is the NEXT CHECKER UNIT'S seat — route the alias ctor's record
+   body through the same quantification, or share the scheme (the review's F1).
+2. **The setter-type wall.** A builder generic in `s t a b` whose setter returns `s` still
+   refuses, because `s -> b -> s` forces `t ~ s`:
+
+   > `err type error at 29:1: annotation is too general: the definition specializes a type variable the annotation promises to keep general`
+3. **A variable shared between two payload fields stays ONE rigid variable.** On
+   `type Two = Two { v : a, f : a -> Int }`, `r.f 1` refuses: `outside` is the free variables of
+   the whole ctor type minus the audited field, so a shared variable is never quantified.
+
+   > `err type error at 17:13: cannot unify number with a`
+4. **Non-function fields stay existential.** `type Box = Box { v : a }` projects only at a
+   concrete `Int`. A variable in a NON-FUNCTION field is not quantified: a polytype there would
+   promise a value usable at any `a`, which no constructor can supply (a riderless polytype is
+   uninhabited).
+
+   > `err type error at 12:1: type variable a is rigid (from the signature) and cannot be unified with Int`
+5. **A ctor applied to a record VARIABLE refuses.** `Functor rec`, or `let r = … in Functor r`:
+
+   > `err type error at 19:5: a polymorphic type may not be unified — annotate the argument ((a -> b) -> List a -> List b vs (type a b. (a -> b) -> c a -> c b))`
+
+   That is PRE-EXISTING under the explicit spelling too, and no in-tree program does it: every
+   dictionary construction is a record LITERAL (`rg 'Functor {'` = 10 sites, all literals).
+
+**The library, and the helper.** `Lens.mapD` + `Lens.runFor` stay exactly as they are: one named
+place where the dictionary is cased, with `over`/`set` passing the concrete `functorIdentity`
+THROUGH the field's polytype. That is now a STYLE choice, not a capability — the direct case in
+the field works at any generality, and `lens_dict_case` prints the value the library prints.
+`lens_dict_proj` is the per-use detector: the same captured field projected twice in one branch,
+at `Int -> Int` and at `Int -> String`, so a checker that shared one instantiation would red the
+row.
 
 ## 4. view, over, set, compose, the builder
 
@@ -281,9 +337,10 @@ stays); **P7** Lean R-KIND-APP; **P8** a `KArrow`-variable pretty-printer (every
 says `a` where the user wrote `f`); **P10** the Const route (`view` through `run`, §8's
 `viewViaRun` control).
 
-Separately, the case-projection wall (§3) is the next ERGONOMIC checker unit — `lens_dict_case`
-flips to a positive when a unit admits the field-cased lens, and the minimal `fmapI` twin is the
-row to pin beside it first. Nothing the seven laws need is missing.
+The case-projection wall of §3 is OPENED (the existential payload seat): the field-cased lens and
+the concrete dictionary compile, and `lens_dict_case`/`lens_dict_proj` are positive rows. What is
+left in that family is the record-ALIAS ctor spelling (§3 item 1), a checker unit of its own.
+Nothing the seven laws need is missing.
 
 ## 9. The foundations this library sits on
 
@@ -334,17 +391,22 @@ tools/qbe/qbe-mk.sh examples/research/lenses/Lens.elm examples/research/lenses/L
   LensExample.main /tmp/lens && /tmp/lens/LensExample LensExample.main
 #   -> "36|7|37|36|jo!|TTTTTTT|n=36"
 
-# the boundary, as text ("err …" = refused)
-QBE_ENTRY=LensDictCase.main node osier-compiler/run.js tests/elm-fixtures/lens_dict_case.elm /tmp/l.elm.ssa
-head -1 /tmp/l.elm.ssa
-#   -> err type error at 55:21: type variable a is rigid (from the signature) and cannot be unified with {name:String, age:a}
+# the two seat rows, natively
+tools/qbe/qbe-mk.sh tests/elm-fixtures/lens_dict_case.elm LensDictCase.main /tmp/ldc \
+  && /tmp/ldc/LensDictCase LensDictCase.main      #   -> "36"
+tools/qbe/qbe-mk.sh tests/elm-fixtures/lens_dict_proj.elm LensDictProj.main /tmp/ldp \
+  && /tmp/ldp/LensDictProj LensDictProj.main      #   -> "42|42|7"
+
+# the one shape still refused in this family (the record-ALIAS ctor spelling):
+#   type alias W = { f : a -> a }; W (\x -> x); case w of W f -> f 1
+#   -> err type error at 14:13: cannot unify number with a
 
 # the rows
 tests/elm-fixtures/run-elm-gate.sh
 ```
 
-The gate rows: `lens_example` (the `natrun` over the example, no corpus group) and
-`lens_dict_case` (the `elmerr` pin of §3). The raw material — every probe, the three spellings,
-the boundary table, the next-unit spec — is `examples/research/lenses/README.md`; this document
-is the reference, that file is the working record. The HKT surface the binder rests on is
-`docs/hkt.md`.
+The gate rows: `lens_example` (the `natrun` over the example), and the two seat rows
+`lens_dict_case` and `lens_dict_proj` — natruns that register no corpus group. The raw material —
+every probe, the three spellings, the boundary table, the next-unit spec — is
+`examples/research/lenses/README.md`; this document is the reference, that file is the working
+record. The HKT surface the binder rests on is `docs/hkt.md`.
