@@ -2354,7 +2354,7 @@ defun Rt.recGetGo(rec : val, field : val, i : val) -> val {
   // and the untag on the heap one, and it is the SAME idiom the five update
   // twins spell.
   word nw = vload(vecbody(rec), veclen(rec) - 1);
-  val nameSym = mknum(vload(nw - (nw & 7), payload(i, 0)));
+  val nameSym = mknum(wload(nw - (nw & 7), payload(i, 0)));
   // <<< QBE_WORDVAL-ONLY
   if (call Rt.symEq(nameSym, field, mknum(0))) {
     return vecload(vecbody(rec), payload(i, 0));
@@ -2421,7 +2421,7 @@ defun Rt.recUpdFind(rec : val, field : val, i : val) -> val {
     return mknum(-1);
   }
   word nw = vload(vecbody(rec), veclen(rec) - 1);
-  val nameSym = mknum(vload(nw - (nw & 7), payload(i, 0)));
+  val nameSym = mknum(wload(nw - (nw & 7), payload(i, 0)));
   if (call Rt.symEq(nameSym, field, mknum(0))) {
     return mknum(payload(i, 0));
   }
@@ -2472,7 +2472,7 @@ defun Rt.recAppendFind(rec : val, field : val, i : val) -> val {
     return mknum(payload(i, 0));
   }
   word nw = vload(vecbody(rec), veclen(rec) - 1);
-  val nameSym = mknum(vload(nw - (nw & 7), payload(i, 0)));
+  val nameSym = mknum(wload(nw - (nw & 7), payload(i, 0)));
   if (call Rt.symLess(field, nameSym, mknum(0))) {
     return mknum(payload(i, 0));
   }
@@ -2630,6 +2630,19 @@ defun Rt.recAppend(rec : val, field : val, newv : val) -> val {
 // record's scanned body from the instant it exists (`gcScavValue` relocates a
 // `...001` body word and does NOTHING for a `...000` one).
 defun Rt.recAppend(rec : val, field : val, newv : val) -> val {
+  // >>> QBE_W32-ONLY
+  // A RECORD'S NAMES ARRAY IS AN ARRAY OF 8-BYTE NAME POINTERS — a MACHINE
+  // word array, not a body of value units — so the rebuild below (a code-1
+  // block of `veclen` units, filled with `vload`/`vstore`) has NO 4-byte form:
+  // at 4 bytes it would allocate half the bytes and truncate every pointer.
+  // FAIL-CLOSED, and only on the path that rebuilds the array: reading a field
+  // (`Rt.recGet`/`recUpdFind`) and updating an EXISTING field (`Rt.recUpd`,
+  // which copies the names word VERBATIM) are width-clean and stay open.  The
+  // rebuild is U1c-3's (the record names array's width).
+  call Rt.die(rawstr("qbe-rt: w32: record INSERTION (a field the record does not have yet) is not width-ported (VAL-REMOVAL U1c-3): it rebuilds the names array, which is an array of 8-byte name POINTERS; record reads and updates of an EXISTING field are width-clean"));
+  return mknil;
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   val pos = call Rt.recAppendFind(rec, field, mknum(0));
   val packed = mknum(payload(pos, 0) * 65536);
   // THE NAMES BLOCK IS ALLOCATED FIRST, AND THAT ORDER IS THE WHOLE FIX (perf
@@ -2672,6 +2685,7 @@ defun Rt.recAppend(rec : val, field : val, newv : val) -> val {
   // with `nw - (nw & 7)`.
   vstore(vecbody(ndN), veclen(ndN) - 1, vecbody(nnN) + 1);
   return ndN;
+  // <<< QBE_W64-ONLY
 }
 // <<< QBE_WORDVAL-ONLY
 
@@ -2720,7 +2734,7 @@ defun Rt.recToChainGo(rec : val, i : val, acc : val) -> val {
   }
   word nw = vload(vecbody(rec), veclen(rec) - 1);
   word namesBase = nw - (nw & 7);
-  word nameWord = vload(namesBase, idx);
+  word nameWord = wload(namesBase, idx);
   // ONE WORD, WHICH IS EVERY OTHER CODE-2 PRODUCER'S SHAPE (the R3/R4 review's
   // SHOULD-FIX 1).  A word-arm symbol's body is ONE raw word — the name `char*`
   // — in `Rt.intInsertAt` (`allocKind(2, 1)`) and in the emitter's literals

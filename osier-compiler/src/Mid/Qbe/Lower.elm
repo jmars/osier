@@ -10750,12 +10750,20 @@ midGcAllocYoung plan seatKey lenA s0 =
                 |> closeBlock (Jnz (Il.Tmp bad2) slowLbl fastLbl)
                 |> startBlock fastLbl
 
-        -- THE HEADER: the two words gcAlloc writes, at -16 and -8 from the body.
+        -- THE HEADER: the two words gcAlloc writes, at -16 and -8 from the body
+        -- at 8 bytes, at -8 and -4 at 4 (the header is `heapHeaderBytes`).
+        -- THE COUNT'S STEP IS THE INSTANCE'S WORD (`layout.wordBytes`), not the
+        -- module's 8-byte constant: at 4 bytes the constant put the count AT the
+        -- body (`cursor - 0`), so every inline-allocated object was born with a
+        -- header count of whatever its body unit 0 later held and `veclen`
+        -- answered 0 — MEASURED: `Vecfill.fill 1000` at QBE_WORDWIDTH=32 died in
+        -- `Rt.recGetGo`'s own bound (`0 >= veclen(rec) - 1`) on the Builder
+        -- record, while the w64 arm was byte-identical (the constant IS 8 there).
         ( hdrAt, s29 ) =
             binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s28.c.layout)) fastOpened
 
         ( cntAt, s30 ) =
-            binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s28.c.layout - RtLayout.wordBytes)) s29
+            binArg Sub (Il.Tmp cursorW) (Il.Con (0 - RtLayout.heapHeaderOffset s28.c.layout - s28.c.layout.wordBytes)) s29
 
         ( bumpedT, s31 ) =
             binArg Add (Il.Tmp allocatedW) physA s30
