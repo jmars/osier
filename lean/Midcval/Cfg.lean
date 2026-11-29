@@ -222,21 +222,22 @@ byte-for-byte what it was); an UNALIGNED one (`%p = add %s0, 4`) is `(0, 4)`
 and a chain carries the remainder (`%q = add %p, 4` is `(1, 0)`).  The offset
 is what the write sites need: a word written through `%p` covers bytes 4..12,
 the upper half of slot 0 and the lower half of slot 1 (`overlapSlots`). -/
-def slotTempsOf (f : Func) : Std.HashMap String (Nat × Nat) :=
+def slotTempsOf (l : Layout) (f : Func) : Std.HashMap String (Nat × Nat) :=
   Id.run do
     let mut m : Std.HashMap String (Nat × Nat) := {}
+    let stride := l.slotStride
     for b in f.blocks do
       for i in b.body do
         match i with
         | .bin (some d) "l" "add" (.tmp base) (.con n) =>
           if n >= 0 && d != base then
             if base == "f" then
-              m := m.insert d (n.toNat / 8, n.toNat % 8)
+              m := m.insert d (n.toNat / stride, n.toNat % stride)
             else
               match m.get? base with
               | some (k, j) =>
                 let t := j + n.toNat
-                m := m.insert d (k + t / 8, t % 8)
+                m := m.insert d (k + t / stride, t % stride)
               | none => pure ()
         | _ => pure ()
     return m
@@ -256,9 +257,10 @@ Anything else — a call result, an arithmetic result, a frame temp, an address
 the text does not resolve — is not a cell address.  A FRAME SLOT is one too,
 but it is `slotTempsOf`'s fact and R2 reads it from the slot's own content, so
 it is not repeated here. -/
-def cellTempsOf (f : Func) : Std.HashSet String :=
+def cellTempsOf (l : Layout) (f : Func) : Std.HashSet String :=
   Id.run do
     let mut m : Std.HashSet String := {}
+    let stride := l.slotStride
     -- three passes so a chain whose base is defined in a LATER block (a back
     -- edge) still resolves; the chains are at most a few links deep
     for _ in [0:3] do
@@ -268,7 +270,7 @@ def cellTempsOf (f : Func) : Std.HashSet String :=
           | .bin (some d) "l" "and" (.tmp y) (.con n) =>
             if n < 0 && n % 8 == 0 && d != y then m := m.insert d
           | .bin (some d) "l" "add" (.tmp y) (.con n) =>
-            if n >= 0 && n % 8 == 0 && m.contains y then m := m.insert d
+            if n >= 0 && n % stride == 0 && m.contains y then m := m.insert d
           | _ => pure ()
     return m
 
@@ -342,9 +344,9 @@ write touches.  A `storel` through `%p = add %s0, 4` writes bytes 4..12 — the
 upper half of slot 0 and the lower half of slot 1 — so it covers both, while an
 aligned write of `w ≤ 8` covers exactly its own slot.  A temp the text does not
 resolve to an alias covers none. -/
-def overlapSlots (slots : Std.HashMap String (Nat × Nat)) (a : Arg) (w : Nat) : List Nat :=
+def overlapSlots (stride : Nat) (slots : Std.HashMap String (Nat × Nat)) (a : Arg) (w : Nat) : List Nat :=
   match slotBytes slots a with
-  | some (k, off) => (List.range ((off + w - 1) / 8 + 1)).map (fun i => k + i)
+  | some (k, off) => (List.range ((off + w - 1) / stride + 1)).map (fun i => k + i)
   | none => []
 
 /-- The `n` slots a slot-addressed `blit` covers — the READ side's question
@@ -358,27 +360,27 @@ def slotSpan (slots : Std.HashMap String (Nat × Nat)) (a : Arg) (n : Nat) : Lis
 /-- The slots a call's slot-addressed arguments hand to the callee.  The callee
 may write ONE word through each, so every slot that word overlaps is handed
 out: `call $q_demo_mut(l %p)` with `%p = add %s0, 4` hands out slots 0 and 1. -/
-def callArgSlots (slots : Std.HashMap String (Nat × Nat)) : CallArg → List Nat
-  | .val _ a => overlapSlots slots a 8
-  | .env a => overlapSlots slots a 8
+def callArgSlots (stride : Nat) (slots : Std.HashMap String (Nat × Nat)) : CallArg → List Nat
+  | .val _ a => overlapSlots stride slots a stride
+  | .env a => overlapSlots stride slots a stride
   | .ellipsis => []
 
 /-- The slots whose CONTENT an instruction reads. -/
-def usesSlots (slots : Std.HashMap String (Nat × Nat)) (i : Inst) : List Nat :=
+def usesSlots (stride : Nat) (slots : Std.HashMap String (Nat × Nat)) (i : Inst) : List Nat :=
   match i with
   | .load _ _ _ a => (slotOf slots a).toList
-  | .blit src _ n => slotSpan slots src (n.toNat / 8)
-  | .call _ _ _ args => args.flatMap (callArgSlots slots)
-  | .tcall _ _ args => args.flatMap (callArgSlots slots)
+  | .blit src _ n => slotSpan slots src (n.toNat / stride)
+  | .call _ _ _ args => args.flatMap (callArgSlots stride slots)
+  | .tcall _ _ args => args.flatMap (callArgSlots stride slots)
   | _ => []
 
 /-- The slots whose CONTENT an instruction writes.  A store covers every slot
 its WIDTH touches (`overlapSlots`), so a slot written only through an unaligned
 alias or a partial blit is in `slotDomain` and R2 can name it. -/
-def defsSlots (slots : Std.HashMap String (Nat × Nat)) (i : Inst) : List Nat :=
+def defsSlots (stride : Nat) (slots : Std.HashMap String (Nat × Nat)) (i : Inst) : List Nat :=
   match i with
-  | .store op _ addr => overlapSlots slots addr (storeWidth op)
-  | .blit _ dst n => overlapSlots slots dst n.toNat
+  | .store op _ addr => overlapSlots stride slots addr (storeWidth op)
+  | .blit _ dst n => overlapSlots stride slots dst n.toNat
   | _ => []
 
 /-! ## The definition sites (plan §3 S1 D2)
@@ -693,6 +695,9 @@ def Vars.ofFunc (f : Func) (cfg : Cfg) : Vars :=
 /-- Everything a check needs about one defun. -/
 structure Ctx where
   f : Func
+  /-- The word layout the emit declares (Abi.Layout): the slot stride every
+  slot-address and slot-content rule reads. -/
+  layout : Layout
   frame : Frame
   slots : Std.HashMap String (Nat × Nat)
   /-- The PAYLOAD-CELL addresses (`cellTempsOf`): a load through one reads a
@@ -702,10 +707,10 @@ structure Ctx where
   vars : Vars
   deriving Inhabited
 
-def Ctx.ofFunc (f : Func) : Except String Ctx := do
-  let frame ← classify f
+def Ctx.ofFunc (layout : Layout) (f : Func) : Except String Ctx := do
+  let frame ← classify layout f
   let cfg ← Cfg.build f
-  pure { f := f, frame := frame, slots := slotTempsOf f, cells := cellTempsOf f,
-         cfg := cfg, vars := Vars.ofFunc f cfg }
+  pure { f := f, layout := layout, frame := frame, slots := slotTempsOf layout f,
+         cells := cellTempsOf layout f, cfg := cfg, vars := Vars.ofFunc f cfg }
 
 end Midcval

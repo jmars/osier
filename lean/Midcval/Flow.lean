@@ -165,7 +165,7 @@ call (`Cfg.callArgSlots`: an unaligned `%p = add %s0, 4` hands out slots 0 and
 1).  A LOADED fact is not a slot, so the temp map is untouched. -/
 def escapeSlots (c : Ctx) (args : List CallArg) (st : St) : St :=
   { st with slots := args.foldl (fun s a =>
-      (callArgSlots c.slots a).foldl (fun s k => s.erase k) s) st.slots }
+      (callArgSlots c.layout.slotStride c.slots a).foldl (fun s k => s.erase k) s) st.slots }
 
 /-- The fact of the word a `storel` writes — and of a `blit`'s NON-SLOT source,
 which is the same question (the word the temp holds, at this point).  A temp
@@ -230,12 +230,13 @@ def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
   match i with
   | .store op v ad =>
     let f := match slotBytes c.slots ad with
-      | some (_, 0) => if op == "storel" then valueFact c og rd st v else Fact.top
+      | some (_, 0) => if c.layout.isWordStore op then valueFact c og rd st v else Fact.top
       | _ => Fact.top
-    let slots := (overlapSlots c.slots ad (storeWidth op)).foldl
+    let slots := (overlapSlots c.layout.slotStride c.slots ad (storeWidth op)).foldl
       (fun s k => setSlotFact s k f) st.slots
     { st with slots := slots }
-  | .load _ _ "loadl" ad =>
+  | .load _ _ op ad =>
+    if !c.layout.isWordLoad op then st else
     match slotOf c.slots ad, site with
     | some k, some s =>
       -- the temp's fact is the slot's content HERE, which a later `storel` to
@@ -249,7 +250,7 @@ def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
         match src with
         | .tmp x => if c.cells.contains x then Fact.valueCell else valueFact c og rd st src
         | _ => valueFact c og rd st src
-    let slots := (blitFacts c.slots src dst n f (fun k => st.slots.getD k Fact.top)).foldl
+    let slots := (blitFacts c.layout.slotStride c.slots src dst n f (fun k => st.slots.getD k Fact.top)).foldl
       (fun s (k, v) => setSlotFact s k v) st.slots
     { st with slots := slots }
   | .call _ _ _ args => escapeSlots c args st
@@ -296,7 +297,7 @@ def slotDomain (c : Ctx) : Nat :=
     for b in [0:c.f.blocks.size] do
       let blk := c.f.blocks.getD b Cfg.emptyBlock
       for i in [0:blk.body.size] do
-        for k in defsSlots c.slots (blk.body.getD i (.cmt "")) do
+        for k in defsSlots c.layout.slotStride c.slots (blk.body.getD i (.cmt "")) do
           m := m ||| ((1 : Nat) <<< k)
     return m
 
@@ -416,7 +417,7 @@ def toySlot0UnsafeAtJoin (src : String) : Bool :=
   | .ok p =>
     match p.funcs.toList with
     | [f] =>
-      match Ctx.ofFunc f with
+      match Ctx.ofFunc word64Layout f with
       | .error _ => false
       | .ok c =>
         let og := Origins.compute c
@@ -456,7 +457,7 @@ def toySlot0UnsafeAtCall (src : String) : Bool :=
   | .ok p =>
     match p.funcs.toList with
     | [f] =>
-      match Ctx.ofFunc f with
+      match Ctx.ofFunc word64Layout f with
       | .error _ => false
       | .ok c =>
         let og := Origins.compute c

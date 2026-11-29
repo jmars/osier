@@ -127,8 +127,13 @@ aggregate (`printAbi`, Print.elm:364-372). -/
 def isBaseTy (s : String) : Bool := s == "w" || s == "l" || s == "s" || s == "d"
 
 /-- The frame a defun's prologue declares, or an error naming the shape the
-validator does not recognize (FAIL CLOSED, plan §1 D3). -/
-def classify (f : Func) : Except String Frame := do
+validator does not recognize (FAIL CLOSED, plan §1 D3).
+
+THE HEADER IS 24 BYTES AT BOTH WORD WIDTHS (Abi.hdrBytes, MEASURED on both
+emits); only the SLOT stride comes from the layout.  The prologue's two marker
+constants (`%f = add %f, hdrBytes`, `%lp = sub %f, hdrBytes`) are the header's, so
+they do not move with the width either. -/
+def classify (l : Layout) (f : Func) : Except String Frame := do
   let body0 := match f.blocks[0]? with
     | some b => b.body
     | none => #[]
@@ -142,8 +147,8 @@ def classify (f : Func) : Except String Frame := do
       if dst == "f" then
         if bytes.isSome then throw "two `%f =l alloc8` in one prologue"
         bytes := some n
-    | .bin (some "f") "l" "add" (.tmp "f") (.con n) => if n == 24 then hasAdd := true
-    | .bin (some "lp") "l" "sub" (.tmp "f") (.con n) => if n == 24 then hasLp := true
+    | .bin (some "f") "l" "add" (.tmp "f") (.con n) => if n == hdrBytes then hasAdd := true
+    | .bin (some "lp") "l" "sub" (.tmp "f") (.con n) => if n == hdrBytes then hasLp := true
     | .call (some "f") _ (.sym s) _ =>
       if (demangle s).endsWith "frame-enter" then pooled := true
     | _ => pure ()
@@ -156,17 +161,18 @@ def classify (f : Func) : Except String Frame := do
   | some n =>
     if n < 0 then throw "negative frame size"
     let n := n.toNat
+    let stride := l.slotStride
     if hasAdd && hasLp then
-      if n < hdrBytes || (n - hdrBytes) % slotStride != 0 then
-        throw s!"native frame `alloc8 {n}` is not 24 + 8*nslots"
-      return { kind := .native, nslots := (n - hdrBytes) / slotStride, bytes := n }
+      if n < hdrBytes || (n - hdrBytes) % stride != 0 then
+        throw s!"native frame `alloc8 {n}` is not {hdrBytes} + {stride}*nslots (word width {l.width})"
+      return { kind := .native, nslots := (n - hdrBytes) / stride, bytes := n }
     else if hasLp then
       throw "`%lp = %f - 24` with no `%f = add %f, 24`"
     else if hasAdd then
-      return { kind := .zeroBump, nslots := (n - hdrBytes) / slotStride, bytes := n }
+      return { kind := .zeroBump, nslots := (n - hdrBytes) / stride, bytes := n }
     else
-      if n % slotStride != 0 then throw s!"frame-free `alloc8 {n}` is not 8*nslots"
-      return { kind := .frameFree, nslots := n / slotStride, bytes := n }
+      if n % stride != 0 then throw s!"frame-free `alloc8 {n}` is not {stride}*nslots"
+      return { kind := .frameFree, nslots := n / stride, bytes := n }
 
 /-! ## 3. The parser
 

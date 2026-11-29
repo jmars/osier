@@ -82,10 +82,10 @@ def Live.transfer (c : Ctx) (b : Nat) (out : Pt) : Pt :=
       let i := blk.body.size - 1 - j
       p := { p with temps := p.temps - (p.temps &&& vs.killAtOf b i) }
       p := { p with temps := p.temps ||| vs.usesAtOf b i }
-      for d in defsSlots c.slots (blk.body.getD i (.cmt "")) do
+      for d in defsSlots c.layout.slotStride c.slots (blk.body.getD i (.cmt "")) do
         let m := (1 : Nat) <<< d
         p := { p with slots := p.slots - (p.slots &&& m) }
-      for u in usesSlots c.slots (blk.body.getD i (.cmt "")) do
+      for u in usesSlots c.layout.slotStride c.slots (blk.body.getD i (.cmt "")) do
         p := { p with slots := p.slots ||| ((1 : Nat) <<< u) }
     return p
 
@@ -142,10 +142,10 @@ def Live.walk (c : Ctx) (lv : Live) (b : Nat) : Array Pt :=
       let ins := blk.body.getD i (.cmt "")
       cur := { cur with temps := cur.temps - (cur.temps &&& vs.killAtOf b i) }
       cur := { cur with temps := cur.temps ||| vs.usesAtOf b i }
-      for d in defsSlots c.slots ins do
+      for d in defsSlots c.layout.slotStride c.slots ins do
         let mm := (1 : Nat) <<< d
         cur := { cur with slots := cur.slots - (cur.slots &&& mm) }
-      for u in usesSlots c.slots ins do
+      for u in usesSlots c.layout.slotStride c.slots ins do
         cur := { cur with slots := cur.slots ||| ((1 : Nat) <<< u) }
       out := out.set! i cur
     return out

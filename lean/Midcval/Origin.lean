@@ -296,7 +296,7 @@ interior tag of a Value-derived address to `0`). -/
     else some Fact.word
   | .load (some d) _ op a =>
     if frameTemps.contains d then some Fact.addr
-    else if op == "loadl" then
+    else if c.layout.isWordLoad op then
       match slotOf c.slots a with
       | some k => some (slots.getD k Fact.top)
       | none =>
@@ -336,19 +336,19 @@ carries — today's answer for `blit %cell, %s0, 8` — and any further slot is 
 
 Shared by `factOfStores` (defun-wide map) and `Flow.transfer` (the flow state),
 so the two analyses cannot disagree about what a blit wrote. -/
-def blitFacts (slots : Std.HashMap String (Nat × Nat)) (src dst : Arg) (n : Int)
+def blitFacts (stride : Nat) (slots : Std.HashMap String (Nat × Nat)) (src dst : Arg) (n : Int)
     (srcFact : Fact) (getSlot : Nat → Fact) : List (Nat × Fact) :=
   let nb := n.toNat
   match slotBytes slots src, slotBytes slots dst with
   | some (ks, 0), some (kd, 0) =>
-    if nb % 8 == 0 then
-      (List.range (nb / 8)).map (fun w => (kd + w, getSlot (ks + w)))
-    else (overlapSlots slots dst nb).map (fun k => (k, Fact.top))
-  | some _, some _ => (overlapSlots slots dst nb).map (fun k => (k, Fact.top))
+    if nb % stride == 0 then
+      (List.range (nb / stride)).map (fun w => (kd + w, getSlot (ks + w)))
+    else (overlapSlots stride slots dst nb).map (fun k => (k, Fact.top))
+  | some _, some _ => (overlapSlots stride slots dst nb).map (fun k => (k, Fact.top))
   | _, none => []
   | none, some (kd, 0) =>
-    (List.range (max 1 (nb / 8))).map (fun w => (kd + w, if w == 0 then srcFact else Fact.top))
-  | none, some _ => (overlapSlots slots dst nb).map (fun k => (k, Fact.top))
+    (List.range (max 1 (nb / stride))).map (fun w => (kd + w, if w == 0 then srcFact else Fact.top))
+  | none, some _ => (overlapSlots stride slots dst nb).map (fun k => (k, Fact.top))
 
 /-- The slot writes an instruction performs, with the fact written.
 
@@ -367,9 +367,9 @@ about what a store wrote. -/
   match i with
   | .store op v addr =>
     let f := match slotBytes c.slots addr with
-      | some (_, 0) => if op == "storel" then factOfArg c.vars rd site v else Fact.top
+      | some (_, 0) => if c.layout.isWordStore op then factOfArg c.vars rd site v else Fact.top
       | _ => Fact.top
-    (overlapSlots c.slots addr (storeWidth op)).map (fun k => (k, f))
+    (overlapSlots c.layout.slotStride c.slots addr (storeWidth op)).map (fun k => (k, f))
   | .blit src dst n =>
     -- `blit %s<k>, %s<j>, 8` copies slot k's CONTENT into slot j, so the fact
     -- written is the SOURCE SLOT's, not the source address temp's.  A blit out
@@ -381,7 +381,7 @@ about what a store wrote. -/
         match src with
         | .tmp x => if c.cells.contains x then Fact.valueCell else factOfArg c.vars rd site src
         | _ => factOfArg c.vars rd site src
-    blitFacts c.slots src dst n f (fun k => slots.getD k Fact.top)
+    blitFacts c.layout.slotStride c.slots src dst n f (fun k => slots.getD k Fact.top)
   | _ => []
 
 /-! ## 5. The USE SHAPE — which names the defun only ever treats as INTEGERS
@@ -885,7 +885,7 @@ def toyHeaps (src : String) (nm : String) : Option (List Bool) :=
   | .ok p =>
     match p.funcs.toList with
     | [f] =>
-      match Ctx.ofFunc f with
+      match Ctx.ofFunc word64Layout f with
       | .error _ => none
       | .ok c => heapsOf c (Origins.compute c) nm
     | _ => none
