@@ -5591,11 +5591,28 @@ defun Rt.gcInit(dummy : val) -> val {
     //
     // A BUDGET ABOVE THE CLAMP IS REFUSED BY NAME rather than silently given a
     // ceiling smaller than itself — the polarity's other direction.
+    //
+    // (VAL-REMOVAL V1/U1c-1 D4) THE 4-BYTE WORD HAS ITS OWN, TIGHTER CLAMP: an
+    // i29 fixnum carries a RAW ADDRESS in this runtime (`gcAlloc` returns
+    // `mknum!(cursor)`, `gcInit` `mknum!(region)`, 25 `mknum!(rawstr(..))`), so
+    // every address the heap hands out must stay below 2^28 = 256 MiB, reserve
+    // included. The ceiling is therefore 128 MiB — half the address space for
+    // the reserve and the tables — and a budget above it is REFUSED by name, the
+    // 128 GiB refusal's twin.
+    // >>> QBE_W64-ONLY
     if (mkbool(heapBytes > 137438953472)) {
       call Rt.die(rawstr("qbe-rt: midgc: QBE_HEAP_MB asks for a heap larger than the word arm's largest addressable ceiling (128 GiB, set by the 22-bit class field in header bits 2..23); a bigger heap needs the KIND CODE re-bitted out of bits 24..27"));
       return mknil;
     }
     word capBytes = payload((capWanted > 137438953472) ? mknum!(137438953472) : mknum!(capWanted), 0);
+    // <<< QBE_W64-ONLY
+    // >>> QBE_W32-ONLY
+    if (mkbool(heapBytes > 134217728)) {
+      call Rt.die(rawstr("qbe-rt: midgc: QBE_HEAP_MB asks for a heap larger than the 4-byte word arm's ceiling (128 MiB): a 4-byte Value word carries its heap address IN the word as an i29 fixnum, so every address this heap returns must stay below 256 MiB, reserve and tables included"));
+      return mknil;
+    }
+    word capBytes = payload((capWanted > 134217728) ? mknum!(134217728) : mknum!(capWanted), 0);
+    // <<< QBE_W32-ONLY
     // <<< QBE_WORDVAL-ONLY
     // >>> QBE_VAL-ONLY
     word capBytes = capWanted;
@@ -5698,11 +5715,50 @@ defun Rt.gcInit(dummy : val) -> val {
     // function of capBytes whether or not the young code is linked.
     word rsWords = capBytes / 64;
     word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;
+    // THE RESERVATION (VAL-REMOVAL V1/U1c-1 D4/D11).  At 8 bytes the kernel may
+    // put the region anywhere it likes.  At 4 bytes it MAY NOT: an i29 fixnum
+    // carries a raw address in this runtime, so the whole region — tables
+    // included, since every pointer into it rides as a fixnum — must land below
+    // 2^28.  MAP_32BIT is not enough (MEASURED on this host: a 300 MiB request
+    // lands at ~1 GiB), so the 4-byte text asks for four LOW HINTS in ascending
+    // order and takes the first one that fits; a hint the kernel honors
+    // verbatim is MEASURED 10/10, and no MAP_FIXED is used, so a refusal is an
+    // ordinary "somewhere else" answer rather than a clobber.  Nothing free
+    // under the bound is a NAMED death, never a heap the fixnums cannot carry.
+    // >>> QBE_W64-ONLY
     word base = rawcall mmap(0, regionSize, 3, 34, -1, 0);
+    // <<< QBE_W64-ONLY
+    // >>> QBE_W32-ONLY
+    // FOUR SEQUENTIAL ATTEMPTS, as ONE conditional VALUE each: Mid has no
+    // mid-block assignment (a block's last statement is its terminator), so a
+    // fallback chain is the conditional-value idiom — the else arm is what runs
+    // (and what maps) when the previous answer did not fit.
+    word hint1 = rawcall mmap(16777216, regionSize, 3, 34, -1, 0);
+    word try2 = (mkbool(hint1 >= 0) && mkbool(hint1 + regionSize <= 268435456)) ? hint1 : rawcall mmap(33554432, regionSize, 3, 34, -1, 0);
+    word try3 = (mkbool(try2 >= 0) && mkbool(try2 + regionSize <= 268435456)) ? try2 : rawcall mmap(67108864, regionSize, 3, 34, -1, 0);
+    word try4 = (mkbool(try3 >= 0) && mkbool(try3 + regionSize <= 268435456)) ? try3 : rawcall mmap(134217728, regionSize, 3, 34, -1, 0);
+    if (mkbool(try4 < 0) || mkbool(try4 + regionSize > 268435456)) {
+      call Rt.die(rawstr("qbe-rt: midgc: the 4-byte word needs its heap below 256 MiB (an i29 fixnum carries a raw address) and no low reservation was free; mmap answered no address the bound accepts"));
+      return mknil;
+    }
+    word base = try4;
+    // <<< QBE_W32-ONLY
     if (mkbool(base < 0)) {
       call Rt.die(rawstr("qbe-rt: midgc: mmap failed"));
       return mknil;
     } else {
+      // >>> QBE_W32-ONLY
+      // THE STATIC DATA, CHECKED AT INIT (D11): the program's own data — the
+      // runtime's globals, the interned strings, a literal's cell — is addressed
+      // by the same i29 fixnums, so a PIE link (static data at ~0x55..) would
+      // reach the first `mknum!(rawstr(..))` with an address no 4-byte word can
+      // hold.  `-no-pie` is the fix; this is the fail-fast that names it instead
+      // of faulting later.
+      if (mkbool(rawcall rt_glob_addr() >= 268435456)) {
+        call Rt.die(rawstr("qbe-rt: midgc: this program's static data is above 256 MiB, so a 4-byte Value word cannot carry its address as an i29 fixnum; link the module with -no-pie at QBE_WORDWIDTH=32 (the emitter's cc sites do)"));
+        return mknil;
+      }
+      // <<< QBE_W32-ONLY
       word rsBase = base + markEnd * 8;
       word classTable = rsBase + rsWords * 8;
       word bmPtr = classTable + numClasses * 8 + 16;
@@ -6882,14 +6938,15 @@ defun Rt.vecStorePlain(vec : word, i : word, val : word) -> word {
 // <<< QBE_VAL-ONLY
 // >>> QBE_WORDVAL-ONLY
 // THE WORD-ARM TWIN (perf VR3c FIX 1 — the reviewer's SHOULD-FIX 1): the element
-// address is `vec + i * 8` and the store is ONE word, because a Value IS one
-// word.  This defun is NOT an edge case: the emitter calls it UNCONDITIONALLY on
+// address is `vec + i *` the VALUE WORD's byte count (8, or 4 at
+// QBE_WORDWIDTH=32 — the `VALBYTES` token) and the store is ONE word, because a
+// Value IS one word.  This defun is NOT an edge case: the emitter calls it UNCONDITIONALLY on
 // both record-literal paths (Mid/Qbe/Lower.elm's storeSym) and for every surface
 // `vecstore` in a non-young build, so a 40-byte store here would write past an
 // 8-byte-slotted vector's block on the NORMAL path — the reason it is twinned
 // rather than excused in the frontier list below.
 defun Rt.vecStorePlain(vec : word, i : word, val : word) -> word {
-  word e = vec + i * 8;
+  word e = vec + i * VALBYTES;
   wstore(e, 0, wload(val, 0));
   return 0;
 }
@@ -7020,7 +7077,7 @@ defun Rt.vecStoreYoung(vec : word, i : word, val : word) -> word {
 // `(tag == 1)` multiplying into `go` keeps the val arm's arithmetic shape (no
 // branch, no join).
 defun Rt.vecStoreYoung(vec : word, i : word, val : word) -> word {
-  word e = vec + i * 8;
+  word e = vec + i * VALBYTES;
   wstore(e, 0, wload(val, 0));
   word regW = wload(rawcall rt_glob_addr(), 0);
   word mapped = if (regW != 0) {
@@ -7044,10 +7101,10 @@ defun Rt.vecStoreYoung(vec : word, i : word, val : word) -> word {
         word st = byteload(region->bmPtr + (vec - region->heapStart) / 64, 0);
         word flags = wload(vec, -2);
         word kind1 = (flags >> 1) & 1;
-        word rsClear = (flags / (1073741824 * 2147483648)) == 0;
+        word rsClear = (flags / RSBIT) == 0;
         word go = (tag == 1) * refs * (st == 1) * kind1 * rsClear;
         word rec = if (go != 0) {
-          wstore(vec, -2, flags + (1073741824 * 2147483648));
+          wstore(vec, -2, flags + RSBIT);
           word top = region->rsTop;
           word full = if (mkbool(top >= region->rsEnd)) {
             call Rt.die(rawstr("qbe-rt: midgc: remembered set overflow (capacity capBytes/64; raise the heap or report)"));
@@ -7198,7 +7255,7 @@ defun Rt.gcScavPtr(p : val) -> val {
   // that high.  (The class reads below keep their `&`: classes live in bits
   // 2..21, the w-class truncation keeps bits 0..31, so the masked read is
   // EXACT for every class this heap can name -- stated, not luck.)
-  if (mkbool(flags > ((2147483648 * 2147483648) - 1))) {
+  if (mkbool(flags > (FWDBIT - 1))) {
     return mknum(wload(ptr, -1));
   }
   // >>> QBE_VAL-ONLY
@@ -7241,7 +7298,7 @@ defun Rt.gcScavPtr(p : val) -> val {
     return mknil;
   };
   // <<< QBE_WORDVAL-ONLY
-  wstore(ptr, -2, flags + (2147483648 * 2147483648));
+  wstore(ptr, -2, flags + FWDBIT);
   wstore(ptr, -1, nw);
   wstore(ptr, 0, 15);
   region->scavBytes = region->scavBytes + phys * 8;
@@ -7474,12 +7531,12 @@ defun Rt.gcScavOne(blk : val) -> val {
   word flags = wload(b, -2);
   // RS test by DIVISION (an `&` here lowers w-class and truncates bit 61
   // away): flags / 2^61 == 1 iff RS is set and FWD is clear.
-  if (mkbool(state == 1) && mkbool((flags / (1073741824 * 2147483648)) == 1)) {
+  if (mkbool(state == 1) && mkbool((flags / RSBIT) == 1)) {
     if (mkbool(((flags >> 1) & 1) != 1)) {
       call Rt.gcVD(mknum(rawstr("qbe-rt: midgc: a REMEMBERED block is not a value array at heap offset ")), mknum(b - region->heapStart), mknum([word](region)));
       return mknil;
     }
-    wstore(b, -2, flags - (1073741824 * 2147483648));
+    wstore(b, -2, flags - RSBIT);
     word count = wload(b, -1);
     call Rt.gcScavValueArray(mknum(b), mknum(count));
     return mknil;
@@ -7770,7 +7827,7 @@ defun Rt.gcSweep(cursor : val) -> val {
       // it under is the masked (true) class.  SUBTRACT, never `&`: the and
       // lowers w-class, and storel of a w temp's register stores an
       // unspecified high half.
-      wstore(cursorW, -2, flags - (flags / (1073741824 * 2147483648)) * (1073741824 * 2147483648));
+      wstore(cursorW, -2, flags - (flags / RSBIT) * RSBIT);
       wstore(cursorW, 0, wload(table, cls));
       wstore(table, cls, cursorW);
       // FREE it in the block map and COUNT it (GC ARC unit 2): the marker reads

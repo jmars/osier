@@ -489,7 +489,16 @@ ssaJobsCorpus entryKey jobs elmTexts =
                         -- ONE ARM, ONE SOURCE OF TRUTH: this call now derives it
                         -- from the SAME `wordVal` the flag record carries, so the
                         -- two cannot drift apart again.
-                        case Rt.loadArm True rtText of
+                        --
+                        -- (VAL-REMOVAL V1/U1c-1) AND ONE WIDTH: 64 is the flag
+                        -- record's `wordWidth` twin below (`wordWidth = 64`,
+                        -- matching run.js's default), hand-copied for the same
+                        -- reason every other default here is — the seed is this
+                        -- file's own emit, so a width left at 32 would make the
+                        -- native compiler splice the 4-byte runtime while the
+                        -- stock one splices the 8-byte text, and the .ssa fixed
+                        -- point would stop closing.
+                        case Rt.loadArm True 64 rtText of
                             Err msg ->
                                 errLine ("runtime.mid: " ++ msg)
 
@@ -734,7 +743,7 @@ interpretJob entryKey job args =
                         -- THE ARM IS THE WORD ARM, the same `True` the .ssa lane
                         -- passes to Rt.loadArm and the same arm the interpreter's
                         -- value representation is (Mid.Interp's header).
-                        case Rt.loadArm True rtText of
+                        case Rt.loadArm True 64 rtText of
                             Err msg ->
                                 errLine ("runtime.mid: " ++ msg)
 

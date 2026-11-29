@@ -194,7 +194,16 @@ checks rt rawMidText =
         -- (A splice failure cannot reach here: `runTests` loads through the
         -- same splice and reports the failure instead of calling `checks`.)
         runtimeMidText =
-            Result.withDefault rawMidText (Rt.spliceArm False rawMidText)
+            Result.withDefault rawMidText (Rt.spliceArm False 64 rawMidText)
+
+        -- (VAL-REMOVAL V1/U1c-1) THE TWO ARM LOADS the width rows lower through:
+        -- the spliced runtime each width actually compiles, so `Rt.frameBlock`'s
+        -- signature below is read from the text the 4-byte compile would see.
+        w32Rt =
+            Result.toMaybe (Rt.loadArm True 32 rawMidText)
+
+        w64Rt =
+            Result.toMaybe (Rt.loadArm True 64 rawMidText)
 
         u3Alloc8 =
             \n rep ->
@@ -256,7 +265,7 @@ checks rt rawMidText =
          lowlModuleBody (probe "numIsFast(v)") == lowlModuleBody (probe "tagis(v, 0)")
         )
     , check "RT2 (b) — `tagis(v, 0)`'s WORD-ARM SHAPE IS FIXNUM-FIRST AND SHORT-CIRCUITED (handoff-rt2-fixnumis). The fixnum compare's result IS the answer, so it lands in the RESULT temp and the block jumps STRAIGHT to the join — 4 ops and one branch — and only a NON-fixnum compares the tag against the heap pointer before the (still guarded) header read. The old shape computed `isFix`, then `isHeap`, branched on the LATTER and OR'd the two at a join: 7 ops and one live value crossing two blocks, which is what made QBE spill the frame of every guard that used it (MEASURED: 88 -> 216 B). Pinned in order: the fixnum `ceqw .., 0` and its `jnz` to the join come BEFORE the heap-pointer `ceqw .., 1`, the kind-code-0 die arm is still there, and no `or` folds the two halves."
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Err _ ->
                 False
 
@@ -296,7 +305,7 @@ checks rt rawMidText =
                             && not (String.contains "=w or" body)
         )
     , check "AREA 3 THE ELEMENT-COUNT SITES CALL `veclen`, AND THE OLD SPELLINGS ARE GONE (perf word-arm-area3rt, added by the re-review after a SILENT REVERT). A word-arm vector's or record's count lives in its GC HEADER; `len32`/`payload32(x, 1)`/`reclen` read payload word 1, which is ELEMENT 1 on the word arm. THIS ROW ASSERTS THE SYMBOL PROPERTY, NOT THE OUTPUT — and it exists because nothing else can: the corpus is VAL-ARM and `veclen`'s val emit is instruction-identical to `payload32(v, 1)`, so byte-identity is structurally blind to which spelling a site uses (MEASURED: a commit reverted all eight call sites and every gate stayed green). It is DEFUN-SCOPED, because a bare text search cannot tell a vector site from the STRING comparators that legitimately say `len32` (`Rt.bytesEqGo`, `Rt.deepEq`'s tag-1 arm). It reads BOTH splices: `pvRec` had to be ARM-SPLICED (its val arm keeps `reclen`, whose nil factor the val emit depends on), so the val text must still say `reclen` there while the word text says `veclen`"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 List.all
                     (\key ->
@@ -696,7 +705,7 @@ checks rt rawMidText =
                 , notes = []
                 }
          in
-         case Rt.loadArm True rawMidText of
+         case Rt.loadArm True 64 rawMidText of
             Ok wordRt ->
                 let
                     prog =
@@ -758,7 +767,7 @@ checks rt rawMidText =
                 QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty arities prog entry
 
             wordOf entry =
-                case Rt.loadArm True rawMidText of
+                case Rt.loadArm True 64 rawMidText of
                     Ok wordRt ->
                         QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty arities prog entry
 
@@ -2743,7 +2752,7 @@ checks rt rawMidText =
     -- MISCOMPILE (the callee reads a garbage register), so the emitted
     -- shapes are pinned, not just "it links".
     , check "THE WORD ARM'S CLASS FIELD IS BITS 2..23 IN ALL FOUR READERS, AND THE KIND CONTRACT DID NOT MOVE (perf word-arm-records THE CEILING). The field was DOCUMENTED as bits 2..23 and MASKED as bits 2..21 — bits 22 and 23 sat unused while the ceiling guard fired at 2^20 classes, so the whole-compiler emit could not initialise its heap at the selfhost's QBE_HEAP_MB=32768 default (MEASURED: 8,389,120 classes needed). ONE FIELD, FOUR READERS (the sweep's advance, the free list's index, the verifier's compare and gcScavPtr's), so this row pins ALL FOUR at the same mask and pins that the KIND CODE stayed where VR3c put it — a mask widened in three places and not the fourth is exactly the silent truncation the guard exists for, and a kind shift moved without its contract rows is the mixed-representation read the whole arm exists to prevent"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 let
                     classSites =
@@ -2803,7 +2812,7 @@ checks rt rawMidText =
         --     fourth defect with its own `allocSeatDeps` entry and had
         --     behavioural coverage only; the reviewer verified this assertion
         --     would be RED pre-fix.
-        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok _, Ok wordRt ) ->
                 let
                     wordProg =
@@ -2980,7 +2989,7 @@ checks rt rawMidText =
     -- the declared closure is 28 defuns / ~240 sites) must come HERE and change
     -- this line deliberately rather than discover it late.
     , check "THE mknum! ASSERT IS WHAT TAKES Rt.gcAllocGo OFF `allocating`, AND ITS EMITTED BODY CHECKS AND DIES WHERE THE BOX USED TO BE (perf payload u1). The assert is the runtime's own claim that a word fits the word arm's i61 fixnum: on the word arm it emits `shl tagBits` + the SAME round trip the mknum arm computes + a named Rt.die on failure, and never Rt.boxInt — so a defun holding only asserts holds no boxing-capable node and leaves `allocating` (Mid.Rt.unsafeSafepoint), which is what takes its registered frame away. MEASURED on the emitted word text of this tree: after respelling the 49 seat-family mknum( sites to mknum!(, EXACTLY ONE defun changes class — Rt.gcAllocGo, whose rtDeps row is empty. The seven seats and Rt.gcAlloc stay members THROUGH THEIR DECLARED rtDeps EDGES (allocKind -> {gcInit, gcAlloc, die}; gcAlloc -> {gcAllocGo, collect, die, gcNumOut, gcGrow}), so the plan's premise that removing the seats' own mknums frees them is FALSE and this row states it. Fail-able both ways: dropping the die arm from the assert (a bare shift) reddens it, and so does any change that silently moves one of the nine out of the class."
-        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 let
                     wordProg =
@@ -3044,7 +3053,7 @@ checks rt rawMidText =
     -- `mknum!(2^60)` is one word outside i61 by exactly the boundary the assert
     -- names.
     , check "A mknum! WHOSE CONSTANT IS OUTSIDE i61 IS A COMPILE-TIME REFUSAL THAT NAMES THE DEFUN (perf payload u1). The assert's precondition is checkable at compile time when its word is a constant, so the cheap and earliest loud answer is taken: Lower's `storeWordCellWith True` refuses a constant outside ±2^60 with the defun's name and the constant in the message, where the plain `mknum` would box it. A lowering that silently shifted it would print a different number wearing the right shape — the exact failure the assert exists to make impossible."
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Err _ ->
                 False
 
@@ -3148,7 +3157,7 @@ checks rt rawMidText =
         (let
             sites =
                 List.filter (\l -> String.contains "call Rt.gcAlloc(" l)
-                    (String.lines (Result.withDefault rawMidText (Rt.spliceArm True rawMidText)))
+                    (String.lines (Result.withDefault rawMidText (Rt.spliceArm True 64 rawMidText)))
          in
          (List.length sites == 7)
             && not
@@ -3212,7 +3221,7 @@ checks rt rawMidText =
     -- the check is unconditional: it has to be in the code of a site that will
     -- never fail, which is exactly what makes the die reachable at all.
     , check "A DYNAMIC mknum! WORD IS NOT REFUSED AT COMPILE TIME AND ITS EMITTED BODY CARRIES THE ROUND TRIP AND THE NAMED DIE — the arm the constant refusal above cannot reach (perf payload u1, review should-fix 1). A computed word is not an `Il.Con`, so Lower cannot see it and the emitted `shl`/`sar`/`ceq`/`jnz` is the ONLY guard on the assert's claim: the site dies by name instead of dropping the top three bits. MEASURED live-fire and fail-able both ways (the /tmp .ssa scratchings recorded above); the row asserts the check is IN the code of an in-range site too, because a check that only existed on the failing side would be no check at all. WOULD FAIL: a lowering that folded the product into a constant refusal, dropped the die call, made the die unconditional, or reintroduced the box the assert exists to remove"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Err _ ->
                 False
 
@@ -3283,8 +3292,8 @@ checks rt rawMidText =
     -- classifier edit that declassifies anything else.
     , check "THE WORD ARM'S `allocating` SET IS 318, ITS `QBE_NOMKASSERT` TWIN IS 350, AND THE 32-NAME DIFF IS PINNED BY NAME — so a defun that leaves `allocating` for a reason other than this unit's respelling is RED (perf payload u1's global-shape row, re-stated by the rtDeps closure unit). The size alone cannot say WHICH defuns moved; the named diff can. WOULD FAIL: a second mover (any of the three assertions moves), a site that was not provably fixnum taking its defun out, or the assert ceasing to be what moves these keys"
         (case
-            ( Rt.loadArm True rawMidText
-            , Rt.loadArm True (String.join "mknum(" (String.split "mknum!(" rawMidText))
+            ( Rt.loadArm True 64 rawMidText
+            , Rt.loadArm True 64 (String.join "mknum(" (String.split "mknum!(" rawMidText))
             )
          of
             ( Ok assertRt, Ok boxRt ) ->
@@ -3372,7 +3381,7 @@ checks rt rawMidText =
     -- no respelling of a body can remove.  A row that asserted only the movers
     -- could pass while the exception silently joined them.
     , check "ALL 26 LEAN DEFUNS THIS UNIT TAKES OUT OF `allocating` OPEN THEIR EMITTED WORD PROLOGUE WITH THEIR OWN BLOCK AND NO FRAME LINK — 17 STILL FRAME-FREE, 9 RE-ROOTED BY F3 (mid-c F3) — AND `Rt.mkStream` KEEPS ITS LINK (perf rtDeps closure). One defun at a time, on the emitted text: a mover that still calls `frame-enter` or still stores the link is RED whatever the classifier says, and so is a frame-freed defun that lost its block. WOULD FAIL: a respelling that does not actually free its defun, a lowerer change that keeps a frame for a non-member, or `Rt.mkStream` losing its frame"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Err _ ->
                 False
 
@@ -3580,7 +3589,7 @@ checks rt rawMidText =
     -- churn.  WOULD FAIL: a later unit respelling them and "restoring" the seat
     -- to frame-free to match the old comment (the H1 review's FINDING 2).
     , check "`Rt.mkStream` STAYS ROOTED, ITS TWO SITES STAY PLAIN `mknum`, AND ITS PROLOGUE IS UNCHANGED BY THIS UNIT (perf rtDeps closure). The stated exception from the H1 review: it holds two `:val`s across its own `allocKind` call, so a frame-free `mkStream` is the poison SEGV class. It is a member through a SEAT edge, which no body respelling can remove — measured: alloc8 64 WITH the link, before and after. WOULD FAIL: a respell that takes it out, a classifier change that drops the seat rule, or a reader `restoring` it to frame-free"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Err _ ->
                 False
 
@@ -3651,7 +3660,7 @@ checks rt rawMidText =
     -- frame-free) so the arm asymmetry that made `absvector` invisible to the
     -- first single-arm table stays visible here.
     , check "THE THREE LATENT FRAME-CLASS RISKS ARE ROOTED ON THE WORD ARM AND THEIR EMITTED PROLOGUES ARE PINNED — and after mid-c F3 the VAL arm roots four of the five it used to leave frame-free (perf word-arm-latent settle). The audit table in Mid/Rt.elm named Rt.absvector/Rt.intern/Rt.intInsertAt as latent on the word arm, plus intInsert/intInsertGo/value reached one call deeper: defuns whose only allocation is an allocation-seat call, classified frame-free, and safe only by non-use, by-value or by-C-heap. At HEAD 1aa7a4c all six are allocating members and all six open their word prologue with frame-enter and allocate no stack block, because AREA 4's boxing seat (wordMkAllocSeat answering Just \"Rt.boxInt\" for tagNumber) makes every mknum a direct safepoint and every one of these bodies holds one. Nobody fixed them, so the frame class is pinned on the emitted text rather than inferred from the classifier, and the val arm is asserted beside it."
-        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 let
                     wordProg =
@@ -3755,7 +3764,7 @@ checks rt rawMidText =
     -- cannot pass this row, and the cost boundary (only code 10 pays) is pinned
     -- beside it.  `Rt.absvector` is asserted to still go THROUGH the seat.
     , check "A CODE-10 VECTOR BODY IS ZERO AT BIRTH: the general code-carrying seat (Rt.allocKind, word arm) and the allocvec seat (Rt.allocVector, both arms) emit a memset of the body AFTER the allocation and before the value is returned, while the code-4 cons seat does not (handoff vecfill)"
-        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 let
                     wordProg =
@@ -3833,7 +3842,7 @@ checks rt rawMidText =
     -- today, so it stays frame-free on BOTH arms.  A row that only asserted the
     -- movers could pass while a blanket "Rt is rooted now" rule shipped.
     , check "MID-C F3 (a) THE WORD ARM ROOTS THE MEASURED LIVE-ACROSS SITES: `Rt.main` and `Rt.applyTailGo` emit a ROOTED NATIVE frame (their own block WITH the chain link), the frame's live bump covers the slot the across value lives in at the argvInstall safepoint, and BOTH of applyTailGo's tail calls carry the frame unlink — while `Rt.boxInt`, whose across set is EMPTY, stays frame-free. WOULD FAIL: an emit that classifies but does not root (no link), a rooted frame whose live word is never bumped at the safepoint (the across slot would be outside the scanned prefix), a tcall that leaves with the frame still linked (globals word 1 would point at a dead stack block), and a blanket rule that roots every Rt seat"
-        ((case Rt.loadArm True rawMidText of
+        ((case Rt.loadArm True 64 rawMidText of
             Err _ ->
                 False
 
@@ -3877,7 +3886,7 @@ checks rt rawMidText =
         )
 
     , check "MID-C F3 (b) THE FLIP FOLLOWS THE ANALYSIS, NOT THE NAME (val arm): the same two defuns stay FRAME-FREE there because their across sets are EMPTY on that arm, while `Rt.allocVector` and `Rt.intInsert` — which do hold a slot across a call there — enter a POOLED frame. WOULD FAIL: a rule keyed on `isRtKey` or on the arm instead of on `allAcrossEmpty` (both arms would move together), and a val-arm frame-enter that the emitter never adds"
-        ((case Rt.loadArm False rawMidText of
+        ((case Rt.loadArm False 64 rawMidText of
             Err _ ->
                 False
 
@@ -3932,7 +3941,7 @@ checks rt rawMidText =
         )
 
     , check "MID-C F3 (c) `Rt.address->` — the OTHER defun the Fix-B note named as a live-across site — stays FRAME-FREE on BOTH arms, because its body has no allocation-capable call at all (the analysis answers `Computed []`, and it escapes its own slot addresses and nothing else). The class is a measurement of the body, not a namespace rule, and this is the row that says so. WOULD FAIL: a flip keyed on `isRtKey` alone (this defun would take a frame it has no safepoint for), and a `NotComputed` analysis read as 'nothing survives' (it is read as NOT empty — fail closed)"
-        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 let
                     frameFree layout runtime entry =
@@ -4014,7 +4023,7 @@ checks rt rawMidText =
     -- two bodies that differ ONLY in the operands, so a green here cannot come
     -- from the analysis answering the same way for everything.
     , check "A SURFACE DEFUN'S FRAME RESTS ON A NAMED CONJUNCT: a lean seat call passes a FRAME ADDRESS, and that escape keeps the frame when the seat stops being a safepoint (the noCollect/escapesOf landmine)"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Ok wordRt ->
                 case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l" of
                     Err _ ->
@@ -4092,7 +4101,7 @@ checks rt rawMidText =
         -- always been the conservative `True`.  So the control the row carries
         -- for "not every literal allocates" is the IMMEDIATE, and the `mkstr`
         -- node keeps its own negative control in the row below.
-        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 -- the new half, BOTH directions
                 wordRt.direct floatLitProbe
@@ -4134,7 +4143,7 @@ checks rt rawMidText =
         -- The three AREA 4 probes are the new ones; the AREA 5/R1 ones are
         -- carried here as the CONTROLS, because a row that only asserted the
         -- new answers could pass with the whole `mk*`/`Lit` coupling broken.
-        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 wordRt.direct mkNumProbe
                     && not (valRt.direct mkNumProbe)
@@ -4190,7 +4199,7 @@ checks rt rawMidText =
             -- the val arm has NO allocating seat for a `mk*` (a tag word plus
             -- payload writes), which is why every `mk*` answer above is
             -- arm-guarded rather than table-only
-            && (case Rt.spliceArm True rawMidText of
+            && (case Rt.spliceArm True 64 rawMidText of
                     Ok wordText ->
                         List.all
                             (\seat ->
@@ -4259,7 +4268,7 @@ checks rt rawMidText =
         -- `mkstr` allocates nothing since perf word-arm-rawroot put the bytes
         -- inline in the block `Rt.allocRaw` already made, and rooting the
         -- collector's own defuns would be the other polarity's failure.
-        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 let
                     valProg =
@@ -4341,7 +4350,7 @@ checks rt rawMidText =
     --       name match would splice a fixnum answer into a body that no longer
     --       computes one.
     , check "PRE-FRAME ENTRY (handoff-rt2b-preframe): Rt.< <= > >= open with a guard on the RAW ARGUMENT WORDS and a frameless fast return — the entry block is @preframe (alloc8, the two argument loads, the tag test), @preframe_fast is `ret %pfr` with NO store, NO call, NO alloc and NO slot, and the prologue's slot materialization sits behind @preframe_slow"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Ok wordRt ->
                 let
                     wordProg =
@@ -4367,7 +4376,7 @@ checks rt rawMidText =
                 False
         )
     , check "PRE-FRAME ENTRY, THE ARM GATE: the val arm carries NO pre-frame block on any of the four defuns (the splice is word-arm-gated — `sar`+`tagTrue` is this arm's encoding, and the val arm's emit is the frozen differential oracle)"
-        (case Rt.loadArm False rawMidText of
+        (case Rt.loadArm False 64 rawMidText of
             Ok valRt ->
                 let
                     valProg =
@@ -4393,7 +4402,7 @@ checks rt rawMidText =
                 False
         )
     , check "PRE-FRAME ENTRY, THE SHAPE GATE (not the key): the SAME four defun keys with a different answer — `if both numeric then return a` instead of `return mkbool(payload(a,0) OP payload(bb,0))` — are NOT spliced, so the fact is a match on the lowered guard and not a name list"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Ok wordRt ->
                 let
                     wordProg =
@@ -4460,7 +4469,7 @@ checks rt rawMidText =
         -- with the fork switched off, `word-arm-diff/floatlit` and three gate
         -- groups died SIGABRT (134) with empty stdout, and `floatcmp` still
         -- PASSED — the crash only happens where the double is actually READ.
-        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 let
                     valProg =
@@ -4512,7 +4521,7 @@ checks rt rawMidText =
         -- literal that ALLOCATES on this arm, so the defun must be ROOTED here
         -- and frame-free on the val arm — the asymmetry that makes the
         -- `unsafeSafepoint` half of this unit necessary rather than tidy.
-        ((case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 let
                     valProg =
@@ -4660,7 +4669,7 @@ checks rt rawMidText =
                 False
         )
     , check "U-P3 zero-BEFORE-root, RE-AIMED at the live-coverage contract (word arm): frame-enter emits NO memset and writes the frame's live count to ZERO before the Rt.rootPushValueArray call (so nothing is covered before the body stores it), and a PFrame body defines %lp and bumps it before its calls. P1e's row keyed on the memset-then-push ORDER; the zeroth thing a reused block must not do now is cover an unwritten slot. DELETING the `hdr->live = 0` store turns this RED (the live=0 store is the only `storel 0` in frame-enter), and so does re-adding the memset. U-N2 ADDS THE SAME INVARIANT AT ITS NEW SITE: the word arm's NATIVE prologue links the frame into the chain only AFTER its zero stores (zeroBeforeFrameLink), so hoisting the link above them turns this RED too"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Ok wordRt ->
                 case
                     ( QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg wordRt)) (driverProg wordRt) "Rt.frame-enter"
@@ -4693,7 +4702,7 @@ checks rt rawMidText =
     -- therefore also states the OTHER elision's survival, so an over-eager
     -- predicate (one that elides what it must keep) cannot pass both.
     , check "FM-3 (i) APPLY-FREE — a word-arm PFrame defun whose body calls no rootPush-calling runtime defun drops the registry WATERMARK at BOTH ends (no `%fwm =l add $rt_glob, 40` at enter, no truncation at exit) while KEEPING its frame: the chain link `storel %lp, %fg`, the enter-side `storel 0, %lp` and the unlink marker are all still emitted, because this defun BUMPS (its walk sees roots).  Disabling the apply-free elision turns this RED; the row also fails if the elision is widened to the link (which the zero-bump fact, not this one, decides)"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Ok wordRt ->
                 case QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l" of
                     Ok mod ->
@@ -4719,7 +4728,7 @@ checks rt rawMidText =
                 False
         )
     , check "FM-3 (ii) ZERO-BUMP — a word-arm PFrame defun that emits NO `storel N, %lp` (its only call is a tail call, which is not a safepoint) drops the LINK, the enter-side live=0 store and the unlink as ONE decision, and defines no `%lp` at all — while KEEPING the registry watermark and the exit truncation, because its body DOES call a rootPush-calling defun.  The tcall is still legal: the module lowers (the DSL guard sees the exit marker emitted at every site) and the emitted tcall follows the truncation directly.  Disabling the zero-bump elision turns this RED; the row also fails if the elision is widened to the watermark"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Ok wordRt ->
                 case QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (applyPushProbe :: driverProg wordRt)) (applyPushProbe :: driverProg wordRt) "Ap.p" of
                     Ok mod ->
@@ -4767,7 +4776,7 @@ checks rt rawMidText =
     -- the clamp is needed — are still there.  Reverting `frameExitInsts` to the
     -- assignment turns this row RED.
     , check "F3-REGR (a) THE WORD ARM'S FRAME EXIT TRUNCATES THE ROOT REGISTRY TO min(wm, n), NEVER TO wm — `Rt.applyTailGo` (the defun F3 late-rooted whose own exit protocol pops twice and frees the ApplyState and the staged block) emits the clamped sequence at its tcall exit: `%fwn =l loadl %fwm`, `%fwle =w cslel %wmv, %fwn`, `%fwt =l add %fwn, %fwmul`, `storel %fwt, %fwm`. The pre-F3-REGR spelling `storel %wmv, %fwm` must NOT appear: it RAISED the depth over the arms' pops and resurrected entries naming freed memory, which is the rc=139 the selfhost run carried from F3."
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Ok wordRt ->
                 case
                     QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg wordRt)) (driverProg wordRt) "Rt.applyTailGo"
@@ -4802,7 +4811,7 @@ checks rt rawMidText =
     -- resurrect a popped entry, so "the count of clamped stores is > 0 and the
     -- count of assignments is 0" is the property, not a per-defun list.
     , check "F3-REGR (b) NO WORD-ARM FRAME EXIT IN THE WHOLE EMITTED RUNTIME ASSIGNS THE REGISTRY WATERMARK — every truncation is the clamp (`storel %fwt, %fwm`), and the pre-fix `storel %wmv, %fwm` occurs ZERO times across all defuns. A body that drops the depth below its enter-time watermark (the apply/`tailcall` protocol) must not have it restored under it; one unclamped exit is enough to hand the collector a freed block's stale slots."
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Ok wordRt ->
                 case
                     QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg wordRt)) (driverProg wordRt) "Rt.main"
@@ -5198,6 +5207,303 @@ checks rt rawMidText =
             _ ->
                 False
         )
+    -- ============ VAL-REMOVAL V1/U1c-1 — THE WIDTH MODEL ============
+    -- The Lower seats (D1's mis-routes, D2/D3's one materialization seat, D5's
+    -- bound test), the splice's width axis with its inline-constant tokens (D9)
+    -- and gcInit's reservation (D4).  Every 4-byte row lowers a probe the WIDTH
+    -- GATE ADMITS — `Unsafe`, and the immediate core — because no real program
+    -- compiles at 4 bytes until U1c-2a lands the value-unit pair.
+    , check "VAL-REMOVAL U1c-1 R1 (D2/D3) — THE PAYLOAD LADDER IS WIDTH-CLEAN AT 4 BYTES: `payload(v, 0)` at `word32Layout` reads the VALUE WORD at the value width (`=w loadw`), untags it AT THAT WIDTH (`=w and ..., -8`) and widens the body address ONCE with `=l extuw` — the register a 64-bit `add` takes. NO `=l and` of a value word survives (that shape is U1b's measured `invalid type for first operand`). At 8 bytes the SAME body is `loadl` + ONE `=l and` and NO extension, which is why the corpus cannot move. WOULD FAIL: a `wordBodyOf` without the widening, or one that untags at `l`"
+        (let
+            probe =
+                "module Probe\ndefun Probe.p(v : val) -> word {\n  word w = payload(mkval(4, 1), 0);\n  wstore(w, 0, w);\n  return 0;\n}"
+
+            body layout =
+                case emitUserSsaAt layout False rt probe of
+                    Ok ssa ->
+                        Maybe.withDefault "" (ssaFuncText "$q_Probe_x2ep" ssa)
+
+                    Err e ->
+                        "ERR:" ++ e
+
+            b32 =
+                body RtLayout.word32Layout
+
+            b64 =
+                body RtLayout.wordLayout
+
+            iLoad =
+                firstLineWhere (String.contains "=w loadw") b32
+
+            iUntag =
+                firstLineWhere (\l -> String.contains "=w and" l && String.contains "-8" l) b32
+
+            iExt =
+                firstLineWhere (String.contains "=l extuw") b32
+         in
+         allChecks
+            [ ( "b32 emitted", b32 /= "" )
+            , ( "b64 emitted", b64 /= "" )
+            , ( "loadw, THEN the untag at the value width, THEN one extuw", iLoad >= 0 && iLoad < iUntag && iUntag < iExt )
+            , ( "no `=l and` of a value word at 4 bytes", not (String.contains "=l and" b32) )
+            , ( "the 8-byte body is the ONE `=l and` and no extension", String.contains "=l and" b64 && not (String.contains "extuw" b64) )
+            ]
+        )
+    , check "VAL-REMOVAL U1c-1 R2 (D1) — `wload` IS A MACHINE WORD AT BOTH WIDTHS: the same probe (`wload(p, 1)`) lowers to the SAME defun text at `word32Layout` and `wordLayout` — `loadl` at `p + 8`, because `wordAddr` strides 8 whatever the value word's width. This is the U1b mis-route's correction: the node's contract says host bookkeeping (a header, a page descriptor, a free-list link), and U1b read it with the value word's width — 4 bytes of an 8-byte slot at 4 bytes"
+        (let
+            probe =
+                "module Probe\ndefun Probe.w(p : word) -> word {\n  word q = wload(p, 1);\n  return q;\n}"
+
+            body layout =
+                case emitUserSsaAt layout False rt probe of
+                    Ok ssa ->
+                        Maybe.withDefault "" (ssaFuncText "$q_Probe_x2ew" ssa)
+
+                    Err _ ->
+                        ""
+
+            b32 =
+                body RtLayout.word32Layout
+
+            b64 =
+                body RtLayout.wordLayout
+
+            -- the ADDRESSING and the LOAD, not the whole defun: the frame's
+            -- slot stride is the value word's, so it differs by design
+            loadSlice text =
+                List.filter (String.contains "loadl") (String.lines text)
+         in
+         allChecks
+            [ ( "b32 emitted", b32 /= "" )
+            , ( "b64 emitted", b64 /= "" )
+            , ( "the stride is the MACHINE word's 8 at 4 bytes too", String.contains "=l mul 8, 1" b32 && String.contains "=l mul 8, 1" b64 )
+            , ( "the load is `loadl`, byte-identical to the 8-byte slice", loadSlice b32 == loadSlice b64 && loadSlice b32 /= [] )
+            , ( "no `=w loadw` (the U1b mis-route) at either width", not (String.contains "=w loadw" b32) && not (String.contains "=w loadw" b64) )
+            ]
+        )
+    , check "VAL-REMOVAL U1c-1 R3 (D1) — A rawAbi WORD RETURN IS A MACHINE WORD, NOT THE VALUE WORD: `Rt.frameBlock` (the seat that hands back a malloc'd block ADDRESS) emits `function l`, and `Rt.main` — the ONE key `rawAbiRetClass` answers `Base W` — is `function w`. The else-arm now READS that table instead of spelling the VALUE word, which at 4 bytes would have made every rawAbi return a `w`. THE 4-BYTE TEXT IS NOT OBSERVABLE YET: the width gate refuses every defun a real program reaches, so this row pins the class where it emits (and the table is key-only, i.e. the same answer at both widths — that IS the correction)"
+        (case w64Rt of
+            Just rt64 ->
+                let
+                    lower layout rtArm key =
+                        let
+                            prog =
+                                driverProg rtArm
+                        in
+                        case QbeLower.lowerWith layout rtArm True False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog key of
+                            Ok m ->
+                                Print.print m
+
+                            Err e ->
+                                "ERR:" ++ e
+
+                    fb64 =
+                        lower RtLayout.wordLayout rt64 "Rt.frameBlock"
+
+                    main64 =
+                        lower RtLayout.wordLayout rt64 "Rt.main"
+                in
+                allChecks
+                    [ ( "`Rt.frameBlock` is `function l`", String.contains "function l $q_Rt_x2eframeBlock(" fb64 )
+                    , ( "and NOT `function w` (a value-word return)", not (String.contains "function w $q_Rt_x2eframeBlock(" fb64) )
+                    , ( "Rt.main lowers", main64 /= "" )
+                    , ( "and its exit code is `function w`", String.contains "function w $main(" main64 )
+                    ]
+
+            Nothing ->
+                False
+        )
+    , check "VAL-REMOVAL U1c-1 R4 (D5) — THE FIXNUM-FIT TEST AT 4 BYTES IS THE BOUND, NOT THE ROUND TRIP: a dynamic `mknum!(x)` lowers at `word32Layout` to `=w csgel` / `=w cslel` against the i29 bounds (2^28) ANDed into the flag, with NO `=w sar` round trip, NO `=w ceql` compare and NO `=w shl` — the shifted value word stays a raw `l` word and the 4-byte STORE is what truncates it. The 8-byte arm keeps the round trip it always had (`shl`/`sar`/`ceql`), which is the corpus's proof that the test did not move there. WOULD FAIL: the truncating value-width round trip at 4 bytes — the silent wrong this decision exists to remove"
+        (let
+            probe =
+                "module Probe\ndefun Probe.m(x : word) -> val {\n  return mknum!(x);\n}"
+
+            body layout =
+                case emitUserSsaAt layout False rt probe of
+                    Ok ssa ->
+                        Maybe.withDefault "" (ssaFuncText "$q_Probe_x2em" ssa)
+
+                    Err _ ->
+                        ""
+
+            b32 =
+                body RtLayout.word32Layout
+
+            b64 =
+                body RtLayout.wordLayout
+         in
+         allChecks
+            [ ( "b32 emitted", b32 /= "" )
+            , ( "b64 emitted", b64 /= "" )
+            , ( "the 4-byte fit test is the BOUND: csgel/cslel against the i29 edges", String.contains "=w csgel" b32 && String.contains "=w cslel" b32 && String.contains "268435455" b32 && String.contains "-268435456" b32 )
+            , ( "and NOT the round trip (no `=w shl`, no `=w ceql`)", not (String.contains "=w shl" b32) && not (String.contains "=w ceql" b32) )
+            , ( "the 8-byte arm keeps the round trip", String.contains "=l shl" b64 && String.contains "=l sar" b64 && String.contains "=w ceql" b64 )
+            ]
+            )
+    , check "VAL-REMOVAL U1c-1 R5 (D9) — THE SPLICE'S WIDTH AXIS AND ITS TOKENS: `loadArm True 32` keeps the W32 rows and BLANKS the W64 ones at their own rows, every token is substituted on every arm (none survives any splice), the 4-byte answers are the width's (`vec + i * 4`, `flags / 268435456`, `flags + 536870912`) and the 8-byte ones are byte-for-byte the text the sites always had (`vec + i * 8`, `flags / (1073741824 * 2147483648)`, `flags + (2147483648 * 2147483648)`) — the rename that keeps the 8-byte emit identical. No marker line survives any splice"
+        (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText, Rt.spliceArm False 64 rawMidText ) of
+            ( Ok w32, Ok w64, Ok v64 ) ->
+                let
+                    noTokens text =
+                        List.all (\t -> not (String.contains t text)) [ "VALBYTES", "RSBIT", "FWDBIT" ]
+
+                    vec32 =
+                        defunText "Rt.vecStorePlain" w32
+
+                    vec64 =
+                        defunText "Rt.vecStorePlain" w64
+                in
+                allChecks
+                    [ ( "no token survives the word-32 splice", noTokens w32 )
+                    , ( "no token survives the word-64 splice", noTokens w64 )
+                    , ( "no token survives the val splice", noTokens v64 )
+                    , ( "VALBYTES is the stride: 4 at four bytes, 8 at eight", String.contains "vec + i * 4;" vec32 && String.contains "vec + i * 8;" vec64 )
+                    , ( "RSBIT's division: 2^28 at four bytes, 2^61 at eight", String.contains "(flags / 268435456) == 0" w32 && String.contains "(flags / (1073741824 * 2147483648)) == 0" w64 )
+                    , ( "FWDBIT's sum: 2^29 at four bytes, 2^62 at eight", String.contains "flags + 536870912" w32 && String.contains "flags + (2147483648 * 2147483648)" w64 )
+                    , ( "the W32 rows are kept at 32, blanked at 64 and on the val arm", String.contains "mmap(16777216" w32 && not (String.contains "mmap(16777216" w64) && not (String.contains "mmap(16777216" v64) )
+                    , ( "the W64 rows are the reverse: the anonymous mmap at eight, none at four", String.contains "0, regionSize, 3, 34, -1, 0" w64 && not (String.contains "0, regionSize, 3, 34, -1, 0" w32) )
+                    , ( "no marker ROW survives any splice", List.all (\text -> List.isEmpty (markerRows text)) [ w32, w64, v64 ] )
+                    ]
+
+            _ ->
+                False
+        )
+    , check "VAL-REMOVAL U1c-1 R6 (D9) — THE TOKENS LIVE WHERE THE WIDTH DECIDES THE TEXT: no inline-constant token is spelled inside a QBE_VAL-ONLY region (the val arm is the 8-byte world, so its numbers cannot move and a token there would be a mislabelled constant), and `VALBYTES` is spelled ONLY inside a QBE_WORDVAL-ONLY region (in shared text it would be substituted into a 40-byte cell's arithmetic). `RSBIT`/`FWDBIT` may be shared: at width 64 their substitution IS the val arm's own spelling"
+        (let
+            walk =
+                tokenRows rawMidText
+
+            valTokens =
+                List.filter (\( _, _, region ) -> region == "val") walk
+
+            badValBytes =
+                List.filter
+                    (\( _, tokens, region ) ->
+                        List.member "VALBYTES" tokens && region /= "word"
+                    )
+                    walk
+         in
+         List.isEmpty valTokens
+            && List.isEmpty badValBytes
+            && -- the walk really found the sites (a vacuous pass is the trap)
+               List.length walk
+            >= 8
+            && List.any (\( _, tokens, _ ) -> List.member "VALBYTES" tokens) walk
+            && List.any (\( _, tokens, _ ) -> List.member "FWDBIT" tokens) walk
+            && List.all (\( _, tokens, _ ) -> List.member "RSBIT" tokens || List.member "FWDBIT" tokens || List.member "VALBYTES" tokens) walk
+        )
+    , check "VAL-REMOVAL U1c-1 R7 (D4/D11) — gcInit's 4-BYTE RESERVATION: the w32 text asks for FOUR LOW HINTS in ascending order (16/32/64/128 MiB) instead of `mmap(0, ..)`, and dies BY NAME when none of them fits below 2^28; it also checks its own STATIC DATA (`rt_glob_addr() < 2^28`) and names `-no-pie` when it does not. The 8-byte text is unchanged: the anonymous mmap and the 128 GiB ceiling refusal"
+        (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
+            ( Ok w32, Ok w64 ) ->
+                let
+                    g32 =
+                        defunText "Rt.gcInit" w32
+
+                    g64 =
+                        defunText "Rt.gcInit" w64
+                in
+                allChecks
+                    [ ( "four low hints in ascending order", String.contains "mmap(16777216" g32 && String.contains "mmap(33554432" g32 && String.contains "mmap(67108864" g32 && String.contains "mmap(134217728" g32 )
+                    , ( "the reservation's die names the 256 MiB bound", String.contains "the 4-byte word needs its heap below 256 MiB" g32 )
+                    , ( "the static-data check names the bound AND -no-pie", String.contains "this program's static data is above 256 MiB" g32 && String.contains "-no-pie" g32 )
+                    , ( "the ceiling rule refuses QBE_HEAP_MB above 128 MiB by name", String.contains "QBE_HEAP_MB asks for a heap larger than the 4-byte word arm's ceiling (128 MiB)" g32 )
+                    , ( "and the 128 GiB refusal is the 8-byte arm's alone", not (String.contains "largest addressable ceiling (128 GiB, set by the 22-bit class field" g32) && String.contains "largest addressable ceiling (128 GiB, set by the 22-bit class field" g64 )
+                    , ( "the 8-byte text keeps the anonymous mmap", String.contains "0, regionSize, 3, 34, -1, 0" g64 )
+                    , ( "and carries none of the 4-byte answers", not (String.contains "below 256 MiB" g64) && not (String.contains "static data is above 256 MiB" g64) )
+                    ]
+
+            _ ->
+                False
+        )
+    , check "VAL-REMOVAL U1c-1 R8 (the width gate) — `Unsafe` IS ADMITTED AT 4 BYTES AND EVERY HEAP-SHAPED NODE STILL REFUSES BY NAME: the width classifier answers [] for a RAW probe and still names `App` (the reachable-set classifier is what makes the whole-runtime refusal happen at 4 bytes, which is the fail-closed half). The 8-byte word lowers the SAME probes, so the refusal is the WIDTH's"
+        (let
+            rawNode =
+                Unsafe (RawWordLoad { ptr = Lit (LNumber 0), index = Lit (LNumber 0) })
+
+            callNode =
+                App { fn = GRef { key = "Lf.s", force = False }, args = [] }
+         in
+         allChecks
+            [ ( "an `Unsafe` node is admitted at four bytes", List.isEmpty (QbeLower.word32UnportedList rawNode) )
+            , ( "an APPLICATION still refuses by name", not (List.isEmpty (QbeLower.word32UnportedList callNode)) )
+            , ( "and the name is the construct's", List.any (String.contains "APPLICATION") (QbeLower.word32UnportedList callNode) )
+            ]
+        )
+    , check "VAL-REMOVAL U1c-1 R9 (D1, the U1b review's F1) — THE PROVEN-INT COMPARE IS A VALUE-WORD COMPARE: `a != b` on two typed `int` parameters with `rep` ON (run.js's default) lowers at `word32Layout` to `=w ceqw` and NOT `=l ceql` — the hardcoded `=l ceql` was `invalid type for first operand %s in ceql` at qbe for a construct the width gate ADMITS, i.e. a 4-byte compile that died at assembly. The widening that follows stays `=l extuw` (the flag word is a `w` at both widths). At 8 bytes the compare is `=l ceql`, byte-identical to its pre-unit spelling"
+        (let
+            -- THE F1 SHAPE, in the form a hand-built probe can carry: the
+            -- operands must PROVE Int, and a hand-built defun has no binder
+            -- types, so they are literals (`isIntKnown`'s `LNumber` arm).  The
+            -- SEAT is the same one: `NotEqual` -> `lowerNumEq` -> the word
+            -- arm's S4-w fork -> `rawCmpW`, which is where the hardcoded `=l`
+            -- compare lived.
+            -- THE U1b REVIEW'S F1 PROBE, as the review measured it: `a /= b`
+            -- on two typed `Int` parameters with `rep` ON.  `NotEqual` ->
+            -- `lowerNumEq` -> the word arm's S4-w fork -> `rawCmpW`, which is
+            -- where the hardcoded `=l` compare lived.
+            src =
+                "module Probe exposing (probe)\n\nprobe : Int -> Int -> Bool\nprobe a b =\n    a /= b\n"
+
+            intT =
+                Rep.TCon "Int" []
+
+            boolT =
+                Rep.TCon "Bool" []
+
+            -- THE TABLE the emit reads its operand facts from: the probe's
+            -- own scheme (so `classify` sees a closed monotype) and, the part
+            -- this row is really about, `Binders 0/1 -> Int` — the checker's
+            -- proof that both operands are Ints, which is what `isIntKnown`'s
+            -- `Var` arm asks for and what makes the F1 seat reachable at all.
+            table =
+                QbeTypes.fromSchemes (Set.singleton "Probe.probe")
+                    [ ( "Probe.probe", Env.monoScheme (Rep.TFun intT (Rep.TFun intT boolT)) ) ]
+                    |> QbeTypes.withBinders (Dict.singleton "Probe.probe" (Dict.fromList [ ( 0, intT ), ( 1, intT ) ]))
+
+            body layout =
+                case MidModule.parseAll [ src ] of
+                    Ok files ->
+                        case MidModule.collectAll files of
+                            Ok (unit :: _) ->
+                                case MidModule.compileUnit Dict.empty unit of
+                                    Ok program ->
+                                        case QbeLower.lowerWith layout rt True False False True True True True 0 False { leafFree = True, fastPayload = True } table (rtArities program) program "Probe.probe" of
+                                            Ok m ->
+                                                Print.print m
+
+                                            Err e ->
+                                                "ERR:" ++ e
+
+                                    Err e ->
+                                        "ERR:" ++ e
+
+                            _ ->
+                                "ERR:no unit"
+
+                    Err e ->
+                        "ERR:" ++ e
+
+            b32 =
+                body RtLayout.word32Layout
+
+            b64 =
+                body RtLayout.wordLayout
+         in
+         allChecks
+            [ ( "b32 emitted", b32 /= "" )
+            , ( "b64 emitted", b64 /= "" )
+            -- QBE spells a compare `%r =w <op><operand-width>`: the RESULT is a
+            -- word at both widths, and the suffix names the OPERANDS.  So the
+            -- 4-byte arm's `=w ceqw` compares two `w` temps, and the pre-fix
+            -- `=w ceql` (an `l`-operand compare over `w` temps) is the exact IL
+            -- vendor/qbe refused.
+            , ( "the compare is a VALUE-WORD compare at four bytes", String.contains "=w ceqw" b32 )
+            , ( "and NOT the hardcoded `l`-operand compare (U1b measured `invalid type for first operand`)", not (List.any (\l -> String.contains "=w ceql %t" l && String.contains ", %t" l) (String.lines b32)) )
+            , ( "the flag is widened once, into the `l` word the boolean writer takes", String.contains "=l extuw" b32 )
+            , ( "the two operands are compared at the VALUE width", List.any (\l -> String.contains "=w ceqw %t" l && String.contains ", %t" l) (String.lines b32) )
+            , ( "the 8-byte arm keeps its own spelling", List.any (\l -> String.contains "=w ceql %t" l && String.contains ", %t" l) (String.lines b64) )
+            ]
+        )
     -- AREA 6 DELETED THE LAST OF IT.  U3b had narrowed this row to
     -- `retKindOffset` — the one `:ret` offset with a live reader (the word
     -- arm's frame-free kind-word store).  AREA 6 measured that arm's `:ret`
@@ -5223,7 +5529,7 @@ checks rt rawMidText =
             == 40
         )
     , check "VR3c AREA 1 — THE KIND CONTRACT IS ONE SET OF NUMBERS, PINNED ACROSS RtLayout AND runtime.mid. Under the word arm every heap object's value tag is `...001`, so WHICH object a pointer names is read from the 2-word GC header — and the codes ARE the ValTag integers both arms already use (cons 4, vector 10, ...). This row parses runtime.mid's own `// KIND-CONTRACT:` rows (word-arm splice) and compares every one with RtLayout: the field's shift/mask, each code against the TOP-LEVEL `tag*` constants, and each body class against `heapKindScanned`. A stale duplicate on EITHER side turns this RED instead of linking cleanly and reading another object's bytes. It also pins that the rows are WORD-ARM ONLY (the val text carries none) and that the val arm has NO kind field (0/0, the `tagMask` convention)"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 let
                     rows =
@@ -5305,7 +5611,7 @@ checks rt rawMidText =
                 False
         )
     , check "AFFINE U0 — THE SEAT CENSUS'S IDS ARE ONE SET OF NUMBERS: runtime.mid's `// SEAT-CONTRACT:` rows, each tick site's `mknum(<id>)`, and censDump's `censSeatLine(mknum(<id>))` row all agree seat by seat, and the val arm carries NONE of it. The per-seat ranking that decides which seat the affine pass rewrites first is read off this table, so an id renumbered at one site and not the others would silently attribute a whole kind's volume to the wrong site — and the table is the only place the ids exist, because they are hand-assigned."
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 let
                     rows =
@@ -5389,7 +5695,7 @@ checks rt rawMidText =
                 False
         )
     , check "AFFINE U0 — THE SEAT TICK IS EMITTED IN THE WORD ARM'S CONSTRUCTION SITE AND NOWHERE ON THE VAL ARM: lowering the runtime with `Rt.cons` as the entry, the word arm's `Rt.allocCons` body CALLS `q_Rt_x2ecensSeat` and the two seat defuns are emitted, while the val arm's module contains neither defun and its `Rt.cons` calls nothing of the kind. The tick is the instrument's whole presence in an emit, so this row is the fail-ability half: a seat that stopped being called (a lost tick, a splice that swallowed it) is RED here before any 40-minute census run can be wrong quietly."
-        (case ( Rt.loadArm False rawMidText, Rt.loadArm True rawMidText ) of
+        (case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
             ( Ok valRt, Ok wordRt ) ->
                 let
                     wordProg =
@@ -5451,7 +5757,7 @@ checks rt rawMidText =
             == 96
         )
     , check "VR3c AREA 2 — THE ALLOCATION STRIDES ARE TWINNED AND AGREE WITH THE CONTRACT: gcAlloc's body size is `2 + count` words on the word arm (no `4*count*kind` term — a body unit is ONE word) and the 40-byte expression on the val arm, each the SAME number `bodyWords` computes; every fresh header is built by ONE word-arm defun (`Rt.kindHdr`) that derives bit 1 from the kind code with exactly `heapKindScanned`'s five-code set and shifts the code by 2^24 = `heapKindShift`; and the constructors that had no seat of their own get one (`Rt.allocCons` code 4 count 2, `Rt.allocKind`, `Rt.allocVector` code 10). The val text is asserted to carry NONE of it, so the val arm's emitted IL cannot move"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 String.contains "word total = 2 + (countW + 4 * countW * kindW);" valText
                     && not (String.contains "word total = 2 + countW;" valText)
@@ -5515,7 +5821,7 @@ checks rt rawMidText =
                 False
         )
     , check "THE SYMBOL CELL'S CONSTRUCTOR IS THE SEAT'S, NOT A CALLER'S (perf word-arm-records R1). On the word arm the header's KIND CODE *is* the constructor, so a symbol allocated through the string seat (code 1) would be INDISTINGUISHABLE from a string to `tagis(v, 2)` - the mixed-representation read this arm exists to prevent. The code therefore lives in `Rt.allocSym`'s body, and this row pins it in BOTH directions: the word splice allocates `mknum(2)` and the val splice does not carry the defun at all (so the val arm cannot name a defun its spliced text lacks - the `unknown global` class).  THE PROBE CANNOT SEE THIS: `word-arm-probe`'s `sym` row links against the harness's SEAT STUB (the runtime is not in a probe module), so it validates the EMITTER's cell and the header CONTRACT while this row is the only statement about the runtime's own code number.  MEASURED: flipping the seat to code 1 leaves the probe GREEN and this row RED"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 String.contains "defun Rt.allocSym(count : val) -> val {" wordText
                     && String.contains "return call Rt.gcAlloc(region, mknum!(2), mknum!(payload(count, 0)));" wordText
@@ -5527,7 +5833,7 @@ checks rt rawMidText =
                 False
         )
     , check "THE RECORD FAMILY'S WORD-ONLY SEATS AND ITS LENGTH SPLICE, IN BOTH SPLICES (perf word-arm-records R2). `Rt.allocRecord` allocates ONE code-14 block of `count + 1` body words — the `+ 1` IS the layout (the names word), so it lives in the seat and no call site can disagree with it; `Rt.recEqGo` compares DATA words against the `veclen - 1` bound and exists because `vecEq`'s `veclen` bound would compare the names word as a value; and `Rt.pvRec`'s word splice is `veclen(vN) - 1` while the VAL splice stays `reclen(vN)`. Each is asserted in the splice that must have it AND its absence asserted in the other, so a word-only defun cannot leak into the val arm (`unknown global`) and the val arm's text cannot move"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 String.contains "defun Rt.allocRecord(count : val) -> val {" wordText
                     && String.contains "return call Rt.gcAlloc(region, mknum!(14), mknum!(payload(count, 0) + 1));" wordText
@@ -5561,7 +5867,7 @@ checks rt rawMidText =
                 False
         )
     , check "THE RECORD READ'S NAMES SIDE, IN BOTH SPLICES (perf word-arm-records R3). A word-arm record has no `payload(rec, 2)` — its whole body is `[data_0 .. data_{n-1} | namesBase]` — so `Rt.recGetGo`'s word splice takes the names base from the LAST body word and bounds the walk by `veclen - 1` (the header count is n+1, so a bare `veclen` reads the names word as a field, and one past the end runs into the NEXT heap block). BOTH DIRECTIONS: the word splice carries the two `veclen - 1` spellings and NOT the val arm's `payload(rec, 2)`; the val splice is still exactly the val arm's, with no `veclen - 1`"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 let
                     wordGet =
@@ -5595,7 +5901,7 @@ checks rt rawMidText =
                 False
         )
     , check "THE RECORD UPDATE FAMILY'S WORD TWINS, AND THE REFUSAL LIST IT EMPTIED (perf word-arm-records R4). Every `Rt.rec*` defun the record family owns is now arm-spliced: the UPDATE half bounds by `veclen - 1` (the header count is n+1, so a bare `veclen` bound reads the names word as a field and, in the data copy, runs one word PAST the block into the next one), the NAMES half masks the base (`nw - (nw & 7)`: a literal's names array is a STATIC address the collector's body walk skips as a fixnum, a runtime-built one must be stored TAGGED or `gcScavValue` does nothing and the block is reclaimed), and `Rt.recInsert` needs NO twin (it only forwards to three defuns that have one). The row also pins the LIST ITSELF EMPTY — the family's by-name refusal list is the unit's deliverable, so a re-refusal is RED here rather than a quiet narrowing of the port"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 let
                     wordOnly key =
@@ -5645,7 +5951,7 @@ checks rt rawMidText =
         -- in runtime.mid is a surface prim), so the VAL module legitimately
         -- contains calls to `Rt.+` in Rt bodies.  A whole-module `contains`
         -- would be a statement about the runtime, not about the lowering.
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Err _ ->
                 False
 
@@ -5830,7 +6136,7 @@ checks rt rawMidText =
                 False
         )
     , check "VR3c AREA 3 — THE COPY/SCAVENGE STRIDES AND THE VALUES TABLE ARE TWINNED. A Value cell is ONE word under the word arm, so: a value-ARRAY walk steps 8 not 40 (`gcScavValueArray`/`gcScanValueArray`), a values-table ROW is 16 B not 48 (name word @0 + ONE Value word @8, both = `wordBytes + valSizeBytes` of their instance, and 256 rows = 4096 B not 12288), the root accumulator slot is 8 B, `gcScavValue`/`gcMarkValue` read the whole word and dispatch on `w & 7` (`v - 1` is the block address, and the val arm's 4-byte tag read is asserted ABSENT), and `gcScavPtr` reads the KIND CODE out of the header's bits 24..27 while every CLASS reader masks bits 2..21 so the code cannot leak into the size class. The val text keeps every 40/48 spelling"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 String.contains "word e = tab + iW * 48;" valText
                     && String.contains "word e = tab + iW * 16;" wordText
@@ -5886,7 +6192,7 @@ checks rt rawMidText =
                 False
         )
     , check "VR3c AREA 4 — THE FRAME SITES FLIP AND THE HEADER DOES NOT: frameBlock's block is `40 + 8*nslots` and frame-enter's bulk zero is `40*nslots` on the val arm ONLY (U-P3 deleted the word arm's `8*nslots` memset: its live count is bumped per safepoint instead), while the 40-byte header, `base = hdr + 40` and the `nslots`-indexed pool are asserted IDENTICAL in both texts — the P8 invariant (an alloc8 block, 5 header words, no anchor words). The slot size and the header size are the LAYOUT's: 8 == `wordLayout.valSizeBytes` and 40 == 5 * `wordBytes`. The exec-plan blob and the printer are deliberately NOT twinned (their stride is the .mid front end's 40-byte `val`, which no knob moves, and the printer has no stride at all), and the runtime carries that list so the next unit cannot 'finish' the port into a silent overrun"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 String.contains "word bytes = 40 + 40 * nslots;" valText
                     && String.contains "rawcall memset(base, 0, 40 * nslots);" valText
@@ -5931,7 +6237,7 @@ checks rt rawMidText =
                 False
         )
     , check "VR3c FIX 2 + NICETY (ii) — THE TWO GUARDS THE REVIEW ASKED FOR. (a) CODE 0: the word-arm general allocation seat REFUSES it by name (code 0 means NO CODE, i.e. a val-arm header), which is what makes 'no word-arm allocator writes 0' an ENFORCED property rather than prose; the four seats pass 10 / 4 / 1 / caller-supplied. (b) THE CLASS FIELD'S 20-BIT BOUND: the word arm's class readers mask bits 2..21 because bits 24..27 carry the kind code, so a ceiling needing more classes would be SILENTLY TRUNCATED — gcInit now DIES on it, in the word arm only (the val arm's bits 0..60 mask never truncates). Both guards are asserted ABSENT from the val text, so the val arm's emitted IL cannot move"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 -- (b) the bound: WIDENED to the field's documented 22 bits by
                 -- perf word-arm-records THE CEILING (it was masked at 2..21, so
@@ -6508,7 +6814,7 @@ checks rt rawMidText =
                 False
         )
     , check "VR3b3 AREA A + D FOLLOW-UP (perf word-arm-rawroot item 1) - THE STRING'S BYTES ARE INLINE IN ITS OWN CELL, SO THERE IS NOTHING TO KEEP ALIVE. A word-arm byte buffer IS a string cell: `Rt.allocRaw` reserves `2 + bodyWords` (the two units AND the bytes), writes body unit 0 = the cell's OWN byte base and returns that byte base, so `mkstr` ALLOCATES NOTHING (it tags the block the caller filled) and a string is ONE block whose bytes move with it. The byte pointer is therefore a self-address, and the ONE place it can go stale is promotion, so `Rt.gcScavPtr` re-derives it there - behind the OWNERSHIP test, because a LITERAL's cell names the static data symbol (immortal, never moved) and rewriting that would read the literal's bytes out of its own two-unit body, past the end of the block. BOTH halves are word-arm-only: the val arm keeps the two-block shape (`allocraw` + a Value whose payload word 0 IS the byte pointer, which its walker already relocates)."
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 String.contains "val cellV = call Rt.gcAlloc(region, mknum!(1), mknum!(2 + bodyWords));" wordText
                     && String.contains "wstore(cell, 0, cell + 16);" wordText
@@ -9092,7 +9398,18 @@ checks rt rawMidText =
                 String.split "\n" runtimeMidText
          in
          (List.length armLines == List.length rawLines)
-            && List.all identity (List.map2 (\r a -> a == "" || a == r) rawLines armLines)
+            && List.all identity
+                (List.map2
+                    (\r a ->
+                        -- VAL-REMOVAL V1/U1c-1 (D9): a row may carry an inline
+                        -- constant TOKEN, which the splice rewrites — so the
+                        -- allowed row is the file's line, that line with the
+                        -- width-64 substitution, or a blank.
+                        a == "" || a == r || a == substituteTokens64 r
+                    )
+                    rawLines
+                    armLines
+                )
         )
     -- ==================== GC NURSERY: the hatch's own pins ====================
     -- The young defuns live ONLY inside the QBE_MIDGC_YOUNG-ONLY splice region
@@ -9785,7 +10102,7 @@ checks rt rawMidText =
     -- pass on any tree, correct or not), and `codeLines` strips the comments
     -- because this fix's comments NAME the spellings they forbid.
     , check "THE SCANNED-BODY COUNTS ARE LEGAL VALUES, IN BOTH SPLICES (the poisoned-body fix, 2026-10-29). THE PROPERTY, NOT A COUNT: every `wstore` into a closure BODY in the word splice stores a LEGAL VALUE — a scaled count (`* 8`), a tagged young pointer (`+ 1`), a zero, or a static descriptor address — and every reader of body word 1 / 3 divides by 8. The five READERS are `Rt.applyGo`, `Rt.applyTailGo`, `Rt.applyPartGo` (both words) and `Rt.apply-at` — the FIFTH is the host applier, the site a four-site sweep misses and the one whose unscaled read makes `nargs > rem` true for every call. BOTH DIRECTIONS: the val splice keeps the bare reads and the raw `mkval`, i.e. the fix moves the WORD arm only, and the row is RED on the pre-fix tree in all five body stores and all five readers"
-        (case ( Rt.spliceArm False rawMidText, Rt.spliceArm True rawMidText ) of
+        (case ( Rt.spliceArm False 64 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok valText, Ok wordText ) ->
                 let
                     wCode key =
@@ -9864,10 +10181,10 @@ checks rt rawMidText =
     , check "HOST PATH PIN: the WORD-arm splice carries NO val stride in any host-path defun (the 54 sites in `Rt.host*`, `Rt.apply-at` and `Rt.callArity` all move), while the VAL splice still carries them — the fail-before half, because a row that asserted only the word side would pass on a splice that came back EMPTY"
         (let
             wordText =
-                splicedOr True rawMidText
+                splicedOr True 64 rawMidText
 
             valText =
-                splicedOr False rawMidText
+                splicedOr False 64 rawMidText
 
             code =
                 codeLines
@@ -9896,10 +10213,10 @@ checks rt rawMidText =
     , check "THE HOST SLOT ARRAY'S ROOT IS PUSHED BY THE DEFUN WHOSE FRAME SPANS THE RUN, NOT BY hostInit (perf andthen-clobber): a root pushed between `frame-enter` and `frame-leave` is truncated by that frame's OWN leave (`Rt.frame-leave` -> `rootPopTo(hdr->wm)`, `wm` snapshotted at enter), and `Rt.hostInit` is classified ALLOCATING on the word arm because the `mknum(blob)` that closes it is a boxing seat — so it HAS a frame, and when it owned the registration the 33031-slot array (the ONLY root for every host-lane Value) was unrooted for the whole run: MEASURED, an andThen continuation in `slot[4]` was reclaimed by the first scavenge and overwritten by the churn's string text.  `Rt.hostRun`'s frame spans the run, so the registration belongs there.  WOULD FAIL: hostInit pushing the root again (the pre-fix tree does), or hostRun not pushing it at all — and the behavioural half is the `andthen` ladder in tools/qbe/word-arm-gcchurn.sh, which is RED at h1/h2/h4 on the pre-fix tree"
         (let
             wordText =
-                splicedOr True rawMidText
+                splicedOr True 64 rawMidText
 
             valText =
-                splicedOr False rawMidText
+                splicedOr False 64 rawMidText
 
             code =
                 codeLines
@@ -9929,10 +10246,10 @@ checks rt rawMidText =
     , check "HOST PATH PIN: `struct Host`'s blob layout RECOMPUTED from the word-arm splice — the eval table at 264304, npoll/poll at 804976/804984, sizeof 100624 WORDS == 804992 bytes == `8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 16` — and the VAL splice still recomputes 1321296/1861968/1861976/232748 words (1861984 bytes).  `128 * 4224` does NOT move on either arm: `struct HostEv` holds no `val` (its 256 `HostFrame`s are two WORDS each), so the slot array is the malloc literal's only moving term.  A field added to `struct Host` without the malloc line is a RED ROW on BOTH arms, not a heap overflow"
         (let
             wordDecls =
-                declsOf (splicedOr True rawMidText)
+                declsOf (splicedOr True 64 rawMidText)
 
             valDecls =
-                declsOf (splicedOr False rawMidText)
+                declsOf (splicedOr False 64 rawMidText)
 
             offs d =
                 [ Check.fieldOffset d "Host" "nslots", Check.fieldOffset d "Host" "slots", Check.fieldOffset d "Host" "evals", Check.fieldOffset d "Host" "npoll", Check.fieldOffset d "Host" "poll" ]
@@ -9941,8 +10258,8 @@ checks rt rawMidText =
             == ( [ Just 0, Just 8, Just 264304, Just 804976, Just 804984 ], Just 100624 )
             && ( offs valDecls, Check.sizeofStruct valDecls "Host" )
             == ( [ Just 0, Just 8, Just 1321296, Just 1861968, Just 1861976 ], Just 232748 )
-            && String.contains "word bytes = 8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 16;" (splicedOr True rawMidText)
-            && String.contains "word bytes = 8 + (33031 * 40) + (6 * 8) + (128 * 4224) + 16;" (splicedOr False rawMidText)
+            && String.contains "word bytes = 8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 16;" (splicedOr True 64 rawMidText)
+            && String.contains "word bytes = 8 + (33031 * 40) + (6 * 8) + (128 * 4224) + 16;" (splicedOr False 64 rawMidText)
         )
     , check "HOST PATH PIN (THE PRECONDITION THE LAST UNIT RECORDED, discharged rather than fixed): the WORD-arm splice declares NO `val` STRUCT FIELD at all, so `Mid.RtLang.Check`'s hardcoded `TVal -> Ok ( 40, 8 )` cannot size anything in this arm's blob; the VAL splice still declares `slots : val[33031]`.  The residual is STATED, not papered over: that constant is still the answer for any FUTURE `val` field, and THIS row is the seat that keeps this arm from ever having one"
         (let
@@ -9983,12 +10300,12 @@ checks rt rawMidText =
                                     []
                         )
          in
-         valFields (splicedOr True rawMidText) == [] && valFields (splicedOr False rawMidText) == [ "Host.slots" ]
+         valFields (splicedOr True 64 rawMidText) == [] && valFields (splicedOr False 64 rawMidText) == [ "Host.slots" ]
         )
     , check "HOST PATH PIN: the body-address idiom on the host path is `vecbody`, NOT `payload(v, 0)` — the val arm's payload word 0 IS the body pointer, the word arm's is ELEMENT 0, so `payload(v, 0)` handed to `vecload` reads another layout's bytes.  MEASURED: with `Rt.hostIsProgram` still on `payload(vN, 0)` the word arm printed `[vector 4]` at rc 0 with empty stderr AFTER every stride was twinned — the same symptom as the class, a different cause.  `Rt.hostDispatch` was using `vecbody(task)` ONE LINE before `payload(task, 0)`, which is how the omission was found"
         (let
             wordText =
-                splicedOr True rawMidText
+                splicedOr True 64 rawMidText
          in
          String.contains "word d = vecbody(vN);" (defunText "Rt.hostIsProgram" wordText)
             && String.contains "word tv = vecbody(task);" (defunText "Rt.hostDispatch" wordText)
@@ -9999,17 +10316,17 @@ checks rt rawMidText =
                -- therefore the OLD spelling's absence, not its presence in the
                -- val text — asserting the latter would have demanded the val arm
                -- keep a spelling the accessor exists to replace.
-               not (String.contains "payload(vN, 0)" (defunText "Rt.hostIsProgram" (splicedOr True rawMidText)))
-            && not (String.contains "payload(task, 0)" (defunText "Rt.hostDispatch" (splicedOr True rawMidText)))
-            && String.contains "word d = vecbody(vN);" (defunText "Rt.hostIsProgram" (splicedOr False rawMidText))
+               not (String.contains "payload(vN, 0)" (defunText "Rt.hostIsProgram" (splicedOr True 64 rawMidText)))
+            && not (String.contains "payload(task, 0)" (defunText "Rt.hostDispatch" (splicedOr True 64 rawMidText)))
+            && String.contains "word d = vecbody(vN);" (defunText "Rt.hostIsProgram" (splicedOr False 64 rawMidText))
         )
     , check "HOST PATH PIN: `Rt.@p` — the tuple prim the host's record builder conses (`Rt.hostStatRecord` builds `@p(intern(\"size\"), v)`) — has a WORD-arm twin, and it is `Rt.cons`'s twin verbatim.  Its val body is `Rt.cons`'s val body byte for byte, and only `Rt.cons` was twinned by perf word-arm-area3rt, so on the word arm `@p` allocated a RAW code-1 block and `mkval(4, ..)` tagged a cell whose HEADER KIND is 1 — a pair that answers `tagis(pair, 4)` FALSE.  `Rt.assocGo` guards its pair test on exactly that, so every host-built record read answered NIL and `Rt.snd(nil)` refused by name: `dirunit`/`statplus`/`statunit` refused while the other four host groups already agreed"
         (let
             wordText =
-                splicedOr True rawMidText
+                splicedOr True 64 rawMidText
 
             valText =
-                splicedOr False rawMidText
+                splicedOr False 64 rawMidText
 
             wordPair =
                 defunText "Rt.@p" wordText
@@ -10047,10 +10364,10 @@ checks rt rawMidText =
     , check "ENTRY-ARG PIN: the entry-argument buffer is a Value array AT THE LAYOUT'S STRIDE on both arms — the WORD splice writes each argument at `8 * j` (`Rt.parseArgsGo`) and reads it back through `a1 .. a15 = abuf + 8 .. + 120`, the VAL splice keeps `40 * j` and `+ 40 .. + 600`, and NEITHER splice carries the other's pitch.  BOTH SIDES ARE ASSERTED IN ONE ROW because a one-sided move is the defect shape: the writer and the readers must move together, and `word-arm-corpusrun.sh` is the row that catches a one-sided move at RUN time (`sub 10 3` / `sub 3 10` go red, MEASURED)"
         (let
             wordText =
-                splicedOr True rawMidText
+                splicedOr True 64 rawMidText
 
             valText =
-                splicedOr False rawMidText
+                splicedOr False 64 rawMidText
 
             argLoop src =
                 codeLines (defunText "Rt.parseArgsGo" src)
@@ -10075,10 +10392,10 @@ checks rt rawMidText =
     , check "ENTRY-ARG PIN (the arithmetic, so the count and the region AGREE rather than merely being twinned): `Rt.main` admits at most 16 entry args (`nargs > 16` is the usage error) and registers `nargs` Values from `abuf`; at the arm's own stride that region is 8*16 = 128 bytes on the word arm and 40*16 = 640 on the val arm, and the COUNT CELL (`wstore(abuf, 80, entry_nargs)` = byte 640) therefore lies OUTSIDE both — which it must, because the cell holds a raw i64 count and a scan that reached it would read it as a Value.  The registration line is SHARED (`rootPushValueArray(abuf, abuf + 640)`) and that is correct only because the count and the region now agree on both arms"
         (let
             wordText =
-                splicedOr True rawMidText
+                splicedOr True 64 rawMidText
 
             valText =
-                splicedOr False rawMidText
+                splicedOr False 64 rawMidText
 
             mainBody src =
                 codeLines (defunText "Rt.main" src)
@@ -12444,7 +12761,7 @@ checks rt rawMidText =
             (List.concatMap (\( k, deps ) -> k :: deps) (Dict.toList Rt.rtDeps))
             && List.all
                 (\k ->
-                    case Rt.spliceArm True rawMidText of
+                    case Rt.spliceArm True 64 rawMidText of
                         Ok wordText ->
                             String.contains ("defun " ++ k ++ "(") wordText
 
@@ -19308,7 +19625,7 @@ TAKE `rawMidText`, NOT `runtimeMidText` — and this cost a debug cycle, so it i
 written down.  `checks` SHADOWS its `rawMidText` parameter with a local
 `runtimeMidText` that is ALREADY `spliceArm False` (the val arm's text, which is
 what every older row wants).  Splicing THAT again finds no markers and returns
-it unchanged, so `splicedOr True runtimeMidText` silently answers the VAL text
+it unchanged, so `splicedOr True 64 runtimeMidText` silently answers the VAL text
 and every word-arm pin reads the wrong arm — MEASURED: five rows went red with
 `slotsWord=NO` and `word == val == 457334` chars.
 
@@ -19321,9 +19638,9 @@ dbgSplice src =
     "DBG3 raw="
         ++ String.fromInt (String.length src)
         ++ " true="
-        ++ String.fromInt (String.length (Result.withDefault "ERR" (Rt.spliceArm True src)))
+        ++ String.fromInt (String.length (Result.withDefault "ERR" (Rt.spliceArm True 64 src)))
         ++ " false="
-        ++ String.fromInt (String.length (Result.withDefault "ERR" (Rt.spliceArm False src)))
+        ++ String.fromInt (String.length (Result.withDefault "ERR" (Rt.spliceArm False 64 src)))
 
 
 yn : Bool -> String
@@ -19335,9 +19652,102 @@ yn x =
         "N"
 
 
-splicedOr : Bool -> String -> String
-splicedOr wordVal src =
-    Result.withDefault "" (Rt.spliceArm wordVal src)
+{-| The rows that ARE a splice marker (first non-space text is the marker) —
+`runtime.mid`'s prose may name a region, so a `String.contains` would refuse
+the documentation.
+-}
+markerRows : String -> List String
+markerRows text =
+    List.filter
+        (\line ->
+            let
+                t =
+                    String.trim line
+            in
+            List.any
+                (\m -> String.startsWith ("// >>> " ++ m) t || String.startsWith ("// <<< " ++ m) t)
+                [ "QBE_W32-ONLY", "QBE_W64-ONLY", "QBE_WORDVAL-ONLY", "QBE_VAL-ONLY" ]
+        )
+        (String.lines text)
+
+
+{-| A row's named conjuncts.  The NAMES exist so a red row says WHICH claim
+broke (`Debug.log` in this function during a debug pass); the shipped form is
+the plain conjunction.
+-}
+allChecks : List ( String, Bool ) -> Bool
+allChecks conjuncts =
+    List.all Tuple.second conjuncts
+
+
+{-| The width-64 answer for a row's inline-constant tokens — the SAME three
+rewrites `Rt.spliceArm` performs, so the row pin can compare a token row
+against the text the splice produces.
+-}
+substituteTokens64 : String -> String
+substituteTokens64 line =
+    line
+        |> String.replace "VALBYTES" "8"
+        |> String.replace "RSBIT" "(1073741824 * 2147483648)"
+        |> String.replace "FWDBIT" "(2147483648 * 2147483648)"
+
+
+splicedOr : Bool -> Int -> String -> String
+splicedOr wordVal width src =
+    Result.withDefault "" (Rt.spliceArm wordVal width src)
+
+
+{-| VAL-REMOVAL U1c-1 R6 — THE TOKEN PLACEMENT WALK.  For every row of
+`runtime.mid` that names an inline-constant token, answer the ARM region the row
+sits in (`"val"`, `"word"`, or `""` for shared text) together with the tokens it
+names.  A width token is only sound where the width is what decides the text:
+inside `QBE_VAL-ONLY` the answer is always the 8-byte one, so a token there
+would be a mislabelled number — and `VALBYTES` in SHARED text would be
+substituted into the val arm's 40-byte cell arithmetic.
+
+The width markers are tracked separately (they do not close the arm region), so a
+`// <<< QBE_W32-ONLY` inside a word-arm region leaves the region as it was.
+-}
+tokenRows : String -> List ( Int, List String, String )
+tokenRows src =
+    let
+        go row region lines acc =
+            case lines of
+                [] ->
+                    List.reverse acc
+
+                line :: rest ->
+                    let
+                        t =
+                            String.trim line
+
+                        region_ =
+                            if String.startsWith "// >>> QBE_VAL-ONLY" t then
+                                "val"
+
+                            else if String.startsWith "// >>> QBE_WORDVAL-ONLY" t then
+                                "word"
+
+                            else if String.startsWith "// <<< QBE_VAL-ONLY" t || String.startsWith "// <<< QBE_WORDVAL-ONLY" t then
+                                ""
+
+                            else
+                                region
+
+                        found =
+                            List.filter (\tok -> String.contains tok line) [ "VALBYTES", "RSBIT", "FWDBIT" ]
+                    in
+                    go (row + 1)
+                        region_
+                        rest
+                        (if List.isEmpty found then
+                            acc
+
+                         else
+                            ( row, found, region_ ) :: acc
+                        )
+    in
+    go 1 "" (String.lines src) []
 
 
 {-| A text slice with its COMMENT lines dropped, so a source pin matches CODE.
@@ -19745,7 +20155,19 @@ emitUserSsa rt src =
 runtime loaded through `Rt.loadArm True`.
 -}
 emitUserSsaWord : Rt.Runtime -> String -> Result String String
-emitUserSsaWord rt src =
+emitUserSsaWord =
+    -- `rep = True`: this helper's pre-U1c-1 body passed the same argument, and
+    -- every existing word-arm row was written against it.
+    emitUserSsaAt RtLayout.wordLayout True
+
+
+{-| VAL-REMOVAL U1c-1: `emitUserSsaWord` with the LAYOUT and the `rep` flag
+OPEN, so a row can lower the same probe on the 4-byte word (`word32Layout`) —
+and, for the word arm's proven-Int fast paths, with `rep = True`, which is what
+`run.js` passes (`QBE_NOREP` is the hatch that turns it off).
+-}
+emitUserSsaAt : RtLayout.ValLayout -> Bool -> Rt.Runtime -> String -> Result String String
+emitUserSsaAt layout rep rt src =
     case Rt.parseUserModule src of
         Err e ->
             Err e
@@ -19759,7 +20181,7 @@ emitUserSsaWord rt src =
                     case m.defuns of
                         d :: _ ->
                             QbeLower.lowerWith
-                                RtLayout.wordLayout
+                                layout
                                 { rt
                                     | abi = Dict.union rt.abi m.abi
                                     , floatRet = Set.union rt.floatRet m.floatRet
@@ -19767,7 +20189,7 @@ emitUserSsaWord rt src =
                                     , structRef = Rt.structRefMerge rt.structRef m.structRef
                                     , structParam = Dict.union rt.structParam m.structParam
                                 }
-                                True
+                                rep
                                 False
                                 False
                                 True
@@ -19913,7 +20335,7 @@ word-arm rows use), so a row can state both arms' facts in one assertion.
 f7Arms : Rt.Runtime -> String -> String -> ( Result String String, Result String String )
 f7Arms rt rawMidText src =
     ( emitUserSsa rt src
-    , case Rt.loadArm True rawMidText of
+    , case Rt.loadArm True 64 rawMidText of
         Ok wordRt ->
             emitUserSsaWord wordRt src
 
@@ -21436,7 +21858,7 @@ defuncLowerings rawMidText =
             QbeDefunc.run [ defuncProbe ]
 
         lower program =
-            case Rt.loadArm True rawMidText of
+            case Rt.loadArm True 64 rawMidText of
                 Ok wordRt ->
                     QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities program) program "Probe.f"
 
@@ -21595,7 +22017,7 @@ affineRows rawMidText =
     -- and the val arm's defuns are exactly what the word arm's surface gate
     -- refuses — MEASURED here: the val text refuses `Rt.con`, so every `emit`
     -- below came back `Err … Rt.con: a heap cell with the kind code 10`).
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Ok rt ->
             affineWordRows rt
 
@@ -22931,7 +23353,7 @@ other row lowers with it OFF, which is what U1's `defuncLowerings` does.
 -}
 defuncLowerU2 : String -> Bool -> Bool -> QbeTypes.Table -> List Defun -> String -> Result String ( Il.Module, QbeDefunc.Counts )
 defuncLowerU2 rawMidText rep withRt table probes entryKey =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err e ->
             Err e
 
@@ -22948,7 +23370,7 @@ defuncLowerU2 rawMidText rep withRt table probes entryKey =
 -}
 defuncLowerU2Base : String -> Bool -> List Defun -> String -> Result String Il.Module
 defuncLowerU2Base rawMidText withRt probes entryKey =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err e ->
             Err e
 
@@ -23689,7 +24111,7 @@ The two App callees ride along in every program so their ARITIES exist; they
 are inert for the probes that do not call them. -}
 lowerAddProbeW : String -> Bool -> QbeTypes.Table -> String -> Defun -> String -> Result String Il.Func
 lowerAddProbeW rawMid rep table entryKey probe funcName =
-    case Rt.loadArm True rawMid of
+    case Rt.loadArm True 64 rawMid of
         Err e ->
             Err e
 
@@ -23966,7 +24388,7 @@ state and answer the emitted function — `Nothing` when the lowering REFUSES, s
 a refusal is a FAILED row and never a silent pass. -}
 payloadShapeFunc : String -> Bool -> String -> Maybe Il.Func
 payloadShapeFunc rawMid fastPayload sym =
-    case Rt.loadArm True rawMid of
+    case Rt.loadArm True 64 rawMid of
         Err _ ->
             Nothing
 
@@ -23998,7 +24420,7 @@ takes gcAlloc's nine reads back to nine ladders, because allocKind's own params
 are the denied ones and it passes them straight through. -}
 gcAllocFunc : String -> Maybe Il.Func
 gcAllocFunc rawMid =
-    case Rt.loadArm True rawMid of
+    case Rt.loadArm True 64 rawMid of
         Err _ ->
             Nothing
 
@@ -24923,7 +25345,7 @@ hasCmpLCon n f =
 {-| Lower a probe on the WORD arm with a given binder map and pass switch. -}
 lowerCmpProbeW : String -> Bool -> QbeTypes.Table -> String -> Defun -> String -> Result String Il.Func
 lowerCmpProbeW rawMid rep table entryKey probe funcName =
-    case Rt.loadArm True rawMid of
+    case Rt.loadArm True 64 rawMid of
         Err e ->
             Err e
 
@@ -27279,7 +27701,7 @@ midcPallocRootRows rt rawMidText =
 
     , -- ---- (f) DOOR 1: the RAW-ALLOC SEAT is a safepoint ----
       check "PALLOC (f) DOOR 1 — the raw allocation is a SAFEPOINT on the VAL arm: `allocraw(n)` is the one `.mid` spelling that reaches Mid.Ir's `RawAllocRaw`, and it lowers to a CALL to the allocation seat (`q_Rt_x2eallocRaw`), so a PAlloc defun holding a `val` across it is the SAME refuse — the seat is in `noCollect` only when `runtime.allocating` omits it, which is exactly the val arm (the word arm already carries the seats, and refuses this shape too).  MEASURED pre-fix on the val arm: this module COMPILED and the binary read the scavenge-poisoned body (`midgc: scavenge s=1 copied=64 bodies=1`)"
-        (case Rt.loadArm False rawMidText of
+        (case Rt.loadArm False 64 rawMidText of
             Err _ ->
                 False
 
@@ -27305,7 +27727,7 @@ midcPallocRootRows rt rawMidText =
 
     , -- ---- (f2) CONTROL: nothing live across the raw allocation ----
       check "PALLOC (f2) CONTROL — the SAME PAlloc defun with the local read BEFORE `allocraw(n)` still COMPILES on the val arm: nothing is live across the seat call, so the seat being a safepoint costs the shape nothing.  This is what keeps (f) a live-set rule rather than `a PAlloc defun contains a raw allocation`"
-        (case Rt.loadArm False rawMidText of
+        (case Rt.loadArm False 64 rawMidText of
             Err _ ->
                 False
 
@@ -27333,7 +27755,7 @@ midcPallocRootRows rt rawMidText =
 
     , -- ---- (g2) CONTROL: the same call on the WORD arm ----
       check "PALLOC (g2) CONTROL — the SAME module on the WORD arm COMPILES: VR1's `ptrReadD` excludes the word arm (`%a<i>` there IS the value word, so a lazy read would dereference a fixnum), so `read` blits at entry and the staged slot is consumed before any safepoint.  The refuse must read the SAME arm fact, or it would refuse a shape that is safe on the arm that ships"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Err _ ->
                 False
 
@@ -27388,7 +27810,7 @@ midcPallocRootRows rt rawMidText =
                 False
         )
     , check "PALLOC (F2b-b) THE SAME REFUSAL ON THE WORD ARM: `proKind` is `PAlloc` there too and the hazard reproduces there (the F2 measurement printed 0 on both arms), so the refuse is ARM-BLIND — unlike the door-2 pointer-read rule, whose callee set is empty on the word arm.  A val-arm-only refuse would ship `closed` over a program that still miscompiles on the other arm"
-        (case Rt.loadArm True rawMidText of
+        (case Rt.loadArm True 64 rawMidText of
             Err _ ->
                 False
 
@@ -27684,7 +28106,7 @@ runtime's EMPTY set (the corpus invariance the byte identity rests on).
 -}
 midcDparamRows : Rt.Runtime -> String -> List String
 midcDparamRows rt rawMidText =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err _ ->
             [ check "DPARAM (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — the arm row below reads it, so this row is the one that says why it could not run"
                 False
@@ -27912,7 +28334,7 @@ f1Chunk ssa sigTail =
 
 midcF1Rows : Rt.Runtime -> String -> List String
 midcF1Rows rt rawMidText =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err _ ->
             [ check "F1 (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — the driver row below reads the arm the native fixtures run, so this row is the one that says why it could not"
                 False
@@ -28014,7 +28436,7 @@ does not join two rets reserves nothing.
 -}
 midcWordTailRows : Rt.Runtime -> String -> List String
 midcWordTailRows rt rawMidText =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err _ ->
             [ check "WORDTAIL (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every WORDTAIL row below reads it, so this row is the one that says why the rest could not run"
                 False
@@ -28211,7 +28633,7 @@ on either arm.
 -}
 midcArmBindRows : Rt.Runtime -> String -> List String
 midcArmBindRows rt rawMidText =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err _ ->
             [ check "ARMBIND (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every ARMBIND row reads it" False ]
 
@@ -28305,7 +28727,7 @@ and write through the cell and `%a0` is the INITIALISER alone.
 -}
 midcParamCellRows : Rt.Runtime -> String -> List String
 midcParamCellRows rt rawMidText =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err _ ->
             [ check "PARAMCELL (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every PARAMCELL row below reads it, so this row is the one that says why the rest could not run"
                 False
@@ -28465,7 +28887,7 @@ cannot creep onto the val arm.
 -}
 midcValTestRows : Rt.Runtime -> String -> List String
 midcValTestRows rt rawMidText =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err _ ->
             [ check "VALTEST (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — the rows below read it" False ]
 
@@ -28650,7 +29072,7 @@ midcBoolCondRows rt rawMidText =
         )
 
     , check "BOOLCOND (k) NO EMIT MOVES: the shipped fixture shape `if (mkbool(c == 1)) { return 11; } return 22;` still compiles through the user door on BOTH layouts (val arm and the word arm `Rt.loadArm True`)"
-        (case ( emitUserSsa rt valTestPickCtl, Rt.loadArm True rawMidText ) of
+        (case ( emitUserSsa rt valTestPickCtl, Rt.loadArm True 64 rawMidText ) of
             ( Ok _, Ok wordRt ) ->
                 case emitUserSsa wordRt valTestPickCtl of
                     Ok _ ->
@@ -29380,7 +29802,7 @@ The rows are, in order of strength:
 -}
 midcElseifRows : Rt.Runtime -> String -> List String
 midcElseifRows rt rawMidText =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err _ ->
             [ check "ELSEIF (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — row (e) reads the word arm" False ]
 
@@ -29591,7 +30013,7 @@ the BOOLCOND rows record) that has nothing to do with this unit.
 -}
 midcFltLitRows : Rt.Runtime -> String -> List String
 midcFltLitRows rt rawMidText =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err _ ->
             [ check "FLTLIT (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every row here reads the word arm" False ]
 
@@ -29840,7 +30262,7 @@ names carry the `Fltl` prefix so the existing entry-scoping helper
 -}
 midcFloatZeroRows : Rt.Runtime -> String -> List String
 midcFloatZeroRows rt rawMidText =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err _ ->
             [ check "FZERO (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every row here reads the word arm except (c), which reads the val arm" False ]
 
@@ -30898,7 +31320,7 @@ gapELowCensusRows rawMidText =
             , "boxint_dyn="
             ]
     in
-    case ( Rt.loadArm True rawMidText, Rt.loadArm True rawMidText ) of
+    case ( Rt.loadArm True 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
         ( Ok rtOn, Ok rtOff ) ->
             case ( emit rtOn True, emit rtOff False ) of
                 ( Ok on, Ok off ) ->
@@ -31000,7 +31422,7 @@ binderKeyRows rawMidText =
             "module T exposing (f)\n\ntype alias R =\n    { x : Int, y : Int }\n\nf : R -> Int\nf r =\n    (\\_ -> r.x) 0\n"
 
         line =
-            case Rt.loadArm True rawMidText of
+            case Rt.loadArm True 64 rawMidText of
                 Ok rt ->
                     case QbeModule.compileEntry rt [] [ src ] [] "T.f" flags of
                         Ok text ->
@@ -33295,7 +33717,7 @@ a ROOT name is a pre-existing binder and stays visible after the expression.
 -}
 midcWithRootsScopeRows : Rt.Runtime -> String -> List String
 midcWithRootsScopeRows rt rawMidText =
-    case Rt.loadArm True rawMidText of
+    case Rt.loadArm True 64 rawMidText of
         Err _ ->
             [ check "WSCOPE (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — (d) reads the word arm, the rest the val arm" False ]
 

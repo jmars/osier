@@ -1,4 +1,4 @@
-module Mid.Qbe.Lower exposing (Census, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmLayout, wordArmUnported, wordSurfaceUnported, wordSurfaceUnportedWith)
+module Mid.Qbe.Lower exposing (Census, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmLayout, wordArmUnported, word32UnportedList, wordSurfaceUnported, wordSurfaceUnportedWith)
 
 -- Mid.Qbe.Lower — Mid.Ir -> Qbe.Il (native-backend stage 1; handoff-qbe-lower).
 --
@@ -986,17 +986,33 @@ wordArmUnsupported what =
         ++ " — the word arm stops at its un-ported constructs instead of emitting half-word code (nothing was emitted). The worklist is beside `wordLayout` in Mid/RtLayout.elm; the ported/un-ported table is in handoff-perf-vr3b2-result."
 
 
-{-| THE 4-BYTE WORD'S UNPORTED PAYLOAD (VAL-REMOVAL V1/U1b).  An 8-byte payload
-— an f64 body word, a boxed i64, a limb-rebuilt literal — does not fit a 4-byte
-body unit, and what the width's answer to it should be (two body units? a
-boxed-integer body of one `w`?) is a REPRESENTATION decision that belongs with
-`runtime.mid`'s width text (U1c), not with this unit.  So every site that would
-emit one refuses here, by name, instead of emitting a 4-byte store of an 8-byte
-value — the same loud-off-switch discipline as the word arm's own choke point.
+{-| THE WIDTH'S OWN WORDS for AREA 4's messages: what its fixnum is called, how
+its fit test is described, and the pointer bound it is safe below (VAL-REMOVAL
+V1/U1c D5).
+
+At 8 bytes these are the strings the arm has always emitted — a `Die`/refusal
+message is a DATA ITEM, so this keeps the corpus byte-identical — and at 4 bytes
+they name the i29 bound and the BOUND TEST, because a message that still says
+"round-trip through the tag bits" while the code compares bounds is the kind of
+overclaim this repo keeps paying for.
 -}
-word32PayloadRefusal : String -> String
-word32PayloadRefusal what =
-    "qbe: QBE_WORDWIDTH=32 cannot lower " ++ what ++ " yet (VAL-REMOVAL V1/U1b): a 4-byte Value word has no 8-byte payload slot, and this width's answer for that payload is U1c's runtime text. Nothing was emitted."
+fixnumWords : RtLayout.ValLayout -> { tag : String, check : String, ptr : String }
+fixnumWords layout =
+    if valueTyOf layout == W then
+        { tag = "i29", check = "fit the i29 fixnum bound", ptr = "2^28" }
+
+    else
+        { tag = "i61", check = "round-trip through the tag bits", ptr = "2^47" }
+
+
+{-| THE 4-BYTE WORD'S BOXED INTEGER IS ONE `w` (VAL-REMOVAL V1/U1c D7), so the
+only compile-time constant this width cannot box is one that is not an i32.  It
+refuses by name rather than truncating — the same loud-off-switch discipline as
+the word arm's own choke point.
+-}
+word32IntRefusal : String -> String
+word32IntRefusal what =
+    "qbe: QBE_WORDWIDTH=32 cannot lower " ++ what ++ ": a 4-byte Value word's boxed integer is ONE i32 word, so a constant outside i32 has no body to live in. Nothing was emitted."
 
 
 {-| Is this emit running for the 8-byte tagged-word instance?  ONE predicate,
@@ -1129,6 +1145,29 @@ widenInst layout t src =
         Unary (Just t) L Extsw (Il.Tmp src)
 
 
+{-| WIDEN a VALUE-width temp into the `l` register a raw word lives in — the
+second of the two extensions, and NOT `emitValueExtend` (that one re-enters the
+value word and stays `w` at 4 bytes; this one leaves it).
+
+At 8 bytes the value word IS `l`, so this is the IDENTITY *and names the same
+temp* — which is what keeps every w64 emit byte-identical to its pre-U1c
+spelling: the call sites read as "compute the payload word, hand it on" and the
+8-byte arm hands on the very temp it just made.  At 4 bytes it emits
+`%t =l extsw %v`: the payload's own sign (an i29 fixnum or an i32 box is
+SIGNED), and for an untagged heap address — always below 2^28 under D4 — the
+sign bit is 0, so this is exact for addresses too.  `wordBodyOf` spells the
+address case `extuw` explicitly (the polarity D3 states); this helper is the
+ladder family's.
+-}
+emitWordExtend : String -> String -> S -> ( String, S )
+emitWordExtend t src s =
+    if valueTyOf s.c.layout == W then
+        ( t, emit (Unary (Just t) L Extsw (Il.Tmp src)) s )
+
+    else
+        ( src, s )
+
+
 {-| U3b — THE RESULT AREA'S WIDTH IN SLOTS, the ONE statement of it.  A
 defun's frame reserves the result first: ONE slot, on BOTH arms.  (It was TWO
 on the word arm while that arm's frozen `:ret` put a kind word in slot 1;
@@ -1232,10 +1271,12 @@ rawAbiRetSigClass s key =
         rawAbiRetClass key
 
     else
-        -- EVERY other word-returning rawAbi defun returns a VALUE WORD, so
-        -- the spelling follows the width (`rawAbiRetClass` stays the
-        -- arm-independent "does it return a value" answer).
-        valueClassOf s.c.layout
+        -- EVERY other word-returning rawAbi defun returns a MACHINE word —
+        -- `Rt.frameBlock` returns a malloc'd block ADDRESS, `Rt.copyWords` a
+        -- byte count — so the spelling is `rawAbiRetClass`'s own (`Base L`),
+        -- NOT the value word's.  VAL-REMOVAL V1/U1c D1: U1b's value-word route
+        -- here made a 4-byte word out of a C address.
+        rawAbiRetClass key
 
 
 {-| FM-1 — the WORD a VALUE-classed call returned, as an operand.  On the word
@@ -2105,22 +2146,22 @@ dedupStrings xs =
         )
 
 
--- ============ WHAT A 4-BYTE WORD CANNOT LOWER YET (VAL-REMOVAL V1/U1b) ============
+-- ============ WHAT A 4-BYTE WORD CANNOT LOWER YET (VAL-REMOVAL V1/U1c-1) ============
 {-| THE WIDTH'S OWN ADMISSION LIST — the width dimension of the arm's classifier.
 
 `wordArmUnportedList` above answers "is this construct ported on the WORD ARM?".
-This one answers the question U1b raises on top of it: "is it ported on the
-4-BYTE word?" — and the answer is a strict subset, for a reason that is
-measured rather than stylistic.  A 4-byte Value word HOLDS ITS HEAP ADDRESS IN
-THE WORD (the tag is the low three bits), so a 4-byte word leaves a 29-bit
-address; dereferencing one means WIDENING that 32-bit word into the 64-bit
-register an `add`/`load` takes, and a payload has to fit 4 bytes.  Both are
-representation decisions that belong with `runtime.mid`'s width text (U1c), not
-with an emitter spelling sweep — a `storew` of an address the emitter widened
-the wrong way is exactly the silent-wrong this arc exists to prevent.  So the
-ported-at-4-bytes set is the IMMEDIATE core (literals inside i29, booleans,
-variables, slots, `let`, `if`/`and`/`or`/`!=`), and everything that touches a
-heap object or a 64-bit quantity refuses HERE, by name, before any IL.
+This one answers the question the 4-byte word raises on top of it: "is it ported
+on the 4-BYTE word?".
+
+U1c-1 ADMITS `Unsafe` — a RAW node — and nothing else new.  That is the whole of
+this unit's surface: the WIDTH MODEL.  A raw node is how a probe reaches the
+seats the model lives in (`payload`, `mkval`, `mknum!`, `wload`) without a heap
+CONSTRUCT, and those seats are now width-clean (D1's three corrections, D2's one
+materialization seat, D3's polarities, D5's bound test).  Everything that
+builds, reads or calls a heap object is still refused BY NAME, because its
+4-byte shape needs the value-unit pair (`vload`/`vstore`) and the runtime's
+width text, which are U1c-2a's — so a real program at 4 bytes stops loudly
+rather than linking a module that reads 8-byte fields out of 4-byte words.
 
 THE POLARITY IS THE SAME AS `wordArmUnportedList`'S: a construct listed here as
 un-ported refuses even if its emit site happens to work, so a missed spelling
@@ -2232,7 +2273,11 @@ word32UnportedList exp =
             [ "a CONTINUE" ]
 
         Unsafe _ ->
-            [ "a RAW node (an i64 quantity is not a 4-byte word)" ]
+            -- ADMITTED at 4 bytes (U1c-1): the raw seats are the width model's
+            -- own surface, and they are the ONE way a probe reaches it without a
+            -- heap construct.  `Unsafe` in a real program's reachable set is
+            -- still bounded by the heap constructs it is written beside.
+            []
 
 
 {-| `word32UnportedList` over a key list, prefixed with the defun's name — the
@@ -6039,9 +6084,10 @@ wordRetWidth layout key =
             { ty = W, store = StoreW, load = LoadW }
 
         _ ->
-            -- Every other rawAbi word result is a VALUE WORD, so its slot's
-            -- width is the instance's (VAL-REMOVAL V1/U1b).
-            { ty = valueTyOf layout, store = valueStoreOf layout, load = valueLoadOf layout }
+            -- Every other rawAbi word result is a MACHINE word (D1: an address,
+            -- a byte count) — `l` at BOTH widths, the same class the signature
+            -- spells through `rawAbiRetSigClass`.
+            { ty = L, store = StoreL, load = LoadL }
 
 
 {-| THIS UNIT — does a rawAbi WORD tail NEED the result slot?  A pure SYNTACTIC
@@ -6663,7 +6709,8 @@ lowerRawVal node dest s =
             -- One 8-byte word at ptr + 8*index (effect; dest ignored like
             -- RawByteStore's).  NO write barrier — the word is host
             -- bookkeeping (a header, a page descriptor, a free-list link),
-            -- not a GC Value (Mid.Ir's node contract).
+            -- not a GC Value (Mid.Ir's node contract).  A MACHINE word, `l` at
+            -- BOTH widths (VAL-REMOVAL V1/U1c D1).
             rawWordArg ws.ptr s
                 |> Result.andThen
                     (\( pT, s1 ) ->
@@ -6677,7 +6724,7 @@ lowerRawVal node dest s =
                                                     ( aT, s4 ) =
                                                         wordAddr pT iT s3
                                                 in
-                                                emitValueStore vT (Il.Tmp aT) s4
+                                                emit (Store StoreL vT (Il.Tmp aT)) s4
                                             )
                                 )
                     )
@@ -6951,14 +6998,16 @@ wordProducerMessage =
 -- read below is a `if wordArm s then <body shape> else <record shape>` fork.
 
 
-{-| The VALUE WORD at a slot address, into a fresh `l` temp. -}
+{-| The VALUE WORD at a slot address, into a fresh temp AT THE INSTANCE'S WIDTH
+(VAL-REMOVAL V1/U1c D1: the U1b route read a hardcoded `LoadL`, i.e. 8 bytes out
+of a 4-byte slot — the next slot's bytes as the value). -}
 wordValueWord : Il.Arg -> S -> ( String, S )
 wordValueWord base s =
     let
         ( v, s1 ) =
             freshTmp s
     in
-    ( v, emit (Load (Just v) L LoadL base) s1 )
+    ( v, emitValueLoad v base s1 )
 
 
 {-| UNTAG: THE BODY ADDRESS of a word-arm heap object — the untagged word IS
@@ -6966,14 +7015,35 @@ the body, because a seat returns `mknum(body)` and the 2-word GC header sits
 `heapHeaderOffset` (= -16) BEFORE it (`RtLayout`'s THE CONVENTION, aligned to
 `runtime.mid`'s gcAlloc on the owner's decision).  On the val arm this is the
 identity — `untagMask` is all ones — so the function is total, and only the
-word arm ever calls it. -}
+word arm ever calls it.
+
+THIS IS THE ONE MATERIALIZATION SEAT (VAL-REMOVAL V1/U1c D2), so it is also
+where the width's widening lives: the untag is computed at the VALUE width (`w`
+at 4 bytes, a `w` temp — U1b measured that handing such a temp to an `l add` is
+`invalid type for first operand`), then at 4 bytes only it is widened with
+`EXTUW` — an untagged address has zero high bits under D4, so the zero-extend is
+exact and the sign-extend would be too (D3 states the polarity; `extuw` says
+"address").  At 8 bytes the untag already IS the address: the SAME one
+instruction and the SAME temp name as before this unit.
+-}
 wordBodyOf : Il.Arg -> S -> ( String, S )
 wordBodyOf valueWord s =
     let
-        ( b, s1 ) =
+        ( untagged, s1 ) =
             freshTmp s
+
+        s2 =
+            emitValueBin untagged And valueWord (Il.Con (RtLayout.untagMask s.c.layout)) s1
     in
-    ( b, emitValueBin b And valueWord (Il.Con (RtLayout.untagMask s.c.layout)) s1 )
+    if valueTyOf s.c.layout == W then
+        let
+            ( body, s3 ) =
+                freshTmp s2
+        in
+        ( body, emit (Unary (Just body) L Extuw (Il.Tmp untagged)) s3 )
+
+    else
+        ( untagged, s2 )
 
 
 {-| The header's KIND CODE of a word-arm heap object, into a `w` temp — the ONE
@@ -7163,17 +7233,20 @@ storeWordCellWith assertFits code words dest s0 =
                             Il.Con n ->
                                 if n < 0 - RtLayout.wordFixnumLimitOf s0.c.layout || n >= RtLayout.wordFixnumLimitOf s0.c.layout then
                                     if assertFits then
-                                        -- A `mknum!` SITE WHOSE CONSTANT IS OUTSIDE i61:
-                                        -- the assertion is FALSE and the compiler can
-                                        -- see it, so this is a COMPILE-TIME refusal
-                                        -- naming the defun — never a die at run time
-                                        -- (the claim is checkable here, and the
-                                        -- cheapest loud answer is the earliest one).
+                                        -- A `mknum!` SITE WHOSE CONSTANT IS OUTSIDE
+                                        -- THE FIXNUM: the assertion is FALSE and
+                                        -- the compiler can see it, so this is a
+                                        -- COMPILE-TIME refusal naming the defun —
+                                        -- never a die at run time (the claim is
+                                        -- checkable here, and the cheapest loud
+                                        -- answer is the earliest one).
                                         Err
                                             (wordArmUnsupported
                                                 (wordArea "AREA 4 (THE BOXED INTEGER)"
                                                     ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
-                                                        ++ "`mknum!` asserts an i61 fixnum, and this site's constant "
+                                                        ++ "`mknum!` asserts an "
+                                                        ++ (fixnumWords s0.c.layout).tag
+                                                        ++ " fixnum, and this site's constant "
                                                         ++ String.fromInt n
                                                         ++ " does not fit it — write `mknum` (which boxes) or fix the constant"
                                                     )
@@ -7181,14 +7254,23 @@ storeWordCellWith assertFits code words dest s0 =
                                             )
 
                                     else if valueTyOf s0.c.layout == W then
-                                        Err
-                                            (wordArmUnsupported
-                                                (wordArea "AREA 4 (THE BOXED INTEGER)"
-                                                    ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
-                                                        ++ word32PayloadRefusal ("the boxed integer for " ++ String.fromInt n)
+                                        -- THE BOX, AT 4 BYTES (D5/D7): a constant
+                                        -- outside i29 is a boxed integer whose
+                                        -- body is ONE raw `w`, so `Il.Con n` is
+                                        -- exact for an i32 and anything wider
+                                        -- refuses by name.
+                                        if n < -2147483648 || n > 2147483647 then
+                                            Err
+                                                (wordArmUnsupported
+                                                    (wordArea "AREA 4 (THE BOXED INTEGER)"
+                                                        ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
+                                                            ++ word32IntRefusal ("the boxed integer for " ++ String.fromInt n)
+                                                        )
                                                     )
                                                 )
-                                            )
+
+                                        else
+                                            Ok (boxWordInt "const" (Il.Con n) dest s0)
 
                                     else
                                         -- A COMPILE-TIME constant outside i61.  `n`
@@ -7229,25 +7311,44 @@ storeWordCellWith assertFits code words dest s0 =
                                     -- 2^53 (the same trap the boxing arm avoids).
                                     -- So the exact i64 is rebuilt from limbs and
                                     -- SHIFTED AT RUNTIME instead of in the host.
-                                    let
-                                        ( v, s1 ) =
-                                            emitExactWord n s0
+                                    --
+                                    -- UNREACHABLE AT 4 BYTES: this arm needs
+                                    -- |n| > 2^50 and the 4-byte fixnum bound is
+                                    -- 2^28, so the gate refuses such a literal
+                                    -- before the seat is entered.  Guarded anyway
+                                    -- (fail-closed): a limb-rebuilt i64 stored
+                                    -- into a 4-byte word would be the silent
+                                    -- truncation D5 exists to remove.
+                                    if valueTyOf s0.c.layout == W then
+                                        Err
+                                            (wordArmUnsupported
+                                                (wordArea "AREA 4 (THE BOXED INTEGER)"
+                                                    ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
+                                                        ++ word32IntRefusal ("the boxed integer for " ++ String.fromInt n)
+                                                    )
+                                                )
+                                            )
 
-                                        ( sh, s2 ) =
-                                            freshTmp s1
-                                    in
-                                    Ok (emitValueBin sh Shl v (Il.Con s0.c.layout.tagBits) s2
-                                            |> (\st -> storeWordWord (Il.Tmp sh) dest st)
-                                       )
+                                    else
+                                        let
+                                            ( v, s1 ) =
+                                                emitExactWord n s0
+
+                                            ( sh, s2 ) =
+                                                freshTmp s1
+                                        in
+                                        Ok (emitValueBin sh Shl v (Il.Con s0.c.layout.tagBits) s2
+                                                |> (\st -> storeWordWord (Il.Tmp sh) dest st)
+                                           )
 
                             _ ->
                                 if assertFits then
-                                    -- THE ASSERT'S DYNAMIC WORD: the SAME round
-                                    -- trip, and the failure arm DIES BY NAME
-                                    -- instead of boxing (perf payload u1).  The
-                                    -- claim is checked on every execution, so an
-                                    -- unsound `mknum!` site is loud here rather
-                                    -- than a silently truncated fixnum.
+                                    -- THE ASSERT'S DYNAMIC WORD: the SAME test,
+                                    -- and the failure arm DIES BY NAME instead of
+                                    -- boxing (perf payload u1).  The claim is
+                                    -- checked on every execution, so an unsound
+                                    -- `mknum!` site is loud here rather than a
+                                    -- silently truncated fixnum.
                                     let
                                         ( sh, s1 ) =
                                             freshTmp s0
@@ -7266,7 +7367,13 @@ storeWordCellWith assertFits code words dest s0 =
 
                                         msgText =
                                             (if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
-                                                ++ "qbe-rt: `mknum!` asserts an i61 fixnum and this word does not round-trip through the tag bits — the site's precondition is false (a count, a class code, an offset or a pointer below 2^47 all fit; a number from arithmetic may not)"
+                                                ++ "qbe-rt: `mknum!` asserts an "
+                                                ++ (fixnumWords s0.c.layout).tag
+                                                ++ " fixnum and this word does not "
+                                                ++ (fixnumWords s0.c.layout).check
+                                                ++ " — the site's precondition is false (a count, a class code, an offset or a pointer below "
+                                                ++ (fixnumWords s0.c.layout).ptr
+                                                ++ " all fit; a number from arithmetic may not)"
 
                                         ( msgName, s6 ) =
                                             freshData ("msg:" ++ msgText)
@@ -7275,9 +7382,7 @@ storeWordCellWith assertFits code words dest s0 =
                                     in
                                     Ok
                                         (s6
-                                            |> emitValueBin sh Shl w (Il.Con s0.c.layout.tagBits)
-                                            |> emitValueBin back Sar (Il.Tmp sh) (Il.Con s0.c.layout.tagBits)
-                                            |> emitValueCmp fits Ceq (Il.Tmp back) w
+                                            |> emitFixnumFit sh back fits w
                                             |> closeBlock (Jnz (Il.Tmp fits) okLbl badLbl)
                                             |> startBlock badLbl
                                             |> emit (Call Nothing (Base L) (Il.Sym ("q_" ++ mangle "Rt.die")) [ ArgVal (Base L) (Il.Sym msgName) ])
@@ -7286,17 +7391,12 @@ storeWordCellWith assertFits code words dest s0 =
                                             |> storeWordWord (Il.Tmp sh) dest
                                         )
 
-                                else if valueTyOf s0.c.layout == W then
-                                    Err
-                                        (wordArmUnsupported
-                                            (wordArea "AREA 4 (THE BOXED INTEGER)"
-                                                ((if s0.c.defunKey == "" then "" else s0.c.defunKey ++ ": ")
-                                                    ++ word32PayloadRefusal "the fixnum overflow box"
-                                                )
-                                            )
-                                        )
-
                                 else
+                                    -- THE DYNAMIC BOX (D5/D7): a word that fails
+                                    -- the fit test is a boxed integer, at BOTH
+                                    -- widths — the 4-byte arm's box is one raw
+                                    -- `w` (`Rt.boxInt`'s body, U1c-2a), so there
+                                    -- is nothing left to refuse here.
                                     let
                                         ( sh, s1 ) =
                                             freshTmp s0
@@ -7318,9 +7418,7 @@ storeWordCellWith assertFits code words dest s0 =
                                     in
                                     Ok
                                         (s6
-                                            |> emitValueBin sh Shl w (Il.Con s0.c.layout.tagBits)
-                                            |> emitValueBin back Sar (Il.Tmp sh) (Il.Con s0.c.layout.tagBits)
-                                            |> emitValueCmp fits Ceq (Il.Tmp back) w
+                                            |> emitFixnumFit sh back fits w
                                             |> closeBlock (Jnz (Il.Tmp fits) okLbl boxLbl)
                                             |> startBlock boxLbl
                                             |> (\st -> boxWordInt "dyn" w dest st)
@@ -7755,6 +7853,39 @@ boxWordInt prov w dest s0 =
     -- `biglit` (a literal too large for a fixnum).  The runtime boxes from its
     -- own `mknum` too; those sites are runtime.mid's text, not this counter.
     storeWordWord word dest s2
+
+
+{-| THE FIXNUM-FIT TEST, in ONE place (VAL-REMOVAL V1/U1c D5).
+
+At 8 bytes the test is the VALUE-WIDTH ROUND TRIP: `%sh =l shl %w, tagBits` then
+`%back =l sar %sh, tagBits` must equal `%w` — sound because an 8-byte value word
+holds all 64 bits.
+
+At 4 bytes that round trip is NOT the test, it is the SILENT WRONG: the value
+word is 32 bits, so `shl` truncates before `sar` ever sees it, and any raw word
+whose LOW 32 bits round-trip passes — a heap address above 2^32 (or above 2^29,
+where the tag lives) is then handed on as a fixnum and truncated. So the test is
+the BOUND, in an `l` compare against the instance's own `wordFixnumLimitOf`
+(2^28 at 4 bytes, 2^60 at 8): `-limit <= w <= limit - 1`. The raw word is `l` at
+both widths (D1), so this is one compare pair and one `and`.
+
+`%sh` is still the shifted value word at the VALUE width's arithmetic — spelled
+`emitValueBin` so the 4-byte arm's `shl` writes the 4-byte word the store
+truncates to anyway; at 8 bytes that is the `=l shl` it always was.
+-}
+emitFixnumFit : String -> String -> String -> Il.Arg -> S -> S
+emitFixnumFit sh back fits w s =
+    if valueTyOf s.c.layout == W then
+        s
+            |> emit (Cmp (Just back) L Csge w (Il.Con (0 - RtLayout.wordFixnumLimitOf s.c.layout)))
+            |> emit (Cmp (Just fits) L Csle w (Il.Con (RtLayout.wordFixnumLimitOf s.c.layout - 1)))
+            |> emit (Bin (Just fits) W And (Il.Tmp fits) (Il.Tmp back))
+
+    else
+        s
+            |> emitValueBin sh Shl w (Il.Con s.c.layout.tagBits)
+            |> emitValueBin back Sar (Il.Tmp sh) (Il.Con s.c.layout.tagBits)
+            |> emitValueCmp fits Ceq (Il.Tmp back) w
 
 
 {-| THE EXACT i64 OF A HOST `Int`, as an `l` operand — the emission a value at
@@ -8407,13 +8538,15 @@ wordPayloadLadder base word s0 =
                 |> emit (Call Nothing (Base L) (Il.Sym ("q_" ++ mangle "Rt.die")) [ ArgVal (Base L) (Il.Sym msgName) ])
                 |> closeBlock Hlt
                 |> startBlock zeroLbl
-                -- `r` is an `l` temp in every other arm, so the zero is built
-                -- in its OWN `w` temp and widened — a temp has ONE class in
-                -- QBE, and MEASURED: assigning it in both classes makes the
-                -- assembler reject the shift in the fixnum arm ("invalid type
-                -- for first operand %t28 in shl").
+                -- `r` is a VALUE-width temp in every arm of this ladder, so the
+                -- zero is built in its OWN `w` temp and re-entered as a value
+                -- word (`and -1` at 4 bytes, `extsw` at 8) — a temp has ONE
+                -- class in QBE, and MEASURED: assigning it in both classes makes
+                -- the assembler reject the shift in the fixnum arm ("invalid type
+                -- for first operand %t28 in shl").  The widen to the `l` the
+                -- caller needs happens ONCE, at the join (`emitWordExtend`).
                 |> emit (Bin (Just rw) W Xor (Il.Tmp t) (Il.Tmp t))
-                |> emit (Unary (Just r) L Extsw (Il.Tmp rw))
+                |> emitValueExtend r (Il.Tmp rw)
                 |> jumpTo joinLbl
                 |> startBlock heapLbl
 
@@ -8444,8 +8577,14 @@ wordPayloadLadder base word s0 =
 
         s17 =
             s16 |> startBlock joinLbl
+
+        -- ONE widen at the join: every arm above lands `r` as a VALUE word, and
+        -- the caller adds it to (or stores it at) an ADDRESS, which is `l`.
+        -- At 8 bytes this names `r` itself and emits nothing (byte-identical).
+        ( rL, s18 ) =
+            emitWordExtend r r s17
     in
-    ( Il.Tmp r, s17 )
+    ( Il.Tmp rL, s18 )
 
 
 {-| THE `PNum` READ (perf payload u2): the operand is provably a NUMBER, so the
@@ -8517,9 +8656,10 @@ wordPayloadNum base word s0 =
                 |> emit (Cmp (Just isHeap) W Ceq (Il.Tmp t) (Il.Con (RtLayout.heapPtrTag s12.c.layout)))
                 |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl zeroLbl)
                 |> startBlock zeroLbl
-                -- the `w`-class zero, widened exactly as the ladder's zero arm is
+                -- the `w`-class zero, re-entered as a value word exactly as the
+                -- ladder's zero arm is (the widen to `l` is at the join)
                 |> emit (Bin (Just rw) W Xor (Il.Tmp t) (Il.Tmp t))
-                |> emit (Unary (Just r) L Extsw (Il.Tmp rw))
+                |> emitValueExtend r (Il.Tmp rw)
                 |> jumpTo joinLbl
                 |> startBlock heapLbl
 
@@ -8550,8 +8690,11 @@ wordPayloadNum base word s0 =
 
         s16 =
             s15 |> startBlock joinLbl
+
+        ( rL, s17 ) =
+            emitWordExtend r r s16
     in
-    ( Il.Tmp r, s16 )
+    ( Il.Tmp rL, s17 )
 
 
 {-| AREA 3, THE ELEMENT COUNT ON THE WORD ARM (perf word-arm-area3rt, the
@@ -8687,15 +8830,23 @@ wordVecBody hint base s0 =
 
         PFixnum ->
             -- A PROVEN FIXNUM: the base IS the word (`mknum(ptr)` is how the
-            -- runtime's own element bases travel), so the whole read is `sar`.
+            -- runtime's own element bases travel), so the whole read is `sar` —
+            -- then the widen to the `l` an ADDRESS needs (the identity at 8
+            -- bytes: same temp, no instruction).
             let
                 ( l, s1 ) =
                     wordValueWord base s0
 
                 ( r, s2 ) =
                     freshTmp s1
+
+                s3 =
+                    emitValueBin r Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits) s2
+
+                ( rL, s4 ) =
+                    emitWordExtend r r s3
             in
-            ( Il.Tmp r, emitValueBin r Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits) s2 )
+            ( Il.Tmp rL, s4 )
 
 
 {-| THE `PNum` ELEMENT BASE (perf payload u2): fixnum -> `sar` (the base word),
@@ -8751,10 +8902,13 @@ wordVecBodyNum base s0 =
                 |> closeBlock (Jnz (Il.Tmp isHeap) heapLbl zeroLbl)
                 |> startBlock zeroLbl
                 |> emit (Bin (Just rw) W Xor (Il.Tmp t) (Il.Tmp t))
-                |> emit (Unary (Just r) L Extsw (Il.Tmp rw))
+                |> emitValueExtend r (Il.Tmp rw)
                 |> jumpTo joinLbl
                 |> startBlock heapLbl
-                |> emit (Bin (Just r) L And (Il.Tmp l) (Il.Con (RtLayout.untagMask s11.c.layout)))
+                -- the untag AT THE VALUE WIDTH (U1c D2): at 4 bytes `=l and` of
+                -- a `w` temp is the "invalid type for first operand" U1b
+                -- measured, and the widen to the `l` base address is at the join
+                |> emitValueBin r And (Il.Tmp l) (Il.Con (RtLayout.untagMask s11.c.layout))
                 |> jumpTo joinLbl
                 |> startBlock fixLbl
                 |> emitValueBin r Sar (Il.Tmp l) (Il.Con s11.c.layout.tagBits)
@@ -8762,8 +8916,11 @@ wordVecBodyNum base s0 =
 
         s13 =
             s12 |> startBlock joinLbl
+
+        ( rL, s14 ) =
+            emitWordExtend r r s13
     in
-    ( Il.Tmp r, s13 )
+    ( Il.Tmp rL, s14 )
 
 
 {-| THE ELEMENT-BASE LADDER — the `PAny` read, and the base tree's emit byte for
@@ -8842,7 +8999,7 @@ wordVecBodyLadder base s0 =
         -- probe set had no element read.  Both are now closed.
         s14 =
             s13
-                |> emit (Bin (Just r) L And (Il.Tmp l) (Il.Con (RtLayout.untagMask s13.c.layout)))
+                |> emitValueBin r And (Il.Tmp l) (Il.Con (RtLayout.untagMask s13.c.layout))
                 |> jumpTo joinLbl
 
         -- 4. the fixnum arm: shift the tag bits off.
@@ -8854,8 +9011,12 @@ wordVecBodyLadder base s0 =
 
         s16 =
             s15 |> startBlock joinLbl
+
+        -- the base is an ADDRESS: one widen at the join (identity at 8 bytes)
+        ( rL, s17 ) =
+            emitWordExtend r r s16
     in
-    ( Il.Tmp r, s16 )
+    ( Il.Tmp rL, s17 )
 
 
 {-| The `vecbody` refusal's message: an immediate names no elements.  ASCII only
@@ -10970,7 +11131,9 @@ rawWordArg exp s =
 
         Unsafe (RawWordLoad wl) ->
             -- loadl at ptr + 8*index (the index is a WORD offset — Mid.Ir's
-            -- node contract).  No extension: an `l` word IS the class.
+            -- node contract).  A MACHINE word, `l` at BOTH widths (VAL-REMOVAL
+            -- V1/U1c D1: `wordAddr` strides 8 whatever the width, so U1b's
+            -- value-word read here read 4 bytes of an 8-byte slot).
             rawWordArg wl.ptr s
                 |> Result.andThen
                     (\( pT, s1 ) ->
@@ -10985,7 +11148,7 @@ rawWordArg exp s =
                                             freshTmp s3
                                     in
                                     ( Il.Tmp t
-                                    , emitValueLoad t (Il.Tmp aT) s4
+                                    , emit (Load (Just t) L LoadL (Il.Tmp aT)) s4
                                     )
                                 )
                     )
@@ -13126,6 +13289,13 @@ writer (`storeWordCell tagBoolean` = `tagTrue + (flag == 0)`, ONE immediate).
 LEFT FIRST: `PrimApp` args are in POP order, so `a` is the VM's first pop = the
 lhs, the same order `rawInt2` uses.  The census key `cmp_fast_int_w` is bumped
 here and nowhere else, so the `# lowcensus:` line attributes the conversion.
+
+THE COMPARE IS A VALUE-WORD COMPARE (`emitValueCmp`, VAL-REMOVAL V1/U1c D1) and
+the widening that follows is left as `extuw`: at 4 bytes the compare is `=w`,
+so a hardcoded `=l ceql` is `invalid type for first operand %s in ceql`
+(MEASURED on the U1b review's F1 probe — NotEqual-of-Var with rep=True, a
+construct the width gate ADMITS) while `%cL =l extuw %c` reads the same flag word
+at both widths.
 -}
 rawCmpW : CmpOp -> List Exp -> Int -> S -> Result String S
 rawCmpW op args dest s0 =
@@ -13156,7 +13326,7 @@ rawCmpW op args dest s0 =
                                     in
                                     storeWordCell RtLayout.tagBoolean [ Il.Tmp cL ] dest
                                         (emit (Unary (Just cL) L Extuw (Il.Tmp c))
-                                            (emit (Cmp (Just c) L op aa bb) s5)
+                                            (emitValueCmp c op aa bb s5)
                                         )
                                 )
                     )

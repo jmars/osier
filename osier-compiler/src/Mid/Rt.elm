@@ -421,9 +421,48 @@ paramWords decls p =
 {-| (perf VR3c) The arm splice itself: keep one region kind, drop the other,
 blank every dropped line (marker and unkept body alike — a dropped line leaves
 its ROW behind, see `loadArm`), and refuse a malformed file loudly.
+
+(VAL-REMOVAL V1/U1c-1 D9) IT SPLICES ON TWO INDEPENDENT AXES.  The ARM axis is
+perf VR3c's: `QBE_VAL-ONLY` / `QBE_WORDVAL-ONLY`, one kept.  The WIDTH axis is
+the 4-byte word's: `QBE_W32-ONLY` / `QBE_W64-ONLY`, one kept, nesting freely
+inside an arm region (a 4-byte-only line is normally also a word-arm-only line,
+and the two states are tracked separately so neither can swallow the other).  A
+line is KEPT iff BOTH states keep it; otherwise it is blanked, which is what
+keeps every row of `runtime.mid` at its own line number.
+
+THE INLINE-CONSTANT TOKENS.  Three names are rewritten AFTER the scan, before the
+parse — `VALBYTES` (8 | 4), `RSBIT` (2^61 | 2^28) and `FWDBIT` (2^62 | 2^29).
+They exist because the collector's flag bits and the value word's stride are
+numbers a width has to change, and twin LINES for every one of them would be four
+rows per site (the region pair, the two bodies) instead of one token.  THE RULE:
+a token is only spelled in text that is either WORD-ARM-only or SHARED.  A
+`VALBYTES` in shared text would be wrong for the val arm's 40-byte cell (the token
+means the WORD ARM's word), and a token inside `QBE_VAL-ONLY` text can only ever
+mean the 8-byte answer, so it belongs as the number.  TestMain walks the file and
+pins both halves of that rule.
+
+At width 64 the substitution is a pure RENAME back to the text the sites always
+had, so the 8-byte emit is byte-identical — the corpus is the proof.
 -}
-spliceArm : Bool -> String -> Result String String
-spliceArm wordVal source =
+
+
+-- `spliceArm`'s two region axes and their balance counters (see `go`).
+type alias SpliceState =
+    { region : Int
+    , widthRegion : Int
+    , beganVal : Int
+    , endedVal : Int
+    , beganWord : Int
+    , endedWord : Int
+    , beganW32 : Int
+    , endedW32 : Int
+    , beganW64 : Int
+    , endedW64 : Int
+    }
+
+
+spliceArm : Bool -> Int -> String -> Result String String
+spliceArm wordVal width source =
     let
         beginVal =
             "// >>> QBE_VAL-ONLY"
@@ -437,43 +476,81 @@ spliceArm wordVal source =
         endWord =
             "// <<< QBE_WORDVAL-ONLY"
 
+        beginW32 =
+            "// >>> QBE_W32-ONLY"
+
+        endW32 =
+            "// <<< QBE_W32-ONLY"
+
+        beginW64 =
+            "// >>> QBE_W64-ONLY"
+
+        endW64 =
+            "// <<< QBE_W64-ONLY"
+
         -- 0 = outside every region, 1 = inside QBE_VAL-ONLY, 2 = inside
         -- QBE_WORDVAL-ONLY.
         kept : Int -> Bool
         kept region =
             (region == 1 && not wordVal) || (region == 2 && wordVal)
 
-        go : List String -> Int -> Int -> Int -> Int -> Int -> List String -> Result String (List String)
-        go lines region beganVal endedVal beganWord endedWord acc =
+        -- 0 = outside every width region, 1 = inside QBE_W32-ONLY, 2 = inside
+        -- QBE_W64-ONLY.
+        widthKept : Int -> Bool
+        widthKept region =
+            (region == 1 && width == 32) || (region == 2 && width /= 32)
+
+        -- THE REGION STATE IS ONE RECORD, not eleven parameters: the selfhost's
+        -- defunc pass lifts this `let`-bound `go` once per use site and the
+        -- lifted defun's arity is params + captures, so eleven params plus the
+        -- captures crossed rt_callN's 16-parameter table (`--emit-check`:
+        -- `Mid.Rt.go$lift_10 has arity > 16`).
+        go : List String -> SpliceState -> List String -> Result String (List String)
+        go lines st acc =
             case lines of
                 [] ->
-                    if region /= 0 then
+                    if st.region /= 0 || st.widthRegion /= 0 then
                         Err "runtime.mid: an arm-splice region is UNTERMINATED — refusing to compile a half-spliced runtime"
 
-                    else if beganVal /= endedVal || beganWord /= endedWord then
+                    else if st.beganVal /= st.endedVal || st.beganWord /= st.endedWord then
                         Err "runtime.mid: the arm-splice regions are UNBALANCED (a begin without its end, or the reverse) — refusing to compile a half-spliced runtime"
+
+                    else if st.beganW32 /= st.endedW32 || st.beganW64 /= st.endedW64 then
+                        Err "runtime.mid: the width-splice regions are UNBALANCED (a begin without its end, or the reverse) — refusing to compile a half-spliced runtime"
 
                     else
                         Ok (List.reverse acc)
 
                 line :: rest ->
                     if startsAt beginVal line then
-                        go rest 1 (beganVal + 1) endedVal beganWord endedWord ("" :: acc)
+                        go rest { st | region = 1, beganVal = st.beganVal + 1 } ("" :: acc)
 
                     else if startsAt beginWord line then
-                        go rest 2 beganVal endedVal (beganWord + 1) endedWord ("" :: acc)
+                        go rest { st | region = 2, beganWord = st.beganWord + 1 } ("" :: acc)
 
                     else if startsAt endVal line then
-                        go rest 0 beganVal (endedVal + 1) beganWord endedWord ("" :: acc)
+                        go rest { st | region = 0, endedVal = st.endedVal + 1 } ("" :: acc)
 
                     else if startsAt endWord line then
-                        go rest 0 beganVal endedVal beganWord (endedWord + 1) ("" :: acc)
+                        go rest { st | region = 0, endedWord = st.endedWord + 1 } ("" :: acc)
 
-                    else if region == 0 || kept region then
-                        go rest region beganVal endedVal beganWord endedWord (line :: acc)
+                    else if startsAt beginW32 line then
+                        go rest { st | widthRegion = 1, beganW32 = st.beganW32 + 1 } ("" :: acc)
+
+                    else if startsAt beginW64 line then
+                        go rest { st | widthRegion = 2, beganW64 = st.beganW64 + 1 } ("" :: acc)
+
+                    else if startsAt endW32 line then
+                        go rest { st | widthRegion = 0, endedW32 = st.endedW32 + 1 } ("" :: acc)
+
+                    else if startsAt endW64 line then
+                        go rest { st | widthRegion = 0, endedW64 = st.endedW64 + 1 } ("" :: acc)
+
+                    else if (st.region == 0 || kept st.region) && (st.widthRegion == 0 || widthKept st.widthRegion) then
+                        go rest st (line :: acc)
 
                     else
-                        go rest region beganVal endedVal beganWord endedWord ("" :: acc)
+                        go rest st ("" :: acc)
 
         -- a marker is a line whose FIRST NON-SPACE text is the marker (the
         -- regions sit inside indented blocks, so leading whitespace is
@@ -489,17 +566,107 @@ spliceArm wordVal source =
 
             else
                 String.startsWith marker line
+
+        -- the width's answers for the three inline constants.  Width 64 is the
+        -- text the sites always had, so the substitution is a rename there.
+        at32 : Bool
+        at32 =
+            width == 32
+
+        substituted : String -> String
+        substituted text =
+            -- PER LINE, through a TOP-LEVEL function taking the width as an
+            -- argument: an inline lambda here is lifted by the selfhost's
+            -- defunc pass into a defun whose captured-parameter count exceeds
+            -- rt_callN's 16 (`--emit-check` refused it as `go$lift_10 has
+            -- arity > 16`), so the closure stays a partial application.
+            String.join "\n" (List.map (substituteLine at32) (RtAst.splitLines text))
+
     in
-    Result.map (String.join "\n") (go (RtAst.splitLines source) 0 0 0 0 0 [])
+    case
+        go (RtAst.splitLines source)
+            { region = 0
+            , widthRegion = 0
+            , beganVal = 0
+            , endedVal = 0
+            , beganWord = 0
+            , endedWord = 0
+            , beganW32 = 0
+            , endedW32 = 0
+            , beganW64 = 0
+            , endedW64 = 0
+            }
+            []
+    of
+        Err msg ->
+            Err msg
+
+        Ok lines ->
+            Ok (substituted (String.join "\n" lines))
+
+
+{-| `spliceArm`'s inline-constant substitution for ONE line: `VALBYTES`,
+`RSBIT`, `FWDBIT`, at the width `at32` names.  Width 64's answers are the text
+the sites always had, so the rewrite is a rename there.
+-}
+substituteLine : Bool -> String -> String
+substituteLine at32 line =
+    replaceToken "VALBYTES"
+        (if at32 then
+            "4"
+
+         else
+            "8"
+        )
+        (replaceToken "RSBIT"
+            (if at32 then
+                "268435456"
+
+             else
+                "(1073741824 * 2147483648)"
+            )
+            (replaceToken "FWDBIT"
+                (if at32 then
+                    "536870912"
+
+                 else
+                    "(2147483648 * 2147483648)"
+                )
+                line
+            )
+        )
+
+
+{-| Replace every occurrence of `needle` with `repl`, scanned with the surface's
+own String functions (`String.replace`, `String.split` and `String.contains` are
+NOT in it — the selfhost compiles this file and refused all three names).
+-}
+replaceToken : String -> String -> String -> String
+replaceToken needle repl hay =
+    replaceGo needle repl (String.length needle) 0 (String.length hay) hay ""
+
+
+replaceGo : String -> String -> Int -> Int -> Int -> String -> String -> String
+replaceGo needle repl nlen i hlen hay acc =
+    if i >= hlen then
+        acc
+
+    else if String.startsWith needle (String.dropLeft i hay) then
+        replaceGo needle repl nlen (i + nlen) hlen hay (acc ++ repl)
+
+    else
+        replaceGo needle repl nlen (i + 1) hlen hay (acc ++ String.slice i (i + 1) hay)
 
 
 load : String -> Result String Runtime
 load =
-    loadArm False
+    loadArm False 64
 
 
-{-| (perf VR3c) THE ARM SPLICE — `loadArm wordVal text` selects the runtime
-TEXT for the representation arm before it is parsed.
+{-| (perf VR3c) THE ARM SPLICE — `loadArm wordVal width text` selects the runtime
+TEXT for the representation arm AND the word width before it is parsed (the
+width axis is VAL-REMOVAL V1/U1c-1's: `width` is the WORD ARM's word width, 64
+or 32, and it also picks the inline constants' substitutions — `spliceArm`).
 
 WHY A TEXT SPLICE AND NOT A FLAG THREADED THROUGH EVERY DEFUN.  `runtime.mid`
 is the Mid SURFACE source: its strides are written as arithmetic (`40 * nslots`,
@@ -550,9 +717,9 @@ die messages inside the regions must also be ASCII — the surface language
 rejects a non-ASCII byte in a string literal, which is how a twin that would
 have compiled on one arm only is caught at the parse instead of at run time.
 -}
-loadArm : Bool -> String -> Result String Runtime
-loadArm wordVal source =
-    case spliceArm wordVal source of
+loadArm : Bool -> Int -> String -> Result String Runtime
+loadArm wordVal width source =
+    case spliceArm wordVal width source of
         Err msg ->
             -- the splice refusal is a runtime.mid failure like any other (a
             -- half-spliced runtime is osier's own defect, never the user's
