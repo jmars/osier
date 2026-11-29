@@ -231,6 +231,21 @@ the `{| r |}` bare-tail-first spelling (a parser gap).
 v1 has **no search**: one table pass, so the termination restriction is vacuous
 here and belongs to the inductive-search item above.
 
+**The `given` inside a polymorphic `type` binder stays parked (A4's U4 / P6).** A4 spelled
+every dictionary EXPLICITLY — `{ run : (type f. Functor f -> (a -> f b) -> s -> f t) }` passes
+`functorIdentity` by hand, which is A3's D3 elaboration (`Functor f =>` *is* that arrow after
+dictionary passing; `docs/lenses.md`). Resolving a `$given` domain of a freshly instantiated
+polytype at an application is its own unit with its own red-first rows. Both walls are pinned
+now, verbatim on the A4 tree (`ecd6ba7`):
+
+```
+PASS a3_given_parked: err type error at 26:16: a `given` constraint inside a polymorphic `type` binder is parked (A2b)
+PASS a3_given_rank2: err type error at 24:19: a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation
+```
+
+They are two different walls: the first is the `given` INSIDE a binder (U4 flips it); the second
+is a binder inside the constraint's class argument (it stays).
+
 ## 7. Reproduce
 
 ```sh

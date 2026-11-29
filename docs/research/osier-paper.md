@@ -2433,8 +2433,9 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   constructor (`given functorList : Functor List`), and a consumer `(given Functor f) -> (a -> b)
   -> f a -> f b` resolves once per callee clause and runs — `examples/research/a5-hkt/`, rows
   `hkt_id` … `hkt_functor_*` … `hkt_example`; the reference is `docs/hkt.md`. What is NOT
-  claimed, each refused by name: **kind polymorphism** (no `type f.` binder over a constructor
-  variable — `hkt_binder`), **higher-rank kinds** (`f g a` — `hkt_domain`), **kind-annotation
+  claimed, each refused by name: **kind polymorphism proper** (no kind variables, no `type k.` —
+  the body-determined, kind-monomorphic `type f.` binder over a constructor variable LANDED in
+  A4 U1, §8's lens bullet), **higher-rank kinds** (`f g a` — `hkt_domain`), **kind-annotation
   syntax** (inference only), and **cross-module classes/kinds** — the kinds table is per FILE,
   so an imported ADT's kind is unknown and the declaration seat refuses *loudly* rather than
   guessing (a pinned false reject; the per-file approximation above, seen from the constructor
@@ -2444,6 +2445,30 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   mechanized** — R-KIND-APP is named with its injectivity premise in
   `docs/research/row-gadt-calculus.md` §8 item 12 — so the mode is fail-closed checking with
   gate-level evidence, not a typing theorem.
+- **Lenses are a v1 fragment, and their boundary is a pinned red-first row** *(A4, four units;
+  landed, not mechanized)*. A van Laarhoven lens is a record of a rank-2 `run` and a `get` —
+  `{ run : (type f. Functor f -> (a -> f b) -> s -> f t), get : s -> a }` — with the dictionary an
+  explicit argument (A3's D3 elaboration: `Functor f =>` *is* that arrow) and the class in the lens
+  module (P19). The library runs `view`/`over`/`set`, a builder, `compose`, a type-changing lens,
+  and the seven laws; the gate row `lens_example` prints `"36|7|37|36|jo!|TTTTTTT|n=36"` — a
+  String and an Int through the SAME `run`, so a shared instantiation of the field would red it.
+  A4 first had to fix two PRE-EXISTING alias defects (U0: an alias whose generic was first used
+  under a binder expanded DISCONNECTED — an unsound accept that passed a String through a declared
+  Int natively; and every alias shared one sentinel space — a compiler hang on an alias of an
+  alias) and land the `type f.` binder itself (U1: body-determined and kind-MONOMORPHIC;
+  `hkt_binder` flips to a live program). What is NOT claimed: the checker still refuses a
+  **projection inside a `case` on a dictionary whose constructor parameter is not flexible** —
+  concrete or skolem (`lens_dict_case`; the minimal twin has no binder, no skolem and no record
+  field, so the seat is branch capture meeting the rigid ladder, not the lens) — which is the next
+  checker unit's red-first row; `view` cannot be derived through `run` (`f := Const b` is a
+  partially applied constructor, refused by `kindAdmitsBinding`; P10); the dictionary is never
+  resolved (`given` inside a binder stays parked, U4/P6); and no Lean rule is mechanized. The
+  reference is `docs/lenses.md`. **Number freeze** (MEASURED at `ecd6ba7`, the tree this unit's
+  docs sit on — the unit moves no `src/` file): the fixture gate `PASS=809 FAIL=0`; `MATRIX.md`
+  809 rows; the corpus `BYTE-IDENTICAL (196 artifacts = 196 baseline entries)`; the unit suite
+  1700 PASS plus the four pre-existing VAL-REMOVAL reds (R5/R7/R8/VR3b3, ledger #938), 1704
+  total (the F9 word-entry landings after `04a24f2` added seven rows to this count); Lean 224
+  theorems unchanged (A4 touched no Lean file).
 - **Rank-2 types are checkable where a signature puts them, and never inferable** *(A2b's four
   positions, plus A3f's package seat)*. A nested `type` binder is admitted — and **checked** — as a
   function's argument domain, a record field, an arrow's result, and an annotated `let`; it is
