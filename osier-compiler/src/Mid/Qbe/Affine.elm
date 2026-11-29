@@ -161,7 +161,7 @@ module Mid.Qbe.Affine exposing (Counts, Output, ParamClass(..), run, zeroCounts)
 -- spelled as `case`, not `==`.
 
 import Dict exposing (Dict)
-import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..), Match(..), Step(..), UnsafeNode(..), ValuePath(..))
+import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..), Match(..), RawUnit(..), Step(..), UnsafeNode(..), ValuePath(..))
 import Set exposing (Set)
 
 

@@ -1395,6 +1395,8 @@ type Builtin
     | ByteStore
     | WordLoad
     | WordStore
+    | VLoad
+    | VStore
     | AllocVec
     | AllocRaw
     | IToF
@@ -1575,6 +1577,14 @@ builtinClass b =
         WordStore ->
             Sig [ TWord, TWord, TWord ] TVal
 
+        -- (VAL-REMOVAL V1/U1c-2a D10) the VALUE-UNIT pair: same classes as the
+        -- machine pair (a raw word in, a raw word out), a different WIDTH.
+        VLoad ->
+            Sig [ TWord, TWord ] TWord
+
+        VStore ->
+            Sig [ TWord, TWord, TWord ] TVal
+
         AllocVec ->
             Sig [ TWord ] TWord
 
@@ -1700,6 +1710,12 @@ builtinName b =
 
         WordStore ->
             "wstore"
+
+        VLoad ->
+            "vload"
+
+        VStore ->
+            "vstore"
 
         AllocVec ->
             "allocvec"
@@ -1904,6 +1920,12 @@ rawcallArity =
         ( "malloc", 1 )
         , ( "free", 1 )
         , ( "write", 3 )
+        , -- (VAL-REMOVAL V1/U1c-2a) `strdup` is the 4-byte word's LOW COPY of an
+          -- argv string: this runtime carries a raw address as an i29 fixnum, and
+          -- argv's bytes live on the STACK (0x7ffc..), so the pointer must be
+          -- copied into the brk heap before it is boxed.  Same shape as
+          -- malloc/free/write: C's own prototype, no extern.
+        ( "strdup", 1 )
         , -- outside U5's list; the all-word shape stands
         ( "mmap", 6 )
         , ( "exit", 1 )
@@ -2006,6 +2028,8 @@ allBuiltins =
     , ByteStore
     , WordLoad
     , WordStore
+    , VLoad
+    , VStore
     , AllocVec
     , AllocRaw
     , IToF

@@ -152,7 +152,7 @@ module Mid.Qbe.Monomorphise exposing (Output, run)
 -- behaviour (golden + `QBE_HEAP_MB=16` churn) is the one that matters.
 
 import Dict exposing (Dict)
-import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..), TailTarget(..), UnsafeNode(..))
+import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..), RawUnit(..), TailTarget(..), UnsafeNode(..))
 import Mid.Qbe.Types as QbeTypes
 import Set exposing (Set)
 import Type.Env as Env exposing (Scheme)

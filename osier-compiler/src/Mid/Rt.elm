@@ -605,36 +605,64 @@ spliceArm wordVal width source =
             Ok (substituted (String.join "\n" lines))
 
 
-{-| `spliceArm`'s inline-constant substitution for ONE line: `VALBYTES`,
-`RSBIT`, `FWDBIT`, at the width `at32` names.  Width 64's answers are the text
+{-| `spliceArm`'s inline-constant substitution for ONE line: the width tokens
+in `widthTokens`, at the width `at32` names.  Width 64's answers are the text
 the sites always had, so the rewrite is a rename there.
 -}
 substituteLine : Bool -> String -> String
 substituteLine at32 line =
-    replaceToken "VALBYTES"
+    List.foldl (substituteOne at32) line widthTokens
+
+
+{-| THE WIDTH TOKENS, LONGEST NAME FIRST (the substitution is a plain
+substring rewrite, so `VALBYTES15` must be replaced before `VALBYTES`).
+
+`VALBYTES` is ONE value word in BYTES; `VALBYTES2` .. `VALBYTES15` are the
+k-th one, which is what an argument block's pitch needs — a value slot k lives
+at `buf + VALBYTES<k>`, one instruction at both widths, which is why the
+family exists instead of `k * VALBYTES` (that would change the emitted IL at
+64 and move the corpus).  The WORD-ARM pitch sites are `Rt.callArity`'s
+rt_callN chain and `Rt.main`'s fifteen argument cells.
+
+`HDRBYTES` is the byte size of the GC header — two value words — which is the
+offset from a block's BASE to its BODY (Rt.allocRaw's inline byte cell and
+Rt.globalClosure's hand-built block both name it).
+
+`RSBIT`/`FWDBIT` are the collector's remembered-set and forward bits.
+-}
+widthTokens : List ( String, String, String )
+widthTokens =
+    [ ( "VALBYTES15", "120", "60" )
+    , ( "VALBYTES14", "112", "56" )
+    , ( "VALBYTES13", "104", "52" )
+    , ( "VALBYTES12", "96", "48" )
+    , ( "VALBYTES11", "88", "44" )
+    , ( "VALBYTES10", "80", "40" )
+    , ( "VALBYTES9", "72", "36" )
+    , ( "VALBYTES8", "64", "32" )
+    , ( "VALBYTES7", "56", "28" )
+    , ( "VALBYTES6", "48", "24" )
+    , ( "VALBYTES5", "40", "20" )
+    , ( "VALBYTES4", "32", "16" )
+    , ( "VALBYTES3", "24", "12" )
+    , ( "VALBYTES2", "16", "8" )
+    , ( "VALBYTES", "8", "4" )
+    , ( "HDRBYTES", "16", "8" )
+    , ( "RSBIT", "(1073741824 * 2147483648)", "268435456" )
+    , ( "FWDBIT", "(2147483648 * 2147483648)", "536870912" )
+    ]
+
+
+substituteOne : Bool -> ( String, String, String ) -> String -> String
+substituteOne at32 ( name, at64, at32Text ) acc =
+    replaceToken name
         (if at32 then
-            "4"
+            at32Text
 
          else
-            "8"
+            at64
         )
-        (replaceToken "RSBIT"
-            (if at32 then
-                "268435456"
-
-             else
-                "(1073741824 * 2147483648)"
-            )
-            (replaceToken "FWDBIT"
-                (if at32 then
-                    "536870912"
-
-                 else
-                    "(2147483648 * 2147483648)"
-                )
-                line
-            )
-        )
+        acc
 
 
 {-| Replace every occurrence of `needle` with `repl`, scanned with the surface's

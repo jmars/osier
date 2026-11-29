@@ -31,7 +31,7 @@ runtime-free.  `Rt.allocRaw` is reached through the emitter's own seat call
 itself — the probe script stubs that seat to the CONTRACT `runtime.mid` states.
 -}
 
-import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), RawBinOp(..), UnsafeNode(..))
+import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Lit(..), RawUnit(..), RawBinOp(..), UnsafeNode(..))
 import Mid.RtLayout as RtLayout
 
 
@@ -542,7 +542,7 @@ recNamesBaseProbe =
                         (RawWordLoad
                             { ptr = Unsafe (RawVecBody { value = Var 0 })
                             , index = recLenWord
-                            }
+                            , unit = UnitMachine}
                         )
                     )
             }
@@ -567,10 +567,10 @@ recNameProbe =
                                     (RawWordLoad
                                         { ptr = Unsafe (RawVecBody { value = Var 0 })
                                         , index = recLenWord
-                                        }
+                                        , unit = UnitMachine}
                                     )
                             , index = Unsafe (RawPayload { value = Var 1, word = 0 })
-                            }
+                            , unit = UnitMachine}
                         )
                     )
             }

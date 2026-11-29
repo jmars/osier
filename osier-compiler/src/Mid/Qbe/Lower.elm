@@ -106,7 +106,7 @@ module Mid.Qbe.Lower exposing (Census, bsAll, bsFromList, bsHighestPlus1, bsPopc
 -- Il.Con (the integer-constant argument), and Elm cannot qualify constructors
 -- in patterns — exposing only one of the two keeps the pattern arms clean.)
 import IntegerLiteral
-import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), FfiWidth(..), Lambda, LetBinder(..), Lit(..), Match(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), Step(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
+import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), FfiWidth(..), Lambda, LetBinder(..), Lit(..), Match(..), MemWidth(..), RawUnit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), Step(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
 import Mid.Rt as MidRt
 import Mid.RtGc as RtGc
 import Mid.RtLayout as RtLayout
@@ -1113,6 +1113,37 @@ emitValueStore v addr s =
     emit (Store (valueStoreOf s.c.layout) v addr) s
 
 
+{-| A VALUE-UNIT STORE INTO A COMPUTED ADDRESS (VAL-REMOVAL V1/U1c-2a) — the
+written form of a payload word or a header word.
+
+At 8 bytes it is `storel` and byte-identical to the `emitValueStore` it
+replaces.  At 4 bytes a `storew`'s VALUE operand must be a `w` temp (MEASURED:
+qbe answers "invalid type for second operand in storew" for an `l` value), so
+the value is narrowed with `and -1` — the same idiom `emitValueExtend` uses to
+re-enter the value word, exact because QBE's subtyping reads an `l` operand's
+low 32 bits.  A literal needs no narrowing: a `w` slot takes an `Il.Con`
+directly.
+-}
+storeUnit : Il.Arg -> Il.Arg -> S -> S
+storeUnit v addr s =
+    if valueTyOf s.c.layout == W then
+        case v of
+            Il.Con _ ->
+                emit (Store StoreW v addr) s
+
+            _ ->
+                let
+                    ( nT, s1 ) =
+                        freshTmp s
+                in
+                s1
+                    |> emit (Bin (Just nT) W And v (Il.Con -1))
+                    |> emit (Store StoreW (Il.Tmp nT) addr)
+
+    else
+        emit (Store StoreL v addr) s
+
+
 {-| WIDEN a 32-bit computation into a VALUE WORD — the `sar`/`and`/`extsw` and
 `cmp`/`extsw` idioms that re-enter a word from an i32 temp.
 
@@ -1163,6 +1194,26 @@ emitWordExtend : String -> String -> S -> ( String, S )
 emitWordExtend t src s =
     if valueTyOf s.c.layout == W then
         ( t, emit (Unary (Just t) L Extsw (Il.Tmp src)) s )
+
+    else
+        ( src, s )
+
+
+{-| `emitWordExtend` WHEN THE CALLER WANTS THE WIDENED NAME AND NOT A NAME OF
+ITS OWN: at 8 bytes the identity (the same name, no instruction, NO temp
+consumed — so the w64 emit is unchanged); at 4 bytes a FRESH temp, because a
+widen that re-defined its own source are illegal — QBE types a temp per name
+and MEASURED `%t =l extsw %t` in a body that had already defined `%t` as `w`
+(`invalid type for first operand`).
+-}
+widenToL : String -> S -> ( String, S )
+widenToL src s =
+    if valueTyOf s.c.layout == W then
+        let
+            ( t, s1 ) =
+                freshTmp s
+        in
+        ( t, emit (Unary (Just t) L Extsw (Il.Tmp src)) s1 )
 
     else
         ( src, s )
@@ -2153,15 +2204,23 @@ dedupStrings xs =
 This one answers the question the 4-byte word raises on top of it: "is it ported
 on the 4-BYTE word?".
 
-U1c-1 ADMITS `Unsafe` — a RAW node — and nothing else new.  That is the whole of
-this unit's surface: the WIDTH MODEL.  A raw node is how a probe reaches the
-seats the model lives in (`payload`, `mkval`, `mknum!`, `wload`) without a heap
-CONSTRUCT, and those seats are now width-clean (D1's three corrections, D2's one
-materialization seat, D3's polarities, D5's bound test).  Everything that
-builds, reads or calls a heap object is still refused BY NAME, because its
-4-byte shape needs the value-unit pair (`vload`/`vstore`) and the runtime's
-width text, which are U1c-2a's — so a real program at 4 bytes stops loudly
-rather than linking a module that reads 8-byte fields out of 4-byte words.
+U1c-1 admitted `Unsafe` only: the WIDTH MODEL, reachable from a probe.  U1c-2a
+ADMITS THE NON-COLLECTOR HEAP PATH — every construct whose objects the runtime's
+allocation seats build, read and fill with the value unit — because the runtime
+now has the value-unit pair (`vload`/`vstore`) and the width text (VALBYTES /
+HDRBYTES) those seats need: `App`, `PrimApp`, `Con`, `Tup`, `ListLit`,
+`RecordLit`/`Get`/`Update`, `LString`, `LSymbol`, `Lam`, `GRef`, `LetDestruct`,
+`Case`, `Loop`, `Break`/`Continue`.
+
+WHAT STILL REFUSES, and it is exactly three classes:
+
+  * `Lit (LFloat _)` — an 8-byte payload does not fit a 4-byte body unit; the
+    2+2 float cell is U1c-3 (plan D8).
+  * a numeric literal outside i32 — the 4-byte word's boxed integer IS an i32
+    (plan D7), so the box has no body for it.  [2^28, 2^31) is ADMITTED: it
+    lowers through the box, not through the i29 fixnum.
+  * `StreamRef` / `LSymbol`'s cell shape — a symbol cell and the stream registry
+    are U1c-3 (plan O5); the runtime's stream seats keep the 8-byte word.
 
 THE POLARITY IS THE SAME AS `wordArmUnportedList`'S: a construct listed here as
 un-ported refuses even if its emit site happens to work, so a missed spelling
@@ -2177,18 +2236,19 @@ word32UnportedList exp =
             word32UnportedList inner
 
         Lit (LNumber n) ->
-            if n < 0 - RtLayout.wordFixnumLimitOf RtLayout.word32Layout || n >= RtLayout.wordFixnumLimitOf RtLayout.word32Layout then
-                [ "the literal " ++ String.fromInt n ++ " (outside i29: a 4-byte word's fixnum payload is 29 bits, and its boxed-integer body is U1c's)" ]
+            -- (U1c-2a D7) THE BOUND IS i32, NOT i29: [2^28, 2^31) is a legal
+            -- boxed integer now (Rt.boxInt boxes an i32), so only a literal
+            -- with no 32-bit body at all refuses.
+            if n < -2147483648 || n >= 2147483648 then
+                [ "the literal " ++ String.fromInt n ++ " (outside i32: a 4-byte word's boxed integer is an i32)" ]
 
             else
                 []
 
         Lit (LNumberBig digits) ->
-            if RtLayout.bigLiteralFitsFixnumOf RtLayout.word32Layout digits then
-                []
-
-            else
-                [ "the literal " ++ digits ++ " (outside i29: a 4-byte word's fixnum payload is 29 bits, and its boxed-integer body is U1c's)" ]
+            -- an LNumberBig is a literal outside 2^53 (Mid.Ir), so it is
+            -- outside i32 as well — no width of the box can hold it.
+            [ "the literal " ++ digits ++ " (outside i32: a 4-byte word's boxed integer is an i32, and this literal is outside 2^53)" ]
 
         Lit (LBoolean _) ->
             []
@@ -2201,7 +2261,11 @@ word32UnportedList exp =
                             word32UnportedList bind.value
 
                         LetDestruct _ ->
-                            [ "a let DESTRUCTURING pattern (its tag and field reads are HEAP reads, and a 4-byte word's 32-bit heap address needs a widening U1c has not decided)" ]
+                            -- ADMITTED at 4 bytes (U1c-2a): the tag/field
+                            -- reads go through the ONE materialization seat
+                            -- (wordBodyOf's untag-then-extuw), which is what
+                            -- the 32-bit heap address needed.
+                            []
                 )
                 block.binders
                 ++ word32UnportedList block.body
@@ -2219,58 +2283,69 @@ word32UnportedList exp =
             word32UnportedList block.left ++ word32UnportedList block.right
 
         App _ ->
-            [ "an APPLICATION (every call reaches the closure ABI's descriptor or the runtime's prim seats, both HEAP)" ]
+            -- ADMITTED (U1c-2a): the closure ABI, the descriptor read and the
+            -- rt_callN bridge all follow the instance's width.
+            []
 
-        PrimApp app ->
-            [ "the primitive `" ++ app.prim ++ "` (the word arm routes arithmetic through the runtime's prim seats, which are HEAP)" ]
+        PrimApp _ ->
+            -- ADMITTED (U1c-2a): the prim seats' boxes and payload reads are
+            -- the value unit's (`Rt.boxInt` boxes an i32, the ladder reads it
+            -- signed).
+            []
 
         Case _ ->
-            [ "a CASE (its tag and field reads are HEAP reads)" ]
+            []
 
         Con _ ->
-            [ "a CONSTRUCTOR (a HEAP cell)" ]
+            []
 
         Tup _ ->
-            [ "a TUPLE (a cons chain)" ]
+            []
 
         RecordLit _ ->
-            [ "a RECORD LITERAL (HEAP cells)" ]
+            []
 
         RecordGet _ _ ->
-            [ "a RECORD FIELD READ (HEAP cells)" ]
+            []
 
         RecordUpdate _ ->
-            [ "a RECORD UPDATE (HEAP cells)" ]
+            []
 
         ListLit _ ->
-            [ "a LIST LITERAL (a cons chain)" ]
+            []
 
         Lit (LString _) ->
-            [ "a STRING literal (a HEAP cell)" ]
+            -- ADMITTED (U1c-2a): a string cell is `Rt.allocRaw`'s inline byte
+            -- cell, and its two body units are written through the value unit
+            -- (`storeWordStringCell` -> `storeWordBodyWord` -> the layout's
+            -- body-unit offset).
+            []
 
         Lit (LSymbol _) ->
-            [ "a SYMBOL literal (a HEAP cell)" ]
+            -- REFUSED: a symbol cell's body shape is U1c-3's (the runtime's
+            -- interned-name seats are still 8-byte-word).
+            [ "a SYMBOL literal (U1c-3: a symbol cell's body shape is not width-ported yet)" ]
 
         Lit (LFloat _) ->
             [ "a FLOAT literal (an 8-byte payload does not fit a 4-byte body unit)" ]
 
         Lam _ ->
-            [ "a LAMBDA (a closure descriptor is a static HEAP pointer)" ]
+            []
 
         GRef _ ->
-            [ "a GLOBAL REFERENCE (a closure descriptor)" ]
+            []
 
         StreamRef _ ->
-            [ "a STREAM reference (a symbol cell)" ]
+            [ "a STREAM reference (U1c-3: the stream registry's cells are still 8-byte-word)" ]
 
         Loop _ ->
-            [ "a LOOP (its condition and step are value tests the runtime owns)" ]
+            []
 
         Break ->
-            [ "a BREAK" ]
+            []
 
         Continue ->
-            [ "a CONTINUE" ]
+            []
 
         Unsafe _ ->
             -- ADMITTED at 4 bytes (U1c-1): the raw seats are the width model's
@@ -3226,7 +3301,7 @@ grefsOf defuns exp =
         -- M-GREF-OPERAND (handoff-midlang-grefs): the edge above is NOT the
         -- whole story, because a RawCall can be an OPERAND of another raw
         -- node — `payload(call A.f(k), 0)` lowers to
-        -- `RawWordLoad { ptr = RawCall .., index = Lit 0 }` — and the first
+        -- `RawWordLoad { ptr = RawCall .., index = Lit 0 , unit = UnitMachine}` — and the first
         -- cut of this arm returned the RawCall's own edge WITHOUT visiting
         -- the node's other operands, so the callee was never reached, never
         -- emitted, and the link failed (`undefined reference to
@@ -6706,11 +6781,16 @@ lowerRawVal node dest s =
                     )
 
         RawWordStore ws ->
-            -- One 8-byte word at ptr + 8*index (effect; dest ignored like
+            -- One word at ptr + (unit width)*index (effect; dest ignored like
             -- RawByteStore's).  NO write barrier — the word is host
-            -- bookkeeping (a header, a page descriptor, a free-list link),
-            -- not a GC Value (Mid.Ir's node contract).  A MACHINE word, `l` at
-            -- BOTH widths (VAL-REMOVAL V1/U1c D1).
+            -- bookkeeping (a header, a page descriptor, a free-list link) or a
+            -- payload word, not a GC Value reference (Mid.Ir's node contract).
+            -- A MACHINE word is `l` at BOTH widths (VAL-REMOVAL V1/U1c D1); a
+            -- VALUE word is `storel` at 8 bytes and `storew` at 4 (U1c-2a
+            -- D10), and at 8 the two are the same instruction, so the w64 emit
+            -- is byte-identical.  QBE's Subtyping rule is what lets the `l`
+            -- value temp sit in a `storew` (MEASURED: the low 32 bits land,
+            -- the same rule RawMemStore's narrow stores already rely on).
             rawWordArg ws.ptr s
                 |> Result.andThen
                     (\( pT, s1 ) ->
@@ -6720,11 +6800,20 @@ lowerRawVal node dest s =
                                     rawWordArg ws.value s2
                                         |> Result.map
                                             (\( vT, s3 ) ->
-                                                let
-                                                    ( aT, s4 ) =
-                                                        wordAddr pT iT s3
-                                                in
-                                                emit (Store StoreL vT (Il.Tmp aT)) s4
+                                                case ws.unit of
+                                                    UnitMachine ->
+                                                        let
+                                                            ( aT, s4 ) =
+                                                                wordAddr pT iT s3
+                                                        in
+                                                        emit (Store StoreL vT (Il.Tmp aT)) s4
+
+                                                    UnitValue ->
+                                                        let
+                                                            ( aT, s4 ) =
+                                                                unitAddr pT iT s3
+                                                        in
+                                                        storeUnit vT (Il.Tmp aT) s4
                                             )
                                 )
                     )
@@ -7880,6 +7969,17 @@ emitFixnumFit sh back fits w s =
             |> emit (Cmp (Just back) L Csge w (Il.Con (0 - RtLayout.wordFixnumLimitOf s.c.layout)))
             |> emit (Cmp (Just fits) L Csle w (Il.Con (RtLayout.wordFixnumLimitOf s.c.layout - 1)))
             |> emit (Bin (Just fits) W And (Il.Tmp fits) (Il.Tmp back))
+            -- THE OK ARM STORES `sh`, so the 4-byte arm must DEFINE it — and
+            -- what it must define is the TAGGED WORD, exactly as the 8-byte
+            -- arm's `shl tagBits` is: the 4-byte READERS untag with
+            -- `sar tagBits` (`wordPayloadNum`/`wordPayloadLadder`), so the
+            -- writer has to shift.  `=w shl` truncates to the 4-byte word the
+            -- store writes, which is exact under the bound the test just
+            -- proved (|w| < 2^28 => `w << 3` fits 32 bits).  MEASURED: the
+            -- first cut emitted the identity `and -1` here and every fixnum
+            -- reached its reader divided by 8 (gcInit's own knobs came back as
+            -- 1/8 of themselves, then a low-reservation die).
+            |> emitValueBin sh Shl w (Il.Con s.c.layout.tagBits)
 
     else
         s
@@ -8428,8 +8528,19 @@ wordPayloadWord hint base word s0 =
 
                     ( r, s2 ) =
                         freshTmp s1
+
+                    s3 =
+                        emitValueBin r Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits) s2
+
+                    -- THE PAYLOAD IS A VALUE WORD, AND EVERY CALLER WANTS A
+                    -- `word` (VAL-REMOVAL V1/U1c-2a): at 4 bytes the `sar` is a
+                    -- `w` temp and must be sign-extended into `l` (exact — the
+                    -- payload is an i32); at 8 bytes `widenToL` is the identity
+                    -- and this is the ONE instruction the seat always emitted.
+                    ( rL, s4 ) =
+                        widenToL r s3
                 in
-                ( Il.Tmp r, emitValueBin r Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits) s2 )
+                ( Il.Tmp rL, s4 )
 
             else
                 wordPayloadLadder base word s0
@@ -8582,7 +8693,7 @@ wordPayloadLadder base word s0 =
         -- the caller adds it to (or stores it at) an ADDRESS, which is `l`.
         -- At 8 bytes this names `r` itself and emits nothing (byte-identical).
         ( rL, s18 ) =
-            emitWordExtend r r s17
+            widenToL r s17
     in
     ( Il.Tmp rL, s18 )
 
@@ -8692,7 +8803,7 @@ wordPayloadNum base word s0 =
             s15 |> startBlock joinLbl
 
         ( rL, s17 ) =
-            emitWordExtend r r s16
+            widenToL r s16
     in
     ( Il.Tmp rL, s17 )
 
@@ -8777,7 +8888,15 @@ wordVecLen base s0 =
                 |> emit
                     (Bin (Just a) L Add
                         (Il.Tmp bodyArg)
-                        (Il.Con (RtLayout.heapHeaderOffset sb.c.layout + RtLayout.wordBytes))
+                        -- THE COUNT WORD IS ONE INSTANCE WORD PAST THE HEADER'S
+                        -- START, so the step is the LAYOUT's word (`wordBytes`
+                        -- is 4 at QBE_WORDWIDTH=32), not the module's 8-byte
+                        -- constant: with `RtLayout.wordBytes` this read landed
+                        -- at body + 0 at 4 bytes — element 0, a tagged pointer —
+                        -- and `veclen` answered 0x0b22e5d1, i.e. the smoke read
+                        -- its own first field as a length (MEASURED SIGSEGV in
+                        -- Rt.recGetGo).
+                        (Il.Con (RtLayout.heapHeaderOffset sb.c.layout + sb.c.layout.wordBytes))
                     )
                 |> emit (Load (Just wT) W LoadW (Il.Tmp a))
                 |> emit (Unary (Just r) L Extsw (Il.Tmp wT))
@@ -8844,7 +8963,7 @@ wordVecBody hint base s0 =
                     emitValueBin r Sar (Il.Tmp l) (Il.Con s1.c.layout.tagBits) s2
 
                 ( rL, s4 ) =
-                    emitWordExtend r r s3
+                    widenToL r s3
             in
             ( Il.Tmp rL, s4 )
 
@@ -8918,7 +9037,7 @@ wordVecBodyNum base s0 =
             s12 |> startBlock joinLbl
 
         ( rL, s14 ) =
-            emitWordExtend r r s13
+            widenToL r s13
     in
     ( Il.Tmp rL, s14 )
 
@@ -9014,7 +9133,7 @@ wordVecBodyLadder base s0 =
 
         -- the base is an ADDRESS: one widen at the join (identity at 8 bytes)
         ( rL, s17 ) =
-            emitWordExtend r r s16
+            widenToL r s16
     in
     ( Il.Tmp rL, s17 )
 
@@ -9810,12 +9929,34 @@ midGcAllocSeatCall seatKey lenA s =
 
             ( word, s7 ) =
                 callResultWord sCall vp
+
+            s8 =
+                -- THE SEAT RETURNS `mknum(BODY)`, so the fixnum untag IS the
+                -- body address: `sar tagBits`, and NO header arithmetic
+                -- (BLOCKER 1).
+                emitValueBin body Sar word (Il.Con s.c.layout.tagBits) s7
+
+            -- THE UNTAG LEAVES THE VALUE WORD, AND EVERY CALLER OF THIS SEAT
+            -- WANTS AN ADDRESS (VAL-REMOVAL V1/U1c-2a).  At 8 bytes the untag
+            -- IS the `l` address, so this arm takes NO temp and emits nothing
+            -- — the emit is byte-identical, which is why the fork is written
+            -- out instead of calling `emitWordExtend` with a pre-allocated
+            -- name (a fresh temp that never emits would still consume a temp
+            -- NUMBER and move every later name).  At 4 bytes it is
+            -- `%n =l extsw %u`, exact because the body address is below 2^28
+            -- (D4's reservation), so the sign bit is 0.
+            ( bodyR, s9 ) =
+                if valueTyOf s.c.layout == W then
+                    let
+                        ( n, sa ) =
+                            freshTmp s8
+                    in
+                    emitWordExtend n body sa
+
+                else
+                    ( body, s8 )
         in
-        ( Il.Tmp body
-        , -- THE SEAT RETURNS `mknum(BODY)`, so the fixnum untag IS the body
-          -- address: `sar tagBits`, and NO header arithmetic (BLOCKER 1).
-          emitValueBin body Sar word (Il.Con s.c.layout.tagBits) s7
-        )
+        ( Il.Tmp bodyR, s9 )
 
     else
         ( Il.Tmp t
@@ -10099,18 +10240,31 @@ constStringCell n =
 
 
 countStringCell : Il.Arg -> S -> ( Il.Arg, S )
-countStringCell len s =
+countStringCell len s0 =
+    let
+        vb =
+            s0.c.layout.wordBytes
+
+        -- ceil(bytes / vb) + 2, the two header units plus the bytes — at 8
+        -- bytes this is `(bytes + 7) / 8 + 2`, the IL it always was.
+        shift =
+            if vb == 4 then
+                2
+
+            else
+                3
+    in
     case len of
         Il.Con n ->
-            ( Il.Con (constStringCell n), s )
+            ( Il.Con (2 + (n + vb - 1) // vb), s0 )
 
         _ ->
             let
                 ( w0, s1 ) =
-                    binArg Add len (Il.Con (RtLayout.wordBytes - 1)) s
+                    binArg Add len (Il.Con (vb - 1)) s0
 
                 ( w1, s2 ) =
-                    binArg Shr (Il.Tmp w0) (Il.Con 3) s1
+                    binArg Shr (Il.Tmp w0) (Il.Con shift) s1
 
                 ( w2, s3 ) =
                     binArg Add (Il.Tmp w1) (Il.Con 2) s2
@@ -10121,13 +10275,20 @@ countStringCell len s =
 -- Small emitters over the current block: a binary op into a fresh temp (the
 -- temp's NAME), an `l` compare into a fresh `w` flag (its NAME), a `w` op over
 -- two flags, a widening of a flag to `l`, and a word load off an address temp.
+-- (VAL-REMOVAL V1/U1c-2a) `binArg`/`cmpArg`/`loadWordAt` ARE MACHINE-WIDTH:
+-- every caller is the inline allocation plan, whose operands are the Region
+-- struct's fields, block sizes in BYTES and addresses — host words at BOTH
+-- widths (`regionOff` already strides `RtLayout.wordBytes`).  At 8 bytes this
+-- is the identical instruction `emitValueBin` produced (the corpus is the
+-- proof); at 4 bytes it is the difference between an address and a truncated
+-- one, which is why the distinction had to be stated.
 binArg : BinOp -> Il.Arg -> Il.Arg -> S -> ( String, S )
 binArg op a b s =
     let
         ( t, s1 ) =
             freshTmp s
     in
-    ( t, emitValueBin t op a b s1 )
+    ( t, emit (Bin (Just t) L op a b) s1 )
 
 
 cmpArg : CmpOp -> Il.Arg -> Il.Arg -> S -> ( String, S )
@@ -10136,7 +10297,7 @@ cmpArg op a b s =
         ( t, s1 ) =
             freshTmp s
     in
-    ( t, emitValueCmp t op a b s1 )
+    ( t, emit (Cmp (Just t) L op a b) s1 )
 
 
 binFlag : BinOp -> String -> String -> S -> ( String, S )
@@ -10163,7 +10324,7 @@ loadWordAt addr s =
         ( t, s1 ) =
             freshTmp s
     in
-    ( t, emitValueLoad t (Il.Tmp addr) s1 )
+    ( t, emit (Load (Just t) L LoadL (Il.Tmp addr)) s1 )
 
 
 {-| THE HEADER WORD AND THE BLOCK SIZE (in BYTES, as gcAlloc's `phys * 8`) for a
@@ -10174,21 +10335,51 @@ computed) emits gcAlloc's branchless ladder — `small` as a 0/1 flag widened to
 because both are small positive words.  Both of gcAlloc's divisors are powers
 of two, which is why its `/` is a shift here: `>> 3` is `/ gcSmallGran` and
 `>> 12` is `/ gcBigGran`.
+
+THE SIZE IS IN GC WORDS FOR A COUNT IN VALUE UNITS (VAL-REMOVAL V1/U1c-2a,
+`allocTotalWords`).  The ladder counts 8-byte words at BOTH widths (its own
+`sweep` advances `phys * 8` bytes), so a 4-byte-word object needs
+`ceil((header + count*4) / 8)` words where the 8-byte arm needs `2 + count` —
+the SAME NUMBER at 8 bytes, but not the same INSTRUCTIONS, so the fork is in
+the emitter rather than in a token.
 -}
+allocTotalWords : RtLayout.ValLayout -> Int -> Int
+allocTotalWords layout n =
+    if layout.wordBytes == 4 then
+        (2 * layout.wordBytes + n * layout.wordBytes + 7) // 8
+
+    else
+        2 + n
+
+
 wordAllocHeader : Int -> Il.Arg -> S -> ( Il.Arg, Il.Arg, S )
 wordAllocHeader kind countA s0 =
     case countA of
         Il.Con n ->
             let
                 ( cls, phys ) =
-                    gcSizeClass (2 + n)
+                    gcSizeClass (allocTotalWords s0.c.layout n)
             in
             ( Il.Con (gcHeaderWord kind cls), Il.Con phys, s0 )
 
         _ ->
             let
                 ( total, s1 ) =
-                    binArg Add countA (Il.Con 2) s0
+                    if s0.c.layout.wordBytes == 4 then
+                        let
+                            ( m0, sa ) =
+                                binArg Mul countA (Il.Con s0.c.layout.wordBytes) s0
+
+                            ( m1, sb ) =
+                                binArg Add (Il.Tmp m0) (Il.Con (2 * s0.c.layout.wordBytes)) sa
+
+                            ( m2, sc ) =
+                                binArg Add (Il.Tmp m1) (Il.Con 7) sb
+                        in
+                        binArg Shr (Il.Tmp m2) (Il.Con 3) sc
+
+                    else
+                        binArg Add countA (Il.Con 2) s0
 
                 ( smallW, s2 ) =
                     cmpArg Csle (Il.Tmp total) (Il.Con gcSmallLimit) s1
@@ -10277,8 +10468,8 @@ wordAllocResult plan res body s0 =
                 binArg Add body (Il.Con (RtLayout.heapBodyUnitOffset s0.c.layout 1)) s1
         in
         s2
-            |> emitValueStore (Il.Tmp base) body
-            |> emitValueStore (Il.Con 0) (Il.Tmp lenUnit)
+            |> storeUnit (Il.Tmp base) body
+            |> storeUnit (Il.Con 0) (Il.Tmp lenUnit)
             |> emit (Bin (Just res) L Add (Il.Tmp base) (Il.Con 0))
 
     else
@@ -10571,10 +10762,13 @@ midGcAllocYoung plan seatKey lenA s0 =
 
         fastDone =
             s31
-                |> emitValueStore hdrA (Il.Tmp hdrAt)
-                |> emitValueStore countA (Il.Tmp cntAt)
-                |> emitValueStore (Il.Tmp nextT) (Il.Tmp ycAt)
-                |> emitValueStore (Il.Tmp bumpedT) (Il.Tmp alAt)
+                |> storeUnit hdrA (Il.Tmp hdrAt)
+                |> storeUnit countA (Il.Tmp cntAt)
+                -- `youngCursor` and `allocated` are the Region STRUCT's fields
+                -- — machine words at both widths (`regionOff`), never the
+                -- value unit — so these two are `storel` on every instance.
+                |> emit (Store StoreL (Il.Tmp nextT) (Il.Tmp ycAt))
+                |> emit (Store StoreL (Il.Tmp bumpedT) (Il.Tmp alAt))
                 |> wordAllocResult plan res (Il.Tmp cursorW)
                 |> jumpTo joinLbl
                 |> startBlock slowLbl
@@ -10713,7 +10907,7 @@ rawWordArg exp s =
                                         Ok ( Il.Tmp pv, emitValueLoad pv addr s3 )
 
                                 Nothing ->
-                                    Err ("qbe: binder id " ++ String.fromInt id ++ " is not a raw word — value binders cannot appear in raw-argument positions")
+                                    Err ("qbe: binder id " ++ String.fromInt id ++ " is not a raw word — value binders cannot appear in raw-argument positions [" ++ s.c.defunKey ++ "]")
 
         Unsafe (RawAllocVector len) ->
             rawWordArg len s
@@ -11134,22 +11328,61 @@ rawWordArg exp s =
             -- node contract).  A MACHINE word, `l` at BOTH widths (VAL-REMOVAL
             -- V1/U1c D1: `wordAddr` strides 8 whatever the width, so U1b's
             -- value-word read here read 4 bytes of an 8-byte slot).
+            --
+            -- (U1c-2a D10) THE VALUE UNIT IS THE OTHER CASE, and it differs ONLY
+            -- in the width: stride `wordBytes` (8 at both arms' 8-byte word, 4
+            -- at QBE_WORDWIDTH=32), `loadw` then `extsw` into the `l` the node
+            -- promises.  At 8 bytes it is the SAME TWO INSTRUCTIONS as the
+            -- machine arm — `elemAddr`'s `mul 8` is `wordAddr`'s — which is
+            -- what keeps every w64 emit byte-identical.
             rawWordArg wl.ptr s
                 |> Result.andThen
                     (\( pT, s1 ) ->
                         rawWordArg wl.index s1
                             |> Result.map
                                 (\( iT, s2 ) ->
-                                    let
-                                        ( aT, s3 ) =
-                                            wordAddr pT iT s2
+                                    case wl.unit of
+                                        UnitMachine ->
+                                            let
+                                                ( aT, s3 ) =
+                                                    wordAddr pT iT s2
 
-                                        ( t, s4 ) =
-                                            freshTmp s3
-                                    in
-                                    ( Il.Tmp t
-                                    , emit (Load (Just t) L LoadL (Il.Tmp aT)) s4
-                                    )
+                                                ( t, s4 ) =
+                                                    freshTmp s3
+                                            in
+                                            ( Il.Tmp t
+                                            , emit (Load (Just t) L LoadL (Il.Tmp aT)) s4
+                                            )
+
+                                        UnitValue ->
+                                            let
+                                                ( aT, s3 ) =
+                                                    unitAddr pT iT s2
+
+                                                ( t, s4 ) =
+                                                    freshTmp s3
+                                            in
+                                            if valueTyOf s.c.layout == W then
+                                                let
+                                                    ( rT, s5 ) =
+                                                        freshTmp s4
+                                                in
+                                                ( Il.Tmp rT
+                                                , -- THE STATE THAT CARRIES `s5`, not `s4`: the
+                                                  -- widening's temp was taken from `s4`, so emitting
+                                                  -- on `s4` would hand the caller a counter that had
+                                                  -- not seen it — the NEXT `freshTmp` then answered
+                                                  -- `rT`'s own name and the .ssa redefined a temp
+                                                  -- (`%t =w and %t, 7` over an `l` definition, MEASURED
+                                                  -- as qbe's "invalid type for first operand").
+                                                  emit (Load (Just t) W LoadW (Il.Tmp aT)) s5
+                                                    |> emit (Unary (Just rT) L Extsw (Il.Tmp t))
+                                                )
+
+                                            else
+                                                ( Il.Tmp t
+                                                , emit (Load (Just t) L LoadL (Il.Tmp aT)) s4
+                                                )
                                 )
                     )
 
@@ -12058,6 +12291,10 @@ elemAddr vecT idxT s =
 
 -- &ptr[index] at WORD stride — elemAddr one size down, for the raw word
 -- buffer (RawWordLoad/RawWordStore): ptr + 8*index, the index a word offset.
+--
+-- (VAL-REMOVAL V1/U1c-2a) THIS IS THE MACHINE stride, and it stays 8 at both
+-- widths: a free-list link, a page descriptor and a libc pointer are host
+-- words.  `unitAddr` is the VALUE-unit twin below it.
 wordAddr : Il.Arg -> Il.Arg -> S -> ( String, S )
 wordAddr ptrT idxT s =
     let
@@ -12070,6 +12307,27 @@ wordAddr ptrT idxT s =
     ( t
     , s2
         |> emit (Bin (Just offT) L Mul (Il.Con 8) idxT)
+        |> emit (Bin (Just t) L Add ptrT (Il.Tmp offT))
+    )
+
+
+-- &ptr[index] at VALUE-UNIT stride — a value word is `wordBytes` (8 at both
+-- 8-byte arms, 4 at QBE_WORDWIDTH=32), so a vload/vstore's index is a UNIT
+-- index on every instance.  The VAL arm's `wordBytes` is 8 as well, so a
+-- `vload` reaching val-arm TEXT (a shared runtime.mid line) addresses exactly
+-- what the `wload` it replaced did — the val arm is untouched by D10.
+unitAddr : Il.Arg -> Il.Arg -> S -> ( String, S )
+unitAddr ptrT idxT s =
+    let
+        ( offT, s1 ) =
+            freshTmp s
+
+        ( t, s2 ) =
+            freshTmp s1
+    in
+    ( t
+    , s2
+        |> emit (Bin (Just offT) L Mul (Il.Con s.c.layout.wordBytes) idxT)
         |> emit (Bin (Just t) L Add ptrT (Il.Tmp offT))
     )
 
@@ -13272,12 +13530,54 @@ rawIntWordOf base s0 =
         |> emit (Cmp (Just isFix) W Ceq (Il.Tmp t) (Il.Con s9.c.layout.tagNumber))
         |> closeBlock (Jnz (Il.Tmp isFix) fixLbl heapLbl)
         |> startBlock heapLbl
-        |> emit (Bin (Just body) L And (Il.Tmp w) (Il.Con (RtLayout.untagMask s9.c.layout)))
-        |> emit (Bin (Just addr) L Add (Il.Tmp body) (Il.Con (RtLayout.heapBodyUnitOffset s9.c.layout 0)))
-        |> emit (Load (Just r) L LoadL (Il.Tmp addr))
+        -- THE UNTAG LIVES IN THE VALUE WORD, the widening after it (VAL-REMOVAL
+        -- V1/U1c-2a): `and` at `w` then `extuw` into `l` at 4 bytes.  At 8
+        -- bytes `valueTyOf` IS `L`, so the same `and` is emitted with the same
+        -- temp and the widening branch takes no temp at all — the corpus pins
+        -- that identity.
+        |> (\sx ->
+                let
+                    untagged =
+                        body
+
+                    sy =
+                        emitValueBin untagged And (Il.Tmp w) (Il.Con (RtLayout.untagMask sx.c.layout)) sx
+                in
+                if valueTyOf sy.c.layout == W then
+                    let
+                        ( wide, sz ) =
+                            freshTmp sy
+                    in
+                    ( wide, emit (Unary (Just wide) L Extuw (Il.Tmp untagged)) sz )
+
+                else
+                    ( untagged, sy )
+           )
+        |> (\( bodyL, sx ) ->
+                sx
+                    |> emit (Bin (Just addr) L Add (Il.Tmp bodyL) (Il.Con (RtLayout.heapBodyUnitOffset sx.c.layout 0)))
+                    |> emit (Load (Just r) L LoadL (Il.Tmp addr))
+           )
         |> jumpTo joinLbl
         |> startBlock fixLbl
-        |> emitValueBin r Sar (Il.Tmp w) (Il.Con s9.c.layout.tagBits)
+        -- BOTH ARMS ASSIGN `r`, so both must assign the SAME TYPE (QBE types a
+        -- temp per name).  The heap arm's `loadl` is `l`; at 4 bytes the
+        -- fixnum's `sar` is a `w`, so it is sign-extended into `r` — exact,
+        -- the payload is an i32 — while at 8 bytes the shift writes `r`
+        -- directly, exactly as before (VAL-REMOVAL V1/U1c-2a).
+        |> (\sx ->
+                if valueTyOf sx.c.layout == W then
+                    let
+                        ( sh, sy ) =
+                            freshTmp sx
+                    in
+                    sy
+                        |> emitValueBin sh Sar (Il.Tmp w) (Il.Con sy.c.layout.tagBits)
+                        |> emit (Unary (Just r) L Extsw (Il.Tmp sh))
+
+                else
+                    emitValueBin r Sar (Il.Tmp w) (Il.Con sx.c.layout.tagBits) sx
+           )
         |> jumpTo joinLbl
         |> startBlock joinLbl
     )
@@ -13882,9 +14182,30 @@ argOperands slots s =
                 let
                     ( v, st1 ) =
                         freshTmp st
+
+                    st2 =
+                        emitValueLoad v (Il.Tmp (slotTmp sl)) st1
+
+                    -- THE PARAMETER IS TYPED `l` ON EVERY INSTANCE (the lean
+                    -- ABI's argument register carries the value WORD), so a
+                    -- 4-byte value word is widened here (VAL-REMOVAL V1/U1c-2a).
+                    -- `extsw` round-trips exactly: the callee stores it back
+                    -- with `storew`, i.e. the low 32 bits, which is the word
+                    -- this temp holds.  At 8 bytes it is the identity, and the
+                    -- SAME temp is passed (no instruction, no name).
+                    ( passed, st3 ) =
+                        if valueTyOf st2.c.layout == W then
+                            let
+                                ( w, sw ) =
+                                    freshTmp st2
+                            in
+                            emitWordExtend w v sw
+
+                        else
+                            ( v, st2 )
                 in
-                ( acc ++ [ ArgVal (Base L) (Il.Tmp v) ]
-                , emitValueLoad v (Il.Tmp (slotTmp sl)) st1
+                ( acc ++ [ ArgVal (Base L) (Il.Tmp passed) ]
+                , st3
                 )
             )
             ( [], s )
@@ -15889,8 +16210,67 @@ lowerCon con dest s =
                     -- necessarily adjacent) arg slots into one
                     -- contiguous frame block immediately before the
                     -- call — pure copies, no safepoint between.
-                    ( _, cbase, s4 ) =
-                        stageSlots slots s3
+                    -- (VAL-REMOVAL V1/U1c-2a) AT 4 BYTES THE STAGED BLOCK
+                    -- LIVES IN THE LOW MALLOC HEAP, NOT IN THE FRAME.
+                    -- `Rt.con` boxes this block's base as an i29 FIXNUM (it is
+                    -- a `val` parameter, and the lean ABI passes a pointer to
+                    -- the value word), and a FRAME address is a STACK address —
+                    -- MEASURED 0x7ffe9d05e580, 47 bits — so the box truncated
+                    -- to its low half and `Rt.conFill` dereferenced garbage
+                    -- (the smoke's SIGSEGV).  A malloc'd block from a -no-pie
+                    -- binary's brk heap is below 2^28, so the same box is exact
+                    -- and the runtime's 8-byte text is untouched.
+                    --
+                    -- THE VALUES STAY ROOTED where they were lowered (the
+                    -- frame slots), so this copy is a MOVE of value words, not
+                    -- a root; and no collection can run in this unit — the w32
+                    -- collector DIES BY NAME (U1c-2b).  U1c-2b must re-seat
+                    -- this block inside the collector's world before the young
+                    -- scavenger can move a staged value.
+                    w32 =
+                        valueTyOf s.c.layout == W
+
+                    ( blockArg, s4 ) =
+                        if w32 then
+                            let
+                                ( bp, sb0 ) =
+                                    freshTmp s3
+
+                                sb1 =
+                                    emit
+                                        (Call (Just bp)
+                                            (Base L)
+                                            (Il.Sym "malloc")
+                                            [ ArgVal (Base L) (Il.Con (max 4 (n * s.c.layout.valSizeBytes))) ]
+                                        )
+                                        sb0
+
+                                sb2 =
+                                    List.foldl
+                                        (\( slot, i ) acc ->
+                                            let
+                                                ( vt, sa ) =
+                                                    freshTmp acc
+
+                                                ( at, sb ) =
+                                                    freshTmp sa
+                                            in
+                                            sb
+                                                |> emit (Load (Just vt) W LoadW (Il.Tmp (slotTmp slot)))
+                                                |> emit (Bin (Just at) L Add (Il.Tmp bp) (Il.Con (s.c.layout.valSizeBytes * i)))
+                                                |> emit (Store StoreW (Il.Tmp vt) (Il.Tmp at))
+                                        )
+                                        sb1
+                                        (List.indexedMap (\i slot -> ( slot, i )) slots)
+                            in
+                            ( Il.Tmp bp, sb2 )
+
+                        else
+                            let
+                                ( _, cbase, s4b ) =
+                                    stageSlots slots s3
+                            in
+                            ( Il.Tmp (slotTmp cbase), s4b )
 
                     ( rp, s5 ) =
                         freshTmp s4
@@ -15910,7 +16290,7 @@ lowerCon con dest s =
                         freshSlot sA
 
                     sC =
-                        storeValueCell s.c.layout.tagNumber [ Il.Tmp (slotTmp cbase) ] argsPtrSlot sB
+                        storeValueCell s.c.layout.tagNumber [ blockArg ] argsPtrSlot sB
 
                     sD =
                         storeValueCell s.c.layout.tagNumber [ Il.Con n ] nSlot sC
@@ -20205,8 +20585,11 @@ because the guard has already established that both operands are fixnums.
 -}
 preFrameFast : RtLayout.ValLayout -> PreFrame -> List Inst
 preFrameFast layout pf =
-    [ Bin (Just "pfqa") L Sar (Il.Tmp "pfa") (Il.Con 3)
-    , Bin (Just "pfqb") L Sar (Il.Tmp "pfb") (Il.Con 3)
+    -- THE SHIFT IS A VALUE-WORD OP (VAL-REMOVAL V1/U1c-2a): `pfa`/`pfb` were
+    -- loaded with `valueTyOf`, so at 4 bytes the shift is a `w` shift.  At 8
+    -- bytes `valueTyOf` IS `L`, so this is the instruction it always emitted.
+    [ Bin (Just "pfqa") (valueTyOf layout) Sar (Il.Tmp "pfa") (Il.Con 3)
+    , Bin (Just "pfqb") (valueTyOf layout) Sar (Il.Tmp "pfb") (Il.Con 3)
     , Cmp (Just "pfcm") (valueTyOf layout) pf.op (Il.Tmp "pfqa") (Il.Tmp "pfqb")
     , widenInst layout "pfw" "pfcm"
     , Cmp (Just "pfz") (valueTyOf layout) Ceq (Il.Tmp "pfw") (Il.Con 0)
@@ -21333,9 +21716,33 @@ rtCallFuncs layout =
                     else
                         []
 
+                -- THE PARAMETER REGISTER IS `l` ON EVERY INSTANCE (`params`
+                -- below), so a 4-byte value word is widened before it crosses:
+                -- the arg slots hold the value word and qbe refuses a `w` temp
+                -- in an `l` argument position (MEASURED at
+                -- QBE_WORDWIDTH=32: "invalid type for first operand %va0 in
+                -- arg").  `extsw` is exact — the word a closure parameter
+                -- carries is an i32 at 4 bytes and the callee re-enters the
+                -- value word with `storew`/`blit`, i.e. these 4 bytes.  At 8
+                -- bytes there is no instruction and the SAME name crosses, so
+                -- the 8-byte emit is byte-identical (the corpus is the proof).
+                widenArgs =
+                    if wordArmLayout layout && valueTyOf layout == W then
+                        List.map (\a -> Unary (Just ("w" ++ a)) L Extsw (Il.Tmp ("v" ++ a))) argNames
+
+                    else
+                        []
+
+                argName a =
+                    if wordArmLayout layout && valueTyOf layout == W then
+                        "w" ++ a
+
+                    else
+                        "v" ++ a
+
                 callArgs =
                     if wordArmLayout layout then
-                        ArgEnv (Il.Tmp "e") :: List.map (\a -> ArgVal (Base L) (Il.Tmp ("v" ++ a))) argNames
+                        ArgEnv (Il.Tmp "e") :: List.map (\a -> ArgVal (Base L) (Il.Tmp (argName a))) argNames
 
                     else
                         ArgEnv (Il.Tmp "e") :: List.map (\a -> ArgVal (Base L) (Il.Tmp a)) argNames
@@ -21357,6 +21764,7 @@ rtCallFuncs layout =
                 [ { label = "start"
                   , body =
                         loadArgs
+                            ++ widenArgs
                             ++ [ Call (Just "r") (valueRetClassOf layout) (Il.Tmp "fn") callArgs ]
                   , jump = Ret (Just (Il.Tmp "r"))
                   }
@@ -21439,6 +21847,18 @@ rtCallTwoRange s =
         argLoad i =
             paramPtr i
                 ++ [ Load (Just ("pv" ++ String.fromInt i)) (valueTyOf layout) (valueLoadOf layout) (Il.Tmp ("p" ++ String.fromInt i)) ]
+                ++ (if valueTyOf layout == W then
+                        -- THE PARAMETER REGISTER IS `l` (VAL-REMOVAL V1/U1c-2a):
+                        -- a 4-byte value word is widened before it crosses, the
+                        -- same reason and the same `extsw` as `rtCallFuncs`.
+                        -- MEASURED at QBE_WORDWIDTH=32: "invalid type for first
+                        -- operand %pv0 in arg".  At 8 bytes no instruction and
+                        -- the same name crosses (byte-identical).
+                        [ Unary (Just ("wv" ++ String.fromInt i)) L Extsw (Il.Tmp ("pv" ++ String.fromInt i)) ]
+
+                    else
+                        []
+                   )
 
         arityBlock : Int -> Block
         arityBlock n =
@@ -21450,7 +21870,12 @@ rtCallTwoRange s =
                                 ArgVal (Base L)
                                     (Il.Tmp
                                         (if wordArmLayout layout then
-                                            "pv" ++ String.fromInt i
+                                            (if valueTyOf layout == W then
+                                                "wv" ++ String.fromInt i
+
+                                             else
+                                                "pv" ++ String.fromInt i
+                                            )
 
                                          else
                                             "p" ++ String.fromInt i

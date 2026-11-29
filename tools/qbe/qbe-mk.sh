@@ -86,5 +86,15 @@ if [ "${QBE_PROF:-0}" = 1 ]; then
     echo "qbe-mk: QBE_PROF=1 but profiling shim failed to build" >&2; exit 1; }
 fi
 
-cc "$BASE.s" "${PROF_O[@]}" -o "$BASE" -lc -lm
+# (VAL-REMOVAL V1/U1c-2a D11) A 4-BYTE-WORD BUILD IS LINKED NON-PIE.  A w32
+# value word holds a 32-bit heap address and the runtime carries raw addresses
+# as i29 FIXNUMS, so static data and the heap reservation must both sit BELOW
+# 2^28 (plan D4).  A PIE executable puts .data at 0x55.. (MEASURED) and
+# Rt.gcInit's own check dies by name; -no-pie puts it at 0x404000.  At 64 the
+# link is byte-for-byte what it always was.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
+cc "$BASE.s" "${PROF_O[@]}" "${PIE_FLAG[@]}" -o "$BASE" -lc -lm
 echo "$BASE"

@@ -251,7 +251,7 @@ THE JUDGMENTS ENFORCED HERE (T5 adds J7-J10):
     today's `wstore`).  `p[i]` / `p[i] = e`: `p : *word` (word element,
     `wload` stride), `p : *val` (val element, `vecload` stride), or
     `p : *S` (struct-scaled — the element read is the WORD at the element
-    base, `RawWordLoad { index = i * sizeofS }` per round-1 §3; v1 has no
+    base, `RawWordLoad { index = i * sizeofS , unit = UnitMachine}` per round-1 §3; v1 has no
     struct values to yield); the index is a word offset.  `*p`: `*word`
     only, `:word`.  Chains `a->b->c` / `a->tab[i]` compose through the
     field/index classes.
@@ -3929,7 +3929,7 @@ fieldTypeIn fields name =
 {-| J13 — the element class of a pointer's pointee, for `p[i]` /
 `p[i] = e`: `*word` -> word (`wload` stride), `*val` -> val (`vecload`
 stride), `*S` -> word (struct-scaled — the WORD at the element base,
-`RawWordLoad { index = i * sizeofS }` per round-1 §3; v1 has no struct
+`RawWordLoad { index = i * sizeofS , unit = UnitMachine}` per round-1 §3; v1 has no struct
 values to yield).
 -}
 indexClass : Ctx -> PTy -> Result MidcError Type

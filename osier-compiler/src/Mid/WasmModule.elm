@@ -79,7 +79,7 @@ import Dict exposing (Dict)
 import Elm.Syntax.File as File
 import Elm.Syntax.Range exposing (Range)
 import Mid.Audit as Audit
-import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Match(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
+import Mid.Ir exposing (Defun, Exp(..), LetBinder(..), Match(..), RawUnit(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
 import Mid.Js.Emit as JsEmit
 import Mid.Module as MidModule
 import Mid.Qbe.Types as QbeTypes
