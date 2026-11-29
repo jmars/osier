@@ -8,6 +8,9 @@ fixes + U1's body-kinded `type f.` binder) before writing a line of library.
 What follows is the map: the shape that compiles, the shapes that do not, with
 the compiler's own verdict quoted verbatim, and the laws that hold.
 
+> The reference document is `docs/lenses.md`; this file is the working record — every probe, the
+> three field spellings, the boundary table and the next-unit spec.
+
 **The printed line:** `"36|7|37|36|jo!|TTTTTTT|n=36"` (the `lens_example` gate
 row). `37` is an `Int` and `jo!` a `String` computed through the SAME `run`, so
 a checker that shared one instantiation of the field would red it; `n=36` is the
@@ -34,7 +37,8 @@ pair lens, a composition, the seven laws, and one type-changing use.
 
 ## The shape, and why it is this shape
 
-`lens`'s field is an **application of a top-level helper**, never a lambda:
+`lens`'s field is an **application of a top-level helper** (a lambda over the same
+helper also compiles when the setter is consistent — see (b) below):
 
 ```elm
 runFor : (s -> a) -> (s -> b -> t) -> Functor f -> (a -> f b) -> s -> f t
@@ -60,26 +64,32 @@ age = { run = \d k s -> case d of Functor r -> r.fmap (\b -> { name = s.name, ag
 This is the `lens_dict_case` fixture: the boundary pinned as a red-first row for
 whatever checker unit closes it.
 
-**(b) the case hoisted, but a GENERIC builder whose field is a LAMBDA** —
-refused:
+**(b) the case hoisted, but a GENERIC builder whose SETTER TYPE is inconsistent**
+— refused:
 
 ```elm
-lens : (s -> a) -> (s -> b -> t) -> Lens s t a b
+lens : (s -> a) -> (s -> b -> s) -> Lens s t a b
 lens get set = { run = \d -> \k -> \s -> mapD d (\b -> set s b) (k (get s)), get = get }
 ```
 
 > `err type error at 34:1: annotation is too general: the definition specializes a type variable the annotation promises to keep general`
 
-The wall here is the GENERALIZATION, not the lambda: a MONOMORPHIC builder
-(`mkAge : (Person -> Int) -> (Person -> Int -> Person) -> Lens Person Person Int
-Int`) with the identical lambda field compiles, and so does a literal at
-concrete types (`run = \d k s -> mapD d …`). What the checker will not do is
-generalize a builder's own `s t a b` through an inferred lambda body.
+The refusing ingredient is the SETTER TYPE `s -> b -> s`, not the lambda: under a
+`Lens s t a b` annotation it forces `t ~ s`, so the definition specializes a variable
+the annotation promises to keep general. Re-measured on A4 U3's build (28 Nov 2026,
+`docs/lenses.md` §2): the SAME lambda field with the CONSISTENT setter `s -> b -> t`
+**compiles**, and a type-changing lens over it runs natively `"36"`; the helper spelling
+(`run = runFor get set`) refuses identically to the lambda when the setter is
+`s -> b -> s` (32:1). A monomorphic builder with the same lambda compiles too
+(`mkAge : (Person -> Int) -> (Person -> Int -> Person) -> Lens Person Person Int Int`).
+So the library uses the helper application because it keeps the one dictionary case at
+a named seat (`mapD`), not because a lambda is refused.
 
 **(c) the field an APPLICATION of the helper** — typechecks at any generality.
 This is the library.
 
-So the builder is a function only in shape (c); with (a) the branch capture
+So the builder typechecks in shape (c), and with a consistent setter in (b)'s lambda
+spelling too; with (a) the branch capture
 meets the field's rigid skolem, and with (b) the definition is refused at its
 own signature. `mapD` is one call away, so the cost of (c) is a helper, not a
 capability.

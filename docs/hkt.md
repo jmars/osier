@@ -122,12 +122,13 @@ for `idk : (f` / `    a) -> f a`. This is the price of the same-line peek, and t
 is what keeps the parser from eating the next declaration: `u : List` followed by a blank
 line and `main : String` was a MEASURED failure mode of the uppercase arm before A5 (a
 type argument consumed across the newline), so the lowercase arm's continuation test is
-same-line by construction. The corpus byte-identity check (189 = 189) is the bulk proof
+same-line by construction. The corpus byte-identity check (196 = 196) is the bulk proof
 that no existing parse moved.
 
 ## 4. The v1 refusals (each pinned by a gate row)
 
-Every sentence below was measured on the A5 tree; the row name is what the gate pins.
+Every sentence below was measured on the tree that introduced its rule (the A5 rows on A5's
+tree, the four `hkt_binder_*` rows on A4 U1's); the row name is what the gate pins.
 
 | shape | row | measured refusal |
 |---|---|---|
@@ -135,7 +136,10 @@ Every sentence below was measured on the A5 tree; the row name is what the gate 
 | one generic with two roles in one declaration | `hkt_role` | `type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail` |
 | a constructor variable used as a type | `hkt_typepos` | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` |
 | a constructor variable as a constructor variable's argument (`f g a`) | `hkt_domain` | `a type constructor variable may not take a constructor variable as an argument` |
-| a nested `type f.` binder over a constructor variable | `hkt_binder` | a type constructor variable cannot be bound by a nested `type` binder (f) |
+| one name at two head arities UNDER a binder | `hkt_binder_arity` | `f is applied to 1 argument and to 2` |
+| a binder's constructor variable used as a type | `hkt_binder_typepos` | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` |
+| a body that needs the binder's constructor to be concrete | `hkt_binder_rigid` | `type variable a is rigid (from the signature) and cannot be unified with List` |
+| a binder variable escaping its position | `hkt_binder_escape` | `the polymorphic binder's type variable escapes its position` |
 | a non-constructor at a constructor position | `hkt_wrongarg` | `Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type` |
 | a constructor variable applied to too many arguments | `hkt_overapply` | `f has kind Type -> Type but is applied to 2 arguments` |
 | a resolved head disagreeing with the argument's constructor | `hkt_mismatch` | `cannot unify Prelude.Maybe with List` |
@@ -149,6 +153,20 @@ The last row is deliberate: v1 does **not** add a general arity check at `conver
 unsaturated `TCon n []` stays legal — that is exactly what lets `Functor List` hold a
 bare `List`). Making those named kind errors is a TIGHTENING with row-moving risk, parked
 as P2.
+
+**The nested `type f.` binder is no longer a refusal — A4 U1 landed it** (`04a24f2`). A
+binder whose constructor variable takes its KIND from its uses in the binder's body is
+admitted (head application → `KArrow` at the first arity, a row tail → `KRow`, else
+`KType`; body-determined and kind-MONOMORPHIC). The gate row is now a live program:
+
+```
+PASS hkt_binder (native HktBinder.main ) -> "ok"
+```
+
+What remains refused UNDER a binder is the four `hkt_binder_*` rows above (two arities, a
+bare use, a concrete body, an escape), and `hkt_binder_arity2` pins that the kind is the
+body's first arity, not a fixed `Type -> Type`. Kind polymorphism proper — kind variables,
+`type k.` — is still parked as P5-general (§8).
 
 ## 5. The same-module boundary
 
@@ -186,14 +204,17 @@ Both are over-refusals (sound direction), never a hole.
 
 ## 7. What is not claimed
 
-- **Not kind-polymorphic.** No kind variables, no `type k.`, and a constructor variable
-  cannot be bound by a nested `type` binder (`hkt_binder`, parked P5).
+- **Not kind-polymorphic.** No kind variables and no `type k.`. A constructor variable CAN be
+  bound by a nested `type` binder (A4 U1, §4): body-determined and kind-MONOMORPHIC, one kind per
+  name per annotation. Kind polymorphism proper stays parked as **P5-general**.
 - **Not higher-rank in kinds.** A `KArrow` whose domain is a `KArrow` (`f g a`) is refused
   by name (`hkt_domain`, parked P4).
 - **No kind-annotation syntax** (`(f : Type -> Type)`), parked P3.
 - **No cross-module classes / cross-module kinds** (P1).
-- **No lenses.** `forall f. Functor f => …` needs rank-2 OVER a constructor variable — the
-  A4 arc, parked P9.
+- **Lenses exist** — A4 landed them at exactly this surface's size (`docs/lenses.md`): a record
+  of a rank-2 `run` over a constructor variable plus `get`, the dictionary passed explicitly.
+  What is refused is the boundary row `lens_dict_case` (a projection inside a `case` on a
+  non-flex constructor parameter), which is the next checker unit's red-first pin — not the lens.
 - **No convert-time arity or unknown-name validation** (P2).
 - **No Lean mechanization.** R-KIND-APP is implemented and not mechanized, with its
   injectivity premise named (`docs/research/row-gadt-calculus.md` §8 item 12); the
@@ -209,11 +230,11 @@ Both are over-refusals (sound direction), never a hole.
 | P2 | arity/unknown-name validation at `convert` | `hkt_noarity`'s message becomes a named kind error (enumerate first: unsaturated `TCon`s are legal today) |
 | P3 | kind-annotation syntax | a signature whose uses disagree with its annotation refuses by name |
 | P4 | higher-rank and row/label-transformer kinds | `hkt_domain` flips; a row-transformer GADT compiles |
-| P5 | kind polymorphism (`type f.` over a constructor variable) | `hkt_binder` flips |
+| P5 | kind polymorphism proper: kind variables / `type k.` (the binder itself LANDED in A4 U1, §4 — body-determined, kind-monomorphic) | a kind judgement the tree has no seat for; `type k.` is a parser refusal |
 | P6 | per-call-site `given` resolution (A3's follow-up) | one parametric consumer serves List and Maybe in one module |
 | P7 | Lean R-KIND-APP + the injectivity premise | a kind judgement in `lean/Typing.lean` first |
 | P8 | a pretty-printer for `KArrow` variables | `Rep.pretty` says `a` for `f : Type -> Type` today |
-| P9 | A4 lenses (rank-2 over a constructor variable + the class) | the next arc |
+| P9 | A4 lenses — LANDED (U2 `ecd6ba7`, `docs/lenses.md`): the alias-of-record hybrid, the dictionary explicit | the next checker unit is the case-in-field boundary (`lens_dict_case`), not the lens |
 
 ## 9. Reproduce
 
@@ -230,7 +251,7 @@ tools/qbe/qbe-mk.sh examples/research/a5-hkt/FunctorMaybe.elm A5FunctorMaybe.mai
 QBE_ENTRY=Main.main node osier-compiler/run.js tests/elm-fixtures/hkt_domain.elm /tmp/d.ssa
 cat /tmp/d.ssa
 
-# the rows: 20 `hkt_*` plus `hkt_example`
+# the rows: 25 `hkt_*` plus `hkt_example`
 tests/elm-fixtures/run-elm-gate.sh
 ```
 

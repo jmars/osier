@@ -1546,6 +1546,26 @@ affecting only completeness or diagnostics.
    front-end twin: an imported ADT's kind is unknown, and the seat REFUSES (a loud false
    reject, pinned) rather than guessing. Parked as A5's P7.
 
+   **A4's fidelity addendum (2026-11-29) — three more seats, none mechanized.** The lens arc
+   leans on the same missing kind judgement from three further places; naming them keeps the
+   mechanization inventory from being read as covering the arc. (a) **A KINDED `appPoly`**:
+   A2b's polymorphic-argument rule (`HasType.appPoly`, `Typing.lean:655-659`) carries an escape
+   premise but no KIND on the skolem it introduces, while A4 U1's binder requires the skolem to
+   be a RIGID `Type -> Type` variable (`Env.skolemise` at `q.kind`). Mechanizing it would need
+   the rigid set (`Rigid.union R (rigidOfVars B)`) to carry a KIND per variable — the same gap
+   as R-KIND-APP. (b) **R-CHECK-POLY**: the checker rule that admits a nested `type` binder at a
+   function argument, a record field, an arrow result or an annotated `let`, and CHECKS it by
+   skolemisation (A2b's four positions), is implemented and not mechanized; `appPoly` is the
+   term-level relative, not the type rule. (c) **THE CASE-PROJECTION WALL**: A4's boundary — a
+   projection taken inside a `case` on a dictionary whose constructor parameter is not a flexible
+   variable is refused (`lens_dict_case`; its minimal twin has NO binder, NO skolem and NO record
+   field, `err type error at 20:13: type variable a is rigid (from the signature) and cannot be
+   unified with Int`) — is a checker limitation with no rule in this calculus: R-CASE and
+   R-RESULT deal in row types, not in constructor-parameter kinds. It is named as an unmechanized
+   checker seat, and the next checker unit's red-first row is the pin. All three are **[S]** in
+   the same sense as R-KIND-APP: the implementation is fail-closed, the soundness claim is
+   gate-level, and no Lean proof is claimed.
+
 ---
 
 ## 9. Staging: `Code τ` and the escape discipline
