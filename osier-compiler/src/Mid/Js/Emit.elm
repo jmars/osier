@@ -1,4 +1,4 @@
-module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, emitProgram, emitProgramWasm)
+module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, emitLit, emitProgram, emitProgramWasm, valueModelText)
 
 -- Mid.Js.Emit — `Mid.Ir` -> JavaScript text (JS backend, U2:
 -- handoff-jsbackend-u2).
@@ -164,6 +164,7 @@ module Mid.Js.Emit exposing (FloatFacts, FloatShape(..), WasmBridge, emitProgram
 -- fixture a 1 MiB default stack cannot run.
 
 import Dict exposing (Dict)
+import Mid.RtLayout as RtLayout
 import Mid.Wasm.Emit as WasmEmit
 import Mid.Ir exposing (Alt, Binder, Defun, Exp(..), Lambda, LetBinder(..), Lit(..), Match(..), Step(..), ValuePath(..))
 
@@ -291,6 +292,11 @@ type alias Ctx =
     , floats : FloatFacts
     , binderShapes : Dict Int FloatShape
     , wrappers : Dict String WrapperKind
+    , -- VAL-REMOVAL V2/J2: the VALUE LAYOUT this artifact models.  At
+      -- `RtLayout.valLayout` (the 40-byte cell) nothing moves; at
+      -- `RtLayout.word32Layout` the JS-side literal encoder reads the word's
+      -- numbers instead of the cell's tags (see `shimValues`/`shimWord32`).
+      layout : RtLayout.ValLayout
     }
 
 
@@ -343,8 +349,8 @@ The result is `Err` on the FIRST construct this slice cannot lower, and no text
 is produced — a partial module would be the silent miscompile this package
 refuses.
 -}
-emitProgramWasm : WasmBridge -> FloatFacts -> List Defun -> String -> Result String String
-emitProgramWasm bridge floats defuns entryKey =
+emitProgramWasm : RtLayout.ValLayout -> WasmBridge -> FloatFacts -> List Defun -> String -> Result String String
+emitProgramWasm layout bridge floats defuns entryKey =
     let
         arities =
             Dict.fromList (List.map (\d -> ( d.key, defunArity d )) defuns)
@@ -355,6 +361,7 @@ emitProgramWasm bridge floats defuns entryKey =
             , floats = floats
             , binderShapes = Dict.empty
             , wrappers = wrapperTable bridge defuns
+            , layout = layout
             }
     in
     case sequence (List.map (emitDefun ctx) defuns) of
@@ -365,7 +372,7 @@ emitProgramWasm bridge floats defuns entryKey =
             Result.map
                 (\driver ->
                     String.join "\n"
-                        (List.concat [ header defuns entryKey, shim, wasmHost bridge floats.entry, bodies, [ driver, "" ] ])
+                        (List.concat [ header defuns entryKey, shim layout, wasmHost layout bridge floats.entry, bodies, [ driver, "" ] ])
                 )
                 (entryDriver ctx entryKey)
 
@@ -1031,7 +1038,7 @@ emitExp : Ctx -> Exp -> Result String String
 emitExp arities exp =
     case exp of
         Lit lit ->
-            emitLit lit
+            emitLit arities.layout lit
 
         Var id ->
             Ok ("v" ++ String.fromInt id)
@@ -1435,7 +1442,7 @@ emitMatch arities scrutId match =
         MLitEq steps lit ->
             Result.map2
                 (\litText p -> "$bnd(\"Rt.=\", [" ++ litText ++ ", " ++ p ++ "])")
-                (emitLit lit)
+                (emitLit arities.layout lit)
                 (emitPath arities scrutId steps)
 
 
@@ -1733,17 +1740,42 @@ primTable =
 -- (`$mkstr($enc(..))`), which is the byte-addressed text model.
 
 
-emitLit : Lit -> Result String String
-emitLit lit =
+emitLit : RtLayout.ValLayout -> Lit -> Result String String
+emitLit layout lit =
     case lit of
         LNumber n ->
-            Ok (String.fromInt n)
+            if RtLayout.isWord32Layout layout then
+                -- VAL-REMOVAL V2/J3, D7: at 4 bytes an Int literal is an i29
+                -- fixnum word (n*8) when it fits, else ONE boxed i32 word.
+                -- The 2^28 edge is `wordFixnumLimit`'s own (the record's, never
+                -- a constant), and anything outside i32 is REFUSED BY NAME.
+                if n >= 0 - (2 ^ 28) && n < 2 ^ 28 then
+                    Ok (String.fromInt (n * 8))
+
+                else if n >= 0 - (2 ^ 31) && n < 2 ^ 31 then
+                    Ok ("$wasmEx.__box_int(" ++ String.fromInt n ++ ")")
+
+                else
+                    Err
+                        ("js: int literal "
+                            ++ String.fromInt n
+                            ++ " does not fit the 4-byte word — at QBE_WORDWIDTH=32 an Int is an i29 fixnum or ONE boxed i32, so a literal outside [-2^31, 2^31) is refused by name (the val arm's 2^53 cap is unchanged)"
+                        )
+
+            else
+                Ok (String.fromInt n)
 
         LNumberBig digits ->
             Err
-                ("js: int literal "
-                    ++ digits
-                    ++ " exceeds 2^53-1 (the val arm's Int is a JS double; the i64-wrap gap and BigInt are parked — plan F1)"
+                (if RtLayout.isWord32Layout layout then
+                    "js: int literal "
+                        ++ digits
+                        ++ " exceeds the 4-byte word's range — at QBE_WORDWIDTH=32 an Int is an i29 fixnum or ONE boxed i32, so a literal outside [-2^31, 2^31) is refused by name"
+
+                 else
+                    "js: int literal "
+                        ++ digits
+                        ++ " exceeds 2^53-1 (the val arm's Int is a JS double; the i64-wrap gap and BigInt are parked — plan F1)"
                 )
 
         LFloat f ->
@@ -2002,31 +2034,111 @@ header defuns entryKey =
 -- byte-addressed heap — the mid half's heap is the wasm module's linear memory).
 
 
-shim : List String
-shim =
-    List.concat
-        [ shimValues
-        , shimClosures
-        , shimText
-        ]
+shim : RtLayout.ValLayout -> List String
+shim layout =
+    if RtLayout.isWord32Layout layout then
+        List.concat
+            [ shimWord32 layout
+            , shimClosures
+            , shimText
+            ]
+
+    else
+        List.concat
+            [ shimValues layout
+            , shimClosures
+            , shimText
+            ]
 
 
-shimValues : List String
-shimValues =
+{-| THE JS-SIDE VALUE-MODEL TEXT for one layout instance — the seam the V2/J2
+row reads (R3): at `valLayout` it is the 40-byte cell's tag block, byte-for-byte
+the text this module always emitted; at `word32Layout` it is the 4-byte word's.
+Exported so the row can assert CONTAINMENT of the record's numbers without
+emitting a whole program at w32 (the program path is wave 2's).
+-}
+valueModelText : RtLayout.ValLayout -> String
+valueModelText layout =
+    String.join "\n"
+        (if RtLayout.isWord32Layout layout then
+            shimWord32 layout
+
+         else
+            shimValues layout
+        )
+
+
+shimValues : RtLayout.ValLayout -> List String
+shimValues layout =
+    -- VAL-REMOVAL V2/J3: the tags are the INSTANCE's, not literals (at
+    -- `valLayout` they ARE 5/1/2/10, so the text is byte-identical).
     [ "// ============ values (the val arm's tags over JS values) ============"
     , "// W6: this block is the VALUE MODEL, not runtime behaviour.  A JS half"
     , "// builds its own literals and destructures its own binders with these; every"
     , "// runtime RULE (arithmetic, equality, the text path, aggregates, predicates,"
     , "// the printer) is the wasm module's, reached by $bnd or by the boot."
-    , "var $NIL = { t: 5, e: [] };"
-    , "function $mkstr(b) { return { t: 1, b: b }; }"
-    , "function $sym(name) { return { t: 2, e: [name] }; }"
-    , "function $con(tag, args) { return { t: 10, e: [$sym(tag)].concat(args) }; }"
+    , "var $NIL = { t: " ++ String.fromInt layout.tagNil ++ ", e: [] };"
+    , "function $mkstr(b) { return { t: " ++ String.fromInt layout.tagString ++ ", b: b }; }"
+    , "function $sym(name) { return { t: " ++ String.fromInt layout.tagSymbol ++ ", e: [name] }; }"
+    , "function $con(tag, args) { return { t: " ++ String.fromInt layout.tagVector ++ ", e: [$sym(tag)].concat(args) }; }"
     , "function $isTag(v, t) { return v !== null && typeof v === 'object' && v.t === t; }"
     , "function $fst(v) { return v.e[0]; }"
     , "function $snd(v) { return v.e[1]; }"
     , "function $idx(v, i) { return v.e[i]; }"
     , "// Rt.die: the runtime's named-error channel — write stderr, exit 1."
+    , "function $die(msg) { process.stderr.write(msg + String.fromCharCode(10)); process.exit(1); }"
+    , ""
+    ]
+
+
+{-| THE 4-BYTE WORD'S JS VALUE MODEL (VAL-REMOVAL V2/J3).  A value is a 32-bit
+word held EXACTLY in a JS number (no widening at the boundary — the native-host
+l-pointer widening is U1c's, not this lane's):
+
+    word & tagMask == 0   an i29 fixnum: the payload is word >> tagBits
+    word & tagMask == 1   a heap body address: word & ~tagMask
+    ...                   the instance's immediates (nil/true/false/error)
+
+Every number below is the `word32Layout` field: `tagMask` (7), `tagBits` (3, so
+`>> 3`), the boolean immediates (`tagTrue`/`tagFalse`), and the ONE boxed-int
+word the host's `__box_int` makes (an i32).  NOTHING here runs yet: a PROGRAM at
+w32 is refused in `Mid.WasmModule`, so this text is the ported SHAPE the wave-2
+work lands against (R3 asserts these constants are the record's).
+-}
+shimWord32 : RtLayout.ValLayout -> List String
+shimWord32 layout =
+    [ "// ============ values (the 4-byte WORD over JS numbers) ============"
+    , "// A value is ONE 32-bit word in a JS number: an i29 fixnum (word & "
+        ++ String.fromInt layout.tagMask
+        ++ " == 0, payload = word >> "
+        ++ String.fromInt layout.tagBits
+        ++ "), or a heap body address | "
+        ++ String.fromInt layout.tagMask
+        ++ " (body = word & "
+        ++ String.fromInt (0 - (layout.tagMask + 1))
+        ++ "), or an immediate (nil "
+        ++ String.fromInt layout.tagNil
+        ++ ", true "
+        ++ String.fromInt layout.tagTrue
+        ++ ", false "
+        ++ String.fromInt layout.tagFalse
+        ++ ", error "
+        ++ String.fromInt layout.tagError
+        ++ ")."
+    , "var $TAGMASK = " ++ String.fromInt layout.tagMask ++ ";"
+    , "var $TAGBITS = " ++ String.fromInt layout.tagBits ++ ";"
+    , "var $NIL = " ++ String.fromInt layout.tagNil ++ ";"
+    , "function $isFixnum(w) { return (w & $TAGMASK) === 0; }"
+    , "function $fixnum(w) { return w >> $TAGBITS; }"
+    , "function $body(w) { return w & " ++ String.fromInt (0 - (layout.tagMask + 1)) ++ "; }"
+    , "function $mkfixnum(n) { return n * " ++ String.fromInt (2 ^ layout.tagBits) ++ "; }"
+    , "// A boxed i32 is ONE raw i32 word in the heap (D7): the JS half asks the"
+    , "// module's __box_int for the word, which is the i32 the export takes."
+    , "function $boxedInt(n) { return $wasmEx.__box_int(n); }"
+    , "function $mkstr(b) { return $wasmEx.__box_string($wasmStage(b), b.length); }"
+    , "function $sym(name) { return $wasmEx.__box_symbol($wasmStage(new TextEncoder().encode(name)), new TextEncoder().encode(name).length); }"
+    , "function $con(tag, args) { return $wasmEx.__box_vector(args.length, $stageWords([$sym(tag)].concat(args))); }"
+    , "function $isTag(w, t) { return (w & $TAGMASK) === t; }"
     , "function $die(msg) { process.stderr.write(msg + String.fromCharCode(10)); process.exit(1); }"
     , ""
     ]
@@ -2082,8 +2194,8 @@ shimText =
 -- box/unbox exports.  `$bnd` is the ONE call the emitted tree makes.
 
 
-wasmHost : WasmBridge -> FloatShape -> List String
-wasmHost bridge entryShape =
+wasmHost : RtLayout.ValLayout -> WasmBridge -> FloatShape -> List String
+wasmHost layout bridge entryShape =
     [ "// ==================== THE WASM HALF (plan §2 D3, W2) ===================="
     , "// The compiler emitted the WebAssembly module below (Mid.Wasm.Emit): the mid"
     , "// defuns this program reached across the JS<->wasm boundary, exported by key,"
@@ -3040,9 +3152,9 @@ wasmHost bridge entryShape =
     , "    return $wasmEx.__box_lambda($fnIdOf(v), BigInt(typeof v.a === \"number\" ? v.a : 0));"
     , "  }"
     , "  if (v === null || typeof v !== \"object\") { $die(\"js: wasm boundary: cannot box a \" + typeof v); }"
-    , "  if (v.t === 1) { return $wasmEx.__box_string($wasmStage(v.b), BigInt(v.b.length)); }"
-    , "  if (v.t === 2) { var nb = $enc(v.e[0]); return $wasmEx.__box_symbol($wasmStage(nb), BigInt(nb.length)); }"
-    , "  if (v.t === 4) {"
+    , "  if (v.t === " ++ String.fromInt layout.tagString ++ ") { return $wasmEx.__box_string($wasmStage(v.b), BigInt(v.b.length)); }"
+    , "  if (v.t === " ++ String.fromInt layout.tagSymbol ++ ") { var nb = $enc(v.e[0]); return $wasmEx.__box_symbol($wasmStage(nb), BigInt(nb.length)); }"
+    , "  if (v.t === " ++ String.fromInt layout.tagCons ++ ") {"
     , "    // R1: a cons CHAIN is boxed with its element shapes, not untyped.  The"
     , "    // head takes `h`; the tail takes `t` — and `t === \"s\"` is resolved"
     , "    // HERE, against the descriptor this cell was boxed with, which is what"
@@ -3052,15 +3164,15 @@ wasmHost bridge entryShape =
     , "    var ft = fc === null ? 0 : (fc[1] === \"s\" ? fl : fc[1]);"
     , "    return $wasmEx.__box_cons($boxVal(v.e[0], fh), $boxVal(v.e[1], ft));"
     , "  }"
-    , "  if (v.t === 5) { return $wasmEx.__box_nil(); }"
-    , "  if (v.t === 11) {"
+    , "  if (v.t === " ++ String.fromInt layout.tagNil ++ ") { return $wasmEx.__box_nil(); }"
+    , "  if (v.t === " ++ String.fromInt layout.tagStream ++ ") {"
     , "    // W7c: a STREAM (`open`'s result, `readByte`'s argument).  Its payload"
     , "    // words are RAW (fd, flags), not pointers, so the cell carries the two"
     , "    // words and the host keeps the pair opaquely — no JS code inspects a"
     , "    // stream, because every stream prim is a served seat."
     , "    return $wasmEx.__box_stream(BigInt(v.e[0]), BigInt(v.e[1]));"
     , "  }"
-    , "  if (v.t === 10) {"
+    , "  if (v.t === " ++ String.fromInt layout.tagVector ++ ") {"
     , "    var n = v.e.length;"
     , "    var ps = [];"
     , "    var fe = (fl !== null && typeof fl === \"object\" && fl.e !== undefined) ? fl.e : 0;"
@@ -3075,11 +3187,11 @@ wasmHost bridge entryShape =
     , "// UNBOXING: a :val cell -> the JS-native osier value, dispatched on its TAG."
     , "function $unboxVal(p) {"
     , "  var tag = Number($wasmEx.__unbox_tag(p));"
-    , "  if (tag === 0) { return Number($wasmEx.__unbox_int(p)); }"
-    , "  if (tag === 12) { return $wasmBitsF64($wasmEx.__unbox_float(p)); }"
-    , "  if (tag === 3) { return Number($wasmEx.__unbox_bool(p)) !== 0; }"
-    , "  if (tag === 1) { return { t: 1, b: $wasmRead($wasmEx.__unbox_data(p), $wasmEx.__unbox_len(p)) }; }"
-    , "  if (tag === 2) {"
+    , "  if (tag === " ++ String.fromInt layout.tagNumber ++ ") { return Number($wasmEx.__unbox_int(p)); }"
+    , "  if (tag === " ++ String.fromInt layout.tagFloat ++ ") { return $wasmBitsF64($wasmEx.__unbox_float(p)); }"
+    , "  if (tag === " ++ String.fromInt layout.tagBoolean ++ ") { return Number($wasmEx.__unbox_bool(p)) !== 0; }"
+    , "  if (tag === " ++ String.fromInt layout.tagString ++ ") { return { t: " ++ String.fromInt layout.tagString ++ ", b: $wasmRead($wasmEx.__unbox_data(p), $wasmEx.__unbox_len(p)) }; }"
+    , "  if (tag === " ++ String.fromInt layout.tagSymbol ++ ") {"
     , "    // W7c: A SYMBOL'S BODY IS A C STRING, NOT A (pointer, length) PAIR.  The"
     , "    // val arm's `Rt.intern` builds `mkval(2, cstrPointer)` — payload word 0"
     , "    // is the NUL-terminated name and word 1 is UNWRITTEN — so the length"
@@ -3090,9 +3202,9 @@ wasmHost bridge entryShape =
     , "    // of `$boxVal`'s `$enc(v.e[0])`."
     , "    return { t: 2, e: [$cstr($wasmEx.__unbox_data(p))] };"
     , "  }"
-    , "  if (tag === 4) { return { t: 4, e: [$unboxVal($wasmEx.__vec_get(p, 0n)), $unboxVal($wasmEx.__vec_get(p, 1n))] }; }"
-    , "  if (tag === 5) { return $NIL; }"
-    , "  if (tag === 11) {"
+    , "  if (tag === " ++ String.fromInt layout.tagCons ++ ") { return { t: " ++ String.fromInt layout.tagCons ++ ", e: [$unboxVal($wasmEx.__vec_get(p, 0n)), $unboxVal($wasmEx.__vec_get(p, 1n))] }; }"
+    , "  if (tag === " ++ String.fromInt layout.tagNil ++ ") { return $NIL; }"
+    , "  if (tag === " ++ String.fromInt layout.tagStream ++ ") {"
     , "    // W7c: the STREAM arm (see `$boxVal`'s).  Payload word 0 is the fd (or"
     , "    // the string-stream index) and word 1 the packed flags word the runtime"
     , "    // tests with `payload(stream, 1) > 1`.  BOTH are RAW words, so they are"
@@ -3101,13 +3213,13 @@ wasmHost bridge entryShape =
     , "    // fd is not (MEASURED: it answered the fd plus the stride)."
     , "    return { t: 11, e: [Number($wasmEx.__unbox_data(p)), Number($wasmEx.__unbox_len(p))] };"
     , "  }"
-    , "  if (tag === 10) {"
+    , "  if (tag === " ++ String.fromInt layout.tagVector ++ ") {"
     , "    var n = Number($wasmEx.__unbox_len(p));"
     , "    var out = [];"
     , "    for (var i = 0; i < n; i = i + 1) { out.push($unboxVal($wasmEx.__vec_get(p, BigInt(i)))); }"
     , "    return { t: 10, e: out };"
     , "  }"
-    , "  if (tag === 6) {"
+    , "  if (tag === " ++ String.fromInt layout.tagLambda ++ ") {"
     , "    // W7d: THE CLOSURE HANDLE.  The cell names a function this host put in"
     , "    // the table, so the value that comes back is that same function —"
     , "    // callable on this side (`$app`), and identical to the one that went"

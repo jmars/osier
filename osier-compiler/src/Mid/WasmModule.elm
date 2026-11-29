@@ -1,4 +1,4 @@
-module Mid.WasmModule exposing (compileEntry)
+module Mid.WasmModule exposing (compileEntry, word32ProbeModule)
 
 -- Mid.WasmModule — the osier/mid SPLIT's driver: sources -> `Mid.Ir` -> the
 -- program's two halves, the front end's to JavaScript (`Mid.Js.Emit`) and the
@@ -132,8 +132,69 @@ entry, the base64-embedded wasm module + its host for a mid entry.
 `typeCtlLit` is the front end's literal-flip switch, threaded here so this lane
 lowers exactly the tree the QBE and JS lanes do for the same flags.
 -}
-compileEntry : MidRt.Runtime -> List String -> List String -> List String -> String -> Bool -> Result String String
-compileEntry rt corpusSources groupSources groupMids entryKey typeCtlLit =
+compileEntry : MidRt.Runtime -> Bool -> Int -> List String -> List String -> List String -> String -> Bool -> Result String String
+compileEntry rt wordVal wordWidth corpusSources groupSources groupMids entryKey typeCtlLit =
+    case layoutOf wordVal wordWidth of
+        Err msg ->
+            Err msg
+
+        Ok layout ->
+            compileEntryAt layout rt corpusSources groupSources groupMids entryKey typeCtlLit
+
+
+{-| THE VALUE-LAYOUT SELECTION (VAL-REMOVAL V2/J1/J2): the js/wasm lane's ONE
+`RtLayout.ValLayout` instance.  `QBE_VALREP=val` is the shipping 40-byte cell
+(`valLayout`); `QBE_VALREP=word QBE_WORDWIDTH=32` is the 4-byte word
+(`word32Layout`).  Every other pairing is refused BY NAME here as well as in
+`run.js`, so a caller that bypasses the CLI (a test, a script) cannot compile a
+representation nobody asked for.
+-}
+layoutOf : Bool -> Int -> Result String RtLayout.ValLayout
+layoutOf wordVal wordWidth =
+    if not wordVal then
+        if wordWidth == 32 then
+            Err "wasm: QBE_WORDWIDTH=32 cannot be asked for with QBE_VALREP=val — the val arm's 40-byte cell has no word width"
+
+        else
+            Ok RtLayout.valLayout
+
+    else if wordWidth == 32 then
+        Ok RtLayout.word32Layout
+
+    else
+        Err ("wasm: the js lane has no "
+                ++ String.fromInt wordWidth
+                ++ "-bit word — a 64-bit word does not fit a JS number (BigInt is parked, plan F1); set QBE_WORDWIDTH=32"
+            )
+
+
+{-| THE WIDTH-32 LAYOUT PROBE (V2/J2, R5): the word32 instance's module-level
+emit-shape check.  It compiles and (the row asserts) `WebAssembly.validate`s;
+its layout constants are the `word32Layout` fields the emitter read.
+-}
+word32ProbeModule : Result String WasmBin.Bytes
+word32ProbeModule =
+    WasmEmit.word32ProbeModule RtLayout.word32Layout
+
+
+{-| THE WORD32 PROGRAM GATE (VAL-REMOVAL V2 wave 1).  The js lane's value model
+is ported for the LAYOUT (`word32ProbeModule` asserts it and validates); the
+PROGRAM path is wave 2's (the boundary marshalling, the boot printer and every
+value-model seat).  A program at word32 therefore refuses BY NAME here instead
+of emitting a half-w32 artifact that would link cleanly and read the wrong
+bytes — the U1b/U1c-1 fail-closed rule.
+-}
+word32ProgramRefusal : String
+word32ProgramRefusal =
+    "wasm: the 4-byte word value model is not ported to a program yet (VAL-REMOVAL V2 wave 1: J1-J3 land the LAYOUT and the emit-shape probe; the boundary marshalling, the boot printer and every value-model seat are wave 2 / U1c-2b's). The width-32 layout itself is proven by word32ProbeModule (R5)"
+
+
+compileEntryAt : RtLayout.ValLayout -> MidRt.Runtime -> List String -> List String -> List String -> String -> Bool -> Result String String
+compileEntryAt layout rt corpusSources groupSources groupMids entryKey typeCtlLit =
+    if RtLayout.isWord32Layout layout then
+        Err word32ProgramRefusal
+
+    else
     -- W3: the group's user `.mid` modules are loaded FIRST, through the QBE
     -- lane's own two-phase loader (`Mid.QbeModule.loadUserMids`: parse all,
     -- then check+lower each against the runtime's exported keys UNION every
@@ -168,7 +229,7 @@ compileEntry rt corpusSources groupSources groupMids entryKey typeCtlLit =
                                                                             typeCtlLit
                                                                             userModules
                                                                             groupSources
-                                                                            |> Result.andThen (\program -> emitSplit program entryKey)
+                                                                            |> Result.andThen (\program -> emitSplit layout program entryKey)
                                                                     )
                                                         )
                                             )
@@ -454,15 +515,15 @@ servedPrims =
 {-| THE SPLIT ITSELF: which half owns the entry, that half's reach from it, and
 the emission.
 -}
-emitSplit : Program -> String -> Result String String
-emitSplit program entryKey =
+emitSplit : RtLayout.ValLayout -> Program -> String -> Result String String
+emitSplit layout program entryKey =
     if Set.member entryKey program.frontKeys then
-        emitFront program entryKey
+        emitFront layout program entryKey
 
     else if Set.member entryKey (midKeys program) then
         reach program (midKeys program) entryKey []
             |> Result.map List.reverse
-            |> Result.andThen (emitWasm program entryKey)
+            |> Result.andThen (emitWasm layout program entryKey)
 
     else
         Err ("wasm: unknown global referenced: " ++ entryKey)
@@ -478,8 +539,8 @@ lowered to wasm, not the JS transcription.  The edges the front end names are
 seeded after it, so a program that also calls a mid defun gets one module with
 both.
 -}
-emitFront : Program -> String -> Result String String
-emitFront program entryKey =
+emitFront : RtLayout.ValLayout -> Program -> String -> Result String String
+emitFront layout program entryKey =
     case reachFront program entryKey [] [] of
         Err msg ->
             Err msg
@@ -496,10 +557,11 @@ emitFront program entryKey =
                             ordered =
                                 List.reverse reached
                         in
-                        WasmEmit.emitBoundaryModule MidRt.rawAbi program.defuns ordered
+                        WasmEmit.emitBoundaryModuleAt layout MidRt.rawAbi program.defuns ordered
                             |> Result.andThen
                                 (\bytes ->
                                     JsEmit.emitProgramWasm
+                                        layout
                                         { b64 = WasmBin.base64 bytes
                                         , exports = "__boot" :: ordered
                                         , seats = servedSeats
@@ -594,8 +656,8 @@ bootSeeds =
 {-| The wasm half: the reached mid defuns as a module (exported by key) and the
 host block that instantiates it and calls the entry's export.
 -}
-emitWasm : Program -> String -> List String -> Result String String
-emitWasm program entryKey keys =
+emitWasm : RtLayout.ValLayout -> Program -> String -> List String -> Result String String
+emitWasm layout program entryKey keys =
     case Dict.get entryKey program.defuns of
         Nothing ->
             Err ("wasm: unknown global referenced: " ++ entryKey)
@@ -617,7 +679,7 @@ emitWasm program entryKey keys =
                     )
 
             else
-                WasmEmit.emitModule MidRt.rawAbi program.defuns keys
+                WasmEmit.emitModuleAt layout MidRt.rawAbi program.defuns keys
                     |> Result.map (\bytes -> hostText (WasmBin.base64 bytes) entryKey)
 
 
