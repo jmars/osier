@@ -879,6 +879,30 @@ QBE_VALREP=val run_mid user-mid-paramcell-val UserMidParamcellRun.main tools/qbe
 # fixture header.)
 run_mid user-mid-wordparam UserMidWordparamRun.main tools/qbe/fixtures/user-mid-wordparam.elm tools/qbe/fixtures/user-mid-wordparam.mid
 QBE_VALREP=val run_mid user-mid-wordparam-val UserMidWordparamRun.main tools/qbe/fixtures/user-mid-wordparam.elm tools/qbe/fixtures/user-mid-wordparam.mid
+# THIS UNIT (F11): a RAW WORD PRODUCER as a VALUE-ABI CALL ARGUMENT — F7's
+# caller's half, on the WORD arm only.  A call site stages every argument as a
+# Value, so before F11 `word k = payload(a, 0); f(k)` died at emit with "raw word
+# binder read in a VALUE position" (the F7 record's pinned limitation) — and that
+# is exactly what the WORD arm can now do: a Value there IS its tagged word, so
+# the argument is staged as `mknum(k)`'s own shape (the fixnum fit test, then
+# `Rt.boxInt`), i.e. the callee receives the value `mknum(k)` would have made.
+# The golden 42 82 100 42 42 11 is BEHAVIOURAL, one slot per claim: the F7 shape
+# verbatim (42), the same call in TAIL position (82 — a different call path,
+# `directCall`'s tcall arm, through the same stager), a POINTER-shaped word from
+# `allocvec` against `mknum(p)` of the same p (100 = the two payloads are EQUAL;
+# the fixnum round trip at 8 bytes accepts a heap address, so the staged value is
+# the same wrap `mknum` makes), the `val` control (42, staged exactly as before),
+# the WORD-ABI control (42, a raw position that never used this seat) and an
+# ARRAY-ADDRESS argument (11 — the seat admits any `rawWord` temp, so a `*T`
+# argument became spellable at a value-ABI call site too, and the callee
+# dereferences what it receives).
+run_mid user-mid-wordarg UserMidWordargRun.main tools/qbe/fixtures/user-mid-wordarg.elm tools/qbe/fixtures/user-mid-wordarg.mid
+# THE VAL ARM KEEPS THE REFUSAL, byte for byte — there a Value is a 40-byte cell
+# and a raw word is not one, so the same program must be REFUSED by name rather
+# than boxed.  `run_midref` asserts the compile fails WITH the 'err' refusal and
+# that the message names the staging seat (so an unrelated J-reject cannot pass
+# the row).
+run_midref user-mid-wordarg-val UserMidWordargRun.main tools/qbe/fixtures/user-mid-wordarg.elm tools/qbe/fixtures/user-mid-wordarg.mid "raw word binder read in a VALUE position" QBE_VALREP=val
 # THIS UNIT: C's `else if` CHAIN, end to end on BOTH arms.  The surface used to
 # accept one else spelling only — a braced block — so `else if (c) {..}` was a
 # syntax error (`expected `{`` at the `if`) and `else { if (c) {..} }` was the

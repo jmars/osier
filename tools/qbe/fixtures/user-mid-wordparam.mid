@@ -49,13 +49,13 @@
 // the same caller-side refusal as the computed-word argument below.  The
 // emission is pinned; the end-to-end run is unreachable until that seat moves.
 //
-// THE CALLER'S SHAPE, measured and stated: every call below passes a LITERAL
-// (`boxUp(41)`), because a value-ABI call site stages an argument as a Value and
-// a RAW word PRODUCER cannot be staged that way — `word k = payload(a, 0);
-// boxUp(k)` is still refused, at the CALLER, with "raw word binder read in a
-// VALUE position".  That is a separate seat (argument staging) and a separate
-// defect; F7 is the callee's half, and a caller CAN spell the argument as a
-// literal or a literal-initialised `word` local (both MEASURED to compile).
+// THE CALLER'S SHAPE: every call below passes a LITERAL (`boxUp(41)`), because
+// this file pins the CALLEE's half only.  F11 fixed the caller's half for the
+// WORD arm (a raw word producer is staged as `mknum(k)`'s own shape) and kept
+// the refusal on the val arm — `tools/qbe/fixtures/user-mid-wordarg.mid` is that
+// pin, and `word k = payload(a, 0); boxUp(k)` is refused there only under
+// QBE_VALREP=val.  Nothing in THIS file moves with it: a literal argument never
+// entered the staging seat's raw-word arm.
 module UserMidWordparam
 
 export UserMidWordparam.box : val -> val

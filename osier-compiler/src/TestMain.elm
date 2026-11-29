@@ -15667,7 +15667,7 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "F7 THE CALLER'S HALF IS STILL OPEN (a PINNED LIMITATION, not a regression): a value-ABI call site stages every argument as a Value, so a RAW word producer cannot be passed — `word k = payload(a, 0); f(k)` is a loud 'raw word binder read in a VALUE position' at the CALLER on both arms.  A caller CAN spell the argument as a literal or a literal-initialised `word` local (both MEASURED to compile), which is what the fixture drives; this row is here so that a future fix of the staging seat flips a test instead of a golden"
+    , check "F7 THE CALLER'S HALF — BOXES ON THE WORD ARM, REFUSES ON THE VAL ARM (F11 fixed the word arm; the VAL-ARM refusal is the same text, byte for byte): a value-ABI call site stages every argument as a Value, so on the VAL arm `word k = payload(a, 0); f(k)` is still the loud 'raw word binder read in a VALUE position' at the CALLER (there a Value is a 40-byte cell, not a word).  On the WORD arm the same source COMPILES, with the argument boxed at the staging seat — the F11 rows below pin that half"
         (case b6SsaAt rt "F7c.caller" "module F7c\ndefun F7c.f(w : word) -> val {\n  return mknum(w + 1);\n}\ndefun F7c.caller(a : val) -> val {\n  word k = payload(a, 0);\n  return F7c.f(k);\n}" of
             Err msg ->
                 String.contains "raw word binder read in a VALUE position" msg
@@ -15682,6 +15682,111 @@ checks rt rawMidText =
 
             Ok _ ->
                 False
+        )
+    , check "F11 THE CALLER'S HALF, WORD ARM (the F7 limitation, now fixed): `word k = payload(a, 0); F11c.f(k)` — a raw word PRODUCER staged as a value-ABI call ARGUMENT — compiles on the WORD arm, and the argument is boxed at the STAGING seat: the caller body carries the seat (the `fixok`/`fixbox` labels and the `Rt.boxInt` call) and then hands the staged slot's word to the callee.  RED-FIRST, MEASURED on the pristine base: this source emitted `err qbe: raw word binder read in a VALUE position (binder id 2)`"
+        (case f7Arms rt rawMidText f11CallerMid of
+            ( _, Ok ssa ) ->
+                case ssaFuncText "$q_F11c_x2ecaller" ssa of
+                    Just fw ->
+                        String.contains "fixok" fw
+                            && String.contains "fixbox" fw
+                            && String.contains "$q_Rt_x2eboxInt" fw
+                            && String.contains "call $q_F11c_x2ef(l %t" fw
+
+                    Nothing ->
+                        False
+
+            _ ->
+                False
+        )
+    , check "F11 THE BOX IS `mknum`'s OWN SEAT: the staged argument's test is the same `=l shl` / `=l sar` fixnum round trip and the same `Rt.boxInt` failure arm the `mknum` cell emits (`wordToValue` is ONE function both seats call), so the callee receives the value `mknum(k)` would have made — the census prov (`argstage` vs `dyn`) is the only difference"
+        (case f7Arms rt rawMidText f11CallerMid of
+            ( _, Ok ssa ) ->
+                case ssaFuncText "$q_F11c_x2ecaller" ssa of
+                    Just fw ->
+                        String.contains "=l shl %t" fw
+                            && String.contains "=l sar %t" fw
+                            && String.contains "=w ceql %t" fw
+
+                    Nothing ->
+                        False
+
+            _ ->
+                False
+        )
+    , check "F11 THE VAL CONTROL — a `val` argument is staged EXACTLY as before F11, on BOTH arms, with NO fit test and NO `Rt.boxInt`: the hook fires only for a binder in `rawWord`, so the ordinary path cannot move.  The two arms' staging differ as they always did (the val arm hands the callee the SLOT ADDRESS, the word arm the value WORD loaded from it)"
+        (case f7Arms rt rawMidText f11ValArgMid of
+            ( Ok ssaV, Ok ssaW ) ->
+                (case ( ssaFuncText "$q_F11v_x2ecaller" ssaV, ssaFuncText "$q_F11v_x2ecaller" ssaW ) of
+                    ( Just fv, Just fw ) ->
+                        String.contains "call $q_F11v_x2ef(l %s" fv
+                            && String.contains "call $q_F11v_x2ef(l %t" fw
+                            && List.all (\x -> not (String.contains "fixbox" x) && not (String.contains "boxInt" x)) [ fv, fw ]
+
+                    _ ->
+                        False
+                )
+
+            _ ->
+                False
+        )
+    , check "F11 THE WORD-ABI CONTROL — a raw word argument to a WORD-ABI callee stays a RAW PASS: `word r = F11w.plus1(k);` resolves through `rawWordArg` (a raw position, never the staging seat), so the caller carries no fit test and no box call"
+        (case f7Arms rt rawMidText f11WabiMid of
+            ( _, Ok ssa ) ->
+                case ssaFuncText "$q_F11w_x2ecaller" ssa of
+                    Just fw ->
+                        String.contains "call $q_F11w_x2eplus1(l " fw
+                            && not (String.contains "fixbox" fw)
+                            && not (String.contains "boxInt" fw)
+
+                    Nothing ->
+                        False
+
+            _ ->
+                False
+        )
+    , check "F11 THE `*T`/ARRAY WIDENING (a MEASURED consequence, stated rather than hidden): an array binder is a `rawWord` temp like any other, so the same staging seat admits an ARRAY ADDRESS as a value-ABI call argument on the word arm — the address crosses as the fixnum wrap `mknum(p)` makes (the 8-byte fit test is the `shl`/`sar` round trip, which an address passes) and the callee's `p[0]` read untags it back.  Before F11 this was the SAME caller-side refusal.  The VAL arm refuses the same source with the same message, and the wrap is still not a GC root (the `mknum(ptr)` hazard, unchanged)"
+        (case f7Arms rt rawMidText f11ArrArgMid of
+            ( Err msg, Ok ssa ) ->
+                String.contains "raw word binder read in a VALUE position" msg
+                    && (case ssaFuncText "$q_F11a_x2eg" ssa of
+                            Just fw ->
+                                String.contains "fixbox" fw
+                                    && String.contains "call $q_F11a_x2ef(l %t" fw
+
+                            Nothing ->
+                                False
+                       )
+
+            _ ->
+                False
+        )
+    , check "F11 CENSUS — the staging seat's box has its OWN prov: the word-arm lowering of the F11 caller shape counts `boxint_argstage=1` (beside the callee's own `mknum` in `boxint_dyn`), so a QBE_LOWCENSUS line tells an ARGUMENT-STAGING box from a `mknum` cell's.  The counter is a SEAT count, not an execution count: `wordToValue` emits the box block unconditionally, so the column reads 1 even for a word that fits"
+        (case f11WordCensus rawMidText "F11c.caller" f11CallerMid of
+            Just line ->
+                String.contains " boxint_argstage=1 " line
+                    && String.contains " boxint_dyn=" line
+                    && String.contains " boxint_total=" line
+
+            Nothing ->
+                False
+        )
+    , check "F11 THE OTHER POSITIONS THAT REACH `lowerVal` WITH A RAW BINDER ARE CHECKER REFUSALS (MEASURED, one probe each): `val v = k;` is a class mismatch, `return k;` in a `-> val` defun is 'return is word', `withroots [k]` is 'only val binders can be rooted', and a store into a struct `val` field is 'needs val, got word' — so the CALL ARGUMENT is the whole caller-side surface the staging seat has to cover, and no other position reaches the emit"
+        (let
+            refused frag src =
+                case b6CheckErr rt src of
+                    Err msg ->
+                        String.contains frag msg
+
+                    Ok _ ->
+                        False
+         in
+         List.all identity
+            [ refused "declares val but its initializer is word" "module F11p1\ndefun F11p1.f(a : val) -> val {\n  word k = payload(a, 0);\n  val v = k;\n  return v;\n}"
+            , refused "return is word but" "module F11p2\ndefun F11p2.f(a : val) -> val {\n  word k = payload(a, 0);\n  return k;\n}"
+            , refused "only val binders can be rooted" "module F11p3\ndefun F11p3.f(a : val) -> val {\n  word k = payload(a, 0);\n  return withroots [k] {\n    return mknum(k);\n  };\n}"
+            , refused "needs val, got word" "module F11p4\nstruct Box { v : val; n : word; }\ndefun F11p4.f(a : val) -> val {\n  word k = payload(a, 0);\n  Box b;\n  b.v = k;\n  return b.v;\n}"
+            ]
         )
 
     -- ---- B6: STRUCT PARAMETERS BY VALUE ----
@@ -20761,6 +20866,77 @@ f7Funcs rt rawMidText sym src =
                     Nothing
     in
     ( pick valRes, pick wordRes )
+
+
+{-| F11's probes: the F7 CALLER shape (a raw word PRODUCER staged as a
+value-ABI call argument), beside a `val`-argument control and a word-ABI-callee
+control.  The probe defun is FIRST in each source because `emitUserSsaWord`
+lowers the FIRST defun as the entry, and its key is the one each row greps.
+-}
+f11CallerMid : String
+f11CallerMid =
+    "module F11c\ndefun F11c.caller(a : val) -> val {\n  word k = payload(a, 0);\n  return F11c.f(k);\n}\ndefun F11c.f(w : word) -> val {\n  return mknum(w + 1);\n}"
+
+
+f11ValArgMid : String
+f11ValArgMid =
+    "module F11v\ndefun F11v.caller(a : val) -> val {\n  return F11v.f(a);\n}\ndefun F11v.f(x : val) -> val {\n  return x;\n}"
+
+
+f11WabiMid : String
+f11WabiMid =
+    -- `mknum!` (the ASSERTED fixnum) rather than `mknum`, so the caller carries
+    -- no box of its OWN and the row's "no fit test, no box" really is about the
+    -- raw word argument.
+    "module F11w\ndefun F11w.caller(a : val) -> val {\n  word k = payload(a, 0);\n  word r = F11w.plus1(k);\n  return mknum!(r);\n}\ndefun F11w.plus1(w : word) -> word {\n  return w + 1;\n}"
+
+
+f11ArrArgMid : String
+f11ArrArgMid =
+    "module F11a\ndefun F11a.g(a : val) -> val {\n  word[2] arr = { 11, 22 };\n  return F11a.f(arr);\n}\ndefun F11a.f(p : *word) -> val {\n  return mknum(p[0]);\n}"
+
+
+{-| F11's census read: `emitUserSsaWord`'s lowering with the run's
+QBE_LOWCENSUS counters returned (`censusSummary`), so a row can name the BOXING
+SEAT (`boxint_argstage`) instead of inferring it from a shape.
+-}
+f11WordCensus : String -> String -> String -> Maybe String
+f11WordCensus rawMidText entryKey src =
+    case ( Rt.parseUserModule src, Rt.loadArm True 64 rawMidText ) of
+        ( Ok parsed, Ok wordRt ) ->
+            case Rt.checkLowerUserModule wordRt.exportedTypes parsed of
+                Err _ ->
+                    Nothing
+
+                Ok m ->
+                    QbeLower.lowerWithCensus
+                        RtLayout.wordLayout
+                        { wordRt
+                            | abi = Dict.union wordRt.abi m.abi
+                            , floatRet = Set.union wordRt.floatRet m.floatRet
+                            , valParams = Dict.union wordRt.valParams m.valParams
+                            , structRef = Rt.structRefMerge wordRt.structRef m.structRef
+                            , structParam = Dict.union wordRt.structParam m.structParam
+                        }
+                        True
+                        False
+                        False
+                        True
+                        True
+                        True
+                        True
+                        0
+                        False
+                        { leafFree = True, fastPayload = True }
+                        QbeTypes.empty
+                        (rtArities m.defuns)
+                        m.defuns
+                        entryKey
+                        |> Result.toMaybe
+                        |> Maybe.map (Tuple.second >> QbeLower.censusSummary)
+
+        _ ->
+            Nothing
 
 
 {-| F7's BACKSTOP probe: a HAND-BUILT defun whose raw argument is a VALUE binder.
