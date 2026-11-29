@@ -3984,8 +3984,8 @@ if [ ! -f "$ROOT/$NATIVE" ]; then
   echo "FAIL native-driver-arm: $NATIVE is missing"; FAIL=1
 elif grep -qE 'case Rt\.load rtText of' "$ROOT/$NATIVE"; then
   echo "FAIL native-driver-arm: the native driver loads the runtime with Rt.load (= loadArm False, the VAL splice) while emitting the WORD arm"; FAIL=1
-elif ! grep -qE 'case Rt\.loadArm True rtText of' "$ROOT/$NATIVE"; then
-  echo "FAIL native-driver-arm: the native driver's runtime load is not the word splice (expected 'Rt.loadArm True rtText')"; FAIL=1
+elif ! grep -qE 'case Rt\.loadArm True [0-9]+ rtText of' "$ROOT/$NATIVE"; then
+  echo "FAIL native-driver-arm: the native driver's runtime load is not the word splice at a width (expected 'Rt.loadArm True <width> rtText' — VAL-REMOVAL U1c-1 gave loadArm a width argument)"; FAIL=1
 else
   echo "PASS native-driver-arm: the self-hosted driver loads the runtime through the SAME arm its flags emit (Rt.loadArm True)"
 fi
