@@ -10473,10 +10473,16 @@ defun Rt.applyTailGo(state : word, fslot : word) -> val {
       call Rt.copyWords(abuf, args, rem * 5);
       // <<< QBE_VAL-ONLY
       // >>> QBE_WORDVAL-ONLY
-      // ONE WORD PER ARG (perf word-arm-closures): `abuf` is `allocvec(rem)`,
-      // which is a code-10 block of `rem` WORDS here, and the staged block it
-      // copies from has the same cell width.
+      // ONE CELL PER ARG (perf word-arm-closures): `abuf` is `allocvec(rem)`,
+      // which is a code-10 block of `rem` CELLS here, and the staged block it
+      // copies from has the same cell width — a VALUE cell, so the copy is the
+      // value-unit copy at 4 bytes and the machine-word copy at 8.
+      // >>> QBE_W32-ONLY
+      call Rt.copyVals(abuf, args, rem);
+      // <<< QBE_W32-ONLY
+      // >>> QBE_W64-ONLY
       call Rt.copyWords(abuf, args, rem);
+      // <<< QBE_W64-ONLY
       // <<< QBE_WORDVAL-ONLY
       call Rt.rootPop();
       // ...the DANCE-pop above, and the ARGS-pop here.  This second pop is the
@@ -10532,7 +10538,12 @@ defun Rt.applyTailGo(state : word, fslot : word) -> val {
         // word-arm-closures).  `r` is a `:val`, i.e. a pointer to ONE 8-byte
         // word here, so cell 0 of the staged block is one word; and the args
         // advance is the same stride `Rt.applyGo`'s over-applied arm takes.
+        // >>> QBE_W32-ONLY
+        call Rt.copyVals(fslot, r, 1);
+        // <<< QBE_W32-ONLY
+        // >>> QBE_W64-ONLY
         call Rt.copyWords(fslot, r, 1);
+        // <<< QBE_W64-ONLY
         sp->args = args + rem * VALBYTES;
         // <<< QBE_WORDVAL-ONLY
         sp->nargs = nargs - rem;
@@ -10569,17 +10580,12 @@ defun Rt.applyTailGo(state : word, fslot : word) -> val {
 //     after the allocvec (the cStrFill lesson: the allocvec may have scavenged
 //     it).  `code` needs no such care: a desc is static data.
 defun Rt.applyPartGo(state : val, f : val) -> val {
-  // >>> QBE_W32-ONLY
-  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
-  // is the whole statement: its body is not width-ported, so a 4-byte-word
-  // program that reaches it must stop loudly rather than run 8-byte strides
-  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
-  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
-  // the 64-bit collector's behaviour moved.
-  call Rt.die(rawstr("qbe-rt: w32: PARTIAL APPLICATION is not width-ported yet (VAL-REMOVAL U1c-3): Rt.applyPartGo copies the staged arg block with Rt.copyWords, the MACHINE-word copy"));
-  return mknil;
-  // <<< QBE_W32-ONLY
-  // >>> QBE_W64-ONLY
+  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN IS WIDTH-FOLLOWING: the capture block is
+  // a code-10 body of VALUE cells, so every offset is `* VALBYTES` (the 8-byte
+  // text substitutes the same `* 8` it always spelled) and every copy is the
+  // VALUE-unit copy at 4 bytes (`Rt.copyVals`) and `Rt.copyWords` at 8 — one
+  // cell is one machine word there, so the two agree in effect and the 8-byte
+  // emit is byte-identical (the corpus is the proof).
   *ApplyState sp = payload(state, 0);
   word code = payload(f, 0);
   // >>> QBE_VAL-ONLY
@@ -10614,9 +10620,16 @@ defun Rt.applyPartGo(state : val, f : val) -> val {
   // arm's `* 40`).  A mixed spelling — a word LENGTH with a 40-byte OFFSET —
   // writes each range over the previous one: the captures would overwrite the
   // applied args, which the closure then reads as params.
+  // >>> QBE_W32-ONLY
+  call Rt.copyVals(envv, env2, napp);
+  call Rt.copyVals(envv + napp * VALBYTES, args, nargs);
+  call Rt.copyVals(envv + (napp + nargs) * VALBYTES, env2 + napp * VALBYTES, capslen);
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   call Rt.copyWords(envv, env2, napp);
   call Rt.copyWords(envv + napp * 8, args, nargs);
   call Rt.copyWords(envv + (napp + nargs) * 8, env2 + napp * 8, capslen);
+  // <<< QBE_W64-ONLY
   // THE BODY'S ALLOCATION IS A SAFEPOINT AND `envv` IS A RAW WORD (perf
   // word-arm-closures FIX, review BLOCKER).  The val arm has NO second
   // allocation here — `mkval(6, ..)` only writes a 40-byte record — so this
@@ -10650,7 +10663,6 @@ defun Rt.applyPartGo(state : val, f : val) -> val {
   vstore(body, 3, total * 8);
   return mkval(6, body);
   // <<< QBE_WORDVAL-ONLY
-  // <<< QBE_W64-ONLY
 }
 // THE ARGUMENT PITCH IS THE VALUE STRIDE (perf word-arm-hostpath).  The
 // `rt_callN` chain below loads argument k through `buf + PITCH*k`, and `buf` is
@@ -10856,6 +10868,35 @@ defun Rt.copyWordsGo(dst : word, src : word, cnt : word) -> word {
     recur(dst, src, cnt);
   }
 }
+// >>> QBE_W32-ONLY
+// THE VALUE-CELL COPY AT 4 BYTES (VAL-REMOVAL V1/U1c-2a).  `Rt.copyWords` above
+// is a MACHINE-word copy — 8 bytes a step — which is exactly right for the
+// runtime's C-shaped blocks (a frame header, a staged block's raw words) and
+// exactly wrong for a block of VALUE cells at 4 bytes, where a step is half a
+// machine word.  The apply family copies value cells, so it has its own seat,
+// spelled with the value-unit pair (`vload`/`vstore`) and therefore
+// width-following by construction.  IT EXISTS ONLY IN THE 4-BYTE TEXT: at 8
+// bytes the callers keep `Rt.copyWords` (one cell is one machine word there)
+// and the emit is byte-identical — the corpus is the proof, and the W32 region
+// is what keeps a defun nothing calls at 8 bytes out of the 8-byte .ssa.
+defun Rt.copyVals(dst : word, src : word, n : word) -> word {
+  word cnt = rawcall malloc(8);
+  wstore(cnt, 0, n);
+  call Rt.copyValsGo(dst, src, cnt);
+  rawcall free(cnt);
+  return 0;
+}
+defun Rt.copyValsGo(dst : word, src : word, cnt : word) -> word {
+  word i = wload(cnt, 0);
+  if (i == 0) {
+    return 0;
+  } else {
+    vstore(dst, i - 1, vload(src, i - 1));
+    wstore(cnt, 0, i - 1);
+    recur(dst, src, cnt);
+  }
+}
+// <<< QBE_W32-ONLY
 // ===== Q1b STAGE 1: THE STAGING SEAT A `tcall` NEEDS =====================
 // Rt.stage-tail(argblock, nargs) -> buf stages ONE copy of the caller's
 // contiguous 40-byte-per-arg block into memory that SURVIVES the caller's

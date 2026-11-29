@@ -13,6 +13,7 @@ module Mid.Rt
         , conSeeds
         , driverSeeds
         , lowerSeatSeeds
+        , word32Seeds
         , wordArmSeeds
         , gcSeeds
         , youngGcSeeds
@@ -2382,6 +2383,15 @@ rtDeps =
           -- not allocvec/allocRaw, so both stay frame-free.
           ( "Rt.copyWords", [ "Rt.copyWordsGo" ] )
         , ( "Rt.copyWordsGo", [] )
+        , -- (VAL-REMOVAL V1/U1c-2a) THE VALUE-CELL COPY.  A defun of its own because
+          -- a value cell is HALF a machine word at 4 bytes, and `Rt.copyWords`
+          -- above is the machine-word copy the runtime's C-shaped blocks need.
+          -- It exists only in the 4-byte runtime TEXT (a `QBE_W32-ONLY` region
+          -- in runtime.mid), so at 8 bytes the key resolves to no defun and
+          -- nothing is emitted: the entry is what lets the 4-byte walk reach it,
+          -- and the 8-byte emit stays byte-identical (the corpus is the proof).
+          ( "Rt.copyVals", [ "Rt.copyValsGo" ] )
+        , ( "Rt.copyValsGo", [] )
         , -- Q1b stage 1: the tcall staging seat's only RawCall edge is the same
           -- raw-word Value-array copy (allocvec is a raw node, not an edge).
           ( "Rt.stage-tail", [ "Rt.copyWords" ] )
@@ -2589,6 +2599,25 @@ youngGcSeeds : List String
 youngGcSeeds =
     keepRtDependencies [ "Rt.gcScavenge", "Rt.vecStoreYoung" ]
 
+
+{-| THE 4-BYTE WORD'S SEED ROOT (VAL-REMOVAL V1/U1c-2a): `Rt.copyVals`, the
+VALUE-CELL copy — `Rt.copyWords`'s twin for a block whose cells are half a
+machine word.  It is the `wordArmSeeds` shape again, one axis over: its DEFUN
+lives inside a `QBE_W32-ONLY` region in runtime.mid (so it does not exist at 8
+bytes at all), while its CALLERS (`Rt.applyPartGo`/`Rt.applyTailGo`) are SHARED
+defuns whose `rtDeps` rows are followed on BOTH widths — so an edge there would
+name an absent defun at 8 bytes and the checker would refuse the compile
+(`unknown global Rt.copyVals`, MEASURED).  A root, added by `Lower.lowerArm`
+only when the instance's word is 4 bytes, is the one shape that works.
+
+WHY IT EXISTS AT ALL: the apply family copies VALUE cells, and at 4 bytes a
+value cell is half a machine word — `Rt.copyWords` would copy two cells' worth
+of bytes per step and leave the odd tail unwritten (a wrong capture block, read
+back as params).
+-}
+word32Seeds : List String
+word32Seeds =
+    keepRtDependencies [ "Rt.copyVals" ]
 
 {-| The Mid-routed CONSTRUCTOR seeds (zigretire stage 5): the Rt defuns Lower
 retargets a surface construct to under QBE_MIDGC=1 — `Rt.con` (the ADT

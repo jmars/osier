@@ -2884,6 +2884,18 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                                     else
                                         []
                                    )
+                                -- THE 4-BYTE WORD'S SEED (VAL-REMOVAL V1/U1c-2a):
+                                -- `Rt.copyVals` exists only in the 4-byte runtime
+                                -- text, and its callers are SHARED defuns, so no
+                                -- `rtDeps` row may name it (that edge is followed
+                                -- at 8 bytes too and would be "unknown global").
+                                -- A root, exactly like `wordArmSeeds` one axis over.
+                                ++ (if layout.wordBytes == 4 then
+                                        List.filter (\k -> not (List.member k surfaceKeys)) (unique MidRt.word32Seeds)
+
+                                    else
+                                        []
+                                   )
                                 -- THE NURSERY SEEDS (GC NURSERY unit): the young
                                 -- defuns exist in the surface only when run.js
                                 -- kept the QBE_MIDGC_YOUNG-ONLY regions, so they
