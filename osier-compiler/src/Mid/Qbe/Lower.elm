@@ -514,6 +514,7 @@ censusKeys =
     , "boxint_total"
     , "boxint_const"
     , "boxint_dyn"
+    , "boxint_argstage"
     , "boxint_biglit"
     ]
 
@@ -7497,38 +7498,10 @@ storeWordCellWith assertFits code words dest s0 =
                                     -- the fit test is a boxed integer, at BOTH
                                     -- widths — the 4-byte arm's box is one raw
                                     -- `w` (`Rt.boxInt`'s body, U1c-2a), so there
-                                    -- is nothing left to refuse here.
-                                    let
-                                        ( sh, s1 ) =
-                                            freshTmp s0
-
-                                        ( back, s2 ) =
-                                            freshTmp s1
-
-                                        ( fits, s3 ) =
-                                            freshTmp s2
-
-                                        ( okLbl, s4 ) =
-                                            freshLbl "fixok" s3
-
-                                        ( boxLbl, s5 ) =
-                                            freshLbl "fixbox" s4
-
-                                        ( joinLbl, s6 ) =
-                                            freshLbl "fixjoin" s5
-                                    in
-                                    Ok
-                                        (s6
-                                            |> emitFixnumFit sh back fits w
-                                            |> closeBlock (Jnz (Il.Tmp fits) okLbl boxLbl)
-                                            |> startBlock boxLbl
-                                            |> (\st -> boxWordInt "dyn" w dest st)
-                                            |> jumpTo joinLbl
-                                            |> startBlock okLbl
-                                            |> storeWordWord (Il.Tmp sh) dest
-                                            |> jumpTo joinLbl
-                                            |> startBlock joinLbl
-                                        )
+                                    -- is nothing left to refuse here.  The shape
+                                    -- is `wordToValue`'s, which the argument
+                                    -- staging seat (F11) shares.
+                                    Ok (wordToValue "dyn" w dest s0)
 
                     else if code == RtLayout.tagBoolean then
                         -- A BOOLEAN: one bit of information, TWO immediates
@@ -7914,6 +7887,49 @@ wordFloatPayload valueWord s0 =
     )
 
 
+{-| THE DYNAMIC NUMERIC WORD — `mknum`'s own shape, in ONE place.
+
+`w` is a raw `l` operand holding the i64.  A word inside the fixnum bound
+becomes the tagged fixnum (`emitFixnumFit` + the shifted store); anything else
+is BOXED by `boxWordInt` (fixnum test failed, so `Rt.boxInt` holds the i64 in a
+code-13 cell).  `prov` names the writer for the QBE_LOWCENSUS box counter:
+`dyn` at the `mknum` cell, `argstage` at a value-ABI call's ARGUMENT STAGING
+(F11) — the two seats share this shape so a word cannot get one policy at a
+`mknum` and another at a call site.
+-}
+wordToValue : String -> Il.Arg -> Int -> S -> S
+wordToValue prov w dest s0 =
+    let
+        ( sh, s1 ) =
+            freshTmp s0
+
+        ( back, s2 ) =
+            freshTmp s1
+
+        ( fits, s3 ) =
+            freshTmp s2
+
+        ( okLbl, s4 ) =
+            freshLbl "fixok" s3
+
+        ( boxLbl, s5 ) =
+            freshLbl "fixbox" s4
+
+        ( joinLbl, s6 ) =
+            freshLbl "fixjoin" s5
+    in
+    s6
+        |> emitFixnumFit sh back fits w
+        |> closeBlock (Jnz (Il.Tmp fits) okLbl boxLbl)
+        |> startBlock boxLbl
+        |> (\st -> boxWordInt prov w dest st)
+        |> jumpTo joinLbl
+        |> startBlock okLbl
+        |> storeWordWord (Il.Tmp sh) dest
+        |> jumpTo joinLbl
+        |> startBlock joinLbl
+
+
 {-| AREA 4 (perf word-arm-area4): THE BOXING SEAT — store `w` into `dest` as a
 BOXED integer, the i64 living in a code-13 heap cell instead of the fixnum's
 tag bits.
@@ -7950,8 +7966,9 @@ boxWordInt prov w dest s0 =
     in
     -- QBE_LOWCENSUS: THIS is the only compiler seat that emits `Rt.boxInt`, so
     -- `prov` names the writer that needed it — `const` (a compile-time word
-    -- outside i61), `dyn` (a runtime word whose fixnum round trip failed) or
-    -- `biglit` (a literal too large for a fixnum).  The runtime boxes from its
+    -- outside i61), `dyn` (a runtime word whose fixnum round trip failed),
+    -- `biglit` (a literal too large for a fixnum) or `argstage` (a raw word
+    -- staged as a value-ABI call argument, F11).  The runtime boxes from its
     -- own `mknum` too; those sites are runtime.mid's text, not this counter.
     storeWordWord word dest s2
 
@@ -14135,7 +14152,36 @@ lowerArgsToSlots args s =
                             ( tslot, s2 ) =
                                 freshSlot s1
                         in
-                        lowerVal arg tslot s2
+                        (case arg of
+                            Var id ->
+                                case Dict.get id s2.c.rawWord of
+                                    Just operand ->
+                                        if wordArm s2 then
+                                            -- F11 — A RAW WORD PRODUCER AS A
+                                            -- VALUE-ABI ARGUMENT (word arm only).
+                                            -- A `word` binder is ONE raw `l`, and
+                                            -- on this arm a Value IS its tagged
+                                            -- word, so the argument is staged as
+                                            -- exactly `mknum`: `wordToValue` is
+                                            -- the seat the `mknum` cell uses
+                                            -- (fixnum fit test, `Rt.boxInt`
+                                            -- otherwise), so the callee receives
+                                            -- the value `mknum(k)` would have
+                                            -- made.  The VAL arm keeps the loud
+                                            -- refusal in `lowerVal`: there a
+                                            -- Value is a 40-byte cell and a raw
+                                            -- word is not one.
+                                            Ok (wordToValue "argstage" operand tslot s2)
+
+                                        else
+                                            lowerVal arg tslot s2
+
+                                    Nothing ->
+                                        lowerVal arg tslot s2
+
+                            _ ->
+                                lowerVal arg tslot s2
+                        )
                             |> Result.map (\s3 -> ( slots ++ [ tslot ], s3 ))
                     )
         )

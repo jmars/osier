@@ -1,0 +1,136 @@
+// user-mid-wordarg.mid — F11: a RAW WORD PRODUCER as a VALUE-ABI CALL
+// ARGUMENT, end to end on the WORD arm (the val arm keeps the refusal).
+//
+// WHAT IS BEING PINNED.  F7 gave a value-ABI defun's `word` parameter a raw
+// word, but the CALLER's half stayed open: a call site stages every argument as
+// a Value, so `word k = payload(a, 0); f(k)` died at emit with
+//
+//   qbe: raw word binder read in a VALUE position (binder id N)
+//
+// on BOTH arms.  On the word arm a Value IS its tagged word, so the argument is
+// staged as exactly `mknum(k)` — the SAME seat (`wordToValue`: the fixnum fit
+// test, then `Rt.boxInt`) — and the callee receives the value `mknum(k)` would
+// have made.  The VAL arm is not boxed (there a Value is a 40-byte cell, not a
+// word) and keeps the loud refusal above, byte for byte; the `-val` row in
+// tools/qbe/qbe-check.sh pins that.
+//
+// THE POSITIONS THAT REACH `lowerVal` WITH A RAW BINDER, MEASURED (word arm):
+// the CALL ARGUMENT is the ONLY one the CHECKER admits — `val v = k;` is a J1
+// class mismatch, `return k;` in a `-> val` defun is J6, `withroots [k]` is J10
+// ("only val binders can be rooted"), a struct `val`-field store is J13 and
+// `vecstore(base, 0, k)` is J1.  So this seat is the whole caller-side surface
+// the fix has to cover, and every other one is refused before any lowering.
+//
+// SLOTS (the driver prints them in this order; the golden is the list):
+//
+//   0  box      the F7 shape verbatim    42   `word k = payload(a,0); boxUp(k)`
+//   1  tail     the same in TAIL position 82  `return inc2(k)` — the tcall
+//                                             stager, a different call path
+//   2  ptr      a POINTER-shaped word    100  `allocvec`'s body address staged
+//                                             as an argument and `mknum(p)` of
+//                                             the same p agree: the emitted
+//                                             difference is 0, printed as 100
+//   3  valArg   a `val` argument (control) 42 the pre-F11 shape, unchanged
+//   4  wabi     a WORD-ABI callee (control) 42 `word r = plus1(k)` — a raw
+//                                             position, never this seat
+//   5  arr      an ARRAY ADDRESS argument   11 the same seat admits any
+//                                             `rawWord` temp, so a `*T`
+//                                             argument is now spellable too
+//                                             (it was the SAME refusal): the
+//                                             address crosses as the fixnum
+//                                             wrap `mknum(p)` makes and the
+//                                             callee dereferences it
+module UserMidWordarg
+
+export UserMidWordarg.boxUp : word -> val
+export UserMidWordarg.inc2 : word -> val
+export UserMidWordarg.echoW : word -> val
+export UserMidWordarg.idV : val -> val
+export UserMidWordarg.plus1 : word -> word
+export UserMidWordarg.box : val -> val
+export UserMidWordarg.tail : val -> val
+export UserMidWordarg.ptr : val -> val
+export UserMidWordarg.valArg : val -> val
+export UserMidWordarg.wabi : val -> val
+export UserMidWordarg.arr : val -> val
+
+// F7's callee: the parameter read is the payload, the result is `mknum`.
+defun UserMidWordarg.boxUp(w : word) -> val {
+  return mknum(w + 1);
+}
+
+defun UserMidWordarg.inc2(w : word) -> val {
+  return mknum(w * 2);
+}
+
+defun UserMidWordarg.echoW(w : word) -> val {
+  return mknum(w);
+}
+
+defun UserMidWordarg.idV(v : val) -> val {
+  return v;
+}
+
+// The WORD-ABI control callee: an all-word signature already took a register.
+defun UserMidWordarg.plus1(w : word) -> word {
+  return w + 1;
+}
+
+// SLOT 5's callee: a `*word` parameter (a scalar class in a value-ABI
+// signature, J11 lets `*T` through) whose read dereferences the incoming word.
+// It cannot be EXPORTED (`*word` is not an export type — a parse error), which
+// is why the driver reaches it through `arr`.
+defun UserMidWordarg.firstW(p : *word) -> val {
+  return mknum(p[0]);
+}
+
+// SLOT 0 — the pinned F7 limitation, now the fixed shape.
+defun UserMidWordarg.box(a : val) -> val {
+  word k = payload(a, 0);
+  return UserMidWordarg.boxUp(k);
+}
+
+// SLOT 1 — the TAIL-call stager: `return f(k)` reaches `directCall`'s tcall
+// arm, which stages through the SAME `lowerArgsToSlots`, so the argument is
+// boxed once and the callee is jumped to.
+defun UserMidWordarg.tail(a : val) -> val {
+  word k = payload(a, 0);
+  return UserMidWordarg.inc2(k);
+}
+
+// SLOT 2 — a POINTER-shaped raw word.  The fixnum fit test at 8 bytes is the
+// `shl`/`sar` round trip, which a heap address passes (its top bits are the
+// sign extension of bit 60), so the staged value is the SAME wrap `mknum(p)`
+// makes — and that is the claim: `payload(staged) - payload(mknum(p))` is 0.
+// Printed as 100 so a 0 cannot pass by accident.
+defun UserMidWordarg.ptr(a : val) -> val {
+  word p = allocvec(2);
+  vecstore(p, 0, mknum(7));
+  val direct = mknum(p);
+  val staged = UserMidWordarg.echoW(p);
+  return mknum(payload(staged, 0) - payload(direct, 0) + 100);
+}
+
+// SLOT 3 — THE VAL CONTROL: a `val` argument is staged exactly as before F11
+// (a loaded value word into the fresh slot, then the call).
+defun UserMidWordarg.valArg(a : val) -> val {
+  val k = mknum(payload(a, 0) + 1);
+  return UserMidWordarg.idV(k);
+}
+
+// SLOT 4 — THE WORD-ABI CONTROL: a raw word argument to a word-ABI callee is a
+// RAW position (`rawWordArg`), never the staging seat, so it is untouched.
+defun UserMidWordarg.wabi(a : val) -> val {
+  word k = payload(a, 0);
+  word r = UserMidWordarg.plus1(k);
+  return mknum(r);
+}
+
+// SLOT 5 — an ARRAY-ADDRESS argument: an array binder is a `rawWord` temp like
+// any other, so the staging seat admits it (before F11 this was the caller-side
+// refusal, MEASURED).  The callee dereferences what it receives, so the golden
+// is the array's own first element.
+defun UserMidWordarg.arr(a : val) -> val {
+  word[2] arr = { 11, 22 };
+  return UserMidWordarg.firstW(arr);
+}
