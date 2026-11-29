@@ -3746,6 +3746,18 @@ result: the branch body is RE-CHECKED against the expected type with `a`
 one-way replaced by the equation's body. This is the standard GADT rule — a
 branch knowing `a ~ Int` may return an `Int` AT type `a` — and it is a
 one-way coercion, never a bind: the equation still dies at branch end.
+
+TWO DOORS reach that re-check. The first is `RigidVar` (a CONCRETE `Int` — or
+`.[ n ].` with `n : Int` — meeting the rigid index). The second is
+`FlexConflict` (O1): an integer literal's type is a FLEX `number` variable
+(`inferExprGo`'s `Integer` arm), so `.[ 1 ].` at a rigid index is `number ~ a`,
+which `unifyVarVar` refuses by design. The refusal is the SAME rule that makes
+`f : a -> a / f x = x + 1` red, so the fix is NOT to drop it: it is to let the
+pair reach the discharge, where the equation's body is substituted for the
+rigid index and the flex marker meets a CONCRETE type instead. `bindVar`'s
+`propagate` then VALIDATES the marker — `number ~ Int`/`number ~ Float` are
+fine, `number ~ String`/`number ~ Bool` still refuse — so a literal's type
+becomes exactly the branch's index and nothing is defaulted.
 -}
 unifyResultM : Uni.State -> Range -> Type -> Type -> M ()
 unifyResultM postPattern range t1 t2 state =
@@ -3820,25 +3832,7 @@ unifyResultM postPattern range t1 t2 state =
                             Err (escapeOrRigid range state.uni a t)
 
                         else
-                            case Uni.unify state.uni (replaceVar target.id body zt1) (replaceVar target.id body zt2) of
-                                Ok uni2 ->
-                                    Ok ( (), { state | uni = uni2 } )
-
-                                Err err2 ->
-                                    -- A nested rigid failure (the replaced type
-                                    -- mentions ANOTHER refined variable, e.g.
-                                    -- Pair's `(a, b)` under a second equation on
-                                    -- `b`): recurse once instead of failing.
-                                    case err2 of
-                                        Uni.RigidVar b2 _ ->
-                                            if b2.id /= a.id then
-                                                unifyResultM postPattern range (replaceVar target.id body zt1) (replaceVar target.id body zt2) state
-
-                                            else
-                                                Err (Error.atRange range (Uni.describe err2) "")
-
-                                        _ ->
-                                            Err (Error.atRange range (Uni.describe err2) "")
+                            recheckDischarged postPattern range a target body zt1 zt2 state
 
                     Nothing ->
                         if List.member a.id state.existentials then
@@ -3873,8 +3867,56 @@ unifyResultM postPattern range t1 t2 state =
                         else
                             Err (Error.atRange range (Uni.describe (Uni.RigidVar a t)) "")
 
+        Err (Uni.FlexConflict flex (TVar rigid)) ->
+            -- O1, the SECOND door: a FLEX-marked variable (a literal's
+            -- `number`) met the branch's rigid index, which `unifyVarVar`
+            -- refuses as `FlexConflict` by design. If that rigid variable has a
+            -- dischargeable TYPE equation in scope, the same re-check applies:
+            -- substitute the equation's body for the index on both sides, and
+            -- let `bindVar`/`propagate` decide whether the marker survives.
+            case Uni.dischargeType state.uni rigid of
+                Just ( target, body ) ->
+                    if Rep.occurs target body then
+                        Err (Error.atRange range (Uni.describe (Uni.FlexConflict flex (TVar rigid))) "")
+
+                    else
+                        recheckDischarged postPattern range rigid target body zt1 zt2 state
+
+                Nothing ->
+                    Err (Error.atRange range (Uni.describe (Uni.FlexConflict flex (TVar rigid))) "")
+
         Err err ->
             Err (Error.atRange range (Uni.describe err) "")
+
+
+{-| The discharge's RE-CHECK, shared by its two doors (`RigidVar` and, since
+O1, `FlexConflict`): replace the equation's target by its body on BOTH sides
+(one-way — nothing is bound, the equation still dies at branch end) and unify
+again. A nested rigid failure on ANOTHER refined variable (e.g. `Pair`'s
+`(a, b)` under a second equation on `b`) recurses once; any other failure —
+including a flex marker the body violates (`number ~ String`) — is the result
+error, reported in the unifier's own words.
+-}
+recheckDischarged : Uni.State -> Range -> VarId -> VarId -> Type -> Type -> Type -> M ()
+recheckDischarged postPattern range a target body zt1 zt2 state =
+    case Uni.unify state.uni (replaceVar target.id body zt1) (replaceVar target.id body zt2) of
+        Ok uni2 ->
+            Ok ( (), { state | uni = uni2 } )
+
+        Err err2 ->
+            -- A nested rigid failure (the replaced type mentions ANOTHER
+            -- refined variable, e.g. Pair's `(a, b)` under a second equation on
+            -- `b`): recurse once instead of failing.
+            case err2 of
+                Uni.RigidVar b2 _ ->
+                    if b2.id /= a.id then
+                        unifyResultM postPattern range (replaceVar target.id body zt1) (replaceVar target.id body zt2) state
+
+                    else
+                        Err (Error.atRange range (Uni.describe err2) "")
+
+                _ ->
+                    Err (Error.atRange range (Uni.describe err2) "")
 
 
 escapeOrRigid : Range -> Uni.State -> VarId -> Type -> TypeError

@@ -16782,11 +16782,13 @@ Each row names the plausible WRONG implementation it reds:
     `unknown name`. Adding it is a decision that must move this row (and the
     gate's `stagedtypedopen` row), which is the point of pinning it.
   * rows 7/8 pin the SHAPE the twin has: the brief's single rigid-`a` function
-    (`type env a. Expr env a -> Code a`) CHECKS over a multi-index GADT — every
-    branch answering a CONCRETE `Code τ` — and the SAME function with a flex
-    `number` literal in one branch is refused at a later branch. Row 8 is a
-    BOUNDARY, not a feature: delete or invert it when the discharge handles a
-    flex literal.
+    (`type env a. Expr env a -> Code a`) CHECKS over a multi-index GADT, and — as
+    of O1 — it also checks with a flex `number` literal in one branch (row 8,
+    inverted from its original refusal), because the result discharge now has a
+    second door on `FlexConflict`. Rows 9-11 are O1's other three directions:
+    no equation to discharge (still refused), a String index and a Float index
+    (the marker CHECKED against the equation's body, in both directions) — the
+    pair is what a fix that dropped or defaulted the marker cannot satisfy.
 -}
 typedLiftRows : List String
 typedLiftRows =
@@ -16813,9 +16815,39 @@ typedLiftRows =
             "module T exposing (compile)\n\n\nimport Staging\n\n\ntype Has l t rho\n    = Here : Has l t { l : t | rho }\n\n\ntype Expr env a\n    = Lit : Int -> Expr env Int\n    | Var : Label l -> Has l Int env -> Expr env Int\n    | Add : Expr env Int -> Expr env Int -> Expr env Int\n    | Lt : Expr env Int -> Expr env Int -> Expr env Bool\n    | If : Expr env Bool -> Expr env a -> Expr env a -> Expr env a\n\n\ncompile : type env a. Expr env a -> Code a\ncompile e =\n    case e of\n        Lit n ->\n            codeOfInt n\n\n        Var lbl _ ->\n            codeOfInt (1 // 0)\n\n        Add x y ->\n            .[ (.~(compile x). + .~(compile y).) ].\n\n        Lt x y ->\n            .[ (.~(compile x). < .~(compile y).) ].\n\n        If c t f ->\n            .[ (if .~(compile c). then .~(compile t). else .~(compile f).) ].\n"
 
         -- THE SAME function with ONE token changed: the `Var` arm answers a
-        -- NUMBER LITERAL instead of a concrete `Code Int`.
+        -- NUMBER LITERAL instead of a concrete `Code Int`.  Since O1 this
+        -- CHECKS: the literal's flex `number` reaches the branch result as
+        -- `number ~ a`, and the discharge's second door (on `FlexConflict`)
+        -- substitutes the branch's equation body for `a` and re-unifies, so the
+        -- marker meets a concrete `Int` and `propagate` accepts it.
         flexLitSrc =
             String.replace "codeOfInt (1 // 0)" ".[ 1 ]." twinSrc
+
+        -- O1's other three directions, each its own source:
+        --
+        --   flexNoEqSrc   a flex literal at a rigid result index with NO branch
+        --                 equation to discharge it — the `f : a -> a / f x =
+        --                 x + 1` shape, and it must refuse exactly as before
+        --                 (the fix adds a DOOR, it does not drop the marker).
+        --   flexStringSrc a `number` answer at a `String`-indexed branch: the
+        --                 discharge is taken, and `propagate` is what refuses
+        --                 (`number` ranges over Int/Float only).  A fix that
+        --                 BOUND the flex var instead of propagating it would
+        --                 accept this program.
+        --   flexFloatSrc  the same literal at a FLOAT index: legal, because a
+        --                 literal IS a `Float` in a Float context.  A fix that
+        --                 DEFAULTED the literal to `Int` at the branch exit
+        --                 would refuse this program, so the pair (String red,
+        --                 Float green) is what pins "the marker is CHECKED
+        --                 against the equation's body", not dropped or guessed.
+        flexNoEqSrc =
+            "module T exposing (f)\n\n\nimport Staging\n\n\nf : type a. a -> Code a\nf x =\n    .[ 1 ].\n"
+
+        flexStringSrc =
+            "module T exposing (f)\n\n\ntype E a\n    = I : E Int\n    | S : E String\n\n\nf : type a. E a -> a\nf e =\n    case e of\n        I ->\n            1\n\n        S ->\n            2\n"
+
+        flexFloatSrc =
+            "module T exposing (f)\n\n\ntype E a\n    = F : E Float\n    | I : E Int\n\n\nf : type a. E a -> a\nf e =\n    case e of\n        F ->\n            1\n\n        I ->\n            2\n"
 
         summaryOf src =
             case inferSrc src of
@@ -16850,8 +16882,16 @@ typedLiftRows =
         (String.contains "unknown name: codeOfLabel" (summaryOf labelLiftSrc))
     , check "L1c the typed twin CHECKS: `compile : type env a. Expr env a -> Code a` — ONE function over BOTH result indices, a row-indexed environment, a `Has` witness, and every branch answer a CONCRETE `Code τ` (`codeOfInt n`, a splice template) — is accepted, so the flagship's typed twin is the brief's own signature and not a per-index pair"
         (inferPasses twinSrc)
-    , check "L1c the FLEX-LITERAL BOUNDARY (recorded, not a feature): the SAME function with `.[ 1 ].` in the `Var` arm is REFUSED `cannot unify Bool with Int` at the `Lt` arm — a `number` literal in an `Int`-indexed branch poisons a later `Bool`-indexed branch's discharge, so every branch of a rigid-`a` typed twin must answer a CONCRETE `Code τ`. DELETE OR INVERT this row when the discharge handles a flex literal"
-        (String.contains "cannot unify Bool with Int" (summaryOf flexLitSrc))
+    , check "O1 INVERTED (this row was the DELETE-OR-INVERT boundary): the SAME function with `.[ 1 ].` in the `Var` arm CHECKS. The literal's flex `number` meets the branch's rigid index as `FlexConflict`, the discharge's second door substitutes the branch equation's body for the index on both sides, and `propagate` accepts `number ~ Int` — so a branch of a rigid-`a` typed twin no longer has to answer a CONCRETE `Code τ`. A checker that kept the refusal (the pre-O1 behaviour) reds here"
+        (inferPasses flexLitSrc)
+    , check "O1 negative, UNCHANGED: a flex literal at a rigid result index with NO branch equation to discharge it — `f : type a. a -> Code a` answering `.[ 1 ].` — is still refused `cannot unify number with a`. This is the `f : a -> a / f x = x + 1` rule's own pair: the fix adds a DOOR to the discharge, it does not weaken `FlexConflict`"
+        (String.contains "cannot unify number with a" (summaryOf flexNoEqSrc))
+    , check "O1 negative, the MARKER IS CHECKED: a `number` answer at a `String`-indexed branch is refused — the discharge runs (`String` is substituted for the index) and `bindVar`'s `propagate` is what rejects `number ~ String`. A fix that bound the flex variable instead of propagating it would accept this program and red here (the refusal's WORDS are the plain path's, `cannot unify number with a`: the retry's error is masked by `orElse`, a separate diagnostics defect)"
+        (not (inferPasses flexStringSrc)
+            && String.contains "cannot unify number with a" (summaryOf flexStringSrc)
+        )
+    , check "O1 negative, the OTHER half of the marker: the same literal at a FLOAT index CHECKS — `number ~ Float` is legal (an integer literal IS a Float when the context says so, exactly as `q : Float / q = 1` does), so the discharge's answer is the EQUATION'S body and not a default. A fix that defaulted the literal to `Int` at the branch exit would refuse this program and red here"
+        (inferPasses flexFloatSrc)
     ]
 
 

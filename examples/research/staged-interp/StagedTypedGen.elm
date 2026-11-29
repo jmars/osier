@@ -21,10 +21,14 @@ module StagedTypedGen exposing (compile, emit, ref)
 -- and supplies the tokens as references; the residual is lambda-shaped
 -- (`answer5 = (\x -> (\y -> (x + y)))`), which is the owner's D1.
 --
--- THE TWO SHAPE CONSTRAINTS L1c MEASURED STILL HOLD: every branch of a rigid-`a`
--- twin must answer a CONCRETE `Code τ` (`codeOfInt n`, not `.[ 1 ].`, whose flex
--- `number` poisons a later `Bool` branch), and the emit's text pieces are SOURCE
--- SLICES, so the holes are not wrapped in their own parentheses.
+-- THE SHAPE CONSTRAINTS: a branch of a rigid-`a` twin may now answer a LITERAL
+-- (`.[ 1 ].`) as well as a CONCRETE `Code τ` (`codeOfInt n`) — O1 gave the
+-- result discharge a second door for the literal's flex `number`, so the
+-- `number`-poisons-a-later-`Bool`-branch refusal this comment used to record is
+-- gone (gate row `flexlit_flagship` is the old reproducer, accepted, with the
+-- residual it produces; `flexlit_string`/`flexlit_boolnum` stay red because the
+-- marker is still checked).  The emit's text pieces remain SOURCE SLICES, so the
+-- holes are not wrapped in their own parentheses.
 --
 -- THE ROW-STORY LINE is two binders and one residual:
 --

@@ -587,17 +587,23 @@ Superseded wording that the measurements contradict — listed so they don't cre
       byte-identical to the pre-migration baseline.
 - [x] **4b. `runTask`: clean NEGATIVE.** `runTask` **stays trusted** — and now for a *measured*
       reason rather than the old guess. **[M, CORRECTED — the original "29 of 30" was
-      fail-fast]** **25 of its 30 branches check honestly, not 29.** Removing `runTask` from
-      `trustedBodies` reports exactly *one* error (`TaskExec`, `Runtime.elm:222:29`) and **stops**;
-      masking each failure to reveal the next gives **five**:
+      fail-fast]** **17 of its 20 branches check honestly, not 29** (the branch count is 20 since
+      the 10 UI effects left the Task type; `tools/osier-recount-runTask.sh` is the instrument and
+      reproduces this number under the stated `type x a.` binder condition). Removing `runTask`
+      from `trustedBodies` reports exactly *one* error (`TaskExec`, `Runtime.elm:222:29`) and
+      **stops**; masking each failure to reveal the next gives **three**:
       * `TaskExec` — the existential cast `a ~ List a` (payload typed `a`, absent from the result);
-      * `TaskNow` — `Ok 0` is a number literal that hits `FlexConflict` (`number` vs rigid `a`)
-        **before** the rigid-var discharge can fire;
-      * `TaskQuit` and `TaskGuiPoll` — un-annotated nullary ctors (`Ok ()` vs the abstract index
-        `a`); **these two are the ones the `taskCtorResults` docstring deliberately left
-        generalized — design, not defect**;
+      * `TaskQuit` — an un-annotated nullary ctor (`Ok ()` vs the abstract index `a`); **this is the
+        one the `taskCtorResults` docstring deliberately left generalized — design, not defect**;
       * `TaskStat` — the result is a **closed record**, and `dischargeType` refuses *any* `TRecord`
         body: the Tier-R over-approximation biting a legitimate type equation.
+      **`TaskNow` was the second failure and is no longer one.** `Ok 0` is a number literal, so the
+      branch result met `FlexConflict` (`number` vs the rigid `a`) **before** the rigid-var
+      discharge could fire; O1 gave that discharge a second door (`label-variables.md` §15), and
+      the branch now CHECKS — the count moved **16/20 → 17/20** (MEASURED on the fixed tree: the
+      bisection is three masks and the run is CLEAN after them). The pre-split "25 of 30" and
+      "five" figures above are kept as history; `TaskGuiPoll`, the other of the two nullary
+      holdouts, left with the UI.
       The old comment's stated condition ("until the per-ctor result table can drive a checked
       interpreter") was met and turned out **not to be sufficient**. The honest fix for the cast is
       a surface change to the payload (`List a`), not more type theory. Comment updated at

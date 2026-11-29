@@ -4,13 +4,20 @@
 # Gap G5 established that the paper's "29 of 30 branches check honestly" is
 # WRONG.  Removing `Runtime.runTask` from the trusted set reports exactly ONE
 # error (TaskExec) and stops — that fail-fast behaviour is how the 29/30 figure
-# was born.  Masking each failure to reveal the next shows FOUR branches fail,
-# so the honest figure is 16 of 20.  This script makes that recount a
+# was born.  Masking each failure to reveal the next shows THREE branches fail,
+# so the honest figure is 17 of 20.  This script makes that recount a
 # REPRODUCIBLE measurement rather than a single-source claim.
 #
 # osier split Phase 3 note: the 10 UI effects left the Task type, so the count
-# is now 20 branches (was 30) and 4 of them fail (was 5) — TaskGuiPoll, the
+# is now 20 branches (was 30) and 3 of them fail (was 4) — TaskGuiPoll, the
 # old fifth failure, left with the UI.
+#
+# O1 note (the flex-literal discharge): `TaskNow`'s `Ok 0` USED TO be the second
+# failure — a number literal at the branch's rigid result index met
+# `FlexConflict` (`number` vs `a`) before the rigid-var discharge could fire.
+# The discharge now has a second door for exactly that pair, so the branch
+# checks honestly and this script's mask list lost its `TaskNow` step: the count
+# moved 16/20 -> 17/20 and the bisection is three masks, not four.
 #
 # METHOD — temp-copy bisection (the working tree is NEVER edited):
 #   1. copy osier-compiler/ to a scratch dir (mktemp);
@@ -36,7 +43,6 @@
 # MASKS ARE ISOLATION DEVICES, NOT FIXES.  They are applied only to the
 # scratch copy so the NEXT failure becomes visible:
 #   TaskExec    body -> `Ok (0, "", "")`            (the ctor's own result type)
-#   TaskNow     body -> `Ok (getpidPrim ())`        (an Int, so `a ~ Int` fires)
 #   TaskQuit    ctor  -> `| TaskQuit : Task x ()`   (the "obvious" annotation)
 #   TaskStat    ctor/body/wrapper -> `Task x ()`    (record -> unit: the
 #               record-discharge over-approximation cannot be discharged, so
@@ -134,15 +140,6 @@ MASKS = [
             Ok (0, "", "")
 """),
     ]),
-    ("TaskNow", [
-        ("src/Runtime.elm",
-"""        TaskNow ->
-            Ok 0
-""",
-"""        TaskNow ->
-            Ok (getpidPrim ())
-"""),
-    ]),
     ("TaskQuit", [
         ("src/Runtime.elm", "    | TaskQuit\n", "    | TaskQuit : Task x ()\n"),
     ]),
@@ -168,7 +165,6 @@ MASKS = [
 #   is the TERMINAL check: after masking all four, the trivial fixture compiles
 #   CLEAN (no "err " prefix) — proof that no fifth branch fails.
 REVEAL = [
-    (179, "number with a",              "TaskNow",  "DEFECT: number literal FlexConflict"),
     (185, "cannot be unified with ()",  "TaskQuit", "DESIGN: un-annotated nullary ctor"),
     (195, "escaping row equation",      "TaskStat", "OVER-APPROX: closed-record discharge"),
     (None, None,                        "CLEAN",    "no further runTask branch fails"),
@@ -249,7 +245,7 @@ for i, (name, pairs) in enumerate(MASKS):
     line = errline(err)
     eline, esub, elabel, ewhy = REVEAL[i]
 
-    if i < 3:
+    if i < len(MASKS) - 1:
         ok = err.startswith("err ") and line == eline and esub in err
         if not ok:
             fail = 1
@@ -258,8 +254,8 @@ for i, (name, pairs) in enumerate(MASKS):
         print(f"        {'OK ' if ok else 'MISMATCH'}: expected line {eline} ({elabel})")
         print(f"        class: {ewhy}")
     else:
-        # After masking all four, the trivial fixture must compile CLEAN —
-        # no runTask branch error remains (proof that no fifth branch fails).
+        # After masking all three, the trivial fixture must compile CLEAN —
+        # no runTask branch error remains (proof that no fourth branch fails).
         ok = not err.startswith("err ")
         if not ok:
             fail = 1
@@ -270,13 +266,12 @@ print()
 
 # --- verdict -----------------------------------------------------------------
 if fail == 0:
-    print("RESULT: 16 of 20 branches check honestly; 4 fail —")
+    print("RESULT: 17 of 20 branches check honestly; 3 fail —")
     print("  1 existential cast (TaskExec)")
-    print("  1 number literal FlexConflict (TaskNow)")
     print("  1 deliberate generalization (TaskQuit)")
     print("  1 record-discharge over-approximation (TaskStat)")
     print()
-    print("VERDICT: count reproduced (16/20 under the `type x a.` binder)")
+    print("VERDICT: count reproduced (17/20 under the `type x a.` binder)")
 else:
     print("VERDICT: measurement drifted — re-measure before citing")
 sys.exit(fail)

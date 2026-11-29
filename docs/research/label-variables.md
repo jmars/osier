@@ -1583,7 +1583,10 @@ equation says `a ~ String` still refuses (`cannot unify number with String`) —
 marker is not dropped, it is checked against the body it meets. ~6 lines at one seat.
 *Semantic choice:* none about defaulting — a literal's type becomes the branch's index,
 which is exactly what the equation says. `.[ 1 ].` in a Float-indexed branch would
-still refuse, correctly.
+still refuse, correctly. **[CORRECTED by the landed fix, §15.7: it does NOT refuse.
+`number ~ Float` is legal — a literal IS a `Float` in a Float context — and the
+acceptance is the marker being checked against the equation's body, which is the
+property this paragraph wanted; see the `flexlit_float` row.]**
 
 **(A) — the quote-local fix.** Default a bare flex class variable at the quote's τ
 (`number -> Int`) in `inferTypedQuote`. Three lines, quotes only. *Semantic choice:*
@@ -1608,7 +1611,12 @@ flex var to the equation body) rather than shortcutting to `addSubst`. The unit'
 oracle must include BOTH directions, and they are easy to confuse:
 `z2` (`S -> 2`, a `number` answer at a `String` index) must stay RED — today it is
 `cannot unify number with a`, and after (B) it must be `cannot unify number with String`
-(the marker meeting the equation's body); while `y4` (`I -> 1`, `B -> True`) and `z3`
+(the marker meeting the equation's body). **[CORRECTED by the landed fix, §15.7: it
+stays RED, but the REPORTED message does not move — `orElse` reports the abandoned
+plain path, so the user still sees `cannot unify number with a`. The marker's refusal
+is real (the discharge produces `number ~ String` and `propagate` rejects it) and
+invisible in the message; the masking is §15.6's follow-up.]** While `y4` (`I -> 1`,
+`B -> True`) and `z3`
 (`I -> 1`, `S -> "x"`) are SOUND programs that (B) turns GREEN — today both refuse with
 the plain path's mask. A fix that leaves `y4`/`z3` red has not reached the retry; a fix
 that turns `z2` green has dropped the marker.
@@ -1655,3 +1663,74 @@ that turns `z2` green has dropped the marker.
   at a rigid index with no equation to discharge it. That is the SAME door from the
   other side and (B) does not change it; a unit that wants `f : type a. a -> Code a`
   to accept a concrete answer would be a different (and unsound-looking) decision.
+
+### 15.7 As built — O1 landed (fix shape B, one arm, no `Unify.elm` change)
+
+Tree: the O1 unit's branch off `main` @ `e28f9c1`; `compiler.js` 3,340,525 B (the
+seam bundle). Probes in `.cnc/tmp-w427/probe/` (nothing in-tree).
+
+**The seat.** `unifyResultM`'s `RigidVar` arm already owned the discharge's
+re-check; it is now factored out as `recheckDischarged`
+(`osier-compiler/src/Type/Infer.elm:3900`) — `replaceVar target.id body` into
+BOTH sides, then `unify`, with the one-step recursion for a nested rigid
+failure on another refined variable — and TWO arms call it: the original
+`RigidVar` one (`:3797`) and the new `Err (Uni.FlexConflict flex (TVar rigid))`
+one (`:3870`), which consults `Uni.dischargeType state.uni rigid` and, when a
+dischargeable TYPE equation is in scope, runs the same re-check. `Unify.elm` is
+untouched: `unifyVarVar`'s `FlexConflict` rule (`Type/Unify.elm:656-664`) stays
+exactly as it was, and so does `bindVar`'s `propagate`
+(`Type/Unify.elm:766-770` → `propagate` at `:980`).
+
+**The probe table, MEASURED both sides** (`.ssa` payload from `node run.js`;
+`Staging` in the source list where the probe quotes):
+
+| probe | before | after |
+|---|---|---|
+| `y1` (`.[ 1 ].`/`.[ 2 ].` at `type a. E a -> Code a`) | `err type error at 13:1: cannot unify number with a` | **compiles** |
+| `y5` (`.[ 1 + 2 ].`/`.[ 3 + 4 ].`) | same | **compiles** |
+| `y6` (no quote, `I -> 1`, `J -> 2`) | `err type error at 10:1: cannot unify number with a` | **compiles** |
+| `y4` (no quote, `I -> 1`, `B -> True`) | `err type error at 16:13: cannot unify number with Bool` | **compiles** |
+| `z3` (no quote, `I -> 1`, `S -> "x"`) | `err type error at 16:13: cannot unify number with String` | **compiles** |
+| `o1_a` (the flagship twin, `.[ 1 ].` in `Var`) | `err type error at 32:13: cannot unify Bool with Int` | **compiles** |
+| `m2` (the twin, flex literal in both literal arms) | `err type error at 32:13: cannot unify Bool with Int` | **compiles** |
+| `z2` (`S -> 2`, a `number` at a String index) | `err type error at 10:1: cannot unify number with a` | **still refused, SAME message** |
+| `y4n` (`B -> 2`, a `number` at a Bool index) | `err type error at 10:1: cannot unify number with a` | **still refused, SAME message** |
+| `x2` (`codeOfInt 1` at `Code a`, no branch) | `type variable a is rigid (from the signature) and cannot be unified with Int` | **unchanged** |
+| `f : a -> a / f x = x + 1` | `annotation is too general: the definition specializes a type variable the annotation promises to keep general` | **unchanged** |
+
+**Two corrections to §15.3/§15.4, both MEASURED, both stated rather than
+smoothed over.**
+
+1. **§15.4's "`z2` … must be `cannot unify number with String`" is FALSE.** `z2`
+   (and `y4n`) stay red, but the message does not move: it is still the PLAIN
+   path's `cannot unify number with a`. That is §15.6's masking, measured
+   directly — even a ONE-constructor String-indexed GADT reports it, so it is
+   not a multi-index artefact. The retry's own refusal IS `number with String`
+   (that is what the discharge produces), but `orElse (\_ -> fail plainErr)`
+   reports the abandoned path. The rows therefore pin "still refused", and the
+   follow-up is the diagnostics decision §15.6 already names: report the retry's
+   error when it is more specific.
+2. **§15.3's "`.[ 1 ].` in a Float-indexed branch would still refuse, correctly"
+   is FALSE — and the truth is the sound one.** `number ~ Float` is legal (a
+   literal IS a `Float` in a Float context: `q : Float / q = 1` compiles on the
+   unfixed tree, and the value is a real float — `1 + 0.5` prints `1.5`). So a
+   Float-indexed branch ACCEPTS the literal, and that is the marker being
+   CHECKED against the equation's body rather than defaulted to `Int`.
+
+**What proves the marker is not dropped** (the soundness question, since a fix
+that merely bound the flex variable would be unsound). The four-way split is the
+witness, and all four are gate rows: Int accepts (`flexlit_int`,
+`flexlit_quote`, `flexlit_flagship`), Float accepts (`flexlit_float`), String
+refuses (`flexlit_string`), Bool refuses (`flexlit_boolnum`). A marker-dropping
+fix accepts the last two; a defaulting fix refuses `flexlit_float`. The `x + 1`
+rule is untouched in three places (`TestMain.elm:2236`, `:16544`, `:16606`) and
+re-pinned in this unit's own row group as the no-equation case.
+
+**Rows.** Gate: `flexlit_int`, `flexlit_float`, `flexlit_quote`,
+`flexlit_flagship`, `flexlit_string`, `flexlit_boolnum` (MATRIX 790 → 796; none
+registers a compile group, so the corpus artifact set is unchanged).
+`TestMain`'s `typedLiftRows` row 8 is INVERTED into the accept, and three rows
+join it (no-equation unchanged, String refusal, Float accept). The Task
+interpreter's `TaskNow` branch checks honestly now: the recount
+(`tools/osier-recount-runTask.sh`) moves 16/20 → 17/20 with three remaining
+failures, and `row-gadt.md` §4b is re-measured to match.

@@ -2264,6 +2264,63 @@ stagerow    typedquote_binder_ok        main  "$(read_expected typedquote_binder
 stagerow    typedquote_ref_merge        main  "$(read_expected typedquote_ref_merge)"
 stagerow    typedquote_binder_alias     main  "$(read_expected typedquote_binder_alias)"
 
+# --- O1: THE FLEX-LITERAL DISCHARGE (a literal at a rigid GADT result index) ---
+#
+# An INTEGER LITERAL's type is a FLEX `number` variable (`inferExprGo`'s
+# `Integer` arm).  At a branch whose result index is RIGID the branch's result
+# unify is therefore `number ~ a`, and `unifyVarVar` refuses that pair as
+# `FlexConflict` BY DESIGN — it is the same rule that makes
+# `f : a -> a / f x = x + 1` red.  R-RESULT-DISCHARGE (the rule that lets a
+# branch knowing `a ~ Int` answer an `Int` AT type `a`) was keyed on
+# `Err (Uni.RigidVar a t)` only, so a literal never reached it: a CONCRETE `Int`
+# (`codeOfInt n`, or `.[ n ].` with `n : Int`) discharged, `.[ 1 ].` did not.
+# The fix gives the discharge a SECOND DOOR on `FlexConflict`, reusing the same
+# re-check (`replaceVar` the equation's body into both sides, re-unify), so the
+# flex marker meets the equation's concrete body and `propagate` VALIDATES it.
+#
+# The six rows are one property, in both directions:
+#
+#   flexlit_int      a plain literal at an Int index (`type a. E a -> a`) — the
+#                    no-quote shape, so the defect is a UNIFIER one and not a
+#                    staging one.  MEASURED before: `cannot unify number with a`.
+#   flexlit_float    the SAME literal at a FLOAT index — `number ~ Float` is
+#                    legal (a literal IS a Float in a Float context; the run
+#                    prints 1.5, so the value is a real float).  This row is
+#                    what a DEFAULTING fix would break, and label-variables.md
+#                    §15.3 predicted it would refuse; the measurement corrected
+#                    the doc.
+#   flexlit_quote    the minimal typed-quote reproducer (`.[ 1 ].` in both arms
+#                    of a two-index GADT).  MEASURED before: `cannot unify number
+#                    with a`.
+#   flexlit_flagship the staged typed interpreter's twin with the `Var` arm
+#                    answering `.[ 1 ].` — `TestMain`'s typedLiftRows row 8 and
+#                    `staging.md`'s "two shape constraints" bullet.  MEASURED
+#                    before: `cannot unify Bool with Int` at the `Lt` arm (the
+#                    plain path's MASK, not the defect's message).  The residual
+#                    is `compile` applied to a `Var`, so the branch RUNS.
+#   flexlit_string   MUST STAY RED: a `number` answer at a String index — the
+#                    discharge routes the pair through `propagate`, which
+#                    refuses.  A fix that dropped the marker to accept it would
+#                    turn this row green, which is O1's only unsound direction.
+#   flexlit_boolnum  MUST STAY RED: the same at a Bool index.
+#
+# The two refusals' PINNED WORDS are the plain path's (`cannot unify number with
+# a`), not the retry's (`… with String` / `… with Bool`): `orElse (\_ ->
+# fail plainErr)` reports the abandoned path's error, which is the SEPARATE
+# diagnostics defect label-variables.md §15.6 records and this unit does not
+# touch.  The rows pin "still refused" — the marker's own validation is pinned
+# by `flexlit_float` compiling beside them.
+#
+# EVERY row registers NO compile group (`stagerow`/`elmerr`/the `d3row`
+# `add_check` shape), so the corpus baseline's artifact set is unchanged:
+# 790 + 6 = 796.
+stagerow    flexlit_quote             main  "$(read_expected flexlit_quote)"
+stagerow    flexlit_flagship          main  "$(read_expected flexlit_flagship)"
+add_check natrun flexlit_int main "$(read_expected flexlit_int)" "" "" "$FIX/flexlit_int.elm" "" flexlit_int "$FIX/flexlit_int.elm"
+add_check natrun flexlit_float main "$(read_expected flexlit_float)" "" "" "$FIX/flexlit_float.elm" "" flexlit_float "$FIX/flexlit_float.elm"
+elmerr      flexlit_string  'cannot unify number with a'
+elmerr      flexlit_boolnum 'cannot unify number with a'
+
 # --- D3b: THE ADT-LEVEL KIND FIX, at the language surface ---
 #
 # `ctorScheme` pre-binds every ADT generic at the kind its own DECLARATION gives

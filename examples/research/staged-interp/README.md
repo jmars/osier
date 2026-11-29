@@ -382,11 +382,15 @@ binder emits — `(\x -> ` ++ raw ++ `)`, two wrappers for `p5`.
 
 **Two shape constraints** (both measured, both in `StagedTypedGen`'s comment):
 
-- Every branch of a rigid-`a` typed twin must answer a CONCRETE `Code τ`.  The
-  brief's single `type env a. Expr env a -> Code a` CHECKS — but with `.[ 1 ].`
-  (a flex `number`) in one `Int`-indexed branch, the same function is refused
-  `cannot unify Bool with Int` at a later `Bool`-indexed branch.  This cost the
-  unit its first design (a per-index pair) before the probe was narrowed.
+- Every branch of a rigid-`a` typed twin must DISCHARGE its result through the
+  branch's equation — and since O1 a branch may answer a LITERAL.  The brief's
+  single `type env a. Expr env a -> Code a` CHECKS with `.[ 1 ].` (a flex
+  `number`) in an `Int`-indexed branch as well as with `codeOfInt n`; it used to
+  be refused `cannot unify Bool with Int` at a later `Bool`-indexed branch, and
+  that refusal cost the unit its first design (a per-index pair) before the probe
+  was narrowed.  What a literal cannot do is take an index it cannot have: a
+  `String`- or `Bool`-indexed branch still refuses (gate rows `flexlit_string`,
+  `flexlit_boolnum`), while a `Float`-indexed one accepts (`flexlit_float`).
 - The template's text pieces are SOURCE SLICES, so the bytes match the raw
   route only when the holes are NOT wrapped in their own parentheses:
 

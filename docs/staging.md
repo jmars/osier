@@ -249,16 +249,21 @@ program, not minted by the compiler.
 Two shape constraints, both MEASURED (`StagedTypedGen`'s module comment carries
 the reproducers):
 
-- **A rigid result index must be discharged through `Code` at every branch, so
-  every branch must answer a CONCRETE `Code τ`.**  `compile : type env a. Expr
-  env a -> Code env a` over a two-index GADT CHECKS — provided no branch answers a
-  literal whose type is a flex var: with `.[ 1 ].` (a `number`) in an
-  `Int`-indexed branch, the same function is refused `cannot unify Bool with
-  Int` at a later `Bool`-indexed branch.  Answer `codeOfInt n`, not `.[ 1 ].`.
-  (Diagnosed in `label-variables.md` §15: the refusal is the unifier's
-  `FlexConflict` at the RIGID result index, not a staging rule — the
-  `Bool`-vs-`Int` message is the plain path's, masking it, and a plain literal
-  at a rigid GADT index refuses identically.)
+- **A rigid result index must be discharged through `Code` at every branch, and
+  a branch may answer a LITERAL.**  `compile : type env a. Expr env a -> Code
+  env a` over a two-index GADT CHECKS with `.[ 1 ].` (a flex `number`) in an
+  `Int`-indexed branch as well as with `codeOfInt n`.  This used to be the
+  binding constraint — a literal was refused, `cannot unify Bool with Int` at a
+  later `Bool`-indexed branch — and the gate row `flexlit_flagship` is that
+  exact program, now accepted, with the residual it produces.  What a branch may
+  NOT answer is a literal at an index the literal cannot have: `number` ranges
+  over `Int`/`Float`, so a `String`- or `Bool`-indexed branch still refuses
+  (`flexlit_string`, `flexlit_boolnum`).  (Diagnosed in `label-variables.md`
+  §15: the refusal was the unifier's `FlexConflict` at the RIGID result index,
+  not a staging rule — the `Bool`-vs-`Int` message was the plain path's,
+  masking it, and a plain literal at a rigid GADT index refused identically.
+  O1 gave the discharge a second door; the marker is still checked, so
+  `flexlit_float` accepts and the two refusals above stay red.)
 - **The emit is a RAW quote with `render` splices.**  The module text is text,
   so the template stays H1a's `.< … >.` and each body is
   `.~ render (compile p) .`; the text pieces around the holes are the SOURCE
