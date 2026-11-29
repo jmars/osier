@@ -16952,6 +16952,7 @@ checks rt rawMidText =
         ++ a5HktU3Rows
         ++ a4U1Rows
         ++ a4SeatRows
+        ++ a4AliasCtorRows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -35417,6 +35418,169 @@ a4SeatRows =
         (not (inferPasses boxSrc) && String.contains "is rigid (from the signature)" (summaryOf boxSrc))
     , check "A4 SEAT (e) THE RECORD-PATTERN SPELLING sees the same seat: `case d of Functor { fmap } -> fmap g xs` is ACCEPTED, i.e. the pattern's fresh field variable takes the payload's `TForall` whole and the use instantiates it. WOULD FAIL: a rewrite that put the `TForall` at the ARGUMENT (a record pattern could then never bind it), or one whose field variable met the polytype in the unifier (the `a polymorphic type may not be unified` refusal)"
         (inferPasses patternSrc)
+    ]
+
+
+{-| A4 SEAT, SECOND SPELLING (F1 of handoff-a4-seat-review): the record-ALIAS
+CONSTRUCTOR.
+
+`type alias W = { f : a -> a }` declares no generics, so its constructor is
+`W : (a -> a) -> W` with `a` free in the argument and absent from the result —
+the same shape `Env.ctorScheme` answers for `type T = T { f : a -> a }`. Before
+this seat `recordAliasCtorScheme` built its scheme with its own
+`generalize (List.foldr TFun …)`, so the two spellings disagreed: the ADT ctor
+quantified `a` AT THE FIELD (a projection inside a `case` instantiates per use)
+while the alias ctor kept it at the CONSTRUCTOR (rank-1). The seat routes the
+alias's fields through the same `quantifyField` rule, with the body as the
+single record argument (an alias's fields ARE its constructor's arguments).
+
+The rows pin the SPELLING AGREEMENT on the ctor table, the three boundaries
+that must NOT move (a declared generic, a shared variable, a non-function
+field), the CONSTRUCTION TIGHTENING the rule inherits, and the pre-existing
+wall that keeps this spelling's `case` from being a projection seat at all.
+Every row names the plausible WRONG implementation it reds.
+-}
+a4AliasCtorRows : List String
+a4AliasCtorRows =
+    let
+        header =
+            "module T exposing (main)\n\n\n"
+
+        -- `inferSrc` has NO corpus, so every accepted program is Int-only.
+        mainOf body =
+            "main : Int\nmain =\n" ++ body
+
+        polyAliasDecl =
+            "type alias W\n    = { f : a -> a }\n\n\n"
+
+        parametricUse =
+            "mk : W\nmk =\n    W (\\x -> x)\n\n\n"
+
+        -- The alias constructor's ARGUMENT types in source order: its scheme
+        -- body is `field1 -> field2 -> … -> TCon <alias> <generics>`, one
+        -- argument per field (unlike an ADT ctor, whose single RECORD argument
+        -- holds the fields).
+        ctorArgTypes qname src =
+            case Elm.Parser.parseToFile src of
+                Ok file ->
+                    case Dict.get qname (Env.collectFile file).ctors of
+                        Just scheme ->
+                            funArgTypes scheme.body
+
+                        Nothing ->
+                            []
+
+                Err _ ->
+                    []
+
+        funArgTypes t =
+            case t of
+                Rep.TFun a res ->
+                    a :: funArgTypes res
+
+                _ ->
+                    []
+
+        forallArities ts =
+            List.filterMap
+                (\t ->
+                    case t of
+                        Rep.TForall qs _ ->
+                            Just (List.length qs)
+
+                        _ ->
+                            Nothing
+                )
+                ts
+
+        sharesAVar ts =
+            case ts of
+                a :: b :: _ ->
+                    List.any (\v -> List.any (\w -> w.id == v.id) (Env.freeVars b)) (Env.freeVars a)
+
+                _ ->
+                    False
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        -- (a) the spelling agreement, read off the ctor table.
+        agreeSrc =
+            header ++ polyAliasDecl ++ parametricUse ++ mainOf "    0\n"
+
+        -- (b) a DECLARED generic is a parameter of the alias and appears in the
+        -- ctor's result, so it is never quantified here.
+        declaredSrc =
+            header
+                ++ "type alias P a\n    = { f : a -> a }\n\n\nmk : P Int\nmk =\n    P (\\x -> x + 1)\n\n\n"
+                ++ mainOf "    0\n"
+
+        -- (c) the shared-variable boundary: `a` is in two fields, so it is
+        -- private to neither and stays one existential.
+        sharedSrc =
+            header
+                ++ "type alias S\n    = { v : a, f : a -> Int }\n\n\n"
+                ++ mainOf "    0\n"
+
+        -- (d) the non-function boundary.
+        boxSrc =
+            header
+                ++ "type alias B\n    = { v : a }\n\n\nunbox : B -> Int\nunbox b =\n    case b of\n        B v ->\n            v\n\n\n"
+                ++ mainOf "    unbox (B 1)\n"
+
+        -- (e) the tightening, in a program that NEVER projects the field: the
+        -- refusal can only come from the CONSTRUCTOR.
+        tightenSrc =
+            header
+                ++ polyAliasDecl
+                ++ "mk : W\nmk =\n    W (\\x -> x + 1)\n\n\n"
+                ++ mainOf "    0\n"
+
+        -- (f) the pre-existing wall: the alias-ctor PATTERN is refused as
+        -- non-exhaustive even for a CONCRETE alias (harness-measured on the
+        -- base build, `Type.Exhaustive` has no PCon row for a record-alias
+        -- constructor, and the lowered test never matches a record value), so
+        -- this spelling has no `case` seat to project through.
+        patternSrc =
+            header
+                ++ polyAliasDecl
+                ++ parametricUse
+                ++ "use : W -> Int\nuse w =\n    case w of\n        W f ->\n            f 42\n\n\n"
+                ++ mainOf "    use mk\n"
+
+        concretePatternSrc =
+            header
+                ++ "type alias C\n    = { f : Int }\n\n\nuse : C -> Int\nuse c =\n    case c of\n        C v ->\n            v\n\n\n"
+                ++ mainOf "    use (C 42)\n"
+    in
+    [ check "A4 ALIAS (a) THE SPELLINGS AGREE: `type alias W = { f : a -> a }` (no declared generics) now gives its constructor ONE argument that is a `TForall` over exactly the one variable private to that function field — the same seat `type T = T { f : a -> a }` gets. Read from `env.ctors`: a ctor is not a value scheme, so `CheckedUnit.schemes` would answer nothing. WOULD FAIL: the pre-seat `recordAliasCtorScheme`, whose own `generalize (List.foldr TFun …)` leaves the field a bare `a -> a` and quantifies `a` at the constructor (the rank-1 reading F1 reported)"
+        (inferPasses agreeSrc && (forallArities (ctorArgTypes "T.W" agreeSrc) == [ 1 ]))
+    , check "A4 ALIAS (b) A DECLARED GENERIC STAYS A PARAMETER: in `type alias P a = { f : a -> a }`, `a` occurs in the ctor's RESULT (`P a`), so the field is not private to it and nothing is quantified — `P (\\x -> x + 1)` at `P Int` is ACCEPTED. WOULD FAIL: a rule that quantified every function field regardless of the result, which would turn `a` into a field binder the alias's own parameter no longer determines"
+        (inferPasses declaredSrc && List.isEmpty (forallArities (ctorArgTypes "T.P" declaredSrc)))
+    , check "A4 ALIAS (c) THE SHARED-VARIABLE BOUNDARY through the alias spelling: `type alias S = { v : a, f : a -> Int }` shares `a` between two fields, so it is private to neither, both arguments keep the SAME variable and NEITHER is a `TForall` — the existential reading, as for the ADT twin. WOULD FAIL: quantifying each field separately, which disconnects `v` from `f`"
+        (List.isEmpty (forallArities (ctorArgTypes "T.S" sharedSrc))
+            && sharesAVar (ctorArgTypes "T.S" sharedSrc)
+        )
+    , check "A4 ALIAS (d) THE NON-FUNCTION BOUNDARY through the alias spelling: `type alias B = { v : a }` quantifies nothing (a polytype field over a bare variable is uninhabited), so `unbox : B -> Int` still refuses with the existential's sentence. WOULD FAIL: a rule that wrapped every field containing a private variable"
+        (List.isEmpty (forallArities (ctorArgTypes "T.B" boxSrc))
+            && not (inferPasses boxSrc)
+            && String.contains "is rigid (from the signature)" (summaryOf boxSrc)
+        )
+    , check "A4 ALIAS (e) THE TIGHTENING APPLIES TO BOTH SPELLINGS: `W (\\x -> x + 1)` is REFUSED at the constructor, in a program that never projects the field. That is the soundness half of the seat reaching the alias spelling (the field promises every instantiation the branch may project it at), and it is a COST, not a free win: before this seat the same program type-checked and its field could be read as a plain record field (`mk.f 41`). WOULD FAIL: a fix that quantified at DESTRUCTION only, which accepts the constructor and then projects at another instantiation"
+        (not (inferPasses tightenSrc)
+            && String.contains "cannot unify number with a" (summaryOf tightenSrc)
+        )
+    , check "A4 ALIAS (f) WHY THIS SPELLING HAS NO `case` SEAT (a measured wall, NOT a judgment this unit chose): `case w of W f -> f 42` is refused `non-exhaustive case: missing _` for the POLYFIELD alias AND for a CONCRETE `{ f : Int }` one, so the refusal is not about quantification at all — `Type/Exhaustive.elm` has no row for a record-alias constructor's arm and the lowered pattern test never matches a record value (`alias_concrete_funargpat` on the base build dies `non-exhaustive case` at runtime). A future unit that gives this spelling a working pattern must update THIS row, and can then turn the alias twin into a gate row"
+        (not (inferPasses patternSrc)
+            && String.contains "non-exhaustive case" (summaryOf patternSrc)
+            && not (inferPasses concretePatternSrc)
+            && String.contains "non-exhaustive case" (summaryOf concretePatternSrc)
+        )
     ]
 
 
