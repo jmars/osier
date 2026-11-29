@@ -357,12 +357,29 @@ spelling exists yet to rewrite the runtime with.
   signature is UNTOUCHED`, `F7 THE BACKSTOP SURVIVES` (a genuine VALUE binder is still the
   loud error), and fixture `tools/qbe/fixtures/user-mid-wordparam.mid`, whose printed
   `41 42 77 100 82 43 8` is the behavioural proof on both arms (`qbe-check` rows
-  `user-mid-wordparam` and its `-val` twin, same golden bytes). **The caller's half is still
-  open, and the row pins it**: a value-ABI call site stages every argument as a Value, so a
-  raw word PRODUCER cannot be passed — `word k = payload(a, 0); f(k)` is a loud "raw word
-  binder read in a VALUE position" at the CALLER — while a literal or a literal-initialised
-  `word` local is accepted (row `F7 THE CALLER'S HALF IS STILL OPEN`). The same staging rule
-  is why a `*T` argument cannot be spelled at a value-ABI call site at all.
+  `user-mid-wordparam` and its `-val` twin, same golden bytes). **The caller's half (F11) BOXES ON
+  THE WORD ARM and REFUSES ON THE VAL ARM** (row `F7 THE CALLER'S HALF — BOXES ON THE WORD
+  ARM, REFUSES ON THE VAL ARM`, the val-arm text byte-identical to F7's). On the word arm a
+  raw word PRODUCER can be passed: a call site stages its arguments through
+  `lowerArgsToSlots`, and when an argument is a binder in `rawWord` the staging seat writes
+  `wordToValue`'s shape — the SAME function the `mknum` cell uses (the fixnum fit test, then
+  `Rt.boxInt`), so the callee receives exactly the value `mknum(k)` would have made and the
+  `QBE_LOWCENSUS` box column distinguishes only the writer (`argstage` against `dyn`). This
+  covers every value-ABI call path, the TAIL-call stager included (`directCall`'s tcall arm
+  shares `lowerArgsToSlots`). Two measured consequences worth stating: a POINTER-shaped word
+  (a vec body address) passes the 8-byte fit test — the `shl`/`sar` round trip — so it
+  crosses as the same fixnum wrap `mknum(p)` makes (pin: `user-mid-wordarg`'s slot 2 compares
+  the two payloads and prints 100), and that wrap is NOT a GC root, exactly like `mknum(p)`
+  today; and an ARRAY/`*T` address (a `rawWord` temp too) became spellable at a value-ABI
+  call site, which it never was (slot 5 dereferences what the callee receives: 11). The VAL
+  arm cannot box — a Value there is a 40-byte cell, not a word — so `word k = payload(a, 0);
+  f(k)` is still a loud "raw word binder read in a VALUE position" at the CALLER, and the
+  `*T`/array spelling refuses with it. Fixture `user-mid-wordarg.mid` + its golden
+  `42 82 100 42 42 11` (qbe-check rows `user-mid-wordarg` and `user-mid-wordarg-val`). The
+  positions that would reach `lowerVal` with a raw binder are CHECKER refusals before any
+  lowering (MEASURED, one probe each: `val v = k;` J1, `return k;` J6, `withroots [k]` J10,
+  a struct `val`-field store J13) — the call argument is the only admitted one, which is why
+  the staging seat is the whole fix.
 - `struct S { f : i32; g : u16; tab : word[3]; }` — real C layout, declaration order,
   per-field alignment from the declared width. A struct **value** binder is `S s;`
   (frame memory, memset to zero) and assignment between two struct values is a copy.
