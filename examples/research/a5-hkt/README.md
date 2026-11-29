@@ -110,7 +110,7 @@ inside the field is what kinds `f`.
 | `f` at two head arities | `hkt_arity` | `f is applied to 1 argument and to 2` |
 | a constructor variable used as a type | `hkt_typepos` | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` |
 | `f g a` | `hkt_domain` | `a type constructor variable may not take a constructor variable as an argument` |
-| `type f. f a -> f a` | `hkt_binder` | a type constructor variable cannot be bound by a nested `type` binder (f) |
+| `type f. f a -> f a` | `hkt_binder` | LANDED (P5): runs — the binder's constructor variable is kinded by its uses; under a binder the refusals are `hkt_binder_arity`/`_typepos`/`_rigid`/`_escape` |
 | `Functor Int` | `hkt_wrongarg` | `Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type` |
 | `given fm : Functor Map` (Map arity 2) | `hkt_functor_wrongarity` | `Map has kind Type -> Type -> Type but Functor's parameter f expects Type -> Type` |
 | the List instance used at `Just 7` | `hkt_functor_wrongtype` | `cannot unify List Int with Prelude.Maybe number` |

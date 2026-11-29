@@ -48,16 +48,17 @@ module Lens exposing
 --   2. the same body hoisted into a top-level helper whose `f` is an ordinary
 --      generic (`mapD` below) still refuses INSIDE A GENERIC BUILDER — one whose
 --      own parameters are the lens's `s t a b` — when the field is written as a
---      LAMBDA: `annotation is too general: the definition specializes a type
---      variable the annotation promises to keep general`. A MONOMORPHIC builder
---      with the same lambda compiles, so the wall is generalizing `s t a b`
---      through an inferred lambda body, not the lambda.
+--      LAMBDA is FINE: MEASURED, a generic builder with field
+--      `run = \d k s -> mapD d (\b -> set s b) (k (get s))` compiles and runs.
+--      The `annotation is too general` refusals the probes recorded came from
+--      the probe's SETTER TYPE `s -> b -> s`, which forces `t ~ s` — the
+--      helper spelling refuses identically with that setter.
 --   3. the field written as an APPLICATION of a top-level helper
 --      (`run = runFor get set`) typechecks at ANY generality, which is what this
 --      builder needs. (A hand-written literal at concrete types accepts either
 --      form — `run = \d k s -> mapD d … ` works there — and so does the
---      record-alias constructor `Lens run get`; the builder is the one seat
---      that has to be an application.)
+--      record-alias constructor `Lens run get` — the builder accepts either
+--      form; the APPLICATION is a style choice, not a requirement.)
 --
 -- So `mapD` is the seat: it is where the case on the dictionary happens, and it
 -- only ever happens at a FLEX `f`. Every user of this library gets `f`
@@ -131,7 +132,8 @@ type alias Lens_ s a =
     Lens s s a a
 
 
--- The builder's field body: an APPLICATION, never a lambda (rule 3 above).
+-- The builder's field body: an application OR a lambda both typecheck (see
+-- rule 2/3 above — the earlier "never a lambda" was the setter-type wall).
 runFor : (s -> a) -> (s -> b -> t) -> Functor f -> (a -> f b) -> s -> f t
 runFor get set d k s =
     mapD d (\b -> set s b) (k (get s))
