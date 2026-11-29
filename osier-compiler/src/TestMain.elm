@@ -5477,7 +5477,7 @@ checks rt rawMidText =
                     , ( "VALBYTES is the stride: 4 at four bytes, 8 at eight", String.contains "vec + i * 4;" vec32 && String.contains "vec + i * 8;" vec64 )
                     , ( "RSBIT's division: 2^28 at four bytes, 2^61 at eight", String.contains "(flags / 268435456) == 0" w32 && String.contains "(flags / (1073741824 * 2147483648)) == 0" w64 )
                     , ( "FWDBIT's sum: 2^29 at four bytes, 2^62 at eight", String.contains "flags + 536870912" w32 && String.contains "flags + (2147483648 * 2147483648)" w64 )
-                    , ( "the W32 rows are kept at 32, blanked at 64 and on the val arm", String.contains "mmap(16777216" w32 && not (String.contains "mmap(16777216" w64) && not (String.contains "mmap(16777216" v64) )
+                    , ( "the W32 rows are kept at 32, blanked at 64 and on the val arm", String.contains "word a1 = rawcall mmap(" w32 && not (String.contains "word a1 = rawcall mmap(" w64) && not (String.contains "word a1 = rawcall mmap(" v64) )
                     , ( "the W64 rows are the reverse: the anonymous mmap at eight, none at four", String.contains "0, regionSize, 3, 34, -1, 0" w64 && not (String.contains "0, regionSize, 3, 34, -1, 0" w32) )
                     , ( "no marker ROW survives any splice", List.all (\text -> List.isEmpty (markerRows text)) [ w32, w64, v64 ] )
                     ]
@@ -5509,7 +5509,7 @@ checks rt rawMidText =
             && List.any (\( _, tokens, _ ) -> List.member "FWDBIT" tokens) walk
             && List.all (\( _, tokens, _ ) -> List.member "RSBIT" tokens || List.member "FWDBIT" tokens || List.member "VALBYTES" tokens) walk
         )
-    , check "VAL-REMOVAL U1c-1 R7 (D4/D11) — gcInit's 4-BYTE RESERVATION: the w32 text asks for TWO LOW HINTS in ascending order (16 MiB then 64 MiB), each attempt BOUNDED by 2^28, and picks the first that fits by ARITHMETIC over raw words (a conditional VALUE cannot carry an mmap answer); it dies BY NAME when neither fits below 2^28; it also checks its own STATIC DATA (`rt_glob_addr() < 2^28`) and names `-no-pie` when it does not. TWO is the bound and not an accident: an unselected attempt keeps its reservation for the life of the process. The 8-byte text is unchanged: the anonymous mmap and the 128 GiB ceiling refusal"
+    , check "VAL-REMOVAL U1c-1 R7 (D4/D11) — gcInit's 4-BYTE RESERVATION: the w32 text asks for FOUR LOW HINTS in ascending order (8, 56, 104 and 144 MiB), each attempt BOUNDED by 2^28, and picks the first that fits by ARITHMETIC over raw words (a conditional VALUE cannot carry an mmap answer); it dies BY NAME when neither fits below 2^28; it also checks its own STATIC DATA (`rt_glob_addr() < 2^28`) and names `-no-pie` when it does not. FOUR is the bound and not an accident: an unselected attempt keeps its reservation for the life of the process. The w32 ceiling rule names its REAL bound — 80 MiB, not the 128 MiB of the first ladder (U1c-2b) — and the 8-byte text is unchanged: the anonymous mmap and the 128 GiB ceiling refusal"
         (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok w32, Ok w64 ) ->
                 let
@@ -5520,12 +5520,12 @@ checks rt rawMidText =
                         defunText "Rt.gcInit" w64
                 in
                 allChecks
-                    [ ( "two low hints, in ascending order", countOf "rawcall mmap(" g32 == 2 && String.contains "mmap(16777216" g32 && String.contains "mmap(67108864" g32 && firstIndexOf "mmap(16777216" g32 < firstIndexOf "mmap(67108864" g32 )
-                    , ( "EACH attempt is bounded by 2^28", String.contains "mkbool(a1 + regionSize <= 268435456)" g32 && String.contains "mkbool(a2 + regionSize <= 268435456)" g32 )
-                    , ( "the pick is arithmetic over raw words, not a conditional value", String.contains "word base = ok1 * a1 + (1 - ok1) * ok2 * a2;" g32 )
+                    [ ( "four low hints, in ascending order", countOf "rawcall mmap(" g32 == 4 && String.contains "mmap(8388608" g32 && String.contains "mmap(58720256" g32 && String.contains "mmap(109051904" g32 && String.contains "mmap(150994944" g32 && firstIndexOf "mmap(8388608" g32 < firstIndexOf "mmap(58720256" g32 && firstIndexOf "mmap(58720256" g32 < firstIndexOf "mmap(109051904" g32 && firstIndexOf "mmap(109051904" g32 < firstIndexOf "mmap(150994944" g32 )
+                    , ( "EACH attempt is bounded by 2^28", String.contains "mkbool(a1 + regionSize <= 268435456)" g32 && String.contains "mkbool(a2 + regionSize <= 268435456)" g32 && String.contains "mkbool(a3 + regionSize <= 268435456)" g32 && String.contains "mkbool(a4 + regionSize <= 268435456)" g32 )
+                    , ( "the pick is arithmetic over raw words, not a conditional value", String.contains "word won12 = ok1 + (1 - ok1) * ok2;" g32 && String.contains "word b12 = ok1 * a1 + (1 - ok1) * ok2 * a2;" g32 && String.contains "word won34 = ok3 + (1 - ok3) * ok4;" g32 && String.contains "word b34 = ok3 * a3 + (1 - ok3) * ok4 * a4;" g32 && String.contains "word base = won12 * b12 + (1 - won12) * won34 * b34;" g32 )
                     , ( "the reservation's die names the 256 MiB bound", String.contains "the 4-byte word needs its heap below 256 MiB" g32 )
                     , ( "the static-data check names the bound AND -no-pie", String.contains "this program's static data is above 256 MiB" g32 && String.contains "-no-pie" g32 )
-                    , ( "the ceiling rule refuses QBE_HEAP_MB above 128 MiB by name", String.contains "QBE_HEAP_MB asks for a heap larger than the 4-byte word arm's ceiling (128 MiB)" g32 )
+                    , ( "the ceiling rule refuses QBE_HEAP_MB above the 4-byte ceiling (80 MiB) by name", String.contains "QBE_HEAP_MB asks for a heap larger than the 4-byte word arm's ceiling (80 MiB)" g32 )
                     , ( "and the 128 GiB refusal is the 8-byte arm's alone", not (String.contains "largest addressable ceiling (128 GiB, set by the 22-bit class field" g32) && String.contains "largest addressable ceiling (128 GiB, set by the 22-bit class field" g64 )
                     , ( "the 8-byte text keeps the anonymous mmap", String.contains "0, regionSize, 3, 34, -1, 0" g64 )
                     , ( "and carries none of the 4-byte answers", not (String.contains "below 256 MiB" g64) && not (String.contains "static data is above 256 MiB" g64) )
@@ -5534,7 +5534,7 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "VAL-REMOVAL U1c-1 R8 (the width gate) — `Unsafe` IS ADMITTED AT 4 BYTES AND THE UNIT'S OWN CLASSES ARE TOO, WHILE THE FAIL-CLOSED REMAINDER STILL REFUSES BY NAME: the width classifier answers [] for a RAW probe AND for an `App` (U1c-2a ported the call ABI, so the row's old `App still refuses` claim is false by design), and it still NAMES the three classes no unit has ported — a float literal, a symbol literal, a stream reference — plus a literal with no 32-bit body. The COLLECTOR's refusal is the runtime's own, by name, in the w32 text (`Rt.collect`/`Rt.gcScavenge`/`Rt.gcGrow` die), and the 8-byte splice carries none of those deaths — so `unsafe` is admitted and every shape the width cannot lower still stops loudly"
+    , check "VAL-REMOVAL U1c-1 R8 (the width gate) — `Unsafe` IS ADMITTED AT 4 BYTES AND THE UNIT'S OWN CLASSES ARE TOO, WHILE THE FAIL-CLOSED REMAINDER STILL REFUSES BY NAME: the width classifier answers [] for a RAW probe AND for an `App` (U1c-2a ported the call ABI, so the row's old `App still refuses` claim is false by design), and it still NAMES the three classes no unit has ported — a float literal, a symbol literal, a stream reference — plus a literal with no 32-bit body. The COLLECTOR's refusal is the runtime's own, by name, in the w32 text — `Rt.collect` and `Rt.gcScavenge` still die (their die is now the `width-ported but NOT yet proven` sentence), while `Rt.gcGrow` was ported and carries NO gate, so the fail-closed remainder is the two collector entries and nothing else — and the 8-byte splice carries none of those deaths — so `unsafe` is admitted and every shape the width cannot lower still stops loudly"
         (let
             rawNode =
                 Unsafe (RawWordLoad { ptr = Lit (LNumber 0), index = Lit (LNumber 0) , unit = UnitMachine})
@@ -5561,8 +5561,9 @@ checks rt rawMidText =
             , ( "a SYMBOL literal still refuses by name", List.any (String.contains "a SYMBOL literal") symbolList )
             , ( "a STREAM reference still refuses by name", List.any (String.contains "a STREAM reference") streamList )
             , ( "a literal outside i32 still refuses by name", List.any (String.contains "outside i32") bigList )
-            , ( "the COLLECTOR still dies by name at four bytes", List.all (\k -> String.contains "is not width-ported yet" (defunText k (splicedOr True 32 rawMidText))) [ "Rt.collect", "Rt.gcScavenge", "Rt.gcGrow" ] )
-            , ( "and the 8-byte splice carries none of those deaths", List.all (\k -> not (String.contains "is not width-ported yet" (defunText k (splicedOr True 64 rawMidText)))) [ "Rt.collect", "Rt.gcScavenge", "Rt.gcGrow" ] )
+            , ( "the COLLECTOR still dies by name at four bytes", List.all (\k -> String.contains "is width-ported but NOT yet proven" (defunText k (splicedOr True 32 rawMidText))) [ "Rt.collect", "Rt.gcScavenge" ] )
+            , ( "and `Rt.gcGrow` carries NO gate at four bytes (the remainder is the two collector entries)", not (List.any (\k -> String.contains "is width-ported but NOT yet proven" (defunText k (splicedOr True 32 rawMidText))) [ "Rt.gcGrow" ]) )
+            , ( "and the 8-byte splice carries none of those deaths", List.all (\k -> not (String.contains "is width-ported but NOT yet proven" (defunText k (splicedOr True 64 rawMidText)))) [ "Rt.collect", "Rt.gcScavenge" ] )
             ]
         )
     , check "VAL-REMOVAL U1c-1 R9 (D1, the U1b review's F1) — THE PROVEN-INT COMPARE IS A VALUE-WORD COMPARE: `a != b` on two typed `int` parameters with `rep` ON (run.js's default) lowers at `word32Layout` to `=w ceqw` and NOT `=l ceql` — the hardcoded `=l ceql` was `invalid type for first operand %s in ceql` at qbe for a construct the width gate ADMITS, i.e. a 4-byte compile that died at assembly. The widening that follows stays `=l extuw` (the flag word is a `w` at both widths). At 8 bytes the compare is `=l ceql`, byte-identical to its pre-unit spelling"
@@ -7089,8 +7090,8 @@ checks rt rawMidText =
                     && String.contains "vstore(cell, 0, cell + 16);" wordText
                     && String.contains "return mknum!(cell + 16);" wordText
                     -- the fixup: the ownership test AND the re-derivation
-                    && String.contains "if (mkbool(kind == 1) && mkbool(wload(nw, 0) == ptr + 16)) {" wordText
-                    && String.contains "wstore(nw, 0, nw + 16);" wordText
+                    && String.contains "if (mkbool(kind == 1) && mkbool(vload(nw, 0) == ptr + 16)) {" wordText
+                    && String.contains "vstore(nw, 0, nw + 16);" wordText
                     -- and the val arm carries neither: its strings are 40-byte
                     -- records whose payload word 0 is a REAL heap pointer
                     && not (String.contains "2 + bodyWords" valText)
