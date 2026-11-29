@@ -1,4 +1,4 @@
-module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, pinnedMaxPages, stackLimit, synthesizedKeys)
+module Mid.Wasm.Emit exposing (emitBoundaryModule, emitBoundaryModuleAt, emitModule, emitModuleAt, pinnedMaxPages, stackLimit, synthesizedKeys, word32ProbeModule)
 
 -- Mid.Wasm.Emit — `Mid.Ir` -> a WebAssembly BINARY module (W1 of the wasm
 -- plan: handoff-jsbackend-wasm-plan §2 D6/D7, §3 W1; the JS<->wasm BOUNDARY is
@@ -299,7 +299,17 @@ its `Mid.Ir` key, plus the linear memory under the name `memory`.
 -}
 emitModule : Set String -> Dict String Defun -> List String -> Result String Bytes
 emitModule =
-    emitWith False
+    emitWith RtLayout.valLayout False
+
+
+{-| The same module at an EXPLICIT value-layout instance (VAL-REMOVAL V2/J2).
+`Mid.WasmModule` selects `valLayout` or `word32Layout`; the word32 instance is
+refused by name at `emitWith` until the value-model port is complete (wave 2),
+so this entry is the LAYOUT-PARAMETERISED door, not a half-wired second arm.
+-}
+emitModuleAt : RtLayout.ValLayout -> Set String -> Dict String Defun -> List String -> Result String Bytes
+emitModuleAt layout =
+    emitWith layout False
 
 
 {-| W2's mode: the same module plus the boundary's box/unbox helpers, its bump
@@ -307,7 +317,16 @@ heap and its rawcall imports.  See this module's header.
 -}
 emitBoundaryModule : Set String -> Dict String Defun -> List String -> Result String Bytes
 emitBoundaryModule =
-    emitWith True
+    emitWith RtLayout.valLayout True
+
+
+{-| The boundary module at an EXPLICIT value-layout instance.  See
+`emitModuleAt`; the word32 instance is the probe's (`word32ProbeModule`), and a
+PROGRAM at word32 is refused by name in `emitWith`.
+-}
+emitBoundaryModuleAt : RtLayout.ValLayout -> Set String -> Dict String Defun -> List String -> Result String Bytes
+emitBoundaryModuleAt layout =
+    emitWith layout True
 
 
 {-| The first argument is the runtime's WORD-ABI defun set (`Mid.Rt.rawAbi`).
@@ -317,8 +336,8 @@ from the same set (`s.c.abi` in `Mid.Qbe.Lower.isRawWordExp`).  Passing it in
 rather than re-deriving it is the same rule the rest of this module follows: the
 runtime is the one place that knows its own calling convention.
 -}
-emitWith : Bool -> Set String -> Dict String Defun -> List String -> Result String Bytes
-emitWith boundary rawAbiKeys defuns keys =
+emitWith : RtLayout.ValLayout -> Bool -> Set String -> Dict String Defun -> List String -> Result String Bytes
+emitWith layout boundary rawAbiKeys defuns keys =
     case sequence (List.map (lookup defuns) keys) of
         Err msg ->
             Err msg
@@ -469,6 +488,8 @@ emitWith boundary rawAbiKeys defuns keys =
                             , rawAbi = rawAbiKeys
                             , table = Dict.empty
                             , types = Dict.empty
+                            , layout = layout
+                            , word32 = RtLayout.isWord32Layout layout
                             }
                     in
                     case sequence (List.map (helperFunc fx0) helperNames) of
@@ -573,6 +594,98 @@ type alias Helper =
     , results : Int
     , body : Bytes
     }
+
+
+-- ==================== THE WIDTH-32 LAYOUT PROBE (V2/J2, R5) ====================
+-- VAL-REMOVAL V2 wave 1's emit-shape oracle for the 4-byte word.  This is NOT a
+-- second code generator: it is the module-level PROBE `Mid.WasmModule` exposes
+-- (the same mechanism W1's `Rt.vecStorePlain` probe uses — pinned inputs, a
+-- module that must validate), and it exists because a PROGRAM at word32 is
+-- wave 2's (the boundary marshalling, the boot printer and every value-model
+-- seat).  What it proves is the LAYOUT: the untag seat, the two-word header at
+-- `heapHeaderOffset`, the payload at `payloadBase`, and the word stride — every
+-- number read from the `RtLayout.ValLayout` instance, never spelled.
+--
+-- THE SHAPE, at `word32Layout` (all four numbers are its fields):
+--
+--     probe(word) -> body:
+--       body = word AND untagMask            -- THE ONE UNTAG SEAT (D2)
+--       i32.store body + heapHeaderOffset       = kindCode << heapKindShift
+--       i32.store body + heapHeaderOffset + 4   = count
+--       i32.store body + payloadBase (offset)   = a payload word
+--       return body
+--
+-- THE WIDEN IS IDENTITY HERE, and that is the wasm32 fact U1c-1 states in as
+-- many words: "wasm32's machine word IS its value word", so the QBE lane's
+-- `extuw` into `l` (wordBodyOf's second half) has no wasm instruction to be.
+-- The untag is still at the VALUE width (i32.and), which is the half that can
+-- be wrong; the probe's row asserts the mask is `untagMask` and that no 64-bit
+-- untag appears.
+word32ProbeModule : RtLayout.ValLayout -> Result String Bytes
+word32ProbeModule layout =
+    if not (RtLayout.isWord32Layout layout) then
+        Err "wasm: the layout probe is the 4-byte word instance's (Mid.RtLayout.word32Layout)"
+
+    else
+        let
+            headerAt =
+                RtLayout.heapHeaderOffset layout
+
+            countAt =
+                headerAt + layout.wordBytes
+
+            -- 2^heapKindShift without a bitwise primitive (the subset has none)
+            kindScale =
+                List.foldl (\_ acc -> acc * 2) 1 (List.range 1 RtLayout.heapKindShift)
+
+            hdr =
+                kindScale
+
+            payloadWord =
+                16705
+
+            locals =
+                Bin.vec [ Bin.u32 1 ++ [ 0x7F ] ]
+
+            body =
+                [ 0x20, 0x00 ]
+                    ++ i32s (RtLayout.untagMask layout)
+                    ++ [ 0x71 ]
+                    ++ [ 0x21, 0x01 ]
+                    ++ lget 1
+                    ++ i32s headerAt
+                    ++ [ 0x6A ]
+                    ++ i32c hdr
+                    ++ [ 0x36, 0x02, 0x00 ]
+                    ++ lget 1
+                    ++ i32s countAt
+                    ++ [ 0x6A ]
+                    ++ i32c 1
+                    ++ [ 0x36, 0x02, 0x00 ]
+                    ++ lget 1
+                    ++ i32c payloadWord
+                    ++ [ 0x36, 0x02 ]
+                    ++ Bin.u32 layout.payloadBase
+                    ++ lget 1
+                    ++ [ 0x0B ]
+
+            codeBody =
+                locals ++ body
+        in
+        Ok
+            (Bin.moduleBytes
+                [ Bin.section 1 (Bin.vec [ [ 0x60 ] ++ Bin.vec [ [ 0x7F ] ] ++ Bin.vec [ [ 0x7F ] ] ])
+                , Bin.section 3 (Bin.vec [ Bin.u32 0 ])
+                , Bin.section 5 (Bin.vec [ Bin.memoryLimits 1 pinnedMaxPages ])
+                , Bin.section 7
+                    (Bin.vec
+                        [ Bin.utf8 "probe" ++ [ 0x00 ] ++ Bin.u32 0
+                        , Bin.utf8 "memory" ++ [ 0x02 ] ++ Bin.u32 0
+                        ]
+                    )
+                , Bin.section 10 (Bin.vec [ Bin.u32 (List.length codeBody) ++ codeBody ])
+                ]
+            )
 
 
 {-| The module's bytes, or the INDEX SELF-CHECK's refusal.
@@ -895,6 +1008,9 @@ dispatcherFunc fx ( name, arity ) =
 
                         block =
                             arity
+
+                        c =
+                            cellOf fx.layout
                     in
                     case ( fx.alloc, Dict.get "__host_call" fx.imports ) of
                         ( Just allocIdx, Just hostIdx ) ->
@@ -905,14 +1021,14 @@ dispatcherFunc fx ( name, arity ) =
                                     ++ i64c 0
                                     ++ [ 0x53 ] -- i64.lt_s: a HOST closure (see hostCodeMarker)
                                     ++ [ 0x04, 0x7E ]
-                                    ++ i64c (wordWidth * max 1 nargs)
+                                    ++ i64c (c.word * max 1 nargs)
                                     ++ callIdx allocIdx
                                     ++ lset block
                                     ++ List.concat
                                         (List.indexedMap
                                             (\k _ ->
                                                 store64
-                                                    (off (lget block) (wordWidth * k))
+                                                    (off (lget block) (c.word * k))
                                                     (lget (2 + k))
                                             )
                                             (List.range 0 (nargs - 1))
@@ -951,7 +1067,7 @@ twoRangeBody fx =
             (\arms ->
                 ( 5
                 , localGroups [ 3 ]
-                    ++ twoRangeSetup
+                    ++ twoRangeSetup (cellOf fx.layout)
                     ++ [ 0x02, 0x7E ]
                     ++ List.concat arms
                     ++ [ 0x0B, 0x0B ]
@@ -963,16 +1079,16 @@ twoRangeBody fx =
 args` (local 6), `arity = napp + nargs` (local 7) — `rtCallTwoRange`'s `start`
 block, instruction for instruction.
 -}
-twoRangeSetup : Bytes
-twoRangeSetup =
+twoRangeSetup : Cell -> Bytes
+twoRangeSetup c =
     lget 3
         ++ lget 2
-        ++ i64c valSize
+        ++ i64c c.size
         ++ [ 0x7E, 0x7D ]
         ++ lset 5
         ++ lget 1
         ++ lget 2
-        ++ i64c valSize
+        ++ i64c c.size
         ++ [ 0x7E, 0x7C ]
         ++ lget 3
         ++ [ 0x7D ]
@@ -996,7 +1112,7 @@ twoRangeArm fx n =
             (\ti ->
                 let
                     call =
-                        List.concatMap twoRangeParam (List.range 0 (n - 1))
+                        List.concatMap (twoRangeParam (cellOf fx.layout)) (List.range 0 (n - 1))
                             ++ callIndirect (lget 0) ti
                 in
                 if n < maxDispatchArity then
@@ -1016,13 +1132,13 @@ The stride is `valSize` (the val arm's 40-byte cell): this is the ARM the wasm
 backend emits, and `Mid.Qbe.Lower.rtCallTwoRange`'s twin strides on
 `layout.valSizeBytes` for the same reason.
 -}
-twoRangeParam : Int -> Bytes
-twoRangeParam i =
+twoRangeParam : Cell -> Int -> Bytes
+twoRangeParam c i =
     lget 5
         ++ (i64c i ++ lget 2 ++ [ 0x53, 0xAD ])
         ++ lget 6
         ++ [ 0x7E, 0x7C ]
-        ++ i64c (i * valSize)
+        ++ i64c (i * c.size)
         ++ [ 0x7C ]
 
 
@@ -1774,6 +1890,9 @@ declarations, code, end).
 helperFunc : Fx -> String -> Result String Helper
 helperFunc fx name =
     let
+        cell =
+            cellOf fx.layout
+
         allocCall =
             case fx.alloc of
                 Just i ->
@@ -1805,7 +1924,7 @@ helperFunc fx name =
                         { name = name
                         , arity = 1
                         , results = 1
-                        , body = localGroups [ 3 ] ++ allocVectorBody a ++ [ 0x0B ]
+                        , body = localGroups [ 3 ] ++ allocVectorBody cell a ++ [ 0x0B ]
                         }
                     )
 
@@ -1872,7 +1991,7 @@ helperFunc fx name =
                                              -- cell and the model cell are BOXED
                                              -- here exactly as the QBE arm boxes
                                              -- them.
-                                             i64c valSize
+                                             i64c cell.size
                                                 ++ callIdx allocIdx
                                                 ++ lset 1
                                                 ++ lget 0
@@ -1951,19 +2070,19 @@ helperFunc fx name =
 
         "__box_int" ->
             allocCall
-                |> Result.map (\a -> { name = name, arity = 1, results = 1, body = localGroups [ 1 ] ++ boxCell a 1 0 [ lget 0 ] ++ [ 0x0B ] })
+                |> Result.map (\a -> { name = name, arity = 1, results = 1, body = localGroups [ 1 ] ++ boxCell fx.layout a 1 0 [ lget 0 ] ++ [ 0x0B ] })
 
         "__box_bool" ->
             allocCall
-                |> Result.map (\a -> { name = name, arity = 1, results = 1, body = localGroups [ 1 ] ++ boxCell a 1 3 [ lget 0 ] ++ [ 0x0B ] })
+                |> Result.map (\a -> { name = name, arity = 1, results = 1, body = localGroups [ 1 ] ++ boxCell fx.layout a 1 3 [ lget 0 ] ++ [ 0x0B ] })
 
         "__box_float" ->
             allocCall
-                |> Result.map (\a -> { name = name, arity = 1, results = 1, body = localGroups [ 1 ] ++ boxCell a 1 12 [ lget 0 ] ++ [ 0x0B ] })
+                |> Result.map (\a -> { name = name, arity = 1, results = 1, body = localGroups [ 1 ] ++ boxCell fx.layout a 1 12 [ lget 0 ] ++ [ 0x0B ] })
 
         "__box_nil" ->
             allocCall
-                |> Result.map (\a -> { name = name, arity = 0, results = 1, body = localGroups [ 1 ] ++ boxCell a 0 5 [] ++ [ 0x0B ] })
+                |> Result.map (\a -> { name = name, arity = 0, results = 1, body = localGroups [ 1 ] ++ boxCell fx.layout a 0 5 [] ++ [ 0x0B ] })
 
         "__box_lambda" ->
             -- W7d/W8e: a JS closure's cell on the wasm side is the RUNTIME'S OWN
@@ -2006,14 +2125,14 @@ helperFunc fx name =
                                 ++ store64 (lget 2) (i64c hostCodeMarker)
                                 ++ store64 (off (lget 2) 8) (lget 1)
                                 ++ store64 (off (lget 2) 16) (i64c 0)
-                                ++ i64c valSize
+                                ++ i64c cell.size
                                 ++ a
                                 ++ lset 3
-                                ++ store32 (lget 3) (i32c 6)
-                                ++ store64 (off (lget 3) payloadBase) (lget 2)
-                                ++ store64 (off (lget 3) (payloadBase + wordWidth)) (lget 1)
-                                ++ store64 (off (lget 3) (payloadBase + 2 * wordWidth)) (lget 0)
-                                ++ store64 (off (lget 3) (payloadBase + 3 * wordWidth)) (i64c 0)
+                                ++ store32 (lget 3) (i32c fx.layout.tagLambda)
+                                ++ store64 (off (lget 3) cell.payload) (lget 2)
+                                ++ store64 (off (lget 3) (cell.payload + cell.word)) (lget 1)
+                                ++ store64 (off (lget 3) (cell.payload + 2 * cell.word)) (lget 0)
+                                ++ store64 (off (lget 3) (cell.payload + 3 * cell.word)) (i64c 0)
                                 ++ lget 3
                                 ++ [ 0x0B ]
                         }
@@ -2021,46 +2140,46 @@ helperFunc fx name =
 
         "__box_string" ->
             allocCall
-                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 2 ] ++ boxText a 1 ++ [ 0x0B ] })
+                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 2 ] ++ boxText fx.layout a 1 ++ [ 0x0B ] })
 
         "__box_symbol" ->
             allocCall
-                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 2 ] ++ boxText a 2 ++ [ 0x0B ] })
+                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 2 ] ++ boxText fx.layout a 2 ++ [ 0x0B ] })
 
         "__box_cons" ->
             allocCall
-                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 2 ] ++ boxCons a ++ [ 0x0B ] })
+                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 2 ] ++ boxCons fx.layout a ++ [ 0x0B ] })
 
         "__box_vector" ->
             allocCall
-                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 3 ] ++ boxVector a ++ [ 0x0B ] })
+                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 3 ] ++ boxVector fx.layout a ++ [ 0x0B ] })
 
         "__vec_get" ->
-            Ok { name = name, arity = 2, results = 1, body = localGroups [] ++ elemAddr (load64 (off (lget 0) payloadBase)) (lget 1) ++ [ 0x0B ] }
+            Ok { name = name, arity = 2, results = 1, body = localGroups [] ++ elemAddr cell (load64 (off (lget 0) cell.payload)) (lget 1) ++ [ 0x0B ] }
 
         "__unbox_tag" ->
             Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load32 (lget 0) ++ [ 0xAD, 0x0B ] }
 
         "__unbox_int" ->
-            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) payloadBase) ++ [ 0x0B ] }
+            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) cell.payload) ++ [ 0x0B ] }
 
         "__unbox_float" ->
-            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) payloadBase) ++ [ 0x0B ] }
+            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) cell.payload) ++ [ 0x0B ] }
 
         "__unbox_bool" ->
-            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) payloadBase) ++ [ 0x0B ] }
+            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) cell.payload) ++ [ 0x0B ] }
 
         "__unbox_data" ->
-            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) payloadBase) ++ [ 0x0B ] }
+            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) cell.payload) ++ [ 0x0B ] }
 
         "__unbox_len" ->
-            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) (payloadBase + wordWidth)) ++ [ 0x0B ] }
+            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) (cell.payload + cell.word)) ++ [ 0x0B ] }
 
         "__unbox_lambda" ->
             -- W7d/W8e: the CLOSURE HANDLE a tag-6 cell carries.  It lives in
             -- payload word 2 (the runtime's CAPTURES word — see `__box_lambda`
             -- for the cell shape); the host dereferences it in its own table.
-            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) (payloadBase + 2 * wordWidth)) ++ [ 0x0B ] }
+            Ok { name = name, arity = 1, results = 1, body = localGroups [] ++ load64 (off (lget 0) (cell.payload + 2 * cell.word)) ++ [ 0x0B ] }
 
         "__host_cells" ->
             -- W7c: the FIXED CELL BLOCK's base address (see `emitWith`'s note).
@@ -2086,7 +2205,7 @@ helperFunc fx name =
             -- the cell address, which is `> 1`, so `read-byte` took the
             -- string-stream arm and halted on a bogus index).
             allocCall
-                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 1 ] ++ boxCell a 2 11 [ lget 0, lget 1 ] ++ [ 0x0B ] })
+                |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 1 ] ++ boxCell fx.layout a 2 11 [ lget 0, lget 1 ] ++ [ 0x0B ] })
 
         "__reset" ->
             Ok { name = name, arity = 0, results = 0, body = localGroups [] ++ gget 2 ++ gset 0 ++ [ 0x0B ] }
@@ -2216,17 +2335,17 @@ which is what `RawAllocVector` means on the val arm (Mid.Qbe.Lower's
 
 Locals: 1 = p, 2 = i, 3 = end.
 -}
-allocVectorBody : Bytes -> Bytes
-allocVectorBody allocCall =
+allocVectorBody : Cell -> Bytes -> Bytes
+allocVectorBody c allocCall =
     List.concat
         [ lget 0
-        , i64c valSize
+        , i64c c.size
         , [ 0x7E ]
         , allocCall
         , lset 1
         , lget 1
         , lget 0
-        , i64c valSize
+        , i64c c.size
         , [ 0x7E, 0x7C ]
         , lset 3
         , lget 1
@@ -2237,7 +2356,7 @@ allocVectorBody allocCall =
         , [ 0x5A, 0x0D, 0x01 ]
         , store64 (lget 2) (i64c 0)
         , lget 2
-        , i64c wordWidth
+        , i64c c.word
         , [ 0x7C ]
         , lset 2
         , [ 0x0C, 0x00, 0x0B, 0x0B ]
@@ -2255,17 +2374,21 @@ memBytes =
 {-| A cell write shared by the scalar boxes: allocate 40 bytes into local 1,
 write the tag and the payload words, return the cell.
 -}
-boxCell : Bytes -> Int -> Int -> List Bytes -> Bytes
-boxCell allocCall cell tag payloadWords =
+boxCell : RtLayout.ValLayout -> Bytes -> Int -> Int -> List Bytes -> Bytes
+boxCell layout allocCall cell tag payloadWords =
+    let
+        c =
+            cellOf layout
+    in
     List.concat
-        [ i64c valSize
+        [ i64c c.size
         , allocCall
         , lset cell
         , store32 (lget cell) (i32c tag)
         ]
         ++ List.concat
             (List.indexedMap
-                (\i w -> store64 (off (lget cell) (payloadBase + wordWidth * i)) w)
+                (\i w -> store64 (off (lget cell) (c.payload + c.word * i)) w)
                 payloadWords
             )
         ++ lget cell
@@ -2275,8 +2398,12 @@ boxCell allocCall cell tag payloadWords =
 arena buffer, NUL-terminate it, and build the cell (tag 1 = string, 2 =
 symbol).  Locals: 2 = buf, 3 = cell.
 -}
-boxText : Bytes -> Int -> Bytes
-boxText allocCall tag =
+boxText : RtLayout.ValLayout -> Bytes -> Int -> Bytes
+boxText layout allocCall tag =
+    let
+        c =
+            cellOf layout
+    in
     List.concat
         [ lget 1
         , i64c 1
@@ -2288,12 +2415,12 @@ boxText allocCall tag =
         , w32 (lget 1)
         , [ 0xFC, 0x0A, 0x00, 0x00 ]
         , store8 ([ 0x20 ] ++ Bin.u32 2 ++ lget 1 ++ [ 0x7C ]) (i32c 0)
-        , i64c valSize
+        , i64c c.size
         , allocCall
         , lset 3
         , store32 (lget 3) (i32c tag)
-        , store64 (off (lget 3) payloadBase) (lget 2)
-        , store64 (off (lget 3) (payloadBase + wordWidth)) (lget 1)
+        , store64 (off (lget 3) c.payload) (lget 2)
+        , store64 (off (lget 3) (c.payload + c.word)) (lget 1)
         , lget 3
         ]
 
@@ -2302,26 +2429,30 @@ boxText allocCall tag =
 cell whose payload words are the two element ADDRESSES.  Locals: 2 = pair,
 3 = cell.
 -}
-boxCons : Bytes -> Bytes
-boxCons allocCall =
+boxCons : RtLayout.ValLayout -> Bytes -> Bytes
+boxCons layout allocCall =
+    let
+        c =
+            cellOf layout
+    in
     List.concat
-        [ i64c (2 * valSize)
+        [ i64c (2 * c.size)
         , allocCall
         , lset 2
         , w32 (lget 2)
         , w32 (lget 0)
-        , i32c valSize
+        , i32c c.size
         , [ 0xFC, 0x0A, 0x00, 0x00 ]
-        , w32 (off (lget 2) valSize)
+        , w32 (off (lget 2) c.size)
         , w32 (lget 1)
-        , i32c valSize
+        , i32c c.size
         , [ 0xFC, 0x0A, 0x00, 0x00 ]
-        , i64c valSize
+        , i64c c.size
         , allocCall
         , lset 3
-        , store32 (lget 3) (i32c 4)
-        , store64 (off (lget 3) payloadBase) (lget 2)
-        , store64 (off (lget 3) (payloadBase + wordWidth)) (off (lget 2) valSize)
+        , store32 (lget 3) (i32c layout.tagCons)
+        , store64 (off (lget 3) c.payload) (lget 2)
+        , store64 (off (lget 3) (c.payload + c.word)) (off (lget 2) c.size)
         , lget 3
         ]
 
@@ -2335,11 +2466,15 @@ inside the same reset window.
 
 Locals: 2 = i, 3 = body, 4 = cell.
 -}
-boxVector : Bytes -> Bytes
-boxVector allocCall =
+boxVector : RtLayout.ValLayout -> Bytes -> Bytes
+boxVector layout allocCall =
+    let
+        c =
+            cellOf layout
+    in
     List.concat
         [ lget 0
-        , i64c valSize
+        , i64c c.size
         , [ 0x7E ]
         , allocCall
         , lset 3
@@ -2349,37 +2484,37 @@ boxVector allocCall =
         , lget 2
         , lget 0
         , [ 0x5A, 0x0D, 0x01 ]
-        , w32 (elemAddr (lget 3) (lget 2))
-        , w32 (load64 (dynOff (lget 1) (lget 2)))
-        , i32c valSize
+        , w32 (elemAddr c (lget 3) (lget 2))
+        , w32 (load64 (dynOff c (lget 1) (lget 2)))
+        , i32c c.size
         , [ 0xFC, 0x0A, 0x00, 0x00 ]
         , lget 2
         , i64c 1
         , [ 0x7C ]
         , lset 2
         , [ 0x0C, 0x00, 0x0B, 0x0B ]
-        , i64c valSize
+        , i64c c.size
         , allocCall
         , lset 4
-        , store32 (lget 4) (i32c 10)
-        , store64 (off (lget 4) payloadBase) (lget 3)
-        , store64 (off (lget 4) (payloadBase + wordWidth)) (lget 0)
+        , store32 (lget 4) (i32c layout.tagVector)
+        , store64 (off (lget 4) c.payload) (lget 3)
+        , store64 (off (lget 4) (c.payload + c.word)) (lget 0)
         , lget 4
         ]
 
 
 {-| The element ADDRESS of a vector/cons body: `base + 40*i`.
 -}
-elemAddr : Bytes -> Bytes -> Bytes
-elemAddr base i =
-    base ++ i ++ i64c valSize ++ [ 0x7E, 0x7C ]
+elemAddr : Cell -> Bytes -> Bytes -> Bytes
+elemAddr c base i =
+    base ++ i ++ i64c c.size ++ [ 0x7E, 0x7C ]
 
 
 {-| `address + word-index * 8` for a raw pointer array.
 -}
-dynOff : Bytes -> Bytes -> Bytes
-dynOff base i =
-    base ++ i ++ i64c wordWidth ++ [ 0x7E, 0x7C ]
+dynOff : Cell -> Bytes -> Bytes -> Bytes
+dynOff c base i =
+    base ++ i ++ i64c c.word ++ [ 0x7E, 0x7C ]
 
 
 -- ============================ ONE FUNCTION ============================
@@ -2404,6 +2539,13 @@ type alias Fx =
     , -- W8b: type key -> type SECTION index, so an indirect call can name its
       -- signature while the body is being emitted.
       types : Dict Int Int
+    , -- VAL-REMOVAL V2/J2: WHICH VALUE REPRESENTATION this module models.  At
+      -- `RtLayout.valLayout` (the 40-byte tagged cell) nothing below moves; at
+      -- `RtLayout.word32Layout` (ONE 4-byte tagged word) every value-model seat
+      -- reads the record.  `word32` is the instance test the width-dependent
+      -- arms branch on, derived from the record so the two can never disagree.
+      layout : RtLayout.ValLayout
+    , word32 : Bool
     }
 
 
@@ -2814,14 +2956,18 @@ Locals: 3 = kindW, 4 = countW, 5 = bytes, 6 = body, 7 = the answer cell.
 -}
 gcAllocCore : Fx -> Result String Bytes
 gcAllocCore fx =
+    let
+        c =
+            cellOf fx.layout
+    in
     case ( fx.alloc, Dict.get "__malloc" fx.helpers ) of
         ( Just allocIdx, Just mallocIdx ) ->
             Ok
                 (List.concat
                     [ -- kindW = payload(kind, 0); countW = payload(count, 0)
-                      load64 (off (lget 1) payloadBase)
+                      load64 (off (lget 1) c.payload)
                     , lset 3
-                    , load64 (off (lget 2) payloadBase)
+                    , load64 (off (lget 2) c.payload)
                     , lset 4
                     , -- bytes = 8 * (2 + countW + 4 * countW * kindW)
                       i64c 2
@@ -2838,16 +2984,16 @@ gcAllocCore fx =
                     , lset 5
                     , -- body = block + 16 (the val arm's 2-word GC header)
                       lget 5
-                    , i64c (2 * wordWidth)
+                    , i64c (2 * c.word)
                     , [ 0x7C ]
                     , lset 6
                     , -- the answer: mknum(body) — a tag-0 cell, payload word 0
                       -- = the body (`__alloc`, the boundary's arena)
-                      i64c valSize
+                      i64c c.size
                     , callIdx allocIdx
                     , lset 7
-                    , store32 (lget 7) (i32c RtLayout.valLayout.tagNumber)
-                    , store64 (off (lget 7) payloadBase) (lget 6)
+                    , store32 (lget 7) (i32c fx.layout.tagNumber)
+                    , store64 (off (lget 7) c.payload) (lget 6)
                     , lget 7
                     ]
                 )
@@ -2865,15 +3011,19 @@ Locals: none (local 0 is the parameter, and it is dead).
 -}
 collectCore : Fx -> Result String Bytes
 collectCore fx =
+    let
+        c =
+            cellOf fx.layout
+    in
     case fx.alloc of
         Just allocIdx ->
             Ok
                 (List.concat
-                    [ i64c valSize
+                    [ i64c c.size
                     , callIdx allocIdx
                     , lset 0
-                    , store32 (lget 0) (i32c RtLayout.valLayout.tagNil)
-                    , store64 (off (lget 0) payloadBase) (i64c 0)
+                    , store32 (lget 0) (i32c fx.layout.tagNil)
+                    , store64 (off (lget 0) c.payload) (i64c 0)
                     , lget 0
                     ]
                 )
@@ -2917,6 +3067,10 @@ Locals: none — local 0 is the parameter and it is reused as the answer cell.
 -}
 gcInitCore : Fx -> Result String Bytes
 gcInitCore fx =
+    let
+        c =
+            cellOf fx.layout
+    in
     case fx.alloc of
         Just allocIdx ->
             Ok
@@ -2933,11 +3087,11 @@ gcInitCore fx =
                         Nothing ->
                             []
                       )
-                    , i64c valSize
+                    , i64c c.size
                     , callIdx allocIdx
                     , lset 0
-                    , store32 (lget 0) (i32c RtLayout.valLayout.tagNumber)
-                    , store64 (off (lget 0) payloadBase) (i64c regionMarker)
+                    , store32 (lget 0) (i32c fx.layout.tagNumber)
+                    , store64 (off (lget 0) c.payload) (i64c regionMarker)
                     , lget 0
                     ]
                 )
@@ -3034,6 +3188,10 @@ localGroups groups =
 
 emitExp : St -> Exp -> Result String ( Bytes, St )
 emitExp st exp =
+    let
+        c =
+            cellOf st.fx.layout
+    in
     case exp of
         Lit (LNumber n) ->
             Ok ( i64c n, st )
@@ -3044,10 +3202,10 @@ emitExp st exp =
         -- in this module's data segment (`layoutStatics`), so nothing is copied
         -- and nothing can move.
         Lit (LString s) ->
-            emitStaticCell st RtLayout.valLayout.tagString s (List.length (Bin.utf8Bytes s))
+            emitStaticCell st st.fx.layout.tagString s (List.length (Bin.utf8Bytes s))
 
         Lit (LSymbol s) ->
-            emitStaticCell st RtLayout.valLayout.tagSymbol s 0
+            emitStaticCell st st.fx.layout.tagSymbol s 0
 
         -- W4: a boolean literal is a canonical boxed boolean (`reboxBoolean`'s
         -- shape: tag 3, payload 1/0).
@@ -3062,11 +3220,11 @@ emitExp st exp =
                             st.next
                     in
                     Ok
-                        ( i64c valSize
+                        ( i64c c.size
                             ++ callIdx allocIdx
                             ++ lset cell
-                            ++ store32 (lget cell) (i32c RtLayout.valLayout.tagBoolean)
-                            ++ store64 (off (lget cell) payloadBase) (i64c (if b then 1 else 0))
+                            ++ store32 (lget cell) (i32c st.fx.layout.tagBoolean)
+                            ++ store64 (off (lget cell) c.payload) (i64c (if b then 1 else 0))
                             ++ lget cell
                         , { st | next = cell + 1 }
                         )
@@ -3145,6 +3303,10 @@ emitExp st exp =
 -}
 emitStaticCell : St -> Int -> String -> Int -> Result String ( Bytes, St )
 emitStaticCell st tag str len =
+    let
+        c =
+            cellOf st.fx.layout
+    in
     case ( st.fx.alloc, Dict.get str st.fx.statics ) of
         ( Just allocIdx, Just addr ) ->
             let
@@ -3152,12 +3314,12 @@ emitStaticCell st tag str len =
                     st.next
             in
             Ok
-                ( i64c valSize
+                ( i64c c.size
                     ++ callIdx allocIdx
                     ++ lset cell
                     ++ store32 (lget cell) (i32c tag)
-                    ++ store64 (off (lget cell) payloadBase) (i64c addr)
-                    ++ store64 (off (lget cell) (payloadBase + wordWidth)) (i64c len)
+                    ++ store64 (off (lget cell) c.payload) (i64c addr)
+                    ++ store64 (off (lget cell) (c.payload + c.word)) (i64c len)
                     ++ lget cell
                 , { st | next = cell + 1 }
                 )
@@ -3327,7 +3489,7 @@ emitIf st block =
                                             (\( elseBytes, st3 ) ->
                                                 ( condBytes
                                                     ++ lset slot
-                                                    ++ isFalse slot
+                                                    ++ isFalse st.fx.layout slot
                                                     ++ ifShape elseBytes thenBytes
                                                 , { st3 | blocks = st.blocks }
                                                 )
@@ -3413,7 +3575,7 @@ emitLoop st block =
                                         ++ condBytes
                                         ++ (case condClass st block.cond of
                                                 CondBoxedBool ->
-                                                    lset slot ++ isFalse slot
+                                                    lset slot ++ isFalse st.fx.layout slot
 
                                                 CondWordTest ->
                                                     [ 0x50 ]
@@ -3421,11 +3583,11 @@ emitLoop st block =
                                         ++ [ 0x0D, 0x01 ]
                                         ++ bodyBytes
                                         ++ [ 0x0C, 0x00, 0x0B, 0x0B ]
-                                        ++ i64c valSize
+                                        ++ i64c (cellOf st.fx.layout).size
                                         ++ callIdx allocIdx
                                         ++ lset slot
-                                        ++ store32 (lget slot) (i32c RtLayout.valLayout.tagNil)
-                                        ++ store64 (off (lget slot) payloadBase) (i64c 0)
+                                        ++ store32 (lget slot) (i32c st.fx.layout.tagNil)
+                                        ++ store64 (off (lget slot) (cellOf st.fx.layout).payload) (i64c 0)
                                         ++ lget slot
                                     , { st2 | loopBases = st.loopBases }
                                     )
@@ -3778,11 +3940,11 @@ emitShortOr st block =
                         (\( rBytes, st2 ) ->
                             ( lBytes
                                 ++ lset lslot
-                                ++ isFalse lslot
+                                ++ isFalse st.fx.layout lslot
                                 ++ [ 0x04, 0x7E ]
                                 ++ rBytes
                                 ++ lset rslot
-                                ++ isFalse rslot
+                                ++ isFalse st.fx.layout rslot
                                 ++ [ 0x04, 0x7E ]
                                 ++ boxBool st.fx 0
                                 ++ [ 0x05 ]
@@ -3818,13 +3980,13 @@ emitShortAnd st block =
                         (\( rBytes, st2 ) ->
                             ( lBytes
                                 ++ lset lslot
-                                ++ isFalse lslot
+                                ++ isFalse st.fx.layout lslot
                                 ++ [ 0x04, 0x7E ]
                                 ++ boxBool st.fx 0
                                 ++ [ 0x05 ]
                                 ++ rBytes
                                 ++ lset rslot
-                                ++ isFalse rslot
+                                ++ isFalse st.fx.layout rslot
                                 ++ [ 0x04, 0x7E ]
                                 ++ boxBool st.fx 0
                                 ++ [ 0x05 ]
@@ -3840,12 +4002,12 @@ emitShortAnd st block =
 {-| `tag==3 && payload==0` on the value the local points at — the val arm's
 "is this false" test, as an i32 0/1.
 -}
-isFalse : Int -> Bytes
-isFalse slot =
+isFalse : RtLayout.ValLayout -> Int -> Bytes
+isFalse layout slot =
     load32 (lget slot)
-        ++ i32c 3
+        ++ i32c layout.tagBoolean
         ++ [ 0x46 ]
-        ++ load32 (off (lget slot) payloadBase)
+        ++ load32 (off (lget slot) (cellOf layout).payload)
         ++ i32c 0
         ++ [ 0x46, 0x71 ]
 
@@ -3895,6 +4057,10 @@ emitLet st binders body =
 
 emitUnsafe : St -> UnsafeNode -> Result String ( Bytes, St )
 emitUnsafe st node =
+    let
+        c =
+            cellOf st.fx.layout
+    in
     case node of
         RawBin r ->
             case rawBinShape r.op of
@@ -4006,14 +4172,14 @@ emitUnsafe st node =
             emitExp st r.value
                 |> Result.map
                     (\( valueBytes, st1 ) ->
-                        ( load64 (off valueBytes (payloadBase + wordWidth * r.word)), st1 )
+                        ( load64 (off valueBytes (c.payload + c.word * r.word)), st1 )
                     )
 
         RawPayload32 r ->
             emitExp st r.value
                 |> Result.map
                     (\( valueBytes, st1 ) ->
-                        ( load32 (off valueBytes (payloadBase + wordWidth * r.word)) ++ [ 0xAC ]
+                        ( load32 (off valueBytes (c.payload + c.word * r.word)) ++ [ 0xAC ]
                         , st1
                         )
                     )
@@ -4027,7 +4193,7 @@ emitUnsafe st node =
             -- refused BY NAME until the runtime's own collector internals carried
             -- the spelling: the js lane links those defuns, so the refusal turned
             -- a shipping gate row red.
-            emitValueCell st "RawMkNumAssert (the asserted fixnum — the same cell writer as RawMkValue)" RtLayout.valLayout.tagNumber [ a.word ]
+            emitValueCell st "RawMkNumAssert (the asserted fixnum — the same cell writer as RawMkValue)" st.fx.layout.tagNumber [ a.word ]
 
         RawMkValue mk ->
             emitValueCell st "RawMkValue" mk.tag mk.words
@@ -4036,7 +4202,7 @@ emitUnsafe st node =
             emitExp st r.value
                 |> Result.map
                     (\( valueBytes, st1 ) ->
-                        ( load64 (off valueBytes payloadBase), st1 )
+                        ( load64 (off valueBytes c.payload), st1 )
                     )
 
         RawVecLoad r ->
@@ -4046,7 +4212,7 @@ emitUnsafe st node =
                         emitExp st1 r.index
                             |> Result.map
                                 (\( indexBytes, st2 ) ->
-                                    ( elemAddr vecBytes indexBytes, st2 )
+                                    ( elemAddr c vecBytes indexBytes, st2 )
                                 )
                     )
 
@@ -4164,7 +4330,7 @@ emitUnsafe st node =
                     refuse "RawAllocN (the frame block — this module was emitted without the boundary helpers)"
 
                 Just allocIdx ->
-                    Ok ( i64c (wordWidth * count) ++ callIdx allocIdx, st )
+                    Ok ( i64c (c.word * count) ++ callIdx allocIdx, st )
 
         -- W4: `allocvec(n)` — the element body of an n-element vector
         -- (`__allocVector`), zero-filled exactly as `Rt.allocVector` memsets it.
@@ -4220,7 +4386,7 @@ emitUnsafe st node =
                         emitExp st1 r.index
                             |> Result.map
                                 (\( i, st2 ) ->
-                                    ( w32 (load64 (off s payloadBase) ++ i ++ [ 0x7C ])
+                                    ( w32 (load64 (off s c.payload) ++ i ++ [ 0x7C ])
                                         ++ [ 0x2D, 0x00, 0x00, 0xAD ]
                                     , st2
                                     )
@@ -4233,7 +4399,7 @@ emitUnsafe st node =
             emitExp st r.value
                 |> Result.map
                     (\( v, st1 ) ->
-                        ( load32 (off v (payloadBase + wordWidth)) ++ [ 0xAC ], st1 )
+                        ( load32 (off v (c.payload + c.word)) ++ [ 0xAC ], st1 )
                     )
 
         -- W4: the ADDRESS of element `index` of a body base — the same
@@ -4244,7 +4410,7 @@ emitUnsafe st node =
                 |> Result.andThen
                     (\( v, st1 ) ->
                         emitExp st1 r.index
-                            |> Result.map (\( i, st2 ) -> ( elemAddr v i, st2 ))
+                            |> Result.map (\( i, st2 ) -> ( elemAddr c v i, st2 ))
                     )
 
         RawCallRaw r ->
@@ -4369,8 +4535,8 @@ emitUnsafe st node =
                                                         (List.map
                                                             (\k ->
                                                                 store64
-                                                                    (off (elemAddr (lget vecSlot) (lget idxSlot)) (wordWidth * k))
-                                                                    (load64 (off (lget valSlot) (wordWidth * k)))
+                                                                    (off (elemAddr c (lget vecSlot) (lget idxSlot)) (c.word * k))
+                                                                    (load64 (off (lget valSlot) (c.word * k)))
                                                             )
                                                             [ 0, 1, 2, 3, 4 ]
                                                         )
@@ -4466,7 +4632,7 @@ emitUnsafe st node =
             emitExp st e
                 |> Result.map
                     (\( bytes, st1 ) ->
-                        ( load64 (off bytes payloadBase), st1 )
+                        ( load64 (off bytes c.payload), st1 )
                     )
 
         -- W4: a DECLARED-C-SEAT call (`extern` in the .mid header): an import,
@@ -4719,6 +4885,36 @@ rawFltCmpOpcode op =
 -- ============================ BYTE HELPERS ============================
 
 
+{-| THE CELL SHAPE, as the value-model builders read it — the ONE derived view
+of `Mid.RtLayout.ValLayout`'s sizes (`valSizeBytes`/`payloadBase`/`wordBytes`).
+
+VAL-REMOVAL V2/J2: the emitters take the record instead of the three constants,
+so the 40-byte val cell and the 4-byte word instance are the SAME code with a
+different record.  `cellOf` is the only place `RtLayout.valLayout` is named now;
+a builder that needs numbers takes a `Cell` (a `fx`/`st` site passes
+`cellOf fx.layout` / `cellOf st.fx.layout`).  At the val instance every field IS
+the old constant, so the val artifacts stay byte-identical.
+-}
+type alias Cell =
+    { size : Int
+    , payload : Int
+    , word : Int
+    }
+
+
+cellOf : RtLayout.ValLayout -> Cell
+cellOf layout =
+    { size = layout.valSizeBytes
+    , payload = layout.payloadBase
+    , word = layout.wordBytes
+    }
+
+
+{-| The val instance's cell — retained for the two machine-word seats the
+U1c-2a FENCE owns (`RawWordLoad`/`RawWordStore` and `wordAddr`), which are the
+MACHINE word at any width and therefore never read the value record.  Every
+other reader goes through `cellOf`.
+-}
 valSize : Int
 valSize =
     RtLayout.valLayout.valSizeBytes
@@ -4742,6 +4938,15 @@ i64c n =
 i32c : Int -> Bytes
 i32c n =
     0x41 :: Bin.u32 n
+
+
+{-| `i32.const` with a SIGNED LEB128 immediate — the negative half `i32c`
+cannot encode (`Bin.u32` is unsigned).  A negative memory offset or mask is
+written with this one.
+-}
+i32s : Int -> Bytes
+i32s n =
+    0x41 :: Bin.s64 n
 
 
 lget : Int -> Bytes
@@ -5147,6 +5352,10 @@ this writer can fail.
 -}
 emitValueCell : St -> String -> Int -> List Exp -> Result String ( Bytes, St )
 emitValueCell st what tag words =
+    let
+        c =
+            cellOf st.fx.layout
+    in
     case st.fx.alloc of
         Nothing ->
             refuse (what ++ " (the heap cell a value is built in — the boundary heap is W2's)")
@@ -5162,14 +5371,14 @@ emitValueCell st what tag words =
                             st2 =
                                 { st1 | next = cell + 1 }
                         in
-                        ( i64c valSize
+                        ( i64c c.size
                             ++ callIdx allocIdx
                             ++ lset cell
                             ++ store32 (lget cell) (i32c tag)
                             ++ List.concat
                                 (List.indexedMap
                                     (\i w ->
-                                        store64 (off (lget cell) (payloadBase + wordWidth * i)) w
+                                        store64 (off (lget cell) (c.payload + c.word * i)) w
                                     )
                                     wordBytes
                                 )

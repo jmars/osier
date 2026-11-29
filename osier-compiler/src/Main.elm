@@ -68,6 +68,7 @@ import Mid.Qbe.WordArmProbe as WordArmProbe
 import Mid.QbeModule as QbeModule
 import Mid.Rt as MidRt
 import Mid.RtLayout as RtLayout
+import Mid.Wasm.Bin as WasmBin
 import Mid.WasmModule as WasmModule
 import Platform
 import Type.HoleModel as HoleModel
@@ -106,6 +107,11 @@ type alias Flags =
     , qbeWordVal : Bool
     , qbeWordWidth : Int
     , qbeWordArmProbe : String
+    , -- VAL-REMOVAL V2/J2's LAYOUT PROBE: emit the width-32 probe module (base64
+      -- in the group's slot) instead of compiling a program.  `word32ProbeModule`
+      -- — see `Mid.WasmModule`; the row that consumes it asserts the layout and
+      -- `WebAssembly.validate`.
+      word32Probe : Bool
     , interpretEntry : String
     , interpretMode : String
     , interpretArgsJson : String
@@ -258,7 +264,19 @@ compileAllReport flags =
             ( [ "err " ++ msg ], [], [] )
 
         Ok rt ->
-          if flags.qbeWordArmProbe /= "" then
+          if flags.word32Probe then
+            ( [ case WasmModule.word32ProbeModule of
+                    Ok bytes ->
+                        WasmBin.base64 bytes
+
+                    Err msg ->
+                        "err " ++ msg
+              ]
+            , []
+            , []
+            )
+
+          else if flags.qbeWordArmProbe /= "" then
             ( [ probeModule rt flags.qbeWordArmProbe ], [], [] )
 
           else
@@ -290,7 +308,7 @@ compileAllReport flags =
                                             -- JS half reports no holes (it is the
                                             -- Wasm driver's entry, not the
                                             -- checker's).
-                                            case WasmModule.compileEntry rt corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
+                                            case WasmModule.compileEntry rt flags.qbeWordVal flags.qbeWordWidth corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
                                                 Ok js ->
                                                     ( js, "[]", [] )
 

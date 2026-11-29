@@ -483,15 +483,18 @@ if (!['qbe', 'js'].includes(OSIER_BACKEND)) {
   console.error(`run.js: OSIER_BACKEND='${OSIER_BACKEND}' is not a backend (expected 'qbe' or 'js')`);
   process.exit(2);
 }
-// THE JS BACKEND IS VAL-ARM ONLY, and it says so BEFORE any compile work
-// (plan F1/F6).  An unset QBE_VALREP is the WORD arm, so a js run must name
-// `QBE_VALREP=val` explicitly: the word arm's i61 does not fit a JS double,
-// and the emitter has no word-arm instance at all.  Refusing here keeps a
-// word-arm request from silently compiling the other representation.
-if (OSIER_BACKEND === 'js' && process.env.QBE_VALREP !== 'val') {
+// THE JS BACKEND IS VAL-ARM OR WORD@32, and it says so BEFORE any compile work
+// (plan F1/F6; VAL-REMOVAL V2/J1).  An unset QBE_VALREP is the WORD arm, so a js
+// run must name the arm explicitly: `QBE_VALREP=val` is the shipping val path,
+// and `QBE_VALREP=word` is admitted ONLY at QBE_WORDWIDTH=32 (a 64-bit word does
+// not fit a JS double — BigInt is parked, plan F1; the width pairing is refused
+// below).  An unnamed arm is still refused, so a request cannot silently compile
+// a representation nobody asked for.
+if (OSIER_BACKEND === 'js' && process.env.QBE_VALREP !== 'val' && process.env.QBE_VALREP !== 'word') {
   console.error(
-    'run.js: OSIER_BACKEND=js is VAL-ARM ONLY — set QBE_VALREP=val (the word arm\'s i61 ' +
-    'exceeds a JS double; mapping it to BigInt is a parked unit)'
+    'run.js: OSIER_BACKEND=js needs QBE_VALREP=val (the val cell) or QBE_VALREP=word ' +
+    'with QBE_WORDWIDTH=32 (the 4-byte word) — an unset QBE_VALREP is the 64-bit word ' +
+    'arm, whose i61 does not fit a JS double'
   );
   process.exit(2);
 }
@@ -512,19 +515,24 @@ if (QBE_WORDWIDTH_RAW !== undefined && !['32', '64'].includes(QBE_WORDWIDTH_RAW)
   process.exit(2);
 }
 const QBE_WORDWIDTH = QBE_WORDWIDTH_RAW === undefined ? 64 : parseInt(QBE_WORDWIDTH_RAW, 10);
-// THE TWO COMBINATIONS THAT HAVE NO MEANING ARE REFUSED BY NAME, not ignored.
-// The val arm's cell is 40 bytes and has no word width, and the js backend still
-// models that cell (VAL-REMOVAL V1's boundary: V2 ports it), so either pairing
-// would otherwise compile a representation nobody asked for.  THE JS CHECK
-// COMES FIRST on purpose: a js run is val-only (see the refusal above), so
-// `js + 32` would otherwise report the val-arm message and hide the backend
-// that has to change.  U1a's w32 lowering then refuses LOUDLY in
-// `Mid.Qbe.Lower` until U1b/U1c land — a 32 here is a named failure, never a
-// half-w32 emit.
-if (OSIER_BACKEND === 'js' && QBE_WORDWIDTH === 32) {
+// THE COMBINATIONS THAT HAVE NO MEANING ARE REFUSED BY NAME, not ignored.
+// The val arm's cell is 40 bytes and has no word width; the js backend models
+// that cell on `QBE_VALREP=val`, so `js + val + 32` is still refused (THE JS
+// CHECK COMES FIRST on purpose: the backend that has to change is the one the
+// message must name).  VAL-REMOVAL V2/J1 FLIPPED the word half: `js + word` is
+// now the ported value model, and it needs the 4-byte width — a 64-bit word does
+// not fit a JS double, and the js emitter has no 64-bit word instance.
+if (OSIER_BACKEND === 'js' && !QBE_WORDVAL && QBE_WORDWIDTH === 32) {
   console.error(
-    'run.js: OSIER_BACKEND=js has no 32-bit word yet (VAL-REMOVAL V1) — the js/wasm emitters ' +
-    'still model the 40-byte val cell; QBE_WORDWIDTH=32 is the QBE arm only until V2 ports them'
+    'run.js: OSIER_BACKEND=js has no 32-bit word on the VAL arm (VAL-REMOVAL V1) — the val ' +
+    'cell is 40 bytes; set QBE_VALREP=word for the js word model at QBE_WORDWIDTH=32'
+  );
+  process.exit(2);
+}
+if (OSIER_BACKEND === 'js' && QBE_WORDVAL && QBE_WORDWIDTH === 64) {
+  console.error(
+    'run.js: OSIER_BACKEND=js has no 64-bit word — a 64-bit word does not fit a JS number; ' +
+    'BigInt is parked (plan F1). Set QBE_WORDWIDTH=32 for the js word model'
   );
   process.exit(2);
 }
@@ -755,6 +763,7 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       // 64 rather than threaded, so the flag record says what the lane does.
       qbeWordWidth: 64,
       qbeWordArmProbe: '',
+      word32Probe: process.env.OSIER_WORD32_PROBE === '1',
       interpretEntry: entry,
       interpretMode: mode,
       interpretArgsJson: JSON.stringify(args),
@@ -884,6 +893,7 @@ function compileGroups(groups, opts) {
       qbeWordVal: QBE_WORDVAL,
       qbeWordWidth: QBE_WORDWIDTH,
       qbeWordArmProbe: process.env.QBE_WORDARM_PROBE || '',
+      word32Probe: process.env.OSIER_WORD32_PROBE === '1',
       interpretEntry: '',
       interpretMode: '',
       interpretArgsJson: '[]',
