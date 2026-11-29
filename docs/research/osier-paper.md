@@ -2427,6 +2427,23 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   so a cross-file bare row parameter could kind as a type variable — a soundness-relevant
   approximation, unexercised by the corpus and fixtures. The declarative spec states kinds;
   the elaboration is a front-end concern.
+- **Higher-kinded types are a v1 fragment, and their soundness is gate-level** *(A5, four units;
+  landed, not mechanized)*. A class may be parameterized by a type **constructor**
+  (`type Functor f = Functor { fmap : (a -> b) -> f a -> f b }`), an instance names a bare
+  constructor (`given functorList : Functor List`), and a consumer `(given Functor f) -> (a -> b)
+  -> f a -> f b` resolves once per callee clause and runs — `examples/research/a5-hkt/`, rows
+  `hkt_id` … `hkt_functor_*` … `hkt_example`; the reference is `docs/hkt.md`. What is NOT
+  claimed, each refused by name: **kind polymorphism** (no `type f.` binder over a constructor
+  variable — `hkt_binder`), **higher-rank kinds** (`f g a` — `hkt_domain`), **kind-annotation
+  syntax** (inference only), and **cross-module classes/kinds** — the kinds table is per FILE,
+  so an imported ADT's kind is unknown and the declaration seat refuses *loudly* rather than
+  guessing (a pinned false reject; the per-file approximation above, seen from the constructor
+  side). Two consequences are stated as limits, not hedges: a constructor-variable application
+  must be written on **one line** (the parser's same-line peek; the alternative consumes the
+  next declaration — measured), and the unifier's injectivity rule is **implemented and not
+  mechanized** — R-KIND-APP is named with its injectivity premise in
+  `docs/research/row-gadt-calculus.md` §8 item 12 — so the mode is fail-closed checking with
+  gate-level evidence, not a typing theorem.
 - **Rank-2 types are checkable where a signature puts them, and never inferable** *(A2b's four
   positions, plus A3f's package seat)*. A nested `type` binder is admitted — and **checked** — as a
   function's argument domain, a record field, an arrow's result, and an annotated `let`; it is

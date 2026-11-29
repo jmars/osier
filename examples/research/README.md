@@ -7,7 +7,7 @@ registered in `tests/elm-fixtures/run-elm-gate.sh`; they are reproducible here,
 from a clean checkout, with the one-liner below. (Some of the DIRECTORIES are
 gate-registered — `staged-interp/`, `rank2-handler/`, `links-staging/`,
 `router-staging/`, `given-alternative/`, `given-codec/`, `a2b-records/`,
-`a3f-functors/`; `../README.md` names
+`a3f-functors/`, `a5-hkt/`; `../README.md` names
 each one's rows. This sentence used to say "not registered" without that
 qualification, which stopped being true as those units landed.) (This includes
 the external FSM
