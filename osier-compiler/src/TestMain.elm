@@ -2216,6 +2216,89 @@ checks rt rawMidText =
         )
     , check "alias: a row-tail alias body reading the KNOWN field passes"
         (inferPasses "module Main exposing (..)\n\ntype alias State marker =\n    { marker | n : Int }\n\n\nf : type rho. State rho -> Int\nf rec =\n    rec.n\n\n\na =\n    f { n = 3 }\n\n\nb =\n    f { n = 4, l = 7 }\n")
+    , check "alias: a polytype-field alias connects its generics, declaration order (A4 U0 finding A)"
+        -- The generic whose FIRST use is inside a nested `type` binder used to be
+        -- dropped from the converted name map, so `genericVars` was EMPTY and
+        -- the expansion substituted nothing. Now it is non-empty, in declaration
+        -- order (s, t, then a — `x` is the binder's own), and the expansion puts
+        -- the ARGUMENTS at exactly those positions.
+        (case Elm.Parser.parseToFile "module Mini exposing (..)\n\ntype Id a\n    = Id a\n\ntype alias C s t a =\n    { run : (type x. (a -> Id x) -> s -> Id t) }\n" of
+            Ok file ->
+                let
+                    env =
+                        Env.collectFile file
+
+                    aliasVars =
+                        Maybe.withDefault [] (Maybe.map .genericVars (Env.lookupAlias "Mini.C" env))
+
+                    applied =
+                        Rep.TCon "Mini.C" [ Rep.tInt, Rep.tBool, Rep.tString ]
+                in
+                (List.length aliasVars == 3)
+                    && List.all (\v -> v.id < -1) aliasVars
+                    && (Set.size (Set.fromList (List.map .id aliasVars)) == 3)
+                    && (case Env.expandAliases env applied Uni.emptyState of
+                            Ok ( Rep.TRecord row, _ ) ->
+                                case row.fields of
+                                    [ ( _, Rep.TForall qs (Rep.TFun (Rep.TFun aArg (Rep.TCon "Mini.Id" [ Rep.TVar q ])) (Rep.TFun sArg (Rep.TCon "Mini.Id" [ tArg ]))) ) ] ->
+                                        (List.length qs == 1)
+                                            && (aArg == Rep.tString)
+                                            && (sArg == Rep.tInt)
+                                            && (tArg == Rep.tBool)
+
+                                    _ ->
+                                        False
+
+                            _ ->
+                                False
+                       )
+
+            Err _ ->
+                False
+        )
+    , check "alias: two aliases own DISJOINT sentinel ranges (A4 U0 finding B)"
+        -- Every alias numbered its sentinels from -1 in its own conversion, so
+        -- `Q a b = P b a` substituted a sentinel for itself and `Rep.zonk`
+        -- diverged (a compiler HANG). Per-alias ranges are the fix; this pins
+        -- the property, not the arithmetic.
+        (case Elm.Parser.parseToFile "module Mini exposing (..)\n\ntype alias P x y =\n    { fst : x, snd : y }\n\ntype alias Q a b =\n    P b a\n" of
+            Ok file ->
+                let
+                    env =
+                        Env.collectFile file
+
+                    varsOf name =
+                        Maybe.withDefault [] (Maybe.map .genericVars (Env.lookupAlias name env))
+                in
+                case ( varsOf "Mini.P", varsOf "Mini.Q" ) of
+                    ( p, q ) ->
+                        (List.length p == 2)
+                            && (List.length q == 2)
+                            && List.all (\v -> v.id < -1) (p ++ q)
+                            && List.isEmpty (List.filter (\v -> List.any (\w -> w.id == v.id) q) p)
+                            && List.all (\v -> List.all (\w -> v.id < w.id) p) q
+
+            Err _ ->
+                False
+        )
+    , check "alias: a prefix-bound name used only under a nested binder is RIGID (A4 U0)"
+        -- `signatureScheme`'s `boundIds` reads the same converted name map the
+        -- alias fix repaired: a `type`-prefixed name whose only occurrence is
+        -- under a nested binder used to be DROPPED from the rigid set (and so
+        -- was silently flex). A TIGHTENING — the census says no fixture relies
+        -- on the old reading.
+        (case Elm.Parser.parseToFile "module Mini exposing (..)\n\nf : type a. (type b. a -> b) -> Int\nf g =\n    0\n" of
+            Ok file ->
+                case Env.lookupValue "Mini.f" (Env.collectFile file) of
+                    Just scheme ->
+                        List.length scheme.bound == 1
+
+                    Nothing ->
+                        False
+
+            Err _ ->
+                False
+        )
     , check "Record.remove as a value gives a clear diagnostic"
         (case inferSrc "module Main exposing (..)\n\nf =\n    Record.remove \"x\"\n" of
             Err err ->
@@ -5394,7 +5477,7 @@ checks rt rawMidText =
                     , ( "VALBYTES is the stride: 4 at four bytes, 8 at eight", String.contains "vec + i * 4;" vec32 && String.contains "vec + i * 8;" vec64 )
                     , ( "RSBIT's division: 2^28 at four bytes, 2^61 at eight", String.contains "(flags / 268435456) == 0" w32 && String.contains "(flags / (1073741824 * 2147483648)) == 0" w64 )
                     , ( "FWDBIT's sum: 2^29 at four bytes, 2^62 at eight", String.contains "flags + 536870912" w32 && String.contains "flags + (2147483648 * 2147483648)" w64 )
-                    , ( "the W32 rows are kept at 32, blanked at 64 and on the val arm", String.contains "mmap(8388608" w32 && not (String.contains "mmap(8388608" w64) && not (String.contains "mmap(8388608" v64) )
+                    , ( "the W32 rows are kept at 32, blanked at 64 and on the val arm", String.contains "mmap(16777216" w32 && not (String.contains "mmap(16777216" w64) && not (String.contains "mmap(16777216" v64) )
                     , ( "the W64 rows are the reverse: the anonymous mmap at eight, none at four", String.contains "0, regionSize, 3, 34, -1, 0" w64 && not (String.contains "0, regionSize, 3, 34, -1, 0" w32) )
                     , ( "no marker ROW survives any splice", List.all (\text -> List.isEmpty (markerRows text)) [ w32, w64, v64 ] )
                     ]
@@ -5426,7 +5509,7 @@ checks rt rawMidText =
             && List.any (\( _, tokens, _ ) -> List.member "FWDBIT" tokens) walk
             && List.all (\( _, tokens, _ ) -> List.member "RSBIT" tokens || List.member "FWDBIT" tokens || List.member "VALBYTES" tokens) walk
         )
-    , check "VAL-REMOVAL U1c-2b R7 (D4/D11) — gcInit's 4-BYTE RESERVATION IS A FOUR-HINT LADDER: the w32 text asks for FOUR LOW HINTS in ascending order (8, 56, 104 and 144 MiB), each attempt BOUNDED by 2^28, and picks the first that fits by ARITHMETIC over raw words (a conditional VALUE cannot carry an mmap answer); it dies BY NAME when none fits below 2^28; it also checks its own STATIC DATA (`rt_glob_addr() < 2^28`) and names `-no-pie` when it does not. FOUR AND NOT TWO, AND THE CEILING 80 MiB AND NOT 128: the whole region (heap reserve + mark stack + remembered set + block map + young) must map as ONE block below 2^28, so its size R decides which starts are legal, and R must stay under 128 MB or an obstruction at p in [256M-R, R] is unavoidable by ARITHMETIC. MEASURED before this unit: R was ~170 MB, ONE start window, and the program's own ASLR-randomized brk heap took it 1 run in 5 (ledger #918). At 80 MiB R is ~105-109 MB and the hints span 136 MB > R, so one small obstruction can cover at most three of the four. The old title's trailing claim about TWO being the bound is retired: two overlapping hints CANNOT skip an obstruction both windows contain. Unselected attempts still hold VAS (no RSS).eps its reservation for the life of the process. The 8-byte text is unchanged: the anonymous mmap and the 128 GiB ceiling refusal"
+    , check "VAL-REMOVAL U1c-1 R7 (D4/D11) — gcInit's 4-BYTE RESERVATION: the w32 text asks for TWO LOW HINTS in ascending order (16 MiB then 64 MiB), each attempt BOUNDED by 2^28, and picks the first that fits by ARITHMETIC over raw words (a conditional VALUE cannot carry an mmap answer); it dies BY NAME when neither fits below 2^28; it also checks its own STATIC DATA (`rt_glob_addr() < 2^28`) and names `-no-pie` when it does not. TWO is the bound and not an accident: an unselected attempt keeps its reservation for the life of the process. The 8-byte text is unchanged: the anonymous mmap and the 128 GiB ceiling refusal"
         (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok w32, Ok w64 ) ->
                 let
@@ -5437,12 +5520,12 @@ checks rt rawMidText =
                         defunText "Rt.gcInit" w64
                 in
                 allChecks
-                    [ ( "four low hints, in ascending order", countOf "rawcall mmap(" g32 == 4 && String.contains "mmap(8388608" g32 && String.contains "mmap(58720256" g32 && String.contains "mmap(109051904" g32 && String.contains "mmap(150994944" g32 && firstIndexOf "mmap(8388608" g32 < firstIndexOf "mmap(58720256" g32 && firstIndexOf "mmap(58720256" g32 < firstIndexOf "mmap(109051904" g32 && firstIndexOf "mmap(109051904" g32 < firstIndexOf "mmap(150994944" g32 )
-                    , ( "EACH of the four attempts is bounded by 2^28", List.all (\k -> String.contains ("mkbool(a" ++ String.fromInt k ++ " + regionSize <= 268435456)") g32) [ 1, 2, 3, 4 ] )
-                    , ( "the pick is arithmetic over raw words, not a conditional value", String.contains "word won12 = ok1 + (1 - ok1) * ok2;" g32 && String.contains "word won34 = ok3 + (1 - ok3) * ok4;" g32 && String.contains "word base = won12 * b12 + (1 - won12) * won34 * b34;" g32 )
+                    [ ( "two low hints, in ascending order", countOf "rawcall mmap(" g32 == 2 && String.contains "mmap(16777216" g32 && String.contains "mmap(67108864" g32 && firstIndexOf "mmap(16777216" g32 < firstIndexOf "mmap(67108864" g32 )
+                    , ( "EACH attempt is bounded by 2^28", String.contains "mkbool(a1 + regionSize <= 268435456)" g32 && String.contains "mkbool(a2 + regionSize <= 268435456)" g32 )
+                    , ( "the pick is arithmetic over raw words, not a conditional value", String.contains "word base = ok1 * a1 + (1 - ok1) * ok2 * a2;" g32 )
                     , ( "the reservation's die names the 256 MiB bound", String.contains "the 4-byte word needs its heap below 256 MiB" g32 )
                     , ( "the static-data check names the bound AND -no-pie", String.contains "this program's static data is above 256 MiB" g32 && String.contains "-no-pie" g32 )
-                    , ( "the ceiling rule refuses QBE_HEAP_MB above 80 MiB by name", String.contains "QBE_HEAP_MB asks for a heap larger than the 4-byte word arm's ceiling (80 MiB)" g32 )
+                    , ( "the ceiling rule refuses QBE_HEAP_MB above 128 MiB by name", String.contains "QBE_HEAP_MB asks for a heap larger than the 4-byte word arm's ceiling (128 MiB)" g32 )
                     , ( "and the 128 GiB refusal is the 8-byte arm's alone", not (String.contains "largest addressable ceiling (128 GiB, set by the 22-bit class field" g32) && String.contains "largest addressable ceiling (128 GiB, set by the 22-bit class field" g64 )
                     , ( "the 8-byte text keeps the anonymous mmap", String.contains "0, regionSize, 3, 34, -1, 0" g64 )
                     , ( "and carries none of the 4-byte answers", not (String.contains "below 256 MiB" g64) && not (String.contains "static data is above 256 MiB" g64) )
@@ -5478,20 +5561,9 @@ checks rt rawMidText =
             , ( "a SYMBOL literal still refuses by name", List.any (String.contains "a SYMBOL literal") symbolList )
             , ( "a STREAM reference still refuses by name", List.any (String.contains "a STREAM reference") streamList )
             , ( "a literal outside i32 still refuses by name", List.any (String.contains "outside i32") bigList )
-            , ( "the COLLECTOR still dies by name at four bytes (U1c-2b: PORTED BUT NOT YET PROVEN — a corruption remains above ~150k live objects, so the entry stays loud)", List.all (\k -> String.contains "width-ported but NOT yet proven correct at scale" (defunText k (splicedOr True 32 rawMidText))) [ "Rt.collect", "Rt.gcScavenge" ] )
-            , ( "and the 8-byte splice carries none of those deaths", List.all (\k -> not (String.contains "NOT yet proven correct at scale" (defunText k (splicedOr True 64 rawMidText)))) [ "Rt.collect", "Rt.gcScavenge" ] )
-            , ( "the 4-byte walker and copier TWINS are in the 32-bit text and absent from the 64-bit one", List.all (\k -> String.contains ("defun " ++ k) (splicedOr True 32 rawMidText) && not (String.contains ("defun " ++ k) (splicedOr True 64 rawMidText))) [ "Rt.gcScavPtr(ptr : word)", "Rt.gcMarkPtr(ptr : word)", "Rt.gcScavRoots(i : word)", "Rt.gcMarkRoots(i : word)", "Rt.gcScavValue(vaddr : word)", "Rt.gcMarkValue(vaddr : word)", "Rt.gcEnvNum(p : word" ] )
+            , ( "the COLLECTOR still dies by name at four bytes", List.all (\k -> String.contains "is not width-ported yet" (defunText k (splicedOr True 32 rawMidText))) [ "Rt.collect", "Rt.gcScavenge", "Rt.gcGrow" ] )
+            , ( "and the 8-byte splice carries none of those deaths", List.all (\k -> not (String.contains "is not width-ported yet" (defunText k (splicedOr True 64 rawMidText)))) [ "Rt.collect", "Rt.gcScavenge", "Rt.gcGrow" ] )
             ]
-        )
-    , check "VAL-REMOVAL U1c-2b R14 (the port behind the die) — gcGrow IS WIDTH-SHARED (it is raw words and the Region view only, so the 4-byte text carries the same body and no die), `Rt.allocRaw`'s CELL COUNT is ceil(bytes / the value word's bytes) at each width (4 at four bytes, 8 at eight — the U1c-2b root cause: `(nbytesW + 7) / 8` HALVED the block at 4 bytes, so every byte fill ran past the block into the NEXT block's header, MEASURED as a garbage class in the sweep and a garbage tag in the mark walk), `Rt.allocKind`'s code-10 ZEROING runs over the body in VALUE UNITS (`count * 4` at four bytes, `count * 8` at eight — the same root cause, the other overrun), and the reservation ladder's die names FOUR attempts. WOULD FAIL: a shared `* 8` cell count (the defect), a zeroing left at 8 bytes, a gcGrow twin with a die in it."
-        (String.contains "WIDTH-SHARED" (defunText "Rt.gcGrow" (splicedOr True 32 rawMidText))
-            && String.contains "WIDTH-SHARED" (defunText "Rt.gcGrow" (splicedOr True 64 rawMidText))
-            && String.contains "(nbytesW + 4 - 1) / 4" (splicedOr True 32 rawMidText)
-            && String.contains "(nbytesW + 7) / 8" (splicedOr True 64 rawMidText)
-            && not (String.contains "(nbytesW + 7) / 8" (splicedOr True 32 rawMidText))
-            && String.contains "payload(count, 0) * 4" (splicedOr True 32 rawMidText)
-            && String.contains "payload(count, 0) * 8" (splicedOr True 64 rawMidText)
-            && String.contains "none of the four low reservations was free" (splicedOr True 32 rawMidText)
         )
     , check "VAL-REMOVAL U1c-1 R9 (D1, the U1b review's F1) — THE PROVEN-INT COMPARE IS A VALUE-WORD COMPARE: `a != b` on two typed `int` parameters with `rep` ON (run.js's default) lowers at `word32Layout` to `=w ceqw` and NOT `=l ceql` — the hardcoded `=l ceql` was `invalid type for first operand %s in ceql` at qbe for a construct the width gate ADMITS, i.e. a 4-byte compile that died at assembly. The widening that follows stays `=l extuw` (the flag word is a `w` at both widths). At 8 bytes the compare is `=l ceql`, byte-identical to its pre-unit spelling"
         (let
@@ -7017,12 +7089,8 @@ checks rt rawMidText =
                     && String.contains "vstore(cell, 0, cell + 16);" wordText
                     && String.contains "return mknum!(cell + 16);" wordText
                     -- the fixup: the ownership test AND the re-derivation
-                    -- U1c-2b: the ownership test and the fixup address a VALUE
-                    -- UNIT, so they are spelled `vload`/`vstore` now.  At width
-                    -- 64 that emit IS `loadl`/`storel` (R10's byte-identity), so
-                    -- this re-pin moves no IL — the corpus run below is the proof.
-                    && String.contains "if (mkbool(kind == 1) && mkbool(vload(nw, 0) == ptr + 16)) {" wordText
-                    && String.contains "vstore(nw, 0, nw + 16);" wordText
+                    && String.contains "if (mkbool(kind == 1) && mkbool(wload(nw, 0) == ptr + 16)) {" wordText
+                    && String.contains "wstore(nw, 0, nw + 16);" wordText
                     -- and the val arm carries neither: its strings are 40-byte
                     -- records whose payload word 0 is a REAL heap pointer
                     && not (String.contains "2 + bodyWords" valText)

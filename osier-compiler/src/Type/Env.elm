@@ -105,6 +105,15 @@ expansion, `expandAliases` builds a substitution from sentinel -> argument type
 and zonks the body; a row-kind generic applied to a concrete record splices
 into its tail via `Rep.zonk`'s row-splice. Negative ids can never collide with
 the unification state's (non-negative) fresh ids, so the zonk is exact.
+
+EVERY ALIAS HAS ITS OWN SENTINEL RANGE (`aliasSentinelBase`, stride
+`aliasSentinelStride`), and that is a correctness requirement, not tidiness
+(A4 U0): each alias's body is converted in its own `Ctx`, so numbering every
+alias from -1 gave two aliases the SAME sentinels. An alias of an alias
+(`type alias Q a b = P b a`) then substitutes a sentinel FOR ITSELF, and
+`Rep.zonk` follows that mapping forever — MEASURED: a compiler HANG on main for
+`Q a b = P b a` and for `Hk2 g = Hk g`, and a `RangeError` for
+`Outer y = Inner (List y)`.
 -}
 type alias Alias =
     { name : String
@@ -267,7 +276,7 @@ collectDecl self typeTable typeKinds gadtNames node env =
                     self ++ "." ++ nodeString aliasDecl.name
 
                 alias =
-                    buildAlias self qname typeTable aliasDecl
+                    buildAlias self qname typeTable (Dict.size env.aliases) aliasDecl
             in
             insertAlias qname alias env
                 |> (\e ->
@@ -348,15 +357,19 @@ recordAliasCtorScheme alias =
 each generic bound to a NEGATIVE-id sentinel var (kind inferred from use
 position — a generic used as a row tail becomes `KRow`). `genericVars` mirrors
 `generics` order so `expandAliases` can substitute positionally.
+
+`index` is the alias's position among its module's aliases (`Dict.size
+env.aliases` at the call site): it selects the alias's OWN sentinel range, so
+two aliases never share a sentinel (see the `Alias` doc).
 -}
-buildAlias : String -> String -> TypeTable -> TypeAlias.TypeAlias -> Alias
-buildAlias self qname typeTable aliasDecl =
+buildAlias : String -> String -> TypeTable -> Int -> TypeAlias.TypeAlias -> Alias
+buildAlias self qname typeTable index aliasDecl =
     let
         generics =
             List.map nodeString aliasDecl.generics
 
         ( body, varMap ) =
-            convertAliasBody self typeTable (Node.value aliasDecl.typeAnnotation)
+            convertAliasBody self typeTable index (Node.value aliasDecl.typeAnnotation)
     in
     { name = qname
     , generics = generics
@@ -366,13 +379,32 @@ buildAlias self qname typeTable aliasDecl =
     }
 
 
+-- How many sentinel ids one alias may consume, and where its range starts. The
+-- ranges are disjoint by construction and each sits strictly below -1 and
+-- strictly above `binderVarBase`; `aliasSentinelLimit` is the number of aliases
+-- those two bounds admit (see `firstBadBinder`, which refuses by name beyond
+-- it — fail-closed, never a wrap into another range).
+aliasSentinelStride : Int
+aliasSentinelStride =
+    1000
+
+
+aliasSentinelBase : Int -> Int
+aliasSentinelBase index =
+    -(aliasSentinelStride * (index + 1)) - 1
+
+
 -- Convert an alias-body annotation with sentinel (negative-id) generic vars,
--- returning the body type and the generic-name -> sentinel-var map.
-convertAliasBody : String -> TypeTable -> TA.TypeAnnotation -> ( Type, Dict String VarId )
-convertAliasBody self typeTable ann =
+-- returning the body type and the generic-name -> sentinel-var map. The
+-- counter starts at the alias's own base and walks DOWN, so the ids an alias
+-- can allocate are `aliasSentinelBase index` … `aliasSentinelBase index -
+-- (aliasSentinelStride - 1)`; the stride must exceed the alias's generic count
+-- (`firstBadBinder` refuses the other direction by name).
+convertAliasBody : String -> TypeTable -> Int -> TA.TypeAnnotation -> ( Type, Dict String VarId )
+convertAliasBody self typeTable index ann =
     let
         ( body, ctx1 ) =
-            convert { self = self, typeTable = typeTable, vars = Dict.empty, next = -1, step = -1, labelBinders = [], binders = 0, holes = [] } ann
+            convert { self = self, typeTable = typeTable, vars = Dict.empty, next = aliasSentinelBase index, step = -1, labelBinders = [], binders = 0, holes = [] } ann
     in
     ( body, ctx1.vars )
 
@@ -2640,9 +2672,64 @@ annotation site walked here, not only for signatures.
 -}
 firstBadBinder : List (Node Declaration) -> Maybe ( Node TA.TypeAnnotation, String )
 firstBadBinder decls =
-    case List.filterMap declarationBadBinder decls of
-        found :: _ ->
+    case aliasBudgetRefusal decls of
+        Just found ->
             Just found
+
+        Nothing ->
+            case List.filterMap declarationBadBinder decls of
+                found :: _ ->
+                    Just found
+
+                [] ->
+                    Nothing
+
+
+{-| How many aliases one module may declare, and WHY it is a budget: every
+alias numbers its sentinel variables in its OWN range (`aliasSentinelBase`,
+stride `aliasSentinelStride`), all of them below -1 and above
+`binderVarBase`. `aliasSentinelBase i` reaches `-1000 * (i + 2)` at its lowest
+id, so index 998 would touch `binderVarBase = -1000000` and an alias sentinel
+would share an id with a nested binder's variable. The threshold is that
+arithmetic, not a tuning knob.
+-}
+aliasSentinelLimit : Int
+aliasSentinelLimit =
+    998
+
+
+{-| The alias-sentinel budget, refused BY NAME before conversion. `convert` and
+`collectFile` are pure (no error channel), so the refusal lives at the
+annotation door's first seat that HAS one (`firstBadBinder`, which the checker
+runs before any inference). Fail-closed: an over-budget module is refused
+rather than allowed to wrap into another alias's range or into the binder
+range.
+-}
+aliasBudgetRefusal : List (Node Declaration) -> Maybe ( Node TA.TypeAnnotation, String )
+aliasBudgetRefusal decls =
+    let
+        aliases =
+            List.filterMap
+                (\node ->
+                    case Node.value node of
+                        AliasDeclaration alias ->
+                            Just alias
+
+                        _ ->
+                            Nothing
+                )
+                decls
+    in
+    case List.drop aliasSentinelLimit aliases of
+        over :: _ ->
+            Just
+                ( over.typeAnnotation
+                , "too many type aliases in one module: each alias numbers its own "
+                    ++ String.fromInt aliasSentinelStride
+                    ++ "-id sentinel range and only "
+                    ++ String.fromInt aliasSentinelLimit
+                    ++ " such ranges fit above the nested-binder range"
+                )
 
         [] ->
             Nothing
@@ -4891,20 +4978,41 @@ convert ctx ann =
         TA.Bound names inner ->
             -- RANK-2 (A2 U2): the nested `type <names>+ .` binder becomes a
             -- `TForall`. The names are bound to FRESH vars for the inner
-            -- conversion and the outer name map is RESTORED afterwards: the
-            -- converter's `vars` map is first-use-wins and GLOBAL, so it cannot
-            -- express two scopes, and a binder whose name is used again outside
-            -- it would silently capture the outer occurrence. That shape is
-            -- refused by name before conversion (`firstBadBinder`), so the
-            -- restore is the guard behind the rule, not the rule.
+            -- conversion and afterwards ONLY THE BINDER'S OWN NAMES ARE
+            -- UNBOUND — the rest of the map is kept.
+            --
+            -- WHY the partial unbind (A4 U0, a soundness fix): the converter's
+            -- `vars` map is first-use-wins and GLOBAL, and the returned map is
+            -- what an ALIAS's `genericVars` is read from (`buildAlias`) and what
+            -- `signatureScheme`'s `boundIds` is read from. A generic of the
+            -- ENCLOSING annotation whose FIRST occurrence lies INSIDE this
+            -- binder therefore exists only in `ctx2.vars`; dropping it made
+            -- `genericVars` empty for a lens-shaped alias
+            -- (`type alias C s t a b = { run : (type x. (a -> Id x) -> s -> Id t) }`),
+            -- so the expansion substituted NOTHING and the alias was disconnected
+            -- from its arguments — MEASURED: a String flowed through a declared
+            -- Int, natively.
+            --
+            -- WHY the unbind at all: a binder name must not stay in the map,
+            -- because the map cannot express two scopes and a use of that name
+            -- OUTSIDE the binder would then capture the binder's private-range
+            -- var. That shape is refused by name before conversion
+            -- (`firstBadBinder`), so `Dict.union` here is safe: no name can be
+            -- genuinely shadowed, and the union only restores names the inner
+            -- conversion never touched.
             let
                 ( qs, ctx1 ) =
                     bindBinderNames names (Node.value inner) ctx
 
                 ( t, ctx2 ) =
                     convert ctx1 (Node.value inner)
+
+                vars3 =
+                    List.foldl (\(Node _ n) m -> Dict.remove n m)
+                        (Dict.union ctx2.vars ctx.vars)
+                        names
             in
-            ( TForall qs t, { ctx2 | vars = ctx.vars } )
+            ( TForall qs t, { ctx2 | vars = vars3 } )
 
         TA.Given constraint ->
             -- THE IMPLICIT PARAMETER (A3 U2): the constraint converts to a
@@ -4955,8 +5063,11 @@ disjoint from BOTH other id spaces, and this is not cosmetic:
     "not free" (the capture guard) and `bindVar` bind the id to the polytype
     that CONTAINS it, an infinite type and a `zonk` that diverges (a real
     RangeError from the compiler, on the simplest rank-2 program);
-  - the alias sentinel space is -1, -2, … (one per alias generic), so the
-    binder space starts far below it.
+  - the alias sentinel space is now ONE RANGE PER ALIAS
+    (`aliasSentinelBase`, stride `aliasSentinelStride` = 1000), the ranges
+    stacking DOWN from -1001 and ending at -999000 for the last legal alias
+    (`aliasSentinelLimit` = 998 per module, refused by name beyond that), so
+    the binder space starts far below them.
 -}
 binderVarBase : Int
 binderVarBase =

@@ -1472,6 +1472,36 @@ compile_error aliasrow_inline_twin  "missing field l"
 # it (loosely: the same hole, cross-module).
 compile_error2 aliasrow_xmodule aliasrow_xmodule_other "cannot unify a with {| a}"
 
+# --- A4 U0: THE TWO ALIAS SOUNDNESS FIXES (findings A and B) ---
+# FINDING A (an UNSOUND ACCEPT on the pristine compiler): a type alias whose
+# GENERIC has its first use inside a nested `type` binder expanded DISCONNECTED
+# from its arguments — `convert`'s `TA.Bound` arm restored the whole name map,
+# so `buildAlias`'s `genericVars` came out EMPTY, the expansion substituted
+# nothing, and the declared arrows never had to meet the record's field types.
+# The pristine compiler COMPILED this file; the native twin (the same
+# declarations plus a String argument, hand-built through qbe-mk.sh) printed
+# `"a string where an Int is declared"` — a String through a declared Int.
+# The monomorphic twin (the record without the binder) was ALWAYS refused, so
+# the binder was the whole difference. Must ERR 'annotation is too general',
+# i.e. the same police that refuses the monomorphic twin.
+compile_error alias_poly_field_disconnect  "annotation is too general: the definition specializes a type variable the annotation promises to keep general"
+# FINDING B (a compiler HANG on the pristine compiler): every alias numbered its
+# sentinel variables from -1, so an alias of an alias substituted a sentinel for
+# ITSELF and `Rep.zonk` followed the mapping forever. Each alias now owns a
+# disjoint sentinel range (`aliasSentinelBase`, stride 1000, 998 aliases per
+# module refused BY NAME beyond that). RED-FIRST, MEASURED on the pristine
+# tree: alias_swap_hang and alias_hk2_hang HANG (killed at 60 s, rc 124) and
+# alias_inout_hang dies `RangeError: Maximum call stack size exceeded` (rc 1).
+# The three run natively at their pins now.
+run alias_swap_hang  main "$(read_expected alias_swap_hang)"
+run alias_inout_hang main "$(read_expected alias_inout_hang)"
+run alias_hk2_hang   main "$(read_expected alias_hk2_hang)"
+# KNOWN FALSE REJECT (the D2 class): a ROW-TAIL alias of a row-tail alias. Sound
+# program, refused `cannot unify a with {| a}` — the IN-MODULE twin of
+# aliasrow_xmodule above, and NOT fixed by A4 U0 (the row splice cannot yet
+# carry an outer alias's unsubstituted sentinel). Pinned, deliberately left red.
+compile_error alias_row2  "cannot unify a with {| a}"
+
 # --- A7a: LABEL VARIABLES in rows (docs/research/label-variables.md §8) ---
 # rowgadt_lvar: the acceptance program — `Here : Has l t { l : t | rho }` with
 # `l` a label VARIABLE (Here's field IS the index), so the witness type-checks
