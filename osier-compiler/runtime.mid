@@ -9832,17 +9832,20 @@ defun Rt.main(argc : word, argv : word) -> word {
   // boot.  The message names the entry AND the cause, because the way out is
   // not obvious from "0" or a segfault.
   //
-  // A `-> word` entry is NOT refused here: this word classifies the `d`
-  // register only, and a word-ABI signature uses no `d`.
+  // THE CLASS HAS THREE VALUES (F9 widened F1's pair): 0 = the VALUE ABI (the
+  // rt_callN path below), 1 = a `d` register somewhere (refused right here),
+  // 2 = the WORD ABI (all params one raw word, the result one raw word —
+  // dispatched by the class-2 ladder further down).  This region refuses ONLY
+  // class 1: a word-ABI entry uses no `d`, and on this arm it is SUPPORTED.
   word arityRaw = wload(mblk, 4);
   word arity = arityRaw & 4294967295;
-  // THE CLASS IS THE HIGH HALF, and it is tested as "any bit above the low 32"
-  // rather than by a shift: Mid's `word` arithmetic is 32-BIT (a `>>> 32`
-  // emits `=w shr`, which x86 masks to a shift of 0 — MEASURED, it read the
-  // ARITY back and refused every entry), while a COMPARE is 64-bit (`cnel`).
-  // The class is 0 or 1 and the arity is < 2^32, so `>= 2^32` is exactly
-  // "the class word is nonzero".
-  word ncls = if (mkbool(arityRaw >= 4294967296)) {
+  // THE CLASS IS THE HIGH HALF, and it is tested by COMPARISON rather than by a
+  // shift: Mid's `word` arithmetic is 32-BIT (a `>>> 32` emits `=w shr`, which
+  // x86 masks to a shift of 0 — MEASURED, it read the ARITY back and refused
+  // every entry), while a COMPARE is 64-bit (`cnel`).  The arity is < 2^32, so
+  // `>= 2^32` is "class >= 1" and `>= 2*2^32` is "class >= 2" — i.e. class 1 is
+  // the interval between the two.
+  word ncls = if (mkbool(arityRaw >= 4294967296) && mkbool(arityRaw < 8589934592)) {
     word cpre = rawstr("qbe-rt: entry '");
     val cplen = call Rt.cStrLenGo(mknum(cpre), mknum(0));
     rawcall write(2, cpre, payload(cplen, 0));
@@ -9856,6 +9859,29 @@ defun Rt.main(argc : word, argv : word) -> word {
   } else {
     return 0;
   };
+  // >>> QBE_VAL-ONLY
+  // CLASS 2 ON THE VALUE ARM IS REFUSED BY NAME (F9).  The word-ABI path above
+  // is a `>>> QBE_WORDVAL-ONLY` region: on the value arm there is no
+  // `rt_callwN` family and no `payload(v, 0)` untag that means anything (a
+  // Value here is a 40-byte cell, not a tagged word), and the arm is being
+  // dropped — so this driver says so instead of calling the entry through
+  // `rt_callN` and miscompiling it silently, which is what it did before this
+  // check (MEASURED on F1's tree: `UserMidElseif.chain 3` printed 5).
+  word nw = if (mkbool(arityRaw >= 8589934592)) {
+    word wpre = rawstr("qbe-rt: entry '");
+    val wplen = call Rt.cStrLenGo(mknum(wpre), mknum(0));
+    rawcall write(2, wpre, payload(wplen, 0));
+    val welen = call Rt.cStrLenGo(mknum(entry), mknum(0));
+    rawcall write(2, entry, payload(welen, 0));
+    word wsuf = rawstr("' has a raw-word signature - the by-name driver passes Values (word arm: supported); export a val wrapper\n");
+    val wslen = call Rt.cStrLenGo(mknum(wsuf), mknum(0));
+    rawcall write(2, wsuf, payload(wslen, 0));
+    rawcall exit(2);
+    return 0;
+  } else {
+    return 0;
+  };
+  // <<< QBE_VAL-ONLY
   // ZIGHOST Z5: the boot is Mid's.  The old seat returned 1 after
   // "qbe-rt: gc init failed" when the Zig Gc could not map its reservation;
   // there is no Zig Gc to fail now, and a Mid malloc has no returnable
@@ -9925,119 +9951,448 @@ defun Rt.main(argc : word, argv : word) -> word {
   // <<< QBE_WORDVAL-ONLY
   word fslot = rawcall malloc(8);
   word modelslot = rawcall malloc(40);
-  word d0 = if (mkbool(arity == 0)) {
+  // >>> QBE_WORDVAL-ONLY
+  // >>> QBE_W64-ONLY
+  // CLASS 2 — THE WORD-ABI ENTRY (F9).  Its SIGNATURE is all raw words: every
+  // parameter one `l`, the result one `l` (meta class 2, derived in
+  // `entryAbiClass` from the same ABI table the emitted signature reads).  So
+  // NEITHER of this driver's value transformations may be applied to it: the
+  // arguments arrive TAGGED (the cells hold Values, parsed by Rt.parseArg) and
+  // are untagged here with the arm's own `payload(v, 0)` — the value word read
+  // then untagged at width (U1c-1 R1) — and the result comes back RAW, so it is
+  // BOXED with `mknum` into the very slot the d-arms store a Value in.  That
+  // last point is what leaves the print path below untouched: it reads a Value
+  // from `fslot` whether the entry was value-ABI or word-ABI.
+  //
+  // THE CELLS ARE THE SAME ONES the d-arms use (`abuf` is arg 0, `a<i>` is arg
+  // i — the pitch is the layout's, see Rt.parseArgsGo), so the two ladders
+  // cannot read different arguments.
+  //
+  // THE RESULT IS WRITTEN by `rt_callwN` with the LAYOUT's value-word store and
+  // read back HERE as one MACHINE word (`wload(wout, 0)`): at the 8-byte value
+  // word the two are the same `storel`/`loadl`, which is what the W64 region
+  // says; the W32 twin below refuses BY NAME rather than read a 4-byte word
+  // through an 8-byte load.
+  word wout = rawcall malloc(8);
+  // The cell `fslot` will point at: the print path below reads a VALUE through
+  // that pointer (`vecload(fptr, 0)`), so the boxed word is written HERE with
+  // `vecstore` (the layout's value-word store) and `fslot` carries its address —
+  // exactly the shape the d-arms get for free from an aggregate call result.
+  word rcell = rawcall malloc(8);
+  word wsel = if (mkbool(arityRaw >= 8589934592)) {
+    word wa0 = if (mkbool(arity == 0)) {
+      word wr0 = aggcall val rawsym("rt_callw0")(code, 0, wout);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa1 = if (mkbool(arity == 1)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word wr1 = aggcall val rawsym("rt_callw1")(code, 0, wout, x0);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa2 = if (mkbool(arity == 2)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word wr2 = aggcall val rawsym("rt_callw2")(code, 0, wout, x0, x1);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa3 = if (mkbool(arity == 3)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word wr3 = aggcall val rawsym("rt_callw3")(code, 0, wout, x0, x1, x2);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa4 = if (mkbool(arity == 4)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word wr4 = aggcall val rawsym("rt_callw4")(code, 0, wout, x0, x1, x2, x3);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa5 = if (mkbool(arity == 5)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word wr5 = aggcall val rawsym("rt_callw5")(code, 0, wout, x0, x1, x2, x3, x4);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa6 = if (mkbool(arity == 6)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word wr6 = aggcall val rawsym("rt_callw6")(code, 0, wout, x0, x1, x2, x3, x4, x5);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa7 = if (mkbool(arity == 7)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word wr7 = aggcall val rawsym("rt_callw7")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa8 = if (mkbool(arity == 8)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word wr8 = aggcall val rawsym("rt_callw8")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa9 = if (mkbool(arity == 9)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word wr9 = aggcall val rawsym("rt_callw9")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa10 = if (mkbool(arity == 10)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word wr10 = aggcall val rawsym("rt_callw10")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa11 = if (mkbool(arity == 11)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word wr11 = aggcall val rawsym("rt_callw11")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa12 = if (mkbool(arity == 12)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word wr12 = aggcall val rawsym("rt_callw12")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa13 = if (mkbool(arity == 13)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word wr13 = aggcall val rawsym("rt_callw13")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa14 = if (mkbool(arity == 14)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word wr14 = aggcall val rawsym("rt_callw14")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa15 = if (mkbool(arity == 15)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word wr15 = aggcall val rawsym("rt_callw15")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa16 = if (mkbool(arity == 16)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word wr16 = aggcall val rawsym("rt_callw16")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    return 0;
+  } else {
+    return 0;
+  };
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  // A 4-byte VALUE WORD IS NOT PORTED HERE (VAL-REMOVAL U1c's width axis): the
+  // raw result cell is read as one MACHINE word, so at 4 bytes the top half of
+  // the box would be whatever the cell held.  Loud by name, like every other
+  // un-ported seat, instead of a silent wrong number.
+  word w32die = if (mkbool(arityRaw >= 8589934592)) {
+    call Rt.die(rawstr("qbe-rt: w32: a word-ABI entry is not dispatchable at a 4-byte value word (F9 = W64 only) - the driver reads the raw result as one machine word. Refusing."));
+    return 0;
+  } else {
+    return 0;
+  };
+  // <<< QBE_W32-ONLY
+  // <<< QBE_WORDVAL-ONLY
+  // F9: THE VALUE-ABI LADDER TESTS `arityRaw`, NOT `arity`.  `arityRaw` is the
+  // row word: the low half is the arity and the high half the class, so it
+  // equals the arity only for a class-0 entry and matches NO d-arm for class 1
+  // (refused above) or class 2.  That is what keeps a word-ABI entry from being
+  // dispatched twice — a `return` inside one of the class-2 arms is the
+  // enclosing BLOCK's terminator, so it does not leave this defun; the statement
+  // after it runs, and with a bare `arity` the d-arm for the same arity would
+  // call the entry again through `rt_callN` and overwrite the boxed result
+  // (MEASURED: with the box in place `chain 3` printed 5, i.e. the second,
+  // unboxed call's answer).
+  word d0 = if (mkbool(arityRaw == 0)) {
     word r0 = aggcall val rawsym("rt_call0")(code, 0);
     wstore(fslot, 0, r0);
     return 0;
   } else {
     return 0;
   };
-  word d1 = if (mkbool(arity == 1)) {
+  word d1 = if (mkbool(arityRaw == 1)) {
     word r1 = aggcall val rawsym("rt_call1")(code, 0, abuf);
     wstore(fslot, 0, r1);
     return 0;
   } else {
     return 0;
   };
-  word d2 = if (mkbool(arity == 2)) {
+  word d2 = if (mkbool(arityRaw == 2)) {
     word r2 = aggcall val rawsym("rt_call2")(code, 0, abuf, a1);
     wstore(fslot, 0, r2);
     return 0;
   } else {
     return 0;
   };
-  word d3 = if (mkbool(arity == 3)) {
+  word d3 = if (mkbool(arityRaw == 3)) {
     word r3 = aggcall val rawsym("rt_call3")(code, 0, abuf, a1, a2);
     wstore(fslot, 0, r3);
     return 0;
   } else {
     return 0;
   };
-  word d4 = if (mkbool(arity == 4)) {
+  word d4 = if (mkbool(arityRaw == 4)) {
     word r4 = aggcall val rawsym("rt_call4")(code, 0, abuf, a1, a2, a3);
     wstore(fslot, 0, r4);
     return 0;
   } else {
     return 0;
   };
-  word d5 = if (mkbool(arity == 5)) {
+  word d5 = if (mkbool(arityRaw == 5)) {
     word r5 = aggcall val rawsym("rt_call5")(code, 0, abuf, a1, a2, a3, a4);
     wstore(fslot, 0, r5);
     return 0;
   } else {
     return 0;
   };
-  word d6 = if (mkbool(arity == 6)) {
+  word d6 = if (mkbool(arityRaw == 6)) {
     word r6 = aggcall val rawsym("rt_call6")(code, 0, abuf, a1, a2, a3, a4, a5);
     wstore(fslot, 0, r6);
     return 0;
   } else {
     return 0;
   };
-  word d7 = if (mkbool(arity == 7)) {
+  word d7 = if (mkbool(arityRaw == 7)) {
     word r7 = aggcall val rawsym("rt_call7")(code, 0, abuf, a1, a2, a3, a4, a5, a6);
     wstore(fslot, 0, r7);
     return 0;
   } else {
     return 0;
   };
-  word d8 = if (mkbool(arity == 8)) {
+  word d8 = if (mkbool(arityRaw == 8)) {
     word r8 = aggcall val rawsym("rt_call8")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7);
     wstore(fslot, 0, r8);
     return 0;
   } else {
     return 0;
   };
-  word d9 = if (mkbool(arity == 9)) {
+  word d9 = if (mkbool(arityRaw == 9)) {
     word r9 = aggcall val rawsym("rt_call9")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8);
     wstore(fslot, 0, r9);
     return 0;
   } else {
     return 0;
   };
-  word d10 = if (mkbool(arity == 10)) {
+  word d10 = if (mkbool(arityRaw == 10)) {
     word r10 = aggcall val rawsym("rt_call10")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9);
     wstore(fslot, 0, r10);
     return 0;
   } else {
     return 0;
   };
-  word d11 = if (mkbool(arity == 11)) {
+  word d11 = if (mkbool(arityRaw == 11)) {
     word r11 = aggcall val rawsym("rt_call11")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10);
     wstore(fslot, 0, r11);
     return 0;
   } else {
     return 0;
   };
-  word d12 = if (mkbool(arity == 12)) {
+  word d12 = if (mkbool(arityRaw == 12)) {
     word r12 = aggcall val rawsym("rt_call12")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
     wstore(fslot, 0, r12);
     return 0;
   } else {
     return 0;
   };
-  word d13 = if (mkbool(arity == 13)) {
+  word d13 = if (mkbool(arityRaw == 13)) {
     word r13 = aggcall val rawsym("rt_call13")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
     wstore(fslot, 0, r13);
     return 0;
   } else {
     return 0;
   };
-  word d14 = if (mkbool(arity == 14)) {
+  word d14 = if (mkbool(arityRaw == 14)) {
     word r14 = aggcall val rawsym("rt_call14")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13);
     wstore(fslot, 0, r14);
     return 0;
   } else {
     return 0;
   };
-  word d15 = if (mkbool(arity == 15)) {
+  word d15 = if (mkbool(arityRaw == 15)) {
     word r15 = aggcall val rawsym("rt_call15")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
     wstore(fslot, 0, r15);
     return 0;
   } else {
     return 0;
   };
-  word d16 = if (mkbool(arity == 16)) {
+  word d16 = if (mkbool(arityRaw == 16)) {
     word r16 = aggcall val rawsym("rt_call16")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
     wstore(fslot, 0, r16);
     return 0;

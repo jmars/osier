@@ -1,0 +1,62 @@
+// THIS UNIT (F9) — the WORD-ABI ENTRY, named on the command line.
+//
+// A top-level `defun f(.. : word) -> word` whose parameters are all ONE raw
+// word takes the WORD ABI (Mid.Rt.wordAbiSig): `l` registers in, one `l` out,
+// no Value anywhere.  The by-name driver (`Rt.main`) has only the entry's CODE
+// POINTER and the caller's argument VALUES, so before this unit it called such
+// an entry through `rt_callN`, which hands the callee the caller's TAGGED words
+// and reads a `:val` result — a SILENT MISCOMPILE in both directions.
+//
+// MEASURED on the base tree (6b042b9, pristine worktree, real driver path):
+// `UserMidElseif.chain 3` printed `5` (the raw 40 read as a tagged value),
+// `chain 0` printed `[]` (raw 10 = tag 2 = nil), `onesided 1` SIGSEGVed
+// (rc=139).  After this unit the driver untags each argument with the arm's own
+// `payload(v, 0)`, dispatches through the generated `rt_callwN` family (raw `l`
+// in, raw `l` out) and boxes the result with `mknum`.
+//
+// THE FOUR SHAPES BELOW ARE THE ARITIES AND VALUE KINDS that path must get
+// right, and each is a different seat:
+//
+//   * `zero`   — ARITY 0: no argument cell is touched, so a driver that untags
+//                cells it should not (or reads the count cell) answers wrong.
+//   * `add2`   — ARITY 2: two cells, so the second argument's cell address
+//                (`a1`) is exercised, not just the base.
+//   * `neg`    — a NEGATIVE word IN and OUT: the tagged range's sign must
+//                survive `payload`/`mknum` (a shift pair that used a logical
+//                shift would print 2^60-ish instead of -5).
+//   * `big`    — a result OUTSIDE the i61 fixnum range: `mknum` BOXES it
+//                (`Rt.boxInt`) rather than truncating, so the driver prints the
+//                exact value.  This is the documented bound of the box.
+//
+// `answer` is a value-ABI defun (class 0) that CALLS all four, because an
+// unreached defun is pruned before lowering and would get no meta row — the
+// by-name rows key on that table, so a pruned `zero` would make its row fail
+// as "not in qbe_meta" instead of measuring anything.
+module UserMidWordEntry
+
+export UserMidWordEntry.answer : val -> val
+
+defun UserMidWordEntry.zero() -> word {
+  return 7;
+}
+
+defun UserMidWordEntry.add2(a : word, b : word) -> word {
+  return a + b;
+}
+
+defun UserMidWordEntry.neg(a : word) -> word {
+  return 0 - a;
+}
+
+defun UserMidWordEntry.big() -> word {
+  // 2^53 * 2^8 = 2^61: above the i61 fixnum range (the tag bits leave 61), so
+  // `mknum` must take its heap-box arm.  Written as a product because the
+  // frontend's largest exact integer literal is 2^53.
+  return 9007199254740992 * 256;
+}
+
+defun UserMidWordEntry.answer(a : val) -> val {
+  word x = payload(a, 0);
+  word b = UserMidWordEntry.big();
+  return mknum(UserMidWordEntry.zero() + UserMidWordEntry.add2(x, 2) + UserMidWordEntry.neg(x));
+}

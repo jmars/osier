@@ -1,0 +1,1 @@
+qbe-rt: entry 'UserMidWordEntry.neg' has a raw-word signature - the by-name driver passes Values (word arm: supported); export a val wrapper
