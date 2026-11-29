@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**802 registered checks.** Run from the repo root, the gate prints
-`PASS=802 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**807 registered checks.** Run from the repo root, the gate prints
+`PASS=807 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -848,18 +848,23 @@ fails loudly rather than letting this listing go stale.
 | 788 | `hkt_role` | `elmerr` | — | `type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail` | — | — | `hkt_role.elm` |
 | 789 | `hkt_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_typepos.elm` |
 | 790 | `hkt_domain` | `elmerr` | — | `a type constructor variable may not take a constructor variable as an argument` | — | — | `hkt_domain.elm` |
-| 791 | `hkt_binder` | `elmerr` | — | `a type constructor variable cannot be bound by a nested `type` binder` | — | — | `hkt_binder.elm` |
-| 792 | `hkt_wrongarg` | `elmerr` | — | `Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type` | — | — | `hkt_wrongarg.elm` |
-| 793 | `hkt_overapply` | `elmerr` | — | `f has kind Type -> Type but is applied to 2 arguments` | — | — | `hkt_overapply.elm` |
-| 794 | `hkt_mismatch` | `elmerr` | — | `cannot unify Prelude.Maybe with List` | — | — | `hkt_mismatch.elm` |
-| 795 | `hkt_functor_list` | `run` | `main` | `"1,2"` | — | — | `hkt_functor_list.elm` |
-| 796 | `hkt_functor_maybe` | `run` | `main` | `"7"` | — | — | `hkt_functor_maybe.elm` |
-| 797 | `hkt_functor_wrongarity` | `elmerr` | — | `Map has kind Type -> Type -> Type but Functor's parameter f expects Type -> Type` | — | — | `hkt_functor_wrongarity.elm` |
-| 798 | `hkt_functor_wrongtype` | `elmerr` | — | `cannot unify List Int with Prelude.Maybe number` | — | — | `hkt_functor_wrongtype.elm` |
-| 799 | `hkt_functor_ambig` | `elmerr` | — | `ambiguous instance for HktFunctorAmbig.Functor a: HktFunctorAmbig, HktFunctorAmbig` | — | — | `hkt_functor_ambig.elm` |
-| 800 | `hkt_peruse` | `run` | `main` | `"2\|s"` | — | — | `hkt_peruse.elm` |
-| 801 | `hkt_noarity` | `elmerr` | — | `cannot unify number with List Int Int` | — | — | `hkt_noarity.elm` |
-| 802 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
+| 791 | `hkt_binder` | `run` | `main` | `"ok"` | — | — | `hkt_binder.elm` |
+| 792 | `hkt_binder_arity` | `elmerr` | — | `f is applied to 1 argument and to 2` | — | — | `hkt_binder_arity.elm` |
+| 793 | `hkt_binder_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_binder_typepos.elm` |
+| 794 | `hkt_binder_rigid` | `elmerr` | — | `type variable a is rigid (from the signature) and cannot be unified with List` | — | — | `hkt_binder_rigid.elm` |
+| 795 | `hkt_binder_escape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `hkt_binder_escape.elm` |
+| 796 | `hkt_binder_arity2` | `run` | `main` | `"1"` | — | — | `hkt_binder_arity2.elm` |
+| 797 | `hkt_wrongarg` | `elmerr` | — | `Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type` | — | — | `hkt_wrongarg.elm` |
+| 798 | `hkt_overapply` | `elmerr` | — | `f has kind Type -> Type but is applied to 2 arguments` | — | — | `hkt_overapply.elm` |
+| 799 | `hkt_mismatch` | `elmerr` | — | `cannot unify Prelude.Maybe with List` | — | — | `hkt_mismatch.elm` |
+| 800 | `hkt_functor_list` | `run` | `main` | `"1,2"` | — | — | `hkt_functor_list.elm` |
+| 801 | `hkt_functor_maybe` | `run` | `main` | `"7"` | — | — | `hkt_functor_maybe.elm` |
+| 802 | `hkt_functor_wrongarity` | `elmerr` | — | `Map has kind Type -> Type -> Type but Functor's parameter f expects Type -> Type` | — | — | `hkt_functor_wrongarity.elm` |
+| 803 | `hkt_functor_wrongtype` | `elmerr` | — | `cannot unify List Int with Prelude.Maybe number` | — | — | `hkt_functor_wrongtype.elm` |
+| 804 | `hkt_functor_ambig` | `elmerr` | — | `ambiguous instance for HktFunctorAmbig.Functor a: HktFunctorAmbig, HktFunctorAmbig` | — | — | `hkt_functor_ambig.elm` |
+| 805 | `hkt_peruse` | `run` | `main` | `"2\|s"` | — | — | `hkt_peruse.elm` |
+| 806 | `hkt_noarity` | `elmerr` | — | `cannot unify number with List Int Int` | — | — | `hkt_noarity.elm` |
+| 807 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 802 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 807 checks.

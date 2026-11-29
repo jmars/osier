@@ -3753,7 +3753,17 @@ elmerr hkt_arity 'f is applied to 1 argument and to 2'
 elmerr hkt_role 'type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail'
 elmerr hkt_typepos 'f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type'
 elmerr hkt_domain 'a type constructor variable may not take a constructor variable as an argument'
-elmerr hkt_binder 'a type constructor variable cannot be bound by a nested `type` binder'
+# A4 U1 — THE BODY-KINDED BINDER. `hkt_binder` FLIPS: the refusal it used to
+# pin `a type constructor variable cannot be bound by a nested `type` binder`
+# is retired, and the same fixture shape now RUNS. The four negatives below pin
+# the rules that still keep a binder's body sound, and `hkt_binder_arity2` pins
+# that the binder's kind is the body's first arity, not a fixed `Type -> Type`.
+run hkt_binder main "$(read_expected hkt_binder)"
+elmerr hkt_binder_arity 'f is applied to 1 argument and to 2'
+elmerr hkt_binder_typepos 'f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type'
+elmerr hkt_binder_rigid 'type variable a is rigid (from the signature) and cannot be unified with List'
+elmerr hkt_binder_escape "the polymorphic binder's type variable escapes its position"
+run hkt_binder_arity2 main "$(read_expected hkt_binder_arity2)"
 elmerr hkt_wrongarg "Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type"
 elmerr hkt_overapply 'f has kind Type -> Type but is applied to 2 arguments'
 elmerr hkt_mismatch 'cannot unify Prelude.Maybe with List'
