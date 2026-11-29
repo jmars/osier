@@ -16581,6 +16581,7 @@ checks rt rawMidText =
         ++ midcElseifRows rt rawMidText
         ++ midcFltLitRows rt rawMidText
         ++ midcFloatZeroRows rt rawMidText
+        ++ midcFloatNegRows rt rawMidText
         ++ midcWithRootsScopeRows rt rawMidText
         ++ typedQuoteRows
         ++ d4bRows
@@ -30332,6 +30333,132 @@ fzeroTwiceMid =
     "module FltlZ3\ndefun FltlZ3.f(a : val) -> val {\n  word n = payload(a, 0);\n  return mkflt(2.5 f+ 2.5);\n}"
 
 
+{-| UNIT F8 — UNARY MINUS ON A FLOAT EXPRESSION is a SIGN FLIP, on the WORD arm.
+
+`Ast.ENeg` on a float lowered to `itof(0) f- x`, i.e. (+0) - x.  For x = +0
+that is (+0) - (+0) = +0, so `1.0 f/ (-x)` printed `Infinity` while the LITERAL
+`1.0 f/ -0.0` printed `-Infinity` (F5 fixed the literal's path).  The rewrite
+is `x f* -1.0`: EXACT negation for every f64 — it flips the sign bit and
+nothing else, so (+0) -> (-0), (-0) -> (+0), infinities flip and a NaN stays a
+NaN — and the SAME arithmetic `negNumberLitParser`'s float arm already used, so
+the literal spelling and the expression spelling cannot disagree again.
+
+The rows pin what a rewrite can get wrong independently: the SHAPE (`mul d`
+against a `-1.0` DATA ITEM, with none of the old `sub`/`sltof` spelling), the
+IDENTITY against the hand-written `x f* -1.0` (so it is not a parallel
+lowering), the DOUBLE flip (`-(-x)` must not collapse to one negation), and the
+INTEGER CONTROL (`-n` is still `0 - n`; integers have no -0, so their subtract
+is CORRECT and its emit must not move).  The BEHAVIOUR is the qbe-check row
+`user-mid-floatneg`, whose golden `-Infinity` is the red-first observable; the
+module names carry the `Fltl` prefix so `fltlitEntry` scopes them.
+-}
+midcFloatNegRows : Rt.Runtime -> String -> List String
+midcFloatNegRows rt rawMidText =
+    case Rt.loadArm True 64 rawMidText of
+        Err _ ->
+            [ check "FNEG (0) the WORD-ARM runtime loads (`Rt.loadArm True`) — every row here reads the word arm" False ]
+
+        Ok wordRt ->
+            [ check "FNEG (a) `-x` on a FLOAT parameter emits `mul d` against a `-1.0` DATA ITEM — and the old `itof(0) f- x` spelling (`=d sub` with a `sltof 0`) is GONE from the defun.  The `-1.0` is an ordinary float operand only because FLOATLIT admitted `Lit (LFloat _)` to `rawFltArg`, which is why the S4 comment's reason for `itof(0)` no longer holds"
+                (case emitUserSsaWord wordRt f8NegMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        String.contains "{ d d_-1.0 }" ssa
+                            && (case fltlitTmp ssa of
+                                    Just t ->
+                                        fltlitSecond "=d mul" t ssa
+
+                                    Nothing ->
+                                        False
+                               )
+                            && not (String.contains "=d sub" (fltlitEntry ssa))
+                            && not (String.contains "sltof" (fltlitEntry ssa))
+                )
+
+            , f8SameSsaRow wordRt "FNEG (c) .ssa IDENTITY: `-x` on a float emits the SAME text as the hand-written `x f* -1.0` — ENeg is the multiply-by-minus-one of the operand's class (the tree the surface spelling builds), not a parallel lowering, and it is the same arithmetic F5's literal arm uses"
+                (f8NegBody "-itof(n)")
+                (f8NegBody "itof(n) f* -1.0")
+
+            , check "FNEG (d) INTEGER CONTROL: `-n` on a word is STILL `0 - n` (`=l sub 0, %a0`) and carries no float node — integers have no -0, so their subtract is the correct negation and the float fix must not have moved it"
+                (case emitUserSsaWord wordRt f8IntNegMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        let
+                            entry =
+                                fltlitEntry ssa
+                        in
+                        String.contains "=l sub 0," entry
+                            && not (String.contains "=d mul" entry)
+                            && not (String.contains "loadd" entry)
+                )
+
+            , check "FNEG (e) DOUBLE FLIP: `-(-x)` emits TWO `mul d` against the SAME `-1.0` data item (one item, two loads) and no `sub` — two negations must stay two sign flips, so `-(-(+0))` is `+0` and not `-0`"
+                (case emitUserSsaWord wordRt f8DblNegMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        let
+                            entry =
+                                fltlitEntry ssa
+                        in
+                        fltlitCount "{ d d_-1.0 }" ssa
+                            == 1
+                            && fltlitCount " =d loadd $d" entry
+                            == 2
+                            && fltlitCount "=d mul" entry
+                            == 2
+                            && not (String.contains "=d sub" entry)
+                )
+            ]
+
+
+{-| F8's identity twin: the negation sits in a body big enough to be a
+non-vacuous byte-identity (a one-statement defun's `.ssa` is too short), and
+`=d mul` is required in the left side so two ERRORS cannot pass as agreement.
+-}
+f8SameSsaRow : Rt.Runtime -> String -> String -> String -> String
+f8SameSsaRow rt name a b =
+    check name
+        (case ( emitUserSsaWord rt a, emitUserSsaWord rt b ) of
+            ( Ok sa, Ok sb ) ->
+                String.contains "=d mul" sa && String.length sa > 400 && sa == sb
+
+            _ ->
+                False
+        )
+
+
+f8NegMid : String
+f8NegMid =
+    "module FltlN1\ndefun FltlN1.f(x : float) -> float {\n  return -x;\n}"
+
+
+{-| The identity twin's substituted statement: `itof(n)` is a float word and
+`n` is a `word` parameter, so the negation is a FLOAT negation reached from a
+non-`float`-typed source.
+-}
+f8NegBody : String -> String
+f8NegBody negated =
+    "module FltlN2\ndefun FltlN2.f(a : val) -> val {\n  word n = payload(a, 0);\n  word m = n + 7;\n  return mkflt([float](m) f+ ("
+        ++ negated
+        ++ "));\n}"
+
+
+f8DblNegMid : String
+f8DblNegMid =
+    "module FltlN4\ndefun FltlN4.f(x : float) -> float {\n  return -(-x);\n}"
+
+
+f8IntNegMid : String
+f8IntNegMid =
+    "module FltlN5\ndefun FltlN5.f(n : word) -> word {\n  return -n;\n}"
+
+
 {-| J17 — `return`/`recur` INSIDE A LOOP BODY is a LOUD REJECT (the loop
 discards the body's value and continues, so the early exit would be silently
 ignored).  The rows pin the rule from both sides: every loop SHAPE that
@@ -30709,9 +30836,9 @@ midcConvergeRows rt =
         (negWordBody "-b")
         (negWordBody "0 - b")
 
-    , b1SameSsaRow rt "S4 .ssa IDENTITY (float): `-rawcall fv()` on a declared `f64` extern emits the SAME text as `itof(0) f- rawcall fv()`.  MEASURED twice over: the lowerer's float oracle had to learn the declared-`f64` call (without it the negation lowered as an INTEGER subtract of a `d` register), and the float zero is `itof(0)` and NOT a `0.0` literal (a float literal is a boxed Value, refused in a float OPERAND position)"
+    , b1SameSsaRow rt "S4 .ssa IDENTITY (float, F8): `-rawcall fv()` on a declared `f64` extern emits the SAME text as `rawcall fv() f* -1.0` — ENeg on a float IS the multiply-by-minus-one of the operand's class, the SAME arithmetic F5's literal arm uses, not a parallel lowering.  (This row used to pin `itof(0) f- rawcall fv()`; that spelling is (+0) - x, which loses the sign of a zero and is why `1.0 f/ (-x)` printed Infinity)"
         (negFloatBody "-rawcall fv()")
-        (negFloatBody "itof(0) f- rawcall fv()")
+        (negFloatBody "rawcall fv() f* -1.0")
 
     -- ---- S5: the teaching rejects ----
     , check "S5 teaching reject (float at a word operator): the message NAMES `f+` and the class — the cold-start cost of the no-overloading rule is one reject-to-green, and only if the reject teaches"

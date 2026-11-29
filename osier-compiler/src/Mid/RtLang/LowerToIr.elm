@@ -2128,23 +2128,39 @@ lowerExp st e =
             lowerRawCallSym st sym args
 
         Ast.ENeg inner ->
-            -- midc-converge S4: the sub-with-zero of the OPERAND's class, by
-            -- rewriting to the tree the hand-written spelling builds and
-            -- lowering THAT — so `-x` and `0 - x` (`0.0 f- x`) are the same
-            -- nodes by construction, not by a parallel lowering.  The
-            -- checker has already refused every operand that is neither word
-            -- nor float, so `isFloatExp` decides the class exactly.
+            -- midc-converge S4 / F8: the OPERAND's class decides the rewrite,
+            -- and the two classes are NOT the same arithmetic.  The checker has
+            -- already refused every operand that is neither word nor float, so
+            -- `isFloatExp` decides the class exactly.
+            --
+            -- FLOAT: `x f* -1.0`.  Multiplication by -1.0 is EXACT negation for
+            -- every f64 — it flips the sign bit and nothing else, so
+            -- (+0) -> (-0), (-0) -> (+0), infinities flip and a NaN stays a NaN
+            -- (its payload is untouched).  It is also the arithmetic the
+            -- parser's float literal arm has used since F5
+            -- (`negNumberLitParser`: `f * -1.0`), so the LITERAL `-0.0` and the
+            -- EXPRESSION `-(0.0)` can no longer disagree.
+            --
+            -- The old spelling was `itof(0) f- x`, i.e. (+0) - x, which is
+            -- right for every value EXCEPT the zeros: (+0) - (+0) = +0, so
+            -- `1.0 f/ (-x)` with x = +0.0 printed `Infinity` while the literal
+            -- `1.0 f/ -0.0` printed `-Infinity` (MEASURED, F8's red-first).
+            --
+            -- The old comment's reason for `itof(0)` is GONE: it said a float
+            -- LITERAL could not emit in a raw operand position, because a
+            -- literal was a boxed Value and `rawFltArg` admitted raw producers
+            -- only.  FLOATLIT (ac746f6) added `Lit (LFloat _)` to
+            -- `rawFltArg`, and `rawFloatOf` materializes it as a `d` temp from
+            -- the shared `flt:` data item — so `-1.0` is an ordinary float
+            -- operand, and the data item is the same one the literal path uses.
+            --
+            -- INTEGER keeps `0 - n`: integers have no -0, so a subtract IS a
+            -- correct negation there and no sign can be lost.  Both classes
+            -- still lower through the one `lowerExp` recursion, so each is the
+            -- tree a hand-written spelling of that class would build.
             lowerExp st
                 (if isFloatExp st inner then
-                    -- MEASURED correction to the plan's spelling: the float
-                    -- zero is `itof(0)`, NOT a `0.0` literal.  A float
-                    -- LITERAL is a boxed Value (`storew tagFloat` + `stored`)
-                    -- and QBE's `rawFltArg` refuses it in a float OPERAND
-                    -- position ("float-word position holds a non-raw
-                    -- expression"), so `0.0 f- x` cannot emit; `itof(0)` is a
-                    -- raw `d` producer and does.  The row pins the identity at
-                    -- .ssa level, so the twin is the emittable one.
-                    Ast.EFltBin Ast.FSub (Ast.EBuiltin Ast.IToF [ Ast.EInt 0 ]) inner
+                    Ast.EFltBin Ast.FMul inner (Ast.EFlt -1.0)
 
                  else
                     Ast.EWordBin Ast.WSub (Ast.EInt 0) inner
@@ -2412,8 +2428,8 @@ isFloatExp st e =
             True
 
         Ast.ENeg inner ->
-            -- midc-converge S4: `-x` on a float IS a float word (the
-            -- lowering rewrites it to `0.0 f- x`), so a cast's width
+            -- midc-converge S4 / F8: `-x` on a float IS a float word (the
+            -- lowering rewrites it to `x f* -1.0`), so a cast's width
             -- decision must see through it.
             isFloatExp st inner
 
