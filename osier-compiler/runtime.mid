@@ -7273,7 +7273,19 @@ defun Rt.vecStoreYoung(vec : word, i : word, val : word) -> word {
       // them by the same multiplication trick the val arm uses for p2 (a stray
       // word can never land in the young range by accident).
       word p = (tag == 1) * (v - 1);
+      // >>> QBE_W32-ONLY
+      // (U1c-3b) RECORD BY RANGE, NOT BY CURSOR.  `p < youngCursor` was the
+      // pre-scavenge liveness test, and after the reset every block of the
+      // previous epoch is ABOVE the cursor — so a young-range pointer stored
+      // into an old block after a scavenge was silently dropped and the block
+      // never entered the remembered set (the same hole gcScavPtr had on the
+      // read side).  The two terms are disjoint (`p < yc` and `p >= yc`), so
+      // their sum is the 0/1 the rest of the expression multiplies.
+      word refs = ((p >= ys) * (p < yc)) + ((p >= yc) * (p < region->youngEnd));
+      // <<< QBE_W32-ONLY
+      // >>> QBE_W64-ONLY
       word refs = (p >= ys) * (p < yc);
+      // <<< QBE_W64-ONLY
       word inOld = (vec >= region->heapStart) * (vec < region->cursor);
       word old = if (inOld != 0) {
         word st = byteload(region->bmPtr + (vec - region->heapStart) / 64, 0);
@@ -7526,14 +7538,37 @@ defun Rt.gcScavPtr(ptr : word) -> word {
   // the scavenge (which re-enters it: MEASURED as an unbounded recursion).  The
   // body is the 8-byte twin's, with the class select as arithmetic instead of a
   // conditional VALUE (a word defun has no value ternaries).
+  //
+  // (U1c-3b) THE LIVENESS TEST IS THE WHOLE NURSERY, NOT THE CURSOR.  The old
+  // guard answered every pointer >= youngCursor UNCHANGED on the argument that
+  // the space above the bump pointer is unallocated — TRUE WITHIN ONE EPOCH
+  // and FALSE ACROSS ONE: the scavenge RESETS the cursor to youngStart, so
+  // every block of the previous epoch (all of it forwarded to old space, its
+  // body poisoned) sits at an address >= the cursor, and a stale reference to
+  // one was returned unchanged for the rest of the run.  MEASURED (w464): the
+  // crash state holds a tag-1 word naming exactly such a block with FWD set and
+  // a live old copy — perfectly repairable, never repaired.  So a pointer in
+  // [youngStart, youngEnd) is now read (a forwarded block's header survives its
+  // epoch; the body slot is what the copier poisons) and a FORWARDED one is
+  // redirected to its copy.  The copy is bounds-checked against old space
+  // ([heapStart, cursor)) so a garbage header word in the unallocated tail
+  // cannot fabricate an out-of-heap answer, and an unforwarded pointer above
+  // the cursor is still returned unchanged: there is nothing there to copy.
   word glob = rawcall rt_glob_addr();
   *Region region = wload(glob, 0);
-  if (mkbool(ptr < region->youngStart) || mkbool(ptr >= region->youngCursor)) {
+  if (mkbool(ptr < region->youngStart) || mkbool(ptr >= region->youngEnd)) {
     return ptr;
   }
   word flags = vload(ptr, -2);
   if (mkbool(flags > (FWDBIT - 1))) {
-    return vload(ptr, -1);
+    word fwd = vload(ptr, -1);
+    if (mkbool(fwd >= region->heapStart) && mkbool(fwd < region->cursor)) {
+      return fwd;
+    }
+    return ptr;
+  }
+  if (mkbool(ptr >= region->youngCursor)) {
+    return ptr;
   }
   word kind = (flags >> 24) & 15;
   word count = vload(ptr, -1);
