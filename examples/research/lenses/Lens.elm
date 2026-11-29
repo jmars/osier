@@ -36,54 +36,51 @@ module Lens exposing
 -- `view l = l.get` is the honest way to read, and it is the shape van Laarhoven
 -- himself recommends beside the composable encoding.
 --
--- THE ONE STRUCTURAL RULE THIS LIBRARY EXISTS TO SHOW: **the dictionary is
--- never cased inside a polymorphic-record field.** Three measured spellings,
--- and only the third typechecks (all on the A4 U0+U1 tree, quoting the
--- compiler's own first line):
+-- THE DICTIONARY CASE, AND WHERE IT IS ADMITTED. A `case` on a dictionary may
+-- project its payload field at ANY instantiation — a concrete constructor
+-- parameter (`Functor Identity`, the `fmapI` shape) and this file's `type f.`
+-- skolem alike. That is A4's existential payload seat
+-- (`Env.quantifyPayloadFields`): a variable PRIVATE to one FUNCTION-typed field
+-- of a record ARGUMENT is quantified in a `TForall` AT THAT FIELD, so a branch
+-- binds a record whose field is a POLYTYPE and every projection instantiates it
+-- fresh. So all three spellings typecheck:
 --
---   1. `run = \d k s -> case d of Functor r -> r.fmap (...) (...)` inside the
---      `Lens` literal refuses `type variable a is rigid (from the signature)
---      and cannot be unified with ...` — the branch capture of a dictionary
---      whose `f` is the field's rigid skolem, then the field projection.
+--   1. `run = \d k s -> case d of Functor r -> r.fmap (...) (...)` — the DIRECT
+--      spelling, inside the `Lens` literal. This refused before the seat
+--      (`type variable a is rigid (from the signature) and cannot be unified
+--      with ...`: the payload variables were quantified at the CONSTRUCTOR and
+--      the branch bound them rigid). It is the shape `lens_dict_case` pins,
+--      printing "36".
 --   2. the same body hoisted into a top-level helper whose `f` is an ordinary
---      generic (`mapD` below) still refuses INSIDE A GENERIC BUILDER — one whose
---      own parameters are the lens's `s t a b` — when the field is written as a
---      LAMBDA is FINE: MEASURED, a generic builder with field
---      `run = \d k s -> mapD d (\b -> set s b) (k (get s))` compiles and runs.
---      The `annotation is too general` refusals the probes recorded came from
---      the probe's SETTER TYPE `s -> b -> s`, which forces `t ~ s` — the
---      helper spelling refuses identically with that setter.
+--      generic (`mapD` below) — always worked, still does.
 --   3. the field written as an APPLICATION of a top-level helper
---      (`run = runFor get set`) typechecks at ANY generality, which is what this
---      builder needs. (A hand-written literal at concrete types accepts either
---      form — `run = \d k s -> mapD d … ` works there — and so does the
---      record-alias constructor `Lens run get` — the builder accepts either
---      form; the APPLICATION is a style choice, not a requirement.)
+--      (`run = runFor get set`) — what this builder uses. It is now a STYLE
+--      choice, not a requirement: (1) and (2) work at any generality. What is
+--      still refused in this family is the SETTER'S TYPE `s -> b -> s`
+--      (`annotation is too general`: it forces `t ~ s`), never the lambda.
 --
--- So `mapD` is the seat: it is where the case on the dictionary happens, and it
--- only ever happens at a FLEX `f`. Every user of this library gets `f`
--- instantiated per use, and `over`/`set` pass the concrete `functorIdentity` at
--- the USE site (through `run`'s polytype), never at a case site.
+-- CONSTRUCTION is checked against the field's POLYTYPE, so an instance must be
+-- PARAMETRIC in the field's variables: a dictionary field restricted to one
+-- instantiation is refused at the constructor. That tightening is what makes
+-- the opened projection sound.
 --
--- WHY THE WALL IS NOT "THE BINDER" (MEASURED, and the sharpest datum here): a
--- dictionary at a CONCRETE type fails the same way with no binder, no skolem
--- and no record field at all —
+-- So `mapD` stays the seat by choice: one named place where the dictionary is
+-- cased, at a FLEX `f`. `over`/`set` pass the concrete `functorIdentity` at the
+-- USE site, THROUGH `run`'s polytype, so each use is instantiated afresh.
 --
---   fmapI : Functor Identity -> (Int -> Int) -> Identity Int -> Identity Int
---   fmapI d g xs = case d of Functor r -> r.fmap g xs
---
--- refuses `type variable a is rigid (from the signature) and cannot be unified
--- with Int` at `r.fmap`. Casing on a dictionary is admitted only while the
--- dictionary's constructor parameter is still a plain flexible variable
--- (`fmapGen : Functor f -> (a -> b) -> f a -> f b` works). The binder-skolem and
--- the concrete-type cases are the same seat.
---
--- NOT HERE, and each is a checker unit of its own: the Const route (P10), a
--- polymorphic record update (`{ p | f = x }` is monomorphic — setters are
--- record literals, which is why `lens` takes `s -> b -> t`), `given` resolution
--- inside the binder (U4/P6), a trait-style `Lens'` spelling (primes do not
--- parse; `Lens_` does), and cross-module kinds (a USER module cannot spell
--- `Functor f` in its own signature — keep the class here).
+-- STILL REFUSED, each a checker unit of its own: the record-ALIAS CONSTRUCTOR
+-- spelling (`W (\x -> x)` + case + projection) keeps the OLD existential
+-- reading — `recordAliasCtorScheme` does not share the ADT ctor path, so it
+-- refuses `cannot unify number with a` where the ADT twin compiles; a
+-- constructor applied to a record VARIABLE instead of a literal (`a polymorphic
+-- type may not be unified`); a variable SHARED between two payload fields (it
+-- stays ONE rigid variable, so `r.f 1` on `{ v : a, f : a -> Int }` refuses); a
+-- non-function field (still existential); the Const route (P10); a polymorphic
+-- record update (`{ p | f = x }` is monomorphic — setters are record literals,
+-- which is why `lens` takes `s -> b -> t`); `given` resolution inside the
+-- binder (U4/P6); a trait-style `Lens'` spelling (primes do not parse; `Lens_`
+-- does); and cross-module kinds (a USER module cannot spell `Functor f` in its
+-- own signature — keep the class here).
 
 
 -- THE INSTANCE. One functor is all a `view`/`set`/`over` needs; composition is
@@ -109,9 +106,10 @@ runIdentity (Identity a) =
     a
 
 
--- THE SEAT. A case on a dictionary, at a FLEX `f`, in a plain top-level
--- function. This one shape is admitted; the same shape under a binder's skolem
--- or at a concrete `f` is not (see the header).
+-- THE LIBRARY'S SEAT, kept by choice. A case on a dictionary, at a FLEX `f`, in
+-- a plain top-level function: one named place where the payload is projected, so
+-- `over`/`set` never case on the concrete instance. The DIRECT spelling inside a
+-- lens field is admitted too (see the header), so this is a style choice.
 mapD : Functor f -> (a -> b) -> f a -> f b
 mapD d g xs =
     case d of
@@ -168,9 +166,8 @@ view l =
 
 
 -- `over`/`set` are the USE SITE where the dictionary is CONCRETE
--- (`functorIdentity`): it is passed THROUGH the field's polytype, so it is
--- instantiated at fresh variables and the case downstream still sees a flex
--- `f`. Passing it to a `case` directly is what refuses.
+-- (`functorIdentity`): it is passed THROUGH the field's polytype, so it arrives
+-- at every use instantiated at fresh variables and `mapD`'s own `f` takes them.
 over : Lens s t a b -> (a -> b) -> s -> t
 over l g s =
     runIdentity (l.run functorIdentity (\a -> Identity (g a)) s)

@@ -213,8 +213,9 @@ Both are over-refusals (sound direction), never a hole.
 - **No cross-module classes / cross-module kinds** (P1).
 - **Lenses exist** — A4 landed them at exactly this surface's size (`docs/lenses.md`): a record
   of a rank-2 `run` over a constructor variable plus `get`, the dictionary passed explicitly.
-  What is refused is the boundary row `lens_dict_case` (a projection inside a `case` on a
-  non-flex constructor parameter), which is the next checker unit's red-first pin — not the lens.
+  A projection inside a `case` on a NON-FLEX constructor parameter is ADMITTED since the
+  existential payload seat (rows `lens_dict_case` `"36"`, `lens_dict_proj` `"42|42|7"`); the one
+  spelling still refused in that family is a record-ALIAS ctor's payload field — not the lens.
 - **No convert-time arity or unknown-name validation** (P2).
 - **No Lean mechanization.** R-KIND-APP is implemented and not mechanized, with its
   injectivity premise named (`docs/research/row-gadt-calculus.md` §8 item 12); the
@@ -234,7 +235,7 @@ Both are over-refusals (sound direction), never a hole.
 | P6 | per-call-site `given` resolution (A3's follow-up) | one parametric consumer serves List and Maybe in one module |
 | P7 | Lean R-KIND-APP + the injectivity premise | a kind judgement in `lean/Typing.lean` first |
 | P8 | a pretty-printer for `KArrow` variables | `Rep.pretty` says `a` for `f : Type -> Type` today |
-| P9 | A4 lenses — LANDED (U2 `ecd6ba7`, `docs/lenses.md`): the alias-of-record hybrid, the dictionary explicit | the next checker unit is the case-in-field boundary (`lens_dict_case`), not the lens |
+| P9 | A4 lenses — LANDED (U2 `ecd6ba7`, `docs/lenses.md`): the alias-of-record hybrid, the dictionary explicit; the case-in-field boundary OPENED by the existential payload seat (`lens_dict_case`, `lens_dict_proj`) | the next checker seat in that family is the record-ALIAS ctor's payload field, not the lens |
 
 ## 9. Reproduce
 
