@@ -21404,6 +21404,25 @@ fullSlotWrite slots valBytes inst =
         Store StoreL _ (Il.Tmp a) ->
             Dict.get a slots
 
+        Store StoreW _ (Il.Tmp a) ->
+            -- THE 4-BYTE ARM'S FULL WRITE (VAL-REMOVAL V1/U1c-2b-fix).  A
+            -- Value is `layout.valSizeBytes` wide, and at 4 bytes that width
+            -- IS `storew` (`valueStoreOf` -> StoreW), so a `storew` writes the
+            -- whole slot and covers it.  Recognising only StoreL/StoreD/Blit
+            -- here left the pass blind to 5,759 of the 5,802 value-slot writes
+            -- in vecfill's 4-byte emit (MEASURED), so `live` stayed at the
+            -- prologue's blits and every young block named by a BODY slot was
+            -- left un-relocated by the scavenge: a stale root, MEASURED as
+            -- Rt.symEq reading a poisoned body at ~124k live objects.  At 8
+            -- bytes this arm is UNREACHABLE by construction (a storew there is
+            -- half a slot — the trap the note below names), so the w64 emit is
+            -- unchanged and the corpus stays byte-identical.
+            if valBytes == 4 then
+                Dict.get a slots
+
+            else
+                Nothing
+
         Store StoreD _ (Il.Tmp a) ->
             Dict.get a slots
 
