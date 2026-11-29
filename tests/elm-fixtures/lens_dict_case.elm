@@ -1,27 +1,31 @@
 module LensDictCase exposing (main)
 
--- A4 U2's BOUNDARY, PINNED (the p2d class, in the lens's own types).
+-- POSITIVE (A4: the existential payload seat) — THE NATURAL LENS SPELLING:
+-- the dictionary argument CASED inside the polytype record field, its `fmap`
+-- projected in the branch.
 --
--- The natural spelling of a lens builder/field — the dictionary argument CASED
--- and its `fmap` field projected inside the polytype record field — is REFUSED
--- on the landed checker (main @04a24f2 = A4 U0 + U1). MEASURED
--- verdict, verbatim:
+-- A4 U2 pinned this as a REFUSAL, measured on the landed checker (U0 +
+-- U1):
 --
 --   err type error at 55:21: type variable a is rigid (from the signature) and
 --   cannot be unified with {name:String, age:a}
 --
--- This row is the future checker unit's RED-FIRST pin: the accepted spelling
--- keeps every dictionary case in a plain top-level function whose `f` is a
--- flexible variable (`Lens.mapD`), and the field is an APPLICATION of a helper
--- (`Lens.runFor`), never a lambda. See examples/research/lenses/README.md.
+-- THE SEAT FLIPS IT: measured natively `"36"` on the fixed tree, the same
+-- value the library spelling prints. The seat was never the binder and never
+-- the record field — the same shape at a CONCRETE `Functor Identity` with no
+-- binder at all refused identically (`lens_dict_proj`'s program: `... cannot
+-- be unified with Int`). It was the QUANTIFICATION POSITION of the ctor's
+-- payload variables: `a`/`b` are free in the ctor's ARGUMENT and absent from
+-- its RESULT, so they were quantified at the CONSTRUCTOR, and a `case` bound
+-- them as rigid existentials. A variable PRIVATE to one FUNCTION-typed field
+-- of a record argument is now quantified AT THAT FIELD
+-- (`Env.quantifyPayloadFields`), so the branch binds the payload as a record
+-- whose field is a POLYTYPE and every projection instantiates it — the shape
+-- the explicit spelling `{ fmap : (type a b. …) }` always had.
 --
--- The seat is NOT the binder and NOT the record field: a dictionary at a
--- CONCRETE type fails identically with no binder at all --
--- `fmapI : Functor Identity -> (Int -> Int) -> Identity Int -> Identity Int`
--- with `case d of Functor r -> r.fmap g xs` refuses `... cannot be unified with
--- Int` at the projection. A case whose branch IGNORES the payload compiles, and
--- a record-alias dictionary projected outside a case compiles; it is the
--- PROJECTION TAKEN INSIDE a case on a non-flex constructor parameter.
+-- The library keeps its helper spelling (`Lens.mapD` + `Lens.runFor`: the case
+-- in a plain top-level function at a flexible `f`) because both spellings now
+-- work; this fixture pins that the DIRECT one is admitted too.
 
 type Identity a
     = Identity a
