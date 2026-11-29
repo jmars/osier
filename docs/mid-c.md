@@ -530,7 +530,8 @@ qbe-rt: entry 'UserMidWordStruct.take' takes a struct or value parameter with a 
 exit 2, and nothing is dispatched. A `val` **parameter** beside a word result is *not*
 this class and needs no refuse: a `val` keeps the value ABI (`wordAbiSig`), so the
 value boundary tags the returned word (`return 7` stores `56`) and the driver's `:val`
-read is right — measured `UserMidWordStruct.valw 5` -> `7`, exit 0. Such a body cannot
+read is right — measured with `valw` as the entry, `UserMidWordStruct.valw 5` -> `7`,
+exit 0. Such a body cannot
 read a raw word of its `val` parameter, though: the lowering refuses it loudly
 (`qbe: raw WORD node in a value position — word producers …`), so the shape is admitted
 only where the result is a value-boundary word.
@@ -550,7 +551,8 @@ STAYS CLASS 0…``; `qbe-check.sh` rows `err-f1-flt`, `err-f1-dparam`, `err-f1-a
 `f9-word-ar1-neg`, `f9-word-negarg`, `f9-word-big`, `f9-word-elseif-chain`,
 `f9-word-elseif-onesided`, `err-f9-val-wordentry`, and the fix round's
 `user-mid-wordstruct` (control), `f9-word-structparam` (class 3, rc=2),
-`f9-word-valparam` (class 0, prints 7) and `err-f9-val-wordstruct` (class 3 on the
+`f9-word-valparam` (class 0, prints 7 with `valw` as the entry) and
+`err-f9-val-wordstruct` (class 3 on the
 value arm). The **4-byte** class-2 die (`rc=1`, measured by hand) has no by-name row
 on purpose: the 4-byte reservation before it is address-space luck on this host
 (29/30 runs reached the die, the rest died in `gcInit` on an identical `.ssa`), so the

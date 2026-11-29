@@ -1043,11 +1043,16 @@ QBE_VALREP=val run_err_mid err-f9-val-wordentry UserMidWordEntryRun.main tools/q
 # (the value arm's `class >= 2` refuse covers it, since its test is `>= 2^33`).
 # `valw` is the NEAR-MISS that must stay class 0: a `val` keeps the VALUE ABI,
 # so the value boundary TAGS its word result and the value ladder serves it —
-# by name `valw 5` -> 7, exit 0 (turning it into a class-3 refuse would break a
-# working entry, which is the cost this pair of rows pins).
+# by name `valw 5` -> 7, exit 0, WITH `valw` AS THE COMPILED ENTRY (turning it
+# into a class-3 refuse would break a working entry, which is the cost this
+# pair of rows pins).  The entry argument is `valw` and not `Run.main` on
+# purpose: only `answer` roots the module, `answer` cannot call `valw` in a
+# word position (a non-rawAbi call is a `:val` producer), so under
+# `UserMidWordStructRun.main` the defun is PRUNED and gets no meta row
+# (MEASURED: `bin UserMidWordStruct.valw 5` -> rc=2 `not in qbe_meta`).
 run_mid user-mid-wordstruct UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid
 run_err_mid f9-word-structparam UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 2 UserMidWordStruct.take 5
-run_err_mid f9-word-valparam UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 0 UserMidWordStruct.valw 5
+run_err_mid f9-word-valparam UserMidWordStruct.valw tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 0 UserMidWordStruct.valw 5
 QBE_VALREP=val run_err_mid err-f9-val-wordstruct UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 2 UserMidWordStruct.take 5
 # F9 NICE-TO-HAVE (F2) — THE 4-BYTE-WORD REFUSE HAS NO BY-NAME ROW, ON PURPOSE.
 # The class-2 ladder is W64-only (`Rt.main` reads the raw result cell as one

@@ -15,7 +15,8 @@
 //   * `valw(v : val) -> word` is the NEAR-MISS that must NOT be class 3: a
 //     `val` keeps the VALUE ABI (`wordAbiSig` is false), so the value boundary
 //     TAGS the returned word (the emitted `return 7` stores 56) and the
-//     `rt_callN` path's `:val` read is correct — MEASURED `valw 5` -> 7, exit 0.
+//     `rt_callN` path's `:val` read is correct — MEASURED with `valw` as the
+//     compiled entry, `valw 5` -> 7, exit 0.
 //     A body that reads a raw word of its `val` parameter is a loud compile
 //     error, so the shape can only ever return a value-boundary word.
 //
