@@ -285,7 +285,7 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitModule, pinnedMaxPages, s
 -- chain — so the refusal stays and the cell shape is the runtime's own.
 
 import Dict exposing (Dict)
-import Mid.Ir exposing (Binder, Defun, Exp(..), LetBinder(..), Lit(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
+import Mid.Ir exposing (Binder, Defun, Exp(..), LetBinder(..), Lit(..), MemWidth(..), RawUnit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
 import Mid.RtLayout as RtLayout
 import Mid.Wasm.Bin as Bin exposing (Bytes)
 import Set exposing (Set)

@@ -26,7 +26,7 @@ import Dict exposing (Dict)
 import Mid.Audit as Audit
 import IntegerLiteral exposing (IntegerLiteral(..))
 import ParserFast
-import Mid.Ir exposing (Alt, AltKind(..), Binder, Defun, Exp(..), FfiWidth(..), LetBinder(..), Lit(..), Match(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), Step(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
+import Mid.Ir exposing (Alt, AltKind(..), Binder, Defun, Exp(..), FfiWidth(..), LetBinder(..), Lit(..), Match(..), MemWidth(..), RawUnit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), Step(..), TailTarget(..), UnsafeNode(..), ValuePath(..))
 import Mid.FromAst as FromAst
 import Mid.Module as MidModule
 import Mid.Qbe.Affine as QbeAffine
@@ -5418,7 +5418,7 @@ checks rt rawMidText =
     , check "VAL-REMOVAL U1c-1 R8 (the width gate) — `Unsafe` IS ADMITTED AT 4 BYTES AND EVERY HEAP-SHAPED NODE STILL REFUSES BY NAME: the width classifier answers [] for a RAW probe and still names `App` (the reachable-set classifier is what makes the whole-runtime refusal happen at 4 bytes, which is the fail-closed half). The 8-byte word lowers the SAME probes, so the refusal is the WIDTH's"
         (let
             rawNode =
-                Unsafe (RawWordLoad { ptr = Lit (LNumber 0), index = Lit (LNumber 0) })
+                Unsafe (RawWordLoad { ptr = Lit (LNumber 0), index = Lit (LNumber 0) , unit = UnitMachine})
 
             callNode =
                 App { fn = GRef { key = "Lf.s", force = False }, args = [] }
@@ -11226,10 +11226,10 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "A2 PIN index in `*S` (computed): `p[i]` lowers to `RawWordLoad{p, i * 2}` (the RMul scale, not a mis-scaled literal)"
+    , check "A2 PIN index in `*S` (computed): `p[i]` lowers to `RawWordLoad{p, i * 2, unit = UnitMachine}` (the RMul scale, not a mis-scaled literal)"
         (case lowlModuleBody "struct S { f : word; g : word; }\ndefun Rt.a(p: *S, i: word) -> word {\n  return p[i];\n}" of
             Ok body ->
-                canon body == canon (Unsafe (RawWordLoad { ptr = ltv 1, index = limul (ltv 2) (ltn 2) }))
+                canon body == canon (Unsafe (RawWordLoad { ptr = ltv 1, index = limul (ltv 2) (ltn 2) , unit = UnitMachine}))
 
             Err _ ->
                 False
@@ -11265,9 +11265,9 @@ checks rt rawMidText =
                     == canon
                         (Unsafe
                             (RawWordLoad
-                                { ptr = Unsafe (RawWordLoad { ptr = ltv 1, index = ltn 0 })
+                                { ptr = Unsafe (RawWordLoad { ptr = ltv 1, index = ltn 0 , unit = UnitMachine})
                                 , index = ltn 1
-                                }
+                                , unit = UnitMachine}
                             )
                         )
 
@@ -11384,7 +11384,7 @@ checks rt rawMidText =
                             (RawWordLoad
                                 { ptr = ltv 1
                                 , index = limul (ltv 2) (ltn size)
-                                }
+                                , unit = UnitMachine}
                             )
                         )
 
@@ -11860,7 +11860,7 @@ checks rt rawMidText =
                 False
         )
     -- handoff-midlang-grefs: the census gap B5 MEASURED.  `payload(call
-    -- A.helper(k), 0)` lowers to `RawWordLoad { ptr = RawCall .., index = 0 }`,
+    -- A.helper(k), 0)` lowers to `RawWordLoad { ptr = RawCall .., index = 0 , unit = UnitMachine}`,
     -- and `grefsOf`'s Unsafe arm used to take the edge from a RawCall NODE only
     -- — a call sitting in a raw node's other operand was invisible, the callee
     -- was never reached, never emitted, and the program failed to LINK with an
@@ -14361,8 +14361,8 @@ checks rt rawMidText =
                 canon body
                     == canon
                         (llets
-                            [ ( ltb 3, Unsafe (RawWordLoad { ptr = lwOf (ltv 1), index = ltn 3 }) )
-                            , ( ltb 4, Unsafe (RawWordLoad { ptr = lwOf (ltv 1), index = ltn 4 }) )
+                            [ ( ltb 3, Unsafe (RawWordLoad { ptr = lwOf (ltv 1), index = ltn 3 , unit = UnitMachine}) )
+                            , ( ltb 4, Unsafe (RawWordLoad { ptr = lwOf (ltv 1), index = ltn 4 , unit = UnitMachine}) )
                             , ( ltb 5, liadd (ltv 3) (lwOf (ltv 2)) )
                             , ( ltb 16
                               , liff (lmkBool (lcmpW RCgts (ltv 5) (ltv 4)))
@@ -14378,14 +14378,14 @@ checks rt rawMidText =
                                         (liff (lmkBool (lcmpW RCeq (ltv 7) (ltn 0)))
                                             (lmkNum (ltn 1))
                                             (llets
-                                                [ ( ltb 8, Unsafe (RawWordLoad { ptr = lwOf (ltv 1), index = ltn 2 }) )
-                                                , ( ltb 9, Unsafe (RawWordStore { ptr = lwOf (ltv 1), index = ltn 6, value = ltv 8 }) )
-                                                , ( ltb 10, Unsafe (RawWordStore { ptr = lwOf (ltv 1), index = ltn 7, value = ltv 7 }) )
-                                                , ( ltb 11, Unsafe (RawWordStore { ptr = lwOf (ltv 1), index = ltn 8, value = ltv 3 }) )
+                                                [ ( ltb 8, Unsafe (RawWordLoad { ptr = lwOf (ltv 1), index = ltn 2 , unit = UnitMachine}) )
+                                                , ( ltb 9, Unsafe (RawWordStore { ptr = lwOf (ltv 1), index = ltn 6, value = ltv 8 , unit = UnitMachine}) )
+                                                , ( ltb 10, Unsafe (RawWordStore { ptr = lwOf (ltv 1), index = ltn 7, value = ltv 7 , unit = UnitMachine}) )
+                                                , ( ltb 11, Unsafe (RawWordStore { ptr = lwOf (ltv 1), index = ltn 8, value = ltv 3 , unit = UnitMachine}) )
                                                 , ( ltb 12, lcallR "Rt.memGo" [ lmkNum (liadd (lwOf (ltv 1)) (ltn 48)), lmkNum (ltn 0) ] )
                                                 , ( ltb 13, lcallW "free" [ ltv 8 ] )
-                                                , ( ltb 14, Unsafe (RawWordStore { ptr = lwOf (ltv 1), index = ltn 2, value = ltv 7 }) )
-                                                , ( ltb 15, Unsafe (RawWordStore { ptr = lwOf (ltv 1), index = ltn 4, value = ltv 6 }) )
+                                                , ( ltb 14, Unsafe (RawWordStore { ptr = lwOf (ltv 1), index = ltn 2, value = ltv 7 , unit = UnitMachine}) )
+                                                , ( ltb 15, Unsafe (RawWordStore { ptr = lwOf (ltv 1), index = ltn 4, value = ltv 6 , unit = UnitMachine}) )
                                                 ]
                                                 (lmkNum (ltn 0))
                                             )
@@ -15014,7 +15014,7 @@ checks rt rawMidText =
                             (RawWordLoad
                                 { ptr = Unsafe (RawBin { op = RAdd, a = ltv 1, b = ltn 32 })
                                 , index = ltn 2
-                                }
+                                , unit = UnitMachine}
                             )
                         )
 
@@ -15033,7 +15033,7 @@ checks rt rawMidText =
                             (RawWordLoad
                                 { ptr = Unsafe (RawBin { op = RAdd, a = ltv 2, b = Unsafe (RawBin { op = RMul, a = ltv 1, b = ltn 16 }) })
                                 , index = ltn 0
-                                }
+                                , unit = UnitMachine}
                             )
                         )
 
@@ -15857,7 +15857,7 @@ checks rt rawMidText =
             )
          of
             ( Ok a, Ok b ) ->
-                a == b && a == Unsafe (RawWordLoad { ptr = Var 1, index = Lit (LNumber 1) })
+                a == b && a == Unsafe (RawWordLoad { ptr = Var 1, index = Lit (LNumber 1) , unit = UnitMachine})
 
             _ ->
                 False
@@ -15869,7 +15869,7 @@ checks rt rawMidText =
                     (RawWordLoad
                         { ptr = Unsafe (RawBin { op = RAdd, a = Var 1, b = Lit (LNumber 8) })
                         , index = Lit (LNumber 1)
-                        }
+                        , unit = UnitMachine}
                     )
                 )
         )
@@ -16068,9 +16068,9 @@ checks rt rawMidText =
         (lowlModuleBody "struct S { a : u8; b : i8; c : u32; d : i32; tail : word; }\ndefun Rt.f(s : *S) -> word {\n  return s->d;\n}"
             == Ok (Unsafe (RawMemLoad { width = MemW, signed = True, ptr = Var 1, off = 8 }))
         )
-    , check "cffi U6 LOWER (u64 IS the word path): `s->e` on a `u64` field lowers to the ORDINARY `RawWordLoad { index = 2 }` (byte 16 / 8) — an 8-byte field is a word, so its declared width buys the LAYOUT, not a new op"
+    , check "cffi U6 LOWER (u64 IS the word path): `s->e` on a `u64` field lowers to the ORDINARY `RawWordLoad { index = 2 , unit = UnitMachine}` (byte 16 / 8) — an 8-byte field is a word, so its declared width buys the LAYOUT, not a new op"
         (lowlModuleBody "struct S { a : u8; b : i8; c : u32; d : i32; e : u64; tail : word; }\ndefun Rt.f(s : *S) -> word {\n  return s->e;\n}"
-            == Ok (Unsafe (RawWordLoad { ptr = Var 1, index = Lit (LNumber 2) }))
+            == Ok (Unsafe (RawWordLoad { ptr = Var 1, index = Lit (LNumber 2) , unit = UnitMachine}))
         )
     , check "cffi U6 LOWER (STORE): `p->revents = e;` is `RawMemStore { MemH, offset 6 }` — the store's width comes from the same declaration (both signs store the same bytes, so the store node carries no sign).  The store sits under the dead-binder Let every effect statement gets, so the row searches the tree"
         (case lowlModuleBody "struct P { fd : i32; events : u16; revents : u16; }\ndefun Rt.f() -> val {\n  P p;\n  p.revents = 7;\n  return mknil;\n}" of
@@ -16080,9 +16080,9 @@ checks rt rawMidText =
             Err _ ->
                 False
         )
-    , check "cffi U6 LOWER (a WORD field is UNCHANGED): `p->w` still lowers to `RawWordLoad { index = 1 }` — the WORD-offset node with its 8*index address arithmetic, byte-for-byte the tree the corpus pins; the byte table feeds it `offset / 8`"
+    , check "cffi U6 LOWER (a WORD field is UNCHANGED): `p->w` still lowers to `RawWordLoad { index = 1 , unit = UnitMachine}` — the WORD-offset node with its 8*index address arithmetic, byte-for-byte the tree the corpus pins; the byte table feeds it `offset / 8`"
         (lowlModuleBody "struct S { a : word; w : word; }\ndefun Rt.f(p : *S) -> word {\n  return p->w;\n}"
-            == Ok (Unsafe (RawWordLoad { ptr = Var 1, index = Lit (LNumber 1) }))
+            == Ok (Unsafe (RawWordLoad { ptr = Var 1, index = Lit (LNumber 1) , unit = UnitMachine}))
         )
     , check "cffi U6 EMIT (.ssa): the narrow access really prints as the sub-word op — `p.events = 4` emits `storeh 4, %t..` and the read emits `=l loaduh %t..` (an `l`-typed WIDENING load, with no extension after it)"
         (case emitUserSsa rt "module U6e\nstruct Pollfd { fd : i32; events : u16; revents : u16; }\ndefun U6e.f() -> val {\n  Pollfd p;\n  p.events = 4;\n  return mknum(p.events);\n}" of
@@ -16143,9 +16143,9 @@ checks rt rawMidText =
             && Check.sizeofStruct decls "S"
             == Just 3
         )
-    , check "cffi U6 FIX LOWER (probe A's access): that union member is addressed at WORD 1 (`RawWordLoad { index = 1 }`, i.e. the emitted `mul 8, 1`).  FAIL-BEFORE: the same field lowered to `index = 0` — the store landed on byte 0, overwriting the `a = 7` written just before it"
+    , check "cffi U6 FIX LOWER (probe A's access): that union member is addressed at WORD 1 (`RawWordLoad { index = 1 , unit = UnitMachine}`, i.e. the emitted `mul 8, 1`).  FAIL-BEFORE: the same field lowered to `index = 0` — the store landed on byte 0, overwriting the `a = 7` written just before it"
         (lowlModuleBody "struct S { a : u8; union { p : *word; }; tail : word; }\ndefun Rt.f(s : *S) -> word {\n  return [word](s->p);\n}"
-            == Ok (Unsafe (RawWordLoad { ptr = Var 1, index = Lit (LNumber 1) }))
+            == Ok (Unsafe (RawWordLoad { ptr = Var 1, index = Lit (LNumber 1) , unit = UnitMachine}))
         )
     , checkErrModule "cffi U6 FIX REJECT (probe B, and the invariant now CHECKED): an align-4 nested struct placed at byte 4 is a J11 reject naming the field and the word the division would truncate to.  `struct Inner { a : u32; b : u32; }` is legal (8 bytes, align 4), so `inner` follows `x : u32` at byte 4 — where the WORD-indexed copy machinery copied from word 0 to word 0, clobbering `o.x` and leaving `o.inner.b` unlanded.  FAIL-BEFORE: this module checked and emitted cleanly.  The EXEMPTION is the declared sub-word widths (a byte-addressed access), which is what keeps the width-matrix row above legal"
         "places field 'inner' at byte 4"
@@ -28720,7 +28720,7 @@ BOTH arms (MEASURED: rc=139, with the local-counter twin printing 5).
 
 The fix gives the param the same auto-cell the declaration path gets, in the
 defun PROLOGUE: `Let cell = RawAllocN 1 in (RawWordStore {ptr = Var cell, 0,
-Var param}; body)` and `scope[name]` repointed at the cell binder.  The Lam
+Var param, unit = UnitMachine}; body)` and `scope[name]` repointed at the cell binder.  The Lam
 param list is unchanged (the backend ABI still materialises `%a0`); only the
 name mapping changes, so the name-keyed EVar/SVarStore paths route every read
 and write through the cell and `%a0` is the INITIALISER alone.

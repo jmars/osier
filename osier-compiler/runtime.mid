@@ -2353,7 +2353,7 @@ defun Rt.recGetGo(rec : val, field : val, i : val) -> val {
   // route's names read.  `nw - (nw & 7)` is the identity on the static address
   // and the untag on the heap one, and it is the SAME idiom the five update
   // twins spell.
-  word nw = wload(vecbody(rec), veclen(rec) - 1);
+  word nw = vload(vecbody(rec), veclen(rec) - 1);
   val nameSym = mknum(wload(nw - (nw & 7), payload(i, 0)));
   // <<< QBE_WORDVAL-ONLY
   if (call Rt.symEq(nameSym, field, mknum(0))) {
@@ -2393,7 +2393,7 @@ defun Rt.recUpd(rec : val, field : val, newv : val) -> val {
   val ndN = mkval(14, vecbody(call Rt.allocRecord(mknum(veclen(rec) - 1))));
   call Rt.recUpdCopy(rec, ndN, mknum(0));
   vecstore(vecbody(ndN), payload(find, 0), newv);
-  wstore(vecbody(ndN), veclen(ndN) - 1, wload(vecbody(rec), veclen(rec) - 1));
+  vstore(vecbody(ndN), veclen(ndN) - 1, vload(vecbody(rec), veclen(rec) - 1));
   return ndN;
 }
 // <<< QBE_WORDVAL-ONLY
@@ -2420,7 +2420,7 @@ defun Rt.recUpdFind(rec : val, field : val, i : val) -> val {
   if (mkbool(payload(i, 0) >= veclen(rec) - 1)) {
     return mknum(-1);
   }
-  word nw = wload(vecbody(rec), veclen(rec) - 1);
+  word nw = vload(vecbody(rec), veclen(rec) - 1);
   val nameSym = mknum(wload(nw - (nw & 7), payload(i, 0)));
   if (call Rt.symEq(nameSym, field, mknum(0))) {
     return mknum(payload(i, 0));
@@ -2471,7 +2471,7 @@ defun Rt.recAppendFind(rec : val, field : val, i : val) -> val {
   if (mkbool(payload(i, 0) >= veclen(rec) - 1)) {
     return mknum(payload(i, 0));
   }
-  word nw = wload(vecbody(rec), veclen(rec) - 1);
+  word nw = vload(vecbody(rec), veclen(rec) - 1);
   val nameSym = mknum(wload(nw - (nw & 7), payload(i, 0)));
   if (call Rt.symLess(field, nameSym, mknum(0))) {
     return mknum(payload(i, 0));
@@ -2536,7 +2536,7 @@ defun Rt.recAppendNamesGo(rec : val, newnames : val, packed : val) -> val {
   if (mkbool(payload(j, 0) > veclen(rec) - 1)) {
     return mknil;
   }
-  word nw = wload(vecbody(rec), veclen(rec) - 1);
+  word nw = vload(vecbody(rec), veclen(rec) - 1);
   word names = nw - (nw & 7);
   // `newnames` IS A VALUE ON BOTH ARMS — a vector of raw name words here, the
   // names vector there — so its base is `vecbody(..)` and no `mknum` boxing is
@@ -2552,7 +2552,7 @@ defun Rt.recAppendNamesGo(rec : val, newnames : val, packed : val) -> val {
     return call Rt.recAppendNamesGo(rec, newnames, mknum(payload(packed, 0) + 1));
   }
   val src = mkbool(payload(j, 0) > payload(pos, 0)) ? mknum(payload(j, 0) - 1) : j;
-  wstore(dst, payload(j, 0), wload(names, payload(src, 0)));
+  vstore(dst, payload(j, 0), vload(names, payload(src, 0)));
   return call Rt.recAppendNamesGo(rec, newnames, mknum(payload(packed, 0) + 1));
 }
 // <<< QBE_WORDVAL-ONLY
@@ -2630,6 +2630,19 @@ defun Rt.recAppend(rec : val, field : val, newv : val) -> val {
 // record's scanned body from the instant it exists (`gcScavValue` relocates a
 // `...001` body word and does NOTHING for a `...000` one).
 defun Rt.recAppend(rec : val, field : val, newv : val) -> val {
+  // >>> QBE_W32-ONLY
+  // A RECORD'S NAMES ARRAY IS AN ARRAY OF 8-BYTE NAME POINTERS — a MACHINE
+  // word array, not a body of value units — so the rebuild below (a code-1
+  // block of `veclen` units, filled with `vload`/`vstore`) has NO 4-byte form:
+  // at 4 bytes it would allocate half the bytes and truncate every pointer.
+  // FAIL-CLOSED, and only on the path that rebuilds the array: reading a field
+  // (`Rt.recGet`/`recUpdFind`) and updating an EXISTING field (`Rt.recUpd`,
+  // which copies the names word VERBATIM) are width-clean and stay open.  The
+  // rebuild is U1c-3's (the record names array's width).
+  call Rt.die(rawstr("qbe-rt: w32: record INSERTION (a field the record does not have yet) is not width-ported (VAL-REMOVAL U1c-3): it rebuilds the names array, which is an array of 8-byte name POINTERS; record reads and updates of an EXISTING field are width-clean"));
+  return mknil;
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   val pos = call Rt.recAppendFind(rec, field, mknum(0));
   val packed = mknum(payload(pos, 0) * 65536);
   // THE NAMES BLOCK IS ALLOCATED FIRST, AND THAT ORDER IS THE WHOLE FIX (perf
@@ -2658,7 +2671,7 @@ defun Rt.recAppend(rec : val, field : val, newv : val) -> val {
   // arms — a Value whose `vecbody` is the names array.
   val nnN = mkval(10, vecbody(call Rt.allocKind(mknum(1), mknum(veclen(rec)))));
   call Rt.recAppendNamesGo(rec, nnN, packed);
-  wstore(vecbody(nnN), payload(pos, 0), payload(field, 0));
+  vstore(vecbody(nnN), payload(pos, 0), payload(field, 0));
   // `allocRecord(veclen(rec))` reserves `veclen + 1` = n+1 data words PLUS the
   // names word: the result has one MORE field than the base, and the `+ 1`
   // stays in the seat.
@@ -2670,8 +2683,9 @@ defun Rt.recAppend(rec : val, field : val, newv : val) -> val {
   // it names is code 1 so the collector never WALKS it — the two halves of what
   // the KIND-CONTRACT block below claims for this shape.  Every reader unmasks
   // with `nw - (nw & 7)`.
-  wstore(vecbody(ndN), veclen(ndN) - 1, vecbody(nnN) + 1);
+  vstore(vecbody(ndN), veclen(ndN) - 1, vecbody(nnN) + 1);
   return ndN;
+  // <<< QBE_W64-ONLY
 }
 // <<< QBE_WORDVAL-ONLY
 
@@ -2718,7 +2732,7 @@ defun Rt.recToChainGo(rec : val, i : val, acc : val) -> val {
   if (mkbool(idx >= veclen(rec) - 1)) {
     return acc;
   }
-  word nw = wload(vecbody(rec), veclen(rec) - 1);
+  word nw = vload(vecbody(rec), veclen(rec) - 1);
   word namesBase = nw - (nw & 7);
   word nameWord = wload(namesBase, idx);
   // ONE WORD, WHICH IS EVERY OTHER CODE-2 PRODUCER'S SHAPE (the R3/R4 review's
@@ -2728,7 +2742,7 @@ defun Rt.recToChainGo(rec : val, i : val, acc : val) -> val {
   // re-planted the mixed-shape-one-code defect the layout exists to kill.  No
   // length reader exists, so the second word bought nothing.
   word symBlock = vecbody(call Rt.allocSym(mknum(1)));
-  wstore(symBlock, 0, nameWord);
+  vstore(symBlock, 0, nameWord);
   val symVal = mkval(2, symBlock);
   val dataVal = vecload(vecbody(rec), idx);
   return call Rt.recToChainGo(rec, mknum(idx + 1), call Rt.cons(call Rt.cons(symVal, dataVal), acc));
@@ -2921,8 +2935,8 @@ defun Rt.allocFloat(count : val) -> val {
 }
 defun Rt.mkStream(what : val, flags : val) -> val {
   word body = vecbody(call Rt.allocKind(mknum(11), mknum(2)));
-  wstore(body, 0, payload(what, 0));
-  wstore(body, 1, payload(flags, 0));
+  vstore(body, 0, payload(what, 0));
+  vstore(body, 1, payload(flags, 0));
   return mkval(11, body);
 }
 // ==================== AREA 4: THE BOXED INTEGER (perf word-arm-area4) ============
@@ -2969,7 +2983,7 @@ defun Rt.boxInt(n : word) -> val {
   // integer's cell, a code-13 block of ONE raw word.
   val censSeat13 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(13), mknum(24)) : mknil;
   word body = vecbody(call Rt.allocKind(mknum(13), mknum(1)));
-  wstore(body, 0, n);
+  vstore(body, 0, n);
   return mkval(13, body);
 }
 // <<< QBE_WORDVAL-ONLY
@@ -3208,7 +3222,7 @@ defun Rt.intern(str : val) -> val {
     // <<< QBE_VAL-ONLY
     // >>> QBE_WORDVAL-ONLY
     word symHit = vecbody(call Rt.allocKind(mknum(2), mknum(1)));
-    wstore(symHit, 0, hit);
+    vstore(symHit, 0, hit);
     return mkval(2, symHit);
     // <<< QBE_WORDVAL-ONLY
   }
@@ -5573,7 +5587,18 @@ defun Rt.gcInit(dummy : val) -> val {
     word capKnob = rawcall getenv(rawstr("QBE_MIDGC_MAXMB"));
     val capArgV = call Rt.gcEnvNum(mknum!(capKnob), mknum!(0));
     word capArg = payload(capArgV, 0);
+    // >>> QBE_W64-ONLY
     word ruleCap = payload((heapBytes * 8 < heapBytes + 4294967296) ? mknum!(heapBytes * 8) : mknum!(heapBytes + 4294967296), 0);
+    // <<< QBE_W64-ONLY
+    // >>> QBE_W32-ONLY
+    // THE 8x RULE AT 4 BYTES IS CAPPED WHERE IT WOULD LEAVE THE FIXNUM
+    // (VAL-REMOVAL V1/U1c-2a).  `ruleCap` is a `mknum!`, i.e. an i29, so
+    // `heapBytes * 8` above 2^25 assert-dies at init — MEASURED as the first
+    // w32 smoke's death.  The clamp below holds the ceiling at 128 MiB for every
+    // legal budget, so above a 16 MiB initial heap the rule's answer and the
+    // clamp's are the SAME NUMBER; below it the rule is 8x as before.
+    word ruleCap = payload((heapBytes < 16777216) ? mknum!(heapBytes * 8) : mknum!(134217728), 0);
+    // <<< QBE_W32-ONLY
     word knobCap = payload((capArg != 0) ? mknum!(capArg * 1048576) : mknum!(ruleCap), 0);
     word capWanted = payload((knobCap < heapBytes) ? mknum!(heapBytes) : mknum!(knobCap), 0);
     // >>> QBE_WORDVAL-ONLY
@@ -5696,7 +5721,18 @@ defun Rt.gcInit(dummy : val) -> val {
     val ymbArgV = call Rt.gcEnvNum(mknum!(ymbKnob), mknum!(0));
     word ymbArg = payload(ymbArgV, 0);
     word yDiv = heapBytes / 8;
+    // >>> QBE_W64-ONLY
     word yDef = payload((yDiv < 536870912) ? mknum!(yDiv) : mknum!(536870912), 0);
+    // <<< QBE_W64-ONLY
+    // >>> QBE_W32-ONLY
+    // THE YOUNG CLAMP AT 4 BYTES IS 2^27, NOT 2^29 (VAL-REMOVAL V1/U1c-2a).
+    // The cap is a `mknum!` (an i29 fixnum), so 2^29 does not even fit the
+    // number it is written as — and it never needs to: the w32 heap ceiling is
+    // 128 MiB (D4), so `heapBytes / 8` is at most 16 MiB and the clamp is
+    // unreachable.  2^27 is above every young size that ceiling can produce and
+    // below the i29 bound.
+    word yDef = payload((yDiv < 134217728) ? mknum!(yDiv) : mknum!(134217728), 0);
+    // <<< QBE_W32-ONLY
     word yFloor = payload((yDef < 4194304) ? mknum!(4194304) : mknum!(yDef), 0);
     word yArg = payload((ymbArg != 0) ? mknum!(ymbArg * 1048576) : mknum!(yFloor), 0);
     word youngBytes = payload((youngOn != 0) ? mknum!(yArg) : mknum!(0), 0);
@@ -5729,19 +5765,30 @@ defun Rt.gcInit(dummy : val) -> val {
     word base = rawcall mmap(0, regionSize, 3, 34, -1, 0);
     // <<< QBE_W64-ONLY
     // >>> QBE_W32-ONLY
-    // FOUR SEQUENTIAL ATTEMPTS, as ONE conditional VALUE each: Mid has no
-    // mid-block assignment (a block's last statement is its terminator), so a
-    // fallback chain is the conditional-value idiom — the else arm is what runs
-    // (and what maps) when the previous answer did not fit.
-    word hint1 = rawcall mmap(16777216, regionSize, 3, 34, -1, 0);
-    word try2 = (mkbool(hint1 >= 0) && mkbool(hint1 + regionSize <= 268435456)) ? hint1 : rawcall mmap(33554432, regionSize, 3, 34, -1, 0);
-    word try3 = (mkbool(try2 >= 0) && mkbool(try2 + regionSize <= 268435456)) ? try2 : rawcall mmap(67108864, regionSize, 3, 34, -1, 0);
-    word try4 = (mkbool(try3 >= 0) && mkbool(try3 + regionSize <= 268435456)) ? try3 : rawcall mmap(134217728, regionSize, 3, 34, -1, 0);
-    if (mkbool(try4 < 0) || mkbool(try4 + regionSize > 268435456)) {
+    // TWO LOW-HINT ATTEMPTS, PICKED BY ARITHMETIC (VAL-REMOVAL V1/U1c-2a).
+    // Two things force this shape.  (a) Mid has no mid-block assignment, so a
+    // fallback chain is either the conditional VALUE — whose arms must be
+    // VALUES, and an mmap answer is a raw word ("raw word binder read in a
+    // VALUE position", MEASURED on this exact chain) — or arithmetic over raw
+    // words, which is the mask idiom `Rt.gcAlloc`'s class ladder already uses
+    // (`clsHi + small * (clsLo - clsHi)`).  (b) Each attempt is one mmap
+    // CALL, so an attempt that is not selected still holds its reservation for
+    // the life of the process; two attempts bound that at one ~regionSize of
+    // VAS.  A hint the kernel honors verbatim is MEASURED 10/10 here, so the
+    // first attempt is the normal answer and the second is the retry.
+    word a1 = rawcall mmap(16777216, regionSize, 3, 34, -1, 0);
+    word ok1 = payload((mkbool(a1 >= 0) && mkbool(a1 + regionSize <= 268435456)) ? mknum!(1) : mknum!(0), 0);
+    word a2 = rawcall mmap(67108864, regionSize, 3, 34, -1, 0);
+    word ok2 = payload((mkbool(a2 >= 0) && mkbool(a2 + regionSize <= 268435456)) ? mknum!(1) : mknum!(0), 0);
+    if (mkbool(ok1 == 0) && mkbool(ok2 == 0)) {
       call Rt.die(rawstr("qbe-rt: midgc: the 4-byte word needs its heap below 256 MiB (an i29 fixnum carries a raw address) and no low reservation was free; mmap answered no address the bound accepts"));
       return mknil;
     }
-    word base = try4;
+    // NOT an `else`: an if whose then-arm RETURNS needs no other arm, and an
+    // `else { return mknil }` here would return from gcInit on the SUCCESS path
+    // (MEASURED: the first smoke initialised no region at all, and the second
+    // gcInit then found both hints taken and died by name).
+    word base = ok1 * a1 + (1 - ok1) * ok2 * a2;
     // <<< QBE_W32-ONLY
     if (mkbool(base < 0)) {
       call Rt.die(rawstr("qbe-rt: midgc: mmap failed"));
@@ -5901,7 +5948,7 @@ defun Rt.allocVector(count : val) -> val {
   // words — so it is exact without re-reading gcAlloc's `phys`.
   val censSeat1 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum!(1), mknum!((2 + countW) * 8)) : mknil;
   val body = call Rt.gcAlloc(region, mknum!(10), mknum!(countW));
-  rawcall memset(payload(body, 0), 0, countW * 8);
+  rawcall memset(payload(body, 0), 0, countW * VALBYTES);
   return body;
   // <<< QBE_WORDVAL-ONLY
 }
@@ -5946,9 +5993,9 @@ defun Rt.allocRaw(nbytes : val) -> val {
   val censSeat2 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum!(2), mknum!((4 + bodyWords) * 8)) : mknil;
   val cellV = call Rt.gcAlloc(region, mknum!(1), mknum!(2 + bodyWords));
   word cell = payload(cellV, 0);
-  wstore(cell, 0, cell + 16);
-  wstore(cell, 1, 0);
-  return mknum!(cell + 16);
+  vstore(cell, 0, cell + HDRBYTES);
+  vstore(cell, 1, 0);
+  return mknum!(cell + HDRBYTES);
   // <<< QBE_WORDVAL-ONLY
 }
 // >>> QBE_WORDVAL-ONLY
@@ -6414,9 +6461,9 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
       wstore(yc1, -2, kindW * 2 + cls * 4);
       // <<< QBE_VAL-ONLY
       // >>> QBE_WORDVAL-ONLY
-      wstore(yc1, -2, hdrW);
+      vstore(yc1, -2, hdrW);
       // <<< QBE_WORDVAL-ONLY
-      wstore(yc1, -1, countW);
+      vstore(yc1, -1, countW);
       regionW->youngCursor = yc1 + phys * 8;
       regionW->allocated = regionW->allocated + phys * 8;
       return mknum!(yc1);
@@ -6425,9 +6472,9 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
       wstore(yc0, -2, kindW * 2 + cls * 4);
       // <<< QBE_VAL-ONLY
       // >>> QBE_WORDVAL-ONLY
-      wstore(yc0, -2, hdrW);
+      vstore(yc0, -2, hdrW);
       // <<< QBE_WORDVAL-ONLY
-      wstore(yc0, -1, countW);
+      vstore(yc0, -1, countW);
       regionW->youngCursor = yc0 + phys * 8;
       regionW->allocated = regionW->allocated + phys * 8;
       return mknum!(yc0);
@@ -6444,9 +6491,9 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
       wstore(cursor, -2, kindW * 2 + cls * 4);
       // <<< QBE_VAL-ONLY
       // >>> QBE_WORDVAL-ONLY
-      wstore(cursor, -2, hdrW);
+      vstore(cursor, -2, hdrW);
       // <<< QBE_WORDVAL-ONLY
-      wstore(cursor, -1, countW);
+      vstore(cursor, -1, countW);
       // THE BLOCK MAP IS WRITTEN ON THE BUMP PATH ONLY (GC ARC unit 2): a block
       // start is a PERMANENT property of the address in a non-moving collector,
       // so a free-list pop (Rt.gcAllocGo) only flips the byte back to LIVE, and
@@ -6491,9 +6538,9 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
           wstore(cursor, -2, kindW * 2 + cls * 4);
           // <<< QBE_VAL-ONLY
           // >>> QBE_WORDVAL-ONLY
-          wstore(cursor, -2, hdrW);
+          vstore(cursor, -2, hdrW);
           // <<< QBE_WORDVAL-ONLY
-          wstore(cursor, -1, countW);
+          vstore(cursor, -1, countW);
           bytestore(regionW->bmPtr + (cursor - regionW->heapStart) / 64, 0, 1);
           regionW->cursor = cursor + phys * 8;
           regionW->allocated = regionW->allocated + phys * 8;
@@ -6527,6 +6574,17 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
 // arm.  FRAME-FREE by construction (raw words and the region view only), the
 // same class as every other collector leaf.
 defun Rt.gcGrow(region : val, newEnd : val) -> val {
+  // >>> QBE_W32-ONLY
+  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
+  // is the whole statement: its body is not width-ported, so a 4-byte-word
+  // program that reaches it must stop loudly rather than run 8-byte strides
+  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
+  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
+  // the 64-bit collector's behaviour moved.
+  call Rt.die(rawstr("qbe-rt: midgc: heap GROWTH is not width-ported yet (VAL-REMOVAL U1c-2b): this w32 run exhausted its heap; raise QBE_HEAP_MB"));
+  return mknil;
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   *Region regionW = payload(region, 0);
   word newEndW = payload(newEnd, 0);
   word oldEndW = regionW->heapEnd;
@@ -6541,6 +6599,7 @@ defun Rt.gcGrow(region : val, newEnd : val) -> val {
   call Rt.gcNumOut(mknum!(rawstr(" MB, ceiling ")), mknum!(capLimW), region);
   rawcall write(2, rawstr(" MB)\n"), 5);
   return mknil;
+  // <<< QBE_W64-ONLY
 }
 defun Rt.gcAllocGo(region : val, cls : val) -> val {
   *Region regionW = payload(region, 0);
@@ -6589,6 +6648,17 @@ defun Rt.gcAllocGo(region : val, cls : val) -> val {
   }
 }
 defun Rt.collect(dummy : val) -> val {
+  // >>> QBE_W32-ONLY
+  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
+  // is the whole statement: its body is not width-ported, so a 4-byte-word
+  // program that reaches it must stop loudly rather than run 8-byte strides
+  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
+  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
+  // the 64-bit collector's behaviour moved.
+  call Rt.die(rawstr("qbe-rt: midgc: the collector is not width-ported yet (VAL-REMOVAL U1c-2b): this w32 run tried to COLLECT; raise QBE_HEAP_MB so no collection triggers"));
+  return mknil;
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   word glob = rawcall rt_glob_addr();
   word regionW = wload(glob, 0);
   if (mkbool(regionW == 0)) {
@@ -6650,6 +6720,7 @@ defun Rt.collect(dummy : val) -> val {
       return mknil;
     }
   }
+  // <<< QBE_W64-ONLY
 }
 // THE STATS PRINTER (GC-ARC F1) — the INSTRUMENT half of the collector, and
 // the reason it is here rather than in the driver: Rt.main is emitted on BOTH
@@ -6947,7 +7018,7 @@ defun Rt.vecStorePlain(vec : word, i : word, val : word) -> word {
 // rather than excused in the frontier list below.
 defun Rt.vecStorePlain(vec : word, i : word, val : word) -> word {
   word e = vec + i * VALBYTES;
-  wstore(e, 0, wload(val, 0));
+  vstore(e, 0, vload(val, 0));
   return 0;
 }
 // <<< QBE_WORDVAL-ONLY
@@ -7078,7 +7149,7 @@ defun Rt.vecStoreYoung(vec : word, i : word, val : word) -> word {
 // branch, no join).
 defun Rt.vecStoreYoung(vec : word, i : word, val : word) -> word {
   word e = vec + i * VALBYTES;
-  wstore(e, 0, wload(val, 0));
+  vstore(e, 0, vload(val, 0));
   word regW = wload(rawcall rt_glob_addr(), 0);
   word mapped = if (regW != 0) {
     *Region region = regW;
@@ -7087,7 +7158,7 @@ defun Rt.vecStoreYoung(vec : word, i : word, val : word) -> word {
     word plain = if ((region->young == 0) + ((vec >= ys) * (vec < region->youngEnd)) != 0) {
       return 0;
     } else {
-      word v = wload(val, 0);
+      word v = vload(val, 0);
       word tag = v & 7;
       // `...001` is the ONLY value word that names a heap block; every other
       // tag (fixnum 0, nil 2, true 3, false 4, error 5, the reserved 6/7) is
@@ -7099,12 +7170,12 @@ defun Rt.vecStoreYoung(vec : word, i : word, val : word) -> word {
       word inOld = (vec >= region->heapStart) * (vec < region->cursor);
       word old = if (inOld != 0) {
         word st = byteload(region->bmPtr + (vec - region->heapStart) / 64, 0);
-        word flags = wload(vec, -2);
+        word flags = vload(vec, -2);
         word kind1 = (flags >> 1) & 1;
         word rsClear = (flags / RSBIT) == 0;
         word go = (tag == 1) * refs * (st == 1) * kind1 * rsClear;
         word rec = if (go != 0) {
-          wstore(vec, -2, flags + RSBIT);
+          vstore(vec, -2, flags + RSBIT);
           word top = region->rsTop;
           word full = if (mkbool(top >= region->rsEnd)) {
             call Rt.die(rawstr("qbe-rt: midgc: remembered set overflow (capacity capBytes/64; raise the heap or report)"));
@@ -7581,6 +7652,17 @@ defun Rt.gcScavDrain(dummy : val) -> val {
 // remembered set is empty, and the stats line prints under QBE_MIDGC_STATS
 // with the SAME knob and printer as the collect line.
 defun Rt.gcScavenge(dummy : val) -> val {
+  // >>> QBE_W32-ONLY
+  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
+  // is the whole statement: its body is not width-ported, so a 4-byte-word
+  // program that reaches it must stop loudly rather than run 8-byte strides
+  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
+  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
+  // the 64-bit collector's behaviour moved.
+  call Rt.die(rawstr("qbe-rt: midgc: the YOUNG scavenger is not width-ported yet (VAL-REMOVAL U1c-2b): this w32 run tried to SCAVENGE; run with QBE_MIDGC_YOUNG=0 and a QBE_HEAP_MB large enough that no collection triggers"));
+  return mknil;
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   word glob = rawcall rt_glob_addr();
   *Region region = wload(glob, 0);
   rawcall clock_gettime(1, [word](region) + 104);
@@ -7608,6 +7690,7 @@ defun Rt.gcScavenge(dummy : val) -> val {
     return mknil;
   }
   return mknil;
+  // <<< QBE_W64-ONLY
 }
 // <<< QBE_MIDGC_YOUNG-ONLY
 defun Rt.gcMarkRoots(i : val) -> val {
@@ -8704,10 +8787,10 @@ defun Rt.closure(desc : val, capBase : val, cnt : val) -> val {
     val censSeat12 = (wload(rawsym("rt_glob"), 7) != 0) ? call Rt.censSeat(mknum(12), mknum(48)) : mknil;
     word body = vecbody(call Rt.allocKind(mknum(6), mknum(4)));
     word caps = vecbody(capsV);
-    wstore(body, 0, descW);
-    wstore(body, 1, (arityW & 4294967295) * 8);
-    wstore(body, 2, caps + 1);
-    wstore(body, 3, cntW * 8);
+    vstore(body, 0, descW);
+    vstore(body, 1, (arityW & 4294967295) * 8);
+    vstore(body, 2, caps + 1);
+    vstore(body, 3, cntW * 8);
     return mkval(6, body);
   };
 }
@@ -8807,13 +8890,13 @@ defun Rt.globalClosure(desc : word) -> val {
   // allocator writes, so a reader cannot tell this block from a GC one by
   // layout (only by range, which is the point).
   word slot = rawcall malloc(48);
-  wstore(slot, 0, payload(call Rt.kindHdr(mknum(6), mknum(5)), 0));
-  wstore(slot, 1, 4);
-  wstore(slot, 2, desc);
-  wstore(slot, 3, (wload(desc, 1) & 4294967295) * 8);
-  wstore(slot, 4, 1);
-  wstore(slot, 5, 0);
-  wstore(desc, 2, slot + 16);
+  vstore(slot, 0, payload(call Rt.kindHdr(mknum(6), mknum(5)), 0));
+  vstore(slot, 1, 4);
+  vstore(slot, 2, desc);
+  vstore(slot, 3, (wload(desc, 1) & 4294967295) * 8);
+  vstore(slot, 4, 1);
+  vstore(slot, 5, 0);
+  wstore(desc, 2, slot + HDRBYTES);
   // THE VALUE IS A HEAP OBJECT, NOT A NUMBER (perf word-arm-closures, MEASURED).
   // This line read `return mknum(slot + 1)` and that is a FIXNUM-SHAPED word:
   // `mknum` shifts the pointer up into the tag's free bits, so the low three
@@ -8826,7 +8909,7 @@ defun Rt.globalClosure(desc : word) -> val {
   // tests treat it as "not mine"), not about how the Value is tagged.  The
   // defect was invisible until this unit: nothing on the word arm could hold a
   // first-class closure, so the twin was correct-by-unexecuted.
-  return mkval(6, slot + 16);
+  return mkval(6, slot + HDRBYTES);
   // <<< QBE_WORDVAL-ONLY
 }
 
@@ -9426,7 +9509,7 @@ defun Rt.frameBlock(nslots : word) -> word {
   word bytes = 40 + 40 * nslots;
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  word bytes = 40 + 8 * nslots;
+  word bytes = 40 + VALBYTES * nslots;
   // <<< QBE_WORDVAL-ONLY
   // THE BOUND, BRANCHLESS.  A frame at or above the pool bound (a GIANT) has no
   // bucket: `inPool` is 0, so its INDEX is 0 (the region word, always a safe
@@ -9640,7 +9723,16 @@ defun Rt.parseArgsGo(blk : val, j : val) -> val {
   // >>> QBE_WORDVAL-ONLY
   word argPtr = bufW + (payload(j, 0) * 8);
   // <<< QBE_WORDVAL-ONLY
+  // >>> QBE_W64-ONLY
   word argStr = wload(argvW, 2 + payload(j, 0));
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  // THE SAME LOW COPY FOR EVERY ENTRY ARGUMENT (VAL-REMOVAL V1/U1c-2a): the
+  // argument strings are stack pointers too, and `Rt.parseArg` boxes its `argN`
+  // (it is a `val`), so the pointer has to be below 2^28 before it is boxed.
+  // See Rt.main's note for the measurement.
+  word argStr = rawcall strdup(wload(argvW, 2 + payload(j, 0)));
+  // <<< QBE_W32-ONLY
   word rc = payload(call Rt.parseArg(mknum(argPtr), mknum(argStr)), 0);
   if (mkbool(rc != 0)) {
     return mknum(2);
@@ -9690,7 +9782,19 @@ defun Rt.main(argc : word, argv : word) -> word {
   } else {
     return 0;
   };
+  // >>> QBE_W64-ONLY
   word entry = wload(argv, 1);
+  // <<< QBE_W64-ONLY
+  // >>> QBE_W32-ONLY
+  // THE ENTRY NAME IS COPIED INTO THE LOW MALLOC HEAP FIRST (VAL-REMOVAL
+  // V1/U1c-2a).  argv's strings live on the STACK (MEASURED: 0x7ffc...), and
+  // this runtime carries a raw address as an i29 FIXNUM, so `mknum(stack ptr)`
+  // boxes a TRUNCATED pointer and `Rt.cStrEq` then dereferences 0x68b15c75
+  // (MEASURED: SIGSEGV inside cStrEqGo on the first w32 run).  strdup's block
+  // is in the brk heap, which a -no-pie binary keeps just above .bss — below
+  // 2^28, the same range the gc region is reserved in.
+  word entry = rawcall strdup(wload(argv, 1));
+  // <<< QBE_W32-ONLY
   word base = wload(rawsym("qbe_meta"), 0);
   word metaN = wload(rawsym("qbe_meta_len"), 0);
   word mblk = rawcall malloc(40);
@@ -9803,21 +9907,21 @@ defun Rt.main(argc : word, argv : word) -> word {
   word a15 = abuf + 600;
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  word a1 = abuf + 8;
-  word a2 = abuf + 16;
-  word a3 = abuf + 24;
-  word a4 = abuf + 32;
-  word a5 = abuf + 40;
-  word a6 = abuf + 48;
-  word a7 = abuf + 56;
-  word a8 = abuf + 64;
-  word a9 = abuf + 72;
-  word a10 = abuf + 80;
-  word a11 = abuf + 88;
-  word a12 = abuf + 96;
-  word a13 = abuf + 104;
-  word a14 = abuf + 112;
-  word a15 = abuf + 120;
+  word a1 = abuf + VALBYTES;
+  word a2 = abuf + VALBYTES2;
+  word a3 = abuf + VALBYTES3;
+  word a4 = abuf + VALBYTES4;
+  word a5 = abuf + VALBYTES5;
+  word a6 = abuf + VALBYTES6;
+  word a7 = abuf + VALBYTES7;
+  word a8 = abuf + VALBYTES8;
+  word a9 = abuf + VALBYTES9;
+  word a10 = abuf + VALBYTES10;
+  word a11 = abuf + VALBYTES11;
+  word a12 = abuf + VALBYTES12;
+  word a13 = abuf + VALBYTES13;
+  word a14 = abuf + VALBYTES14;
+  word a15 = abuf + VALBYTES15;
   // <<< QBE_WORDVAL-ONLY
   word fslot = rawcall malloc(8);
   word modelslot = rawcall malloc(40);
@@ -10081,6 +10185,17 @@ defun Rt.apply(fslot : word, args : word, nargs : word) -> val {
 // saturated arm `tcall`s and never returns, so a free here would never run.
 // The 8 bytes BEFORE `buf` hold the provenance canary (see the guard).
 defun Rt.stage-apply(fslot : word, argblock : word, nargs : word) -> word {
+  // >>> QBE_W32-ONLY
+  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
+  // is the whole statement: its body is not width-ported, so a 4-byte-word
+  // program that reaches it must stop loudly rather than run 8-byte strides
+  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
+  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
+  // the 64-bit collector's behaviour moved.
+  call Rt.die(rawstr("qbe-rt: w32: Rt.stage-apply is not width-ported yet (VAL-REMOVAL U1c-3): its staged block is copied a value word at a time by Rt.copyWords, the MACHINE-word copy, so a w32 partial application or generic tail call would corrupt it"));
+  return 0;
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   // >>> QBE_VAL-ONLY
   word blk = rawcall malloc(8 + (nargs + 1) * 40);
   // <<< QBE_VAL-ONLY
@@ -10094,13 +10209,13 @@ defun Rt.stage-apply(fslot : word, argblock : word, nargs : word) -> word {
   // caller's arg block and write garbage into the staged one — the loud
   // `Rt.apply-tail` shape guard is what catches the mismatch, which is why it
   // is twinned in the same commit.
-  word blk = rawcall malloc(8 + (nargs + 1) * 8);
+  word blk = rawcall malloc(8 + (nargs + 1) * VALBYTES);
   // <<< QBE_WORDVAL-ONLY
   // THE PROVENANCE CANARY (U3a): 0x56414c4c, "VALL" — the 8 bytes BEFORE the
   // block Rt.apply-tail is handed.  See the guard there for what it proves and
   // why `args == fslot + 40` could not.
   wstore(blk, 0, 1447119948);
-  word buf = blk + 8;
+  word buf = blk + VALBYTES;
   // >>> QBE_VAL-ONLY
   call Rt.copyWords(buf, fslot, 5);
   call Rt.copyWords(buf + 40, argblock, nargs * 5);
@@ -10110,6 +10225,7 @@ defun Rt.stage-apply(fslot : word, argblock : word, nargs : word) -> word {
   call Rt.copyWords(buf + 8, argblock, nargs);
   // <<< QBE_WORDVAL-ONLY
   return buf;
+  // <<< QBE_W64-ONLY
 }
 defun Rt.apply-tail(fslot : word, args : word, nargs : word) -> val {
   // >>> QBE_WORDVAL-ONLY
@@ -10139,7 +10255,7 @@ defun Rt.apply-tail(fslot : word, args : word, nargs : word) -> val {
   // args range starts at `fslot + 8` — the caller (Lower's `rtApply`) derives
   // the same address from `s.layout.valSizeBytes`, and a guard left at `+ 40`
   // would refuse a well-formed call, which is how this was found.
-  if (args != fslot + 8) {
+  if (args != fslot + VALBYTES) {
     call Rt.die(rawstr("qbe-rt: Rt.apply-tail: args must be the staged block + 8 (Rt.stage-apply's word-arm shape) - the pre-U2 (fslot, frame-args) convention is gone"));
     return mknil;
   }
@@ -10163,7 +10279,7 @@ defun Rt.apply-tail(fslot : word, args : word, nargs : word) -> val {
   // >>> QBE_WORDVAL-ONLY
   // The args range starts one CELL past the block base, and a cell is one word
   // here — the same address the shape guard above compares against.
-  state->args = fslot + 8;
+  state->args = fslot + VALBYTES;
   // <<< QBE_WORDVAL-ONLY
   state->nargs = nargs;
   // U2: the registration roots the WHOLE staged block — cell 0 (the closure)
@@ -10251,7 +10367,7 @@ defun Rt.applyGo(state : val, f : val) -> val {
         // block, whose cells are one word on this arm.  Left at 40 the loop
         // would step FIVE CELLS PER CONSUMED ARG and hand `rt_call2r` a
         // pointer past the end of the block.
-        sp->args = args + rem * 8;
+        sp->args = args + rem * VALBYTES;
         // <<< QBE_WORDVAL-ONLY
         sp->nargs = nargs - rem;
         recur(mknum(sp), res);
@@ -10357,10 +10473,16 @@ defun Rt.applyTailGo(state : word, fslot : word) -> val {
       call Rt.copyWords(abuf, args, rem * 5);
       // <<< QBE_VAL-ONLY
       // >>> QBE_WORDVAL-ONLY
-      // ONE WORD PER ARG (perf word-arm-closures): `abuf` is `allocvec(rem)`,
-      // which is a code-10 block of `rem` WORDS here, and the staged block it
-      // copies from has the same cell width.
+      // ONE CELL PER ARG (perf word-arm-closures): `abuf` is `allocvec(rem)`,
+      // which is a code-10 block of `rem` CELLS here, and the staged block it
+      // copies from has the same cell width — a VALUE cell, so the copy is the
+      // value-unit copy at 4 bytes and the machine-word copy at 8.
+      // >>> QBE_W32-ONLY
+      call Rt.copyVals(abuf, args, rem);
+      // <<< QBE_W32-ONLY
+      // >>> QBE_W64-ONLY
       call Rt.copyWords(abuf, args, rem);
+      // <<< QBE_W64-ONLY
       // <<< QBE_WORDVAL-ONLY
       call Rt.rootPop();
       // ...the DANCE-pop above, and the ARGS-pop here.  This second pop is the
@@ -10416,8 +10538,13 @@ defun Rt.applyTailGo(state : word, fslot : word) -> val {
         // word-arm-closures).  `r` is a `:val`, i.e. a pointer to ONE 8-byte
         // word here, so cell 0 of the staged block is one word; and the args
         // advance is the same stride `Rt.applyGo`'s over-applied arm takes.
+        // >>> QBE_W32-ONLY
+        call Rt.copyVals(fslot, r, 1);
+        // <<< QBE_W32-ONLY
+        // >>> QBE_W64-ONLY
         call Rt.copyWords(fslot, r, 1);
-        sp->args = args + rem * 8;
+        // <<< QBE_W64-ONLY
+        sp->args = args + rem * VALBYTES;
         // <<< QBE_WORDVAL-ONLY
         sp->nargs = nargs - rem;
         tailcall val Rt.applyTailGo(state, fslot);
@@ -10453,6 +10580,12 @@ defun Rt.applyTailGo(state : word, fslot : word) -> val {
 //     after the allocvec (the cStrFill lesson: the allocvec may have scavenged
 //     it).  `code` needs no such care: a desc is static data.
 defun Rt.applyPartGo(state : val, f : val) -> val {
+  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN IS WIDTH-FOLLOWING: the capture block is
+  // a code-10 body of VALUE cells, so every offset is `* VALBYTES` (the 8-byte
+  // text substitutes the same `* 8` it always spelled) and every copy is the
+  // VALUE-unit copy at 4 bytes (`Rt.copyVals`) and `Rt.copyWords` at 8 — one
+  // cell is one machine word there, so the two agree in effect and the 8-byte
+  // emit is byte-identical (the corpus is the proof).
   *ApplyState sp = payload(state, 0);
   word code = payload(f, 0);
   // >>> QBE_VAL-ONLY
@@ -10487,9 +10620,16 @@ defun Rt.applyPartGo(state : val, f : val) -> val {
   // arm's `* 40`).  A mixed spelling — a word LENGTH with a 40-byte OFFSET —
   // writes each range over the previous one: the captures would overwrite the
   // applied args, which the closure then reads as params.
+  // >>> QBE_W32-ONLY
+  call Rt.copyVals(envv, env2, napp);
+  call Rt.copyVals(envv + napp * VALBYTES, args, nargs);
+  call Rt.copyVals(envv + (napp + nargs) * VALBYTES, env2 + napp * VALBYTES, capslen);
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   call Rt.copyWords(envv, env2, napp);
   call Rt.copyWords(envv + napp * 8, args, nargs);
   call Rt.copyWords(envv + (napp + nargs) * 8, env2 + napp * 8, capslen);
+  // <<< QBE_W64-ONLY
   // THE BODY'S ALLOCATION IS A SAFEPOINT AND `envv` IS A RAW WORD (perf
   // word-arm-closures FIX, review BLOCKER).  The val arm has NO second
   // allocation here — `mkval(6, ..)` only writes a 40-byte record — so this
@@ -10517,10 +10657,10 @@ defun Rt.applyPartGo(state : val, f : val) -> val {
   // leave to "VR3d" — and a partial application is exactly the shape that
   // cannot work without them, since the interleave is what puts the applied
   // captures in front of the applied args.
-  wstore(body, 0, code);
-  wstore(body, 1, (rem - nargs) * 8);
-  wstore(body, 2, envv2 + 1);
-  wstore(body, 3, total * 8);
+  vstore(body, 0, code);
+  vstore(body, 1, (rem - nargs) * 8);
+  vstore(body, 2, envv2 + 1);
+  vstore(body, 3, total * 8);
   return mkval(6, body);
   // <<< QBE_WORDVAL-ONLY
 }
@@ -10552,7 +10692,7 @@ defun Rt.callArity(disp : val) -> val {
         word r = aggcall val rawsym("rt_call2")(code, caps, buf, buf + 40);
         // <<< QBE_VAL-ONLY
         // >>> QBE_WORDVAL-ONLY
-        word r = aggcall val rawsym("rt_call2")(code, caps, buf, buf + 8);
+        word r = aggcall val rawsym("rt_call2")(code, caps, buf, buf + VALBYTES);
         // <<< QBE_WORDVAL-ONLY
         return vecload(r, 0);
       } else {
@@ -10561,7 +10701,7 @@ defun Rt.callArity(disp : val) -> val {
           word r = aggcall val rawsym("rt_call3")(code, caps, buf, buf + 40, buf + 80);
           // <<< QBE_VAL-ONLY
           // >>> QBE_WORDVAL-ONLY
-          word r = aggcall val rawsym("rt_call3")(code, caps, buf, buf + 8, buf + 16);
+          word r = aggcall val rawsym("rt_call3")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2);
           // <<< QBE_WORDVAL-ONLY
           return vecload(r, 0);
         } else {
@@ -10570,7 +10710,7 @@ defun Rt.callArity(disp : val) -> val {
             word r = aggcall val rawsym("rt_call4")(code, caps, buf, buf + 40, buf + 80, buf + 120);
             // <<< QBE_VAL-ONLY
             // >>> QBE_WORDVAL-ONLY
-            word r = aggcall val rawsym("rt_call4")(code, caps, buf, buf + 8, buf + 16, buf + 24);
+            word r = aggcall val rawsym("rt_call4")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3);
             // <<< QBE_WORDVAL-ONLY
             return vecload(r, 0);
           } else {
@@ -10579,7 +10719,7 @@ defun Rt.callArity(disp : val) -> val {
               word r = aggcall val rawsym("rt_call5")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160);
               // <<< QBE_VAL-ONLY
               // >>> QBE_WORDVAL-ONLY
-              word r = aggcall val rawsym("rt_call5")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32);
+              word r = aggcall val rawsym("rt_call5")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4);
               // <<< QBE_WORDVAL-ONLY
               return vecload(r, 0);
             } else {
@@ -10588,7 +10728,7 @@ defun Rt.callArity(disp : val) -> val {
                 word r = aggcall val rawsym("rt_call6")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200);
                 // <<< QBE_VAL-ONLY
                 // >>> QBE_WORDVAL-ONLY
-                word r = aggcall val rawsym("rt_call6")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40);
+                word r = aggcall val rawsym("rt_call6")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5);
                 // <<< QBE_WORDVAL-ONLY
                 return vecload(r, 0);
               } else {
@@ -10597,7 +10737,7 @@ defun Rt.callArity(disp : val) -> val {
                   word r = aggcall val rawsym("rt_call7")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200, buf + 240);
                   // <<< QBE_VAL-ONLY
                   // >>> QBE_WORDVAL-ONLY
-                  word r = aggcall val rawsym("rt_call7")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40, buf + 48);
+                  word r = aggcall val rawsym("rt_call7")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6);
                   // <<< QBE_WORDVAL-ONLY
                   return vecload(r, 0);
                 } else {
@@ -10606,7 +10746,7 @@ defun Rt.callArity(disp : val) -> val {
                     word r = aggcall val rawsym("rt_call8")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200, buf + 240, buf + 280);
                     // <<< QBE_VAL-ONLY
                     // >>> QBE_WORDVAL-ONLY
-                    word r = aggcall val rawsym("rt_call8")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40, buf + 48, buf + 56);
+                    word r = aggcall val rawsym("rt_call8")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7);
                     // <<< QBE_WORDVAL-ONLY
                     return vecload(r, 0);
                   } else {
@@ -10615,7 +10755,7 @@ defun Rt.callArity(disp : val) -> val {
                       word r = aggcall val rawsym("rt_call9")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200, buf + 240, buf + 280, buf + 320);
                       // <<< QBE_VAL-ONLY
                       // >>> QBE_WORDVAL-ONLY
-                      word r = aggcall val rawsym("rt_call9")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40, buf + 48, buf + 56, buf + 64);
+                      word r = aggcall val rawsym("rt_call9")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8);
                       // <<< QBE_WORDVAL-ONLY
                       return vecload(r, 0);
                     } else {
@@ -10624,7 +10764,7 @@ defun Rt.callArity(disp : val) -> val {
                         word r = aggcall val rawsym("rt_call10")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200, buf + 240, buf + 280, buf + 320, buf + 360);
                         // <<< QBE_VAL-ONLY
                         // >>> QBE_WORDVAL-ONLY
-                        word r = aggcall val rawsym("rt_call10")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40, buf + 48, buf + 56, buf + 64, buf + 72);
+                        word r = aggcall val rawsym("rt_call10")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9);
                         // <<< QBE_WORDVAL-ONLY
                         return vecload(r, 0);
                       } else {
@@ -10633,7 +10773,7 @@ defun Rt.callArity(disp : val) -> val {
                           word r = aggcall val rawsym("rt_call11")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200, buf + 240, buf + 280, buf + 320, buf + 360, buf + 400);
                           // <<< QBE_VAL-ONLY
                           // >>> QBE_WORDVAL-ONLY
-                          word r = aggcall val rawsym("rt_call11")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40, buf + 48, buf + 56, buf + 64, buf + 72, buf + 80);
+                          word r = aggcall val rawsym("rt_call11")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10);
                           // <<< QBE_WORDVAL-ONLY
                           return vecload(r, 0);
                         } else {
@@ -10642,7 +10782,7 @@ defun Rt.callArity(disp : val) -> val {
                             word r = aggcall val rawsym("rt_call12")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200, buf + 240, buf + 280, buf + 320, buf + 360, buf + 400, buf + 440);
                             // <<< QBE_VAL-ONLY
                             // >>> QBE_WORDVAL-ONLY
-                            word r = aggcall val rawsym("rt_call12")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40, buf + 48, buf + 56, buf + 64, buf + 72, buf + 80, buf + 88);
+                            word r = aggcall val rawsym("rt_call12")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11);
                             // <<< QBE_WORDVAL-ONLY
                             return vecload(r, 0);
                           } else {
@@ -10651,7 +10791,7 @@ defun Rt.callArity(disp : val) -> val {
                               word r = aggcall val rawsym("rt_call13")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200, buf + 240, buf + 280, buf + 320, buf + 360, buf + 400, buf + 440, buf + 480);
                               // <<< QBE_VAL-ONLY
                               // >>> QBE_WORDVAL-ONLY
-                              word r = aggcall val rawsym("rt_call13")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40, buf + 48, buf + 56, buf + 64, buf + 72, buf + 80, buf + 88, buf + 96);
+                              word r = aggcall val rawsym("rt_call13")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12);
                               // <<< QBE_WORDVAL-ONLY
                               return vecload(r, 0);
                             } else {
@@ -10660,7 +10800,7 @@ defun Rt.callArity(disp : val) -> val {
                                 word r = aggcall val rawsym("rt_call14")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200, buf + 240, buf + 280, buf + 320, buf + 360, buf + 400, buf + 440, buf + 480, buf + 520);
                                 // <<< QBE_VAL-ONLY
                                 // >>> QBE_WORDVAL-ONLY
-                                word r = aggcall val rawsym("rt_call14")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40, buf + 48, buf + 56, buf + 64, buf + 72, buf + 80, buf + 88, buf + 96, buf + 104);
+                                word r = aggcall val rawsym("rt_call14")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13);
                                 // <<< QBE_WORDVAL-ONLY
                                 return vecload(r, 0);
                               } else {
@@ -10669,7 +10809,7 @@ defun Rt.callArity(disp : val) -> val {
                                   word r = aggcall val rawsym("rt_call15")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200, buf + 240, buf + 280, buf + 320, buf + 360, buf + 400, buf + 440, buf + 480, buf + 520, buf + 560);
                                   // <<< QBE_VAL-ONLY
                                   // >>> QBE_WORDVAL-ONLY
-                                  word r = aggcall val rawsym("rt_call15")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40, buf + 48, buf + 56, buf + 64, buf + 72, buf + 80, buf + 88, buf + 96, buf + 104, buf + 112);
+                                  word r = aggcall val rawsym("rt_call15")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14);
                                   // <<< QBE_WORDVAL-ONLY
                                   return vecload(r, 0);
                                 } else {
@@ -10677,7 +10817,7 @@ defun Rt.callArity(disp : val) -> val {
                                   word r = aggcall val rawsym("rt_call16")(code, caps, buf, buf + 40, buf + 80, buf + 120, buf + 160, buf + 200, buf + 240, buf + 280, buf + 320, buf + 360, buf + 400, buf + 440, buf + 480, buf + 520, buf + 560, buf + 600);
                                   // <<< QBE_VAL-ONLY
                                   // >>> QBE_WORDVAL-ONLY
-                                  word r = aggcall val rawsym("rt_call16")(code, caps, buf, buf + 8, buf + 16, buf + 24, buf + 32, buf + 40, buf + 48, buf + 56, buf + 64, buf + 72, buf + 80, buf + 88, buf + 96, buf + 104, buf + 112, buf + 120);
+                                  word r = aggcall val rawsym("rt_call16")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15);
                                   // <<< QBE_WORDVAL-ONLY
                                   return vecload(r, 0);
                                 }
@@ -10728,6 +10868,35 @@ defun Rt.copyWordsGo(dst : word, src : word, cnt : word) -> word {
     recur(dst, src, cnt);
   }
 }
+// >>> QBE_W32-ONLY
+// THE VALUE-CELL COPY AT 4 BYTES (VAL-REMOVAL V1/U1c-2a).  `Rt.copyWords` above
+// is a MACHINE-word copy — 8 bytes a step — which is exactly right for the
+// runtime's C-shaped blocks (a frame header, a staged block's raw words) and
+// exactly wrong for a block of VALUE cells at 4 bytes, where a step is half a
+// machine word.  The apply family copies value cells, so it has its own seat,
+// spelled with the value-unit pair (`vload`/`vstore`) and therefore
+// width-following by construction.  IT EXISTS ONLY IN THE 4-BYTE TEXT: at 8
+// bytes the callers keep `Rt.copyWords` (one cell is one machine word there)
+// and the emit is byte-identical — the corpus is the proof, and the W32 region
+// is what keeps a defun nothing calls at 8 bytes out of the 8-byte .ssa.
+defun Rt.copyVals(dst : word, src : word, n : word) -> word {
+  word cnt = rawcall malloc(8);
+  wstore(cnt, 0, n);
+  call Rt.copyValsGo(dst, src, cnt);
+  rawcall free(cnt);
+  return 0;
+}
+defun Rt.copyValsGo(dst : word, src : word, cnt : word) -> word {
+  word i = wload(cnt, 0);
+  if (i == 0) {
+    return 0;
+  } else {
+    vstore(dst, i - 1, vload(src, i - 1));
+    wstore(cnt, 0, i - 1);
+    recur(dst, src, cnt);
+  }
+}
+// <<< QBE_W32-ONLY
 // ===== Q1b STAGE 1: THE STAGING SEAT A `tcall` NEEDS =====================
 // Rt.stage-tail(argblock, nargs) -> buf stages ONE copy of the caller's
 // contiguous 40-byte-per-arg block into memory that SURVIVES the caller's
@@ -10753,12 +10922,24 @@ defun Rt.copyWordsGo(dst : word, src : word, cnt : word) -> word {
 // already excludes a tail-called defun from the lazy pointer-read
 // optimization, so every tail-callee blits at entry.
 defun Rt.stage-tail(argblock : word, nargs : word) -> word {
+  // >>> QBE_W32-ONLY
+  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
+  // is the whole statement: its body is not width-ported, so a 4-byte-word
+  // program that reaches it must stop loudly rather than run 8-byte strides
+  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
+  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
+  // the 64-bit collector's behaviour moved.
+  call Rt.die(rawstr("qbe-rt: w32: Rt.stage-tail is not width-ported yet (VAL-REMOVAL U1c-3): it stages the caller's arg block with Rt.copyWords, the MACHINE-word copy"));
+  return 0;
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   word g = rawcall rt_glob_addr();
   word tsbuf = wload(g, 12);
   word noStage = wload(g, 13);
   word buf = payload((mkbool(nargs <= 3) && mkbool(noStage == 0)) ? mknum(tsbuf) : mknum(allocvec(nargs)), 0);
   call Rt.copyWords(buf, argblock, nargs * 5);
   return buf;
+  // <<< QBE_W64-ONLY
 }
 // ===== U3b DELETED THE BOUNCE TRAMPOLINE (stage-6 B2: rt.zig rt_tail_known /
 // bounce).  Rt.tail-known (the `.tail` builder), Rt.bounce (the one-hop
@@ -12199,7 +12380,7 @@ defun Rt.hostExecComplete(hN : val, iN : val) -> val {
   word resAddr = h + 8 + ((lp->evals[i].base + 1) * 40);
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
+  word resAddr = h + 8 + ((lp->evals[i].base + 1) * VALBYTES);
   // <<< QBE_WORDVAL-ONLY
   word code = lp->evals[i].ex.code;
   word olen = lp->evals[i].ex.blen;
@@ -12313,7 +12494,7 @@ defun Rt.hostLeafExec(hN : val, iN : val, planN : val) -> val {
     word tv = vecbody(vecload(h + 8 + (lp->evals[i].base * 40), 0));
     // <<< QBE_VAL-ONLY
     // >>> QBE_WORDVAL-ONLY
-    word tv = vecbody(vecload(h + 8 + (lp->evals[i].base * 8), 0));
+    word tv = vecbody(vecload(h + 8 + (lp->evals[i].base * VALBYTES), 0));
     // <<< QBE_WORDVAL-ONLY
     // >>> QBE_VAL-ONLY
     vecstore(h + 8 + ((lp->evals[i].base + 1) * 40), 0, call Rt.exec-plan(vecload(tv, 1)));
@@ -12444,7 +12625,7 @@ defun Rt.hostLeafListDir(hN : val, iN : val, pathN : val) -> val {
   word resAddr = h + 8 + ((lp->evals[i].base + 1) * 40);
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
+  word resAddr = h + 8 + ((lp->evals[i].base + 1) * VALBYTES);
   // <<< QBE_WORDVAL-ONLY
   word len = len32(pathN);
   word pb = allocraw(len + 2);
@@ -12525,7 +12706,7 @@ defun Rt.hostListDirChunk(hN : val, iN : val, cellN : val) -> val {
   word resAddr = h + 8 + ((lp->evals[i].base + 1) * 40);
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
+  word resAddr = h + 8 + ((lp->evals[i].base + 1) * VALBYTES);
   // <<< QBE_WORDVAL-ONLY
   val nm = call Rt.hostCStrOf(mknum(nptr), mknum(nlen));
   val isDirV = call Rt.hostDirIsDir(mknum(dd->fd), mknum(nptr), mknum(dtype));
@@ -12622,7 +12803,7 @@ defun Rt.hostStatRecord(hN : val, iN : val, stN : val) -> val {
   word resAddr = h + 8 + ((lp->evals[i].base + 1) * 40);
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  word resAddr = h + 8 + ((lp->evals[i].base + 1) * 8);
+  word resAddr = h + 8 + ((lp->evals[i].base + 1) * VALBYTES);
   // <<< QBE_WORDVAL-ONLY
   vecstore(resAddr, 0, fSize);
   return mknil;
@@ -12690,7 +12871,7 @@ defun Rt.hostInit(progAddrN : val) -> val {
   word bytes = 8 + (33031 * 40) + (6 * 8) + (128 * 4224) + 16;
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  word bytes = 8 + (33031 * 8) + (6 * 8) + (128 * 4224) + 16;
+  word bytes = 8 + (33031 * VALBYTES) + (6 * 8) + (128 * 4224) + 16;
   // <<< QBE_WORDVAL-ONLY
   word blob = rawcall malloc(bytes);
   rawcall memset(blob, 0, bytes);
@@ -12895,7 +13076,7 @@ defun Rt.apply-at(cN : val, bufN : val, nargsN : val) -> val {
     recur(f2, mknum(buf + rem * 40), mknum(nargs - rem));
     // <<< QBE_VAL-ONLY
     // >>> QBE_WORDVAL-ONLY
-    recur(f2, mknum(buf + rem * 8), mknum(nargs - rem));
+    recur(f2, mknum(buf + rem * VALBYTES), mknum(nargs - rem));
     // <<< QBE_WORDVAL-ONLY
   } else {
     if (nargs < rem) {
@@ -12957,7 +13138,7 @@ defun Rt.hostCall(hN : val, contAddrN : val, nargsN : val) -> val {
   val r = call Rt.apply-at(vecload(vecbody(contAddrN), 0), mknum(h + 8 + (33027 * 40)), nargsN);
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  val r = call Rt.apply-at(vecload(vecbody(contAddrN), 0), mknum(h + 8 + (33027 * 8)), nargsN);
+  val r = call Rt.apply-at(vecload(vecbody(contAddrN), 0), mknum(h + 8 + (33027 * VALBYTES)), nargsN);
   // <<< QBE_WORDVAL-ONLY
   // >>> QBE_VAL-ONLY
   vecstore(h + 8 + (33029 * 40), 0, r);
@@ -13087,7 +13268,7 @@ defun Rt.hostSpawnFromCmd(hN : val, curAddrN : val) -> val {
     call Rt.hostSpawn(hN, mknum(h + 8 + (33030 * 40)));
     // <<< QBE_VAL-ONLY
     // >>> QBE_WORDVAL-ONLY
-    call Rt.hostSpawn(hN, mknum(h + 8 + (33030 * 8)));
+    call Rt.hostSpawn(hN, mknum(h + 8 + (33030 * VALBYTES)));
     // <<< QBE_WORDVAL-ONLY
     recur(hN, curAddrN);
   }
@@ -13133,13 +13314,13 @@ defun Rt.hostDispatch(hN : val, iN : val) -> val {
   word taskAddr = h + 8 + (base * 40);
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  word taskAddr = h + 8 + (base * 8);
+  word taskAddr = h + 8 + (base * VALBYTES);
   // <<< QBE_WORDVAL-ONLY
   // >>> QBE_VAL-ONLY
   word resAddr = taskAddr + 40;
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  word resAddr = taskAddr + 8;
+  word resAddr = taskAddr + VALBYTES;
   // <<< QBE_WORDVAL-ONLY
   val task = vecload(taskAddr, 0);
   if (tagis(task, 10) == 0) {
@@ -13329,7 +13510,7 @@ defun Rt.hostCompleteOk(hN : val, iN : val) -> val {
       word contAddr = h + 8 + (cs * 40);
       // <<< QBE_VAL-ONLY
       // >>> QBE_WORDVAL-ONLY
-      word contAddr = h + 8 + (cs * 8);
+      word contAddr = h + 8 + (cs * VALBYTES);
       // <<< QBE_WORDVAL-ONLY
       // >>> QBE_VAL-ONLY
       vecstore(h + 8 + (33027 * 40), 0, vecload(h + 8 + ((lp->evals[i].base + 1) * 40), 0));
@@ -13377,7 +13558,7 @@ defun Rt.hostCompleteErr(hN : val, iN : val) -> val {
       word contAddr = h + 8 + (cs * 40);
       // <<< QBE_VAL-ONLY
       // >>> QBE_WORDVAL-ONLY
-      word contAddr = h + 8 + (cs * 8);
+      word contAddr = h + 8 + (cs * VALBYTES);
       // <<< QBE_WORDVAL-ONLY
       // >>> QBE_VAL-ONLY
       vecstore(h + 8 + (33027 * 40), 0, vecload(h + 8 + ((lp->evals[i].base + 1) * 40), 0));
@@ -13427,7 +13608,7 @@ defun Rt.hostDeliver(hN : val, iN : val) -> val {
   val pair = vecload(h + 8 + (33029 * 40), 0);
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  val pair = vecload(h + 8 + (33029 * 8), 0);
+  val pair = vecload(h + 8 + (33029 * VALBYTES), 0);
   // <<< QBE_WORDVAL-ONLY
   if (tagis(pair, 4) == 0) {
     return call Rt.hostDeactivate(hN, iN);
@@ -13444,7 +13625,7 @@ defun Rt.hostDeliver(hN : val, iN : val) -> val {
     return call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * 40)));
     // <<< QBE_VAL-ONLY
     // >>> QBE_WORDVAL-ONLY
-    return call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * 8)));
+    return call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * VALBYTES)));
     // <<< QBE_WORDVAL-ONLY
   }
 }
@@ -13629,7 +13810,7 @@ defun Rt.hostRun(progAddrN : val, outAddrN : val) -> val {
   call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * 40)));
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
-  call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * 8)));
+  call Rt.hostSpawnFromCmd(hN, mknum(h + 8 + (33026 * VALBYTES)));
   // <<< QBE_WORDVAL-ONLY
   call Rt.hostRunLoop(hN);
   call Rt.hostCleanupAll(hN);

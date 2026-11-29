@@ -6,6 +6,7 @@ module Mid.Ir exposing
     , TailTarget(..)
     , FfiWidth(..)
     , MemWidth(..)
+    , RawUnit(..)
     , RawBinOp(..)
     , RawUnOp(..)
     , RawCmpOp(..)
@@ -585,15 +586,26 @@ type UnsafeNode
     | -- store one byte into a raw buffer (effect, like RawVecStore; NO
       -- barrier — raw bytes hold no GC pointers by construction)
       RawByteStore { ptr : Exp, index : Exp, value : Exp }
-    | -- word i of the RAW buffer at ptr: an 8-BYTE load at ptr + 8*index (the
-      -- index is a WORD offset here, not a byte offset — a mark-sweep walks
+    | -- word i of the RAW buffer at ptr: a MACHINE-word load at ptr + 8*index
+      -- (the index is a WORD offset here, not a byte offset — a mark-sweep walks
       -- headers/page descriptors/free-list links a word at a time).  A WORD
       -- producer, like RawByteLoad.  Not a safepoint: a plain load allocates
       -- nothing and reads no Value.
-      RawWordLoad { ptr : Exp, index : Exp }
-    | -- store one 8-byte word at ptr + 8*index (effect, like RawByteStore;
-      -- NO barrier — the word is host bookkeeping, not a GC Value reference)
-      RawWordStore { ptr : Exp, index : Exp, value : Exp }
+      --
+      -- (VAL-REMOVAL V1/U1c-2a D1/D10) `unit` NAMES WHICH WORD THIS IS, and it
+      -- is the ONLY thing a width changes.  `UnitMachine` is the host word —
+      -- always 8 bytes, because a free-list link, a page descriptor, a libc
+      -- pointer and the rt_glob block are host data at every width.  `UnitValue`
+      -- is a VALUE WORD: one word of the value representation, 8 bytes at
+      -- QBE_WORDWIDTH=64 and 4 at 32 (`vload`/`vstore` in a .mid file).  At 64
+      -- the two emit the SAME IL (loadl/storel at 8*index) — the corpus pins
+      -- that — and at 32 the value word halves, which is what makes a 4-byte
+      -- heap slot readable at all.
+      RawWordLoad { ptr : Exp, index : Exp, unit : RawUnit }
+    | -- store one word at ptr + (unit width)*index (effect, like RawByteStore;
+      -- NO barrier — the word is host bookkeeping or a payload word, never a GC
+      -- Value reference)
+      RawWordStore { ptr : Exp, index : Exp, value : Exp, unit : RawUnit }
     | -- (cffi U6) WIDTH-TYPED MEMORY — a load of `width` BYTES at a BYTE
       -- offset (`ptr + off`; `off` is a compile-time constant, so a field's
       -- static offset needs no address arithmetic of its own).
@@ -810,6 +822,20 @@ type MemWidth
     = MemB
     | MemH
     | MemW
+
+
+{-| (VAL-REMOVAL V1/U1c-2a D1/D10) WHICH WORD a `RawWordLoad`/`RawWordStore`
+addresses — the ONE bit that a word width changes (see the node's note).  It
+rides the node as a FIELD rather than as two more constructors so that every
+existing `RawWordLoad r` reader keeps compiling; the three seats that must
+DECIDE it are `Mid.RtLang.LowerToIr`'s builtin table (a .mid `wload` is
+`UnitMachine`, a `vload` is `UnitValue`), the `p->f`/`*p`/`p[i]` sugar (host
+fields, `UnitMachine`) and `Mid.Qbe.Lower`'s emit (the only reader that cares).
+
+-}
+type RawUnit
+    = UnitMachine
+    | UnitValue
 
 
 -- The semantic word-op enums (backend-neutral: QBE's widths and mnemonics

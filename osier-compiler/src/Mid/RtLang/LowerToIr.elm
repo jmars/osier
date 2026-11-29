@@ -122,7 +122,7 @@ emit-inert oracle.
 -}
 
 import Dict exposing (Dict)
-import Mid.Ir exposing (Binder, Defun, Exp(..), FfiWidth(..), LetBinder(..), Lit(..), MemWidth(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
+import Mid.Ir exposing (Binder, Defun, Exp(..), FfiWidth(..), LetBinder(..), Lit(..), MemWidth(..), RawUnit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
 import Mid.RtLang.Ast as Ast
 import Mid.RtLang.Ast
     exposing
@@ -827,7 +827,7 @@ wrapParamCells st cells body =
                                     { ptr = Var cellBinder.id
                                     , index = Lit (LNumber 0)
                                     , value = Var paramId
-                                    }
+                                    , unit = UnitMachine}
                                 )
                             ]
                             (\st2 -> Ok ( st2, inner ))
@@ -952,7 +952,7 @@ lowerStmt st stmt cont =
                                                 { ptr = Var binder.id
                                                 , index = Lit (LNumber 0)
                                                 , value = v2
-                                                }
+                                                , unit = UnitMachine}
                                             )
                                         ]
                                         (\st5 -> Ok ( st5, body ))
@@ -1302,7 +1302,7 @@ lowerStmt st stmt cont =
                                             { ptr = Var id
                                             , index = Lit (LNumber 0)
                                             , value = e1
-                                            }
+                                            , unit = UnitMachine}
                                         )
                                     ]
                                     cont
@@ -1996,7 +1996,7 @@ lowerExp st e =
                         -- `RawAllocN` block), so a read is a LOAD of word 0.
                         -- A word producer, so it is legal exactly where the
                         -- binder's old raw-temp spelling was.
-                        Ok ( st, Unsafe (RawWordLoad { ptr = Var id, index = Lit (LNumber 0) }) )
+                        Ok ( st, Unsafe (RawWordLoad { ptr = Var id, index = Lit (LNumber 0) , unit = UnitMachine}) )
 
                     else
                         Ok ( st, Var id )
@@ -2189,7 +2189,7 @@ lowerExp st e =
         Ast.EField p f ->
             -- A2: `p->f` IS the `wload(p, off)` spelling (plan §3 — the
             -- one-node property the whole arc is cheap on).  A word/pointer
-            -- field -> `RawWordLoad { ptr = p, index = Lit off }`; a `val`
+            -- field -> `RawWordLoad { ptr = p, index = Lit off , unit = UnitMachine}`; a `val`
             -- field -> `RawVecLoad { vec = p, index = Lit off }` (the 5-word
             -- `vecload` contract — the field offset is a word offset, so the
             -- backend's `elemAddr` lands on `p + 40*off`, exactly the inline
@@ -2256,13 +2256,13 @@ lowerExp st e =
 
         Ast.EDeref p ->
             -- A2: `*p` is `*word` only (J13) -> `RawWordLoad { ptr = p,
-            -- index = Lit 0 }` — `wload(p, 0)`.
+            -- index = Lit 0 , unit = UnitMachine}` — `wload(p, 0)`.
             case lowerExp st p of
                 Err msg ->
                     Err msg
 
                 Ok ( st1, p1 ) ->
-                    Ok ( st1, Unsafe (RawWordLoad { ptr = p1, index = Lit (LNumber 0) }) )
+                    Ok ( st1, Unsafe (RawWordLoad { ptr = p1, index = Lit (LNumber 0) , unit = UnitMachine}) )
 
         Ast.EAddrOf inner ->
             -- B2: `&place`.  A FIELD is its base's address plus the field's
@@ -3044,10 +3044,19 @@ buildBuiltin b es =
             build3 (\ptr idx v -> Unsafe (RawByteStore { ptr = ptr, index = idx, value = v })) es
 
         WordLoad ->
-            build2 (\ptr idx -> Unsafe (RawWordLoad { ptr = ptr, index = idx })) es
+            build2 (\ptr idx -> Unsafe (RawWordLoad { ptr = ptr, index = idx , unit = UnitMachine})) es
 
         WordStore ->
-            build3 (\ptr idx v -> Unsafe (RawWordStore { ptr = ptr, index = idx, value = v })) es
+            build3 (\ptr idx v -> Unsafe (RawWordStore { ptr = ptr, index = idx, value = v , unit = UnitMachine})) es
+
+        -- (VAL-REMOVAL V1/U1c-2a D10) the VALUE-UNIT pair — `wload`/`wstore`'s
+        -- twin at the value word's width.  This is the ONE seat that decides
+        -- which of the two a `.mid` site gets: the spelling it wrote.
+        VLoad ->
+            build2 (\ptr idx -> Unsafe (RawWordLoad { ptr = ptr, index = idx, unit = UnitValue })) es
+
+        VStore ->
+            build3 (\ptr idx v -> Unsafe (RawWordStore { ptr = ptr, index = idx, value = v, unit = UnitValue })) es
 
         AllocVec ->
             build1 (\w -> Unsafe (RawAllocVector w)) es
@@ -3541,7 +3550,7 @@ addrPlus base off =
   * `val` -> `RawVecLoad` (the 5-word Blit) at the field's byte address;
   * a nested STRUCT or an ARRAY -> its address (`addrPlus`, no load);
   * everything else (word/pointer — the checker rejects float fields, J11) ->
-    `RawWordLoad { index = off / 8 }`, the WORD-offset form the emitted bytes
+    `RawWordLoad { index = off / 8 , unit = UnitMachine}`, the WORD-offset form the emitted bytes
     already have.  The division is exact because a WORD-ADDRESSED field at a
     non-multiple-of-8 offset is a J11 REJECT (`layoutOf`'s `wordIndexed` rule)
     — that check, not an alignment hope, is what rules the truncation out.
@@ -3567,7 +3576,7 @@ fieldLoad f p1 off =
                     addrPlus p1 off
 
                 _ ->
-                    Unsafe (RawWordLoad { ptr = p1, index = Lit (LNumber (off // 8)) })
+                    Unsafe (RawWordLoad { ptr = p1, index = Lit (LNumber (off // 8)) , unit = UnitMachine})
 
 
 {-| The single-node field STORE, matching `fieldLoad`'s rows.  A `TStruct`
@@ -3591,7 +3600,7 @@ fieldStore f p1 off e1 =
                     Unsafe (RawVecStore { vec = addrPlus p1 off, index = Lit (LNumber 0), value = e1 })
 
                 _ ->
-                    Unsafe (RawWordStore { ptr = p1, index = Lit (LNumber (off // 8)), value = e1 })
+                    Unsafe (RawWordStore { ptr = p1, index = Lit (LNumber (off // 8)), value = e1 , unit = UnitMachine})
 
 
 {-| (cffi U6) A declared field width -> the SUB-WORD access it lowers to, or
@@ -3888,8 +3897,8 @@ wordCopy dst dOff src sOff =
         (RawWordStore
             { ptr = dst
             , index = Lit (LNumber dOff)
-            , value = Unsafe (RawWordLoad { ptr = src, index = Lit (LNumber sOff) })
-            }
+            , value = Unsafe (RawWordLoad { ptr = src, index = Lit (LNumber sOff) , unit = UnitMachine})
+            , unit = UnitMachine}
         )
 
 
@@ -4152,7 +4161,7 @@ arrayElemStore st elem base astI i1 e =
                     Err msg
 
                 Ok stride ->
-                    Ok [ Unsafe (RawWordStore { ptr = base, index = scaledIndex astI i1 stride, value = e }) ]
+                    Ok [ Unsafe (RawWordStore { ptr = base, index = scaledIndex astI i1 stride, value = e , unit = UnitMachine}) ]
 
 
 {-| `base + 8 * (i * stride)` — the ADDRESS of element `i` of a block whose
@@ -4220,7 +4229,7 @@ arrayElemLoad st elem base astI i1 =
                     Err msg
 
                 Ok stride ->
-                    Ok (Unsafe (RawWordLoad { ptr = base, index = scaledIndex astI i1 stride }))
+                    Ok (Unsafe (RawWordLoad { ptr = base, index = scaledIndex astI i1 stride , unit = UnitMachine}))
 
 
 {-| A place expression's VALUE type, when the lowerer can name it: a binder
@@ -4291,7 +4300,7 @@ indexLoad : St -> PTy -> Exp -> Ast.Exp -> Exp -> Result MidcError Exp
 indexLoad st pty p1 astI i1 =
     case pty of
         PWord ->
-            Ok (Unsafe (RawWordLoad { ptr = p1, index = i1 }))
+            Ok (Unsafe (RawWordLoad { ptr = p1, index = i1 , unit = UnitMachine}))
 
         PVal ->
             Ok (Unsafe (RawVecLoad { vec = p1, index = i1 }))
@@ -4299,7 +4308,7 @@ indexLoad st pty p1 astI i1 =
         PStruct sname ->
             case Check.sizeofStruct st.decls sname of
                 Just size ->
-                    Ok (Unsafe (RawWordLoad { ptr = p1, index = scaledIndex astI i1 size }))
+                    Ok (Unsafe (RawWordLoad { ptr = p1, index = scaledIndex astI i1 size , unit = UnitMachine}))
 
                 Nothing ->
                     Err
@@ -4314,7 +4323,7 @@ indexStore : St -> PTy -> Exp -> Ast.Exp -> Exp -> Exp -> Result MidcError Exp
 indexStore st pty p1 astI i1 e1 =
     case pty of
         PWord ->
-            Ok (Unsafe (RawWordStore { ptr = p1, index = i1, value = e1 }))
+            Ok (Unsafe (RawWordStore { ptr = p1, index = i1, value = e1 , unit = UnitMachine}))
 
         PVal ->
             Ok (Unsafe (RawVecStore { vec = p1, index = i1, value = e1 }))
@@ -4322,7 +4331,7 @@ indexStore st pty p1 astI i1 e1 =
         PStruct sname ->
             case Check.sizeofStruct st.decls sname of
                 Just size ->
-                    Ok (Unsafe (RawWordStore { ptr = p1, index = scaledIndex astI i1 size, value = e1 }))
+                    Ok (Unsafe (RawWordStore { ptr = p1, index = scaledIndex astI i1 size, value = e1 , unit = UnitMachine}))
 
                 Nothing ->
                     Err

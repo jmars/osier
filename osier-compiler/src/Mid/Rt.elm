@@ -13,6 +13,7 @@ module Mid.Rt
         , conSeeds
         , driverSeeds
         , lowerSeatSeeds
+        , word32Seeds
         , wordArmSeeds
         , gcSeeds
         , youngGcSeeds
@@ -605,36 +606,64 @@ spliceArm wordVal width source =
             Ok (substituted (String.join "\n" lines))
 
 
-{-| `spliceArm`'s inline-constant substitution for ONE line: `VALBYTES`,
-`RSBIT`, `FWDBIT`, at the width `at32` names.  Width 64's answers are the text
+{-| `spliceArm`'s inline-constant substitution for ONE line: the width tokens
+in `widthTokens`, at the width `at32` names.  Width 64's answers are the text
 the sites always had, so the rewrite is a rename there.
 -}
 substituteLine : Bool -> String -> String
 substituteLine at32 line =
-    replaceToken "VALBYTES"
+    List.foldl (substituteOne at32) line widthTokens
+
+
+{-| THE WIDTH TOKENS, LONGEST NAME FIRST (the substitution is a plain
+substring rewrite, so `VALBYTES15` must be replaced before `VALBYTES`).
+
+`VALBYTES` is ONE value word in BYTES; `VALBYTES2` .. `VALBYTES15` are the
+k-th one, which is what an argument block's pitch needs — a value slot k lives
+at `buf + VALBYTES<k>`, one instruction at both widths, which is why the
+family exists instead of `k * VALBYTES` (that would change the emitted IL at
+64 and move the corpus).  The WORD-ARM pitch sites are `Rt.callArity`'s
+rt_callN chain and `Rt.main`'s fifteen argument cells.
+
+`HDRBYTES` is the byte size of the GC header — two value words — which is the
+offset from a block's BASE to its BODY (Rt.allocRaw's inline byte cell and
+Rt.globalClosure's hand-built block both name it).
+
+`RSBIT`/`FWDBIT` are the collector's remembered-set and forward bits.
+-}
+widthTokens : List ( String, String, String )
+widthTokens =
+    [ ( "VALBYTES15", "120", "60" )
+    , ( "VALBYTES14", "112", "56" )
+    , ( "VALBYTES13", "104", "52" )
+    , ( "VALBYTES12", "96", "48" )
+    , ( "VALBYTES11", "88", "44" )
+    , ( "VALBYTES10", "80", "40" )
+    , ( "VALBYTES9", "72", "36" )
+    , ( "VALBYTES8", "64", "32" )
+    , ( "VALBYTES7", "56", "28" )
+    , ( "VALBYTES6", "48", "24" )
+    , ( "VALBYTES5", "40", "20" )
+    , ( "VALBYTES4", "32", "16" )
+    , ( "VALBYTES3", "24", "12" )
+    , ( "VALBYTES2", "16", "8" )
+    , ( "VALBYTES", "8", "4" )
+    , ( "HDRBYTES", "16", "8" )
+    , ( "RSBIT", "(1073741824 * 2147483648)", "268435456" )
+    , ( "FWDBIT", "(2147483648 * 2147483648)", "536870912" )
+    ]
+
+
+substituteOne : Bool -> ( String, String, String ) -> String -> String
+substituteOne at32 ( name, at64, at32Text ) acc =
+    replaceToken name
         (if at32 then
-            "4"
+            at32Text
 
          else
-            "8"
+            at64
         )
-        (replaceToken "RSBIT"
-            (if at32 then
-                "268435456"
-
-             else
-                "(1073741824 * 2147483648)"
-            )
-            (replaceToken "FWDBIT"
-                (if at32 then
-                    "536870912"
-
-                 else
-                    "(2147483648 * 2147483648)"
-                )
-                line
-            )
-        )
+        acc
 
 
 {-| Replace every occurrence of `needle` with `repl`, scanned with the surface's
@@ -2354,6 +2383,15 @@ rtDeps =
           -- not allocvec/allocRaw, so both stay frame-free.
           ( "Rt.copyWords", [ "Rt.copyWordsGo" ] )
         , ( "Rt.copyWordsGo", [] )
+        , -- (VAL-REMOVAL V1/U1c-2a) THE VALUE-CELL COPY.  A defun of its own because
+          -- a value cell is HALF a machine word at 4 bytes, and `Rt.copyWords`
+          -- above is the machine-word copy the runtime's C-shaped blocks need.
+          -- It exists only in the 4-byte runtime TEXT (a `QBE_W32-ONLY` region
+          -- in runtime.mid), so at 8 bytes the key resolves to no defun and
+          -- nothing is emitted: the entry is what lets the 4-byte walk reach it,
+          -- and the 8-byte emit stays byte-identical (the corpus is the proof).
+          ( "Rt.copyVals", [ "Rt.copyValsGo" ] )
+        , ( "Rt.copyValsGo", [] )
         , -- Q1b stage 1: the tcall staging seat's only RawCall edge is the same
           -- raw-word Value-array copy (allocvec is a raw node, not an edge).
           ( "Rt.stage-tail", [ "Rt.copyWords" ] )
@@ -2561,6 +2599,25 @@ youngGcSeeds : List String
 youngGcSeeds =
     keepRtDependencies [ "Rt.gcScavenge", "Rt.vecStoreYoung" ]
 
+
+{-| THE 4-BYTE WORD'S SEED ROOT (VAL-REMOVAL V1/U1c-2a): `Rt.copyVals`, the
+VALUE-CELL copy — `Rt.copyWords`'s twin for a block whose cells are half a
+machine word.  It is the `wordArmSeeds` shape again, one axis over: its DEFUN
+lives inside a `QBE_W32-ONLY` region in runtime.mid (so it does not exist at 8
+bytes at all), while its CALLERS (`Rt.applyPartGo`/`Rt.applyTailGo`) are SHARED
+defuns whose `rtDeps` rows are followed on BOTH widths — so an edge there would
+name an absent defun at 8 bytes and the checker would refuse the compile
+(`unknown global Rt.copyVals`, MEASURED).  A root, added by `Lower.lowerArm`
+only when the instance's word is 4 bytes, is the one shape that works.
+
+WHY IT EXISTS AT ALL: the apply family copies VALUE cells, and at 4 bytes a
+value cell is half a machine word — `Rt.copyWords` would copy two cells' worth
+of bytes per step and leave the odd tail unwritten (a wrong capture block, read
+back as params).
+-}
+word32Seeds : List String
+word32Seeds =
+    keepRtDependencies [ "Rt.copyVals" ]
 
 {-| The Mid-routed CONSTRUCTOR seeds (zigretire stage 5): the Rt defuns Lower
 retargets a surface construct to under QBE_MIDGC=1 — `Rt.con` (the ADT
