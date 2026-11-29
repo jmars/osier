@@ -18872,6 +18872,16 @@ finishModule s keys =
                 -- the hatch (the Mid route is the only route), so it is
                 -- unconditional.
                 ++ [ rtCallTwoRange s ]
+                -- F9: the WORD-ABI entry dispatch, WORD ARM ONLY — the class-2
+                -- path in `Rt.main` is a `>>> QBE_WORDVAL-ONLY` region and the
+                -- val arm refuses class 2 by name, so emitting the family there
+                -- would be 17 exported symbols nothing can call.
+                ++ (if wordArmLayout s.c.layout then
+                        rtCallwFuncs s.c.layout
+
+                    else
+                        []
+                   )
 
         -- Rt.* defuns (osier-consspike) are INTERNAL: no global Desc (only a
         -- GRef'd defun needs one, and surface code cannot GRef an Rt key), no
@@ -21825,6 +21835,69 @@ rtCallFuncs layout =
         (List.range 0 layout.maxArity)
 
 
+-- rt_callwN — THE WORD-ABI ENTRY DISPATCH (F9).  `Rt.main` names a defun from
+-- argv and has only its CODE POINTER, so it must go through a generated bridge
+-- (the rt_callN precedent).  But a word-ABI defun — every parameter one raw
+-- word, the result one raw word (the meta row's class 2) — takes neither of
+-- rt_callN's two transformations: it must NOT receive the caller's tagged
+-- Values, and its result is a raw word, not a Value.  So this bridge passes
+-- each argument THROUGH untouched (`l` in, `l` in the inner call) and hands the
+-- RAW result back through a caller-supplied cell.
+--
+-- WHY OUT-OF-BAND AND NOT A RESULT CLASS.  The Mid surface can only spell an
+-- indirect call as `aggcall val` (Ast's EAggCall has exactly two shapes, `ret`
+-- and `val`, and U3b made `val` the only legal one), and a `:val` call result
+-- is, per QBE's IL contract, "a POINTER to a memory location holding the
+-- value" — an address, not a word.  So the result cannot be read as the raw
+-- word the callee returned, and this family stores it into `out` instead; `Rt`
+-- reads it with `wload(out, 0)`.  The alternative — spelling the boxing here —
+-- would be a SECOND statement of `mknum`, which the untag/box discipline
+-- forbids.
+--
+-- NO `env` ARGUMENT in the inner call (unlike rt_callN's `ArgEnv`): the callee
+-- is a top-level defun, whose signature has no environment parameter.  The `e`
+-- parameter is kept so the driver's argument list has one shape for both
+-- families; it is passed as 0 and dropped here.
+rtCallwFuncs : RtLayout.ValLayout -> List Func
+rtCallwFuncs layout =
+    List.map
+        (\n ->
+            let
+                argNames =
+                    List.map (\i -> "a" ++ String.fromInt i) (List.range 0 (n - 1))
+
+                params =
+                    ( "fn", Base L )
+                        :: ( "e", Base L )
+                        :: ( "out", Base L )
+                        :: List.map (\a -> ( a, Base L )) argNames
+            in
+            { name = "rt_callw" ++ String.fromInt n
+            , export_ = True
+            -- The class is the VALUE-WORD class of this instance (FM-1's one
+            -- statement): the callee IS a word-ABI defun on the arm this family
+            -- is emitted for, so its result class is `l` at 8 bytes and `w` at
+            -- 4 — the same class the callee's own `function` line carries.
+            , ret = valueRetClassOf layout
+            , envParam = False
+            , params = params
+            , blocks =
+                [ { label = "start"
+                  , body =
+                        [ Call (Just "r")
+                            (valueRetClassOf layout)
+                            (Il.Tmp "fn")
+                            (List.map (\a -> ArgVal (Base L) (Il.Tmp a)) argNames)
+                        , Store (valueStoreOf layout) (Il.Tmp "r") (Il.Tmp "out")
+                        ]
+                  , jump = Ret (Just (Il.Tmp "r"))
+                  }
+                ]
+            }
+        )
+        (List.range 0 layout.maxArity)
+
+
 -- rt_call2r: the two-range apply bridge (stage 6 P1d Step B).  Rt.apply's
 -- saturated/over-applied arms build `buf = [captures(napp) ++ args(nargs)]`
 -- and hand it to rt_callN, whose callee blits its params from ONE contiguous
@@ -22094,13 +22167,60 @@ rtCallTwoRange s =
 -- the prologue and every call site — width 0 IS the `d` register — and
 -- `func.ret` is the class `rawAbiRetSigClass` gave the signature.  So the row
 -- cannot say `d` where the emitted `function` line says `l`, or the reverse.
+--
+-- F9 ADDED THE TWO WORD-ABI CLASSES.  2 IS THE WORD ABI: a defun whose every
+-- parameter is ONE raw word and whose result is one raw word (`defun chain(n :
+-- word) -> word`) is called correctly by NO other route: `rt_callN` hands it
+-- the caller's tagged VALUES (MEASURED on F1's tree: `UserMidElseif.chain 3`
+-- printed 5 instead of 40, `chain 0` printed `[]`, `onesided 1` SIGSEGVed) and
+-- the float class is a different register file.  The signal is `rawAbi` — the
+-- SAME `Mid.Rt.abiTable` membership (`wordAbiSig`) that decides this defun's
+-- prologue and every call site — so the class cannot name an ABI the emitted
+-- signature does not have.  Two exclusions keep it honest, and the first one
+-- has a class of its own since the fix round:
+--
+--   * width > 1 with a word result is CLASS 3, not 0.  A width-0 parameter is
+--     the `d` class (class 1 already claims it); a width>1 one is a STRUCT
+--     VALUE, so `rawAbi` still holds (a struct parameter FORCES the word ABI)
+--     while the callee reads a block ADDRESS — an argument the by-name driver
+--     can build on NEITHER arm: `rt_callwN` would pass a word where the
+--     address belongs, and `rt_callN` a tagged Value where the word belongs.
+--     Class 0 here was a SILENT MISCOMPILE (MEASURED, c789891: a struct-param
+--     `-> word` entry named by name SIGSEGVed, rc=139), so `Rt.main` refuses
+--     class 3 by name instead.
+--   * a non-word result is NOT class 2.  `rt_callwN` returns the raw word and
+--     the driver boxes it with `mknum`, which is a NUMBER constructor; an
+--     aggregate result (the `rawAbi` OVERRIDE keys, Rt-only and never in this
+--     table) has no box.
+--
+-- CLASS 0 IS THEREFORE EXACTLY THE VALUE ABI (`rt_callN` in, `:val` out): every
+-- signature this table can hand it is one the value ladder serves, and a
+-- word-ABI signature is class 2 or class 3 — never 0.  A `val` PARAMETER beside
+-- a word RESULT stays class 0, and correctly so: a `val` keeps the VALUE ABI
+-- (`wordAbiSig`), so the value boundary TAGS the returned word (`return 7`
+-- stores 56) and the driver's `:val` read is right (MEASURED: class-0 row,
+-- `UserMidWordStruct.valw 5` -> 7).
 entryAbiClass : PendingFunc -> Int
 entryAbiClass p =
     if List.any (\w -> w == 0) p.paramWidths || p.func.ret == Base D then
         1
 
+    else if p.rawAbi && isWordRetClass p.func.ret && not (List.all (\w -> w == 1) p.paramWidths) then
+        3
+
+    else if p.rawAbi && List.all (\w -> w == 1) p.paramWidths && isWordRetClass p.func.ret then
+        2
+
     else
         0
+
+
+{-| Is this the machine WORD class (the one `rt_callwN` forwards and `mknum`
+boxes)?  `l` at 8 bytes, `w` at 4 (VAL-REMOVAL's width axis) — never `d`, never
+an aggregate. -}
+isWordRetClass : AbiTy -> Bool
+isWordRetClass t =
+    t == Base L || t == Base W
 
 
 -- The driver's lookup table: one name string, one {name, code, arity} entry

@@ -457,10 +457,15 @@ is still the variable `word` plus one
 
 A native binary built through `tools/qbe/qbe-mk.sh` takes its **entry name on the
 command line** (`./prog Mod.f 4`). That driver (`Rt.main`) looks the name up in the
-`qbe_meta` table and calls it through `rt_callN`, which passes the caller's argument
-**Values** in `l` registers and reads a `:val` result. So the only legal by-name entry
-is the driver's own class — a **value-ABI** (`val` parameters, `val` result) defun,
-which is what an Osier `main` is.
+`qbe_meta` table and dispatches by the entry's ABI **class** in the row. Class 0 is the
+driver's own class — a **value-ABI** (`val` parameters, `val` result) defun, called
+through `rt_callN`, which passes the caller's argument **Values** in `l` registers and
+reads a `:val` result; that is what an Osier `main` is, and class 0 is *exactly* that —
+a word-ABI signature is class 2 or class 3, never 0. Class 2 is the **word ABI**
+(every parameter *one* raw word, the result one raw word), supported on the word arm —
+see below; class 3 is a **word result beside a struct-VALUE parameter**, which no
+by-name route can build, and is refused (below); class 1 is a `d` register somewhere,
+and is refused.
 
 An entry whose *signature* uses a `d` register — a `float` parameter (the DPARAM class)
 or a `float` result — is a different ABI, and calling it that way is a **silent
@@ -480,16 +485,79 @@ qbe-rt: entry 'UserMidFlt.half' takes or returns a float (d register) - the by-n
 
 exit 2, no binary output. **The way out is to call the defun from `.mid` code** (a
 direct `call Mod.half(n)` is correct — that is what DPARAM fixed), or to export it and
-call it through a `val` wrapper. The refuse is `d`-class **only**: a word-ABI
-`-> word` entry is not refused, and that is deliberate scope — but do not read it as
-supported: the driver hands such a callee a tagged **Value** where its raw-word
-signature reads a word (measured: `UserMidElseif.chain 3` prints `5`, not `40`). That
-misdispatch predates this rule, is not covered by it, and needs its own unit.
+call it through a `val` wrapper.
+
+The third class is the **word ABI** (F9): a `defun f(.. : word) -> word` whose every
+parameter is *one* raw word and whose result is one machine word. The row says `2`,
+derived from `rawAbi` — the same `Mid.Rt.abiTable` membership the emitted `function`
+line comes from — with a width-one parameter list and a word result class. Two
+exclusions keep it honest: a `d` result is class 1, and a **width>1 parameter — a
+STRUCT VALUE — beside a word result is class 3**, refused by name rather than
+misdispatched (below). On the **word arm** the driver untags each argument with
+the arm's own `payload(v, 0)`, dispatches through the generated `rt_callw0..16` family
+(raw `l` arguments passed through untouched, the raw result handed back through a
+caller cell — a Mid `aggcall val` yields an aggregate *address*, not a word) and boxes
+the result with `mknum` into the slot the print path already reads. Measured through
+the real driver: `UserMidElseif.chain 3` -> `40` (was `5`), `chain 0` -> `10` (was
+`[]`), `onesided 1` -> `22` (was rc=139), `UserMidWordEntry.zero` -> `7`, `add2 5 7` ->
+`12`, `neg 5` -> `-5`, `neg -5` -> `5`, and `big` (2^61, outside the i61 fixnum range)
+-> `2305843009213693952` — `mknum` takes its box arm rather than truncating, and that
+box is the documented bound of a word-ABI entry's result.
+
+Two arms do **not** support class 2 and say so by name rather than misdispatching. The
+**value arm** (its test is `class >= 2`, so class 3 is refused there too):
+
+```
+qbe-rt: entry 'UserMidWordEntry.neg' has a raw-word signature - the by-name driver passes Values (word arm: supported); export a val wrapper
+```
+
+(exit 2; F1's `d` refuse above is unchanged beside it), and a **4-byte value word**
+(`a word-ABI entry is not dispatchable at a 4-byte value word`) — that path is not
+ported, so it refuses instead of reading a 4-byte word through an 8-byte load.
+
+**Class 3** is refused by name on **both** arms, because the by-name driver cannot
+build its argument on either: the callee reads a block *address* for the struct
+parameter, while the driver holds only parsed argument words (`rt_callwN` would pass a
+word where the address belongs) or Values (`rt_callN` a Value where the word belongs).
+Before the fix round the row said `0` — the value ladder — and the call was a silent
+miscompile: **measured** on `c789891`, `UserMidWordStruct.take 5` (a `defun
+take(p : Pair) -> word`) **SIGSEGVed**, rc=139. On the word arm:
+
+```
+qbe-rt: entry 'UserMidWordStruct.take' takes a struct or value parameter with a word result - the by-name driver cannot pass it (word arm: supported for all-word signatures); export a val wrapper
+```
+
+exit 2, and nothing is dispatched. A `val` **parameter** beside a word result is *not*
+this class and needs no refuse: a `val` keeps the value ABI (`wordAbiSig`), so the
+value boundary tags the returned word (`return 7` stores `56`) and the driver's `:val`
+read is right — measured with `valw` as the entry, `UserMidWordStruct.valw 5` -> `7`,
+exit 0. Such a body cannot
+read a raw word of its `val` parameter, though: the lowering refuses it loudly
+(`qbe: raw WORD node in a value position — word producers …`), so the shape is admitted
+only where the result is a value-boundary word.
+
 Citations: `TestMain` rows ``F1 (a) THE META ROW CARRIES THE ENTRY'S ABI CLASS…``,
 ``F1 (b) THE DRIVER REFUSES A `d`-CLASS ENTRY BY NAME…`` (the class test is a 64-bit
 compare against `2^32`, because Mid's `word` shift is 32-bit), ``F1 (c) THE CLASS
-CANNOT DRIFT FROM THE SIGNATURE…``; `qbe-check.sh` rows `err-f1-flt`, `err-f1-dparam`,
-`err-f1-add` (golden + exit 2) and `f1-wordentry-notrefused` (the narrowness row).
+CANNOT DRIFT FROM THE SIGNATURE…``; F9's ``F9 (a) THE META ROW'S CLASS IS 2 FOR A
+WORD-ABI ENTRY…``, ``F9 (b) THE WORD ARM DISPATCHES A CLASS-2 ENTRY THROUGH
+`rt_callwN`…``, ``F9 (c) THE CLASS CANNOT DRIFT FROM THE SIGNATURE…``, ``F9 (d) THE
+VALUE ARM REFUSES A CLASS-2 ENTRY BY NAME…``, ``F9 (e) AT A 4-BYTE VALUE WORD THE
+CLASS-2 PATH DIES BY NAME…``, and the fix round's ``F9 (f) A STRUCT-VALUE PARAMETER
+BESIDE A WORD RESULT IS CLASS 3…`` and ``F9 (g) A `val` PARAMETER BESIDE A WORD RESULT
+STAYS CLASS 0…``; `qbe-check.sh` rows `err-f1-flt`, `err-f1-dparam`, `err-f1-add`
+(golden + exit 2), `f1-wordentry-notrefused` (the narrowness row), the F9 by-name rows
+`user-mid-wordentry` (the value-ABI control), `f9-word-ar0`, `f9-word-ar2`,
+`f9-word-ar1-neg`, `f9-word-negarg`, `f9-word-big`, `f9-word-elseif-chain`,
+`f9-word-elseif-onesided`, `err-f9-val-wordentry`, and the fix round's
+`user-mid-wordstruct` (control), `f9-word-structparam` (class 3, rc=2),
+`f9-word-valparam` (class 0, prints 7 with `valw` as the entry) and
+`err-f9-val-wordstruct` (class 3 on the
+value arm). The **4-byte** class-2 die (`rc=1`, measured by hand) has no by-name row
+on purpose: the 4-byte reservation before it is address-space luck on this host
+(29/30 runs reached the die, the rest died in `gcInit` on an identical `.ssa`), so the
+refuse is pinned by the emit text — `TestMain` row ``F9 (e)…`` — rather than by a flaky
+row.
 
 ---
 

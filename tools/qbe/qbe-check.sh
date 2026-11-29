@@ -738,14 +738,12 @@ run_err_mid() {
 }
 
 # run_norefuse_mid — the F1 NARROWNESS row: a group's `.mid` entry that the
-# new guard must NOT touch.  Asserts the two halves of "not refused" — the run
-# exits 0 and neither driver message (the F1 `d`-class refuse, the
-# not-in-qbe_meta one) appears — and prints what it DID print, because a
-# `-> word` (word-ABI, no `d`) entry is not a legal by-name entry either: the
-# driver passes VALUES where a raw-word signature expects a word (MEASURED on
-# 981def5: `UserMidElseif.chain 3` prints `5`, not 40).  That misdispatch is
-# PRE-EXISTING and OUT of this unit's scope — this row exists so a later
-# widening of the guard cannot land silently, not to pin the wrong output.
+# `d`-class guard must NOT touch.  Asserts the two halves of "not refused" — the
+# run exits 0 and neither driver message (the `d`-class refuse, the
+# not-in-qbe_meta one) appears — and prints what it DID print, so a later
+# widening of the guard cannot land silently.  It deliberately does NOT pin the
+# value: the by-name WORD-ABI route is F9's subject, and the values it prints
+# are pinned by the `f9-word-*` rows (`run_err_mid`, golden + exit code).
 run_norefuse_mid() {
   local name="$1" entry="$2" fixture="$3" mid="$4"; shift 4
   local cli=("$@")
@@ -765,7 +763,7 @@ run_norefuse_mid() {
       echo "FAIL $name: the driver printed a refusal ($nat_out)"
       FAIL=1; return;;
   esac
-  echo "PASS $name: NOT refused, exit 0 (prints '${nat_out:0:40}' — the pre-existing value/raw-word misdispatch, out of scope)"
+  echo "PASS $name: NOT refused, exit 0 (prints '${nat_out:0:40}' — this row pins only the not-refused halves; the VALUE is pinned by the f9-word-* rows)"
 }
 
 # ---- the slice fixtures (in-scope constructs only) ----
@@ -991,14 +989,84 @@ run_err_mid err-f1-flt UserMidFltRun.main tools/qbe/fixtures/user-mid-flt.elm to
 run_err_mid err-f1-dparam UserMidDparamRun.main tools/qbe/fixtures/user-mid-dparam.elm tools/qbe/fixtures/user-mid-dparam.mid 2 UserMidDparam.lt 1.0
 run_err_mid err-f1-add UserMidDparamRun.main tools/qbe/fixtures/user-mid-dparam.elm tools/qbe/fixtures/user-mid-dparam.mid 2 UserMidDparam.add 1.0 2
 # THE NARROWNESS ROW: the refuse is `d`-class ONLY.  A word-ABI `-> word` entry
-# has no `d` register, so the guard must not fire on it — and it does not.  What
-# such an entry DOES do by name is a SEPARATE, PRE-EXISTING defect (the driver
-# passes a tagged VALUE where the raw-word signature reads a word: MEASURED,
-# `UserMidElseif.chain 3` prints `5`, not 40; `onesided 1` segfaults), so this
+# has no `d` register, so the guard must not fire on it — and it does not.  This
 # row asserts only the two halves of "not refused" (exit 0, neither driver
-# message) and prints what it printed.  It is here so a later WIDENING of the
-# guard cannot land silently, and it does NOT pin the wrong output.
+# message), so a later WIDENING of the guard cannot land silently; the VALUE
+# such an entry prints by name is F9's subject and is pinned by the
+# `f9-word-*` rows below (`UserMidElseif.chain 3` prints `40` since F9 — it
+# printed `5` when this row was written, the pre-existing misdispatch).
 run_norefuse_mid f1-wordentry-notrefused UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid UserMidElseif.chain 3
+
+# F9 — THE WORD-ABI ENTRY, NAMED ON THE COMMAND LINE (the meta row's class 2).
+# A `defun f(.. : word) -> word` whose parameters are all ONE raw word takes the
+# WORD ABI: `l` registers in, one `l` out, no Value anywhere.  The driver has
+# only the entry's code pointer and the caller's argument VALUES, so it used to
+# call it through `rt_callN`, which hands the callee the caller's TAGGED words
+# and reads the result as a Value.  MEASURED on the base tree (6b042b9, pristine
+# worktree, real driver path): `UserMidElseif.chain 3` printed `5` (the raw 40
+# read as a tagged value), `chain 0` printed `[]` (raw 10 whose low tag is nil),
+# `onesided 1` SIGSEGVed (rc=139).  Now the driver untags each argument with the
+# arm's own `payload(v, 0)`, dispatches through the generated `rt_callwN` family
+# (raw `l` in, raw `l` out, the result through a caller cell) and BOXES it with
+# `mknum`.  Every row below is a different arity or value kind, and each golden
+# is the driver's stdout with exit 0 (the `want_rc` half of `run_err_mid`, which
+# compares the golden AND the exit code):
+#
+#   * `user-mid-wordentry` — the value-ABI CONTROL: the same four word-ABI defuns
+#     reached by ordinary calls, so the group's own answer(1) = 9 must not move;
+#   * `f9-word-ar0` — arity 0: no argument cell is read at all;
+#   * `f9-word-ar2` — arity 2, so the second cell address (`a1`) is exercised;
+#   * `f9-word-ar1-neg` / `f9-word-negarg` — a NEGATIVE word in and out, both
+#     directions: the sign must survive `payload`/`mknum`;
+#   * `f9-word-big` — a result OUTSIDE the i61 fixnum range: `mknum` BOXES it
+#     (`Rt.boxInt`) instead of truncating, so 2^61 prints exactly;
+#   * `f9-word-elseif-*` — the F1 fixtures' word-ABI twins by name, which is
+#     where the defect was found;
+#   * `err-f9-val-wordentry` — the VALUE ARM's refuse by name (the val arm has no
+#     `rt_callwN` family and no tagged-word untag, and it is being dropped).
+run_mid user-mid-wordentry UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wordentry.elm tools/qbe/fixtures/user-mid-wordentry.mid
+run_err_mid f9-word-ar0 UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wordentry.elm tools/qbe/fixtures/user-mid-wordentry.mid 0 UserMidWordEntry.zero
+run_err_mid f9-word-ar2 UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wordentry.elm tools/qbe/fixtures/user-mid-wordentry.mid 0 UserMidWordEntry.add2 5 7
+run_err_mid f9-word-ar1-neg UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wordentry.elm tools/qbe/fixtures/user-mid-wordentry.mid 0 UserMidWordEntry.neg 5
+run_err_mid f9-word-negarg UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wordentry.elm tools/qbe/fixtures/user-mid-wordentry.mid 0 UserMidWordEntry.neg -5
+run_err_mid f9-word-big UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wordentry.elm tools/qbe/fixtures/user-mid-wordentry.mid 0 UserMidWordEntry.big
+run_err_mid f9-word-elseif-chain UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid 0 UserMidElseif.chain 3
+run_err_mid f9-word-elseif-onesided UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid 0 UserMidElseif.onesided 1
+QBE_VALREP=val run_err_mid err-f9-val-wordentry UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wordentry.elm tools/qbe/fixtures/user-mid-wordentry.mid 2 UserMidWordEntry.neg 5
+# F9 FIX ROUND — THE MIXED SIGNATURE BESIDE A WORD RESULT (class 3).  A `->
+# word` defun with a STRUCT VALUE parameter is WORD-ABI but not all-words: its
+# parameter is the struct's LAYOUT SIZE (2 here), because the callee reads a
+# block ADDRESS.  The row used to say class 0 — the value ladder — and the call
+# was a SILENT MISCOMPILE: MEASURED on c789891, `UserMidWordStruct.take 5` named
+# by name SIGSEGVed (rc=139; the tagged fixnum 5 dereferenced as a Pair
+# address).  It is class 3 now and the driver refuses it BY NAME on both arms
+# (the value arm's `class >= 2` refuse covers it, since its test is `>= 2^33`).
+# `valw` is the NEAR-MISS that must stay class 0: a `val` keeps the VALUE ABI,
+# so the value boundary TAGS its word result and the value ladder serves it —
+# by name `valw 5` -> 7, exit 0, WITH `valw` AS THE COMPILED ENTRY (turning it
+# into a class-3 refuse would break a working entry, which is the cost this
+# pair of rows pins).  The entry argument is `valw` and not `Run.main` on
+# purpose: only `answer` roots the module, `answer` cannot call `valw` in a
+# word position (a non-rawAbi call is a `:val` producer), so under
+# `UserMidWordStructRun.main` the defun is PRUNED and gets no meta row
+# (MEASURED: `bin UserMidWordStruct.valw 5` -> rc=2 `not in qbe_meta`).
+run_mid user-mid-wordstruct UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid
+run_err_mid f9-word-structparam UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 2 UserMidWordStruct.take 5
+run_err_mid f9-word-valparam UserMidWordStruct.valw tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 0 UserMidWordStruct.valw 5
+QBE_VALREP=val run_err_mid err-f9-val-wordstruct UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 2 UserMidWordStruct.take 5
+# F9 NICE-TO-HAVE (F2) — THE 4-BYTE-WORD REFUSE HAS NO BY-NAME ROW, ON PURPOSE.
+# The class-2 ladder is W64-only (`Rt.main` reads the raw result cell as one
+# machine word), so at QBE_WORDWIDTH=32 a word-ABI entry dies by name through
+# `Rt.die` and exits 1 (MEASURED by hand: "qbe-rt: w32: a word-ABI entry is not
+# dispatchable at a 4-byte value word (F9 = W64 only) - the driver reads the raw
+# result as one machine word. Refusing.", rc=1).  A row CANNOT pin it: the
+# 4-byte reservation before it (Rt.gcInit asks mmap for two LOW hints under
+# 2^28) is address-space luck on this host — MEASURED 29/30 and 36/40 runs
+# reached the class-2 die and the rest died in gcInit with "no low reservation
+# was free", on an IDENTICAL .ssa (md5 d1bf19c0...).  A ~3% flaky FAIL in the
+# gate is worse than no row, so the refuse stays pinned by the EMIT text
+# instead (`TestMain` row "F9 (e) AT A 4-BYTE VALUE WORD THE CLASS-2 PATH DIES
+# BY NAME") plus that hand measurement.
 # M3-rtcall: a user .mid `call Rt.<exported>` (an EXPORTED runtime key), end to
 # end.  user-mid-rtcall.mid's `RtCall.read` calls `Rt.read-file-as-string`
 # (exported, so J2 accepts it); before this unit the callee was never SEEDED

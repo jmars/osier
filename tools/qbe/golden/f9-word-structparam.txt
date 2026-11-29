@@ -1,0 +1,1 @@
+qbe-rt: entry 'UserMidWordStruct.take' takes a struct or value parameter with a word result - the by-name driver cannot pass it (word arm: supported for all-word signatures); export a val wrapper
