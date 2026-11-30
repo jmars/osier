@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**810 registered checks.** Run from the repo root, the gate prints
-`PASS=810 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**813 registered checks.** Run from the repo root, the gate prints
+`PASS=813 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -864,10 +864,13 @@ fails loudly rather than letting this listing go stale.
 | 804 | `hkt_functor_ambig` | `elmerr` | — | `ambiguous instance for HktFunctorAmbig.Functor a: HktFunctorAmbig, HktFunctorAmbig` | — | — | `hkt_functor_ambig.elm` |
 | 805 | `hkt_peruse` | `run` | `main` | `"2\|s"` | — | — | `hkt_peruse.elm` |
 | 806 | `hkt_noarity` | `elmerr` | — | `cannot unify number with List Int Int` | — | — | `hkt_noarity.elm` |
-| 807 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
-| 808 | `lens_example` | `lens_example` | `main` | `"36\|7\|37\|36\|jo!\|TTTTTTT\|n=36"` | — | — | `LensExample.elm` |
-| 809 | `lens_dict_proj` | `lens_dict_proj` | `main` | `"42\|42\|7"` | — | — | `lens_dict_proj.elm` |
-| 810 | `lens_dict_case` | `lens_dict_case` | `main` | `"36"` | — | — | `lens_dict_case.elm` |
+| 807 | `hkt_partial_saturated` | `elmerr` | — | `List is a type, not a type constructor: Functor's parameter f expects Type -> Type` | — | — | `hkt_partial_saturated.elm` |
+| 808 | `hkt_partial_overapply` | `elmerr` | — | `cannot unify a with HktPartialOverapply.Const Int String` | — | — | `hkt_partial_overapply.elm` |
+| 809 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
+| 810 | `lens_example` | `lens_example` | `main` | `"36\|7\|37\|36\|jo!\|TTTTTTT\|n=36"` | — | — | `LensExample.elm` |
+| 811 | `lens_dict_proj` | `lens_dict_proj` | `main` | `"42\|42\|7"` | — | — | `lens_dict_proj.elm` |
+| 812 | `lens_dict_case` | `lens_dict_case` | `main` | `"36"` | — | — | `lens_dict_case.elm` |
+| 813 | `lens_view_const` | `lens_view_const` | `main` | `"ada\|ada\|36"` | — | — | `lens_view_const.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 810 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 813 checks.

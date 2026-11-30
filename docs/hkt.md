@@ -95,11 +95,16 @@ candidate (`docs/implicits.md` §5.3).
      pointwise. Constructor application is **injective** (the standard HKT rule; the
      premise is named in `docs/research/row-gadt-calculus.md` §8 item 12);
    - `(TApp (TVar f) as, TCon n args)` and its mirror — equal arity, bind `f` to the bare
-     `TCon n []`, then the arguments pointwise.
+     `TCon n []`, then the arguments pointwise. Since P10 (§8) a LONGER written
+     application binds `f` to the constructor's PREFIX instead — `f b ~ Const c b` is
+     `f := Const c` — which is what a partially applied constructor is.
    Everything else — a `TApp` against a function, tuple, record, label, polytype, or an
    arity mismatch — is `CannotUnify`. `bindVar`'s kind guard
-   (`Type/Unify.elm:711`, predicate `kindAdmitsBinding` `:767-781`) admits, under a
-   `KArrow` variable, **only** a bare `TCon _ []` or a same-kind variable;
+   (`Type/Unify.elm:711`, predicate `kindAdmitsBinding`) admits, under a
+   `KArrow` variable, a bare `TCon _ []`, a same-kind variable, or — P10 — a PARTIALLY
+   APPLIED constructor whose remaining kind IS the variable's kind
+   (`arity n - length args == kindArity kind`, with `n`'s arity from
+   `Env.ctorArities`; an unknown name is a refusal, never a guess).
    `sameKindUnifiable` (`:611-615`) is structural, so `Type -> Type` never aliases
    `Type -> Type -> Type`.
 6. **`zonk` reduces a resolved head** (`TApp (TCon n as) args` → `TCon n (as ++ args)`,
@@ -216,6 +221,12 @@ Both are over-refusals (sound direction), never a hole.
   A projection inside a `case` on a NON-FLEX constructor parameter is ADMITTED since the
   existential payload seat (rows `lens_dict_case` `"36"`, `lens_dict_proj` `"42|42|7"`); the one
   spelling still refused in that family is a record-ALIAS ctor's payload field — not the lens.
+- **A partially applied constructor IS a constructor** since P10 (§8): `Const b` — a
+  constructor of arity 2 applied to one argument, kind `Type -> Type` — may be bound to a
+  constructor variable, at the bare position (`Functor f` meeting `Functor (Const c)`) and at
+  the applied one (`f b ~ Const c b`). The bar is unchanged: a SATURATED application
+  (`List Int`) and an over-applied `TCon` are still refused (`hkt_partial_saturated`,
+  `hkt_partial_overapply`), because the guard reads the constructor's arity.
 - **No convert-time arity or unknown-name validation** (P2).
 - **No Lean mechanization.** R-KIND-APP is implemented and not mechanized, with its
   injectivity premise named (`docs/research/row-gadt-calculus.md` §8 item 12); the
@@ -236,6 +247,7 @@ Both are over-refusals (sound direction), never a hole.
 | P7 | Lean R-KIND-APP + the injectivity premise | a kind judgement in `lean/Typing.lean` first |
 | P8 | a pretty-printer for `KArrow` variables | `Rep.pretty` says `a` for `f : Type -> Type` today |
 | P9 | A4 lenses — LANDED (U2 `ecd6ba7`, `docs/lenses.md`): the alias-of-record hybrid, the dictionary explicit; the case-in-field boundary OPENED by the existential payload seat (`lens_dict_case`, `lens_dict_proj`) | the next checker seat in that family is the record-ALIAS ctor's payload field, not the lens |
+| P10 | the PARTIALLY APPLIED CONSTRUCTOR at a constructor variable — LANDED (`docs/lenses.md` §8 has the A4-side history): the application rule binds the head to the constructor's PREFIX and `kindAdmitsBinding` admits `TCon n args` at kind `k` iff `arity n - length args == k`, with the arity from `Env.ctorArities` -> `Unify.State.ctorArities` | `lens_view_const` (a `view` DERIVED from `run` through the Const functor, `"ada|ada|36"`); the bars `hkt_partial_saturated`/`hkt_partial_overapply` stay refused |
 
 ## 9. Reproduce
 

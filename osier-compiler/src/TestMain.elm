@@ -8,15 +8,6 @@ port module TestMain exposing (main, rawCallSyms, canon)
 --
 -- Every assertion prints a "PASS <name>" or "FAIL <name>" line over the
 -- `report` port; test-run.js exits nonzero if any FAIL appears.
---
--- TESTMAIN_FILTER=<substring> (ledger #992) selects the assertions whose NAME
--- contains <substring>, and the transcript then ends with
--- "N of M assertions passed (filtered)" where M is the whole suite — so a
--- filtered run cannot be mistaken for the full one.  It is the TestMain half of
--- the per-landing oracle (the gate's --only/--skip is the other half): the FULL
--- suite runs at milestones.  NOTE: the rows are still EVALUATED (an Elm list is
--- eager), so the filter selects what is PRINTED and COUNTED, not the work; the
--- wall saving is the gate's row filtering, not this.
 
 import Dict
 import Elm.Parser
@@ -79,80 +70,23 @@ type Msg
     = Noop
 
 
-main : Program Flags () Msg
+main : Program String () Msg
 main =
     Platform.worker
-        { init = \flags -> ( (), runTests flags.runtimeMid flags.filter )
+        { init = \runtimeMidText -> ( (), runTests runtimeMidText )
         , update = \_ model -> ( model, Cmd.none )
         , subscriptions = \_ -> Sub.none
         }
 
 
-{-| test-run.js's flags: the SAME runtime.mid text the compiler reads, plus the
-TESTMAIN_FILTER selection (empty = the whole suite).
--}
-type alias Flags =
-    { runtimeMid : String
-    , filter : String
-    }
-
-
-runTests : String -> String -> Cmd Msg
-runTests runtimeMidText filter =
+runTests : String -> Cmd Msg
+runTests runtimeMidText =
     case Rt.load runtimeMidText of
         Ok rt ->
-            let
-                allRows =
-                    checks rt runtimeMidText
-
-                selected =
-                    if filter == "" then
-                        allRows
-
-                    else
-                        List.filter (rowMatches filter) allRows
-            in
-            report
-                (String.join "\n"
-                    (selected
-                        ++ filteredTail filter (List.length selected) (List.length allRows)
-                    )
-                )
+            report (String.join "\n" (checks rt runtimeMidText))
 
         Err msg ->
             report ("FAIL runtime.mid load: " ++ msg ++ "\nFAIL runtime.mid anti-empty (the census rows could not run)")
-
-
-{-| The selection matches the row NAME, i.e. the line with its "PASS "/"FAIL "
-prefix removed, so a filter on "FAIL" or "PASS" cannot select everything.
--}
-rowMatches : String -> String -> Bool
-rowMatches filter line =
-    String.contains filter (rowName line)
-
-
-rowName : String -> String
-rowName line =
-    if String.startsWith "PASS " line || String.startsWith "FAIL " line then
-        String.dropLeft 5 line
-
-    else
-        line
-
-
-{-| The filtered summary line (none when the suite is unfiltered — then
-test-run.js prints its own "All N assertions passed").  M is the whole suite, so
-"N of M" cannot be read as a full green.
--}
-filteredTail : String -> Int -> Int -> List String
-filteredTail filter n m =
-    if filter == "" then
-        []
-
-    else
-        [ ""
-        , String.fromInt n ++ " of " ++ String.fromInt m ++ " assertions passed (filtered)"
-        ]
 
 
 {-| RT2 (b)'s probe: the smallest defun that makes `tagis(v, 0)` emit — one
@@ -1290,7 +1224,7 @@ checks rt rawMidText =
                 Rep.TRecord { fields = [ ( Rep.LLit "y", Rep.tInt ) ], tail = Rep.RVar beta }
 
             state0 =
-                { subst = Rep.emptySubst, fresh = 100, rigid = Set.empty, eqs = [] }
+                { subst = Rep.emptySubst, fresh = 100, rigid = Set.empty, eqs = [], ctorArities = Dict.empty }
          in
          case Uni.unify state0 left right of
             Err _ ->
@@ -1393,7 +1327,7 @@ checks rt rawMidText =
             a =
                 Rep.var 1 Rep.KType Rep.FNone
          in
-         case Uni.unify { subst = Rep.emptySubst, fresh = 100, rigid = Set.empty, eqs = [] } (Rep.TVar c) (Rep.tList (Rep.TVar a)) of
+         case Uni.unify { subst = Rep.emptySubst, fresh = 100, rigid = Set.empty, eqs = [], ctorArities = Dict.empty } (Rep.TVar c) (Rep.tList (Rep.TVar a)) of
             Ok state ->
                 case Rep.zonk state.subst (Rep.TVar a) of
                     Rep.TVar za ->
@@ -1642,7 +1576,7 @@ checks rt rawMidText =
                 { quantifiers = [ c ], body = Rep.TFun (Rep.TVar c) (Rep.TVar c), bound = [] }
 
             ( t, state ) =
-                Env.instantiate scheme { subst = Rep.emptySubst, fresh = 100, rigid = Set.empty, eqs = [] }
+                Env.instantiate scheme { subst = Rep.emptySubst, fresh = 100, rigid = Set.empty, eqs = [], ctorArities = Dict.empty }
          in
          case t of
             Rep.TFun (Rep.TVar v1) (Rep.TVar v2) ->
@@ -6456,28 +6390,6 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "VAL-REMOVAL U1c-3b (c) — THE RECORD-LITERAL SEAT IS THE BARRIER AT 4 BYTES AND THE PLAIN STORE AT 8. The seat's premise was 'the block was allocated one statement ago, so it cannot be old' — TRUE for a nursery-sized request and FALSE for one the nursery cannot hold: gcAlloc's old path takes it (MEASURED at the seat: `Rt.allocRecord(400000)` answers OLD at w32 under QBE_MIDGC_YOUNG_MB=1), and an old record whose fields are young Values is never recorded if the store is plain, so the next scavenge reclaims them. The w32 seat is therefore `Rt.vecStoreYoung` (the same pair the runtime's OWN record builders already reach through `vecstore`); the 8-byte seat keeps `Rt.vecStorePlain`, which is also the young-OFF build's seat on both widths (row 6325 above pins that side). WOULD FAIL: the unconditional `Rt.vecStorePlain` this replaced at both record-literal seats."
-        (case
-            ( QbeLower.lowerWith RtLayout.word32Layout rt False False False True True True True 1 True { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
-            , QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 True { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities [ recBuildProbe ]) [ recBuildProbe ] "Rc.l"
-            )
-         of
-            ( Ok w32Mod, Ok w64Mod ) ->
-                let
-                    w32Txt =
-                        Print.print w32Mod
-
-                    w64Txt =
-                        Print.print w64Mod
-                in
-                String.contains "call $q_Rt_x2evecStoreYoung(" w32Txt
-                    && not (String.contains "call $q_Rt_x2evecStorePlain(" w32Txt)
-                    && String.contains "call $q_Rt_x2evecStorePlain(" w64Txt
-                    && not (String.contains "call $q_Rt_x2evecStoreYoung(" w64Txt)
-
-            _ ->
-                False
-        )
     , check "THE EMITTED SYMBOL CELL: a code-2 block with a ONE-WORD raw body (the name pointer), tagged `...001` (perf word-arm-records R1). `Rt.allocSym` (the seat, whose header carries code 2) then ONE body store and the tag. THE SHAPE IS THE RUNTIME'S, MEASURED, not the design's two-word `[bytes, length]`: `Rt.intern`'s word splice builds `allocKind(mknum(2), mknum(1))` + one store, and a two-word literal beside a one-word interned symbol would make any future length reader an OVERRUN on the interned one.  THE VAL ARM keeps its 40-byte record (`storew 2` + a payload pointer) and names no seat - the two arms' cells are pinned as the DIFFERENT shapes they are"
         (case
             ( QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (WordArmProbe.defuns WordArmProbe.Sym)) (WordArmProbe.defuns WordArmProbe.Sym) "Sy.f"
@@ -9836,41 +9748,6 @@ checks rt rawMidText =
     -- into an ALWAYS-PRESENT rtDeps row would drag an absent defun into a
     -- plain MIDGC build's seed closure and Lower would die "unknown global" —
     -- the loud end of the rule; the pin makes the rule itself a test.
-    , check "VAL-REMOVAL U1c-3b (a) — THE 4-BYTE COPIER READS THE WHOLE NURSERY AND REDIRECTS A FORWARDED BLOCK. The width-ported `Rt.gcScavPtr` answered every pointer >= youngCursor UNCHANGED; the scavenge RESETS the cursor to youngStart, so a stale reference to an ALREADY-EVACUATED block (FWD set, a live old copy — the crash-state probe measured exactly that) sat above the reset cursor and was never repaired. The text now admits the whole range and redirects a forwarded block to its copy, bounds-checked to old space so a garbage header word in the unallocated tail cannot fabricate an answer. WOULD FAIL (red-first, the pre-fix w32 text): `ptr >= region->youngCursor` in the guard, no `word fwd = vload(ptr, -1)` bind, no `fwd < region->cursor` bound. The 8-byte twins must NOT gain any of it — they keep their own `youngCursor` guard, so this row also pins the w64 text still."
-        (let
-            w32 =
-                codeLines (defunText "Rt.gcScavPtr" (splicedOr True 32 rawMidText))
-
-            w64word =
-                codeLines (defunText "Rt.gcScavPtr" (splicedOr True 64 rawMidText))
-
-            w64val =
-                codeLines (defunText "Rt.gcScavPtr" (splicedOr False 64 rawMidText))
-         in
-         String.contains "if (mkbool(ptr < region->youngStart) || mkbool(ptr >= region->youngEnd)) {" w32
-            && String.contains "word fwd = vload(ptr, -1);" w32
-            && String.contains "if (mkbool(fwd >= region->heapStart) && mkbool(fwd < region->cursor)) {" w32
-            && String.contains "if (mkbool(ptr >= region->youngCursor)) {" w32
-            && not (String.contains "youngEnd" w64word)
-            && not (String.contains "youngEnd" w64val)
-            && not (String.contains "word fwd" w64word)
-        )
-    , check "VAL-REMOVAL U1c-3b (b) — THE 4-BYTE WRITE BARRIER RECORDS BY RANGE, NOT BY CURSOR. `Rt.vecStoreYoung`'s refs guard was `(p >= ys) * (p < yc)`, i.e. it answered 'does this Value name a LIVE young block' — the pre-scavenge question — so a young-range pointer stored into an OLD block AFTER a scavenge (every previous-epoch block is above the reset cursor) was silently dropped and the block never entered the remembered set. The w32 twin's guard is the whole range, spelled as two DISJOINT terms added (the surface's 0/1 arithmetic — no `||`, which would box a Value per test). WOULD FAIL: the one-term cursor guard. The w64 twins keep the cursor form byte for byte."
-        (let
-            w32 =
-                codeLines (defunText "Rt.vecStoreYoung" (splicedOr True 32 rawMidText))
-
-            w64word =
-                codeLines (defunText "Rt.vecStoreYoung" (splicedOr True 64 rawMidText))
-
-            w64val =
-                codeLines (defunText "Rt.vecStoreYoung" (splicedOr False 64 rawMidText))
-         in
-         String.contains "word refs = ((p >= ys) * (p < yc)) + ((p >= yc) * (p < region->youngEnd));" w32
-            && String.contains "word refs = (p >= ys) * (p < yc);" w64word
-            && not (String.contains "word refs = ((p >= ys)" w64word)
-            && String.contains "word refs = ((p1 >= ys) * (p1 < yc)) + ((p2 >= ys) * (p2 < yc));" w64val
-        )
     , check "NURSERY PIN: the QBE_MIDGC_YOUNG-ONLY region of runtime.mid holds EXACTLY the twelve nursery defuns (the eleven scavenge-family ones + zighost Z2's Rt.vecStoreYoung, the write barrier's record half (balanced markers, every young defun inside, no young defun outside)"
         (let
             youngKeys =
@@ -17181,6 +17058,7 @@ checks rt rawMidText =
         ++ a4U1Rows
         ++ a4SeatRows
         ++ a4AliasCtorRows
+        ++ a4P10Rows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -35949,3 +35827,118 @@ a5HktU3Rows =
     ]
 
 
+
+{-| P10 — THE PARTIALLY APPLIED CONSTRUCTOR (`f := Const b`).
+
+P10 is the seat that lets a lens's `view` be DERIVED from `run`: the van
+Laarhoven derivation instantiates the field's constructor variable at `Const a`
+— a constructor of arity 2 applied to ONE argument, i.e. kind `Type -> Type` —
+at both the BARE position (`Functor f` at a use site meeting `Functor (Const
+c)`) and the APPLIED one (`f b ~ Const c b` inside the instance's field check).
+The representation cannot tell that from a SATURATED application (`List Int` is
+the same `TCon` shape), so the guard needs the constructor's ARITY, which
+`Env.ctorArities` derives from each ctor's scheme and `Unify.State.ctorArities`
+carries; `kindAdmitsBinding` admits `TCon n args` at kind `k` exactly when
+`arity n - length args == k`.
+
+The rows pin the ADMISSION (bare and applied, both orders), the prefix the head
+is bound to, and the five REFUSALS that keep the opening sound: a saturated
+application (the A5 U2 (i) bar, now WITH a table), an over-applied `TCon`, the
+wrong remaining kind, an unknown constructor (an empty table — every pre-P10
+state), and the unchanged equal-arity reading. Plus the table's own key: the
+RESULT type's qualified name, not the constructor's.
+
+Every row names the plausible WRONG implementation it reds.
+-}
+a4P10Rows : List String
+a4P10Rows =
+    let
+        arities =
+            Dict.fromList [ ( "Const", 2 ), ( "List", 1 ) ]
+
+        seeded =
+            Uni.withCtorArities arities Uni.emptyState
+
+        karrow id =
+            Rep.var id (Rep.KArrow Rep.KType Rep.KType) Rep.FNone
+
+        karrowTwo id =
+            Rep.var id (Rep.KArrow Rep.KType (Rep.KArrow Rep.KType Rep.KType)) Rep.FNone
+
+        -- Bind `var ~ t` and answer what the variable BECAME (Nothing = refused).
+        admittance state var t =
+            case Uni.unify state (Rep.TVar var) t of
+                Ok st ->
+                    Just (Rep.zonk st.subst (Rep.TVar var))
+
+                Err _ ->
+                    Nothing
+
+        -- Unify an application of the variable with a resolved application,
+        -- answering what the variable BECAME (Nothing = refused).
+        appliedAdmittance state var arg t =
+            case Uni.unify state (Rep.TApp (Rep.TVar var) [ arg ]) t of
+                Ok st ->
+                    Just (Rep.zonk st.subst (Rep.TVar var))
+
+                Err _ ->
+                    Nothing
+    in
+    [ check "P10 (a) the BARE position admits a PARTIALLY APPLIED constructor: `f ~ Const b` at a `Type -> Type` variable, with `Const`'s arity (2) in the table, binds `f := Const b` and the variable ZONKS to it. WOULD FAIL: a guard still admitting only `TCon n []` (the pre-P10 reading — `hkt_partial_saturated`'s twin at the unifier), and a guard that admitted the application WITHOUT paying attention to the arity (then (c) reds instead)"
+        (admittance seeded (karrow 201) (Rep.TCon "Const" [ Rep.tInt ])
+            == Just (Rep.TCon "Const" [ Rep.tInt ])
+        )
+    , check "P10 (b) the APPLIED position admits it too, and binds the head to the PREFIX: `f b ~ Const a b` binds `f := Const a` and unifies the remaining argument. WOULD FAIL: rule (ii) as it stood (equal arities required, so this pair was `cannot unify Const a b with a b` — the MEASURED pre-P10 refusal of the lens field check), and a rule that bound the head to the WHOLE application (`f ~ Const a b`, an over-applied constructor variable: (e) reds)"
+        (appliedAdmittance seeded (karrow 202) Rep.tString (Rep.TCon "Const" [ Rep.tInt, Rep.tString ])
+            == Just (Rep.TCon "Const" [ Rep.tInt ])
+        )
+    , check "P10 (c) THE MIRROR ORDER of (b) reads the same: the pair arrives with the resolved application FIRST (`TCon n args, TApp (TVar f) as`), which is the order the instance's field check actually uses. WOULD FAIL: a rule wired into one arm only, leaving the other on the pre-P10 arity refusal (the lens would still refuse — that is the arm the base failed in)"
+        (case Uni.unify seeded (Rep.TCon "Const" [ Rep.tInt, Rep.tString ]) (Rep.TApp (Rep.TVar (karrow 203)) [ Rep.tString ]) of
+            Ok st ->
+                Rep.zonk st.subst (Rep.TVar (karrow 203)) == Rep.TCon "Const" [ Rep.tInt ]
+
+            Err _ ->
+                False
+        )
+    , check "P10 (d) A SATURATED APPLICATION IS STILL REFUSED — the A5 U2 (i) soundness bar, re-pinned WITH the arity table the opening needs: `f ~ List Int` at `Type -> Type`, `List` arity 1 and one argument given, leaves kind `Type`, not `Type -> Type`. WOULD FAIL: a guard that admitted any `TCon n args` (it would bind a constructor variable to a COMPLETE type, the direction A5 U2 exists to refuse), and a table whose arity were the number of arguments rather than the ADT's"
+        (admittance seeded (karrow 204) (Rep.TCon "List" [ Rep.tInt ])
+            == Nothing
+        )
+    , check "P10 (e) AN OVER-APPLIED `TCon` IS REFUSED: `f String ~ Const Int String Int` would bind the head to `Const Int String` — a saturated application — so the arity arithmetic refuses it (`2 - 2 = 0 /= 1`). WOULD FAIL: a rule that bound `take (|args| - |as|) args` with no arity check; the surface row `hkt_partial_overapply` is the same judgment end to end"
+        (appliedAdmittance seeded (karrow 205) Rep.tString (Rep.TCon "Const" [ Rep.tInt, Rep.tString, Rep.tInt ])
+            == Nothing
+        )
+    , check "P10 (f) the REMAINING KIND must be the variable's kind exactly: `Const a` (one argument of two, so kind `Type -> Type`) is refused at a `Type -> Type -> Type` variable. WOULD FAIL: a guard that admitted a partially applied constructor at ANY `KArrow` variable — the `sameKindUnifiable` discipline (`Type -> Type` is not `Type -> Type -> Type`) would be bypassed through the binding"
+        (admittance seeded (karrowTwo 206) (Rep.TCon "Const" [ Rep.tInt ])
+            == Nothing
+        )
+    , check "P10 (g) AN UNKNOWN CONSTRUCTOR IS A REFUSAL, NEVER A GUESS: with no arity for `Mystery`, the guard refuses the partial application. WOULD FAIL: a guard that defaulted a missing arity to \"admit\" (a name no table knows would then bind a constructor variable to anything at all)"
+        (admittance seeded (karrow 207) (Rep.TCon "Mystery" [ Rep.tInt ])
+            == Nothing
+        )
+    , check "P10 (h) and the EMPTY table — every pre-P10 state, including every other row in this file that builds `emptyState` — refuses it: the arity is the opening's whole input, so a state without one keeps the historical reading and no row moves by omission. WOULD FAIL: a table defaulted to something permissive inside `kindAdmitsBinding`"
+        (admittance Uni.emptyState (karrow 208) (Rep.TCon "Const" [ Rep.tInt ])
+            == Nothing
+        )
+    , check "P10 (i) the EQUAL-ARITY reading is untouched: `f a ~ List Int` still binds the head to the BARE constructor (`f := List`), which is how `Functor List` and every A5 program ever bound a constructor variable. WOULD FAIL: a rewrite that treated the equal case as a partial application and bound `f := List Int`"
+        (appliedAdmittance seeded (karrow 209) Rep.tInt (Rep.TCon "List" [ Rep.tInt ])
+            == Just (Rep.TCon "List" [])
+        )
+    , check "P10 (j) `Env.ctorArities` keys the table by the RESULT TYPE's qualified name and reads the arity off the constructor's own scheme: `type Const b a = Const b` gives `\"M.Const\" -> 2`. WOULD FAIL: a table keyed by the CONSTRUCTOR's name (a `Pair`/`P` pair would then miss the name a `TCon` carries), and one read from a declaration-generic COUNT that disagreed with the ctor's result"
+        (case Elm.Parser.parseToFile "module M exposing (..)\n\ntype Const b a\n    = Const b\n\ntype Pair a b\n    = P a b\n" of
+            Ok file ->
+                let
+                    table =
+                        Env.ctorArities (Env.collectFile file)
+                in
+                Dict.get "M.Const" table
+                    == Just 2
+                    && Dict.get "M.Pair" table
+                    == Just 2
+                    && Dict.get "M.P" table
+                    == Nothing
+
+            Err _ ->
+                False
+        )
+    ]

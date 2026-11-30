@@ -170,15 +170,39 @@ every law a plain function equation:
 k a) s`), which is the order the laws are written in. Composition is a NAMED
 function: shadowing `<<` is a nicety, not a step.
 
-The two laws that would NOT be expressible without `get` are 1 and 2 — `view`
-would have nowhere to come from; see the Const limit.
+The two laws that would otherwise not be expressible are 1 and 2; the library
+reads them off `get`, which is the practical form van Laarhoven recommends
+beside the composable encoding (the Const route exists now — see below — and
+still leaves `get` the cheaper read).
 
-## The Const limit: why `get` is a field
+## `get` beside the Const route (P10, LANDED)
 
-`view` CANNOT be derived from `run` with one functor. The van Laarhoven
-derivation needs `f := Const b`, a **partially applied** constructor, which
-`kindAdmitsBinding` refuses by design. The closest spelling with Identity alone
-is `over l id`, and it is correctly refused:
+When A4 landed, `view` could NOT be derived from `run`: the derivation needs
+`f := Const b`, a **partially applied** constructor, which `kindAdmitsBinding`
+refused by design. That was parked as P10 and has since LANDED — the checker
+rule is `docs/hkt.md` §8's P10 row and `docs/lenses.md` §8, the gate row is
+`lens_view_const`:
+
+```elm
+type Const b a = Const b
+
+fmapConst : (a -> b) -> Const c a -> Const c b
+fmapConst g (Const x) = Const x
+
+functorConst : Functor (Const c)
+functorConst = Functor { fmap = fmapConst }
+
+viewConst : Lens s t a b -> s -> a
+viewConst l s = getConst (l.run functorConst (\x -> Const x) s)
+```
+
+The unifier needed the constructor's ARITY to tell that partial application from
+a saturated one (`List Int` is the same `TCon` shape), so `Env.ctorArities`
+feeds `Unify.State.ctorArities` and the guard admits `TCon n args` at kind `k`
+iff `arity n - length args == k`. Saturated and over-applied applications are
+still refused (`hkt_partial_saturated`, `hkt_partial_overapply`).
+
+The Identity-only spelling is still refused, and correctly — `over l id`:
 
 ```elm
 viewViaRun : Lens s t a b -> s -> t
@@ -188,10 +212,10 @@ viewViaRun l s = runIdentity (l.run functorIdentity (\a -> Identity a) s)
 > `err type error at 50:1: annotation is too general: the definition specializes a type variable the annotation promises to keep general`
 
 That refusal is the police doing its job (`\a -> Identity a` forces `t ~ a`,
-which the annotation promises to keep general). `get` is the practical form van
-Laarhoven himself recommends beside the composable encoding. Widening
-`kindAdmitsBinding` to admit a partially applied constructor is parked as P10 —
-a soundness-relevant change with its own row set, not this unit's.
+which the annotation promises to keep general) and has nothing to do with Const.
+
+This library keeps `get` anyway: it is one field, it reads without building a
+functor dictionary, and the laws above are stated with it.
 
 ## The same-module rule
 
@@ -259,7 +283,8 @@ its own parked checker unit.
 
 ## Not here
 
-No `view` through `run` (P10, the Const route). No `given` resolution inside the
+No `view` through `run` in this file (`get` is the library's read; the Const
+derivation is `docs/lenses.md` §8's, row `lens_view_const`). No `given` resolution inside the
 binder (U4/P6 — the dictionary is always explicit). No profunctor optics,
 prisms, traversals, Isos, `to`, `ix`, `at`. No `<<`/`>>` shadowing. No
 type-changing record update (setters are literals). No `Lens'` spelling (primes

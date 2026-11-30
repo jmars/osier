@@ -238,7 +238,10 @@ inferUnitHatch hatch env file =
             LowerModule.aliasTableFor self exported file.declarations file.imports
 
         ( top, unsignatured, state0 ) =
-            seedTop env selfStr names Uni.emptyState
+            -- The constructor-arity table the unifier's kind guard reads (P10):
+            -- built from the MERGED environment, so a constructor declared in
+            -- any unit of this compilation is known at every use site.
+            seedTop env selfStr names (Uni.withCtorArities (Env.ctorArities env) Uni.emptyState)
 
         ctx =
             { self = self

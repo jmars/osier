@@ -26,6 +26,7 @@ module Type.Env exposing
     , skolemise, instantiatePoly
     , generalize, generalizeAvoiding
     , freeVars, freeVarsOfScheme, freeVarsOfEnv
+    , ctorArities
     , monoScheme
     , closedCodeContext
     )
@@ -4686,6 +4687,45 @@ freeVarsOfEnv : Env -> List VarId
 freeVarsOfEnv env =
     dedupeById
         (List.concatMap freeVarsOfScheme (Dict.values env.values ++ Dict.values env.ctors))
+
+
+{-| THE TYPE-CONSTRUCTOR ARITY TABLE (P10): every ADT this compilation declares,
+qualified type name -> the number of type parameters it takes (`Const` -> 2).
+Read from each constructor's SCHEME by peeling its arrows to the result type, so
+it cannot disagree with what the constructor actually builds, and keyed by the
+RESULT type's name — which is the name a `TCon` in a type carries (the ctor's own
+key, e.g. `Pair`'s constructor `P`, is not).
+
+The unifier's kind guard is the only reader (`Unify.kindAdmitsBinding`): without
+the arity, `List Int` (saturated) and `Const b` (partial) are the same `TCon`
+shape, so admitting a partially applied constructor would admit a complete type.
+A name this table does not know is a refusal there, never a guess: builtin
+`List` (arity 1) is absent by design — its only partial application would have
+zero arguments, which the bare-constructor arm already decides — and a builtin
+type is in the table whenever a unit declares it (`Prelude.Maybe`, `Dict.Dict`).
+-}
+ctorArities : Env -> Dict String Int
+ctorArities env =
+    Dict.foldl
+        (\_ scheme acc -> ctorArityOf scheme.body acc)
+        Dict.empty
+        env.ctors
+
+
+ctorArityOf : Type -> Dict String Int -> Dict String Int
+ctorArityOf body acc =
+    case body of
+        TFun _ result ->
+            ctorArityOf result acc
+
+        TForall _ inner ->
+            ctorArityOf inner acc
+
+        TCon name args ->
+            Dict.insert name (List.length args) acc
+
+        _ ->
+            acc
 
 
 collect : Type -> List VarId -> List VarId

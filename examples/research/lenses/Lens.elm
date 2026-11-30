@@ -30,11 +30,14 @@ module Lens exposing
 -- elaborations of `given` are dictionary passing, so `Functor f =>` is this
 -- arrow, passed by hand. There is no `given` resolution anywhere in this file.
 --
--- `get` is a SEPARATE field, not derived from `run`: deriving it needs
--- `f := Const b`, a PARTIALLY APPLIED constructor, which `kindAdmitsBinding`
--- refuses by design (`cannot unify a b with Const a b`) — the Const limit.
--- `view l = l.get` is the honest way to read, and it is the shape van Laarhoven
--- himself recommends beside the composable encoding.
+-- `get` is a SEPARATE field, and this file keeps it as the library's read:
+-- deriving `view` from `run` needs `f := Const b`, a PARTIALLY APPLIED
+-- constructor, which the checker refused when A4 landed (`cannot unify a b with
+-- Const a b`) — the Const limit. THAT IS NO LONGER REFUSED (P10: the gate row
+-- `lens_view_const` derives `view` through Const, `docs/lenses.md` §8); `get`
+-- stays because it is one field and reads without a functor dictionary, and it
+-- is the shape van Laarhoven himself recommends beside the composable
+-- encoding.
 --
 -- THE DICTIONARY CASE, AND WHERE IT IS ADMITTED. A `case` on a dictionary may
 -- project its payload field at ANY instantiation — a concrete constructor
@@ -75,7 +78,7 @@ module Lens exposing
 -- constructor applied to a record VARIABLE instead of a literal (`a polymorphic
 -- type may not be unified`); a variable SHARED between two payload fields (it
 -- stays ONE rigid variable, so `r.f 1` on `{ v : a, f : a -> Int }` refuses); a
--- non-function field (still existential); the Const route (P10); a polymorphic
+-- non-function field (still existential); a polymorphic
 -- record update (`{ p | f = x }` is monomorphic — setters are record literals,
 -- which is why `lens` takes `s -> b -> t`); `given` resolution inside the
 -- binder (U4/P6); a trait-style `Lens'` spelling (primes do not parse; `Lens_`

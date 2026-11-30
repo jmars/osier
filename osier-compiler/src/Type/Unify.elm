@@ -3,6 +3,7 @@ module Type.Unify exposing
     , State
     , Equation
     , emptyState
+    , withCtorArities
     , freshVar
     , markRigid
     , unmarkRigid
@@ -68,12 +69,23 @@ A rigid variable is a signature's universally-quantified variable while its
 body is being checked. It may be aliased BY a flexible variable (the common
 `f : a -> a / f x = x` case binds the pattern's fresh var TO the skolem), but
 it may never itself be bound to anything — so the body cannot specialize it.
+
+`ctorArities` is the TYPE-CONSTRUCTOR ARITY TABLE the kind guard reads (P10):
+a qualified type name mapped to the number of type parameters its ADT takes
+(`Const` -> 2). It is the one fact the representation does NOT carry — a `TCon
+n args` does not say whether `args` is the constructor's whole application or a
+PREFIX of it — and without it a saturated application (`List Int`) and a
+partially applied constructor (`Const b`) are the same shape. `Env.ctorArities`
+builds it from the MERGED environment's constructor schemes (every ADT this
+compilation declares); `emptyState` has NO table, which is the fail-closed
+direction (an unknown name admits no partial application).
 -}
 type alias State =
     { subst : Subst
     , fresh : Int
     , rigid : Set Int
     , eqs : List Equation
+    , ctorArities : Dict String Int
     }
 
 
@@ -91,7 +103,17 @@ type alias Equation =
 
 emptyState : State
 emptyState =
-    { subst = Rep.emptySubst, fresh = 0, rigid = Set.empty, eqs = [] }
+    { subst = Rep.emptySubst, fresh = 0, rigid = Set.empty, eqs = [], ctorArities = Dict.empty }
+
+
+{-| Seed the constructor-arity table (the P10 kind guard's input). The checker
+calls it ONCE per unit from `Env.ctorArities`; a state without it — every
+`TestMain` unit row that builds `emptyState` — keeps the pre-P10 readings, so a
+partial application is refused there and no row moves by omission.
+-}
+withCtorArities : Dict String Int -> State -> State
+withCtorArities arities state =
+    { state | ctorArities = arities }
 
 
 {-| Push a delayed equation onto the store (most recent first).
@@ -437,25 +459,17 @@ unifyGeneral branch state t1 t2 =
             -- A5 U2, rule (ii): an application whose head is still a VARIABLE
             -- meets a RESOLVED constructor — the head BECOMES that constructor
             -- (`f a ~ List Int` binds `f := List`), which requires the arities
-            -- to agree. `bindVar`'s kind guard is what makes the binding legal:
-            -- a bare `TCon n []` is the only type a `Type -> …` variable may
-            -- hold.
-            if List.length as1 /= List.length args then
-                Err (CannotUnify z1 z2)
-
-            else
-                bindVar branch state f (TCon n [])
-                    |> Result.andThen (\s -> unifyList branch s as1 args)
+            -- to agree. `bindVar`'s kind guard is what makes the binding legal.
+            -- P10: when the written application is LONGER than the head's own
+            -- arity, the head becomes the constructor's PREFIX (a partially
+            -- applied constructor: `f b ~ Const c b` binds `f := Const c`) and
+            -- the remaining arguments are the application's.
+            unifyCtorHead branch state f as1 n args z1 z2
 
         ( TCon n args, TApp (TVar f) as1 ) ->
             -- The mirror of rule (ii); `unifyGeneral` has no symmetry of its
             -- own, so both orders are spelled out.
-            if List.length as1 /= List.length args then
-                Err (CannotUnify z1 z2)
-
-            else
-                bindVar branch state f (TCon n [])
-                    |> Result.andThen (\s -> unifyList branch s as1 args)
+            unifyCtorHead branch state f as1 n args z1 z2
 
         -- Any OTHER pairing — a `TApp` against a function, a tuple, a record, a
         -- label, a resolved application with a non-variable head, or an arity
@@ -523,6 +537,41 @@ unifyGeneral branch state t1 t2 =
 
         _ ->
             Err (CannotUnify z1 z2)
+
+
+{-| Rules (ii) and its mirror, factored (P10): a constructor-variable HEAD
+applied to `as` meets the resolved application `TCon n args`.
+
+Three counts decide it. More application arguments than the written constructor
+takes is a refusal (an over-applied `TCon` cannot be what a shorter application
+means). EQUAL counts are the A5 reading: the head IS the constructor
+(`f a ~ List Int` binds `f := List`). FEWER is P10: the head is the constructor
+applied to its first `|args| - |as|` arguments — a PARTIALLY APPLIED
+constructor — and the remaining arguments are the application's (`f b ~ Const c
+b` binds `f := Const c`, unifies `b ~ b`).
+
+The kind question is `bindVar`'s guard, not this function's: it admits the
+prefix only when the constructor's arity, minus the prefix's length, IS the
+variable's kind (`Const`, arity 2, one argument, at a `Type -> Type` variable),
+and the table's absence is a refusal. So the counts here are only the SHAPE; a
+wrong remaining kind is caught there, and an unknown constructor there too.
+-}
+unifyCtorHead : Bool -> State -> VarId -> List Type -> String -> List Type -> Type -> Type -> Result UnifyError State
+unifyCtorHead branch state f as1 n args z1 z2 =
+    if List.length as1 > List.length args then
+        Err (CannotUnify z1 z2)
+
+    else if List.length as1 == List.length args then
+        bindVar branch state f (TCon n [])
+            |> Result.andThen (\s -> unifyList branch s as1 args)
+
+    else
+        let
+            taken =
+                List.length args - List.length as1
+        in
+        bindVar branch state f (TCon n (List.take taken args))
+            |> Result.andThen (\s -> unifyList branch s as1 (List.drop taken args))
 
 
 {-| The body comparison behind `unifyGeneral`'s two-polytype arm: allocate one
@@ -708,13 +757,15 @@ bindVar branch state v t =
             _ ->
                 Err (CannotUnify (TVar v) t)
 
-    else if not (kindAdmitsBinding v.kind t) then
+    else if not (kindAdmitsBinding state.ctorArities v.kind t) then
         -- THE KIND GUARD (plan §4-iii, §7-iii). `KRow`: only `bindRowVar` binds
         -- a row variable, and this is the historical refusal
         -- `rowgadt_dup_fewer` pins as its known false reject. `KArrow`: a
-        -- constructor variable may hold ONLY a BARE constructor name (`TCon n
-        -- []` — a constructor VALUE with no arguments yet, the shape P18 made
-        -- legal); a saturated `TCon`, a record, a function, a tuple or another
+        -- constructor variable may hold a BARE constructor name (`TCon n []` —
+        -- a constructor VALUE with no arguments yet, the shape P18 made legal)
+        -- or, since P10, a PARTIALLY APPLIED constructor whose remaining kind
+        -- is this variable's kind (`Const b` at a `Type -> Type` variable). A
+        -- SATURATED `TCon`, a record, a function, a tuple or another
         -- application is a COMPLETE type, and equating one with a constructor
         -- variable is the direction that is unsound.
         Err (CannotUnify (TVar v) t)
@@ -761,11 +812,17 @@ bindVar branch state v t =
 
 {-| May `bindVar` commit a variable of this kind to `t`? A VALUE type (`KType`)
 admits any value type (the label/label-value guards are separate arms); a
-CONSTRUCTOR variable (`KArrow`) admits only a bare `TCon n []`; a `KRow`
-variable is bound by `bindRowVar`, never here, and `KLabel` has its own arm.
+CONSTRUCTOR variable (`KArrow`) admits a bare `TCon n []` (a constructor value,
+P18) or — P10 — a partially applied constructor: `TCon n args` whose arity
+leaves exactly this variable's kind (`arity - length args == kindArity kind`).
+`arity` comes from `State.ctorArities`, and a name the table does not know is a
+REFUSAL, never a guess — that is what keeps a saturated `List Int` (arity 1,
+one argument, `Type -> Type` wanted: 0 /= 1) refused while `Const b` (arity 2,
+one argument: 1 == 1) is admitted. A `KRow` variable is bound by `bindRowVar`,
+never here, and `KLabel` has its own arm.
 -}
-kindAdmitsBinding : Kind -> Type -> Bool
-kindAdmitsBinding kind t =
+kindAdmitsBinding : Dict String Int -> Kind -> Type -> Bool
+kindAdmitsBinding arities kind t =
     if kind == KType then
         True
 
@@ -774,11 +831,32 @@ kindAdmitsBinding kind t =
             TCon _ [] ->
                 True
 
+            TCon name args ->
+                case Dict.get name arities of
+                    Just arity ->
+                        arity - List.length args == kindArity kind
+
+                    Nothing ->
+                        False
+
             _ ->
                 False
 
     else
         False
+
+
+{-| How many arguments a kind consumes (`Type -> Type -> Type` is 2, any
+non-arrow is 0) — the number a partially applied constructor must leave.
+-}
+kindArity : Kind -> Int
+kindArity kind =
+    case kind of
+        KArrow _ codomain ->
+            1 + kindArity codomain
+
+        _ ->
+            0
 
 
 

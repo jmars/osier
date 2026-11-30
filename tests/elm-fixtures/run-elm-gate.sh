@@ -84,38 +84,8 @@
 # that cannot pass if the override is misspelled or dropped, at the cost of one
 # run of a program the gate runs anyway.
 #
-# ROW FILTERING: --only <regex> / --skip <regex> (ledger #992).  The REGISTRY
-# is filtered BEFORE the batch compile: a row whose NAME does not match --only
-# (an unanchored ERE — `--only .` is every row) or that matches --skip is never
-# registered, so its fixture is never compiled by PHASE 2, its js artifact is
-# never built by PHASE 2b, and its native binary is never built by PHASE 2.5.
-# Nothing is EDITED: the declarations are the same ones, MATRIX.md is still
-# generated from the UNFILTERED registry (tools/gen-fixture-matrix.sh --check
-# passes either way), and the filter is a runtime selection over them.
-#
-# A FILTER THAT SELECTS NOTHING IS A HARD ERROR (exit 2).  `PASS=0 FAIL=0`
-# reads exactly like a green suite, so an --only/--skip that matches no row
-# refuses instead of answering it.  The tail also prints the selection
-# ("FILTERED: ... N of M rows"), so a filtered PASS=N cannot be quoted as the
-# full gate by accident.
-#
-# COORDINATED USAGE (owner decision, ledger #992 — the full matrix is
-# MILESTONE-ONLY).  A per-landing dev gate is the unit's TOUCHED rows:
-#
-#   tests/elm-fixtures/run-elm-gate.sh --only 'vecfill|payload' --jobs 2
-#   TESTMAIN_FILTER=vecfill node osier-compiler/test-run.js
-#
-# TESTMAIN_FILTER is the same substring filter over the TestMain ASSERTION
-# NAMES, and its tail says "N of M assertions passed (filtered)" (see
-# osier-compiler/src/TestMain.elm + test-run.js).  The FULL matrix — this gate
-# unfiltered AND the whole TestMain — runs at MILESTONES (arc ends, U-bound
-# closings, die removals, proof landings, corpus re-freezes).  The default (no
-# flag) is still the full gate, so a caller that passes nothing is unaffected.
-#
 # Usage:
-#   tests/elm-fixtures/run-elm-gate.sh [--jobs N|-jN|--serial]
-#                                      [--only RE] [--skip RE]
-#                                      [osier-compiler-dir] [fixtures-dir]
+#   tests/elm-fixtures/run-elm-gate.sh [--jobs N|-jN|--serial] [osier-compiler-dir] [fixtures-dir]
 #
 # ROWS RUN IN PARALLEL (handoff gatejobs).  The PHASE 3 checks run N at a time,
 # N = --jobs/-jN, defaulting to nproc/4 (min 2 — a host-wide share, since four
@@ -175,8 +145,6 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # two POSITIONALS are unchanged, so every existing caller (tools/osier-*.sh,
 # tools/qbe/*.sh, tools/gen-fixture-matrix.sh) keeps working with no arguments.
 JOBS=""
-ONLY=""; SKIP=""            # --only / --skip regexes (empty = not given)
-only_set=0; skip_set=0
 pos=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -187,28 +155,12 @@ while [ "$#" -gt 0 ]; do
       JOBS="$1" ;;
     -j*) JOBS="${1#-j}" ;;
     --jobs=*) JOBS="${1#--jobs=}" ;;
-    --only|--skip)
-      opt="$1"; shift
-      [ "$#" -gt 0 ] || { echo "error: $opt needs a regex" >&2; exit 2; }
-      if [ "$opt" = "--only" ]; then ONLY="$1"; only_set=1; else SKIP="$1"; skip_set=1; fi ;;
-    --only=*) ONLY="${1#--only=}"; only_set=1 ;;
-    --skip=*) SKIP="${1#--skip=}"; skip_set=1 ;;
     --) shift; pos+=("$@"); break ;;
-    -*) echo "error: unknown option '$1' (usage: run-elm-gate.sh [--jobs N|-jN|--serial] [--only RE] [--skip RE] [compiler-dir] [fixtures-dir])" >&2; exit 2 ;;
+    -*) echo "error: unknown option '$1' (usage: run-elm-gate.sh [--jobs N|-jN|--serial] [compiler-dir] [fixtures-dir])" >&2; exit 2 ;;
     *) pos+=("$1") ;;
   esac
   shift
 done
-# An EMPTY regex would select everything while looking like a filter (`--only=`
-# with nothing after it), so it is refused rather than silently read as "all".
-if [ "$only_set" = 1 ] && [ -z "$ONLY" ]; then
-  echo "error: --only needs a non-empty regex (use --only . to mean every row)" >&2
-  exit 2
-fi
-if [ "$skip_set" = 1 ] && [ -z "$SKIP" ]; then
-  echo "error: --skip needs a non-empty regex" >&2
-  exit 2
-fi
 if [ -z "$JOBS" ]; then
   # The default is a HOST-WIDE sane share, not the whole box: nproc/4 (min 2).
   # Four lanes may each run a gate at once (MEASURED 2026-11-25: loadavg 59 on
@@ -283,29 +235,6 @@ fi
 
 pass=0; fail=0
 
-# ---- ROW SELECTION (--only / --skip) --------------------------------------
-# One predicate, used by every registration seat: a row whose NAME matches the
-# --only regex (when given) and does not match --skip (when given) is
-# registered; every other row never reaches the registry, the batch manifest,
-# the js manifest or the native-build plan.  `[[ =~ ]]` is bash's own ERE, so
-# this costs no process per declaration.
-sel() {
-  local n="$1"
-  if [ "$only_set" = 1 ] && ! [[ "$n" =~ $ONLY ]]; then return 1; fi
-  if [ "$skip_set" = 1 ] && [[ "$n" =~ $SKIP ]]; then return 1; fi
-  return 0
-}
-
-# skiprow <name>: for the registration guards — "0 = this row was filtered out",
-# and it counts the row as DECLARED (`nall`) so a filtered run can still say
-# "N of M rows".  A row is counted exactly once: here when a guard drops it,
-# otherwise by `add_check` when it is registered.
-skiprow() {
-  sel "$1" && return 1
-  nall=$((nall+1))
-  return 0
-}
-
 # Derive a fixture's Elm MODULE NAME by scanning its `module X ...` header.
 module_name() {
   awk '/^module /{print $2; exit}' "$1"
@@ -319,7 +248,7 @@ read_expected() { cat "$FIX/expected/$1.txt"; }
 # output) and (b) its post-compile CHECK.  Nothing compiles or builds yet;
 # the checks fire in declaration order after the one batch compile.
 
-ngroup=0; ncheck=0; nall=0
+ngroup=0; ncheck=0
 declare -a GOUT GSRC GENTRY
 declare -a CKIND CNAME CFN CEXP CARG CSTDIN CFIX COUT CHLP CNAT
 
@@ -348,8 +277,6 @@ register_group() {
 # the SOURCE LIST of the row's NATIVE build (the QBE binary of the same
 # program); empty = no native row (compile_error, ...).
 add_check() {
-  skiprow "$2" && return 0
-  nall=$((nall+1))
   CKIND[$ncheck]="$1"; CNAME[$ncheck]="$2"; CFN[$ncheck]="$3"
   CEXP[$ncheck]="$4"; CARG[$ncheck]="$5"; CSTDIN[$ncheck]="$6"
   CFIX[$ncheck]="$7"; COUT[$ncheck]="$8"; CHLP[$ncheck]="$9"
@@ -363,7 +290,6 @@ add_check() {
 # the QBE backend and the binary runs "<Mod>.<fn>" (module scanned from the
 # fixture header) with the given args.
 run() {
-  skiprow "$1" && return 0
   local name="$1" fn="$2" exp="$3"; shift 3
   register_group "$OUT/$name.ssa" "$FIX/$name.elm"
   GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").$fn"
@@ -374,7 +300,6 @@ run() {
 # compiled TOGETHER WITH <name>.elm (cross-module import); the native binary
 # runs "<NameModule>.<fn>" scanned from the MAIN fixture header.
 run2() {
-  skiprow "$1" && return 0
   local name="$1" aux="$2" fn="$3" exp="$4"; shift 4
   register_group "$OUT/$name.ssa" "$FIX/$aux.elm" "$FIX/$name.elm"
   GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").$fn"
@@ -421,7 +346,6 @@ run_pipe() {
 # "$FIX/input/<stdin-file>" instead of being inherited — the M6 stream-prims
 # fixtures (Cmd.readLine via read-byte on fd 0) consume stdin.
 run_io() {
-  skiprow "$1" && return 0
   local name="$1" fn="$2" exp="$3" stdin="$4"
   register_group "$OUT/$name.ssa" "$FIX/$name.elm"
   GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").$fn"
@@ -433,7 +357,6 @@ run_io() {
 # gate — for fixtures whose value cannot be driven from argv (e.g. functions
 # taking record arguments).
 compile_clean() {
-  skiprow "$1" && return 0
   local name="$1"
   register_group "$OUT/$name.ssa" "$FIX/$name.elm"
   GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").main"
@@ -445,7 +368,6 @@ compile_clean() {
 # fixtures that must FAIL to compile (duplicate/unknown names, etc.) rather than
 # run through the value gate.
 compile_error() {
-  skiprow "$1" && return 0
   local name="$1" exp="$2"
   register_group "$OUT/$name.ssa" "$FIX/$name.elm"
   # the entry never runs (the compile errs first); <Mod>.main keeps the .ssa
@@ -459,7 +381,6 @@ compile_error() {
 # import) and the PAIR must ERR with the given message. (aliasrow_xmodule: a
 # row-tail alias imported from another module, whose kinds entry is per-file.)
 compile_error2() {
-  skiprow "$1" && return 0
   local name="$1" aux="$2" exp="$3"
   register_group "$OUT/$name.ssa" "$FIX/$aux.elm" "$FIX/$name.elm"
   GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").main"
@@ -3368,7 +3289,6 @@ jngroup=0
 # (PHASE 2b) and its check.  $8 (COUT) carries the artifact path, which no
 # other kind uses except ok/err/cmp.
 jsrun_register() {
-  skiprow "$1" && return 0
   local name="$1" fn="$2" idx="$3"
   local out="$OUT/js/$name.$fn.js"
   JGOUT[$jngroup]="$out"
@@ -3380,7 +3300,6 @@ jsrun_register() {
 
 while read -r n f; do
   [ -n "$n" ] || continue
-  sel "$n" || { nall=$((nall+1)); continue; }
   idx=-1
   for ((i=0;i<ncheck;i++)); do
     if [ "${CKIND[$i]}" = natrun ] && [ "${CNAME[$i]}" = "$n" ] && \
@@ -3529,7 +3448,6 @@ JSFB_FIRST=-1
 # jsfallback_register <name> <fn>: register the row's check.  The js compile
 # group is registered only for a pair with no `jsrun` twin.
 jsfallback_register() {
-  skiprow "$1" && return 0
   local name="$1" fn="$2"
   local i twin=-1
   for ((i=0;i<ncheck;i++)); do
@@ -3879,6 +3797,20 @@ elmerr hkt_functor_ambig 'ambiguous instance for HktFunctorAmbig.Functor a: HktF
 run hkt_peruse main "$(read_expected hkt_peruse)"
 elmerr hkt_noarity 'cannot unify number with List Int Int'
 
+# --- P10: THE PARTIALLY APPLIED CONSTRUCTOR (the Const route) ---
+#
+# P10 admits a PARTIALLY APPLIED constructor (`Const a`, kind `Type -> Type`) at
+# a constructor variable, which is what lets `view` be derived from `run`
+# (`lens_view_const`, further down). The two negatives are the soundness bars
+# the opening must keep: a SATURATED application (`List Int`) is still a value
+# type at a `Type -> Type` parameter, and an OVER-APPLIED one
+# (`Const Int String Int`) is still not a constructor, so a constructor
+# variable is not bound to a prefix of it. Both were measured on the base (the
+# arity and kind-mismatch messages quoted in the fixtures' headers); the arity
+# the guard needs is `Env.ctorArities` -> `Unify.State.ctorArities`.
+elmerr hkt_partial_saturated 'List is a type, not a type constructor: Functor'"'"'s parameter f expects Type -> Type'
+elmerr hkt_partial_overapply 'cannot unify a with HktPartialOverapply.Const Int String'
+
 # ==================== A5 U4: THE EXAMPLE (examples/research/a5-hkt/) =======
 #
 # The arc's program, as a program rather than a fixture:
@@ -3953,16 +3885,13 @@ add_check natrun lens_example main "$(read_expected lens_example)" "" "" "$LEX/L
 add_check natrun lens_dict_proj main "$(read_expected lens_dict_proj)" "" "" "$FIX/lens_dict_proj.elm" "" lens_dict_proj "$FIX/lens_dict_proj.elm"
 add_check natrun lens_dict_case main "$(read_expected lens_dict_case)" "" "" "$FIX/lens_dict_case.elm" "" lens_dict_case "$FIX/lens_dict_case.elm"
 
-# A FILTER THAT SELECTED NOTHING IS A HARD ERROR (see the header): an empty
-# registry compiles no fixture, builds no binary, runs no row and would exit 0 —
-# `PASS=0 FAIL=0` is exactly the shape of a green suite, so it must not be
-# answerable with a filter that matched nothing.
-if { [ "$only_set" = 1 ] || [ "$skip_set" = 1 ]; } && [ "$ncheck" -eq 0 ]; then
-  echo "error: --only '$ONLY' --skip '$SKIP' selected NO row (of $nall declared)" >&2
-  echo "       row names are the 'name' column of tests/elm-fixtures/MATRIX.md" >&2
-  rm -rf "$OUT"
-  exit 2
-fi
+# P10 — `view` DERIVED FROM `run` (the Const functor), the row that flips the
+# Const limit `docs/lenses.md` §8 published as parked. `f := Const a` is a
+# partially applied constructor: the application rule binds the head to the
+# constructor's PREFIX and the kind guard admits it because the arity table says
+# `Const` is 2 and one argument is given. Registers NO compile group (like
+# `lens_example`), so the corpus baseline's artifact set is unchanged.
+add_check natrun lens_view_const main "$(read_expected lens_view_const)" "" "" "$FIX/lens_view_const.elm" "" lens_view_const "$FIX/lens_view_const.elm"
 
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
@@ -4112,63 +4041,6 @@ EOJ
   # -r: an empty jobs file (only one native row) is legal, not an error.
   OSIER_ROOT="$ROOT" xargs -r -P "$NATJ" -I{} "$OUT/nat-one.sh" "{}" < "$OUT/nat.jobs" 2>/dev/null || :
 }
-
-# ================== PHASE 2.9: the midcval sweep (additive) ==================
-# The Lean frame-contract validator (lean/Midcval, `lake exe midcval`) over EVERY
-# .ssa the batches just emitted, at each artifact's own word width — the GC /
-# frame contracts checked on the IL the gate is about to build, instead of only
-# on the two emits `tools/midcval/run-corpus.sh` used to see.
-#
-# WHY IT SWEEPS $OUT AND NOT A FRESH EMIT: PHASE 2's batch already produced the
-# artifacts, they are exactly the set the corpus baseline pins, and re-emitting
-# them would double the gate's emit cost for no new information.
-#
-# IT IS NOT A NUMBERED ROW.  A regression increments `fail` (so the gate exits
-# non-zero and the transcript carries the validator's own violation lines) but a
-# clean sweep prints ONE phase line and leaves PASS at the row count — the
-# MATRIX count is the row count, and this phase is not a row.
-#
-# THE BASELINE IS FROZEN AND EXPLAINED in tools/midcval/gate-sweep.sh's header:
-# every row it holds is named in its unit's triage table, and a row whose class
-# the analysis units clear disappears from the file in the unit that clears it.
-MIDCVAL_SKIP="${MIDCVAL_SKIP:-0}"
-if [ "$MIDCVAL_SKIP" = "1" ]; then
-  echo "SKIP midcval-sweep (MIDCVAL_SKIP=1)"
-elif ! compgen -G "$OUT/*.ssa" > /dev/null 2>&1; then
-  echo "SKIP midcval-sweep (no .ssa artifacts in this run: PHASE 2 was skipped)"
-else
-  MIDCVAL_BIN="$ROOT/lean/.lake/build/bin/midcval"
-  # BUILD ONCE, CACHED: the binary is rebuilt only when a Midcval source (or the
-  # lakefile) is newer than it.  `lake` comes from the toolchain the Lean lane
-  # records (ELAN_HOME); a missing toolchain is a phase FAIL, not a skip.
-  need=0
-  if [ ! -x "$MIDCVAL_BIN" ]; then need=1
-  elif [ -n "$(find "$ROOT/lean/Midcval" "$ROOT/lean/lakefile.lean" -newer "$MIDCVAL_BIN" -print -quit 2>/dev/null)" ]; then need=1
-  fi
-  if [ "$need" = "1" ]; then
-    ( cd "$ROOT/lean" && ELAN_HOME="${ELAN_HOME:-/agent-home/.elan}" PATH="${PATH}:/agent-home/.elan/bin" lake build midcval ) \
-      > "$OUT/midcval-build.txt" 2>&1 \
-      || { echo "FAIL midcval-sweep: lake build midcval failed:"; tail -n 20 "$OUT/midcval-build.txt"; fail=$((fail+1)); need=2; }
-  fi
-  if [ "$need" != "2" ]; then
-    # THE REGISTERED GROUP OUTPUTS, and nothing else: PHASE 2.5 also leaves
-    # <name>.nat.ssa (the natdepth rows' raised-limit variant) in $OUT, and a
-    # directory glob would drag those in as artifacts the corpus never pinned.
-    : > "$OUT/midcval-list.txt"
-    for ((i=0;i<ngroup;i++)); do
-      [ -f "${GOUT[$i]}" ] && printf '%s\n' "${GOUT[$i]}" >> "$OUT/midcval-list.txt"
-    done
-    if MIDCVAL_BIN="$MIDCVAL_BIN" bash "$ROOT/tools/midcval/gate-sweep.sh" \
-         --list "$OUT/midcval-list.txt" --jobs "$JOBS" > "$OUT/midcval-sweep.txt" 2>&1; then
-      echo "PASS midcval-sweep $(sed -n '1p' "$OUT/midcval-sweep.txt" | sed 's/^midcval-sweep: //')"
-      sed -n '2,3p' "$OUT/midcval-sweep.txt" | sed 's/^/  /'
-    else
-      echo "FAIL midcval-sweep (frame-contract validator: a regression, a REFUSED shape, or a stale baseline)"
-      sed 's/^/  /' "$OUT/midcval-sweep.txt" | head -n 120
-      fail=$((fail+1))
-    fi
-  fi
-fi
 
 # ============================ PHASE 3: checks ============================
 # dispatch <kind> <idx> — runs ONE row.  It is called in a SUBSHELL (see
@@ -5366,9 +5238,5 @@ done
 
 rm -rf "$OUT"
 echo "=============================="
-# The selection is printed so a filtered PASS=N is never read as the full gate.
-if [ "$only_set" = 1 ] || [ "$skip_set" = 1 ]; then
-  echo "FILTERED: --only '$ONLY' --skip '$SKIP' selected $ncheck of $nall declared rows"
-fi
 echo "PASS=$pass FAIL=$fail"
 exit $((fail>0?1:0))

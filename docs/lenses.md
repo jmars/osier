@@ -249,8 +249,9 @@ The seven laws, each a plain function equation because `get` sits beside `run`:
 6. `view (compose l1 l2) s == view l1 (view l2 s)`
 7. `over (compose l1 l2) f s == over l1 (over l2 f) s`
 
-Laws 1 and 2 are why `get` is a field: `view` has nowhere else to come from (§8, the Const
-limit).
+Laws 1 and 2 read through `get`, which is the library's own field. (The Const route — `view`
+derived from `run` — is LANDED, §8; the library still keeps `get` because it is the cheaper
+read.)
 
 ## 6. The type-changing lens, and record-literal setters
 
@@ -298,12 +299,61 @@ program is a second module that imports the functions. Two consequences, both ME
   (`import Lens exposing (..)` does not bring a plain function into scope; the explicit list is
   the working spelling.)
 
-## 8. The Const limit (P10), and what is NOT claimed
+## 8. The Const route (P10) — LANDED, and what is NOT claimed
 
-`view` CANNOT be derived from `run` with one functor. The van Laarhoven derivation needs `f :=
-Const b`, a **partially applied** constructor, and `kindAdmitsBinding` admits under a `KArrow`
-variable only a BARE `TCon n []` (docs/hkt.md §2.5). The closest Identity-only spelling is
-`over l id`, and it is correctly refused:
+**As published when A4 landed, the Const route was refused.** The van Laarhoven derivation of
+`view` needs `f := Const b`, a **partially applied** constructor, and `kindAdmitsBinding`
+admitted under a `KArrow` variable only a BARE `TCon n []` (docs/hkt.md §2.5) — so v1's `view`
+read the `get` field, which is van Laarhoven's own practical form beside the composable
+encoding.
+
+**P10 LANDED (row `lens_view_const`, `"ada|ada|36"`): `view` is now derived from `run`.**
+
+```elm
+type Const b a = Const b
+
+fmapConst : (a -> b) -> Const c a -> Const c b
+fmapConst g (Const x) = Const x
+
+functorConst : Functor (Const c)          -- Const c is PARTIALLY APPLIED: kind Type -> Type
+functorConst = Functor { fmap = fmapConst }
+
+view : Lens s t a b -> s -> a
+view l s = getConst (l.run functorConst (\x -> Const x) s)
+```
+
+Three facts make that work, and each is the answer to a MEASURED refusal on the pre-P10 tree:
+
+1. **The arity.** `Const c` (a partial application, kind `Type -> Type`) and `List Int` (a
+   saturated application, a value type) are the SAME `TCon` shape in the representation, so a
+   guard cannot tell them apart from the type alone. That is why the old guard admitted only a
+   bare `TCon n []`: opening it naively would bind a constructor variable to a COMPLETE type.
+   P10 gives the unifier the constructor's arity (`Env.ctorArities` -> `Unify.State.ctorArities`,
+   derived from each constructor's own scheme) and the guard admits `TCon n args` at kind `k`
+   exactly when `arity n - length args == k` — `Const` (2) with one argument leaves
+   `Type -> Type`; `List` (1) with one argument leaves `Type`. An unknown name is a refusal.
+2. **The application rule.** The instance's own field check unifies `f b ~ Const c b`, where the
+   written application is LONGER than the head's arity; rule (ii) required equal arities and
+   refused (`cannot unify Const a b with a b`). It now binds the head to the constructor's
+   PREFIX (`f := Const c`) and unifies the remaining argument.
+3. **The bare position.** `l.run functorConst …` meets `Functor f` with `f` a fresh `Type ->
+   Type` variable and `functorConst : Functor (Const c)` on the other side; the bare binding is
+   the arity rule of (1).
+
+The bars stay, and the rows pin them: a SATURATED application at a constructor parameter
+(`Functor (List Int)`) is still a value type — `hkt_partial_saturated`; an OVER-APPLIED `TCon`
+(`Const Int String Int`, where the prefix would be a saturated application) is still refused —
+`hkt_partial_overapply`. TestMain's P10 (a)-(j) pin the same judgments on the unifier itself,
+including the empty-arity-table reading every pre-P10 state keeps.
+
+Two residual limits, both MEASURED and neither this unit's:
+
+- **The instance's field body must be a NAMED helper, not a lambda.** `Functor { fmap = \g
+  (Const x) -> Const x }` refuses `type variable a is rigid (from the signature) and cannot be
+  unified with Const a` — the constructor's polytype argument is checked against a skolemised
+  parameter, which is a SEPARATE, PRE-EXISTING wall (the base refuses the same program, with
+  the arity message). The helper spelling is what the landed library uses (`runFor`).
+- **The Identity-only spelling is still refused, and correctly.** `over l id`:
 
 ```elm
 viewViaRun : Lens s t a b -> s -> t
@@ -312,10 +362,8 @@ viewViaRun l s = runIdentity (l.run functorIdentity (\a -> Identity a) s)
 
 > `err type error at 50:1: annotation is too general: the definition specializes a type variable the annotation promises to keep general`
 
-That is the too-general police doing its job (`\a -> Identity a` forces `t ~ a`). Widening
-`kindAdmitsBinding` to admit a partially applied constructor is **P10** — a soundness-relevant
-change with its own row set, not this arc's. `get` is van Laarhoven's own practical form beside
-the composable encoding.
+That is the too-general police doing its job (`\a -> Identity a` forces `t ~ a`) — it needs
+NO Const and is not P10's business.
 
 Not claimed, each refused by name or simply absent:
 
@@ -337,8 +385,7 @@ Parked, with the row that flips each: **P1** cross-module kinds (the imported-cl
 above — no gate row yet, only the two-module probe); **P3** kind annotations; **P5-general** kind
 polymorphism; **P6/U4** the `given` inside a binder (`a3_given_parked` flips; `a3_given_rank2`
 stays); **P7** Lean R-KIND-APP; **P8** a `KArrow`-variable pretty-printer (every refusal above
-says `a` where the user wrote `f`); **P10** the Const route (`view` through `run`, §8's
-`viewViaRun` control).
+says `a` where the user wrote `f`). **P10** the Const route is LANDED (§8, `lens_view_const`).
 
 The case-projection wall of §3 is OPENED (the existential payload seat): the field-cased lens and
 the concrete dictionary compile, and `lens_dict_case`/`lens_dict_proj` are positive rows. What is
