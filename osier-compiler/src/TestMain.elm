@@ -8,6 +8,15 @@ port module TestMain exposing (main, rawCallSyms, canon)
 --
 -- Every assertion prints a "PASS <name>" or "FAIL <name>" line over the
 -- `report` port; test-run.js exits nonzero if any FAIL appears.
+--
+-- TESTMAIN_FILTER=<substring> (ledger #992) selects the assertions whose NAME
+-- contains <substring>, and the transcript then ends with
+-- "N of M assertions passed (filtered)" where M is the whole suite — so a
+-- filtered run cannot be mistaken for the full one.  It is the TestMain half of
+-- the per-landing oracle (the gate's --only/--skip is the other half): the FULL
+-- suite runs at milestones.  NOTE: the rows are still EVALUATED (an Elm list is
+-- eager), so the filter selects what is PRINTED and COUNTED, not the work; the
+-- wall saving is the gate's row filtering, not this.
 
 import Dict
 import Elm.Parser
@@ -70,23 +79,80 @@ type Msg
     = Noop
 
 
-main : Program String () Msg
+main : Program Flags () Msg
 main =
     Platform.worker
-        { init = \runtimeMidText -> ( (), runTests runtimeMidText )
+        { init = \flags -> ( (), runTests flags.runtimeMid flags.filter )
         , update = \_ model -> ( model, Cmd.none )
         , subscriptions = \_ -> Sub.none
         }
 
 
-runTests : String -> Cmd Msg
-runTests runtimeMidText =
+{-| test-run.js's flags: the SAME runtime.mid text the compiler reads, plus the
+TESTMAIN_FILTER selection (empty = the whole suite).
+-}
+type alias Flags =
+    { runtimeMid : String
+    , filter : String
+    }
+
+
+runTests : String -> String -> Cmd Msg
+runTests runtimeMidText filter =
     case Rt.load runtimeMidText of
         Ok rt ->
-            report (String.join "\n" (checks rt runtimeMidText))
+            let
+                allRows =
+                    checks rt runtimeMidText
+
+                selected =
+                    if filter == "" then
+                        allRows
+
+                    else
+                        List.filter (rowMatches filter) allRows
+            in
+            report
+                (String.join "\n"
+                    (selected
+                        ++ filteredTail filter (List.length selected) (List.length allRows)
+                    )
+                )
 
         Err msg ->
             report ("FAIL runtime.mid load: " ++ msg ++ "\nFAIL runtime.mid anti-empty (the census rows could not run)")
+
+
+{-| The selection matches the row NAME, i.e. the line with its "PASS "/"FAIL "
+prefix removed, so a filter on "FAIL" or "PASS" cannot select everything.
+-}
+rowMatches : String -> String -> Bool
+rowMatches filter line =
+    String.contains filter (rowName line)
+
+
+rowName : String -> String
+rowName line =
+    if String.startsWith "PASS " line || String.startsWith "FAIL " line then
+        String.dropLeft 5 line
+
+    else
+        line
+
+
+{-| The filtered summary line (none when the suite is unfiltered — then
+test-run.js prints its own "All N assertions passed").  M is the whole suite, so
+"N of M" cannot be read as a full green.
+-}
+filteredTail : String -> Int -> Int -> List String
+filteredTail filter n m =
+    if filter == "" then
+        []
+
+    else
+        [ ""
+        , String.fromInt n ++ " of " ++ String.fromInt m ++ " assertions passed (filtered)"
+        ]
 
 
 {-| RT2 (b)'s probe: the smallest defun that makes `tagis(v, 0)` emit — one
