@@ -28653,6 +28653,16 @@ midcPallocRootRows rt rawMidText =
                             && Dict.get "Uf2t.plain" m.structParam
                             == Just []
         )
+    , -- ---- (F13) THE BLOCKER: the copy cannot move into the frame's slots ----
+      check "PALLOC (F13-a) THE F13 BLOCKER, pinned at its source — WHY the entry copy cannot simply move into the parameter's reserved FRAME SLOTS (the design F13 was briefed to build, which was BUILT and MEASURED to be unsound).  A `.mid` struct's storage is a MIXED block, not a Value array: `struct S { v : val; n : word; }` is SIX words with `v` at byte 0 and `n` at byte 40, because a `val` field is 5 words INLINE (one Value word + four padding words) while a `word` field is a RAW word.  The word arm's frame walk scans every slot of the live prefix as a Value (`Rt.gcScavRoots` -> `gcScavValueArray(f + 24, live)`), and the word arm's `gcScavValue` decides by the LOW THREE BITS (`word tag = v & 7`, pinned below): tag 1 relocates, tag 7 IS the forwarded-young POISON sentinel, everything else is an immediate.  MEASURED (w482, `tools/qbe/qbe-mk.sh`, QBE_HEAP_MB=16, the same binary with ONE constant changed): with the copy in slots and the defun rooted, `o.n = 7` dies with `scavenge read a POISONED (forwarded young) body`, while `o.n = 0`, `= 1` and `= 8` print the correct `1`.  So this row is the alarm for the PREREQUISITE: the day a struct's storage is all GC-safe words (or the frame gains a per-word scan map), these numbers move and F13 can be re-decided on a sound basis"
+        (Check.sizeofStruct (declsOf "struct S { v : val; n : word; }") "S"
+            == Just 6
+            && Check.fieldOffset (declsOf "struct S { v : val; n : word; }") "S" "v"
+            == Just 0
+            && Check.fieldOffset (declsOf "struct S { v : val; n : word; }") "S" "n"
+            == Just 40
+            && String.contains "word tag = v & 7" rawMidText
+        )
     ]
 
 
