@@ -72,7 +72,11 @@ trap 'rm -rf "$WORK"' EXIT
 shopt -s nullglob
 if [ -n "$LIST" ]; then
   artifacts=()
-  while IFS= read -r p; do [ -n "$p" ] && [ -f "$p" ] && artifacts+=("$p"); done < "$LIST"
+  # DEDUPE: the gate registers some groups more than once (its batch appends
+  # every compile for a group to the SAME output file), so its list can name one
+  # artifact twice.  Checking it twice would double-count it in the totals — and
+  # with a job pool it would run two validators writing one output path.
+  while IFS= read -r p; do [ -n "$p" ] && [ -f "$p" ] && artifacts+=("$p"); done < <(sort -u "$LIST")
 else
   artifacts=("$ART"/*.ssa)
 fi
@@ -91,11 +95,11 @@ one() {
   out="$WORK/$name.out"
   "$BIN" "$f" > "$out" 2>&1
   rc=$?
-  last="$(tail -n 1 "$out" 2>/dev/null)"
+  last="$(tail -n 1 "$out" 2>/dev/null | tr -d '\000')"
   {
     printf 'IL %s\n' "$rc"
-    tail -n 1 "$out" | sed 's/^/last /'
-    grep -E '^R[0-9]+ [0-9]+$' "$out" || true
+    tail -n 1 "$out" | tr -d '\000\r' | sed 's/^/last /'
+    grep -a -E '^R[0-9]+ [0-9]+$' "$out" || true
   } > "$WORK/$name.status"
 }
 export -f one 2>/dev/null || true
@@ -171,7 +175,7 @@ for f in "${artifacts[@]}"; do
   if [ "$b6" -lt "$r6" ]; then bad="$bad R6 $r6>$b6"; fi
   if [ -n "$bad" ]; then
     fail_lines+=("FAIL $name:$bad")
-    while IFS= read -r l; do fail_lines+=("    $name: $l"); done < <(grep -E '^(R[0-9]+|REFUSED)' "$WORK/$name.out" 2>/dev/null || true)
+    while IFS= read -r l; do fail_lines+=("    $name: $l"); done < <(grep -a -E '^(R[0-9]+|REFUSED)' "$WORK/$name.out" 2>/dev/null || true)
     n_fail=$((n_fail+1)); continue
   fi
   n_pass=$((n_pass+1))
