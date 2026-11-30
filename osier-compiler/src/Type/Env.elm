@@ -329,6 +329,14 @@ alias's own sentinel vars, so the scheme is the field types folded into a
 function ending at `TCon <alias> <generics>` — `generalize` then quantifies the
 generics, which is the same shape `ctorScheme` builds for an ADT constructor.
 
+A variable PRIVATE to one FUNCTION-typed field is quantified at that field by
+the same rule `ctorScheme` applies to a RECORD argument (`quantifyField`): the
+alias's fields ARE this constructor's arguments, so the argument list handed to
+the rule is the body itself, and the field's `outside` is its sibling fields
+plus the result type. A DECLARED generic appears in `TCon <alias> <generics>`,
+so it is shared with the result and is never quantified here — the parameter
+reading of `type alias P a = { f : a -> a }` is untouched.
+
 Open rows are NOT constructible (a `{ a | ... }` alias has no fixed field list):
 nothing is inserted, which is the honest refusal — the name simply does not
 resolve as a value, exactly as before.
@@ -338,13 +346,16 @@ recordAliasCtorScheme alias =
     case alias.body of
         TRecord row ->
             if row.tail == REmpty then
-                Just
-                    (generalize
-                        (List.foldr TFun
-                            (TCon alias.name (List.map TVar alias.genericVars))
-                            (List.map Tuple.second row.fields)
-                        )
-                    )
+                let
+                    resultType =
+                        TCon alias.name (List.map TVar alias.genericVars)
+
+                    fields =
+                        List.indexedMap
+                            (\i field -> quantifyField resultType [ alias.body ] 0 i field)
+                            row.fields
+                in
+                Just (generalize (List.foldr TFun resultType (List.map Tuple.second fields)))
 
             else
                 Nothing
