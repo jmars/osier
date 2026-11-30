@@ -4292,6 +4292,127 @@ checks rt rawMidText =
         )
 
 
+    -- ===== MID-C NOCOLLECT: THE SET IS A MIRROR, AND THIS IS THE INVARIANT =====
+    --
+    -- `libcNoCollect` (Lower.elm:175-234) is the WHOLE soundness surface of F12:
+    -- a call to a name in it is NOT a safepoint, so a slot may be held live
+    -- across it.  Until this row it was a HAND-MAINTAINED mirror of two texts —
+    -- runtime.mid's `extern` block and the runtime's own `rawcall` sites — with
+    -- nothing comparing them, so an entry with no callee behind it (the UNSOUND
+    -- direction: if that callee could re-enter Mid, every slot held across it
+    -- would be a stale read) and an `extern` with no entry (the SAFE direction:
+    -- it only over-frames) were both invisible.
+    --
+    -- MEASURED at this tree: 44 `extern` declarations, 54 rawcall names in the
+    -- non-comment text, 53 entries in the set.  The classification of the
+    -- rawcall names is EXACTLY {the 44 externs} + {the 8 libc symbols the
+    -- runtime calls undeclared: free malloc write exit clock_gettime mmap
+    -- strdup getpid} + `rt_glob_addr` + `rt_halt`, and `rt_halt` is the one that
+    -- is NOT a candidate: the emitter retargets every `rawcall rt_halt()` to
+    -- `q_Rt_x2ehalt` unconditionally, so no `rt_halt` IL symbol ever exists.
+    -- NO rawcall names a Mid defun (every defun name is `Rt.`-prefixed; a
+    -- rawcall name is `[a-z_][a-z0-9_]*`), so there is no Mid-internal rawcall
+    -- target to exclude — the `row`/`site`/`to`/`isnan` names a plain grep finds
+    -- are all inside `//` comments, which is why the extraction strips them
+    -- first.  (The strip is per LINE and cuts at the first `//`; the only two
+    -- lines where `//` sits inside a string literal — runtime.mid:8755/8759,
+    -- both `Rt.die(rawstr(...))` messages — carry no rawcall, so nothing is
+    -- lost.)
+    --
+    -- THE ASSERTION IS SET EQUALITY, not a size: adding an `extern` to
+    -- runtime.mid TOGETHER WITH its entry keeps this green (the counts 44/53 in
+    -- this name are today's, and the row does not pin them), while either
+    -- one-sided edit reddens it.
+    , check "MID-C NOCOLLECT (a) THE SET IS EXACTLY THE EXTERN BLOCK + THE RAWCALLED LIBC SYMBOLS + rt_glob_addr — set-diff empty both ways, so an extern added to runtime.mid without a noCollect entry (safe direction: it over-frames) AND a noCollect entry with no extern (the UNSOUND direction: a stale-read hazard if it can re-enter Mid) are both RED. 44 externs today, 53 set entries, 54 rawcall names (the 53 plus `rt_halt`, which the emitter retargets to `q_Rt_x2ehalt` and which therefore has no IL symbol to classify). WOULD FAIL: a widened set with a stray name in it, an extern block entry the set forgot, a rawcall whose name is not in the set and is not `rt_halt`, and an extraction that parsed nothing (the reverse half then has 53 names to place and no candidates)."
+        (let
+            stripComment line =
+                case String.indexes "//" line of
+                    first :: _ ->
+                        String.left first line
+
+                    [] ->
+                        line
+
+            nameChars =
+                "abcdefghijklmnopqrstuvwxyz_0123456789"
+
+            -- the leading `[a-z_][a-z0-9_]*` of `s`, and what follows it.
+            nameAt s =
+                let
+                    go str =
+                        case String.uncons str of
+                            Just ( c, rest ) ->
+                                if String.contains (String.fromChar c) nameChars then
+                                    String.cons c (go rest)
+
+                                else
+                                    ""
+
+                            Nothing ->
+                                ""
+
+                    name =
+                        go s
+                in
+                ( name, String.dropLeft (String.length name) s )
+
+            externsOf text =
+                String.lines text
+                    |> List.filterMap
+                        (\line ->
+                            if String.startsWith "extern " line then
+                                let
+                                    ( name, rest ) =
+                                        nameAt (String.dropLeft 7 line)
+                                in
+                                if String.isEmpty name || not (String.startsWith "(" rest) then
+                                    Nothing
+
+                                else
+                                    Just name
+
+                            else
+                                Nothing
+                        )
+
+            rawcallsOf text =
+                String.indexes "rawcall " text
+                    |> List.filterMap
+                        (\i ->
+                            let
+                                ( name, rest ) =
+                                    nameAt (String.dropLeft (i + 8) text)
+                            in
+                            if String.isEmpty name || not (String.startsWith "(" rest) then
+                                Nothing
+
+                            else
+                                Just name
+                        )
+
+            externs =
+                Set.fromList (externsOf rawMidText)
+
+            rawcalled =
+                Set.fromList
+                    (rawcallsOf
+                        (String.lines rawMidText |> List.map stripComment |> String.join "\n")
+                    )
+
+            set =
+                QbeLower.libcNoCollect
+        in
+        not (Set.isEmpty externs)
+            && not (Set.isEmpty rawcalled)
+            -- every declared extern is non-collecting
+            && Set.isEmpty (Set.diff externs set)
+            -- every rawcall is non-collecting, except the retargeted rt_halt
+            && (Set.diff rawcalled set == Set.singleton "rt_halt")
+            -- and nothing else is in the set
+            && Set.isEmpty (Set.diff set (Set.union externs rawcalled))
+        )
+
+
     -- THE noCollect/escapesOf LANDMINE, NAMED (perf word-arm-records H1 review
     -- FINDING 6).  The allocation-seat split feeds `noCollect` — Lower's
     -- complement of `Mid.Rt.allocating` — and `Liveness.allocCapable` reads it:

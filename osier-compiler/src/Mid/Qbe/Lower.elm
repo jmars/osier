@@ -1,4 +1,4 @@
-module Mid.Qbe.Lower exposing (Census, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmLayout, wordArmUnported, word32UnportedList, wordSurfaceUnported, wordSurfaceUnportedWith)
+module Mid.Qbe.Lower exposing (Census, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, libcNoCollect, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmLayout, wordArmUnported, word32UnportedList, wordSurfaceUnported, wordSurfaceUnportedWith)
 
 -- Mid.Qbe.Lower — Mid.Ir -> Qbe.Il (native-backend stage 1; handoff-qbe-lower).
 --
