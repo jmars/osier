@@ -159,13 +159,37 @@ def stEq (a b : St) : Bool :=
 
 /-! ## 2. The transfer of one instruction -/
 
-/-- A call's arguments that are FRAME-SLOT ADDRESSES: the callee may write ONE
-word through each pointer, so EVERY slot that word overlaps is TOP after the
-call (`Cfg.callArgSlots`: an unaligned `%p = add %s0, 4` hands out slots 0 and
-1).  A LOADED fact is not a slot, so the temp map is untouched. -/
-def escapeSlots (c : Ctx) (args : List CallArg) (st : St) : St :=
+/-- What a callee may leave in a slot whose ADDRESS it was handed.
+
+A call's arguments that are FRAME-SLOT ADDRESSES hand the callee one word per
+pointer (`Cfg.callArgSlots`: an unaligned `%p = add %s0, 4` hands out slots 0 and
+1), so after the call those slots hold whatever the callee wrote through them.
+
+  * A MID DEFUN (`$q_*`, emitted by this printer) writes through a caller's slot
+    under the SAME discipline every slot in this model is read with: the word is
+    a VAL or the constant 0 (`Fact.valueCell`, the fact a payload cell and an `l`
+    param already carry).  That is an ASSUMPTION about the callee, not an
+    analysis of it — the validator does not follow the callee's stores through
+    its own parameter — and it is the model's existing one (a cell's content is a
+    Value by the emit's contract, docs/mid-c.md §3 contract 1: a `val` is a GC
+    reference and the frame's slots are what roots it).  The previous answer,
+    TOP, made EVERY out-parameter call erase its slots and turned every later
+    safepoint in the defun into an R2 row — MEASURED: 836 of the 2,110 R2 rows on
+    a w64 Vecfill emit fire at a call that is handed the slot address directly,
+    and their downstream erases are most of the rest.
+  * ANYTHING ELSE (`$rt_*`, a bare libc extern, an INDIRECT target) keeps TOP,
+    deny by default: `read`/`write`/`memcpy` into a frame slot put arbitrary
+    bytes there, and an indirect target is opaque.
+
+A LOADED fact is not a slot, so the temp map is untouched. -/
+def escapeSlots (c : Ctx) (target : Arg) (args : List CallArg) (st : St) : St :=
+  let written : Fact :=
+    match target with
+    | .sym s => if isMidDefun s then Fact.valueCell else Fact.top
+    | _ => Fact.top
   { st with slots := args.foldl (fun s a =>
-      (callArgSlots c.layout.slotStride c.slots a).foldl (fun s k => s.erase k) s) st.slots }
+      (callArgSlots c.layout.slotStride c.slots a).foldl
+        (fun s k => setSlotFact s k (Fact.join (st.slots.getD k Fact.bot) written)) s) st.slots }
 
 /-- The fact of the word a `storel` writes — and of a `blit`'s NON-SLOT source,
 which is the same question (the word the temp holds, at this point).  A temp
@@ -253,8 +277,8 @@ def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
     let slots := (blitFacts c.layout.slotStride c.slots src dst n f (fun k => st.slots.getD k Fact.top)).foldl
       (fun s (k, v) => setSlotFact s k v) st.slots
     { st with slots := slots }
-  | .call _ _ _ args => escapeSlots c args st
-  | .tcall _ _ args => escapeSlots c args st
+  | .call _ _ target args => escapeSlots c target args st
+  | .tcall _ target args => escapeSlots c target args st
   | _ => st
 
 /-! ## 3. One block -/

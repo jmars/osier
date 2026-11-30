@@ -251,7 +251,13 @@ text order and transitively, exactly as `slotTempsOf` reads a slot address:
     in place), so the masked pointer IS the cell that holds the value word;
   * `%d =l add %y, 8k` — k cells on, for an 8-aligned `k >= 0`.  A NEGATIVE
     offset is a HEADER word, not a cell: the emitter reads an object's tag word
-    at `%t6 =l add %t5, -16` (MEASURED in the seed, 19,310 sites).
+    at `%t6 =l add %t5, -16` (MEASURED in the seed, 19,310 sites);
+  * `%d =l add %y, %z` where ONE of them is such a cell and the OTHER is a
+    stride MULTIPLE (`%z =l mul 8, %i`) — the same cell, with an INDEX the text
+    does not fold (`%t2307 =l mul 8, 0` / `%t2308 =l add %t490, %t2307` /
+    `%t2309 =l loadl %t2308`, MEASURED in every corpus artifact: the emitter
+    does not constant-fold the literal index, so a literal-only rule missed the
+    whole class).
 
 Anything else — a call result, an arithmetic result, a frame temp, an address
 the text does not resolve — is not a cell address.  A FRAME SLOT is one too,
@@ -261,6 +267,15 @@ def cellTempsOf (l : Layout) (f : Func) : Std.HashSet String :=
   Id.run do
     let mut m : Std.HashSet String := {}
     let stride := l.slotStride
+    -- `%z =l mul stride, %i` (either operand order): a STRIDE MULTIPLE, so an
+    -- `add` of it to a cell is a cell.
+    let mut mul : Std.HashSet String := {}
+    for b in f.blocks do
+      for i in b.body do
+        match i with
+        | .bin (some d) "l" "mul" (.con k) (.tmp _) => if k.toNat == stride then mul := mul.insert d
+        | .bin (some d) "l" "mul" (.tmp _) (.con k) => if k.toNat == stride then mul := mul.insert d
+        | _ => pure ()
     -- three passes so a chain whose base is defined in a LATER block (a back
     -- edge) still resolves; the chains are at most a few links deep
     for _ in [0:3] do
@@ -271,6 +286,9 @@ def cellTempsOf (l : Layout) (f : Func) : Std.HashSet String :=
             if n < 0 && n % 8 == 0 && d != y then m := m.insert d
           | .bin (some d) "l" "add" (.tmp y) (.con n) =>
             if n >= 0 && n % stride == 0 && m.contains y then m := m.insert d
+          | .bin (some d) "l" "add" (.tmp y) (.tmp z) =>
+            if (m.contains y && mul.contains z) || (m.contains z && mul.contains y) then
+              m := m.insert d
           | _ => pure ()
     return m
 
