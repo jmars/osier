@@ -35,6 +35,22 @@
 // and the check is ARM-BLIND (unlike the pointer-read door, which is the value
 // arm's): `proKind` is `PAlloc` on the word arm too, and the hazard reproduces
 // there.
+//
+// F13 TRIED THE ROOT-CAUSE FIX AND MEASURED IT UNSOUND (w482), so the refuse
+// above is still the floor and this fixture is still a REFUSAL row.  The
+// attempt: reserve `width` frame slots for the struct parameter, copy the words
+// into them (`storel %cv0_k, %s<1+k>`), bind the binder to `%s<slot>` so
+// `Liveness.analyze` sees the range, and let the rooted frame's scan keep the
+// copy fresh.  The emit, the binding, the rooting and the live bump all came
+// out right — and the binary still died, because a struct's storage is a MIXED
+// block (a `val` field is one Value word plus four padding words; a `word`
+// field is a RAW word) while the word arm's frame walk reads every live slot as
+// a Value and `Rt.gcScavValue` treats low bits `...111` as the forwarded-young
+// POISON sentinel.  MEASURED with `n = 7`: `qbe-rt: midgc: scavenge read a
+// POISONED (forwarded young) body` at QBE_HEAP_MB=16; with `n = 0`, `1` or `8`
+// the same binary printed the correct `1`.  `Mid/Qbe/Lower.elm`'s
+// `structCopyRefusal` F13 note has the prerequisite (a per-word scan map, or
+// kind-0 registry roots for the `val`-class field words).
 module UserMidStructref
 
 export UserMidStructref.go : val -> val

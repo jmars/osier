@@ -4937,6 +4937,44 @@ SCOPE: `.mid` surface only (the `isRtKey` early return in `pallocSlotRefusal`),
 the same lane the two slot rules cover.  Both ARMS are covered — unlike the
 door-2 pointer-read rule, `proKind` is `PAlloc` on the word arm too and the
 hazard reproduces there — so this check is arm-blind by construction.
+
+F13 — WHY THE COPY CANNOT SIMPLY MOVE INTO THE FRAME'S SLOTS (MEASURED, w482,
+the design this rule's successor has to answer).  The plan was: reserve `width`
+slots per struct parameter, copy the words into them, bind the binder to the
+slot address `%s<slot>` (so `Liveness.analyze` sees the range and roots the
+defun), and let the rooted frame's scan keep the copy fresh.  Every piece of
+that works — the emit is `%f =l alloc8 104` + `add %f, 24` + the chain link +
+`storel %cv0_k, %s<1+k>` + `storel 9, %lp` (a live bump covering the copy), the
+defun is `PFrame`, and `slotOf` resolves `add %s<slot>, %t0` because `uses` for
+`Bin` unions both operands — and the reproducer still DIES, because the SCAN is
+the wrong shape:
+
+  * A `.mid` struct's storage is a MIXED block, not a Value array.  `struct
+    S { v : val; n : word; }` is 6 words (`Check.sizeofStruct`): a `val` field
+    is 5 words inline (word 0 is the arm's Value word, words 1..4 are padding —
+    `Wsum.mid`'s own header says "a `val` field is 5") and `n` is at byte 40 as
+    a RAW word (`o.n = 7` emits `storel 7`).
+  * The word arm's frame walk scans EVERY slot in the live prefix as a Value
+    (`Rt.gcScavRoots`: `gcScavValueArray(f + 24, wload(f, 0))`), and
+    `Rt.gcScavValue` decides by the low three bits: `tag == 1` is a heap word
+    (relocated and re-tagged), `tag == 7` is the FORWARDED-YOUNG POISON
+    sentinel, everything else is an immediate.
+  * MEASURED, same source, same binary shape, ONE constant different:
+    `o.n = 7` → `qbe-rt: midgc: scavenge read a POISONED (forwarded young)
+    body` (rc 1) at `QBE_HEAP_MB=16`; `o.n = 1`, `= 0` and `= 8` → `1` (the
+    correct answer) at the same heap.  So a raw `word` field in a scanned slot
+    is read as a Value, and 7 is literally the poison sentinel.
+
+The prerequisite for the copy-in-slots design is therefore a PER-WORD scan map
+(the frame's `{live, next, wm}` header has none, and `live` is a contiguous
+prefix, so a raw word between two Value words cannot be skipped), or kind-0
+registry roots (`Rt.rootPushPtr` — the runtime's own note calls kind 0 "a rooted
+C/Mid struct field") pushed for each `val`-class field word with the copy's
+slots kept OUTSIDE the live prefix.  Neither is this unit: the first is a
+runtime+ABI change and the second needs the copy's slots above every body slot
+(the slot counter allocates the parameter prefix FIRST) plus the push/watermark
+protocol in a defun that may not otherwise call a pusher.  Recorded so the next
+attempt starts from the measurement instead of the plan.
 -}
 structCopyRefusal :
     { r | key : String, structRef : Dict String Bool, structParam : Dict String (List String) }
@@ -4986,7 +5024,7 @@ structCopyMessage key structName =
         ++ "' takes struct '"
         ++ structName
         ++ "' which may hold a reference while it is frame-free and allocating — its entry copy is never scanned"
-        ++ ", so a reference field in it is stale after the first collection.  Hint: root the frame, or remove the reference from the struct (pass it as its own `val` parameter, which the caller stages in a rooted slot)"
+        ++ ", so a reference field in it is stale after the first collection.  Hint: pass the reference as its own `val` parameter (the caller stages it in a rooted slot).  Rooting THIS frame does not help: a struct's storage mixes `val` words with RAW `word` fields and the frame walk scans every slot as a Value (see structCopyRefusal's F13 note)"
 
 
 {-| THE SAME REFUSE, FOR THE SECOND KEY (mid-c EMITTER6, door 2): the call's
@@ -20742,6 +20780,17 @@ withPrologue layout pending0 =
         -- storage).  The entry copy is the same information, no new node, and
         -- it keeps the whole struct-value rule set (read, store, `&x`, copy)
         -- working unchanged inside the callee.
+        --
+        -- F13: WHY IT IS STILL AN UNSCANNED BLOCK, measured rather than
+        -- assumed.  Moving these words into the parameter's reserved frame
+        -- slots (so the analysis sees them and the frame's scan keeps them
+        -- fresh) was built and MEASURED: the emit, the binding, the rooting and
+        -- the live bump all came out right, and the reproducer still died —
+        -- because a struct's storage is a MIXED block (`val` field = one Value
+        -- word + 4 padding words; `word` field = a RAW word) while the frame
+        -- walk reads every live slot as a Value.  `structCopyRefusal`'s F13
+        -- note has the numbers and the prerequisite; do not re-try the slot copy
+        -- without one of them.
         structParamCopies =
             List.concatMap
                 (\b ->
