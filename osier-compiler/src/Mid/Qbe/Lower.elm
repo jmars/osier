@@ -142,18 +142,96 @@ import Bitwise
 -- the word arm's last use of the type itself (see `closureRetClass`).
 
 
--- P5: the non-GC libc entries this emitter names as CALL TARGETS, i.e. the
--- ones a call may target without being a GC safepoint.  The list is EXACTLY
--- what the emitted runtime names (`rawcall free(...)` in runtime.mid — the
--- apply chain's staged-block release), a C-heap release that cannot run a
--- collect or move the Mid heap.
--- NOTHING ELSE may join it without the same argument — every other target is
--- a `q_*` symbol resolved against Mid.Rt.allocating, an indirect call, or a
--- cffi extern, and those are all treated as safepoints (deny by default):
--- a GC seat reached from C would be invisible here.
+-- P5/mid-c F12: the CALL TARGETS a call may name without being a GC safepoint.
+--
+-- THE ARGUMENT, and it is the same one entry at a time: the ONLY collector is
+-- Mid's, and it runs only inside Mid's allocation seats (`runtime.allocating`);
+-- a C-library function is opaque code that never calls back into Mid and never
+-- touches the Mid heap, so it cannot trigger a collection and no slot can go
+-- stale across it.  The set below is the WHOLE of that class the runtime names:
+--
+--   * runtime.mid's `extern` block, 44 entries (runtime.mid:108-252) — every
+--     signature takes i32/i64/f64/ptr only, so NONE takes a callback
+--     (a `qsort`/`atexit`-class extern would be the one entry that breaks the
+--     argument, and there is none);
+--   * the 8 libc symbols the runtime ALSO rawcalls without a declaration
+--     (`malloc`/`free`/`mmap` are the C/OS heap — never the Mid heap — and
+--     `write`/`exit`/`clock_gettime`/`strdup`/`getpid` call back nowhere;
+--     Mid registers no `atexit` hook, so `exit` runs no Mid code);
+--   * `rt_glob_addr` — NOT a libc extern: the generated 0-arg accessor whose
+--     body is `ret (Il.Sym "rt_glob_data")` (globBlockFunc below).  RawCallRaw
+--     emits the symbol VERBATIM, so the IL call is `Il.Sym "rt_glob_addr"`,
+--     never a `q_`-mangled key — and that is the exact form `allocCapable`
+--     matches.  This one line is what took the six lean allocation seats (and
+--     the census/host seats) back to `PAlloc`.
+--
+-- DENY BY DEFAULT still holds for everything else: a `q_*` symbol is resolved
+-- against Mid.Rt.allocating (the Mid seats are safepoints whether or not they
+-- hold anything), an indirect call is unknown, and a cffi extern not named
+-- here is a safepoint.  MEASURED (mid-c F12, corpus over both arms): of the
+-- 17 word-arm keys with a non-empty across set, 13 were `rt_glob_addr`/
+-- `memset`/`write` sites and only 4 (Rt.main, Rt.apply, Rt.applyTailGo,
+-- Rt.cStrEq) are real `Rt.boxInt` sites — those four keep their frames.
 libcNoCollect : Set String
 libcNoCollect =
-    Set.fromList [ "free" ]
+    Set.fromList
+        -- runtime.mid's `extern` block (44).  Grouped as the block is.
+        [ "__errno_location"
+        , "openat"
+        , "waitpid"
+        , "readdir"
+        , "opendir"
+        , "closedir"
+        , "close"
+        , "dup"
+        , "dup2"
+        , "pipe"
+        , "unlink"
+        , "mkstemp"
+        , "fnmatch"
+        , "chdir"
+        , "getcwd"
+        , "getenv"
+        , "setenv"
+        , "kill"
+        , "execvp"
+        , "fork"
+        , "read"
+        , "lseek"
+        , "memset"
+        , "poll"
+        , "getrlimit"
+        , "setrlimit"
+        , "fcntl"
+        , "_exit"
+        , "getdents64"
+        , "fstatat"
+        , "strtod"
+        , "strtoll"
+        , "strfromd"
+        , "sqrt"
+        , "log"
+        , "sin"
+        , "cos"
+        , "tan"
+        , "asin"
+        , "acos"
+        , "atan"
+        , "atan2"
+        , "floor"
+        , "ceil"
+        -- the undeclared libc rawcalls (8): the C/OS heap and the host leaves.
+        , "free"
+        , "malloc"
+        , "write"
+        , "exit"
+        , "clock_gettime"
+        , "mmap"
+        , "strdup"
+        , "getpid"
+        -- the generated Mid GLOBALS-BLOCK accessor (not an extern; verbatim).
+        , "rt_glob_addr"
+        ]
 
 
 
@@ -4805,20 +4883,30 @@ key, so a runtime defun with a slot live across a safepoint owns a rooted,
 scanned frame and the hazard class is closed at the root instead of being
 documented as a known wrong answer.
 
-MEASURED (this unit, over the whole corpus, one probe per emitted group): 17 Rt
-keys have a non-empty across set — `Rt.main` (slots 66/67 across the `Rt.boxInt`
-that stages the next `argvInstall` argument, and 124 across the one after it:
-the sites the Fix-B note names at slots 55/56 before this revision's slot
-renumbering), `Rt.applyTailGo` (slot 3, the closure `f`, across `Rt.boxInt`),
-`Rt.apply`, the six lean allocation seats, the census seats, and
-`Rt.gcGrow`/`gcClearClasses`/`gcNumOut`/`hostDirIsDir`/`cStrEq`.  `Rt.address->`
-is NOT among them: its body has no allocation-capable call at all
-(`Computed []` — it escapes its own slot addresses and nothing else), so it has
-no safepoint to be live across.  Most of the 17 are `rt_glob_addr`/`memset`
-sites, which the P5 `noCollect` set (`free` only) does not yet exempt; widening
-that set is a candidate follow-up that would shrink this list to the sites that
-can really collect, and it is NOT this unit's change (it moves the surface
-refuse).
+MEASURED (F3, over the whole corpus, one probe per emitted group): 17 Rt
+keys had a non-empty across set — `Rt.main` (slots 66/67 across the
+`Rt.boxInt` that stages the next `argvInstall` argument, and 124 across the
+one after it: the sites the Fix-B note names at slots 55/56 before this
+revision's slot renumbering), `Rt.applyTailGo` (slot 3, the closure `f`,
+across `Rt.boxInt`), `Rt.apply`, `Rt.cStrEq`, the six lean allocation seats,
+the census seats, and `Rt.gcGrow`/`gcClearClasses`/`gcNumOut`/`hostDirIsDir`.
+`Rt.address->` is NOT among them: its body has no allocation-capable call at
+all (`Computed []` — it escapes its own slot addresses and nothing else), so
+it has no safepoint to be live across.
+
+MID-C F12 CLOSED THE OVER-APPROXIMATION F3 RECORDED.  Thirteen of the 17 were
+`rt_glob_addr`/`memset`/`write` sites — calls that cannot collect — because the
+P5 `noCollect` set held `free` only.  `libcNoCollect` now holds the whole
+classified non-collecting class (runtime.mid's 44 externs, the 8 libc symbols
+the runtime rawcalls without a declaration, and the generated `rt_glob_addr`
+accessor), so the across-set census is MEASURED (same probe, same 196 groups,
+both arms) at 4 word-arm keys / 0 val-arm keys: the six lean seats, the census
+seats, `gcGrow`/`gcClearClasses`/`gcNumOut`/`hostDirIsDir` are FRAME-FREE
+again, and the four that keep a rooted frame are exactly the ones whose site
+is the REAL seat `Rt.boxInt` (`Rt.main`, `Rt.apply`, `Rt.applyTailGo`,
+`Rt.cStrEq`).  The soundness argument and its one failure mode are stated at
+`libcNoCollect`; it is the reason the `.mid`-surface refuse moved for no
+fixture (every refusal row's safepoint is a real seat call).
 
 A defun whose `PFrame` comes from THIS analysis becomes framed only after its
 body was lowered, so it cannot have spelled the `tailcall` exit the DSL demands

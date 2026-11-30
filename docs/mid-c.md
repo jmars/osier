@@ -711,11 +711,20 @@ instead **rooted**: the frame class is decided by the SAME liveness analysis the
 read (`allAcrossEmpty` over the per-safepoint live sets), so a runtime defun with a slot
 live across a safepoint emits a ROOTED, SCANNED frame (the native linked block on the
 word arm, the pooled `frame-enter` block on the value arm) instead of the frame-free
-scratch block, and a defun with nothing live across a safepoint is untouched. Measured
-over the corpus: 17 runtime keys root on the word arm (`Rt.main` — the boxed
-`argvInstall` arguments — `Rt.applyTailGo` — the closure across its `boxInt` staging call
-— the six lean allocation seats, the census seats and `Rt.gcGrow`/`gcClearClasses`/
-`gcNumOut`/`hostDirIsDir`/`cStrEq`), and a defun with no allocation-capable call at all
+scratch block, and a defun with nothing live across a safepoint is untouched.
+**AND THE SAFEPOINT SET IS THE REAL ONE (mid-c F12).** The analysis counts a call as a
+safepoint unless its target is in `libcNoCollect`; F12 widened that set from `free` alone
+to the whole classified non-collecting class — runtime.mid's 44 `extern`s, the 8 libc
+symbols the runtime rawcalls without a declaration (`malloc`/`free`/`write`/`mmap`-class
+leaves), and the generated `rt_glob_addr` accessor — because a C-library call never calls
+back into Mid and the ONLY collector runs inside Mid's allocation seats. Measured over
+the corpus (same probe, both arms): the across-set census fell **17 -> 4** on the word arm
+and **53 -> 0** on the value arm. The four that keep a rooted frame are exactly the ones
+whose site is the REAL seat `Rt.boxInt` — `Rt.main` (the boxed `argvInstall` arguments),
+`Rt.applyTailGo` (the closure across its `boxInt` staging call), `Rt.apply`, `Rt.cStrEq` —
+while the six lean allocation seats, the census seats and
+`Rt.gcGrow`/`gcClearClasses`/`gcNumOut`/`hostDirIsDir` are FRAME-FREE again (their sites
+were `rt_glob_addr`/`memset`/`write`). A defun with no allocation-capable call at all
 (`Rt.address->`) stays frame-free on both arms. A defun the analysis roots AFTER its body
 was lowered cannot have spelled its own `tailcall` exit, so the emitter inserts it at
 every `tailcall` of that body (`Rt.applyTailGo`'s two). Nothing here changes what a
