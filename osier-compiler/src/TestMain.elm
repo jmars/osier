@@ -5821,6 +5821,21 @@ checks rt rawMidText =
             _ ->
                 False
         )
+    , check "VAL-REMOVAL U1c-3c — THE 4-BYTE BLOCK MAP RESERVES A HEADER-SIZED TAIL, so the heap's FIRST block header is never a map entry: at 4 bytes `bmBytes` is `capBytes / 64 + 16`, at 8 bytes it stays the frozen `capBytes / 64`, and the SHARED `heapStart`/`regionSize` still derive from `bmBytes` so the 16 bytes move both together. THE DEFECT THIS ROW IS THE FAIL-BEFORE FOR: a block's header is the two VALUE words BELOW its body (`vstore(cursor, -2)` / `-1`), so with the map flush against heapStart the first block's 8-byte header WAS the map's last 8 bytes — MEASURED (U1c-3c): the 1M w32 vecfill run drives the frontier to capEnd - 64, four map bytes land on that header (`flags=16843009`), Rt.gcSweep reads class 16448, advances by 65,277,952 words and dies in `mknum!`'s i29 assert. 8 bytes keeps `capBytes / 64` because its ceiling (8x the initial heap) is far beyond every measured front; the shared-layout fix is priced in the unit's report"
+        (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
+            ( Ok w32, Ok w64 ) ->
+                allChecks
+                    [ ( "at 4 bytes the map reserves the header's 16 bytes", String.contains "word bmBytes = capBytes / 64 + 16;" (codeLines w32) )
+                    , ( "at 4 bytes the flush map size is GONE", not (String.contains "word bmBytes = capBytes / 64;" (codeLines w32)) )
+                    , ( "at 8 bytes the map size is the frozen one", String.contains "word bmBytes = capBytes / 64;" (codeLines w64) )
+                    , ( "at 8 bytes nothing reserves a tail", not (String.contains "capBytes / 64 + 16" (codeLines w64)) )
+                    , ( "the reserve reaches heapStart in BOTH arms", String.contains "word heapStart = bmPtr + bmBytes;" (codeLines w32) && String.contains "word heapStart = bmPtr + bmBytes;" (codeLines w64) )
+                    , ( "and the reservation is sized from it in BOTH arms", String.contains "word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;" (codeLines w32) && String.contains "word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;" (codeLines w64) )
+                    ]
+
+            _ ->
+                False
+        )
     -- AREA 6 DELETED THE LAST OF IT.  U3b had narrowed this row to
     -- `retKindOffset` — the one `:ret` offset with a live reader (the word
     -- arm's frame-free kind-word store).  AREA 6 measured that arm's `:ret`

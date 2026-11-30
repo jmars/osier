@@ -5758,7 +5758,26 @@ defun Rt.gcInit(dummy : val) -> val {
     // mark bit there CORRUPTS IT.  Cost: capBytes/512 bytes of VAS at 8-byte
     // granularity (2 MB at a 128 MB ceiling), of which only the pages covering
     // the reached frontier are ever touched.
+    // >>> QBE_W32-ONLY
+    // THE FIRST BLOCK'S HEADER SITS BELOW heapStart (U1c-3c).  A block's header
+    // is the two VALUE words before its body (`vstore(cursor, -2)` / `-1`), so
+    // the first block's header is at heapStart - 8 at 4 bytes.  With the map
+    // flush against heapStart that header IS the map's last 8 bytes, and any
+    // allocation in the top 512 bytes of the ceiling writes a map byte over it
+    // — MEASURED: the 1M vecfill run puts the frontier at capEnd - 64 and dies
+    // in Rt.gcSweep's `mknum!` on `W480SWEEP off=0 ... flags=16843009` (four map
+    // bytes read as the first header).  Sixteen dead bytes at the map's end
+    // keep the header off the map: the tail entries it could still reach are
+    // indices past capBytes/64, i.e. offsets past the ceiling, which no block
+    // can occupy.  The 8-byte arm reserves 16 too, so the +16 is in the 4-byte
+    // text only because the 8-byte ceiling (8x the initial heap) is far beyond
+    // this defect's reach in every measured run — see the unit's report for the
+    // shared-layout fix w64 still wants.
+    word bmBytes = capBytes / 64 + 16;
+    // <<< QBE_W32-ONLY
+    // >>> QBE_W64-ONLY
     word bmBytes = capBytes / 64;
+    // <<< QBE_W64-ONLY
     // THE NURSERY PLAN (GC NURSERY unit) — SHARED text, present in every
     // MIDGC build, inert unless the young build's spliced-in code reads the
     // slots: youngBytes is 0 unless the ENVIRONMENT asks for the nursery
