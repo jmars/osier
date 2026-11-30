@@ -145,6 +145,8 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 # two POSITIONALS are unchanged, so every existing caller (tools/osier-*.sh,
 # tools/qbe/*.sh, tools/gen-fixture-matrix.sh) keeps working with no arguments.
 JOBS=""
+ONLY=""; SKIP=""            # --only / --skip regexes (empty = not given)
+only_set=0; skip_set=0
 pos=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -155,12 +157,28 @@ while [ "$#" -gt 0 ]; do
       JOBS="$1" ;;
     -j*) JOBS="${1#-j}" ;;
     --jobs=*) JOBS="${1#--jobs=}" ;;
+    --only|--skip)
+      opt="$1"; shift
+      [ "$#" -gt 0 ] || { echo "error: $opt needs a regex" >&2; exit 2; }
+      if [ "$opt" = "--only" ]; then ONLY="$1"; only_set=1; else SKIP="$1"; skip_set=1; fi ;;
+    --only=*) ONLY="${1#--only=}"; only_set=1 ;;
+    --skip=*) SKIP="${1#--skip=}"; skip_set=1 ;;
     --) shift; pos+=("$@"); break ;;
-    -*) echo "error: unknown option '$1' (usage: run-elm-gate.sh [--jobs N|-jN|--serial] [compiler-dir] [fixtures-dir])" >&2; exit 2 ;;
+    -*) echo "error: unknown option '$1' (usage: run-elm-gate.sh [--jobs N|-jN|--serial] [--only RE] [--skip RE] [compiler-dir] [fixtures-dir])" >&2; exit 2 ;;
     *) pos+=("$1") ;;
   esac
   shift
 done
+# An EMPTY regex would select everything while looking like a filter (`--only=`
+# with nothing after it), so it is refused rather than silently read as "all".
+if [ "$only_set" = 1 ] && [ -z "$ONLY" ]; then
+  echo "error: --only needs a non-empty regex (use --only . to mean every row)" >&2
+  exit 2
+fi
+if [ "$skip_set" = 1 ] && [ -z "$SKIP" ]; then
+  echo "error: --skip needs a non-empty regex" >&2
+  exit 2
+fi
 if [ -z "$JOBS" ]; then
   # The default is a HOST-WIDE sane share, not the whole box: nproc/4 (min 2).
   # Four lanes may each run a gate at once (MEASURED 2026-11-25: loadavg 59 on
@@ -235,6 +253,29 @@ fi
 
 pass=0; fail=0
 
+# ---- ROW SELECTION (--only / --skip) --------------------------------------
+# One predicate, used by every registration seat: a row whose NAME matches the
+# --only regex (when given) and does not match --skip (when given) is
+# registered; every other row never reaches the registry, the batch manifest,
+# the js manifest or the native-build plan.  `[[ =~ ]]` is bash's own ERE, so
+# this costs no process per declaration.
+sel() {
+  local n="$1"
+  if [ "$only_set" = 1 ] && ! [[ "$n" =~ $ONLY ]]; then return 1; fi
+  if [ "$skip_set" = 1 ] && [[ "$n" =~ $SKIP ]]; then return 1; fi
+  return 0
+}
+
+# skiprow <name>: for the registration guards — "0 = this row was filtered out",
+# and it counts the row as DECLARED (`nall`) so a filtered run can still say
+# "N of M rows".  A row is counted exactly once: here when a guard drops it,
+# otherwise by `add_check` when it is registered.
+skiprow() {
+  sel "$1" && return 1
+  nall=$((nall+1))
+  return 0
+}
+
 # Derive a fixture's Elm MODULE NAME by scanning its `module X ...` header.
 module_name() {
   awk '/^module /{print $2; exit}' "$1"
@@ -248,7 +289,7 @@ read_expected() { cat "$FIX/expected/$1.txt"; }
 # output) and (b) its post-compile CHECK.  Nothing compiles or builds yet;
 # the checks fire in declaration order after the one batch compile.
 
-ngroup=0; ncheck=0
+ngroup=0; ncheck=0; nall=0
 declare -a GOUT GSRC GENTRY
 declare -a CKIND CNAME CFN CEXP CARG CSTDIN CFIX COUT CHLP CNAT
 
@@ -277,6 +318,8 @@ register_group() {
 # the SOURCE LIST of the row's NATIVE build (the QBE binary of the same
 # program); empty = no native row (compile_error, ...).
 add_check() {
+  skiprow "$2" && return 0
+  nall=$((nall+1))
   CKIND[$ncheck]="$1"; CNAME[$ncheck]="$2"; CFN[$ncheck]="$3"
   CEXP[$ncheck]="$4"; CARG[$ncheck]="$5"; CSTDIN[$ncheck]="$6"
   CFIX[$ncheck]="$7"; COUT[$ncheck]="$8"; CHLP[$ncheck]="$9"
@@ -290,6 +333,7 @@ add_check() {
 # the QBE backend and the binary runs "<Mod>.<fn>" (module scanned from the
 # fixture header) with the given args.
 run() {
+  skiprow "$1" && return 0
   local name="$1" fn="$2" exp="$3"; shift 3
   register_group "$OUT/$name.ssa" "$FIX/$name.elm"
   GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").$fn"
@@ -300,6 +344,7 @@ run() {
 # compiled TOGETHER WITH <name>.elm (cross-module import); the native binary
 # runs "<NameModule>.<fn>" scanned from the MAIN fixture header.
 run2() {
+  skiprow "$1" && return 0
   local name="$1" aux="$2" fn="$3" exp="$4"; shift 4
   register_group "$OUT/$name.ssa" "$FIX/$aux.elm" "$FIX/$name.elm"
   GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").$fn"
@@ -346,6 +391,7 @@ run_pipe() {
 # "$FIX/input/<stdin-file>" instead of being inherited — the M6 stream-prims
 # fixtures (Cmd.readLine via read-byte on fd 0) consume stdin.
 run_io() {
+  skiprow "$1" && return 0
   local name="$1" fn="$2" exp="$3" stdin="$4"
   register_group "$OUT/$name.ssa" "$FIX/$name.elm"
   GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").$fn"
@@ -357,6 +403,7 @@ run_io() {
 # gate — for fixtures whose value cannot be driven from argv (e.g. functions
 # taking record arguments).
 compile_clean() {
+  skiprow "$1" && return 0
   local name="$1"
   register_group "$OUT/$name.ssa" "$FIX/$name.elm"
   GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").main"
@@ -368,6 +415,7 @@ compile_clean() {
 # fixtures that must FAIL to compile (duplicate/unknown names, etc.) rather than
 # run through the value gate.
 compile_error() {
+  skiprow "$1" && return 0
   local name="$1" exp="$2"
   register_group "$OUT/$name.ssa" "$FIX/$name.elm"
   # the entry never runs (the compile errs first); <Mod>.main keeps the .ssa
@@ -381,6 +429,7 @@ compile_error() {
 # import) and the PAIR must ERR with the given message. (aliasrow_xmodule: a
 # row-tail alias imported from another module, whose kinds entry is per-file.)
 compile_error2() {
+  skiprow "$1" && return 0
   local name="$1" aux="$2" exp="$3"
   register_group "$OUT/$name.ssa" "$FIX/$aux.elm" "$FIX/$name.elm"
   GENTRY[$((ngroup-1))]="$(module_name "$FIX/$name.elm").main"
@@ -3289,6 +3338,7 @@ jngroup=0
 # (PHASE 2b) and its check.  $8 (COUT) carries the artifact path, which no
 # other kind uses except ok/err/cmp.
 jsrun_register() {
+  skiprow "$1" && return 0
   local name="$1" fn="$2" idx="$3"
   local out="$OUT/js/$name.$fn.js"
   JGOUT[$jngroup]="$out"
@@ -3300,6 +3350,7 @@ jsrun_register() {
 
 while read -r n f; do
   [ -n "$n" ] || continue
+  skiprow "$n" && continue
   idx=-1
   for ((i=0;i<ncheck;i++)); do
     if [ "${CKIND[$i]}" = natrun ] && [ "${CNAME[$i]}" = "$n" ] && \
@@ -3448,6 +3499,7 @@ JSFB_FIRST=-1
 # jsfallback_register <name> <fn>: register the row's check.  The js compile
 # group is registered only for a pair with no `jsrun` twin.
 jsfallback_register() {
+  skiprow "$1" && return 0
   local name="$1" fn="$2"
   local i twin=-1
   for ((i=0;i<ncheck;i++)); do
@@ -5238,5 +5290,12 @@ done
 
 rm -rf "$OUT"
 echo "=============================="
+if [ "$only_set" = 1 ] || [ "$skip_set" = 1 ]; then
+  echo "FILTERED: --only '$ONLY' --skip '$SKIP' selected $pass of $nall declared rows"
+  if [ "$pass" -eq 0 ]; then
+    echo "error: the filter selected NO row (of $nall declared) — a vacuous PASS=0 is refused" >&2
+    exit 2
+  fi
+fi
 echo "PASS=$pass FAIL=$fail"
 exit $((fail>0?1:0))
