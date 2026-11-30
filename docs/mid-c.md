@@ -691,9 +691,10 @@ parameter is admissible only in an all-word signature, so the callee is the fram
 the callee's first collection, and the compiler refuses that shape by name: `defun 'M.f'
 takes struct 'S' which may hold a reference while it is frame-free and allocating — its
 entry copy is never scanned`, with a hint to pass the reference as its own `val`
-parameter (and a warning that rooting the frame does NOT help — see below). The key is two-fold, and both halves were measured: the STRUCT'S
-FIELDS must be able to hold a reference (`val`, a nested struct that does, an array of
-one — `word`/`int`/`bool`/`*T` fields and an array of those are fine, and a `float` field
+parameter (and a warning that rooting the frame does NOT help — see below). The key is
+two-fold, and both halves were measured: the STRUCT'S FIELDS must be able to hold a
+reference (`val`, a nested struct that does, an array of one — `word`/`int`/`bool`/`*T`
+fields and an array of those are fine, and a `float` field
 cannot be declared at all: J11, §6) AND the
 callee must be able to reach a safepoint (one allocating `call`). So `struct W { a :
 word; b : word; }` by value with the same allocating call still compiles and prints 3,
