@@ -4,6 +4,12 @@
 //
 //   ELM_HOME=.elm-cache elm make src/TestMain.elm --output=test-compiler.js
 //   node test-run.js
+//
+// TESTMAIN_FILTER=<substring> selects the assertions whose NAME contains it
+// (ledger #992): the rows that do not match are not printed, and TestMain's own
+// transcript ends with "N of M assertions passed (filtered)".  The FAIL count
+// and its exit code are unchanged; a filter that matches NO row exits 2,
+// because "0 assertions" is a vacuous green, not a pass.
 
 'use strict';
 
@@ -16,7 +22,10 @@ const { Elm } = require('./test-compiler.js');
 // Read via __dirname, CWD-independent.
 const runtimeMid = fs.readFileSync(path.join(__dirname, 'runtime.mid'), 'utf8');
 
-const app = Elm.TestMain.init({ flags: runtimeMid });
+// --only's TestMain twin (empty = the whole suite).
+const filter = process.env.TESTMAIN_FILTER || '';
+
+const app = Elm.TestMain.init({ flags: { runtimeMid, filter } });
 
 let lines = [];
 app.ports.report.subscribe((msg) => {
@@ -29,9 +38,17 @@ setTimeout(() => {
     process.stdout.write(l + '\n');
   }
   const fails = lines.filter((l) => l.startsWith('FAIL')).length;
+  const ran = lines.filter((l) => /^(PASS|FAIL) /.test(l)).length;
   if (fails > 0) {
     process.stderr.write(`\n${fails} FAILED assertion(s)\n`);
     process.exit(1);
+  } else if (filter !== '') {
+    if (ran === 0) {
+      process.stderr.write(`\nTESTMAIN_FILTER='${filter}' matched no assertion\n`);
+      process.exit(2);
+    }
+    // TestMain already printed the "N of M assertions passed (filtered)" tail.
+    process.exit(0);
   } else {
     const total = lines.length;
     process.stdout.write(`\nAll ${total} assertions passed.\n`);
