@@ -152,15 +152,18 @@ CONSTRUCTOR now:
 
 **What remains refused**, each with its row or probe, all MEASURED on this build:
 
-1. **The record-ALIAS ctor spelling keeps the EXISTENTIAL reading.** `recordAliasCtorScheme`
-   (`Env.elm:336-353`) builds its scheme with its own `generalize` and does not run the field
-   quantification, so `type alias W = { f : a -> a }` with `W (\x -> x)`, then
-   `case w of W f -> f 1`, refuses while the ADT twin (`type T = T { f : a -> a }`) compiles:
-
-   > `err type error at 14:13: cannot unify number with a`
-
-   No in-tree row hits it. It is the NEXT CHECKER UNIT'S seat — route the alias ctor's record
-   body through the same quantification, or share the scheme (the review's F1).
+1. **The pattern seats (LANDED as of the alias-ctor seat, 3607852):** `recordAliasCtorScheme`
+   now runs the SAME field quantification as the ADT path (`Env.quantifyField` over the alias
+   body, `argTypes = [alias.body]`), and the pre-seat spelling was measured an UNSOUND ACCEPT —
+   plain field access on the alias spelling was per-use polymorphic (`W (\x -> x + 1)` read at
+   `mk.f 41 : Int` AND `mk.f "hi" : String` in one program was accepted, base build), so the
+   tightening closes a real hole with no `case` needed. What actually refuses now is EARLIER
+   and different: a `case` on a record-ALIAS ctor has no seat at all — `Exhaustive.elm:483-486`
+   deliberately skips the alias ctor and the scrutinee is the EXPANDED record, so a `PCon "W"`
+   arm drops (`non-exhaustive case: missing _`, MEASURED even fully concrete), and the lowered
+   pattern test never matches a record value (a wildcard arm makes the ctor arm DEAD code).
+   THE NEXT CHECKER UNIT'S SEAT is those pattern seats (`Exhaustive.elm:506` + the lowering),
+   not quantification.
 2. **The setter-type wall.** A builder generic in `s t a b` whose setter returns `s` still
    refuses, because `s -> b -> s` forces `t ~ s`:
 

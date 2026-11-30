@@ -272,13 +272,14 @@ below).
 
 ## The next unit, if one is taken
 
-The checker seat is landed and both red-first rows are positives. The one
-spelling the seat did NOT reach is the record-ALIAS CONSTRUCTOR:
-`type alias W = { f : a -> a }` with `W (\x -> x)` then `case w of W f -> f 1`
-still refuses `cannot unify number with a` where the ADT twin (`type T = T { f :
-a -> a }`) compiles, because `recordAliasCtorScheme` (`Env.elm:336-353`) builds
-its scheme without the field quantification the ADT path now does. That is the
-next checker unit's seat: route the alias ctor's record body through the same
-quantification (or share the scheme), then re-check this file's twin and the
-full gate. Nothing the seven laws, `compose`, `set`/`over` or the type-changing
-lens need depends on it.
+The checker seat is landed AND the alias-ctor seat is landed after it
+(`recordAliasCtorScheme` runs the same field quantification as the ADT path; the
+pre-seat spelling was an unsound accept — plain field access through the alias
+was per-use polymorphic, no case needed). What still refuses is NOT
+quantification: a `case` on a record-ALIAS ctor has no seat at all —
+`Exhaustive.elm` skips the alias ctor and the scrutinee is the expanded record
+(`non-exhaustive case: missing _`, MEASURED even fully concrete), and the
+lowered pattern test never matches a record value (a wildcard arm makes the
+ctor arm dead). The next checker unit's seat is those PATTERN seats
+(`Exhaustive.elm:506` + the lowering). Nothing the seven laws, `compose`,
+`set`/`over` or the type-changing lens need depends on it.
