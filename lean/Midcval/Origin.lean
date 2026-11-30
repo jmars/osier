@@ -296,7 +296,7 @@ interior tag of a Value-derived address to `0`). -/
     else some Fact.word
   | .load (some d) _ op a =>
     if frameTemps.contains d then some Fact.addr
-    else if op == "loadl" then
+    else if c.layout.isWordLoad op then
       match slotOf c.slots a with
       | some k => some (slots.getD k Fact.top)
       | none =>
@@ -336,19 +336,19 @@ carries — today's answer for `blit %cell, %s0, 8` — and any further slot is 
 
 Shared by `factOfStores` (defun-wide map) and `Flow.transfer` (the flow state),
 so the two analyses cannot disagree about what a blit wrote. -/
-def blitFacts (slots : Std.HashMap String (Nat × Nat)) (src dst : Arg) (n : Int)
+def blitFacts (stride : Nat) (slots : Std.HashMap String (Nat × Nat)) (src dst : Arg) (n : Int)
     (srcFact : Fact) (getSlot : Nat → Fact) : List (Nat × Fact) :=
   let nb := n.toNat
   match slotBytes slots src, slotBytes slots dst with
   | some (ks, 0), some (kd, 0) =>
-    if nb % 8 == 0 then
-      (List.range (nb / 8)).map (fun w => (kd + w, getSlot (ks + w)))
-    else (overlapSlots slots dst nb).map (fun k => (k, Fact.top))
-  | some _, some _ => (overlapSlots slots dst nb).map (fun k => (k, Fact.top))
+    if nb % stride == 0 then
+      (List.range (nb / stride)).map (fun w => (kd + w, getSlot (ks + w)))
+    else (overlapSlots stride slots dst nb).map (fun k => (k, Fact.top))
+  | some _, some _ => (overlapSlots stride slots dst nb).map (fun k => (k, Fact.top))
   | _, none => []
   | none, some (kd, 0) =>
-    (List.range (max 1 (nb / 8))).map (fun w => (kd + w, if w == 0 then srcFact else Fact.top))
-  | none, some _ => (overlapSlots slots dst nb).map (fun k => (k, Fact.top))
+    (List.range (max 1 (nb / stride))).map (fun w => (kd + w, if w == 0 then srcFact else Fact.top))
+  | none, some _ => (overlapSlots stride slots dst nb).map (fun k => (k, Fact.top))
 
 /-- The slot writes an instruction performs, with the fact written.
 
@@ -367,9 +367,9 @@ about what a store wrote. -/
   match i with
   | .store op v addr =>
     let f := match slotBytes c.slots addr with
-      | some (_, 0) => if op == "storel" then factOfArg c.vars rd site v else Fact.top
+      | some (_, 0) => if c.layout.isWordStore op then factOfArg c.vars rd site v else Fact.top
       | _ => Fact.top
-    (overlapSlots c.slots addr (storeWidth op)).map (fun k => (k, f))
+    (overlapSlots c.layout.slotStride c.slots addr (storeWidth op)).map (fun k => (k, f))
   | .blit src dst n =>
     -- `blit %s<k>, %s<j>, 8` copies slot k's CONTENT into slot j, so the fact
     -- written is the SOURCE SLOT's, not the source address temp's.  A blit out
@@ -381,7 +381,7 @@ about what a store wrote. -/
         match src with
         | .tmp x => if c.cells.contains x then Fact.valueCell else factOfArg c.vars rd site src
         | _ => factOfArg c.vars rd site src
-    blitFacts c.slots src dst n f (fun k => slots.getD k Fact.top)
+    blitFacts c.layout.slotStride c.slots src dst n f (fun k => slots.getD k Fact.top)
   | _ => []
 
 /-! ## 5. The USE SHAPE — which names the defun only ever treats as INTEGERS
@@ -488,11 +488,16 @@ structure UseInfo where
   identity op (`x OP C`) — the last two only for a WORD-class (`=l`) result —
   walked BACKWARD when the result is read as a value or an address -/
   edges : List (String × String) := []
+  /-- The `add`/`sub` subset of `edges`: the ARITHMETIC derivations, walked
+  FORWARD-AND-BACK by the integer closure (§5's dual arm).  A `bin` that is not
+  add/sub is absent: an `and`/`or` result is a mask or a copy, not a sum. -/
+  arithEdges : List (String × String) := []
   deriving Inhabited
 
 def UseInfo.merge (a b : UseInfo) : UseInfo :=
   { values := a.values ++ b.values, addrs := a.addrs ++ b.addrs, ints := a.ints ++ b.ints,
-    cands := a.cands ++ b.cands, edges := a.edges ++ b.edges }
+    cands := a.cands ++ b.cands, edges := a.edges ++ b.edges,
+    arithEdges := a.arithEdges ++ b.arithEdges }
 
 def UseInfo.ofList (us : List UseInfo) : UseInfo := us.foldl UseInfo.merge {}
 
@@ -587,19 +592,40 @@ def binEdges (d : Option String) (cls : String) (op : String) (a b : Arg) : List
 
 /-- One `bin`. -/
 def binInfo (d : Option String) (cls : String) (op : String) (a b : Arg) : UseInfo :=
-  { (binOperand op b a).merge (binOperand op a b) with edges := binEdges d cls op a b }
+  let es := binEdges d cls op a b
+  { (binOperand op b a).merge (binOperand op a b) with
+    edges := es,
+    arithEdges := if op == "add" || op == "sub" then es else [] }
+
+/-- The seats whose `l` parameter is a RAW WORD, not a Value: the BOXERS.
+`Rt.boxInt(word) -> val` and `Rt.boxFloat(f64) -> val` are the emit's
+`mknum`-family staging seats — they are handed an UNBOXED number and answer a
+tagged word (`Abi.isAllocSeat` names both as allocation seats).  Reading their
+`l` argument as a Value makes every unboxed integer handed to a boxer a "value
+use", which holds the use-shape pass off a word the defun only ever treats as an
+integer — MEASURED: `%a1` of `$main` (an `l` param handed to `Rt.boxInt`) was
+490 of the 1,023 R1a rows on a w64 Vecfill emit. -/
+def isBoxingSeat (sym : String) : Bool :=
+  match demangleKey sym with
+  | "Rt.boxInt" | "Rt.boxFloat" => true
+  | _ => false
 
 /-- The shape of a call's reads.  An `l` argument is a Value, a `w` argument an
 integer, and an indirect target (a code address) is neither refined nor an
-integer use. -/
+integer use.  The BOXERS are the exception (`isBoxingSeat`): their `l` argument
+is the raw number they box. -/
 def callInfo (target : Arg) (args : List CallArg) : UseInfo :=
   let tgt : UseInfo := match target with
     | .tmp t => { values := [t] }
     | _ => {}
+  let boxer : Bool := match target with
+    | .sym s => isBoxingSeat s
+    | _ => false
   let one : CallArg → UseInfo
     | .val ty a =>
       if ty == "w" then { ints := a.temp?.toList }
-      else if ty == "l" then { values := a.temp?.toList }
+      else if ty == "l" then
+        if boxer then { ints := a.temp?.toList } else { values := a.temp?.toList }
       else {}
     | .env a => { values := a.temp?.toList }
     | .ellipsis => {}
@@ -652,6 +678,7 @@ def integerNames (f : Func) : Std.HashSet String :=
     let mut cand0 : List String := []
     let mut candU : List (String × String) := []
     let mut edges : List (String × String) := []
+    let mut arithEdges : List (String × String) := []
     for u in allUseInfos f do
       for nm in u.values do values := values.insert nm
       for nm in u.addrs do addrs := addrs.insert nm
@@ -661,6 +688,7 @@ def integerNames (f : Func) : Std.HashSet String :=
         | some x => candU := (t, x) :: candU
         | none => cand0 := t :: cand0
       for e in u.edges do edges := e :: edges
+      for e in u.arithEdges do arithEdges := e :: arithEdges
     -- (1) THE BACKWARD CLOSURE: a name derived into a value or an address is
     -- itself read as a pointer, whatever the op that derived it.
     let mut byDst : Std.HashMap String (List String) := {}
@@ -696,6 +724,25 @@ def integerNames (f : Func) : Std.HashSet String :=
         if !nonInt.contains t && !intOK.contains t then
           intOK := intOK.insert t
           work2 := work2.push t
+    -- (3) THE DUAL ARM: an ARITHMETIC result the defun treats as an integer was
+    -- computed from integers.  `%t5`'s only use is `%t17 = add %t5, %t16`, and
+    -- `%t17` is only shifted — the forward closure has no anchor, because both
+    -- operands are each other's ONLY candidate (MEASURED: 498 of the 1,023 R1a
+    -- rows on a w64 Vecfill emit are this pair).  So an `add`/`sub` edge
+    -- (dst, src) with dst integer-OK makes src an integer use.  Nothing new is
+    -- adopted: this is the same "the program only treats this word as an
+    -- integer" premise, one hop along the sum; a name that is READ as a value or
+    -- an address is in `nonInt` and is never refined either way.
+    let mut byDstA : Std.HashMap String (List String) := {}
+    for (d, sr) in arithEdges do byDstA := byDstA.insert d (sr :: byDstA.getD d [])
+    let mut work3 : Array String := intOK.toArray
+    while work3.size > 0 do
+      let nm := work3.back!
+      work3 := work3.pop
+      for t in byDstA.getD nm [] do
+        if !nonInt.contains t && !intOK.contains t then
+          intOK := intOK.insert t
+          work3 := work3.push t
     return intOK
 
 /-- Clear `heap` on every site of a name the defun only ever treats as an
@@ -885,7 +932,7 @@ def toyHeaps (src : String) (nm : String) : Option (List Bool) :=
   | .ok p =>
     match p.funcs.toList with
     | [f] =>
-      match Ctx.ofFunc f with
+      match Ctx.ofFunc word64Layout f with
       | .error _ => none
       | .ok c => heapsOf c (Origins.compute c) nm
     | _ => none

@@ -285,6 +285,66 @@ Violation lines naming an invariant outside R1/R2/R3/R5/R6/R7 are counted in an
 
 ## Known findings to expect on the first real run
 
+**MEASURED, 2026-11-30 (unit `handoff-midcval-width`), on the 196-artifact corpus
+emitted at `e41669c`:** `midcval` reports **267,218 rows over 151 of 196
+artifacts** (R1 130,888 / R2 116,244 / R3 20,086 / R5 0 / R6 0; 45 artifacts are
+`err` payloads, not IL) and **REFUSES 0**. The projection below is superseded by
+that measurement; the class table and the verdict for every class are in
+`gate-baseline.tsv`'s unit report (`handoff-midcval-width-result`) and repeated
+here so a reader does not have to hunt for them:
+
+| class (mechanism) | verdict |
+| --- | --- |
+| R2 at a call handed a frame-slot ADDRESS (an out-parameter) | **STALE CHECK, FIXED** — `Flow.escapeSlots` erased the slot to TOP, so every later safepoint in the defun reported it. A `q_*` callee writes under the emit's own slot discipline (a VAL or 0), so the slot's fact is `Fact.valueCell`; an extern/indirect callee still keeps TOP (deny by default). 1,470 of the 2,110 R2 rows on a w64 Vecfill emit. |
+| R1a on an unboxed word handed to `Rt.boxInt`/`Rt.boxFloat` | **STALE CHECK, FIXED** — the boxers' `l` parameter is the RAW number they box (`Abi.isAllocSeat` names them as allocation seats), so `Origin.callInfo` reads it as an integer use, not a Value use. 490 rows on that emit. |
+| R1a on the three-way UNBOX join (`extsw`/`loadl`-of-a-cell/`sar`, then `add x, y` then `shl x, 3`) | **STALE CHECK, FIXED** — the use-shape pass's integer closure had no anchor when both operands of a sum are each other's only candidate; the arithmetic arms now propagate integer-ness BACKWARD along `add`/`sub` edges (`UseInfo.arithEdges`). 498 rows on that emit. |
+| R1a on a `%t`/`%a` held in a register across a collecting call inside a runtime seat (`Rt.applyGo`, `Rt.execGo`, `Rt.gcScavenge`, …) | **KNOWN IMPRECISION, NOT FIXED** — the plan's D4/Q1 class (§8 Q1): the value or its derivation is a `q_*` word the origin table cannot resolve; the row ranks, it does not convict. |
+| R2 on a slot written by a `blit` out of a temp, or by a store of a `Rt.alloc*` address (`bin(…,allocRaw…)`) | **KNOWN GAP, NOT FIXED** — the value is a computed word the tag analysis cannot narrow; whether it is a Value is a question the emit's own tag discipline answers, which the validator does not model. |
+| R3 `frame-free defun passes a frame-derived address` / `unscanned defun keeps a val temp` | **PRE-EXISTING FINDING, NOT A REGRESSION** — ledger #350 (the `PAlloc`/lean-seat class in `Lower.elm`), open in the emitter and not this validator's to fix. |
+| R5 / R6 | **0 rows on the corpus at BOTH word widths** — the frame geometry and the enter/leave balance hold on the 4-byte arm too (the unit's width parameterization; `%lp`/`link`/`unlink`/`live` are `l`-class words at both widths and the header stays 24 bytes). |
+
+**The projection that FOLLOWS is kept as written** (it is what the harness unit
+predicted before the validator existed, and the delta is itself a measurement):
+
+- **R5 flags roughly 165 derived addresses past the last slot on the seed.**
+  Measured earlier by another worker (`handoff-fm2-coalesce-result` obs 7) and
+  expected here as the first real finding: triage it, do not assume it.
+- **R1 may over-report rawAbi word results live across a safepoint.** v1's value
+  origin is conservative (an `l` is a VAL unless proven otherwise), which is
+  sound but imprecise there; whether to buy an ABI sidecar is the owner's call
+  (Q1), taken after the count is measured.
+- A run that reports **NOTHING** on a seed with known quirks is the thing to
+  distrust, not the thing to celebrate.
+
+## The word width (VAL-REMOVAL U1c) and the gate phase
+
+The validator is **width-parameterized**. `Abi.Layout` carries the two numbers
+that move — `width` (32|64) and `slotStride` (4|8) — and every slot rule reads
+them: the slot-address map (`add %f, stride*k`), the whole-word store/load ops
+(`storel`/`loadl` at 8, `storew`/`loadw` at 4), the overlap arithmetic of a
+partial store, the slot count inside `alloc8`, and the Value-cell stride. The
+HEADER does not move: 24 bytes, `%lp = %f - 24`, `%fg = add $rt_glob, 8`,
+`%fwm = add $rt_glob, 40` are the same at both widths (MEASURED on both emits —
+the 32-byte-header instrument the U1c-2b probe carried is NOT in the shipping
+emit).
+
+**The width is SNIFFED, never passed.** The emit declares it in its own prologue
+(`type :val = align 8 { l }` = word 64, `{ w }` = word 32, and the five-field
+aggregate = the val arm, REFUSED as a pooled frame); `Midcval/Main.lean`'s
+`sniffLayout` reads that line, cross-checks it against the store op the text
+actually uses, and refuses a `--width` flag that disagrees with the text. A
+caller cannot pass the wrong width, and a 4-byte slot store in a file that claims
+`{ l }` is a REFUSAL rather than a silently wrong verdict.
+
+`tools/midcval/gate-sweep.sh` is the gate's phase: every artifact of a fixture
+gate run, judged against `tools/midcval/gate-baseline.tsv` (per-artifact
+per-invariant counts, frozen exactly like the corpus baseline and re-frozen by
+the unit that moves the emit). An artifact whose count RISES, an artifact the
+baseline does not name, a REFUSED file, or a validator whose exit code disagrees
+with its last line FAILS the phase; a count that FALLS is what the analysis units
+are for and needs no baseline edit.
+
+
 **PROJECTION** (from the plan, not measured — this harness has never run the
 real validator):
 

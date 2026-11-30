@@ -355,7 +355,7 @@ def checkR1R2 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
             -- scans THIS frame.  So an escaping collecting call reads
             -- `escapeSlots`, the same erase the flow's transfer performs, i.e.
             -- the state the call leaves behind.
-            let st := escapeSlots c args (states.getD i {})
+            let st := escapeSlots c target args (states.getD i {})
             match firstBit (Flow.unsafeAt fl.dom st &&& (((1 : Nat) <<< liveHere) - 1)) with
             | some k =>
               let f := st.slots.getD k Fact.top

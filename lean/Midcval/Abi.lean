@@ -135,12 +135,67 @@ def isScanSafe (tagNotPtr tag : Nat) : Bool :=
 
 /-- The native frame header's width in bytes — THREE words.  Lower.elm:15700
 (`nativeFrameHdrBytes = 24`); runtime.mid:7315-7320 spells the same numbers
-(`live@0`, `next@8`, `wm@16`, slots begin at `+24`). -/
+(`live@0`, `next@8`, `wm@16`, slots begin at `+24`).
+
+IT IS 24 AT BOTH WORD WIDTHS, and that is MEASURED, not inherited: Lower.elm
+keeps `nativeFrameHdrBytes` a constant (words 0..2 are `l`-class header words —
+`live`, `next`, `wm` — read and written with the 8-byte ops at both widths), and
+both emits spell the same prologue — `%f =l add %f, 24`, `%lp =l sub %f, 24`,
+`%fg =l add $rt_glob, 8`, `%fwm =l add $rt_glob, 40`, `storel 0, %lp` (MEASURED
+on a w64 and a w32 Vecfill emit: 290/292 `add %f, 24`, 286/288 `%lp = sub`, 29/29
+`%fwm = add $rt_glob, 40`, 592/588 `%fg =l add $rt_glob, 8`).  Only the SLOT
+stride follows the word width (`Layout.slotStride`), so the 32-byte header the
+U1c-2b instrument proposed is NOT what the current emit carries. -/
 def hdrBytes : Nat := 24
 
-/-- One slot's width.  Lower.elm:15260 (`layout.valSizeBytes * i`, `= 8` on the
-word arm — MEASURED: `%s1 =l add %f, 8`). -/
-def slotStride : Nat := 8
+/-- THE WORD-PARAMETERISED PART OF THE ABI: the word width the emit declares and
+the stride of one frame slot (a Value word).
+
+MEASURED, both arms of the shipping tree:
+  * word 64 (`QBE_VALREP=word QBE_WORDWIDTH=64`, the default): `type :val = align
+    8 { l }`, frame slots at `%f + 8k` (`%s1 =l add %f, 8`), `alloc8 24 + 8n`.
+  * word 32 (`QBE_WORDWIDTH=32`): `type :val = align 8 { w }`, frame slots at
+    `%f + 4k` (`%s1 =l add %f, 4`), `alloc8 24 + 4n`; the header stays `l`-class
+    and 24 bytes (`storel 0, %lp`, `%lp =l sub %f, 24`), and a slot is written and
+    read with the 4-byte op (`storew`/`loadw`).
+
+THE ARM IS THE OTHER FLAG, AND IT IS NOT A LAYOUT.  `QBE_VALREP=val` is the
+40-byte VALUE CELL arm (`type :val = align 8 { w, l, l, l, l }`) whose frame is a
+POOLED heap block (`%f =l call $q_Rt_x2eframeEnter(...)`); `Ssa.FrameKind.pooled`
+is a REFUSAL, so no check in this library ever runs on that arm and there is
+nothing for a layout record to parameterise (MEASURED, `Abi`'s pool note: 0
+occurrences of `frameEnter` in the word-arm emits).  `WordWidth`/`Layout` is the
+WORD arm's geometry only. -/
+structure Layout where
+  /-- the word width the emit declares: 32 or 64 -/
+  width : Nat
+  /-- bytes per frame slot AND per heap Value word: 4 at 32, 8 at 64 -/
+  slotStride : Nat
+  deriving Repr, Inhabited, BEq
+
+/-- The 8-byte word arm — the default, and every w64 number on record. -/
+def word64Layout : Layout := { width := 64, slotStride := 8 }
+
+/-- The 4-byte word arm (VAL-REMOVAL U1b/U1c). -/
+def word32Layout : Layout := { width := 32, slotStride := 4 }
+
+/-- Is `op` the store that writes ONE WHOLE VALUE WORD at this layout?  At 8
+bytes that is `storel`; at 4 bytes `storew`.  The R2/R5 rule keys on this: a
+store narrower than a word leaves the rest of the slot stale, and (at 8 bytes) a
+`storel` covers exactly one slot. -/
+def Layout.isWordStore (l : Layout) (op : String) : Bool :=
+  if l.slotStride == 8 then op == "storel" else op == "storew"
+
+/-- The load that reads ONE WHOLE VALUE WORD at this layout (`loadl` at 8,
+`loadw` at 4).  A `loadl` at 4 bytes spans TWO slots, so it is not a slot's
+content and never carries a slot fact. -/
+def Layout.isWordLoad (l : Layout) (op : String) : Bool :=
+  if l.slotStride == 8 then op == "loadl" else op == "loadw"
+
+/-- The Value loads the emit spells on this layout: the word load plus its
+unsigned/signed widening forms (a 4-byte `loaduw` of a Value word at 32). -/
+def Layout.isValueLoad (l : Layout) (op : String) : Bool :=
+  l.isWordLoad op || (l.slotStride == 4 && (op == "loaduw" || op == "loadub"))
 
 /-- `%lp = %f - 24`: the live word, reached from the slot base.  Lower.elm:15684
 (`liveFieldBack = nativeFrameHdrBytes`). -/
@@ -160,7 +215,7 @@ def globSym : String := "rt_glob"
 def linkOff : Nat := 8
 
 /-- The frame-block size a native frame's `alloc8` must carry. -/
-def frameBytes (nslots : Nat) : Nat := hdrBytes + slotStride * nslots
+def frameBytes (l : Layout) (nslots : Nat) : Nat := hdrBytes + l.slotStride * nslots
 
 /-! ## 3. Symbols: who is a Mid defun, who is an extern, who can collect -/
 

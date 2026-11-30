@@ -6,6 +6,21 @@ SCOPE.  Read the file, parse it, run the invariants, report.  Exit 0 = PASS,
 analysis that did not converge — FAIL CLOSED, never an accept on a shape this
 validator does not understand).
 
+THE LAYOUT IS SNIFFED FROM THE TEXT, NOT PASSED BY THE CALLER, because a caller
+that gets it wrong reports a w64 artifact's frames against w32 geometry (or the
+reverse) and the run is silently wrong in the sound direction (a REFUSAL) at
+best.  The emit DECLARES its word in its own prologue:
+
+    type :val = align 8 { l }              <- word 64 (the default arm)
+    type :val = align 8 { w }              <- word 32 (VAL-REMOVAL U1c)
+    type :val = align 8 { w, l, l, l, l }  <- the VAL arm: REFUSED (pooled frame)
+
+and the slot store op is the second, independent witness (`storel`/`loadl` at 8
+bytes, `storew`/`loadw` at 4).  `sniffLayout` reads the declaration, `--width
+32|64` may REPEAT it, and a disagreement between the two (or between the
+declaration and the slot stores the text actually carries) is a REFUSAL — the
+flag can never override the text.
+
 THE REPORT SHAPE is a contract with `tools/midcval/run-corpus.sh` (whose README
 states it on the harness side), so it is stated here too:
 
@@ -66,7 +81,7 @@ purpose: R7 produces WARNINGS, not violations, and a `R7 <n>` summary line
 would make the harness count them as violations and exit 1 on a clean file. -/
 def summaryInvs : List String := ["R1", "R2", "R3", "R5", "R6"]
 
-def analyse (p : Program) : Report :=
+def analyse (p : Program) (layout : Layout) : Report :=
   Id.run do
     let calls := Calls.build p
     let mc := mayCollectSet p calls
@@ -74,7 +89,7 @@ def analyse (p : Program) : Report :=
     r := { r with funcs := p.funcs.size }
     for f in p.funcs do
       r := { r with insts := r.insts + f.blocks.foldl (fun a b => a + b.body.size) 0 }
-      match Ctx.ofFunc f with
+      match Ctx.ofFunc layout f with
       | .error e => r := { r with refused := some s!"{f.name}: {e}" }
       | .ok c =>
         if c.frame.kind == .pooled || c.frame.kind == .unknown then
@@ -109,7 +124,7 @@ def analyse (p : Program) : Report :=
     let cs := summaryInvs.map (fun inv => (inv, count inv))
     return { r with violations := vs, counts := cs }
 
-def summarise (r : Report) (ms : Nat) (quiet : Bool) : IO Unit := do
+def summarise (r : Report) (ms : Nat) (quiet : Bool) (layout : Layout) : IO Unit := do
   unless quiet do
     for v in r.violations do
       IO.println s!"{v.render}"
@@ -124,25 +139,85 @@ def summarise (r : Report) (ms : Nat) (quiet : Bool) : IO Unit := do
   unless quiet do
     for w in r.warnings do
       IO.println s!"  {w}"
-  IO.println s!"{r.funcs} defuns, {r.insts} instructions, {ms} ms"
+  IO.println s!"{r.funcs} defuns, {r.insts} instructions, {ms} ms (word {layout.width}, slot stride {layout.slotStride})"
 
-def run (path : String) (quiet : Bool) : IO UInt32 := do
+/-! ### The layout sniffer -/
+
+/-- The declared `:val` field list, or `none` when the text declares none.  The
+declaration is one line (`Print.elm` emits it before the data block). -/
+def valDecl (src : String) : Option String :=
+  Id.run do
+    for line in src.splitOn "\n" do
+      let l := line.trim
+      if l.startsWith "type :val = align 8 {" && l.endsWith "}" then
+        match l.splitOn "{" with
+        | _ :: rest => return some ("{" ++ String.intercalate "{" rest)
+        | [] => pure ()
+    return none
+
+/-- The layout the emit DECLARES: `{ l }` is the 8-byte word, `{ w }` the
+4-byte word, and the five-field aggregate is the val arm (REFUSED). -/
+def sniffLayout (src : String) : Except String Layout :=
+  match valDecl src with
+  | none => .error "no `type :val = align 8 { … }` declaration: the word width is not stated by the text"
+  | some decl =>
+    let d := decl.replace "{" "" |>.replace "}" "" |>.replace " " ""
+    match d with
+    | "l" => .ok word64Layout
+    | "w" => .ok word32Layout
+    | "w,l,l,l,l" => .error "the VAL arm (`QBE_VALREP=val`, a 40-byte cell and a POOLED frame) is not modelled: REFUSED"
+    | other => .error s!"unrecognized `:val` field list '{other}'"
+
+/-- The slot store op the text actually uses, when it uses one: the SECOND
+witness.  A `storew … %s<k>` at 8 bytes is a NARROW store (never a whole slot),
+so the counts separate the two widths without ambiguity. -/
+def sniffSlotStore (src : String) : Option Nat :=
+  Id.run do
+    let mut w4 := 0
+    let mut w8 := 0
+    for line in src.splitOn "\n" do
+      let l := line.trim
+      if l.startsWith "storew " && l.contains ", %s" then w4 := w4 + 1
+      if l.startsWith "storel " && l.contains ", %s" then w8 := w8 + 1
+    if w4 == 0 && w8 == 0 then return none
+    return some (if w4 > w8 then 32 else 64)
+
+def run (path : String) (quiet : Bool) (widthFlag : Option Nat) : IO UInt32 := do
   let t0 ← IO.monoMsNow
   let src ← IO.FS.readFile path
   let t1 ← IO.monoMsNow
+  let layout ←
+    match sniffLayout src with
+    | .error e =>
+      IO.println s!"REFUSED {path}: {e}"
+      return 2
+    | .ok l =>
+      match widthFlag with
+      | some w =>
+        if w != l.width then
+          IO.println s!"REFUSED {path}: --width {w} disagrees with the emit's own `type :val` declaration (word {l.width})"
+          return 2
+        pure l
+      | none => pure l
+  match sniffSlotStore src with
+  | some w =>
+    if w != layout.width then
+      IO.println s!"REFUSED {path}: the `type :val` declaration says word {layout.width} but the text's slot stores are {w}-byte"
+      return 2
+  | none => pure ()
   match parseSsa src with
   | .error e =>
     IO.println s!"REFUSED {e}"
     return 2
   | .ok p =>
     let t2 ← IO.monoMsNow
-    let r := analyse p
+    let r := analyse p layout
     match r.refused with
     | some why =>
       IO.println s!"REFUSED {why}"
       return 2
     | none =>
-      summarise r (t2 - t1) quiet
+      summarise r (t2 - t1) quiet layout
       let t4 ← IO.monoMsNow
       IO.println s!"read {t1 - t0} ms, parse {t2 - t1} ms, whole run {t4 - t0} ms"
       if r.violations.isEmpty then
@@ -155,9 +230,27 @@ def run (path : String) (quiet : Bool) : IO UInt32 := do
 end Midcval
 
 def main (args : List String) : IO UInt32 := do
-  match args with
-  | [path] => Midcval.run path false
-  | ["--quiet", path] => Midcval.run path true
+  -- `--quiet` and `--width N` are flags, the file is the one non-flag argument
+  let mut quiet := false
+  let mut width : Option Nat := none
+  let mut rest : List String := []
+  let mut it := args
+  while !it.isEmpty do
+    match it with
+    | "--quiet" :: tl => quiet := true; it := tl
+    | "--width" :: w :: tl =>
+      match w.toNat? with
+      | some n => if n == 32 || n == 64 then width := some n; it := tl
+                  else
+                    IO.println s!"midcval: --width {w} is not 32 or 64"
+                    return 2
+      | none =>
+        IO.println s!"midcval: --width {w} is not 32 or 64"
+        return 2
+    | a :: tl => rest := rest ++ [a]; it := tl
+    | [] => pure ()
+  match rest with
+  | [path] => Midcval.run path quiet width
   | _ =>
-    IO.println "usage: midcval [--quiet] <file.ssa>"
+    IO.println "usage: midcval [--quiet] [--width 32|64] <file.ssa>"
     return 2
