@@ -16883,8 +16883,33 @@ lowerRecordLitPos setters dest s =
                                 -- remember — the plain store IS the whole
                                 -- contract (the barrier would be a wasted
                                 -- region load per field).
+                                --
+                                -- (VAL-REMOVAL V1/U1c-3b) TRUE AT 8 BYTES, NOT
+                                -- AT 4, AND THE DIFFERENCE IS MEASURED, not
+                                -- argued: `Rt.allocRecord`'s nursery path only
+                                -- takes requests that FIT the nursery, and a
+                                -- bigger one falls through to gcAlloc's OLD path
+                                -- — at w32 a seat probe answered OLD for
+                                -- `allocRecord(400000)` under
+                                -- QBE_MIDGC_YOUNG_MB=1, and the record-literal
+                                -- count is the literal's field count, so the
+                                -- premise "one statement ago, so it is young" is
+                                -- a bound on the PROGRAM, not a property of the
+                                -- allocator.  An old record holding young Values
+                                -- and stored through the plain seat is never
+                                -- recorded, so the scavenge reclaims its fields
+                                -- (the unbarriered old->young store).  At 4
+                                -- bytes the seat is the BARRIER the runtime's own
+                                -- record builders already use (`Rt.recUpd`/
+                                -- `recAppend` store through `vecstore`, i.e.
+                                -- this same pair); 8 bytes keeps the plain seat,
+                                -- and the w64 emit does not move.
                                 storeSym =
-                                    Il.Sym ("q_" ++ mangle "Rt.vecStorePlain")
+                                    if s.c.midGcYoung && s.c.layout.valSizeBytes == 4 then
+                                        Il.Sym ("q_" ++ mangle "Rt.vecStoreYoung")
+
+                                    else
+                                        Il.Sym ("q_" ++ mangle "Rt.vecStorePlain")
 
                                 s3 =
                                     List.foldl
@@ -17177,9 +17202,15 @@ lowerRecordUpdateClosed baseB baseNames resultNames updPairs dest s =
                 (Il.Con n)
                 (startBlock recLbl s6)
 
-        -- The plain store seat (see lowerRecordLitPos).
+        -- The plain store seat (see lowerRecordLitPos — and its U1c-3b note:
+        -- at 4 bytes this is the BARRIER, because allocRecord can land in OLD
+        -- space when the block is bigger than the nursery).
         storeSym =
-            Il.Sym ("q_" ++ mangle "Rt.vecStorePlain")
+            if s.c.midGcYoung && s.c.layout.valSizeBytes == 4 then
+                Il.Sym ("q_" ++ mangle "Rt.vecStoreYoung")
+
+            else
+                Il.Sym ("q_" ++ mangle "Rt.vecStorePlain")
 
         storeOne : Int -> String -> S -> Result String S
         storeOne rank name st =
