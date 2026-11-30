@@ -16377,6 +16377,106 @@ lowerNonExhaustive msg s =
 
 
 -- ============================ CON (ADT construction) ============================
+-- (VAL-REMOVAL V1/U1c-3d) THE 4-BYTE STAGING BLOCK: ROOTED, AND FREED.
+--
+-- `Rt.con` and `Rt.closure` both take a CONTIGUOUS array of Value words as a
+-- `val` — a number Value holding the array's address — because they are
+-- VALUE-ABI defuns (their result is `val`), and a raw `word` parameter of one
+-- is BOXED by the caller (the F7 `paramPayload` rule: the compiler refuses a
+-- raw read of it — MEASURED on this very unit's first cut, "value binders
+-- cannot appear in raw-argument positions").  At 8 bytes the array is a frame
+-- block and its address is a 61-bit fixnum.  At 4 bytes a FRAME address is 47
+-- bits, which no 4-byte value word can hold: the emitter's fixnum fit test
+-- fails and the `Rt.boxInt` fallback truncates the payload to 4 bytes, so
+-- `payload(argsPtr, 0)` reads garbage (MEASURED: closchurn, a capturing-lambda
+-- fixture, SEGVs at 4 bytes and answers "6000/0|6000/0" at 8).  The array must
+-- therefore live in the C HEAP, below 2^32, where the box is EXACT.
+--
+-- U1c-2a moved the CON array there and stopped: it was never registered (a
+-- scavenge inside the callee's own allocation moved a staged value with
+-- nothing to repair the copy) and never freed (+6 MB/s C heap, MEASURED).  This
+-- pair does all three: stage, register, free.
+--
+--   * the COUNT is an i32 at offset 0 and the values start at +4 — exactly what
+--     `Rt.rootPushValueArray(base, np)` reads AT SCAN TIME;
+--   * the push is emitted AFTER the stores and is alloc-free by contract (its
+--     only allocation, the registry grow, is libc), so no collection can land
+--     between the stores and the entry that describes them;
+--   * the teardown is `rootPopTo(watermark)` — never a bare pop — and then
+--     `free`, emitted after the callee returns.
+stageCHeapValues : List Int -> S -> ( Il.Arg, Maybe ( String, String ), S )
+stageCHeapValues slots s =
+    let
+        n =
+            List.length slots
+
+        ( bp, s1 ) =
+            freshTmp s
+
+        ( argBase, s2 ) =
+            freshTmp s1
+
+        ( wm, s3 ) =
+            freshTmp s2
+
+        s4 =
+            emit
+                (Call (Just bp)
+                    (Base L)
+                    (Il.Sym "malloc")
+                    [ ArgVal (Base L) (Il.Con (4 + max 1 (n * s.c.layout.valSizeBytes))) ]
+                )
+                s3
+                |> emit (Store StoreW (Il.Con n) (Il.Tmp bp))
+                |> emit (Bin (Just argBase) L Add (Il.Tmp bp) (Il.Con 4))
+                |> (\sx ->
+                        List.foldl
+                            (\( slot, i ) acc ->
+                                let
+                                    ( vt, sa ) =
+                                        freshTmp acc
+
+                                    ( at, sb ) =
+                                        freshTmp sa
+                                in
+                                sb
+                                    |> emit (Load (Just vt) W LoadW (Il.Tmp (slotTmp slot)))
+                                    |> emit (Bin (Just at) L Add (Il.Tmp argBase) (Il.Con (s.c.layout.valSizeBytes * i)))
+                                    |> emit (Store StoreW (Il.Tmp vt) (Il.Tmp at))
+                            )
+                            sx
+                            (List.indexedMap (\i slot -> ( slot, i )) slots)
+                   )
+                |> emit (Call (Just wm) (Base L) (Il.Sym ("q_" ++ mangle "Rt.rootWatermark")) [])
+                |> emit
+                    (Call Nothing
+                        (Base L)
+                        (Il.Sym ("q_" ++ mangle "Rt.rootPushValueArray"))
+                        [ ArgVal (Base L) (Il.Tmp argBase)
+                        , ArgVal (Base L) (Il.Tmp bp)
+                        ]
+                    )
+    in
+    ( Il.Tmp argBase, Just ( bp, wm ), s4 )
+
+
+tearDownCHeapValues : Maybe ( String, String ) -> S -> S
+tearDownCHeapValues teardown sx =
+    case teardown of
+        Just ( bp, wm ) ->
+            emit
+                (Call Nothing
+                    (Base L)
+                    (Il.Sym ("q_" ++ mangle "Rt.rootPopTo"))
+                    [ ArgVal (Base L) (Il.Tmp wm) ]
+                )
+                sx
+                |> emit (Call Nothing (Base L) (Il.Sym "free") [ ArgVal (Base L) (Il.Tmp bp) ])
+
+        Nothing ->
+            sx
+
+
 -- The VM's MX representation (Mid.ToZinc Con): a vector[tag, a1..an] — element
 -- 0 is the BARE ctor name as a symbol, then the args in source order.  The tag
 -- and each arg are lowered into ROOTED slots first, then rt_con allocates the
@@ -16400,78 +16500,56 @@ lowerCon con dest s =
                     -- rt_con / Rt.con read `args` as a CONTIGUOUS
                     -- [*]Value array, so stage the (rooted, but not
                     -- necessarily adjacent) arg slots into one
-                    -- contiguous frame block immediately before the
-                    -- call — pure copies, no safepoint between.
-                    -- (VAL-REMOVAL V1/U1c-2a) AT 4 BYTES THE STAGED BLOCK
-                    -- LIVES IN THE LOW MALLOC HEAP, NOT IN THE FRAME.
-                    -- `Rt.con` boxes this block's base as an i29 FIXNUM (it is
-                    -- a `val` parameter, and the lean ABI passes a pointer to
-                    -- the value word), and a FRAME address is a STACK address —
-                    -- MEASURED 0x7ffe9d05e580, 47 bits — so the box truncated
-                    -- to its low half and `Rt.conFill` dereferenced garbage
-                    -- (the smoke's SIGSEGV).  A malloc'd block from a -no-pie
-                    -- binary's brk heap is below 2^28, so the same box is exact
-                    -- and the runtime's 8-byte text is untouched.
+                    -- contiguous block immediately before the call —
+                    -- pure copies, no safepoint between.
                     --
-                    -- THE VALUES STAY ROOTED where they were lowered (the
-                    -- frame slots), so this copy is a MOVE of value words, not
-                    -- a root; and no collection can run in this unit — the w32
-                    -- collector DIES BY NAME (U1c-2b).  U1c-2b must re-seat
-                    -- this block inside the collector's world before the young
-                    -- scavenger can move a staged value.
+                    -- (VAL-REMOVAL V1/U1c-3d) AT 4 BYTES THAT BLOCK IS A
+                    -- ROOTED, FREED C-HEAP MALLOC.  U1c-2a staged it there for
+                    -- a real reason — `Rt.con` takes the base as a `val`, i.e.
+                    -- a number Value, and a 47-bit stack address does not fit
+                    -- one — but it then (a) never freed it (+6 MB/s C heap,
+                    -- MEASURED) and (b) never registered it, so a scavenge
+                    -- inside `Rt.con`'s own allocation (`allocKind`) moved a
+                    -- staged value with nothing to repair the copy.  Both are
+                    -- fixed HERE, in the emitter:
+                    --   * the block carries its own COUNT as an i32 at offset
+                    --     0 (the values start at +4), which is exactly what
+                    --     `Rt.rootPushValueArray(base, np)` reads AT SCAN TIME;
+                    --   * `rootPushValueArray` is emitted AFTER the stores and
+                    --     BEFORE the call (a push is alloc-free by contract, so
+                    --     no collection can land between the stores and the
+                    --     entry that describes them);
+                    --   * `rootPopTo(watermark)` — never a bare pop — and then
+                    --     `free` are emitted after the call returns.
+                    -- WHY NOT THE FRAME BLOCK THE 8-BYTE ARM USES: a raw
+                    -- `word` parameter is not available to a value-ABI defun
+                    -- (`Rt.con` returns `val`, so its `word` params are BOXED —
+                    -- MEASURED: the compiler refuses "value binders cannot
+                    -- appear in raw-argument positions"), so the address must
+                    -- ride a number Value, and a C-heap base below 2^32 is the
+                    -- one that boxes EXACTLY at four bytes.
                     w32 =
                         valueTyOf s.c.layout == W
 
-                    ( blockArg, s4 ) =
+                    ( blockArg, teardown, s4 ) =
                         if w32 then
-                            let
-                                ( bp, sb0 ) =
-                                    freshTmp s3
-
-                                sb1 =
-                                    emit
-                                        (Call (Just bp)
-                                            (Base L)
-                                            (Il.Sym "malloc")
-                                            [ ArgVal (Base L) (Il.Con (max 4 (n * s.c.layout.valSizeBytes))) ]
-                                        )
-                                        sb0
-
-                                sb2 =
-                                    List.foldl
-                                        (\( slot, i ) acc ->
-                                            let
-                                                ( vt, sa ) =
-                                                    freshTmp acc
-
-                                                ( at, sb ) =
-                                                    freshTmp sa
-                                            in
-                                            sb
-                                                |> emit (Load (Just vt) W LoadW (Il.Tmp (slotTmp slot)))
-                                                |> emit (Bin (Just at) L Add (Il.Tmp bp) (Il.Con (s.c.layout.valSizeBytes * i)))
-                                                |> emit (Store StoreW (Il.Tmp vt) (Il.Tmp at))
-                                        )
-                                        sb1
-                                        (List.indexedMap (\i slot -> ( slot, i )) slots)
-                            in
-                            ( Il.Tmp bp, sb2 )
+                            stageCHeapValues slots s3
 
                         else
                             let
                                 ( _, cbase, s4b ) =
                                     stageSlots slots s3
                             in
-                            ( Il.Tmp (slotTmp cbase), s4b )
+                            ( Il.Tmp (slotTmp cbase), Nothing, s4b )
 
                     ( rp, s5 ) =
                         freshTmp s4
                 in
                 -- The Mid route: Con through the Mid defun
-                -- Rt.con (tag, argsPtr, n) — the allocation is
+                -- Rt.con (tag, args, n) — the allocation is
                 -- Rt.allocVector (the Mid collector), so the ADT
                 -- vector lands in the MID heap (no cross-heap
-                -- edge).  argsPtr and n are boxed as number
+                -- edge).  The args base and n are boxed as number
                 -- Values in fresh slots (the lean ABI passes
                 -- POINTERS to Value slots, plus a count word).
                 let
@@ -16500,6 +16578,7 @@ lowerCon con dest s =
                         )
                         sD
                         |> storeCallResult s rp dest
+                        |> tearDownCHeapValues teardown
                     )
             )
 
@@ -18818,16 +18897,27 @@ lowerClosure lambda dest s =
                             sD =
                                 storeValueCell s.c.layout.tagNumber [ Il.Sym descName ] descSlot sC
 
-                            sE =
-                                storeValueCell s.c.layout.tagNumber
-                                    [ if k == 0 then
-                                        Il.Con 0
+                            -- (VAL-REMOVAL V1/U1c-3d) THE CAPTURE BLOCK AT 4
+                            -- BYTES: the same seat as `lowerCon`'s — the base
+                            -- is an address, a value word cannot hold a stack
+                            -- address, and a C-heap block below 2^32 boxes
+                            -- EXACTLY.  MEASURED before this: closchurn (6000
+                            -- capturing lambdas) SEGVs at 4 bytes and answers
+                            -- "6000/0|6000/0" at 8; the crash is
+                            -- `q_Rt_x2eclosureFill` reading the truncated base.
+                            -- 8 bytes keeps the frame block: unchanged emit.
+                            ( capArg, teardown, sD2 ) =
+                                if valueTyOf s.c.layout == W && k > 0 then
+                                    stageCHeapValues (List.range cbase (cbase + k - 1)) sD
 
-                                      else
-                                        Il.Tmp (slotTmp cbase)
-                                    ]
-                                    capBaseSlot
-                                    sD
+                                else if k == 0 then
+                                    ( Il.Con 0, Nothing, sD )
+
+                                else
+                                    ( Il.Tmp (slotTmp cbase), Nothing, sD )
+
+                            sE =
+                                storeValueCell s.c.layout.tagNumber [ capArg ] capBaseSlot sD2
 
                             sF =
                                 storeValueCell s.c.layout.tagNumber [ Il.Con k ] kSlot sE
@@ -18844,6 +18934,7 @@ lowerClosure lambda dest s =
                             )
                             sF
                             |> storeCallResult s rp dest
+                            |> tearDownCHeapValues teardown
                             |> mergeClosureResult pending sInner
                         )
                 )

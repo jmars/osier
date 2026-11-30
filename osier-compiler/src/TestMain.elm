@@ -5800,9 +5800,17 @@ checks rt rawMidText =
             , ( "a SYMBOL literal still refuses by name", List.any (String.contains "a SYMBOL literal") symbolList )
             , ( "a STREAM reference still refuses by name", List.any (String.contains "a STREAM reference") streamList )
             , ( "a literal outside i32 still refuses by name", List.any (String.contains "outside i32") bigList )
-            , ( "the COLLECTOR still dies by name at four bytes", List.all (\k -> String.contains "is width-ported but NOT yet proven" (defunText k (splicedOr True 32 rawMidText))) [ "Rt.collect", "Rt.gcScavenge" ] )
-            , ( "and `Rt.gcGrow` carries NO gate at four bytes (the remainder is the two collector entries)", not (List.any (\k -> String.contains "is width-ported but NOT yet proven" (defunText k (splicedOr True 32 rawMidText))) [ "Rt.gcGrow" ]) )
-            , ( "and the 8-byte splice carries none of those deaths", List.all (\k -> not (String.contains "is width-ported but NOT yet proven" (defunText k (splicedOr True 64 rawMidText)))) [ "Rt.collect", "Rt.gcScavenge" ] )
+            -- (VAL-REMOVAL V1/U1c-3d) THE COLLECTOR'S FAIL-CLOSED DIE IS
+            -- GONE, AND THIS IS THE ROW THAT PINS ITS ABSENCE.  It stood on
+            -- `Rt.collect` and `Rt.gcScavenge` from U1c-2b until the last
+            -- width defect on the collecting path was found — and the defect
+            -- was in the EMITTER, not in either body (a staged argument array
+            -- carried an address in a `val`; see `stageCHeapValues`' doc
+            -- comment).  The three rows below are the reverted pins: the same
+            -- two defuns must now carry NO width gate at either width.
+            , ( "the COLLECTOR carries NO width gate at four bytes (U1c-3d removed the fail-closed die)", List.all (\k -> not (String.contains "width-ported but NOT yet proven" (defunText k (splicedOr True 32 rawMidText)))) [ "Rt.collect", "Rt.gcScavenge" ] )
+            , ( "and none of the 4-byte text carries one either", not (String.contains "width-ported but NOT yet proven" (splicedOr True 32 rawMidText)) )
+            , ( "and the 8-byte splice never carried one", List.all (\k -> not (String.contains "width-ported but NOT yet proven" (defunText k (splicedOr True 64 rawMidText)))) [ "Rt.collect", "Rt.gcScavenge" ] )
             ]
         )
     , check "VAL-REMOVAL U1c-3 R10 (THE FIXNUM-ADDRESS RULE, the CON seat) — at 4 bytes `Rt.con` hands its body address to the fill as a RAW MACHINE WORD: the 4-byte `Rt.conFill` takes THREE `word`s and returns `word` (a raw-ABI defun, so its recursion passes the addresses straight through with NO `mknum`), `Rt.con`'s call is `Rt.conFill(body, payload(argsPtr, 0), cntW)`, and the val form `Rt.conFill(mknum(` is GONE from the 4-byte text. The 8-byte text is the exact inverse — the val form and the `mknum` call, with the word form absent — because `mknum` is exact there and the bytes are what they always were. The STORE is unchanged on both (`vecstore(dataW, idxW, vecload(argsW, idxW - 1))`), so the write barrier is the same node, and `mkval(10, body)` (the TAGGED Value, which every scan relocates) is untouched: the rule respells the val carriage, not the representation."
@@ -5865,6 +5873,79 @@ checks rt rawMidText =
                     ]
             _ ->
                 False
+        )
+    , check "VAL-REMOVAL U1c-3d (THE 4-BYTE STAGING SEAT: STAGED, ROOTED, FREED) — at four bytes a constructor's argument array is a C-heap block that is REGISTERED for its live window and FREED after the call, and the emitted order is the discipline: `malloc` -> `rootPushValueArray` -> `Rt.con` -> `rootPopTo` -> `free`.  The 8-byte arm emits NONE of it (its array is a frame block whose address is a 61-bit fixnum).  WHY THE C HEAP AT ALL, stated so the next reader does not 'simplify' it back: `Rt.con` returns `val`, so it is a VALUE-ABI defun and a `word` parameter of one is BOXED by the caller (the F7 rule) — a raw address cannot cross into it, and a 47-bit stack address does not fit a 4-byte value word (the `Rt.boxInt` fallback truncates it; MEASURED: closchurn SEGVs at 4 bytes and answers 6000/0|6000/0 at 8).  WOULD FAIL: the U1c-2a seat (a malloc with no push and no free — the leak this row counts), a BARE `rootPop` (the registry leak the pop-to rule exists for), or a `free` emitted before the call"
+        (case w32Rt of
+            Nothing ->
+                False
+
+            Just rt32 ->
+                let
+                    prog =
+                        affineCtorSeat :: rtProgram rt32 True True True ++ rtProgramGc rt32 True True True
+
+                    ctorFunc layout rtDefs =
+                        QbeLower.lowerWith layout rtDefs False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "Probe.Box"
+                            |> Result.toMaybe
+                            |> Maybe.andThen (\m -> funcByName "q_Probe_x2eBox" m)
+
+                    seat =
+                        [ "malloc", "q_Rt_x2erootPushValueArray", "q_Rt_x2econ", "q_Rt_x2erootPopTo", "free" ]
+
+                    on32 =
+                        ctorFunc RtLayout.word32Layout rt32
+
+                    on64 =
+                        ctorFunc RtLayout.wordLayout rt32
+                in
+                allChecks
+                    [ ( "the 4-byte seat emits the whole quartet in order", Maybe.map (callsInOrder seat) on32 |> Maybe.withDefault False )
+                    , ( "and every malloc in it is freed (counts equal, both non-zero)", Maybe.map (\f -> List.length (List.filter ((==) "malloc") (callSymbols f)) == List.length (List.filter ((==) "free") (callSymbols f)) && List.length (List.filter ((==) "malloc") (callSymbols f)) >= 1) on32 |> Maybe.withDefault False )
+                    , ( "the pop is the pop-TO form, never a bare pop", (Maybe.map (callsInOrder [ "q_Rt_x2erootPopTo", "free" ]) on32 |> Maybe.withDefault False) && (Maybe.map (\f -> not (List.member "q_Rt_x2erootPop" (callSymbols f))) on32 |> Maybe.withDefault False) )
+                    , ( "the 8-byte seat emits NO malloc and NO registry traffic (its array is a frame block)", Maybe.map (\f -> not (List.any (\s -> List.member s [ "malloc", "free", "q_Rt_x2erootPushValueArray", "q_Rt_x2erootPopTo" ]) (callSymbols f))) on64 |> Maybe.withDefault False )
+                    ]
+        )
+    , check "VAL-REMOVAL U1c-3d (THE CAPTURE BLOCK AT FOUR BYTES) — the CLOSURE seat is the same class and gets the same treatment: a lambda with CAPTURES stages them in the same registered, freed C-heap block, because its capture base is also an address carried in a `val` (the truncation that made every capturing lambda SEGV at four bytes: MEASURED closchurn, and arraystress — which dies on its FIRST filter call, before any collection — answers 7947531 on both arms now).  A closure with NO captures emits neither a malloc nor a push (there is nothing to stage).  WOULD FAIL: the pre-fix seat (a frame base boxed into a 4-byte value word), or a capture-less closure paying for a block it cannot use"
+        (case w32Rt of
+            Nothing ->
+                False
+
+            Just rt32 ->
+                let
+                    capturing =
+                        { key = "Probe.Clo"
+                        , value =
+                            Lam
+                                { params = [ { id = 0, name = "x" } ]
+                                , body = Lam { params = [ { id = 1, name = "y" } ], body = Var 0 }
+                                }
+                        }
+
+                    plain =
+                        { key = "Probe.Clo0"
+                        , value = Lam { params = [ { id = 0, name = "x" } ], body = Lam { params = [ { id = 1, name = "y" } ], body = Var 1 } }
+                        }
+
+                    seatFunc sym defun =
+                        let
+                            prog =
+                                defun :: rtProgram rt32 True True True ++ rtProgramGc rt32 True True True
+                        in
+                        QbeLower.lowerWith RtLayout.word32Layout rt32 False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog defun.key
+                            |> Result.toMaybe
+                            |> Maybe.andThen (\m -> funcByName sym m)
+
+                    capFunc =
+                        seatFunc "q_Probe_x2eClo" capturing
+
+                    plainFunc =
+                        seatFunc "q_Probe_x2eClo0" plain
+                in
+                allChecks
+                    [ ( "the capturing seat emits the registered, freed block", Maybe.map (callsInOrder [ "malloc", "q_Rt_x2erootPushValueArray", "q_Rt_x2eclosure", "q_Rt_x2erootPopTo", "free" ]) capFunc |> Maybe.withDefault False )
+                    , ( "and frees what it allocates", Maybe.map (\f -> List.length (List.filter ((==) "malloc") (callSymbols f)) == List.length (List.filter ((==) "free") (callSymbols f))) capFunc |> Maybe.withDefault False )
+                    , ( "the CAPTURE-LESS seat pays for none of it", Maybe.map (\f -> not (List.any (\s -> List.member s [ "malloc", "free", "q_Rt_x2erootPushValueArray" ]) (callSymbols f))) plainFunc |> Maybe.withDefault False )
+                    ]
         )
     , check "VAL-REMOVAL U1c-1 R9 (D1, the U1b review's F1) — THE PROVEN-INT COMPARE IS A VALUE-WORD COMPARE: `a != b` on two typed `int` parameters with `rep` ON (run.js's default) lowers at `word32Layout` to `=w ceqw` and NOT `=l ceql` — the hardcoded `=l ceql` was `invalid type for first operand %s in ceql` at qbe for a construct the width gate ADMITS, i.e. a 4-byte compile that died at assembly. The widening that follows stays `=l extuw` (the flag word is a `w` at both widths). At 8 bytes the compare is `=l ceql`, byte-identical to its pre-unit spelling"
         (let
@@ -26152,6 +26233,37 @@ lowerCmpProbeW rawMid rep table entryKey probe funcName =
 
                 Err e ->
                     Err e
+
+
+{-| (VAL-REMOVAL V1/U1c-3d) EVERY call symbol of a func, IN EMISSION ORDER
+(duplicates kept).  The staging seat's row is an ORDER row — `malloc` before the
+push, the push before the call, the pop before the free — so membership is not
+enough and a set would hide exactly the defect the row exists for.
+-}
+callSymbols : Il.Func -> List String
+callSymbols f =
+    List.concatMap
+        (\b ->
+            List.filterMap
+                (\i ->
+                    case i of
+                        Il.Call _ _ (Il.Sym s) _ ->
+                            Just s
+
+                        _ ->
+                            Nothing
+                )
+                b.body
+        )
+        f.blocks
+
+
+{-| `want` is a SUBSEQUENCE of `callSymbols f`, in that order (other calls may
+sit between them).  The order row's whole content.
+-}
+callsInOrder : List String -> Il.Func -> Bool
+callsInOrder want f =
+    List.filter (\s -> List.member s want) (callSymbols f) == want
 
 
 {-| Every `Rt.*` key a body RawCalls, in order (duplicates kept — the check

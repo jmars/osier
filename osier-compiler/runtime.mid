@@ -6763,23 +6763,21 @@ defun Rt.gcAllocGo(region : val, cls : val) -> val {
   }
 }
 defun Rt.collect(dummy : val) -> val {
-  // >>> QBE_W32-ONLY
-  // (VAL-REMOVAL V1/U1c-2b) PORTED BUT NOT YET PROVEN — STILL FAIL-CLOSED.
-  // Every body this call reaches IS width-ported (the copiers, the scanners,
-  // the registry and frame walks, the header sites, the sweep and the verifier
-  // all have a 4-byte form), and the mark-sweep arm collects CORRECTLY up to
-  // ~150k live objects at 4 bytes (MEASURED: vecfill 100000/150000 answer the
-  // 32-bit value of their sum with QBE_MIDGC_VERIFY=1 green).  ABOVE THAT a
-  // corruption remains: vecfill 180000 SEGVs 5 runs in 6 and 1000000 dies in
-  // the walkers, so at least one more width defect is unfound.  A collector
-  // that is right for 150k objects and silently wrong at 1M is exactly the
-  // class this arc exists to remove, so the entry stays LOUD until the defect
-  // is found — do NOT delete this die to "unblock" a run.
-  if (mkbool(268435456 != 0)) {
-    call Rt.die(rawstr("qbe-rt: midgc: the 4-byte collector is width-ported but NOT yet proven correct at scale (VAL-REMOVAL U1c-2b): a corruption remains above ~150k live objects, so this w32 run must stop loudly instead of corrupting; raise QBE_HEAP_MB so no collection triggers"));
-    return mknil;
-  }
-  // <<< QBE_W32-ONLY
+  // (VAL-REMOVAL V1/U1c-3d) THE FAIL-CLOSED DIE IS GONE — THE 4-BYTE COLLECT
+  // IS PROVEN.  It stood here from U1c-2b until the last width defect on the
+  // collecting path was found, and the defect was NOT in this body: the
+  // emitter staged a constructor's arguments (and a closure's captures) in a
+  // `val`, i.e. a number Value, and at four bytes a 47-bit stack address does
+  // not fit one, so the staged array was garbage for every capturing closure
+  // and, above 2^28, for every constructor.  `lowerCon`/`lowerClosure` now
+  // stage that array in the C heap, register it with the root registry for its
+  // live window and FREE it (`stageCHeapValues`), which is what the old die
+  // was waiting for.  MEASURED on the shipped bytes: vecfill 1000000 answers
+  // 1783293664 (the 32-bit wrapped sum) at BOTH the default heap and
+  // QBE_HEAP_MB=80, 5 runs of 5 each, 54-58 scavenges and 21-29 full collects
+  // per run, QBE_MIDGC_VERIFY=1 green; closchurn answers 6000/0|6000/0 and
+  // arraystress 7947531, both identical to the 8-byte arm.  The rows in
+  // TestMain that pinned this die were reverted in the same commit.
   word glob = rawcall rt_glob_addr();
   word regionW = wload(glob, 0);
   if (mkbool(regionW == 0)) {
@@ -7992,15 +7990,9 @@ defun Rt.gcScavDrain(dummy : val) -> val {
 // remembered set is empty, and the stats line prints under QBE_MIDGC_STATS
 // with the SAME knob and printer as the collect line.
 defun Rt.gcScavenge(dummy : val) -> val {
-  // >>> QBE_W32-ONLY
-  // (VAL-REMOVAL V1/U1c-2b) PORTED BUT NOT YET PROVEN — see Rt.collect's die for
-  // the measurement.  The scavenge is where the remaining corruption shows
-  // first, so it is the LOUDEST of the two.
-  if (mkbool(268435456 != 0)) {
-    call Rt.die(rawstr("qbe-rt: midgc: the 4-byte YOUNG scavenger is width-ported but NOT yet proven correct at scale (VAL-REMOVAL U1c-2b): a corruption remains above ~150k live objects; run with QBE_MIDGC_YOUNG=0 and a QBE_HEAP_MB large enough that no collection triggers"));
-    return mknil;
-  }
-  // <<< QBE_W32-ONLY
+  // (VAL-REMOVAL V1/U1c-3d) THE FAIL-CLOSED DIE IS GONE — see `Rt.collect`'s
+  // block for the defect it was waiting on and the measurement that retired
+  // both.
   word glob = rawcall rt_glob_addr();
   *Region region = wload(glob, 0);
   rawcall clock_gettime(1, [word](region) + 104);
@@ -9164,6 +9156,17 @@ defun Rt.con(tag : val, argsPtr : val, cnt : val) -> val {
   // a RAW MACHINE WORD.  `mknum(body)` is a FIXNUM at 4 bytes (low three bits
   // 000), so no tag-1 scan sees it and no scavenge relocates it; the word form
   // has nothing to box and nothing to lose.  See `Rt.conFill` for the rule.
+  //
+  // (VAL-REMOVAL V1/U1c-3d) `argsPtr` — THE ARGUMENTS ARRAY — STAYS A NUMBER
+  // VALUE, AND THAT IS A MEASURED CONSTRAINT, NOT AN OVERSIGHT.  It cannot
+  // cross as a raw `word` parameter: this defun returns `val`, so it is a
+  // VALUE-ABI defun, and a `word` parameter of one is BOXED by the caller
+  // (Lower's F7 `paramPayload` rule) — the compiler REFUSES a raw read of it
+  // ("value binders cannot appear in raw-argument positions"), MEASURED on
+  // this very edit.  A stack address cannot be boxed at four bytes either
+  // (47 bits into a 4-byte payload), which is why the emitter's array lives in
+  // the C heap, below 2^32, where the box is exact.  What the emitter now does
+  // around this call is ROOT that array and FREE it — see `lowerCon`'s seat.
   call Rt.conFill(body, payload(argsPtr, 0), cntW);
   // <<< QBE_W32-ONLY
   // >>> QBE_W64-ONLY
