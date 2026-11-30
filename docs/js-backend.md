@@ -1,7 +1,40 @@
 # The JS/WASM backend (osier/mid split) — design, usage, limits
 
-Status: landed on main (arc: U1–U4, W1–W8f, merges through `1c7adbf`). The language gate pins
-113 `jsrun` rows and 121 `jsfallback` rows (gate `PASS=745 FAIL=0` at last measure).
+Status: landed on main (arc: U1–U4, W1–W8f, shard, docs, perf, selfhost wiring; merges through
+`762d43a`/`9061178`). Since VAL-REMOVAL V2 wave 1 (`6b042b9`, ledger #929) the emitters' VALUE
+LAYOUT is a parameter (`RtLayout.ValLayout` selected at ONE site, `WasmModule.layoutOf`): the val
+path is byte-frozen, and `OSIER_BACKEND=js QBE_VALREP=word QBE_WORDWIDTH=32` is admitted with a
+fail-closed program refusal (`word32ProgramRefusal`) until wave 2's value-model port. Current main
+also carries the row-filtered dev gate (`--only`/`--skip` re-landed at `5c66a43` after the
+cafc843 whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #992).
+
+## LANING STATE (2026-11-30, for the consolidation)
+
+- **Lane owner**: the `javascript` agent (js/wasm lane). Queue: V2 WAVE 2 only (below).
+- **V2 wave 1 LANDED** (`6b042b9`; worker w434, review node `handoff-jsbackend-v2w1-review`,
+  OK-TO-LAND 0 blockers): J1 knob plumbing (js+word+32 admitted; js+word+64 refuses by name —
+  BigInt parked, plan F1; js+val unchanged and byte-identical); J2 layout parameterization of
+  `Wasm/Emit.elm` (every cell constant via `cellOf`, tags via the record) + a validating 96-byte
+  word32 probe module (`OSIER_WORD32_PROBE` seam); J3 `Js/Emit.elm` layout-derived shims, Int
+  literals at 32: [-2^28, 2^28) fixnum n*8, [-2^31, 2^31) boxed i32, outside refused by name; +5
+  red-first TestMain rows (1694 at the landing).
+- **V2 wave 2 (J4–J7) PARKED** — blocked on the VAL-REMOVAL collector arc: U1c-2b/2bfix/3b/3c/3d
+  found and fixed the w32 scavenger/sweep/con-args-staging defects; U1c-3d (w485) removed the
+  fail-closed dies and staged the con/closure args in rooted C-heap blocks (`stageCHeapValues`,
+  emitter-only, w64 emit unchanged by construction). J4 = the actual word32 value-model port
+  (boundary marshalling, `__boot` printer, statics, `Unsafe` arms at 4 bytes) + the behavioral
+  sweep vs the live val arm (oracle: byte-identical per step; wave 1's emit-shape oracle
+  retires); J5 wasm2js fallback re-proof (export keys, i64→i32 type tables); J6 phase 2b drops
+  `QBE_VALREP=val` (run-elm-gate.sh), jsrun/jsfallback re-pinned, corpus untouched; J7
+  `run.js` val refusal flips (V3 is the global delete, MLTon's). J4's brief must also carry the
+  safepoint-discipline audit (ledger #952): a Value live only in an i32 LOCAL across a collect
+  seat is the wasm analog of the QBE spill-slot hazard class.
+- **Per-landing protocol** (owner, ledger #992): `--only <ERE>` + `TESTMAIN_FILTER` + corpus +
+  interp; the sweep (180 rows) added whenever the value model moves; full matrix at milestones
+  only (wave 2's landing, J6, V3, seat-flip batches). TestMain integrity rule (ledger #1026):
+  after any merge, diff merged files for untouched regions AND grep `assertions passed` — a
+  crashed wrapper has an empty FAIL list.
+- **In-flight**: none. No workers, no worktrees.
 
 ## The split (owner decision 2026-11-26)
 
@@ -99,11 +132,15 @@ WebAssembly-undefined all byte-identical).
 
 Memory chain: `handoff-jsbackend-ctx` → `handoff-jsbackend-plan` (REV 1–4) →
 `handoff-jsbackend-plan-review` → `handoff-jsbackend-wasm-plan` → per-unit `handoff-jsbackend-*`
-(U1–U4, W1–W8f, shard) result nodes; ledger rows #524, #530, #536, #543, #552, #553, #554, #559,
-#564, #577, #581, #593, #601, #603, #604, #609, #619, #624, #646, #661, #665, #676, #679, #706,
-#718, #723, #730, #738, #791, #793. Sweep oracle: the 180-row no-arg natrun set through the js/wasm
+(U1–U4, W1–W8f, shard, v2w1) result nodes; the VAL-REMOVAL arc lives in `VAL-REMOVAL.md` (doc
+store) + `handoff-jsbackend-wordport-plan` (REV 3, the J1–J7 plan) + `handoff-valremoval-*`
+(MLTon's units). Key ledger rows: #524–#793 (the original arc), #828 (w32-first decision),
+#929 (wave 1 landing), #992/#993 (the per-landing protocol), #952 (the wasm safepoint coupling),
+#1007 (--js-only retired, superseded by the row filter), #1026 (TestMain integrity), #1029
+(F12 review + the --only loss). Sweep oracle: the 180-row no-arg natrun set through the js/wasm
 arm; final state 154 MATCH / 26 REFUSE / 0 DIVERGE (the 26 refusals are named: StreamRef, staging
-type errors, exec-redirect plans).
+type errors, exec-redirect plans). Lane docs of record: this file + `handoff-jsbackend-v2w1-ctx`
+(wave 1's brief, the wave 2 material) + `handoff-jsbackend-v2w1-result` (wave 1's full record).
 
 ## Perf vs native (measured 2026-11-28, tools/bench/osier-bench-js.sh, median of 3, arms alternated, host load 2.09/32 cores — a shared box, so treat ratios as indicative)
 
