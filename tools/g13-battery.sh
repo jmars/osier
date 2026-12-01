@@ -126,8 +126,8 @@ g13_discharge_wrong|refuse|escaping row equation
 g13_discharge_occurs|refuse|is rigid
 g13_discharge_tuple|refuse|is rigid
 g13_existential|refuse|is rigid
-g13_chain_two_case|hole|1
-g13_chain_three_case|hole|1
+g13_chain_two_case|refuse|escaping row equation
+g13_chain_three_case|refuse|escaping row equation
 g13_pos_rebuild|run|42
 g13_pos_quote_ambient|run|"r.y + 1"
 g13_pos_quote_nested|run|"r.x"
