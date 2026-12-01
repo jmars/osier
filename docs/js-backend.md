@@ -24,9 +24,9 @@ cafc843 whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (
   emitter-only, w64 emit unchanged by construction). J4 = the actual word32 value-model port
   (boundary marshalling, `__boot` printer, statics, `Unsafe` arms at 4 bytes) + the behavioral
   sweep vs the live val arm (oracle: byte-identical per step; wave 1's emit-shape oracle
-  retires); J5 wasm2js fallback re-proof (export keys, i64→i32 type tables); J6 phase 2b drops
-  `QBE_VALREP=val` (run-elm-gate.sh), jsrun/jsfallback re-pinned, corpus untouched; J7
-  `run.js` val refusal flips (V3 is the global delete, MLTon's). J4's brief must also carry the
+  retires); J5 wasm2js fallback re-proof (export keys, i64→i32 type tables); J6 jsrun/jsfallback
+  re-registration (the rows were DROPPED by V3, `2917c78` — re-pin them onto the word32 emit); J7
+  DONE by V3 (run.js refuses val by name). J4's brief must also carry the
   safepoint-discipline audit (ledger #952): a Value live only in an i32 LOCAL across a collect
   seat is the wasm analog of the QBE spill-slot hazard class.
 - **Per-landing protocol** (owner, ledger #992): `--only <ERE>` + `TESTMAIN_FILTER` + corpus +
@@ -54,9 +54,14 @@ node out.js            # wasm path
 OSIER_NO_WASM=1 node out.js   # wasm2js fallback sidecar path (needs tools/wasm/wasm-fallback.sh run first)
 ```
 
-`QBE_VALREP=val` is required: the word arm refuses loudly on the JS side (i61 does not fit a JS
-double's 53-bit mantissa). The batch CLI takes the same env; the gate's PHASE 2b compiles all js
-groups in one (sharded) batch. Unknown `OSIER_BACKEND` exits 2.
+V3 (VAL-REMOVAL, `2917c78`) deleted the val arm: `QBE_VALREP=val` now refuses at run.js with a
+named deletion message, and the js/wasm lanes have NO runnable value model until wave 2's J4 (the
+word32 value-model port) lands — `OSIER_BACKEND=js QBE_WORDWIDTH=32` fail-closes with "the 4-byte
+word value model is not ported to a program yet". The gate's 234 jsrun/jsfallback rows are DROPPED,
+not re-pinned (that is J6, gated on J4). `RtLayout.valLayout` remains as a documented dead
+selection: LowerToIr's tag vocabulary and the wasm emitter's cell model still name it — deleting it
+is J4's job. Residual val-splice rows in TestMain (`Rt.elm:692`, 53 `valLayout` mentions) are green
+but inert; ledger #1062 owns the re-ground.
 
 ## Architecture
 
