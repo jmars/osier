@@ -3514,13 +3514,13 @@ defun Rt.argvPush(blkN : val, cstrN : val) -> val {
 // `#1 q_Rt_x2eargvInstall` `#2 main`; without AOTRUN_ARGV the same binary runs).
 //
 // THE FIX IS THE COPY `Rt.main` ALREADY MAKES FOR THE ENTRY NAME (`strdup` of
-// argv[1], :10448 at 4 bytes): copy to the LOW C HEAP BEFORE the box.  THE
+// argv[1], :10518 at 4 bytes): copy to the LOW C HEAP BEFORE the box.  THE
 // COPY FOLLOWS THE DATA, not the seat, because THREE more addresses ride
 // `mknum` behind this one — `Rt.argvGo` boxes `mknum(blk)`, and `Rt.argvPush`
 // boxes `mknum(raw)` for every argv[i] it walks — so the pointer ARRAY and
 // every string it holds have to be C-heap and under the bound, not just the
 // array's base.  `strdup`'s block is the brk heap, which a -no-pie binary keeps
-// just above .bss, below 2^28 (:10441's measurement for the entry name).
+// just above .bss, below 2^28 (:10511's measurement for the entry name).
 //
 // THE TWO GUARDS ARE THE W497/W500 SHAPE at the copy seats (die BY NAME if a
 // copy ever lands above the bound — the `MALLOC_MMAP_THRESHOLD_=1` mmap
