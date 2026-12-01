@@ -266,7 +266,7 @@ echo
 echo "g13-battery: $TOTAL probes — $REFUSED refused, $ACCEPTED accepted ($SOUND sound, $HOLES unsound holes)"
 if [ "$HOLES" -gt 0 ]; then
   echo "g13-battery: UNSOUND ACCEPTS FOUND — each is a named red-first row for its own FIX unit"
-  echo "  (this unit does not fix; the diagnosis is tests/g13-battery/RESULTS.md)"
+  echo "  (the diagnosis and the fix rows are in tests/g13-battery/RESULTS.md)"
 fi
 if [ "$DIVERGED" -gt 0 ]; then
   echo "g13-battery: RED — ${DIVERGED} probe(s) diverged from the record: ${DIVERGED_NAMES[*]}"

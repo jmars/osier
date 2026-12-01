@@ -372,7 +372,7 @@ inferUnitHatch hatch env file =
                                         -- each non-recursive SCC before its dependents are checked — the authentic
                                         -- HM/Elm treatment (a helper used at many types, like `show`, must be
                                         -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-                                        checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [], givenChoices = [], givenTable = Dict.empty, givenSites = [] }
+                                        checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], refinedRowEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [], givenChoices = [], givenTable = Dict.empty, givenSites = [] }
                                             |> Result.map
                                             (\( rewritten, finalTop, finalState ) ->
                                                 { file = rebuildFile rewritten file
@@ -426,6 +426,7 @@ type alias InferState =
     , refinedTargets : List Int
     , refinedTails : List ( Int, Int )
     , refinedTypeEqs : List ( VarId, Type )
+    , refinedRowEqs : List ( VarId, Type )
     , existentials : List Int
     , nonExhaustive : Maybe ( Range, String )
     , nodeTypes : List ( Range, Type )
@@ -513,7 +514,7 @@ type alias M a =
 
 emptyInferState : InferState
 emptyInferState =
-    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = HoleModel.noHatch, holeRequests = [], givenChoices = [], givenTable = Dict.empty, givenSites = [] }
+    { uni = Uni.emptyState, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], refinedRowEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = HoleModel.noHatch, holeRequests = [], givenChoices = [], givenTable = Dict.empty, givenSites = [] }
 
 
 {-| Record one node's/binder's type (monomorphisation S2/M0b — see
@@ -3791,7 +3792,7 @@ unifyResultM postPattern range t1 t2 state =
     in
     case Uni.unify state.uni zt1 zt2 of
         Ok uni2 ->
-            if dropIntroduced postPattern state.uni uni2 t1 state.refinedTails then
+            if dropIntroduced postPattern state.uni uni2 t1 state.refinedTails state.refinedRowEqs then
                 Err (tailEscapeError range)
 
             else
@@ -4092,7 +4093,7 @@ unifyClauseResultM : Range -> Type -> Type -> M ()
 unifyClauseResultM range t1 t2 state =
     case Uni.unify state.uni t1 t2 of
         Ok uni2 ->
-            if dropIntroduced state.uni state.uni uni2 t1 state.refinedTails then
+            if dropIntroduced state.uni state.uni uni2 t1 state.refinedTails state.refinedRowEqs then
                 Err (tailEscapeError range)
 
             else
@@ -4178,6 +4179,84 @@ tailReachesHead uni tailId headId =
     Rep.occurs (Rep.var headId KRow FNone) (Rep.zonk uni.subst (TVar (Rep.var tailId KRow FNone)))
 
 
+{-| The COMPOSED reachability (G13-U1): does `tailId`'s row reach `headId` in
+its tail spine, through the substitution AND through the retained row-equation
+bodies (`refinedRowEqs`)?
+
+`tailReachesHead` reads the SUBSTITUTION only, and `restoreEqsM` rolls the
+equation store back at every branch end — so a tail refined a SECOND time in a
+NESTED branch keeps no record of the second link, and the third end of the
+chain (`rho'' := rho`, made later at the enclosing result unify) then reaches
+nothing it can see. Walking the retained bodies one tail link at a time is
+what lets the clause-level check see that `rho'` still names `rho''`.
+
+The walk follows ONLY the tail of each link, never a zonked-and-occurred field
+type: a field type may name a row (`HList rho`) that has nothing to do with the
+spine. `fuel` bounds the walk because a refuting chain may revisit a variable;
+`tailReachesHead` on each step keeps the direct substitution reading intact.
+-}
+tailReachesHeadThrough : Uni.State -> List ( VarId, Type ) -> Int -> Int -> Bool
+tailReachesHeadThrough uni rowEqs tailId headId =
+    let
+        go fuel current =
+            if tailReachesHead uni current headId then
+                True
+
+            else if fuel <= 0 then
+                False
+
+            else
+                case rowTailOf uni rowEqs current of
+                    Just next ->
+                        if next == current then
+                            False
+
+                        else
+                            go (fuel - 1) next
+
+                    Nothing ->
+                        False
+    in
+    go 16 tailId
+
+
+{-| The row ONE tail link past `tailId`: the row `tailId` is bound to in the
+substitution, or — when it is still unbound there — the retained equation body
+whose target it is. `Nothing` when the spine ends here.
+-}
+rowTailOf : Uni.State -> List ( VarId, Type ) -> Int -> Maybe Int
+rowTailOf uni rowEqs tailId =
+    let
+        rowFor id =
+            case Rep.zonk uni.subst (TVar (Rep.var id KRow FNone)) of
+                TRecord r ->
+                    Just r
+
+                _ ->
+                    List.filter (\( t, _ ) -> t.id == id) rowEqs
+                        |> List.head
+                        |> Maybe.andThen
+                            (\( _, body ) ->
+                                case Rep.zonk uni.subst body of
+                                    TRecord r ->
+                                        Just r
+
+                                    _ ->
+                                        Nothing
+                            )
+    in
+    rowFor tailId
+        |> Maybe.andThen
+            (\r ->
+                case r.tail of
+                    RVar b ->
+                        Just b.id
+
+                    REmpty ->
+                        Nothing
+            )
+
+
 {-| Did a refined tail ESCAPE the branch? Two shapes, both sound:
 
 DIRECT drop — the tail (fresh just after the pattern unify, before the body)
@@ -4196,17 +4275,22 @@ BODY already aliased (as a side effect) must not fire — that is what keeps
 `rowgadt_select`'s / `rowgadt_setx`'s `There` branch clean, whose recursive
 call aliases the tail to the signature's rigid index while its result type
 (`t` / `{rho|l:t}`) does not mention the tail.
+
+BOTH arms read the composed reachability (`tailReachesHeadThrough`), so a chain
+refined in a NESTED branch counts: `rho ~ {l|rho'}` there, `rho' ~ {k|rho''} in
+an inner case, and this level's `rho'' := rho` is the drop even though the
+middle link's equation died with its branch (G13-U1).
 -}
-dropIntroduced : Uni.State -> Uni.State -> Uni.State -> Type -> List ( Int, Int ) -> Bool
-dropIntroduced postPattern pre post resultType tails =
+dropIntroduced : Uni.State -> Uni.State -> Uni.State -> Type -> List ( Int, Int ) -> List ( VarId, Type ) -> Bool
+dropIntroduced postPattern pre post resultType tails rowEqs =
     List.any
         (\( headId, tailId ) ->
             let
                 reachesPost =
-                    tailReachesHead post tailId headId
+                    tailReachesHeadThrough post rowEqs tailId headId
             in
-            (not (tailReachesHead postPattern tailId headId) && reachesPost && resultIsTail postPattern resultType tailId)
-                || (not (tailReachesHead pre tailId headId) && reachesPost)
+            (not (tailReachesHeadThrough postPattern rowEqs tailId headId) && reachesPost && resultIsTail postPattern resultType tailId)
+                || (not (tailReachesHeadThrough pre rowEqs tailId headId) && reachesPost)
         )
         tails
 
@@ -4459,8 +4543,40 @@ unifyBranchM range t1 t2 state =
                         )
                         state.refinedTypeEqs
                         pushed
+
+                -- THE ROW MIRROR of `newTypeEqs`, and the reason G13-U1 closed:
+                -- a row equation's BODY survives its branch too. The (head,
+                -- tail) PAIRS above name only the two ends of a refinement, so
+                -- a chain refined twice -- `rho ~ {l|rho'}` in one branch,
+                -- `rho' ~ {k|rho''}` in a nested one -- lost its MIDDLE LINK
+                -- when `restoreEqsM` dropped the store at the nested branch's
+                -- end: `tailReachesHead` could no longer see that `rho'`
+                -- reaches `rho''`, and the enclosing clause-result unify's
+                -- `rho'' := rho` alias went unnoticed (MEASURED: the G13
+                -- battery's `g13_chain_two_case` / `g13_chain_three_case`
+                -- printed a value two/three cells shorter than the row type
+                -- claims). `tailReachesHeadThrough` composes through these
+                -- bodies; they are never read as live equations (the discharge
+                -- sites read `uni.eqs` only), so the branch semantics are
+                -- unchanged.
+                newRowEqs =
+                    List.foldl
+                        (\eq acc ->
+                            case Rep.zonk uni2.subst eq.body of
+                                TRecord _ ->
+                                    if List.any (\( t, _ ) -> t.id == eq.target.id) acc then
+                                        acc
+
+                                    else
+                                        ( eq.target, eq.body ) :: acc
+
+                                _ ->
+                                    acc
+                        )
+                        state.refinedRowEqs
+                        pushed
             in
-            Ok ( (), { state | uni = uni2, refinedTargets = newTargets, refinedTails = newTails, refinedTypeEqs = newTypeEqs, refinedVars = newRefinedVars } )
+            Ok ( (), { state | uni = uni2, refinedTargets = newTargets, refinedTails = newTails, refinedTypeEqs = newTypeEqs, refinedRowEqs = newRowEqs, refinedVars = newRefinedVars } )
 
 
 
