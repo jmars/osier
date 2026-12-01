@@ -196,8 +196,10 @@ A call's arguments that are FRAME-SLOT ADDRESSES hand the callee one word per
 pointer (`Cfg.callArgSlots`: an unaligned `%p = add %s0, 4` hands out slots 0 and
 1), so after the call those slots hold whatever the callee wrote through them.
 
-  * A MID DEFUN (`$q_*`, emitted by this printer) writes through a caller's slot
-    under the SAME discipline every slot in this model is read with: the word is
+  * A MID DEFUN (`$q_*`, emitted by this printer, AND defined in this artifact
+    — `Ctx.defined`; the name alone is not enough, W500) writes through a
+    caller's slot under the SAME discipline every slot in this model is read
+    with: the word is
     a VAL or the constant 0 (`Fact.valueCell`, the fact a payload cell and an `l`
     param already carry).  That is an ASSUMPTION about the callee, not an
     analysis of it — the validator does not follow the callee's stores through
@@ -208,15 +210,21 @@ pointer (`Cfg.callArgSlots`: an unaligned `%p = add %s0, 4` hands out slots 0 an
     safepoint in the defun into an R2 row — MEASURED: 836 of the 2,110 R2 rows on
     a w64 Vecfill emit fire at a call that is handed the slot address directly,
     and their downstream erases are most of the rest.
-  * ANYTHING ELSE (`$rt_*`, a bare libc extern, an INDIRECT target) keeps TOP,
-    deny by default: `read`/`write`/`memcpy` into a frame slot put arbitrary
-    bytes there, and an indirect target is opaque.
+  * ANYTHING ELSE (`$rt_*`, a bare libc extern, an UNDEFINED `q_*`, an INDIRECT
+    target) keeps TOP, deny by default: `read`/`write`/`memcpy` into a frame
+    slot put arbitrary bytes there, an indirect target is opaque, and a `q_*`
+    the artifact does not define is an unresolved extern wearing the prefix —
+    nothing checked its out-parameter discipline.
 
 A LOADED fact is not a slot, so the temp map is untouched. -/
 def escapeSlots (c : Ctx) (target : Arg) (args : List CallArg) (st : St) : St :=
   let written : Fact :=
     match target with
-    | .sym s => if isMidDefun s then Fact.valueCell else Fact.top
+    -- BY DEFINITION, NOT BY NAME (W500, the same hole Part B closed on the R3
+    -- side): the valueCell fact is an assumption about code this artifact
+    -- defines and checks, and `isMidDefun` is only the SPELLING `q_`.  An
+    -- undefined `q_*` target keeps TOP, exactly like an extern.
+    | .sym s => if isMidDefun s && c.defined.contains s then Fact.valueCell else Fact.top
     | _ => Fact.top
   let st := { st with slots := args.foldl (fun s a =>
       (callArgSlots c.layout.slotStride c.slots a).foldl
