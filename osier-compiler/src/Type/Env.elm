@@ -3001,13 +3001,18 @@ result with the scrutinee's column and coverage keeps the row — and then die
 review: `type T = Mk : Int -> { f : Int }`, native AND interp), or the arm
 would be dead code.
 
-The criterion is exactly "the result's HEAD name is this declaration's type":
-a literal record, an alias of a record and a foreign ADT are the same
-representation clash, so one rule refuses all three (an alias spelling of the
-record result — `Mk : Int -> R` — is MEASURED compile-then-die too, which is
-why the narrow "bare record only" reading would leave the class open). A
-parameterised result of the declared type (`Mk : Int -> T Int`) is fine: the
-head is `T`, so the tag the lowering tests is the right one.
+The criterion is exactly "the result is this declaration's type, spelled the
+way the declaration names it": a BARE `Typed` reference whose name is the
+declared type's. A literal record, an alias of a record and a foreign ADT are
+the same representation clash, so one rule refuses all three (an alias spelling
+of the record result — `Mk : Int -> R` — is MEASURED compile-then-die too,
+which is why the narrow "bare record only" reading would leave the class open).
+A QUALIFIED reference is refused too: the walk would need the unit's import
+table to tell another module's `T` from a self-qualified `T`, and a `Mk` whose
+result is a foreign same-named type is the same clash — so the honest spelling
+is the bare one the declaration itself uses. A parameterised result of the
+declared type (`Mk : Int -> T Int`) is fine: it is a bare `T` application, so
+the tag the lowering tests is the right one.
 
 Refused BY NAME at the unit's door, the first seat that has an error channel —
 `ctorScheme`/`collectFile` are pure, the same reason `firstBadBinder` lives
@@ -3054,8 +3059,8 @@ constructorForeignCtorResult typeName ctor =
 resultHeadsWith : String -> Node TA.TypeAnnotation -> Bool
 resultHeadsWith typeName node =
     case Node.value node of
-        TA.Typed (Node _ ( _, head )) _ ->
-            head == typeName
+        TA.Typed (Node _ ( modName, head )) _ ->
+            List.isEmpty modName && head == typeName
 
         _ ->
             False
