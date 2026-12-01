@@ -853,6 +853,25 @@ limits with gate-level soundness, never as typing theorems.
 
 ## 3 The two-tier result rule and the operation-level answer
 
+The contribution this section states is the *shape* of a rule: what may discharge at a branch
+result, what may not, and the operation inventory that follows from the difference (`C5`,
+`C7`–`C9`, `C15`). The shape is not a local matter. A branch result is one place where a store
+must be left behind; a **code template** is another, and the same rule decides it — a template is a
+store boundary of R-CASE's kind, checked at the ambient store, so a quoted payload can never carry
+a branch-local equation out of its branch. The pair MetaOCaml *prohibits* — GADTs inside code
+templates ("rejects GADTs within code templates", Kiselyov, SCP 250 (2026) 103397, fn. 26) — is
+made sound rather than refused: `S1` is the mechanized **unconditional**
+counterexample (a quote whose payload consumes the branch equation is derivable in naive mode and
+its payload is untypeable at the ambient store, so no result-scoped check can catch it), `S2` is
+the discipline, and `S3` is residual soundness with the store premise `Relocates` named and
+*proved necessary*. Section 6.7 reports the measured surface; this section is the rule it rests
+on — the checker's verdict is literally this section's object, a `CodeResult` with the two tiers,
+and the quote rule reuses `tier_R` unchanged (the `typedquote_escape` refusal names it).
+
+Every claim below carries the claim → evidence row that backs it (`C`*n* for the row/GADT arc,
+`S`*n* for the staging arc), and every count is quoted at the commit it was taken at — Section 6's
+number-freeze rule.
+
 ### 3.1 The two-tier result rule and the operation inventory
 
 At each branch's result, the body type `t_b` is unified with the expected `t_r`. On a rigid
@@ -863,13 +882,13 @@ failure the decision is two-tier — the asymmetry is the paper's central design
 sides — a single pass, never a bind. The equation still dies at branch end. This is the
 standard GADT coercion: a branch knowing `a ≐ Int` may return an `Int` *at* type `a`, so the
 canonical three-branch evaluator type-checks (`rowgadt_eval`), and a wrong body — a `String`
-where the equation says `Int` — still fails the re-check (`rowgadt_evalbad`).
+where the equation says `Int` — still fails the re-check (`rowgadt_evalbad`). `C7`.
 
 **Tier-R (row equations never discharge).** A row equation `ρ ≐ {r}` never discharges at a
 result. The reason is *domains*: discharging it would identify the abstract row with one
 particular field set, moving a domain change out of the branch — the exported scheme would
 promise a domain the signature does not. Its rigid failure surfaces as the explicit
-*escaping-row-equation* error.
+*escaping-row-equation* error (`rowgadt_escape`, `rowgadt_hget_escape`). `C8`.
 
 The full decision procedure at a branch result, in order (Figure 4):
 
@@ -887,6 +906,12 @@ The full decision procedure at a branch result, in order (Figure 4):
    existential*).
 6. Else, does any equation explain it? → reject (*escaping row equation*).
 7. Else: the historical rigid error.
+
+The three gates of step 2 are the hunt's repairs (`C10`–`C12`): `dropIntroduced` is the domain
+rule's DROP test, and the rule itself — DROP rejected, REBUILD accepted, CHANGE rejected — is
+`C11`; `pendingTypeOccurs` is the equation-lifecycle repair that closed the last accept class
+(Section 6.2); and the rule's exactness boundary — exact for fresh labels, coarse for duplicates —
+is `C12`, a theorem (Section 4.4).
 
 **Figure 4.** The branch-result decision procedure. Source:
 `docs/research/row-gadt-calculus.md` §2.7 and the code — `unifyResultM`
@@ -910,9 +935,16 @@ an active refinement `ρ ≐ { ℓ : t | ρ' }` on the base's tail:
 | update ℓ = v | **licensed, no discharge needed** | update is domain-preserving — Section 3.2 |
 | insert ℓ ← v | **rejected** | insertion is shape-changing; R-UPD-INS never consults Δ |
 
-Selection is *licensed exactly by the heads of the branch's equations*; update is sound *by
+Selection is *licensed exactly by the heads of the branch's equations* (`C9`); update is sound *by
 construction*; insertion is the shape-changing dual, rejected *conditionally* — a deliberate
-position on the extension dial, not a discovery (Section 3.3).
+position on the extension dial, not a discovery (Section 3.3) — and both directions of the update
+claim are mechanized (`C5`, `C15`).
+
+The necessity direction is the paper's negative result: the variant that solves a branch's
+equations *globally* (`λρG⁻`) types programs whose exported scheme lies about row domains —
+stated, not proved, in Section 4.7 (`C20`), with its mechanism measured in the implementation's own
+history. Tier-R is the same argument kept local: a row equation may never move its domain change
+out of the branch.
 
 ### 3.2 Update is safe by construction
 
@@ -928,22 +960,22 @@ no equation is consumed, nothing escapes. Update needs no discharge rule at all:
 compatibility falls out of its semantics, not out of the type system. The dual makes the claim
 non-vacuous: insertion *can* change the domain, which is exactly why it may never consult the
 store. Both directions are mechanized (`update_reflexive_domain`, `update_accepted_at_rho`,
-`insertion_rejected_under_refinement`; Section 4.5).
+`insertion_rejected_under_refinement`; Section 4.5, `C5`, `C15`).
 
 ### 3.3 Positioning the insertion trade and the update lineage
 
 Insertion is typable in the rows-only world — this paper's rejection exists *only relative to an
-active branch equation*, and the dial has published settings. **Rémy 1994** types unrestricted
-field extension *unconditionally*: `new_a : Π(a:φ;$) → α → Π(a:pre(α);$)`, no lacks predicate, no
-presence check; his `with` never requires the field present and imposes "no constraint between
-the types of the old and the new values". **Gaster & Jones 1996** dial the same operation to
-*strict*: `(l =|) :: (r\l) ⇒ …`, extension under a lacks predicate. **CORELINKS** types insert
-by *quantifying presence* over the needed row. Our rule is the fourth position — *conditional*:
-unrestricted outside refinement, rejected under an active equation — and the first account of
-*why* the condition exists: a discharged insertion is a domain change escaping its branch. We
-give up Rémy's expressiveness exactly where it would break refinement soundness.
+active branch equation* (`C4`), and the dial has published settings. **Rémy 1994** types
+unrestricted field extension *unconditionally*: `new_a : Π(a:φ;$) → α → Π(a:pre(α);$)`, no lacks
+predicate, no presence check; his `with` never requires the field present and imposes "no
+constraint between the types of the old and the new values". **Gaster & Jones 1996** dial the same
+operation to *strict*: `(l =|) :: (r\l) ⇒ …`, extension under a lacks predicate. **CORELINKS**
+types insert by *quantifying presence* over the needed row. Our rule is the fourth position —
+*conditional*: unrestricted outside refinement, rejected under an active equation — and the first
+account of *why* the condition exists: a discharged insertion is a domain change escaping its
+branch. We give up Rémy's expressiveness exactly where it would break refinement soundness.
 
-Record update has the same lineage, and the contrast is the direction that matters. Rémy's
+Record update has the same lineage, and the contrast is the direction that matters (`C5`). Rémy's
 update is extension (shadowing; the domain may grow); Gaster & Jones' is restrict-then-extend
 under lacks; the Links system derives remove-then-extend — attested in the CORELINKS aside,
 not in Links' own FMCO'06 paper, which defines no record update. Ours is first-occurrence
@@ -955,13 +987,14 @@ novelty is being domain-preserving, not being typable at all.
 
 ## 4 Metatheory: mechanized, argued, refuted
 
-This section separates what is *proved* (machine-checked in the Lean development: 224 theorems —
-98 for the row and typing arc this section is about, 126 for the staging arc of Section 6.7 —
-zero `sorry`, three explicit axiom parameters — `Unifies`/`Captures` at `Typing.lean:230,238`,
-the unifier abstracted as a parameter of the theory, and `unifies_field_projection` at
-`Preserve.lean:214`; `lake build` clean), what is *measured* (fixtures, re-run in the gate), and
-what is *argued* (stated with its mechanism, not proved). The negative result is *stated, not
-proved*; it is the necessity direction, and its mechanism is measured.
+This section separates what is *proved* (machine-checked in the Lean development: 224 theorems at
+`623db03`, by the reproducibility chain's own count — 98 for the row and typing arc this section
+is about, 126 for the staging arc of Section 6.7 — zero `sorry`, three explicit axiom parameters —
+`Unifies`/`Captures` at `Typing.lean:230,238`, the unifier abstracted as a parameter of the
+theory, and `unifies_field_projection` at `Preserve.lean:214`; `lake build` clean at that
+commit), what is *measured* (fixtures, re-run in the gate), and what is *argued* (stated with its
+mechanism, not proved). The negative result is *stated, not proved*; it is the necessity
+direction, and its mechanism is measured.
 
 ### 4.1 The architecture: unification as a parameter
 
@@ -984,12 +1017,13 @@ parameters — stated, not hidden: the store discipline (`TypingStore.lean`) is 
 `Unifies`/`Captures` and on nothing else; the preservation results (`Preserve.lean`) are
 conditional on the unifier being *sound* (it must not accept inconsistent constraints) and, for
 the plain-selection case, on `unifies_field_projection` (the discharged-selection and update
-cases need no unifier axiom). The row-algebra theorems (H1, the domain rule, the update theorem,
-both counterexamples) never mention the axioms. The correspondence between the abstract relation
-and the implementation's unifier is *measured*, not proved: the gate's 552 checks, the
-approximation inventory of Section 6.5, and the three-way agreement of Section 4.7 stand on the
-same boundary. Mechanizing the concrete row unifier against these axioms is future work; it
-would discharge the assumption, not change any theorem's statement.
+cases need no unifier axiom). The row-algebra theorems (H1 (`C13`), the domain rule (`C11`/`C12`),
+the update theorem (`C14`), both counterexamples (`C10`)) never mention the unifier axioms. The correspondence between the
+abstract relation and the implementation's unifier is *measured*, not proved: the gate's registry
+(591 checks at `623db03`), the approximation inventory of Section 6.5, and the three-way agreement
+of Section 4.7 (`C12`) stand on the same boundary. Mechanizing the concrete row unifier against
+these axioms is future work; it would discharge the assumption, not change any theorem's
+statement.
 
 **The record rule, and the split it forces.** One rule of the judgment was *implemented* before it
 was mechanized: the use-site **record** discharge (`appRecordDisch`, `Typing.lean:671`), the
@@ -1016,12 +1050,12 @@ direction only.
 
 ### 4.2 H1 — rewrite/equation commutation, under duplicates
 
-The genuinely novel formal content — no prior system has the setting. A branch's equation
-`ρ ≐ { ℓ : t | ρ' }` is *consulted* by discharge, which reads the equation's head; the row
-rewrite (scoped-label swap) is the operation that exposes a field of a row. H1 says the two
-commute, and its hard case is **duplicate labels**: a row may legally carry a duplicate ℓ
-*before* the equation's occurrence, in which case the first occurrence — not the equation's —
-is what selection must expose.
+The novel formal content in the surveyed set — no prior system there has the setting (`C1`,
+`C13`). A branch's equation `ρ ≐ { ℓ : t | ρ' }` is *consulted* by discharge, which reads the
+equation's head; the row rewrite (scoped-label swap) is the operation that exposes a field of a
+row. H1 says the two commute, and its hard case is **duplicate labels**: a row may legally carry
+a duplicate ℓ *before* the equation's occurrence, in which case the first occurrence — not the
+equation's — is what selection must expose.
 
 The five mechanized theorems (`RowGadt.lean`):
 
@@ -1052,14 +1086,14 @@ Truncation is exact and nesting-safe **by construction** — restore assigns the
 and the construction is mechanized as three theorems (`h2a_truncation`, `h2a_no_survival`,
 `h2a_snapshot_is_suffix`, plus `h2a_inner_snapshot_suffix` for the nesting shape: an inner
 branch's snapshot is a suffix of the outer store, so restore to a prefix is well-defined at any
-depth).
+depth). `C14`.
 
 ### 4.4 H2-b — escape as a domain rule, and the two counterexamples
 
 H2-b is the obligation the adversarial hunt shaped (Section 6.2 states the hunt; here is what it
-produced): *no equation on a variable free in the branch's result type may be needed to type
-that result* — including under an alias, which is where the real hole was. The mechanized
-results:
+produced — `C10`–`C12`): *no equation on a variable free in the branch's result type may be
+needed to type that result* — including under an alias, which is where the real hole was. The
+mechanized results:
 
 - **The domain rule.** `h2b_proper_subdomain` (a refined tail is a proper sub-row of its head),
   `h2b_domain_rejects_tail` (the drop is rejected), `h2b_domain_accepts_rebuild` (the legitimate
@@ -1092,7 +1126,7 @@ results:
 
 ### 4.5 The update theorem and its dual
 
-The positive row result is mechanized (`Update.lean`, reusing `RowGadt`'s row algebra):
+The positive row result is mechanized (`Update.lean`, reusing `RowGadt`'s row algebra; `C5`, `C15`):
 `update_domain_preserving` (update preserves the row's domain: restrict-then-re-prepend of the
 existing first occurrence), `update_reflexive_domain`, **`update_accepted_at_rho`** (under
 `ρ ≐ { ℓ : t | ρ' }`, update is well-typed at the abstract ρ with no discharge and no binding),
@@ -1105,10 +1139,11 @@ lookup, and `insertionRejected_mono_left/right` prove the monotonicity the rule 
 
 ### 4.6 Preservation of the record operations
 
-The deadline-grade slice of T2 is mechanized in `Preserve.lean`: a minimal small-step relation
-with exactly the two record reductions (selection by first-occurrence lookup; update by
-cons-prepend-shadow — the *measured* dynamic semantics: records lower to association lists and
-`assoc` is first-match-from-head, the same first-occurrence discipline the rewrite uses), plus
+The deadline-grade slice of T2 is mechanized in `Preserve.lean` (`C27`; Appendix B's inventory):
+a minimal small-step relation with exactly the two record reductions (selection by
+first-occurrence lookup; update by cons-prepend-shadow — the *measured* dynamic semantics:
+records lower to association lists and `assoc` is first-match-from-head, the same
+first-occurrence discipline the rewrite uses), plus
 `record_first_occ` / `record_domain` (the static/dynamic first-occurrence correspondence).
 `sel_preserves`, **`selDisch_preserves`** (the *discharged* selection — the refinement-licensed
 one — preserves types), `upd_preserves`, and the step-level forms
@@ -1120,8 +1155,8 @@ types of a common label) — stated as an axiom parameter alongside `Unifies`/`C
 
 ### 4.7 What is argued, and the negative result
 
-**No general soundness theorem exists for λρG.** T1 (progress) and T2 (preservation) are argued,
-not proved: T1 introduces no new redex shape and its genuinely new obligation — every
+**No general soundness theorem exists for λρG** (`C20`). T1 (progress) and T2 (preservation) are
+argued, not proved: T1 introduces no new redex shape and its genuinely new obligation — every
 selection licensed by R-SEL-DISCH finds its label at runtime — is *carried by* T2's SELECT
 clause, which is what `selDisch_preserves` mechanizes; T2's two row clauses are exactly what H1
 and the update theorem carry. What the mechanization *does* prove are typing-judgment theorems
@@ -1144,15 +1179,17 @@ and would crash); and the five unsound accepts of Section 6.2 are the same class
 branch equation that should not survive its branch either escaping it or dying without its occurs
 check. So: the discipline
 is **necessary** (this theorem-shaped statement, with its mechanism measured) and **sufficient
-for every program in the corpus and the designed fixtures** (552 registered checks; of those, 43
-carry a staging name — `stage*` and `typedquote_*`: the raw hook, the typed quotes, the binder rows
+for every program in the corpus and the designed fixtures** (591 registered checks at `623db03`;
+of those, 44 rows carry a staging name — `stage*` and `typedquote_*`, 34 distinct names, some
+dispatched by more than one row: the raw hook, the typed quotes, the binder rows
 and both flagship routes — and the typing-surface rows are
 the fixtures Table 1 in Appendix A names; the three-pass hunt closed
-all five unsound accepts, and found none
+all five unsound accepts (`C10`), and found none
 after the final class-level repair) — sufficiency
 over *all* programs is **not** proved, and is not claimed.
 
-**Three-way agreement.** The escape boundary is corroborated in three independent places: the
+**Three-way agreement.** The escape boundary is corroborated in three independent places
+(`C12`): the
 Lean theorem (`h2b_domain_exactness`: exact for fresh labels, coarse for duplicates), the
 implementation's own exactness note (the rebuild arm accepts exact field-list matches; the
 fewer-duplicate rebuild is a false reject), and the duplicate-shape adversarial battery (no
@@ -3657,3 +3694,46 @@ or refreshed — that is G14's pass. Subsections 6.7-6.11 were touched only wher
 spine pointer needed re-anchoring; their prose is the G10-s3/s4/s5 refreshes' and stands as
 written. The Lean figures (224 theorems, 3 axiom parameters) and the staging spread
 (41.0× / 39.6× / 40.8×) are unchanged as claims.
+
+### Appendix A correction (2026-12-01, G10-s3: Sections 3 and 4 drafted against the spine)
+
+**This unit (`w536`) moved no source, fixture, baseline or Lean file; it is the drafting pass for
+Sections 3 and 4, and the facts it measured itself are listed below and nowhere else.** What it
+changed:
+
+- **§3 now opens with the contribution claim it carries** — the *shape* of the rule (`C5`, `C7`–`C9`,
+  `C15`) and its non-local consequence: a code template is a store boundary of R-CASE's kind, checked
+  at the ambient store, so the pair MetaOCaml prohibits is made sound rather than refused —
+  `S1` (the mechanized unconditional counterexample), `S2` (the discipline) and `S3`
+  (residual soundness with `Relocates` named and proved necessary) are cited once, and the measured
+  surface stays in §6.7, unrewritten.
+- **Every claim in §3 and §4 now carries its spine row** (`C`*n*, `S`*n*), with the convention stated
+  once at §3's head — the same shape §6's head uses for the same rows. §3.1 also names the negative
+  result (`C20`) where the tiers are stated and points at §4.7 for the statement, so §3 no longer
+  lacks an item its outline requires; §4's subsections each name the row that backs them.
+- **The two stale counts inside §4 are re-anchored**: the gate's "552 checks" (§4.1, §4.7) is now
+  **591** at `623db03`, and "43 carry a staging name" is now **44 rows** (34 distinct names) at the
+  same commit. Both were the 552 freeze's figures: the earlier correction block above declared 552
+  superseded, but the two occurrences inside §4 survived it.
+- **§4's counts name their hash and their method**: the theorem count is printed as 224 at
+  `623db03`, with the regex that produces it (below); §4.6's preservation slice cites `C27` and
+  Appendix B's inventory instead of standing as an uncited block.
+- **§4.2's novelty sentence is scoped**: "no prior system has the setting" is now "no prior system
+  *in the surveyed set*" (`C1`, `C13`) — the qualifier Appendix A's first block requires.
+
+**Measured here.** `tools/gen-fixture-matrix.sh --check` → exit 0, "MATRIX.md is up to date with the
+gate registry (591 checks)" at `623db03`; the matrix's own rows: 591 registered checks, **44** of
+them staging-named (`stage*`/`typedquote_*`, 34 distinct names — some are dispatched by more than one
+row); `rg '^\s*theorem\b' lean/*.lean` → **224** (98 row/typing, 126 staging), matching Appendix B's
+table file by file; `rg '^\s*axiom\b' lean/*.lean` → **3**; `rg '\b(sorry|admit)\b'` → the only hit
+is `RowGadt.lean`'s comment saying there is none; and `lake build -q` in `lean/` → **exit 0, zero
+output**. The count's method matters: the narrower `^\s*theorem ` regex answers 221, because three
+theorems carry no space after the keyword — which is why the figure is printed with the chain's own
+regex rather than a plausible-looking one.
+
+**What this pass did NOT do.** No `file:line` citation was added or refreshed — that is G14's pass —
+and the ones already in §3/§4 stand as they were. No rule was added, removed or reworded: Figures 2–4
+are the companion specification's, and §2.5's marks (implemented / implemented-and-mechanized /
+named-with-no-rule) are cited, not restated. No gate run, no corpus run, no unit suite, no fixture
+edit, and no re-measurement of any figure already in the file: every other count §3/§4 print is
+quoted at the commit named beside it.
