@@ -10,10 +10,10 @@ module HktFunctorAmbig exposing (main)
 --
 --   err type error at 45:8: ambiguous instance for HktFunctorAmbig.Functor f: HktFunctorAmbig, HktFunctorAmbig
 --
--- The `a` in that message is the `Type -> Type` variable rendered as a letter
--- (plan §7 R-h: `Rep.pretty` names every var `a`, `b`, … — a prettier for
--- KARROW variables is parked, P8; the message is still unambiguous about WHICH
--- class and which modules). Both candidates are in the SAME module, so the
+-- The class parameter renders as `f` since P8 (`Rep.namesFor` gives a KArrow
+-- variable the next CONSTRUCTOR letter); this comment's older text claimed the
+-- prettier was parked — it landed. The message is still unambiguous about WHICH
+-- class and which modules. Both candidates are in the SAME module, so the
 -- module list repeats.
 --
 -- This is the row that EXPLAINS the two-fixture split of the positives: v1's

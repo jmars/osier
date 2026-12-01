@@ -32,7 +32,11 @@ module Mid.Qbe.Monomorphise exposing (Output, run)
 -- share a key (that would silently merge two specialisations into one), so a
 -- collision is detected and DENIED rather than trusted.  `Rep.pretty` names
 -- the residual variables `a`, `b`, ... which is why the closedness check
--- below must run BEFORE the key is built.
+-- below must run BEFORE the key is built.  (NOTE, P8 follow-up: `Rep.pretty`
+-- is NOT messages-only — this key IS an emit seat, and since P8 a KArrow
+-- variable here renders from the CONSTRUCTOR series; the closedness check
+-- still guards the key, so the naming series cannot merge two
+-- specialisations, but any future pretty change must re-run the corpus.)
 --
 --
 -- ========================= THE REFUSAL PREDICATE =========================

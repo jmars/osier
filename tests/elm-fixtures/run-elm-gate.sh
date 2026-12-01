@@ -3408,11 +3408,12 @@ add_check natreject given_codec_parametric "" 'no instance for GivenCodecParamet
 #
 # `hkt_door` (U1) is RETIRED here, not re-pinned: its fixture became `hkt_id`.
 #
-# P8 (the KArrow pretty-printer) MOVED two of these expected texts, and nothing
-# else: `Rep.pretty` now names a constructor variable from the CONSTRUCTOR
-# series (`f`, `g`, …) instead of the value series, so `hkt_binder_rigid` says
-# `type variable f is rigid …` and `hkt_partial_overapply` says
-# `cannot unify f with …`. The refusals themselves are unchanged — only the
+# P8 (the KArrow pretty-printer) MOVED three of these expected texts, and
+# nothing else: `Rep.pretty` now names a constructor variable from the
+# CONSTRUCTOR series (`f`, `g`, …) instead of the value series, so
+# `hkt_binder_rigid` says `type variable f is rigid …`, `hkt_partial_overapply`
+# says `cannot unify f with …`, and `hkt_functor_ambig`'s class parameter
+# renders `Functor f`. The refusals themselves are unchanged — only the
 # letter the SAME rule prints (docs/hkt.md §8).
 run hkt_id main "$(read_expected hkt_id)"
 run hkt_wrap main "$(read_expected hkt_wrap)"
