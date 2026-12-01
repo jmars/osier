@@ -292,19 +292,24 @@ do not parse; `Lens_` does). The record-alias CONSTRUCTOR spelling is available
 when its arguments are plain functions (`age = Lens runA getA`, MEASURED on this
 build: compiles, native `"36"`), so a literal, that constructor and
 `lens get set` all work; this file uses the builder. What the seat did NOT
-reach is an alias ctor over a POLYTYPE FIELD (`W (\x -> x)` — "The next unit"
+reach is an alias ctor over a POLYTYPE FIELD (`W (\x -> x)` — see the section
 below).
 
-## The next unit, if one is taken
+## The alias-ctor pattern seats, as landed
 
 The checker seat is landed AND the alias-ctor seat is landed after it
 (`recordAliasCtorScheme` runs the same field quantification as the ADT path; the
 pre-seat spelling was an unsound accept — plain field access through the alias
-was per-use polymorphic, no case needed). What still refuses is NOT
-quantification: a `case` on a record-ALIAS ctor has no seat at all —
-`Exhaustive.elm` skips the alias ctor and the scrutinee is the expanded record
-(`non-exhaustive case: missing _`, MEASURED even fully concrete), and the
-lowered pattern test never matches a record value (a wildcard arm makes the
-ctor arm dead). The next checker unit's seat is those PATTERN seats
-(`Exhaustive.elm:506` + the lowering). Nothing the seven laws, `compose`,
-`set`/`over` or the type-changing lens need depends on it.
+was per-use polymorphic, no case needed). **This section used to say the `case`
+had no seat; it has one, and it is measured.** `Type.Exhaustive.specializeRecord`
+keeps a constructor-headed row over a record column (an ADT tag's result type
+cannot meet a record column, and the GADT spelling that could is refused at the
+declaration), and the pattern compiler binds the alias's fields by `VField` with
+no test at all. Measured by gate row (`aliassador_*`): bare-exposed `W v` works;
+a qualified `AliassadorXaux.W v` or `Y.W v` (import-as) works when the defining
+module is in the program (`aliassador_xqualrun`) and is refused loudly when it is
+not (`xqual`/`xas`); a sub-pattern that would need a SECOND TEST on a field
+(`C (Just v)`) is refused by a named sentence (`aliassador_nest`), while the
+irrefutable `C (v as x)` binds the field's own value under both names
+(`aliassador_as`). Nothing the seven laws, `compose`, `set`/`over` or the
+type-changing lens need depends on it.
