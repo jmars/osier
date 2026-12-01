@@ -1,0 +1,247 @@
+# mono: candidates=24 converted=4 clones=3 refused_b=0 refused_c=0 refused_a=1 untyped=19 capped=0 collision=0 lit=5 app=0 prim=0
+type :val = align 8 { w }
+function w $q_Rt_x2eallocSym(l %a0, l %a1, l %a2, w %an) {
+@start
+	%f =l alloc8 44
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 4
+	%s2 =l add %f, 8
+	%s3 =l add %f, 12
+	%s4 =l add %f, 16
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storew 0, %s0
+	storew 0, %s2
+	blit %a0, %s1, 4
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	storel 2, %lp
+	%t0 =l call $rt_glob_addr()
+	%t1 =l mul 8, 0
+	%t2 =l add %t0, %t1
+	%t3 =l loadl %t2
+	%t4 =w cnel %t3, 0
+	%t5 =l extsw %t4
+	jnz %t5, @then_0, @else_1
+@then_0
+	%t7 =w csgel %t3, -268435456
+	%t8 =w cslel %t3, 268435455
+	%t8 =w and %t8, %t7
+	%t6 =w shl %t3, 3
+	jnz %t8, @asrtok_3, @asrtbad_4
+@asrtbad_4
+	call $q_Rt_x2edie(l $d139)
+	hlt
+@asrtok_3
+	storew %t6, %s2
+	jmp @join_2
+@else_1
+	storew 0, %s3
+	%t9 =w call $q_Rt_x2egcInit(l %s3, l %s3, l %s3, w 1)
+	storew %t9, %s2
+	# (fallthrough)
+@join_2
+	%t10 =l mul 8, 7
+	%t11 =l add $rt_glob, %t10
+	%t12 =l loadl %t11
+	%t13 =w cnel %t12, 0
+	%t14 =l extsw %t13
+	jnz %t14, @then_5, @else_6
+@then_5
+	storew 32, %s3
+	%t15 =w loadw %s1
+	%t16 =w and %t15, 7
+	%t17 =w ceqw %t16, 0
+	jnz %t17, @nfix_11, @nchk_12
+@nchk_12
+	%t18 =w ceqw %t16, 1
+	jnz %t18, @nheap_8, @nzero_9
+@nzero_9
+	%t20 =w xor %t16, %t16
+	%t19 =w and %t20, -1
+	jmp @njoin_10
+@nheap_8
+	%t21 =w and %t15, -8
+	%t22 =l extuw %t21
+	%t23 =l add %t22, 0
+	%t19 =w loadw %t23
+	jmp @njoin_10
+@nfix_11
+	%t19 =w sar %t15, 3
+	# (fallthrough)
+@njoin_10
+	%t24 =l extsw %t19
+	%t25 =l add 2, %t24
+	%t26 =l mul %t25, 8
+	%t28 =w csgel %t26, -268435456
+	%t29 =w cslel %t26, 268435455
+	%t29 =w and %t29, %t28
+	%t27 =w shl %t26, 3
+	jnz %t29, @asrtok_13, @asrtbad_14
+@asrtbad_14
+	call $q_Rt_x2edie(l $d139)
+	hlt
+@asrtok_13
+	storew %t27, %s4
+	%t30 =w call $q_Rt_x2ecensSeat(l %s3, l %s4, l %s4, w 2)
+	storew %t30, %s3
+	jmp @join_7
+@else_6
+	storew 2, %s3
+	# (fallthrough)
+@join_7
+	blit %s2, %s3, 4
+	storew 16, %s2
+	%t31 =w loadw %s1
+	%t32 =w and %t31, 7
+	%t33 =w ceqw %t32, 0
+	jnz %t33, @nfix_18, @nchk_19
+@nchk_19
+	%t34 =w ceqw %t32, 1
+	jnz %t34, @nheap_15, @nzero_16
+@nzero_16
+	%t36 =w xor %t32, %t32
+	%t35 =w and %t36, -1
+	jmp @njoin_17
+@nheap_15
+	%t37 =w and %t31, -8
+	%t38 =l extuw %t37
+	%t39 =l add %t38, 0
+	%t35 =w loadw %t39
+	jmp @njoin_17
+@nfix_18
+	%t35 =w sar %t31, 3
+	# (fallthrough)
+@njoin_17
+	%t40 =l extsw %t35
+	%t42 =w csgel %t40, -268435456
+	%t43 =w cslel %t40, 268435455
+	%t43 =w and %t43, %t42
+	%t41 =w shl %t40, 3
+	jnz %t43, @asrtok_20, @asrtbad_21
+@asrtbad_21
+	storel 4, %lp
+	call $q_Rt_x2edie(l $d139)
+	hlt
+@asrtok_20
+	storew %t41, %s4
+	storel 4, %lp
+	%t44 =w call $q_Rt_x2egcAlloc(l %s3, l %s2, l %s4, w 3)
+	storew %t44, %s0
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%t45 =w loadw %s0
+	ret %t45
+}
+function w $q_Prelude_x2eJust(l %a0) {
+@start
+	%f =l alloc8 44
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 4
+	%s2 =l add %f, 8
+	%s3 =l add %f, 12
+	%s4 =l add %f, 16
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storew 0, %s0
+	storew 0, %s1
+	storew 0, %s2
+	storew %a0, %s1
+	%t1 =l loadl $rt_glob
+	%t2 =l add %t1, 88
+	%t3 =l add %t1, 16
+	%t4 =l add %t1, 32
+	%t5 =l add %t1, 224
+	%t6 =l add %t1, 240
+	%t7 =l add %t1, 248
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%t8 =w ceql %t1, 0
+	jnz %t8, @allocslow_0, @allocchk_1
+@allocchk_1
+	%t9 =l loadl %t2
+	%t10 =l loadl %t3
+	%t11 =l loadl %t4
+	%t12 =l sub %t11, %t10
+	%t13 =l shr %t12, 2
+	%t14 =w csgtl %t9, %t13
+	%t15 =l loadl %t5
+	%t16 =w ceql %t15, 0
+	%t17 =l loadl %t6
+	%t18 =l loadl %t7
+	%t19 =l add %t18, 64
+	%t20 =w csgtl %t19, %t17
+	%t21 =w or %t14, %t16
+	%t22 =w or %t21, %t20
+	jnz %t22, @allocslow_0, @allocfast_2
+@allocfast_2
+	%t23 =l sub %t18, 8
+	%t24 =l sub %t18, 4
+	%t25 =l add %t9, 64
+	storew 33554436, %t23
+	storew 1, %t24
+	storel %t19, %t7
+	storel %t25, %t2
+	%t0 =l add %t18, 0
+	jmp @allocjoin_3
+@allocslow_0
+	storew 8, %s2
+	%t26 =w call $q_Rt_x2eallocSym(l %s2, l %s2, l %s2, w 1)
+	%t29 =w sar %t26, 3
+	%t30 =l extsw %t29
+	%t0 =l add %t30, 0
+	# (fallthrough)
+@allocjoin_3
+	%t31 =l add %t0, 0
+	storew $d1, %t31
+	%t32 =w or %t0, 1
+	storew %t32, %s2
+	blit %s1, %s3, 4
+	storel 4, %lp
+	%t33 =l call $malloc(l 4)
+	%t34 =w loadw %s3
+	%t35 =l add %t33, 0
+	storew %t34, %t35
+	%t38 =w csgel %t33, -268435456
+	%t39 =w cslel %t33, 268435455
+	%t39 =w and %t39, %t38
+	%t37 =w shl %t33, 3
+	jnz %t39, @fixok_4, @fixbox_5
+@fixbox_5
+	%t40 =w call $q_Rt_x2eboxInt(l %t33)
+	storew %t40, %s3
+	jmp @fixjoin_6
+@fixok_4
+	storew %t37, %s3
+	# (fallthrough)
+@fixjoin_6
+	storew 8, %s4
+	%t36 =w call $q_Rt_x2econ(l %s2, l %s3, l %s4, w 3)
+	storew %t36, %s0
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	%t41 =w loadw %s0
+	ret %t41
+}
