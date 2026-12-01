@@ -1,4 +1,4 @@
-module Mid.QbeModule exposing (Emitted, Flags, GroupSchemes, compileEntry, compileEntryIl, compileEntryReport, compileEntryReportHatch, exportScheme, groupSchemes, injectUserSchemes, layoutOf, loadUserMids, userArities, userCollisions, userSurface)
+module Mid.QbeModule exposing (Emitted, Flags, GroupSchemes, compileEntry, compileEntryIl, compileEntryReport, compileEntryReportHatch, dedupeClones, exportScheme, groupSchemes, injectUserSchemes, layoutOf, loadUserMids, userArities, userCollisions, userSurface)
 
 -- Mid.QbeModule — the NATIVE-backend driver: sources -> Mid.Ir -> QBE IL
 -- text (.ssa) for ONE entry key (native-backend stage 1; handoff-qbe-lower).
@@ -153,6 +153,7 @@ type alias Flags =
     , defunc : Bool -- QBE_NODEFUNC=0 -> False (defunctionalize v1, rule A: a one-use saturated let-lambda becomes a direct call; WORD ARM ONLY — see Mid/Qbe/Defunc.elm)
     , affine : Bool -- QBE_NOAFFINE=0 -> False (the affine/use-count ANALYSIS, U1: it rewrites NOTHING, it reports; WORD ARM ONLY — see Mid/Qbe/Affine.elm)
     , deadFn : Bool -- QBE_NODEADFN=1 -> False (U1/P2's DEAD DEFUN ELIMINATION at the IL, Mid/Qbe/Peephole.dropUnreachable; the rollback hatch, so the default is ON and the spelling is `=1`). SCOPE (w542 F1): the knob rolls back P2 ONLY — P1's forwarding (Peephole) and the const fold (Lower.constScaledAddr) are UNCONDITIONAL; the P1 rollback oracle is the 12 u1Rows + the corpus attribution script, not this flag
+    , cloneMerge : Bool -- QBE_NOCLONEMERGE=1 -> False (U2/P3's MONO-CLONE DEDUP at the IL, dedupeClones below; the rollback hatch, default ON, spelling `=1`). Knob-OFF reproduces the pre-P3 emit BYTE FOR BYTE (the pass is the only thing the flag gates), so it is also the A/B attribution oracle
     , affineCensus : Bool -- QBE_AFFINECENSUS=1 -> True (prepend the pass's ONE `# affine: …` counter line; a MEASUREMENT hatch like typeCensus/lowCensus, off by default so the emitted bytes cannot move)
     , wordVal : Bool -- QBE_VALREP=word -> True (THE WORD ARM, VR3b1: Lower stops loudly, no IL)
     , wordWidth : Int -- QBE_WORDWIDTH=32|64 (default 64): the WORD ARM's word width (VAL-REMOVAL V1/U1a). 64 selects `wordLayout` (QBE `l`), 32 selects `word32Layout` (QBE `w`, U1a: refused loudly by Lower until U1b/U1c). It does not apply to the val arm (`QBE_VALREP=val` + 32 is refused by the driver) and an unknown value is refused by `layoutOf` below, never resolved to 64.
@@ -1310,7 +1311,7 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                                 |> Result.map
                                                                     (\( il, lowCensus ) ->
                                                                         { note = noteOf flags joined.census (QbeLower.censusSummary lowCensus) specialised.note affined.note
-                                                                        , il = thenDropDeadDefuns flags (QbePeephole.optimize il)
+                                                                        , il = thenMergeClones flags (thenDropDeadDefuns flags (QbePeephole.optimize il))
                                                                         }
                                                                     )
                                                 )
@@ -1333,6 +1334,583 @@ thenDropDeadDefuns flags il =
 
     else
         il
+
+
+{-| U2/P3: THE MONO CLONES GO, LAST, ON THE PRINTED-FORM IL — after the dead
+defuns, so the group scan walks only functions something can still enter (a
+clone reachable from nothing cannot be a representative).
+`cloneMerge` is the rollback hatch (mirroring `deadFn`); the `wordVal` conjunct
+is the same by-construction control the other word-arm passes carry.
+-}
+thenMergeClones : Flags -> QbeIl.Module -> QbeIl.Module
+thenMergeClones flags il =
+    if flags.wordVal && flags.cloneMerge then
+        dedupeClones il
+
+    else
+        il
+
+
+-- ==================== U2/P3: MONO-CLONE DEDUP ====================
+-- TWO CLONES OF ONE SOURCE DEFUN LOWER TO TWO FUNCTIONS WITH THE SAME BODY.
+-- The specialiser makes one clone per monotype its call sites demand
+-- (`Monomorphise.decide`: `cloneKey = callee "++" "$" "++" pretty`), and Lower
+-- mangles that key into the QBE name — so a clone's name is `q_` ++ the mangle
+-- of `<callee>$<monotype>`, whose FIRST `_x24` is exactly the clone separator.
+-- The bodies are the same source code at different type instantiations; on the
+-- word arm the narrowing types are erased, so the emitted bodies are the same
+-- text modulo the fresh names Lower hands out (temps and labels).  Merging them
+-- keeps ONE body and redirects every reference at it — the call sites and the
+-- `$desc` data items alike.
+--
+-- SAME-SOURCE-KEY ONLY, and the two exclusions are BY NAME, not by trusting
+-- the key cut: a lambda's name is `cloN_…` (no `q_` prefix) and a lifted
+-- `defunc$…` defun's key cuts at `defunc` (its first `_x24`), so both would
+-- otherwise group with DEFUNCT SIBLINGS whose bodies happen to be identical.
+-- That would be a semantic change: `==` on closures is reference equality, so
+-- two distinct lambdas must stay two functions.  They are excluded here and
+-- cost the 1.8 MB the plan leaves on the table by rule (§2 P3, §4(6)).
+--
+-- THE GROUP HAS NO "CLONE ONLY" CONDITION, because the base is the same
+-- source defun: a clone's key is `<base key>$<monotype>`, so the base's own
+-- name IS the cut.  MEASURED on the corpus (`cmporder`: `CmpOrder.show` plus
+-- its Int and Float clones lower to three identical bodies) — excluding the
+-- base would keep one clone as the representative and save one body fewer.
+--
+-- A GROUP REQUIRES MORE THAN AN EQUAL BODY (plan §5 R5): the kept clone
+-- receives nothing from the descriptor that used to point at the deleted one —
+-- its `(arity, ncaps)` words are the closure's CALL ARITY and are read by
+-- `rt_callN` — so a group also needs equal `$desc` arity words.  The param ABI
+-- types, the return type and the env flag are compared by the canonical body
+-- below (a function's whole shape, not a re-derived summary of it: a
+-- hand-written field list is how a new `Il.Inst` constructor gets missed).
+--
+-- THE CANONICAL BODY is the function with its fresh names replaced by rank
+-- (`%t17` and `%s3` are local to one function, so any BIJECTION over them
+-- preserves the body exactly, and two bodies that compare equal under one are
+-- equal up to a renaming).  Every temporary the function DEFINES is in the
+-- rename set as well as every one it reads, so no raw name survives to be
+-- matched against a canonical one by accident.
+
+
+{-| The comparable identity of one clone: its source key, its canonical body,
+and the `(arity, ncaps)` words of every `$desc` that names it.  A group is
+exactly a set of candidates whose three fields are equal.
+-}
+type alias CloneKey =
+    { source : String
+    , body : QbeIl.Func
+    , descs : List ( Int, Int )
+    }
+
+
+dedupeClones : QbeIl.Module -> QbeIl.Module
+dedupeClones m =
+    let
+        descs =
+            cloneDescs m.funcs m.datas
+
+        candidates =
+            List.filter isMergeableClone m.funcs
+
+        keys =
+            Dict.fromList (List.map (\f -> ( f.name, cloneKey descs f )) candidates)
+
+        keyOf f =
+            Dict.get f.name keys
+
+        -- groups, each in MODULE ORDER, in the order its first member appeared
+        groups =
+            List.foldl
+                (\f acc ->
+                    let
+                        k =
+                            keyOf f
+                    in
+                    if List.any (\( gk, _ ) -> gk == k) acc then
+                        List.map
+                            (\( gk, mem ) ->
+                                if gk == k then
+                                    ( gk, mem ++ [ f ] )
+
+                                else
+                                    ( gk, mem )
+                            )
+                            acc
+
+                    else
+                        acc ++ [ ( k, [ f ] ) ]
+                )
+                []
+                candidates
+
+        -- THE REPRESENTATIVE IS THE SHORTEST NAME (ties: module order).  The
+        -- plan says "keep the FIRST in module order"; MEASURED on the selfhost,
+        -- that rule GROWS the emit by +4.8 MB (85,849,223 -> 90,648,542 B)
+        -- while deleting the same 185 functions, because P2 has already
+        -- dropped the base of most groups, so the first survivor is a clone
+        -- whose mangled monotype name runs 200-600 characters and every base
+        -- name a call site carried (15-21) is replaced by one of those.  The
+        -- bodies of a group are equal by construction, so ANY member is a
+        -- valid representative and the shortest one is the cheapest.
+        rename =
+            List.foldl
+                (\mem acc ->
+                    case mem of
+                        [] ->
+                            acc
+
+                        first :: _ ->
+                            let
+                                rep =
+                                    List.foldl
+                                        (\f best ->
+                                            if String.length f.name < String.length best.name then
+                                                f
+
+                                            else
+                                                best
+                                        )
+                                        first
+                                        mem
+                            in
+                            List.foldl
+                                (\f a ->
+                                    if f.name == rep.name then
+                                        a
+
+                                    else
+                                        Dict.insert f.name rep.name a
+                                )
+                                acc
+                                mem
+                )
+                Dict.empty
+                (List.map Tuple.second groups)
+    in
+    if Dict.isEmpty rename then
+        m
+
+    else
+        { m
+            | funcs =
+                m.funcs
+                    |> List.filter (\f -> not (Dict.member f.name rename))
+                    |> List.map (\f -> { f | blocks = List.map (renameSymbols rename) f.blocks })
+            , datas = List.map (\d -> { d | items = List.map (renameDataItem rename) d.items }) m.datas
+        }
+
+
+{-| A candidate: not exported (an exported symbol is never deleted and is never
+used as a representative either — the runtime links some by name), a
+`q_`-prefixed name (a lambda is not), and not a lifted `defunc$` defun.  A
+BASE defun is a candidate: a clone's key is `<base key>$<monotype>`, so the
+base's own name IS the group's source key (the plan's cut), and a group of one
+base plus N clones with the same body is the same sound merge — and the base
+is usually the group's SHORTEST name, so it usually is the representative.
+-}
+isMergeableClone : QbeIl.Func -> Bool
+isMergeableClone f =
+    not f.export_
+        && String.startsWith "q_" f.name
+        && not (String.startsWith "q_defunc_x24" f.name)
+
+
+{-| The source key: the name up to its FIRST `_x24` — the plan's cut, and
+nothing else.  HAND-ROLLED: `String.split` is NOT in the selfhost subset
+(`Mid/Interp`'s SUBSET SPELLINGS note), and this file rides in
+osier-compiler/selfhost/manifest.json — MEASURED: written with `String.split`
+it passed `build.sh`, TestMain and every fixture gate and then refused the
+self-host emit with `unknown name: String.split`, which is the one oracle that
+sees it (`tools/qbe-bootstrap.sh --emit-check`).
+-}
+cloneSource : String -> String
+cloneSource name =
+    String.fromList (cloneChars (String.toList name))
+
+
+cloneChars : List Char -> List Char
+cloneChars chars =
+    case chars of
+        '_' :: 'x' :: '2' :: '4' :: _ ->
+            []
+
+        c :: rest ->
+            c :: cloneChars rest
+
+        [] ->
+            []
+
+
+cloneKey : Dict String (List ( Int, Int )) -> QbeIl.Func -> CloneKey
+cloneKey descs f =
+    { source = cloneSource f.name
+    , body = canonicalClone f
+    , descs = Maybe.withDefault [] (Dict.get f.name descs)
+    }
+
+
+{-| Every `(arity, ncaps)` pair a data item spells at a function symbol: the
+`$desc` shape is `l $code, w <arity>, w <ncaps>` (Lower's `globalDescs` and
+`lowerClosure`), so the two words that FOLLOW a `DRef` to a function are its
+descriptor's arity words.  A `DRef` with no such tail is not a descriptor.
+-}
+cloneDescs : List QbeIl.Func -> List QbeIl.DataDef -> Dict String (List ( Int, Int ))
+cloneDescs funcs datas =
+    let
+        names =
+            Set.fromList (List.map .name funcs)
+
+        add ( n, w ) acc =
+            Dict.update n (\existing -> Just (Maybe.withDefault [] existing ++ [ w ])) acc
+    in
+    List.foldl
+        (\d acc -> List.foldl add acc (descPairs names d.items))
+        Dict.empty
+        datas
+
+
+descPairs : Set String -> List QbeIl.DataItem -> List ( String, ( Int, Int ) )
+descPairs names items =
+    case items of
+        QbeIl.DRef n :: QbeIl.DWord a :: QbeIl.DWord b :: rest ->
+            if Set.member n names then
+                ( n, ( a, b ) ) :: descPairs names rest
+
+            else
+                descPairs names (QbeIl.DWord a :: QbeIl.DWord b :: rest)
+
+        _ :: rest ->
+            descPairs names rest
+
+        [] ->
+            []
+
+
+canonicalClone : QbeIl.Func -> QbeIl.Func
+canonicalClone f =
+    let
+        tempMap =
+            Dict.fromList
+                (List.indexedMap (\i n -> ( n, "~" ++ String.fromInt i )) (Set.toList (funcTemps f)))
+
+        labelMap =
+            Dict.fromList (List.indexedMap (\i b -> ( b.label, "@~" ++ String.fromInt i )) f.blocks)
+
+        sub name =
+            Maybe.withDefault name (Dict.get name tempMap)
+
+        arg a =
+            case a of
+                QbeIl.Tmp t ->
+                    QbeIl.Tmp (sub t)
+
+                _ ->
+                    a
+
+        lbl l =
+            Maybe.withDefault l (Dict.get l labelMap)
+
+        block b =
+            { label = lbl b.label
+            , body = List.map (\i -> mapArgs arg (mapDefs sub i)) b.body
+            , jump = mapJumpLabels lbl (mapJumpArgs arg b.jump)
+            }
+    in
+    { f
+        | name = ""
+        , export_ = False
+        , params = List.map (\( n, t ) -> ( sub n, t )) f.params
+        , blocks = List.map block f.blocks
+    }
+
+
+{-| Every temporary the function NAMES — the parameters first, then each
+instruction's defined temp and its operands, block by block — as a SET (rank
+order, not appearance order: any fixed bijection decides the same equality).
+-}
+funcTemps : QbeIl.Func -> Set String
+funcTemps f =
+    let
+        add name acc =
+            case name of
+                Nothing ->
+                    acc
+
+                Just n ->
+                    Set.insert n acc
+
+        addArg a acc =
+            case a of
+                QbeIl.Tmp t ->
+                    Set.insert t acc
+
+                _ ->
+                    acc
+
+        addInst i acc =
+            List.foldl addArg
+                (List.foldl add acc (instDefs i))
+                (instArgs i)
+
+        block b acc =
+            case b.jump of
+                QbeIl.Jnz c _ _ ->
+                    addArg c acc
+
+                QbeIl.Ret (Just a) ->
+                    addArg a acc
+
+                _ ->
+                    acc
+    in
+    List.foldl
+        (\b acc -> block b (List.foldl addInst acc b.body))
+        (List.foldl (\( n, _ ) acc -> Set.insert n acc) Set.empty f.params)
+        f.blocks
+
+
+instDefs : QbeIl.Inst -> List (Maybe String)
+instDefs i =
+    case i of
+        QbeIl.Bin r _ _ _ _ ->
+            [ r ]
+
+        QbeIl.Cmp r _ _ _ _ ->
+            [ r ]
+
+        QbeIl.Load r _ _ _ ->
+            [ r ]
+
+        QbeIl.Call r _ _ _ ->
+            [ r ]
+
+        QbeIl.Unary r _ _ _ ->
+            [ r ]
+
+        QbeIl.Alloc r _ ->
+            [ Just r ]
+
+        QbeIl.Store _ _ _ ->
+            []
+
+        QbeIl.Blit _ _ _ ->
+            []
+
+        QbeIl.TailCall _ _ _ ->
+            []
+
+        QbeIl.Cmt _ ->
+            []
+
+
+instArgs : QbeIl.Inst -> List QbeIl.Arg
+instArgs i =
+    case i of
+        QbeIl.Bin _ _ _ a b ->
+            [ a, b ]
+
+        QbeIl.Cmp _ _ _ a b ->
+            [ a, b ]
+
+        QbeIl.Load _ _ _ a ->
+            [ a ]
+
+        QbeIl.Store _ v a ->
+            [ v, a ]
+
+        QbeIl.Blit s d _ ->
+            [ s, d ]
+
+        QbeIl.Call _ _ tgt args ->
+            tgt :: List.concatMap callArgArgs args
+
+        QbeIl.TailCall _ tgt args ->
+            tgt :: List.concatMap callArgArgs args
+
+        QbeIl.Unary _ _ _ a ->
+            [ a ]
+
+        QbeIl.Alloc _ _ ->
+            []
+
+        QbeIl.Cmt _ ->
+            []
+
+
+callArgArgs : QbeIl.CallArg -> List QbeIl.Arg
+callArgArgs c =
+    case c of
+        QbeIl.ArgVal _ a ->
+            [ a ]
+
+        QbeIl.ArgEnv a ->
+            [ a ]
+
+        QbeIl.ArgEllipsis ->
+            []
+
+
+-- THE WALKS BELOW ARE TOTAL OVER THE IL ON PURPOSE (no wildcard on an
+-- instruction, a jump or a call argument): a new `Il.Inst` constructor is a
+-- COMPILE ERROR here rather than a field the dedupe silently compares raw.
+
+
+mapArgs : (QbeIl.Arg -> QbeIl.Arg) -> QbeIl.Inst -> QbeIl.Inst
+mapArgs g i =
+    let
+        ca c =
+            case c of
+                QbeIl.ArgVal t a ->
+                    QbeIl.ArgVal t (g a)
+
+                QbeIl.ArgEnv a ->
+                    QbeIl.ArgEnv (g a)
+
+                QbeIl.ArgEllipsis ->
+                    QbeIl.ArgEllipsis
+    in
+    case i of
+        QbeIl.Bin r t op a b ->
+            QbeIl.Bin r t op (g a) (g b)
+
+        QbeIl.Cmp r t op a b ->
+            QbeIl.Cmp r t op (g a) (g b)
+
+        QbeIl.Load r t op a ->
+            QbeIl.Load r t op (g a)
+
+        QbeIl.Store st v a ->
+            QbeIl.Store st (g v) (g a)
+
+        QbeIl.Blit s d n ->
+            QbeIl.Blit (g s) (g d) n
+
+        QbeIl.Call r t tgt args ->
+            QbeIl.Call r t (g tgt) (List.map ca args)
+
+        QbeIl.TailCall t tgt args ->
+            QbeIl.TailCall t (g tgt) (List.map ca args)
+
+        QbeIl.Unary r t op a ->
+            QbeIl.Unary r t op (g a)
+
+        QbeIl.Alloc r n ->
+            QbeIl.Alloc r n
+
+        QbeIl.Cmt s ->
+            QbeIl.Cmt s
+
+
+mapDefs : (String -> String) -> QbeIl.Inst -> QbeIl.Inst
+mapDefs g i =
+    case i of
+        QbeIl.Bin r t op a b ->
+            QbeIl.Bin (Maybe.map g r) t op a b
+
+        QbeIl.Cmp r t op a b ->
+            QbeIl.Cmp (Maybe.map g r) t op a b
+
+        QbeIl.Load r t op a ->
+            QbeIl.Load (Maybe.map g r) t op a
+
+        QbeIl.Call r t tgt args ->
+            QbeIl.Call (Maybe.map g r) t tgt args
+
+        QbeIl.Unary r t op a ->
+            QbeIl.Unary (Maybe.map g r) t op a
+
+        QbeIl.Alloc r n ->
+            QbeIl.Alloc (g r) n
+
+        QbeIl.Store st v a ->
+            QbeIl.Store st v a
+
+        QbeIl.Blit s d n ->
+            QbeIl.Blit s d n
+
+        QbeIl.TailCall t tgt args ->
+            QbeIl.TailCall t tgt args
+
+        QbeIl.Cmt s ->
+            QbeIl.Cmt s
+
+
+mapJumpArgs : (QbeIl.Arg -> QbeIl.Arg) -> QbeIl.Jump -> QbeIl.Jump
+mapJumpArgs g j =
+    case j of
+        QbeIl.Jnz c a b ->
+            QbeIl.Jnz (g c) a b
+
+        QbeIl.Ret (Just a) ->
+            QbeIl.Ret (Just (g a))
+
+        QbeIl.Jmp _ ->
+            j
+
+        QbeIl.Ret Nothing ->
+            j
+
+        QbeIl.Hlt ->
+            j
+
+        QbeIl.Fallthrough ->
+            j
+
+
+mapJumpLabels : (String -> String) -> QbeIl.Jump -> QbeIl.Jump
+mapJumpLabels g j =
+    case j of
+        QbeIl.Jmp l ->
+            QbeIl.Jmp (g l)
+
+        QbeIl.Jnz c a b ->
+            QbeIl.Jnz c (g a) (g b)
+
+        QbeIl.Ret _ ->
+            j
+
+        QbeIl.Hlt ->
+            j
+
+        QbeIl.Fallthrough ->
+            j
+
+
+-- `mapArgs` and `mapDefs` are composed at their call sites; the two are
+-- independent fields of one instruction, so the order cannot matter.
+
+
+{-| THE REWRITE: every symbol an instruction or a jump names, in every operand
+position — a `Call`/`TailCall` target is one of them, so the target rewrite is
+not a separate rule.  Only names in `ren` (the deleted clones) move.
+-}
+renameSymbols : Dict String String -> QbeIl.Block -> QbeIl.Block
+renameSymbols ren b =
+    { b
+        | body = List.map (mapArgs (renameSymbol ren)) b.body
+        , jump = mapJumpArgs (renameSymbol ren) b.jump
+    }
+
+
+renameSymbol : Dict String String -> QbeIl.Arg -> QbeIl.Arg
+renameSymbol ren a =
+    case a of
+        QbeIl.Sym n ->
+            QbeIl.Sym (Maybe.withDefault n (Dict.get n ren))
+
+        _ ->
+            a
+
+
+renameDataItem : Dict String String -> QbeIl.DataItem -> QbeIl.DataItem
+renameDataItem ren item =
+    case item of
+        QbeIl.DRef n ->
+            QbeIl.DRef (Maybe.withDefault n (Dict.get n ren))
+
+        _ ->
+            item
 
 
 {-| The emitted note: the specialiser's report, plus — under `QBE_TYPECENSUS=1`
