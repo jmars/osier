@@ -31,17 +31,23 @@
 #              `over` runs the OVER-applied arm (rem < nargs), which no
 #              committed word-arm fixture exercised before this unit.
 #
-# WHAT IT ASSERTS, per (fixture, heap) row: both arms BUILD (a qbe or cc failure
-# is a FAIL, not a skip), neither arm TIMES OUT (a wrong count/stride can loop
-# instead of crashing), the EXIT CODES match, STDOUT is BYTE-IDENTICAL, and — for
-# a row declared a COLLECTING rung — that BOTH arms actually collected at least
-# once (the scavenge count is read off the arm's `QBE_MIDGC_STATS=1` transcript,
-# not asserted in a comment: a rung that collects zero times cannot fail on a
-# rooting defect and must not be credited as coverage).  The
-# expected value is deliberately NOT spelled here: the val arm IS the oracle —
-# it is the representation the program was written against — so a hard-coded
-# number would be a second thing to keep in step, and a wrong one would bless a
-# wrong answer on both arms at once.
+# WHAT IT ASSERTS, per (fixture, heap) row: the program BUILDS (a qbe or cc
+# failure is a FAIL, not a skip), it does not TIME OUT (a wrong count/stride can
+# loop instead of crashing), its EXIT CODE and STDOUT BYTES equal the FROZEN
+# expectation under `expected/<fixture>.<heap>.txt`, and — for a row declared a
+# COLLECTING rung — that it actually collected at least once (the count is read
+# off the run's `QBE_MIDGC_STATS=1` transcript, not asserted in a comment: a rung
+# that collects zero times cannot fail on a rooting defect and must not be
+# credited as coverage).
+#
+# WHAT V3 CHANGED HERE.  Until V3 the expectation was not spelled at all: the
+# program ran on BOTH arms and the VAL arm was the oracle ("a hard-coded number
+# would be a second thing to keep in step").  V3 DELETED the val arm
+# (`QBE_VALREP=val` is refused by name, exit 2), so there is no oracle to run —
+# the number it stood in for is FROZEN instead, captured from the word arm on
+# the pre-V3 tree (`--freeze`) and committed beside the fixtures.  A wrong answer
+# still reds a row; what is gone is the second representation that could have
+# disagreed.
 #
 # WHICH ROW FAILS ON WHAT, measured rather than asserted, because "every row
 # proves the fix" is exactly the overclaim this repo keeps paying for:
@@ -71,7 +77,7 @@
 # A row that cannot fail is not a row; a row that claims the wrong failure is
 # worse.
 #
-# Usage (from the repo root):  tools/qbe/word-arm-gcchurn.sh
+# Usage (from the repo root):  tools/qbe/word-arm-gcchurn.sh [--freeze]
 # Exit: 0 = every row passed; 1 = a row failed or a fixture is missing;
 #       2 = tooling missing.
 set -u
@@ -85,27 +91,30 @@ QBE="$ROOT/vendor/qbe/qbe"
 [ -x "$QBE" ] || { echo "word-arm-gcchurn: $QBE missing (run: tools/qbe-build.sh)" >&2; exit 2; }
 command -v cc >/dev/null 2>&1 || { echo "word-arm-gcchurn: cc missing" >&2; exit 2; }
 
+EXP="$HERE/expected"
+freeze=0
+case "${1:-}" in
+  --freeze) freeze=1 ;;
+  "") ;;
+  *) echo "usage: $(basename "$0") [--freeze]" >&2; exit 2 ;;
+esac
+
 BUILD="$(mktemp -d "${TMPDIR:-/tmp}/word-arm-gcchurn.XXXXXX")" || exit 2
 trap 'rm -rf "$BUILD"' EXIT
+[ "$freeze" = 1 ] && { mkdir -p "$EXP" || exit 2; }
 
 fails=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 
-# build <src> <arm> <tag> -> $BUILD/<tag> (or a FAIL and a non-zero return)
+# build <src> <tag> -> $BUILD/<tag> (or a FAIL and a non-zero return)
+#
+# THE ARM IS NAMED EXPLICITLY (`QBE_VALREP=word`) even though it is also the
+# default: a row that reads the default silently changes meaning when the
+# default does, and this file's whole subject is which representation ran.
 build() {
-  local src="$1" arm="$2" tag="$3" ssa="$BUILD/$3.ssa"
-  local -a arms
-  # BOTH ARMS EXPLICIT (flip-prep): the val arm used to be "QBE_VALREP unset",
-  # i.e. the DEFAULT arm — the flip makes that the WORD arm, and every row
-  # below would then compare word against word while still printing its
-  # counter assertions green.
-  case "$arm" in
-    val)  arms=(QBE_VALREP=val) ;;
-    word) arms=(QBE_VALREP=word) ;;
-    *) fail "$tag: unknown arm '$arm'"; return 1 ;;
-  esac
-  (cd "$CDIR" && env "${arms[@]}" QBE_ENTRY=M.main node run.js "$src" "$ssa") >/dev/null 2>&1
+  local src="$1" tag="$2" ssa="$BUILD/$2.ssa"
+  (cd "$CDIR" && QBE_VALREP=word QBE_ENTRY=M.main node run.js "$src" "$ssa") >/dev/null 2>&1
   if [ ! -s "$ssa" ]; then fail "$tag: no .ssa emitted"; return 1; fi
   case "$(head -c 4 "$ssa")" in
     "err "*) fail "$tag: the compile REFUSED — $(head -c 200 "$ssa")"; return 1 ;;
@@ -132,8 +141,7 @@ row() {
     fail "$label: $src is MISSING — the closure class's only collecting oracle lost a fixture"
     return
   fi
-  build "$src" val "$fx.$heap.val" || return
-  build "$src" word "$fx.$heap.word" || return
+  build "$src" "$fx.$heap" || return
   local envs=()
   case "$heap" in
     h1) envs=(QBE_HEAP_MB=1) ;;
@@ -148,33 +156,35 @@ row() {
   esac
   # QBE_MIDGC_STATS=1 is how a rung proves it COLLECTED: the runtime prints one
   # `midgc: scavenge s=N ...` line per scavenge to stderr (fd 2), so the count is
-  # read off the arm's own transcript and not off a comment.  The knob only
-  # writes that transcript — stdout, exit code and the values are untouched, so
-  # the parity comparison below is still between the two representations.
-  env "${envs[@]}" QBE_MIDGC_STATS=1 timeout "$secs" "$BUILD/$fx.$heap.val" M.main > "$BUILD/$fx.$heap.val.out" 2> "$BUILD/$fx.$heap.val.err"
-  local vrc=$?
-  env "${envs[@]}" QBE_MIDGC_STATS=1 timeout "$secs" "$BUILD/$fx.$heap.word" M.main > "$BUILD/$fx.$heap.word.out" 2> "$BUILD/$fx.$heap.word.err"
-  local wrc=$?
-  local vsc wsc
+  # read off the run's own transcript and not off a comment.  The knob only
+  # writes that transcript — stdout, exit code and the values are untouched.
+  env "${envs[@]}" QBE_MIDGC_STATS=1 timeout "$secs" "$BUILD/$fx.$heap" M.main > "$BUILD/$fx.$heap.out" 2> "$BUILD/$fx.$heap.err"
+  local rc=$?
+  local sc
   # A COLLECTION IS EITHER KIND: a young-only scavenge (`midgc: scavenge s=`) or a
   # full mark-sweep (`midgc: c=`).  Counting scavenges alone was MEASURED wrong on
-  # the first run of this assertion — `str/default` reports zero scavenges on both
-  # arms and is nevertheless a row the pre-fix defect showed up in, because what
-  # it crossed at the default knob was the FULL-collect trigger.  The metric has
-  # to be "did this rung collect at all", not "did it scavenge".
-  vsc="$(grep -cE '^midgc: (scavenge|c=)' "$BUILD/$fx.$heap.val.err" 2>/dev/null)"
-  wsc="$(grep -cE '^midgc: (scavenge|c=)' "$BUILD/$fx.$heap.word.err" 2>/dev/null)"
-  vsc="${vsc:-0}"; wsc="${wsc:-0}"
-  if [ "$vrc" = 124 ] || [ "$wrc" = 124 ]; then
-    fail "$label: TIMED OUT (val $vrc, word $wrc) — a wrong stride can loop instead of crashing; word stderr: $(head -1 "$BUILD/$fx.$heap.word.err")"
-  elif [ "$vrc" != "$wrc" ]; then
-    fail "$label: exit codes differ (val $vrc, word $wrc) — word stderr: $(head -1 "$BUILD/$fx.$heap.word.err")"
-  elif ! cmp -s "$BUILD/$fx.$heap.val.out" "$BUILD/$fx.$heap.word.out"; then
-    fail "$label: stdout differs — val [$(cat "$BUILD/$fx.$heap.val.out")] word [$(cat "$BUILD/$fx.$heap.word.out")].  THE VAL ARM IS THE ORACLE: this is a wrong number, not a missing feature."
-  elif [ "$min" != 0 ] && { [ "$vsc" -lt "$min" ] || [ "$wsc" -lt "$min" ]; }; then
-    fail "$label: collected only $vsc (val) / $wsc (word) times, and this rung is declared a COLLECTING rung (min $min) — a rung that collects nothing cannot fail on a rooting defect, so it must not be counted as coverage"
+  # the first run of this assertion — `str/default` reports zero scavenges and is
+  # nevertheless a row the pre-fix defect showed up in, because what it crossed at
+  # the default knob was the FULL-collect trigger.  The metric has to be "did this
+  # rung collect at all", not "did it scavenge".
+  sc="$(grep -cE '^midgc: (scavenge|c=)' "$BUILD/$fx.$heap.err" 2>/dev/null)"
+  sc="${sc:-0}"
+  local want="$EXP/$fx.$heap.txt"
+  local got="$BUILD/$fx.$heap.got"
+  { echo "rc=$rc"; cat "$BUILD/$fx.$heap.out"; } > "$got"
+  if [ "$rc" = 124 ]; then
+    fail "$label: TIMED OUT — a wrong stride can loop instead of crashing; stderr: $(head -1 "$BUILD/$fx.$heap.err")"
+  elif [ "$freeze" = 1 ]; then
+    cp "$got" "$want"
+    pass "$label: FROZE rc=$rc ($(wc -c < "$BUILD/$fx.$heap.out") B); collections $sc"
+  elif [ ! -f "$want" ]; then
+    fail "$label: no frozen expectation at ${want#$ROOT/} (freeze it: tools/qbe/word-arm-gcchurn.sh --freeze)"
+  elif ! cmp -s "$got" "$want"; then
+    fail "$label: does not match its frozen output — want [$(cat "$want")] got [$(cat "$got")]"
+  elif [ "$min" != 0 ] && [ "$sc" -lt "$min" ]; then
+    fail "$label: collected only $sc times, and this rung is declared a COLLECTING rung (min $min) — a rung that collects nothing cannot fail on a rooting defect, so it must not be counted as coverage"
   else
-    pass "$label: both arms exit $vrc and print the same STDOUT bytes ($(wc -c < "$BUILD/$fx.$heap.val.out") B: $(cat "$BUILD/$fx.$heap.val.out" | cut -c1-24)); collections val $vsc / word $wsc"
+    pass "$label: exit $rc, $(wc -c < "$BUILD/$fx.$heap.out") B of stdout match the frozen expectation ($(cat "$BUILD/$fx.$heap.out" | cut -c1-24)); collections $sc"
   fi
 }
 
@@ -361,6 +371,11 @@ row closchurn h8        120  1
 row closchurn h2-young0 120  1
 row closchurn default   120  0   # regression row: MEASURED 0 collections on BOTH arms
 
+if [ "$freeze" = 1 ]; then
+  [ "$fails" = 0 ] || { echo "word-arm-gcchurn: $fails row(s) failed to build/run even when freezing"; exit 1; }
+  echo "word-arm-gcchurn: FROZE the expectations under ${EXP#$ROOT/}"
+  exit 0
+fi
 if [ "$fails" != 0 ]; then
   echo "word-arm-gcchurn: $fails failure(s) — a closure is being read after a collection it did not survive"
   exit 1

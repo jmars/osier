@@ -1,0 +1,2 @@
+rc=0
+[record 2 "hi" "yo" 8 56]

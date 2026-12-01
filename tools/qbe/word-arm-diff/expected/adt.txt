@@ -1,0 +1,2 @@
+rc=0
+[cons 40 . [cons "sq 5x6" . [cons "circle 2" . [vector 3]]]]
