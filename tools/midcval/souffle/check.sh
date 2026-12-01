@@ -141,11 +141,18 @@ if [ "$n_ref" -gt 0 ]; then
 fi
 
 sort -t$'\t' -k1,1 -k2,2 -k3,3n -k4,4n "$SCRATCH/all.rows" > "$SCRATCH/sorted.rows"
+CAP="${MAX_ROWS:-0}"
+shown=0
 while IFS=$'\t' read -r defun block pc slot lt; do
   lvl="${lt%%|*}"; tag="${lt#*|}"
+  if [ "$CAP" -gt 0 ] && [ "$shown" -ge "$CAP" ]; then break; fi
   echo "R1 $defun @$block [$pc]: slot $slot outside the live prefix ($lvl) [$tag]"
+  shown=$((shown + 1))
 done < "$SCRATCH/sorted.rows"
 rows=$(wc -l < "$SCRATCH/sorted.rows" | tr -d ' ')
+if [ "$CAP" -gt 0 ] && [ "$rows" -gt "$CAP" ]; then
+  echo "  (first $CAP of $rows rows printed; MAX_ROWS=$CAP)"
+fi
 echo "R1 $rows"
 echo "  artifacts: $n_ok checked, $n_nonil non-IL"
 if [ "$rows" -eq 0 ]; then

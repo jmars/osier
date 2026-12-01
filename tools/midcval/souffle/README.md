@@ -7,9 +7,10 @@ fact schema, wired as an **optional stage** — nothing in
 `tests/elm-fixtures/run-elm-gate.sh` calls it, and the Lean validator's own
 invariants (R1/R2/R3/R5/R6/R7) are untouched.
 
-    lean/Midcval/Facts.lean          the exporter: .ssa -> Soufflé relations
+    lean/Midcval/Facts.lean              the exporter: .ssa -> Soufflé relations
     tools/midcval/souffle/safepoint.dl   the analysis: the U-P3 slot-coverage contract
     tools/midcval/souffle/check.sh       the runner: facts -> souffle -> the report contract
+    tools/midcval/souffle/gate.sh        the ONE gate: the two-sided acceptance assertion
     tools/midcval/souffle/fixtures/      the pre-fix / current acceptance pair
 
 ## The contract it checks
@@ -101,6 +102,24 @@ found` — the wide and narrow libraries carry different version nodes), and
 `/usr/lib/x86_64-linux-gnu/lib{sqlite3,z,ncurses}.so`), which is why the
 interpreter with `-j` is what the runner uses.
 
+## The gate
+
+    tools/midcval/souffle/gate.sh                       # the committed pair, ~0.2 s
+    CORPUS_CUR=<cur-dir> CORPUS_PRE=<prefix-dir> \
+      tools/midcval/souffle/gate.sh                     # + the corpus pair, minutes
+
+Two-sided, and it is the SAME analysis on both sides: CURRENT must PASS with 0
+rows, PRE-FIX must FAIL with at least one.  `CORPUS_CUR`/`CORPUS_PRE` add the
+same two assertions at corpus scale, where the emit dirs are
+
+    QBE_WORDWIDTH=32 MIDCVAL_KEEP_DIR=<dir> \
+      tools/midcval/run-corpus.sh --emit-only --no-baseline
+
+in the current tree and in a `git worktree` cut at `3d75abd^` (`build.sh` there
+builds the pre-fix `compiler.js` in 11 s).  The 4-byte arm is not optional: the
+pass is blind only where `valBytes == 4`, so the 8-byte emit passes on both
+sides and proves nothing.
+
 ## MEASURED (2026-12-01, this unit)
 
 `Vecfill.fill` emitted at `QBE_WORDWIDTH=32`, 2.1 MB, 388 defuns:
@@ -112,6 +131,20 @@ interpreter with `-j` is what the runner uses.
 
 Per-artifact cost on that artifact: `midcval --facts` 0.4 s, `souffle -j4`
 5.0 s (18 s single-threaded, 2.1 s at `-j16`), whole `check.sh` 5.4 s.
+
+**The whole corpus**, emitted at `QBE_WORDWIDTH=32` (196 groups, 96 s per emit,
+129 IL artifacts and 67 `err` payloads on the current tree / 127 + 69 on the
+pre-fix tree):
+
+| corpus emit | rows | of which `value` | verdict | wall |
+| --- | --- | --- | --- | --- |
+| CURRENT (main @ 77e5312) | **0** | 0 | `PASS` | 2 m 15 s |
+| PRE-FIX (`3d75abd^`) | **305,153** | 262,429 | `FAIL 305153` over 470 defuns | 2 m 22 s |
+
+at `CHECK_JOBS=8 SOUFFLE_JOBS=4` on a 32-core box (≈60 min of CPU for the
+pre-fix side).  So: seconds per artifact, a couple of minutes per corpus — NOT
+the "seconds over the corpus" the arc's step 5 projects, and the per-artifact
+`souffle` process is the reason (see "What this is not").
 
 The committed acceptance pair is `fixtures/storew-blind-w32-prefix.ssa` (FAIL 9)
 and `fixtures/storew-blind-w32-current.ssa` (PASS), each 2–4 KB: they are the
