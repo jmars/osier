@@ -399,9 +399,11 @@ constructor variable now prints from the `f` series, so a refusal says `f` where
 wrote `f`: `docs/hkt.md` §8). **P10** the Const route is LANDED (§8, `lens_view_const`).
 
 The case-projection wall of §3 is OPENED (the existential payload seat): the field-cased lens and
-the concrete dictionary compile, and `lens_dict_case`/`lens_dict_proj` are positive rows. What is
-left in that family is the record-ALIAS ctor spelling (§3 item 1), a checker unit of its own.
-Nothing the seven laws need is missing.
+the concrete dictionary compile, and `lens_dict_case`/`lens_dict_proj` are positive rows. The
+record-ALIAS ctor spelling is LANDED too (the pattern seats + the qualified spellings:
+`aliassador_case`/`aliassador_xmod`/`aliassador_xqualrun` are positive rows; qualified/import-as
+with the defining module absent refuse loudly — `aliassador_xqual`/`aliassador_xas`; the GADT
+escape refuses at the declaration). Nothing the seven laws need is missing.
 
 ## 9. The foundations this library sits on
 
