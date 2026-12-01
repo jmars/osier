@@ -180,12 +180,20 @@ if [ "$DO_EMIT" -eq 1 ]; then
   rm -rf "$KEEP/ssa" "$KEEP/logs"
   mkdir -p "$KEEP/ssa" "$KEEP/logs" || die "cannot create $KEEP"
 
-  # <name>|<srcs>|<entry>, DEDUPED BY NAME: the manifest holds 160
-  # registrations over 159 unique names (two writers on one path killed runs
-  # before — see tools/osier-corpus-ssa.sh:64-76).
+  # <name>|<srcs>|<entry>, DEDUPED BY NAME: the manifest holds registrations
+  # for 196 unique output names, and a name can be registered MANY times under
+  # DIFFERENT entries (the 13/12/9 `affinev`/`defuncv`/`affince` rows), which
+  # emit DIFFERENT bytes.  Under -P those emissions write the SAME path
+  # concurrently, so the kept artifact's hash is whichever writer finished last
+  # — MEASURED here (W500): without the -F'|' the plan kept 227 lines over 196
+  # names, and the defuncv/affince/affinev artifacts came out 3-of-196 away
+  # from the frozen baseline on one run and 196/196 on another.  The dedup key
+  # is the NAME, first registration wins, exactly as tools/osier-corpus-ssa.sh
+  # states it (its line 84 has had the -F'|' since that measurement; this script
+  # was missing it, which is the flakiness, not a slow emit).
   jq -r '.groups[] | [(.output | split("/")[-1] | sub("\\.(csexp|ssa)$"; "")),
                      (.sources | join(" ")), .entry] | join("|")' \
-    "$MANIFEST" | awk '!seen[$1]++' > "$KEEP/plan.tsv"
+    "$MANIFEST" | awk -F'|' '!seen[$1]++' > "$KEEP/plan.tsv"
   # The raw manifest is NOT kept: its per-group "output" is a path inside the
   # gate's own mktemp dir, so it differs between two identical runs and the
   # kept dir would never diff clean.  plan.tsv is the path-stable projection
