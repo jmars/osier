@@ -6526,14 +6526,14 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "VAL-REMOVAL U1c-3c — THE 4-BYTE BLOCK MAP RESERVES A HEADER-SIZED TAIL, so the heap's FIRST block header is never a map entry: at 4 bytes `bmBytes` is `capBytes / 64 + 16`, at 8 bytes it stays the frozen `capBytes / 64`, and the SHARED `heapStart`/`regionSize` still derive from `bmBytes` so the 16 bytes move both together. THE DEFECT THIS ROW IS THE FAIL-BEFORE FOR: a block's header is the two VALUE words BELOW its body (`vstore(cursor, -2)` / `-1`), so with the map flush against heapStart the first block's 8-byte header WAS the map's last 8 bytes — MEASURED (U1c-3c): the 1M w32 vecfill run drives the frontier to capEnd - 64, four map bytes land on that header (`flags=16843009`), Rt.gcSweep reads class 16448, advances by 65,277,952 words and dies in `mknum!`'s i29 assert. 8 bytes keeps `capBytes / 64` because its ceiling (8x the initial heap) is far beyond every measured front; the shared-layout fix is priced in the unit's report"
+    , check "VAL-REMOVAL U1c-3c / C1 — BOTH BLOCK-MAP ARMS RESERVE A HEADER-SIZED TAIL, so the heap's FIRST block header is never a map entry: at 4 AND at 8 bytes `bmBytes` is `capBytes / 64 + 16`, and the SHARED `heapStart`/`regionSize` still derive from `bmBytes` so the 16 bytes move both together. THE DEFECT THIS ROW IS THE FAIL-BEFORE FOR: a block's header is the two VALUE words BELOW its body (`vstore(cursor, -2)` / `-1`), so with the map flush against heapStart the first block's 8-byte header WAS the map's last 8 bytes — MEASURED (U1c-3c): the 1M w32 vecfill run drives the frontier to capEnd - 64, four map bytes land on that header (`flags=16843009`), Rt.gcSweep reads class 16448, advances by 65,277,952 words and dies in `mknum!`'s i29 assert. 8 bytes keeps `capBytes / 64` because its ceiling (8x the initial heap) is far beyond every measured front; the shared-layout fix is priced in the unit's report"
         (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok w32, Ok w64 ) ->
                 allChecks
                     [ ( "at 4 bytes the map reserves the header's 16 bytes", String.contains "word bmBytes = capBytes / 64 + 16;" (codeLines w32) )
                     , ( "at 4 bytes the flush map size is GONE", not (String.contains "word bmBytes = capBytes / 64;" (codeLines w32)) )
-                    , ( "at 8 bytes the map size is the frozen one", String.contains "word bmBytes = capBytes / 64;" (codeLines w64) )
-                    , ( "at 8 bytes nothing reserves a tail", not (String.contains "capBytes / 64 + 16" (codeLines w64)) )
+                    , ( "at 8 bytes the map reserves the header's 16 bytes too (the C1 fix)", String.contains "word bmBytes = capBytes / 64 + 16;" (codeLines w64) )
+                    , ( "at 8 bytes the flush map size is GONE too", not (String.contains "word bmBytes = capBytes / 64;" (codeLines w64)) )
                     , ( "the reserve reaches heapStart in BOTH arms", String.contains "word heapStart = bmPtr + bmBytes;" (codeLines w32) && String.contains "word heapStart = bmPtr + bmBytes;" (codeLines w64) )
                     , ( "and the reservation is sized from it in BOTH arms", String.contains "word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;" (codeLines w32) && String.contains "word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;" (codeLines w64) )
                     ]
@@ -8993,7 +8993,7 @@ checks rt rawMidText =
             && String.contains "word markEnd = 64 + capWords / 8 + 64;" runtimeMidText
             && String.contains "word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;" runtimeMidText
             && String.contains "wstore(base, 24, capEnd);" runtimeMidText
-            && String.contains "word bmBytes = capBytes / 64;" runtimeMidText
+            && String.contains "word bmBytes = capBytes / 64 + 16;" runtimeMidText
         )
     , check "GC ARC unit 4 GROWTH is PRESENT in runtime.mid (the tripwire that keeps it from being deleted): gcAlloc raises heapEnd by a doubling clamped to capEnd, reports it under QBE_MIDGC_STATS, and DIES LOUDLY at the ceiling instead of failing at the initial size"
         (String.contains "word limUp = payload((dbl < needLim) ? mknum!(needLim) : mknum!(dbl), 0);" runtimeMidText
@@ -10400,12 +10400,12 @@ checks rt rawMidText =
                 declsOf runtimeMidText
 
             names =
-                [ "magic", "classTab", "heapStart", "cursor", "heapEnd", "markTop", "markEnd", "noreuse", "kind", "count", "heapBytes", "allocated", "numClass", "ts0s", "ts0n", "ts1s", "ts1n", "ts2s", "ts2n", "collects", "marked", "sweptBytes", "markUs", "sweepUs", "capEnd", "bmPtr", "freedN", "verify", "young", "youngStart", "youngEnd", "youngCursor", "rsBase", "rsTop", "rsEnd", "scavenges", "scavBytes", "scavBodies" ]
+                [ "magic", "classTab", "heapStart", "cursor", "heapEnd", "markTop", "markEnd", "noreuse", "kind", "count", "heapBytes", "allocated", "numClass", "ts0s", "ts0n", "ts1s", "ts1n", "ts2s", "ts2n", "collects", "marked", "sweptBytes", "markUs", "sweepUs", "capEnd", "bmPtr", "freedN", "verify", "young", "youngStart", "youngEnd", "youngCursor", "rsBase", "rsTop", "rsEnd", "scavenges", "scavBytes", "scavBodies", "_pad38", "_pad39", "youngUsed" ]
          in
-         List.map (\n -> Check.fieldOffset d "Region" n) names == List.map Just (byteSlots 38)
+         List.map (\n -> Check.fieldOffset d "Region" n) names == List.map Just (byteSlots 41)
         )
-    , check "U5 LAYOUT PIN: sizeof(Region) == 38 words in runtime.mid's own declaration (slots 0..12 + GC-ARC F1's stats instrument at 13..23 + GC ARC unit 4's growth ceiling at 24 + GC ARC unit 2's block map at 25..27 + GC NURSERY's young/remembered-set family at 28..37 + GC NURSERY's young/remembered-set family at 28..37 — the mark stack starts at word 64, so it is NOT a field, and the digit scratch the printer writes into is at BYTE 320, outside the struct)"
-        (Check.sizeofStruct (declsOf runtimeMidText) "Region" == Just 38)
+    , check "U5 LAYOUT PIN: sizeof(Region) == 41 words in runtime.mid's own declaration (slots 0..12 + GC-ARC F1's stats instrument at 13..23 + GC ARC unit 4's growth ceiling at 24 + GC ARC unit 2's block map at 25..27 + GC NURSERY's young/remembered-set family at 28..37 + U1c-3e's HOLES at 38/39 and youngUsed — the monotone allocated high-water — at 40 — the mark stack starts at word 64, so it is NOT a field, and the digit scratch the printer writes into is at BYTE 320, which is exactly slot 40's first byte and why the pads are NAMED rather than left to drift)"
+        (Check.sizeofStruct (declsOf runtimeMidText) "Region" == Just 41)
     -- ==================== U-R1: the INLINE ALLOCATION's region slots ====================
     -- `Mid.Qbe.Lower`'s inline young bump (perf U-R1) reads six `struct Region`
     -- fields DIRECTLY, from the emitter, and names them by SLOT.  The U5 rows
