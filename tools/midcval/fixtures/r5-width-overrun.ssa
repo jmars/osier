@@ -1,0 +1,52 @@
+# r5-width-overrun.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R5's WIDTH BOUND (the width review's F4).  The geometry is the one MEASURED on
+# a w32 Vecfill emit: `Rt.gcScanValueArray`/`Rt.gcScavValueArray` are frame-free
+# `alloc8 16` blocks with `%s3 =l add %f, 12`, and they `storel`/`loadl` through
+# it — an EIGHT-byte access at byte 12 of a 16-byte block, i.e. 4 bytes past the
+# end (49 sites over 13 GC defuns at w32, 0 at w64).
+#
+# WHY IT WAS SILENT.  `Checks.checkR5` bounded the address's own slot index
+# (`k < nslots`) and never looked at the access WIDTH.  At stride 8 a `storel` is
+# exactly one slot, so the question never arose; at stride 4 (this file: the emit
+# declares `{ w }`, slot stride 4, so `alloc8 16` is FOUR slots and slot 3 is the
+# last) an 8-byte access overruns the block.
+#
+# THE FIX.  The bound is `k*stride + j + width <= nslots*stride`, with the width
+# read off the instruction (`Checks.addrAccesses`: the load/store op's own width,
+# a blit's byte count, one word for a call argument).
+#
+# THE SHAPE.
+#   
+# expect: FAIL R1 0 R2 0 R3 0 R5 2 R6 0
+
+type :val = align 8 { w }   the w32 declaration: stride 4
+#   %f =l alloc8 16             4 slots
+#   storew 0, %s0/%s1           the w32 prologue's 4-byte slot clears (they are
+#                               also the sniff's second witness: a `{ w }` file
+#                               whose slot stores are mostly `storew`)
+#   %s3 =l add %f, 12           the LAST slot
+#   storew %a0, %s3             in bounds: bytes 12..16
+#   storel %a0, %s3             EIGHT bytes: 12..20, four past the block
+#   %v =l loadl %s3             the same overrun on the read side
+#
+# Expected: R5 2 — one row per addressed access that runs past the block, both
+# naming slot 3 in the 16-byte (4-slot x 4) block.  FAIL 2, exit 1.
+# BEFORE the fix: PASS (exit 0) — the index-only bound saw `k = 3 < 4`.
+type :val = align 8 { w }
+
+function l $q_probe_widthOverrun(l %a0) {
+@start
+	%f =l alloc8 16
+	%s0 =l add %f, 0
+	%s1 =l add %f, 4
+	%s3 =l add %f, 12
+	storew 0, %s0
+	storew 0, %s1
+	# (fallthrough)
+@body
+	storew %a0, %s3
+	storel %a0, %s3
+	%v =l loadl %s3
+	ret %v
+}

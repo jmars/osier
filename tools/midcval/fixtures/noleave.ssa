@@ -13,6 +13,9 @@
 # symptom is a poison die or a silently wrong value under churn, NOT a crash at
 # the exit (Lower.elm:15745-15750).
 # Expected: R6 fires once, on `@early`, and NOT on `@leave` (which unlinks).
+# expect: FAIL R1 0 R2 0 R3 0 R5 0 R6 1
+
+type :val = align 8 { l }
 function l $q_demo_noLeave(l %a0) {
 @start
 	%f =l alloc8 40

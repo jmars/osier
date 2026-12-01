@@ -12,17 +12,15 @@
 # pre-fix binary: PASS on this file).
 #
 # THE SHAPE.
-#   $q_demo_mut(l %a0, l %p)      the CALLEE, the measured convention's own
-#     %c =l add %p, 8             body: an INTERIOR address of the object %p
-#     storel %c, %a0              written through the caller's slot address
-#     %z =l call $q_demo_alloc(..) ... and THEN a collecting call: the caller's
-#                                 frame is on the scan chain with a tag-1 word
-#                                 that is not the object (gcScavPtr reads the
-#                                 object's own header as a header)
+#   $memset(l %p, l 0, l 8)       the CALLEE, and it is an EXTERN: unchecked
+#                                 code that writes arbitrary bytes through the
+#                                 caller's slot address — the shape a callee that
+#                                 stores an INTERIOR tag-1 word has, and no ABI
+#                                 promises it only reads
 #   $q_demo_atCall(l %a0)         the CALLER
 #     storel 0, %s1               slot 1 is scan-safe before the call
 #     storel 2, %lp               bump covers slots 0 and 1
-#     call $q_demo_mut(l %s1, l %v)  an ESCAPING collecting call
+#     call $memset(l %s1, l 0, l 8)  an ESCAPING collecting call
 #
 # The caller's slot 1 is a clean `0` in the pre-call state, and TOP from the
 # call on: R2 must report `%s1` with mask 255 (nothing about the word is known —
@@ -39,18 +37,19 @@
 # `live = 0` at enter, the LINK LAST, the UNLINK before the ret.  The callee has
 # no frame of its own, so it is checked as nothing (no `live` window to scan).
 #
+# WHY AN UNCHECKED CALLEE (handoff-midcval-sweepfix's re-point).  A `q_*` symbol
+# is a Mid defun, and `Flow.escapeSlots` models a `q_*` callee's write through a
+# caller slot as a VAL or 0 (`Fact.valueCell`, the emit's out-parameter
+# discipline) — so this file's row went quiet (MEASURED: PASS) without the rule
+# it pins changing.  An EXTERN (`$memset`) keeps TOP, deny by default: it may
+# write arbitrary bytes through the address, which is the escape this file is
+# about.  `escape-middefun-safe.ssa` pins the `q_*` convention itself, as a PASS.
 # Expected: R2 1 — `%s1` of $q_demo_atCall, mask 255, live = 2, at the escaping
 # collecting call; nothing else (R1 0: no heap-derived slot is live across the
 # call unbumped).  FAIL 1, exit 1.
-type :val = align 8 { l }
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
 
-function l $q_demo_mut(l %a0, l %p) {
-@start
-	%c =l add %p, 8
-	storel %c, %a0
-	%z =l call $q_demo_alloc(l 0)
-	ret %z
-}
+type :val = align 8 { l }
 
 function l $q_demo_atCall(l %a0) {
 @start
@@ -72,7 +71,7 @@ function l $q_demo_atCall(l %a0) {
 	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
 	storel 0, %s1
 	storel 2, %lp
-	%z =l call $q_demo_mut(l %s1, l %v)
+	%z =l call $memset(l %s1, l 0, l 8)
 	# (fallthrough)
 @ret
 	# qbe: native frame unlink (globals word 1 = hdr->next)

@@ -1,0 +1,68 @@
+# escape-middefun-safe.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE `q_*` OUT-PARAMETER CONVENTION, PINNED AS A PASS.  When a callee this
+# artifact DEFINES is handed a caller slot address, `Flow.escapeSlots` records
+# `Fact.valueCell` for that slot — the emit's discipline (a VAL or the constant
+# 0 through an out-parameter, docs/mid-c.md §3 contract 1) — and NOT `TOP`, which
+# would have turned every later safepoint in the defun into an R2 row (MEASURED
+# in the width unit: 836 of the 2,110 R2 rows on a w64 Vecfill emit fired at a
+# call handed the slot address directly).
+#
+# WHY IT NEEDS A PIN.  The convention is an ASSUMPTION about the callee, not an
+# analysis of it, and it is the reason six older escape fixtures went quiet when
+# it landed (their callee was `q_*`; they now use `$memset`, an unchecked
+# extern).  A later change that reverts the arm to `TOP` must redden THIS file,
+# and a change that stops recording the escape at all must redden the extern
+# family — the two directions are pinned separately.
+#
+# THE SHAPE.
+#   %v =l call $q_demo_cons(..)   a Value (tag 1: a genuine pointer)
+#   storel %v, %s1                slot 1 := the Value
+#   call $q_demo_midMut(l %v, l %s1)  a `q_*` callee is handed slot 1's address
+#   storel 2, %lp                 bump: `live = 2` scans slots 0 and 1
+#   call $q_demo_alloc(..)        no row: slot 1 holds a VAL (or 0) by the
+#                                 convention, which the scan follows/skips safely
+#
+# Expected: PASS (exit 0) — R2 0, and no other row: the frame is the native
+# shape and `live = 2` covers both slots.
+# expect: PASS R1 0 R2 0 R3 0 R5 0 R6 0
+
+type :val = align 8 { l }
+
+function l $q_demo_midMut(l %a0, l %p) {
+@start
+	storel %a0, %p
+	ret %a0
+}
+
+function l $q_probe_midDefunSafe(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	storel %v, %s1
+	%r =l call $q_demo_midMut(l %v, l %s1)
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

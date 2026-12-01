@@ -6,7 +6,7 @@
 #
 # WHY.  The escape rule (`Flow.escapeSlots`, `Cfg.usesSlots`' call arms) resolved
 # a call argument through `slotOf`, which answers NONE for an unaligned alias:
-# `call $q_demo_mut(l %p)` with `%p = add %s0, 4` recorded NO escape at all, so a
+# `call $memset(l %p, l 0, l 8)` with `%p = add %s0, 4` recorded NO escape at all, so a
 # slot the callee may write kept its pre-call fact.  The callee may write a word
 # at byte 4 through the pointer, which clobbers the upper half of slot 0 and the
 # lower half of slot 1 — neither slot's 8-byte word is known afterwards.
@@ -14,7 +14,7 @@
 # THE SHAPE, one instruction at a time.
 #   storel 0, %s0                 slot 0 is scan-safe (the prologue's clear)
 #   %p =l add %s0, 4              an UNALIGNED alias: byte 4 of slot 0
-#   %r =l call $q_demo_mut(l %p)  an ESCAPING collecting call at `live = 0`:
+#   %r =l call $memset(l %p, l 0, l 8)  an ESCAPING collecting call at `live = 0`:
 #                                 the callee may write a word at byte 4 before
 #                                 its own first safepoint, and that GC scans
 #                                 THIS frame — so slots 0 and 1 are TOP from
@@ -22,10 +22,19 @@
 #   storel 1, %lp                 bump: `live = 1` scans slot 0
 #   %z =l call $q_demo_alloc(..)  R2 must fire on slot 0, mask 255
 #
+# WHY AN UNCHECKED CALLEE (handoff-midcval-sweepfix's re-point).  A `q_*` symbol
+# is a Mid defun, and `Flow.escapeSlots` models a `q_*` callee's write through a
+# caller slot as a VAL or 0 (`Fact.valueCell`, the emit's out-parameter
+# discipline) — so this file's row went quiet (MEASURED: PASS) without the rule
+# it pins changing.  An EXTERN (`$memset`) keeps TOP, deny by default: it may
+# write arbitrary bytes through the address, which is the escape this file is
+# about.  `escape-middefun-safe.ssa` pins the `q_*` convention itself, as a PASS.
 # Expected: R2 1 — `%s0` of $q_probe_misalignedEscape, mask 255 (TOP: nothing
 # about the word is known), live = 1.  FAIL 1, exit 1.  The escaping call itself
 # is at `live = 0`, so it reports nothing; slot 1 is outside the window.  BEFORE
 # the fix: PASS (exit 0) — the argument resolved to no slot, so nothing escaped.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_probe_misalignedEscape(l %a0) {
@@ -46,7 +55,7 @@ function l $q_probe_misalignedEscape(l %a0) {
 	# (fallthrough)
 @body
 	%p =l add %s0, 4
-	%r =l call $q_demo_mut(l %p)
+	%r =l call $memset(l %p, l 0, l 8)
 	storel 1, %lp
 	%z =l call $q_demo_alloc(l 0)
 	# (fallthrough)

@@ -14,6 +14,9 @@
 # (the constant 0 stored by the prologue, so not heap-derived), `%t16` is dead
 # before the call, `live` is 0 (R2 0, R1b 0), the frame is the native shape
 # (R5 0, R6 0), and the defun is framed (R3 0).
+# expect: FAIL R1 1 R2 0 R3 0 R5 0 R6 0
+
+type :val = align 8 { l }
 function l $q_demo_wordDivEdge(l %a0) {
 @start
 	%f =l alloc8 40

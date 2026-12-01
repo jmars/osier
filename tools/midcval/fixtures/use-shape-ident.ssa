@@ -18,6 +18,9 @@
 # fires: the frame is the native shape (R5 0, R6 0), `live = 1` covers slot 0
 # only and both slots hold the constant 0 (R2 0, R1b 0), and the defun is
 # framed (R3 0).
+# expect: FAIL R1 1 R2 0 R3 0 R5 0 R6 0
+
+type :val = align 8 { l }
 function l $q_demo_useShapeIdent(l %a0) {
 @start
 	%f =l alloc8 40

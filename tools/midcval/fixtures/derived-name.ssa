@@ -17,6 +17,8 @@
 # Expected: PASS (exit 0) — no R5 row, and no other invariant fires (no `live`
 # bump, so R2's window is empty; nothing heap-derived is live across the call;
 # the epilogue unlinks the frame).
+# expect: PASS R1 0 R2 0 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_demo_derivedName(l %a0) {

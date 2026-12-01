@@ -11,6 +11,8 @@
 #
 # Expected: R5 fires ONCE, at the store, naming slot 27 in a 27-slot frame.  The
 # defining `add` itself is not an address USE and is not reported.
+# expect: FAIL R1 0 R2 0 R3 0 R5 1 R6 0
+
 type :val = align 8 { l }
 
 function l $q_demo_pastEnd(l %a0) {

@@ -11,6 +11,9 @@
 # hole R3 names.  A model that never kills a push roots forever and this file
 # would pass vacuously, which is why it exists.
 # Expected: R3 fires, naming %v.
+# expect: FAIL R1 0 R2 0 R3 1 R5 0 R6 0
+
+type :val = align 8 { l }
 function l $q_demo_regPopped(l %a0) {
 @start
 	%cell =l call $malloc(w 8)

@@ -28,6 +28,8 @@
 # Expected: R2 1 — `%s4` of $q_probe_blitMultislot, mask 2 (tag 1 possible: the
 # cursor is heap-derived and not the pointer), live = 5.  FAIL 1, exit 1.  BEFORE
 # the fix: PASS (exit 0) — both destinations got slot 1's clean-0 fact.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_probe_blitMultislot(l %a0) {

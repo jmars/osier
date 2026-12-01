@@ -21,6 +21,8 @@
 # Expected: R2 fires ONCE, on slot 0, with the tag-1 (HEAP pointer) wording.
 # (The R1a row on `%a0` — a param is may-Value by deny-by-default — is
 # incidental, exactly as the review's reproduction had it.)
+# expect: FAIL R1 1 R2 1 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_demo_interior(l %a0) {

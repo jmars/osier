@@ -15,6 +15,8 @@
 # stored into slot 0, which the `live` bump puts inside the scan window.
 # Expected: PASS (exit 0) — no R2 row, and nothing else fires (the loads and the
 # mask are dead before the collecting call, so no temp is live across it).
+# expect: PASS R1 0 R2 0 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_demo_payloadValue(l %a0) {

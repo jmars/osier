@@ -8,6 +8,8 @@
 # can silence R1a.  The parser is fail-closed everywhere else, so this is too.
 # MEASURED before the fix: FAIL 1, no refusal.  Expected: REFUSED, exit 2,
 # naming @nowhere.
+# expect: REFUSED
+
 type :val = align 8 { l }
 
 function l $q_demo_badLabel(l %a0) {

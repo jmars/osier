@@ -1,0 +1,37 @@
+# escape-extern-framefree.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R3(b)'s REMAINING ARM (the width review's F2(ii) narrowing): a FRAME-FREE
+# defun (PLeaf/PAlloc, a plain `alloc8` block with no header and no link, never
+# scanned) hands a SLOT ADDRESS to a callee this artifact does NOT define.
+#
+# WHY THAT IS THE RULE.  R3(b) fires when a frame address escapes to UNCHECKED
+# code: `escapesOf` counts such a call as escaping the frame (Lower.elm:205-215),
+# so a defun still classified frame-free is an inconsistency.  A `q_*` callee is
+# exempt because the artifact defines and checks it (and the emit's out-parameter
+# discipline — a VAL or 0 through the caller's slot — is modelled by
+# `Flow.escapeSlots`); an EXTERN is not.  A `q_*` target therefore reports
+# nothing here, and the same shape with `$memset` reports R3.
+#
+# THE SHAPE.
+#   %f =l alloc8 16        a frame-free block: 2 slots, no header
+#   %s0/%s1 = add %f, 0/8
+#   call $memset(l %s0, l 0, l 16)   slot 0's address to an EXTERN: it may keep
+#                                    the pointer, so the block outlives the call
+#                                    with nothing rooting it
+#
+# Expected: R3 1 — "frame-free defun passes a frame-derived address to an
+# UNCHECKED call", at the call.  FAIL 1, exit 1.
+# expect: FAIL R1 0 R2 0 R3 1 R5 0 R6 0
+
+type :val = align 8 { l }
+
+function l $q_probe_frameFreeExtern(l %a0) {
+@start
+	%f =l alloc8 16
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	# (fallthrough)
+@body
+	%r =l call $memset(l %s0, l %a0, l 16)
+	ret %r
+}

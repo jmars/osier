@@ -13,6 +13,9 @@
 # (runtime.mid:6994-7003) calls `Rt.gcVD` and DIES when it reads one.  The
 # `live` bump covers slot 0, so the chain walk scans it.
 # Expected: R2 fires once, on slot 0, with the POISON wording.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
+type :val = align 8 { l }
 function l $q_demo_tag7(l %a0) {
 @start
 	%f =l alloc8 40

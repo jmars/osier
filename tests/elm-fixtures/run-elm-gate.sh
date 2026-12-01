@@ -4158,6 +4158,68 @@ EOJ
   OSIER_ROOT="$ROOT" xargs -r -P "$NATJ" -I{} "$OUT/nat-one.sh" "{}" < "$OUT/nat.jobs" 2>/dev/null || :
 }
 
+# ================== PHASE 2.9: the midcval sweep (additive) ==================
+# The Lean frame-contract validator (lean/Midcval, `lake exe midcval`) over EVERY
+# .ssa the batches just emitted, at each artifact's own word width — the GC /
+# frame contracts checked on the IL the gate is about to build — AND the
+# hand-written fixture pins (tools/midcval/fixture-check.sh against each
+# fixture's own `# expect:` header line).
+#
+# WHY IT SWEEPS $OUT AND NOT A FRESH EMIT: PHASE 2's batch already produced the
+# artifacts, they are exactly the set the corpus baseline pins, and re-emitting
+# them would double the gate's emit cost for no new information.
+#
+# IT IS NOT A NUMBERED ROW.  A regression increments `fail` (so the gate exits
+# non-zero and the transcript carries the validator's own violation lines) but a
+# clean sweep prints ONE phase line and leaves PASS at the row count — the
+# MATRIX count is the row count, and this phase is not a row.
+#
+# THE BASELINE IS FROZEN AND EXPLAINED in tools/midcval/gate-sweep.sh's header:
+# every row it holds is named in its unit's triage table, and a row whose class
+# the analysis units clear disappears from the file in the unit that clears it.
+# THE PHASE WAS SILENTLY REVERTED ONCE (added by 4ac8dd9, dropped by d3be8ad's
+# whole-file take, restored here as hunks — ledger #1023): if this block is ever
+# missing from the file, `rg -n 'midcval-sweep' tests/elm-fixtures/run-elm-gate.sh`
+# is the falsifier.
+MIDCVAL_SKIP="${MIDCVAL_SKIP:-0}"
+if [ "$MIDCVAL_SKIP" = "1" ]; then
+  echo "SKIP midcval-sweep (MIDCVAL_SKIP=1)"
+elif ! compgen -G "$OUT/*.ssa" > /dev/null 2>&1; then
+  echo "SKIP midcval-sweep (no .ssa artifacts in this run: PHASE 2 was skipped)"
+else
+  MIDCVAL_BIN="$ROOT/lean/.lake/build/bin/midcval"
+  # BUILD ONCE, CACHED: the binary is rebuilt only when a Midcval source (or the
+  # lakefile) is newer than it.  `lake` comes from the toolchain the Lean lane
+  # records (ELAN_HOME); a missing toolchain is a phase FAIL, not a skip.
+  need=0
+  if [ ! -x "$MIDCVAL_BIN" ]; then need=1
+  elif [ -n "$(find "$ROOT/lean/Midcval" "$ROOT/lean/lakefile.lean" -newer "$MIDCVAL_BIN" -print -quit 2>/dev/null)" ]; then need=1
+  fi
+  if [ "$need" = "1" ]; then
+    ( cd "$ROOT/lean" && ELAN_HOME="${ELAN_HOME:-/agent-home/.elan}" PATH="${PATH}:/agent-home/.elan/bin" lake build midcval ) \
+      > "$OUT/midcval-build.txt" 2>&1 \
+      || { echo "FAIL midcval-sweep: lake build midcval failed:"; tail -n 20 "$OUT/midcval-build.txt"; fail=$((fail+1)); need=2; }
+  fi
+  if [ "$need" != "2" ]; then
+    # THE REGISTERED GROUP OUTPUTS, and nothing else: PHASE 2.5 also leaves
+    # <name>.nat.ssa (the natdepth rows' raised-limit variant) in $OUT, and a
+    # directory glob would drag those in as artifacts the corpus never pinned.
+    : > "$OUT/midcval-list.txt"
+    for ((i=0;i<ngroup;i++)); do
+      [ -f "${GOUT[$i]}" ] && printf '%s\n' "${GOUT[$i]}" >> "$OUT/midcval-list.txt"
+    done
+    if MIDCVAL_BIN="$MIDCVAL_BIN" bash "$ROOT/tools/midcval/gate-sweep.sh" \
+         --list "$OUT/midcval-list.txt" --jobs "$JOBS" > "$OUT/midcval-sweep.txt" 2>&1; then
+      echo "PASS midcval-sweep $(sed -n '1p' "$OUT/midcval-sweep.txt" | sed 's/^midcval-sweep: //')"
+      sed -n '2,3p' "$OUT/midcval-sweep.txt" | sed 's/^/  /'
+    else
+      echo "FAIL midcval-sweep (frame-contract validator: a regression, a REFUSED shape, a stale baseline, or a fixture off its pin)"
+      sed 's/^/  /' "$OUT/midcval-sweep.txt" | head -n 120
+      fail=$((fail+1))
+    fi
+  fi
+fi
+
 # ============================ PHASE 3: checks ============================
 # dispatch <kind> <idx> — runs ONE row.  It is called in a SUBSHELL (see
 # `run_row`), so its `pass`/`fail` counters are the row's own verdict and the

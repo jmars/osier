@@ -24,6 +24,9 @@
 #
 # Expected: R2 1 — `%s1` of $q_demo_wparamCell (mask 255, live = 2); nothing
 # from $q_demo_lparamCell; exit 1.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
+type :val = align 8 { l }
 function l $q_demo_wparamCell(w %a0) {
 @start
 	%f =l alloc8 40

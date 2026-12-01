@@ -42,6 +42,8 @@
 # disagree by the whole row set, which is what this file pins.
 # misaligned-store-aligned.ssa is the aligned twin (`add %s0, 0`) and PASSES on
 # BOTH binaries, so the rule keys on the OFFSET and not on "a store happened".
+# expect: FAIL R1 0 R2 2 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_probe_misalignedStoreL(l %a0) {
