@@ -600,8 +600,22 @@ evalStep e env k m =
                 Nothing ->
                     Fail "interpreter: continue outside a loop"
 
-        StreamRef _ ->
-            Fail "interpreter: a StreamRef reached the evaluator (the Mid host route is not modelled)"
+        StreamRef r ->
+            -- `Mid.Qbe.Lower`'s StreamRef arm is literally "materialize the
+            -- stream's NAME as a symbol Value, then run the REAL `value`
+            -- primitive" (`lowerLit (LSymbol varName)` + `rt_prim "value"`):
+            -- `Rt.value` is the runtime's own values-table lookup, which is
+            -- where `Rt.boot` wired `*stinput*`/`*stoutput*`/`*sterror*`.  So
+            -- this lane mirrors it by CALLING `Rt.value` — no stream object is
+            -- modelled here, and the cells it answers are the boot's own.  It
+            -- used to refuse, which is why a `Platform.worker` whose init
+            -- performs an effect (`Io.writeString` -> `Runtime.writeString` ->
+            -- the `stdout` pseudo-global) died before B5's oracle could run.
+            let
+                ( sym, m1 ) =
+                    symbolValue r.varName m
+            in
+            callKey "Rt.value" [ sym ] k m1
 
         Unsafe node ->
             evalUnsafe node env k m
@@ -1697,12 +1711,12 @@ litMatches : Lit -> Int -> Mach -> Bool
 litMatches lit v m =
     case lit of
         LNumber n ->
-            modBy 8 v == 0 && v // 8 == n
+            modBy 8 v == 0 && wordOf v == n
 
         LNumberBig s ->
             case strToInt s of
                 Just n ->
-                    modBy 8 v == 0 && v // 8 == n
+                    modBy 8 v == 0 && wordOf v == n
 
                 Nothing ->
                     False
@@ -1717,7 +1731,20 @@ litMatches lit v m =
                 && bytesEq (List.map (\i -> byteAt (payloadWord v 0 m + i) m) (List.range 0 (byteLength s - 1))) (utf8 s)
 
         LSymbol s ->
-            symbolNameEq v s m
+            -- A symbol literal's match is the native lane's `Rt.=` prim
+            -- (`payload(a, 0) == payload(b, 0) || Rt.symEq(a, b, 0)`): same
+            -- TAG (heap), same KIND (symbol), same NAME.  This arm used to
+            -- pass the tagged cell straight to `symbolNameEq`, i.e. it read the
+            -- VALUE as a C-string pointer, so `case () of () ->` — `()` is
+            -- `LSymbol "()"` on both the literal and the pattern side
+            -- (Mid.FromAst) — never matched: MEASURED "non-exhaustive case (no
+            -- alt matched): the scrutinee is word 8689, tag 1, kind 2", which
+            -- is every `Platform.program`/`worker` (their `config.init ()`).
+            -- The name is body word 0 (`MTagEq` above reads it the same way,
+            -- and a code-2 cell is what `symbolValue`/`Rt.intern` build).
+            modBy 8 v == 1
+                && kindOf (untag v) m == 2
+                && symbolNameEq (payloadWord v 0 m) s m
 
         LFloat _ ->
             False
@@ -1736,9 +1763,43 @@ untag w =
     w - 1
 
 
+{-| A fixnum word's VALUE: the tag bits shifted out.
+
+`v // 8` was the obvious spelling and it is `(v / 8) | 0` — a 32-BIT quotient —
+so every word above 2^31 read back wrapped (`1414213562373` read as
+`1169321989`; that read is what made `1414213562373 // 10` answer 116932198,
+B10's measured divergence, and `String.fromInt 1414213562373` print
+"1169321989").  `divPow2` splits the word at 2^32 so both quotients fit i32.
+Exact for every word an Elm Int holds (`|v| < 2^53`), which is the whole range
+this machine can represent at all — a fixnum VALUE is exact only to 2^50,
+because `mknum` packs `n * 8`.
+-}
 wordOf : Int -> Int
 wordOf v =
-    v // 8
+    if v < 0 then
+        0 - divPow2 8 536870912 (0 - v)
+
+    else
+        divPow2 8 536870912 v
+
+
+{-| `m / lowDiv` for `0 <= m < 2^53`, where `lowDiv` is a power of two and
+`highMul` is `2^32 / lowDiv`: split at 2^32, divide each half with an i32-range
+quotient (the high half's is `< 2^21`) and reassemble.  All three ops are
+identical on BOTH of this module's lanes (real elm for the node driver, our own
+compiler for the selfhost manifest): `+ *`, `modBy`, and `//` only where the
+quotient fits i32.
+-}
+divPow2 : Int -> Int -> Int -> Int
+divPow2 lowDiv highMul m =
+    let
+        lo =
+            modBy 4294967296 m
+
+        hi =
+            (m - lo) // 4294967296
+    in
+    hi * highMul + (lo // lowDiv)
 
 
 mknum : Int -> Int
@@ -1773,7 +1834,7 @@ payloadWord v i m =
 
     else if tag == 0 then
         if i == 0 then
-            v // 8
+            wordOf v
 
         else
             0
@@ -1810,7 +1871,7 @@ payloadField32 v i m =
         signExtend32 (loadW (v - 1 + 8 * i) m)
 
     else if i == 0 && tag == 0 then
-        signExtend32 (v // 8)
+        signExtend32 (wordOf v)
 
     else if i == 0 && (tag == 3 || tag == 4) then
         if tag == 3 then
@@ -1872,7 +1933,7 @@ vecBody v m =
         Ok (untag v)
 
     else if tag == 0 then
-        Ok (v // 8)
+        Ok (wordOf v)
 
     else
         Err ("interpreter: vecbody of a non-heap word (tag " ++ String.fromInt tag ++ ")")
@@ -2245,11 +2306,24 @@ storeWordBytes addr v i m =
 
 {-| `v / 256` rounding toward -Infinity, which is what the byte decomposition
 needs: `modBy 256` is already the floor remainder, so subtracting it first
-makes the division exact for negatives too (`(v - modBy 256 v) // 256`).
+makes the remainder's sign the word's.
+
+The quotient is taken with `divPow2`, not `//`: `(v - modBy 256 v) // 256` is
+`(...) | 0`, a 32-BIT quotient, so a word above 2^39 (2^31 * 256) stored its
+upper bytes from a wrapped quotient — the same class as B10's division fix,
+in the byte store rather than in `Rt./`.
 -}
 floorDiv256 : Int -> Int
 floorDiv256 v =
-    (v - modBy 256 v) // 256
+    let
+        m =
+            v - modBy 256 v
+    in
+    if m < 0 then
+        0 - divPow2 256 16777216 (0 - m)
+
+    else
+        divPow2 256 16777216 m
 
 
 byteAt : Int -> Mach -> Int
@@ -2991,6 +3065,96 @@ callSymAddr addr args k m =
         Fail ("interpreter: call through the unmodelled code address " ++ String.fromInt addr)
 
 
+{-| THE RAW DIVIDE MIRROR (B10).  `RawBin RDiv` is `runtime.mid`'s `Rt./`
+body: `mknum(payload(n, 0) / payload(d, 0))` where `n / d` is QBE's i64 `div`.
+This lane mirrored it with Elm's `//`, which is `(a / b) | 0` — a 32-bit
+quotient — so `1414213562373 // 10` answered 116932198 and the Prelude's
+decimal loops (`intDigits`, `jsFloatText`) corrupted every number with more
+than ~10 digits.
+
+WHY NOT `truncate (toFloat a / toFloat b)`: this module is ALSO a selfhost
+manifest source, and on that lane `truncate` lowers to `Rt.truncate`, whose
+`ftoi32` is 32 bits — exactness would just change lanes.  `divMag` builds the
+quotient with the double's own INTEGER arithmetic (subtract the divisor's
+powers of two, largest first), which is identical on both lanes: `+ - *`,
+`<`, `modBy`, and only i32-range quotients.
+
+EXACT RANGE: `|a| < 2^52`, `|b| < 2^52`.  Outside it the old expression stands:
+a fixnum VALUE is exact only to 2^50 anyway (`mknum` packs `n * 8` as a double),
+so those operands are already approximations with no right bits to preserve.
+Division by zero never reaches here — `Rt./` refuses a zero divisor (and
+INT64_MIN / -1) BY NAME before the raw op; 0 is the old answer, kept explicit
+so no loop is entered with a zero divisor.
+-}
+divWord : Int -> Int -> Int
+divWord a b =
+    if b == 0 || a == 0 then
+        0
+
+    else if a >= 4503599627370496 || a <= -4503599627370496 || b >= 4503599627370496 || b <= -4503599627370496 then
+        a // b
+
+    else
+        let
+            q =
+                divMag (absInt a) (absInt b)
+        in
+        if (a < 0) == (b < 0) then
+            q
+
+        else
+            0 - q
+
+
+absInt : Int -> Int
+absInt x =
+    if x < 0 then
+        0 - x
+
+    else
+        x
+
+
+{-| `na / nb`, truncating, for `0 <= na <= 2^52` and `0 < nb <= 2^52`: binary
+long division by the divisor's POWERS OF TWO, taken from the largest multiple
+(`nb * 2^k <= na`, so every multiple is an exact double) down to `nb` itself.
+`q * 2 + bit` stays under 2^53, so the quotient accumulates exactly.
+-}
+divMag : Int -> Int -> Int
+divMag na nb =
+    divBits na 0 (multList na [ nb ])
+
+
+multList : Int -> List Int -> List Int
+multList na acc =
+    case acc of
+        top :: _ ->
+            -- `top * 2` is exact (`top <= na <= 2^52`), and the guard is what
+            -- stops the list at the largest multiple that can be subtracted.
+            if top * 2 <= na then
+                multList na (top * 2 :: acc)
+
+            else
+                acc
+
+        [] ->
+            []
+
+
+divBits : Int -> Int -> List Int -> Int
+divBits r q mults =
+    case mults of
+        m :: rest ->
+            if r >= m then
+                divBits (r - m) (q * 2 + 1) rest
+
+            else
+                divBits r (q * 2) rest
+
+        [] ->
+            q
+
+
 binOp : RawBinOp -> Int -> Int -> Int
 binOp op a b =
     case op of
@@ -3004,7 +3168,7 @@ binOp op a b =
             a * b
 
         RDiv ->
-            a // b
+            divWord a b
 
         RBitAnd ->
             signExtend32 (Bitwise.and (toInt32 a) (toInt32 b))
