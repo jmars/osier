@@ -1,33 +1,67 @@
 module A3GivenParked exposing (main)
 
--- NEGATIVE (A3 U1) — THE IMPLICIT PARAMETER'S PARKED SEAT, by name.
+-- POSITIVE (A3 P6/U4) — THE `given` INSIDE A POLYMORPHIC `type` BINDER.
 --
--- `(given Decode a)` is the modular-implicits marker (A3): the constraint a use
--- site would resolve against the instance table. The parser (U1) accepts the
--- prefix in every parenthesized type — it is the rank-2 `Bound`'s twin, and it
--- is parsed as an OPTIONAL prefix of the parens arm so an ordinary `(List Int)`
--- is untouched. The CHECKER is what refuses the positions it does not
--- implement, at the unit's door, before any inference (`Env.firstGiven`).
+-- This file was the NEGATIVE row of the same name (`a `given` constraint inside
+-- a polymorphic `type` binder is parked (A2b)`): a constraint under a SKOLEM was
+-- its own rule, and A3 U1 refused it by name rather than resolving an instance
+-- for a variable the signature promises to keep abstract. P6/U4 lands the rule,
+-- and the row FLIPS here to the positive it was parked for. Both binder seats
+-- are in this one program:
 --
--- This fixture spells the PARKED seat: the constraint sits inside a nested
--- `type a.` binder, i.e. under a SKOLEM. Resolving an instance against a
--- skolemised variable is a rule of its own, not a smaller version of U2's
--- table — so it is refused with its own name (parked with A2b) and it must
--- STAY refused when U2 lands, which is why this is the gate's row and not a
--- TestMain row. The unresolved-constraint refusal
--- (`a `given` constraint is not resolved yet (A3 U2: the instance table)`) is
--- the U1 placeholder for the work U2 does, and it is pinned in TestMain's
--- `a3GivenRows` instead: it is the row that MOVES.
+--   * `twice`'s `type f.` is a SIGNATURE-level binder (the `bound` prefix). Its
+--     `(given Functor f)` is the DEFERRED seat: resolution is ANSWERED `Nothing`
+--     for it (Env.givenParameterNodes), so no instance is looked up, no choice
+--     is recorded, and no call site of `twice` is spliced. Under the erased
+--     reading the constraint IS the first ordinary parameter of a first-class
+--     function type (`Functor f -> f Int -> f Int`), and `twice`'s body uses it
+--     as exactly that: `r.fmap identity xs`. The dictionary arrives from
+--     whoever instantiates `f` — here `use`'s body does it with `functorList`.
+--     Resolving at the clause instead is what the old row pinned: `f` is a
+--     skolem, no table row unifies, and the refusal read
+--     `no instance for … Functor f matches … functorList : … Functor List`.
+--   * `use`'s `(type f. …)` is a NESTED binder, i.e. a `TypeAnnotation.Bound`
+--     inside a domain, and its body's arrow domains are dictionary positions
+--     again (the door's `TA.Bound` arm restarts the spine) — so the surface is
+--     legal where the parked rule used to refuse it.
 --
--- Pinned substring: `a `given` constraint inside a polymorphic `type` binder is
--- parked (A2b)`.
+-- WHAT THIS MEASURES, end to end: `main = use twice` with `twice` returning its
+-- argument unchanged through the dictionary — 7 + 8 = 15. A door that refused
+-- the nested binder reds the compile; a clause that resolved `twice`'s
+-- constraint reds it too; a splice of `twice`'s dictionary at a call site
+-- (`use twice functorList`) reds it by arity; and reading the dictionary as
+-- anything but `f Int -> f Int` reds the 15.
+--
+-- WOULD FAIL: a `type f.` binder whose variable is kinded `KType` (the class
+-- application `Functor f` is then kind-ill-formed — prescan clause (2),
+-- `bindBinderNames` reads `Ctx.typeKinds`), a deferred parameter that still
+-- records a choice (`a3GivenU2Rows` pins the count), and the two refusals the
+-- unit must NOT widen: `a3_given_rank2` (a binder INSIDE a class argument) and
+-- `given_codec_parametric` (a GADT index, rigid) stay refused, both on their own
+-- gate rows.
 
 
-use : (type a. (given Decode a) -> a -> a) -> Int
+type Functor f
+    = Functor { fmap : (a -> b) -> f a -> f b }
+
+
+given functorList : Functor List
+functorList =
+    Functor { fmap = map }
+
+
+twice : type f. (given Functor f) -> f Int -> f Int
+twice d xs =
+    case d of
+        Functor r ->
+            r.fmap identity xs
+
+
+use : (type f. (given Functor f) -> f Int -> f Int) -> Int
 use g =
-    0
+    sum (g functorList [ 7, 8 ])
 
 
 main : Int
 main =
-    0
+    use twice

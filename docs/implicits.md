@@ -104,6 +104,7 @@ exists.
 | more than one unifies | `ambiguous instance for M.C τ: M1, M2` | `a3_given_ambig` |
 | no candidate at all | `no instance for M.C τ` | `a3_given_none`, `a3_given_wildcard` |
 | candidates exist, none unifies | `no instance for M.C τ matches M.inst : C σ` | `a3_given_wrong`, `given_codec_parametric` |
+| the class argument MENTIONS a `type` binder's variable | NO resolution: the constraint is an ordinary dictionary parameter, supplied at the instantiation site (§6) | `a3_given_parked` |
 
 **Resolution runs ONCE per clause, before the body**, and the chosen instance is
 RECORDED — never re-resolved inside a branch or under a frozen-body re-check. The
@@ -112,6 +113,18 @@ are the reason: a per-recheck resolution would be order-sensitive there, and the
 symptom would be a residual typechecked against the wrong dictionary. The marker
 is also ERASED from the clause's types (zero `$given` bytes reach a `.ssa`,
 measured), so a re-check cannot re-resolve even in principle.
+
+**The fifth outcome is DEFERRAL (§6), and it is not a resolution at all.** When a
+constraint's class application mentions a variable bound by the signature's own
+`type f.` binder, `Env.givenParameterNodes` answers `Nothing` for it: no table
+lookup, no recorded choice, no call-site splice. The erased type is an ordinary
+first-class function type (`type f. (given Functor f) -> f Int -> f Int` becomes
+`Functor f -> f Int -> f Int`), so the dictionary is supplied by whoever
+INSTANTIATES the binder — the same ordinary-argument mechanism the clause's own
+`given` uses. A constraint that does not mention the binder
+(`type f. (given Show Int) -> …`) has a fixed type and keeps resolving (§2's
+table above). The deferral is what makes the seat sound: resolution is the only
+thing that can disagree between call sites, and a deferred constraint has none.
 
 ## 3. What the elaborated program is
 
@@ -169,7 +182,7 @@ a functor may take a dictionary as an ordinary argument.
   Functor List`, the parametric consumer `fmap : (given Functor f) -> (a -> b) ->
   f a -> f b`, and a program reading it at two element types (`"1,2|6,8"`); the
   Maybe twin is a separate module because resolution runs once per callee clause
-  (§5.7's rule); gate row `hkt_example`. The kind machinery behind it is A5's and
+  (§5.8's rule); gate row `hkt_example`. The kind machinery behind it is A5's and
   is documented in `docs/hkt.md`.
 
 ## 5. The boundaries (each MEASURED, none of them a soundness hole)
@@ -208,7 +221,15 @@ a functor may take a dictionary as an ordinary argument.
 6. **A `given` in a `let`-bound function's signature** is not walked by the
    validator (it walks top-level declarations). Harmless — such a clause resolves
    nothing — but the marker there means nothing.
-7. **Two instances of one class make a PARAMETRIC consumer ambiguous**
+7. **A constraint over a `type` binder's variable is DEFERRED, not resolved**
+   (§6): `type f. (given Functor f) -> …` takes its dictionary from whoever
+   instantiates `f`, and the caller spells it. Two consequences worth naming: a
+   call site of such a function is NOT spliced (the caller writes the dictionary,
+   unlike a clause-level `given`), and the checker cannot tell an instantiation
+   that has no instance at all — there is nothing to resolve, so an instantiation
+   at a type with no instance is a value-level argument the user must supply
+   rather than a refusal. Pinned by TestMain's `a3GivenP6Rows`.
+8. **Two instances of one class make a PARAMETRIC consumer ambiguous**
    (`Alt (First Int)` + `Alt (Last Int)` → `ambiguous instance for … .Alt a`).
    Concrete constraints stay precise; this is the §2 incompleteness measured on
    the trout shape (`examples/research/given-alternative/GivenAltTwoInstances.elm`
@@ -231,20 +252,46 @@ the `{| r |}` bare-tail-first spelling (a parser gap).
 v1 has **no search**: one table pass, so the termination restriction is vacuous
 here and belongs to the inductive-search item above.
 
-**The `given` inside a polymorphic `type` binder stays parked (A4's U4 / P6).** A4 spelled
-every dictionary EXPLICITLY — `{ run : (type f. Functor f -> (a -> f b) -> s -> f t) }` passes
-`functorIdentity` by hand, which is A3's D3 elaboration (`Functor f =>` *is* that arrow after
-dictionary passing; `docs/lenses.md`). Resolving a `$given` domain of a freshly instantiated
-polytype at an application is its own unit with its own red-first rows. Both walls are pinned
-now, verbatim on the A4 tree (`ecd6ba7`):
+### The `given` inside a polymorphic `type` binder — LANDED (A4's U4 / P6)
+
+This was the second half of the parked pair, and it is now a rule instead of a
+refusal. A3 U1 refused a constraint under a nested `type` binder by name
+(`a `given` constraint inside a polymorphic `type` binder is parked (A2b)`),
+because resolving an instance against a SKOLEM is not a smaller version of the
+table. P6/U4 answers it by not resolving at all:
+
+- **The surface is legal at both binder spellings.** A nested `(type f. …)`
+  restarts the arrow spine in the door's walk (`Env.givenIn`'s `TA.Bound` arm,
+  and `givenPositionsOk`'s `TForall` arm on the converted side), because a
+  binder's body is a FIRST-CLASS FUNCTION TYPE: its arrow domains are exactly
+  where a caller supplies the dictionary, not a clause's parameter list.
+- **A constraint over the binder's variable is DEFERRED.** The walk pairs the
+  constraint with the signature's `type f.` names, and a class application that
+  mentions one is answered `Nothing` — no lookup, no recorded choice, no
+  splice. A constraint under the same binder with a FIXED type resolves as
+  usual.
+- **The dictionary is supplied at the INSTANTIATION site** — the erased type is
+  `Functor f -> f Int -> f Int`, an ordinary argument, which is the same
+  dictionary-passing mechanism A3's clause-level `given` uses (D3).
+- **The binder variable's kind comes from the class.** A bare binder variable at
+  a class position (`Functor f`) is kinded from the class's declared parameter
+  kinds — prescan clause (2), `bindBinderNames` reading `Ctx.typeKinds`. This
+  was the prerequisite the earlier units named: without it the variable was
+  `KType`, which admits ANY binding.
+- **The GADT-index wall is untouched.** `(given Codec a)` where `a` is a direct
+  index of `Codec` stays rigid (`Env.gadtIndexVars`) and stays refused: a
+  variable a GADT CONSTRUCTOR fixes is not a binder variable, so the deferral is
+  unreachable there.
+
+`a3_given_parked` flips to the positive it was parked for: the fixture carries
+both seats (a signature-level `type f.` binder whose dictionary is deferred and
+used at the skolem, and a nested `(type f. …)` binder) and prints `15`; the
+unit's rows are TestMain's `a3GivenP6Rows`. The pair's OTHER wall stays, and it
+is a different wall — a binder inside the constraint's class argument:
 
 ```
-PASS a3_given_parked: err type error at 26:16: a `given` constraint inside a polymorphic `type` binder is parked (A2b)
 PASS a3_given_rank2: err type error at 24:19: a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation
 ```
-
-They are two different walls: the first is the `given` INSIDE a binder (U4 flips it); the second
-is a binder inside the constraint's class argument (it stays).
 
 ## 7. Reproduce
 
@@ -260,9 +307,10 @@ tests/elm-fixtures/run-elm-gate.sh          # the rows: a3_given_*, given_alt, g
 ```
 
 The gate rows are the register of what is pinned: `a3_given_show`,
-`a3_given_decode`, `a3_given_here` (positives), `a3_given_ambig`,
-`a3_given_none`, `a3_given_wrong`, `a3_given_parked`, `a3_given_rank2`,
+`a3_given_decode`, `a3_given_here`, `a3_given_parked` (positives),
+`a3_given_ambig`, `a3_given_none`, `a3_given_wrong`, `a3_given_rank2`,
 `a3_given_wildcard` (refusals), plus `given_alt`, `given_codec` and
 `given_codec_parametric` for the two examples. TestMain's `a3GivenU2Rows` /
-`a3GivenU3Rows` pin the table, the recorded choice, the insertion and the
-clause-shape invariants that a fixture cannot read.
+`a3GivenU3Rows` / `a3GivenP6Rows` pin the table, the recorded choice, the
+insertion, the DEFERRAL (no choice, no splice) and the clause-shape invariants
+that a fixture cannot read.

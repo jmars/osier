@@ -278,7 +278,7 @@ collectDecl self typeTable typeKinds gadtNames node env =
                     self ++ "." ++ nodeString aliasDecl.name
 
                 alias =
-                    buildAlias self qname typeTable (Dict.size env.aliases) aliasDecl
+                    buildAlias self qname typeTable typeKinds (Dict.size env.aliases) aliasDecl
             in
             insertAlias qname alias env
                 |> (\e ->
@@ -375,14 +375,14 @@ position — a generic used as a row tail becomes `KRow`). `genericVars` mirrors
 env.aliases` at the call site): it selects the alias's OWN sentinel range, so
 two aliases never share a sentinel (see the `Alias` doc).
 -}
-buildAlias : String -> String -> TypeTable -> Int -> TypeAlias.TypeAlias -> Alias
-buildAlias self qname typeTable index aliasDecl =
+buildAlias : String -> String -> TypeTable -> Dict String (List Kind) -> Int -> TypeAlias.TypeAlias -> Alias
+buildAlias self qname typeTable typeKinds index aliasDecl =
     let
         generics =
             List.map nodeString aliasDecl.generics
 
         ( body, varMap ) =
-            convertAliasBody self typeTable index (Node.value aliasDecl.typeAnnotation)
+            convertAliasBody self typeTable typeKinds index (Node.value aliasDecl.typeAnnotation)
     in
     { name = qname
     , generics = generics
@@ -413,11 +413,11 @@ aliasSentinelBase index =
 -- can allocate are `aliasSentinelBase index` … `aliasSentinelBase index -
 -- (aliasSentinelStride - 1)`; the stride must exceed the alias's generic count
 -- (`firstBadBinder` refuses the other direction by name).
-convertAliasBody : String -> TypeTable -> Int -> TA.TypeAnnotation -> ( Type, Dict String VarId )
-convertAliasBody self typeTable index ann =
+convertAliasBody : String -> TypeTable -> Dict String (List Kind) -> Int -> TA.TypeAnnotation -> ( Type, Dict String VarId )
+convertAliasBody self typeTable typeKinds index ann =
     let
         ( body, ctx1 ) =
-            convert { self = self, typeTable = typeTable, vars = Dict.empty, next = aliasSentinelBase index, step = -1, labelBinders = [], binders = 0, holes = [] } ann
+            convert { self = self, typeTable = typeTable, typeKinds = typeKinds, vars = Dict.empty, next = aliasSentinelBase index, step = -1, labelBinders = [], binders = 0, holes = [] } ann
     in
     ( body, ctx1.vars )
 
@@ -524,7 +524,7 @@ ctorScheme self typeTable typeKinds typeName generics argAnnos maybeResult =
             List.foldl (\n c -> Tuple.second (typeVar KRow n c))
                 (List.foldl (\n c -> Tuple.second (typeVar KLabel n c))
                     (List.foldl preBindGeneric
-                        { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0, holes = [] }
+                        { self = self, typeTable = typeTable, typeKinds = typeKinds, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0, holes = [] }
                         adtKinds
                     )
                     labelNames
@@ -755,7 +755,7 @@ signatureScheme self typeTable typeKinds gadtNames bound annNode =
                 (List.foldl (\( n, kind ) c -> Tuple.second (typeVar kind n c))
                     (List.foldl (\n c -> Tuple.second (typeVar KRow n c))
                         (List.foldl (\n c -> Tuple.second (typeVar KLabel n c))
-                            { self = self, typeTable = typeTable, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0, holes = [] }
+                            { self = self, typeTable = typeTable, typeKinds = typeKinds, vars = Dict.empty, next = 0, step = 1, labelBinders = [], binders = 0, holes = [] }
                             labelNames
                         )
                         rowNames
@@ -1755,15 +1755,6 @@ givenPositionMessage =
     "a `given` constraint is only legal on a function's top-level parameter (its arrow domain); it is refused in a result, a record field, a constructor, a port, a type argument, or a type alias body"
 
 
-{-| THE PARKED SEAT's name: a constraint under a nested `type` binder is A2b's
-question (resolving an instance against a SKOLEM is a rule of its own), not a
-smaller version of A3 U2's.
--}
-givenParkedMessage : String
-givenParkedMessage =
-    "a `given` constraint inside a polymorphic `type` binder is parked (A2b)"
-
-
 {-| THE INSTANCE DECLARATION's shape rule: a `given` declaration's signature is
 the CLASS CONSTRAINT (`Show Int`), because that is what the instance table
 stores and what a use site's `C τ` unifies against. A function type there
@@ -1835,11 +1826,12 @@ annotation sites walked are exactly `firstBadBinder`'s — a function or port
 signature, a constructor's argument or result type, and an alias body — because
 that is every place an annotation becomes a scheme.
 
-THREE ANSWERS, one walk: under a nested `type` binder the constraint is PARKED
-(`givenParkedMessage`, A2b's seat — resolving against a SKOLEM is a rule of its
-own); on a FUNCTION SIGNATURE's top-level arrow spine, in domain position, it is
-LEGAL (`givenParameterNodes` is the clause's view of the same seats); anywhere
-else it is refused with `givenPositionMessage`.
+TWO ANSWERS, one walk (the parked seat RETIRED, A3 P6/U4): on an arrow spine,
+in domain position, the constraint is LEGAL (`givenParameterNodes` is the
+clause's view of the same seats) — and a nested `type` binder RESTARTS the
+spine, because its body is a first-class function type whose domains are where
+a caller supplies the dictionary; anywhere else it is refused with
+`givenPositionMessage`.
 
 This is the SYNTACTIC half. `firstBadGivenPosition` is the CONVERTED half: a
 constraint that reaches a refused position through an ALIAS is invisible here
@@ -1860,7 +1852,7 @@ declarationGiven decl =
                 Just (Node _ sig) ->
                     -- `onSpine = True`: this is a clause's own signature, the
                     -- one seat whose arrow domains bind a dictionary.
-                    givenIn False True False sig.typeAnnotation
+                    givenIn True False sig.typeAnnotation
 
                 Nothing ->
                     Nothing
@@ -1868,13 +1860,13 @@ declarationGiven decl =
         AliasDeclaration alias ->
             -- An alias body is a TYPE-LEVEL function: a constraint there could
             -- be applied in any position at all, so no seat in it is legal.
-            givenIn False False False alias.typeAnnotation
+            givenIn False False alias.typeAnnotation
 
         CustomTypeDeclaration custom ->
             firstFound (List.map constructorGiven custom.constructors)
 
         PortDeclaration sig ->
-            givenIn False False False sig.typeAnnotation
+            givenIn False False sig.typeAnnotation
 
         InfixDeclaration _ ->
             Nothing
@@ -1889,14 +1881,14 @@ constructorGiven ctor =
         valueConstructor =
             Node.value ctor
     in
-    case firstFound (List.map (givenIn False False False) valueConstructor.arguments) of
+    case firstFound (List.map (givenIn False False) valueConstructor.arguments) of
         Just found ->
             Just found
 
         Nothing ->
             case valueConstructor.result of
                 Just result ->
-                    givenIn False False False result
+                    givenIn False False result
 
                 Nothing ->
                     Nothing
@@ -1907,70 +1899,141 @@ the signature's top-level arrow chain, `Just` the constraint's own node when tha
 domain is a `(given C t)` parameter. `Type.Infer.inferClause` pairs this with
 `peelArity`'s argument types, so a constraint is resolved against the converted
 type the signature gave that very parameter.
+
+THE DEFERRED SEAT (A3 P6/U4), `bound` = the signature's own `type f.` names: a
+constraint whose class application MENTIONS one of them is answered `Nothing`,
+exactly like a domain that is not a constraint at all. Resolution against a
+table row cannot be right there — the argument is a SKOLEM, so no instance
+unifies, and a resolution that "succeeded" would be an instance chosen for a
+variable the signature promises to keep abstract. Under the ERASED reading the
+constraint is instead the ordinary dictionary parameter of a first-class
+function type (`Functor f -> f Int -> f Int`), supplied at the INSTANTIATION
+site by whoever writes the dictionary argument — the same ordinary-argument
+mechanism the clause's own `given` uses, with no table lookup anywhere. So
+`Nothing` here means: no choice recorded, no `givenTable` row, and every call
+site spells the dictionary. A constraint that does NOT mention the binder
+(`type f. (given Show Int) -> f Int -> f Int`) keeps resolving at the clause:
+its type is fixed, so a unique instance is still the right answer.
 -}
-givenParameterNodes : Node TA.TypeAnnotation -> List (Maybe (Node TA.TypeAnnotation))
-givenParameterNodes node =
+givenParameterNodes : List (Node String) -> Node TA.TypeAnnotation -> List (Maybe (Node TA.TypeAnnotation))
+givenParameterNodes bound node =
     case Node.value node of
         TA.FunctionTypeAnnotation left right ->
             let
                 here =
                     case Node.value left of
-                        TA.Given _ ->
-                            Just left
+                        TA.Given inner ->
+                            if List.any (\name -> mentionsBoundName (nodeString name) (Node.value inner)) bound then
+                                Nothing
+
+                            else
+                                Just left
 
                         _ ->
                             Nothing
             in
-            here :: givenParameterNodes right
+            here :: givenParameterNodes bound right
 
         _ ->
+            -- A NESTED `type f.` binder is a `TA.Bound` node INSIDE the
+            -- annotation, so this walk stops at it and every constraint under
+            -- it is deferred by construction (there is no entry to resolve).
             []
 
 
-{-| `underBinder` is True exactly when the node sits inside a nested
-`type <names>+ .` binder: that is the parked seat, and it stays parked through
-the arrow (a binder's whole body is skolem-scoped). `onSpine` is True only while
-walking a function signature's TOP-LEVEL arrow chain; `inDomain` marks the one
-position on that chain a constraint may occupy.
+{-| Does one annotation MENTION `name` — as a bare generic, an applied head, a
+record's label, or anywhere under an arrow, a binder, a constraint or a
+record? The DEFERRED seat's test: a class application that mentions a
+signature binder's name is over that binder's variable, whatever shape the
+mention takes.
 -}
-givenIn : Bool -> Bool -> Bool -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
-givenIn underBinder onSpine inDomain node =
+mentionsBoundName : String -> TA.TypeAnnotation -> Bool
+mentionsBoundName name ann =
+    case ann of
+        TA.GenericType other ->
+            other == name
+
+        TA.Typed (Node _ ( _, head )) args ->
+            head == name || List.any (\a -> mentionsBoundName name (Node.value a)) args
+
+        TA.Unit ->
+            False
+
+        TA.Tupled ts ->
+            List.any (\t -> mentionsBoundName name (Node.value t)) ts
+
+        TA.Record fields ->
+            List.any (fieldMentions name) fields
+
+        TA.GenericRecord _ (Node _ recordDef) ->
+            List.any (fieldMentions name) recordDef
+
+        TA.FunctionTypeAnnotation left right ->
+            mentionsBoundName name (Node.value left) || mentionsBoundName name (Node.value right)
+
+        TA.HoleType ->
+            False
+
+        TA.Bound _ inner ->
+            mentionsBoundName name (Node.value inner)
+
+        TA.Given inner ->
+            mentionsBoundName name (Node.value inner)
+
+
+fieldMentions : String -> Node TA.RecordField -> Bool
+fieldMentions name field =
+    let
+        ( fieldName, fieldType ) =
+            Node.value field
+    in
+    nodeString fieldName == name || mentionsBoundName name (Node.value fieldType)
+
+
+{-| `onSpine` is True while walking an arrow chain whose DOMAINS are dictionary
+positions; `inDomain` marks the current node as such a domain.
+
+A BOUND (a nested `type f.` binder) RESTARTS the walk as a spine: the binder's
+body is a first-class function type, not a clause's parameter list, and under
+the erased reading (see `givenParameterNodes`) its domains are exactly where a
+caller supplies the dictionary. The binder's body is therefore walked with
+`onSpine = True`, wherever the binder itself sits.
+-}
+givenIn : Bool -> Bool -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
+givenIn onSpine inDomain node =
     case Node.value node of
         TA.Given inner ->
-            if underBinder then
-                Just ( node, givenParkedMessage )
-
-            else if onSpine && inDomain then
+            if onSpine && inDomain then
                 -- The constraint's own annotation is a class application's
                 -- argument, never a domain position, and it is not on the
                 -- spine: nothing inside it may be a `given` parameter.
-                givenIn False False False inner
+                givenIn False False inner
 
             else
                 Just ( node, givenPositionMessage )
 
         TA.Bound _ inner ->
-            givenIn True False False inner
+            givenIn True False inner
 
         TA.FunctionTypeAnnotation left right ->
-            case givenIn underBinder onSpine onSpine left of
+            case givenIn onSpine onSpine left of
                 Just found ->
                     Just found
 
                 Nothing ->
-                    givenIn underBinder onSpine False right
+                    givenIn onSpine False right
 
         TA.Typed _ args ->
-            firstFound (List.map (givenIn underBinder False False) args)
+            firstFound (List.map (givenIn False False) args)
 
         TA.Tupled ts ->
-            firstFound (List.map (givenIn underBinder False False) ts)
+            firstFound (List.map (givenIn False False) ts)
 
         TA.Record fields ->
-            firstFound (List.map (givenField underBinder) fields)
+            firstFound (List.map givenField fields)
 
         TA.GenericRecord _ (Node _ recordDef) ->
-            firstFound (List.map (givenField underBinder) recordDef)
+            firstFound (List.map givenField recordDef)
 
         TA.Unit ->
             Nothing
@@ -1982,9 +2045,9 @@ givenIn underBinder onSpine inDomain node =
             Nothing
 
 
-givenField : Bool -> Node TA.RecordField -> Maybe ( Node TA.TypeAnnotation, String )
-givenField underBinder field =
-    givenIn underBinder False False (Tuple.second (Node.value field))
+givenField : Node TA.RecordField -> Maybe ( Node TA.TypeAnnotation, String )
+givenField field =
+    givenIn False False (Tuple.second (Node.value field))
 
 
 {-| A5 — THE HIGHER-KINDED DOOR, and the v1 kind rules that keep the fragment
@@ -3724,6 +3787,7 @@ unitCtx : File.File -> Ctx
 unitCtx file =
     { self = String.join "." (moduleNameOf file)
     , typeTable = buildTypeTable file.declarations file.imports
+    , typeKinds = collectFileTypeKinds (String.join "." (moduleNameOf file)) file.declarations
     , vars = Dict.empty
     , next = 0
     , step = 1
@@ -3765,8 +3829,9 @@ walk refuses an alias body at the alias's own node, which closes the direct
 route; this one closes the composed route, exactly as `firstBadPolyPosition`
 does for the rank-2 binder (the PH2 alias lesson).
 
-The two messages are `firstGiven`'s: PARKED under a nested `type` binder (A2b's
-seat), POSITION everywhere else. An instance declaration is checked here too,
+The message is `firstGiven`'s single one now (the PARKED seat was retired with
+A3 P6/U4 — a `TForall` restarts the spine, see `givenPositionsOk`). An instance
+declaration is checked here too,
 because its signature is the table's row: `given f : Int -> Int` is refused by
 name rather than silently entering no table.
 -}
@@ -3782,6 +3847,7 @@ firstBadGivenPosition env file =
         portCtx =
             { self = self
             , typeTable = buildTypeTable file.declarations file.imports
+            , typeKinds = collectFileTypeKinds self file.declarations
             , vars = Dict.empty
             , next = 0
             , step = 1
@@ -3912,9 +3978,11 @@ typeBadGivenPositionOn onSpine env ann t =
 
 {-| The position walk over a CONVERTED type: `onSpine` says we are still on a
 function signature's top-level arrow chain, `inDomain` that a constraint is
-ALLOWED exactly here. A `TForall` anywhere above a marker makes it PARKED
-(A2b's seat) — resolving an instance against a skolem is a rule of its own, and
-that is the message A3 U1's fixture pins.
+ALLOWED exactly here. A `TForall` above a marker RESTARTS the spine, the
+converted twin of the syntactic walk's `TA.Bound` arm: the binder's body is a
+function type of its own, so its domains are dictionary positions (A3 P6/U4 —
+the parked seat is retired; `givenParameterNodes` says which of those
+constraints are resolved at a clause and which are deferred).
 -}
 givenPositionsOk : Bool -> Bool -> Type -> Maybe String
 givenPositionsOk onSpine inDomain t =
@@ -3954,12 +4022,7 @@ givenPositionsOk onSpine inDomain t =
             firstFound (List.map (\( _, ft ) -> givenPositionsOk False False ft) row.fields)
 
         TForall _ body ->
-            case givenPositionsOk False False body of
-                Just _ ->
-                    Just givenParkedMessage
-
-                Nothing ->
-                    Nothing
+            givenPositionsOk True False body
 
         TVar _ ->
             Nothing
@@ -4896,6 +4959,7 @@ type alias Ctx =
     , next : Int
     , step : Int
     , typeTable : TypeTable
+    , typeKinds : Dict String (List Kind)
     , labelBinders : List String
     , binders : Int
     , holes : List VarId
@@ -5286,9 +5350,12 @@ prescans — A5 U2's clause (1), restricted to the binder's body (A4 U1):
     is the door's refusal, so such a program never reaches conversion);
   - anything else is `KType`.
 
-Clause (2) — a BARE binder variable at a class position (`Functor f`) — is not
-read here: it needs `typeKinds` inside `Ctx` (today a `signatureScheme`
-parameter) and is U4's prerequisite.
+Clause (2) — a BARE binder variable at a class position (`Functor f`) — IS read
+here (A3 P6/U4): `collectKarrowArgNames` reads the class's declared parameter
+kind out of `ctx.typeKinds`, which is why `Ctx` carries that table. Without it a
+binder name that only ever appears as a class ARGUMENT is kinded `KType`, and a
+`KType` variable admits anything (`kindAdmitsBinding`), so the class application
+would be kind-ill-formed and nothing would say so.
 
 The name is REMOVED from the context first so a shadowing binder gets a
 distinct variable even if the name was already bound, and `binders` advances so
@@ -5303,17 +5370,25 @@ bindBinderNames names inner ctx =
         headArities =
             collectHeadArities inner []
 
+        karrowNames =
+            collectKarrowArgNames ctx.typeTable ctx.self ctx.typeKinds inner []
+
         binderKind name =
             if List.member name rowNames then
                 KRow
 
             else
-                case headArityOf name headArities of
-                    Just arity ->
-                        arrowKindOf arity
+                case List.filter (\( n, _ ) -> n == name) karrowNames of
+                    ( _, kind ) :: _ ->
+                        kind
 
-                    Nothing ->
-                        KType
+                    [] ->
+                        case headArityOf name headArities of
+                            Just arity ->
+                                arrowKindOf arity
+
+                            Nothing ->
+                                KType
 
         ( qs, nextBinder ) =
             List.foldl
