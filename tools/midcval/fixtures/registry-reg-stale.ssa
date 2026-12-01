@@ -20,6 +20,9 @@
 # `live` word exempts SLOTS (R1b), never registers (R1a stays).  Exempting `%v`
 # made R3 vacuous for the one pattern the registry model was built to clear.
 # Expected: R3 fires, naming %v, on the first collecting call.
+# expect: FAIL R1 0 R2 0 R3 1 R5 0 R6 0
+
+type :val = align 8 { l }
 function l $q_demo_regRegStale(l %a0) {
 @start
 	%cell =l call $malloc(w 8)

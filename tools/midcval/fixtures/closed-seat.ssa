@@ -12,6 +12,8 @@
 # MEASURED before the fix: PASS (exit 0) — the seat test ran `demangle` without
 # stripping the printer's `q_` prefix, so no real `$q_` symbol ever matched and
 # the root arm was dead.  Expected: R3 fires on the seat call, naming %t0.
+# expect: FAIL R1 0 R2 0 R3 2 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_Rt_x2eallocVector(l %n) {

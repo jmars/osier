@@ -14,6 +14,9 @@
 # `val temp %v#0 is live across a collecting call` (exit 1).  Nothing else
 # fires (R2 0, R1b 0, R3 0, R5 0, R6 0): the frame and slots are the native
 # shape and `%u`/`%k1` are integer-only.
+# expect: FAIL R1 1 R2 0 R3 0 R5 0 R6 0
+
+type :val = align 8 { l }
 function l $q_demo_useShapeMulTemp(l %a0) {
 @start
 	%f =l alloc8 40

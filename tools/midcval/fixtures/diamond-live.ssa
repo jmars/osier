@@ -20,6 +20,8 @@
 #
 # MEASURED (unit 3): `liveHere := beforeHi` (MAX) -> R2 fires on %s1, live = 2;
 # `liveHere := beforeLo` (MIN) -> PASS, exit 0.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_demo_diamondLive(l %a0) {

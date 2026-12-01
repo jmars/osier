@@ -1,0 +1,70 @@
+# escape-by-store.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE ESCAPE RULE ON AN ADDRESS THAT LEFT THE SLOT MODEL (the width review's F3,
+# its probe P4).  `storel %s1, %c` writes a SLOT ADDRESS out to a heap cell; the
+# cell is then reloaded and a word written through the reloaded pointer.  That
+# write lands in this frame and no slot fact records it.
+#
+# THE GAP.  The write-through's destination (`%p`, a load result) resolves to no
+# slot, so `Cfg.overlapSlots` answered "no slots" and the write left every fact
+# untouched — while the READ side of the same alias denies (an unresolved load
+# address is `Fact.top`).  MEASURED, pre-fix binary: PASS with R2 0.
+#
+# THE FIX (Cfg.addrLeakOf + Flow.argUnplaced/transfer).  A defun that stores a
+# frame address where the slot model cannot see it has let the address out; from
+# then on every store, blit or call ARGUMENT the text cannot place tops the WHOLE
+# slot domain (`Flow.topSlots`).  Fail-closed, and the emit does not produce the
+# shape (MEASURED: 0 slot-address stores to a non-slot destination over the 196
+# gate artifacts).
+#
+# THE SHAPE.
+#   storel %a0, %s1            slot 1 := a word
+#   %c =l and %a0, -8          a payload cell (the tagged pointer's own word)
+#   storel %s1, %c             THE LEAK: a frame address stored into memory
+#   %p =l loadl %c             ... reloaded: an address the text cannot place
+#   %poison =l add %a0, 7      a word whose tag the scan DIES on (tag 7)
+#   storel %poison, %p         a write into the frame the model cannot follow
+#   storel 2, %lp              bump: `live = 2` scans slots 0 and 1
+#   call $q_demo_alloc(..)     R2 must fire, mask 255
+#
+# Expected: R2 1 — `%s0` of $q_probe_escapeByStore, mask 255 (TOP), live = 2.
+# FAIL 1, exit 1.  BEFORE the fix: PASS (exit 0) — the reloaded address resolved
+# to no slot, so the write escaped every check.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
+type :val = align 8 { l }
+
+function l $q_probe_escapeByStore(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	storel %a0, %s1
+	%c =l and %a0, -8
+	storel %s1, %c
+	%p =l loadl %c
+	%poison =l add %a0, 7
+	storel %poison, %p
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

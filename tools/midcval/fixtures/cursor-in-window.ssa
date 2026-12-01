@@ -24,6 +24,8 @@
 # collecting call in between (see `cursor-overwritten.ssa` for the other side).
 # Expected: R2 fires ONCE, on slot 1, tag 1 (HEAP pointer), mask 2, live = 2,
 # and nothing else (the calls take constants, so no param is live across them).
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_demo_cursorInWindow(l %a0) {

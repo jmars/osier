@@ -27,6 +27,8 @@
 # %s1 holds a genuine Value on both paths: it must stay SILENT (a report on
 # slot 1 would be the false refusal the two-mask repair is supposed to avoid).
 # Expected: R2 fires ONCE, on slot 0, tag-1 (HEAP pointer) wording, live = 2.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_demo_joinInterior(l %a0) {

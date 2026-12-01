@@ -16,7 +16,7 @@
 #
 # THE SHAPE, one instruction at a time.
 #   storel %v, %s1          slot 1 := a genuine Value
-#   call $q_demo_mut(l %s1) ESCAPING collecting call: slot 1 becomes TOP
+#   call $memset(l %s1, l 0, l 8) ESCAPING collecting call: slot 1 becomes TOP
 #   %t =l loadl %s1         the temp holds that unknown word (recorded HERE)
 #   storel 0, %s1           THE CLEAR — narrows slot 1, must not narrow the temp
 #   storel %t, %s0          slot 0 := the temp, which `live = 2` scans
@@ -27,18 +27,18 @@
 # word is laundered by an unrelated clear, which is the regression the review
 # found in the fix-round-1 arm.
 #
+# WHY AN UNCHECKED CALLEE (handoff-midcval-sweepfix's re-point).  A `q_*` symbol
+# is a Mid defun, and `Flow.escapeSlots` models a `q_*` callee's write through a
+# caller slot as a VAL or 0 (`Fact.valueCell`, the emit's out-parameter
+# discipline) — so this file's row went quiet (MEASURED: PASS) without the rule
+# it pins changing.  An EXTERN (`$memset`) keeps TOP, deny by default: it may
+# write arbitrary bytes through the address, which is the escape this file is
+# about.  `escape-middefun-safe.ssa` pins the `q_*` convention itself, as a PASS.
 # Expected: R2 1 — `%s0` of $q_probe_s1d_esc_clear, mask 255, live = 2; plus the
 # incidental R1b row on slot 1.  FAIL 2, exit 1.
+# expect: FAIL R1 1 R2 1 R3 0 R5 0 R6 0
 
 type :val = align 8 { l }
-
-function l $q_demo_mut(l %a0, l %p) {
-@start
-	%c =l add %p, 8
-	storel %c, %a0
-	%z =l call $q_demo_alloc(l 0)
-	ret %z
-}
 
 function l $q_probe_s1d_esc_clear(l %a0) {
 @start
@@ -59,7 +59,7 @@ function l $q_probe_s1d_esc_clear(l %a0) {
 @body
 	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
 	storel %v, %s1
-	%r =l call $q_demo_mut(l %s1)
+	%r =l call $memset(l %s1, l 0, l 8)
 	%t =l loadl %s1
 	storel 0, %s1
 	storel %t, %s0

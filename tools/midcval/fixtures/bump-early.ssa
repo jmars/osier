@@ -12,6 +12,8 @@
 # window `((1 <<< 0) - 1)` is EMPTY, and the row is missing.  MEASURED before
 # the fix: this file PASSed (exit 0) while scan-unsafe.ssa FAILed (R2 1).
 # Expected: R2 fires on the call, naming slot 0, live = 1.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 1
+
 type :val = align 8 { l }
 
 function l $q_demo_bumpEarly(l %a0) {

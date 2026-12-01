@@ -24,6 +24,8 @@
 # FAIL 1, exit 1.  BEFORE the fix: PASS (exit 0) — slot 0 was given slot 1's
 # Value fact by the whole-slot model.  Slot 1 is dead before the collecting call
 # (the blit is its last use), so no R1b row is incidental.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_probe_blitPartial(l %a0) {

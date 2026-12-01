@@ -23,6 +23,7 @@
 #
 # Expected: R2 1 — `%s0` of $q_probe_s1e_plain_clear, mask 3, live = 2.
 # FAIL 1, exit 1.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
 
 type :val = align 8 { l }
 

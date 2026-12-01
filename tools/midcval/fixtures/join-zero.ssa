@@ -21,6 +21,8 @@
 #   * slot 1 — the constant 0 alone, inside the window: the contract's other safe
 #     half.  A bare `&&` on `ptr` fires here.
 # Expected: PASS (exit 0) — no row at all.
+# expect: PASS R1 0 R2 0 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_demo_joinZero(l %a0) {

@@ -7,6 +7,8 @@
 # label outright.  Fail closed.
 # MEASURED before the fix: FAIL 1, no refusal.  Expected: REFUSED, exit 2,
 # naming @body.
+# expect: REFUSED
+
 type :val = align 8 { l }
 
 function l $q_demo_dupLabel(l %a0) {

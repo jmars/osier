@@ -16,7 +16,7 @@
 # THE SHAPE, one instruction at a time.
 #   %v =l call $q_demo_cons(..)  a Value: tag 1, the pointer
 #   storel %v, %s1               slot 1 := the Value
-#   call $q_demo_mut(l %s1)      an ESCAPING collecting call: the callee may
+#   call $memset(l %s1, l 0, l 8)      an ESCAPING collecting call: the callee may
 #                                write anything through the address, so slot 1
 #                                is TOP from here on
 #   %t =l loadl %s1              the load records the UNKNOWN word
@@ -26,20 +26,21 @@
 #   storel 2, %lp                bump: `live = 2` scans slots 0 and 1
 #   call $q_demo_alloc(..)       R2 must fire on slot 0
 #
+# WHY AN UNCHECKED CALLEE (handoff-midcval-sweepfix's re-point).  A `q_*` symbol
+# is a Mid defun, and `Flow.escapeSlots` models a `q_*` callee's write through a
+# caller slot as a VAL or 0 (`Fact.valueCell`, the emit's out-parameter
+# discipline) — so this file's row went quiet (MEASURED: PASS) without the rule
+# it pins changing.  An EXTERN (`$memset`) keeps TOP, deny by default: it may
+# write arbitrary bytes through the address, which is the escape this file is
+# about.  `escape-middefun-safe.ssa` pins the `q_*` convention itself, as a PASS.
 # Expected: R2 1 — `%s0` of $q_probe_escapeBlit, mask 255, live = 2, plus the
 # escape call's incidental R1b row (`val slot %s1 is live across the call but
 # live = 0`).  FAIL 2, exit 1.  The R2 row on `%s0` is what this file pins;
 # escape-blit-plain.ssa is the no-escape twin, whose mask pins that the arm now
 # reads the LOAD POINT (mask 2) and not the defun-wide join (mask 3).
-type :val = align 8 { l }
+# expect: FAIL R1 1 R2 1 R3 0 R5 0 R6 0
 
-function l $q_demo_mut(l %a0, l %p) {
-@start
-	%c =l add %p, 8
-	storel %c, %a0
-	%z =l call $q_demo_alloc(l 0)
-	ret %z
-}
+type :val = align 8 { l }
 
 function l $q_probe_escapeBlit(l %a0) {
 @start
@@ -60,7 +61,7 @@ function l $q_probe_escapeBlit(l %a0) {
 @body
 	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
 	storel %v, %s1
-	%r =l call $q_demo_mut(l %s1)
+	%r =l call $memset(l %s1, l 0, l 8)
 	%t =l loadl %s1
 	storel 0, %s1
 	blit %t, %s0, 8

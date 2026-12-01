@@ -1,0 +1,25 @@
+# escape-indirect-framefree.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R3(b)'s REMAINING ARM, the INDIRECT half: a frame-free defun hands a slot
+# address to a target the text does not name at all (an indirect call through a
+# parameter).  `Safepoints.escapesToUnchecked` answers TRUE for a non-symbol
+# target — deny by default — so the frame address escapes into code nothing in
+# this artifact can be checked, exactly as it does into an extern.
+#
+# Expected: R3 1 — "frame-free defun passes a frame-derived address to an
+# UNCHECKED call", at the call.  FAIL 1, exit 1.  A `q_*` SYMBOL target instead
+# reports nothing here (see `escape-extern-framefree.ssa`).
+# expect: FAIL R1 0 R2 0 R3 1 R5 0 R6 0
+
+type :val = align 8 { l }
+
+function l $q_probe_frameFreeIndirect(l %a0, l %fn) {
+@start
+	%f =l alloc8 16
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	# (fallthrough)
+@body
+	%r =l call %fn(l %s0, l %a0)
+	ret %r
+}

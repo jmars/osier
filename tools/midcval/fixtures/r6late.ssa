@@ -18,6 +18,9 @@
 # `noleave.ssa` does not cover this arm (its missing unlink is on a different
 # block), which is why the branch could rot unnoticed.
 # Expected: R6 fires ONCE, on the `tcall` in @body, and nowhere else.
+# expect: FAIL R1 0 R2 0 R3 0 R5 0 R6 1
+
+type :val = align 8 { l }
 function l $q_demo_r6Late(l %a0) {
 @start
 	%f =l alloc8 40

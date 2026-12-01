@@ -1,0 +1,70 @@
+# escape-computed-offset.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE ESCAPE RULE ON AN ADDRESS THE TEXT CANNOT PLACE (the width review's F3, its
+# probe P3).  `%p = add %s1, %temp` is a FRAME address — it names some byte of the
+# frame — and `Cfg.slotTempsOf` resolves only `add %s<k>, <literal>` chains, so
+# the slot map answers "no slot" for it.
+#
+# THE GAP.  `Flow.escapeSlots` handed out the slots `callArgSlots` resolved, and
+# an unresolvable argument resolved to NO slot, so the call escaped nothing and
+# every slot's fact survived it: the callee could write any slot byte and the
+# next safepoint still reported the pre-call facts.  MEASURED, pre-fix binary:
+# PASS with R2 0 on this file.
+#
+# THE FIX (Flow.argUnplaced + Flow.topSlots).  An argument that
+# `Cfg.unresolvedAddrTemps` proves is a frame address the text could not place
+# makes the WHOLE slot domain TOP at the call — fail-closed, never "no slot, no
+# escape".  The emit does not produce the shape (MEASURED: 0 `add %sK, %temp`
+# sites over the 196 gate artifacts), so the arm costs the corpus nothing.
+#
+# THE SHAPE.
+#   storel %a0, %s1              slot 1 := a word
+#   %off =l mul 8, %a0           an offset the text does not fold
+#   %p =l add %s1, %off          slot 1 + a COMPUTED offset: a frame address
+#                                no slot index names
+#   call $q_demo_mut(l %p)       ... handed to a callee that may write through it
+#   storel 2, %lp                bump: `live = 2` scans slots 0 and 1
+#   call $q_demo_alloc(..)       R2 must fire on the first slot in the window
+#                                (slot 0), mask 255 — nothing about any slot's
+#                                word is known after the write the text could
+#                                not place
+#
+# Expected: R2 1 — `%s0` of $q_probe_computedOffset, mask 255 (TOP), live = 2.
+# FAIL 1, exit 1.  BEFORE the fix: PASS (exit 0) — the argument resolved to no
+# slot, so nothing escaped.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
+type :val = align 8 { l }
+
+function l $q_probe_computedOffset(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	storel %a0, %s1
+	%off =l mul 8, %a0
+	%p =l add %s1, %off
+	%r =l call $q_demo_mut(l %p)
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}

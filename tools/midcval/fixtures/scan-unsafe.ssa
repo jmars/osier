@@ -10,6 +10,8 @@
 # may read a payload out of it — the C1 class ("payload read on a word that is
 # neither fixnum nor heap object").  Expected: R2 fires on the call, naming
 # slot 0.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 1
+
 type :val = align 8 { l }
 
 function l $q_demo_scanUnsafe(l %a0) {

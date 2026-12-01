@@ -23,6 +23,8 @@
 # nor tag 7 is excluded), live = 1.  FAIL 1, exit 1.  narrow-store-full.ssa is
 # the `storel` twin and PASSES, so the rule keys on the OP and not on "a store
 # happened".
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_probe_narrowStore(l %a0) {

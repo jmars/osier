@@ -17,6 +17,9 @@
 # Expected: R1 0 on BOTH sides of the fix (exit 0) — the same reading as
 # use-shape-unbox.ssa, with one identity copy added.  Nothing else fires
 # (R2 0, R3 0, R5 0, R6 0).
+# expect: PASS R1 0 R2 0 R3 0 R5 0 R6 0
+
+type :val = align 8 { l }
 function l $q_demo_useShapeIdentInt(l %a0) {
 @start
 	%f =l alloc8 40

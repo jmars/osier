@@ -19,6 +19,8 @@
 # it.
 # Expected: R1b fires ONCE, `val slot %s1 is live across the call but live = 1`,
 # and no R2 row (a Value is scan-safe; slot 0 holds the constant 0).
+# expect: FAIL R1 1 R2 0 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_demo_diamondCover(l %a0) {

@@ -15,7 +15,7 @@
 #
 # THE SHAPE, one instruction at a time.
 #   storel %v, %s1          slot 1 := a genuine Value (tag 1, the pointer)
-#   call $q_demo_mut(l %s1) an ESCAPING collecting call: the callee may write
+#   call $memset(l %s1, l 0, l 8) an ESCAPING collecting call: the callee may write
 #                           anything through the address before its own first
 #                           safepoint, and that GC scans THIS frame — so slot 1
 #                           is TOP from here on
@@ -35,18 +35,19 @@
 # `%f = add %f, 24`, one `%s<k> = add %f, 8k` per slot, `%lp = %f - 24`,
 # `live = 0` at enter, the LINK LAST, the UNLINK before the ret.
 #
+# WHY AN UNCHECKED CALLEE (handoff-midcval-sweepfix's re-point).  A `q_*` symbol
+# is a Mid defun, and `Flow.escapeSlots` models a `q_*` callee's write through a
+# caller slot as a VAL or 0 (`Fact.valueCell`, the emit's out-parameter
+# discipline) — so this file's row went quiet (MEASURED: PASS) without the rule
+# it pins changing.  An EXTERN (`$memset`) keeps TOP, deny by default: it may
+# write arbitrary bytes through the address, which is the escape this file is
+# about.  `escape-middefun-safe.ssa` pins the `q_*` convention itself, as a PASS.
 # Expected: R2 1 — `%s0` of $q_probe_s1a_escload, mask 255, live = 2, at the
 # collecting call AFTER the load; plus the incidental R1b row on slot 1 (the
 # Value sits in slot 1 with no bump).  FAIL 2, exit 1.
-type :val = align 8 { l }
+# expect: FAIL R1 1 R2 1 R3 0 R5 0 R6 0
 
-function l $q_demo_mut(l %a0, l %p) {
-@start
-	%c =l add %p, 8
-	storel %c, %a0
-	%z =l call $q_demo_alloc(l 0)
-	ret %z
-}
+type :val = align 8 { l }
 
 function l $q_probe_s1a_escload(l %a0) {
 @start
@@ -67,7 +68,7 @@ function l $q_probe_s1a_escload(l %a0) {
 @body
 	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
 	storel %v, %s1
-	%r =l call $q_demo_mut(l %s1)
+	%r =l call $memset(l %s1, l 0, l 8)
 	%t =l loadl %s1
 	storel %t, %s0
 	storel 0, %s1

@@ -28,6 +28,8 @@
 # Expected: R1a fires ONCE, in `$q_demo_diamondRdReal`, on arm B's site of %t5.
 # No R2 (no `live` bump, so the window is empty), no R6 (the unlink precedes the
 # `ret` on every path).
+# expect: FAIL R1 1 R2 0 R3 0 R5 0 R6 0
+
 type :val = align 8 { l }
 
 function l $q_demo_diamondRd(l %a0) {
