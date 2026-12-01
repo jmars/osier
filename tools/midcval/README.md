@@ -180,6 +180,7 @@ Stated here so no later sentence can drift:
 
     cd lean && lake build                      # builds lake exe midcval
     tools/midcval/abi-probe.sh                 # the ABI tripwire: run it first
+    tools/midcval/fixture-check.sh             # the 59 hand-written pins (< 5 s)
     tools/midcval/run-corpus.sh                # emit + baseline + validate + table
 
 The first two lines land with the Lean unit (`lean/Midcval/`, and the probe
@@ -285,13 +286,13 @@ Violation lines naming an invariant outside R1/R2/R3/R5/R6/R7 are counted in an
 
 ## Known findings to expect on the first real run
 
-**MEASURED, 2026-11-30 (unit `handoff-midcval-width`), on the 196-artifact corpus
-emitted at `e41669c`:** `midcval` reports **267,218 rows over 151 of 196
-artifacts** (R1 130,888 / R2 116,244 / R3 20,086 / R5 0 / R6 0; 45 artifacts are
-`err` payloads, not IL) and **REFUSES 0**. The projection below is superseded by
-that measurement; the class table and the verdict for every class are in
-`gate-baseline.tsv`'s unit report (`handoff-midcval-width-result`) and repeated
-here so a reader does not have to hunt for them:
+**MEASURED, 2026-12-01 (unit `handoff-midcval-sweepfix`), on the 196-artifact
+corpus emitted at `77e5312` (the CURRENT emit, F12's frame-free seats
+included):** `midcval` reports **256,800 rows over 151 of 196 artifacts**
+(R1 130,737 / R2 115,946 / R3 10,117 / R5 0 / R6 0; 45 artifacts are `err`
+payloads, not IL) and **REFUSES 0**. That is the set `gate-baseline.tsv` is
+frozen from (was: 267,218 rows at `e41669c`, R1 130,888 / R2 116,244 /
+R3 20,086 — the unit before F12 moved the emit). Every class and its verdict:
 
 | class (mechanism) | verdict |
 | --- | --- |
@@ -300,8 +301,11 @@ here so a reader does not have to hunt for them:
 | R1a on the three-way UNBOX join (`extsw`/`loadl`-of-a-cell/`sar`, then `add x, y` then `shl x, 3`) | **STALE CHECK, FIXED** — the use-shape pass's integer closure had no anchor when both operands of a sum are each other's only candidate; the arithmetic arms now propagate integer-ness BACKWARD along `add`/`sub` edges (`UseInfo.arithEdges`). 498 rows on that emit. |
 | R1a on a `%t`/`%a` held in a register across a collecting call inside a runtime seat (`Rt.applyGo`, `Rt.execGo`, `Rt.gcScavenge`, …) | **KNOWN IMPRECISION, NOT FIXED** — the plan's D4/Q1 class (§8 Q1): the value or its derivation is a `q_*` word the origin table cannot resolve; the row ranks, it does not convict. |
 | R2 on a slot written by a `blit` out of a temp, or by a store of a `Rt.alloc*` address (`bin(…,allocRaw…)`) | **KNOWN GAP, NOT FIXED** — the value is a computed word the tag analysis cannot narrow; whether it is a Value is a question the emit's own tag discipline answers, which the validator does not model. |
-| R3 `frame-free defun passes a frame-derived address` / `unscanned defun keeps a val temp` | **PRE-EXISTING FINDING, NOT A REGRESSION** — ledger #350 (the `PAlloc`/lean-seat class in `Lower.elm`), open in the emitter and not this validator's to fix. |
-| R5 / R6 | **0 rows on the corpus at BOTH word widths** — the frame geometry and the enter/leave balance hold on the 4-byte arm too (the unit's width parameterization; `%lp`/`link`/`unlink`/`live` are `l`-class words at both widths and the header stays 24 bytes). |
+| R3 `frame-free defun passes a frame-derived address` | **NARROWED TO THE TRUST BOUNDARY, 0 ROWS ON THE CORPUS** (`handoff-midcval-sweepfix`): the rule now fires only when the address goes to code this artifact does NOT define (`Safepoints.escapesToUnchecked`: an extern, `rt_call*`, or an indirect call). A `q_*` callee is a defun the artifact itself checks, and the model already assumes its write through a caller slot is a VAL or 0 (`Flow.escapeSlots`). MEASURED: 13,593 corpus rows, every one a `q_*` target (`Rt.collect` 1,812 / `Rt.gcAlloc` 1,359 / `Rt.gcVerify` 1,057 / the six lean seats 453 each) — the rule was reporting the emit's out-parameter ABI, and the F12 seats that moved 24 of them per artifact left R2 flat. Pinned by `fixtures/escape-extern-framefree.ssa` and `fixtures/escape-indirect-framefree.ssa`. |
+| R3 `unscanned defun keeps a val temp live across a collecting call` | **PRE-EXISTING FINDING, NOT A REGRESSION** — ledger #350's real half (the `PAlloc`/lean-seat class in `Lower.elm`): 10,117 corpus rows, open in the emitter and not this validator's to fix. |
+| R2 on an escape through an address the text cannot place (`add %sK, %temp`, or a slot address stored to memory and reloaded) | **FAIL-CLOSED ARM ADDED** (`handoff-midcval-sweepfix`, the review's F3): `Flow.argUnplaced`/`topSlots` makes the whole slot domain TOP for a call argument `Cfg.unresolvedAddrTemps` could not place, and — in a defun that leaked a slot address to a non-slot destination (`Cfg.addrLeakOf`) — for every store/blit/call argument the text cannot resolve. 0 rows on the corpus (MEASURED: 0 such sites over the 196 artifacts); pinned by `fixtures/escape-computed-offset.ssa` and `fixtures/escape-by-store.ssa`. |
+| R5 | **0 rows on the w64 corpus, 6 on a w32 emit, ALL REAL** — `checkR5` now bounds the ACCESS WIDTH (`k*stride + j + width <= nslots*stride`), so the w32 `alloc8 16` + `%s3 = add %f, 12` + `storel`/`loadl` geometry of `Rt.gcScanValueArray`/`Rt.gcScavValueArray` (49 sites over 13 GC defuns) is reported instead of silently passing. That count is MEASURED and ATTRIBUTED (the emit writes 8-byte `l`-class words into 4-byte slots — ledger #1042's candidate, the w32 lane's), NOT fixed here, and it is not in the gate baseline because the gate's batch emits at the default w64 width. Pinned by `fixtures/r5-width-overrun.ssa`. |
+| R6 | **0 rows on the corpus at BOTH word widths** — the enter/leave balance holds on the 4-byte arm too. |
 
 **The projection that FOLLOWS is kept as written** (it is what the harness unit
 predicted before the validator existed, and the delta is itself a measurement):
@@ -336,13 +340,31 @@ actually uses, and refuses a `--width` flag that disagrees with the text. A
 caller cannot pass the wrong width, and a 4-byte slot store in a file that claims
 `{ l }` is a REFUSAL rather than a silently wrong verdict.
 
-`tools/midcval/gate-sweep.sh` is the gate's phase: every artifact of a fixture
-gate run, judged against `tools/midcval/gate-baseline.tsv` (per-artifact
-per-invariant counts, frozen exactly like the corpus baseline and re-frozen by
-the unit that moves the emit). An artifact whose count RISES, an artifact the
-baseline does not name, a REFUSED file, or a validator whose exit code disagrees
-with its last line FAILS the phase; a count that FALLS is what the analysis units
-are for and needs no baseline edit.
+`tools/midcval/gate-sweep.sh` is the gate's phase (`run-elm-gate.sh`'s PHASE
+2.9, between PHASE 2.5 and PHASE 3): every artifact of a fixture gate run,
+judged against `tools/midcval/gate-baseline.tsv` (per-artifact per-invariant
+counts, frozen exactly like the corpus baseline and re-frozen by the unit that
+moves the emit), **plus every hand-written fixture against the `# expect:` line
+in its own header** (`tools/midcval/fixture-check.sh`). An artifact whose count
+RISES, an artifact the baseline does not name, a REFUSED file, a validator whose
+exit code disagrees with its last line, or a fixture off its pin FAILS the
+phase; a count that FALLS is what the analysis units are for and needs no
+baseline edit.
+
+**THE PHASE IS A HUNK, AND IT HAS BEEN LOST ONCE.**  It was added by `4ac8dd9`,
+deleted by a later WHOLE-FILE take of `run-elm-gate.sh` (`d3be8ad`), and
+re-landed as hunks by `handoff-midcval-sweepfix` — the ledger-#1023 class. The
+falsifier is one command: `rg -n 'midcval-sweep' tests/elm-fixtures/run-elm-gate.sh`
+must name the phase.
+
+**THE BASELINE IS FROZEN FROM THE GATE'S OWN ARTIFACT SET, NOT `run-corpus.sh`'s
+PLAN.**  Those are different accumulations of the same groups (a directory glob
+double-counts the multiply-registered groups), and a baseline frozen from the
+wrong one fails the phase on the FIRST run — MEASURED here: 228 registered
+outputs / 196 distinct names, and the `run-corpus.sh` plan's `affinev` differed
+R2 734 vs 730.  The discipline: `ELM_GATE_MANIFEST_ONLY=1` to get the gate's
+manifest, `node run.js --batch` on it, then `gate-sweep.sh --freeze` over that
+set.
 
 
 **PROJECTION** (from the plan, not measured — this harness has never run the

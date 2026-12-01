@@ -31,15 +31,25 @@
 # NO width, by design: a caller that could pass the wrong width is a caller that
 # will.
 #
-# EXIT: 0 = every artifact at or below its baseline; 1 = a regression, a
-# REFUSED, a malformed report, or a missing baseline entry; 2 = harness failure
-# (no validator binary, no artifacts, bad arguments).
+# THE FIXTURE PINS ARE ASSERTED IN THE SAME PHASE (the width review's F5):
+# `tools/midcval/fixture-check.sh` runs every hand-written fixture against the
+# `# expect:` directive in its own header, so the per-check pins (R2's escape
+# rows, R5's geometry, R3's unchecked-escape arm, …) are part of the gate rather
+# than documentation.  `--no-fixtures` opts out; a missing fixtures directory is
+# a harness failure, because a pin that silently does not run is exactly the
+# hole this closes.
+#
+# EXIT: 0 = every artifact at or below its baseline AND every fixture at its
+# pin; 1 = a regression, a REFUSED, a malformed report, a missing baseline
+# entry, or a fixture off its pin; 2 = harness failure (no validator binary, no
+# artifacts, no fixtures directory, bad arguments).
 #
 # NOT RUN: container gates, the seed (tools/bootstrap/compiler.ssa — untracked).
 
 set -u
 
 ART=""; LIST=""; BASE="$(dirname "${BASH_SOURCE[0]}")/gate-baseline.tsv"; JOBS=4; FREEZE=0
+FIXTURES=1
 BIN="${MIDCVAL_BIN:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/lean/.lake/build/bin/midcval}"
 
 while [ $# -gt 0 ]; do
@@ -50,7 +60,8 @@ while [ $# -gt 0 ]; do
     --bin)       BIN="${2:-}"; shift 2 ;;
     --jobs|-j)   JOBS="${2:-}"; shift 2 ;;
     --freeze)    FREEZE=1; shift ;;
-    -h|--help)   sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-fixtures) FIXTURES=0; shift ;;
+    -h|--help)   sed -n '2,48p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "gate-sweep: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
@@ -189,7 +200,43 @@ if [ "$FREEZE" -eq 1 ]; then
   exit 0
 fi
 
-echo "midcval-sweep: ${#artifacts[@]} artifacts (${n_il} IL, ${n_nonil} non-IL), jobs ${JOBS}, $((t1-t0)) s"
+# THE FIXTURE PINS (F5): every hand-written fixture against the `# expect:` line
+# in its own header.  Its mismatches join this run's failure list, so ONE verdict
+# covers the artifacts and the pins.
+fx_summary=""
+if [ "$FIXTURES" = "1" ]; then
+  FXD="$(dirname "${BASH_SOURCE[0]}")/fixtures"
+  if [ ! -d "$FXD" ]; then
+    echo "gate-sweep: no fixtures directory at $FXD (the pins would not be asserted; --no-fixtures opts out)" >&2
+    exit 2
+  fi
+  bash "$(dirname "${BASH_SOURCE[0]}")/fixture-check.sh" --bin "$BIN" --quiet "$FXD" \
+      > "$WORK/fixtures.txt" 2>&1
+  fx_rc=$?
+  fx_summary="$(tail -n 1 "$WORK/fixtures.txt")"
+  if [ "$fx_rc" -eq 2 ]; then
+    # the pins were NOT asserted: a harness failure, counted as a failure here
+    fail_lines+=("FIXTURE HARNESS: $fx_summary")
+    fx_fail=1; fx_bad=0; fx_line=" / fixtures HARNESS-FAIL"
+  else
+    if [ "$fx_rc" -ne 0 ]; then
+      # every line but the summary is a mismatch; the summary's own counts are
+      # folded into n_fail below
+      while IFS= read -r l; do
+        [ -n "$l" ] && fail_lines+=("FIXTURE $l")
+      done < <(head -n -1 "$WORK/fixtures.txt")
+    fi
+    fx_fail="$(printf '%s' "$fx_summary" | sed -n 's/.*,\([0-9]*\) FAIL,\([0-9]*\) malformed.*/\1/p')"
+    fx_bad="$(printf '%s' "$fx_summary" | sed -n 's/.*,\([0-9]*\) FAIL,\([0-9]*\) malformed.*/\2/p')"
+    fx_fail="${fx_fail:-0}"; fx_bad="${fx_bad:-0}"
+    n_fail=$((n_fail + fx_fail + fx_bad))
+    fx_line=" / fixtures ${fx_summary#midcval-fixtures: }"
+  fi
+else
+  fx_line=" / fixtures SKIP (--no-fixtures)"
+fi
+
+echo "midcval-sweep: ${#artifacts[@]} artifacts (${n_il} IL, ${n_nonil} non-IL), jobs ${JOBS}, $((t1-t0)) s${fx_line}"
 echo "  baseline $( [ -f "$BASE" ] && wc -l < "$BASE" || echo 0 ) entries — $( [ -f "$BASE" ] && basename "$BASE" || echo 'MISSING' )"
 echo "  totals R1 ${tot_r1} R2 ${tot_r2} R3 ${tot_r3} R5 ${tot_r5} R6 ${tot_r6}"
 for l in "${fail_lines[@]}"; do echo "  $l"; done
