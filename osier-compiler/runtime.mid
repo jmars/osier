@@ -7734,7 +7734,9 @@ defun Rt.gcScavPtr(ptr : word) -> word {
   // redirected to its copy.  The copy is bounds-checked against old space
   // ([heapStart, cursor)) so a garbage header word in the unallocated tail
   // cannot fabricate an out-of-heap answer, and an unforwarded pointer above
-  // the cursor is still returned unchanged: there is nothing there to copy.
+  // the cursor was returned unchanged on the claim "there is nothing there to
+  // copy" — which 3b left standing and U1c-3e re-aimed: nothing to copy is true
+  // only ABOVE the ALLOCATED high-water (see the left-over arm below).
   word glob = rawcall rt_glob_addr();
   *Region region = wload(glob, 0);
   if (mkbool(ptr < region->youngStart) || mkbool(ptr >= region->youngEnd)) {
