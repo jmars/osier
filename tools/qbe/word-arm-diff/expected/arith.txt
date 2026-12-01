@@ -1,0 +1,2 @@
+rc=0
+[cons [cons [cons 2 . [cons -3 . 12]] . [cons [cons 3 . [cons -3 . -3]] . [cons false . [cons true . true]]]] . [cons [cons [cons true . [cons true . false]] . [cons [cons true . [cons false . true]] . [cons false . [cons -5 . -12]]]] . [cons [cons 3 . [cons 1000000000 . 1000000000]] . [cons [cons true . [cons false . true]] . [cons 576460752303423488 . [cons 576460752303422464 . -576460752303423488]]]]]]

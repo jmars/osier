@@ -1,0 +1,2 @@
+rc=0
+[cons [cons z . 7] . [cons [cons x . 1] . []]]

@@ -31,59 +31,17 @@
 # group + its post-compile check), calls run.js ONCE with a batch manifest, then
 # runs the checks in declaration order.
 #
-# THE JS/WASM ARM'S ROWS (U4).  The `jsrun` rows re-check a subset of the
-# native rows through the JS backend: the SAME fixture is compiled a SECOND
-# time with `OSIER_BACKEND=js QBE_VALREP=val` — one extra BATCH (PHASE 2b), so
-# the corpus is paid once more rather than once per row — the artifact is run
-# by `node` and its stdout is diffed against the SAME expected/<name>.txt the
-# native row checks.  They pin the rows the js/wasm arm REPRODUCES: the MATCH
-# set of the W4/W6 sweep, MEASURED on main feb21cc as 113 of the 151 no-arg
-# `natrun` rows (108 of W6's 148, plus the three M1-U2 `holerow` rows, plus
-# rank2_handler/rank2_flagship — the two the sweep could not compile because it
-# resolved the fixture by BASENAME and theirs live outside tests/elm-fixtures).
-# NOT registered: the rows that refuse at compile (30) or diverge (10) — a
-# refusal would turn the js batch into a process failure and a divergence would
-# pin a known wrong answer; both stay visible in the sweep record instead.
-#
-# THE WASM2JS FALLBACK'S ROWS (U4b, widened to the whole jsrun set by U4c).
-# The `jsfallback` rows pin the OTHER arm of the same artifacts: each builds the
-# sidecar the generated host loads when the engine has no WebAssembly
-# (`tools/wasm/wasm-fallback.sh` — binaryen's wasm2js, W5b) and then runs the
-# SAME js artifact with `OSIER_NO_WASM=1`, which the host honours by forcing its
-# no-wasm path; the sidecar is then REQUIRED, so a missing or broken one is a
-# loud named failure, not a quiet wrong answer.
-#
-# THE SET IS EVERY `jsrun` ROW (113 of them) PLUS the 8 fixtures W5b proved
-# three ways (the wasm path, the forced no-wasm path, and `WebAssembly`
-# deleted) that the gate's native registry does not carry: `taildeep`,
-# `tailswap` and the six `wasm2*` box/unbox boundary cases (i64 word pairs,
-# string BYTES, records, cons, ADT).  MEASURED on main a41f692: all 113 jsrun
-# artifacts run byte-identically to their pins through the fallback
-# (ok=113 bad=0 hang=0), so the arm is pinned at its full width rather than a
-# sample — `arraybasic` (the export name wasm2js MANGLES, `Rt.<-address`) is
-# just one of them.  A pair that IS a jsrun row INHERITS that twin's sources,
-# entry, artifact and expected value, so the two arms cannot drift; the 8
-# twin-less pairs resolve to tests/elm-fixtures/<name>.elm + expected/<name>.txt
-# and register a js compile group of their own — in the SAME PHASE 2b batch,
-# which is one corpus parse either way.
-#
-# WHAT IS NOT IN THE SET, and why (all measured, none of them a `jsrun` row, so
-# none is reachable from the jsrun set this arm mirrors): the 7 effect rows
-# (asyncorder/asyncpure/dirunit/fastexec/nowunit/statplus/statunit) refuse at
-# the wasm boot BY NAME since #4b, so a fallback row for them would pin the
-# refusal, not a result; `fdstream` diverges (its pin is CWD-dependent, w318).
-# Both are DIVERGE rows in the sweep, not MATCH rows, which is what the jsrun
-# set is.
-#
-# THE ENV VAR IS `OSIER_NO_WASM`.  MEASURED: the U4b brief's spelling
-# `OSI2ER_NO_WASM` is IGNORED by the artifact, and the run then silently takes
-# the wasm path and prints the right value — a false green no diff can catch.
-# So every jsfallback row sets `OSIER_NO_WASM=1`, and the arm's FIRST row also
-# runs its artifact with the sidecar ABSENT and requires a nonzero exit with
-# the host's `no WebAssembly and no wasm2js fallback sidecar` line: a check
-# that cannot pass if the override is misspelled or dropped, at the cost of one
-# run of a program the gate runs anyway.
-#
+# THE JS/WASM ARM'S ROWS ARE GONE (VAL-REMOVAL V3).  They were `jsrun` (113
+# rows: compile the fixture a second time with `OSIER_BACKEND=js QBE_VALREP=val`
+# in PHASE 2b, run the artifact under `node`, diff its stdout against the same
+# expected/<name>.txt the native row checks) and `jsfallback` (121 rows: the same
+# artifact down the wasm2js sidecar path, `OSIER_NO_WASM=1`).  V3 deleted the val
+# arm, which was that backend's ONLY runnable value model, and V2 wave 2 (J4, the
+# 4-byte word value model) has not landed — the js word emit is fail-closed — so
+# the arm has no emit to re-pin onto.  The registration site records what was
+# lost and who restores it (J4 then J6); the wasm2js fallback's one-time build
+# (`tools/wasm/wasm-fallback.sh`) is not run by this gate any more.
+
 # Usage:
 #   tests/elm-fixtures/run-elm-gate.sh [--jobs N|-jN|--serial] [osier-compiler-dir] [fixtures-dir]
 #
@@ -105,7 +63,7 @@
 # The native BUILD phase (PHASE 2.5) also widens with --jobs (its pool is
 # max(8, --jobs), ELM_GATE_J still overrides) — that is where most of the wall
 # time is, so a row pool alone would leave the cores idle through it.  PHASE 2
-# and PHASE 2b (the two batched compiles: the QBE one and the js one) pass the
+# (the ONE batched compile left, since V3 dropped the js one) passes the
 # same --jobs through to run.js's `--jobs N` (handoff shard), so ONE knob sizes
 # every pool: N node processes each compile a round-robin shard of the manifest
 # and write their own groups' artifacts; `--serial` (--jobs 1) is the
@@ -1850,11 +1808,12 @@ intproc boxfloat boxbigsum 0 "11152921504606847000.0"  ""
 # `add`, the `shl`/`sar`/`ceql` round-trip check, and `@fixbox_*`'s
 # `call $q_Rt_x2eboxInt`.
 #
-# THE VAL ARM IS THE ORACLE AND IT IS A GENUINELY DIFFERENT ROUTE: with
-# `QBE_VALREP=val` the same fixture emits ZERO `q_Rt_x2eboxInt` calls, the
-# literal is a plain i64 in a 40-byte Value's payload, and the add is inlined
-# as two payload loads and an `add`.  It prints the same number, so the two
-# arms agreeing is a differential, not a tautology.
+# THIS USED TO BE A DIFFERENTIAL AGAINST THE VAL ARM and is now a single-arm pin:
+# with `QBE_VALREP=val` the same fixture emitted ZERO `q_Rt_x2eboxInt` calls, the
+# literal was a plain i64 in a 40-byte Value's payload, and the add was inlined
+# as two payload loads and an `add` — it printed the same number, so the two arms
+# agreeing was a differential, not a tautology.  VAL-REMOVAL V3 deleted that arm;
+# the word-arm end points below are what this row still proves.
 #
 # FAIL-ABILITY, MEASURED on /tmp copies of this row's own .ssa with the tree
 # untouched, one branch each: (1) RESULT end — make `@fixbox_*` fall through to
@@ -1883,11 +1842,11 @@ intproc boxfloat boxaddint 0 "2305843009213693953" ""
 # negative direction, and `@fixbox_*` calls `Rt.boxInt` on a NEGATIVE body.
 # Both shapes of the seat are now pinned; neither row subsumes the other.
 #
-# THE VAL ARM IS THE ORACLE, as for every row here, and the differential is
-# sharper than usual: with `QBE_VALREP=val` the same fixture emits ZERO
-# `q_Rt_x2eboxInt` calls, `bigneg` is a plain i64 in a 40-byte Value's payload
-# (`storel %t5, %t0`), and the add is inlined as two payload loads and an
-# `add`.  It prints the same -2305843009213693952.
+# THE VAL ARM WAS THE ORACLE for every row here and the differential was sharper
+# than usual: with `QBE_VALREP=val` the same fixture emitted ZERO
+# `q_Rt_x2eboxInt` calls, `bigneg` was a plain i64 in a 40-byte Value's payload
+# (`storel %t5, %t0`), and the add was inlined as two payload loads and an
+# `add`.  It printed the same -2305843009213693952.  V3 deleted that arm.
 #
 # FAIL-ABILITY: the row is red-able by one character — flipping the leading
 # `-` in the expectation reds it with the printed value in the diff (MEASURED,
@@ -1920,11 +1879,11 @@ intproc boxfloat boxnegint 0 "-2305843009213693952" ""
 # `@fixbox_34` does `%t90 =:val call $q_Rt_x2eboxInt(l %t86)` on that negative
 # body.
 #
-# THE VAL ARM IS THE ORACLE: with `QBE_VALREP=val` the same fixture emits ZERO
-# `q_Rt_x2eboxInt` (rg exit 1 over the whole .ssa), the literal is a plain i64
-# in a 40-byte Value's payload (`storel %t5, %t0`), and the add is inlined as
+# THE VAL ARM WAS THE ORACLE: with `QBE_VALREP=val` the same fixture emitted ZERO
+# `q_Rt_x2eboxInt` (rg exit 1 over the whole .ssa), the literal was a plain i64
+# in a 40-byte Value's payload (`storel %t5, %t0`), and the add was inlined as
 # two payload loads and an `add`.  Same printed -2305843009213693954, by a
-# different route.
+# different route.  V3 deleted that arm.
 #
 # FAIL-ABILITY: dropping the expectation's leading `-` reds it with the
 # printed value in the diff at rc 0 (MEASURED, see the unit's record) — the
@@ -3304,375 +3263,30 @@ elmerr dupfield 'a record field label must be defined once: `user` is defined tw
 # expected text is `expected/dupinsert.txt`.
 elmerr dupinsert 'a record field label must be defined once: `x` is defined twice'
 
-# ==================== THE JS/WASM ARM'S ROWS (U4) ====================
-# THE MATCH SET, PINNED.  Each row below is a `name fn` PAIR (not a name: the
-# binding-operator fixtures register three rows each, `letstar`/`letstar_res`
-# with entries main/andplus/shortcircuit), and every pair names a NO-ARG
-# `natrun` row registered ABOVE.  The pair is the SWEEP's measurement — the
-# row's own sources, entry and expected value are INHERITED from that natrun
-# row, so the js arm can never drift from the native one: a fixture whose
-# expected value moves moves both rows at once, and a pair whose natrun row
-# disappears is a hard error below (a stale list cannot silently shrink the
-# gate).
+# ==================== THE JS/WASM ARM: DROPPED BY VAL-REMOVAL V3 ====================
+# The `jsrun` (113) and `jsfallback` (121) rows are NOT registered any more, and
+# PHASE 2b — the second, js batch — is gone with them.  WHAT THEY PINNED, so the
+# loss is stated rather than implied: a jsrun row compiled its fixture with
+# `OSIER_BACKEND=js QBE_VALREP=val`, ran the artifact under `node`, and diffed
+# its stdout against the SAME expected/<name>.txt its native twin checks; a
+# jsfallback row then re-ran that artifact down the wasm2js sidecar path
+# (`OSIER_NO_WASM=1`).  Together they were the end-to-end proof that the js/wasm
+# backend reproduces the native answers.
 #
-# WHY A SECOND BATCH AND NOT A COMPILE PER ROW: PHASE 2b builds ONE manifest
-# from the js groups and calls run.js ONCE with `OSIER_BACKEND=js
-# QBE_VALREP=val`, so the corpus is parsed+typechecked+lowered once for all of
-# them (MEASURED: 113 groups in 41 s in one process).  The js group's SOURCES
-# are the natrun row's own native source list (`${CNAT[$idx]}`), which is what
-# makes a row whose fixture lives outside tests/elm-fixtures compile from the
-# files its native twin builds; the ENTRY is the native row's `<Mod>.<fn>`,
-# baked into the artifact at compile time — so the jsrun row runs `node
-# <artifact>` with NO argv, exactly the no-arg rows the sweep measured.
+# WHY THEY ARE GONE: `QBE_VALREP=val` was that backend's ONLY runnable value
+# model, and V3 deleted it (run.js refuses the arm by name, exit 2).  The js
+# word model is 4 bytes and is FAIL-CLOSED today: `OSIER_BACKEND=js
+# QBE_WORDWIDTH=32` compiles nothing and answers "the 4-byte word value model is
+# not ported to a program yet" (MEASURED on this tree, VAL-REMOVAL V2 wave 1 =
+# J1-J3 only).  So there is no emit to re-pin these rows ONTO — the brief's
+# "re-pin to the WORD emit" needs V2 wave 2's J4 first.
 #
-# NO COMPILE GROUP IS REGISTERED IN THE QBE BATCH (deliberately, the
-# `holerow`/`labelenvget` shape): the corpus baseline pins the QBE batch's
-# artifact set at 167 groups, and the js artifacts come from their own manifest,
-# built after ELM_GATE_MANIFEST_ONLY has already exited.  So `tools/
-# osier-corpus-ssa.sh` still measures exactly the QBE emission and nothing here
-# moves a pinned .ssa byte.
-declare -a JGOUT JGSRC JGENTRY
-jngroup=0
-
-# jsrun_register <name> <fn> <natrun-idx>: register the row's js compile group
-# (PHASE 2b) and its check.  $8 (COUT) carries the artifact path, which no
-# other kind uses except ok/err/cmp.
-jsrun_register() {
-  skiprow "$1" && return 0
-  local name="$1" fn="$2" idx="$3"
-  local out="$OUT/js/$name.$fn.js"
-  JGOUT[$jngroup]="$out"
-  JGSRC[$jngroup]="${CNAT[$idx]}"
-  JGENTRY[$jngroup]="$(module_name "${CFIX[$idx]}").$fn"
-  jngroup=$((jngroup+1))
-  add_check jsrun "$name" "$fn" "${CEXP[$idx]}" "" "" "${CFIX[$idx]}" "$out" jsrun
-}
-
-while read -r n f; do
-  [ -n "$n" ] || continue
-  skiprow "$n" && continue
-  idx=-1
-  for ((i=0;i<ncheck;i++)); do
-    if [ "${CKIND[$i]}" = natrun ] && [ "${CNAME[$i]}" = "$n" ] && \
-       [ "${CFN[$i]}" = "$f" ] && [ "${CARG[$i]}" = "" ]; then
-      idx=$i; break
-    fi
-  done
-  if [ "$idx" -lt 0 ]; then
-    echo "error: the jsrun set names '$n $f', but no no-arg natrun row registers it" >&2
-    echo "       (the set is a MEASURED sweep list: re-derive it, do not widen it by hand)" >&2
-    exit 2
-  fi
-  jsrun_register "$n" "$f" "$idx"
-done <<'JSROWS'
-adtcase main
-adteval main
-appendres main
-applytwice main
-arraybasic main
-arraystress main
-biglist main
-bitwise main
-boolcase main
-closure main
-cmporder main
-const answer
-countcase main
-crossref main
-curry main
-d3row main
-dictbasic main
-dictstress main
-div main
-eqlist main
-extrec main
-floatcmp main
-floatdiv main
-floatineq main
-floatmix main
-floatpartial main
-hole_synth_adt main
-hole_synth_deep main
-hole_synth_fun main
-hole_synth_record main
-hole_synth_value main
-insrec main
-labelnarrow main
-labeluser_ctor main
-labeluser_type main
-letcase main
-letclosure main
-letdeeprec main
-letread main
-letstar andplus
-letstar main
-letstar shortcircuit
-letstar_res andplus
-letstar_res main
-letstar_res shortcircuit
-lexselftail main
-liftcapconfl main
-liftcapconfl2 main
-liftcycshadows main
-liftdelegate main
-liftdelegmut main
-liftdisjoint main
-liftdisjointshadow main
-liftenclosing main
-liftfirstclass main
-liftfwd main
-liftfwdback main
-liftfwdmix main
-liftmodfwd main
-liftmutual main
-liftnested main
-liftnestedfinal main
-liftnestedrec main
-liftnestedtuple main
-liftprelfwdfn main
-liftprelude main
-liftpreludefwd main
-liftrelaxleak main
-liftself main
-liftseqcap main
-liftshadow main
-liftstaycall main
-liftstayfwd main
-listcase main
-m1_handler main
-m1_multifield main
-m1_nested main
-mxint main
-mxstring main
-nested main
-opvalue main
-overapply main
-p2pad main
-partial main
-patterns main
-rank2_alpha main
-rank2_flagship main
-rank2_handler main
-rank2_id main
-rank2_nested main
-rank2_render_name main
-rank2_spec main
-recalias main
-records main
-refutpos main
-resultmaybe main
-rowgadt_eval main
-rowgadt_fsm main
-rowgadt_fsm_nested main
-rowgadt_het main
-rowgadt_l3i main
-rowgadt_l3iii main
-rowgadt_lvar main
-rowpoly main
-rtl1 main
-rtl2 main
-scopedup main
-selfqual main
-setops main
-shortcircuit main
-stageemit main
-strings main
-subpartial main
-JSROWS
-
-# ============ THE WASM2JS FALLBACK'S ROWS (U4b, widened by U4c) ============
-# Each row below is a `name fn` PAIR.  A pair that IS a `jsrun` row above is
-# resolved THROUGH that twin — same sources, entry, artifact and expected value,
-# so the fallback arm can never drift from the js arm — and a pair with no twin
-# (the `wasm2*` probes and the two tail drivers, which the gate's native
-# registry does not carry) resolves to tests/elm-fixtures/<name>.elm +
-# expected/<name>.txt and registers a js group of its own.  A pair that is
-# neither is a hard `exit 2`, so a typo cannot silently shrink the arm.
-#
-# WHY THE ARM REUSES THE js BATCH: the 113 twin pairs already compile this exact
-# artifact in PHASE 2b, so they cost ONE extra corpus parse for the 8 twin-less
-# groups, not 121 compiles.  The tail of this block asserts the set COVERS every
-# `jsrun` row, so a later unit that widens the jsrun list cannot leave the
-# fallback arm behind.
-JSFB_FIRST=-1
-
-# jsfallback_register <name> <fn>: register the row's check.  The js compile
-# group is registered only for a pair with no `jsrun` twin.
-jsfallback_register() {
-  skiprow "$1" && return 0
-  local name="$1" fn="$2"
-  local i twin=-1
-  for ((i=0;i<ncheck;i++)); do
-    if [ "${CKIND[$i]}" = jsrun ] && [ "${CNAME[$i]}" = "$name" ] && \
-       [ "${CFN[$i]}" = "$fn" ]; then
-      twin=$i; break
-    fi
-  done
-  if [ "$twin" -ge 0 ]; then
-    add_check jsfallback "$name" "$fn" "${CEXP[$twin]}" "" "" \
-              "${CFIX[$twin]}" "${COUT[$twin]}" jsfallback
-  else
-    local fx="$FIX/$name.elm" out="$OUT/js/$name.$fn.js"
-    if [ ! -f "$fx" ] || [ ! -f "$FIX/expected/$name.txt" ]; then
-      echo "error: the jsfallback set names '$name $fn', but it is no jsrun row and $name has no fixture + expected/$name.txt pin" >&2
-      echo "       (the set is the jsrun set + the 8 W5b pairs: re-derive it, do not widen it by hand)" >&2
-      exit 2
-    fi
-    JGOUT[$jngroup]="$out"
-    JGSRC[$jngroup]="$fx"
-    JGENTRY[$jngroup]="$(module_name "$fx").$fn"
-    jngroup=$((jngroup+1))
-    add_check jsfallback "$name" "$fn" "$(read_expected "$name")" "" "" "$fx" "$out" jsfallback
-  fi
-  if [ "$JSFB_FIRST" -lt 0 ]; then JSFB_FIRST=$((ncheck-1)); fi
-}
-
-while read -r n f; do
-  [ -n "$n" ] || continue
-  jsfallback_register "$n" "$f"
-done <<'JSFBROWS'
-strings main
-records main
-listcase main
-adtcase main
-arraybasic main
-taildeep main
-tailswap main
-wasm2int main
-wasm2string main
-wasm2import main
-wasm2record main
-wasm2cons main
-wasm2adt main
-adteval main
-appendres main
-applytwice main
-arraystress main
-biglist main
-bitwise main
-boolcase main
-closure main
-cmporder main
-const answer
-countcase main
-crossref main
-curry main
-d3row main
-dictbasic main
-dictstress main
-div main
-eqlist main
-extrec main
-floatcmp main
-floatdiv main
-floatineq main
-floatmix main
-floatpartial main
-hole_synth_adt main
-hole_synth_deep main
-hole_synth_fun main
-hole_synth_record main
-hole_synth_value main
-insrec main
-labelnarrow main
-labeluser_ctor main
-labeluser_type main
-letcase main
-letclosure main
-letdeeprec main
-letread main
-letstar andplus
-letstar main
-letstar shortcircuit
-letstar_res andplus
-letstar_res main
-letstar_res shortcircuit
-lexselftail main
-liftcapconfl main
-liftcapconfl2 main
-liftcycshadows main
-liftdelegate main
-liftdelegmut main
-liftdisjoint main
-liftdisjointshadow main
-liftenclosing main
-liftfirstclass main
-liftfwd main
-liftfwdback main
-liftfwdmix main
-liftmodfwd main
-liftmutual main
-liftnested main
-liftnestedfinal main
-liftnestedrec main
-liftnestedtuple main
-liftprelfwdfn main
-liftprelude main
-liftpreludefwd main
-liftrelaxleak main
-liftself main
-liftseqcap main
-liftshadow main
-liftstaycall main
-liftstayfwd main
-m1_handler main
-m1_multifield main
-m1_nested main
-mxint main
-mxstring main
-nested main
-opvalue main
-overapply main
-p2pad main
-partial main
-patterns main
-rank2_alpha main
-rank2_flagship main
-rank2_handler main
-rank2_id main
-rank2_nested main
-rank2_render_name main
-rank2_spec main
-recalias main
-refutpos main
-resultmaybe main
-rowgadt_eval main
-rowgadt_fsm main
-rowgadt_fsm_nested main
-rowgadt_het main
-rowgadt_l3i main
-rowgadt_l3iii main
-rowgadt_lvar main
-rowpoly main
-rtl1 main
-rtl2 main
-scopedup main
-selfqual main
-setops main
-shortcircuit main
-stageemit main
-subpartial main
-JSFBROWS
-
-# THE SET MUST COVER EVERY jsrun ROW.  The list above is the jsrun set plus the
-# 8 twin-less pairs; a `jsrun` row with no `jsfallback` twin is a hard error, so
-# a later unit that widens the jsrun list cannot silently leave the fallback arm
-# narrower than the js arm it mirrors.
-for ((i=0;i<ncheck;i++)); do
-  [ "${CKIND[$i]}" = jsrun ] || continue
-  have=0
-  for ((j=0;j<ncheck;j++)); do
-    if [ "${CKIND[$j]}" = jsfallback ] && [ "${CNAME[$j]}" = "${CNAME[$i]}" ] && \
-       [ "${CFN[$j]}" = "${CFN[$i]}" ]; then
-      have=1; break
-    fi
-  done
-  if [ "$have" -eq 0 ]; then
-    echo "error: jsrun row '${CNAME[$i]} ${CFN[$i]}' has no jsfallback row" >&2
-    echo "       (the jsfallback set mirrors the jsrun set: add the pair above)" >&2
-    exit 2
-  fi
-done
+# WHO RESTORES THEM: J4 (the word32 value-model port) makes the word emit run;
+# J6 then re-registers this block against it (the sets are in git history at the
+# commit that drops them, and docs/js-backend.md carries the queue).  Nothing
+# below reads the js rows in the meantime: the runner's `jsrun`/`jsfallback`
+# case arms stay (they are reachable only from a registration), and no other
+# phase counts them.
 
 # ==================== A3 U1: THE IMPLICIT-PARAMETER SURFACE ====================
 #
@@ -4083,57 +3697,12 @@ if [ $? -ne 0 ]; then
   exit 1
 fi
 
-# ====================== PHASE 2b: the js/wasm batch ======================
-# The `jsrun` rows' artifacts, compiled in ONE second batch exactly like PHASE
-# 2: the corpus is parsed+typechecked+lowered once more and every js group is
-# compiled against it.  SHARDED WITH PHASE 2'S OWN KNOB (handoff jsbackend
-# shard): `--jobs "$JOBS"` is the same N that sizes the QBE batch, the native
-# build pool and the row pool, so ONE knob still sizes every pool, and
-# `--serial` (--jobs 1) is the pre-sharding single process, byte for byte.
-#
-# EACH SHARD RE-PARSES THE CORPUS, which is the price of sharding — and it is
-# small, because the corpus parse is not this phase's bottleneck.  MEASURED at
-# this cut (121 groups): ONE group alone costs 1.2 s wall, so the parse is ~1 s
-# of a 51 s single-process batch and the js LOWERING of the 121 groups is the
-# rest.  Same manifest, three runs: N=1 51.2 s, N=4 16.4 s, N=8 12.6 s, and
-# all 121 artifacts `cmp`-identical pairwise at N=1/4/8 — run.js splits by
-# round-robin over the first occurrence of each output path, so a group is
-# compiled from the same sources with the same entry whatever shard owns it.
-#
-# A group the FRONT END refuses has `err <msg>` written into its .js (the
-# ok/err rows' convention) and the `jsrun` arm reports it BY NAME; a group the
-# js LOWERING refuses makes run.js exit non-zero — it never writes an "err "
-# bundle to a .js, because a broken .js would read as a SyntaxError far from
-# the compiler error — and that is the loud failure below.  Under `--jobs N`
-# the verdict is per SHARD, so run.js's own stderr (one line per group, naming
-# the output path and the shard that died) is kept in $OUT/js-batch.err and
-# printed by the failure: the FAIL line alone would not say WHICH group.
-if [ "${jngroup:-0}" -gt 0 ]; then
-  mkdir -p "$OUT/js"
-  : > "$OUT/js-groups.jsonl"
-  for ((i=0;i<jngroup;i++)); do
-    read -r -a srcs <<< "${JGSRC[$i]}"
-    jq -n --arg out "${JGOUT[$i]}" \
-          --arg entry "${JGENTRY[$i]}" \
-          --argjson srcs "$(printf '%s\n' "${srcs[@]}" | jq -R . | jq -s .)" \
-          '{sources: $srcs, output: $out, entry: $entry}' >> "$OUT/js-groups.jsonl"
-  done
-  jq -s '{groups: .}' "$OUT/js-groups.jsonl" > "$OUT/js-manifest.json"
-  OSIER_BACKEND=js QBE_VALREP=val node "$CDIR/run.js" --batch "$OUT/js-manifest.json" \
-      --jobs "$JOBS" 2> "$OUT/js-batch.err"
-  if [ $? -ne 0 ]; then
-    echo "FAIL: node run.js --batch (OSIER_BACKEND=js QBE_VALREP=val) failed" >&2
-    if [ -s "$OUT/js-batch.err" ]; then
-      echo "--- js batch: run.js stderr ---" >&2
-      grep -F 'FAILED' "$OUT/js-batch.err" | head -n 40 >&2
-      # the child's OWN diagnostic (a lowering refusal, or the stack of a shard
-      # that died), i.e. everything that is not a per-group verdict line
-      grep -v -F 'run.js: batch ' "$OUT/js-batch.err" | head -n 20 >&2
-    fi
-    rm -rf "$OUT"
-    exit 1
-  fi
-fi
+# ====================== PHASE 2b: GONE WITH THE JS ARM ======================
+# This phase compiled the `jsrun` rows' artifacts in a second batch with
+# `OSIER_BACKEND=js QBE_VALREP=val`.  VAL-REMOVAL V3 deleted that arm and V2
+# wave 2 (J4: the 4-byte word value model) has not landed, so there is no js
+# compile to batch: the rows are dropped above and this phase with them.  J6
+# restores it with the rows, against `OSIER_BACKEND=js QBE_WORDWIDTH=32`.
 
 # ============================ PHASE 2.5: native builds ============================
 # Every registered native row (CNAT non-empty) builds HERE, in parallel, so
@@ -5277,7 +4846,8 @@ dispatch() {
       ;;
     jsrun)
       # THE JS/WASM ARM'S ROW (U4): the artifact PHASE 2b compiled from this
-      # row's own sources (OSIER_BACKEND=js QBE_VALREP=val), run by node, must
+      # row's own sources (OSIER_BACKEND=js QBE_VALREP=val — V3 DROPPED that arm,
+      # so this case arm is reachable only once J4/J6 re-register the rows), run by node, must
       # print the SAME pinned expected value its natrun twin checks.  The entry
       # is baked into the artifact at compile time (QBE_ENTRY), so there is no
       # argv — this arm pins exactly the no-arg rows the sweep measured.  A

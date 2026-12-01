@@ -151,8 +151,9 @@ const RUNTIME_MID_YOUNG = spliceMidRegion(RUNTIME_MID_RAW, MIDGC_YOUNG_BEGIN, MI
 // the whole change is bisectable at RUN TIME on the node lane: the substitution
 // is the ONLY edit `git revert` of runtime.mid would make, so knob-OFF is
 // byte-identical to the base emit by construction (MEASURED: the word-arm .ssa
-// of a fixture is identical to the base tree's).  Under QBE_VALREP=val the
-// hatch changes nothing at all — a val-arm `mknum!` lowers exactly as `mknum`.
+// of a fixture is identical to the base tree's).  (Before VAL-REMOVAL V3 the
+// val arm lowered `mknum!` exactly as `mknum`, so the hatch moved nothing there;
+// that arm is deleted.)
 // (The native driver, selfhost/NativeMain.elm, reads the same file: its
 // rollback is the same one-line substitution, not a second switch.)
 const QBE_NOMKASSERT = process.env.QBE_NOMKASSERT === '1';
@@ -422,8 +423,8 @@ const QBE_MONO = process.env.QBE_NOMONO !== '1';
 // emission byte for byte, which is what makes the structural probes
 // fail-able.  It is the ROLLBACK hatch, so the DEFAULT IS ON and the spelling
 // is `=0` (a truthy-style `=1` would have inverted it).  WORD ARM ONLY: the
-// pass is gated on `wordVal` too, so under `QBE_VALREP=val` this flag cannot
-// move a byte.  Default ON.
+// pass is gated on `wordVal` too, and the word arm is the only arm (V3 deleted
+// the val one).  Default ON.
 const QBE_DEFUNC = process.env.QBE_NODEFUNC !== '0';
 // QBE_NOAFFINE=0 DISABLES the AFFINE ANALYSIS (Mid/Qbe/Affine.elm, arc U1):
 // the per-defun use-count walk, the call graph's Tarjan SCCs and the per-param
@@ -431,8 +432,8 @@ const QBE_DEFUNC = process.env.QBE_NODEFUNC !== '0';
 // DEFAULT IS ON and the spelling is `=0` (mirroring QBE_NODEFUNC).  U1 rewrites
 // NOTHING — the pass returns the program it was handed — so both arms emit the
 // same bytes today; the flag exists because U2/U3's rewrites hang off it.
-// WORD ARM ONLY: gated on `wordVal` too, so under `QBE_VALREP=val` it cannot
-// move a byte.
+// WORD ARM ONLY: gated on `wordVal` too, and the word arm is the only arm (V3
+// deleted the val one).
 const QBE_AFFINE = process.env.QBE_NOAFFINE !== '0';
 // QBE_AFFINECENSUS=1 REPORTS the affine analysis's counters (the single-use
 // binder pool and how it partitions into fresh-cell stores / reads / unknown,
@@ -443,20 +444,19 @@ const QBE_AFFINE = process.env.QBE_NOAFFINE !== '0';
 // gate's state) prepends nothing, so the baseline is byte-identical and this
 // analysis-only unit moves no artifact.
 const QBE_AFFINECENSUS = process.env.QBE_AFFINECENSUS === '1';
-// THE VALUE REPRESENTATION (perf VR3b/VR3d): the WORD arm is the DEFAULT —
-// ONE 8-byte tagged word per value instead of the 40-byte {tag, payload}
-// struct (Mid.RtLayout.wordLayout; the tag lives in the low 3 bits, body
-// strides shrink, the 2-word GC header does not move).  `QBE_VALREP=val`
-// selects the 40-byte representation, and it must be asked for EXPLICITLY:
-// an unset QBE_VALREP is the WORD arm (VR3d's flip — a default that also
-// accepted `val` would have made "unset" ambiguous, and every one of the five
-// word-arm instruments derives its VAL side from naming the arm, never from
-// the default).
+// THE VALUE REPRESENTATION (perf VR3b/VR3d): the WORD arm is the ONLY arm —
+// ONE tagged word per value instead of the 40-byte {tag, payload} struct
+// (Mid.RtLayout.wordLayout; the tag lives in the low 3 bits, body strides
+// shrink, the 2-word GC header does not move).
 //
-// THE VAL ARM STILL WORKS AND MUST KEEP WORKING.  It is no longer the default
-// but it is the DIFFERENTIAL ORACLE: word-arm-corpusrun/diff/gcchurn/i61 and
-// word-arm-probe compare the two arms, so a val arm that dies takes every one
-// of those comparisons with it (a vacuous green, this arc's recurring class).
+// VAL-REMOVAL V3 DELETED THE VAL ARM.  `QBE_VALREP=val` selected the 40-byte
+// cell and was the differential oracle for the five word-arm instruments; both
+// roles are gone with it (the instruments re-ground to PINNED word-arm
+// baselines, tools/qbe/word-arm-*.sh).  The variable is still PARSED, so the
+// refusal can NAME the arm that was asked for instead of reporting a typo:
+// `val` gets its own sentence, anything else the unknown-arm one.  A refusal
+// is exit 2 and nothing is compiled — a silently-ignored `val` would emit the
+// word arm and print a headline about a representation nobody chose.
 //
 // THE CHOKE POINT IS UNCHANGED IN KIND (VR3b1): a construct the word arm
 // cannot lower still stops at Mid.Qbe.Lower's wordArmUnsupported with a loud
@@ -465,15 +465,30 @@ const QBE_AFFINECENSUS = process.env.QBE_AFFINECENSUS === '1';
 // offset, so the arm must fail, never half-work.  As of VR3d the corpus
 // reaches no such construct (census: 125 both / 34 same-error / 0 blocked);
 // the seat stays because the next ported construct is what will reach it.
-const QBE_WORDVAL = process.env.QBE_VALREP !== 'val';
-// AN UNKNOWN ARM NAME IS REFUSED, never silently resolved to the default (the
-// five word-arm instruments refuse one too, word-arm-corpusrun.sh:130-132 and
-// friends).  `QBE_VALREP=Word`/`VALREP=word ` must not quietly measure the
-// other arm and print a headline about the one that was asked for.
-if (process.env.QBE_VALREP !== undefined && !['word', 'val'].includes(process.env.QBE_VALREP)) {
-  console.error(`run.js: QBE_VALREP='${process.env.QBE_VALREP}' is not an arm (expected 'word' or 'val')`);
+const QBE_VALREP_RAW = process.env.QBE_VALREP;
+// THE DELETED ARM IS REFUSED BEFORE THE UNKNOWN-ARM REFUSAL, so `val` gets a
+// sentence about the DELETION (and the way forward) rather than a typo report.
+if (QBE_VALREP_RAW === 'val') {
+  console.error(
+    "run.js: QBE_VALREP=val is DELETED (VAL-REMOVAL V3) - the 40-byte {tag,payload} value cell " +
+    "is gone and there is no differential oracle left to compare against; the WORD arm is the " +
+    "only representation: QBE_VALREP=word (also the default) with QBE_WORDWIDTH=64|32"
+  );
   process.exit(2);
 }
+// AN UNKNOWN ARM NAME IS REFUSED, never silently resolved to the default (the
+// five word-arm instruments refuse one too, word-arm-corpusrun.sh's arm gate).
+// `QBE_VALREP=Word` must not quietly measure the other arm and print a headline
+// about the one that was asked for.
+if (QBE_VALREP_RAW !== undefined && QBE_VALREP_RAW !== 'word') {
+  console.error(`run.js: QBE_VALREP='${QBE_VALREP_RAW}' is not an arm (expected 'word'; 'val' is DELETED by VAL-REMOVAL V3)`);
+  process.exit(2);
+}
+// THE ARM FLAG IS NOW CONSTANT: the word arm is the only one that exists, and
+// the flag survives because the splices and the emitters still branch on it —
+// every one of those branches is now unreachable-in-fact, and the QBE side's
+// are deleted with the layout instance (VAL-REMOVAL V3's phase 5).
+const QBE_WORDVAL = true;
 // OSIER_BACKEND=js selects THE JS BACKEND (handoff-jsbackend U1): the same
 // front end, `Mid.JsModule`/`Mid.Js.Emit` instead of `Mid.QbeModule`, so the
 // group's output file holds JavaScript text rather than QBE IL.  Unset (or
@@ -483,21 +498,12 @@ if (!['qbe', 'js'].includes(OSIER_BACKEND)) {
   console.error(`run.js: OSIER_BACKEND='${OSIER_BACKEND}' is not a backend (expected 'qbe' or 'js')`);
   process.exit(2);
 }
-// THE JS BACKEND IS VAL-ARM OR WORD@32, and it says so BEFORE any compile work
-// (plan F1/F6; VAL-REMOVAL V2/J1).  An unset QBE_VALREP is the WORD arm, so a js
-// run must name the arm explicitly: `QBE_VALREP=val` is the shipping val path,
-// and `QBE_VALREP=word` is admitted ONLY at QBE_WORDWIDTH=32 (a 64-bit word does
-// not fit a JS double — BigInt is parked, plan F1; the width pairing is refused
-// below).  An unnamed arm is still refused, so a request cannot silently compile
-// a representation nobody asked for.
-if (OSIER_BACKEND === 'js' && process.env.QBE_VALREP !== 'val' && process.env.QBE_VALREP !== 'word') {
-  console.error(
-    'run.js: OSIER_BACKEND=js needs QBE_VALREP=val (the val cell) or QBE_VALREP=word ' +
-    'with QBE_WORDWIDTH=32 (the 4-byte word) — an unset QBE_VALREP is the 64-bit word ' +
-    'arm, whose i61 does not fit a JS double'
-  );
-  process.exit(2);
-}
+// THE JS BACKEND IS WORD@32 AND NOTHING ELSE, and it says so BEFORE any compile
+// work (plan F1/F6; VAL-REMOVAL V2/J1).  Until V3 the arm was named explicitly
+// because `val` was the shipping js path; that arm is DELETED, so the only arm
+// left is the word, and the one thing that still has to be said is the WIDTH —
+// a 64-bit word does not fit a JS double (BigInt is parked, plan F1).  The
+// width guard is below, where QBE_WORDWIDTH is known.
 // QBE_WORDWIDTH=32|64 — THE WORD ARM'S WORD WIDTH (VAL-REMOVAL V1/U1a).  The
 // word representation is ONE tagged word per value; 64 is the shipping width
 // (`Mid.RtLayout.wordLayout`, QBE `l`) and 32 selects the narrower instance
@@ -516,30 +522,14 @@ if (QBE_WORDWIDTH_RAW !== undefined && !['32', '64'].includes(QBE_WORDWIDTH_RAW)
 }
 const QBE_WORDWIDTH = QBE_WORDWIDTH_RAW === undefined ? 64 : parseInt(QBE_WORDWIDTH_RAW, 10);
 // THE COMBINATIONS THAT HAVE NO MEANING ARE REFUSED BY NAME, not ignored.
-// The val arm's cell is 40 bytes and has no word width; the js backend models
-// that cell on `QBE_VALREP=val`, so `js + val + 32` is still refused (THE JS
-// CHECK COMES FIRST on purpose: the backend that has to change is the one the
-// message must name).  VAL-REMOVAL V2/J1 FLIPPED the word half: `js + word` is
-// now the ported value model, and it needs the 4-byte width — a 64-bit word does
-// not fit a JS double, and the js emitter has no 64-bit word instance.
-if (OSIER_BACKEND === 'js' && !QBE_WORDVAL && QBE_WORDWIDTH === 32) {
-  console.error(
-    'run.js: OSIER_BACKEND=js has no 32-bit word on the VAL arm (VAL-REMOVAL V1) — the val ' +
-    'cell is 40 bytes; set QBE_VALREP=word for the js word model at QBE_WORDWIDTH=32'
-  );
-  process.exit(2);
-}
-if (OSIER_BACKEND === 'js' && QBE_WORDVAL && QBE_WORDWIDTH === 64) {
+// After V3 there is exactly ONE arm, so the only pairing left to refuse is the
+// js backend's width: it models the 4-byte word and has no 64-bit instance (a
+// 64-bit word does not fit a JS double).  The two arms-together refusals this
+// block used to carry (`js + val + 32`, `val + 32`) are gone with the val arm.
+if (OSIER_BACKEND === 'js' && QBE_WORDWIDTH === 64) {
   console.error(
     'run.js: OSIER_BACKEND=js has no 64-bit word — a 64-bit word does not fit a JS number; ' +
     'BigInt is parked (plan F1). Set QBE_WORDWIDTH=32 for the js word model'
-  );
-  process.exit(2);
-}
-if (!QBE_WORDVAL && QBE_WORDWIDTH === 32) {
-  console.error(
-    'run.js: QBE_WORDWIDTH=32 cannot be asked for with QBE_VALREP=val — the val arm\'s 40-byte ' +
-    'cell has no word width; set QBE_VALREP=word for a 32-bit-word compile'
   );
   process.exit(2);
 }
@@ -1038,7 +1028,7 @@ function m1TypesModule(jsonText) {
 function usage() {
   console.error(
     'usage: QBE_ENTRY=<Mod>.<fn> node run.js <input1.elm> [input2.elm ...] <output.ssa>\n' +
-    '       OSIER_BACKEND=js QBE_VALREP=val QBE_ENTRY=<Mod>.<fn> node run.js <input1.elm> [input2.elm ...] <output.js>\n' +
+    '       OSIER_BACKEND=js QBE_WORDWIDTH=32 QBE_ENTRY=<Mod>.<fn> node run.js <input1.elm> [input2.elm ...] <output.js>\n' +
     '       QBE_ENTRY=<Mod>.<fn> node run.js --stage <Gen>.<entry> <gen1.elm> [gen2.elm ...] -- <input1.elm> [input2.elm ...] <output.ssa>\n' +
     '       node run.js --interpret [--dump|--trace] <Entry.key> <src1.elm> [src2.elm ...] [-- args...]\n' +
     '       node run.js --batch <manifest.json> [--jobs N] [--shard i/n]'

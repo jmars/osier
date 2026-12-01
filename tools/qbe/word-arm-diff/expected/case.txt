@@ -1,0 +1,2 @@
+rc=0
+[cons [cons [cons 1 . []] . "x"] . [cons "many" . "empty"]]

@@ -151,10 +151,12 @@ it must stay green), `(d)` arm-internal visibility (a name IS visible in its own
 `(e)` the two-copy splice (a both-arms-falling terminator lowers the continuation twice
 and EACH copy must read the parameter), `(f)` the EIfBlock/EIf EXPRESSION arm (a
 block-branch `if` expression whose arm re-declares the name — it emits on both arms, so
-it is a reachable path). The end-to-end rows are `user-mid-shadow` (word
-arm) and `user-mid-shadow-val` (val arm) over
-`tools/qbe/fixtures/user-mid-shadow.{mid,elm}` — the same program twice, two goldens of
-the same bytes, so an arm-dependent answer moves exactly one.
+it is a reachable path). The end-to-end row is `user-mid-shadow` (word arm) over
+`tools/qbe/fixtures/user-mid-shadow.{mid,elm}` — its val-arm twin `user-mid-shadow-val`
+was DELETED with the val arm by VAL-REMOVAL V3 (`QBE_VALREP=val` is refused by name, exit
+2), so an arm-dependent answer is no longer a two-golden differential: the same applies to
+every `*-val` row this document names (`user-mid-paramcell-val`, `-wordparam-val`,
+`-elseif-val`, `-fltlit-val`, `-negzero-val`, `-dparam-val`, `err-f9-val-*`).
 
 **A `withroots` EXPRESSION's block is a scope too (F6).** `EWithRoots` was the last
 expression boundary the lowerer did not restore: `Check` checks the block from a ctx it

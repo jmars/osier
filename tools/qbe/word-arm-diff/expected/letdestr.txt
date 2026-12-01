@@ -1,0 +1,2 @@
+rc=0
+[cons "3" . [cons "4" . [cons "3" . [cons "s" . [cons "7" . [cons "17" . [cons "20" . [cons "21" . [cons "t" . [cons "3" . [cons "s" . []]]]]]]]]]]]

@@ -1,5 +1,6 @@
-# word-arm-i61.sh — THE WORD ARM'S FIXNUM BOUNDARY, EXECUTED ON BOTH ARMS
-# (perf word-arm-arith; REWRITTEN by perf word-arm-area4).
+# word-arm-i61.sh — THE WORD ARM'S FIXNUM BOUNDARY, EXECUTED (perf
+# word-arm-arith; REWRITTEN by perf word-arm-area4; RE-GROUNDED by VAL-REMOVAL
+# V3, which DELETED the val arm this file used to compare against).
 #
 # WHAT CHANGED, AND WHY THE REWRITE IS THE UNIT'S PROOF RATHER THAN ITS CHORE.
 # This script used to assert that the two arms DIVERGE at the i61 boundary: the
@@ -11,20 +12,26 @@
 # the exact value.  A row written at the same time as the fix could not
 # distinguish "the box works" from "the row was written to match it".
 #
-# THE ROWS, and every one of them compares the TWO ARMS on the SAME program:
-#   1. 2^61 (the OUTSIDE edge)  — both arms exit 0 printing 2305843009213693952.
-#      The word arm reaches it through a code-13 boxed cell; the val arm carries
-#      it in a 40-byte Value.  Same number, two representations.
-#   2. 2^59 (the INSIDE edge)   — both arms exit 0 printing 576460752303423488,
-#      with NO box.  This is what stops row 1 passing by boxing everything.
-#   3. A NEGATIVE outside value  — `0 - (2^61)` on both arms.  A box is signed
-#      like any i64, so a boxing path that only handled magnitudes would fail
-#      here and pass row 1.
+# WHAT V3 CHANGED HERE.  Until V3 every row ran the SAME program on BOTH arms
+# and required the same answer from each, the val arm being the oracle the word
+# arm had to agree with.  The val arm is DELETED (`QBE_VALREP=val` is refused by
+# name, exit 2), so each row now pins the word arm against the number the two
+# arms agreed on — the expected value is written into the row, which is what the
+# differential was standing in for.
+#
+# THE ROWS:
+#   1. 2^61 (the OUTSIDE edge)  — exit 0 printing 2305843009213693952.  The word
+#      arm reaches it through a code-13 boxed cell.
+#   2. 2^59 (the INSIDE edge)   — exit 0 printing 576460752303423488, with NO
+#      box.  This is what stops row 1 passing by boxing everything.
+#   3. A NEGATIVE outside value  — `0 - (2^61)`.  A box is signed like any i64,
+#      so a boxing path that only handled magnitudes would fail here and pass
+#      row 1.
 #   4. A ROUND TRIP              — `(2^61) // (2^61)` is 1.  The boxed operand
 #      has to be READ BACK out of the cell by `Rt./`, so this is the row that
 #      proves the cell's payload is the i64 and not something box-shaped.
-#   5. WRAP THROUGH THE BOX      — `(2^60) * 16` wraps to 0 on both arms, i.e.
-#      boxing does not widen the value space (L3's i64 wrap is unchanged).
+#   5. WRAP THROUGH THE BOX      — `(2^60) * 16` wraps to 0, i.e. boxing does not
+#      widen the value space (L3's i64 wrap is unchanged).
 #
 # BOTH VALUES ARE COMPUTED, never spelled: 2^61 is `536870912 * 4294967296`
 # (2^29 * 2^32) and 2^59 is `536870912 * 1073741824`.  A big literal DOES work
@@ -51,20 +58,14 @@ fails=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 
-# build <src> <arm> <tag> -> $BUILD/<tag> (or a FAIL and a non-zero return)
+# build <src> <tag> -> $BUILD/<tag> (or a FAIL and a non-zero return)
+#
+# THE ARM IS NAMED EXPLICITLY (`QBE_VALREP=word`) even though it is also the
+# default: a row that reads the default silently changes meaning when the
+# default does, and this file's whole subject is which representation ran.
 build() {
-  local src="$1" arm="$2" tag="$3" ssa="$BUILD/$3.ssa"
-  local -a arms
-  # BOTH ARMS EXPLICIT (flip-prep): the val arm used to be "QBE_VALREP unset",
-  # i.e. the DEFAULT arm — the flip makes that the WORD arm, and every row
-  # below would then compare word against word while still printing its
-  # counter assertions green.
-  case "$arm" in
-    val)  arms=(QBE_VALREP=val) ;;
-    word) arms=(QBE_VALREP=word) ;;
-    *) fail "$tag: unknown arm '$arm'"; return 1 ;;
-  esac
-  (cd "$CDIR" && env "${arms[@]}" QBE_ENTRY=M.main node run.js "$src" "$ssa") >/dev/null 2>&1
+  local src="$1" tag="$2" ssa="$BUILD/$2.ssa"
+  (cd "$CDIR" && QBE_VALREP=word QBE_ENTRY=M.main node run.js "$src" "$ssa") >/dev/null 2>&1
   if [ ! -s "$ssa" ]; then fail "$tag: no .ssa emitted"; return 1; fi
   case "$(head -c 4 "$ssa")" in
     "err "*) fail "$tag: the compile REFUSED — $(head -c 200 "$ssa")"; return 1 ;;
@@ -81,54 +82,34 @@ build() {
 OVER="$HERE/over.elm"
 [ -f "$OVER" ] || { echo "FAIL word-arm-i61: $OVER missing — the fixture that EXECUTES the i61 boundary was deleted" >&2; exit 1; }
 
-# ---- the two-arm comparison, in ONE place ----------------------------------
-# run <fixture> <arm> <tag> -> sets RC / OUT (and fails the row on a build error)
+# ---- the one comparison, in ONE place --------------------------------------
+# agree <tag> <src> <expected> <what>
+# Runs the program on the WORD arm and requires exit 0 and the pinned bytes.
+# The message names the exit code, because a SIGSEGV (139)/SIGFPE (136) is a
+# crash and 1 is the pre-AREA-4 refusal; neither is the boxed answer.
 RC=0
 OUT=""
-run() {
-  local src="$1" arm="$2" tag="$3"
-  build "$src" "$arm" "$tag" || return 1
+agree() {
+  local tag="$1" src="$2" want="$3" what="$4"
+  build "$src" "$tag" || return
   timeout 20 "$BUILD/$tag" M.main > "$BUILD/$tag.out" 2> "$BUILD/$tag.err"
   RC=$?
   OUT="$(cat "$BUILD/$tag.out")"
-  return 0
-}
-
-# agree <tag> <src> <expected> <what>
-# Runs BOTH arms on the same program and requires exit 0 and the SAME bytes from
-# each.  An arm-by-arm message, so a one-sided failure names the arm.
-agree() {
-  local tag="$1" src="$2" want="$3" what="$4"
-  local ok=1
-  run "$src" word "$tag-w" || return
-  local wrc=$RC wout=$OUT werr
-  werr="$(head -1 "$BUILD/$tag-w.err")"
-  run "$src" val "$tag-v" || return
-  local vrc=$RC vout=$OUT verr
-  verr="$(head -1 "$BUILD/$tag-v.err")"
-  if [ "$wrc" != 0 ]; then
-    fail "$tag: the WORD arm must exit 0 — got $wrc, stderr [$werr].  A SIGSEGV (139)/SIGFPE (136) is a crash and 1 is the pre-AREA-4 refusal; neither is the boxed answer."
-    ok=0
-  elif [ "$vrc" != 0 ]; then
-    fail "$tag: the VAL arm must exit 0 — got $vrc, stderr [$verr]"
-    ok=0
-  elif [ "$wout" != "$want" ]; then
-    fail "$tag: the WORD arm must print [$want] and printed [$wout] — $what"
-    ok=0
-  elif [ "$vout" != "$want" ]; then
-    fail "$tag: the VAL arm must print [$want] and printed [$vout] — the val arm is the oracle here and it MOVED, which is a different defect"
-    ok=0
-  elif [ "$wout" != "$vout" ]; then
-    fail "$tag: the arms disagree — word [$wout] val [$vout]"
-    ok=0
+  local err
+  err="$(head -1 "$BUILD/$tag.err")"
+  if [ "$RC" != 0 ]; then
+    fail "$tag: must exit 0 — got $RC, stderr [$err].  A SIGSEGV (139)/SIGFPE (136) is a crash and 1 is the pre-AREA-4 refusal; neither is the boxed answer."
+    return
   fi
-  if [ "$ok" = 1 ]; then
-    pass "$tag: BOTH arms exit 0 printing [$want] — $what"
+  if [ "$OUT" != "$want" ]; then
+    fail "$tag: must print [$want] and printed [$OUT] — $what"
+    return
   fi
+  pass "$tag: exit 0 printing [$want] — $what"
 }
 
 # ---- row 1: the OUTSIDE edge, boxed on the word arm, exact on both ---------
-agree over "$OVER" "2305843009213693952" "2^61 does not fit the i61 fixnum, so the word arm BOXES it (a code-13 cell holding the raw i64) and answers the val arm's number exactly.  PRE-AREA-4 this row was exit 1 + the named 'mknum overflow' refusal; that asymmetry is the proof."
+agree over "$OVER" "2305843009213693952" "2^61 does not fit the i61 fixnum, so the word arm BOXES it (a code-13 cell holding the raw i64).  PRE-AREA-4 this row was exit 1 + the named 'mknum overflow' refusal; that asymmetry is the proof."
 
 # ---- row 2: the INSIDE edge is NOT boxed (row 1's control) ----------------
 cat > "$BUILD/in.elm" <<'ELM'

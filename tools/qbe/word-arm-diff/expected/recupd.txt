@@ -1,0 +1,2 @@
+rc=0
+[cons 9 . [cons 2 . [cons 1 . [cons 2 . [cons 7 . [cons 9 . [cons 2 . [cons 7 . [cons 1 . [cons 5 . [cons 7 . []]]]]]]]]]]]

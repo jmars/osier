@@ -4033,71 +4033,6 @@ checks rt rawMidText =
         )
         )
 
-    , check "MID-C F3 (b) THE FLIP FOLLOWS THE ANALYSIS, NOT THE NAME (val arm): the same two defuns stay FRAME-FREE there, and since F12 widened `noCollect` to the non-collecting callees (`rt_glob_addr`/`memset`/`malloc`/...) NO val-arm defun has a non-empty across set at all — so `Rt.allocVector` and `Rt.intInsert`, which F3 pinned as POOLED because their slots were live across `rt_glob_addr`/`memset` calls there, are FRAME-FREE again; F12 re-pinned exactly those two conjuncts, and the val-arm defuns F3 pinned frame-free are unchanged. WOULD FAIL: a rule keyed on `isRtKey` or on the arm instead of on `allAcrossEmpty` (both arms would move together), a val-arm frame-enter that the emitter never adds, and a widened `noCollect` that re-pools an ABI-class frame"
-        ((case Rt.loadArm False 64 rawMidText of
-            Err _ ->
-                False
-
-            Ok valRt ->
-                let
-                    valProg =
-                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
-
-                    probe fn entry =
-                        case QbeLower.lowerWith RtLayout.valLayout valRt False True True True True True True 0 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg entry of
-                            Err _ ->
-                                Nothing
-
-                            Ok mod ->
-                                funcByName fn mod
-
-                    frameFree f =
-                        hasAlloc8 f && not (callsSym "q_Rt_x2eframe_x2denter" f) && not (wordFrameNative f)
-
-                    pooled f =
-                        callsSym "q_Rt_x2eframe_x2denter" f
-                in
-                (case probe "main" "Rt.main" of
-                    Nothing ->
-                        False
-
-                    Just f ->
-                        frameFree f
-                )
-                    && (case probe "q_Rt_x2eapplyTailGo" "Rt.applyTailGo" of
-                            Nothing ->
-                                False
-
-                            Just f ->
-                                frameFree f
-                       )
-                    -- (mid-c F12 re-pin) THE TWO THAT WERE POOLED HERE.
-                    && (case probe "q_Rt_x2eallocVector" "Rt.allocVector" of
-                            Nothing ->
-                                False
-
-                            Just f ->
-                                frameFree f
-                       )
-                    && (case probe "q_Rt_x2eintInsert" "Rt.intInsert" of
-                            Nothing ->
-                                False
-
-                            Just f ->
-                                frameFree f
-                       )
-                    -- THE ABI CLASSES ARE UNTOUCHED: a statically-PFrame defun
-                    -- (`Rt.con`) is still pooled, so only analysis-driven
-                    -- classes moved.
-                    && (case probe "q_Rt_x2econ" "Rt.con" of
-                            Nothing ->
-                                False
-
-                            Just f ->
-                                pooled f
-                       )
-        )
-        )
 
     , check "MID-C F3 (c) `Rt.address->` — the OTHER defun the Fix-B note named as a live-across site — stays FRAME-FREE on BOTH arms, because its body has no allocation-capable call at all (the analysis answers `Computed []`, and it escapes its own slot addresses and nothing else). The class is a measurement of the body, not a namespace rule, and this is the row that says so. WOULD FAIL: a flip keyed on `isRtKey` alone (this defun would take a frame it has no safepoint for), and a `NotComputed` analysis read as 'nothing survives' (it is read as NOT empty — fail closed)"
         ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
@@ -4209,44 +4144,6 @@ checks rt rawMidText =
         )
         )
 
-    , check "MID-C F12 (b) THE VAL ARM'S ACROSS-SET CENSUS IS 0: every val-arm key that held a slot across a call held it across `rt_glob_addr`/`memset`/`malloc`/`read`/`write`/`dup2`/`close`/`waitpid`/... — libc calls that cannot collect — so after the widening NO val-arm defun has a non-empty across set, and the two F3 pinned as POOLED (`Rt.allocVector`, `Rt.intInsert`) are FRAME-FREE again. `Rt.con`, a STATICALLY PFrame defun, keeps its pooled frame: the ABI classes did not move, only the analysis-driven ones. WOULD FAIL: a widened set that freed an ABI class (Rt.con), a val-arm frame kept for a libc site (allocVector/intInsert), and a val arm whose census is not the measured 0"
-        ((case Rt.loadArm False 64 rawMidText of
-            Err _ ->
-                False
-
-            Ok valRt ->
-                let
-                    valProg =
-                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
-
-                    probe fn entry =
-                        case QbeLower.lowerWith RtLayout.valLayout valRt False True True True True True True 0 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg entry of
-                            Err _ ->
-                                Nothing
-
-                            Ok mod ->
-                                funcByName fn mod
-
-                    frameFree f =
-                        hasAlloc8 f && not (callsSym "q_Rt_x2eframe_x2denter" f) && not (wordFrameNative f)
-
-                    pooled f =
-                        callsSym "q_Rt_x2eframe_x2denter" f
-
-                    checkBoth fn entry want =
-                        case probe fn entry of
-                            Nothing ->
-                                False
-
-                            Just f ->
-                                want f
-                in
-                checkBoth "q_Rt_x2eallocVector" "Rt.allocVector" frameFree
-                    && checkBoth "q_Rt_x2eintInsert" "Rt.intInsert" frameFree
-                    && checkBoth "q_Rt_x2econ" "Rt.con" pooled
-                    && checkBoth "main" "Rt.main" frameFree
-        )
-        )
 
     , check "MID-C F12 (c) THE SITE DID NOT VANISH, ONLY ITS CLASS: every defun F12 unframes still CONTAINS the call that used to be its safepoint (`rt_glob_addr` for the six seats and the census seats and gcGrow/gcClearClasses, `memset` for allocKind/allocVector/hostDirIsDir, `write` for gcNumOut) — so the frames went away because the CALLEE cannot collect, not because a call was dropped, and the extern classification is a property of the callee, not of a dead site. WOULD FAIL: an emitter that stopped emitting the accessor/extern call to make the analysis quiet, and a classification applied to a site whose callee is not the classified symbol"
         ((case Rt.loadArm True 64 rawMidText of
@@ -4806,32 +4703,6 @@ checks rt rawMidText =
                                 case funcByName fn mod of
                                     Just f ->
                                         preFrameOn f
-
-                                    Nothing ->
-                                        False
-
-                            Err _ ->
-                                False
-                    )
-                    preFrameFamily
-
-            Err _ ->
-                False
-        )
-    , check "PRE-FRAME ENTRY, THE ARM GATE: the val arm carries NO pre-frame block on any of the four defuns (the splice is word-arm-gated — `sar`+`tagTrue` is this arm's encoding, and the val arm's emit is the frozen differential oracle)"
-        (case Rt.loadArm False 64 rawMidText of
-            Ok valRt ->
-                let
-                    valProg =
-                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
-                in
-                List.all
-                    (\( sym, fn ) ->
-                        case QbeLower.lower valRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg sym of
-                            Ok mod ->
-                                case funcByName fn mod of
-                                    Just f ->
-                                        not (List.any (\b -> String.startsWith "preframe" b.label) f.blocks)
 
                                     Nothing ->
                                         False
@@ -5450,7 +5321,7 @@ checks rt rawMidText =
             && RtLayout.valLayout.valuePayloadWords
             /= 0
         )
-    , check "VAL-REMOVAL U1a — THE KNOB HAS ONE MAPPING AND TWO REFUSALS: `Mid.QbeModule.layoutOf` maps (arm, width) to the instance — word+64 -> `wordLayout`, word+32 -> `word32Layout`, val -> `valLayout` — and REFUSES the two pairings that have no meaning: an unknown width is never resolved to 64, and 32 with the val arm is never ignored. A silent default here would be reachable from the NATIVE driver, which builds the flag record without passing through run.js at all"
+    , check "VAL-REMOVAL U1a/V3 — THE KNOB HAS ONE MAPPING AND TWO REFUSALS: `Mid.QbeModule.layoutOf` maps (width) to the instance — 64 -> `wordLayout`, 32 -> `word32Layout` — and REFUSES the two requests that have no answer: an unknown width is never resolved to 64, and the DELETED val arm (`wordVal = False`) is refused BY NAME rather than answered with `valLayout`. A silent default here would be reachable from the NATIVE driver, which builds the flag record without passing through run.js at all"
         (let
             flags wordVal wordWidth =
                 { flatten = True
@@ -5487,8 +5358,17 @@ checks rt rawMidText =
             == Ok RtLayout.wordLayout
             && QbeModule.layoutOf (flags True 32)
             == Ok RtLayout.word32Layout
-            && QbeModule.layoutOf (flags False 64)
-            == Ok RtLayout.valLayout
+            && (case QbeModule.layoutOf (flags False 64) of
+                    Err m ->
+                        -- V3's sentence, and the ORDER of the two clauses is
+                        -- part of it: the arm is named as DELETED before the
+                        -- width is discussed, so a caller that set BOTH cannot
+                        -- read the refusal as a width complaint.
+                        String.contains "QBE_VALREP=val is DELETED (VAL-REMOVAL V3)" m
+
+                    Ok _ ->
+                        False
+               )
             && (case QbeModule.layoutOf (flags True 31) of
                     Err m ->
                         String.contains "QBE_WORDWIDTH=31 is not a word width" m
@@ -5497,8 +5377,11 @@ checks rt rawMidText =
                         False
                )
             && (case QbeModule.layoutOf (flags False 32) of
+                    -- 32 is a VALID width, so the arm clause is the one that
+                    -- answers: the val arm is refused whatever width is asked
+                    -- for, which is what "deleted" has to mean.
                     Err m ->
-                        String.contains "QBE_VALREP=val" m
+                        String.contains "is DELETED (VAL-REMOVAL V3)" m
 
                     Ok _ ->
                         False
@@ -23363,13 +23246,13 @@ affineWordRows rt =
             _ ->
                 False
         )
-    , check "AFFINE U1 THE VAL ARM IS BYTE-IDENTICAL BY CONSTRUCTION: under `wordVal = False` the pass is never called — the emit is identical with the pass on, with it off, and even with the census hatch on (there are no counters to report), so the differential oracle cannot see this unit at all"
+    , check "AFFINE U1 THE VAL-ARM HALF IS NOW THE NAMED REFUSAL (VAL-REMOVAL V3): this row used to assert that under `wordVal = False` the pass is never called, so the val emit was byte-identical with the pass on, off and census-on. That arm is DELETED, and `Mid.QbeModule.layoutOf` refuses it BY NAME before any lowering runs — so the same three calls now answer the same sentence, which is the property that replaces the old one: the deleted arm cannot be compiled by ANY caller that goes through the flag record, including `compileEntry`, and the refusal names the arm rather than a width"
         (case ( emit True True False, emit False False False, emit True False False ) of
-            ( Ok hatched, Ok off, Ok plain ) ->
-                hatched
-                    == off
-                    && (off == plain)
-                    && not (String.contains "affine:" (firstLine hatched))
+            ( Err a, Err b, Err c ) ->
+                a
+                    == b
+                    && (b == c)
+                    && String.contains "QBE_VALREP=val is DELETED (VAL-REMOVAL V3)" a
 
             _ ->
                 False

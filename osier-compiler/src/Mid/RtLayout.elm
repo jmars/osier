@@ -698,6 +698,28 @@ wordLitAllocSeat code =
 -- field IS the constant above it, so this record holds no second copy of any
 -- number and `valLayout.valSizeBytes == 40` is true by construction.
 --
+-- VAL-REMOVAL V3 DELETED THE VAL ARM — `run.js` refuses `QBE_VALREP=val` (exit
+-- 2) and `Mid.QbeModule.layoutOf` refuses `wordVal = False` BY NAME, so no QBE
+-- compile selects this instance any more.  IT IS NOT DELETED YET, and the two
+-- reasons are measured, not sentimental:
+--
+--   * Mid.RtLang.LowerToIr names `valLayout`'s TAG numbers at 10 sites
+--     (`tagNil`/`tagBoolean`/`tagNumber`/`tagString`/`tagFloat`/`tagVector`).
+--     That module builds Mid IR BEFORE any emitter state exists, so the tag
+--     vocabulary its `RawMkValue` nodes carry is this instance's numbering on
+--     EVERY arm — `Mid.Qbe.Lower`'s `numFastGuard`/`preFrameAnswer` compare
+--     against it for that reason.  The record is therefore still the IR's tag
+--     source, not an arm.
+--   * `Mid.Wasm/Emit` (`valSize`/`payloadBase`/`wordWidth`) and
+--     `Mid.WasmModule.layoutOf` still model the js/wasm backend's value as this
+--     cell.  That backend's word32 value model is V2 wave 2 (J4, javascript's
+--     lane); deleting the instance here would stop the wasm emitter compiling.
+--
+-- WHAT MUST HAPPEN BEFORE IT GOES: J4 ports the wasm value model to 4-byte
+-- words, LowerToIr threads its tag source explicitly, and then this instance is
+-- deleted.  Until then `valLayout` is a DEAD SELECTION with LIVE CONSTANTS, and
+-- that is the honest description.
+--
 -- WHY A RECORD.  The representation is a compile-time choice: `wordLayout`
 -- below is the SECOND instance (VR3b1, the word arm) and `QBE_VALREP` selects
 -- it.  A reader that names a top-level constant cannot be switched; a reader

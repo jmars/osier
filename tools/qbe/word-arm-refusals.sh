@@ -12,13 +12,20 @@
 #
 # WHAT IT DOES, per group the LANGUAGE GATE registers (the gate's own manifest,
 # as tools/osier-corpus-ssa.sh reads it): compile the group through the QBE
-# backend TWICE — once on the val arm (QBE_VALREP=val, EXPLICIT) and once with
-# QBE_VALREP=word — and classify the result:
+# backend on the WORD arm (QBE_VALREP=word, EXPLICIT) and classify the result:
 #
-#   BOTH            both arms emitted IL                    (not blocked)
-#   SAME-ERROR      both arms refused with IDENTICAL text   (not a word-arm
-#                   blocker: the group is a compile_error row, or invalid)
-#   WORD-BLOCKED    val emitted, word refused               (a real blocker)
+#   OK              the word arm emitted IL                  (not blocked)
+#   REFUSED         the word arm refused BY NAME, folded by construct class —
+#                   this is the worklist a next unit is chosen from
+#
+# VAL-REMOVAL V3 collapsed the axis.  Until V3 the census compiled every group
+# TWICE and reported BOTH / SAME-ERROR / WORD-BLOCKED — "blocked" MEANING "the
+# val arm emitted IL and the word arm refused".  The val arm is DELETED
+# (`QBE_VALREP=val` is refused by name, exit 2), so that comparison no longer
+# exists and every group would classify as blocked against a refusal that is
+# about the ARM, not about the construct.  What survives is the half that was
+# ever actionable: which constructs the word arm still refuses, and how many
+# groups each one blocks.
 
 # THE VAL ARM IS NAMED, NOT LEFT UNSET (flip-prep).  Before this, "val" meant
 # "do not set QBE_VALREP", i.e. it read the DEFAULT arm — so the moment the
@@ -45,8 +52,8 @@
 # state, not a regression.  The gates are qbe-check.sh, the corpus baseline and
 # the ladders.  It exits 2 when the INSTRUMENT fails — a group whose emit
 # produced no output at all (crashed or empty) cannot be classified, and
-# counting it as "both arms emitted" is the same failure as crediting a rung
-# that collected zero.
+# counting it as "emitted IL" is the same failure as crediting a rung that
+# collected zero.
 #
 # Usage (from the repo root):
 #   tools/qbe/word-arm-refusals.sh            # the table
@@ -89,36 +96,29 @@ jq -r '.groups[] | [(.output | split("/")[-1] | sub("\\.(csexp|ssa)$"; "")),
   "$MANIFEST" > "$WORK/plan.tsv"
 [ -s "$WORK/plan.tsv" ] || { echo "word-arm-refusals: empty plan" >&2; exit 2; }
 
-mkdir -p "$WORK/val" "$WORK/word"
+mkdir -p "$WORK/word"
 cat > "$WORK/one.sh" <<'EOJ'
 #!/usr/bin/env bash
-# $1 = "<name>|<src...>|<entry>"  $2 = out dir  $3 = "val" | "word"
+# $1 = "<name>|<src...>|<entry>"  $2 = out dir
 IFS='|' read -r name srcs entry <<< "$1"
-arm="$3"
-envs=()
-# EXPLICIT PER ARM (flip-prep): "val" must never mean "the default", or the
-# flip turns this script into a word-vs-word comparison that still prints green.
-case "$arm" in
-  val)  envs=(QBE_VALREP=val) ;;
-  word) envs=(QBE_VALREP=word) ;;
-  *) echo "word-arm-refusals: unknown arm '$arm'" >&2; exit 2 ;;
-esac
+# THE ARM IS EXPLICIT, never "the default": a census that reads the default
+# silently changes subject when the default does.
 ( cd "$OSIER_ROOT/osier-compiler" &&
-  env "${envs[@]}" QBE=1 QBE_ENTRY="$entry" node run.js $srcs "$2/$name.ssa" ) >/dev/null 2>&1
+  QBE_VALREP=word QBE=1 QBE_ENTRY="$entry" node run.js $srcs "$2/$name.ssa" ) >/dev/null 2>&1
 EOJ
 chmod +x "$WORK/one.sh"
 
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   printf '%s\0' "$line"
-done < "$WORK/plan.tsv" | xargs -0 -r -P "$J" -I{} sh -c \
-  "OSIER_ROOT='$ROOT' '$WORK/one.sh' \"\$1\" '$WORK/val' val; OSIER_ROOT='$ROOT' '$WORK/one.sh' \"\$1\" '$WORK/word' word" _ {} 
+done < "$WORK/plan.tsv" | xargs -0 -r -P "$J" -I{} \
+  env OSIER_ROOT="$ROOT" "$WORK/one.sh" "{}" "$WORK/word"
 
-python3 - "$WORK/val" "$WORK/word" "$SHOW" <<'PY'
+python3 - "$WORK/word" "$SHOW" <<'PY'
 import sys, os, glob
 from collections import Counter, defaultdict
 
-valdir, worddir, show = sys.argv[1], sys.argv[2], sys.argv[3]
+worddir, show = sys.argv[1], sys.argv[2]
 
 PRE = "err qbe: QBE_VALREP=word is NOT IMPLEMENTED (perf VR3b2): the emitter cannot lower "
 POST = (" — the word arm stops at its un-ported constructs instead of emitting half-word code "
@@ -142,6 +142,9 @@ def read(p):
 
 def is_err(t):
     return t.startswith("err")
+
+def workdir_of(worddir):
+    return os.path.dirname(worddir.rstrip("/"))
 
 def refusal_lines(t):
     core = t[len(PRE):] if t.startswith(PRE) else t
@@ -176,37 +179,26 @@ def short(c):
             return v
     return c[:110]
 
-# NAMES FROM THE VAL ARM, deliberately: the val arm is the baseline and must
-# answer for EVERY group, so a word emit that crashed before writing anything
-# still shows up (as a missing word output) instead of dropping out of the
-# population — a census whose denominator silently shrinks is the same bug as a
-# first-only refusal.
-names = sorted({os.path.basename(f)[:-4] for f in glob.glob(os.path.join(valdir, "*.ssa"))})
-stray = sorted({os.path.basename(f)[:-4] for f in glob.glob(os.path.join(worddir, "*.ssa"))} - set(names))
-both = same = 0
+# NAMES FROM THE PLAN, not from the emit directory: a group whose emit CRASHED
+# wrote no file at all, and a directory listing would silently drop it from the
+# population — a census whose denominator shrinks is the same bug as a
+# first-only refusal.  The plan is the gate's own manifest, so the denominator
+# is every group the gate registers.
+names = sorted({l.split("|")[0] for l in open(os.path.join(workdir_of(worddir), "plan.tsv"), errors="replace") if l.strip()})
+ok = 0
 blocked = {}
 missing = []
 for n in names:
-    v = read(os.path.join(valdir, n + ".ssa"))
     w = read(os.path.join(worddir, n + ".ssa"))
-    if v is None or w is None:
+    if w is None:
         # NOT a finding: a crashed or empty emit is the INSTRUMENT failing, and
         # classifying it would credit a group nobody measured.
-        missing.append("%s (%s)" % (n, ", ".join(a for a, t in (("val", v), ("word", w)) if t is None)))
+        missing.append(n)
         continue
     if not is_err(w):
-        both += 1
-    elif is_err(v):
-        same += 1
-        if v != w:
-            print("NOTE %s: both arms refused, but the WORD text differs — the word arm's "
-                  "refusal is masking the val arm's error" % n)
+        ok += 1
     else:
         blocked[n] = refusal_lines(w)
-
-for n in stray:
-    print("NOTE %s: the WORD arm wrote an .ssa the val arm did not — the arms disagree about "
-          "whether this group compiles at all" % n)
 
 if missing:
     print("word-arm-refusals: %d group(s) produced NO output — the emit crashed or wrote an empty file, "
@@ -216,10 +208,9 @@ if missing:
         print("  " + m, file=sys.stderr)
     sys.exit(2)
 
-print("word-arm refusal census over %d corpus groups" % len(names))
-print("  BOTH           %3d  (emit IL on both arms)" % both)
-print("  SAME-ERROR     %3d  (both arms refuse identically: not a word-arm blocker)" % same)
-print("  WORD-BLOCKED   %3d" % len(blocked))
+print("word-arm refusal census over %d corpus groups (the WORD arm only: V3 deleted the val arm)" % len(names))
+print("  OK             %3d  (the word arm emits IL)" % ok)
+print("  REFUSED        %3d  (the word arm refuses by name, folded below)" % len(blocked))
 if not blocked:
     print("\nnothing refuses: every corpus group compiles on the word arm")
     sys.exit(0)
