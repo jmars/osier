@@ -91,6 +91,22 @@ type alias Flags =
 
 runTests : String -> String -> Cmd Msg
 runTests runtimeMidText filter =
+    -- (ledger #1062, VAL-REMOVAL V3) WHY THIS IS STILL THE VAL LOAD, MEASURED
+    -- RATHER THAN ASSUMED.  `Rt.load` is `loadArm False 64` — the val arm, which
+    -- no driver can select any more (`run.js` refuses `QBE_VALREP=val`,
+    -- `Mid.QbeModule.layoutOf` refuses `wordVal = False`).  Re-grounding the base
+    -- to `Rt.loadArm True 64` was MEASURED on this tree and it does NOT survive:
+    -- 19 assertions go RED (the runtime's own classification/table/text rows —
+    -- `rt program` 327 defuns, the call-graph and allocation-classification
+    -- rows, the rawAbi set, the lean ABI, P1e's `40*nslots` bulk-zero, the two
+    -- 7A `struct Host` layout pins, the two 7O3F applier pins, T12's two guard
+    -- rows, T17/T18/T20+ pipeline, T25 splice identity, Z2's `uext(wload(val,0))`
+    -- barrier pin, u12's val-row pin, M1's defun count) — and, once the emit
+    -- helpers are moved to `wordLayout` with it, 47.  Those rows pin the val
+    -- arm's numbers, and each needs its property re-derived against the word
+    -- emit (the 7A blob offsets, the defun counts, the seat memberships), not
+    -- the number read off a failure.  That is its own unit; this one keeps the
+    -- base and states why instead of half-flipping it.
     case Rt.load runtimeMidText of
         Ok rt ->
             let
@@ -243,11 +259,12 @@ firstIndexOf sub s =
 checks : Rt.Runtime -> String -> List String
 checks rt rawMidText =
     let
-        -- (perf VR3c) THE VAL ARM'S TEXT — what every census / struct-layout /
-        -- text row below reads.  It must be the text the VAL arm actually
-        -- compiles, i.e. the file with the word-arm splice regions removed;
-        -- on the val arm that is byte-for-byte the committed file (the markers
-        -- are dropped in BOTH arms), so every existing row is unchanged.
+        -- (perf VR3c, refined by VAL-REMOVAL V3 / ledger #1062) THE VAL ARM'S
+        -- TEXT — what every census / struct-layout / text row below reads.  It
+        -- is the text the BASE arm (`Rt.load`, above) compiles, so the text rows
+        -- and `rt` agree.  Moving this to `spliceArm True 64` is HALF of the
+        -- base re-ground and was MEASURED: together with the load it reddens 19
+        -- assertions (see `runTests`), so the two move in ONE unit or not at all.
         -- Reading the RAW file here instead shows BOTH arms' lines at once, and
         -- a `declsOf` parse of it is a duplicate-binding error — MEASURED: 31
         -- struct pins went RED the moment the first word-arm twin landed.
