@@ -282,34 +282,34 @@ checks rt rawMidText =
         -- ===== THE `RtLayout.valLayout` REFERENCES BELOW ARE NOT AN ARM CHOICE
         -- ===== (VAL-REMOVAL V3 / ledger #1062).  The val ARM is deleted — no
         -- driver can select it — but the INSTANCE is still a named value with
-        -- live consumers, and the rows that mention it fall into exactly three
-        -- kinds.  A later reader sweeping the name out should read which kind a
-        -- site is before touching it:
+        -- live consumers.  Before sweeping the name out, read WHICH KIND a site
+        -- is; there are three, and only the third one moves (with the base arm):
         --
-        --   (1) THE MID IR'S TAG VOCABULARY (9 sites, `valLayout.tagNil`,
-        --       `.tagNumber`, `.tagBoolean`, `.tagString`, `.tagVector`,
-        --       `.tagFloat`): `LowerToIr` builds `RawMkValue`/`RawTagIs` nodes
-        --       whose `tag` field is that numbering, for EVERY arm.  These are
-        --       the IR's own constants that happen to live on the instance
-        --       record; deleting them would delete the IR's tag numbering, not a
+        --   (1) THE MID IR'S TAG VOCABULARY: a `valLayout.tag<Name>` read.  The
+        --       Mid IR's `RawMkValue`/`RawTagIs` nodes carry a `tag` numbering,
+        --       and `LowerToIr` spells it off the instance record for EVERY arm.
+        --       Deleting one of these deletes the IR's tag numbering, not a
         --       representation choice.
-        --   (2) THE INSTANCE'S CONSTANTS (14 sites: `valSizeBytes`,
-        --       `valuePayloadWords`, `tagBits`, `heapKindShift`/`Mask`,
-        --       `bodyWords`, `heapHeaderBytes`, `heapHeaderOffset`,
-        --       `payloadWordOffset`, `untagMask`, `maxArity`, `wordBytes`): rows
-        --       that PIN THE INSTANCE ITSELF (VR3b1's 40/8/4/{w,l,l,l,l}, VR3c's
-        --       stride table) or that state it beside `wordLayout` as the pair a
-        --       compile picks between.  They assert a value, not an emit.
-        --   (3) THE BASE ARM'S LAYOUT (7 sites, `Print.print { layout =
-        --       valLayout ... }` and the two `emitUserSsa`/`emitUserSsaSeeded`
-        --       helpers): the base load above IS the val splice, so these lower
-        --       and print the arm `rt` carries.  They move WITH the base, never
+        --   (2) THE INSTANCE'S CONSTANTS: a `valLayout.<field>` read
+        --       (`valSizeBytes`, `valuePayloadWords`, `tagBits`, the
+        --       `heapKind*`/`heapHeader*` family, `untagMask`, `maxArity`,
+        --       `wordBytes`) or the instance PASSED TO the layout's own pure
+        --       functions (`RtLayout.bodyWords`, `payloadWordOffset`,
+        --       `heapBodyStride`, `QbeLower.wordArmLayout`, ...).  Rows here
+        --       pin a VALUE — VR3b1's 40/8/4/{w,l,l,l,l}, VR3c's stride table —
+        --       and do not compile anything.
+        --   (3) THE BASE ARM'S LAYOUT, i.e. an EMIT: a `Print.print { layout =
+        --       valLayout ... }` site, and the `emitUserSsa`/`emitUserSsaSeeded`
+        --       helpers.  The base load above IS the val splice, so these lower
+        --       and print the arm `rt` carries.  THEY MOVE WITH THE BASE, never
         --       before it — the measurement at `runTests` is why.
         --
-        -- What is NOT here any more: every row that loaded the val arm
-        -- (`Rt.loadArm False 64`) or asserted its emitted prologue/text has been
-        -- deleted or narrowed to the word arm (14 load sites, this unit).
-
+        -- Census before touching the name: `grep -o 'valLayout[.a-zA-Z]*' |
+        -- sort | uniq -c` (a `grep -c` counts LINES, and most sites share one).
+        -- What is NOT here any more: every row that LOADED the val arm
+        -- (`Rt.loadArm False 64`) or asserted its emitted prologue/text — 14
+        -- load sites, deleted or narrowed to the word arm by this unit.
+        --
         u3Alloc8 =
             \n rep ->
                 case lowerAddProbeW rawMidText rep addProbeTable "Rt.letChainProbe" (letChainProbe n) "q_Rt_x2eletChainProbe" of
