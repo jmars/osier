@@ -11,7 +11,7 @@
 #             copied, NOT modified: that script rm -rf's its own work dir).
 #   2. ORACLE sha256 every emitted .ssa against
 #             tools/osier-corpus-baseline.ssa.sha256 and print
-#             `BASELINE: N of 159 match`.  A mismatch is a HARNESS failure
+#             `BASELINE: N of 196 match`.  A mismatch is a HARNESS failure
 #             (exit 2): the emit loop or the compiler moved, which is not a
 #             validator finding.  --no-baseline SKIPS the comparison and the
 #             run's own `current.sha256` is still written: the frozen oracle is
@@ -27,7 +27,7 @@
 #             into a harness failure (exit 2) for a run that must have it.
 #             NOT every artifact is IL: the gate's compile_error rows emit the
 #             compiler's `err ...` payload and the baseline pins those bytes
-#             too (MEASURED: 34 of 159).  Those are tallied NON-IL and never
+#             too (MEASURED: 45 of 196).  Those are tallied NON-IL and never
 #             handed to the validator — they have no frame to check, and a
 #             validator that REFUSED them (exit 2) would make every corpus run
 #             a harness failure instead of a measurement.
@@ -132,7 +132,7 @@ fi
 # ------------------------------------------------------------ the validator
 # MIDCVAL_BIN wins; then the built binary; then the interpreter fallback.  The
 # binary is preferred because `lake env lean --run` re-elaborates the library
-# on EVERY invocation (fine for one artifact, ruinous over 159 + the seed).
+# on EVERY invocation (fine for one artifact, ruinous over 196 + the seed).
 VAL_KIND=""
 VAL=""
 resolve_validator() {
@@ -343,8 +343,8 @@ for f in "$KEEP"/ssa/*.ssa; do
   out="$KEEP/logs/$name.midcval.txt"
   # NOT every corpus artifact is IL.  A group the gate registers as a
   # compile_error row emits the compiler's `err ...` payload, and the frozen
-  # baseline pins those bytes exactly as it pins a .ssa (MEASURED: 34 of the
-  # 159 are `err ` payloads).  Such a file has no frame to check, so it is
+  # baseline pins those bytes exactly as it pins a .ssa (MEASURED: 45 of the
+  # 196 are `err ` payloads).  Such a file has no frame to check, so it is
   # tallied NON-IL and never handed to the validator — a validator that
   # REFUSED it (exit 2, per its contract) would turn every corpus run into a
   # harness failure instead of a measurement.
