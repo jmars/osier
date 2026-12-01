@@ -12,6 +12,7 @@
 # Usage:
 #   tools/elm-make-expanded.sh make  <compiler-dir> <entry> <output>
 #   tools/elm-make-expanded.sh print <compiler-dir> <file>
+#   tools/elm-make-expanded.sh home  <compiler-dir>
 #
 #   make   expand the whole tree, then `elm make <entry>` inside it.  <output>
 #          is resolved against <compiler-dir>, so `make . src/Main.elm
@@ -19,10 +20,14 @@
 #   print  expand ONE file and write it to stdout — the gate's
 #          expand-fixtures rows compare it against tests/expand-fixtures/
 #          expected/.
+#   home   print the ELM_HOME this seam would build against, WITHOUT building
+#          anything — build.sh's stale-cache guard needs that directory.
 #
-# ELM_HOME: the CALLER'S when it sets one (the /tmp-COPY rule at the sites that
-# already copy the tracked cache).  Unset -> <compiler-dir>/.elm-cache, the
-# tracked cache build.sh uses, so an offline run still resolves packages.
+# ELM_HOME: the CALLER'S when it names another directory (workers point at their
+# own /tmp copies today).  Unset — or naming the TRACKED <compiler-dir>/
+# .elm-cache itself, the spelling most call sites still use — resolves to a
+# scratch COPY of that cache, so `elm make` never writes the tracked bytes (see
+# THE ELM_HOME COPY below).
 # ELM_BIN: the caller's when it sets one (build.sh discovers its own binary);
 # otherwise `elm` on PATH.
 #
@@ -34,7 +39,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 usage() {
-  sed -n '12,27p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '12,32p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 MODE="${1:-}"
@@ -52,7 +57,69 @@ fi
 CDIR="$(cd "$CDIR" && pwd)"
 
 ELM_BIN="${ELM_BIN:-elm}"
-export ELM_HOME="${ELM_HOME:-$CDIR/.elm-cache}"
+
+# ---- THE ELM_HOME COPY -------------------------------------------------------
+# The tree's `.elm-cache` is TRACKED (an offline build needs it) and elm 0.19.2
+# WRITES INTO IT: `elm make` rewrites a package's artifacts.dat, and build.sh's
+# stale-cache guard DELETES one first when a package's source looks newer.  A
+# fresh worktree's checkout already gives elm/core's and elm/json's sources
+# later mtimes than their artifacts.dat, so the first build there fires the
+# guard and the tracked bytes move (MEASURED before this: the guard fired on
+# three packages and `json/1.1.3/artifacts.dat` was GONE after `build.sh`,
+# leaving every landing with a deleted tracked file to explain).  The cache is
+# build INPUT, so the seam hands elm a scratch COPY of it: keyed by the cache's
+# own content, made once (~500 KB, milliseconds — the cache is stable), reused
+# while the tracked bytes are unchanged, and never written back.
+scratch_elm_home() { # prints the copy's path; fails when the tracked cache is absent
+  local cache="$CDIR/.elm-cache" key dest tmp
+  if [ ! -d "$cache/0.19.2/packages" ]; then
+    echo "elm-make-expanded: no package cache at $cache (ELM_HOME is unset and the tracked cache is missing)" >&2
+    return 2
+  fi
+  key="$( cd "$cache" && find . -type f -print0 | LC_ALL=C sort -z \
+             | xargs -0 sha256sum | sha256sum | cut -c1-16 )" || return 2
+  dest="${TMPDIR:-/tmp}/osier-elm-home-$key"
+  if [ -f "$dest/.copy-complete" ]; then
+    printf '%s\n' "$dest"
+    return 0
+  fi
+  tmp="$dest.tmp.$$"
+  rm -rf "$tmp"
+  if ! { mkdir -p "$tmp" && cp -a "$cache/." "$tmp/"; }; then
+    rm -rf "$tmp"
+    echo "elm-make-expanded: cannot copy $cache to $tmp" >&2
+    return 2
+  fi
+  : > "$tmp/.copy-complete"
+  # Two builds can race to make the same copy; the loser's bytes are identical,
+  # so dropping its own is not a failure.
+  mv -T "$tmp" "$dest" 2>/dev/null || rm -rf "$tmp"
+  printf '%s\n' "$dest"
+}
+
+# The tracked cache's real path: most call sites in the tree still spell
+# `ELM_HOME=$PWD/.elm-cache`, and those are exactly the writes to redirect.
+TRACKED_HOME="$( cd "$CDIR/.elm-cache" 2>/dev/null && pwd -P )" || TRACKED_HOME=""
+
+resolve_elm_home() { # prints the ELM_HOME to build against
+  local want
+  if [ -n "${ELM_HOME:-}" ]; then
+    want="$( cd "$ELM_HOME" 2>/dev/null && pwd -P )" || want=""
+    if [ -z "$want" ] || [ "$want" != "$TRACKED_HOME" ]; then
+      printf '%s\n' "$ELM_HOME"
+      return 0
+    fi
+  fi
+  scratch_elm_home
+}
+
+ELM_HOME="$(resolve_elm_home)" || exit 2
+export ELM_HOME
+
+if [ "$MODE" = "home" ]; then
+  printf '%s\n' "$ELM_HOME"
+  exit 0
+fi
 
 WORK="$CDIR/.expand"
 EXPAND_JS="$WORK/expand.js"

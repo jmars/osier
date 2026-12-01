@@ -34,8 +34,27 @@ fi
 # package src file is newer than that package's artifacts.dat, drop the stale
 # artifacts.dat (and elm-stuff, which embeds the old package interfaces) so elm
 # rebuilds it from source.
+#
+# THE GUARD ACTS ON $ELM_HOME, NOT ON THE TRACKED TREE.  It is resolved first
+# (below) BECAUSE it deletes files: elm 0.19.2 writes into ELM_HOME, and on a
+# fresh worktree — whose checkout mtimes already make elm/core's and elm/json's
+# sources newer than their artifacts.dat — this guard used to fire on the
+# TRACKED cache and leave `json/1.1.3/artifacts.dat` DELETED after `build.sh`
+# (MEASURED, before this change).  `home` asks the seam for the directory it
+# will build against, which is a scratch COPY of the tracked cache; a caller's
+# own ELM_HOME still wins.
+#
+# Every elm-make site in the tree goes through ONE seam (tools/
+# elm-make-expanded.sh): it expands a copy of src/ — Osier-only syntax lowered
+# to plain Elm by src/Expand.elm — and builds compiler.js from THAT. src/ has no
+# such syntax today, so the expansion is byte-identical; the seam is what lets
+# src/ adopt it without changing this build.
+SEAM="$(cd .. && pwd)/tools/elm-make-expanded.sh"
+ELM_HOME="$("$SEAM" home .)" || exit 1
+export ELM_HOME
+
 stale=0
-for pkg in "$PWD/.elm-cache/0.19.2/packages"/*/*/*/; do
+for pkg in "$ELM_HOME/0.19.2/packages"/*/*/*/; do
   [ -d "$pkg/src" ] || continue
   [ -f "$pkg/artifacts.dat" ] || continue
   if [ -n "$(find "$pkg/src" -type f -newer "$pkg/artifacts.dat" -print -quit 2>/dev/null)" ]; then
@@ -48,9 +67,4 @@ if [ "$stale" = 1 ]; then
   rm -rf "$PWD/elm-stuff"
 fi
 
-# Every elm-make site in the tree goes through ONE seam (tools/
-# elm-make-expanded.sh): it expands a copy of src/ — Osier-only syntax lowered
-# to plain Elm by src/Expand.elm — and builds compiler.js from THAT. src/ has no
-# such syntax today, so the expansion is byte-identical; the seam is what lets
-# src/ adopt it without changing this build.
-ELM_HOME="$PWD/.elm-cache" ELM_BIN="$ELM" "$(cd .. && pwd)/tools/elm-make-expanded.sh" make . src/Main.elm compiler.js
+ELM_BIN="$ELM" "$SEAM" make . src/Main.elm compiler.js
