@@ -6068,6 +6068,58 @@ checks rt rawMidText =
                     , ( "the CAPTURE-LESS seat pays for none of it", Maybe.map (\f -> not (List.any (\s -> List.member s [ "malloc", "free", "q_Rt_x2erootPushValueArray" ]) (callSymbols f))) plainFunc |> Maybe.withDefault False )
                     ]
         )
+    , check "W497 (THE 4-BYTE BOX'S BASE BOUND IS A CHECKED PRECONDITION, NOT A PRAYER) — at four bytes a C-heap base that rides a number Value is exact only BELOW 2^32 (`payload(argsPtr, 0)` is 4 bytes), and the tree used to rely on glibc keeping those mallocs in the brk arena. Two seats BOX a C-heap base and both refuse BY NAME above the bound: (1) the emitter's staging seat — the 4-byte con/closure array, which compares its base against 2^32 before it stores anything and dies with `stagedBaseRefusal`; (2) the runtime's entry-block seat in `Rt.main` (`mblk` and `strdup(argv[1])` are both boxed into `Rt.metaGo`). THE BOUND IS 2^32 AND IT IS THE BOX'S OWN WIDTH, not a guess: a 4-byte payload holds exactly [0, 2^32), so 2^32 is the first unrepresentable base and ONE compare decides it. WHY NOT IN `Rt.rootPushValueArray` (the brief's first choice): that seat is SHARED, and a FRAME array's base is mmap'd high on the very runs this guard must keep green while being registered 8-byte-EXACT (the registry entry is a `storel`), so `base >= 2^32` there is a false positive — MEASURED: the same test inside `Rt.rootPushValueArray` dies on the w32 vecfill at BOTH the default heap and QBE_HEAP_MB=80, 2/2 each. WHY NOT A STARTUP CHECK: it cannot see a malloc that has not happened (the mmap fallback is per allocation), so the check is at the seat or nowhere. THE 8-BYTE ARM IS SPLICED OUT, not inert: a base above 2^32 is ordinary there (every mmap'd region) and its box is 61 bits."
+        (case w32Rt of
+            Nothing ->
+                False
+
+            Just rt32 ->
+                let
+                    prog =
+                        affineCtorSeat :: rtProgram rt32 True True True ++ rtProgramGc rt32 True True True
+
+                    lowerAt layout =
+                        QbeLower.lowerWith layout rt32 False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "Probe.Box"
+                            |> Result.toMaybe
+
+                    mod32 =
+                        lowerAt RtLayout.word32Layout
+
+                    mod64 =
+                        lowerAt RtLayout.wordLayout
+
+                    seat32 =
+                        Maybe.andThen (funcByName "q_Probe_x2eBox") mod32
+
+                    seat64 =
+                        Maybe.andThen (funcByName "q_Probe_x2eBox") mod64
+
+                    main32 =
+                        defunText "Rt.main" (Result.withDefault "" (Rt.spliceArm True 32 rawMidText))
+
+                    main64 =
+                        defunText "Rt.main" (Result.withDefault "" (Rt.spliceArm True 64 rawMidText))
+
+                    sentence =
+                        "the driver's entry block is above 2^32"
+
+                    stageMsg =
+                        "qbe-rt: staging base above 2^32 — the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"
+
+                    hasStageMsg m =
+                        List.any (\d -> List.member (Il.DStr stageMsg) d.items) m.datas
+                in
+                allChecks
+                    [ ( "the 4-byte `Rt.main` refuses the entry block BY NAME at the bound", countOf sentence main32 == 1 && String.contains "call Rt.die(rawstr(\"qbe-rt: the driver's entry block is above 2^32" main32 )
+                    , ( "and it tests BOTH boxed bases against 2^32, not one", countOf "(mblk >= 4294967296)" main32 == 1 && countOf "(entry >= 4294967296)" main32 == 1 )
+                    , ( "the 8-byte `Rt.main` carries neither (its entry block is exact)", countOf sentence main64 == 0 && countOf "(mblk >= 4294967296)" main64 == 0 )
+                    , ( "the staged seat's refusal is in the module's DATA, so it dies with a SENTENCE", Maybe.map hasStageMsg mod32 |> Maybe.withDefault False )
+                    , ( "and the emitted seat compares the base against 2^32 before its stores", Maybe.map (comparesAgainst 4294967296) seat32 |> Maybe.withDefault False )
+                    , ( "and dies through `Rt.die`, never a bare hlt", Maybe.map (callsSym "q_Rt_x2edie") seat32 |> Maybe.withDefault False )
+                    , ( "the 8-byte seat emits neither — no bound, no die", Maybe.map (\f -> not (comparesAgainst 4294967296 f) && not (callsSym "q_Rt_x2edie" f)) seat64 |> Maybe.withDefault False )
+                    , ( "and its module carries no staging sentence at all", Maybe.map (hasStageMsg >> not) mod64 |> Maybe.withDefault False )
+                    ]
+        )
     , check "VAL-REMOVAL U1c-1 R9 (D1, the U1b review's F1) — THE PROVEN-INT COMPARE IS A VALUE-WORD COMPARE: `a != b` on two typed `int` parameters with `rep` ON (run.js's default) lowers at `word32Layout` to `=w ceqw` and NOT `=l ceql` — the hardcoded `=l ceql` was `invalid type for first operand %s in ceql` at qbe for a construct the width gate ADMITS, i.e. a 4-byte compile that died at assembly. The widening that follows stays `=l extuw` (the flag word is a `w` at both widths). At 8 bytes the compare is `=l ceql`, byte-identical to its pre-unit spelling"
         (let
             -- THE F1 SHAPE, in the form a hand-built probe can carry: the
@@ -26402,6 +26454,39 @@ callsSym sym f =
                     case i of
                         Il.Call _ _ (Il.Sym s) _ ->
                             s == sym
+
+                        _ ->
+                            False
+                )
+                b.body
+        )
+        f.blocks
+
+
+{-| (W497) Does some compare in the func test this literal as an operand?  The
+staging seat's bound (2^32) is the one constant a seat that BOXES a C-heap
+address has to test, so this is the guard's presence witness at IL level —
+membership alone would not do: `malloc` and `Rt.die` both appear elsewhere in a
+func that has no bound at all.
+-}
+comparesAgainst : Int -> Il.Func -> Bool
+comparesAgainst k f =
+    let
+        isK a =
+            case a of
+                Il.Con n ->
+                    n == k
+
+                _ ->
+                    False
+    in
+    List.any
+        (\b ->
+            List.any
+                (\i ->
+                    case i of
+                        Il.Cmp _ _ _ a c ->
+                            isK a || isK c
 
                         _ ->
                             False

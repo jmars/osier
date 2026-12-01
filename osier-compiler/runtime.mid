@@ -6795,14 +6795,22 @@ defun Rt.collect(dummy : val) -> val {
   // the pre-fix one, and `md5sum compiler.js` must equal a fresh build of the
   // tree being measured (main's is afadcd27afaa1954da6d3da7ae14ffce at 77e5312).
   //
-  // THE ONE LIVE HAZARD LEFT AT THE SEAT, NAMED NOT FIXED: the staged base
-  // rides a number Value, so the box is exact only while the C heap stays
-  // below 2^32 (lowerCon's note).  MEASURED: MALLOC_MMAP_THRESHOLD_=1, which
-  // sends the staging malloc to mmap at ~0x7f.., makes the same green run
-  // SEGV 3/3 — the address truncates in the 4-byte payload and the collector
-  // walks a garbage array.  Nothing in the tree PREVENTS that base (glibc
-  // falls back to mmap when the brk arena cannot grow), so a fail-closed base
-  // check at the seat is the follow-up this note owes.
+  // THE ONE LIVE HAZARD AT THE SEAT IS CLOSED (W497).  The staged base rides
+  // a number Value, so the box is exact only while the C heap stays below
+  // 2^32 (lowerCon's note); glibc can send that malloc to mmap (~0x7f..) when
+  // the brk arena cannot grow or when MALLOC_MMAP_THRESHOLD_ is lowered, and
+  // MEASURED (W491) `MALLOC_MMAP_THRESHOLD_=1` made the green run SEGV 3/3
+  // with the payload truncated and the collector walking a garbage array.
+  // The bound is now a CHECKED PRECONDITION in two places, both refusing by
+  // name (see `stagedBaseRefusal` in Lower.elm and the entry-block guard in
+  // `Rt.main`'s meta setup): the emitter's staging seat compares the
+  // base against 2^32 before its stores, and the driver's first boxed C-heap
+  // seats (mblk, the strdup'd entry name) are guarded in `Rt.main`'s 4-byte
+  // text.  WHY NOT HERE: this seat is shared with the FRAME registrations,
+  // whose bases are mmap'd above 2^32 on the very runs that must stay green
+  // and are stored 8-byte-EXACT — MEASURED, the same test in
+  // `Rt.rootPushValueArray` dies on the w32 vecfill at both the default heap
+  // and QBE_HEAP_MB=80.
   word glob = rawcall rt_glob_addr();
   word regionW = wload(glob, 0);
   if (mkbool(regionW == 0)) {
@@ -10395,6 +10403,26 @@ defun Rt.main(argc : word, argv : word) -> word {
   wstore(mblk, 0, base);
   wstore(mblk, 1, entry);
   wstore(mblk, 2, metaN);
+  // >>> QBE_W32-ONLY
+  // (W497) THE SAME BOUND AS THE STAGING SEAT, AT THE FIRST SEAT THAT BOXES A
+  // C-HEAP ADDRESS: `mblk` and `entry` are both handed to `Rt.metaGo` as number
+  // Values (`mknum(mblk)`), and at four bytes that box's payload is 4 bytes, so
+  // a base at or above 2^32 truncates.  MEASURED, and this is the seat the
+  // standard repro actually reaches: `MALLOC_MMAP_THRESHOLD_=1` sends both
+  // mallocs to mmap (~0x7f..) and the run SEGVs inside `q_Rt_x2emetaGo`
+  // (gdb: `#0 q_Rt_x2emetaGo`, `#1 main`) — the collector never runs, so the
+  // death w491 attributed to the staging array is a SECOND seat of the same
+  // class, and guarding only the staging seat would leave this one fail-open.
+  // The advice is the same: put the knob back, or run the arm where an address
+  // above 2^32 is ordinary (8 bytes).
+  word boxed = (mblk >= 4294967296) + (entry >= 4294967296);
+  word boxedBad = if (boxed != 0) {
+    call Rt.die(rawstr("qbe-rt: the driver's entry block is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+    return 0;
+  } else {
+    return 0;
+  };
+  // <<< QBE_W32-ONLY
   val found = call Rt.metaGo(mknum(mblk), mknum(0));
   word nf = if (mkbool(payload32(found, 0) == 0)) {
     word pre = rawstr("qbe-rt: entry '");
