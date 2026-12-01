@@ -68,6 +68,26 @@
 # empty, strings, tuples, records with a list field, a scalar record, and the
 # scalar controls — with the interpreted bytes asserted literally.
 #
+# THE B9 PINS (the corpus fixtures, at the end): `arraybasic` and `dictstress`,
+# the two fixtures this lane was measured divergent on (20919 / 1533355 vs the
+# tree's 20799 / 1533354), interpreted and compared byte-for-byte against the
+# same `tests/elm-fixtures/expected/` files the native gate rows assert.
+#
+# THE DIVISION SUBJECT (B10): `//` at magnitudes Elm's own `//` (= `(a/b)|0`)
+# wraps — 2^50-scale quotients, all four sign combinations, the
+# truncate-toward-zero row, and the `String.fromInt` rows the Prelude's decimal
+# loop used to corrupt.
+#
+# THE UNIT-PATTERN SUBJECT (B4) and THE PLATFORM SUBJECT (B5): `()` is
+# `LSymbol "()"` on both sides of a match, so a unit pattern needed the
+# symbol-literal arm to read the NAME (`payload(v, 0)`) instead of treating the
+# tagged cell as a C-string — without it every `config.init ()` died
+# "non-exhaustive case".  With it, a hello-world `Platform.worker` runs
+# interpreted end to end (its `Io.writeString` reaches a `StreamRef`, which this
+# lane now resolves through `Rt.value` exactly as Lower emits it) and a
+# `Platform.program`'s init runs too (asserted interpreted-only: the two boots
+# differ after `init` — native DRIVES the Program, this boot prints it).
+#
 # Usage: tools/qbe/interp-gate.sh   (exit 0 = INTERP-GREEN)
 set -uo pipefail
 
@@ -376,6 +396,138 @@ main =
         ]
 EOF
 
+# THE DIVISION SUBJECT (B10): `//` is `Rt./`, an i64 divide, and this lane
+# mirrored it with Elm's `//` = `(a / b) | 0` — a 32-BIT quotient — so
+# `1414213562373 // 10` answered 116932198 (and `String.fromInt` printed
+# "1169321989").  One point per sign/corner, every value above 2^31 so a 32-bit
+# quotient cannot agree by luck: the quotient of a 13-digit value, all four
+# sign combinations, 2^50 and 2^50-1 divided by 3 (the largest magnitude a
+# fixnum VALUE is exact at, `mknum` packing `n * 8`), the truncate-toward-zero
+# row `(0 - 7) // 2`, tiny quotients, and the two `String.fromInt` rows the
+# Prelude's decimal loop used to corrupt.
+cat >"$W/src/Div.elm" <<'EOF'
+module Div exposing (main)
+
+main : String
+main =
+    Prelude.join "|"
+        [ String.fromInt (1414213562373 // 10)
+        , String.fromInt ((0 - 1414213562373) // 10)
+        , String.fromInt (1414213562373 // (0 - 10))
+        , String.fromInt ((0 - 1414213562373) // (0 - 10))
+        , String.fromInt (1125899906842624 // 3)
+        , String.fromInt ((0 - 1125899906842624) // 3)
+        , String.fromInt (1125899906842623 // 3)
+        , String.fromInt (7 // 2)
+        , String.fromInt ((0 - 7) // 2)
+        , String.fromInt (1 // 1000)
+        , String.fromInt 1414213562373
+        , String.fromInt (0 - 1414213562373)
+        ]
+EOF
+
+# THE UNIT-PATTERN SUBJECT (B4): `()` is `LSymbol "()"` on BOTH the literal and
+# the pattern side (Mid.FromAst's `UnitExpr` / `UnitPattern`), and this lane's
+# symbol-literal match arm (`litMatches`' `LSymbol`) passed the TAGGED CELL
+# straight to `symbolNameEq` — i.e. it read the unit VALUE as a C-string
+# pointer — so no unit pattern ever matched: "non-exhaustive case (no alt
+# matched): the scrutinee is word 8689, tag 1, kind 2".  Every
+# `Platform.program`/`worker` dies there, because both call `config.init ()`.
+# The arm is now the native `Rt.=` semantics (tag, kind 2, then the name at body
+# word 0, which is how `MTagEq` already read a symbol).  Three points: the
+# literal directly on the literal, the literal through a PARAMETER, and a Bool
+# rendered from it so a case that always answers the first arm cannot pass.
+cat >"$W/src/Units.elm" <<'EOF'
+module Units exposing (main)
+
+unitCase : () -> Int
+unitCase u =
+    case u of
+        () ->
+            7
+
+
+main : String
+main =
+    Prelude.join "|"
+        [ String.fromInt
+            (case () of
+                () ->
+                    42
+            )
+        , String.fromInt (unitCase ())
+        , if unitCase () == 7 then
+            "T"
+
+          else
+            "F"
+        ]
+EOF
+
+# THE PLATFORM SUBJECT (B5): A HELLO-WORLD Platform PROGRAM, INTERPRETED END TO
+# END.  `Platform.worker` is the SYNCHRONOUS shape: `Runtime.worker` runs
+# `drive`, so each Task effect is performed and the MODEL is the program's
+# answer — both lanes print the effect's bytes and then the model, so this is a
+# byte compare like every other subject.  Its init performs `Io.writeString`,
+# which reaches the `stdout` pseudo-global — a `StreamRef` node this lane
+# refused outright ("a StreamRef reached the evaluator") until B5, so the
+# oracle could not run at all.  The StreamRef arm now mirrors Lower's own
+# ("materialize the symbol, then run the REAL `value` primitive"): it CALLS
+# `Rt.value`, the runtime's values-table lookup where `Rt.boot` wired the three
+# streams — no stream object is modelled here.
+cat >"$W/src/HelloWorker.elm" <<'EOF'
+module HelloWorker exposing (main)
+
+import Io
+
+
+type Msg
+    = Done
+
+
+main =
+    Platform.worker { init = init, update = update, subscriptions = \_ -> Sub.none }
+
+
+init _ =
+    ( "hello", Task.perform (\_ -> Done) (Io.writeString "hello worker\n") )
+
+
+update msg model =
+    case msg of
+        Done ->
+            ( model, Cmd.none )
+EOF
+
+# THE ASYNCHRONOUS SHAPE, asserted on the INTERPRETED bytes ALONE and for a
+# reason: `Platform.program` hands its model to a HOST event loop, and the two
+# boots differ exactly there — the native runner DRIVES the Program (the
+# effect's bytes, then the model), while this boot prints the Program VALUE.
+# The row's job is that it RUNS: pre-B4 it died at `config.init ()`.
+cat >"$W/src/HelloProgram.elm" <<'EOF'
+module HelloProgram exposing (main)
+
+import Io
+
+
+type Msg
+    = Done
+
+
+main =
+    Platform.program { init = init, update = update, subscriptions = \_ -> Sub.none }
+
+
+init () =
+    ( "hello", Task.perform (\_ -> Done) (Io.writeString "hello platform\n") )
+
+
+update msg model =
+    case msg of
+        Done ->
+            ( model, Cmd.none )
+EOF
+
 # THE RULE SUBJECT: every E2 shape, INCLUDING the arithmetic ones the lane
 # cannot execute.  Lowered only (--dump), so its literals are observable
 # without its values being computed.
@@ -446,7 +598,7 @@ run_arm() { # <arm> <name> <entry>
 }
 
 mkdir -p "$W/out"
-for subject in "Tiny Tiny" "Fold Fold" "Gadt Gadt" "Loop Loop" "Floatmix Floatmix" "Join Join" "Tuples Tuples" "Eqchains Eqchains"; do
+for subject in "Tiny Tiny" "Fold Fold" "Gadt Gadt" "Loop Loop" "Floatmix Floatmix" "Join Join" "Tuples Tuples" "Eqchains Eqchains" "Div Div" "Units Units" "HelloWorker HelloWorker"; do
   set -- $subject
   for arm in default hatch; do
     run_arm "$arm" "$1" "$2.main"
@@ -496,6 +648,48 @@ if [ "$(tr -d '\n' <"$W/out/Eqchains-default.interp")" = "$EQCHAINS_ANSWER" ]; t
   ok "Eqchains/answer: the interpreter answers the native equality matrix ($EQCHAINS_ANSWER)"
 else
   bad "Eqchains/answer: expected $EQCHAINS_ANSWER, got '$(tr -d '\n' <"$W/out/Eqchains-default.interp")'"
+fi
+
+# The division subject's answer is asserted LITERALLY on the interpreted bytes
+# (the Tuples/answer reason): "the two lanes agree" cannot tell a lane that
+# wrapped every quotient to 32 bits from one that divides, and the values are
+# large enough that a wrong lane answers different bytes, never a near miss.
+DIV_ANSWER='"141421356237|-141421356237|-141421356237|141421356237|375299968947541|-375299968947541|375299968947541|3|-3|0|1414213562373|-1414213562373"'
+if [ "$(tr -d '\n' <"$W/out/Div-default.interp")" = "$DIV_ANSWER" ]; then
+  ok "Div/answer: the interpreter answers the native i64 quotients ($DIV_ANSWER)"
+else
+  bad "Div/answer: expected $DIV_ANSWER, got '$(tr -d '\n' <"$W/out/Div-default.interp")'"
+fi
+
+UNITS_ANSWER='"42|7|T"'
+if [ "$(tr -d '\n' <"$W/out/Units-default.interp")" = "$UNITS_ANSWER" ]; then
+  ok "Units/answer: the interpreter matches unit patterns ($UNITS_ANSWER)"
+else
+  bad "Units/answer: expected $UNITS_ANSWER, got '$(tr -d '\n' <"$W/out/Units-default.interp")'"
+fi
+
+# B5's two platform rows.  The WORKER is a run row above (native == interpreted,
+# byte for byte: the effect's text then the model); these assert the bytes the
+# interpreter produced, so a lane that "runs" while printing nothing fails.
+HELLOWORKER_ANSWER='hello worker
+"hello"'
+if [ "$(cat "$W/out/HelloWorker-default.interp")" = "$HELLOWORKER_ANSWER" ]; then
+  ok "HelloWorker/answer: the effect's bytes then the model, end to end"
+else
+  bad "HelloWorker/answer: expected '$HELLOWORKER_ANSWER' (2 lines), got '$(cat "$W/out/HelloWorker-default.interp")'"
+fi
+
+# The asynchronous shape: interpreted only (the boots differ: native DRIVES the
+# Program, this boot prints it).  `[vector 4]` is the boot's rendering of the
+# `Program m c update` value; the assertion that matters is that the guest
+# STARTED — pre-B4 this died at `config.init ()`.
+( cd "$CDIR" && timeout 300 node run.js --interpret HelloProgram.main "$W/src/HelloProgram.elm" ) \
+  >"$W/out/HelloProgram.interp" 2>/dev/null
+hp_rc=$?
+if [ "$hp_rc" = "0" ] && [ "$(cat "$W/out/HelloProgram.interp")" = "[vector 4]" ]; then
+  ok "HelloProgram: a Platform.program's init () runs (the boot prints the Program value both lanes hand to a host)"
+else
+  bad "HelloProgram: expected rc 0 + '[vector 4]', got rc $hp_rc + '$(cat "$W/out/HelloProgram.interp")'"
 fi
 
 # ============================ THE FLOAT SURFACE ============================
@@ -802,6 +996,33 @@ for name in floatmix floatcmp floatineq cmporder strunit; do
     ok "fixture/$name: native stdout == tests/elm-fixtures/expected/$name.txt"
   else
     bad "fixture/$name: native stdout '$out' != expected '$exp'"
+  fi
+done
+
+# ============================ THE B9 DIVERGENCE PINS ============================
+# THE TWO FIXTURES THE LANE WAS MEASURED DIVERGENT ON (handoff-b8's out-of-scope
+# findings (2) and (3), carried as TODOS B9): `arraybasic` answered 20919 and
+# `dictstress` 1533355 interpreted while native answered 20799 / 1533354.  Both
+# are GREEN on the tree this gate pins (MEASURED at the unit's plan: 20799 and
+# 1533354, byte-identical to the tree's pins) — the fixes since B8 closed them.
+# They were never PINNED here, which is why the lane could drift again unnoticed:
+# this section is the pin, and it asserts the INTERPRETED bytes against
+# `tests/elm-fixtures/expected/`, the same files the native gate rows
+# (tests/elm-fixtures/run-elm-gate.sh:1255 arraybasic, :1246 dictstress) assert.
+# Two fixtures, both byte-pinned, so a lane that agrees with a wrong emitter
+# still fails.  dictstress is the slow one (~15 s interpreted): it is the
+# dictionary path's whole stress matrix, and the alternative is not covering it.
+for b9 in "arraybasic ArrayBasic" "dictstress DictStress"; do
+  set -- $b9
+  ( cd "$CDIR" && timeout 600 node run.js --interpret "$2.main" "$ROOT/tests/elm-fixtures/$1.elm" ) \
+    >"$W/out/$1.interp" 2>/dev/null
+  b9rc=$?
+  b9exp="$(cat "$ROOT/tests/elm-fixtures/expected/$1.txt")"
+  b9got="$(cat "$W/out/$1.interp")"
+  if [ "$b9rc" = "0" ] && [ "$b9got" = "$b9exp" ]; then
+    ok "fixture/$1: interpreted == expected/$1.txt ($b9exp)"
+  else
+    bad "fixture/$1: expected '$b9exp' (rc 0), got '$b9got' (rc $b9rc)"
   fi
 done
 
