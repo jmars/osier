@@ -5877,8 +5877,10 @@ defun Rt.gcInit(dummy : val) -> val {
     // the 8-byte ceiling's last 1024 bytes wrote map bytes over the first
     // block's class and count, gcSweep read a garbage class (16448) and NO-OPED
     // (sweepUs in single digits), and the run died "heap at its ceiling" with a
-    // ~2 KB live set — churn Churn.build 300000 0 at QBE_HEAP_MB=8: rc 1
-    // "out of memory" -> rc 0 out=131240 once the +16 was in both texts.
+    // ~2 KB live set — MEASURED with a probe that walks a transient 131040-cons
+    // frontier at an 8 MB ceiling (churn's own list is 100% live, so churn at
+    // 8 MB dies legitimately on both arms): rc 1 "out of memory" unfixed,
+    // rc 0 out=131240 once the +16 was in both texts, 3/3 each.
     word bmBytes = capBytes / 64 + 16;
     // <<< QBE_W32-ONLY
     // >>> QBE_W64-ONLY
