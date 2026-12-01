@@ -1323,22 +1323,54 @@ The discipline is not a paper design with a sketch: it runs inside a real checke
 is an Elm-family compiler with Hindley–Milner inference over Leijen scoped-label rows (the
 pre-existing `osier-compiler/src/Type/*` tree: unification with a row-rewrite, let
 generalization, an eight-library corpus and a self-host track). The change is contained to the
-pattern path and the unifier state; lowering and codegen are untouched (types are
-erased) — nor was the interpreter back end, while it existed. Everything below is *measured*,
-and every number is reproducible from the artifact by
-one command (`tools/osier-numbers.sh`, which rebuilds the compiler, runs the gate, checks the
-corpus byte-identity, runs the unit suite, builds the Lean project, and re-derives the
-interpreter recount; its output is the source of every number printed here — run on the current
-tree of the artifact repository. The artifact tag `osier-paper-artifact-1` (annotated; it
-dereferences to the commit it was made on) predates the final commits, which touch the
-documentation, the gate and reproducibility scripts, and the generated fixture registry this
-paper cites, and the codegen backend, whose ZINC interpreter was retired; the counts printed
-here are the current tree's, not the tag's, and the Appendix A correction records both.
+pattern path and the unifier state; lowering and codegen are untouched (types are erased) — nor
+was the interpreter back end, while it existed.
+
+**How the evidence is produced.** Everything below is *measured*, and every claim names the class
+of oracle it rests on; the classes are complementary rather than ranked.
+
+- **The fixture gate is the oracle.** Every designed program the paper cites is a registered
+  check of one gate, and the complete registry (`tests/elm-fixtures/MATRIX.md`) is *generated*
+  from the gate's own registration calls and staleness-checked
+  (`tools/gen-fixture-matrix.sh --check`). The count moves with the tree: **591** registered
+  checks at `f6a9d6b`, the tree this section is drafted on (the Number-freeze note at the head of
+  this draft is the 2026-11-27 freeze, `123f0f1`; the difference between the two is the freezes
+  recorded since, not a regression). A row outranks a session record —
+  where a memory node and a gate row disagree, the row wins.
+- **The byte-identity corpus invariant** (below), the design's non-regression evidence, plus the
+  unit suite that pins the checker's internals by name — **1,753 assertions** at `72daaa3`.
+- **The emitted artifact checked decidably** (§6.6): the frame contract is a property of the
+  emitted frame, not of the source, so it is decided by a validator over the `.ssa` text and, in
+  a pilot, by a Datalog analysis over an exported fact set — the class of check that costs
+  seconds per artifact rather than a recompile of the world.
+
+One command reproduces the first two and the Lean build from a clean checkout
+(`tools/osier-numbers.sh`: it rebuilds the compiler, runs the gate, checks the corpus
+byte-identity, runs the unit suite, builds the Lean project, and re-derives the `runTask` branch
+recount of §6.4); the validator and the Datalog pilot have their own harness commands (`tools/midcval/gate-sweep.sh`,
+`tools/midcval/souffle/gate.sh`), documented in §6.6. Every number this section prints was produced by one of these instruments on a named
+commit, and the planning spine's row numbers (`C`*n* for the row/GADT arc, `S`*n* for the staging
+arc) are cited per subsection: they name the evidence, never a measurement.
+
+**The number-freeze rule.** A count that moves with the tree is never the claim; the claim is the
+invariant the count measures, and the count is quoted with the commit it was taken at. Two
+freezes in this paper therefore differ without a regression between them: the gate registry is
+**809** at the lens freeze (`ecd6ba7`, §8's number freeze) and **591** at `f6a9d6b`;
+VAL-REMOVAL's V3 deleted the JavaScript backend's value representation and, with it, that
+backend's **234** registered rows (the unit's own record: 824 → 590, and 591 at this tree — the
+registry's own dump is the authority). A referee who counts the tip's rows gets a smaller number
+and the same corpus.
+
+The artifact tag `osier-paper-artifact-1` (annotated; it dereferences to the commit it was made
+on) predates the final commits, which touch the documentation, the gate and reproducibility
+scripts, the generated fixture registry this paper cites, and the codegen backend, whose ZINC
+interpreter was retired; the counts printed here are the current tree's, not the tag's, and the
+Appendix A correction records both.
 The implementation was split out of the host project that previously contained it: the import
 brought the tree across from the host's then-HEAD, eight commits ahead of the freeze tag
 marking the pre-adversarial-pass baseline, with two further host-side commits following; the
 language was later removed from the host and the UI parked. The arrow-spelling GADT parser fix,
-the equation-lifecycle repair, and the lambda-lifting pass all post-date the freeze tag).
+the equation-lifecycle repair, and the lambda-lifting pass all post-date the freeze tag.
 
 **A substrate fact, recorded as an artifact datum.** The substrate's local `let` is
 *sequential-only*: a local function cannot see its own name, so a self-recursive local helper
@@ -1352,21 +1384,24 @@ artifact needed, not as a contribution.
 
 **The non-regression invariant.** The corpus — the compiler's own eight core libraries, the
 prelude, and the runtime, as compiled artifacts — must be **byte-identical** before and after
-the change: the 170 compiled artifacts match a committed sha256 manifest entry-for-entry
-— zero moved, re-measured at this freeze (Section 8 records the batch check's dedupe defect, real
-when it was measured and repaired before this freeze landed).
+the change: the **196** compiled artifacts match a committed sha256 manifest entry-for-entry, and
+a re-freeze is attributed rather than waved through (the latest moved 151 of 196, and in every
+one of the 151 the only differing defun was the runtime's `gcInit`, whose only semantic delta was
+one instruction — the block map's 16-byte reserve; Section 8 records an earlier batch check's
+dedupe defect, real when it was measured and repaired before that freeze landed).
 This invariant is what makes the discipline's addition safe to *adopt*, and the design pays for
 it deliberately: the historical inference path remains primary; the new machinery (branch-local
 capture, discharge, the declaration-directed retry) engages only where the historical path fails
 — so every pre-existing diagnostic is unchanged by construction. The regression gate passes
-552/552 (the designed-fixture matrix with expected outcomes is Table 1 in
+**591/591** (the designed-fixture matrix with expected outcomes is Table 1 in
 Appendix A, the complete generated registry is `tests/elm-fixtures/MATRIX.md`, and the gate
-is `tests/elm-fixtures/run-elm-gate.sh`), and the unit suite passes 1460 assertions.
+is `tests/elm-fixtures/run-elm-gate.sh`), and the unit suite **1,753** assertions.
 
 ### 6.1 What the build surfaced: kinds
 
-The first four implementation blockers the build hit were all *pre-existing substrate defects*,
-reproducible without any GADT, and **three of the four were kinding defects**:
+The first four implementation blockers the build hit were all *pre-existing substrate defects*
+(`C23`; `C26` records that three of the four were kinding), reproducible without any GADT, and
+**three of the four were kinding defects**:
 
 1. ADT generics were forced to `KType`, so a generic used at a row-tail position mis-kinded
    (`Has l t ρ` with ρ used as a record tail). Fixed by kinding generics from their use
@@ -1392,8 +1427,8 @@ as a periphery.
 
 ### 6.2 The escape check's evolution — the section's centrepiece
 
-The branch-result escape rule (Section 3.1's Tier-R) went through three measured stages, and the
-stages are the paper's honesty about its own metatheory.
+The branch-result escape rule (Section 3.1's Tier-R) went through three measured stages
+(`C10`–`C12`), and the stages are the paper's honesty about its own metatheory.
 
 **(1) The first check was syntactic** — a tail-occurrence test in one orientation: reject when
 the refined row's *tail* variable appears in the body's type while the *head* appears in the
@@ -1579,7 +1614,7 @@ park in the host project pending a UI redesign — and an effect the host does n
 fails loudly and terminates, pinned by a hand-crafted-bundle gate check (`unhandledtask`). It is
 recorded as a datum about what the artifact now is, not as a contribution.
 
-The acid test is not a fixture but the compiler's own `Runtime.runTask` — the free-monad
+The acid test is not a fixture but the compiler's own `Runtime.runTask` (`C17`) — the free-monad
 interpreter for its 20-constructor effect type, historically a *trusted body* (a function the
 checker skips, with a lie for a type). The trusted comment stated its own retirement
 precondition: kept trusted "until the per-ctor result table can drive a checked interpreter".
@@ -1596,9 +1631,9 @@ the trusted list) reports exactly *one* error, at `TaskExec`, and stops: a check
 the first error cannot see the branches behind it. Masking each failing branch in source order
 to reveal the next (a reproducible bisection script, `tools/osier-recount-runTask.sh`, which
 edits only a scratch copy and asserts every step's expected error) gives **four** failing
-branches — so the honest count is **16 of 20 branches check honestly**, and the earlier "29 of
-30" figure was this fail-fast artifact (in the 30-constructor era, before the UI effects left
-the `Task` type). The four, named:
+branches — so the honest count is **16 of 20 branches check honestly**, re-measured at `af271da`
+by the recount script, and the earlier "29 of 30" figure was this fail-fast artifact (in the
+30-constructor era, before the UI effects left the `Task` type). The four, named:
 
 | branch | failure | class |
 |---|---|---|
@@ -1634,7 +1669,7 @@ an equation.
 ### 6.5 The measured correspondence to the calculus
 
 Where the implementation approximates the declarative rules (the calculus's own [U]/[S]
-inventory, compressed):
+inventory, compressed; spine rows `C12` and `C24`):
 
 - **The two-pass retry — [S], soundness-neutral.** The implementation checks a signatured
   declaration's clauses bottom-up, and only on failure with a directly-case body retries
@@ -1662,7 +1697,7 @@ inventory, compressed):
   binder-rigid index (`refutbare`); a *pre-existing* false positive for unsignatured nested
   patterns (`Just (a, b)` vs `Just _`) remains, and is not a soundness issue.
 
-### 6.6 Runnability: the gate now executes, not just compiles
+### 6.6 Runnability, and the emitted artifact as a checkable object
 
 The `compile_clean` gate check asserts only that compilation *succeeds* — it never runs the
 result — so a lowering or arity bug in the GADT path was invisible for the whole project, until
@@ -1675,10 +1710,67 @@ pinned outputs — `rowgadt_eval` `[cons 1 . true]`, `rowgadt_het` `"hi3"`, `row
 `5` — so the gate now *executes* the GADT path, and this arity class is a regression fixture
 rather than an invisible gap.
 
+**The frame contract, decided rather than tested.** A green run still says nothing about a class
+of defect the source cannot express: a value live across a collecting call, an unscanned slot
+holding a pointer, or a defun that passes a frame-derived address without a frame are properties
+of the emitted frame, not of the source. The artifact therefore carries a second checker over the
+emitted QBE IL, `midcval`, whose invariants are each decided on the text alone — **R1** every
+temp live after a safepoint is rooted in a slot the collector scans, **R2** every scanned slot
+holds a value-origin word or the constant zero, never a raw or unboxed one, **R3** a frame-free
+defun reaches no safepoint under a deny-by-default call-graph fixpoint, **R5** every slot
+reference lies inside its frame's geometry, **R6** enter/leave balance — with **R7** a *warning*
+(a defun framed that the fixpoint says cannot collect is a perf finding, not a violation). Its
+soundness theorems are proven **once**, in a Lean file that never runs: nothing is proven per
+run and nothing is searched for, so the exit code is a decision rather than a proof search. The
+trust base is stated with the tool — the input is the `.ssa` text and nothing else
+(deterministic, and frozen in the corpus baseline); the frame ABI constants are axioms, and an
+emit whose prologue does not match them is **refused** rather than accepted vacuously. It is
+width-parameterized (the 24-byte header is the same at both widths; the slot stride is 8 or 4)
+and it **sniffs** the width from the emit's own `type :val` line, refusing a caller's flag that
+disagrees, so a 4-byte slot store in a file claiming `{ l }` is a refusal rather than a quietly
+wrong verdict.
+
+It runs as a phase of the fixture gate — every artifact a gate run emits is judged against a
+frozen per-artifact baseline, and a rising count, an unnamed artifact, a refusal, or a verdict
+that differs from the baseline fails the phase, while a *falling* count is what the analysis
+units are for. The first real run is a dated measurement: at `77e5312`, **256,800 rows over 151
+of 196 artifacts** (R1 130,737 / R2 115,946 / R3 10,117 / R5 0 / R6 0), zero refusals, with 45
+artifacts tallied non-IL because they are the gate's `err` payloads and have no frame to check.
+The triage is part of the result: the R1 rows on a value held in a register across a collecting
+call *inside a runtime seat* are a known imprecision (the origin table cannot resolve a `q_*`
+word there, so the row ranks rather than convicts); the R2 rows on a slot written by a `blit` out
+of a temp are a known gap; and the 10,117 R3 rows are a **pre-existing emitter finding** — an
+unscanned defun keeping a value temp live across a call, open in the emitter and not the
+validator's to fix. R5 is 0 on the 64-bit corpus and 6 on a 32-bit emit, all real: at word width
+4 the emit writes 8-byte `l`-class words 4 bytes past `alloc8 16` regions in two GC array scans.
+
+**The same contract as a Datalog analysis, as a pilot.** A second, opportunistic stage asks
+whether that class of check can run over an exported fact set instead of a hand-written walk:
+`midcval --facts` writes one relation per fact (per instruction, per slot write with its width
+and clearance, per call, per heap-derived temp, per live-word bump) and one Soufflé program
+decides the live-prefix contract the lowering pass computes from source — so a disagreement is
+the pass's blindness, named per `(defun, block, instruction, slot)`. It is wired as an **optional
+stage**: no gate phase calls it, and the Lean invariants are untouched. It is gated two-sided —
+the current emit must pass with zero rows and the pre-fix emit must fail — and measured on the
+artifact the class was built to catch, `Vecfill.fill` at word width 4: **0 rows** on the current
+emit against **2,451** (2,003 of them value-slot writes) on the pre-fix emit at `3d75abd^`;
+corpus-wide, **0** against **305,153**. The cost is the honest half of the claim: 5.4 s per
+artifact (0.4 s to export the facts, 5.0 s for one `souffle` process), a corpus in about
+2 m 15 s at `CHECK_JOBS=8` on a 32-core host (roughly an hour of serial `souffle` CPU; the
+numbers are the w32 emit's 129 IL artifacts) — seconds per artifact, not "seconds over the
+corpus", which would need one aggregated fact set and one process, and that is not done.
+
+**What neither proves.** The wording guard is stated with both tools and holds here: the
+validator checks the frame contract on the emitted text, never the mid-c source, and it does not
+check that the lowering is semantically faithful — **a GC-safe miscompile passes**, which is the
+differential gate's job. Neither mechanism is a proof that the compiler is correct, and neither
+replaces §4's typing development.
+
 ### 6.7 The staging half: the typed-quote discipline in the checker, and the flagship
 
 Section 4's mechanization is a statement about λρG; this subsection is where the staging half
-becomes *measured*. Two routes exist, and the paper keeps them apart deliberately.
+becomes *measured* (`S6`–`S11`, with `S10′` the typed route's own pin). Two routes exist, and the
+paper keeps them apart deliberately.
 
 **The typed route puts the discipline in the checker.** A template written `.[ e ].` is a
 `Code ctx τ` — a builtin arity-2 type former, so `Code Int` and `Int` are different types and
@@ -1727,7 +1819,7 @@ walks a program and emits the text of a module, which the driver compiles at bui
 asserted: the staged and generic executions of the same program set answer the same pinned line
 (`3:10:7:104:9:true:512256000`); two `--stage` runs write byte-identical text; and the module the
 hook wrote is byte-identical to a committed 2,466 B expected file. The economy is *re-runnable*,
-not gated (`tools/osier-staged-interp.sh`, re-measured on this draft's hash): the staged artifact
+not gated (`tools/osier-staged-interp.sh`, re-measured at `6981004`): the staged artifact
 is 1,956,816 B against the twin's
 2,051,254 B (−94,438 B, −4.60%), carries **zero** `StagedDsl` symbols (298 functions, against the
 twin's 74/35/15 and 318) — the interpreter machinery ran at compile time and is simply gone — and
@@ -1783,7 +1875,8 @@ form is name-keyed, and we say which is which.
 
 ### 6.8 Rank-2 at the surface: the checker, the examples, and a name-based door
 
-Section 5.4 states the boundary; this subsection is where it is *built*. The surface reuses `type`:
+Section 5.4 states the boundary; this subsection is where it is *built* (`S17`). The surface
+reuses `type`:
 `(type a. a -> a) -> String` is a nested `type` binder inside a parenthesized type (here an
 **argument**) — not `forall`, because `forall` is already a keyword of the compiler's other front end
 (the Mid runtime language's `otype` grammar) and would suggest an impredicativity the checker does
@@ -1891,8 +1984,9 @@ and an example, not a fixture, is what surfaced this one.
 
 ### 6.9 Djinn-style features: a library and a router as staged text, and holes filled by search
 
-The three features below were built for the same practical question — *how much boilerplate can the
-checker licence rather than the programmer spell?* — and they are measured the same way: an oracle
+The three features below (`S18`–`S21`) were built for the same practical question — *how much
+boilerplate can the checker licence rather than the programmer spell?* — and they are measured
+the same way: an oracle
 against a hand-written twin, a determinism pin, and a named failure. None adds a typing rule; the
 Lean development is untouched by all three.
 
@@ -2057,8 +2151,9 @@ be refused, and **false accepts are zero by construction** rather than by measur
 proposal fails, the refusal is *extended* rather than replaced, so the diagnostic still names what
 was tried (`… candidates tried: MkL1/1 + model: 0`). Hatch off — the default, and what every corpus
 and gate run in this paper uses — is byte-identical: the driver makes one invocation and the checker
-never reads a hatch field, which is the corpus's `BYTE-IDENTICAL (170 artifacts = 170 baseline
-entries)` with the variable unset. The two-invocation driver is the price of a pure synchronous
+never reads a hatch field, which is the corpus's `BYTE-IDENTICAL (196 artifacts = 196 baseline
+entries)` with the variable unset (measured at `123f0f1`, 170 artifacts, when the hatch landed). The two-invocation driver is the
+price of a pure synchronous
 checker: phase 1 compiles with the hatch on and **no candidates**, recording one request per refused
 hole and **writing nothing**; the model answers the whole batch in one in-process call; phase 2
 recompiles the same sources with the candidates supplied and writes only that invocation's outputs.
@@ -2146,7 +2241,8 @@ stops, which is a difference in the rules, not in a measurement.
 ### 6.10 The annotation hole: a `_` in a type, closed over the body's demands
 
 An expression-position `_` is filled by search (§6.9). A `_` in a **type annotation** is the other
-half of the same idea, and it is not a search: it is a *demand-driven closure*. `handle : _ ->
+half of the same idea (`S20`'s input is this mechanism's report), and it is not a search: it is a
+*demand-driven closure*. `handle : _ ->
 String` puts a fresh flex type variable in the signature's scheme; the clause's freshening renames
 it to a fresh variable per clause; the body's selections constrain that variable through the
 ordinary record-access seat (each `req.user` extends the record's row with a field and a fresh flex
@@ -3516,3 +3612,48 @@ does not state was invented: the delta between the calculus and the implementati
 the corpus anchor (196 entries) and the 16-of-20 branch recount are unchanged as claims; the staging
 spread is unchanged and still printed as a spread. Every `file:line` citation in these sections is
 left as it was — the line-number refresh is G14's pass, not this one's.
+
+### Appendix A correction (2026-12-01, G10-s2: Section 6 re-framed against the spine)
+
+**This unit moved no source, fixture, baseline or Lean file; it is the drafting pass for
+Section 6, and the only facts it measured itself are the two registry counts named below.** What
+it changed:
+
+- **§6's head is now the method rather than a preface.** Three oracle classes are named — the
+  fixture gate (the matrix *generated* from the gate's own registration calls and
+  staleness-checked; **591** registered checks at `f6a9d6b`, MEASURED in this unit by
+  `tools/gen-fixture-matrix.sh --check`, exit 0), the byte-identity corpus invariant together with
+  the unit suite (**1,753** assertions at `72daaa3`), and the emitted artifact checked decidably
+  (§6.6) — and the spine's row numbers (`C`*n*, `S`*n*) are stated once as a convention and then
+  cited per subsection.
+- **A number-freeze rule is stated where the numbers begin**: each count is quoted at the commit
+  it was taken at, and a count that moves with the tree is never the claim. The two registry
+  freezes the paper prints are reconciled rather than left to look like a regression — **809** at
+  `ecd6ba7` (§8's lens freeze) and **591** at `f6a9d6b`, the smaller one because VAL-REMOVAL's V3
+  deleted the JavaScript backend's value representation and with it that backend's **234**
+  registered rows (the unit's own record: 824 → 590).
+- **§6's four stale head figures are re-anchored**: 170 → **196** corpus artifacts (MEASURED here
+  by `wc -l` on `tools/osier-corpus-baseline.ssa.sha256`), 552/552 → **591/591** gate checks,
+  1460 → **1,753** unit assertions; and the corpus re-freeze is *attributed* (151 of 196 moved,
+  one differing defun, one semantic delta) instead of the old "zero moved" assertion. The head's
+  unclosed parenthesis, which ran across two paragraphs, is closed.
+- **§6.6 gains the frame-contract half** that no earlier draft of the section carried: the
+  `midcval` validator (its invariants R1/R2/R3/R5/R6 with R7 as a warning, its trust base, its
+  width sniffing, its phase in the fixture gate against a frozen per-artifact baseline) and the
+  Soufflé pilot (one analysis over an exported fact set, an optional stage, gated two-sided). The
+  figures are quoted from the tools' own dated measurements at `77e5312` and `3d75abd^` —
+  256,800 rows over 151 of 196 artifacts; 0 rows against 2,451 on the 4-byte `Vecfill.fill`
+  artifact and 0 against 305,153 corpus-wide; 5.4 s per artifact — and a wording guard follows
+  them so neither mechanism is read as a proof of the compiler.
+- **Hashes added where a number had none**: the 16-of-20 branch census at `af271da`, the staging
+  instrument's fourth reading at `6981004`, the M3 corpus freeze at `123f0f1`, and the C1
+  block-map re-freeze (the w64 `+ 16`, 151 movers = one defun) at `687f374`.
+
+**What this unit did NOT do.** No figure in §6 was re-measured: the fixture gate, the unit suite,
+the validator and the Datalog pilot were all *not* run here (the first two are tens of minutes
+each, and the validator's phase already runs inside the gate), so every count is quoted from the
+landed record named beside it, at the commit that record names. No `file:line` citation was added
+or refreshed — that is G14's pass. Subsections 6.7-6.11 were touched only where a figure or a
+spine pointer needed re-anchoring; their prose is the G10-s3/s4/s5 refreshes' and stands as
+written. The Lean figures (224 theorems, 3 axiom parameters) and the staging spread
+(41.0× / 39.6× / 40.8×) are unchanged as claims.
