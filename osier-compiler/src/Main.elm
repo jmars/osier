@@ -92,6 +92,7 @@ type alias Flags =
     , qbeMono : Bool
     , qbeDefunc : Bool
     , qbeAffine : Bool
+    , qbeDeadFn : Bool
     , qbeAffineCensus : Bool
     , qbeConsArr : Bool
     , qbeRec : Bool
@@ -368,6 +369,7 @@ toQbeFlags flags =
     , mono = flags.qbeMono
     , defunc = flags.qbeDefunc
     , affine = flags.qbeAffine
+    , deadFn = flags.qbeDeadFn
     , affineCensus = flags.qbeAffineCensus
     , wordVal = flags.qbeWordVal
     , wordWidth = flags.qbeWordWidth
