@@ -24647,7 +24647,7 @@ u2Rows =
         merged =
             QbeModule.dedupeClones u2CloneModule
     in
-    [ check "U2/P3 TWO CLONES OF ONE SOURCE KEY MERGE — AND BOTH REFERENCES MOVE: `q_P_x2ef_x24{A,B,C}` are one source defun at three type instantiations with bodies differing ONLY in Lower's fresh names (temp `t1`/`t9`/`t4`, label `@l1`/`@l7`/`@l9`), so the FIRST in module order (`…_x24A`) is kept and both call sites, the function VALUE passed as an argument, and the `$desc` data item are rewritten to it — the deleted names survive nowhere in the module (a missed one is an undefined symbol at qbe, the one failure that cannot be silent)"
+    [ check "U2/P3 TWO CLONES OF ONE SOURCE KEY MERGE — AND BOTH REFERENCES MOVE: `q_P_x2ef_x24{A,B,C}` are one source defun at three type instantiations with bodies differing ONLY in Lower's fresh names (temp `t1`/`t9`/`t4`, label `@l1`/`@l7`/`@l9`), so ONE of them is kept (`…_x24A` — the three names are the same length, so the shortest-name rule's tie-break, module order, decides) and both call sites, the function VALUE passed as an argument, and the `$desc` data item are rewritten to it — the deleted names survive nowhere in the module (a missed one is an undefined symbol at qbe, the one failure that cannot be silent)"
         (u1FuncNames merged
             == [ "main", "q_P_x2ef_x24A" ]
             && u2CallTargets merged
@@ -24659,7 +24659,7 @@ u2Rows =
         )
     , check "U2/P3 THE KEPT BODY IS THE FIRST CLONE'S, UNTOUCHED: the representative's block is returned with its OWN temp and label names (`t1`, `@l1`) — the pass renames nothing inside the body it keeps, it only deletes the others, so a body that went through the canonicalizer would be a different (and wrong) function"
         (u1Body "q_P_x2ef_x24A" merged == [ u2ConstBody "t1" ])
-    , check "U2/P3 A BASE DEFUN AND ITS CLONES ARE ONE GROUP: `q_P_x2ef` is the base and `…_x24Int`/`…_x24Float` are its clones at two instantiations — a clone's key is `<base key>$<monotype>`, so the base's OWN name is the source key, and with equal bodies the base (first in module order) is the representative and both clones are dropped into it. MEASURED on the corpus: `cmporder`'s `CmpOrder.show` lowers its base and its two clones to three identical bodies, so a clones-only rule would keep one body more"
+    , check "U2/P3 A BASE DEFUN AND ITS CLONES ARE ONE GROUP: `q_P_x2ef` is the base and `…_x24Int`/`…_x24Float` are its clones at two instantiations — a clone's key is `<base key>$<monotype>`, so the base's OWN name is the source key, and with equal bodies the base (shortest name AND first in module order) is the representative and both clones are dropped into it. MEASURED on the corpus: `cmporder`'s `CmpOrder.show` lowers its base and its two clones to three identical bodies, so a clones-only rule would keep one body more"
         (u1FuncNames (QbeModule.dedupeClones u2BaseModule)
             == [ "main", "q_P_x2ef" ]
             && u2CallTargets (QbeModule.dedupeClones u2BaseModule)
