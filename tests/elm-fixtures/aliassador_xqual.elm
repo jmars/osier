@@ -1,13 +1,21 @@
 module AliassadorXqual exposing (main)
 
--- A4 PATTERN SEATS — the QUALIFIED spelling, MEASURED: the checker REFUSES it
--- loudly (`unknown name: AliassadorXaux.W`, resolveCtorType -> resolveScheme's
--- non-empty-modName branch finds no cross-module alias-ctor scheme). The
--- review-blocker fear (the checker accepting while the LOWERING missed the
--- token, so the program compiled and then died `non-exhaustive case`) cannot
--- happen: the refusal is fail-closed, and the spellings the checker DOES take
--- (the self-qualified `T.W`, the alias-rewritten token) are resolved by
--- `aliasCtorFields`'s qualified branch — pinned by TestMain's A4 PATSEAT (f).
+-- A4 PATTERN SEATS — the QUALIFIED spelling with the DEFINING MODULE ABSENT
+-- from the compilation. This fixture is compiled ALONE, so `AliassadorXaux`
+-- declares nothing the checker can see and the pattern is refused loudly
+-- (`unknown name: AliassadorXaux.W`). That is the contract this row pins: a
+-- qualified spelling with no definition in the program fails CLOSED, and never
+-- compiles into a runtime death.
+--
+-- WHAT IT DOES NOT PIN (corrected by the A4 review, MEASURED): the checker
+-- does NOT refuse qualified alias-ctor patterns in general. With the defining
+-- module compiled in the same program (`import AliassadorXaux` + pattern
+-- `AliassadorXaux.W v`), `env.ctors` is merged program-wide, the checker
+-- accepts it (`Infer.resolveScheme`'s non-empty-`modName` branch finds
+-- `AliassadorXaux.W`), and `aliasCtorFields`' qualified branch hits the table —
+-- `aliassador_xqualrun` is the end-to-end row that pins THAT (it prints 5, no
+-- tag test). An earlier header claimed "no cross-module alias-ctor scheme
+-- exists for the checker to find"; that was the wrong mechanism.
 
 
 import AliassadorXaux
