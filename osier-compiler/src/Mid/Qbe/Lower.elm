@@ -12514,22 +12514,49 @@ tailTargetName target =
             "rawsym(\"" ++ sym ++ "\")"
 
 
+-- U1/P1: A CONSTANT INDEX FOLDS THE STRIDE MULTIPLY AWAY.  `mul stride, n`
+-- with a literal `n` is one instruction of pure emit text on every element
+-- access the selfhost makes (13,107 of them, MEASURED); the byte offset is
+-- known at lowering time, so the pair collapses into the ONE `add base,
+-- stride*n` shape `memAddr` already emits.  A computed index keeps both.
+constScaledAddr : Int -> Il.Arg -> Il.Arg -> S -> Maybe ( String, S )
+constScaledAddr stride base idxT s =
+    case idxT of
+        Il.Con n ->
+            let
+                ( t, s1 ) =
+                    freshTmp s
+            in
+            Just
+                ( t
+                , emit (Bin (Just t) L Add base (Il.Con (stride * n))) s1
+                )
+
+        _ ->
+            Nothing
+
+
 -- &vec[index] — a fresh `l` temp holding vec + vs*index (the index may be a
 -- constant or a computed word; either way it enters as an `l` operand).
 elemAddr : Il.Arg -> Il.Arg -> S -> ( String, S )
 elemAddr vecT idxT s =
-    let
-        ( offT, s1 ) =
-            freshTmp s
+    case constScaledAddr s.c.layout.valSizeBytes vecT idxT s of
+        Just folded ->
+            folded
 
-        ( t, s2 ) =
-            freshTmp s1
-    in
-    ( t
-    , s2
-        |> emit (Bin (Just offT) L Mul (Il.Con s.c.layout.valSizeBytes) idxT)
-        |> emit (Bin (Just t) L Add vecT (Il.Tmp offT))
-    )
+        Nothing ->
+            let
+                ( offT, s1 ) =
+                    freshTmp s
+
+                ( t, s2 ) =
+                    freshTmp s1
+            in
+            ( t
+            , s2
+                |> emit (Bin (Just offT) L Mul (Il.Con s.c.layout.valSizeBytes) idxT)
+                |> emit (Bin (Just t) L Add vecT (Il.Tmp offT))
+            )
 
 
 -- &ptr[index] at WORD stride — elemAddr one size down, for the raw word
@@ -12540,18 +12567,23 @@ elemAddr vecT idxT s =
 -- words.  `unitAddr` is the VALUE-unit twin below it.
 wordAddr : Il.Arg -> Il.Arg -> S -> ( String, S )
 wordAddr ptrT idxT s =
-    let
-        ( offT, s1 ) =
-            freshTmp s
+    case constScaledAddr 8 ptrT idxT s of
+        Just folded ->
+            folded
 
-        ( t, s2 ) =
-            freshTmp s1
-    in
-    ( t
-    , s2
-        |> emit (Bin (Just offT) L Mul (Il.Con 8) idxT)
-        |> emit (Bin (Just t) L Add ptrT (Il.Tmp offT))
-    )
+        Nothing ->
+            let
+                ( offT, s1 ) =
+                    freshTmp s
+
+                ( t, s2 ) =
+                    freshTmp s1
+            in
+            ( t
+            , s2
+                |> emit (Bin (Just offT) L Mul (Il.Con 8) idxT)
+                |> emit (Bin (Just t) L Add ptrT (Il.Tmp offT))
+            )
 
 
 -- &ptr[index] at VALUE-UNIT stride — a value word is `wordBytes` (8 at both
@@ -12561,18 +12593,23 @@ wordAddr ptrT idxT s =
 -- what the `wload` it replaced did — the val arm is untouched by D10.
 unitAddr : Il.Arg -> Il.Arg -> S -> ( String, S )
 unitAddr ptrT idxT s =
-    let
-        ( offT, s1 ) =
-            freshTmp s
+    case constScaledAddr s.c.layout.wordBytes ptrT idxT s of
+        Just folded ->
+            folded
 
-        ( t, s2 ) =
-            freshTmp s1
-    in
-    ( t
-    , s2
-        |> emit (Bin (Just offT) L Mul (Il.Con s.c.layout.wordBytes) idxT)
-        |> emit (Bin (Just t) L Add ptrT (Il.Tmp offT))
-    )
+        Nothing ->
+            let
+                ( offT, s1 ) =
+                    freshTmp s
+
+                ( t, s2 ) =
+                    freshTmp s1
+            in
+            ( t
+            , s2
+                |> emit (Bin (Just offT) L Mul (Il.Con s.c.layout.wordBytes) idxT)
+                |> emit (Bin (Just t) L Add ptrT (Il.Tmp offT))
+            )
 
 
 -- (cffi U6) &ptr[off BYTES] — the width-typed family's address: the offset

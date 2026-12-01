@@ -152,6 +152,7 @@ type alias Flags =
     , mono : Bool -- QBE_NOMONO=1 -> False (the S5/M2 specialiser)
     , defunc : Bool -- QBE_NODEFUNC=0 -> False (defunctionalize v1, rule A: a one-use saturated let-lambda becomes a direct call; WORD ARM ONLY — see Mid/Qbe/Defunc.elm)
     , affine : Bool -- QBE_NOAFFINE=0 -> False (the affine/use-count ANALYSIS, U1: it rewrites NOTHING, it reports; WORD ARM ONLY — see Mid/Qbe/Affine.elm)
+    , deadFn : Bool -- QBE_NODEADFN=1 -> False (U1/P2's DEAD DEFUN ELIMINATION at the IL, Mid/Qbe/Peephole.dropUnreachable; the rollback hatch, so the default is ON and the spelling is `=1`)
     , affineCensus : Bool -- QBE_AFFINECENSUS=1 -> True (prepend the pass's ONE `# affine: …` counter line; a MEASUREMENT hatch like typeCensus/lowCensus, off by default so the emitted bytes cannot move)
     , wordVal : Bool -- QBE_VALREP=word -> True (THE WORD ARM, VR3b1: Lower stops loudly, no IL)
     , wordWidth : Int -- QBE_WORDWIDTH=32|64 (default 64): the WORD ARM's word width (VAL-REMOVAL V1/U1a). 64 selects `wordLayout` (QBE `l`), 32 selects `word32Layout` (QBE `w`, U1a: refused loudly by Lower until U1b/U1c). It does not apply to the val arm (`QBE_VALREP=val` + 32 is refused by the driver) and an unknown value is refused by `layoutOf` below, never resolved to 64.
@@ -1309,13 +1310,29 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                                 |> Result.map
                                                                     (\( il, lowCensus ) ->
                                                                         { note = noteOf flags joined.census (QbeLower.censusSummary lowCensus) specialised.note affined.note
-                                                                        , il = QbePeephole.optimize il
+                                                                        , il = thenDropDeadDefuns flags (QbePeephole.optimize il)
                                                                         }
                                                                     )
                                                 )
                                 )
                         )
             )
+
+
+{-| U1/P2: THE DEAD DEFUNS GO, LAST, ON THE PRINTED-FORM IL.  The seat is
+after the peephole because both earlier passes can only REMOVE references (a
+forwarded blit's source, a renamed load's temp), never add one, so nothing a
+reachability walk reads is stale.  The `wordVal` conjunct is the
+by-construction control the other word-arm passes use (§4: the pass reasons on
+word-arm IL only); `deadFn` is the rollback hatch.
+-}
+thenDropDeadDefuns : Flags -> QbeIl.Module -> QbeIl.Module
+thenDropDeadDefuns flags il =
+    if flags.wordVal && flags.deadFn then
+        QbePeephole.dropUnreachable il
+
+    else
+        il
 
 
 {-| The emitted note: the specialiser's report, plus — under `QBE_TYPECENSUS=1`

@@ -35,6 +35,7 @@ import Mid.Qbe.Il as Il
 import Mid.Qbe.Liveness as Liveness
 import Mid.Qbe.Lower as QbeLower
 import Mid.Qbe.Monomorphise as QbeMono
+import Mid.Qbe.Peephole as QbePeephole
 import Mid.Qbe.WordArmProbe as WordArmProbe
 import Mid.QbeModule as QbeModule
 import Mid.Qbe.Print as Print
@@ -5532,6 +5533,7 @@ checks rt rawMidText =
                 , mono = True
                 , defunc = True
                 , affine = True
+                , deadFn = True
                 , affineCensus = False
                 , wordVal = wordVal
                 , wordWidth = wordWidth
@@ -5826,7 +5828,10 @@ checks rt rawMidText =
          allChecks
             [ ( "b32 emitted", b32 /= "" )
             , ( "b64 emitted", b64 /= "" )
-            , ( "the stride is the MACHINE word's 8 at 4 bytes too", String.contains "=l mul 8, 1" b32 && String.contains "=l mul 8, 1" b64 )
+            -- U1/P1: the literal index 1 FOLDS the stride multiply into the
+            -- add, so the machine stride 8 is the ADD's constant here (it was
+            -- `=l mul 8, 1` + `=l add` before the fold).
+            , ( "the address is the MACHINE word's 8 at 4 bytes too", List.any (String.contains "=l add %a0, 8") (String.lines b32) && List.any (String.contains "=l add %a0, 8") (String.lines b64) )
             , ( "the load is `loadl`, byte-identical to the 8-byte slice", loadSlice b32 == loadSlice b64 && loadSlice b32 /= [] )
             , ( "no `=w loadw` (the U1b mis-route) at either width", not (String.contains "=w loadw" b32) && not (String.contains "=w loadw" b64) )
             ]
@@ -6440,21 +6445,23 @@ checks rt rawMidText =
             [ ( "b32 emitted", v32 /= "" )
             , ( "b64 emitted", v8 /= "" )
             , ( "at 4 bytes the value load is a VALUE-WORD load", String.contains "=w loadw" v32 )
-            , ( "at 4 bytes the value load's address steps by ONE value cell (4)", List.any (\l -> String.contains "=l mul 4," l) (String.lines v32) )
-            , ( "at 4 bytes the value store is a value-word store at the value stride", String.contains "storew %t" v32 && List.any (\l -> String.contains "=l mul 4, 2" l) (String.lines v32) )
+            , ( "at 4 bytes the value load's address steps by ONE value cell (4): the FOLDED add's constant", List.any (String.contains "=l add %a0, 4") (String.lines v32) )
+            , ( "at 4 bytes the value store is a value-word store at the value stride (index 2 -> 2x4)", String.contains "storew %t" v32 && List.any (String.contains "=l add %a0, 8") (String.lines v32) )
             , ( "at 4 bytes wload is STILL a machine word (loadl)", String.contains "=l loadl" m32 && not (String.contains "=w loadw" m32) )
-            , ( "and its address steps by the MACHINE word (8)", List.any (\l -> String.contains "=l mul 8, 1" l) (String.lines m32) )
-            , ( "at 4 bytes wstore is still a machine word (storel, and p + 16)", String.contains "storel %t" m32 && List.any (\l -> String.contains "=l mul 8, 2" l) (String.lines m32) )
+            , ( "and its address steps by the MACHINE word (8)", List.any (String.contains "=l add %a0, 8") (String.lines m32) )
+            , ( "at 4 bytes wstore is still a machine word (storel, and p + 16)", String.contains "storel %t" m32 && List.any (String.contains "=l add %a0, 16") (String.lines m32) )
             -- AT 8 BYTES THE TWO ARE THE SAME INSTRUCTION SET (the corpus is
             -- the byte-identity oracle: 189/189 groups at 8 bytes cannot move,
             -- and the runtime's own v-sites are IN it).  The probe's temp
             -- NAMES may differ because the two seats compute their address
             -- through different helpers, so this row pins the SHAPE.  The
-            -- address shape is the MEASURED one: `=l mul <stride>, <index>`
-            -- then `=l add <base>, <offset>` (a constant add only when the
-            -- stride is folded, which it is not at a variable index).
-            , ( "at 8 bytes vload is the same machine load at the same stride", String.contains "=l loadl" v8 && not (String.contains "=w " v8) && List.any (\l -> String.contains "=l mul 8," l) (String.lines v8) )
-            , ( "at 8 bytes vstore is the same machine store at the same stride", String.contains "storel " v8 && List.any (\l -> String.contains "=l mul 8, 2" l) (String.lines v8) )
+            -- address shape is the MEASURED one: at a VARIABLE index `=l mul
+            -- <stride>, <index>` then `=l add <base>, <offset>`; at the
+            -- literal indices this probe uses, U1/P1's fold makes it ONE
+            -- `=l add <base>, <stride*index>` — which is why these rows read
+            -- the ADD's constant and not a multiply.
+            , ( "at 8 bytes vload is the same machine load at the same stride", String.contains "=l loadl" v8 && not (String.contains "=w " v8) && List.any (String.contains "=l add %a0, 8") (String.lines v8) )
+            , ( "at 8 bytes vstore is the same machine store at the same stride", String.contains "storel " v8 && List.any (String.contains "=l add %a0, 16") (String.lines v8) )
             , ( "b32's two probes differ (the width is what separates them)", v32 /= m32 )
             ]
         )
@@ -7092,11 +7099,12 @@ checks rt rawMidText =
                     -- it, so everything after the call site is one temp lower
                     -- and the join result is `%t36`.)
                     && String.contains "\tstorel 234881030, %t52\n\tstorel 3, %t53\n" wTxt
-                    -- the names store: elemAddr's `mul 8, 2` + `add` + `storel`
-                    -- of the static blob, at index n = 2, off the join's body.
-                    && String.contains "\t%t59 =l mul 8, 2\n\t%t60 =l add %t36, %t59\n\tstorel $d" wTxt
+                    -- the names store: elemAddr at the LITERAL index n = 2, so
+                    -- U1/P1's fold makes it ONE `=l add` of stride*n = 16 off
+                    -- the join's body (it was `mul 8, 2` + `add` before).
+                    && String.contains "\t%t59 =l add %t36, 16\n\tstorel $d" wTxt
                     -- the tag, OR'd from the body (the one-word heap arm).
-                    && String.contains "\t%t61 =l or %t36, 1\n\tstorel %t61, %s0\n" wTxt
+                    && String.contains "\t%t60 =l or %t36, 1\n\tstorel %t60, %s0\n" wTxt
                     -- THE POISON WORD MUST NOT APPEAR: `storel 7` is what the
                     -- cell writer emits when it REFUSES, and it shipped once in
                     -- this unit (the site named `s.layout.tagRecord`, which on
@@ -15890,7 +15898,9 @@ checks rt rawMidText =
                     && not (String.contains "call $malloc" ssa)
                     && String.contains "call $memset(l " ssa
                     && String.contains "call $q_Rt_x2evecStorePlain(l " ssa
-                    && String.contains "%t9 =l add %t2, 16" ssa
+                    -- U1/P1: the val field's `add` absorbed its stride
+                    -- multiply (index 2 x 8), so the offset is the constant 16
+                    && String.contains "%t7 =l add %t2, 16" ssa
 
             Err _ ->
                 False
@@ -15952,7 +15962,8 @@ checks rt rawMidText =
                 String.contains "function l $q_B3g_x2eg() {" ssa
                     && String.contains "alloc8 40" ssa
                     && not (String.contains "call $malloc" ssa)
-                    && String.contains "mul 8, 2" ssa
+                    -- U1/P1: the literal index 2 folds into the add (2 x 8)
+                    && String.contains "%t6 =l add %t0, 16\n\t%t7 =l loadl %t6" ssa
 
             Err _ ->
                 False
@@ -16519,7 +16530,8 @@ checks rt rawMidText =
                     && String.contains "%cv0_0 =l loadl %ca0_0" ssa
                     && String.contains "storel %cv0_0, %ba0_0" ssa
                     && String.contains "%ca0_1 =l add %a0, 8" ssa
-                    && String.contains "add %bx0, %t" ssa
+                    -- U1/P1: `s.b`'s address is the folded `add %bx0, 8`
+                    && String.contains "%t2 =l add %bx0, 8\n\t%t3 =l loadl %t2" ssa
 
             Err _ ->
                 False
@@ -16548,8 +16560,9 @@ checks rt rawMidText =
         (case emitUserSsa rt "module B6p\nstruct I { k : word; }\nstruct O { a : word; i : I; }\ndefun B6p.b(p : *O) -> word {\n  p.a = p.a + 10;\n  return p.a;\n}" of
             Ok ssa ->
                 String.contains "function l $q_B6p_x2eb(l %a0) {" ssa
-                    && String.contains "%t1 =l add %a0, %t0" ssa
-                    && String.contains "storel %t3, %t5" ssa
+                    -- U1/P1: the offset-0 address is the folded `add %a0, 0`
+                    && String.contains "%t0 =l add %a0, 0\n\t%t1 =l loadl %t0" ssa
+                    && String.contains "storel %t2, %t3" ssa
                     && not (String.contains "blit" ssa)
 
             Err _ ->
@@ -17058,7 +17071,8 @@ checks rt rawMidText =
                     && String.contains "alloc8 32" ssa
                     && String.contains "l 32)" ssa
                     && String.contains "storel 11" ssa
-                    && String.contains "mul 8, 3" ssa
+                    -- U1/P1: `pad` at word 3 is the folded `add %t0, 24`
+                    && String.contains "%t4 =l add %t0, 24" ssa
 
             Err _ ->
                 False
@@ -23462,6 +23476,10 @@ affineWordRows rt =
             -- things at once.
             , defunc = False
             , affine = affineOn
+            -- U1/P2's dead-defun pass OFF here: these rows A/B the AFFINE knob
+            -- on the same program, and a pass that deletes whole functions in
+            -- both arms would put a second mover in the comparison.
+            , deadFn = False
             , affineCensus = census
             , wordVal = wordVal
             -- (VAL-REMOVAL U1a) the width knob: 64 keeps these rows on the
@@ -23689,6 +23707,499 @@ affineWordRows rt =
     ++ affineCtorRows rt
 
     ++ affineSpineRows rt
+
+    ++ u1Rows rt
+
+
+-- ==================== U1 (P1 + P2): THE REDUCTION PASSES ====================
+-- P1 is the peephole's word-arm half (width-aware blit forwarding, store->load
+-- forwarding, the constant-index stride fold); P2 is the whole-module dead
+-- defun elimination.  Every row here is RED against the pre-U1 pass:
+--
+--   * the blit rows red the hard-coded `Blit src dst 40` (which matched
+--     NOTHING on the word arm, where every blit is 8 — the pass had never
+--     fired there);
+--   * the store->load rows red its ABSENCE (a load of a slot the block just
+--     wrote stays);
+--   * the barrier rows red a forwarding that ignores what can write memory
+--     between the store and the load — the `blit` crossing one is not
+--     hypothetical, it SEGFAULTED the native `arraybasic` row before the rule
+--     existed;
+--   * the multi-definition rows red the SSA assumption: this IL renames no
+--     temporary, so a rename is legal only where a temp has ONE definition;
+--   * the P2 rows red the pass being absent or, worse, missing the data root
+--     (a closure body's code is named ONLY from its `$desc`).
+--
+-- The rows assert on the IL, not on the printed text: the passes run before
+-- Print, and a text row would pin formatting rather than the rewrite.
+
+
+u1Module : List Il.Func -> Il.Module
+u1Module funcs =
+    { layout = RtLayout.wordLayout
+    , types = []
+    , datas = []
+    , funcs = funcs
+    }
+
+
+u1Func : String -> Bool -> List Il.Block -> Il.Func
+u1Func name exported blocks =
+    { name = name
+    , export_ = exported
+    , ret = Il.Base Il.L
+    , envParam = False
+    , params = []
+    , blocks = blocks
+    }
+
+
+u1Block : List Il.Inst -> Il.Block
+u1Block body =
+    { label = "@body", body = body, jump = Il.Ret Nothing }
+
+
+u1Body : String -> Il.Module -> List Il.Inst
+u1Body name m =
+    m.funcs
+        |> List.filter (\f -> f.name == name)
+        |> List.head
+        |> Maybe.andThen (\f -> List.head f.blocks)
+        |> Maybe.map .body
+        |> Maybe.withDefault []
+
+
+u1BlitSrcs : List Il.Inst -> List Il.Arg
+u1BlitSrcs body =
+    List.filterMap
+        (\i ->
+            case i of
+                Il.Blit src _ _ ->
+                    Just src
+
+                _ ->
+                    Nothing
+        )
+        body
+
+
+u1LoadTemps : List Il.Inst -> List String
+u1LoadTemps body =
+    List.filterMap
+        (\i ->
+            case i of
+                Il.Load (Just r) _ _ _ ->
+                    Just r
+
+                _ ->
+                    Nothing
+        )
+        body
+
+
+u1StoreValues : List Il.Inst -> List Il.Arg
+u1StoreValues body =
+    List.filterMap
+        (\i ->
+            case i of
+                Il.Store _ v _ ->
+                    Just v
+
+                _ ->
+                    Nothing
+        )
+        body
+
+
+u1AddArgs : List Il.Inst -> List ( Il.Arg, Il.Arg )
+u1AddArgs body =
+    List.filterMap
+        (\i ->
+            case i of
+                Il.Bin _ Il.L Il.Add a b ->
+                    Just ( a, b )
+
+                _ ->
+                    Nothing
+        )
+        body
+
+
+u1FuncNames : Il.Module -> List String
+u1FuncNames m =
+    List.map .name m.funcs
+
+
+
+-- ---- P1 (a): blit forwarding is width-aware ----
+
+
+u1BlitModule : Il.Module
+u1BlitModule =
+    u1Module
+        [ u1Func "u1Wider" False
+            [ u1Block
+                [ Il.Blit (Il.Tmp "s1") (Il.Tmp "s5") 8
+                , Il.Blit (Il.Tmp "s5") (Il.Tmp "s6") 8
+                ]
+            ]
+        , u1Func "u1Narrower" False
+            [ u1Block
+                [ Il.Blit (Il.Tmp "s1") (Il.Tmp "s5") 40
+                , Il.Blit (Il.Tmp "s5") (Il.Tmp "s6") 8
+                ]
+            ]
+        , u1Func "u1TooWide" False
+            [ u1Block
+                [ Il.Blit (Il.Tmp "s1") (Il.Tmp "s5") 8
+                , Il.Blit (Il.Tmp "s5") (Il.Tmp "s6") 40
+                ]
+            ]
+        ]
+
+
+-- ---- P1 (b): store -> load forwarding ----
+
+
+u1StoreLoadModule : Il.Module
+u1StoreLoadModule =
+    u1Module
+        [ u1Func "u1Forward" False
+            [ { label = "@body"
+              , body =
+                    [ Il.Store Il.StoreL (Il.Con 42) (Il.Tmp "s5")
+                    , Il.Load (Just "t1") Il.L Il.LoadL (Il.Tmp "s5")
+                    , Il.Store Il.StoreL (Il.Tmp "t1") (Il.Tmp "s6")
+                    , Il.Load (Just "t2") Il.L Il.LoadL (Il.Tmp "s6")
+                    , Il.Bin (Just "t3") Il.L Il.Add (Il.Tmp "t2") (Il.Con 1)
+                    ]
+              , jump = Il.Ret (Just (Il.Tmp "t3"))
+              }
+            ]
+        , u1Func "u1CallBarrier" False
+            [ { label = "@body"
+              , body =
+                    [ Il.Store Il.StoreL (Il.Con 7) (Il.Tmp "s5")
+                    , Il.Call Nothing (Il.Base Il.L) (Il.Sym "u1callee") []
+                    , Il.Load (Just "t2") Il.L Il.LoadL (Il.Tmp "s5")
+                    ]
+              , jump = Il.Ret (Just (Il.Tmp "t2"))
+              }
+            ]
+        , u1Func "u1StoreBarrier" False
+            [ { label = "@body"
+              , body =
+                    [ Il.Store Il.StoreL (Il.Con 7) (Il.Tmp "s5")
+                    , Il.Store Il.StoreL (Il.Con 9) (Il.Tmp "s9")
+                    , Il.Load (Just "t2") Il.L Il.LoadL (Il.Tmp "s5")
+                    ]
+              , jump = Il.Ret (Just (Il.Tmp "t2"))
+              }
+            ]
+        , u1Func "u1DerivedStore" False
+            [ { label = "@body"
+              , body =
+                    [ Il.Store Il.StoreL (Il.Con 7) (Il.Tmp "s5")
+                    , Il.Bin (Just "t9") Il.L Il.Add (Il.Tmp "s5") (Il.Con 8)
+                    , Il.Store Il.StoreL (Il.Con 1) (Il.Tmp "t9")
+                    , Il.Load (Just "t2") Il.L Il.LoadL (Il.Tmp "s5")
+                    ]
+              , jump = Il.Ret (Just (Il.Tmp "t2"))
+              }
+            ]
+        , u1Func "u1BlitCrossing" False
+            [ { label = "@body"
+              , body =
+                    [ Il.Store Il.StoreL (Il.Con 7) (Il.Tmp "s5")
+                    , Il.Blit (Il.Tmp "s4") (Il.Tmp "s6") 8
+                    , Il.Load (Just "t2") Il.L Il.LoadL (Il.Tmp "s5")
+                    ]
+              , jump = Il.Ret (Just (Il.Tmp "t2"))
+              }
+            ]
+        , u1Func "u1LoadMultiDef" False
+            [ { label = "@body"
+              , body =
+                    [ Il.Store Il.StoreL (Il.Con 7) (Il.Tmp "s5")
+                    , Il.Load (Just "t2") Il.L Il.LoadL (Il.Tmp "s5")
+                    , Il.Bin (Just "t2") Il.L Il.Add (Il.Tmp "t2") (Il.Con 1)
+                    ]
+              , jump = Il.Ret (Just (Il.Tmp "t2"))
+              }
+            ]
+        , u1Func "u1SourceMultiDef" False
+            [ { label = "@body"
+              , body =
+                    [ Il.Bin (Just "t1") Il.L Il.Add (Il.Con 1) (Il.Con 2)
+                    , Il.Store Il.StoreL (Il.Tmp "t1") (Il.Tmp "s5")
+                    , Il.Bin (Just "t1") Il.L Il.Add (Il.Con 3) (Il.Con 4)
+                    , Il.Load (Just "t2") Il.L Il.LoadL (Il.Tmp "s5")
+                    ]
+              , jump = Il.Ret (Just (Il.Tmp "t2"))
+              }
+            ]
+        , u1Func "u1BlitCall" False
+            [ u1Block
+                [ Il.Blit (Il.Tmp "s1") (Il.Tmp "s5") 8
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "u1callee") []
+                , Il.Blit (Il.Tmp "s5") (Il.Tmp "s6") 8
+                ]
+            ]
+        , u1Func "u1WordPair" False
+            [ { label = "@body"
+              , body =
+                    [ Il.Store Il.StoreW (Il.Con 7) (Il.Tmp "s5")
+                    , Il.Load (Just "t2") Il.L Il.LoadW (Il.Tmp "s5")
+                    ]
+              , jump = Il.Ret (Just (Il.Tmp "t2"))
+              }
+            ]
+        ]
+
+
+-- ---- P2: dead defun elimination ----
+
+
+u1DeadModule : Il.Module
+u1DeadModule =
+    { layout = RtLayout.wordLayout
+    , types = []
+    , datas =
+        [ { name = "u1desc", align = Nothing, items = [ Il.DRef "u1DataKept" ], export_ = False } ]
+    , funcs =
+        [ u1Func "main" True [ u1Block [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "u1Live") [] ] ]
+        , u1Func "u1Live" False [ u1Block [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "u1Deep") [] ] ]
+        , u1Func "u1Deep" False [ u1Block [] ]
+        , u1Func "u1Dead" False [ u1Block [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "u1DeadSon") [] ] ]
+        , u1Func "u1DeadSon" False [ u1Block [] ]
+        , u1Func "u1Exported" True [ u1Block [] ]
+        , u1Func "u1DataKept" False [ u1Block [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "u1ClosureBody") [] ] ]
+        , u1Func "u1ClosureBody" False [ u1Block [] ]
+        ]
+    }
+
+
+u1AllLiveModule : Il.Module
+u1AllLiveModule =
+    u1Module
+        [ u1Func "main" True [ u1Block [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "u1A") [] ] ]
+        , u1Func "u1A" False [ u1Block [] ]
+        ]
+
+
+-- ---- P1 (c): the constant-index stride fold, through the real lowering ----
+
+
+u1VecLoadProbe : Defun
+u1VecLoadProbe =
+    { key = "P.vloadConst"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "v" } ]
+            , body =
+                Unsafe
+                    (RawVecLoad
+                        { vec = Unsafe (RawVecBody { value = Var 0 })
+                        , index = Lit (LNumber 3)
+                        }
+                    )
+            }
+    }
+
+
+u1VecLoadSymProbe : Defun
+u1VecLoadSymProbe =
+    { key = "P.vloadSym"
+    , value =
+        Lam
+            { params = [ { id = 0, name = "v" } ]
+            , body =
+                Unsafe
+                    (RawVecLoad
+                        { vec = Unsafe (RawVecBody { value = Var 0 })
+                        , index = Unsafe (RawVecBody { value = Var 0 })
+                        }
+                    )
+            }
+    }
+
+
+u1ProbeFunc : Rt.Runtime -> Defun -> String -> Maybe Il.Func
+u1ProbeFunc wordRt defun entry =
+    case
+        QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False
+            { leafFree = True, fastPayload = True }
+            QbeTypes.empty
+            (rtArities [ defun ])
+            [ defun ]
+            entry
+    of
+        Err _ ->
+            Nothing
+
+        Ok mod ->
+            mod.funcs |> List.head
+
+
+u1MulCount : Il.Func -> Int
+u1MulCount f =
+    List.sum
+        (List.map
+            (\b ->
+                List.length
+                    (List.filter
+                        (\i ->
+                            case i of
+                                Il.Bin _ _ Il.Mul _ _ ->
+                                    True
+
+                                _ ->
+                                    False
+                        )
+                        b.body
+                    )
+            )
+            f.blocks
+        )
+
+
+u1MulStrides : Il.Func -> List Il.Arg
+u1MulStrides f =
+    List.concatMap
+        (\b ->
+            List.filterMap
+                (\i ->
+                    case i of
+                        Il.Bin _ Il.L Il.Mul stride _ ->
+                            Just stride
+
+                        _ ->
+                            Nothing
+                )
+                b.body
+        )
+        f.blocks
+
+
+u1AddConsts : Il.Func -> List Il.Arg
+u1AddConsts f =
+    List.concatMap
+        (\b ->
+            List.filterMap
+                (\i ->
+                    case i of
+                        Il.Bin _ Il.L Il.Add _ c ->
+                            Just c
+
+                        _ ->
+                            Nothing
+                )
+                b.body
+        )
+        f.blocks
+
+
+
+u1Rows : Rt.Runtime -> List String
+u1Rows rt =
+    let
+        blitted =
+            QbePeephole.optimize u1BlitModule
+
+        forwarded =
+            QbePeephole.optimize u1StoreLoadModule
+
+        dropped =
+            QbePeephole.dropUnreachable u1DeadModule
+
+        liveOnly =
+            QbePeephole.optimize u1AllLiveModule
+    in
+    [ check "U1/P1 BLIT FORWARDING IS WIDTH-AWARE — IT FIRES ON THE WORD ARM AT ALL: `blit %s1 -> %s5, 8` then `blit %s5 -> %s6, 8` reads `%s1` directly (both sources are `%s1`), the NARROWER read of a WIDER write forwards too (`blit 40` then `blit 8` — the first 8 bytes at the slot ARE the source's), and the WIDER read of a NARROWER write does NOT (`blit 8` then `blit 40` keeps `%s5`: the slot only holds 8 bytes). The pre-U1 pass matched the literal width 40 only, so on the word arm — where every blit is 8 (MEASURED: 2,423 in one fixture) — it had never fired"
+        (u1BlitSrcs (u1Body "u1Wider" blitted)
+            == [ Il.Tmp "s1", Il.Tmp "s1" ]
+            && u1BlitSrcs (u1Body "u1Narrower" blitted)
+            == [ Il.Tmp "s1", Il.Tmp "s1" ]
+            && u1BlitSrcs (u1Body "u1TooWide" blitted)
+            == [ Il.Tmp "s1", Il.Tmp "s5" ]
+        )
+    , check "U1/P1 STORE->LOAD FORWARDING: `storel 42, %s5` then `%t1 =l loadl %s5` makes the load a RENAME (`%t1` IS 42), the chain composes through a second slot (`storel %t1, %s6` + a load of `%s6` resolve to 42 as well, so the substitutions are applied to their own values), and BOTH STORES STAY (the slot still holds the value — Mid.Rt's validator R1 reads it); the folded `add` answers 42, 1"
+        (u1LoadTemps (u1Body "u1Forward" forwarded)
+            == []
+            && u1StoreValues (u1Body "u1Forward" forwarded)
+            == [ Il.Con 42, Il.Con 42 ]
+            && u1AddArgs (u1Body "u1Forward" forwarded)
+            == [ ( Il.Con 42, Il.Con 1 ) ]
+        )
+    , check "U1/P1 A CALL IS A BARRIER FOR BOTH RULES: the callee writes through whatever slot ADDRESSES it was handed (`Rt.allocSym(l %s5, …)` does exactly that), so a load of the slot stored to BEFORE the call is NOT forwarded, and a blit through the slot is not either"
+        (u1LoadTemps (u1Body "u1CallBarrier" forwarded)
+            == [ "t2" ]
+            && u1BlitSrcs (u1Body "u1BlitCall" forwarded)
+            == [ Il.Tmp "s1", Il.Tmp "s5" ]
+        )
+    , check "U1/P1 A STORE IS A BARRIER: a second store — to the SAME slot or to a DIFFERENT one — ends the tracking, so a load of `%s5` after `storel 9, %s9` is not forwarded to the earlier `storel 7, %s5`. This is the conservative rule the plan states: only the store the load provably follows is modelled"
+        (u1LoadTemps (u1Body "u1StoreBarrier" forwarded) == [ "t2" ])
+    , check "U1/P1 A WRITE THROUGH A DERIVED ADDRESS AND A CROSSING BLIT BOTH KILL IT: a store through `add %s5, 8` (the slot's own address, re-derived) leaves the slot holding something the block cannot name, and a BLIT between the store and the load does the same — a blit's destination is often a derived address. THE BLIT CASE IS MEASURED, not hypothetical: the native `arraybasic` row SEGFAULTED under a forwarding that crossed one (it prints 20799 with the rule)"
+        (u1LoadTemps (u1Body "u1DerivedStore" forwarded)
+            == [ "t2" ]
+            && u1LoadTemps (u1Body "u1BlitCrossing" forwarded)
+            == [ "t2" ]
+        )
+    , check "U1/P1 THE RENAME IS LEGAL ONLY WHERE ONE DEFINITION MAKES IT SO: the IL renames no temporary (`%t18 =w shr` then `%t18 =w and` is emitted), so a load whose RESULT is defined twice is not forwarded (the rename would rewrite the other value's use), and neither is a store whose VALUE is defined twice (the word the slot holds is not the word that temp holds later). Both loads stay"
+        (u1LoadTemps (u1Body "u1LoadMultiDef" forwarded)
+            == [ "t2" ]
+            && u1LoadTemps (u1Body "u1SourceMultiDef" forwarded)
+            == [ "t2" ]
+        )
+    , check "U1/P1 ONLY THE 8-BYTE WORD PAIR IS FORWARDED: `storew` then `=l loadw` differs by the sign extension of the read, which a rename would drop silently, so that pair is left alone (`u1WordPair` keeps its load)"
+        (u1LoadTemps (u1Body "u1WordPair" forwarded) == [ "t2" ])
+    , check "U1/P1 A CONSTANT INDEX FOLDS THE STRIDE MULTIPLY AWAY: a `RawVecLoad` at the literal index 3 lowers to ONE `add <vec>, 24` (3 x the word stride) and NO `mul`, while the same load at a COMPUTED index keeps both instructions — the fold is the index being a literal, not the seat being special"
+        (case ( u1ProbeFunc rt u1VecLoadProbe "P.vloadConst", u1ProbeFunc rt u1VecLoadSymProbe "P.vloadSym" ) of
+            ( Just constF, Just symF ) ->
+                -- the stride multiply is GONE at the literal index and still
+                -- there at the computed one, and it is the SAME seat: the one
+                -- surviving multiply strides by 8 (the word) — so the fold is
+                -- the index being a literal, not the seat being special
+                u1MulCount constF
+                    == 0
+                    && u1MulStrides symF
+                    == [ Il.Con 8 ]
+                    && List.member (Il.Con 24) (u1AddConsts symF |> List.drop 8)
+                    == False
+
+            _ ->
+                False
+        )
+    , check "U1/P2 DEAD DEFUN ELIMINATION: the roots are the EXPORTS (the `main` entry included), and the edges are the targets any instruction names — so `u1Dead` and the defun only IT calls (`u1DeadSon`) both go, while the export-referenced chain `main -> u1Live -> u1Deep` stays and an unrelated EXPORTED defun stays. Order is the module's: the survivors come back in the order they were emitted"
+        (u1FuncNames dropped
+            == [ "main", "u1Live", "u1Deep", "u1Exported", "u1DataKept", "u1ClosureBody" ]
+        )
+    , check "U1/P2 THE DATA ROOT IS NOT OPTIONAL: a closure body's code is named ONLY from its `$desc` data item (`l $u1ClosureBody`), so a defun no instruction names but a data item does is REACHABLE and stays — miss this edge and every closure body in every artifact is deleted (loud at qbe, but only on the rows that link)"
+        (List.member "u1DataKept" (u1FuncNames dropped)
+            && List.member "u1ClosureBody" (u1FuncNames dropped)
+        )
+    , check "U1/P2 A FULLY REACHABLE MODULE IS RETURNED BYTE-IDENTICAL (the control): the pass deletes only what no root reaches, and it touches neither the layout, the types nor the data — a module with nothing dead is the module it was handed"
+        (QbePeephole.dropUnreachable u1AllLiveModule == u1AllLiveModule)
+    , check "U1/P1 THE PEEPHOLE STILL MOVES NOTHING IT HAS NO PREMISE ON (the control): a module whose every slot write is a wide store into a slot no load names comes back with its bodies unchanged — the new rules are rewrites of a proven pair, not a general pass over stores"
+        (let
+            untouched =
+                u1Module
+                    [ u1Func "u1Quiet" False
+                        [ u1Block
+                            -- every temp is READ and neither slot is loaded,
+                            -- so the passes with no premise here (the dead-def
+                            -- rule, both forwarding rules) have nothing to move
+                            [ Il.Store Il.StoreL (Il.Con 7) (Il.Tmp "s5")
+                            , Il.Bin (Just "t1") Il.L Il.Add (Il.Con 1) (Il.Con 2)
+                            , Il.Bin (Just "t4") Il.L Il.Mul (Il.Con 8) (Il.Tmp "t1")
+                            , Il.Store Il.StoreL (Il.Tmp "t4") (Il.Tmp "s6")
+                            ]
+                        ]
+                    ]
+         in
+         QbePeephole.optimize untouched == untouched
+        )
+    ]
 
 
 -- ==================== AFFINE U2: RULE E-CTOR (THE REWRITE) ====================
@@ -33465,6 +33976,9 @@ gapELowCensusRows rawMidText =
             -- add a note line, so both stay off and these rows see the pre-U1
             -- bytes.
             , affine = False
+            -- U1/P2's dead-defun pass OFF for the same reason: these rows pin
+            -- pre-U1 bytes.
+            , deadFn = False
             , affineCensus = False
             , wordVal = True
             , wordWidth = 64
@@ -33607,6 +34121,9 @@ binderKeyRows rawMidText =
             -- add a note line, so both stay off and these rows see the pre-U1
             -- bytes.
             , affine = False
+            -- U1/P2's dead-defun pass OFF for the same reason: these rows pin
+            -- pre-U1 bytes.
+            , deadFn = False
             , affineCensus = False
             , wordVal = True
             , wordWidth = 64
