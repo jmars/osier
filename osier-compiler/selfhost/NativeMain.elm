@@ -622,6 +622,12 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     -- defuns in one driver's .ssa and keep them in the other's,
                     -- and the fixed point would stop closing.
                     , deadFn = True
+                    -- THE MONO-CLONE DEDUP (U2/P3, `QBE_NOCLONEMERGE=1` off):
+                    -- ON, matching run.js's default.  The seed is this file's
+                    -- own emit, so a twin left off would merge the clones in
+                    -- one driver's .ssa and keep them in the other's, and the
+                    -- fixed point would stop closing.
+                    , cloneMerge = True
                     -- The affine census hatch: OFF, matching run.js's default
                     -- (`QBE_AFFINECENSUS === '1'`).  A measurement only — the
                     -- counters are always computed and nothing reads them, so
