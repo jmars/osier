@@ -796,9 +796,20 @@ structure Ctx where
   addrLeak : Bool
   cfg : Cfg
   vars : Vars
+  /-- The names of the defuns THIS ARTIFACT defines (`Calls.defined`,
+  `Safepoints.lean`).  `Flow.escapeSlots` reads it: the out-parameter
+  discipline it grants a `q_*` callee is an assumption about a defun that was
+  checked defun-by-defun in the same text, so a `q_*` symbol the file does not
+  carry must not get it (`fixtures/escape-ghost-middefun-slot.ssa`).
+
+  THE DEFAULT IS THE FAIL-CLOSED DIRECTION, and it is load-bearing: a caller
+  that builds a `Ctx` without saying what the artifact defines gets `{}`, i.e.
+  no callee is granted the fact.  `Main.analyse` is the one site that passes
+  the real set. -/
+  defined : Std.HashSet String := {}
   deriving Inhabited
 
-def Ctx.ofFunc (layout : Layout) (f : Func) : Except String Ctx := do
+def Ctx.ofFunc (layout : Layout) (f : Func) (defined : Std.HashSet String := {}) : Except String Ctx := do
   let frame ← classify layout f
   let cfg ← Cfg.build f
   let slots := slotTempsOf layout f
@@ -806,6 +817,6 @@ def Ctx.ofFunc (layout : Layout) (f : Func) : Except String Ctx := do
          cells := cellTempsOf layout f,
          unresolvedAddr := unresolvedAddrTemps f slots,
          addrLeak := addrLeakOf f slots,
-         cfg := cfg, vars := Vars.ofFunc f cfg }
+         cfg := cfg, vars := Vars.ofFunc f cfg, defined := defined }
 
 end Midcval

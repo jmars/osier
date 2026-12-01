@@ -90,7 +90,7 @@ def analyse (p : Program) (layout : Layout) : Report :=
     r := { r with funcs := p.funcs.size }
     for f in p.funcs do
       r := { r with insts := r.insts + f.blocks.foldl (fun a b => a + b.body.size) 0 }
-      match Ctx.ofFunc layout f with
+      match Ctx.ofFunc layout f calls.defined with
       | .error e => r := { r with refused := some s!"{f.name}: {e}" }
       | .ok c =>
         if c.frame.kind == .pooled || c.frame.kind == .unknown then

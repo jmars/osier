@@ -1,0 +1,70 @@
+# escape-ghost-middefun-slot.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# THE `q_*` OUT-PARAMETER CONVENTION BY DEFINITION, NOT BY NAME (W500).  This is
+# the R2-side twin of `escape-ghost-middefun.ssa`, which closes the same hole on
+# R3(b)'s side: the exemption that lets a `q_*` callee write a caller slot under
+# the emit's discipline is earned by the artifact DEFINING and CHECKING that
+# defun, and a `q_*` symbol the file does not carry is an unresolved extern
+# wearing the prefix.  `Flow.escapeSlots` used to grant it to anything whose
+# name starts with `q_` (`isMidDefun`, Abi.lean) — so this file's slot went
+# quiet on a SPELLING, before the fix: MEASURED, `R2 0` / PASS on the pre-fix
+# binary, against R2 1 on the identical shape whose callee is `$memset`
+# (`escape-atcall.ssa`).
+#
+# WHY IT MATTERS ON A REAL EMIT.  The emitted call graph is `q_<mangled key>`,
+# so a stale or hand-written .ssa that calls a defun it forgot to carry gets
+# the out-parameter ASSUMPTION without the defun-by-defun checking that
+# justifies it — the same trust-by-spelling the R3 side was fixed for.
+#
+# THE SHAPE (the caller of `escape-middefun-safe.ssa`, whose callee it does NOT
+# define).
+#   %v =l call $q_demo_cons(..)       a Value (tag 1: a genuine pointer)
+#   storel %v, %s1                    slot 1 := the Value
+#   call $q_demo_midGhost(l %v, l %s1)  an UNDEFINED `q_*` is handed slot 1's
+#                                     address: nothing checked what it writes
+#                                     through it, so the slot is TOP from here
+#   storel 2, %lp                     bump: `live = 2` scans slots 0 and 1
+#   call $q_demo_alloc(l 0)           the next safepoint still sees slot 1 TOP
+#
+# THE FAIL-CLOSED ANSWER IS `TOP`, NOT A REFUSAL: an undefined callee is the
+# same trust level as an extern, and R2 already has the word for it.  The frame
+# is NATIVE (24-byte header, link last), so R3(b) — which fires only for a
+# FRAME-FREE defun — is not the invariant under test and stays 0.
+#
+# Expected: R2 1 — `%s1` of $q_probe_ghostSlot, mask 255, live = 2, at the
+# $q_demo_midGhost call; nothing else.  FAIL 1, exit 1.
+# expect: FAIL R1 0 R2 1 R3 0 R5 0 R6 0
+
+type :val = align 8 { l }
+
+function l $q_probe_ghostSlot(l %a0) {
+@start
+	%f =l alloc8 40
+	%f =l add %f, 24
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	%lp =l sub %f, 24
+	storel 0, %lp
+	storel 0, %s0
+	storel 0, %s1
+	%fg =l add $rt_glob, 8
+	%fp =l loadl %fg
+	%fna =l sub %f, 16
+	storel %fp, %fna
+	storel %lp, %fg
+	# (fallthrough)
+@body
+	%v =l call $q_demo_cons(l 0, l 0, l 0, w 1)
+	storel %v, %s1
+	%r =l call $q_demo_midGhost(l %v, l %s1)
+	storel 2, %lp
+	%z =l call $q_demo_alloc(l 0)
+	# (fallthrough)
+@ret
+	# qbe: native frame unlink (globals word 1 = hdr->next)
+	%fg =l add $rt_glob, 8
+	%fna =l sub %f, 16
+	%fp =l loadl %fna
+	storel %fp, %fg
+	ret %z
+}
