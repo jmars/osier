@@ -196,7 +196,7 @@ asymmetry between the two kernel functions is exactly what unit 1's port missed.
 A negative start is not interpreted from the end. (`dropLeft -1` → `abc`, `take -1` → `[]`,
 `drop -1` → the whole list all agree — the bug is in the slice bounds only.)
 
-### 3.4 Integers, floats, and float text (12 rows)
+### 3.4 Integers, floats, and float text (12 of the 33 rows, plus the one death)
 
 | probe | real elm | ours | class |
 |---|---|---|---|
