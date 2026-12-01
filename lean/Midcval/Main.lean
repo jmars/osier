@@ -45,6 +45,7 @@ import Std
 import Midcval.Checks
 import Midcval.Safepoints
 import Midcval.Registry
+import Midcval.Facts
 
 namespace Midcval
 
@@ -182,6 +183,42 @@ def sniffSlotStore (src : String) : Option Nat :=
     if w4 == 0 && w8 == 0 then return none
     return some (if w4 > w8 then 32 else 64)
 
+/-- `--facts <dir>`: write the program as the Datalog phase's relation set and
+stop.  The frame is classified by the same `Ctx.ofFunc` the invariants use, so
+an unrecognized shape is the SAME refusal, not empty facts.  The last line is
+the report contract's (`PASS` / `REFUSED <reason>`); the Datalog phase's
+verdict is the `.dl`'s, and this mode never prints one. -/
+def runFacts (path : String) (outDir : String) : IO UInt32 := do
+  let src ← IO.FS.readFile path
+  let layout ←
+    match sniffLayout src with
+    | .error e =>
+      IO.println s!"REFUSED {path}: {e}"
+      return 2
+    | .ok l =>
+      match sniffSlotStore src with
+      | some w =>
+        if w != l.width then
+          IO.println s!"REFUSED {path}: the `type :val` declaration says word {l.width} but the text's slot stores are {w}-byte"
+          return 2
+        pure l
+      | none => pure l
+  match parseSsa src with
+  | .error e =>
+    IO.println s!"REFUSED {e}"
+    return 2
+  | .ok p =>
+    match programFacts p layout with
+    | .error why =>
+      IO.println s!"REFUSED {why}"
+      return 2
+    | .ok files =>
+      for f in files do
+        IO.FS.writeFile (outDir ++ "/" ++ f.name ++ ".facts") f.text
+      IO.println s!"FACTS {outDir} {files.size} relations ({p.funcs.size} defuns, word {layout.width})"
+      IO.println "PASS"
+      return 0
+
 def run (path : String) (quiet : Bool) (widthFlag : Option Nat) : IO UInt32 := do
   let t0 ← IO.monoMsNow
   let src ← IO.FS.readFile path
@@ -230,14 +267,17 @@ def run (path : String) (quiet : Bool) (widthFlag : Option Nat) : IO UInt32 := d
 end Midcval
 
 def main (args : List String) : IO UInt32 := do
-  -- `--quiet` and `--width N` are flags, the file is the one non-flag argument
+  -- `--quiet`, `--width N` and `--facts <dir>` are flags, the file is the one
+  -- non-flag argument
   let mut quiet := false
   let mut width : Option Nat := none
+  let mut factsDir : Option String := none
   let mut rest : List String := []
   let mut it := args
   while !it.isEmpty do
     match it with
     | "--quiet" :: tl => quiet := true; it := tl
+    | "--facts" :: d :: tl => factsDir := some d; it := tl
     | "--width" :: w :: tl =>
       match w.toNat? with
       | some n => if n == 32 || n == 64 then width := some n; it := tl
@@ -250,7 +290,10 @@ def main (args : List String) : IO UInt32 := do
     | a :: tl => rest := rest ++ [a]; it := tl
     | [] => pure ()
   match rest with
-  | [path] => Midcval.run path quiet width
+  | [path] =>
+    match factsDir with
+    | some d => Midcval.runFacts path d
+    | none => Midcval.run path quiet width
   | _ =>
-    IO.println "usage: midcval [--quiet] [--width 32|64] <file.ssa>"
+    IO.println "usage: midcval [--quiet] [--width 32|64] [--facts <dir>] <file.ssa>"
     return 2

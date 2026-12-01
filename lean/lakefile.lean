@@ -25,6 +25,7 @@ that never run.  NO dependencies: `lake-manifest.json`'s `packages: []` is part 
 ARTIFACT.md's `lake build` reproducibility. -/
 lean_lib MidcvalLib where
   roots := #[`Midcval.Abi, `Midcval.Ssa, `Midcval.Cfg, `Midcval.Liveness,
+    `Midcval.Facts,
     `Midcval.Origin, `Midcval.Flow, `Midcval.Registry, `Midcval.Checks,
     `Midcval.Safepoints, `Midcval.Soundness]
 
