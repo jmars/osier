@@ -5828,7 +5828,10 @@ checks rt rawMidText =
          allChecks
             [ ( "b32 emitted", b32 /= "" )
             , ( "b64 emitted", b64 /= "" )
-            , ( "the stride is the MACHINE word's 8 at 4 bytes too", String.contains "=l mul 8, 1" b32 && String.contains "=l mul 8, 1" b64 )
+            -- U1/P1: the literal index 1 FOLDS the stride multiply into the
+            -- add, so the machine stride 8 is the ADD's constant here (it was
+            -- `=l mul 8, 1` + `=l add` before the fold).
+            , ( "the address is the MACHINE word's 8 at 4 bytes too", List.any (String.contains "=l add %a0, 8") (String.lines b32) && List.any (String.contains "=l add %a0, 8") (String.lines b64) )
             , ( "the load is `loadl`, byte-identical to the 8-byte slice", loadSlice b32 == loadSlice b64 && loadSlice b32 /= [] )
             , ( "no `=w loadw` (the U1b mis-route) at either width", not (String.contains "=w loadw" b32) && not (String.contains "=w loadw" b64) )
             ]
@@ -6442,21 +6445,23 @@ checks rt rawMidText =
             [ ( "b32 emitted", v32 /= "" )
             , ( "b64 emitted", v8 /= "" )
             , ( "at 4 bytes the value load is a VALUE-WORD load", String.contains "=w loadw" v32 )
-            , ( "at 4 bytes the value load's address steps by ONE value cell (4)", List.any (\l -> String.contains "=l mul 4," l) (String.lines v32) )
-            , ( "at 4 bytes the value store is a value-word store at the value stride", String.contains "storew %t" v32 && List.any (\l -> String.contains "=l mul 4, 2" l) (String.lines v32) )
+            , ( "at 4 bytes the value load's address steps by ONE value cell (4): the FOLDED add's constant", List.any (String.contains "=l add %a0, 4") (String.lines v32) )
+            , ( "at 4 bytes the value store is a value-word store at the value stride (index 2 -> 2x4)", String.contains "storew %t" v32 && List.any (String.contains "=l add %a0, 8") (String.lines v32) )
             , ( "at 4 bytes wload is STILL a machine word (loadl)", String.contains "=l loadl" m32 && not (String.contains "=w loadw" m32) )
-            , ( "and its address steps by the MACHINE word (8)", List.any (\l -> String.contains "=l mul 8, 1" l) (String.lines m32) )
-            , ( "at 4 bytes wstore is still a machine word (storel, and p + 16)", String.contains "storel %t" m32 && List.any (\l -> String.contains "=l mul 8, 2" l) (String.lines m32) )
+            , ( "and its address steps by the MACHINE word (8)", List.any (String.contains "=l add %a0, 8") (String.lines m32) )
+            , ( "at 4 bytes wstore is still a machine word (storel, and p + 16)", String.contains "storel %t" m32 && List.any (String.contains "=l add %a0, 16") (String.lines m32) )
             -- AT 8 BYTES THE TWO ARE THE SAME INSTRUCTION SET (the corpus is
             -- the byte-identity oracle: 189/189 groups at 8 bytes cannot move,
             -- and the runtime's own v-sites are IN it).  The probe's temp
             -- NAMES may differ because the two seats compute their address
             -- through different helpers, so this row pins the SHAPE.  The
-            -- address shape is the MEASURED one: `=l mul <stride>, <index>`
-            -- then `=l add <base>, <offset>` (a constant add only when the
-            -- stride is folded, which it is not at a variable index).
-            , ( "at 8 bytes vload is the same machine load at the same stride", String.contains "=l loadl" v8 && not (String.contains "=w " v8) && List.any (\l -> String.contains "=l mul 8," l) (String.lines v8) )
-            , ( "at 8 bytes vstore is the same machine store at the same stride", String.contains "storel " v8 && List.any (\l -> String.contains "=l mul 8, 2" l) (String.lines v8) )
+            -- address shape is the MEASURED one: at a VARIABLE index `=l mul
+            -- <stride>, <index>` then `=l add <base>, <offset>`; at the
+            -- literal indices this probe uses, U1/P1's fold makes it ONE
+            -- `=l add <base>, <stride*index>` — which is why these rows read
+            -- the ADD's constant and not a multiply.
+            , ( "at 8 bytes vload is the same machine load at the same stride", String.contains "=l loadl" v8 && not (String.contains "=w " v8) && List.any (String.contains "=l add %a0, 8") (String.lines v8) )
+            , ( "at 8 bytes vstore is the same machine store at the same stride", String.contains "storel " v8 && List.any (String.contains "=l add %a0, 16") (String.lines v8) )
             , ( "b32's two probes differ (the width is what separates them)", v32 /= m32 )
             ]
         )
@@ -7094,11 +7099,12 @@ checks rt rawMidText =
                     -- it, so everything after the call site is one temp lower
                     -- and the join result is `%t36`.)
                     && String.contains "\tstorel 234881030, %t52\n\tstorel 3, %t53\n" wTxt
-                    -- the names store: elemAddr's `mul 8, 2` + `add` + `storel`
-                    -- of the static blob, at index n = 2, off the join's body.
-                    && String.contains "\t%t59 =l mul 8, 2\n\t%t60 =l add %t36, %t59\n\tstorel $d" wTxt
+                    -- the names store: elemAddr at the LITERAL index n = 2, so
+                    -- U1/P1's fold makes it ONE `=l add` of stride*n = 16 off
+                    -- the join's body (it was `mul 8, 2` + `add` before).
+                    && String.contains "\t%t59 =l add %t36, 16\n\tstorel $d" wTxt
                     -- the tag, OR'd from the body (the one-word heap arm).
-                    && String.contains "\t%t61 =l or %t36, 1\n\tstorel %t61, %s0\n" wTxt
+                    && String.contains "\t%t60 =l or %t36, 1\n\tstorel %t60, %s0\n" wTxt
                     -- THE POISON WORD MUST NOT APPEAR: `storel 7` is what the
                     -- cell writer emits when it REFUSES, and it shipped once in
                     -- this unit (the site named `s.layout.tagRecord`, which on
@@ -15892,7 +15898,9 @@ checks rt rawMidText =
                     && not (String.contains "call $malloc" ssa)
                     && String.contains "call $memset(l " ssa
                     && String.contains "call $q_Rt_x2evecStorePlain(l " ssa
-                    && String.contains "%t9 =l add %t2, 16" ssa
+                    -- U1/P1: the val field's `add` absorbed its stride
+                    -- multiply (index 2 x 8), so the offset is the constant 16
+                    && String.contains "%t7 =l add %t2, 16" ssa
 
             Err _ ->
                 False
@@ -15954,7 +15962,8 @@ checks rt rawMidText =
                 String.contains "function l $q_B3g_x2eg() {" ssa
                     && String.contains "alloc8 40" ssa
                     && not (String.contains "call $malloc" ssa)
-                    && String.contains "mul 8, 2" ssa
+                    -- U1/P1: the literal index 2 folds into the add (2 x 8)
+                    && String.contains "%t6 =l add %t0, 16\n\t%t7 =l loadl %t6" ssa
 
             Err _ ->
                 False
@@ -16521,7 +16530,8 @@ checks rt rawMidText =
                     && String.contains "%cv0_0 =l loadl %ca0_0" ssa
                     && String.contains "storel %cv0_0, %ba0_0" ssa
                     && String.contains "%ca0_1 =l add %a0, 8" ssa
-                    && String.contains "add %bx0, %t" ssa
+                    -- U1/P1: `s.b`'s address is the folded `add %bx0, 8`
+                    && String.contains "%t2 =l add %bx0, 8\n\t%t3 =l loadl %t2" ssa
 
             Err _ ->
                 False
@@ -16550,8 +16560,9 @@ checks rt rawMidText =
         (case emitUserSsa rt "module B6p\nstruct I { k : word; }\nstruct O { a : word; i : I; }\ndefun B6p.b(p : *O) -> word {\n  p.a = p.a + 10;\n  return p.a;\n}" of
             Ok ssa ->
                 String.contains "function l $q_B6p_x2eb(l %a0) {" ssa
-                    && String.contains "%t1 =l add %a0, %t0" ssa
-                    && String.contains "storel %t3, %t5" ssa
+                    -- U1/P1: the offset-0 address is the folded `add %a0, 0`
+                    && String.contains "%t0 =l add %a0, 0\n\t%t1 =l loadl %t0" ssa
+                    && String.contains "storel %t2, %t3" ssa
                     && not (String.contains "blit" ssa)
 
             Err _ ->
@@ -17060,7 +17071,8 @@ checks rt rawMidText =
                     && String.contains "alloc8 32" ssa
                     && String.contains "l 32)" ssa
                     && String.contains "storel 11" ssa
-                    && String.contains "mul 8, 3" ssa
+                    -- U1/P1: `pad` at word 3 is the folded `add %t0, 24`
+                    && String.contains "%t4 =l add %t0, 24" ssa
 
             Err _ ->
                 False
@@ -24085,6 +24097,7 @@ u1AddConsts f =
                 b.body
         )
         f.blocks
+
 
 
 u1Rows : Rt.Runtime -> List String
