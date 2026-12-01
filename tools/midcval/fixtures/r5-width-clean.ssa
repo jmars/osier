@@ -1,0 +1,33 @@
+# r5-width-clean.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R5's WIDTH BOUND, THE CLEAN TWIN (slot layout, w32).  `r5-width-overrun.ssa`
+# pins the geometry R5 must REPORT — an 8-byte access at slot 3 of a 4-slot
+# 16-byte block.  This file pins the geometry the EMITTER now produces for the
+# same cell: a machine-word result cell on the 4-byte arm occupies TWO slots
+# (slot 3's `%s3 = add %f, 12` plus the reserved high half at 16), so
+# `alloc8 24` is SIX slots and the same `storel`/`loadl` at slot 3 ends exactly
+# at the block's end (12 + 8 = 24).  PASS is the whole point: the width bound
+# must stay silent on a block that is big enough for the access.
+#
+# THE SHAPE, taken from the MEASURED w32 emit of `Rt.gcScanValueArray` after the
+# fix (`alloc8 24`, `%s3 = add %f, 12`, `%s5 = add %f, 20`, and NOTHING naming
+# `%s4` — the reserved high half): the tag test's `storew` goes to a body slot
+# (here `%s5`), the tail's word result is the 8-byte pair through `%s3`.
+#
+# expect: PASS R1 0 R2 0 R3 0 R5 0 R6 0
+
+type :val = align 8 { w }
+
+function l $q_probe_widthClean(l %a0) {
+@start
+	%f =l alloc8 24
+	%s3 =l add %f, 12
+	%s5 =l add %f, 20
+	# (fallthrough)
+@body
+	storew 0, %s5
+	storew %a0, %s3
+	storel %a0, %s3
+	%v =l loadl %s3
+	ret %v
+}

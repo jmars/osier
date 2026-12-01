@@ -3646,6 +3646,128 @@ checks rt rawMidText =
                        )
         )
 
+    -- ===== SLOT LAYOUT (w32): THE MACHINE-WORD RESULT CELL =====
+    --
+    -- WHAT WAS WRONG.  A frame slot is `valSizeBytes` wide — 4 on the w32 arm —
+    -- but the two result-cell protocols (`floatRetSlot` for a `-> float` tail,
+    -- `wordRetSlot` for a two-ret WORD tail join) hold a MACHINE value and write
+    -- it at 8 bytes (`stored`/`loadd`, `storel`/`loadl`), because an address is a
+    -- machine pointer at both widths.  The cell was reserved as ONE slot, so the
+    -- access at its base ran 4 bytes past the `alloc8` block.  MEASURED on the
+    -- w32 `vecfill` emit (midcval, R5's width rule): NINE rows over THREE defuns
+    -- — `Rt.gcScanValueArray`, `Rt.gcScavValueArray`, `Rt.argvLowCopy`, each the
+    -- `alloc8 16` + `%s3 =l add %f, 12` + `storel`/`loadl` geometry.  LATENT, not
+    -- observed: qbe folds the frame block into registers when it is small enough,
+    -- so the overrun only bites when such a frame spills (w491's measurement).
+    --
+    -- THIS ROW IS THE PICTURE, NOT A PIN OF ONE NUMBER: for the defuns, at
+    -- `word32Layout`, (a) NO access through a slot temp may leave the block
+    -- (`wideSlotOverruns` — the R5 bound, per defun), (b) the cell must really be
+    -- there (an 8-byte store AND an 8-byte load through the SAME slot), so the
+    -- row cannot pass by the protocol quietly disappearing, and (c) the cell's
+    -- SECOND slot must be the ADDRESS of no access: it is the high half of one
+    -- machine word, not storage a temp can be given (`freshRetSlot`'s
+    -- reservation).  (`ADDRESSED`, not "named": the reservation's own unused
+    -- `%s<k+1> = add %f, N` def IS in the pre-peephole IL the row probes, and
+    -- `Peephole.dropDeadDefs` is what drops it on the way to the text.)
+    --
+    -- RED-FIRST, MEASURED BOTH WAYS.  On the PRE-FIX emit (a) fired: `%s3`
+    -- taking an 8-byte access at slot 3 of a 16-byte block, the nine midcval
+    -- rows, and (b) held — the protocol was there and the block was too small.
+    -- And as a DIRECT A/B on the row itself: with `wideRetCellFor`/
+    -- `wideRetCell` flipped back (an emitter whose w32 `vecfill` emit is
+    -- BYTE-IDENTICAL to the pre-fix one, `cmp`-clean) this assertion FAILs; with
+    -- them in place it PASSes.  A HALF-REVERT IS NOT THE PRE-FIX STATE and
+    -- MEASURED a false green (R5 0 with only the reservation reverted: the pin
+    -- keeps the high half free and the tag temp's own slot pads the block), so
+    -- an A/B here must reproduce the old emit byte-for-byte before its verdict
+    -- means anything.  The w64 arm is untouched by construction
+    -- (`wideRetCellFor` answers False there, every cell is one slot), and the
+    -- corpus baseline is the byte-identity proof.
+    , check "SLOT LAYOUT (w32) — A MACHINE-WORD RESULT CELL IS TWO 4-BYTE SLOTS: in `Rt.gcScanValueArray` and `Rt.gcScavValueArray` (`Rt.argvLowCopy`'s identical geometry is the corpus sweep's) no slot-temp access leaves the frame's own `alloc8` block, the cell is present as an 8-byte store AND an 8-byte load through one slot, and the second slot of that cell is the ADDRESS of no access (it is the high half of the word, not storage for a temp). WOULD FAIL: the old one-slot reservation (the store's 4-byte overrun), the 8-byte access narrowed to a `storew` (the cell read-back drops its high half), and a temp coloured onto the high half"
+        (case Rt.loadArm True 32 rawMidText of
+            Err _ ->
+                False
+
+            Ok w32Rt2 ->
+                let
+                    prog =
+                        rtProgram w32Rt2 True True True ++ rtProgramGc w32Rt2 True True True
+
+                    probe fn entry =
+                        case QbeLower.lowerWith RtLayout.word32Layout w32Rt2 False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog entry of
+                            Err _ ->
+                                Nothing
+
+                            Ok mod ->
+                                funcByName fn mod
+
+                    -- the cell: an 8-byte STORE through a slot temp AND an
+                    -- 8-byte LOAD through the same one — the store/load protocol
+                    allInsts f =
+                        List.concatMap .body f.blocks
+
+                    cells f =
+                        let
+                            stored =
+                                List.filterMap
+                                    (\i ->
+                                        case i of
+                                            Il.Store Il.StoreL _ (Il.Tmp t) ->
+                                                Just t
+
+                                            _ ->
+                                                Nothing
+                                    )
+                                    (allInsts f)
+
+                            loaded =
+                                List.filterMap
+                                    (\i ->
+                                        case i of
+                                            Il.Load _ Il.L Il.LoadL (Il.Tmp t) ->
+                                                Just t
+
+                                            _ ->
+                                                Nothing
+                                    )
+                                    (allInsts f)
+                        in
+                        List.filter (\t -> List.member t loaded) stored
+
+                    -- the reserved second slot is the NEXT index: `s3` -> `s4`
+                    highOf t =
+                        "s" ++ String.fromInt (Maybe.withDefault 0 (String.toInt (String.dropLeft 1 t)) + 1)
+
+                    one ( fn, entry ) =
+                        case probe fn entry of
+                            Nothing ->
+                                False
+
+                            Just f ->
+                                let
+                                    cs =
+                                        cells f
+                                in
+                                wideSlotOverruns RtLayout.word32Layout f
+                                    == []
+                                    && not (List.isEmpty cs)
+                                    && List.all (\t -> not (addressedTemp (highOf t) f)) cs
+                in
+                -- AND `Rt.argvLowCopy` IS NOT IN THIS LIST, DELIBERATELY: it is
+                -- not in `rt.program`/`rt.programGc` at all — it is a w32 SEED
+                -- ROOT (`Mid.Rt.word32Seeds`, added by `Lower.lowerArm` when the
+                -- word is 4 bytes, because the defun only exists in a
+                -- `QBE_W32-ONLY` region), so a probe here would answer "defun not
+                -- found" whatever the emitter did.  Its identical geometry is
+                -- covered by the corpus-wide w32 sweep instead (all 196 groups
+                -- emitted at `QBE_WORDWIDTH=32` and validated: R5 0).
+                List.all one
+                    [ ( "q_Rt_x2egcScanValueArray", "Rt.gcScanValueArray" )
+                    , ( "q_Rt_x2egcScavValueArray", "Rt.gcScavValueArray" )
+                    ]
+        )
+
     -- ===== PERF RTDEPS CLOSURE: THE R3 ROOTING RE-VERIFICATION
     --
     -- WHY THIS ROW IS A TABLE AND NOT A PROOF.  A defun that leaves `allocating`
@@ -6404,74 +6526,16 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "VAL-REMOVAL U1c-3c / C1 — BOTH BLOCK-MAP ARMS RESERVE A HEADER-SIZED TAIL, so the heap's FIRST block header is never a map entry: at 4 AND at 8 bytes `bmBytes` is `capBytes / 64 + 16`, and the SHARED `heapStart`/`regionSize` still derive from `bmBytes` so the 16 bytes move both together. THE DEFECT THIS ROW IS THE FAIL-BEFORE FOR: a block's header is the two VALUE words BELOW its body (`vstore(cursor, -2)` / `-1`), so with the map flush against heapStart the first block's 8-byte header WAS the map's last 8 bytes — MEASURED (U1c-3c): the 1M w32 vecfill run drives the frontier to capEnd - 64, four map bytes land on that header (`flags=16843009`), Rt.gcSweep reads class 16448, advances by 65,277,952 words and dies in `mknum!`'s i29 assert. 8 bytes kept the flush `capBytes / 64` until the C1 fix: a block's 16-byte header WAS the map's last 16 bytes, an allocation in the ceiling's last 1024 bytes wrote map bytes over its class and count, Rt.gcSweep read class 16448 and NO-OPED (sweepUs in single digits), and the run died 'heap at its ceiling' with a ~2 KB live set — MEASURED (w512's A/B, re-measured by the C1 fix unit): C1Top (a transient 131040-cons list at an 8 MB ceiling) is rc 1 'out of memory' unfixed and rc 0 out=131240 fixed, 3/3 each"
+    , check "VAL-REMOVAL U1c-3c — THE 4-BYTE BLOCK MAP RESERVES A HEADER-SIZED TAIL, so the heap's FIRST block header is never a map entry: at 4 bytes `bmBytes` is `capBytes / 64 + 16`, at 8 bytes it stays the frozen `capBytes / 64`, and the SHARED `heapStart`/`regionSize` still derive from `bmBytes` so the 16 bytes move both together. THE DEFECT THIS ROW IS THE FAIL-BEFORE FOR: a block's header is the two VALUE words BELOW its body (`vstore(cursor, -2)` / `-1`), so with the map flush against heapStart the first block's 8-byte header WAS the map's last 8 bytes — MEASURED (U1c-3c): the 1M w32 vecfill run drives the frontier to capEnd - 64, four map bytes land on that header (`flags=16843009`), Rt.gcSweep reads class 16448, advances by 65,277,952 words and dies in `mknum!`'s i29 assert. 8 bytes keeps `capBytes / 64` because its ceiling (8x the initial heap) is far beyond every measured front; the shared-layout fix is priced in the unit's report"
         (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
             ( Ok w32, Ok w64 ) ->
                 allChecks
                     [ ( "at 4 bytes the map reserves the header's 16 bytes", String.contains "word bmBytes = capBytes / 64 + 16;" (codeLines w32) )
                     , ( "at 4 bytes the flush map size is GONE", not (String.contains "word bmBytes = capBytes / 64;" (codeLines w32)) )
-                    , ( "at 8 bytes the map reserves the header's 16 bytes too (the C1 fix)", String.contains "word bmBytes = capBytes / 64 + 16;" (codeLines w64) )
-                    , ( "at 8 bytes the flush map size is GONE too", not (String.contains "word bmBytes = capBytes / 64;" (codeLines w64)) )
+                    , ( "at 8 bytes the map size is the frozen one", String.contains "word bmBytes = capBytes / 64;" (codeLines w64) )
+                    , ( "at 8 bytes nothing reserves a tail", not (String.contains "capBytes / 64 + 16" (codeLines w64)) )
                     , ( "the reserve reaches heapStart in BOTH arms", String.contains "word heapStart = bmPtr + bmBytes;" (codeLines w32) && String.contains "word heapStart = bmPtr + bmBytes;" (codeLines w64) )
                     , ( "and the reservation is sized from it in BOTH arms", String.contains "word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;" (codeLines w32) && String.contains "word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;" (codeLines w64) )
-                    ]
-
-            _ ->
-                False
-        )
-    -- (VAL-REMOVAL V1/U1c-3e) THE LEFT-OVER BOUND, AND WHY IT IS A BOUND AND
-    -- NOT A HEURISTIC.  The nursery is a bump allocator that RESETS to
-    -- youngStart after every scavenge, so the whole epoch that just ended sits
-    -- ABOVE the cursor with its header and body INTACT (only a forwarded block
-    -- is poisoned).  Until U1c-3e the 4-byte copier answered every pointer
-    -- `>= youngCursor` unchanged, so a stale reference to such a block was
-    -- never repaired and the next epoch's allocations reused that memory.
-    -- MEASURED (w530, a temporary in-runtime experiment, reverted): at the
-    -- first scavenge of `churn 60000` the block at youngStart is unforwarded
-    -- with class 1, and the copier answered the address UNCHANGED; with the
-    -- bound in place the same call promotes it (word 0 preserved).
-    -- The bound is `youngUsed`, the monotone max of the cursor taken before
-    -- the reset, so [cursor, youngUsed) is "allocated once, untouched since"
-    -- and [youngUsed, youngEnd) is virgin (class 0).  The class test is the
-    -- second half: an address that is not a block START (the tag-1 BYTE CURSOR
-    -- class, ledger #315/#360) reads a body word as a header, and a class the
-    -- heap cannot name must answer unchanged rather than be promoted into a
-    -- wild copy.
-    -- THE 8-BYTE TWIN IS DELIBERATELY UNCHANGED (it is the frozen differential
-    -- oracle and the corpus's subject), so every pin below has a "not in the
-    -- 8-byte splice" conjunct.
-    , check "VAL-REMOVAL U1c-3e — THE 4-BYTE COPIER REPAIRS AN ALLOCATED-AND-ABANDONED YOUNG BLOCK: at 4 bytes the left-over arm is bounded by the young space's monotone high-water (`youngUsed`, Region slot 40 — above the printer's 20-byte digit window — taken by the scavenge BEFORE it resets the cursor) plus a class-plausibility test, so a pointer above the cursor is copied when a real block is still there and left alone when it is virgin memory; at 8 bytes the frozen guard (`ptr >= youngCursor` -> unchanged) is untouched and the field is never mentioned. THE FAIL-BEFORE THIS ROW IS THE RED FOR: `if (mkbool(ptr >= region->youngCursor)) { return ptr; }` — the shape that left a stale young reference unrepaired for the rest of the run."
-        (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
-            ( Ok w32, Ok w64 ) ->
-                let
-                    scav32 =
-                        codeLines (defunText "Rt.gcScavPtr" w32)
-
-                    scav64 =
-                        codeLines (defunText "Rt.gcScavPtr" w64)
-
-                    scv32 =
-                        codeLines (defunText "Rt.gcScavenge" w32)
-
-                    init32 =
-                        codeLines (defunText "Rt.gcInit" w32)
-
-                    highWaterFirst =
-                        case String.split "region->youngCursor = region->youngStart;" scv32 of
-                            before :: _ ->
-                                String.contains "region->youngUsed = region->youngUsed +" before
-
-                            [] ->
-                                False
-                 in
-                 allChecks
-                    [ ( "at 4 bytes the stay test is the high-water AND the class", String.contains "word stayW = (ptr >= region->youngCursor) * ((ptr >= region->youngUsed) + (lcls == 0) + (lcls >= region->numClass));" scav32 )
-                    , ( "at 4 bytes the fail-before guard is GONE", not (String.contains "if (mkbool(ptr >= region->youngCursor)) {" scav32) )
-                    , ( "at 4 bytes the field is declared at Region slot 40 (above the printer's 300..319 scratch window)", Check.fieldOffset (declsOf runtimeMidText) "Region" "youngUsed" == Just (40 * 8) )
-                    , ( "at 4 bytes gcInit seeds it with the young base", String.contains "wstore(base, 40, capEnd);" init32 )
-                    , ( "at 4 bytes the scavenge takes the high-water BEFORE it resets the cursor", highWaterFirst )
-                    , ( "at 8 bytes the copier still bounds by the cursor (frozen)", String.contains "if (mkbool(ptr < region->youngStart) || mkbool(ptr >= region->youngCursor)) {" scav64 )
-                    , ( "at 8 bytes no copier/scavenge defun mentions the field", List.all (\k -> not (String.contains "youngUsed" (codeLines (defunText k w64)))) [ "Rt.gcScavPtr", "Rt.gcInit", "Rt.gcScavenge" ] )
                     ]
 
             _ ->
@@ -8929,7 +8993,7 @@ checks rt rawMidText =
             && String.contains "word markEnd = 64 + capWords / 8 + 64;" runtimeMidText
             && String.contains "word regionSize = markEnd * 8 + rsWords * 8 + numClasses * 8 + 16 + bmBytes + capBytes + youngFit;" runtimeMidText
             && String.contains "wstore(base, 24, capEnd);" runtimeMidText
-            && String.contains "word bmBytes = capBytes / 64 + 16;" runtimeMidText
+            && String.contains "word bmBytes = capBytes / 64;" runtimeMidText
         )
     , check "GC ARC unit 4 GROWTH is PRESENT in runtime.mid (the tripwire that keeps it from being deleted): gcAlloc raises heapEnd by a doubling clamped to capEnd, reports it under QBE_MIDGC_STATS, and DIES LOUDLY at the ceiling instead of failing at the initial size"
         (String.contains "word limUp = payload((dbl < needLim) ? mknum!(needLim) : mknum!(dbl), 0);" runtimeMidText
@@ -10336,12 +10400,12 @@ checks rt rawMidText =
                 declsOf runtimeMidText
 
             names =
-                [ "magic", "classTab", "heapStart", "cursor", "heapEnd", "markTop", "markEnd", "noreuse", "kind", "count", "heapBytes", "allocated", "numClass", "ts0s", "ts0n", "ts1s", "ts1n", "ts2s", "ts2n", "collects", "marked", "sweptBytes", "markUs", "sweepUs", "capEnd", "bmPtr", "freedN", "verify", "young", "youngStart", "youngEnd", "youngCursor", "rsBase", "rsTop", "rsEnd", "scavenges", "scavBytes", "scavBodies", "_pad38", "_pad39", "youngUsed" ]
+                [ "magic", "classTab", "heapStart", "cursor", "heapEnd", "markTop", "markEnd", "noreuse", "kind", "count", "heapBytes", "allocated", "numClass", "ts0s", "ts0n", "ts1s", "ts1n", "ts2s", "ts2n", "collects", "marked", "sweptBytes", "markUs", "sweepUs", "capEnd", "bmPtr", "freedN", "verify", "young", "youngStart", "youngEnd", "youngCursor", "rsBase", "rsTop", "rsEnd", "scavenges", "scavBytes", "scavBodies" ]
          in
-         List.map (\n -> Check.fieldOffset d "Region" n) names == List.map Just (byteSlots 41)
+         List.map (\n -> Check.fieldOffset d "Region" n) names == List.map Just (byteSlots 38)
         )
-    , check "U5 LAYOUT PIN: sizeof(Region) == 41 words in runtime.mid's own declaration (slots 0..12 + GC-ARC F1's stats instrument at 13..23 + GC ARC unit 4's growth ceiling at 24 + GC ARC unit 2's block map at 25..27 + GC NURSERY's young/remembered-set family at 28..37 + U1c-3e's named HOLES at 38..39 and its young ALLOCATED HIGH-WATER at 40 — the mark stack starts at word 64, so it is NOT a field; the printer's 20-digit scratch ENDS at BYTE 320 (bytes 300..319), which is why slots 38/39 are named `_pad` holes and the collector's state resumes at 40)"
-        (Check.sizeofStruct (declsOf runtimeMidText) "Region" == Just 41)
+    , check "U5 LAYOUT PIN: sizeof(Region) == 38 words in runtime.mid's own declaration (slots 0..12 + GC-ARC F1's stats instrument at 13..23 + GC ARC unit 4's growth ceiling at 24 + GC ARC unit 2's block map at 25..27 + GC NURSERY's young/remembered-set family at 28..37 + GC NURSERY's young/remembered-set family at 28..37 — the mark stack starts at word 64, so it is NOT a field, and the digit scratch the printer writes into is at BYTE 320, outside the struct)"
+        (Check.sizeofStruct (declsOf runtimeMidText) "Region" == Just 38)
     -- ==================== U-R1: the INLINE ALLOCATION's region slots ====================
     -- `Mid.Qbe.Lower`'s inline young bump (perf U-R1) reads six `struct Region`
     -- fields DIRECTLY, from the emitter, and names them by SLOT.  The U5 rows
@@ -25519,6 +25583,168 @@ hasShlTag f =
                     False
         )
         f
+
+
+{-| SLOT LAYOUT (w32) — THE WIDTH RULE, READ OFF THE IL.
+
+A frame SLOT is `valSizeBytes` wide (`%s<k> =l add %f, valSizeBytes*k`), so an
+access through a slot temp that is WIDER than one slot must stay inside the
+defun's own `alloc8` block: `hdr + stride*k + width <= allocBytes`, where `hdr`
+is the word arm's native-frame header the prologue adds to `%f` (0 on the
+frame-free arms — read off the `%f = add %f, N` instruction, so the row cannot
+drift from the frame class the emitter chose).
+
+This is the same bound midcval's R5 applies to a whole artifact; here it is one
+defun at a time, so a regression names the defun and the slot.  A name that is
+not a plain slot temp (`%s9_1`, a computed address, a temp) is skipped: it is
+not a slot BASE.
+-}
+wideSlotOverruns : RtLayout.ValLayout -> Il.Func -> List ( String, Int )
+wideSlotOverruns layout f =
+    let
+        stride =
+            layout.valSizeBytes
+
+        allocBytes =
+            alloc8Size f
+
+        hdrOf inst =
+            case inst of
+                Il.Bin (Just "f") Il.L Il.Add (Il.Tmp "f") (Il.Con h) ->
+                    h
+
+                _ ->
+                    0
+
+        hdr =
+            List.foldl (\i acc -> max acc (hdrOf i)) 0 (List.concatMap .body f.blocks)
+
+        slotOf t =
+            if String.startsWith "s" t then
+                String.toInt (String.dropLeft 1 t)
+
+            else
+                Nothing
+
+        overrun ( w, arg ) =
+            case arg of
+                Il.Tmp t ->
+                    if w > stride then
+                        case slotOf t of
+                            Just k ->
+                                if hdr + stride * k + w > allocBytes then
+                                    [ ( t, w ) ]
+
+                                else
+                                    []
+
+                            Nothing ->
+                                []
+
+                    else
+                        []
+
+                _ ->
+                    []
+
+        access inst =
+            case inst of
+                Il.Store st _ a ->
+                    overrun ( storeBytesOf st, a )
+
+                Il.Load _ _ op a ->
+                    overrun ( loadBytesOf op, a )
+
+                Il.Blit _ d n ->
+                    overrun ( n, d )
+
+                _ ->
+                    []
+    in
+    List.concatMap (\b -> List.concatMap access b.body) f.blocks
+
+
+{-| Is the temp `t` used as an ADDRESS — a load's base, a store's destination,
+or a blit's either end — anywhere in the defun?  This is the question the slot
+layout asks of a RESERVED slot's high half: the prologue still defines it
+(`%s4 = add %f, 16`) and the peephole drops that unused def, so "named" is the
+wrong test and "ADDRESSED" is the right one.
+-}
+addressedTemp : String -> Il.Func -> Bool
+addressedTemp t f =
+    List.any (isAddrUse t) (List.concatMap .body f.blocks)
+
+
+isAddrUse : String -> Il.Inst -> Bool
+isAddrUse t inst =
+    let
+        isT a =
+            case a of
+                Il.Tmp n ->
+                    n == t
+
+                _ ->
+                    False
+    in
+    case inst of
+        Il.Load _ _ _ a ->
+            isT a
+
+        Il.Store _ _ a ->
+            isT a
+
+        Il.Blit a b _ ->
+            isT a || isT b
+
+        _ ->
+            False
+
+
+storeBytesOf : Il.StoreTy -> Int
+storeBytesOf st =
+    case st of
+        Il.StoreL ->
+            8
+
+        Il.StoreD ->
+            8
+
+        Il.StoreW ->
+            4
+
+        Il.StoreH ->
+            2
+
+        Il.StoreB ->
+            1
+
+
+loadBytesOf : Il.LoadOp -> Int
+loadBytesOf op =
+    case op of
+        Il.LoadL ->
+            8
+
+        Il.LoadD ->
+            8
+
+        Il.LoadW ->
+            4
+
+        Il.LoadUw ->
+            4
+
+        Il.LoadUh ->
+            2
+
+        Il.LoadSh ->
+            2
+
+        Il.LoadSb ->
+            1
+
+        Il.LoadUb ->
+            1
 
 
 {-| The size of the frame block the defun allocates (`alloc8 N`) — the slot

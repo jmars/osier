@@ -721,6 +721,7 @@ type alias PendingFunc =
     , entryKey : Maybe String -- Just key for top-level defuns (meta table)
     , allocHoist : Maybe AllocHoist -- C1: the prologue instructions this defun's sites share (Nothing = no inline site, so no cost)
     , preFrame : Maybe PreFrame -- handoff-rt2b-preframe: this body IS a comparison-family fixnum guard (see `preFrameShape`), so `withPrologue` can put a frameless entry in front of it.  Nothing on every other defun.
+    , wideRetSlot : Maybe Int -- SLOT LAYOUT (w32): the word/float result cell whose store is WIDER than one value slot, so it occupies the two slots `k`/`k+1` (`k` is this field).  Nothing on the 8-byte arm, where a slot IS a machine word (`wideRetCell`)
     }
 
 
@@ -5600,18 +5601,38 @@ lowerFunBody entry key qname lambda captures rt sOuter =
         -- byte-identity is what holds the estimator to account; an
         -- under-estimate leaves `lowerTailWordBranches`'s loud Err.  The float
         -- arm comes first, so a float defun never takes this one.
+        --
+        -- SLOT LAYOUT (w32): a machine-word result cell is TWO slots wide, so
+        -- the reservation takes both — the second is never a slot any temp can
+        -- name, which is what keeps the 8-byte store inside the frame
+        -- (`wideRetCellFor`).
+        freshRetSlot wide st =
+            let
+                ( slotN, s1 ) =
+                    freshSlot st
+            in
+            if wide then
+                let
+                    ( _, s2 ) =
+                        freshSlots 1 s1
+                in
+                ( slotN, s2 )
+
+            else
+                ( slotN, s1 )
+
         sDefun =
             if Set.member key sOuter.c.floatRet then
                 let
                     ( slotN, s1 ) =
-                        freshSlot s0
+                        freshRetSlot (wideRetCellFor sOuter.c.layout key True) s0
                 in
                 (setFloatRetSlot (Just slotN ) s1)
 
             else if rt == RtRawWord && not (rawAbiRetIsAgg key) && wordTailJoinsTwoRets s0 lambda.body then
                 let
                     ( slotN, s1 ) =
-                        freshSlot s0
+                        freshRetSlot (wideRetCellFor sOuter.c.layout key False) s0
                 in
                 (setWordRetSlot (Just slotN ) s1)
 
@@ -5993,6 +6014,12 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                                         |> emitFrameExit
                                         |> closeRetValue
 
+                    -- THE WIDE RESULT CELL, IF ANY (slot layout, w32): read ONCE
+                    -- and used for both the frame's size and the coalescer's
+                    -- pin, so the two cannot disagree (`wideRetCell`).
+                    wideRet =
+                        wideRetCell s1
+
                     pending =
                         { func =
                             { name =
@@ -6054,6 +6081,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
 
                             else
                                 Nothing
+                        , wideRetSlot = wideRet
                         , allocHoist = sRet.c.allocHoist
                         , -- THE PRE-FRAME FACT (handoff-rt2b-preframe): this body
                           -- IS one of the four comparison-family fixnum guards, so
@@ -6302,6 +6330,58 @@ wordRetWidth layout key =
             -- a byte count) — `l` at BOTH widths, the same class the signature
             -- spells through `rawAbiRetSigClass`.
             { ty = L, store = StoreL, load = LoadL }
+
+
+{-| SLOT LAYOUT — IS A RESULT CELL WIDER THAN ONE VALUE SLOT?  (the w32 arm)
+
+The two result-cell protocols (`floatRetSlot`, `wordRetSlot`) hold a MACHINE
+value: `stored`/`loadd` is 8 bytes for a `-> float` result and `storel`/`loadl`
+is 8 bytes for a word result, because an ADDRESS is a machine pointer at both
+widths (the `valueTyOf` note).  A frame SLOT is `valSizeBytes` wide, so at 8 a
+cell is exactly one slot and at 4 it is TWO — and before this the access at the
+cell's base ran 4 bytes past a frame sized for one slot (the R5 width finding:
+the w32 `alloc8 16` + `%s3 = add %f, 12` + `storel`/`loadl` geometry of
+`Rt.gcScanValueArray`/`Rt.gcScavValueArray`/`Rt.argvLowCopy`).
+
+So at 4 bytes the cell RESERVES two slots AT ALLOCATION TIME (`freshSlots`), so
+the second one is never handed to a body temp: it stays the high half of one
+machine word, not a slot anything else can name.  NOTHING about the value
+changes — the store and the load stay 8 bytes wide, because narrowing a
+pointer is not a fix.
+
+`Rt.main`'s result is a `w` word at both widths (`wordRetWidth`), so it needs no
+second slot.  At 8 bytes every cell is one slot and this answers False, which is
+what keeps the w64 emit byte-identical.
+-}
+wideRetCellFor : RtLayout.ValLayout -> String -> Bool -> Bool
+wideRetCellFor layout key isFloat =
+    layout.wordBytes < 8 && (isFloat || rawAbiRetClass key /= Base W)
+
+
+{-| The same fact read back off the reserved body: the cell's slot index when it
+is WIDE (so the coalescer can hold both halves where they are), else `Nothing`.
+-}
+wideRetCell : S -> Maybe Int
+wideRetCell s =
+    if s.c.layout.wordBytes >= 8 then
+        Nothing
+
+    else
+        case s.c.floatRetSlot of
+            Just k ->
+                Just k
+
+            Nothing ->
+                case s.c.wordRetSlot of
+                    Just k ->
+                        if rawAbiRetClass s.c.defunKey /= Base W then
+                            Just k
+
+                        else
+                            Nothing
+
+                    Nothing ->
+                        Nothing
 
 
 {-| THIS UNIT — does a rawAbi WORD tail NEED the result slot?  A pure SYNTACTIC
@@ -19386,6 +19466,19 @@ coalescePending layout pending =
 
             ( observed, regions, escaped ) =
                 slotClassify valBytes nslots addr blocks
+
+            -- SLOT LAYOUT (w32): a machine-word result cell occupies slots
+            -- `k`/`k+1`, and its 8-byte access must keep them ADJACENT, so both
+            -- are held where they are — the same treatment an OBSERVED slot
+            -- gets, without the observed-set's suffix rule (which would switch
+            -- coalescing off entirely for every defun that carries such a cell).
+            widePinned =
+                case pending.wideRetSlot of
+                    Just k ->
+                        Set.fromList [ k, k + 1 ]
+
+                    Nothing ->
+                        Set.empty
         in
         if escaped then
             -- An address outside the slot area: the frame must keep its size, or
@@ -19412,7 +19505,7 @@ coalescePending layout pending =
                     regionRuns nslots regions
 
                 ( pinned, units ) =
-                    slotUnits nslots prefix observed runs ivs
+                    slotUnits nslots prefix observed widePinned runs ivs
 
                 taken =
                     Set.union pinned (Set.fromList (List.range 0 (prefix - 1)))
@@ -20168,11 +20261,12 @@ regionRuns nslots regSet =
 
 
 {-| The allocatable units, plus the slots that stay where they are: every member
-of a region that contains an observed slot, every observed slot, and (added by
-the caller) the reserved prefix.
+of a region that contains an observed slot, every observed slot, every WIDE
+slot (`wide`: a machine-word result cell's two halves, slot layout w32), and
+(added by the caller) the reserved prefix.
 -}
-slotUnits : Int -> Int -> Set Int -> List ( Int, Int ) -> Dict Int ( Int, Int ) -> ( Set Int, List SlotUnit )
-slotUnits nslots prefix observed runs ivs =
+slotUnits : Int -> Int -> Set Int -> Set Int -> List ( Int, Int ) -> Dict Int ( Int, Int ) -> ( Set Int, List SlotUnit )
+slotUnits nslots prefix observed wide runs ivs =
     let
         inRun k =
             List.any (\( a, b ) -> k >= a && k <= b) runs
@@ -20208,8 +20302,13 @@ slotUnits nslots prefix observed runs ivs =
         suffix =
             Set.foldl (\k acc -> min acc k) nslots observed
 
+        -- A slot the layout may not move: observed (and its suffix rule) or
+        -- one half of a wide result cell, whose two halves must stay adjacent.
+        held k =
+            Set.member k observed || Set.member k wide
+
         stepRun ( a, b ) ( pin, us ) =
-            if a < prefix || b >= suffix || List.any (\k -> Set.member k observed) (List.range a b) then
+            if a < prefix || b >= suffix || List.any held (List.range a b) then
                 ( Set.union pin (Set.fromList (List.range a b)), us )
 
             else
@@ -20224,7 +20323,7 @@ slotUnits nslots prefix observed runs ivs =
             if inRun k then
                 ( pin, us )
 
-            else if k < prefix || k >= suffix || Set.member k observed then
+            else if k < prefix || k >= suffix || held k then
                 ( Set.insert k pin, us )
 
             else
