@@ -384,8 +384,9 @@ Not claimed, each refused by name or simply absent:
 Parked, with the row that flips each: **P1** cross-module kinds (the imported-class false reject
 above — no gate row yet, only the two-module probe); **P3** kind annotations; **P5-general** kind
 polymorphism; **P6/U4** the `given` inside a binder (`a3_given_parked` flips; `a3_given_rank2`
-stays); **P7** Lean R-KIND-APP; **P8** a `KArrow`-variable pretty-printer (every refusal above
-says `a` where the user wrote `f`). **P10** the Const route is LANDED (§8, `lens_view_const`).
+stays); **P7** Lean R-KIND-APP; **P8** the `KArrow`-variable pretty-printer is LANDED (a
+constructor variable now prints from the `f` series, so a refusal says `f` where the user
+wrote `f`: `docs/hkt.md` §8). **P10** the Const route is LANDED (§8, `lens_view_const`).
 
 The case-projection wall of §3 is OPENED (the existential payload seat): the field-cased lens and
 the concrete dictionary compile, and `lens_dict_case`/`lens_dict_proj` are positive rows. What is

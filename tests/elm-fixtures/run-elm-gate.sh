@@ -3407,6 +3407,13 @@ add_check natreject given_codec_parametric "" 'no instance for GivenCodecParamet
 # corpus baseline's artifact set moves by exactly the five positives).
 #
 # `hkt_door` (U1) is RETIRED here, not re-pinned: its fixture became `hkt_id`.
+#
+# P8 (the KArrow pretty-printer) MOVED two of these expected texts, and nothing
+# else: `Rep.pretty` now names a constructor variable from the CONSTRUCTOR
+# series (`f`, `g`, …) instead of the value series, so `hkt_binder_rigid` says
+# `type variable f is rigid …` and `hkt_partial_overapply` says
+# `cannot unify f with …`. The refusals themselves are unchanged — only the
+# letter the SAME rule prints (docs/hkt.md §8).
 run hkt_id main "$(read_expected hkt_id)"
 run hkt_wrap main "$(read_expected hkt_wrap)"
 run hkt_param main "$(read_expected hkt_param)"
@@ -3427,7 +3434,7 @@ elmerr hkt_domain 'a type constructor variable may not take a constructor variab
 run hkt_binder main "$(read_expected hkt_binder)"
 elmerr hkt_binder_arity 'f is applied to 1 argument and to 2'
 elmerr hkt_binder_typepos 'f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type'
-elmerr hkt_binder_rigid 'type variable a is rigid (from the signature) and cannot be unified with List'
+elmerr hkt_binder_rigid 'type variable f is rigid (from the signature) and cannot be unified with List'
 elmerr hkt_binder_escape "the polymorphic binder's type variable escapes its position"
 run hkt_binder_arity2 main "$(read_expected hkt_binder_arity2)"
 elmerr hkt_wrongarg "Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type"
@@ -3459,7 +3466,7 @@ run hkt_functor_list main "$(read_expected hkt_functor_list)"
 run hkt_functor_maybe main "$(read_expected hkt_functor_maybe)"
 elmerr hkt_functor_wrongarity "Map has kind Type -> Type -> Type but Functor's parameter f expects Type -> Type"
 elmerr hkt_functor_wrongtype 'cannot unify List Int with Prelude.Maybe number'
-elmerr hkt_functor_ambig 'ambiguous instance for HktFunctorAmbig.Functor a: HktFunctorAmbig, HktFunctorAmbig'
+elmerr hkt_functor_ambig 'ambiguous instance for HktFunctorAmbig.Functor f: HktFunctorAmbig, HktFunctorAmbig'
 run hkt_peruse main "$(read_expected hkt_peruse)"
 elmerr hkt_noarity 'cannot unify number with List Int Int'
 
@@ -3475,7 +3482,7 @@ elmerr hkt_noarity 'cannot unify number with List Int Int'
 # arity and kind-mismatch messages quoted in the fixtures' headers); the arity
 # the guard needs is `Env.ctorArities` -> `Unify.State.ctorArities`.
 elmerr hkt_partial_saturated 'List is a type, not a type constructor: Functor'"'"'s parameter f expects Type -> Type'
-elmerr hkt_partial_overapply 'cannot unify a with HktPartialOverapply.Const Int String'
+elmerr hkt_partial_overapply 'cannot unify f with HktPartialOverapply.Const Int String'
 
 # ==================== A5 U4: THE EXAMPLE (examples/research/a5-hkt/) =======
 #
