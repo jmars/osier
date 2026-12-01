@@ -142,12 +142,13 @@ operand carried a row it must not — no row now), `float-add-edge.ssa` (the sam
 bin spelled `add`: the edge is unscoped, so the row stays on both binaries) and
 `word-div-edge.ssa` (the same `div` with a `=l` destination: a word-class edge,
 so the row stays on both binaries).
-The fixture set is **61 files** under
+The fixture set is **62 files** under
 `tools/midcval/fixtures/` (MEASURED `ls | wc -l`; this line said 53 while the
 directory already held 60 — a stale count is the one thing this README keeps
 producing, so it is measured, not recalled), 42 of them from units 1–6 and
-byte-identical across these changes, 17 from units 7–11 (the REMAINDER,
-61 − 42 − 2 — this said 11, the number it was when the headline still said 53),
+byte-identical across these changes, 18 from units 7–11 + the slot-layout unit
+(the REMAINDER, 62 − 42 − 2 — this said 11, the number it was when the headline
+still said 53 — and `r5-width-clean.ssa` is the slot-layout unit's),
 `escape-ghost-middefun`
 (w497) and `escape-ghost-middefun-slot` (W500) the last two. The derivation edge is scoped to the shapes that are genuinely a
 copy or a derivation through temps (unit 8): `add`/`sub` record both operands
@@ -186,7 +187,7 @@ Stated here so no later sentence can drift:
 
     cd lean && lake build                      # builds lake exe midcval
     tools/midcval/abi-probe.sh                 # the ABI tripwire: run it first
-    tools/midcval/fixture-check.sh             # the 60 hand-written pins (< 5 s)
+    tools/midcval/fixture-check.sh             # the 62 hand-written pins (< 5 s)
     tools/midcval/run-corpus.sh                # emit + baseline + validate + table
 
 The first two lines land with the Lean unit (`lean/Midcval/`, and the probe
@@ -310,7 +311,7 @@ R3 20,086 — the unit before F12 moved the emit). Every class and its verdict:
 | R3 `frame-free defun passes a frame-derived address` | **NARROWED TO THE TRUST BOUNDARY, 0 ROWS ON THE CORPUS** (`handoff-midcval-sweepfix`): the rule now fires only when the address goes to code this artifact does NOT define (`Safepoints.escapesToUnchecked`: an extern, `rt_call*`, or an indirect call). A `q_*` callee is a defun the artifact itself checks, and the model already assumes its write through a caller slot is a VAL or 0 (`Flow.escapeSlots`). MEASURED: 13,593 corpus rows, every one a `q_*` target (`Rt.collect` 1,812 / `Rt.gcAlloc` 1,359 / `Rt.gcVerify` 1,057 / the six lean seats 453 each) — the rule was reporting the emit's out-parameter ABI, and the F12 seats that moved 24 of them per artifact left R2 flat. Pinned by `fixtures/escape-extern-framefree.ssa` and `fixtures/escape-indirect-framefree.ssa`. |
 | R3 `unscanned defun keeps a val temp live across a collecting call` | **PRE-EXISTING FINDING, NOT A REGRESSION** — ledger #350's real half (the `PAlloc`/lean-seat class in `Lower.elm`): 10,117 corpus rows, open in the emitter and not this validator's to fix. |
 | R2 on an escape through an address the text cannot place (`add %sK, %temp`, or a slot address stored to memory and reloaded) | **FAIL-CLOSED ARM ADDED** (`handoff-midcval-sweepfix`, the review's F3): `Flow.argUnplaced`/`topSlots` makes the whole slot domain TOP for a call argument `Cfg.unresolvedAddrTemps` could not place, and — in a defun that leaked a slot address to a non-slot destination (`Cfg.addrLeakOf`) — for every store/blit/call argument the text cannot resolve. 0 rows on the corpus (MEASURED: 0 such sites over the 196 artifacts); pinned by `fixtures/escape-computed-offset.ssa` and `fixtures/escape-by-store.ssa`. |
-| R5 | **0 rows on the w64 corpus, 6 on a w32 emit, ALL REAL** — `checkR5` now bounds the ACCESS WIDTH (`k*stride + j + width <= nslots*stride`), so the w32 `alloc8 16` + `%s3 = add %f, 12` + `storel`/`loadl` geometry of `Rt.gcScanValueArray`/`Rt.gcScavValueArray` (49 sites over 13 GC defuns) is reported instead of silently passing. That count is MEASURED and ATTRIBUTED (the emit writes 8-byte `l`-class words into 4-byte slots — ledger #1042's candidate, the w32 lane's), NOT fixed here, and it is not in the gate baseline because the gate's batch emits at the default w64 width. Pinned by `fixtures/r5-width-overrun.ssa`. |
+| R5 | **0 ROWS AT BOTH WIDTHS ON A FIXED EMIT** (`checkR5` bounds the ACCESS WIDTH: `k*stride + j + width <= nslots*stride`) — the rule's first catch was REAL and is now FIXED in the emitter: the w32 `alloc8 16` + `%s3 = add %f, 12` + `storel`/`loadl` geometry of `Rt.gcScanValueArray`/`Rt.gcScavValueArray`/`Rt.argvLowCopy` (9 rows over 3 defuns on the w32 `vecfill` emit) wrote 8-byte `l`-class words into 4-byte slots. THE CAUSE was the result-cell reservation (`Lower.elm`'s `floatRetSlot`/`wordRetSlot` held a MACHINE word in ONE `valSizeBytes` slot), and the fix reserves the second slot at allocation time (`wideRetCellFor`/`freshRetSlot`, w32 only) so the access stays inside the block and the high half is storage no temp is given. Pinned BOTH ways: `fixtures/r5-width-overrun.ssa` still FAILs R5 2 (the rule must keep reporting the bad geometry) and `fixtures/r5-width-clean.ssa` PASSes R5 0 (the geometry the emitter now produces). |
 | R6 | **0 rows on the corpus at BOTH word widths** — the enter/leave balance holds on the 4-byte arm too. |
 
 **The projection that FOLLOWS is kept as written** (it is what the harness unit
