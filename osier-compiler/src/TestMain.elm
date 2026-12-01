@@ -36292,6 +36292,12 @@ a4PatSeatRows =
         otherSrc =
             "module U exposing (W)\n\n\ntype alias W\n    = { g : Int }\n\n\nmk : W\nmk =\n    { g = 1 }\n"
 
+        -- The SELF-QUALIFIED spelling (`T.W`): a `moduleName`-carrying qref, the
+        -- one `aliasCtorFields`' qualified branch resolves. Read by PATSEAT (f)
+        -- through the REAL lowering (`lowered`), not by the checker alone.
+        selfQualSrc =
+            "module T exposing (main)\n\n\ntype alias W\n    = { f : Int }\n\n\nuse : W -> Int\nuse w =\n    case w of\n        T.W v ->\n            v\n\n\nmain : Int\nmain =\n    use { f = 4 }\n"
+
         summaryOf src =
             case inferSrc src of
                 Err e ->
@@ -36446,13 +36452,18 @@ a4PatSeatRows =
             && Dict.get "U.W" twoUnitTable
             == Just [ "g" ]
         )
-    , check "A4 PATSEAT (f) THE QUALIFIED SPELLING RESOLVES IN THE LOWERING TOO: the pattern token `T.W` (self-qualified, and by extension the import-rewritten `Y.W`) hits `aliasCtorFields`'s qualified branch — the same token set the checker resolves (Infer.resolveScheme's non-empty-modName branch) — so the arm binds the field with no tag test instead of falling back to the ADT test that no record satisfies (the compiles-then-dies hole the review blocker named). WOULD FAIL: `aliasCtorFields` reading `qref.name` only (the pre-fix state: the checker accepted and the program died at runtime), or a token set wider than the checker's (a spelling the checker refuses but the lowering takes)."
-        (case inferSrc "module T exposing (main)\n\n\ntype alias W\n    = { f : Int }\n\n\nuse : W -> Int\nuse w =\n    case w of\n        T.W v ->\n            v\n\n\nmain : Int\nmain =\n    use { f = 4 }\n" of
+    , check "A4 PATSEAT (f) THE QUALIFIED SPELLING RESOLVES IN THE LOWERING TOO: the pattern token `T.W` (self-qualified, and by extension the import-rewritten `Y.W`) hits `aliasCtorFields`'s qualified branch — the same token set the checker resolves (Infer.resolveScheme's non-empty-modName branch) — so the arm binds the field with no tag test instead of falling back to the ADT test that no record satisfies (the compiles-then-dies hole the review blocker named). WOULD FAIL: `aliasCtorFields` reading `qref.name` only (the pre-fix state: the checker accepted and the program died at runtime), or a token set wider than the checker's (a spelling the checker refuses but the lowering takes). RE-PINNED by the A4 review: the row used to assert only `inferSrc` accepts the program, which the lowering can never falsify — the checker is green for any accepted `T.W`, so the tag test could regress silently"
+        (case lowered selfQualSrc of
+            Ok defuns ->
+                case armOf "T.use" defuns of
+                    Just ( ms, bs ) ->
+                        (tagTests ms == 0) && (fieldBinds bs == [ "f" ])
+
+                    Nothing ->
+                        False
+
             Err _ ->
                 False
-
-            Ok unit ->
-                True
         )
     ]
 

@@ -439,10 +439,18 @@ GAP-E E2 ADDITION: the `Bool` is the literal flip's hatch
 (`QBE_NOTYPECTLIT=1` -> `False`).  `compileUnit` passes `True` with an EMPTY
 type map, so no consult can hit and the ZINC path is unchanged by
 CONSTRUCTION, exactly as the empty map already made it.
+
+A4 PATTERN SEATS: `compileUnit` passes `aliasCtorTable [ unit ]`, not an empty
+table — a unit's OWN record aliases are always known at its own pattern sites,
+so an alias-constructor pattern through THIS door binds the field instead of
+silently regressing to the tag test that never matches a record. `[ unit ]`
+rather than the program-wide table is the honest bound of what this door can
+see (it compiles one unit); the four backends still hand every unit the
+program-wide table (see `aliasCtorTable`).
 -}
 compileUnit : Dict String Int -> Unit -> Result String (List Defun)
 compileUnit globals unit =
-    Result.map Tuple.first (compileUnitJoin globals Dict.empty Dict.empty True Dict.empty unit)
+    Result.map Tuple.first (compileUnitJoin globals Dict.empty Dict.empty True (aliasCtorTable [ unit ]) unit)
 
 
 {-| Every RECORD TYPE ALIAS in the whole program, as

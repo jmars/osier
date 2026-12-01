@@ -12,6 +12,7 @@ module Type.Env exposing
     , lookupValue, lookupCtor, lookupAlias
     , labelTermBinders
     , firstBadBinder
+    , firstForeignCtorResult
     , firstBadPolyPosition
     , firstHigherKinded
     , letSignatureTypes
@@ -2989,6 +2990,89 @@ constructorBadBinder ctor =
 
                 Nothing ->
                     Nothing
+
+
+{-| A constructor whose per-constructor RESULT annotation is not headed by the
+type it belongs to. The lowering matches a constructor's arm by its ADT TAG,
+and a value of some OTHER type (`{ f : Int }`, an alias of a record, another
+ADT) carries no such tag: the program would compile — the checker unifies the
+result with the scrutinee's column and coverage keeps the row — and then die
+`non-exhaustive case` at runtime (MEASURED on 77e5312 by the A4 pattern-seat
+review: `type T = Mk : Int -> { f : Int }`, native AND interp), or the arm
+would be dead code.
+
+The criterion is exactly "the result is this declaration's type, spelled the
+way the declaration names it": a BARE `Typed` reference whose name is the
+declared type's. A literal record, an alias of a record and a foreign ADT are
+the same representation clash, so one rule refuses all three (an alias spelling
+of the record result — `Mk : Int -> R` — is MEASURED compile-then-die too,
+which is why the narrow "bare record only" reading would leave the class open).
+A QUALIFIED reference is refused too: the walk would need the unit's import
+table to tell another module's `T` from a self-qualified `T`, and a `Mk` whose
+result is a foreign same-named type is the same clash — so the honest spelling
+is the bare one the declaration itself uses. A parameterised result of the
+declared type (`Mk : Int -> T Int`) is fine: it is a bare `T` application, so
+the tag the lowering tests is the right one.
+
+Refused BY NAME at the unit's door, the first seat that has an error channel —
+`ctorScheme`/`collectFile` are pure, the same reason `firstBadBinder` lives
+here. Runs AFTER the annotation-position rules so a `_`/binder/`given` in a
+constructor's result keeps its own named sentence.
+-}
+firstForeignCtorResult : List (Node Declaration) -> Maybe ( Node TA.TypeAnnotation, String )
+firstForeignCtorResult decls =
+    firstFound (List.map declarationForeignCtorResult decls)
+
+
+declarationForeignCtorResult : Node Declaration -> Maybe ( Node TA.TypeAnnotation, String )
+declarationForeignCtorResult decl =
+    case Node.value decl of
+        CustomTypeDeclaration custom ->
+            let
+                typeName =
+                    nodeString custom.name
+            in
+            firstFound (List.map (constructorForeignCtorResult typeName) custom.constructors)
+
+        _ ->
+            Nothing
+
+
+constructorForeignCtorResult : String -> Node SyntaxType.ValueConstructor -> Maybe ( Node TA.TypeAnnotation, String )
+constructorForeignCtorResult typeName ctor =
+    let
+        valueConstructor =
+            Node.value ctor
+    in
+    case valueConstructor.result of
+        Just result ->
+            if resultHeadsWith typeName result then
+                Nothing
+
+            else
+                Just ( result, foreignCtorResultMessage typeName valueConstructor.name )
+
+        Nothing ->
+            Nothing
+
+
+resultHeadsWith : String -> Node TA.TypeAnnotation -> Bool
+resultHeadsWith typeName node =
+    case Node.value node of
+        TA.Typed (Node _ ( modName, head )) _ ->
+            List.isEmpty modName && head == typeName
+
+        _ ->
+            False
+
+
+foreignCtorResultMessage : String -> Node String -> String
+foreignCtorResultMessage typeName nameNode =
+    "the result type of constructor `"
+        ++ nodeString nameNode
+        ++ "` is not `"
+        ++ typeName
+        ++ "`: a constructor's result must be the type it belongs to, because its arm is matched by that type's TAG — a record (or an alias of one) has no tag, so no pattern can match a constructor that produces one. To pattern-match a record, declare it as a type alias and use the ALIAS's own constructor (`type alias R = { f : Int }`, then `case r of R v -> v`)"
 
 
 annotationBadBinder : Bool -> Node TA.TypeAnnotation -> Maybe ( Node TA.TypeAnnotation, String )
