@@ -152,7 +152,7 @@ type alias Flags =
     , mono : Bool -- QBE_NOMONO=1 -> False (the S5/M2 specialiser)
     , defunc : Bool -- QBE_NODEFUNC=0 -> False (defunctionalize v1, rule A: a one-use saturated let-lambda becomes a direct call; WORD ARM ONLY — see Mid/Qbe/Defunc.elm)
     , affine : Bool -- QBE_NOAFFINE=0 -> False (the affine/use-count ANALYSIS, U1: it rewrites NOTHING, it reports; WORD ARM ONLY — see Mid/Qbe/Affine.elm)
-    , deadFn : Bool -- QBE_NODEADFN=1 -> False (U1/P2's DEAD DEFUN ELIMINATION at the IL, Mid/Qbe/Peephole.dropUnreachable; the rollback hatch, so the default is ON and the spelling is `=1`)
+    , deadFn : Bool -- QBE_NODEADFN=1 -> False (U1/P2's DEAD DEFUN ELIMINATION at the IL, Mid/Qbe/Peephole.dropUnreachable; the rollback hatch, so the default is ON and the spelling is `=1`). SCOPE (w542 F1): the knob rolls back P2 ONLY — P1's forwarding (Peephole) and the const fold (Lower.constScaledAddr) are UNCONDITIONAL; the P1 rollback oracle is the 12 u1Rows + the corpus attribution script, not this flag
     , affineCensus : Bool -- QBE_AFFINECENSUS=1 -> True (prepend the pass's ONE `# affine: …` counter line; a MEASUREMENT hatch like typeCensus/lowCensus, off by default so the emitted bytes cannot move)
     , wordVal : Bool -- QBE_VALREP=word -> True (THE WORD ARM, VR3b1: Lower stops loudly, no IL)
     , wordWidth : Int -- QBE_WORDWIDTH=32|64 (default 64): the WORD ARM's word width (VAL-REMOVAL V1/U1a). 64 selects `wordLayout` (QBE `l`), 32 selects `word32Layout` (QBE `w`, U1a: refused loudly by Lower until U1b/U1c). It does not apply to the val arm (`QBE_VALREP=val` + 32 is refused by the driver) and an unknown value is refused by `layoutOf` below, never resolved to 64.
