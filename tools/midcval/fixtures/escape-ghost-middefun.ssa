@@ -1,0 +1,41 @@
+# escape-ghost-middefun.ssa — HAND-WRITTEN IL, not Mid emitter output.
+#
+# R3(b) BY DEFINITION, NOT BY NAME (the width review's one should-fix).  The
+# exemption `escapesToUnchecked` hands a `q_*` callee is "this artifact DEFINES
+# and checks it defun by defun".  A `q_*` symbol the file does NOT define is an
+# unresolved extern wearing the prefix — nothing checked its out-parameter
+# discipline — so the exemption must not apply.  Before the fix this shape
+# certified PASS/R3 0 while the identical shape with `$rt_call0` reported R3 1
+# (MEASURED on the pre-fix binary): same escape, same unchecked callee, two
+# verdicts, the difference being a SPELLING.
+#
+# WHY IT MATTERS ON A REAL EMIT.  `isMidDefun` is `startsWith "q_"` (Abi.lean),
+# and the emitted graph is `q_<mangled key>` — so a stale or hand-written .ssa
+# that calls a defun it forgot to carry would have been trusted by the very
+# check that exists to distrust unknown code.
+#
+# THE SHAPE (the probe the review measured, frame-free so R3 is reachable).
+#   %f =l alloc8 16        a frame-free block: 2 slots, no header
+#   %s0 =l add %f, 0       slot 0's ADDRESS
+#   call $q_ghost(l %s0)   a q_* target this file does NOT define
+#   %r =l call $q_Rt_x2egcAlloc()   a collecting call AFTER it: the escape is
+#                                   also a live safepoint for the block
+#   q_ghost is never defined, so the artifact could not have checked it.
+#
+# Expected: R3 1 — "frame-free defun passes a frame-derived address to an
+# UNCHECKED call", at the $q_ghost call.  FAIL 1, exit 1.
+# expect: FAIL R1 0 R2 0 R3 1 R5 0 R6 0
+
+type :val = align 8 { l }
+
+function l $q_probe_ghostMid(l %a0) {
+@start
+	%f =l alloc8 16
+	%s0 =l add %f, 0
+	%s1 =l add %f, 8
+	# (fallthrough)
+@body
+	call $q_ghost(l %s0)
+	%r =l call $q_Rt_x2egcAlloc()
+	ret %r
+}

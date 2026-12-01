@@ -150,10 +150,19 @@ def callsOf (c : Ctx) : List (Nat × Nat × Inst) :=
 Mid defun the artifact itself carries (and therefore checks defun by defun);
 everything else — a bare extern, the `$rt_call<N>` closure dispatch table, or an
 INDIRECT `.tmp` target — is code the validator never sees.  Deny by default:
-an unknown target is unchecked. -/
-def escapesToUnchecked (target : Arg) : Bool :=
+an unknown target is unchecked.
+
+THE NAME IS NOT THE DEFINITION (the width review's should-fix).  A `q_*` CALL TO
+A SYMBOL THE ARTIFACT DOES NOT DEFINE is unchecked code wearing the prefix: it is
+an unresolved extern, so nothing here has checked its out-parameter discipline,
+and exempting it would let a frame address escape with no row.  MEASURED on the
+pre-fix binary: a frame-free defun with `call $q_ghost(l %s0)` (q_ghost undefined
+in the file) certifies PASS/R3 0, while the identical shape with `$rt_call0`
+reports R3 1.  `defined` is `Calls.defined`, built from the artifact's own
+defuns, and `isRootCall` already consults it for the same reason. -/
+def escapesToUnchecked (defined : Std.HashSet String) (target : Arg) : Bool :=
   match target with
-  | .sym s => !isMidDefun s
+  | .sym s => !isMidDefun s || !defined.contains s
   | _ => true
 
 /-- R3's conjunct (b): does this call receive a frame-derived address? -/
@@ -220,7 +229,7 @@ def checkR3R7 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
           | none => pure ()
           | some t =>
             let loc : Loc := { func := fname, block := blk.label, idx := i }
-            if c.frame.kind == .frameFree && passesFrameAddr c ins && escapesToUnchecked t then
+            if c.frame.kind == .frameFree && passesFrameAddr c ins && escapesToUnchecked calls.defined t then
               vs := { inv := "R3", loc,
                       msg := "frame-free defun passes a frame-derived address to an UNCHECKED call" } :: vs
             let noret := match t with

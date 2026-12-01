@@ -16392,6 +16392,17 @@ lowerNonExhaustive msg s =
 -- fixture, SEGVs at 4 bytes and answers "6000/0|6000/0" at 8).  The array must
 -- therefore live in the C HEAP, below 2^32, where the box is EXACT.
 --
+-- (W497) "BELOW 2^32" IS NOW A CHECKED PRECONDITION, NOT A PRAYER.  The box
+-- is exact only while the C heap stays under 2^32, and nothing in the tree
+-- stopped glibc from sending this malloc to mmap (~0x7f..) instead of the brk
+-- arena: MEASURED (W491) `MALLOC_MMAP_THRESHOLD_=1` SEGVs the green 4-byte run
+-- 3/3 with the payload truncated and the collector walking a garbage array.
+-- The guard below is therefore emitted IN FRONT OF the stores — one `l`
+-- compare against 2^32 and a named death — because THIS is the only seat whose
+-- base is boxed (see `stagedBaseRefusal`; a check in `Rt.rootPushValueArray`
+-- is over-broad: a FRAME array's base is mmap'd high on the same runs and is
+-- registered 8-byte-exact, so the same test there refuses correct runs).
+--
 -- U1c-2a moved the CON array there and stopped: it was never registered (a
 -- scavenge inside the callee's own allocation moved a staged value with
 -- nothing to repair the copy) and never freed (+6 MB/s C heap, MEASURED).  This
@@ -16404,6 +16415,17 @@ lowerNonExhaustive msg s =
 --     between the stores and the entry that describes them;
 --   * the teardown is `rootPopTo(watermark)` — never a bare pop — and then
 --     `free`, emitted after the callee returns.
+-- (W497) The staging seat's refusal, named once so the row in TestMain can pin
+-- the sentence itself rather than a symbol.  It PINS the remedy too: glibc
+-- falls back to mmap when the brk arena cannot grow, and a lowered
+-- MALLOC_MMAP_THRESHOLD_ is what sends a tiny malloc to ~0x7f.., so the
+-- operator is told which knob to put back — or to run the arm where a base
+-- above 2^32 is ordinary.
+stagedBaseRefusal : String
+stagedBaseRefusal =
+    "qbe-rt: staging base above 2^32 — the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"
+
+
 stageCHeapValues : List Int -> S -> ( Il.Arg, Maybe ( String, String ), S )
 stageCHeapValues slots s =
     let
@@ -16419,6 +16441,26 @@ stageCHeapValues slots s =
         ( wm, s3 ) =
             freshTmp s2
 
+        ( over, s3a ) =
+            freshTmp s3
+
+        ( overLbl, s3b ) =
+            freshLbl "stagebase" s3a
+
+        ( baseOkLbl, s3c ) =
+            freshLbl "stageok" s3b
+
+        ( msgName, s3d ) =
+            freshData ("msg:" ++ stagedBaseRefusal)
+                (\nm ->
+                    { name = nm
+                    , align = Just 8
+                    , items = [ DStr stagedBaseRefusal, DByte 0 ]
+                    , export_ = False
+                    }
+                )
+                s3c
+
         s4 =
             emit
                 (Call (Just bp)
@@ -16426,9 +16468,24 @@ stageCHeapValues slots s =
                     (Il.Sym "malloc")
                     [ ArgVal (Base L) (Il.Con (4 + max 1 (n * s.c.layout.valSizeBytes))) ]
                 )
-                s3
+                s3d
                 |> emit (Store StoreW (Il.Con n) (Il.Tmp bp))
                 |> emit (Bin (Just argBase) L Add (Il.Tmp bp) (Il.Con 4))
+                -- THE FAIL-CLOSED BOUND, before anything is stored: an address
+                -- at or above 2^32 does not fit the 4-byte box the callee reads
+                -- (`payload(argsPtr, 0)`), so it dies by name here instead of
+                -- truncating into a garbage array the collector then walks.
+                |> emit (Cmp (Just over) L Csge (Il.Tmp argBase) (Il.Con 4294967296))
+                |> closeBlock (Jnz (Il.Tmp over) overLbl baseOkLbl)
+                |> startBlock overLbl
+                |> emit
+                    (Call Nothing
+                        (Base L)
+                        (Il.Sym ("q_" ++ mangle "Rt.die"))
+                        [ ArgVal (Base L) (Il.Sym msgName) ]
+                    )
+                |> closeBlock Hlt
+                |> startBlock baseOkLbl
                 |> (\sx ->
                         List.foldl
                             (\( slot, i ) acc ->

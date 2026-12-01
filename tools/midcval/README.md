@@ -180,7 +180,7 @@ Stated here so no later sentence can drift:
 
     cd lean && lake build                      # builds lake exe midcval
     tools/midcval/abi-probe.sh                 # the ABI tripwire: run it first
-    tools/midcval/fixture-check.sh             # the 59 hand-written pins (< 5 s)
+    tools/midcval/fixture-check.sh             # the 60 hand-written pins (< 5 s)
     tools/midcval/run-corpus.sh                # emit + baseline + validate + table
 
 The first two lines land with the Lean unit (`lean/Midcval/`, and the probe
