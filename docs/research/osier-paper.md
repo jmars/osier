@@ -416,10 +416,12 @@ the
    bullet names the hash, `ecd6ba7`) — and the committed sha256 manifest holds 196 entries; the
    gate passes its whole registry there (809/809), and what this paper claims across the arcs is
    the *invariant* rather than the number: the check is green on its first run at each freeze,
-   while a later unit (VAL-REMOVAL V3, which deleted the JavaScript backend's value representation
-   and with it that backend's 234 registered rows) lowers the count without moving an artifact —
-   a representation deletion, not a coverage regression, so a referee who counts the tip's rows
-   gets a smaller number and the same corpus. The compiler's own effect interpreter checks 16 of
+   while a later unit (VAL-REMOVAL V3, which made the native arm's val representation refuse at
+   the driver — the oracle the js backend's rows were pinned against) drops that backend's 234
+   registered rows pending re-registration onto the word32 emit (824 → 590; Appendix A's
+   correction block records it) without moving an artifact — a coverage gap for one backend, not
+   a correctness regression, so a referee who counts the tip's rows gets a smaller number and the
+   same corpus. The compiler's own effect interpreter checks 16 of
    its 20 branches honestly (reproducible bisection script; the four holdouts named, one of them
    deliberate) — *(Section 6)*. The external program — a state machine translated from an OCaml
    discussion thread — reads per-state fields under branch-local refinement and has its impossible
@@ -440,9 +442,10 @@ the
    and no sound GADT-in-template account; where it does type label variables (Gaster & Jones 1996
    §6.2 first, with a `lab` kind and a `Label l` constant), Osier's contribution is narrower than
    "label polymorphism" — the witness is a GADT the checker *unifies*, so no solver is needed,
-   `Label "x"`'s index **is** the literal, tied by construction (S1 is that counterexample,
-   mechanized: the payload is untypeable at the ambient store, so no result-scoped check can catch
-   it; the survey's staging block, eleven primaries, is where the prohibition and the absence are
+   `Label "x"`'s index **is** the literal, tied by construction (S1 is the staged-interpreter
+   counterexample of §1.6's sixth contribution, mechanized: the payload is untypeable at the
+   ambient store, so no result-scoped check can catch it; the survey's staging block, eleven
+   primaries, is where the prohibition and the absence are
    both measured). On that surface we run the flagship — write a GADT DSL and programs for it, then
    specialize them at compile time to remove the overhead: a staged interpreter over the DSL (lit,
    var, add, lt, if) with static programs as values, whose residual is emitted at compile time
@@ -503,7 +506,8 @@ evidence carries rather than folding it into the composition claim.
   fragments as limits, each with the refusal it keeps.
 
 The engineering method is part of the claim, not packaging around it: every mechanism above is
-measured by a registered fixture whose PASS text is quoted (S6–S12, S17), the compiler's own corpus
+pinned by a registered fixture or a script (S6–S12, S17 — gate rows, or script rows where the
+claim is a measured ratio), the compiler's own corpus
 is a byte-identity invariant re-checked at every step (S14), the self-host is a fixed point
 (S13), and the Lean development's theorem count and axiom set are re-measured at each freeze
 (S1–S5, S15). A claim that cannot be traced to a gate row, a theorem name, or a script's printed
