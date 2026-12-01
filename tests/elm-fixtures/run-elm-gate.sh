@@ -3628,6 +3628,12 @@ aliasrun2 aliassador_xqualrun aliassador_xaux main "$(read_expected aliassador_x
 
 aliasreject aliassador_nest 'the record-alias constructor `C` carries no tag to test'
 
+# THE IRREFUTABLE `as` INSIDE A FIELD BIND (the A4 review's N2): `C (v as x)` is
+# a BIND of the field's own value under a second name, not a nested test, so the
+# seat accepts it and the binder is the FIELD. Refutable sub-patterns stay
+# refused by the row above.
+aliasrun aliassador_as main "$(read_expected aliassador_as)"
+
 aliasreject aliassador_xqual 'unknown name: AliassadorXaux.W'
 aliasreject aliassador_xas 'unknown name: Y.W'
 
