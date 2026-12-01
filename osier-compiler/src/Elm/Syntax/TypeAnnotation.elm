@@ -65,10 +65,10 @@ is a tuple whose first element is one.  The prefix is admitted in a SUPERSET of
 the positions it will mean something in (the rank-2 rule's shape): which
 position may carry it is the checker's business.  What the constraint MEANS —
 the instance the resolver returns, and the dictionary argument it elaborates to
-— is the checker's business too (A3 U2); until the instance table lands, the
-checker refuses every `Given` BY NAME at the unit's door, with the rank-2
-nesting (`(type a. (given C a) -> a -> a)`) named as the parked seat it is
-(A2b).
+— is the checker's business too (A3 U2): a constraint on a signature's arrow
+domain is resolved against the instance table, a constraint over a `type`
+binder's variable is DEFERRED to the instantiation site (P6/U4), and every
+other seat is refused BY NAME at the unit's door.
 
 -}
 type TypeAnnotation

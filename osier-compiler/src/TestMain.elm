@@ -17857,6 +17857,7 @@ checks rt rawMidText =
         ++ m1TypeCloseRows
         ++ m1ReportRows
         ++ a3GivenRows
+        ++ a3GivenP6Rows
         ++ a3GivenU2Rows
         ++ a3GivenU3Rows
         ++ a5HktU1Rows
@@ -36092,8 +36093,6 @@ a3GivenRows =
         positionMsg =
             "a `given` constraint is only legal on a function's top-level parameter (its arrow domain); it is refused in a result, a record field, a constructor, a port, a type argument, or a type alias body"
 
-        parked =
-            "a `given` constraint inside a polymorphic `type` binder is parked (A2b)"
     in
     [ check "A3 U1 parse: the INSTANCE MARKER is a field on the declaration it decorates — `given showInt : Show Int` + `showInt = { show = 1 }` parses as ONE `FunctionDeclaration` named `showInt` with `isGiven = True` — while the same declaration without the marker is `isGiven = False`. WOULD FAIL: a parser that dropped the marker (both shapes `plain:`), one that made it a separate declaration (two function shapes), and one that always set the flag"
         (functionShapes markerSrc
@@ -36121,9 +36120,9 @@ a3GivenRows =
             && givenRangeOf paramSrc
             == "4:10"
         )
-    , check "A3 U1 door: the PARKED seat has its own name — a constraint under a nested `type` binder (`(type a. (given Decode a) -> a -> a)`) is refused `parked (A2b)`, not with the unresolved message, because resolving an instance against a SKOLEM is a rule of its own. WOULD FAIL: one message for both seats (A2b's seat then reads as U2's work), and a walk that did not descend through `Bound` (this source would be refused by the rank-2 position rule instead, or not at all)"
+    , check "A3 P6/U4 door (MOVED from U1's parked row): the seat that was PARKED is LEGAL — a constraint under a nested `type a.` binder (`(type a. (given Decode a) -> a -> a)`) is ACCEPTED now, because a binder's body is a first-class function type whose arrow domains are exactly where the dictionary is supplied (the deferred reading, pinned by `a3GivenP6Rows`). The walk still DESCENDS through `Bound` to find the constraint (its own range is 4:16, so the seat is recognised rather than skipped). WOULD FAIL: the old parked refusal (the row it replaces), a walk that stopped at `Bound`, and — the direction this unit measured first — a clause that RESOLVED the constraint against the table (`no instance for T.Decode a` once the door opened)"
         (summaryOf parkedSrc
-            == parked
+            == "<accepted>"
             && givenRangeOf parkedSrc
             == "4:16"
         )
@@ -36142,6 +36141,226 @@ a3GivenRows =
     , check "A3 U1: `given` stays a FREE IDENTIFIER in EXPRESSIONS — the `given`-named value from row (b) is usable (`main = given` accepts, no marker, no constraint), so the keyword-ness is positional and the surface change is confined to the two prefix seats. WOULD FAIL: a reservation or a parser change that made an expression-position `given` a syntax error"
         (summaryOf plainValueSrc
             == "<accepted>"
+        )
+    ]
+
+
+{-| A3 P6/U4 — THE `given` INSIDE A POLYMORPHIC `type` BINDER (the seat A3 U1
+PARKED, `docs/implicits.md` §6).
+
+THE RULE. A constraint whose class application MENTIONS a signature binder's
+variable is DEFERRED: it is not resolved against the instance table at the
+clause (`Env.givenParameterNodes` answers `Nothing` for it), no choice is
+recorded, and no call site is spliced. Under the erased reading it IS an
+ordinary parameter of a first-class function type, so the dictionary is
+supplied at the INSTANTIATION site — the same ordinary-argument mechanism the
+clause's own `given` uses, with no table lookup anywhere. A constraint that
+does NOT mention the binder (`type f. (given Show Int) -> …`) has a fixed type
+and keeps resolving at the clause: the deferral is about the SKOLEM, not about
+the binder's presence.
+
+WHY THAT IS SOUND (the bar the brief set). Resolution is what can disagree
+between two call sites; a deferred constraint has no resolution at all, so
+every instantiation passes its own dictionary as a value — no monomorphic
+function can see two choices. The GADT-index rigidity wall is untouched
+(`Env.gadtIndexVars` is a signature-generic rule, not a binder one), which the
+last row pins as a REFUSAL that must stay.
+
+Every row names the plausible WRONG implementation it reds.
+-}
+a3GivenP6Rows : List String
+a3GivenP6Rows =
+    let
+        header =
+            "module T exposing (main)\n\n\n"
+
+        classDecl =
+            "type Show a\n    = Show { show : a -> String }\n\n\n"
+
+        showIntDecl =
+            "given showInt : Show Int\n\n\nshowInt =\n    Show { show = \\n -> \"int\" }\n\n\n"
+
+        functorDecl =
+            "type Functor f\n    = Functor { fmap : (a -> b) -> f a -> f b }\n\n\n"
+
+        -- NO instance of the class exists in this module: a clause that
+        -- resolved the deferred constraint would have nothing to resolve.
+        noInstanceSrc =
+            header
+                ++ functorDecl
+                ++ "twice : type f. (given Functor f) -> f Int -> f Int\ntwice d xs =\n    xs\n\n\n"
+                ++ "main : Int\nmain =\n    0\n"
+
+        -- The deferred dictionary USED at the skolem, and the call site
+        -- SPELLING it (a splice would make that call 4 nodes).
+        usedSrc =
+            header
+                ++ classDecl
+                ++ showIntDecl
+                ++ "twice : type a. (given Show a) -> a -> String\ntwice d x =\n    case d of\n        Show r ->\n            r.show x\n\n\n"
+                ++ "main : String\nmain =\n    twice showInt 5\n"
+
+        -- The CONCRETE constraint under the same kind of binder: fixed type, so
+        -- it still resolves AND is spliced.
+        concreteSrc =
+            header
+                ++ classDecl
+                ++ showIntDecl
+                ++ "render : type f. (given Show Int) -> f Int -> String\nrender d x =\n    case d of\n        Show r ->\n            r.show 7\n\n\n"
+                ++ "main : String\nmain =\n    render [ 1 ]\n"
+
+        -- Prescan clause (2) on a NESTED binder: `f` appears ONLY as the class
+        -- ARGUMENT here, so nothing but `Ctx.typeKinds` can kind it.
+        kindSrc =
+            header
+                ++ functorDecl
+                ++ "use : (type f. (given Functor f) -> Int) -> Int\nuse g =\n    0\n\n\n"
+                ++ "main : Int\nmain =\n    0\n"
+
+        -- THE WALL THIS UNIT MUST NOT WIDEN: a constraint over a GADT index is
+        -- RIGID (`Env.gadtIndexVars`), so no candidate unifies.
+        gadtIndexSrc =
+            header
+                ++ "type Codec a\n    = CInt : Codec Int\n    | CStr : Codec String\n\n\n"
+                ++ "given codecInt : Codec Int\n\n\ncodecInt =\n    CInt\n\n\n"
+                ++ "decode : (given Codec a) -> String -> Maybe a\ndecode c s =\n    0\n\n\n"
+                ++ "main : Int\nmain =\n    0\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        choicesOf src =
+            case inferSrc src of
+                Ok unit ->
+                    List.map Tuple.second unit.givenChoices
+
+                Err _ ->
+                    []
+
+        bodyArgsOf fnName src =
+            case inferSrc src of
+                Err _ ->
+                    []
+
+                Ok unit ->
+                    case List.filterMap (clauseBodyArgs fnName) unit.file.declarations of
+                        args :: _ ->
+                            args
+
+                        [] ->
+                            []
+
+        clauseBodyArgs fnName decl =
+            case Node.value decl of
+                Declaration.FunctionDeclaration fn ->
+                    let
+                        impl =
+                            Node.value fn.declaration
+                    in
+                    if Node.value impl.name == fnName then
+                        Just (exprArgsOf (Node.value impl.expression))
+
+                    else
+                        Nothing
+
+                _ ->
+                    Nothing
+
+        exprArgsOf expr =
+            case expr of
+                Expression.Application nodes ->
+                    List.map exprShape nodes
+
+                _ ->
+                    [ "not-an-application" ]
+
+        exprShape node =
+            case Node.value node of
+                Expression.FunctionOrValue [] n ->
+                    n
+
+                Expression.FunctionOrValue m n ->
+                    String.join "." m ++ "." ++ n
+
+                Expression.Integer lit ->
+                    case lit of
+                        SmallInteger n ->
+                            String.fromInt n
+
+                        _ ->
+                            "big"
+
+                _ ->
+                    "?"
+
+        -- The KIND of the FIRST variable quantified by the clause's first
+        -- arrow DOMAIN when that domain is a nested `type f.` binder.
+        binderDomainKind qname src =
+            case inferSrc src of
+                Err _ ->
+                    "refused"
+
+                Ok unit ->
+                    case schemeFor qname unit of
+                        Just scheme ->
+                            case scheme.body of
+                                Rep.TFun domain _ ->
+                                    case domain of
+                                        Rep.TForall qs _ ->
+                                            case qs of
+                                                q :: _ ->
+                                                    if q.kind == Rep.KArrow Rep.KType Rep.KType then
+                                                        "Type -> Type"
+
+                                                    else
+                                                        "not-a-constructor-kind"
+
+                                                [] ->
+                                                    "no-quantifier"
+
+                                        _ ->
+                                            "no-binder"
+
+                                _ ->
+                                    "not-a-function"
+
+                        Nothing ->
+                            "no-scheme"
+    in
+    [ check "A3 P6/U4 deferral: a constraint OVER a signature binder's variable (`twice : type f. (given Functor f) -> f Int -> f Int`) is NOT resolved against the instance table — this module declares NO `Functor` instance at all, so a resolution would have to refuse (`no instance for T.Functor f`), and the unit is accepted with NO recorded choice. WOULD FAIL: the clause resolving a skolem (the U2 behaviour, MEASURED the moment the door opened: `no instance for … Functor f matches … functorList : … Functor List`), and a deferral that still recorded a choice (a splice would then insert a dictionary nobody asked for)"
+        (summaryOf noInstanceSrc
+            == "<accepted>"
+            && choicesOf noInstanceSrc
+            == []
+        )
+    , check "A3 P6/U4 the deferred constraint is an ORDINARY parameter: `twice`'s body consumes the dictionary AT THE SKOLEM (`r.show x` under `type a.`), and the call site SPELLS it (`twice showInt 5`, three nodes) — because there is no resolution, there is nothing to splice. WOULD FAIL: an insertion keyed on the `given` marker regardless of deferral (the call would carry a second dictionary), and a deferral that dropped the parameter (the body's `r.show x` would then have no `d` to case over)"
+        (summaryOf usedSrc
+            == "<accepted>"
+            && choicesOf usedSrc
+            == []
+            && bodyArgsOf "main" usedSrc
+            == [ "twice", "showInt", "5" ]
+        )
+    , check "A3 P6/U4 a CONCRETE constraint under the same binder still RESOLVES and SPLICES: `render : type f. (given Show Int) -> f Int -> String` has a fixed type, so the table answers (`T.showInt` recorded) and `render [ 1 ]` is elaborated to `render T.showInt [ … ]`. WOULD FAIL: a rule that deferred EVERY constraint under a binder (the concrete case would then need the dictionary spelled, and this one-argument call would be an arity error), and one that resolved the parametric case too (row above)"
+        (summaryOf concreteSrc
+            == "<accepted>"
+            && choicesOf concreteSrc
+            == [ "T.showInt" ]
+            && List.take 2 (bodyArgsOf "main" concreteSrc)
+            == [ "render", "T.showInt" ]
+        )
+    , check "A3 P6/U4 prescan clause (2) on a NESTED binder: `use : (type f. (given Functor f) -> Int) -> Int` mentions `f` ONLY as the class ARGUMENT, so no head application can kind it — the binder variable takes the CLASS's parameter kind and is `Type -> Type` (an A4 `KArrow` variable), read off the converted scheme's `TForall`. WOULD FAIL: `bindBinderNames` falling back to `KType` (the pre-unit behaviour: a `KType` variable admits ANY binding, `kindAdmitsBinding`'s first arm, so `Functor f` would be kind-ill-formed and nothing would say so)"
+        (binderDomainKind "T.use" kindSrc
+            == "Type -> Type"
+        )
+    , check "A3 P6/U4 the RIGIDITY WALL stays: a constraint whose class argument is a GADT INDEX (`(given Codec a)`, `a` a direct index of `Codec`) is still refused by the table — `no instance for T.Codec a matches T.codecInt : T.Codec Int` — because `Env.gadtIndexVars` makes the signature's index rigid and a rigid variable has no candidate. This unit's deferral must NOT be reachable here: an `a` that a GADT CONSTRUCTOR fixes is not a binder variable. WOULD FAIL: a deferral rule keyed on `is this argument a variable` (it would silently accept the parametric Tier-2 codec by turning a rigidity refusal into dictionary passing)"
+        (summaryOf gadtIndexSrc
+            == "no instance for T.Codec a matches T.codecInt : T.Codec Int"
         )
     ]
 

@@ -312,16 +312,18 @@ inferUnitHatch hatch env file =
                 Just ( constraintNode, message ) ->
                     -- A3 U2: the `given` SURFACE parses (the instance prefix on
                     -- a declaration, the `(given C a)` parameter prefix) and the
-                    -- AST records it. The ONE legal seat is a function
-                    -- signature's top-level parameter, where `inferClause`
-                    -- resolves it against the instance table; every other seat
-                    -- is refused BY NAME here, at the unit's door, before any
-                    -- inference — the parked seat (a constraint under a nested
-                    -- `type` binder, A2b's question) named differently from the
-                    -- position rule. The walk is `Env.firstGiven`; it covers
-                    -- every annotation site — signature, constructor argument and
-                    -- result, alias body, port — so no spelling of a constraint
-                    -- can slip past unconverted.
+                    -- AST records it. The legal seats are a function signature's
+                    -- arrow domains, where `inferClause` resolves one against the
+                    -- instance table (or DEFERS it, P6/U4, when its class
+                    -- application mentions the signature's own `type f.` binder),
+                    -- and the domains of a nested binder's body — a first-class
+                    -- function type, whose dictionaries the instantiation site
+                    -- supplies. Every other seat is refused BY NAME here, at the
+                    -- unit's door, before any inference. The walk is
+                    -- `Env.firstGiven`; it covers every annotation site —
+                    -- signature, constructor argument and result, alias body,
+                    -- port — so no spelling of a constraint can slip past
+                    -- unconverted.
                     Err (Error.atNode constraintNode message "")
 
                 Nothing ->
@@ -5609,10 +5611,14 @@ inferClause ctx fn =
         -- A3 U2: this clause's `given` parameters, in ARROW ORDER — `Nothing`
         -- for a domain that is not a constraint. Paired with `peelArity`'s
         -- argument types, this is the clause's whole view of the instance table.
+        -- A constraint OVER the signature's own `type f.` binder is `Nothing`
+        -- too (A3 P6/U4): it is DEFERRED, an ordinary dictionary parameter the
+        -- instantiation site supplies, so no choice is recorded and no call
+        -- site is spliced.
         givenRanges =
             case fn.signature of
                 Just (Node _ sig) ->
-                    List.map (Maybe.map Node.range) (Env.givenParameterNodes sig.typeAnnotation)
+                    List.map (Maybe.map Node.range) (Env.givenParameterNodes sig.bound sig.typeAnnotation)
 
                 Nothing ->
                     []

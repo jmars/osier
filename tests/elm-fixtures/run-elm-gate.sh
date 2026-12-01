@@ -3302,17 +3302,19 @@ elmerr dupinsert 'a record field label must be defined once: `x` is defined twic
 # inserts the argument at call sites.  The declaration MARKER is not refused:
 # its declaration is also the ordinary definition it names.
 #
-# ONE row here, and it is the durable half: the PARKED seat — a constraint under
-# a nested `type a.` binder, i.e. under a SKOLEM — has its own name and must
-# stay refused after U2 (`a `given` constraint inside a polymorphic `type`
-# binder is parked (A2b)`).  The U1 placeholder refusal (every other position)
-# is pinned in TestMain's `a3GivenRows`, because that is the one that MOVES when
-# U2 lands; a gate row pinning it would have to be retired, like rank-2 U1's.
-#
-# The row registers NO compile group (the `elmerr` shape: it owns its compile),
-# so the corpus baseline's artifact set is unchanged — the arithmetic from main's
-# 597 registered checks is 597 + 1 = 598.
-elmerr a3_given_parked 'a `given` constraint inside a polymorphic `type` binder is parked (A2b)'
+# THE ROW THAT WAS PARKED HERE HAS FLIPPED (A3 P6/U4).  It used to be a gate
+# `elmerr` pinning `a `given` constraint inside a polymorphic `type` binder is
+# parked (A2b)` — the durable half of U1, because the other position refusals
+# were U2's to move.  The parked seat is now IMPLEMENTED, so the row is the
+# positive it was parked for: `a3_given_parked.elm` carries both binder seats
+# (a signature-level `type f.` binder, whose constraint is DEFERRED to the
+# instantiation site, and a nested binder whose body's arrow domains are
+# dictionary positions again) and the native binary prints 15.  WHAT STAYS
+# REFUSED: `a3_given_rank2` (a binder INSIDE the constraint's class argument)
+# and `given_codec_parametric` (a constraint over a GADT index, rigid).  The
+# positive row is registered with the OTHER `givenrow` positives below (it
+# needs that helper) and registers NO compile group, so the registry count is
+# unchanged: the elmerr is removed and the givenrow added.
 
 # ======================= A3 U2: THE INSTANCE TABLE =======================
 # U2 lands the table, the clause-level RESOLUTION and the three named
@@ -3339,6 +3341,11 @@ givenreject() {
 givenrow a3_given_show   main "$(read_expected a3_given_show)"
 givenrow a3_given_decode main "$(read_expected a3_given_decode)"
 givenrow a3_given_here   main "$(read_expected a3_given_here)"
+
+# A3 P6/U4: the PARKED seat, flipped (the U1 comment block above records what
+# moved and what stays refused).  It is a positive here because `givenrow` is
+# the helper for a run row that adds no compile group.
+givenrow a3_given_parked main "$(read_expected a3_given_parked)"
 givenreject a3_given_ambig a3_given_ambiglib 'ambiguous instance for A3GivenAmbiglib.Show a: A3GivenAmbig, A3GivenAmbiglib'
 elmerr a3_given_none  'no instance for A3GivenNone.Decode a'
 elmerr a3_given_wrong 'no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int'
