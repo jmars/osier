@@ -894,6 +894,18 @@ replaceGo needle repl nlen i hlen hay acc =
         replaceGo needle repl nlen (i + 1) hlen hay (acc ++ String.slice i (i + 1) hay)
 
 
+{-| (VAL-REMOVAL V3, ledger #1062) THE VAL LOAD — and NO DRIVER CALLS IT.  Every
+driver goes through `loadArm`: `Main.elm:153`/`:262` pass the flags the flag
+record carries, and `run.js` refuses `QBE_VALREP=val`, so `wordVal = False`
+reaches `Mid.QbeModule.layoutOf`'s by-name refusal before a compile starts.
+
+Its ONE live caller is TestMain's base runtime (`runTests`, `Rt.load
+runtimeMidText`), which is the residual this alias names: the suite's census and
+text rows still read the val arm's spliced program, and moving them is the base
+re-ground measured in that file's `runTests` comment (19 assertions red on the
+load alone, 47 with the emit helpers).  Do not delete this binding until that
+unit lands, and do not add a caller.
+-}
 load : String -> Result String Runtime
 load =
     loadArm False 64

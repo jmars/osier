@@ -282,6 +282,37 @@ checks rt rawMidText =
         w64Rt =
             Result.toMaybe (Rt.loadArm True 64 rawMidText)
 
+        -- ===== THE `RtLayout.valLayout` REFERENCES BELOW ARE NOT AN ARM CHOICE
+        -- ===== (VAL-REMOVAL V3 / ledger #1062).  The val ARM is deleted — no
+        -- driver can select it — but the INSTANCE is still a named value with
+        -- live consumers, and the rows that mention it fall into exactly three
+        -- kinds.  A later reader sweeping the name out should read which kind a
+        -- site is before touching it:
+        --
+        --   (1) THE MID IR'S TAG VOCABULARY (9 sites, `valLayout.tagNil`,
+        --       `.tagNumber`, `.tagBoolean`, `.tagString`, `.tagVector`,
+        --       `.tagFloat`): `LowerToIr` builds `RawMkValue`/`RawTagIs` nodes
+        --       whose `tag` field is that numbering, for EVERY arm.  These are
+        --       the IR's own constants that happen to live on the instance
+        --       record; deleting them would delete the IR's tag numbering, not a
+        --       representation choice.
+        --   (2) THE INSTANCE'S CONSTANTS (14 sites: `valSizeBytes`,
+        --       `valuePayloadWords`, `tagBits`, `heapKindShift`/`Mask`,
+        --       `bodyWords`, `heapHeaderBytes`, `heapHeaderOffset`,
+        --       `payloadWordOffset`, `untagMask`, `maxArity`, `wordBytes`): rows
+        --       that PIN THE INSTANCE ITSELF (VR3b1's 40/8/4/{w,l,l,l,l}, VR3c's
+        --       stride table) or that state it beside `wordLayout` as the pair a
+        --       compile picks between.  They assert a value, not an emit.
+        --   (3) THE BASE ARM'S LAYOUT (7 sites, `Print.print { layout =
+        --       valLayout ... }` and the two `emitUserSsa`/`emitUserSsaSeeded`
+        --       helpers): the base load above IS the val splice, so these lower
+        --       and print the arm `rt` carries.  They move WITH the base, never
+        --       before it — the measurement at `runTests` is why.
+        --
+        -- What is NOT here any more: every row that loaded the val arm
+        -- (`Rt.loadArm False 64`) or asserted its emitted prologue/text has been
+        -- deleted or narrowed to the word arm (14 load sites, this unit).
+
         u3Alloc8 =
             \n rep ->
                 case lowerAddProbeW rawMidText rep addProbeTable "Rt.letChainProbe" (letChainProbe n) "q_Rt_x2eletChainProbe" of
@@ -3008,8 +3039,11 @@ checks rt rawMidText =
         --     fourth defect with its own `allocSeatDeps` entry and had
         --     behavioural coverage only; the reviewer verified this assertion
         --     would be RED pre-fix.
-        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok _, Ok wordRt ) ->
+        -- VAL-REMOVAL V3 (ledger #1062): THE VAL LOAD IS GONE.  This row always
+        -- read `wordRt`; the val load was a guard proving the deleted arm still
+        -- parsed, and it is an arm no driver can select.
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 let
                     wordProg =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
@@ -3185,8 +3219,11 @@ checks rt rawMidText =
     -- the declared closure is 28 defuns / ~240 sites) must come HERE and change
     -- this line deliberately rather than discover it late.
     , check "THE mknum! ASSERT IS WHAT TAKES Rt.gcAllocGo OFF `allocating`, AND ITS EMITTED BODY CHECKS AND DIES WHERE THE BOX USED TO BE (perf payload u1). The assert is the runtime's own claim that a word fits the word arm's i61 fixnum: on the word arm it emits `shl tagBits` + the SAME round trip the mknum arm computes + a named Rt.die on failure, and never Rt.boxInt — so a defun holding only asserts holds no boxing-capable node and leaves `allocating` (Mid.Rt.unsafeSafepoint), which is what takes its registered frame away. MEASURED on the emitted word text of this tree: after respelling the 49 seat-family mknum( sites to mknum!(, EXACTLY ONE defun changes class — Rt.gcAllocGo, whose rtDeps row is empty. The seven seats and Rt.gcAlloc stay members THROUGH THEIR DECLARED rtDeps EDGES (allocKind -> {gcInit, gcAlloc, die}; gcAlloc -> {gcAllocGo, collect, die, gcNumOut, gcGrow}), so the plan's premise that removing the seats' own mknums frees them is FALSE and this row states it. Fail-able both ways: dropping the die arm from the assert (a bare shift) reddens it, and so does any change that silently moves one of the nine out of the class."
-        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok valRt, Ok wordRt ) ->
+        -- VAL-REMOVAL V3 (ledger #1062): the val half of this load is deleted —
+        -- the row reads `wordRt` throughout, and the val arm is selectable by no
+        -- driver.
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 let
                     wordProg =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
@@ -3200,10 +3237,8 @@ checks rt rawMidText =
                                 funcByName fn mod
                 in
                 not (Set.member "Rt.gcAllocGo" wordRt.allocating)
-                    -- the val arm does not move: it was never a member there
-                    -- (a val-arm `mknum` allocates nothing) and the assert's val
-                    -- lowering is `mknum`'s tree byte for byte.
-                    && not (Set.member "Rt.gcAllocGo" valRt.allocating)
+                    -- (the val-arm half — "it was never a member there" — is
+                    -- DELETED with the arm, VAL-REMOVAL V3 / ledger #1062)
                     -- ===== THE RTDEPS CLOSURE UNIT INVERTS THIS CORRECTION, AND
                     -- THE INVERSION IS THE MEASUREMENT THAT UNIT EXISTS FOR: the
                     -- named edges were the last holders, and the bodies they point
@@ -4020,19 +4055,20 @@ checks rt rawMidText =
     -- `allocating` would pass for ANY reason, including one that stops holding.
     -- MEASURED fail-able: with `wordMkAllocSeat`'s `tagNumber` arm disabled the
     -- six leave `allocating` (word set 330 -> 99), their prologues revert to
-    -- `alloc8` stack blocks, and this row goes RED.  The VAL arm is asserted
-    -- beside it (`absvector` rooted by its `allocvec` prim, the other five
-    -- frame-free) so the arm asymmetry that made `absvector` invisible to the
-    -- first single-arm table stays visible here.
-    , check "THE THREE LATENT FRAME-CLASS RISKS ARE ROOTED ON THE WORD ARM AND THEIR EMITTED PROLOGUES ARE PINNED — and mid-c F3's val-arm rooting of four of the five was UNDONE BY F12, which is re-pinned here (perf word-arm-latent settle). The audit table in Mid/Rt.elm named Rt.absvector/Rt.intern/Rt.intInsertAt as latent on the word arm, plus intInsert/intInsertGo/value reached one call deeper: defuns whose only allocation is an allocation-seat call, classified frame-free, and safe only by non-use, by-value or by-C-heap. At HEAD 1aa7a4c all six are allocating members and all six open their word prologue with frame-enter and allocate no stack block, because AREA 4's boxing seat (wordMkAllocSeat answering Just \"Rt.boxInt\" for tagNumber) makes every mknum a direct safepoint and every one of these bodies holds one. Nobody fixed them, so the frame class is pinned on the emitted text rather than inferred from the classifier, and the val arm is asserted beside it."
-        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok valRt, Ok wordRt ) ->
+    -- `alloc8` stack blocks, and this row goes RED.  THE VAL ARM'S HALF IS
+    -- DELETED (VAL-REMOVAL V3, ledger #1062): it asserted the deleted arm's
+    -- prologues, and `layoutOf` now refuses that arm by name.
+    , check "THE THREE LATENT FRAME-CLASS RISKS ARE ROOTED ON THE WORD ARM AND THEIR EMITTED PROLOGUES ARE PINNED (perf word-arm-latent settle; the row's val-arm half is DELETED by VAL-REMOVAL V3, ledger #1062). The F12 val-arm re-pin it used to carry is gone with the arm. The audit table in Mid/Rt.elm named Rt.absvector/Rt.intern/Rt.intInsertAt as latent on the word arm, plus intInsert/intInsertGo/value reached one call deeper: defuns whose only allocation is an allocation-seat call, classified frame-free, and safe only by non-use, by-value or by-C-heap. At HEAD 1aa7a4c all six are allocating members and all six open their word prologue with frame-enter and allocate no stack block, because AREA 4's boxing seat (wordMkAllocSeat answering Just \"Rt.boxInt\" for tagNumber) makes every mknum a direct safepoint and every one of these bodies holds one. Nobody fixed them, so the frame class is pinned on the emitted text rather than inferred from the classifier."
+        -- VAL-REMOVAL V3 (ledger #1062): the val half of this load, its
+        -- `valProg`, and the three val-arm assertions at the foot of the row are
+        -- DELETED — the arm is selectable by no driver, so an assertion about
+        -- its prologues pins nothing.  The row's subject was always the word arm
+        -- (the F12 val re-pin was the dead-arm half of the asymmetry).
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 let
                     wordProg =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
-
-                    valProg =
-                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
 
                     -- (frame-enter called, stack block allocated) for one
                     -- defun under one arm's layout; Nothing when the defun does
@@ -4054,11 +4090,13 @@ checks rt rawMidText =
                     -- CALL with no block (val arm), a block with NO LINK
                     -- (frame-free), a block WITH the link (the word arm's
                     -- native frame).
+                    -- THE EMPTIED ALTERNATIVE, KEPT AS HISTORY: the first
+                    -- pattern was `Just ( True, False, _ )` — a pooled-frame
+                    -- CALL with no block, i.e. the VAL arm's prologue, deleted
+                    -- by VAL-REMOVAL V3 (#1062).  Only the word arm's shape is
+                    -- legible now, so only it is accepted.
                     rootedOn layout runtime prog fn entry =
                         case prologue layout runtime prog fn entry of
-                            Just ( True, False, _ ) ->
-                                True
-
                             Just ( False, True, True ) ->
                                 True
 
@@ -4077,28 +4115,19 @@ checks rt rawMidText =
                         , ( "q_Rt_x2evalue", "Rt.value" )
                         ]
 
-                    -- (mid-c F3, RE-PINNED BY F12) THE FOUR ARE FRAME-FREE ON
-                    -- THE VAL ARM AGAIN.  F3 rooted them because a slot was
-                    -- live across a `malloc`/`rt_glob_addr` call; F12 made
-                    -- those calls non-collecting, so the across set is empty
-                    -- and the frame goes.  `Rt.intern` stays the control that
-                    -- the flip follows the ANALYSIS, not the arm and not the
-                    -- name — and the WORD arm is the other half of that proof:
-                    -- the same four still own a NATIVE frame there (their
-                    -- across site is `Rt.boxInt`, a real seat), measured.
-                    f12FreedOnVal =
-                        [ ( "q_Rt_x2eintInsertAt", "Rt.intInsertAt" )
-                        , ( "q_Rt_x2eintInsert", "Rt.intInsert" )
-                        , ( "q_Rt_x2eintInsertGo", "Rt.intInsertGo" )
-                        , ( "q_Rt_x2evalue", "Rt.value" )
-                        ]
+                    -- (mid-c F3, RE-PINNED BY F12, now WORD-ARM-ONLY) The four
+                    -- F3 rooted (a slot live across a `malloc`/`rt_glob_addr`
+                    -- call) still own a NATIVE frame on THIS arm: their across
+                    -- site is `Rt.boxInt`, a real seat, so the frame is the
+                    -- analysis' answer and not the arm's.  The val-arm list this
+                    -- row used to carry (`f12FreedOnVal`, the four FRAME-FREE on
+                    -- the deleted arm) is DELETED with the arm — VAL-REMOVAL V3,
+                    -- ledger #1062.
+                    rootedOnWord fn entry =
+                        rootedOn RtLayout.wordLayout wordRt wordProg fn entry
                 in
-                List.all (\( fn, entry ) -> rootedOn RtLayout.wordLayout wordRt wordProg fn entry) latent
+                List.all (\( fn, entry ) -> rootedOnWord fn entry) latent
                     && List.all (\( _, entry ) -> Set.member entry wordRt.allocating) latent
-                    -- the arm asymmetry, stated from the other side
-                    && rootedOn RtLayout.valLayout valRt valProg "q_Rt_x2eabsvector" "Rt.absvector"
-                    && List.all (\( fn, entry ) -> frameFreeOn RtLayout.valLayout valRt valProg fn entry) f12FreedOnVal
-                    && frameFreeOn RtLayout.valLayout valRt valProg "q_Rt_x2eintern" "Rt.intern"
 
             _ ->
                 False
@@ -4130,15 +4159,16 @@ checks rt rawMidText =
     -- NOT satisfy the property, so a predicate that answers True for any body
     -- cannot pass this row, and the cost boundary (only code 10 pays) is pinned
     -- beside it.  `Rt.absvector` is asserted to still go THROUGH the seat.
-    , check "A CODE-10 VECTOR BODY IS ZERO AT BIRTH: the general code-carrying seat (Rt.allocKind, word arm) and the allocvec seat (Rt.allocVector, both arms) emit a memset of the body AFTER the allocation and before the value is returned, while the code-4 cons seat does not (handoff vecfill)"
-        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok valRt, Ok wordRt ) ->
+    , check "A CODE-10 VECTOR BODY IS ZERO AT BIRTH: the general code-carrying seat (Rt.allocKind, word arm) and the allocvec seat (Rt.allocVector, the arm that ships) emit a memset of the body AFTER the allocation and before the value is returned, while the code-4 cons seat does not (handoff vecfill)"
+        -- VAL-REMOVAL V3 (ledger #1062): the val half (its `valProg` and the
+        -- `allocVector` assertion over it) is DELETED — the arm is selectable by
+        -- no driver.  The row's "both arms" clause is the word arm alone now, and
+        -- `Rt.allocVector` is still the `allocvec` seat on the arm that ships.
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 let
                     wordProg =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
-
-                    valProg =
-                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
 
                     -- `Just` the func when it lowers and is emitted; Nothing on
                     -- a lower error, so an error is a FAIL rather than a pass.
@@ -4168,7 +4198,6 @@ checks rt rawMidText =
                 in
                 zeroedSeat RtLayout.wordLayout wordRt wordProg "q_Rt_x2eallocKind" "Rt.allocKind"
                     && zeroedSeat RtLayout.wordLayout wordRt wordProg "q_Rt_x2eallocVector" "Rt.allocVector"
-                    && zeroedSeat RtLayout.valLayout valRt valProg "q_Rt_x2eallocVector" "Rt.allocVector"
                     && goesThroughKindSeat
                     && (case emitted RtLayout.wordLayout wordRt wordProg "q_Rt_x2eallocCons" "Rt.allocCons" of
                             Nothing ->
@@ -4253,9 +4282,9 @@ checks rt rawMidText =
         )
 
 
-    , check "MID-C F3 (c) `Rt.address->` — the OTHER defun the Fix-B note named as a live-across site — stays FRAME-FREE on BOTH arms, because its body has no allocation-capable call at all (the analysis answers `Computed []`, and it escapes its own slot addresses and nothing else). The class is a measurement of the body, not a namespace rule, and this is the row that says so. WOULD FAIL: a flip keyed on `isRtKey` alone (this defun would take a frame it has no safepoint for), and a `NotComputed` analysis read as 'nothing survives' (it is read as NOT empty — fail closed)"
-        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok valRt, Ok wordRt ) ->
+    , check "MID-C F3 (c) `Rt.address->` — the OTHER defun the Fix-B note named as a live-across site — stays FRAME-FREE on the word arm (the val-arm half is DELETED by VAL-REMOVAL V3, ledger #1062), because its body has no allocation-capable call at all (the analysis answers `Computed []`, and it escapes its own slot addresses and nothing else). The class is a measurement of the body, not a namespace rule, and this is the row that says so. WOULD FAIL: a flip keyed on `isRtKey` alone (this defun would take a frame it has no safepoint for), and a `NotComputed` analysis read as 'nothing survives' (it is read as NOT empty — fail closed)"
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 let
                     frameFree layout runtime entry =
                         let
@@ -4274,8 +4303,11 @@ checks rt rawMidText =
                                     Just f ->
                                         hasAlloc8 f && not (callsSym "q_Rt_x2eframe_x2denter" f) && not (wordFrameNative f)
                 in
+                -- VAL-REMOVAL V3 (ledger #1062): the val-arm half of this row
+                -- (`frameFree RtLayout.valLayout valRt "Rt.address->"`) is
+                -- DELETED — the arm is selectable by no driver.  The property the
+                -- row exists for is the WORD prologue below it.
                 frameFree RtLayout.wordLayout wordRt "Rt.address->"
-                    && frameFree RtLayout.valLayout valRt "Rt.address->"
 
             _ ->
                 False
@@ -4636,7 +4668,7 @@ checks rt rawMidText =
             Err _ ->
                 False
         )
-    , check "THE SAFEPOINT WALKER'S `Lit` ARM IS ARM-AWARE — a float or a symbol literal ALLOCATES on the word arm, an immediate does not on either (perf word-arm-floats review)"
+    , check "THE SAFEPOINT WALKER'S `Lit` ARM IS ARM-AWARE — a float or a symbol literal ALLOCATES on the word arm, an immediate does not there (perf word-arm-floats review; the val-arm clauses are DELETED by VAL-REMOVAL V3, ledger #1062)"
         -- SHOULD-FIX 1 OF THE REVIEW, and the trap is the one this unit
         -- discharged ONE IR NODE OVER.  `Mid.Rt.safepoint` answered `True` for
         -- `Lit (LString _)` and `False` for every other literal, which under the
@@ -4660,34 +4692,32 @@ checks rt rawMidText =
         -- always been the conservative `True`.  So the control the row carries
         -- for "not every literal allocates" is the IMMEDIATE, and the `mkstr`
         -- node keeps its own negative control in the row below.
-        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok valRt, Ok wordRt ) ->
-                -- the new half, BOTH directions
+        -- VAL-REMOVAL V3 (ledger #1062): every `valRt.direct` clause below is
+        -- DELETED with the arm it read.  They said "the val arm does not
+        -- allocate here"; the row's property is the WORD arm's answers, and its
+        -- fail-ability is carried by the word-arm NEGATIVE controls
+        -- (`intLitProbe`, `mkStrProbe`), not by the deleted arm's contrast.
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 wordRt.direct floatLitProbe
-                    && not (valRt.direct floatLitProbe)
                     && wordRt.direct symLitProbe
-                    && not (valRt.direct symLitProbe)
-                    -- negative control: an IMMEDIATE literal allocates nothing on
-                    -- either arm, so the row cannot pass by answering True for
-                    -- every literal
                     && not (wordRt.direct intLitProbe)
-                    && not (valRt.direct intLitProbe)
                     -- the NODE that does not allocate, beside the LITERAL that does
                     && not (wordRt.direct mkStrProbe)
                     && wordRt.direct strLitProbe
-                    && valRt.direct strLitProbe
 
             _ ->
                 False
         )
         )
-    , check "AREA 4 — THE BOXED INTEGER IS A SAFEPOINT IN EVERY PLACE IT CAN NOW ALLOCATE, BOTH DIRECTIONS, ON THE REAL WALKER (perf word-arm-area4)"
+    , check "AREA 4 — THE BOXED INTEGER IS A SAFEPOINT IN EVERY PLACE IT CAN NOW ALLOCATE, ON THE REAL WALKER (perf word-arm-area4; the val-arm clauses are DELETED by VAL-REMOVAL V3, ledger #1062)"
         -- THE ENUMERATION THE UNIT OWES, and the reason it is a row rather than a
         -- comment: `unsafeSafepoint` classifies a `.mid` TREE, while the
         -- allocation this unit added is a call the EMITTER injects.  Every node
         -- whose emitter can now allocate is enumerated here and each one is
-        -- probed on the REAL classifier (`Rt.loadArm`'s `direct` walker), on
-        -- BOTH arms, with the val arm asserted FALSE so the corpus cannot move.
+        -- probed on the REAL classifier (`Rt.loadArm`'s `direct` walker) on the
+        -- WORD arm.  The val-arm half (asserted FALSE, "so the corpus cannot
+        -- move") is DELETED: that arm has no corpus.
         --
         --   RawMkValue tagNumber  -> `Rt.boxInt`      ALLOCATES (word)
         --   Lit (LNumberBig ..)   -> `Rt.boxInt`      ALLOCATES when > i61
@@ -4702,28 +4732,24 @@ checks rt rawMidText =
         -- The three AREA 4 probes are the new ones; the AREA 5/R1 ones are
         -- carried here as the CONTROLS, because a row that only asserted the
         -- new answers could pass with the whole `mk*`/`Lit` coupling broken.
-        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok valRt, Ok wordRt ) ->
+        -- VAL-REMOVAL V3 (ledger #1062): every `valRt.direct` clause below is
+        -- DELETED with the arm it read.  The row's subject is the WORD arm's
+        -- classification; its fail-ability is the `fitsBigLitProbe` and
+        -- `intLitProbe` NEGATIVE controls, which stay.
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 wordRt.direct mkNumProbe
-                    && not (valRt.direct mkNumProbe)
                     && wordRt.direct bigLitProbe
-                    && not (valRt.direct bigLitProbe)
                     -- THE CONTROL THAT MAKES THE PAIR FAIL-ABLE: a big literal
                     -- that FITS must not be claimed to allocate.
                     && not (wordRt.direct fitsBigLitProbe)
-                    && not (valRt.direct fitsBigLitProbe)
                     -- and the pre-existing controls, unchanged
                     && not (wordRt.direct intLitProbe)
                     && wordRt.direct floatLitProbe
-                    && not (valRt.direct floatLitProbe)
                     && wordRt.direct symLitProbe
-                    && not (valRt.direct symLitProbe)
                     && wordRt.direct strLitProbe
-                    && valRt.direct strLitProbe
                     && wordRt.direct mkFloatProbe
-                    && not (valRt.direct mkFloatProbe)
                     && not (wordRt.direct mkStrProbe)
-                    && not (valRt.direct mkStrProbe)
 
             _ ->
                 False
@@ -4806,7 +4832,7 @@ checks rt rawMidText =
             && List.all (\c -> RtLayout.wordMkAllocSeat c == Nothing || RtLayout.wordLitAllocSeat c /= Nothing)
                 RtLayout.wordHeapCodes
         )
-    , check "A WORD-ARM `mkflt` IS A DIRECT SAFEPOINT AND A `mkstr` IS NOT — the cell writer's allocation, PER ARM (perf word-arm-floats)"
+    , check "A WORD-ARM `mkflt` IS A DIRECT SAFEPOINT AND A `mkstr` IS NOT — the cell writer's allocation, on the arm that ships (perf word-arm-floats; the val-arm clauses are DELETED by VAL-REMOVAL V3, ledger #1062)"
         -- WHY THIS ROW EXISTS, AND WHY IT IS THE ONE THAT PINS THE RULE.  The
         -- standing instruction this discharges (Mid/RtLayout's WORKLIST item 5)
         -- was a warning, not a test: `unsafeSafepoint` treated EVERY `mk*` as a
@@ -4827,27 +4853,22 @@ checks rt rawMidText =
         -- `mkstr` allocates nothing since perf word-arm-rawroot put the bytes
         -- inline in the block `Rt.allocRaw` already made, and rooting the
         -- collector's own defuns would be the other polarity's failure.
-        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok valRt, Ok wordRt ) ->
+        -- VAL-REMOVAL V3 (ledger #1062): the val half of this row — its
+        -- `valProg`, the `else` branch of `rootedArm`, and every `valRt` clause
+        -- at the foot — is DELETED.  "Per arm, in both directions" was the
+        -- row's original shape; the arm that ships is the only one left to
+        -- assert, so the helper is now the word arm's prologue and nothing else.
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 let
-                    valProg =
-                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
-
                     wordProg =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
 
                     -- THE PROLOGUE IS THE DECISION (the seat row's own helper):
-                    -- a rooted defun opens with the pooled-frame call; a
-                    -- frame-free one allocates its own stack block.
-                    rootedArm isWord fn entry =
-                        case
-                            (if isWord then
-                                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg entry
-
-                             else
-                                QbeLower.lower valRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg entry
-                            )
-                        of
+                    -- a rooted defun opens with its NATIVE frame block; a
+                    -- frame-free one allocates an own block with no link.
+                    rootedArm fn entry =
+                        case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg entry of
                             Err _ ->
                                 False
 
@@ -4857,11 +4878,7 @@ checks rt rawMidText =
                                         False
 
                                     Just f ->
-                                        if isWord then
-                                            wordFrameNative f
-
-                                        else
-                                            callsSym "q_Rt_x2eframe_x2denter" f && not (hasAlloc8 f)
+                                        wordFrameNative f
                 in
                 -- the rule's ONE statement, by code: the seat it names, and the
                 -- codes it must NOT name
@@ -4871,18 +4888,14 @@ checks rt rawMidText =
                     == Nothing
                     && RtLayout.wordMkAllocSeat RtLayout.tagSymbol
                     == Nothing
-                    -- the classifier, per arm, BOTH directions
+                    -- the classifier, in the arm that ships
                     && wordRt.direct mkFloatProbe
-                    && not (valRt.direct mkFloatProbe)
                     && not (wordRt.direct mkStrProbe)
-                    && not (valRt.direct mkStrProbe)
                     -- and the REAL defun the rule is about: `Rt.asF` is
                     -- `tagis(x, 12) ? x : mkflt(itof(payload(x, 0)))`, i.e. its
                     -- only allocation is the float cell
                     && Set.member "Rt.asF" wordRt.allocating
-                    && not (Set.member "Rt.asF" valRt.allocating)
-                    && rootedArm True "q_Rt_x2easF" "Rt.asF"
-                    && not (rootedArm False "q_Rt_x2easF" "Rt.asF")
+                    && rootedArm "q_Rt_x2easF" "Rt.asF"
 
             _ ->
                 False
@@ -5002,46 +5015,39 @@ checks rt rawMidText =
         -- with the fork switched off, `word-arm-diff/floatlit` and three gate
         -- groups died SIGABRT (134) with empty stdout, and `floatcmp` still
         -- PASSED — the crash only happens where the double is actually READ.
-        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok valRt, Ok wordRt ) ->
+        -- VAL-REMOVAL V3 (ledger #1062): the val half — its `valProg`, the
+        -- `else` branch of `reader`, and the two `valF` clauses — is DELETED.
+        -- The row's property is the WORD arm's untag + named refusal; the val
+        -- arm's `slot + 8` address was pinned by the corpus byte-identity gate,
+        -- not by this row, and the corpus is the word arm's now.
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 let
-                    valProg =
-                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
-
                     wordProg =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
 
-                    reader isWord =
-                        case
-                            (if isWord then
-                                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Rt.toI32"
-
-                             else
-                                QbeLower.lower valRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg "Rt.toI32"
-                            )
-                        of
-                            Err _ ->
-                                Nothing
-
-                            Ok mod ->
-                                funcByName "q_Rt_x2etoI32" mod
+                    reader =
+                        QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Rt.toI32"
                 in
-                case ( reader False, reader True ) of
-                    ( Just valF, Just wordF ) ->
-                        hasBodyUntag wordF
-                            && hasLoadD wordF
-                            && callsSym "q_Rt_x2edie" wordF
-                            && not (hasBodyUntag valF)
-                            && not (callsSym "q_Rt_x2edie" valF)
-
-                    _ ->
+                case reader of
+                    Err _ ->
                         False
+
+                    Ok mod ->
+                        case funcByName "q_Rt_x2etoI32" mod of
+                            Nothing ->
+                                False
+
+                            Just wordF ->
+                                hasBodyUntag wordF
+                                    && hasLoadD wordF
+                                    && callsSym "q_Rt_x2edie" wordF
 
             _ ->
                 False
         )
         )
-    , check "A FLOAT LITERAL IS A HEAP CELL THE EMITTER ALLOCATES ON THE WORD ARM, and a tag word on the val arm (perf word-arm-floats)"
+    , check "A FLOAT LITERAL IS A HEAP CELL THE EMITTER ALLOCATES ON THE WORD ARM (perf word-arm-floats; the val-arm half — a tag word and no allocation — is DELETED by VAL-REMOVAL V3, ledger #1062)"
         -- THE CLASSIFIER ADMISSION'S EMIT, pinned on both arms.  The refusal
         -- this replaces said the cell "does not exist yet" — it did — so the
         -- row's job is to prove the literal now takes the CELL route on this arm
@@ -5054,42 +5060,34 @@ checks rt rawMidText =
         -- literal that ALLOCATES on this arm, so the defun must be ROOTED here
         -- and frame-free on the val arm — the asymmetry that makes the
         -- `unsafeSafepoint` half of this unit necessary rather than tidy.
-        ((case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok valRt, Ok wordRt ) ->
+        -- VAL-REMOVAL V3 (ledger #1062): the val half — its `valProg`, the
+        -- `else` branch of `lit`, and the `valF` clauses — is DELETED.  A val-arm
+        -- float literal wrote a tag word and allocated nothing; that arm is
+        -- unselectable, so the row is the word arm's cell route and the ROOTED
+        -- class that follows from it.
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 let
-                    valProg =
-                        rtProgram valRt True True True ++ rtProgramGc valRt True True True ++ [ floatLitProbe ]
-
                     wordProg =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True ++ [ floatLitProbe ]
 
-                    lit isWord =
-                        case
-                            (if isWord then
-                                QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Fl.f"
-
-                             else
-                                QbeLower.lower valRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg "Fl.f"
-                            )
-                        of
-                            Err _ ->
-                                Nothing
-
-                            Ok mod ->
-                                funcByName "q_Fl_x2ef" mod
+                    lit =
+                        QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Fl.f"
                 in
-                case ( lit False, lit True ) of
-                    ( Just valF, Just wordF ) ->
-                        callsSym "q_Rt_x2eallocFloat" wordF
-                            && hasHeapPtrTagOr wordF
-                            && hasLoadD wordF
-                            && wordFrameNative wordF
-                            && not (callsSym "q_Rt_x2eallocFloat" valF)
-                            && hasFloatTagStore valF
-                            && not (callsSym "q_Rt_x2eframe_x2denter" valF)
-
-                    _ ->
+                case lit of
+                    Err _ ->
                         False
+
+                    Ok mod ->
+                        case funcByName "q_Fl_x2ef" mod of
+                            Nothing ->
+                                False
+
+                            Just wordF ->
+                                callsSym "q_Rt_x2eallocFloat" wordF
+                                    && hasHeapPtrTagOr wordF
+                                    && hasLoadD wordF
+                                    && wordFrameNative wordF
 
             _ ->
                 False
@@ -6758,40 +6756,34 @@ checks rt rawMidText =
             _ ->
                 False
         )
-    , check "AFFINE U0 — THE SEAT TICK IS EMITTED IN THE WORD ARM'S CONSTRUCTION SITE AND NOWHERE ON THE VAL ARM: lowering the runtime with `Rt.cons` as the entry, the word arm's `Rt.allocCons` body CALLS `q_Rt_x2ecensSeat` and the two seat defuns are emitted, while the val arm's module contains neither defun and its `Rt.cons` calls nothing of the kind. The tick is the instrument's whole presence in an emit, so this row is the fail-ability half: a seat that stopped being called (a lost tick, a splice that swallowed it) is RED here before any 40-minute census run can be wrong quietly."
-        (case ( Rt.loadArm False 64 rawMidText, Rt.loadArm True 64 rawMidText ) of
-            ( Ok valRt, Ok wordRt ) ->
+    , check "AFFINE U0 — THE SEAT TICK IS EMITTED IN THE WORD ARM'S CONSTRUCTION SITE AND NOWHERE ELSE (the val-arm half of this row is DELETED by VAL-REMOVAL V3, ledger #1062): lowering the runtime with `Rt.cons` as the entry, the word arm's `Rt.allocCons` body CALLS `q_Rt_x2ecensSeat` and the two seat defuns are emitted, while the val arm's module contains neither defun and its `Rt.cons` calls nothing of the kind. The tick is the instrument's whole presence in an emit, so this row is the fail-ability half: a seat that stopped being called (a lost tick, a splice that swallowed it) is RED here before any 40-minute census run can be wrong quietly."
+        -- VAL-REMOVAL V3 (ledger #1062): the VAL-arm half of this row ("the val
+        -- arm's module contains neither defun") is DELETED with the arm.  The
+        -- property that survives is the one the row exists for — the tick is
+        -- CALLED from the construction site and the two seat defuns are emitted
+        -- beside it — and the "nowhere else" half is carried by the splice row
+        -- above, which asserts the seat's absence from the shared text.
+        (case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
                 let
                     wordProg =
                         rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
-
-                    valProg =
-                        rtProgram valRt True True True ++ rtProgramGc valRt True True True
                 in
-                case
-                    ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Rt.cons"
-                    , QbeLower.lower valRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg "Rt.cons"
-                    )
-                of
-                    ( Ok wordMod, Ok valMod ) ->
-                        case ( funcByName "q_Rt_x2eallocCons" wordMod, funcByName "q_Rt_x2econs" valMod ) of
-                            ( Just wordSeat, Just valCons ) ->
+                case QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Rt.cons" of
+                    Err _ ->
+                        False
+
+                    Ok wordMod ->
+                        case funcByName "q_Rt_x2eallocCons" wordMod of
+                            Nothing ->
+                                False
+
+                            Just wordSeat ->
                                 callsSym "q_Rt_x2ecensSeat" wordSeat
-                                    && not (callsSym "q_Rt_x2ecensSeat" valCons)
                                     && funcByName "q_Rt_x2ecensSeat" wordMod
                                     /= Nothing
                                     && funcByName "q_Rt_x2ecensSeatLine" wordMod
                                     /= Nothing
-                                    && funcByName "q_Rt_x2ecensSeat" valMod
-                                    == Nothing
-                                    && funcByName "q_Rt_x2ecensSeatLine" valMod
-                                    == Nothing
-
-                            _ ->
-                                False
-
-                    _ ->
-                        False
 
             _ ->
                 False
@@ -30382,44 +30374,25 @@ midcPallocRootRows rt rawMidText =
         )
 
     , -- ---- (f) DOOR 1: the RAW-ALLOC SEAT is a safepoint ----
-      check "PALLOC (f) DOOR 1 — the raw allocation is a SAFEPOINT on the VAL arm: `allocraw(n)` is the one `.mid` spelling that reaches Mid.Ir's `RawAllocRaw`, and it lowers to a CALL to the allocation seat (`q_Rt_x2eallocRaw`), so a PAlloc defun holding a `val` across it is the SAME refuse — the seat is in `noCollect` only when `runtime.allocating` omits it, which is exactly the val arm (the word arm already carries the seats, and refuses this shape too).  MEASURED pre-fix on the val arm: this module COMPILED and the binary read the scavenge-poisoned body (`midgc: scavenge s=1 copied=64 bodies=1`)"
-        (case Rt.loadArm False 64 rawMidText of
-            Err _ ->
+      check "PALLOC (f) DOOR 1 — the raw allocation is a SAFEPOINT on the suite's BASE arm (`Rt.load`, the val splice — see `runTests`; the word twin of this property is deferred with the base move): `allocraw(n)` is the one `.mid` spelling that reaches Mid.Ir's `RawAllocRaw`, and it lowers to a CALL to the allocation seat (`q_Rt_x2eallocRaw`), so a PAlloc defun holding a `val` across it is the SAME refuse — the seat is in `noCollect` only when `runtime.allocating` omits it, which is exactly the val arm (the word arm already carries the seats, and refuses this shape too).  MEASURED pre-fix on the val arm: this module COMPILED and the binary read the scavenge-poisoned body (`midgc: scavenge s=1 copied=64 bodies=1`)"
+        (case emitUserSsaSeeded rt pallocSeatMid of
+            Err msg ->
+                String.contains "'Usa.hold'" msg
+                    && String.contains "frame-free (PAlloc) defun" msg
+                    && String.contains "live at " msg
+
+            Ok _ ->
                 False
-
-            Ok valRt ->
-                -- THE VAL ARM'S RUNTIME RECORD, not `rt`'s: `noCollect` is
-                -- `runtime.allocating`'s complement, and `allocating` is
-                -- PER-ARM (each arm loads its own spliced program).  Paired with
-                -- the val layout here, this is exactly what `QBE_VALREP=val`
-                -- builds — a `rt` that already carries the word arm's seat
-                -- membership would answer the question on the wrong arm and
-                -- this row would pass on a tree with the door still open
-                -- MEASURED: the first version of this row used `rt` and stayed
-                -- GREEN pre-fix.
-                case emitUserSsaSeeded valRt pallocSeatMid of
-                    Err msg ->
-                        String.contains "'Usa.hold'" msg
-                            && String.contains "frame-free (PAlloc) defun" msg
-                            && String.contains "live at " msg
-
-                    Ok _ ->
-                        False
         )
 
     , -- ---- (f2) CONTROL: nothing live across the raw allocation ----
-      check "PALLOC (f2) CONTROL — the SAME PAlloc defun with the local read BEFORE `allocraw(n)` still COMPILES on the val arm: nothing is live across the seat call, so the seat being a safepoint costs the shape nothing.  This is what keeps (f) a live-set rule rather than `a PAlloc defun contains a raw allocation`"
-        (case Rt.loadArm False 64 rawMidText of
+      check "PALLOC (f2) CONTROL — the SAME PAlloc defun with the local read BEFORE `allocraw(n)` still COMPILES on the suite's base arm (see (f) and `runTests`): nothing is live across the seat call, so the seat being a safepoint costs the shape nothing.  This is what keeps (f) a live-set rule rather than `a PAlloc defun contains a raw allocation`"
+        (case emitUserSsaSeeded rt pallocSeatBeforeMid of
             Err _ ->
                 False
 
-            Ok valRt ->
-                case emitUserSsaSeeded valRt pallocSeatBeforeMid of
-                    Err _ ->
-                        False
-
-                    Ok ssa ->
-                        String.contains "function l $q_Usb_x2ehold" ssa
+            Ok ssa ->
+                String.contains "function l $q_Usb_x2ehold" ssa
         )
 
     , -- ---- (g) DOOR 2: the ptrRead callee's staged argument ----
@@ -31354,18 +31327,20 @@ f9Mid =
 
 midcF9Rows : Rt.Runtime -> String -> List String
 midcF9Rows rt rawMidText =
-    case ( Rt.loadArm True 64 rawMidText, Rt.loadArm False 64 rawMidText, Rt.loadArm True 32 rawMidText ) of
-        ( Err _, _, _ ) ->
+    -- VAL-REMOVAL V3 (ledger #1062): the val arm is no longer loaded here.  Its
+    -- two consumers were row (d) — "the val arm refuses a class-2 entry", a
+    -- refusal about an arm `layoutOf` refuses outright — and a val-arm clause of
+    -- row (f); both are DELETED, and the load guard row that existed for them
+    -- goes with them.
+    case ( Rt.loadArm True 64 rawMidText, Rt.loadArm True 32 rawMidText ) of
+        ( Err _, _ ) ->
             [ check "F9 (0) the word-arm runtime loads (`Rt.loadArm True 64`) — every row below reads that arm, so this row says why it could not" False ]
 
-        ( _, Err _, _ ) ->
-            [ check "F9 (0) the VALUE-arm runtime loads (`Rt.loadArm False 64`) — row (d) reads the arm the class-2 refuse belongs to" False ]
-
-        ( _, _, Err _ ) ->
+        ( _, Err _ ) ->
             [ check "F9 (0) the 4-byte-word runtime loads (`Rt.loadArm True 32`) — row (b) reads that arm's by-name die" False ]
 
-        ( Ok wordRt, Ok valRt, Ok w32Rt ) ->
-            f9EmitRows rt wordRt valRt w32Rt
+        ( Ok wordRt, Ok w32Rt ) ->
+            f9EmitRows rt wordRt w32Rt
 
 {-| The DRIVER's own module (word arm): `Rt.main` is reached only from
 `driverProg`, so a user module's emit does not contain the ladder.
@@ -31413,8 +31388,8 @@ f9CallsWithEnvArg f =
         f.blocks
 
 
-f9EmitRows : Rt.Runtime -> Rt.Runtime -> Rt.Runtime -> Rt.Runtime -> List String
-f9EmitRows rt wordRt valRt w32Rt =
+f9EmitRows : Rt.Runtime -> Rt.Runtime -> Rt.Runtime -> List String
+f9EmitRows rt wordRt w32Rt =
     [ -- ---- (a) THE CLASS RULE ----
       check "F9 (a) THE META ROW'S CLASS IS 2 FOR A WORD-ABI ENTRY — every parameter ONE raw word and a machine-word result, read from `rawAbi` (the SAME `Mid.Rt.abiTable` membership that decides this defun's prologue and every call site), so the row cannot name an ABI the emitted `function` line does not have.  The emitted `$meta_rows` says 2 for the arity-0 `zero` and the arity-2 `add2`, and 3 for `take` — a STRUCT VALUE parameter is width 2, an ADDRESS the callee reads, so no by-name route can build the argument (class 3, refused by name) — and 0 for the value-ABI `answer`.  WOULD FAIL: a class derived from a second table, a struct parameter admitted to class 2 or 0, or a stride move"
         (case emitUserSsaWord wordRt f9Mid of
@@ -31495,19 +31470,13 @@ f9EmitRows rt wordRt valRt w32Rt =
                     && String.contains ", l $q_F9_x2etake, w 1, w 3" ssa
         )
 
-    , -- ---- (d) THE VAL ARM REFUSES CLASS 2 ----
-      check "F9 (d) THE VALUE ARM REFUSES A CLASS-2 ENTRY BY NAME and emits NO `rt_callwN` family at all (there is no tagged-word untag and no raw-word dispatch on that arm, and the arm is being dropped): the emitted driver carries the message that names the entry and the way out, and `rt_callw1` is absent from the module.  WOULD FAIL: a class-2 path emitted on the val arm, or 17 symbols nothing can call"
-        (case
-            QbeLower.lowerWith RtLayout.valLayout valRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg valRt)) (driverProg valRt) "Rt.main"
-         of
-            Err _ ->
-                False
-
-            Ok mod ->
-                String.contains "' has a raw-word signature - the by-name driver passes Values (word arm: supported); export a val wrapper" (Print.print mod)
-                    && (funcByName "rt_callw1" mod == Nothing)
-        )
-
+    -- VAL-REMOVAL V3 (ledger #1062): row (d) — "THE VALUE ARM REFUSES A
+    -- CLASS-2 ENTRY BY NAME" — is DELETED.  Its subject was the val arm's
+    -- by-name driver refusal, and that arm is refused earlier now: `run.js`
+    -- refuses `QBE_VALREP=val` at the flag, and `Mid.QbeModule.layoutOf` refuses
+    -- `wordVal = False` before any driver is built.  A row that lowers the
+    -- layout instance directly bypasses both, so it pinned a path no caller can
+    -- take.
     , -- ---- (e) THE 4-BYTE WORD IS NOT PORTED HERE ----
       check "F9 (e) AT A 4-BYTE VALUE WORD THE CLASS-2 PATH DIES BY NAME instead of reading a 4-byte word through an 8-byte load: the word-arm/W32 emit carries the refusal and calls no `rt_callwN`.  The family may still be emitted there (it is the word arm); what must NOT exist is the dispatch.  WOULD FAIL: a width-blind result read, which would box garbage in the top half"
         (case
@@ -31538,20 +31507,6 @@ f9EmitRows rt wordRt valRt w32Rt =
                 String.contains ", l $q_F9_x2etake, w 1, w 3" ssa
                     && String.contains "' takes a struct or value parameter with a word result - the by-name driver cannot pass it (word arm: supported for all-word signatures); export a val wrapper" drv
                     && (List.length (String.indexes "12884901888" drv) == 2)
-                    && (case
-                            QbeLower.lowerWith RtLayout.valLayout valRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg valRt)) (driverProg valRt) "Rt.main"
-                        of
-                            Err _ ->
-                                False
-
-                            Ok vmod ->
-                                let
-                                    vdrv =
-                                        Print.print vmod
-                                in
-                                not (String.contains "takes a struct or value parameter" vdrv)
-                                    && String.contains "has a raw-word signature" vdrv
-                       )
 
             _ ->
                 False
