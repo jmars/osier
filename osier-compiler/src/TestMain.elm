@@ -6127,7 +6127,7 @@ checks rt rawMidText =
             , ( "the copy pair exists at four bytes and NOT at eight (the region is width-gated)", not (String.isEmpty copy32) && not (String.isEmpty go32) && String.isEmpty copy64 && String.isEmpty go64 )
             , ( "the pointer-array copy carries the bound BY NAME before it is walked", diesWith arrMsg copy32 && precedes arrMsg "call Rt.argvLowGo(argv, arr, nargs, cnt)" copy32 )
             , ( "every string copy carries the bound BY NAME before it is stored", diesWith strMsg go32 && precedes strMsg "wstore(arr, 2 + i, copy)" go32 )
-            , ( "the array is `nargs + 2` slots — the indices `Rt.argvGo` reads, and no others", countOf "malloc((nargs + 2) * 8)" copy32 == 1 )
+            , ( "the array is `nargs + 2` slots — the indices `Rt.argvGo` reads, and no others", countOf "malloc((nargs + 2) * 8)" copy32 == 1 && countOf "wload(src, 2 + i)" go32 == 1 && countOf "wstore(arr, 2 + i, copy)" go32 == 1 && countOf "2 + j" go32 >= 1 )
             , ( "the loop's cursor is a MEMORY cell, so both recurs carry the constant params", countOf "word i = wload(cnt, 0)" go32 == 1 && countOf "recur(src, arr, n, cnt)" go32 == 2 && countOf "recur(src, arr, n," (go32 |> String.replace "recur(src, arr, n, cnt)" "") == 0 )
             , ( "the pair is a `word32Seeds` root, and the pair's own edge is declared", List.member "Rt.argvLowCopy" Rt.word32Seeds && List.member "Rt.argvLowGo" (Maybe.withDefault [] (Dict.get "Rt.argvLowCopy" Rt.rtDeps)) )
             , ( "the absence witness is not vacuous (both sentences are FOUND at 32)", firstIndexOf arrMsg copy32 >= 0 && firstIndexOf strMsg go32 >= 0 && firstIndexOf arrMsg splice64 == -1 && firstIndexOf strMsg splice64 == -1 )
