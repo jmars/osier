@@ -3782,6 +3782,47 @@ checks rt rawMidText =
                 False
         )
 
+    -- ===== V2 WAVE 2 / J4: THE WASM SAFEPOINT DISCIPLINE (ledger #952) =====
+    -- THE RULE THE EMITTER GUARANTEES: a Value that crosses a COLLECT SEAT lives
+    -- in MEMORY, never only in a wasm local.  It holds by CONSTRUCTION, because
+    -- there is no collect seat to cross — `WasmEmit.synthesizedKeys` replaces
+    -- the runtime's three GC doors with bump-only bodies and `collectImports`
+    -- takes no import edge from them, so an emitted module holds NO scanning,
+    -- moving or reclaiming code.  A wasm local is a raw word or a body address;
+    -- the bump heap never moves what it holds, and `__reset` rewinds the pointer
+    -- only BETWEEN host calls, when no wasm value is live.  The three rows are
+    -- one property each: (1) the synthesized set BY NAME, (2) those bodies emit
+    -- at BOTH layouts and declare no runtime import, (3) `Rt.gcInit`'s glob
+    -- store WRAPS its address — the instruction shape that was wrong and that
+    -- only a word32 program reaches.  WOULD FAIL: a real collector wired into a
+    -- synthesized body, a fourth collect door walked without a body, an extern
+    -- collector declared through one of the three, or the glob store losing its
+    -- `i32.wrap_i64`.  NOT pinned here: the emitted BYTES' behaviour — that is
+    -- the wave-2 sweep's job, and a word32 program still refuses by name.
+    , check "WASM SAFEPOINT (1/3): THE COLLECT DOORS ARE SYNTHESIZED BY NAME — `Rt.gcAlloc`, `Rt.collect` and `Rt.gcInit` are the WHOLE set `Mid.Wasm.Emit` replaces, and each has a body (`synthesizedBody`), so the runtime's region collector — its mmap, its mark/sweep — can never enter a module. That is ledger #952's answer for this emitter: a collect seat EXISTS here only as this bump-only replacement, which is why a Value held in a wasm local cannot be invalidated by one. WOULD FAIL: a collect door added to the seed/reach walk with no synthesized body (a real collector's tree would be lowered and could scan a cell another frame holds), or a name respelled in one place only"
+        (WasmEmit.synthesizedKeys == wasmSynthKeys)
+    , check "WASM SAFEPOINT (2/3): THE THREE SYNTHESIZED BODIES EMIT AT BOTH LAYOUTS AND DECLARE NO RUNTIME IMPORT — the val instance and the 4-byte word instance each emit a boundary module from a defun set that is EXACTLY the three collect doors (plus pinned arity stubs for the printer/predicate/effect-loop keys `__boot` requires), and the module's IMPORT SECTION COUNT is 6 in both: the boundary's own six seats and NOTHING from the runtime — no `clock_gettime`, no `mmap`, no `rt_glob_addr`. The count is decoded from the section rather than pattern-matched, because the real trees' static messages (`mmap failed`, …) DO land in the data segment even though their bodies are replaced, so a name search would be a false positive. WOULD FAIL: a synthesized body that starts calling a seat outside the boundary's six, a layout whose bodies stop emitting, or a real tree's import taken through one of the three"
+        (case
+            ( wasmSynthEmit rawMidText False 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.valLayout
+            , wasmSynthEmit rawMidText True 32 (wasmSynthKeys ++ wasmBootStubs) RtLayout.word32Layout
+            )
+         of
+            ( Ok valBytes, Ok w32Bytes ) ->
+                wasmImportCount valBytes == 6 && wasmImportCount w32Bytes == 6
+
+            _ ->
+                False
+        )
+    , check "WASM SAFEPOINT (3/3): `Rt.gcInit`'S GLOB STORE WRAPS ITS ADDRESS — THE w32 INSTRUCTION SHAPE. A boundary import answers an i64 WORD (`() -> i64`), so the store that publishes the region marker needs the address as an i32: `call`, `i32.wrap_i64`, `i64.const 1`, `i64.store`. Emitting `Rt.gcInit` with a stub whose body is `rawcall rt_glob_addr()` (so the seat is import 6, after the boundary's six) must answer Ok with the run `10 06 A7 42 01` and WITHOUT the unwrapped `10 06 42 01`. MEASURED at word32Layout with the program refusal lifted: the module failed to compile with `Compiling function #109 <Rt.gcInit> failed: i64.store[0] expected type i32, found call of type i64`, and every val-arm artifact escapes it only because the val reach never takes `Rt.gcInit`. WOULD FAIL: dropping the `w32` from the glob store (the run reverts to the unwrapped shape), or an import order/arity change that moves the seat's index"
+        (case wasmGlobProbe rawMidText of
+            Err _ ->
+                False
+
+            Ok bytes ->
+                hasRun [ 0x10, 0x06, 0xA7, 0x42, 0x01 ] bytes
+                    && not (hasRun [ 0x10, 0x06, 0x42, 0x01 ] bytes)
+        )
+
     -- THE LATENT SET IS EMPTY, AND THE PROLOGUE IS WHAT IS PINNED (perf
     -- word-arm-latent settle).  The class audit table in `Mid/Rt.elm` named
     -- `Rt.absvector`/`Rt.intern`/`Rt.intInsertAt` — plus `intInsert`/
@@ -21186,6 +21227,171 @@ emitUserSsaAt layout rep rt src =
 
                         [] ->
                             Err "lower: no defuns"
+
+
+{-| V2 WAVE 2 / J4 — THE SAFEPOINT AUDIT'S INSTRUMENTS (ledger #952; the rule
+they pin is stated in Mid/Wasm/Emit.elm's THE SAFEPOINT DISCIPLINE section).
+
+`wasmSynthKeys` is the set the emitter REPLACES by name.  A boundary module
+cannot be emitted from that set alone — `__boot` also needs the printer, the
+Program predicate and the effect loop — so the instruments add a pinned STUB
+trio for those three keys (`wasmFakeDefun`: a body of `0` with the right arity;
+`__boot` reads only their EXISTENCE and arity) and, for the glob-store rung, one
+more stub whose body is `rawcall rt_glob_addr()`.
+
+`wasmSynthEmit` is the audit's module: exactly the collect doors, at an explicit
+value layout.  `wasmGlobProbe` adds the `rt_glob_addr` stub so `Rt.gcInit`'s
+replacement body takes its GLOB-STORE arm — the arm a word32 program reaches and
+no val-arm artifact does.  `wasmImportCount` decodes the module's import section
+(the only accurate reading: an import NAME is also a static-message string in the
+data segment, so a name search would match the real tree's unused messages).
+-}
+wasmSynthKeys : List String
+wasmSynthKeys =
+    [ "Rt.gcAlloc", "Rt.collect", "Rt.gcInit" ]
+
+
+wasmBootStubs : List String
+wasmBootStubs =
+    [ "Rt.printValue", "Rt.hostIsProgram", "Rt.hostRun" ]
+
+
+wasmFakeDefun : String -> Int -> Defun
+wasmFakeDefun key n =
+    { key = key
+    , value =
+        Lam
+            { params = List.map (\i -> { id = i, name = "a" ++ String.fromInt i }) (List.range 1 n)
+            , body = Lit (LNumber 0)
+            }
+    }
+
+
+wasmGlobStub : Defun
+wasmGlobStub =
+    { key = "Test.globStub"
+    , value = Lam { params = [], body = Unsafe (RawCallRaw { sym = "rt_glob_addr", args = [] }) }
+    }
+
+
+wasmSynthEmit : String -> Bool -> Int -> List String -> RtLayout.ValLayout -> Result String (List Int)
+wasmSynthEmit midText wordVal width keys layout =
+    case Rt.loadArm wordVal width midText of
+        Err e ->
+            Err e
+
+        Ok armRt ->
+            case armRt.programPair True True True of
+                Err e ->
+                    Err e
+
+                Ok ( primHalf, gcHalf ) ->
+                    let
+                        stubs =
+                            wasmBootStubs
+                                |> List.indexedMap (\i k -> wasmFakeDefun k (if k == "Rt.hostRun" then 2 else 1))
+                    in
+                    WasmEmit.emitBoundaryModuleAt layout
+                        Rt.rawAbi
+                        (Dict.fromList
+                            (List.map (\d -> ( d.key, d ))
+                                ((wasmGlobStub :: stubs)
+                                    ++ List.filter (\d -> List.member d.key wasmSynthKeys) (primHalf ++ gcHalf)
+                                )
+                            )
+                        )
+                        keys
+
+
+wasmGlobProbe : String -> Result String (List Int)
+wasmGlobProbe midText =
+    wasmSynthEmit midText True 32 (wasmSynthKeys ++ wasmBootStubs ++ [ "Test.globStub" ]) RtLayout.word32Layout
+
+
+{-| Does `needle` occur as a CONTIGUOUS run in `hay`?  TAIL RECURSIVE: a haystack is
+a whole emitted module (tens of thousands of bytes) and an `||` between the arms
+would rebuild a stack frame per byte.
+-}
+hasRun : List Int -> List Int -> Bool
+hasRun needle hay =
+    if List.isEmpty needle then
+        True
+
+    else
+        hasRunGo (List.length needle) needle hay
+
+
+hasRunGo : Int -> List Int -> List Int -> Bool
+hasRunGo n needle hay =
+    if List.take n hay == needle then
+        True
+
+    else
+        case hay of
+            [] ->
+                False
+
+            _ :: rest ->
+                hasRunGo n needle rest
+
+
+uleb : List Int -> Maybe ( Int, List Int )
+uleb bytes =
+    ulebGo 1 0 bytes
+
+
+ulebGo : Int -> Int -> List Int -> Maybe ( Int, List Int )
+ulebGo shift acc bytes =
+    case bytes of
+        [] ->
+            Nothing
+
+        b :: rest ->
+            let
+                acc2 =
+                    acc + modBy 128 b * shift
+            in
+            if b < 128 then
+                Just ( acc2, rest )
+
+            else
+                ulebGo (shift * 128) acc2 rest
+
+
+{-| A module section's PAYLOAD, by id (the header is 8 bytes: magic + version). -}
+wasmSection : Int -> List Int -> Maybe (List Int)
+wasmSection id bytes =
+    case bytes of
+        [] ->
+            Nothing
+
+        sId :: rest ->
+            case uleb rest of
+                Nothing ->
+                    Nothing
+
+                Just ( size, payload ) ->
+                    if sId == id then
+                        Just (List.take size payload)
+
+                    else
+                        wasmSection id (List.drop size payload)
+
+
+{-| The import section's COUNT (id 2, whose payload opens with the entry count). -}
+wasmImportCount : List Int -> Int
+wasmImportCount bytes =
+    case wasmSection 2 (List.drop 8 bytes) of
+        Nothing ->
+            -1
+
+        Just payload ->
+            case uleb payload of
+                Nothing ->
+                    -1
+
+                Just ( n, _ ) ->
+                    n
 
 
 {-| PERF RTDEPS CLOSURE: the WASM twin of `emitUserSsa` — ONE user defun through

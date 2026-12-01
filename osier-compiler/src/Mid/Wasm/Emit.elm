@@ -89,6 +89,37 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitBoundaryModuleAt, emitMod
 -- inside a call, and nothing is left to go stale across one.  The Mid GC is
 -- W4's (it is mid code and lands in wasm natively there).
 --
+-- ============ THE SAFEPOINT DISCIPLINE (ledger #952, V2 wave 2's audit) ============
+-- THE RULE, stated as the property this emitter guarantees: a Value that lives
+-- across a COLLECT SEAT lives in MEMORY (linear memory), never only in a wasm
+-- local.  This is the wasm analog of the QBE lane's spill-slot rule (ledger
+-- #370/#951), and it is enforced by CONSTRUCTION, in two steps:
+--
+--   1. THE SEATS ARE SYNTHESIZED (`synthesizedKeys`: `Rt.gcAlloc`,
+--      `Rt.collect`, `Rt.gcInit`).  The runtime's own trees for those three —
+--      the region collector, its mmap, its mark/sweep — NEVER enter a module:
+--      `synthesizedBody` replaces the body, and `collectImports` takes no
+--      import edge from an exempted defun (so a seat the body would have
+--      rawcalled cannot be declared).  A module therefore contains NO
+--      SCANNING, MOVING OR RECLAIMING code at all.
+--   2. THE SYNTHESIZED BODIES ARE BUMP-ONLY.  `Rt.gcAlloc` takes its bytes
+--      from `__malloc`/`__alloc`, `Rt.collect` answers a fresh nil cell from
+--      the same bump, and `Rt.gcInit` publishes the region marker word.  None
+--      of the three reads, marks, moves or frees a live cell, so no call to
+--      one can invalidate a word another frame holds — in a local, in the
+--      linear-memory cell, or in a caller's argument.
+--
+-- CONSEQUENCE, and it is the whole point: there is no collect seat in an
+-- emitted module, so "a Value live only in a local across a collect seat"
+-- cannot arise here.  A local (i64) is a raw word or a body address; the bump
+-- heap never moves what it holds, and `__reset` rewinds the bump pointer only
+-- BETWEEN host calls, when no wasm value is live.  The hazard becomes real the
+-- day a collecting seat is wired in: then a value crossing it must be stored
+-- into the frame/rooted cell BEFORE the seat, and `TestMain`'s
+-- "WASM SAFEPOINT ..." rows are the instrument that goes red (they pin the
+-- synthesized set by name, the absence of any runtime import from the three
+-- bodies, and the i32-wrapped glob-store shape).
+--
 -- ======================== DETERMINISM (plan §6 R8) ========================
 -- The emitted bytes are a function of the defun list the CALLER passes, in
 -- the caller's order, plus the import list in first-encounter tree order
@@ -3076,10 +3107,19 @@ gcInitCore fx =
             Ok
                 (List.concat
                     [ (case Dict.get "rt_glob_addr" fx.imports of
-                        -- wstore(rt_glob_addr(), 0, marker): the address is
-                        -- already on the stack from the import call.
+                        -- wstore(rt_glob_addr(), 0, marker): the import answers
+                        -- the block's base as an i64 WORD (every import here is
+                        -- `() -> i64`), so the store's ADDRESS operand is that
+                        -- call WRAPPED to i32 — without the `w32` the body is
+                        -- `i64.store` with an i64 address and the module does
+                        -- not validate.  MEASURED (V2 wave 2's J4 probe, at
+                        -- word32Layout with the program refusal lifted): the
+                        -- module failed with "Compiling function #109 <Rt.gcInit>
+                        -- failed: i64.store[0] expected type i32, found call of
+                        -- type i64", and every val-arm artifact escapes it only
+                        -- because the val reach never takes Rt.gcInit.
                         Just globIdx ->
-                            callIdx globIdx ++ i64c regionMarker ++ [ 0x37, 0x03, 0x00 ]
+                            w32 (callIdx globIdx) ++ i64c regionMarker ++ [ 0x37, 0x03, 0x00 ]
 
                         -- No defun in the module reads the glob word, so there
                         -- is nothing to publish to (and no caller could take
