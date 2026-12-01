@@ -1,0 +1,148 @@
+// safepoint.dl — the U-P3 SLOT-COVERAGE contract, in Datalog.
+//
+// THE CONTRACT (what `Mid/Qbe/Lower.elm`'s U-P3 "live-zero" pass promises, and
+// what the pre-`3d75abd` emit broke).  A framed defun's collector scans a
+// PREFIX of its frame: the header's live word `L` says slots `0 .. L-1` are
+// scanned and every slot above it is not.  Before every `Call` (the pass's own
+// conservative safepoint set — every call, not just the allocating ones) the
+// text must show `L` ABOVE every slot that definitely holds a written word; a
+// written word outside the prefix is a word the scavenge never relocates, which
+// is the stale root that killed vecfill at N≈124k.
+//
+// WHY THIS IS A CHECK AND NOT A RE-DERIVATION.  The pass computes `L` from its
+// own must-analysis of the frame's writes (`fullSlotWrite`).  This program
+// recomputes that analysis FROM THE TEXT, so a disagreement is the pass's
+// blindness, named per (defun, block, instruction, slot).  At valBytes==4 the
+// pre-fix pass recognised only `StoreL`/`StoreD`/`Blit`, so every `storew` into
+// a slot was invisible to it and `L` stayed at the prologue's blits.  The
+// analysis here counts `storew` because the ABI says it IS a whole slot at 4
+// bytes (`Abi.storeWidth`, `Facts.lean`'s `slot_write`).
+//
+// WHY EVERY DATAFLOW IS A "MAY" AND THE ONE "MUST" IS ITS COMPLEMENT.  A
+// violation is a property of ONE EXECUTION: if some path reaches a call with a
+// written slot outside the prefix, that execution is unsafe.  So the frame's
+// state is carried as `may_miss` (this slot may be stale on this path) and the
+// "definitely holds a word" fact is `!may_miss`; the live level is carried as
+// `rd` (reachability with the level the last bump established).  That keeps
+// every recursive relation positive, which is what the engine's stratification
+// requires, and it drops the min/intersection merges an equivalent must-form
+// would need (Soufflé refuses both: "cyclic negation", "cyclic aggregation").
+//
+// WHAT IT IS NOT.  It is not a soundness proof (a GC-safe miscompile passes, as
+// with every check in `tools/midcval`), and it does not replace R1/R1b in
+// `Checks.lean`: those ask about VALUE ORIGIN across a call, this asks whether
+// the scanned prefix covers what the text wrote.  A row here is "the emitted
+// live word disagrees with the emitted writes", a fact about the emit alone.
+
+// ---- the input relations (one .facts per relation, from
+//      `midcval --facts <dir>`; see `Midcval/Facts.lean`) ----
+.decl instr(f: symbol, b: symbol, pc: number, op: symbol, dst: symbol, o1: symbol, o2: symbol)
+.input instr
+.decl slot_write(f: symbol, b: symbol, pc: number, slot: number, clr: number, temp: symbol)
+.input slot_write
+.decl call_may_collect(f: symbol, b: symbol, pc: number, callee: symbol)
+.input call_may_collect
+.decl heap_derived(f: symbol, t: symbol)
+.input heap_derived
+.decl live_bump(f: symbol, b: symbol, pc: number, lvl: number)
+.input live_bump
+
+// ---- 1. the instruction graph: within a block, and block-to-block ----
+.decl ipc(f: symbol, b: symbol, pc: number)
+ipc(f, b, pc) :- instr(f, b, pc, _, _, _, _).
+
+.decl step(f: symbol, b: symbol, pc: number, pc2: number)
+step(f, b, pc, pc + 1) :- ipc(f, b, pc), ipc(f, b, pc + 1).
+
+.decl has_step(f: symbol, b: symbol, pc: number)
+has_step(f, b, pc) :- step(f, b, pc, _).
+
+.decl end_pc(f: symbol, b: symbol, pc: number)
+end_pc(f, b, pc) :- ipc(f, b, pc), !has_step(f, b, pc).
+
+// The terminator is an `instr` row at the block's last pc (`Facts.lean`).
+.decl succ(f: symbol, b: symbol, s: symbol)
+succ(f, b, o1) :- instr(f, b, pc, "jmp", _, o1, _), end_pc(f, b, pc).
+succ(f, b, o1) :- instr(f, b, pc, "jnz", _, o1, _), end_pc(f, b, pc).
+succ(f, b, o2) :- instr(f, b, pc, "jnz", _, _, o2), end_pc(f, b, pc).
+succ(f, b, o1) :- instr(f, b, pc, "fall", _, o1, _), end_pc(f, b, pc), o1 != "".
+
+.decl has_pred(f: symbol, b: symbol)
+has_pred(f, b) :- succ(f, _, b).
+.decl no_pred(f: symbol, b: symbol)
+no_pred(f, b) :- ipc(f, b, _), !has_pred(f, b).
+
+// ---- 2. the frame's slots: may_miss, the complement of "definitely written" ----
+// `may_miss(f,b,pc,k)`: some path from the defun's entry reaches this
+// instruction without slot `k` being written a non-zero word since its last
+// clear.  The entry block (and any block with no predecessor) starts with every
+// slot missing, which is the pass's own `emptyBs`.
+.decl slot_dom(f: symbol, k: number)
+slot_dom(f, k) :- slot_write(f, _, _, k, _, _).
+
+.decl has_zero(f: symbol, b: symbol, pc: number, k: number)
+has_zero(f, b, pc, k) :- slot_write(f, b, pc, k, 1, _).
+
+.decl end_miss(f: symbol, b: symbol, k: number)
+.decl may_miss(f: symbol, b: symbol, pc: number, k: number)
+may_miss(f, b, 0, k) :- no_pred(f, b), slot_dom(f, k).
+may_miss(f, b, 0, k) :- succ(f, p, b), end_miss(f, p, k).
+.decl value_write(f: symbol, b: symbol, pc: number, k: number)
+value_write(f, b, pc, k) :- slot_write(f, b, pc, k, 0, _).
+
+may_miss(f, b, pc2, k) :- step(f, b, pc, pc2), may_miss(f, b, pc, k),
+  !value_write(f, b, pc, k).
+may_miss(f, b, pc2, k) :- step(f, b, pc, pc2), has_zero(f, b, pc, k).
+end_miss(f, b, k) :- end_pc(f, b, pc), may_miss(f, b, pc, k).
+
+.decl def_at(f: symbol, b: symbol, pc: number, k: number)
+def_at(f, b, pc, k) :- ipc(f, b, pc), slot_dom(f, k), !may_miss(f, b, pc, k).
+
+// ---- 3. the live word in force: reachability carrying the last bump's level ----
+.decl rd(f: symbol, b: symbol, pc: number, l: number)
+.decl rd_end(f: symbol, b: symbol, l: number)
+// The level a path arrives with, and the block's FIRST instruction's bump if it
+// has one (every call is preceded by a bump, so `storel N, %lp` is usually the
+// second instruction of a block, but a block may open with one).
+rd(f, b, 0, 0) :- no_pred(f, b), !has_bump(f, b, 0).
+rd(f, b, 0, m) :- no_pred(f, b), live_bump(f, b, 0, m).
+rd(f, b, 0, l) :- succ(f, p, b), rd_end(f, p, l), !has_bump(f, b, 0).
+rd(f, b, 0, m) :- succ(f, p, b), rd_end(f, p, _), live_bump(f, b, 0, m).
+rd(f, b, pc2, l) :- step(f, b, pc, pc2), rd(f, b, pc, l), !has_bump(f, b, pc2).
+rd(f, b, pc2, m) :- step(f, b, pc, pc2), rd(f, b, pc, _), live_bump(f, b, pc2, m).
+rd_end(f, b, l) :- end_pc(f, b, pc), rd(f, b, pc, l).
+
+.decl has_bump(f: symbol, b: symbol, pc: number)
+has_bump(f, b, pc) :- live_bump(f, b, pc, _).
+
+// ---- 4. the violations ----
+// A defun is checked when its frame JOINS THE CHAIN (it emits at least one
+// `storel N, %lp`).  A zero-bump frame never bumps and none of its slots is
+// scanned at all; that shape's obligations are R3/R5's, not this one's.
+.decl framed(f: symbol)
+framed(f) :- live_bump(f, _, _, _).
+
+.decl sup(f: symbol, b: symbol, pc: number, k: number, l: number)
+sup(f, b, pc, k, l) :-
+  framed(f), call_may_collect(f, b, pc, _), def_at(f, b, pc, k),
+  rd(f, b, pc, l), k >= l.
+
+.decl viol(f: symbol, b: symbol, pc: number, k: number, l: number)
+viol(f, b, pc, k, n) :- sup(f, b, pc, k, _), n = min l : sup(f, b, pc, k, l).
+
+// A row is ANNOTATED, never filtered: `value` means a heap-derived temp was
+// written to the slot on some path here (so the unscanned word may be a pointer
+// the scavenge must move), `word` that none was.
+.decl holds_value(f: symbol, b: symbol, pc: number, k: number)
+.decl holds_end(f: symbol, b: symbol, k: number)
+holds_end(f, b, k) :- end_pc(f, b, pc), holds_value(f, b, pc, k).
+holds_value(f, b, 0, k) :- succ(f, p, b), holds_end(f, p, k).
+holds_value(f, b, pc2, k) :- step(f, b, pc, pc2), holds_value(f, b, pc, k).
+holds_value(f, b, pc2, k) :- step(f, b, pc, pc2), slot_write(f, b, pc, k, 0, t),
+  heap_derived(f, t).
+
+.decl report(f: symbol, b: symbol, pc: number, k: number, l: number, tag: symbol)
+report(f, b, pc, k, l, "value") :- viol(f, b, pc, k, l), holds_value(f, b, pc, k).
+report(f, b, pc, k, l, "word") :- viol(f, b, pc, k, l), !holds_value(f, b, pc, k).
+
+.output report
