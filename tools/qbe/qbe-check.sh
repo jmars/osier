@@ -1335,6 +1335,44 @@ run_midgc_io midgc-io MidgcIo.main tools/qbe/fixtures/midgc-io.elm
 run_midgc midgc-str MidgcStr.main tools/qbe/fixtures/midgc-str.elm
 run midgc-str MidgcStr.main tools/qbe/fixtures/midgc-str.elm
 
+# ---- THE C1 CLASS, BEHAVIOURALLY (w526's N2 — a permanent arm for the
+#      block-map/first-header collision) ----
+# WHY HERE, AND NOT IN THE midgc PROBE FAMILY: probe-midgc-grow is 6/8 red on a
+# stale 128-B-per-cons premise, and probe-midgc-walk / -verify / -oom die at
+# BUILD (the val arm they compare against is deleted at VAL-REMOVAL V3), so that
+# family is not an oracle today.  The class needs ONE row that runs.
+# THE SUBJECT (tools/qbe/fixtures/c1top.elm): a TRANSIENT 131040-cons frontier
+# (8.39 MB of 64-byte blocks) with a 200-cons live set, at a PINNED 8 MB ceiling
+# (QBE_MIDGC_MAXMB=8, so growth cannot carry the run past the collision) with
+# the nursery OFF (QBE_MIDGC_YOUNG=0, the mark-sweep path).
+# WHAT IT CATCHES, MEASURED BOTH WAYS (w512 -> w520 -> w526): UNFIXED (w64
+# `bmBytes = capBytes / 64`, no tail) 3/3 rc 1 'qbe-rt: midgc: out of memory'
+# with the last collect `mark=31 swept=8388544 sweepUs=3` — the sweep NO-OPED
+# because map bytes sat on the first block's header and Rt.gcSweep read class
+# 16448; FIXED (the +16 tail in both arms) 3/3 rc 0 out=131240 with
+# `markUs=5 sweepUs=1251..1617`.  THE sweepUs DISCERNER IS PART OF THE
+# ASSERTION: an exit code alone is not enough — a collector that silently stops
+# sweeping would still print the number — and a real walk of the same 8.39 MB
+# frontier is >1 ms against the no-op's single digits.
+C1_SRC="$ROOT/tools/qbe/fixtures/c1top.elm"
+C1_BIN="$(QBE_MIDGC=1 "$ROOT/tools/qbe/qbe-mk.sh" "$C1_SRC" C1Top.main "$TMP/c1top" 2>"$TMP/c1top-mk.err")"
+if [ -z "$C1_BIN" ] || [ ! -x "$C1_BIN" ]; then
+  echo "FAIL c1-mapheader: qbe-mk could not build $C1_SRC:"; sed 's/^/    /' "$TMP/c1top-mk.err"; FAIL=1
+else
+  c1_out="$(QBE_MIDGC_YOUNG=0 QBE_HEAP_MB=8 QBE_MIDGC_MAXMB=8 QBE_MIDGC_STATS=1 timeout 120 "$C1_BIN" C1Top.main 2>"$TMP/c1top.stats")"
+  c1_rc=$?
+  c1_sweep="$(sed -n 's/.*sweepUs=\([0-9][0-9]*\).*/\1/p' "$TMP/c1top.stats" | tail -n 1)"
+  if [ "$c1_rc" -ne 0 ]; then
+    echo "FAIL c1-mapheader: the 8 MB ceiling run exited $c1_rc (out='$c1_out') — the C1 signature is a die with a ~2 KB live set; stats: $(tr '\n' '|' < "$TMP/c1top.stats")"; FAIL=1
+  elif [ "$c1_out" != "131240" ]; then
+    echo "FAIL c1-mapheader: printed '$c1_out', want 131240 (131040 transient conses + 200 live)"; FAIL=1
+  elif [ -z "$c1_sweep" ] || [ "$c1_sweep" -le 500 ]; then
+    echo "FAIL c1-mapheader: the last collect's sweepUs is '${c1_sweep:-<missing>}', want > 500 — the sweep did not walk the frontier (map bytes over the first block's header make Rt.gcSweep read a garbage class and NO-OP); stats: $(tr '\n' '|' < "$TMP/c1top.stats")"; FAIL=1
+  else
+    echo "PASS c1-mapheader: the transient 8.39 MB frontier at an 8 MB ceiling completes (out=131240) AND the last collect really swept (sweepUs=$c1_sweep > 500, $(sed -n 's/^midgc: c=\([0-9]*\) mark=\([0-9]*\).*/c=\1 mark=\2/p' "$TMP/c1top.stats" | tail -n 1)) — the map's 16-byte tail is not the first block's header"
+  fi
+fi
+
 # nice-to-have 9: a result whose printed form EXCEEDS the old 16384-byte print
 # buffer (~24KB here).  Both runners stream now, so native and VM must agree
 # at this size; before the fix native died with "print failed" and the VM with
