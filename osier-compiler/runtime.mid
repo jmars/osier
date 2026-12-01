@@ -3537,12 +3537,45 @@ defun Rt.valEntry(tabN : val, nameN : val) -> val {
 defun Rt.argvInstall(modeN : val, nargsN : val, argvN : val) -> val {
   word mode = payload(modeN, 0);
   word tab = wload(rawcall rt_glob_addr(), 3);
+  // >>> QBE_W32-ONLY
+  // (W500) THE VALUES TABLE IS A C-HEAP BASE AND IT RIDES A NUMBER VALUE ON THE
+  // NEXT LINE (`mknum(tab)`), so at four bytes that box holds [0, 2^32) and a
+  // table above it truncates silently.  Same class, same bound, same refusal as
+  // the entry block at Rt.main (W497): the review's should-fix named `blk` here
+  // but `tab` is boxed on BOTH paths of this defun (the mode-0 early return
+  // below still calls `Rt.valEntry(mknum(tab), ...)`), so guarding only the
+  // later one would leave the first box fail-open.  Same SHAPE as the entry
+  // guard (an assignment whose both arms return — Mid has no fall-through, so a
+  // statement `if` is only legal as a block's terminator); the returned value is
+  // `mknil` rather than `0` because this defun returns `val` and `return 0` is
+  // REFUSED (MEASURED, the w32 splice: "return is word but '-> val' is declared
+  // [Rt.argvInstall: J6]").
+  val tabBad = if (tab >= 4294967296) {
+    call Rt.die(rawstr("qbe-rt: the values table is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+    return mknil;
+  } else {
+    return mknil;
+  };
+  // <<< QBE_W32-ONLY
   word ent = payload(call Rt.valEntry(mknum(tab), mknum(rawstr("*argv*"))), 0);
   if (mkbool(mode == 0)) {
     vecstore(ent, 0, mknil);
     return mknil;
   }
   word blk = rawcall malloc(24);
+  // >>> QBE_W32-ONLY
+  // (W500) AND THE INSTALL BLOCK ITSELF (`mknum(blk)` reaches Rt.argvGo at the
+  // bottom of this defun), same class and bound.  It is a SECOND check rather
+  // than one sum with `tab` because `blk` does not exist on the mode-0 path
+  // above, and a guard that has to reason about which path it is on is a guard
+  // that can be wrong.
+  val blkBad = if (blk >= 4294967296) {
+    call Rt.die(rawstr("qbe-rt: the *argv* install block is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+    return mknil;
+  } else {
+    return mknil;
+  };
+  // <<< QBE_W32-ONLY
   // >>> QBE_VAL-ONLY
   word acc = rawcall malloc(40);
   // <<< QBE_VAL-ONLY
@@ -10335,6 +10368,23 @@ defun Rt.parseArgsGo(blk : val, j : val) -> val {
   // See Rt.main's note for the measurement.
   word argStr = rawcall strdup(wload(argvW, 2 + payload(j, 0)));
   // <<< QBE_W32-ONLY
+  // >>> QBE_W32-ONLY
+  // (W500) THE SAME BOUND AT THE READER'S BOX (the W497 entry guard runs before
+  // any of these allocations exist, so it cannot see them): `argPtr` is inside
+  // `abuf` (malloc(648) in Rt.main) and `argStr` is the strdup above, and BOTH
+  // ride number Values into `Rt.parseArg` on the next line.  A mid-run brk
+  // failure is what makes this a live seat rather than a theoretical one: glibc
+  // falls back to mmap per allocation, so one of these two can land above 2^32
+  // in a run whose entry block did not — the exact per-allocation shape the
+  // W497 row's rationale names.  Checked at the box, which is where the
+  // truncation is.
+  val argsBad = if ((argPtr >= 4294967296) + (argStr >= 4294967296) != 0) {
+    call Rt.die(rawstr("qbe-rt: an entry-argument pointer is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+    return mknil;
+  } else {
+    return mknil;
+  };
+  // <<< QBE_W32-ONLY
   word rc = payload(call Rt.parseArg(mknum(argPtr), mknum(argStr)), 0);
   if (mkbool(rc != 0)) {
     return mknum(2);
@@ -10552,6 +10602,21 @@ defun Rt.main(argc : word, argv : word) -> word {
   wstore(pblk, 0, abuf);
   wstore(pblk, 1, argv);
   wstore(pblk, 2, entry_nargs);
+  // >>> QBE_W32-ONLY
+  // (W500) THE THIRD DRIVER SEAT OF THE W497 CLASS: `pblk` is malloc(24) just
+  // above and it is handed to `Rt.parseArgsGo` as a number Value on the next
+  // line, so at four bytes its payload is the low half of the address.  The
+  // entry guard at the top of this defun checks the addresses IT boxes (mblk,
+  // entry) and runs before this allocation exists, so a mid-run brk failure
+  // that sends THIS malloc to mmap truncates here with no die — which is why
+  // the check belongs at the seat.
+  word pblkBad = if (pblk >= 4294967296) {
+    call Rt.die(rawstr("qbe-rt: the driver's argument block is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+    return 0;
+  } else {
+    return 0;
+  };
+  // <<< QBE_W32-ONLY
   val prc = call Rt.parseArgsGo(mknum(pblk), mknum(0));
   word pre = if (mkbool(payload(prc, 0) != 0)) { rawcall exit(2); return 0; } else { return 0; };
   // THE ENTRY-ARG ROOT, AND WHAT IT COVERS (perf word-arm-corpusrun).

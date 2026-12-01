@@ -6120,6 +6120,73 @@ checks rt rawMidText =
                     , ( "and its module carries no staging sentence at all", Maybe.map (hasStageMsg >> not) mod64 |> Maybe.withDefault False )
                     ]
         )
+    -- === W500: THE REST OF THE BOXED C-HEAP SEATS (a block of its own, so a
+    -- concurrent TestMain edit stays disjoint; nothing above or below moves) ===
+    , check "W500 (THE DRIVER'S OTHER BOXED C-HEAP SEATS ARE FAIL-CLOSED TOO) — the W497 guard checks the two addresses the ENTRY block boxes (`mblk`, `entry`) and it runs BEFORE the driver's later allocations exist, so the seats the review's should-fix named carried no check at all: `pblk` (malloc(24), boxed into `Rt.parseArgsGo`), the entry-argument pair `argPtr` (inside `abuf` = malloc(648)) and `argStr` (a strdup), both boxed into `Rt.parseArg`, and in `Rt.argvInstall` the values TABLE (`tab`, `wload`ed from rt_glob's word 3) and the install block (`blk` = malloc(24)), boxed into `Rt.valEntry` and `Rt.argvGo`. The falsifier is the same one the W497 row names and it is PER ALLOCATION: a mid-run brk failure sends ONE of these mallocs to mmap and the 4-byte box truncates with no die, in a run whose entry block was below the bound — `MALLOC_MMAP_THRESHOLD_=1` cannot show it because the entry guard fires first. Each guard therefore sits at the box it guards, inside a QBE_W32-ONLY region (the 8-byte arms are exact and carry no new text), and refuses BY NAME through `Rt.die` in the entry guard's own words and with its own remedy."
+        (let
+            splice32 =
+                Result.withDefault "" (Rt.spliceArm True 32 rawMidText)
+
+            splice64 =
+                Result.withDefault "" (Rt.spliceArm True 64 rawMidText)
+
+            main32 =
+                defunText "Rt.main" splice32
+
+            main64 =
+                defunText "Rt.main" splice64
+
+            args32 =
+                defunText "Rt.parseArgsGo" splice32
+
+            args64 =
+                defunText "Rt.parseArgsGo" splice64
+
+            inst32 =
+                defunText "Rt.argvInstall" splice32
+
+            inst64 =
+                defunText "Rt.argvInstall" splice64
+
+            pblkMsg =
+                "qbe-rt: the driver's argument block is above 2^32"
+
+            argsMsg =
+                "qbe-rt: an entry-argument pointer is above 2^32"
+
+            tabMsg =
+                "qbe-rt: the values table is above 2^32"
+
+            blkMsg =
+                "qbe-rt: the *argv* install block is above 2^32"
+
+            bounds =
+                [ "(pblk >= 4294967296)", "(argPtr >= 4294967296)", "(argStr >= 4294967296)", "(tab >= 4294967296)", "(blk >= 4294967296)" ]
+
+            diesWith msg text =
+                countOf msg text == 1 && String.contains ("call Rt.die(rawstr(\"" ++ msg) text
+
+            guardedBefore bound seat text =
+                let
+                    at =
+                        firstIndexOf bound text
+                in
+                at >= 0 && at < firstIndexOf seat text
+        in
+        allChecks
+            [ ( "`Rt.main` guards `pblk` BY NAME at the bound", diesWith pblkMsg main32 && countOf "(pblk >= 4294967296)" main32 == 1 )
+            , ( "...and the guard precedes the box it guards", guardedBefore "(pblk >= 4294967296)" "call Rt.parseArgsGo(mknum(pblk)" main32 )
+            , ( "`Rt.parseArgsGo` guards BOTH entry-argument pointers, not one", diesWith argsMsg args32 && countOf "(argPtr >= 4294967296)" args32 == 1 && countOf "(argStr >= 4294967296)" args32 == 1 )
+            , ( "...before `Rt.parseArg` boxes them", guardedBefore "(argStr >= 4294967296)" "call Rt.parseArg(mknum(argPtr), mknum(argStr))" args32 )
+            , ( "`Rt.argvInstall` guards the values table — the box its EARLY-RETURN path takes", diesWith tabMsg inst32 && countOf "(tab >= 4294967296)" inst32 == 1 )
+            , ( "...and the install block it hands to `Rt.argvGo`", diesWith blkMsg inst32 && countOf "(blk >= 4294967296)" inst32 == 1 )
+            , ( "...each before its own box", guardedBefore "(tab >= 4294967296)" "call Rt.valEntry(mknum(tab)" inst32 && guardedBefore "(blk >= 4294967296)" "call Rt.argvGo(mknum(blk)" inst32 )
+            , ( "the 8-byte splice carries NONE of the four sentences (they are W32-ONLY text)", List.all (\m -> countOf m main64 == 0 && countOf m args64 == 0 && countOf m inst64 == 0) [ pblkMsg, argsMsg, tabMsg, blkMsg ] )
+            , ( "and none of the five bounds", List.all (\b -> countOf b main64 == 0 && countOf b args64 == 0 && countOf b inst64 == 0) bounds )
+            , ( "every bound is present EXACTLY once at 32 — no seat forgotten, none doubled", List.all (\b -> countOf b (main32 ++ args32 ++ inst32) == 1) bounds )
+            , ( "the absence witness is not vacuous (the same needle is FOUND at 32)", firstIndexOf pblkMsg main64 == -1 && firstIndexOf pblkMsg main32 >= 0 )
+            ]
+        )
     , check "VAL-REMOVAL U1c-1 R9 (D1, the U1b review's F1) — THE PROVEN-INT COMPARE IS A VALUE-WORD COMPARE: `a != b` on two typed `int` parameters with `rep` ON (run.js's default) lowers at `word32Layout` to `=w ceqw` and NOT `=l ceql` — the hardcoded `=l ceql` was `invalid type for first operand %s in ceql` at qbe for a construct the width gate ADMITS, i.e. a 4-byte compile that died at assembly. The widening that follows stays `=l extuw` (the flag word is a `w` at both widths). At 8 bytes the compare is `=l ceql`, byte-identical to its pre-unit spelling"
         (let
             -- THE F1 SHAPE, in the form a hand-built probe can carry: the
