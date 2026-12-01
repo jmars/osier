@@ -376,6 +376,24 @@ extern ceil(x : f64) -> f64;
 //   slot 36  scavBytes  body bytes copied out of the young space by the LAST
 //                       scavenge (the per-event stats pair with slot 37)
 //   slot 37  scavBodies blocks copied (promoted) by the last scavenge
+//   slot 38  _pad38     }
+//   slot 39  _pad39     }  HOLES, named so the slots below keep their numbers:
+//                       the stats printer's digit scratch is 20 bytes ENDING at
+//                       BYTE 320 (Rt.gcNum writes them one digit at a time,
+//                       downwards from there), so bytes 300..319 are the
+//                       printer's, not the collector's.  Nothing that must
+//                       survive a stats line may live in them.
+//   slot 40  youngUsed  the young space's ALLOCATED HIGH-WATER: the monotone
+//                       maximum of `youngCursor` over every epoch, taken by the
+//                       scavenge BEFORE it resets the cursor.  The nursery is a
+//                       bump allocator that restarts at youngStart every epoch,
+//                       so [youngCursor, youngUsed) is exactly "allocated once,
+//                       left behind, untouched since" and [youngUsed, youngEnd)
+//                       is virgin memory.  The 4-byte copier's left-over arm is
+//                       the only reader (Rt.gcScavPtr's U1c-3e note); the
+//                       8-byte twin still bounds by the cursor, so this field is
+//                       written in a QBE_W32-ONLY region and reads 0 there —
+//                       NOT because it is meaningful at 8 bytes.
 //
 //   ---- THE STRING-STREAM REGISTRY (O5 — NOT a Region field) -----------
 //   The registry lives in the GLOBALS BLOCK at words 14..15 (ssN at 15,
@@ -438,6 +456,9 @@ struct Region {
   scavenges : word;
   scavBytes : word;
   scavBodies : word;
+  _pad38 : word;
+  _pad39 : word;
+  youngUsed : word;
 }
 // THE FRAME HEADER LAYOUT (midlang-u6) — the name -> word-slot table.  Before
 // this struct frameBlock/frame-enter/frame-leave spelled the header as
@@ -6084,6 +6105,13 @@ defun Rt.gcInit(dummy : val) -> val {
       wstore(base, 35, 0);
       wstore(base, 36, 0);
       wstore(base, 37, 0);
+      // >>> QBE_W32-ONLY
+      // (U1c-3e) THE LEFT-OVER BOUND: nothing is allocated yet, so the young
+      // space's high-water is its base.  The 8-byte twin's copier does not read
+      // the field (see the slot-38 note), so this line is inside a width arm to
+      // keep the 8-byte emit byte-identical.
+      wstore(base, 40, capEnd);
+      // <<< QBE_W32-ONLY
       // >>> QBE_WORDVAL-ONLY
       // THE ALLOCATION CENSUS'S TABLE (QBE_ALLOC_CENSUS), installed AFTER the
       // region word is published above — the ordering is the safety argument:
@@ -7725,7 +7753,37 @@ defun Rt.gcScavPtr(ptr : word) -> word {
     }
     return ptr;
   }
-  if (mkbool(ptr >= region->youngCursor)) {
+  // (U1c-3e) THE LEFT-OVER ARM: ALLOCATED-AND-ABANDONED vs NEVER-ALLOCATED.
+  // The nursery is a bump allocator that RESETS to youngStart every epoch
+  // (Rt.gcScavenge's epilogue), so after the first scavenge the block at
+  // youngStart is above the cursor while its header and its body are intact —
+  // only a FORWARDED block is poisoned, and this one was not reached.  The old
+  // guard answered EVERY pointer >= the cursor unchanged on the argument
+  // "there is nothing there to copy", which is true only ABOVE the allocated
+  // high-water: below it a real block was left naming young space, and the next
+  // epoch's allocations reuse exactly that memory (MEASURED, w530 churn at 4
+  // bytes: the young space runs to its 1 MiB ceiling and then restarts at 64
+  // bytes, so the abandoned range IS the reused range).
+  //
+  // THE BOUND IS THE HIGH-WATER, NOT A HEURISTIC: `youngUsed` (slot 40) is the
+  // monotone maximum of the cursor over every epoch, taken by the scavenge
+  // before it resets, so [youngCursor, youngUsed) is "allocated once, untouched
+  // since" and [youngUsed, youngEnd) is virgin memory whose header word is the
+  // mapping's zero — nothing there to copy, exactly as before.
+  //
+  // THE CLASS TEST protects the one thing the bound cannot: a pointer that is
+  // not a block START (the tag-1 BYTE CURSOR class, ledger #315/#360 — an
+  // interior address reads a BODY word as a header).  A class the heap cannot
+  // name (`0`, or `>= numClass` — the bound gcAllocGo enforces and
+  // gcPromoteAlloc does not) is what such a read produces, so it is answered
+  // unchanged, the pre-fix behaviour, instead of promoted into a wild copy.
+  //
+  // THE SHAPE IS A ONE-SIDED DIVERGING `if` (the arm's arms must not both fall
+  // through — J7): the cursor test is multiplied in, so `stayW != 0` means
+  // "this pointer is above the cursor AND there is nothing to copy".
+  word lcls = (flags >> 2) & 4194303;
+  word stayW = (ptr >= region->youngCursor) * ((ptr >= region->youngUsed) + (lcls == 0) + (lcls >= region->numClass));
+  if (mkbool(stayW != 0)) {
     return ptr;
   }
   word kind = (flags >> 24) & 15;
@@ -8151,6 +8209,15 @@ defun Rt.gcScavenge(dummy : val) -> val {
   // <<< QBE_W32-ONLY
   call Rt.gcScavRemembered(mknum(0));
   call Rt.gcScavDrain(mknum(0));
+  // >>> QBE_W32-ONLY
+  // (U1c-3e) THE LEFT-OVER BOUND, taken BEFORE the reset: the epoch that is
+  // ending was allocated up to `youngCursor`, and the epilogue below moves the
+  // cursor back to youngStart, so every block of this epoch lands ABOVE it.
+  // Monotone (an earlier epoch may have gone higher), which is what keeps a
+  // block from a two-epochs-ago batch repairable.  W32-only: the 8-byte twin's
+  // copier does not read it and the 8-byte emit must not move.
+  region->youngUsed = region->youngUsed + (region->youngUsed < region->youngCursor) * (region->youngCursor - region->youngUsed);
+  // <<< QBE_W32-ONLY
   region->youngCursor = region->youngStart;
   region->rsTop = 0;
   region->scavenges = region->scavenges + 1;
