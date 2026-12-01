@@ -177,16 +177,21 @@ type alias Flags =
 {-| THE ONE PLACE the knob selects the layout INSTANCE (VR3b1; widened by
 VAL-REMOVAL V1/U1a).
 
-`QBE_VALREP` picks the ARM and `QBE_WORDWIDTH` picks the word arm's WIDTH:
-val -> `valLayout` (a 40-byte cell has no word width), word + 64 ->
-`wordLayout` (`l`), word + 32 -> `word32Layout` (`w`).  A `Result` rather than
-an instance because the two combinations the drivers refuse must be refused HERE
-too — `selfhost/NativeMain.elm` builds the flag record directly and never passes
-through `run.js`, so a silent default in this function would be reachable from
-the native driver with no loud line anywhere.  The refusals mirror run.js's
-word-for-word (same shapes, exit 2 there): an unknown width is NEVER resolved to
-64 (the `QBE_VALREP` precedent, run.js:468-473), and 32 with the val arm is
-refused rather than ignored.
+`QBE_WORDWIDTH` picks the WORD ARM'S WIDTH: 64 -> `wordLayout` (`l`), 32 ->
+`word32Layout` (`w`).  A `Result` rather than an instance because a width the
+drivers refuse must be refused HERE too — `selfhost/NativeMain.elm` builds the
+flag record directly and never passes through `run.js`, so a silent default in
+this function would be reachable from the native driver with no loud line
+anywhere.  An unknown width is NEVER resolved to 64 (the `QBE_VALREP`
+precedent).
+
+VAL-REMOVAL V3 DELETED THE VAL ARM, and the arm flag is refused by NAME here as
+well as in `run.js` (exit 2 there): a `wordVal = False` flag record is the ONE
+thing this function must never answer with a layout, because answering
+`valLayout` would compile the 40-byte cell that no longer has a driver, a gate
+row or an instrument behind it.  The flag itself stays in the record — every
+splice and emitter still branches on it — but `False` is now a refusal, not an
+arm.
 -}
 layoutOf : Flags -> Result String RtLayout.ValLayout
 layoutOf flags =
@@ -194,11 +199,7 @@ layoutOf flags =
         Err ("qbe: QBE_WORDWIDTH=" ++ String.fromInt flags.wordWidth ++ " is not a word width (expected 32 or 64)")
 
     else if not flags.wordVal then
-        if flags.wordWidth == 32 then
-            Err "qbe: QBE_WORDWIDTH=32 cannot be asked for with QBE_VALREP=val — the val arm's 40-byte cell has no word width (VAL-REMOVAL V1); set QBE_VALREP=word for a 32-bit-word compile"
-
-        else
-            Ok RtLayout.valLayout
+        Err "qbe: QBE_VALREP=val is DELETED (VAL-REMOVAL V3) — the 40-byte {tag,payload} cell is gone and the word arm is the only representation; set wordVal = True with QBE_WORDWIDTH=64|32"
 
     else if flags.wordWidth == 32 then
         Ok RtLayout.word32Layout
