@@ -1208,6 +1208,42 @@ checks rt rawMidText =
     , check "pretty shares variable names"
         (Rep.pretty (Rep.TFun (Rep.TVar (Rep.var 0 Rep.KType Rep.FNone)) (Rep.TVar (Rep.var 0 Rep.KType Rep.FNone))) == "a -> a")
 
+    -- P8 — THE CONSTRUCTOR VARIABLE'S SPELLING. A `KArrow`-kinded variable (the
+    -- `f` of `f a`) takes its letter from the CONSTRUCTOR series (`f`, `g`, …)
+    -- instead of the value series (`a`, `b`, …), so an error message never says
+    -- `a` where it means a type constructor — `Rep.pretty` used to print
+    -- `f : Type -> Type` as `a`, indistinguishable from a value variable (the
+    -- `hkt_binder_rigid`/`hkt_partial_overapply` messages were the MEASURED
+    -- case). A name already assigned is skipped, so two variables in one
+    -- message never print alike. WOULD FAIL: the pre-P8 single-alphabet naming
+    -- (both rows' first clause), and a naming that reused a taken name (the
+    -- skip row).
+    , check "P8 a KArrow variable prints as a CONSTRUCTOR letter — `f : Type -> Type` renders `f`, and applied to a value variable it renders the source's `f a` shape (the pre-P8 printer said `a` and `a a`)"
+        (Rep.pretty (Rep.TVar (Rep.var 0 (Rep.KArrow Rep.KType Rep.KType) Rep.FNone)) == "f"
+            && Rep.pretty
+                (Rep.TApp (Rep.TVar (Rep.var 0 (Rep.KArrow Rep.KType Rep.KType) Rep.FNone))
+                    [ Rep.TVar (Rep.var 1 Rep.KType Rep.FNone) ]
+                )
+                == "f a"
+        )
+    , check "P8 a taken name is skipped: six value variables exhaust `a`-`f`, so the CONSTRUCTOR variable after them prints `g`, not a second `f` (a printer with two independent counters reds here)"
+        (Rep.pretty
+            (Rep.TFun (Rep.TVar (Rep.var 1 Rep.KType Rep.FNone))
+                (Rep.TFun (Rep.TVar (Rep.var 2 Rep.KType Rep.FNone))
+                    (Rep.TFun (Rep.TVar (Rep.var 3 Rep.KType Rep.FNone))
+                        (Rep.TFun (Rep.TVar (Rep.var 4 Rep.KType Rep.FNone))
+                            (Rep.TFun (Rep.TVar (Rep.var 5 Rep.KType Rep.FNone))
+                                (Rep.TFun (Rep.TVar (Rep.var 6 Rep.KType Rep.FNone))
+                                    (Rep.TVar (Rep.var 7 (Rep.KArrow Rep.KType Rep.KType) Rep.FNone))
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+            == "a -> b -> c -> d -> e -> f -> g"
+        )
+
     -- Type.Representation substitution/zonk/occurs.
     , check "zonk replaces a type variable"
         (Rep.zonk (Rep.extend (Rep.var 0 Rep.KType Rep.FNone) Rep.tInt Rep.emptySubst) (Rep.TVar (Rep.var 0 Rep.KType Rep.FNone)) == Rep.tInt)
@@ -36097,9 +36133,9 @@ a5HktU2Rows =
             Err _ ->
                 False
         )
-    , check "A5 U2 (k) `kindNote` names the kind when a CONSTRUCTOR variable meets a NON-variable, where `Rep.pretty` can only say `a` for it. A note that fired only for var-vs-var (U1's) reds here"
+    , check "A5 U2 (k) `kindNote` names the kind when a CONSTRUCTOR variable meets a NON-variable, where `Rep.pretty` alone cannot say it (P8: the variable prints `f`, not `a`, but the KIND is still invisible in a bare `f`). A note that fired only for var-vs-var (U1's) reds here"
         (Uni.describe (Uni.CannotUnify (Rep.TVar (karrowVar 141)) (Rep.TCon "List" [ Rep.tInt ]))
-            == "cannot unify a with List Int (kind mismatch: a type-constructor variable of kind Type -> Type vs a value type)"
+            == "cannot unify f with List Int (kind mismatch: a type-constructor variable of kind Type -> Type vs a value type)"
         )
     , check "A5 U2 (l) THE DOOR OPENS: `idk : f a -> f a` is ADMITTED now (U1 refused every lower-head application by name), and the two rules the door keeps still refuse — a constructor variable used as a TYPE, and one taking a constructor variable as an argument"
         (doorAdmits "module Mini exposing (..)\n\nidk : f a -> f a\nidk x =\n    x\n"

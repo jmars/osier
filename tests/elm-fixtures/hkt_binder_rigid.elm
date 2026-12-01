@@ -8,10 +8,11 @@ module HktBinderRigid exposing (main)
 -- — the same sentence a KType skolem gets, and the reason a body cannot
 -- identify the constructor variable with `List`:
 --
---   err type error at 13:5: type variable a is rigid (from the signature) and
+--   err type error at 25:5: type variable f is rigid (from the signature) and
 --   cannot be unified with List
 --
--- (`Rep.pretty` renders a KArrow skolem as `a` — P8's naming, not this rule.)
+-- (`Rep.pretty` names a KArrow skolem from the CONSTRUCTOR series — `f`, P8 —
+-- so the message says `f` where a value variable would say `a`.)
 
 
 use : (type f. f a -> f a) -> String

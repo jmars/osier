@@ -1734,3 +1734,96 @@ join it (no-equation unchanged, String refusal, Float accept). The Task
 interpreter's `TaskNow` branch checks honestly now: the recount
 (`tools/osier-recount-runTask.sh`) moves 16/20 → 17/20 with three remaining
 failures, and `row-gadt.md` §4b is re-measured to match.
+
+---
+
+## 16. D1 — a row-GADT-refined index in a LATER argument: the shape the brief names COMPILES; the wall one seat down is the RIGID ROW-EXTENSION guard (`tier_R`), not an argument-order rule
+
+D1 was dispatched as a PROBE-ONLY unit: "a row-GADT-refined index supplied by a LATER
+argument (`Event from to -> { to | n : Int } -> String`) is refused at the call — write the
+probe, identify which rule fires (file:line), NO behaviour change." The measurement
+corrects the premise, so this section records what is actually true on this tree.
+
+Provenance: `main` @ `2917c78`, worktree `w510`, `compiler.js` built through the seam
+(3,392,155 B). Probes live OUTSIDE the tree in `.cnc/tmp-w510/probe/d1/` (nothing in-tree);
+verdicts are the `.ssa` payloads of `QBE_ENTRY=<Mod>.main node run.js <f>.elm <f>.ssa` [M].
+
+### 16.1 The probe table, verbatim
+
+| probe | shape (the differing part) | verdict |
+|---|---|---|
+| `d1a` | **the brief's shape**: `readFrom : type from to. Event from to -> { to \| n : Int } -> String`, called `readFrom Unlock { closed = 0, n = 1 }` | **compiles** |
+| `d1b` | the same with the record FIRST: `{ to \| n : Int } -> Event from to -> String` | **compiles** (the index is refined by the LATER ctor, exactly the order the brief names) |
+| `d1c` | `Event to` (one index) -> `{ to \| n : Int }` | **compiles** |
+| `d1d` | the record param is the FSM's `State to` alias (`type alias State marker = { marker \| n : Int }`) | **compiles** |
+| `d1e` | the call passes an annotated top-level record `s : { closed : Int, n : Int }` | **compiles** |
+| `d1f` | the reader is passed IN at rank-2 (`use : (type from to. Event from to -> { to \| n : Int } -> String) -> String`), i.e. the binder is SKOLEMISED | **compiles** |
+| `d1g` | the call sits inside a body whose own signature makes `from`/`to` RIGID (`run : type from to. Event from to -> { to \| n : Int } -> String`) | **compiles** |
+| `d1i` | the refined index is used by the later argument's row AND the result (`-> { to \| n : Int }`) | **compiles** |
+| `d1k` | the call sits inside an outer `case` that has ALREADY refined the index | **compiles** |
+| `d1l` | **NO GADT, NO branch**: `f : type to. { to \| n : Int } -> Int`, body `st.open` | `err ... type variable a is rigid (from the signature) and cannot be unified with {open:a\| b}` |
+| `d1h` | the row is supplied by the CALLER: `caller : type r. { r \| n : Int } -> String`, body `readFrom Unlock st` | `err ... type variable a is rigid (from the signature) and cannot be unified with {\| a}` |
+| `d1j` | **the CHAIN**: `chain : type from mid to. Event from mid -> Event mid to -> { to \| n : Int } -> String`, arms `Unlock -> case b of Unlock -> …` | `err type error at 15:13: non-exhaustive case: missing Open` |
+| `d1j2` | the same chain with every inner arm written out | `err type error at 28:45: type variable a is rigid (from the signature) and cannot be unified with {open:a\| b}` |
+
+So there is no call-site rule about the ORDER of arguments: `to` refined by a ctor and
+consumed by an argument to its right — the brief's own signature — checks in nine
+arrangements, including the rank-2 and the already-refined-call-body ones. What refuses is
+the two shapes where the row must come from somewhere the SIGNATURE does not contain
+(`d1h`: the caller's bare `r`; `d1j`/`d1j2`: a CHAINED index, the later event's `mid`).
+
+### 16.2 The rule that fires, at file:line
+
+Both refusals are the same guard, in its two arms.
+
+1. **The rigid row-EXTENSION guard** (`d1j2`, `d1l`). `rewrite` must expose a field the
+   row variable does not know, so it EXTENDS the tail — allowed only when the tail is not
+   rigid: `Type/Unify.elm:1096-1119`, `Err (RigidRowE a)` at `:1117`. `unifyRow` turns it
+   into `Err (RigidVar a (TRecord r2))` (`:900-901`) and `describe` prints
+   `"type variable … is rigid (from the signature) and cannot be unified with …"` at
+   `:1316-1317`. `d1l` is the discriminator: the SAME bytes come out of a program with no
+   GADT and no branch, so the message identifies this seat and not a refinement rule. The
+   `{open:a| b}` the message prints is the OTHER operand of that unification — the access
+   row `st.open` infers — not the signature's row (`{n:Int| a}`); the guard's own
+   fresh-field view (`{fields = [], tail = RVar beta}`) is what the branch arm hands out
+   instead, `:1099-1116` [I, from the code and the two operand shapes].
+2. **The rigid tail with no fields at all** (`d1h`): `bindRowVar`'s non-branch arm,
+   `Type/Unify.elm:975-981`.
+
+**And the door that makes `d1a` work is the same seat's BRANCH arm**: in branch mode the
+extension is not refused, it is CAPTURED as the branch's local row equation
+(`pushEq` at `:1104-1115` in `rewriteLiteral` — the call at `:1113`; `:962`/`:969` in
+`bindRowVar`), the fresh-field view is handed out, and the equation dies at branch end. That is why the one-event shapes
+check and the chained ones do not: the equation is per BRANCH, and `d1j`'s second argument
+needs the OUTER branch's `mid` inside an INNER `case` of its own.
+
+`d1j`'s symptom is one seat later still: `requireExhaustive` (`Type/Infer.elm:4607-4646`)
+takes the ZONKED scrutinee as the authority and refuses to refute on a flexible one, and
+the later event's scrutinee arrives with the chained index still rigid, so `Exhaustive.check`
+reports `missing Open` (`Type/Infer.elm:4696`) for an arm that cannot occur. That is an
+OVER-refusal (sound direction): the program is well typed, the checker cannot see it.
+
+### 16.3 Why this is `tier_R`, and why no unification tweak opens it
+
+The refused pair is a ROW equation (`mid ≐ {}`, `to ≐ { open : Int }`) whose target is a
+rigid (signature) row variable. §6's reading of the calculus is the verdict here:
+"a ROW equation `ρ ≐ r` NEVER discharges … the verdict is forced to `escape`"; the label
+kind does not open it either. The branch-local capture is the one place the checker bends
+that rule, and only inside the branch that owns the equation. What D1 sets is therefore
+§7's third column: a row supplied from OUTSIDE the signature is **A3** (an
+implicit/instance argument), not a label or refinement change — `d1h` is that wall reached
+from a call, `d1j` is it reached through a chain.
+
+### 16.4 What this section does not settle
+
+- Whether the CHAIN shape is worth a fix at all: the sound direction is "refuse", so
+  nothing unsafe is accepted; the cost is a sound program refused with a message about
+  exhaustiveness that names the wrong wall (`d1j`). A unit that wanted it would have to
+  thread the outer branch's row equation into the inner scrutinee's type — an
+  `Exhaustive`/`inferCaseClause` change, not a unifier one.
+- `d1j2`'s arm is IMPOSSIBLE, so the refusal there is the mask rather than the defect: the
+  ctor unification that fails first (`Event {open:Int} to` against `Unlock : Event {}
+  {closed:Int}`) is not reported; the row-extension guard is.
+- No gate row pins any of this: the probes are outside the tree by design (D1 was
+  probe-only). Turning `d1j` into a fixture would pin an over-refusal, which is a
+  decision about the chain shape, not a measurement.
