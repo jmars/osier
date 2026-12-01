@@ -3502,6 +3502,76 @@ defun Rt.argvPush(blkN : val, cstrN : val) -> val {
   return mknil;
 }
 
+// >>> QBE_W32-ONLY
+// ============== THE *argv* LOW COPY (the AOTRUN_ARGV seat) =================
+// `AOTRUN_ARGV=1` SEGV'd AT FOUR BYTES (rc 139) because `argv` ITSELF was
+// boxed: `Rt.argvInstall(mknum(argvMode), mknum(nargs), mknum(argv))` in
+// `Rt.main` hands it a C-STACK pointer, and a stack address on x86-64 is ALWAYS
+// >= 2^32 (MEASURED: 0x7ffc...), so NO BOUND CAN HELP — the W497/W500 guards
+// check a C-heap address that is usually below the bound and refuse the run
+// when it is not; here the address is never below it.  The box truncates and
+// `Rt.argvGo` dereferences the low half (MEASURED gdb: `#0 q_Rt_x2eargvGo`
+// `#1 q_Rt_x2eargvInstall` `#2 main`; without AOTRUN_ARGV the same binary runs).
+//
+// THE FIX IS THE COPY `Rt.main` ALREADY MAKES FOR THE ENTRY NAME (`strdup` of
+// argv[1], :10518 at 4 bytes): copy to the LOW C HEAP BEFORE the box.  THE
+// COPY FOLLOWS THE DATA, not the seat, because THREE more addresses ride
+// `mknum` behind this one — `Rt.argvGo` boxes `mknum(blk)`, and `Rt.argvPush`
+// boxes `mknum(raw)` for every argv[i] it walks — so the pointer ARRAY and
+// every string it holds have to be C-heap and under the bound, not just the
+// array's base.  `strdup`'s block is the brk heap, which a -no-pie binary keeps
+// just above .bss, below 2^28 (:10511's measurement for the entry name).
+//
+// THE TWO GUARDS ARE THE W497/W500 SHAPE at the copy seats (die BY NAME if a
+// copy ever lands above the bound — the `MALLOC_MMAP_THRESHOLD_=1` mmap
+// fallback is what makes that reachable).  Both defuns take raw WORDS, not
+// Values: a `val` parameter would box `argv` at the call site and truncate it
+// before the copy runs, which is the defect itself.
+defun Rt.argvLowGo(src : word, arr : word, n : word, cnt : word) -> word {
+word i = wload(cnt, 0);
+if (mkbool(i >= n)) {
+return 0;
+}
+word s = wload(src, 2 + i);
+wstore(arr, 2 + i, 0);
+wstore(cnt, 0, i + 1);
+if (mkbool(s != 0)) {
+word copy = rawcall strdup(s);
+if (mkbool(copy >= 4294967296)) {
+call Rt.die(rawstr("qbe-rt: an *argv* string copy is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+return 0;
+} else {
+wstore(arr, 2 + i, copy);
+recur(src, arr, n, cnt);
+}
+}
+recur(src, arr, n, cnt);
+}
+
+// THE ARRAY'S OWN BASE IS BOXED TOO (it becomes `argvN` in `Rt.argvInstall`),
+// so it carries the same guard.  `nargs + 2` slots cover exactly the indices
+// `Rt.argvGo` reads (`wload(wload(blk, 0), 2 + j)` for j in [0, nargs), i.e.
+// 2 .. nargs+1); argv[0] and argv[1] are never read from the array and are not
+// copied, and a NULL entry is copied as NULL so `Rt.argvGo`'s own empty-string
+// arm sees the same shape it saw on the stack.
+//
+// THE CURSOR IS A MEMORY CELL, NOT A PARAMETER, and that is forced: a raw-word
+// defun's `recur` may only carry its params unchanged ("not the param register
+// a3", MEASURED on the first version of this helper) — `Rt.copyValsGo`, the
+// other 4-byte loop, keeps its state in a malloc'd word for the same reason.
+defun Rt.argvLowCopy(argv : word, nargs : word) -> word {
+word arr = rawcall malloc((nargs + 2) * 8);
+if (mkbool(arr >= 4294967296)) {
+call Rt.die(rawstr("qbe-rt: the *argv* pointer-array copy is above 2^32 - the 4-byte value box would truncate; raise MALLOC_MMAP_THRESHOLD_ (or unset it) or run the 8-byte arm"));
+return 0;
+}
+word cnt = rawcall malloc(8);
+wstore(cnt, 0, 0);
+call Rt.argvLowGo(argv, arr, nargs, cnt);
+return arr;
+}
+// <<< QBE_W32-ONLY
+
 // Rt.valEntry: the values-table entry for `name`, INSERTING the name into the
 // first free entry when the table does not have it — that is the half of the
 // deleted seat's `valueSet` the lookup side (Rt.valScanGo) never needed, and
@@ -10632,7 +10702,18 @@ defun Rt.main(argc : word, argv : word) -> word {
   // it as one.  TestMain pins the arithmetic per arm.
   wstore(abuf, 80, entry_nargs);
   call Rt.rootPushValueArray(abuf, abuf + 640);
+  // >>> QBE_W32-ONLY
+  // (RESIDUALS-A) `argv` IS A C-STACK POINTER AND IS BOXED ON THE NEXT LINE:
+  // copy it (the pointer array AND every string in it) to the low C heap first.
+  // See `Rt.argvLowCopy`'s note for the measurement and the class difference
+  // from the W497/W500 bound, and `Rt.argvInstall`'s `blk` guard for the block
+  // this copy is stored into.
+  word argvLow = call Rt.argvLowCopy(argv, nargs);
+  call Rt.argvInstall(mknum(argvMode), mknum(nargs), mknum(argvLow));
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   call Rt.argvInstall(mknum(argvMode), mknum(nargs), mknum(argv));
+  // <<< QBE_W64-ONLY
   // >>> QBE_VAL-ONLY
   word a1 = abuf + 40;
   word a2 = abuf + 80;

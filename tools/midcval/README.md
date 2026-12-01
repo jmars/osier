@@ -146,7 +146,9 @@ The fixture set is **61 files** under
 `tools/midcval/fixtures/` (MEASURED `ls | wc -l`; this line said 53 while the
 directory already held 60 — a stale count is the one thing this README keeps
 producing, so it is measured, not recalled), 42 of them from units 1–6 and
-byte-identical across these changes, 11 from units 7–11, `escape-ghost-middefun`
+byte-identical across these changes, 17 from units 7–11 (the REMAINDER,
+61 − 42 − 2 — this said 11, the number it was when the headline still said 53),
+`escape-ghost-middefun`
 (w497) and `escape-ghost-middefun-slot` (W500) the last two. The derivation edge is scoped to the shapes that are genuinely a
 copy or a derivation through temps (unit 8): `add`/`sub` record both operands
 whatever their shapes; every other op records both operands when BOTH are

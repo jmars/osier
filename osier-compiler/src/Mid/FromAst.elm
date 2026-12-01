@@ -1870,11 +1870,12 @@ record, so any value of the scrutinee's type matches, and this is why the
 `case`'s coverage seat (`Type.Exhaustive.specializeRecord`) keeps a
 constructor-headed row over a record column.
 
-A field can only be BOUND. A nested REFUTABLE sub-pattern would need a tag or a
-second test on the field's value, which this path form (`VField`) does not
-carry and the record-pattern seat (`RecordPattern`, `{ f }`) cannot express
-either; it is refused with a named sentence instead of being emitted as the
-tag test that would never match.
+A field can only be BOUND, so an `as` binder is accepted (it is a second bind of
+the same field value — `aliasFieldBind`'s `AsPattern` arm) while a nested
+REFUTABLE sub-pattern would need a tag or a second test on the field's value,
+which this path form (`VField`) does not carry and the record-pattern seat
+(`RecordPattern`, `{ f }`) cannot express either; that one is refused with a
+named sentence instead of being emitted as the tag test that would never match.
 -}
 aliasCtorMatch : Context -> String -> List String -> List (Node Pattern.Pattern) -> List Step -> Result String MatchResult
 aliasCtorMatch ctx ctor fields subs path =
@@ -1902,6 +1903,18 @@ aliasFieldBind ctx ctor field sub path =
 
         ParenthesizedPattern inner ->
             aliasFieldBind ctx ctor field inner path
+
+        AsPattern inner alias ->
+            -- `(v as x)` IS IRREFUTABLE: it is a second BIND of the same field
+            -- value, not a test, so it needs no path form the field bind does
+            -- not already carry — both names are `VField path field` (the
+            -- record's own field read, the same one `.f` lowers to). The inner
+            -- pattern still has to be bindable: a refutable one (`Just v as x`)
+            -- is refused by the arm below, and then this binder is not emitted
+            -- either.
+            Result.map
+                (\res -> { res | binds = res.binds ++ [ ( nodeString alias, VField path field, Node.range alias ) ] })
+                (aliasFieldBind ctx ctor field inner path)
 
         _ ->
             Err
