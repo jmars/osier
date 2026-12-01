@@ -435,6 +435,15 @@ const QBE_DEFUNC = process.env.QBE_NODEFUNC !== '0';
 // WORD ARM ONLY: gated on `wordVal` too, and the word arm is the only arm (V3
 // deleted the val one).
 const QBE_AFFINE = process.env.QBE_NOAFFINE !== '0';
+// QBE_NODEADFN=1 DISABLES THE DEAD DEFUN ELIMINATION (U1/P2,
+// Mid/Qbe/Peephole.dropUnreachable): the reachability walk that deletes the
+// runtime defuns an artifact cannot enter.  The pass is SOUND BY CONSTRUCTION
+// (the emitted module is closed — qbe refuses an undefined symbol), so the
+// hatch exists for attribution, not for correctness: knob-on minus knob-off is
+// exactly the set of deleted functions.  Spelling `=1` (a `NO*` name means
+// "turn off"), DEFAULT ON.  WORD ARM ONLY: gated on `wordVal` too, and V3
+// deleted the val arm.
+const QBE_DEADFN = process.env.QBE_NODEADFN !== '1';
 // QBE_AFFINECENSUS=1 REPORTS the affine analysis's counters (the single-use
 // binder pool and how it partitions into fresh-cell stores / reads / unknown,
 // the parameters proven not-retained, the SCC and edge counts, and the
@@ -735,6 +744,7 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       qbeMono: QBE_MONO,
       qbeDefunc: QBE_DEFUNC,
       qbeAffine: QBE_AFFINE,
+      qbeDeadFn: QBE_DEADFN,
       qbeAffineCensus: QBE_AFFINECENSUS,
       qbeConsArr: QBE_CONSARR,
       qbeRec: QBE_REC,
@@ -868,6 +878,7 @@ function compileGroups(groups, opts) {
       qbeMono: QBE_MONO,
       qbeDefunc: QBE_DEFUNC,
       qbeAffine: QBE_AFFINE,
+      qbeDeadFn: QBE_DEADFN,
       qbeAffineCensus: QBE_AFFINECENSUS,
       qbeConsArr: QBE_CONSARR,
       qbeRec: QBE_REC,
