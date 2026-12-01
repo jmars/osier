@@ -3945,6 +3945,70 @@ add_check natrun lens_dict_case main "$(read_expected lens_dict_case)" "" "" "$F
 # `lens_example`), so the corpus baseline's artifact set is unchanged.
 add_check natrun lens_view_const main "$(read_expected lens_view_const)" "" "" "$FIX/lens_view_const.elm" "" lens_view_const "$FIX/lens_view_const.elm"
 
+# ==================== A4 PATTERN SEATS: the record-ALIAS constructor =======
+#
+# THE WALL THIS CLOSES. `type alias C = { f : Int }` registers a CONSTRUCTOR
+# (`C : Int -> C`), and elm/parser's sources call `C 7` — but the alias's VALUE
+# has no tag: it IS the record. Two seats assumed it had one, and both were
+# measured red on the base build (`aliassador_*` probes, both arms):
+#
+#   (1) COVERAGE — `Type.Exhaustive.specializeRecord` dropped a constructor-headed
+#       row over a record column, so a `case` over an alias-typed scrutinee was
+#       refused `type error at 15:5: non-exhaustive case: missing _`, EVEN for
+#       this fully concrete alias with no type variable in sight.
+#   (2) THE LOWERED TEST NEVER MATCHED — the arm's tests were `MVector` +
+#       `MTagEq` on payload word 0, which no record satisfies. `use (W v) = v`
+#       COMPILED and then DIED AT RUNTIME (`non-exhaustive case`, rc=1), and with
+#       a wildcard arm the alias arm was DEAD CODE and the wildcard's answer
+#       printed. That is a soundness hole, not a missing feature: a compiled
+#       program that always dies, or that silently skips an arm it type-checked.
+#
+# THE SEAT. An alias-constructor's pattern is the alias's FIELD LIST, bound by
+# name with NO test: `W v` binds `v` to field `f`. `Mid.FromAst.aliasCtorMatch`
+# emits the `VField` binds (the same read `{ f }` and `.f` use), and
+# `Mid.Module.aliasCtorTable` hands the pattern compiler every unit's alias
+# field lists, so an IMPORTED alias resolves exactly as an imported tag does.
+# `Type.Exhaustive` keeps such a row (`specializeRecord`), because it matches
+# every value of the column.
+#
+# THE REFUSAL THAT REMAINS. A field can only be BOUND: `C (Just v)` would need a
+# second test on the field's value, and the pattern path a field bind carries
+# (`VField`) has no continuation (the record-pattern seat `{ f }` cannot nest
+# either). `aliassador_nest` pins the NAMED sentence — before the seat the same
+# program was refused `non-exhaustive case`, which named the wrong wall.
+#
+# NO COMPILE GROUP IS REGISTERED (the `stagehooktwin` shape): the corpus
+# baseline pins the batch artifact set, and every row here builds its own binary
+# from its own sources in PHASE 2.5, so no pinned .ssa byte moves.
+aliasrun() {
+  local name="$1" fn="$2" exp="$3"; shift 3
+  add_check natrun "$name" "$fn" "$exp" "$*" "" "$FIX/$name.elm" "" aliasrun "$FIX/$name.elm"
+}
+
+# aliasrun2 <name> <auxname> <fn> <expected>: the CROSS-MODULE row — <aux>.elm is
+# compiled together with <name>.elm, no compile group.
+aliasrun2() {
+  local name="$1" aux="$2" fn="$3" exp="$4"; shift 4
+  add_check natrun2 "$name" "$fn" "$exp" "" "" "$FIX/$name.elm" "" aliasrun2 "$FIX/$aux.elm $FIX/$name.elm"
+}
+
+# aliasreject <name> <expected-substring>: the loud refusal, from the PATTERN
+# COMPILER (a named sentence, not `non-exhaustive case`).
+aliasreject() {
+  local name="$1" exp="$2"
+  add_check natreject "$name" "" "$exp" "" "" "$FIX/$name.elm" "" aliasreject
+}
+
+aliasrun aliassador_case main "$(read_expected aliassador_case)"
+aliasrun aliassador_funarg main "$(read_expected aliassador_funarg)"
+aliasrun aliassador_wild main "$(read_expected aliassador_wild)"
+aliasrun aliassador_poly main "$(read_expected aliassador_poly)"
+aliasrun2 aliassador_xmod aliassador_xaux main "$(read_expected aliassador_xmod)"
+aliasreject aliassador_nest 'the record-alias constructor `C` carries no tag to test'
+
+aliasreject aliassador_xqual 'unknown name: AliassadorXaux.W'
+aliasreject aliassador_xas 'unknown name: Y.W'
+
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
 # declaration order) and exits WITHOUT compiling or running anything; with any

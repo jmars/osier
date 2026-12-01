@@ -24,6 +24,7 @@ module Mid.FromAst exposing
     , withNodeTypes
     , withTypeCtlLit
     , withOpenTypeModules
+    , withAliasCtors
     , fromExpression
     , lambdaExp
     , clauseCase
@@ -103,6 +104,7 @@ type alias Context =
     , infixImpls : Dict String (List String)
     , nodeTypes : QbeTypes.NodeTypes
     , typeCtlLit : Bool
+    , aliasCtors : Dict String (List String)
     }
 
 
@@ -117,7 +119,25 @@ newContext moduleName globals =
     , infixImpls = Dict.empty
     , nodeTypes = Dict.empty
     , typeCtlLit = True
+    , aliasCtors = Dict.empty
     }
+
+
+{-| THE RECORD-ALIAS CONSTRUCTOR TABLE: every record type alias in the PROGRAM
+as `<defining module>.<alias name> -> field names in SOURCE order`
+(`Mid.Module.aliasCtorTable`, merged over every unit, so an imported alias
+resolves the same way an imported ADT tag does).
+
+`type alias W = { f : Int }` registers a CONSTRUCTOR `W : Int -> W`
+(`Env.recordAliasCtorScheme`), and a record-alias VALUE has no tag: it IS the
+record. So `case w of W v -> …` cannot be a tag test — the pattern is the
+alias's field list, in declaration order, read out of the record by name. This
+table is that name list; without it the pattern compiler emits the ADT tests
+(`MVector` + `MTagEq`), which no record value ever satisfies.
+-}
+withAliasCtors : Dict String (List String) -> Context -> Context
+withAliasCtors table ctx =
+    { ctx | aliasCtors = table }
 
 
 withScope : Context -> List Binder -> Context
@@ -1399,7 +1419,7 @@ bindDestructuring ctx patNode eNode =
         (\value ->
             andThen
                 (\scrutId ->
-                    case caseMatches patNode of
+                    case caseMatches ctx patNode of
                         Err msg ->
                             fail msg
 
@@ -1502,7 +1522,7 @@ lowerClause ctx caseRange i ( patNode, bodyNode ) endLabel =
         nextLabel =
             labelIndex caseRange "case_next" i
     in
-    case caseMatches patNode of
+    case caseMatches ctx patNode of
         Err msg ->
             fail msg
 
@@ -1511,7 +1531,7 @@ lowerClause ctx caseRange i ( patNode, bodyNode ) endLabel =
                 (\binds ->
                     map
                         (\body ->
-                            { kind = altKind patNode
+                            { kind = altKind ctx patNode
                             , matches = matched.matches
                             , binds = binds
                             , body = body
@@ -1543,12 +1563,18 @@ altLitOf lit =
             AltOther
 
 
-altKind : Node Pattern.Pattern -> AltKind
-altKind (Node _ pat) =
+altKind : Context -> Node Pattern.Pattern -> AltKind
+altKind ctx (Node _ pat) =
     case pat of
         NamedPattern qref _ ->
             if List.isEmpty qref.moduleName && (qref.name == "True" || qref.name == "False") then
                 AltLit (LBoolean (qref.name == "True"))
+
+            else if aliasCtorFields ctx qref /= Nothing then
+                -- A record-alias constructor's arm tests nothing (the value IS
+                -- the record), so it is NOT a tag arm: `AltCtor` would tell a
+                -- later pass to look for a tag the emit never wrote.
+                AltOther
 
             else
                 AltCtor qref.name
@@ -1667,9 +1693,9 @@ type alias MatchResult =
     }
 
 
-caseMatches : Node Pattern.Pattern -> Result String MatchResult
-caseMatches node =
-    goPattern node []
+caseMatches : Context -> Node Pattern.Pattern -> Result String MatchResult
+caseMatches ctx node =
+    goPattern ctx node []
 
 
 emptyMatch : MatchResult
@@ -1698,8 +1724,8 @@ numberMatch path lit =
                 )
 
 
-goPattern : Node Pattern.Pattern -> List Step -> Result String MatchResult
-goPattern (Node r pat) path =
+goPattern : Context -> Node Pattern.Pattern -> List Step -> Result String MatchResult
+goPattern ctx (Node r pat) path =
     case pat of
         AllPattern ->
             Ok emptyMatch
@@ -1726,26 +1752,26 @@ goPattern (Node r pat) path =
             Err "float patterns not supported"
 
         TuplePattern subs ->
-            tupleMatch subs path
+            tupleMatch ctx subs path
 
         UnConsPattern left right ->
-            unConsMatch left right path
+            unConsMatch ctx left right path
 
         ListPattern [] ->
             Ok { matches = [ MEmpty path ], binds = [] }
 
         ListPattern (p :: ps) ->
-            listMatch (p :: ps) path
+            listMatch ctx (p :: ps) path
 
         NamedPattern qref subs ->
-            namedMatch qref subs path
+            namedMatch ctx qref subs path
 
         AsPattern inner alias ->
             Result.map (\res -> { res | binds = res.binds ++ [ ( nodeString alias, VPath path, Node.range alias ) ] })
-                (goPattern inner path)
+                (goPattern ctx inner path)
 
         ParenthesizedPattern inner ->
-            goPattern inner path
+            goPattern ctx inner path
 
         RecordPattern fields ->
             Ok
@@ -1754,8 +1780,8 @@ goPattern (Node r pat) path =
                 }
 
 
-tupleMatch : List (Node Pattern.Pattern) -> List Step -> Result String MatchResult
-tupleMatch subs path =
+tupleMatch : Context -> List (Node Pattern.Pattern) -> List Step -> Result String MatchResult
+tupleMatch ctx subs path =
     case subs of
         [] ->
             Err "empty tuple pattern"
@@ -1769,23 +1795,23 @@ tupleMatch subs path =
                     List.length subs
             in
             Result.map (\res -> { res | matches = MCons path :: res.matches })
-                (recurseIndexed subs (\j -> path ++ List.repeat j SndStep ++ (if j < n - 1 then [ FstStep ] else [])))
+                (recurseIndexed ctx subs (\j -> path ++ List.repeat j SndStep ++ (if j < n - 1 then [ FstStep ] else [])))
 
 
-unConsMatch : Node Pattern.Pattern -> Node Pattern.Pattern -> List Step -> Result String MatchResult
-unConsMatch left right path =
+unConsMatch : Context -> Node Pattern.Pattern -> Node Pattern.Pattern -> List Step -> Result String MatchResult
+unConsMatch ctx left right path =
     Result.map2
         (\lres rres ->
             { matches = MCons path :: (lres.matches ++ rres.matches)
             , binds = lres.binds ++ rres.binds
             }
         )
-        (goPattern left (path ++ [ HdStep ]))
-        (goPattern right (path ++ [ TlStep ]))
+        (goPattern ctx left (path ++ [ HdStep ]))
+        (goPattern ctx right (path ++ [ TlStep ]))
 
 
-listMatch : List (Node Pattern.Pattern) -> List Step -> Result String MatchResult
-listMatch elems path =
+listMatch : Context -> List (Node Pattern.Pattern) -> List Step -> Result String MatchResult
+listMatch ctx elems path =
     let
         n =
             List.length elems
@@ -1798,11 +1824,11 @@ listMatch elems path =
             MEmpty (path ++ List.repeat n TlStep)
     in
     Result.map (\res -> { res | matches = consMatches ++ [ emptyMatchTest ] ++ res.matches })
-        (recurseIndexed elems (\j -> path ++ List.repeat j TlStep ++ [ HdStep ]))
+        (recurseIndexed ctx elems (\j -> path ++ List.repeat j TlStep ++ [ HdStep ]))
 
 
-namedMatch : QualifiedNameRef -> List (Node Pattern.Pattern) -> List Step -> Result String MatchResult
-namedMatch qref subs path =
+namedMatch : Context -> QualifiedNameRef -> List (Node Pattern.Pattern) -> List Step -> Result String MatchResult
+namedMatch ctx qref subs path =
     if List.isEmpty qref.moduleName && (qref.name == "True" || qref.name == "False") then
         -- Bool patterns arrive as NamedPattern; they compare against the
         -- boolean atom, never the ADT vector tag.
@@ -1814,33 +1840,175 @@ namedMatch qref subs path =
                 Err "boolean pattern cannot have sub-patterns"
 
     else
+        case aliasCtorFields ctx qref of
+            -- A RECORD TYPE ALIAS's constructor: the value has no tag, so the
+            -- pattern is the alias's own field list (no test at all — every
+            -- record of that alias matches). See `withAliasCtors`.
+            Just fields ->
+                aliasCtorMatch ctx qref.name fields subs path
+
+            Nothing ->
+                let
+                    -- The tag is the BARE ctor name (ctor defuns emit `Symbol <bare>`).
+                    tag =
+                        qref.name
+
+                    baseMatches =
+                        [ MVector path, MTagEq (path ++ [ IdxStep 0 ]) tag ]
+                in
+                Result.map (\res -> { res | matches = baseMatches ++ res.matches })
+                    (recurseIndexed ctx subs (\j -> path ++ [ IdxStep (j + 1) ]))
+
+
+{-| One arm of a record-alias constructor pattern: each sub-pattern reads ONE
+FIELD of the record, in the alias's DECLARATION order (the order the alias
+constructor's arguments arrive in — `Mid.Module.aliasCtorDefun` builds the
+record literal field by field in that order).
+
+There is no test, because there is nothing to test: an alias value IS the
+record, so any value of the scrutinee's type matches, and this is why the
+`case`'s coverage seat (`Type.Exhaustive.specializeRecord`) keeps a
+constructor-headed row over a record column.
+
+A field can only be BOUND. A nested REFUTABLE sub-pattern would need a tag or a
+second test on the field's value, which this path form (`VField`) does not
+carry and the record-pattern seat (`RecordPattern`, `{ f }`) cannot express
+either; it is refused with a named sentence instead of being emitted as the
+tag test that would never match.
+-}
+aliasCtorMatch : Context -> String -> List String -> List (Node Pattern.Pattern) -> List Step -> Result String MatchResult
+aliasCtorMatch ctx ctor fields subs path =
+    case ( subs, fields ) of
+        ( [], _ ) ->
+            Ok emptyMatch
+
+        ( sub :: restSubs, field :: restFields ) ->
+            Result.map2 mergeResults
+                (aliasFieldBind ctx ctor field sub path)
+                (aliasCtorMatch ctx ctor restFields restSubs path)
+
+        ( _ :: _, [] ) ->
+            Err ("the record-alias constructor `" ++ ctor ++ "` is applied to more patterns than its record has fields")
+
+
+aliasFieldBind : Context -> String -> String -> Node Pattern.Pattern -> List Step -> Result String MatchResult
+aliasFieldBind ctx ctor field sub path =
+    case Node.value sub of
+        VarPattern name ->
+            Ok { matches = [], binds = [ ( name, VField path field, Node.range sub ) ] }
+
+        AllPattern ->
+            Ok emptyMatch
+
+        ParenthesizedPattern inner ->
+            aliasFieldBind ctx ctor field inner path
+
+        _ ->
+            Err
+                ("the record-alias constructor `"
+                    ++ ctor
+                    ++ "` carries no tag to test, so its pattern can only BIND a field, never nest a pattern in it: spell the field (`"
+                    ++ ctor
+                    ++ " "
+                    ++ field
+                    ++ "`) and `case` on `"
+                    ++ field
+                    ++ "` instead"
+                )
+
+
+{-| Resolve a pattern's constructor name to a record alias's field list, in the
+SAME order the CHECKER resolves it (`Type.Infer.resolveScheme` /
+`resolveCtorType`), so the two never disagree about which definition a spelling
+names. Two shapes:
+
+  - UNQUALIFIED (`W v`): the module's own qualified spelling, the bare name, the
+    import-alias rewrite, then the open (imported `(..)`) modules — `resolveName`'s
+    order, which `resolveScheme`'s empty-`modName` branch mirrors.
+  - QUALIFIED (`AliassadorXaux.W v`, `Ax.W v`, `Sub.Deep.W v`): ONLY the
+    module-alias rewrite of the dotted token, then the token itself. That is
+    `resolveScheme`'s non-empty-`modName` branch, and the bare name must NOT be
+    tried there — it would resolve a definition the checker never looked at.
+
+A name that resolves to nothing here is NOT an alias constructor — it is an
+ordinary ADT tag — and keeps the tag test.
+-}
+aliasCtorFields : Context -> QualifiedNameRef -> Maybe (List String)
+aliasCtorFields ctx qref =
+    let
+        name =
+            qref.name
+
+        openTokens =
+            List.map (\m -> String.join "." (m ++ [ name ])) ctx.openTypeModules
+    in
+    if List.isEmpty qref.moduleName then
+        firstAliasCtor ctx.imports ctx.aliasCtors
+            ((String.join "." ctx.moduleName ++ "." ++ name)
+                :: name
+                :: LExpr.resolveModuleAlias ctx.moduleAliases name
+                :: openTokens
+            )
+
+    else
         let
-            -- The tag is the BARE ctor name (ctor defuns emit `Symbol <bare>`).
-            tag =
-                qref.name
-
-            baseMatches =
-                [ MVector path, MTagEq (path ++ [ IdxStep 0 ]) tag ]
+            qualified =
+                String.join "." (qref.moduleName ++ [ name ])
         in
-        Result.map (\res -> { res | matches = baseMatches ++ res.matches })
-            (recurseIndexed subs (\j -> path ++ [ IdxStep (j + 1) ]))
+        firstAliasCtor ctx.imports ctx.aliasCtors
+            [ LExpr.resolveModuleAlias ctx.moduleAliases qualified
+            , qualified
+            ]
 
 
-recurseIndexed : List (Node Pattern.Pattern) -> (Int -> List Step) -> Result String MatchResult
-recurseIndexed subs pathOf =
-    recurseIndexedHelp 0 subs pathOf
+firstAliasCtor : List ( String, String ) -> Dict String (List String) -> List String -> Maybe (List String)
+firstAliasCtor imports table tokens =
+    case tokens of
+        [] ->
+            Nothing
+
+        token :: rest ->
+            case lookupAliasCtor imports table token of
+                Just fields ->
+                    Just fields
+
+                Nothing ->
+                    firstAliasCtor imports table rest
 
 
-recurseIndexedHelp : Int -> List (Node Pattern.Pattern) -> (Int -> List Step) -> Result String MatchResult
-recurseIndexedHelp idx subs pathOf =
+{-| One candidate token: the alias-table rewrite of it (an import-exposed name
+resolves to its defining module's `Mod.Name`), then the token itself.
+-}
+lookupAliasCtor : List ( String, String ) -> Dict String (List String) -> String -> Maybe (List String)
+lookupAliasCtor imports table token =
+    case resolveImport token imports of
+        Just qname ->
+            case Dict.get qname table of
+                Just fields ->
+                    Just fields
+
+                Nothing ->
+                    Dict.get token table
+
+        Nothing ->
+            Dict.get token table
+
+
+recurseIndexed : Context -> List (Node Pattern.Pattern) -> (Int -> List Step) -> Result String MatchResult
+recurseIndexed ctx subs pathOf =
+    recurseIndexedHelp ctx 0 subs pathOf
+
+
+recurseIndexedHelp : Context -> Int -> List (Node Pattern.Pattern) -> (Int -> List Step) -> Result String MatchResult
+recurseIndexedHelp ctx idx subs pathOf =
     case subs of
         [] ->
             Ok emptyMatch
 
         sub :: rest ->
             Result.map2 mergeResults
-                (goPattern sub (pathOf idx))
-                (recurseIndexedHelp (idx + 1) rest pathOf)
+                (goPattern ctx sub (pathOf idx))
+                (recurseIndexedHelp ctx (idx + 1) rest pathOf)
 
 
 mergeResults : MatchResult -> MatchResult -> MatchResult

@@ -1,4 +1,4 @@
-module Mid.Module exposing (Unit, parseAll, collectAll, mergedGlobals, infixTableOf, compileUnit, compileUnitJoin, sequenceMaps, collectTypeNames)
+module Mid.Module exposing (Unit, parseAll, collectAll, mergedGlobals, infixTableOf, compileUnit, compileUnitJoin, aliasCtorTable, sequenceMaps, collectTypeNames)
 
 -- Mid.Module — the middle tier's ORCHESTRATION (sources -> Mid.Ir.Program).
 --
@@ -442,11 +442,35 @@ CONSTRUCTION, exactly as the empty map already made it.
 -}
 compileUnit : Dict String Int -> Unit -> Result String (List Defun)
 compileUnit globals unit =
-    Result.map Tuple.first (compileUnitJoin globals Dict.empty Dict.empty True unit)
+    Result.map Tuple.first (compileUnitJoin globals Dict.empty Dict.empty True Dict.empty unit)
 
 
-compileUnitJoin : Dict String Int -> Dict String (List String) -> QbeTypes.NodeTypes -> Bool -> Unit -> Result String ( List Defun, Dict String FromAst.Recorded )
-compileUnitJoin globals infixes nodeTypes typeCtlLit unit =
+{-| Every RECORD TYPE ALIAS in the whole program, as
+`<defining module>.<alias name> -> field names in SOURCE order` (each unit's
+own `aliasCtors`, qualified — see `collectAliasCtors`).
+
+This is the table the pattern compiler needs to tell an alias CONSTRUCTOR
+(`type alias W = { f : Int }` gives `W : Int -> W`) from an ADT TAG: an alias
+value has no tag, so `case w of W v -> …` must bind `v` to the field `f`
+instead of emitting a tag test that can never match a record. It is built over
+EVERY unit and handed to every unit's context, so an IMPORTED alias resolves
+exactly as an imported tag does — the alias's field list is known program-wide.
+-}
+aliasCtorTable : List Unit -> Dict String (List String)
+aliasCtorTable units =
+    List.foldl
+        (\unit acc ->
+            List.foldl
+                (\( name, fields ) inner -> Dict.insert (Resolve.qualify unit.moduleName name) fields inner)
+                acc
+                unit.aliasCtors
+        )
+        Dict.empty
+        units
+
+
+compileUnitJoin : Dict String Int -> Dict String (List String) -> QbeTypes.NodeTypes -> Bool -> Dict String (List String) -> Unit -> Result String ( List Defun, Dict String FromAst.Recorded )
+compileUnitJoin globals infixes nodeTypes typeCtlLit aliasCtors unit =
     let
         modName =
             unit.moduleName
@@ -468,6 +492,7 @@ compileUnitJoin globals infixes nodeTypes typeCtlLit unit =
                 |> FromAst.withImport aliasTable
                 |> FromAst.withModuleAliases (Resolve.moduleAliasTable unit.file.imports)
                 |> FromAst.withOpenTypeModules (Resolve.openTypeModules unit.file.imports)
+                |> FromAst.withAliasCtors aliasCtors
     in
     compileFuns baseCtx unit.funs
         |> Result.andThen

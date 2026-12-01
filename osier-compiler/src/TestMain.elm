@@ -17514,6 +17514,7 @@ checks rt rawMidText =
         ++ a4U1Rows
         ++ a4SeatRows
         ++ a4AliasCtorRows
+        ++ a4PatSeatRows
         ++ a4P10Rows
 
 
@@ -18447,7 +18448,7 @@ gapEJoinRows =
                 ( Ok files, Ok checked, Ok file ) ->
                     case ( MidModule.collectAll files, intTokenRange "g" file, intTokenRange "k" file ) of
                         ( Ok (unit :: _), Just gRange, Just kRange ) ->
-                            case MidModule.compileUnitJoin Dict.empty Dict.empty (QbeTypes.nodeTypeMap checked.nodeTypes) True unit of
+                            case MidModule.compileUnitJoin Dict.empty Dict.empty (QbeTypes.nodeTypeMap checked.nodeTypes) True Dict.empty unit of
                                 Ok ( _, recorded ) ->
                                     Just ( recorded, gRange, kRange )
 
@@ -18543,8 +18544,8 @@ gapELitRows =
                                     QbeTypes.nodeTypeMap checked.nodeTypes
                             in
                             case
-                                ( MidModule.compileUnitJoin Dict.empty Dict.empty types True unit
-                                , MidModule.compileUnitJoin Dict.empty Dict.empty types False unit
+                                ( MidModule.compileUnitJoin Dict.empty Dict.empty types True Dict.empty unit
+                                , MidModule.compileUnitJoin Dict.empty Dict.empty types False Dict.empty unit
                                 )
                             of
                                 ( Ok ( onDefuns, _ ), Ok ( offDefuns, _ ) ) ->
@@ -18942,7 +18943,7 @@ monoRun src =
                         modName =
                             String.join "." unit.moduleName
                     in
-                    case MidModule.compileUnitJoin Dict.empty Dict.empty types True unit of
+                    case MidModule.compileUnitJoin Dict.empty Dict.empty types True Dict.empty unit of
                         Ok ( defuns, recorded ) ->
                             let
                                 binderPerDefun =
@@ -36249,11 +36250,209 @@ a4AliasCtorRows =
         (not (inferPasses tightenSrc)
             && String.contains "cannot unify number with a" (summaryOf tightenSrc)
         )
-    , check "A4 ALIAS (f) WHY THIS SPELLING HAS NO `case` SEAT (a measured wall, NOT a judgment this unit chose): `case w of W f -> f 42` is refused `non-exhaustive case: missing _` for the POLYFIELD alias AND for a CONCRETE `{ f : Int }` one, so the refusal is not about quantification at all — `Type/Exhaustive.elm` has no row for a record-alias constructor's arm and the lowered pattern test never matches a record value (`alias_concrete_funargpat` on the base build dies `non-exhaustive case` at runtime). A future unit that gives this spelling a working pattern must update THIS row, and can then turn the alias twin into a gate row"
-        (not (inferPasses patternSrc)
-            && String.contains "non-exhaustive case" (summaryOf patternSrc)
-            && not (inferPasses concretePatternSrc)
-            && String.contains "non-exhaustive case" (summaryOf concretePatternSrc)
+    , check "A4 ALIAS (f) THE WALL THAT USED TO STAND HERE IS OPEN (`handoff-a4-patseat-ctx`): `case w of W f -> f 42` over the POLYFIELD alias is ACCEPTED, and so is the CONCRETE `{ f : Int }` one. On the base build BOTH were refused `non-exhaustive case: missing _` — the refusal was never about quantification (`Type/Exhaustive.elm` dropped a `PCon` row over a record column and the lowered test never matched a record value, MEASURED), which is why this row used to pin the wall; the PATTERN SEATS replace that arm with the alias field list, so the row pins the FLIP. WOULD FAIL: reverting `Type.Exhaustive.specializeRecord`'s `PCon` row, which is the seat this spelling's `case` needs; the lowering half is pinned by `a4PatSeatRows` (b)"
+        (inferPasses patternSrc
+            && not (String.contains "non-exhaustive case" (summaryOf patternSrc))
+            && inferPasses concretePatternSrc
+        )
+    ]
+
+
+a4PatSeatRows : List String
+a4PatSeatRows =
+    let
+        header =
+            "module T exposing (main)\n\n\n"
+
+        mainOf body =
+            "main : Int\nmain =\n" ++ body
+
+        concreteSrc =
+            header
+                ++ "type alias C\n    = { f : Int }\n\n\npeek : C -> Int\npeek c =\n    case c of\n        C v ->\n            v\n\n\n"
+                ++ mainOf "    peek { f = 7 }\n"
+
+        -- TWO fields, declared in a NON-alphabetical order: the field list must
+        -- come from the alias's own declaration, in SOURCE order.
+        twoFieldSrc =
+            header
+                ++ "type alias P\n    = { z : Int, a : Int }\n\n\nsum : P -> Int\nsum p =\n    case p of\n        P first second ->\n            first + second\n\n\n"
+                ++ mainOf "    sum { z = 1, a = 2 }\n"
+
+        adtSrc =
+            header
+                ++ "type T\n    = T { f : Int }\n\n\npeek : T -> Int\npeek t =\n    case t of\n        T r ->\n            r.f\n\n\n"
+                ++ mainOf "    peek (T { f = 3 })\n"
+
+        nestSrc =
+            header
+                ++ "type alias N\n    = { f : Maybe Int }\n\n\npeek : N -> Int\npeek n =\n    case n of\n        N (Just v) ->\n            v\n\n        _ ->\n            0\n\n\n"
+                ++ mainOf "    peek { f = Just 4 }\n"
+
+        otherSrc =
+            "module U exposing (W)\n\n\ntype alias W\n    = { g : Int }\n\n\nmk : W\nmk =\n    { g = 1 }\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+
+        -- One unit through the REAL front end: parse, collect, compile. The
+        -- alias-ctor table is the program-wide one, exactly as
+        -- `Mid.QbeModule.compileAllJoin` passes it.
+        lowered src =
+            case MidModule.parseAll [ src ] of
+                Err e ->
+                    Err e
+
+                Ok files ->
+                    case MidModule.collectAll files of
+                        Err e ->
+                            Err e
+
+                        Ok ( unit :: _ ) ->
+                            -- The real pipeline's globals (funs + ctors):
+                            -- with an empty table the program's own constructor
+                            -- call would fail as an unknown name before the
+                            -- pattern was reached.
+                            case MidModule.mergedGlobals [ unit ] of
+                                Err e ->
+                                    Err e
+
+                                Ok globals ->
+                                    Result.map Tuple.first
+                                        (MidModule.compileUnitJoin globals Dict.empty Dict.empty True (MidModule.aliasCtorTable [ unit ]) unit)
+
+                        Ok [] ->
+                            Err "no unit"
+
+        firstArm exp =
+            case exp of
+                Lam l ->
+                    firstArm l.body
+
+                Let l ->
+                    firstArm l.body
+
+                Case c ->
+                    List.head c.alts |> Maybe.map (\a -> ( a.matches, a.binds ))
+
+                _ ->
+                    Nothing
+
+        armOf key defuns =
+            case List.filter (\d -> d.key == key) defuns of
+                d :: _ ->
+                    firstArm d.value
+
+                [] ->
+                    Nothing
+
+        fieldBinds binds =
+            List.filterMap
+                (\( _, path ) ->
+                    case path of
+                        VField _ f ->
+                            Just f
+
+                        VPath _ ->
+                            Nothing
+                )
+                binds
+
+        tagTests ms =
+            List.length
+                (List.filter
+                    (\m ->
+                        case m of
+                            MTagEq _ _ ->
+                                True
+
+                            MVector _ ->
+                                True
+
+                            _ ->
+                                False
+                    )
+                    ms
+                )
+
+        -- The program-wide table over TWO units that both declare a record
+        -- alias named `W` with DIFFERENT fields.
+        tableOf srcs =
+            case MidModule.parseAll srcs of
+                Ok files ->
+                    case MidModule.collectAll files of
+                        Ok units ->
+                            MidModule.aliasCtorTable units
+
+                        Err _ ->
+                            Dict.empty
+
+                Err _ ->
+                    Dict.empty
+
+        twoUnitTable =
+            tableOf
+                [ "module A exposing (W)\n\n\ntype alias W\n    = { f : Int }\n\n\nmk : W\nmk =\n    { f = 1 }\n"
+                , otherSrc
+                ]
+    in
+    [ check "A4 PATSEAT (a) THE COVERAGE WALL OPENS: `case c of C v -> v` over the CONCRETE `type alias C = { f : Int }` is ACCEPTED. On the base build it was refused `non-exhaustive case: missing _` — no type variable involved, so the refusal was the coverage seat dropping the arm, not quantification. WOULD FAIL: `Type.Exhaustive.specializeRecord` without its `PCon` row, i.e. the state this unit found"
+        (inferPasses concreteSrc
+            && not (String.contains "non-exhaustive case" (summaryOf concreteSrc))
+        )
+    , check "A4 PATSEAT (b) THE LOWERED ARM CARRIES NO TAG TEST AND BINDS BY FIELD NAME, IN DECLARATION ORDER: over `type alias P = { z : Int, a : Int }`, the arm `P first second` compiles to the record reads `z` then `a` — zero `MVector`/`MTagEq` tests (the tests that never matched a record, which is what killed `use (W v) = v` at runtime) and the field names in SOURCE order, not sorted. WOULD FAIL: leaving the ADT tag tests in (the runtime death), deriving the field list from a sorted/exposed record type (`a` first), or binding only the first field"
+        (case lowered twoFieldSrc of
+            Ok defuns ->
+                case armOf "T.sum" defuns of
+                    Just ( ms, bs ) ->
+                        (tagTests ms == 0) && (fieldBinds bs == [ "z", "a" ])
+
+                    Nothing ->
+                        False
+
+            Err _ ->
+                False
+        )
+    , check "A4 PATSEAT (c) THE ADT TWIN IS UNCHANGED: `type T = T { f : Int }` keeps its TAG TEST (`T` is a real constructor with a real tag) and bind the record at the payload path — nothing about the alias seat may reach an ADT arm. WOULD FAIL: a seat that treated every constructor-headed row over a record-typed column as a record pattern without checking which kind it is, or one that rewrote `NamedPattern` for all constructors"
+        (case lowered adtSrc of
+            Ok defuns ->
+                case armOf "T.peek" defuns of
+                    Just ( ms, bs ) ->
+                        (tagTests ms > 0) && List.isEmpty (fieldBinds bs)
+
+                    Nothing ->
+                        False
+
+            Err _ ->
+                False
+        )
+    , check "A4 PATSEAT (d) THE REFUSAL THAT REMAINS IS NAMED: `N (Just v)` nests a REFUTABLE pattern under an alias field, which needs a second test the field-bind path cannot carry, and the pattern compiler refuses it with a sentence naming the constructor and the remedy — not `non-exhaustive case: missing _` (the base build's answer, which named the wrong wall) and not silent code. WOULD FAIL: emitting the arm without the nested test (the field silently unread), or reporting the program exhaustive and writing the tag test the record never matches"
+        (case lowered nestSrc of
+            Ok _ ->
+                False
+
+            Err msg ->
+                String.contains "record-alias constructor `N` carries no tag to test" msg
+                    && String.contains "case" msg
+        )
+    , check "A4 PATSEAT (e) THE TABLE IS PROGRAM-WIDE AND KEYED BY DEFINING MODULE: two units that each declare a record alias named `W` with DIFFERENT fields both resolve (`A.W` -> [ f ], `U.W` -> [ g ]). WOULD FAIL: keying the table by BARE name (the two collapse and one module's pattern reads the other's fields) or building it from the current unit only (an imported alias falls back to the tag test and dies at runtime — `aliassador_xmod` is the end-to-end row)"
+        (Dict.get "A.W" twoUnitTable
+            == Just [ "f" ]
+            && Dict.get "U.W" twoUnitTable
+            == Just [ "g" ]
+        )
+    , check "A4 PATSEAT (f) THE QUALIFIED SPELLING RESOLVES IN THE LOWERING TOO: the pattern token `T.W` (self-qualified, and by extension the import-rewritten `Y.W`) hits `aliasCtorFields`'s qualified branch — the same token set the checker resolves (Infer.resolveScheme's non-empty-modName branch) — so the arm binds the field with no tag test instead of falling back to the ADT test that no record satisfies (the compiles-then-dies hole the review blocker named). WOULD FAIL: `aliasCtorFields` reading `qref.name` only (the pre-fix state: the checker accepted and the program died at runtime), or a token set wider than the checker's (a spelling the checker refuses but the lowering takes)."
+        (case inferSrc "module T exposing (main)\n\n\ntype alias W\n    = { f : Int }\n\n\nuse : W -> Int\nuse w =\n    case w of\n        T.W v ->\n            v\n\n\nmain : Int\nmain =\n    use { f = 4 }\n" of
+            Err _ ->
+                False
+
+            Ok unit ->
+                True
         )
     ]
 

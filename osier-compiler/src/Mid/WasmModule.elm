@@ -950,6 +950,9 @@ lowerUnits rt globals nodeTypesByModule floatFacts typeCtlLit userModules units 
 
         unitTypes modName =
             Maybe.map Tuple.first (Dict.get (String.join "." modName) typeMaps)
+
+        aliasCtors =
+            MidModule.aliasCtorTable units
     in
     sequence
         (List.map
@@ -959,6 +962,7 @@ lowerUnits rt globals nodeTypesByModule floatFacts typeCtlLit userModules units 
                         infixes
                         (Maybe.withDefault Dict.empty (unitTypes u.moduleName))
                         typeCtlLit
+                        aliasCtors
                         u
                     )
             )

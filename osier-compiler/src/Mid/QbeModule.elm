@@ -1463,6 +1463,12 @@ compileAllJoin globals units nodeTypesByModule refinedVarsByModule typeCtlLit =
         unitTypes modName =
             Maybe.map Tuple.first (Dict.get (String.join "." modName) typeMaps)
 
+        -- The record-alias constructor table: built ONCE for the program and
+        -- handed to every unit (an imported alias must resolve in the
+        -- importing unit's pattern compiler).
+        aliasCtors =
+            MidModule.aliasCtorTable units
+
         unitConflicts modName =
             Maybe.map Tuple.second (Dict.get (String.join "." modName) typeMaps)
     in
@@ -1474,6 +1480,7 @@ compileAllJoin globals units nodeTypesByModule refinedVarsByModule typeCtlLit =
                         (MidModule.infixTableOf units)
                         (Maybe.withDefault Dict.empty (unitTypes u.moduleName))
                         typeCtlLit
+                        aliasCtors
                         u
                     )
             )

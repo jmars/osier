@@ -410,12 +410,28 @@ specializeTuple matrix n =
         matrix
 
 
+{-| Specialize a matrix on a RECORD column.
+
+A row whose head is a CONSTRUCTOR pattern is kept too, and it covers the whole
+record. Only a RECORD TYPE ALIAS can produce that shape: `type alias W = { f :
+Int }` registers a constructor `W : Int -> W` (`Env.recordAliasCtorScheme`), so
+`case w of W v -> …` is a `PCon` row over an alias-typed scrutinee, and
+`Type.Infer` has already unified that pattern with the scrutinee — an ADT tag
+can never meet a record column (its result type is a `TCon`). A record-alias
+value carries NO tag to enumerate, so such an arm matches every value of the
+column (`Mid.FromAst.aliasCtorMatch` emits no test for it): dropping the row
+here is what made a fully concrete `case c of C v -> v` report `non-exhaustive
+case: missing _` (MEASURED before this row).
+-}
 specializeRecord : Matrix -> Matrix
 specializeRecord matrix =
     List.filterMap
         (\row ->
             case row of
                 PRecord :: tail ->
+                    Just tail
+
+                PCon _ _ :: tail ->
                     Just tail
 
                 PWild :: tail ->
