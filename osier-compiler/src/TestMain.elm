@@ -6419,6 +6419,64 @@ checks rt rawMidText =
             _ ->
                 False
         )
+    -- (VAL-REMOVAL V1/U1c-3e) THE LEFT-OVER BOUND, AND WHY IT IS A BOUND AND
+    -- NOT A HEURISTIC.  The nursery is a bump allocator that RESETS to
+    -- youngStart after every scavenge, so the whole epoch that just ended sits
+    -- ABOVE the cursor with its header and body INTACT (only a forwarded block
+    -- is poisoned).  Until U1c-3e the 4-byte copier answered every pointer
+    -- `>= youngCursor` unchanged, so a stale reference to such a block was
+    -- never repaired and the next epoch's allocations reused that memory.
+    -- MEASURED (w530, a temporary in-runtime experiment, reverted): at the
+    -- first scavenge of `churn 60000` the block at youngStart is unforwarded
+    -- with class 1, and the copier answered the address UNCHANGED; with the
+    -- bound in place the same call promotes it (word 0 preserved).
+    -- The bound is `youngUsed`, the monotone max of the cursor taken before
+    -- the reset, so [cursor, youngUsed) is "allocated once, untouched since"
+    -- and [youngUsed, youngEnd) is virgin (class 0).  The class test is the
+    -- second half: an address that is not a block START (the tag-1 BYTE CURSOR
+    -- class, ledger #315/#360) reads a body word as a header, and a class the
+    -- heap cannot name must answer unchanged rather than be promoted into a
+    -- wild copy.
+    -- THE 8-BYTE TWIN IS DELIBERATELY UNCHANGED (it is the frozen differential
+    -- oracle and the corpus's subject), so every pin below has a "not in the
+    -- 8-byte splice" conjunct.
+    , check "VAL-REMOVAL U1c-3e — THE 4-BYTE COPIER REPAIRS AN ALLOCATED-AND-ABANDONED YOUNG BLOCK: at 4 bytes the left-over arm is bounded by the young space's monotone high-water (`youngUsed`, Region slot 40 — above the printer's 20-byte digit window — taken by the scavenge BEFORE it resets the cursor) plus a class-plausibility test, so a pointer above the cursor is copied when a real block is still there and left alone when it is virgin memory; at 8 bytes the frozen guard (`ptr >= youngCursor` -> unchanged) is untouched and the field is never mentioned. THE FAIL-BEFORE THIS ROW IS THE RED FOR: `if (mkbool(ptr >= region->youngCursor)) { return ptr; }` — the shape that left a stale young reference unrepaired for the rest of the run."
+        (case ( Rt.spliceArm True 32 rawMidText, Rt.spliceArm True 64 rawMidText ) of
+            ( Ok w32, Ok w64 ) ->
+                let
+                    scav32 =
+                        codeLines (defunText "Rt.gcScavPtr" w32)
+
+                    scav64 =
+                        codeLines (defunText "Rt.gcScavPtr" w64)
+
+                    scv32 =
+                        codeLines (defunText "Rt.gcScavenge" w32)
+
+                    init32 =
+                        codeLines (defunText "Rt.gcInit" w32)
+
+                    highWaterFirst =
+                        case String.split "region->youngCursor = region->youngStart;" scv32 of
+                            before :: _ ->
+                                String.contains "region->youngUsed = region->youngUsed +" before
+
+                            [] ->
+                                False
+                 in
+                 allChecks
+                    [ ( "at 4 bytes the stay test is the high-water AND the class", String.contains "word stayW = (ptr >= region->youngCursor) * ((ptr >= region->youngUsed) + (lcls == 0) + (lcls >= region->numClass));" scav32 )
+                    , ( "at 4 bytes the fail-before guard is GONE", not (String.contains "if (mkbool(ptr >= region->youngCursor)) {" scav32) )
+                    , ( "at 4 bytes the field is declared at Region slot 40 (above the printer's 300..319 scratch window)", Check.fieldOffset (declsOf runtimeMidText) "Region" "youngUsed" == Just (40 * 8) )
+                    , ( "at 4 bytes gcInit seeds it with the young base", String.contains "wstore(base, 40, capEnd);" init32 )
+                    , ( "at 4 bytes the scavenge takes the high-water BEFORE it resets the cursor", highWaterFirst )
+                    , ( "at 8 bytes the copier still bounds by the cursor (frozen)", String.contains "if (mkbool(ptr < region->youngStart) || mkbool(ptr >= region->youngCursor)) {" scav64 )
+                    , ( "at 8 bytes no copier/scavenge defun mentions the field", List.all (\k -> not (String.contains "youngUsed" (codeLines (defunText k w64)))) [ "Rt.gcScavPtr", "Rt.gcInit", "Rt.gcScavenge" ] )
+                    ]
+
+            _ ->
+                False
+        )
     -- AREA 6 DELETED THE LAST OF IT.  U3b had narrowed this row to
     -- `retKindOffset` — the one `:ret` offset with a live reader (the word
     -- arm's frame-free kind-word store).  AREA 6 measured that arm's `:ret`
@@ -10278,12 +10336,12 @@ checks rt rawMidText =
                 declsOf runtimeMidText
 
             names =
-                [ "magic", "classTab", "heapStart", "cursor", "heapEnd", "markTop", "markEnd", "noreuse", "kind", "count", "heapBytes", "allocated", "numClass", "ts0s", "ts0n", "ts1s", "ts1n", "ts2s", "ts2n", "collects", "marked", "sweptBytes", "markUs", "sweepUs", "capEnd", "bmPtr", "freedN", "verify", "young", "youngStart", "youngEnd", "youngCursor", "rsBase", "rsTop", "rsEnd", "scavenges", "scavBytes", "scavBodies" ]
+                [ "magic", "classTab", "heapStart", "cursor", "heapEnd", "markTop", "markEnd", "noreuse", "kind", "count", "heapBytes", "allocated", "numClass", "ts0s", "ts0n", "ts1s", "ts1n", "ts2s", "ts2n", "collects", "marked", "sweptBytes", "markUs", "sweepUs", "capEnd", "bmPtr", "freedN", "verify", "young", "youngStart", "youngEnd", "youngCursor", "rsBase", "rsTop", "rsEnd", "scavenges", "scavBytes", "scavBodies", "_pad38", "_pad39", "youngUsed" ]
          in
-         List.map (\n -> Check.fieldOffset d "Region" n) names == List.map Just (byteSlots 38)
+         List.map (\n -> Check.fieldOffset d "Region" n) names == List.map Just (byteSlots 41)
         )
-    , check "U5 LAYOUT PIN: sizeof(Region) == 38 words in runtime.mid's own declaration (slots 0..12 + GC-ARC F1's stats instrument at 13..23 + GC ARC unit 4's growth ceiling at 24 + GC ARC unit 2's block map at 25..27 + GC NURSERY's young/remembered-set family at 28..37 + GC NURSERY's young/remembered-set family at 28..37 — the mark stack starts at word 64, so it is NOT a field, and the digit scratch the printer writes into is at BYTE 320, outside the struct)"
-        (Check.sizeofStruct (declsOf runtimeMidText) "Region" == Just 38)
+    , check "U5 LAYOUT PIN: sizeof(Region) == 41 words in runtime.mid's own declaration (slots 0..12 + GC-ARC F1's stats instrument at 13..23 + GC ARC unit 4's growth ceiling at 24 + GC ARC unit 2's block map at 25..27 + GC NURSERY's young/remembered-set family at 28..37 + U1c-3e's named HOLES at 38..39 and its young ALLOCATED HIGH-WATER at 40 — the mark stack starts at word 64, so it is NOT a field; the printer's 20-digit scratch ENDS at BYTE 320 (bytes 300..319), which is why slots 38/39 are named `_pad` holes and the collector's state resumes at 40)"
+        (Check.sizeofStruct (declsOf runtimeMidText) "Region" == Just 41)
     -- ==================== U-R1: the INLINE ALLOCATION's region slots ====================
     -- `Mid.Qbe.Lower`'s inline young bump (perf U-R1) reads six `struct Region`
     -- fields DIRECTLY, from the emitter, and names them by SLOT.  The U5 rows
