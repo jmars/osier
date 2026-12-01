@@ -6070,6 +6070,69 @@ checks rt rawMidText =
             , ( "the absence witness is not vacuous (the same needle is FOUND at 32)", firstIndexOf pblkMsg main64 == -1 && firstIndexOf pblkMsg main32 >= 0 )
             ]
         )
+    -- === RESIDUALS-A: THE *argv* LOW COPY (the AOTRUN_ARGV stack-pointer seat).
+    -- A block of its own, so a concurrent TestMain edit stays disjoint ===
+    , check "RESIDUALS-A (THE AOTRUN_ARGV STACK POINTER IS COPIED TO THE LOW HEAP BEFORE IT IS BOXED) — `argv` is a C-STACK address, ALWAYS >= 2^32 on x86-64, so the W497/W500 bound class cannot help it: no check can refuse an address that is never below the bound, and `Rt.argvInstall(mknum(argv))` truncated it while `Rt.argvGo` dereferenced the low half (MEASURED rc 139, gdb `#0 q_Rt_x2eargvGo #1 q_Rt_x2eargvInstall #2 main`). At four bytes `Rt.main` now copies the pointer ARRAY and every string in it to the C heap FIRST and boxes the copy (`Rt.argvLowCopy`/`Rt.argvLowGo`, both QBE_W32-ONLY), and the array's base and each strdup'd string carry the W497/W500 by-name guard at their own copy seat. The pair is a ROOT in `word32Seeds`, not an `rtDeps` edge on `Rt.main`: an edge is followed at 8 bytes too, where the defuns do not exist (the emit then dies `undefined reference to q_Rt_x2eargvLowCopy`, MEASURED). WOULD FAIL: a 32-bit `Rt.main` that still boxes `mknum(argv)`; a copy with no bound at either seat; a seed that does not carry the pair; a loop that tries to recur on a changing raw-word parameter (the word ABI carries params unchanged — MEASURED `raw-abi self-tail arg 3 is not the param register a3`)."
+        (let
+            splice32 =
+                Result.withDefault "" (Rt.spliceArm True 32 rawMidText)
+
+            splice64 =
+                Result.withDefault "" (Rt.spliceArm True 64 rawMidText)
+
+            main32 =
+                defunText "Rt.main" splice32
+
+            main64 =
+                defunText "Rt.main" splice64
+
+            copy32 =
+                defunText "Rt.argvLowCopy" splice32
+
+            copy64 =
+                defunText "Rt.argvLowCopy" splice64
+
+            go32 =
+                defunText "Rt.argvLowGo" splice32
+
+            go64 =
+                defunText "Rt.argvLowGo" splice64
+
+            arrMsg =
+                "qbe-rt: the *argv* pointer-array copy is above 2^32"
+
+            strMsg =
+                "qbe-rt: an *argv* string copy is above 2^32"
+
+            boxesCopy =
+                "call Rt.argvInstall(mknum(argvMode), mknum(nargs), mknum(argvLow))"
+
+            boxesRaw =
+                "call Rt.argvInstall(mknum(argvMode), mknum(nargs), mknum(argv))"
+
+            diesWith msg text =
+                countOf msg text == 1 && String.contains ("call Rt.die(rawstr(\"" ++ msg) text
+
+            precedes a b text =
+                let
+                    at =
+                        firstIndexOf a text
+                in
+                at >= 0 && at < firstIndexOf b text
+        in
+        allChecks
+            [ ( "the 32-bit `Rt.main` boxes the COPY, never the stack pointer", countOf boxesCopy main32 == 1 && countOf boxesRaw main32 == 0 && countOf "mknum(argv)" main32 == 0 )
+            , ( "...and the copy is made BEFORE the box", precedes "word argvLow = call Rt.argvLowCopy(argv, nargs)" boxesCopy main32 )
+            , ( "the 8-byte `Rt.main` still boxes `argv` directly and copies nothing", countOf boxesRaw main64 == 1 && countOf "Rt.argvLowCopy" main64 == 0 )
+            , ( "the copy pair exists at four bytes and NOT at eight (the region is width-gated)", not (String.isEmpty copy32) && not (String.isEmpty go32) && String.isEmpty copy64 && String.isEmpty go64 )
+            , ( "the pointer-array copy carries the bound BY NAME before it is walked", diesWith arrMsg copy32 && precedes arrMsg "call Rt.argvLowGo(argv, arr, nargs, cnt)" copy32 )
+            , ( "every string copy carries the bound BY NAME before it is stored", diesWith strMsg go32 && precedes strMsg "wstore(arr, 2 + i, copy)" go32 )
+            , ( "the array is `nargs + 2` slots — the indices `Rt.argvGo` reads, and no others", countOf "malloc((nargs + 2) * 8)" copy32 == 1 )
+            , ( "the loop's cursor is a MEMORY cell, so both recurs carry the constant params", countOf "word i = wload(cnt, 0)" go32 == 1 && countOf "recur(src, arr, n, cnt)" go32 == 2 && countOf "recur(src, arr, n," (go32 |> String.replace "recur(src, arr, n, cnt)" "") == 0 )
+            , ( "the pair is a `word32Seeds` root, and the pair's own edge is declared", List.member "Rt.argvLowCopy" Rt.word32Seeds && List.member "Rt.argvLowGo" (Maybe.withDefault [] (Dict.get "Rt.argvLowCopy" Rt.rtDeps)) )
+            , ( "the absence witness is not vacuous (both sentences are FOUND at 32)", firstIndexOf arrMsg copy32 >= 0 && firstIndexOf strMsg go32 >= 0 && firstIndexOf arrMsg splice64 == -1 && firstIndexOf strMsg splice64 == -1 )
+            ]
+        )
     , check "VAL-REMOVAL U1c-1 R9 (D1, the U1b review's F1) — THE PROVEN-INT COMPARE IS A VALUE-WORD COMPARE: `a != b` on two typed `int` parameters with `rep` ON (run.js's default) lowers at `word32Layout` to `=w ceqw` and NOT `=l ceql` — the hardcoded `=l ceql` was `invalid type for first operand %s in ceql` at qbe for a construct the width gate ADMITS, i.e. a 4-byte compile that died at assembly. The widening that follows stays `=l extuw` (the flag word is a `w` at both widths). At 8 bytes the compare is `=l ceql`, byte-identical to its pre-unit spelling"
         (let
             -- THE F1 SHAPE, in the form a hand-built probe can carry: the

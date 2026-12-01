@@ -2306,6 +2306,14 @@ rtDeps =
         , ( "Rt.valFreeGo", [] )
         , ( "Rt.valEntry", [ "Rt.valScanGo", "Rt.valFreeGo" ] )
         , ( "Rt.argvInstall", [ "Rt.valEntry", "Rt.argvGo", "Rt.rootPushValue", "Rt.rootPop" ] )
+        , -- ===== (residuals-A) the low *argv* copy.  `Rt.argvLowCopy`/`argvLowGo`
+          -- are `QBE_W32-ONLY` defuns (a stack address is always above the
+          -- 4-byte box's bound), so they are ROOTS in `word32Seeds`, not an
+          -- edge on `Rt.main` — an edge would name an absent defun at 8 bytes.
+          -- Both are malloc/strdup/word-store bodies: no allocation on the GC
+          -- heap, no safepoint, so neither joins the framed set.
+          ( "Rt.argvLowCopy", [ "Rt.argvLowGo" ] )
+        , ( "Rt.argvLowGo", [] )
         , -- ===== the stage-6 A3a driver entry.  Rt.main is a rawAbi defun
           -- (WORD argc/argv in, WORD exit-code out) reached from
           -- driverSeeds; its RawCall edges are Rt.cStrLenGo (the three
@@ -2614,10 +2622,19 @@ WHY IT EXISTS AT ALL: the apply family copies VALUE cells, and at 4 bytes a
 value cell is half a machine word — `Rt.copyWords` would copy two cells' worth
 of bytes per step and leave the odd tail unwritten (a wrong capture block, read
 back as params).
+
+THE SECOND KIND (residuals-A): `Rt.argvLowCopy`/`Rt.argvLowGo` — the low C-heap
+copy of `Rt.main`'s `argv`.  Same shape and same reason: both defuns live
+inside a `QBE_W32-ONLY` region (a stack address is ALWAYS above the 4-byte
+box's bound, so the copy is a 4-byte-only fix), while the CALLER (`Rt.main`) is
+SHARED and is a seed root in every artifact — so an `rtDeps` edge
+`Rt.main -> Rt.argvLowCopy` would name an absent defun at 8 bytes.  A root,
+added only when the word is 4 bytes.  Their own `rtDeps` rows carry the
+`argvLowCopy -> argvLowGo` edge.
 -}
 word32Seeds : List String
 word32Seeds =
-    keepRtDependencies [ "Rt.copyVals" ]
+    keepRtDependencies [ "Rt.copyVals", "Rt.argvLowCopy" ]
 
 {-| The Mid-routed CONSTRUCTOR seeds (zigretire stage 5): the Rt defuns Lower
 retargets a surface construct to under QBE_MIDGC=1 — `Rt.con` (the ADT
