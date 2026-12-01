@@ -357,6 +357,15 @@ def storeWidth : String → Nat
   | "storew" => 4
   | _ => 8
 
+/-- The byte width a load op READS, the same table as `storeWidth` plus the
+sign/zero-extending forms and the two float loads.  R5's span bound reads it:
+an access may not end past the block, whatever its width. -/
+def loadWidth : String → Nat
+  | "loadb" | "loadsb" | "loadub" => 1
+  | "loadh" | "loadsh" | "loaduh" => 2
+  | "loadw" | "loadsw" | "loaduw" | "loads" => 4
+  | _ => 8
+
 /-- The slots a `w`-byte write through `a` covers: every slot whose bytes the
 write touches.  A `storel` through `%p = add %s0, 4` writes bytes 4..12 — the
 upper half of slot 0 and the lower half of slot 1 — so it covers both, while an
@@ -400,6 +409,63 @@ def defsSlots (stride : Nat) (slots : Std.HashMap String (Nat × Nat)) (i : Inst
   | .store op _ addr => overlapSlots stride slots addr (storeWidth op)
   | .blit _ dst n => overlapSlots stride slots dst n.toNat
   | _ => []
+
+/-! ## The frame addresses the text cannot place (F3's fail-closed arm)
+
+`overlapSlots` answers "no slot" for an address `slotTempsOf` did not resolve,
+which is right for the PRECISE arms (a resolved alias must not be widened) and
+wrong for a WRITE through a frame address the text simply could not name.  The
+two predicates here are that distinction: what the text cannot place, and
+whether the defun has let such an address out of the slot model. -/
+
+/-- The temps whose value is a FRAME-DERIVED ADDRESS the slot map could not
+resolve: an `add`/`sub` of a slot address (`%f`, a resolved slot temp, or one of
+these) with something that is NOT itself an address.
+
+MEASURED on the corpus, this class is EMPTY (0 `add %sK, %temp` sites and 0
+slot-address stores to a non-slot destination over the 196 gate artifacts), so
+the fail-closed arm below costs the shipping emit nothing — it is hardening
+against a shape the text can state and the model could not follow (the review's
+P3: `%p = add %s1, %off` then `call $q_demo_mut(l %p)`).
+
+`add`/`sub` only, and exactly one operand may be an address: `%t = add %v, 8`
+off a heap Value is an interior POINTER (R2's class, not a frame address), and a
+`mul`/`and`/`shl` of a frame address states no geometry this model could bound. -/
+def unresolvedAddrTemps (f : Func) (slots : Std.HashMap String (Nat × Nat)) : Std.HashSet String :=
+  Id.run do
+    let mut m : Std.HashSet String := {}
+    -- three passes so a chain whose first link lives in a later block (a back
+    -- edge) still resolves, as `cellTempsOf` does
+    for _ in [0:3] do
+      for b in f.blocks do
+        for i in b.body do
+          match i with
+          | .bin (some d) "l" op (.tmp a) (.tmp c) =>
+            if (op == "add" || op == "sub") && !slots.contains d then
+              let isAddr (x : String) : Bool := x == "f" || slots.contains x || m.contains x
+              if (isAddr a && !isAddr c) || (isAddr c && !isAddr a) then m := m.insert d
+          | _ => pure ()
+    return m
+
+/-- Does the defun STORE a frame address where the slot model cannot see it —
+`storel %s1, %cell`, a slot address written out to a cell?  The write itself is
+harmless (the cell is not scanned as a slot); what it means is that a LATER
+store or call through the reloaded pointer is a write into this frame that no
+slot fact records (the review's P4).  Under this flag `Flow` tops the slot
+domain for every address the text cannot place, so the answer is fail-closed —
+and MEASURED, no artifact in the 196-defun corpus carries the shape. -/
+def addrLeakOf (f : Func) (slots : Std.HashMap String (Nat × Nat)) : Bool :=
+  Id.run do
+    for b in f.blocks do
+      for i in b.body do
+        match i with
+        | .store _ v dst =>
+          let vAddr : Bool := match v with
+            | .tmp t => t == "f" || slots.contains t
+            | _ => false
+          if vAddr && (slotBytes slots dst).isNone then return true
+        | _ => pure ()
+    return false
 
 /-! ## The definition sites (plan §3 S1 D2)
 
@@ -721,6 +787,13 @@ structure Ctx where
   /-- The PAYLOAD-CELL addresses (`cellTempsOf`): a load through one reads a
   VALUE, not an unknown word. -/
   cells : Std.HashSet String
+  /-- The frame addresses the text cannot place in a slot
+  (`unresolvedAddrTemps`): a write through one covers the whole slot domain. -/
+  unresolvedAddr : Std.HashSet String
+  /-- Did the defun store a frame address where the slot model cannot see it
+  (`addrLeakOf`)?  When it did, every address the text cannot place is a
+  possible write into this frame. -/
+  addrLeak : Bool
   cfg : Cfg
   vars : Vars
   deriving Inhabited
@@ -728,7 +801,11 @@ structure Ctx where
 def Ctx.ofFunc (layout : Layout) (f : Func) : Except String Ctx := do
   let frame ← classify layout f
   let cfg ← Cfg.build f
-  pure { f := f, layout := layout, frame := frame, slots := slotTempsOf layout f,
-         cells := cellTempsOf layout f, cfg := cfg, vars := Vars.ofFunc f cfg }
+  let slots := slotTempsOf layout f
+  pure { f := f, layout := layout, frame := frame, slots := slots,
+         cells := cellTempsOf layout f,
+         unresolvedAddr := unresolvedAddrTemps f slots,
+         addrLeak := addrLeakOf f slots,
+         cfg := cfg, vars := Vars.ofFunc f cfg }
 
 end Midcval

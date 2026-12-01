@@ -34,11 +34,25 @@ directly, from the text:
       twin, and exempting the copy made it vacuous for the one pattern the
       registry model was built to clear (the review's F2, MEASURED on
       `fixtures/registry-reg-stale.ssa`);
-  (b) no call receives a FRAME-DERIVED ADDRESS (a slot temp or `%f`).  The
-      emitter's own classification RELIES on this: `escapesOf` counts a call
-      that passes a frame address as escaping the frame (Lower.elm:205-215),
-      so a frame-free defun that passes one is an inconsistency, and P5's
-      second conjunct is the only thing that would say so.
+  (b) no call receives a FRAME-DERIVED ADDRESS (a slot temp or `%f`) from a
+      target the validator does NOT check — an extern, the closure dispatch
+      table (`rt_call*`), or an indirect call.  The emitter's own
+      classification RELIES on this: `escapesOf` counts a call that passes a
+      frame address as escaping the frame (Lower.elm:205-215), so a frame-free
+      defun that passes one to code it never looks at is an inconsistency, and
+      P5's second conjunct is the only thing that would say so.
+      A `q_*` target is EXEMPT, and that is the trust boundary, not a
+      softening: the callee is a defun THIS artifact defines, so every row of
+      its own applies to it, and the emit's out-parameter ABI (a caller slot
+      receives a VAL or 0, `Flow.escapeSlots`) is the assumption the whole
+      model already makes about `q_*` callees.  MEASURED over the 196-artifact
+      corpus before the narrowing: 13,593 rows, every one of them a `q_*`
+      target (`Rt.collect` 1,812 / `Rt.gcAlloc` 1,359 / `Rt.gcVerify` 1,057 /
+      the lean seats 453 each), i.e. the rule was reporting the emit's
+      out-parameter ABI rather than a defect — and the F12 seats that moved 24
+      of them per artifact left R2's count unchanged.  The rule's remaining arm
+      is pinned by `fixtures/escape-extern-framefree.ssa` and
+      `fixtures/escape-indirect-framefree.ssa`.
 
 STATUS.  Both are decidable on the text and both go RED on
 `tools/midcval/fixtures/framefree-alloc.ssa`.
@@ -132,6 +146,16 @@ def callsOf (c : Ctx) : List (Nat × Nat × Inst) :=
         | _ => pure ()
     return out
 
+/-- Is the call target code this artifact does NOT define?  A `q_*` symbol is a
+Mid defun the artifact itself carries (and therefore checks defun by defun);
+everything else — a bare extern, the `$rt_call<N>` closure dispatch table, or an
+INDIRECT `.tmp` target — is code the validator never sees.  Deny by default:
+an unknown target is unchecked. -/
+def escapesToUnchecked (target : Arg) : Bool :=
+  match target with
+  | .sym s => !isMidDefun s
+  | _ => true
+
 /-- R3's conjunct (b): does this call receive a frame-derived address? -/
 def passesFrameAddr (c : Ctx) (i : Inst) : Bool :=
   let args : List Arg :=
@@ -196,9 +220,9 @@ def checkR3R7 (calls : Calls) (mc : Std.HashSet String) (c : Ctx) (lv : Live)
           | none => pure ()
           | some t =>
             let loc : Loc := { func := fname, block := blk.label, idx := i }
-            if c.frame.kind == .frameFree && passesFrameAddr c ins then
+            if c.frame.kind == .frameFree && passesFrameAddr c ins && escapesToUnchecked t then
               vs := { inv := "R3", loc,
-                      msg := "frame-free defun passes a frame-derived address to a call" } :: vs
+                      msg := "frame-free defun passes a frame-derived address to an UNCHECKED call" } :: vs
             let noret := match t with
               | .sym s => isNoReturn s
               | _ => false

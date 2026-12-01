@@ -159,6 +159,37 @@ def stEq (a b : St) : Bool :=
 
 /-! ## 2. The transfer of one instruction -/
 
+/-- The WHOLE slot domain, TOP: the fail-closed answer to a write the text
+cannot place (F3).  `Ctx.frame.nslots` is the frame's own slot count, so this
+covers every slot a fact could be held for; a slot outside `fl.dom` is not
+reported by R2 anyway. -/
+def topSlots (c : Ctx) (st : St) : St :=
+  let all := (List.range c.frame.nslots).foldl (fun s k => setSlotFact s k Fact.top) st.slots
+  { st with slots := all }
+
+/-- Is this call argument an address the slot map could NOT place?
+
+Two shapes, both fail-closed (the review's F3/P3/P4):
+
+  * a temp `Cfg.unresolvedAddrTemps` proved is a frame address the text could
+    not place (`%p = add %s1, %temp`): the callee may write ANY slot byte
+    through it;
+  * in a defun that has LEAKED a slot address to memory (`Ctx.addrLeak`), any
+    argument that is not a resolved slot address may be the reloaded pointer,
+    so the text cannot rule out a write through it.
+
+A resolved slot address is NOT this predicate: `callArgSlots`' precise arm
+already hands out exactly the slots that word overlaps.  Neither is `%f`, the
+frame BASE: the emit never passes it to a call (MEASURED: 0 of the 196 gate
+artifacts), and covering it is a decision about whether the emit's out-parameter
+convention applies to a whole-block hand-out — recorded for the next unit, not
+taken here. -/
+def argUnplaced (c : Ctx) (a : CallArg) : Bool :=
+  match a with
+  | .val _ (.tmp t) | .env (.tmp t) =>
+      c.unresolvedAddr.contains t || (c.addrLeak && !c.slots.contains t)
+  | _ => false
+
 /-- What a callee may leave in a slot whose ADDRESS it was handed.
 
 A call's arguments that are FRAME-SLOT ADDRESSES hand the callee one word per
@@ -187,9 +218,13 @@ def escapeSlots (c : Ctx) (target : Arg) (args : List CallArg) (st : St) : St :=
     match target with
     | .sym s => if isMidDefun s then Fact.valueCell else Fact.top
     | _ => Fact.top
-  { st with slots := args.foldl (fun s a =>
+  let st := { st with slots := args.foldl (fun s a =>
       (callArgSlots c.layout.slotStride c.slots a).foldl
         (fun s k => setSlotFact s k (Fact.join (st.slots.getD k Fact.bot) written)) s) st.slots }
+  -- THE FAIL-CLOSED ARM (F3): an argument the slot map could not place may be a
+  -- write into any slot, so the whole domain goes TOP — never "no slot, no
+  -- escape", which is what `overlapSlots`' empty answer would otherwise mean.
+  if args.any (argUnplaced c) then topSlots c st else st
 
 /-- The fact of the word a `storel` writes — and of a `blit`'s NON-SLOT source,
 which is the same question (the word the temp holds, at this point).  A temp
@@ -258,7 +293,11 @@ def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
       | _ => Fact.top
     let slots := (overlapSlots c.layout.slotStride c.slots ad (storeWidth op)).foldl
       (fun s k => setSlotFact s k f) st.slots
-    { st with slots := slots }
+    -- THE FAIL-CLOSED ARM (F3/P4): in a defun that has leaked a slot address to
+    -- memory, a store through an address the text cannot place may be a write
+    -- through the reloaded pointer, so the whole slot domain goes TOP.
+    if c.addrLeak && (slotBytes c.slots ad).isNone then topSlots c { st with slots := slots }
+    else { st with slots := slots }
   | .load _ _ op ad =>
     if !c.layout.isWordLoad op then st else
     match slotOf c.slots ad, site with
@@ -276,7 +315,10 @@ def transfer (c : Ctx) (og : Origins) (rd : Std.HashMap Nat Nat)
         | _ => valueFact c og rd st src
     let slots := (blitFacts c.layout.slotStride c.slots src dst n f (fun k => st.slots.getD k Fact.top)).foldl
       (fun s (k, v) => setSlotFact s k v) st.slots
-    { st with slots := slots }
+    -- the same fail-closed arm as `.store`: a blit through an address the text
+    -- cannot place, in a defun that has leaked one, may write any slot
+    if c.addrLeak && (slotBytes c.slots dst).isNone then topSlots c { st with slots := slots }
+    else { st with slots := slots }
   | .call _ _ target args => escapeSlots c target args st
   | .tcall _ target args => escapeSlots c target args st
   | _ => st

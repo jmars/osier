@@ -216,8 +216,22 @@ def addrTemps : Inst → List String
   | .tcall _ _ args => args.flatMap CallArg.temps
   | _ => []
 
-/-- R5: every slot ADDRESS a defun USES satisfies `k < nslots`, every `live`
-bump is `0 ≤ N ≤ nslots`, and `%lp = %f - 24` exactly.
+/-- The byte width each addressed temp is accessed WITH: a load's own width, a
+store's, a blit's byte count, and ONE WORD (`Layout.slotStride`) for a call's
+slot-addressed argument.  R5's span bound reads this — the address's slot index
+alone cannot say how far the access reaches. -/
+def addrAccesses (l : Layout) (ins : Inst) : List (String × Nat) :=
+  match ins with
+  | .load _ _ op a => (a.temp?.toList).map (fun t => (t, loadWidth op))
+  | .store op _ a => (a.temp?.toList).map (fun t => (t, storeWidth op))
+  | .blit src dst n => (src.temp?.toList ++ dst.temp?.toList).map (fun t => (t, n.toNat))
+  | .call _ _ _ args => (args.flatMap CallArg.temps).map (fun t => (t, l.slotStride))
+  | .tcall _ _ args => (args.flatMap CallArg.temps).map (fun t => (t, l.slotStride))
+  | _ => []
+
+/-- R5: every slot ADDRESS a defun USES satisfies `k < nslots` AND the access's
+own WIDTH stays inside the block, every `live` bump is `0 ≤ N ≤ nslots`, and
+`%lp = %f - 24` exactly.
 
 THE SLOT INDEX COMES FROM THE DEFINING INSTRUCTION, NEVER FROM THE NAME.  The
 emitter gives a derived-address temp a fresh counter name, so a name that looks
@@ -230,24 +244,40 @@ definition is anything else is not a slot address, and the row is raised at the
 instruction that USES the address.
 
 The pair's SECOND component is a BYTE OFFSET (unit 6), not a second slot: the
-address lives in slot `k` at byte `j`, so the bound is `k < nslots` and `j` is
-reported, not added.  (Before unit 6 `j` was always 0 and `k + j` was `k`.) -/
+address lives in slot `k` at byte `j`.
+
+THE WIDTH IS PART OF THE GEOMETRY (the review's F4).  The bound is
+`k*stride + j + width <= nslots*stride`, not `k < nslots`: at stride 8 a
+`storel` is exactly one slot, so the span question never arose, but at stride 4
+an 8-byte access at the LAST slot overruns the block by 4 bytes and the
+index-only bound said nothing.  MEASURED on a w32 Vecfill emit: the frame-free
+`alloc8 16` blocks of `Rt.gcScanValueArray`/`Rt.gcScavValueArray` carry
+`%s3 = add %f, 12` and `storel`/`loadl` through it — 49 sites across 13 GC
+defuns — and the index-only rule reported R5 0.  The 0-width `ret`-only shape
+(`blit` n = 0) is a no-op either way; every other access is at least 1 byte. -/
 def checkR5 (c : Ctx) : List Violation :=
   Id.run do
     let fname := c.f.name
     let ns := c.frame.nslots
+    let stride := c.layout.slotStride
+    let bytes := ns * stride
     let mut vs : List Violation := []
     for b in [0:c.f.blocks.size] do
       let blk := c.f.blocks.getD b Cfg.emptyBlock
       let locAt (i : Nat) : Loc := { func := fname, block := blk.label, idx := i }
       for i in [0:blk.body.size] do
         let ins := blk.body.getD i (.cmt "")
-        for t in addrTemps ins do
+        for (t, w) in addrAccesses c.layout ins do
           match c.slots.get? t with
           | some (k, j) =>
-            if k >= ns then
-              vs := { inv := "R5", loc := locAt i,
-                      msg := s!"%{t} is used as an address for slot {k}{if j == 0 then "" else s!" + {j} bytes"} but the frame has {ns} slots" } :: vs
+            if k * stride + j + w > bytes then
+              let place := s!"slot {k}{if j == 0 then "" else s!" + {j} bytes"}"
+              let msg :=
+                if w <= stride && k >= ns then
+                  s!"%{t} is used as an address for {place} but the frame has {ns} slots"
+                else
+                  s!"%{t} takes a {w}-byte access at {place}, which runs past the block's {bytes} bytes ({ns} slots x {stride})"
+              vs := { inv := "R5", loc := locAt i, msg } :: vs
           | none => pure ()
         match bumpValue c ins with
         | some n =>
