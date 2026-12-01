@@ -367,8 +367,11 @@ and the domain escape rule) do not come out of the generic frame for free (Secti
 
 This paper's claims are of three kinds — *mechanized* (machine-checked in the Lean development),
 *measured* (reproduced by the reference implementation, with fixtures registered in a regression
-gate), and *argued* (stated with their mechanism, not proved) — and the text marks each. In
-outline:
+gate), and *argued* (stated with their mechanism, not proved) — and the text marks each. Each item
+below carries its evidence pointers in the planning spine's own numbering: `C`*n* names a row of the
+claim→evidence table for the row/GADT arc, `S`*n* a row of the staging arc's table — one row per
+claim, each with the gate row, script, theorem or session that carries it — and a claim with no row
+is cut rather than hedged. In outline:
 
 1. **A discipline for an unoccupied cell, built on one principle.** λρG is the first designed
    account of what happens when a row variable sits under a branch-local GADT equation. The
@@ -377,7 +380,7 @@ outline:
    row's domain out of the branch. The machinery is a scoped equation store that snapshots,
    captures would-be rigid bindings as equations, and truncates on branch exit (Sections 2–3).
    The program of Figure 1 type-checks under the discipline; its signatureless form is
-   rejected — the measured face of the rigidity requirement.
+   rejected — the measured face of the rigidity requirement (C1, C2, C6).
 2. **An operation-level answer, with the positive row result mechanized.** Under an active
    refinement: selection is licensed exactly by the heads of the branch's equations (a field in
    no head is an error inside the branch); update is sound *by construction*, because
@@ -385,13 +388,13 @@ outline:
    row with no discharge; insertion is rejected — a deliberate position on a dial Rémy set to
    *unconditional* and Gaster & Jones to *strict*, not a discovery (Section 3; mechanized:
    `update_domain_preserving`, `update_reflexive_domain`, `update_accepted_at_rho`,
-   `insertion_rejected_under_refinement`).
+   `insertion_rejected_under_refinement`; C5, C7, C9, C15).
 3. **A measured principality boundary, and its inversion.** Principality is retained where every
    refinement's target is a branch-scoped existential — the *witness encoding infers* with no
    signature — and lost exactly where two sibling branches refine one *signature* row variable
    whose result mentions it: there the native form is *checkable, not inferable*. The inversion
    is the result: the encoding does not merely model rows, it **moves the boundary to the other
-   side** of the native form (Section 5, the L3 measurement).
+   side** of the native form (Section 5, the L3 measurement; C19).
 4. **Mechanized metatheory for the row obligations, validated by an adversarial hunt.** Two
    hundred and twenty-four machine-checked Lean theorems (three explicit axiom parameters; clean
    build, zero `sorry`) — 98 for the row and typing arc, 126 for the staging arc of item 6 — cover
@@ -406,61 +409,105 @@ the
    checks, and one in the coercion surface — all fixed, all pinned by fixtures; the two
    escape-check accepts are additionally mechanized as theorems (`H2b_no_quantify_refined_tail`,
    `H2b_wildcard_leak_shape`), and the coercion-surface one is closed by a class-level repair of
-   the equation lifecycle (Section 6.2).
+   the equation lifecycle (Section 6.2; C10, C13, C14, C27).
 5. **A working reference implementation, measured against itself and an external program.** The
    discipline runs inside an Elm-family checker: the pre-existing corpus compiles
-   *byte-identically* after the change — 170 artifacts, the check green at this freeze (the movers
-   since the previous freeze are the affine arc's and are named in the number freeze note; the one an
-   earlier run saw was a race in the batch check, repaired at `c6d33b2`; Section 8) — and the
-   committed sha256 manifest holds 170 entries; the gate passes 597/597, and the
-   compiler's own effect interpreter checks 16 of its 20 branches
-   honestly (reproducible bisection script; the four holdouts named, one of them deliberate) —
-   *(Section 6)*. The external program — a state machine translated from an OCaml discussion
-   thread — reads per-state fields under branch-local refinement and has its impossible match
-   arms **refuted at compile time**, the thread's headline wall answered under the rigidity
-   guard of Section 1.4.
+   *byte-identically* after the change — 196 artifacts at the latest number freeze (§8's lens
+   bullet names the hash, `ecd6ba7`) — and the committed sha256 manifest holds 196 entries; the
+   gate passes its whole registry there (809/809), and what this paper claims across the arcs is
+   the *invariant* rather than the number: the check is green on its first run at each freeze,
+   while a later unit (VAL-REMOVAL V3, which deleted the JavaScript backend's value representation
+   and with it that backend's 234 registered rows) lowers the count without moving an artifact —
+   a representation deletion, not a coverage regression, so a referee who counts the tip's rows
+   gets a smaller number and the same corpus. The compiler's own effect interpreter checks 16 of
+   its 20 branches honestly (reproducible bisection script; the four holdouts named, one of them
+   deliberate) — *(Section 6)*. The external program — a state machine translated from an OCaml
+   discussion thread — reads per-state fields under branch-local refinement and has its impossible
+   match arms **refuted at compile time**, the thread's headline wall answered under the rigidity
+   guard of Section 1.4 (C16, C17, C22).
 6. **Staging × GADT refinement: sound where the literature prohibits it, and measured to pay.**
    The pair MetaOCaml *prohibits* inside code templates — "MetaOCaml rejects GADTs within code
    templates" (Kiselyov, *Science of Computer Programming* 250 (2026) 103397, fn. 26) — is made
    sound by the discipline of contributions 1–2: a code template is a *store boundary* of the same
    kind as a case branch, checked at the ambient store, so a quoted payload can never carry a
-   branch-local equation out of its branch. The residual-typing theorem names the store premise
-   `Relocates` and **proves it necessary**; the code datatype `CodeExpr : Ty → Type` has a *total*
-   residual; emission determinism follows as a corollary on `[propext, Quot.sound]` only, because
-   residualization is name-free — so the MetaOCaml gensym problem has no analogue in this calculus
-   (which is not to say it is solved for MetaOCaml, and textual determinism is an obligation this
-   work *adds*: no primary states it). The composition is claimed as "**no work above**", never
-   "first ever": the staging literature we surveyed has no row-polymorphism account and no sound
-   GADT-in-template account; where it does type label variables (Gaster & Jones 1996 §6.2 first,
-   with a `lab` kind and a `Label l` constant), Osier's contribution is narrower than "label
-   polymorphism" — the witness is a GADT the checker *unifies*, so no solver is needed, `Label "x"`'s
-   index **is** the literal, tied by construction. On that surface we run the flagship — write a
-   GADT DSL and programs for it, then specialize them at compile time to remove the overhead: a
-   staged interpreter over the DSL (lit, var, add, lt, if) with static programs as values, whose
-   residual is emitted at compile time through the driver hook and re-parsed and re-typechecked
-   before it is compiled. The same six programs are staged on **two routes**, and the paper keeps
-   them apart: the *raw* route, where the generator is a text template and the residual's variable
-   names come from the label terms (`answer5 x y = (x + y)`, a committed 2,466 B pin), and the
-   *typed* route, where every open program is staged through typed quotes inside the binder that
-   licenses its tokens (`compile : type env a. Expr env a -> Code env a`, `render : Code {} a ->
-   String`), so the typed residual is lambda-shaped (`answer5 = (\x -> (\y -> (x + y)))`, its own
-   2,479 B pin) and an oracle compares the two routes' text byte for byte, program by program, in
-   one binary. Both routes answer byte-identical output to the generic twin over a corpus covering
-   every constructor and both type indices, two runs of each emit byte-identical text, and the
-   staged artifact carries **zero** DSL symbols (functions 298 vs the
-   twin's 318) while the raw route runs **~40×** faster — 41.0×, 39.6× and 40.8× across three
-   sessions on one host, reported as a spread, never as a single number (the typed route's timing
-   is unmeasured). Finally, **label-typed staged variables**:
-   the DSL's variable witness is the row witness `Has l t rho`, `Var` carries a `Label l` term, and
-   the generator emits each residual name from that label — a name that is a function of the
-   *program*, not of the generator's position, and two variables can never collide because their
-   labels differ. On the typed route the licence is a binder, and the calculus proves the
-   corresponding hygiene theorem (`clam_hygienic`): every free identifier of a typed residual is
-   bound by a residual lambda of the same name. What we do **not** claim is that a label variable
+   branch-local equation out of its branch (S1, S2). The residual-typing theorem names the store
+   premise `Relocates` and **proves it necessary**; the code datatype `CodeExpr : Ty → Type` has a
+   *total* residual; emission determinism follows as a corollary on `[propext, Quot.sound]` only,
+   because residualization is name-free (S3–S5) — so the MetaOCaml gensym problem has no analogue
+   in this calculus (which is not to say it is solved for MetaOCaml, and textual determinism is an
+   obligation this work *adds*: no primary states it). The composition is claimed as "**no work
+   above**", never "first ever": the staging literature we surveyed has no row-polymorphism account
+   and no sound GADT-in-template account; where it does type label variables (Gaster & Jones 1996
+   §6.2 first, with a `lab` kind and a `Label l` constant), Osier's contribution is narrower than
+   "label polymorphism" — the witness is a GADT the checker *unifies*, so no solver is needed,
+   `Label "x"`'s index **is** the literal, tied by construction (S1 is that counterexample,
+   mechanized: the payload is untypeable at the ambient store, so no result-scoped check can catch
+   it; the survey's staging block, eleven primaries, is where the prohibition and the absence are
+   both measured). On that surface we run the flagship — write a GADT DSL and programs for it, then
+   specialize them at compile time to remove the overhead: a staged interpreter over the DSL (lit,
+   var, add, lt, if) with static programs as values, whose residual is emitted at compile time
+   through the driver hook and re-parsed and re-typechecked before it is compiled (S6, S7). The
+   same six programs are staged on **two routes**, and the paper keeps them apart: the *raw* route,
+   where the generator is a text template and the residual's variable names come from the label
+   terms (`answer5 x y = (x + y)`, a committed 2,466 B pin; S10), and the *typed* route, where every
+   open program is staged through typed quotes inside the binder that licenses its tokens
+   (`compile : type env a. Expr env a -> Code env a`, `render : Code {} a -> String`), so the typed
+   residual is lambda-shaped (`answer5 = (\x -> (\y -> (x + y)))`, its own 2,479 B pin; S10′) and an
+   oracle compares the two routes' text byte for byte, program by program, in one binary. Both
+   routes answer byte-identical output to the generic twin over a corpus covering every constructor
+   and both type indices, two runs of each emit byte-identical text, and the staged artifact
+   carries **zero** DSL symbols (functions 298 vs the twin's 318) while the raw route runs **~40×**
+   faster — 41.0× (the de Bruijn witness, N=7, the L1 unit), 39.6× (the label witness, N=9, L1b)
+   and 40.8× (the merged landing, N=7), one property measured in three sessions on one host and
+   printed as a spread, never as a single number: the cause of the 41.0 → 39.6 direction is an
+   interpretation, not a measurement (the twin's environment lookup became a name walk), and the
+   typed route's timing is unmeasured (S8, S9, S11). Finally, **label-typed staged variables**: the
+   DSL's variable witness is the row witness `Has l t rho`, `Var` carries a `Label l` term, and the
+   generator emits each residual name from that label — a name that is a function of the *program*,
+   not of the generator's position, and two variables can never collide because their labels
+   differ (S10; the label variables and label terms themselves are S12, sound by two independent
+   reviews). On the typed route the licence is a binder, and the calculus proves the corresponding
+   hygiene theorem (`clam_hygienic`): every free identifier of a typed residual is bound by a
+   residual lambda of the same name (S15, S16). What we do **not** claim is that a label variable
    can be projected through *without* the label as a term, or that the runtime representation is
    row-indexed: a record is an association list keyed by label strings, and the twin's environment
    is name-keyed — the environment's *typing* is row-indexed, its *runtime* form is not
    (Sections 6.7, 7.6).
+
+**The surface that arrived after the calculus, at its own scale.** Four mechanisms in the reference
+implementation sit at the edges of the claim above, and the paper states each at the scale its
+evidence carries rather than folding it into the composition claim.
+
+- **Label terms** (S12). The implementation carries a label kind and label *terms*: `Label "x"`'s
+  index **is** the literal, tied by construction, so the witness is a GADT the checker unifies and
+  no solver is needed. Two independent reviews found no blocker; what stays refused, and is stated
+  above as a do-not-claim, is projecting a label variable through without the label as a term.
+- **Rank-2 at the surface** (S17). A nested `type` binder is admitted *and checked* at four
+  positions — a function's argument domain, a record field, an arrow's result, and an annotated
+  `let` — and refused **by name** everywhere else; it is never the inferred type of a definition,
+  there is no first-class polymorphism, and a functor's domain whose field type *contains* a binder
+  is checked field by field (the package seat). The measurement is §5.4's table, not a theorem.
+- **A resolver, in modular implicits' shape.** Instances are declarations marked `given`; resolution
+  walks the lexical instance table and requires **uniqueness per resolution**, with canonicity
+  abandoned — the proposal's own requirement, as the survey reads it. This is a *mechanism* the
+  rank-2 and lens evidence rests on, not a contribution of this paper: resolution is admitted
+  incomplete (a second instance makes a parametric consumer ambiguous), the parametric spelling over
+  a GADT index is a pinned refusal, and **no section of this paper reports the resolver** — it is
+  named here only because the package seat (§5.4) and the lens dictionary (§8) would otherwise
+  appear from nowhere. It is stated at that scale on purpose rather than as a claim no row backs.
+- **Higher-kinded and lens fragments.** A class may be parameterised by a type *constructor* and a
+  van Laarhoven lens library runs on the trio (rank-2, the resolver, the class) — gate rows
+  `hkt_example` and `lens_example` — but their soundness is **gate-level**: this calculus has no
+  kind judgement, so the application rule (`f a`) is implemented with its injectivity premise
+  *named* and is not mechanized, and §2.5 marks that seat among the others. §8 states both
+  fragments as limits, each with the refusal it keeps.
+
+The engineering method is part of the claim, not packaging around it: every mechanism above is
+measured by a registered fixture whose PASS text is quoted (S6–S12, S17), the compiler's own corpus
+is a byte-identity invariant re-checked at every step (S14), the self-host is a fixed point
+(S13), and the Lean development's theorem count and axiom set are re-measured at each freeze
+(S1–S5, S15). A claim that cannot be traced to a gate row, a theorem name, or a script's printed
+line does not enter the paper.
 
 **Scope, stated once.** We do not prove general soundness: progress and preservation are argued,
 not proved. What the mechanization *does* prove are exactly the row-specific obligations the
@@ -475,9 +522,10 @@ name, a fixture, or a measurement is cut rather than hedged.
 ### 1.7 The map of the paper
 
 Section 2 presents λρG: syntax with explicit row kinds, the two unification modes, and the rule
-set. Section 3 gives the two-tier result rule and the operation-level answer: which record
-operations survive an active refinement. Section 4 states the metatheory — mechanized, argued,
-and refuted — and the negative result that unrestricted global row refinement is unsound.
+set — and, in §2.5, the seats the implementation has beyond that inventory, each marked with
+whether it is mechanized. Section 3 gives the two-tier result rule and the operation-level answer:
+which record operations survive an active refinement. Section 4 states the metatheory — mechanized,
+argued, and refuted — and the negative result that unrestricted global row refinement is unsound.
 Section 5 locates the principality boundary and its inversion, and 5.4 adds a second boundary of
 the same shape (rank-2: checkable, never inferable). Section 6 reports the
 implementation, the measured correspondence, the adversarial hunt, and — in 6.7 — the staging
@@ -496,7 +544,9 @@ staging belongs to, and the synthesis line (7.7). Section 8 states limitations; 
 This section presents the declarative calculus; the full rule set with its implementation seats
 is the companion specification (`docs/research/row-gadt-calculus.md`), and the mechanization of
 its hard lemmas is Section 4. Here we give syntax, the judgment, the two unification modes, the
-store discipline, and the rule inventory (Figures 2 and 3).
+store discipline, and the rule inventory (Figures 2 and 3) — and, because the implementation has
+grown seats this calculus does not state, §2.5 marks each of those with its verification status
+rather than leaving a referee to discover the difference.
 
 ### 2.1 Syntax and kinds
 
@@ -521,7 +571,9 @@ naive arm the preservation theorem `substTyVar_fixes` is *unproved*, not merely 
 implementation admits the form only where the rule can consume it — a function's argument or result
 position, a record field, or an annotated `let` (A2b's four positions; §5.4).
 
-Labels ℓ are surface strings (there are no type-level labels). Duplicate labels are legal and
+Labels ℓ are surface strings (there are no type-level labels) — the calculus's choice; the
+implementation adds a label kind and label *terms* on top of it, and §2.5 marks that seat.
+Duplicate labels are legal and
 retained; the **first occurrence** of a label is the one selection, restriction, and update act
 on (Leijen's scoped labels) — this is definitional and load-bearing: the duplicate case is
 exactly where the hard lemma bites (Section 4.2). Substitutions θ are kinded and id-keyed; a
@@ -529,7 +581,9 @@ exactly where the hard lemma bites (Section 4.2). Substitutions θ are kinded an
 
 **Kinds are explicit, and the build proved they must be** (Section 6.1): three of the four
 implementation blockers were kinding defects. Well-formedness keeps a `Row` variable only in
-tail position (by construction: the row grammar's tail is `ε | ρ`, never a type variable).
+tail position (by construction: the row grammar's tail is `ε | ρ`, never a type variable). The
+implementation's kind set is wider than this figure's — a label kind and kind arrows (`f a`), the
+latter with no kind judgement in the calculus at all; §2.5 marks both.
 
 Declarations carry per-constructor **annotated result types** — the GADT form:
 
@@ -610,7 +664,11 @@ Figure 3:
   branch's witness (`labelenvget` → `52`), and its sibling refusals are pinned by name
   (`labelenv_noeq`, `labelenv_absorb`, `labelenv_leak`, `labelenv_wildcard`, `labelenv_twolabels`,
   `labelenv_krow`). Nothing is bound, and Δ is unchanged in the conclusion: the equation is read,
-  never consumed.
+  never consumed. **Status: implemented and mechanized** — the Lean constructor
+  `HasType.appRecordDisch`, whose `Unifies` premise *is* the freeze, with
+  `appRecordDisch_freeze_necessary` refuting the unfrozen form and `determined_not_rigidified`
+  plus its `.row` twin carrying the third class of quantifier; the axiom cost is `[Unifies]`, and
+  §2.5 tabulates this seat beside the ones the calculus does not state.
 - **R-APP-POLY** is the rank-2 application — the argument **checked**, not inferred. A nested
   `type` binder is a type former (§2.1's grammar: `t ::= … | ∀ B. t`), and an application whose
   callee's domain is such a polytype **checks** its
@@ -623,7 +681,9 @@ Figure 3:
   function's argument domain, a record field, an arrow's result, or an annotated `let`) and
   refuses every other position **by name**, and it offers **no
   inference** at all: a rank-2 type is checkable where the signature puts it and is never the
-  inferred type of a definition (§5.4).
+  inferred type of a definition (§5.4). **Status: the term rule is implemented and mechanized**
+  (`HasType.appPoly`, `rank2_positive`, `appPoly_escape_forbids`); the *type* rule that admits the
+  binder at the four positions (R-CHECK-POLY) is implemented and **not** mechanized (§2.5).
 - **R-SEL** selects: unify the record with `{ ℓ : a | β }`; on a rigid-tail failure explained by
   Δ (**R-SEL-DISCH**) — some equation on ρ zonks to a row whose *head* is ℓ — the selection is
   licensed and returns the equation's exposed type. **An equation whose head label differs from
@@ -760,6 +820,30 @@ instantiate: qⱼ ↦ fresh q̂ⱼ;  q̂ⱼ rigid ⟺ qⱼ ∉ determined ∧ fl
 with the implementation seats, remains in the companion spec) — the one departure is R-CASE's
 internal cross-reference, repointed from the spec's §2.7 to this paper's §3.1, where the
 branch-result rule lives.
+
+### 2.5 Fidelity: the seats the implementation has beyond this inventory
+
+The calculus is the declarative system; the implementation is a checker with a front end and
+extensions this calculus does not state. Because the difference is exactly where a referee's
+spot-check lands, every such seat is marked here — **mechanized** (a Lean theorem carries it),
+**implemented** (gate-level evidence only), or **named** (a premise stated, nothing proved) — and
+the paper's claim for each follows its mark, not the paragraph's rhetoric.
+
+| seat | what it is | status |
+|---|---|---|
+| R-APP-RECORD-DISCH | the use-site discharge for a **record-bodied** equation (the branch's capture of a generic environment), with the body frozen for the re-check | **implemented and mechanized**: `HasType.appRecordDisch`, whose `Unifies` premise is the freeze; `appRecordDisch_freeze_necessary` refutes the unfrozen form (axiom cost: `[Unifies]`), and `determined_not_rigidified` with its `.row` twin carry the third quantifier class with no axioms |
+| R-APP-POLY | the rank-2 application: the argument checked at the skolemized binder, the escape premise | **implemented and mechanized at the term level**: `HasType.appPoly`, with `rank2_positive` and `appPoly_escape_forbids` |
+| R-CHECK-POLY | the *type* rule that admits a nested `type` binder at a function's argument, a record field, an arrow's result, or an annotated `let`, and checks it by skolemisation | **implemented, not mechanized**: `appPoly` is the term-level relative, not the type rule; the four positions are pinned by the gate (§5.4), not carried by a theorem |
+| R-KIND-APP | applying a type to a type at a kind arrow (`f a`) — the implementation's `Kind += KArrow`, `Type += TApp`, and the unifier's two application rules | **implemented, not mechanized, with one premise NAMED**: constructor variables range over *injective* type constructors, so a pairing decomposes to its parts; stated as a premise the way the escape premise is, and not proved. This calculus has no kind judgement at all, so the rule is outside it as written |
+| the label kind and label *terms* | `Label : KLabel -> KType`, `Label "x"`'s index tied to the literal by construction, so no solver is needed | **implemented, not modeled here**: this calculus keeps labels as surface strings (a `Label` syntactic category is absent from it); the label kind's unifier rule and the term rule live in the implementation and in `docs/research/label-variables.md`. The staging half of it — the binder that licenses a token — *is* mechanized (`clam_hygienic`, S15) |
+| the case-projection wall | a projection inside a `case` on a dictionary whose constructor parameter is not a flexible variable is refused | **named, no rule**: a checker limitation with no typing rule in this calculus, stated in §8 with its minimal twin as the red-first row of the next checker unit |
+
+Two consequences are stated rather than hedged. First, the *implemented* seats are **fail-closed**:
+an unhandled shape is a refusal by name, so a green gate is evidence of soundness-in-the-fragment,
+not of completeness. Second, the missing kind judgement is the single cause of R-KIND-APP and of
+the kind-carrying rigid set a mechanized `appPoly` would need, which is why the fragments that lean
+on them — higher-kinded application, the lens surface, the label kind — are reported in §8 as
+limits with gate-level soundness, never as typing theorems.
 
 ---
 
@@ -3380,3 +3464,51 @@ re-run. The corpus byte-identity *invariant* as a claim about the compiler: gree
 The staging half's economic spread is unchanged as a claim and is not re-measured. The counts printed
 inside Appendix A's introduction and in Sections 3 and 6 are superseded by this correction, in the same
 way the previous passes' inline figures were.
+
+---
+
+### Appendix A correction (2026-12-01, G10-s1: Sections 1 and 2 drafted against the spine)
+
+**This unit measured nothing and moved no source; it is the drafting pass for Sections 1 and 2, and
+the only figures it prints are the paper's own latest number freeze, quoted.** What it changed:
+
+- **§1.6's six contributions now carry the planning spine's row numbers** (`C`*n* for the row/GADT
+  arc's claim→evidence table, `S`*n* for the staging arc's), and §1.6 says so in one sentence. The
+  numbers are pointers, not measurements: each names the row that carries the gate row, script,
+  theorem or session.
+- **§1.6 gained "the surface that arrived after the calculus, at its own scale"** — four mechanisms
+  that landed after the six contributions were written, each with its row and its ban: label terms
+  (S12), rank-2 at four positions (S17, with A2b's positions and A3f's package seat measured in
+  §5.4), the modular-implicits-shaped **resolver** (stated as a *mechanism* the rank-2 and lens
+  evidence rests on, not as a contribution — the resolution is admitted incomplete and the paper
+  carries no section claiming it, so no row would back a claim), and higher-kinded/lens fragments as
+  **gate-level** (rows `hkt_example`, `lens_example`; §8 states both as limits). A closing paragraph
+  states the fixture-matrix-backed method as part of the claim (S6–S17).
+- **§1.6 item 5's counts were re-anchored**, and this is the one substantive figure change: it
+  printed `170 artifacts` and `597/597`, the `123f0f1` freeze; it now prints **196 artifacts** and
+  **809/809**, which are the latest number freeze the paper itself records (the A4 lens unit at
+  `ecd6ba7`, §8's lens bullet — quoted, not re-measured here). It also states, without printing a
+  figure, that the tip's gate registry is *smaller* than 809: VAL-REMOVAL V3 deleted the JavaScript
+  backend's value representation and, with it, that backend's 234 registered rows (824 → 590, the
+  V3 unit's own record), so a referee who counts the tip's rows gets a smaller number and the same
+  corpus. The paper's claim there is the *invariant* — corpus byte-identity, green on its first run
+  at every freeze — not the count.
+- **§2 gained §2.5, the fidelity table**, which is what this pair of sections owed a referee:
+  R-APP-RECORD-DISCH **implemented and mechanized** (`HasType.appRecordDisch`; the freeze is its
+  `Unifies` premise, `appRecordDisch_freeze_necessary` refutes the unfrozen form, and
+  `determined_not_rigidified` with its `.row` twin carries the third quantifier class); R-APP-POLY
+  mechanized **at the term level** (`appPoly`, `rank2_positive`, `appPoly_escape_forbids`);
+  R-CHECK-POLY (the four-position *type* rule) **implemented, not mechanized**; R-KIND-APP
+  **implemented, not mechanized, with its injectivity premise named** — the calculus has no kind
+  judgement, so `f a` is outside it as written; the label kind and label terms **implemented, not
+  modeled** by this calculus (labels are surface strings here; the mechanized part is the staging
+  binder, `clam_hygienic`); and the case-projection wall **named with no rule**. §2.1's labels and
+  kinds paragraphs and §2.4's R-APP-RECORD-DISCH / R-APP-POLY bullets now point at that table, so a
+  reader cannot take the inventory as the whole implementation.
+
+**What did not move.** No rule was added to Figures 2 or 3, and no rule the companion specification
+does not state was invented: the delta between the calculus and the implementation is *described* in
+§2.5 and marked, not legislated. The Lean figures (224 theorems, 3 axiom parameters, zero `sorry`),
+the corpus anchor (196 entries) and the 16-of-20 branch recount are unchanged as claims; the staging
+spread is unchanged and still printed as a spread. Every `file:line` citation in these sections is
+left as it was — the line-number refresh is G14's pass, not this one's.
