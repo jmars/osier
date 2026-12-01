@@ -6778,6 +6778,31 @@ defun Rt.collect(dummy : val) -> val {
   // per run, QBE_MIDGC_VERIFY=1 green; closchurn answers 6000/0|6000/0 and
   // arraystress 7947531, both identical to the 8-byte arm.  The rows in
   // TestMain that pinned this die were reverted in the same commit.
+  //
+  // (W491) THE "HEAP_MB=80 RESIDUAL" ON THE RECORD (ledger #1042) IS A STALE
+  // EMITTER, AND THE CHECK THAT SETTLES IT IS THE EMITTED PROGRAM.  That row
+  // measured 1/5 at QBE_HEAP_MB=80 against this note's 5/5, and the gap is not
+  // ASLR: it is which `compiler.js` ran.  `runtime.mid` is read from DISK at
+  // compile time, so a compiler.js PREDATING `stageCHeapValues` splices THIS
+  // text (dies gone) with the OLD emitter (stage, no register, no free) — the
+  // one combination that corrupts silently.  MEASURED both sides of that
+  // switch, one fixture, one .mid: with the registration+free removed from
+  // `stageCHeapValues` the w32 vecfill 1000000 is 5/5 green at the default heap
+  // and 1/10 at QBE_HEAP_MB=80 (8 `non-exhaustive case`, 1 SEGV) — the
+  // recorded 1/5 — while a compiler.js built from this tree is 85/85 green at
+  // QBE_HEAP_MB=80.  HOW TO TELL BEFORE BELIEVING A RED: the w32 vecfill .ssa
+  // carries 11 `rootPushValueArray` call sites from a fixed emitter and 6 from
+  // the pre-fix one, and `md5sum compiler.js` must equal a fresh build of the
+  // tree being measured (main's is afadcd27afaa1954da6d3da7ae14ffce at 77e5312).
+  //
+  // THE ONE LIVE HAZARD LEFT AT THE SEAT, NAMED NOT FIXED: the staged base
+  // rides a number Value, so the box is exact only while the C heap stays
+  // below 2^32 (lowerCon's note).  MEASURED: MALLOC_MMAP_THRESHOLD_=1, which
+  // sends the staging malloc to mmap at ~0x7f.., makes the same green run
+  // SEGV 3/3 — the address truncates in the 4-byte payload and the collector
+  // walks a garbage array.  Nothing in the tree PREVENTS that base (glibc
+  // falls back to mmap when the brk arena cannot grow), so a fail-closed base
+  // check at the seat is the follow-up this note owes.
   word glob = rawcall rt_glob_addr();
   word regionW = wload(glob, 0);
   if (mkbool(regionW == 0)) {
