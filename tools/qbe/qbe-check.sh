@@ -840,7 +840,6 @@ run_mid user-mid-valcond UserMidVcRun.main tools/qbe/fixtures/user-mid-valcond.e
 # arms and their goldens are the same bytes: an answer that depends on the arm
 # moves exactly one of them, which is the contract this unit restores.
 run_mid user-mid-shadow UserMidShadowRun.main tools/qbe/fixtures/user-mid-shadow.elm tools/qbe/fixtures/user-mid-shadow.mid
-QBE_VALREP=val run_mid user-mid-shadow-val UserMidShadowRun.main tools/qbe/fixtures/user-mid-shadow.elm tools/qbe/fixtures/user-mid-shadow.mid
 # THIS UNIT: AN ASSIGNED `-> word` PARAM, end to end, on BOTH arms.  The
 # lowerer's auto-cell judgment is name-keyed (`St.cells` = every name assigned
 # anywhere, `isCell` = that set + `scalarWordTy`), so an assigned param already
@@ -858,7 +857,6 @@ QBE_VALREP=val run_mid user-mid-shadow-val UserMidShadowRun.main tools/qbe/fixtu
 # select.  The TWO rows are the same program on the two arms and their goldens
 # are the same bytes: an answer that depends on the arm moves exactly one.
 run_mid user-mid-paramcell UserMidParamcellRun.main tools/qbe/fixtures/user-mid-paramcell.elm tools/qbe/fixtures/user-mid-paramcell.mid
-QBE_VALREP=val run_mid user-mid-paramcell-val UserMidParamcellRun.main tools/qbe/fixtures/user-mid-paramcell.elm tools/qbe/fixtures/user-mid-paramcell.mid
 # THIS UNIT (F7): a `word` PARAMETER of a VALUE-ABI defun used in a RAW
 # position, end to end on BOTH arms.  `word` is the one scalar class the
 # checker ADMITS in a signature that is not all-word (J11 refuses
@@ -878,7 +876,6 @@ QBE_VALREP=val run_mid user-mid-paramcell-val UserMidParamcellRun.main tools/qbe
 # value-ABI call site cannot stage a pointer argument — measured, see the
 # fixture header.)
 run_mid user-mid-wordparam UserMidWordparamRun.main tools/qbe/fixtures/user-mid-wordparam.elm tools/qbe/fixtures/user-mid-wordparam.mid
-QBE_VALREP=val run_mid user-mid-wordparam-val UserMidWordparamRun.main tools/qbe/fixtures/user-mid-wordparam.elm tools/qbe/fixtures/user-mid-wordparam.mid
 # THIS UNIT (F11): a RAW WORD PRODUCER as a VALUE-ABI CALL ARGUMENT — F7's
 # caller's half, on the WORD arm only.  A call site stages every argument as a
 # Value, so before F11 `word k = payload(a, 0); f(k)` died at emit with "raw word
@@ -902,7 +899,6 @@ run_mid user-mid-wordarg UserMidWordargRun.main tools/qbe/fixtures/user-mid-word
 # than boxed.  `run_midref` asserts the compile fails WITH the 'err' refusal and
 # that the message names the staging seat (so an unrelated J-reject cannot pass
 # the row).
-run_midref user-mid-wordarg-val UserMidWordargRun.main tools/qbe/fixtures/user-mid-wordarg.elm tools/qbe/fixtures/user-mid-wordarg.mid "raw word binder read in a VALUE position" QBE_VALREP=val
 # THIS UNIT: C's `else if` CHAIN, end to end on BOTH arms.  The surface used to
 # accept one else spelling only — a braced block — so `else if (c) {..}` was a
 # syntax error (`expected `{`` at the `if`) and `else { if (c) {..} }` was the
@@ -921,7 +917,6 @@ run_midref user-mid-wordarg-val UserMidWordargRun.main tools/qbe/fixtures/user-m
 # parens, the expression-position `EIfBlock` staying braced-else only, and the
 # glued `elseif` refused by name).
 run_mid user-mid-elseif UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid
-QBE_VALREP=val run_mid user-mid-elseif-val UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid
 # THIS UNIT: a float LITERAL in a raw float-word (`d`) OPERAND position, end to
 # end on BOTH arms.  The classifier `rawFltArg` admitted raw PRODUCERS only, so
 # every defun in user-mid-fltlit.mid refused the whole program with `qbe:
@@ -942,7 +937,6 @@ QBE_VALREP=val run_mid user-mid-elseif-val UserMidElseifRun.main tools/qbe/fixtu
 # temp, which side of `div d`/`mul d`/`ceqd`/`cltd` it lands on), the dedup, the
 # extern-argument route, the tail, and the arm-independence of the classifier.
 run_mid user-mid-fltlit UserMidFltlitRun.main tools/qbe/fixtures/user-mid-fltlit.elm tools/qbe/fixtures/user-mid-fltlit.mid
-QBE_VALREP=val run_mid user-mid-fltlit-val UserMidFltlitRun.main tools/qbe/fixtures/user-mid-fltlit.elm tools/qbe/fixtures/user-mid-fltlit.mid
 # F5 — THE FLOAT LITERAL `-0.0`'s SIGN, end to end on BOTH arms.  Two losses
 # had to be fixed for the printed value to be `-Infinity`: the PARSER negated
 # every negative literal as `0 - f` (for a zero that is +0, so `-0.0` was a
@@ -954,7 +948,6 @@ QBE_VALREP=val run_mid user-mid-fltlit-val UserMidFltlitRun.main tools/qbe/fixtu
 # these two rows are the behaviour, and their goldens are the same bytes
 # because the sign must not depend on which arm's literal path ran.
 run_mid user-mid-negzero UserMidNegzeroRun.main tools/qbe/fixtures/user-mid-negzero.elm tools/qbe/fixtures/user-mid-negzero.mid
-QBE_VALREP=val run_mid user-mid-negzero-val UserMidNegzeroRun.main tools/qbe/fixtures/user-mid-negzero.elm tools/qbe/fixtures/user-mid-negzero.mid
 # F8 — UNARY MINUS ON A FLOAT EXPRESSION, word arm only (the val arm is being
 # dropped, so there is deliberately NO `-val` twin on this row).  `-x` on a
 # float lowered to `itof(0) f- x`, i.e. (+0) - x; for x = +0 that is +0, so the
@@ -1004,7 +997,6 @@ run_mid user-mid-floatcall UserMidFloatcallRun.main tools/qbe/fixtures/user-mid-
 # it.  The TWO rows are the same program on the two arms and their goldens are
 # the same bytes: an answer that depends on the arm moves exactly one of them.
 run_mid user-mid-dparam UserMidDparamRun.main tools/qbe/fixtures/user-mid-dparam.elm tools/qbe/fixtures/user-mid-dparam.mid
-QBE_VALREP=val run_mid user-mid-dparam-val UserMidDparamRun.main tools/qbe/fixtures/user-mid-dparam.elm tools/qbe/fixtures/user-mid-dparam.mid
 # F1 — THE BY-NAME ENTRY'S ABI CLASS.  The driver (`Rt.main`) names the entry
 # from argv and calls it through `rt_callN`, which passes the caller's argument
 # VALUES in `l` registers and reads a `:val` result.  A top-level defun whose
@@ -1069,7 +1061,6 @@ run_err_mid f9-word-negarg UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-
 run_err_mid f9-word-big UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wordentry.elm tools/qbe/fixtures/user-mid-wordentry.mid 0 UserMidWordEntry.big
 run_err_mid f9-word-elseif-chain UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid 0 UserMidElseif.chain 3
 run_err_mid f9-word-elseif-onesided UserMidElseifRun.main tools/qbe/fixtures/user-mid-elseif.elm tools/qbe/fixtures/user-mid-elseif.mid 0 UserMidElseif.onesided 1
-QBE_VALREP=val run_err_mid err-f9-val-wordentry UserMidWordEntryRun.main tools/qbe/fixtures/user-mid-wordentry.elm tools/qbe/fixtures/user-mid-wordentry.mid 2 UserMidWordEntry.neg 5
 # F9 FIX ROUND — THE MIXED SIGNATURE BESIDE A WORD RESULT (class 3).  A `->
 # word` defun with a STRUCT VALUE parameter is WORD-ABI but not all-words: its
 # parameter is the struct's LAYOUT SIZE (2 here), because the callee reads a
@@ -1090,7 +1081,6 @@ QBE_VALREP=val run_err_mid err-f9-val-wordentry UserMidWordEntryRun.main tools/q
 run_mid user-mid-wordstruct UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid
 run_err_mid f9-word-structparam UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 2 UserMidWordStruct.take 5
 run_err_mid f9-word-valparam UserMidWordStruct.valw tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 0 UserMidWordStruct.valw 5
-QBE_VALREP=val run_err_mid err-f9-val-wordstruct UserMidWordStructRun.main tools/qbe/fixtures/user-mid-wordstruct.elm tools/qbe/fixtures/user-mid-wordstruct.mid 2 UserMidWordStruct.take 5
 # F9 NICE-TO-HAVE (F2) — THE 4-BYTE-WORD REFUSE HAS NO BY-NAME ROW, ON PURPOSE.
 # The class-2 ladder is W64-only (`Rt.main` reads the raw result cell as one
 # machine word), so at QBE_WORDWIDTH=32 a word-ABI entry dies by name through
@@ -1156,7 +1146,6 @@ run_midref pallocroot UserMidRootrefRun.main tools/qbe/fixtures/user-mid-rootref
 # `midgc: scavenge s=1 copied=64 bodies=1` naming the promotion.  The hatch
 # pins the arm the defect lived on; the word arm's refusal is `TestMain` row
 # `PALLOC (f)`.
-run_midref pallocseat UserMidSeatrootRun.main tools/qbe/fixtures/user-mid-seatroot.elm tools/qbe/fixtures/user-mid-seatroot.mid "'UserMidSeatroot.hold' holds a live reference across an allocating call" QBE_VALREP=val
 # EMITTER6 (mid-c) DOOR 2: A `val` STAGED FOR A POINTER-READING CALLEE.
 # `user-mid-ptrread.mid`'s `hold` is all-word (PAlloc, unscanned), stages `val v`
 # in its own block and passes the slot's ADDRESS to `read`, which is ptrRead (a
@@ -1166,7 +1155,6 @@ run_midref pallocseat UserMidSeatrootRun.main tools/qbe/fixtures/user-mid-seatro
 # argument).  MEASURED pre-fix: the val arm compiled and the binary printed 0;
 # the same source on the word arm printed 1, because ptrRead is never enabled
 # there.  The hatch pins the val arm.
-run_midref pallocptrread UserMidPtrreadRun.main tools/qbe/fixtures/user-mid-ptrread.elm tools/qbe/fixtures/user-mid-ptrread.mid "'UserMidPtrread.hold' passes a value staged in its UNSCANNED frame to a pointer-reading callee" QBE_VALREP=val
 # mid-c F2b: A STRUCT PARAMETER'S ENTRY COPY IS AN UNSCANNED BLOCK.
 # `user-mid-structref.mid`'s `read` takes `struct S { v : val; n : word; }` BY
 # VALUE — which forces the word ABI (a struct parameter is legal only in an
@@ -1181,7 +1169,6 @@ run_midref pallocptrread UserMidPtrreadRun.main tools/qbe/fixtures/user-mid-ptrr
 # unlike `pallocptrread`, the word arm is not exempt — `proKind` is `PAlloc`
 # there too and the hazard reproduced there.  The fragment names the defun, the
 # struct and the cause, so a row cannot pass on an unrelated failure.
-run_midref f2bstructref UserMidStructrefRun.main tools/qbe/fixtures/user-mid-structref.elm tools/qbe/fixtures/user-mid-structref.mid "'UserMidStructref.read' takes struct 'S' which may hold a reference" QBE_VALREP=val
 run_midref f2bstructrefword UserMidStructrefRun.main tools/qbe/fixtures/user-mid-structref.elm tools/qbe/fixtures/user-mid-structref.mid "'UserMidStructref.read' takes struct 'S' which may hold a reference"
 # M4 (goal 1): the LOUD header-mismatch refusal — importmis.elm imports
 # `Mismatch`, but Mismatch.mid declares `module Othername`; the reader refuses
@@ -1521,63 +1508,51 @@ frame_perf_gate
 # boxing fails BOTH the grep and the count.  The memset count carries the
 # P1e shape: 0 would mean the bulk zero is gone (or was never emitted), 2+
 # that something re-introduced a second zeroing pass.
-# PER ARM (VR3d's flip).  This pin was written when the val arm was the
-# default, and two of its three assertions are VAL-ARM SHAPES: `storew 3,` is
-# how the 40-byte arm boxes a cond (a word-arm boolean is one immediate, so that
-# grep can never fire there and asserting it would be vacuous), and the
-# instruction bound was calibrated on the val arm's frameBlock.  MEASURED on the
-# flipped tree, same fixture: val 67 instructions / word 143, both with ZERO
-# `storew 3,` and exactly ONE memset in frame-enter.  So the row now runs BOTH
-# arms and asserts each arm's own content: the boxed-cond grep and the 80 bound
-# on the val arm (the P1c/P1e shape they were measured for), and the memset plus
-# a bound on the word arm.
+# THE WORD ARM'S OWN NUMBERS (VR3d's flip; VAL-REMOVAL V3 dropped the val half).
+# Two of the three original assertions were VAL-ARM SHAPES — `storew 3,` is how
+# the 40-byte arm boxes a cond (a word-arm boolean is one immediate, so that grep
+# can never fire there and asserting it would be vacuous), and the instruction
+# bound was calibrated on the val arm's frameBlock.  MEASURED on the flipped
+# tree, same fixture: val 67 instructions / word 143, both with ZERO `storew 3,`
+# and exactly ONE memset in frame-enter for the val arm.  V3 deleted the val arm,
+# so this row keeps the word half only: the 160 bound, ZERO memsets (U-P3
+# deleted the word arm's bulk zeroing for per-safepoint live bumps), and the
+# `storel 0` root push.
 frame_wordcond_pin() {
-  local arm ssa fb fe fb3 fb_i fe_memset bound ok bad
-  bad=0
-  for arm in val word; do
-    ssa="$TMP/frame-wordcond-$arm.ssa"
-    (cd "$ROOT/osier-compiler" && QBE=1 QBE_VALREP="$arm" QBE_ENTRY=Fib.fib node run.js "$ROOT/tests/elm-fixtures/fib.elm" "$ssa") >/dev/null 2>&1
-    if [ ! -s "$ssa" ]; then
-      echo "FAIL frame-wordcond: fib .ssa missing on the $arm arm (compile failed)"
-      bad=1; continue
-    fi
-    fb="$(sed -n '/^function l \$q_Rt_x2eframeBlock(/,/^}/p' "$ssa")"
-    # P1e deleted Rt.frameZero (the per-slot loop) for a single memset in
-    # Rt.frame-enter, so this pin tracks frameBlock ALONE and asserts the
-    # memset the zeroing became.  It keeps the vacuity guard for both: a defun
-    # that vanished would otherwise make "0 matches" read as a pass.
-    fe="$(sed -n '/^function l \$q_Rt_x2eframe_x2denter(/,/^}/p' "$ssa")"
-    if [ -z "$fb" ] || [ -z "$fe" ]; then
-      echo "FAIL frame-wordcond: frameBlock/frame-enter defun not found in the $arm arm's fib .ssa (the pin is vacuous)"
-      bad=1; continue
-    fi
-    fb3="$(printf '%s\n' "$fb" | grep -c 'storew 3,')"
-    fb_i="$(printf '%s\n' "$fb" | awk '{ line=$0; sub(/^[ \t]+/,"",line); if (line !~ /^@/ && line !~ /^#/ && line !~ /^function/ && line !~ /^}/) c++ } END { print c+0 }')"
-    fe_memset="$(printf '%s\n' "$fe" | grep -c 'call \$memset')"
-    bound=160
-    [ "$arm" = val ] && bound=80
-    ok=1
-    if [ "$arm" = val ] && [ "$fb3" -ne 0 ]; then echo "FAIL frame-wordcond(val): frameBlock still boxes a cond (storew 3 x $fb3)"; ok=0; fi
-    if [ "$fb_i" -gt "$bound" ]; then echo "FAIL frame-wordcond($arm): frameBlock instruction count $fb_i > $bound"; ok=0; fi
-    # U-P3 (perf live-zero) split the zeroing by arm: the VAL arm keeps P1e's
-    # ONE bulk memset (a val slot is written tag-word-then-payload, so no single
-    # store can mark it covered), while the WORD arm deleted the memset entirely
-    # — frame-enter roots live=0 and Lower bumps the live count before every
-    # safepoint-reaching call instead.  The pin follows the contract, per arm.
-    if [ "$arm" = val ] && [ "$fe_memset" -ne 1 ]; then echo "FAIL frame-wordcond(val): frame-enter does not bulk-zero with exactly ONE memset call (found $fe_memset)"; ok=0; fi
-    if [ "$arm" = word ] && [ "$fe_memset" -ne 0 ]; then echo "FAIL frame-wordcond(word): frame-enter still bulk-zeroes with $fe_memset memset call(s) — U-P3 deleted the word arm's zeroing for per-safepoint live bumps"; ok=0; fi
-    if [ "$arm" = word ] && ! printf '%s\n' "$fe" | grep -q 'storel 0'; then echo "FAIL frame-wordcond(word): frame-enter no longer stores live=0 (the root's initial live count) before the root push"; ok=0; fi
-    if [ "$ok" -eq 1 ]; then
-      if [ "$arm" = val ]; then
-        echo "PASS frame-wordcond($arm): frameBlock $fb_i instructions (bound $bound), storew-3 x $fb3, and frame-enter bulk-zeroes with one memset call"
-      else
-        echo "PASS frame-wordcond($arm): frameBlock $fb_i instructions (bound $bound), storew-3 x $fb3, and frame-enter roots live=0 with NO memset (U-P3 per-safepoint live bumps)"
-      fi
-    else
-      bad=1
-    fi
-  done
-  [ "$bad" -eq 0 ] || FAIL=1
+  local ssa fb fe fb3 fb_i fe_memset bound ok
+  ssa="$TMP/frame-wordcond-word.ssa"
+  # THE ARM IS EXPLICIT (`QBE_VALREP=word`, also the default): a pin that reads
+  # the default silently changes subject when the default does.
+  (cd "$ROOT/osier-compiler" && QBE=1 QBE_VALREP=word QBE_ENTRY=Fib.fib node run.js "$ROOT/tests/elm-fixtures/fib.elm" "$ssa") >/dev/null 2>&1
+  if [ ! -s "$ssa" ]; then
+    echo "FAIL frame-wordcond: fib .ssa missing (compile failed)"
+    FAIL=1; return
+  fi
+  fb="$(sed -n '/^function l \$q_Rt_x2eframeBlock(/,/^}/p' "$ssa")"
+  # P1e deleted Rt.frameZero (the per-slot loop) for a single memset in
+  # Rt.frame-enter on the val arm; U-P3 then deleted the WORD arm's zeroing
+  # altogether — frame-enter roots live=0 and Lower bumps the live count before
+  # every safepoint-reaching call instead.  This pin follows that contract, and
+  # keeps the VACUITY guard: a defun that vanished would otherwise make "0
+  # matches" read as a pass.
+  fe="$(sed -n '/^function l \$q_Rt_x2eframe_x2denter(/,/^}/p' "$ssa")"
+  if [ -z "$fb" ] || [ -z "$fe" ]; then
+    echo "FAIL frame-wordcond: frameBlock/frame-enter defun not found in the fib .ssa (the pin is vacuous)"
+    FAIL=1; return
+  fi
+  fb3="$(printf '%s\n' "$fb" | grep -c 'storew 3,')"
+  fb_i="$(printf '%s\n' "$fb" | awk '{ line=$0; sub(/^[ \t]+/,"",line); if (line !~ /^@/ && line !~ /^#/ && line !~ /^function/ && line !~ /^}/) c++ } END { print c+0 }')"
+  fe_memset="$(printf '%s\n' "$fe" | grep -c 'call \$memset')"
+  bound=160
+  ok=1
+  if [ "$fb_i" -gt "$bound" ]; then echo "FAIL frame-wordcond: frameBlock instruction count $fb_i > $bound"; ok=0; fi
+  if [ "$fe_memset" -ne 0 ]; then echo "FAIL frame-wordcond: frame-enter still bulk-zeroes with $fe_memset memset call(s) — U-P3 deleted the word arm's zeroing for per-safepoint live bumps"; ok=0; fi
+  if ! printf '%s\n' "$fe" | grep -q 'storel 0'; then echo "FAIL frame-wordcond: frame-enter no longer stores live=0 (the root's initial live count) before the root push"; ok=0; fi
+  if [ "$ok" -eq 1 ]; then
+    echo "PASS frame-wordcond: frameBlock $fb_i instructions (bound $bound), storew-3 x $fb3, and frame-enter roots live=0 with NO memset (U-P3 per-safepoint live bumps)"
+  else
+    FAIL=1
+  fi
 }
 frame_wordcond_pin
 
@@ -2025,14 +2000,16 @@ tsbuf_apply_gate() {
   fi
   echo "PASS tsbuf-apply: TsbufProbe.main prints 42127 (rc 0) with both staging seats exercised — two staged blocks were live at once and neither clobbered the other"
 }
-# VAL ARM, EXPLICITLY (VR3d's flip): this row's STRUCTURAL half requires the
-# emit to call BOTH staging seats, and the word-arm emit of this fixture never
-# reaches `Rt.stage-tail` (the static tail path stages differently there), so the
-# row's own "a fixture that stops reaching one of them is not a weaker test, it is
-# no test" guard fires — correctly.  The aliasing hazard on the WORD arm
-# therefore has NO oracle; that is a recorded gap (WORD-ARM-FRONTIER.md, the flip
-# section), not a green row.
-QBE_VALREP=val tsbuf_apply_gate
+# DELETED WITH THE VAL ARM (VAL-REMOVAL V3), AND THE GAP IS THE POINT.  This row
+# ran on the val arm because its STRUCTURAL half requires the emit to call BOTH
+# staging seats, and the word-arm emit of this fixture never reaches
+# `Rt.stage-tail` (the static tail path stages differently there) — so on the
+# word arm the row's own "a fixture that stops reaching one of them is not a
+# weaker test, it is no test" guard fires, correctly.  The aliasing hazard on the
+# word arm therefore has NO oracle, and now the val arm's oracle is gone too:
+# this is a recorded gap (WORD-ARM-FRONTIER.md's flip section), not a green row
+# and not silently dropped.  Re-grounding it needs a word-arm fixture that
+# reaches both seats — a fixture unit, not a sweep.
 
 # ---- stage 4: arity > 8 (the old rt_callN table stopped at rt_call8) ----
 # arity9: a 9-ary defun called DIRECTLY from the driver (rt_call9).  arity9apply:
@@ -2256,667 +2233,29 @@ run noflatten NoFlatten.main tools/qbe/fixtures/noflatten.elm
 # answer is 999 instead of 1/31.
 run flatnest  FlatNest.main  tools/qbe/fixtures/flatnest.elm
 
-# ---- structural: an A/B on the SAME source.  QBE_NOFLATTEN=1 disables the
-#      pass, so the two builds differ ONLY by it — which is the asymmetry
-#      proof ("fails before, passes after"), and strictly sharper than an
-#      absolute count, which a fixture change could quietly satisfy.
+# ---- THE STRUCTURAL A/Bs ARE GONE WITH THE VAL ARM (VAL-REMOVAL V3) --------
+# Three row families lived here and every one of them measured the 40-byte
+# {tag,payload} cell, which no longer exists: FLATTEN's aggregate A/B (`storew
+# 14` is the val arm's tag-14 positional record; a word-arm record is a heap
+# cell whose kind code lives in the 2-word header, so the A/B's expected
+# 5 -> 0 reading has no word-arm counterpart), the UNBOXED-LOCAL A/B (the
+# pass changes a 40-byte frame slot into a raw operand; on the word arm an Int
+# local IS one word, so the pass emits BYTE-IDENTICAL code ON vs OFF —
+# MEASURED when the rows were written — and the A/B cannot differ), and
+# MONOMORPHISATION's `prim=`/`sym=` fallback COUNT (the word-arm clone keeps
+# the same count because the fallbacks route differently, so the counter reads
+# 6 vs 6 while the pass did fire).  A row whose two arms cannot differ is not a
+# test, so the A/B portion is deleted with the arm it measured.
 #
-# prim_count <ssa> <prim-name>: the number of PRIM CALL SITES whose prim is
-# <name>, in ANY emission form.  A prim site is one of
-#   * Zig route  : `call $rt_prim_<mangled>(l ..., w n)`  — the name is in
-#                 the SYMBOL, so it is demangled back (`_xHH` -> byte);
-#   * Zig generic (pass-A OFF / arity 0 / arity > direct_arity):
-#                 `call $rt_prim(l $d7, ...)` — the prim travels as a static
-#                 data address, resolved from its `data $d7 = ... { b "assoc"
-#                 }` definition;
-#   * Mid route  : `call $q_Rt_<mangled>(` — POST-FLIP THE DEFAULT.  The
-#                 seeded Rt program carries its OWN internal `call $q_Rt_*`
-#                 edges (Rt.+ -> Rt.asF etc.) the moment it is seeded, so
-#                 these sites count ONLY from defuns that are NOT q_Rt_*
-#                 (the fixture's own code) — the same attribution rule
-#                 primsdiff's exercise contract uses.  Without it every
-#                 seeded program would count every prim it merely carries.
-# All three are counted, so a structural row keeps measuring the SAME thing
-# across the route hatch (counting only the Zig forms would have made every
-# "the pass removed this prim" row pass for the wrong reason post-flip).  The
-# demangler is a second, independent implementation of Mid.Qbe.Lower.mangle:
-# if the emission side ever changes the mangling, these counters fall to 0
-# and the rows FAIL.
-prim_count() {
-  awk -v want="$2" '
-    function hexval(h,   j,c,v) {
-      v=0
-      for(j=1;j<=length(h);j++) { c=tolower(substr(h,j,1)); v=v*16+index("0123456789abcdef",c)-1 }
-      return v
-    }
-    function demangle(s,   i,out) {
-      out=""; i=1
-      while (i <= length(s)) {
-        if (substr(s,i,2)=="_x" && length(substr(s,i,4))==4) { out=out sprintf("%c",hexval(substr(s,i+2,2))); i+=4 }
-        else { out=out substr(s,i,1); i+=1 }
-      }
-      return out
-    }
-    FNR==NR {
-      l=$0; gsub(/[(),]/," ",l); n=split(l,f," ")
-      nm=""
-      for(i=1;i<=n;i++) if(f[i]=="b" && f[i+1] ~ /^"/) { nm=f[i+1]; gsub(/"/,"",nm) }
-      if (nm != "") for(j=1;j<=n;j++) if(f[j] ~ /^\$d[0-9]+$/) { map[f[j]]=nm; break }
-      next
-    }
-    /^function / { cur=$3; sub(/^\$/,"",cur) }
-    {
-      l=$0; gsub(/[(),]/," ",l); n=split(l,f," ")
-      for(i=1;i<=n;i++) {
-        if (f[i] !~ /^\$rt_prim/ && f[i] !~ /^\$q_Rt_/) continue
-        if (f[i] == "$rt_prim") {
-          for(j=i+1;j<=n;j++) if(f[j] ~ /^\$d[0-9]+$/) { if (map[f[j]]==want) c++; break }
-        } else if (index(f[i],"$rt_prim_")==1) {
-          if (demangle(substr(f[i],10)) == want) c++
-        } else if (index(f[i],"$q_Rt_")==1 && cur !~ /^q_Rt_/) {
-          # "$q_" is 3 chars; the rest is mangle("Rt." ++ prim), e.g.
-          # $q_Rt_x2econs -> "Rt_x2econs" -> demangle -> "Rt.cons"
-          if (demangle(substr(f[i],4)) == "Rt." want) c++
-        }
-      }
-    }
-    END { print c+0 }
-  ' "$1" "$1"
-}
+# WHAT STILL COVERS THESE PASSES ON THE WORD ARM: the `run flatten` /
+# `run noflatten` / `run flatnest` BEHAVIOURAL rows above (they run the word
+# arm and diff a real program's output, INCLUDING the `zipPair` miscompile the
+# flatnest fixture was built for), the `norep-*` / `mono-*` behavioural rows
+# below (S5/M2 and S4/M1's own sections), the mono-REFUSE rows, and the gate's
+# `defuncv`/`monolit`/`affinev` rows.  What is NOT pinned any more is the
+# internal COUNTER shape of those passes; re-pinning it on the word arm is a
+# separate unit, and this note is the record that it is owed.
 
-# count an aggregate's presence: the Rt prims go through prim_count; the
-# tag-14 RawMkValue (`storew 14`) is a raw instruction, so grep for it.
-agg_count() {
-  if [ "$2" = "storew 14" ]; then
-    grep -c -- "storew 14" "$1"
-  else
-    prim_count "$1" "$2"
-  fi
-}
-
-# compile one fixture entry to .ssa with the pass ON or OFF, via a SCRATCH
-# output path (run.js writes to the path it is given; nothing here can clobber
-# a tracked artifact).
-qbe_ssa() { # <fixture> <entry> <out.ssa> <on|off>
-  if [ "$4" = "off" ]; then
-    (cd "$ROOT/osier-compiler" && QBE=1 QBE_NOFLATTEN=1 QBE_ENTRY="$2" node run.js "$ROOT/$1" "$3") >/dev/null 2>&1
-  else
-    (cd "$ROOT/osier-compiler" && QBE=1 QBE_ENTRY="$2" node run.js "$ROOT/$1" "$3") >/dev/null 2>&1
-  fi
-}
-
-# aggregate prims: any of these is a heap aggregate the pass exists to remove.
-# Under E (positional records) the record heap object is the tag-14 RawMkValue
-# (`storew 14`); tuples/lists stay cons/emptylist chains.
-AGGPRIMS="storew 14
-cons
-emptylist"
-
-# VAL ARM, EXPLICITLY (VR3d's flip): `agg_count`'s record probe is the literal
-# `storew 14`, i.e. the 40-byte arm's tag-14 RawMkValue.  A word-arm record is a
-# heap CELL whose kind code lives in the 2-word header, so this row's constant
-# has no word-arm counterpart and the A/B below would read 0->0 on that arm
-# (both directions red, for the wrong reason).  Naming the arm keeps the row a
-# real test of the pass it names; the WORD arm's flatten shape is NOT pinned by
-# this row — that gap is recorded in tools/qbe/WORD-ARM-FRONTIER.md's flip
-# section.
-QBE_VALREP=val qbe_ssa tools/qbe/fixtures/flatten.elm   Flatten.main   "$TMP/flat-on.ssa"  on
-QBE_VALREP=val qbe_ssa tools/qbe/fixtures/flatten.elm   Flatten.main   "$TMP/flat-off.ssa" off
-QBE_VALREP=val qbe_ssa tools/qbe/fixtures/noflatten.elm NoFlatten.main "$TMP/noflat-on.ssa"  on
-QBE_VALREP=val qbe_ssa tools/qbe/fixtures/noflatten.elm NoFlatten.main "$TMP/noflat-off.ssa" off
-QBE_VALREP=val qbe_ssa tools/qbe/fixtures/flatnest.elm  FlatNest.main  "$TMP/flatnest-on.ssa"  on
-QBE_VALREP=val qbe_ssa tools/qbe/fixtures/flatnest.elm  FlatNest.main  "$TMP/flatnest-off.ssa" off
-
-if [ -s "$TMP/flat-on.ssa" ] && [ -s "$TMP/flat-off.ssa" ]; then
-  f_bad=0
-  # (a) the POSITIVE direction: under E a record is a tag-14 positional
-  #     vector, so the heap object Flatten deletes is the `storew 14`
-  #     RawMkValue — gone with the pass, present without it.  cons/emptylist
-  #     (tuples/lists) must not grow either.
-  on=$(agg_count "$TMP/flat-on.ssa" "storew 14")
-  off=$(agg_count "$TMP/flat-off.ssa" "storew 14")
-  if [ "$on" -ne 0 ]; then
-    echo "FAIL flatten-structural: 'storew 14' still emitted $on time(s) with the pass ON"
-    f_bad=1
-  elif [ "$off" -lt 1 ]; then
-    echo "FAIL flatten-structural: 'storew 14' was ALREADY absent without the pass — fixture does not exercise it"
-    f_bad=1
-  fi
-  for p in emptylist cons; do
-    on=$(prim_count "$TMP/flat-on.ssa" "$p")
-    off=$(prim_count "$TMP/flat-off.ssa" "$p")
-    if [ "$on" -gt "$off" ]; then
-      echo "FAIL flatten-structural: '$p' grew with the pass ON ($on > $off)"
-      f_bad=1
-    fi
-  done
-  if [ "$f_bad" -eq 0 ]; then
-    echo "PASS flatten-structural: storew-14 $off->0 with the pass; cons/emptylist $(prim_count "$TMP/flat-off.ssa" cons)/$(prim_count "$TMP/flat-off.ssa" emptylist) -> $(prim_count "$TMP/flat-on.ssa" cons)/$(prim_count "$TMP/flat-on.ssa" emptylist)"
-  else
-    FAIL=1
-  fi
-else
-  echo "FAIL flatten-structural: flatten .ssa missing (compile failed?)"
-  FAIL=1
-fi
-
-if [ -s "$TMP/noflat-on.ssa" ] && [ -s "$TMP/noflat-off.ssa" ]; then
-  # (b) the NEGATIVE direction: EVERY aggregate here escapes, so the pass must
-  #     be a NO-OP — counted per prim, ON vs OFF, exactly.
-  n_bad=0
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    on=$(agg_count "$TMP/noflat-on.ssa" "$p")
-    off=$(agg_count "$TMP/noflat-off.ssa" "$p")
-    if [ "$on" -ne "$off" ]; then
-      echo "FAIL noflatten-structural: '$p' changed under the pass ($off -> $on): an escaping aggregate was flattened"
-      n_bad=1
-    elif [ "$on" -lt 1 ]; then
-      echo "FAIL noflatten-structural: '$p' is absent from the fixture — it does not exercise that escape route"
-      n_bad=1
-    fi
-  done <<< "$AGGPRIMS"
-  if [ "$n_bad" -eq 0 ]; then
-    echo "PASS noflatten-structural: pass is a NO-OP on every escaping aggregate (storew-14 5, emptylist 3, cons 8 — identical ON/OFF)"
-  else
-    FAIL=1
-  fi
-else
-  echo "FAIL noflatten-structural: noflatten .ssa missing (compile failed?)"
-  FAIL=1
-fi
-
-if [ -s "$TMP/flatnest-on.ssa" ] && [ -s "$TMP/flatnest-off.ssa" ]; then
-  # (c) UNDECIDABLE paths: `zipPair`'s alts test `[]` / `::` at a path that
-  #     lands on a COMPONENT (`Var a`), which carries no structure, so the pass
-  #     must leave the whole function ALONE.  `fn_body` prints the function's
-  #     instructions with every static data symbol ($dN — the prim/error-name
-  #     table) replaced by the NAME it refers to, because the pass shifts those
-  #     INDICES without changing what they mean; comparing the raw text would
-  #     fail on that shift alone.  This is the regression probe for the
-  #     miscompile above, and it is sharper than a prim count: the failure mode
-  #     was WRONG ALT SELECTION (the whole case collapsed to the catch-all),
-  #     which a count of surviving prims does not see.
-  fn_body() { # <ssa> <name-substring>
-    awk -v want="$2" '
-      FNR==NR {
-        l=$0; gsub(/[(),]/," ",l); n=split(l,w," ")
-        nm=""
-        for(i=1;i<=n;i++) if(w[i]=="b" && w[i+1] ~ /^"/) { nm=w[i+1]; gsub(/"/,"",nm) }
-        if (nm!="") for(j=1;j<=n;j++) if(w[j] ~ /^\$d[0-9]+$/) { map[w[j]]=nm; break }
-        next
-      }
-      /^function / { infn = (index($0, want) > 0) }
-      !infn { next }
-      {
-        line=$0
-        sub(/^[ \t]+/, "", line)
-        n=split(line, g, " ")
-        for (i=1;i<=n;i++) {
-          tok=g[i]; trail=""
-          while (length(tok)>0 && (substr(tok,length(tok))=="," || substr(tok,length(tok))==")")) {
-            trail=substr(tok,length(tok)) trail; tok=substr(tok,1,length(tok)-1)
-          }
-          if (tok in map) g[i]=(map[tok]) trail
-        }
-        out=""
-        for (i=1;i<=n;i++) out=out g[i] " "
-        print out
-        if ($0 ~ /^\}$/) exit
-      }
-    ' "$1" "$1"
-  }
-  off_body="$(fn_body "$TMP/flatnest-off.ssa" zipPair)"
-  on_body="$(fn_body "$TMP/flatnest-on.ssa" zipPair)"
-  if [ -n "$on_body" ] && [ "$on_body" = "$off_body" ]; then
-    echo "PASS flatnest-undecidable: zipPair unchanged with the pass ON (a tag test past a component does not decide)"
-  else
-    echo "FAIL flatnest-undecidable: zipPair changed under the pass — an undecidable tag test was decided"
-    FAIL=1
-  fi
-  # ...and the pass must still FIRE on the decidable entries of the same
-  # fixture, so the identity above cannot be satisfied by the pass not running.
-  fn_on=$(prim_count "$TMP/flatnest-on.ssa" cons)
-  fn_off=$(prim_count "$TMP/flatnest-off.ssa" cons)
-  if [ "$fn_on" -lt "$fn_off" ]; then
-    echo "PASS flatnest-decidable: cons $fn_off -> $fn_on (the decidable tuple/list scratch cases do flatten)"
-  else
-    echo "FAIL flatnest-decidable: the pass changed nothing on flatnest ($fn_off -> $fn_on) — the gate above is vacuous"
-    FAIL=1
-  fi
-else
-  echo "FAIL flatnest-undecidable: flatnest .ssa missing (compile failed?)"
-  FAIL=1
-fi
-
-# ---- S4/M1 + S4f: UNBOXED Int AND Float LOCALS — the structural A/B ------
-# The pass changes the REPRESENTATION of an Int local (a raw `l` operand) and
-# of a Float local (a raw `d` operand) instead of a tagged 40-byte frame slot,
-# and de-tags `+ - *` / `< <= > >=` / `=` when both operands are PROVEN Ints
-# (i64) or both PROVEN Floats (QBE's `add`/`sub`/`mul`/`div` at type `d`, and
-# the `ceqd`/`cltd`/... compare family).  QBE_NOREP=1 disables BOTH halves —
-# one switch, both predicates read it — so the two builds of one source differ
-# ONLY by it: the "fails before, passes after" asymmetry, and sharper than an
-# absolute count a fixture edit could satisfy.
-#
-# THE COUNTERS, not the clock: a structural counter that does not move while
-# the time does is the misattribution this project keeps catching, so the pass
-# has to PROVE it acted on the code, in the .ssa.
-#
-# frame_slots <ssa>: the entry defun's frame-slot count, read off the .ssa's
-# OWN account.  Two spellings: the DEFAULT (Mid-driver) route enters through
-# the stage-6 B0 frame pair `call $q_Rt_x2eframe_x2denter(l N)` (an `l`
-# word, the raw-word ABI); the ZIG route (QBE_MIDZIG=1) keeps the old
-# `call $rt_frame_enter(w N)`.  The meta table roots only the requested
-# entry, so the first one in the file is the entry's.
-frame_slots() {
-  sed -n -e 's/.*call \$rt_frame_enter(w \([0-9]*\)).*/\1/p' \
-         -e 's/.*call \$q_Rt_x2eframe_x2denter(l \([0-9]*\)).*/\1/p' "$1" | head -1
-}
-# rtprim_sites <ssa>: PRIM CALL sites — the tag-test fallback the Int fast
-# path exists to delete.  BOTH emission forms count (pass A's direct entries
-# are `call $rt_prim_<name>(`, the generic one is `call $rt_prim(`), because
-# what these rows measure is "how many prim calls does this defun still make",
-# which must not change meaning when the CALL FORM changes.  The pass-A rows
-# below split the two forms apart.
-rtprim_sites() {
-  # BOTH routes count: the Zig forms (`call $rt_prim` / `call $rt_prim_*`)
-  # and the Mid route's `call $q_Rt_*` sites ATTRIBUTED to non-q_Rt_ defuns
-  # (the seeded Rt program's internal edges are not the entry's prim calls —
-  # without the attribution filter every seeded fixture would count every
-  # prim it merely carries).  POST-FLIP the Mid form is what a DEFAULT build
-  # emits.  STAGE-6 B0: the frame pair (q_Rt_x2eframe_x2denter/Leave) is the
-  # pooled-frame prologue/return, NOT a prim route — it is excluded so the
-  # pass-A rt_prim-site counters still measure ONLY prim/tag-test sites (the
-  # pair is a constant 2-per-framed-defun offset, invisible to the ON/OFF
-  # asymmetry the norep rows assert).
-  awk '
-    /^function / { cur=$3; sub(/^\$/,"",cur) }
-    /call \$rt_prim/ { c++ }
-    /call \$q_Rt_/ && cur !~ /^q_Rt_/ && $0 !~ /q_Rt_x2eframe_x2d(enter|leave)/ { c++ }
-    END { print c+0 }
-  ' "$1"
-}
-
-# rtprim_generic_sites <ssa>: the GENERIC (`call $rt_prim(`) form alone.
-rtprim_generic_sites() {
-  grep -c 'call \$rt_prim(' "$1" || true
-}
-
-# primdirect_sites <ssa>: pass-A DIRECT (`call $rt_prim_<name>(`) sites alone.
-primdirect_sites() {
-  grep -c 'call \$rt_prim_' "$1" || true
-}
-
-# primdirect_arities <ssa>: the `w N` argument count of every DIRECT call
-# site.  Pass A's runtime ABI is a fixed three pointer arguments plus this
-# count (tools/qbe/rt.zig Direct), so a site outside 1..3 would hand the
-# wrapper a count it refuses or a pointer it never got — this is the static
-# half of that contract.
-primdirect_arities() {
-  sed -n 's/.*call \$rt_prim_[A-Za-z0-9_]*(.*, w \([0-9]*\)).*/\1/p' "$1"
-}
-qbe_ssa_rep() { # <fixture> <entry> <out.ssa> <on|off>
-  if [ "$4" = "off" ]; then
-    (cd "$ROOT/osier-compiler" && QBE=1 QBE_NOREP=1 QBE_ENTRY="$2" node run.js "$ROOT/$1" "$3") >/dev/null 2>&1
-  else
-    (cd "$ROOT/osier-compiler" && QBE=1 QBE_ENTRY="$2" node run.js "$ROOT/$1" "$3") >/dev/null 2>&1
-  fi
-}
-# VAL ARM, EXPLICITLY (VR3d's flip), AND IT IS NOT A RETREAT: S4's "unbox a
-# proven Int local" is a change to the 40-byte representation — on the word arm
-# an Int local IS one word, so the pass emits BYTE-IDENTICAL code with and
-# without it (MEASURED on the flipped tree: NoRep.chain and NoRep.floatLocal are
-# cmp-identical ON vs OFF).  An A/B whose two arms cannot differ is not a test,
-# so this row names the arm it measures.  The word arm's own coverage of these
-# locals is the corpusrun/diff rows (behaviour), not this counter.
-for pair in slotCount:slot chain:chain capture:cap polyLocal:poly boxed:box floatLocal:float floatParam:floatp floatCapture:floatc; do
-  e="${pair%%:*}"; n="${pair##*:}"
-  QBE_VALREP=val qbe_ssa_rep tools/qbe/fixtures/norep.elm "NoRep.$e" "$TMP/norep-$n-on.ssa"  on
-  QBE_VALREP=val qbe_ssa_rep tools/qbe/fixtures/norep.elm "NoRep.$e" "$TMP/norep-$n-off.ssa" off
-done
-# pass A DELETES the per-call staging block, so it deletes FRAME SLOTS too
-# (stageSlots reserves one slot per argument, per call).  The FIXTURE-STRENGTH
-# guards below are thresholds on "how many frame slots does this entry reserve
-# WITHOUT the pass being checked" — a quantity pass A itself moves.  So the
-# guard is measured on the emitter pass A REPLACED (both passes off), while
-# every asymmetry above/below stays on the ordinary ON/OFF pair.  Measuring it
-# on the pass-A build would silently weaken a guard instead of preserving it.
-# <fixture> <entry> <out.ssa> — BOTH passes off, so the frame-slot count is
-# the one the pre-pass-A emitter produced for the same entry.
-# POST-FLIP (osier-flip): this build additionally selects the ZIG ROUTE
-# (QBE_MIDZIG=1) — the guard is calibrated to the PRE-PASS-A ZIG emitter's
-# slot count, and the flip's default (Mid) route stages FEWER slots per prim
-# call (MEASURED: floatLocal 23 slots Zig-route vs 15 Mid-route), which would
-# silently weaken the fixture-strength bound.
-qbe_ssa_norep_offpd() {
-  (cd "$ROOT/osier-compiler" && QBE=1 QBE_MIDZIG=1 QBE_NOREP=1 QBE_NOPRIMDIRECT=1 QBE_ENTRY="$2" node run.js "$ROOT/$1" "$3") >/dev/null 2>&1
-}
-
-if [ -s "$TMP/norep-slot-on.ssa" ] && [ -s "$TMP/norep-slot-off.ssa" ]; then
-  s_on=$(frame_slots "$TMP/norep-slot-on.ssa")
-  s_off=$(frame_slots "$TMP/norep-slot-off.ssa")
-  QBE_VALREP=val qbe_ssa_norep_offpd tools/qbe/fixtures/norep.elm NoRep.slotCount "$TMP/norep-slot-offpd.ssa"
-  s_off_pd=$(frame_slots "$TMP/norep-slot-offpd.ssa")
-  p_on=$(rtprim_sites "$TMP/norep-slot-on.ssa")
-  p_off=$(rtprim_sites "$TMP/norep-slot-off.ssa")
-  # NoRep.slotCount is 16 chained Int locals over one Int param: without the
-  # pass each takes a slot and each `+` a tag test + an rt_prim fallback.
-  if [ "$s_off_pd" -lt 16 ]; then
-    echo "FAIL norep-structural: slotCount reserved only $s_off_pd slots without the pass (both passes off) — the fixture does not exercise 16 locals"
-    FAIL=1
-  elif [ "$s_on" -ge "$s_off" ]; then
-    echo "FAIL norep-structural: slotCount frame slots did NOT drop ($s_off -> $s_on): no local was unboxed"
-    FAIL=1
-  elif [ "$p_on" -ne 0 ]; then
-    echo "FAIL norep-structural: $p_on rt_prim site(s) survive with the pass ON — the tag test was not removed"
-    FAIL=1
-  elif [ "$p_off" -lt 15 ]; then
-    echo "FAIL norep-structural: only $p_off rt_prim site(s) without the pass — the fixture does not exercise the tagged arith"
-    FAIL=1
-  else
-    echo "PASS norep-structural: slotCount frame slots $s_off -> $s_on, rt_prim sites $p_off -> $p_on"
-  fi
-
-  # the IR half of the type source: `NoRep.polyTwice` is POLYMORPHIC
-  # ((a -> a) -> a -> a), so the checker's monotype gate yields NOTHING inside
-  # it — if the rt_prim sites there do not drop, the pass is only reaching
-  # monotype defuns and this half is untested.
-  pp_on=$(rtprim_sites "$TMP/norep-poly-on.ssa")
-  pp_off=$(rtprim_sites "$TMP/norep-poly-off.ssa")
-  if [ "$pp_on" -lt "$pp_off" ]; then
-    echo "PASS norep-structural: a POLYMORPHIC defun's Int locals are unboxed too (rt_prim $pp_off -> $pp_on)"
-  else
-    echo "FAIL norep-structural: polyTwice rt_prim did not drop ($pp_off -> $pp_on) — only monotype defuns are reached"
-    FAIL=1
-  fi
-
-  # the FLOAT half (S4f): `NoRep.floatLocal`'s Float locals are seeded by
-  # float LITERALS, so they are proven from the tree and must be unboxed.  The
-  # asymmetry here is the INVERSE of the deny control below: this .ssa MUST
-  # differ with the pass on and off.  If it does not, the Float half is not
-  # working — that is the flip this unit was built to produce, not a check to
-  # be adjusted until it passes.
-  fl_on=$(rtprim_sites "$TMP/norep-float-on.ssa")
-  fl_off=$(rtprim_sites "$TMP/norep-float-off.ssa")
-  fs_on=$(frame_slots "$TMP/norep-float-on.ssa")
-  fs_off=$(frame_slots "$TMP/norep-float-off.ssa")
-  QBE_VALREP=val qbe_ssa_norep_offpd tools/qbe/fixtures/norep.elm NoRep.floatLocal "$TMP/norep-float-offpd.ssa"
-  fs_off_pd=$(frame_slots "$TMP/norep-float-offpd.ssa")
-  if cmp -s "$TMP/norep-float-on.ssa" "$TMP/norep-float-off.ssa"; then
-    echo "FAIL norep-float-fired: floatLocal .ssa is BYTE-IDENTICAL on and off — the Float locals were NOT unboxed"
-    FAIL=1
-  elif [ "$fs_off_pd" -lt 16 ]; then
-    echo "FAIL norep-float-fired: floatLocal reserved only $fs_off_pd slots without the pass (both passes off) — the fixture does not exercise the float locals"
-    FAIL=1
-  elif [ "$fs_on" -ge "$fs_off" ]; then
-    echo "FAIL norep-float-fired: floatLocal frame slots did NOT drop ($fs_off -> $fs_on): no Float local was unboxed"
-    FAIL=1
-  elif [ "$fl_on" -ge "$fl_off" ]; then
-    echo "FAIL norep-float-fired: floatLocal rt_prim did NOT drop ($fl_off -> $fl_on): the tag test was not removed"
-    FAIL=1
-  else
-    echo "PASS norep-float-fired: floatLocal .ssa DIFFERS ON/OFF, frame slots $fs_off -> $fs_on, rt_prim sites $fl_off -> $fl_on"
-  fi
-
-  # the FLOAT DENY control, and the MEASURED reason it exists:
-  # `NoRep.floatParam` is the SAME chain seeded by the Float PARAMETER instead
-  # of by literals.  A Float parameter is not a raw source (an integer token
-  # the checker typed Float is materialized as `tagNumber` by this front end
-  # while the VM PROMOTES it), so this entry must be left ALONE — byte
-  # identical, counters equal.  Paired with the firing check above (same
-  # fixture, same pipeline), so the identity cannot be satisfied by the pass
-  # not running at all.
-  fp_on=$(rtprim_sites "$TMP/norep-floatp-on.ssa")
-  fp_off=$(rtprim_sites "$TMP/norep-floatp-off.ssa")
-  fsp_on=$(frame_slots "$TMP/norep-floatp-on.ssa")
-  fsp_off=$(frame_slots "$TMP/norep-floatp-off.ssa")
-  if cmp -s "$TMP/norep-floatp-on.ssa" "$TMP/norep-floatp-off.ssa" &&
-    [ "$fsp_on" = "$fsp_off" ] && [ "$fp_on" = "$fp_off" ] && [ "$fp_off" -ge 3 ]; then
-    echo "PASS norep-float-denied: floatParam .ssa byte-identical ON/OFF ($fsp_off slots, $fp_off rt_prim sites) — a Float PARAMETER is not a raw source"
-  else
-    echo "FAIL norep-float-denied: floatParam changed under the pass ($fsp_off->$fsp_on slots, $fp_off->$fp_on rt_prim) — a Float parameter was read raw, which is a silent wrong answer"
-    FAIL=1
-  fi
-
-  # the capture boundary: a raw float escaping into a closure goes through
-  # `captureBlits`, the one boundary that does not pass through `lowerVal`.
-  # Its own rebox must fire (rt_prim drops) while the capture slot itself
-  # remains (the slot count is expected NOT to move here).
-  fc_on=$(rtprim_sites "$TMP/norep-floatc-on.ssa")
-  fc_off=$(rtprim_sites "$TMP/norep-floatc-off.ssa")
-  if cmp -s "$TMP/norep-floatc-on.ssa" "$TMP/norep-floatc-off.ssa"; then
-    echo "FAIL norep-float-capture: floatCapture .ssa byte-identical ON/OFF — the raw float did not reach the capture rebox"
-    FAIL=1
-  elif [ "$fc_on" -lt "$fc_off" ]; then
-    echo "PASS norep-float-capture: floatCapture .ssa differs, rt_prim $fc_off -> $fc_on (a raw float is reboxed into its capture slot)"
-  else
-    echo "FAIL norep-float-capture: floatCapture rt_prim did not drop ($fc_off -> $fc_on)"
-    FAIL=1
-  fi
-
-  # ...and the pass must FIRE on the entries it does claim, so the identity
-  # above cannot be satisfied by the pass not running at all.
-  c_on=$(rtprim_sites "$TMP/norep-chain-on.ssa")
-  c_off=$(rtprim_sites "$TMP/norep-chain-off.ssa")
-  if [ "$c_off" -ge 6 ] && [ "$c_on" -eq 0 ]; then
-    echo "PASS norep-fired: chain rt_prim $c_off -> $c_on (the fixture does exercise the pass)"
-  else
-    echo "FAIL norep-fired: chain rt_prim $c_off -> $c_on — the fixture does not exercise the pass"
-    FAIL=1
-  fi
-else
-  echo "FAIL norep-structural: norep .ssa missing (compile failed?)"
-  FAIL=1
-fi
-
-# ---- S5/M2: MONOMORPHISATION (tools/qbe/fixtures/mono.elm, monorefuse.elm) --
-# The specialiser CLONES a polymorphic defun at the instantiations its
-# saturated direct call sites use (QBE_NOMONO=1 disables it, on the SAME
-# source).  Two things must hold, and neither is a clock:
-#
-#   * the MECHANISM: a clone lands in the type table as a CLOSED MONOTYPE, so
-#     S4/M1's `intParamsOf` can prove its parameters and the tag tests and
-#     `q_Rt_*` fallbacks INSIDE the clone disappear.  The counters below are
-#     per-FUNCTION, read out of the emitted .ssa by symbol, because a global
-#     site count would be satisfied by the original defun simply falling out of
-#     reachability;
-#   * the REFUSAL: a site whose instantiation is unclosed (a), rigid (b) or
-#     refinement-touched (c) must NOT be cloned, and the pass's own note line
-#     (`# mono: candidates=... refused_b=...`) is what distinguishes "refused"
-#     from "never looked at".  Each refusing entry's .ssa must then be
-#     BYTE-IDENTICAL to its QBE_NOMONO=1 arm once the note line is removed —
-#     the pass saw the site and changed nothing else.
-#
-# The note is emitted IFF the pass made any decision, which is also what makes
-# `mono-inert` a real check: an entry with no candidate at all must be
-# byte-identical INCLUDING its first line.
-qbe_ssa_mono() { # <fixture> <entry> <out.ssa> <on|off>
-  if [ "$4" = "off" ]; then
-    (cd "$ROOT/osier-compiler" && QBE=1 QBE_NOMONO=1 QBE_ENTRY="$2" node run.js "$ROOT/$1" "$3") >/dev/null 2>&1
-  else
-    (cd "$ROOT/osier-compiler" && QBE=1 QBE_ENTRY="$2" node run.js "$ROOT/$1" "$3") >/dev/null 2>&1
-  fi
-}
-# mono_note <ssa>: the pass's one-line report ("" when it decided nothing).  A
-# mangle-escaped `$` in a symbol is `_x24`, and only a clone key can contain
-# one, so `_x24` is the clone marker (a surface identifier cannot contain `$`).
-mono_note() {
-  sed -n 's/^# mono: //p' "$1" | head -1
-}
-# mono_field <ssa> <key>: one counter out of that line.
-mono_field() {
-  printf '%s\n' "$(mono_note "$1")" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1
-}
-mono_clones() {
-  # U3a: a clone is a SURFACE defun, so its result class is whatever the
-  # closure ABI uses — `:ret` before the flip, `:val` after it, and `l` since
-  # FM-1 made the `:val` class `Base L` (every header in a current emit is
-  # `function l $…`: MEASURED on monorefuse.elm, 280 of 280).  The row's
-  # claim is "the pass emitted a clone", not the class, so the pattern takes
-  # ANY class word (or none) before the `$`: pinning one spelling here made
-  # three mono rows go red for an ABI change that did not touch the pass at
-  # all (MEASURED twice — `:(ret|val)` and then FM-1's `l`).
-  grep -cE '^function [^$]*\$[A-Za-z0-9_]*_x24' "$1" || true
-}
-# num <str>: a counter as an INTEGER. An empty or non-numeric capture becomes
-# 0 so a comparison can never pass just because a helper failed (an empty
-# string tests as 0 in `[ ... -lt ...]`, which is how a broken probe reads as a
-# green row).
-num() {
-  case "${1:-}" in
-    ''|*[!0-9]*) echo 0 ;;
-    *) echo "$1" ;;
-  esac
-}
-# mono_fn_prim <ssa> <name-regex>: `rt_prim`/`q_Rt_*` CALL SITES inside the
-# functions whose emitted symbol matches the regex.
-mono_fn_prim() {
-  awk -v re="$2" '
-    /^function |^export function / {
-      n=$0; sub(/^.*\$/, "", n); sub(/\(.*/, "", n); cur=n
-    }
-    cur ~ re && $0 ~ /call \$(rt_prim|q_Rt_)/ { c++ }
-    END { print c+0 }
-  ' "$1"
-}
-
-# mono_fn_sym <ssa> <name-regex> <call-substring>: the call sites to ONE
-# runtime symbol inside those functions — the sharpest form of the mechanism
-# claim ("this fallback is gone from the clone and still present in the
-# polymorphic original").
-mono_fn_sym() {
-  awk -v re="$2" -v sym="$3" '
-    /^function |^export function / {
-      n=$0; sub(/^.*\$/, "", n); sub(/\(.*/, "", n); cur=n
-    }
-    cur ~ re && $0 ~ /call / && index($0, sym) > 0 { c++ }
-    END { print c+0 }
-  ' "$1"
-}
-# VAL ARM, EXPLICITLY (VR3d's flip).  The pass is NOT inert on the word arm —
-# MEASURED, Mono.main's emits differ ON vs OFF — but this row's DISCRIMINATOR is
-# the clone's `prim=`/`sym=` fallback COUNT, which is counted out of the emitted
-# call shapes (`rt_prim`/`q_Rt_*`); on the word arm the clone keeps the same
-# count because the fallbacks themselves route differently, so the counter reads
-# 6 vs 6 while the pass did fire.  Naming the arm keeps the row measuring the
-# thing it names; the word-arm mono behaviour is covered by mono-refuse-* and by
-# the corpus rows.
-QBE_VALREP=val qbe_ssa_mono tools/qbe/fixtures/mono.elm Mono.main "$TMP/mono-main-on.ssa" on
-QBE_VALREP=val qbe_ssa_mono tools/qbe/fixtures/mono.elm Mono.main "$TMP/mono-main-off.ssa" off
-# the FIRING entry: two clones (fib at Int, foldPair at Int), and the clone's
-# own body must have LOST the arithmetic fallbacks while the still-polymorphic
-# original keeps them.
-if [ -s "$TMP/mono-main-on.ssa" ] && [ -s "$TMP/mono-main-off.ssa" ]; then
-  mn_on=$(num "$(mono_clones "$TMP/mono-main-on.ssa")")
-  mn_off=$(num "$(mono_clones "$TMP/mono-main-off.ssa")")
-  # the clone marker in the OFF arm would mean the pass ran with the hatch on.
-  cp_on=$(num "$(mono_fn_prim "$TMP/mono-main-on.ssa" 'x2efib_x24')")
-  cp_off=$(num "$(mono_fn_prim "$TMP/mono-main-off.ssa" 'x2efib_x24')")
-  # the original `fib` — kept by clone-do-not-replace, because its own
-  # recursive calls are instantiated at its own type variables and refused.
-  # `mono_fn_prim` strips the parameter list, so the original's symbol is
-  # exactly this name while a clone's carries the `_x24` suffix.
-  fp_on=$(num "$(mono_fn_prim "$TMP/mono-main-on.ssa" '^q_Mono_x2efib$')")
-  fp_off=$(num "$(mono_fn_prim "$TMP/mono-main-off.ssa" '^q_Mono_x2efib$')")
-  if [ "$mn_off" -ne 0 ]; then
-    echo "FAIL mono-hatch: $mn_off clone function(s) in the QBE_NOMONO=1 arm — the hatch does not restore the pre-S5 emission"
-    FAIL=1
-  elif [ "$mn_on" -lt 2 ]; then
-    echo "FAIL mono-fired: only $mn_on clone(s) with the pass on — fib/foldPair were not specialised"
-    FAIL=1
-  elif [ "$cp_off" -ne 0 ] || [ "$fp_off" -lt 3 ]; then
-    echo "FAIL mono-fired: OFF arm counters look wrong (clone sites $cp_off, original fib rt_prim $fp_off)"
-    FAIL=1
-  elif [ "$cp_on" -ge "$fp_on" ]; then
-    echo "FAIL mono-fired: the clone did not lose its fallbacks ($cp_on vs the original's $fp_on)"
-    FAIL=1
-  elif [ "$fp_on" -lt 3 ]; then
-    echo "FAIL mono-fired: the ORIGINAL fib lost sites too ($fp_on) — clone-do-not-replace did not hold"
-    FAIL=1
-  else
-    # the specific fallbacks: `<` and `-` must be GONE from the clone (their
-    # operands are the INT parameter, which the clone's monotype entry proves)
-    # and still present in the polymorphic original, which nothing can prove.
-    cl_lt=$(num "$(mono_fn_sym "$TMP/mono-main-on.ssa" 'x2efib_x24' '$q_Rt_x2e_x3c')")
-    cl_sub=$(num "$(mono_fn_sym "$TMP/mono-main-on.ssa" 'x2efib_x24' '$q_Rt_x2e_x2d')")
-    og_lt=$(num "$(mono_fn_sym "$TMP/mono-main-on.ssa" '^q_Mono_x2efib$' '$q_Rt_x2e_x3c')")
-    og_sub=$(num "$(mono_fn_sym "$TMP/mono-main-on.ssa" '^q_Mono_x2efib$' '$q_Rt_x2e_x2d')")
-    if [ "$cl_lt" -ne 0 ] || [ "$cl_sub" -ne 0 ] || [ "$og_lt" -lt 1 ] || [ "$og_sub" -lt 2 ]; then
-      echo "FAIL mono-fired: the clone still calls the tag-test fallback (< $cl_lt, - $cl_sub) or the original lost it (< $og_lt, - $og_sub)"
-      FAIL=1
-    else
-      echo "PASS mono-fired: $mn_on clones ON / $mn_off OFF; clone rt_prim $cp_on vs original $fp_on, clone's < / - fallbacks $cl_lt/$cl_sub vs the original's $og_lt/$og_sub"
-    fi
-  fi
-  # the note line is the pass's own account, and it must AGREE with the .ssa.
-  mn_cand=$(num "$(mono_field "$TMP/mono-main-on.ssa" candidates)")
-  if [ "$mn_cand" -ge "$mn_on" ] && [ "$mn_on" -ge 2 ]; then
-    echo "PASS mono-note: candidates=$mn_cand clones=$(mono_field "$TMP/mono-main-on.ssa" clones) converted=$(mono_field "$TMP/mono-main-on.ssa" converted) untyped=$(mono_field "$TMP/mono-main-on.ssa" untyped)"
-  else
-    echo "FAIL mono-note: the note line disagrees with the emitted clones (candidates=$mn_cand, clones=$mn_on)"
-    FAIL=1
-  fi
-else
-  echo "FAIL mono-fired: mono .ssa missing (compile failed?)"
-  FAIL=1
-fi
-
-# the REFUSAL entries: each must report its clause in the note AND leave the
-# emitted code alone (byte-identical once the note line is dropped).
-mono_refuse_row() { # <name> <entry> <key>
-  qbe_ssa_mono tools/qbe/fixtures/monorefuse.elm "MonoRefuse.$2" "$TMP/mr-$1-on.ssa" on
-  qbe_ssa_mono tools/qbe/fixtures/monorefuse.elm "MonoRefuse.$2" "$TMP/mr-$1-off.ssa" off
-  if [ ! -s "$TMP/mr-$1-on.ssa" ] || [ ! -s "$TMP/mr-$1-off.ssa" ]; then
-    echo "FAIL mono-refuse-$1: .ssa missing (compile failed?)"
-    FAIL=1
-    return
-  fi
-  local n_clones n_key n_cand
-  n_clones=$(num "$(mono_clones "$TMP/mr-$1-on.ssa")")
-  n_key=$(num "$(mono_field "$TMP/mr-$1-on.ssa" "$3")")
-  n_cand=$(num "$(mono_field "$TMP/mr-$1-on.ssa" candidates)")
-  if [ "$n_clones" -ne 0 ]; then
-    echo "FAIL mono-refuse-$1: $n_clones clone(s) were emitted for a refused entry"
-    FAIL=1
-  elif [ "$n_cand" -lt 1 ]; then
-    echo "FAIL mono-refuse-$1: candidates=$n_cand — the entry does not exercise the trigger at all, so the refusal is vacuous"
-    FAIL=1
-  elif [ "$n_key" -lt 1 ]; then
-    echo "FAIL mono-refuse-$1: the note reports $3=$n_key — a different clause refused the site"
-    FAIL=1
-  elif ! cmp -s <(tail -n +2 "$TMP/mr-$1-on.ssa") "$TMP/mr-$1-off.ssa"; then
-    echo "FAIL mono-refuse-$1: the .ssa differs from the QBE_NOMONO=1 arm by more than the note line"
-    FAIL=1
-  else
-    echo "PASS mono-refuse-$1: candidates=$n_cand clones=0 $3=$n_key, and the emission is identical to the hatch arm"
-  fi
-}
-mono_refuse_row rigid  hget      refused_b
-mono_refuse_row refined hgetPlain refused_c
-mono_refuse_row unclosed apply2  refused_a
-mono_refuse_row untyped  fold     untyped
-# the FIRING control in the same file: the pass must act on this compile, so
-# the refusals above cannot be satisfied by the pass simply not running.
-qbe_ssa_mono tools/qbe/fixtures/monorefuse.elm MonoRefuse.plainAt "$TMP/mr-plain-on.ssa" on
-mn_ctl=$(num "$(mono_clones "$TMP/mr-plain-on.ssa")")
-if [ "$mn_ctl" -ge 1 ]; then
-  echo "PASS mono-refuse-control: MonoRefuse.plainAt clones $mn_ctl defun(s) — the pass runs on this fixture"
-else
-  echo "FAIL mono-refuse-control: no clone for MonoRefuse.plainAt — every refusal row above is vacuous"
-  FAIL=1
-fi
-# INERTNESS: an entry with no candidate at all must be byte-identical INCLUDING
-# the first line (no note is emitted).  This is the corpus-attribution property
-# (QBE_NOMONO=1 must reproduce the committed baseline) at fixture scale.
-qbe_ssa_mono tools/qbe/fixtures/monorefuse.elm MonoRefuse.twice "$TMP/mr-inert-on.ssa" on
-qbe_ssa_mono tools/qbe/fixtures/monorefuse.elm MonoRefuse.twice "$TMP/mr-inert-off.ssa" off
-if [ -s "$TMP/mr-inert-on.ssa" ] && cmp -s "$TMP/mr-inert-on.ssa" "$TMP/mr-inert-off.ssa"; then
-  echo "PASS mono-inert: an entry with no candidate is BYTE-IDENTICAL on and off ($(wc -c <"$TMP/mr-inert-on.ssa") bytes)"
-else
-  echo "FAIL mono-inert: an entry with no candidate changed under the pass"
-  FAIL=1
-fi
 
 # ---- stage 7: FLOAT (the silent-wrong class) ----
 # The float path was NOT "not expressible" in the mere sense: hand-patching
@@ -3596,7 +2935,6 @@ run_midshape ffiw-u32 Ffiw32uMain.main tools/qbe/fixtures/ffiw-u32.elm tools/qbe
 # passes), and a word-arm emit spells that boundary differently.  The word arm's
 # FFI glue has its own behavioural rows (word-arm-probe's 11 probes); this row is
 # the val arm's structural pin of the DECLARED boundary.
-QBE_VALREP=val run_midshape ffid-f64 FfidMain.main tools/qbe/fixtures/ffid-f64.elm tools/qbe/fixtures/ffid-f64.mid '=w call $strfromd(l %t3, l 16, l $d0, d %t6)' extsw
 # The RESULT half on its own: `atof(ptr) -> f64` takes no `d` argument, so the
 # only thing this row can be reading is the `=d call`.  MEASURED failure shape
 # (a mutation emitting `=l call` here): QBE refuses the program outright —
@@ -3625,7 +2963,6 @@ run_midshape ffiv-void FfivMain.main tools/qbe/fixtures/ffiv-void.elm tools/qbe/
 # `snprintf` is the printf shape; `fcntl` is the shape the effect-loop port
 # needs (`effectloop.zig:117`), with the variadic argument a real argument
 # rather than a format operand.
-QBE_VALREP=val run_midshape ffis-vararg FfisMain.main tools/qbe/fixtures/ffis-vararg.elm tools/qbe/fixtures/ffis-vararg.mid '=w call $snprintf(l %t3, l 32, l $d0, ..., l 1, l 2)' extsw
 run_midshape ffic-vararg FficMain.main tools/qbe/fixtures/ffic-vararg.elm tools/qbe/fixtures/ffic-vararg.mid '=w call $fcntl(w 1, w 3, ..., l 0)' extsw
 
 # ---- cffi U6: WIDTH-TYPED MEMORY (plan §8 U6) — the offsets are MEASURED ----
@@ -3696,7 +3033,6 @@ run_midshape ffim-mem FfimMain.main tools/qbe/fixtures/ffim-mem.elm tools/qbe/fi
 # flipped tree: `[cons 7 . ...]` where the golden's first element is 417 — the
 # model word never reached the closure).  The WORD arm's host-applier oracle is
 # word-arm-diff's hostprog.elm, which is stride-twin and runs on BOTH arms.
-QBE_VALREP=val run_midhost hostapply HostApply.main tools/qbe/fixtures/hostapply.elm tools/qbe/fixtures/Whost.mid
 
 # ---- THE BOOLEAN PAYLOAD'S WIDTH (the route's silent-wrong) ----
 # A bool Value's payload is a WORD — `boolean: i32` in the Zig `Value` union
@@ -3724,31 +3060,6 @@ QBE_VALREP=val run_midhost hostapply HostApply.main tools/qbe/fixtures/hostapply
 # (AREA 3: "a cell with the code 5 and one payload word ... that code's word
 # encoding is a bare immediate and has no payload") — so the row cannot exist on
 # that arm, and the refusal is the arm's correct answer, not a defect.
-QBE_VALREP=val run_mid boolpay BoolPayMain.main tools/qbe/fixtures/boolpay.elm tools/qbe/fixtures/boolpay.mid
-
-# THE EMITTED WIDTHS, on the fixture's own two defuns (a golden alone cannot
-# say WHERE the width came from, and a bare "the .ssa contains a loadw" would
-# pass on any program at all — the runtime's own hundreds of `loadw`s are in
-# the same file).  `=w loadw` + `=l extsw` is `payload32`; `=l loadl` alone is
-# `payload`; each is asserted POSITIVELY in its own defun and NEGATIVELY in the
-# other, so neither spelling can drift into the other's slot.
-bpssa="$TMP/boolpay/boolpay.mid.ssa"
-bpfn() { awk -v fn="q_Bpay_x2e$1(" 'index($0, "function ") == 1 && index($0, fn) { f = 1 } f { print } f && /^}/ { exit }' "$bpssa"; }
-if [ ! -f "$bpssa" ]; then
-  echo "FAIL BOOLPAY-SHAPE: no emitted .ssa at $bpssa — the width rows cannot measure anything"
-  FAIL=1
-else
-  bp32="$(bpfn read32)"
-  bp64="$(bpfn read64)"
-  if printf '%s\n' "$bp32" | grep -A1 '=w loadw' | grep -q '=l extsw' \
-    && printf '%s\n' "$bp64" | grep -q '=l loadl' \
-    && ! printf '%s\n' "$bp32" | grep -q 'loadl'; then
-    echo "PASS BOOLPAY-SHAPE: payload32 emits '=w loadw' + '=l extsw' (the payload WORD) and payload emits '=l loadl' (the whole 8 bytes) — the two reads differ in width alone"
-  else
-    echo "FAIL BOOLPAY-SHAPE: read32=[$(printf '%s' "$bp32" | grep -E 'load|l extsw' | tr '\n' ' ')] read64=[$(printf '%s' "$bp64" | grep -E 'load' | tr '\n' ' ')] — want loadw+extsw in read32 (and NO loadl) and loadl in read64"
-    FAIL=1
-  fi
-fi
 
 # ---- zigretire stage 5 PART 3: THE MIDGC GUARD'S COMPLETENESS ----
 # The guard that names ONE incompatible flag is not a guard (this arc paid for
@@ -3908,26 +3219,26 @@ fi
 # natural home: it already drives vendor qbe + cc, and the probe costs ~20 s.
 # Its own runner gates every probe on EXIT CODE, FAIL count and an exact PASS
 # count (a wrong offset dies as SIGSEGV/SIGABRT with no FAIL line).
-# ---- THE TWO ARMS' OUTPUTS MUST AGREE (perf word-arm-area3rt) ----
-# The companion row to word-arm-probe, and the only oracle in this file that
-# sees BOTH representations at once.  word-arm-probe runs word-arm code against
-# hand-written seats; this row compiles ONE source twice (val arm and
-# QBE_VALREP=word), assembles and links each, RUNS each, and requires identical
-# exit codes and byte-identical stdout.  A .ssa comparison would be meaningless —
-# the two representations are SUPPOSED to differ — so the program's OUTPUT is the
-# only shared observable.  It exists because the milestone it gates is the first
-# program the word arm ever ran: if a later twin moves a stride on either side,
-# this is the row that says so.
+# ---- THE WORD ARM'S PROGRAM OUTPUTS, PINNED (perf word-arm-area3rt; V3) ----
+# The companion row to word-arm-probe.  Until V3 it compiled ONE source twice
+# (val arm and QBE_VALREP=word) and required identical exit codes and
+# byte-identical stdout — the only oracle in this file that saw both
+# representations at once, on the argument that a .ssa comparison is meaningless
+# (they are SUPPOSED to differ) while the program's OUTPUT is shared.  V3 deleted
+# the val arm, so the oracle is FROZEN: the same bytes, captured from the word
+# arm on the pre-V3 tree, are committed under tools/qbe/word-arm-diff/expected/.
+# A moved stride still reds the row — it just reds against a file instead of the
+# other representation.
 if [ -x "$ROOT/tools/qbe/word-arm-diff.sh" ] && [ -d "$ROOT/tools/qbe/word-arm-diff" ]; then
   if diff_out="$(TMPDIR="$TMP" "$ROOT/tools/qbe/word-arm-diff.sh" 2>&1)"; then
-    echo "PASS word-arm-diff: $(printf '%s\n' "$diff_out" | grep -c '^PASS ') program(s) RUN on BOTH arms with identical exit code and byte-identical stdout — the only row that compares the two representations"
+    echo "PASS word-arm-diff: $(printf '%s\n' "$diff_out" | grep -c '^PASS ') program(s) RUN on the WORD arm, each reproducing its FROZEN exit code and stdout bytes (the val arm this row used to difference against is DELETED, V3)"
   else
-    echo "FAIL word-arm-diff: the two arms DISAGREE on a program's output (or one of them no longer builds)"
+    echo "FAIL word-arm-diff: the word arm no longer reproduces a frozen program output (or a fixture no longer builds)"
     printf '%s\n' "$diff_out" | sed 's/^/    /'
     FAIL=1
   fi
 else
-  echo "FAIL word-arm-diff: tools/qbe/word-arm-diff.sh or its fixture dir is missing — the ONLY oracle that compares the two arms was deleted"
+  echo "FAIL word-arm-diff: tools/qbe/word-arm-diff.sh or its fixture dir is missing — the word arm's program-level oracle was deleted"
   FAIL=1
 fi
 
@@ -3938,13 +3249,14 @@ fi
 # this is why the row is not optional: the closure class shipped with a running
 # fixture, a source pin, a probe row and 368 green rows here, while the word arm
 # answered 19709031 where the val arm answers 18003000 — silently, rc=0, EMPTY
-# STDERR, at DEFAULT settings.  Six (fixture, heap) rows, both arms, compared on
-# exit code and stdout; four of them were MEASURED RED with the two rooting
-# fixes reverted.
+# STDERR, at DEFAULT settings.  Six (fixture, heap) rows, compared on exit code
+# and stdout against FROZEN expectations (V3: the val arm that used to be the
+# oracle is deleted); four of them were MEASURED RED with the two rooting fixes
+# reverted.
 if [ -x "$ROOT/tools/qbe/word-arm-gcchurn.sh" ] && [ -d "$ROOT/tools/qbe/word-arm-gcchurn" ]; then
   if churn_out="$(TMPDIR="$TMP" "$ROOT/tools/qbe/word-arm-gcchurn.sh" 2>&1)"; then
     echo "PASS word-arm-gcchurn: $(printf '%s
-' "$churn_out" | grep -c '^PASS ') row(s) RUN on BOTH arms with identical exit code and byte-identical stdout, INCLUDING under QBE_HEAP_MB=1 and at DEFAULT knobs — the only row that runs a closure across a collection"
+' "$churn_out" | grep -c '^PASS ') row(s) RUN, each reproducing its FROZEN exit code and stdout bytes, INCLUDING under QBE_HEAP_MB=1 and at DEFAULT knobs, and every COLLECTING rung proved it collected — the only row that runs a closure across a collection"
   else
     echo "FAIL word-arm-gcchurn: a closure does not survive a collection (or one arm no longer builds)"
     printf '%s
@@ -3956,80 +3268,27 @@ else
   FAIL=1
 fi
 
-# ---- THE WHOLE CORPUS, RUN ON BOTH ARMS (perf word-arm-corpusrun) ----
-# The row that turns the census's BOTH column into coverage.  word-arm-refusals
-# counts EMITS ("nothing refuses"); this row builds every one of those groups
-# BOTH ways and RUNS both binaries, comparing exit code and stdout bytes.  The
-# distinction is not academic and this arc has its own proof: the host path
-# compiled on the word arm for a whole unit while 7 groups printed `[vector 4]`
-# with rc 0 and NO stderr.  A refusal count cannot see that; a run can.
-# MEASURED FAIL-ABLE: mutating ONE token of Rt.callArity's arity-2 word twin
-# (`buf + 8` -> `buf + 40`) turns it red on asyncorder/asyncpure (word rc 139
-# against val rc 0), and the row is green on the reverted tree — 125/125.
-# COST: ~2 min (250 emits, 250 builds, 126 runs) — the same order as the two
-# rows above it, and it is the only row whose denominator is the corpus.
-if [ -x "$ROOT/tools/qbe/word-arm-corpusrun.sh" ]; then
-  if corpus_out="$(TMPDIR="$TMP" "$ROOT/tools/qbe/word-arm-corpusrun.sh" 2>&1)"; then
-    echo "PASS word-arm-corpusrun: $(printf '%s\n' "$corpus_out" | awk '/IDENTICAL/{print $3}') of the corpus's BOTH groups BUILT and RAN on both arms with identical exit code and byte-identical stdout ($(printf '%s\n' "$corpus_out" | awk '/argument vectors/{for(i=1;i<=NF;i++) if($i=="argument") print $(i-1)}' | tr -d '(') argument vectors from the gate's own registry) — the row that makes BOTH coverage instead of a refusal count"
-  else
-    echo "FAIL word-arm-corpusrun: the two arms DISAGREE on a corpus program's output (or a group no longer builds on one arm)"
-    printf '%s\n' "$corpus_out" | sed 's/^/    /'
-    FAIL=1
-  fi
-else
-  echo "FAIL word-arm-corpusrun: tools/qbe/word-arm-corpusrun.sh is missing — the ONLY row that runs the corpus on both arms was deleted"
-  FAIL=1
-fi
+# ---- THE WHOLE-CORPUS TWO-ARM RUN: DELETED WITH THE VAL ARM (V3) ----
+# word-arm-corpusrun.sh built every group BOTH ways, ran both binaries and
+# required identical exit code and stdout — the row that turned the refusal
+# census's "BOTH" column into executed coverage, and the only one whose
+# denominator was the corpus.  With the val arm deleted there is no second
+# representation to compare, so the instrument and this row are gone.  WHERE
+# THAT COVERAGE LIVES NOW: the LANGUAGE GATE runs every registered native row
+# and diffs its stdout against expected/<name>.txt (174 `run` rows plus the
+# `intproc` family), which is the same assertion against a frozen answer on the
+# one arm there is.  What is lost is stated plainly: the corpus-wide run no
+# longer proves that TWO representations agree, because there is one.
 
-# ---- RECORD INSERTION ACROSS COLLECTIONS, ON THE VAL (DEFAULT) ARM ----
-# WHY A HEAP LADDER AND A LITERAL EXPECTATION, when the file's other rows either
-# compare the two arms or read a golden.  The defect this row pins
-# (`Rt.recAppend`'s data array, unrooted across the names array's allocation) is
-# VAL-ARM code with no word-arm twin — the word arm refuses RecordUpdate
-# outright — so there is no second representation to be the oracle, and the
-# number IS the measurement.
-#
-# THE RUNGS ARE THE WHOLE INSTRUMENT, and they are MEASURED, not chosen: pre-fix
-# the fixture SEGFAULTED (rc 139) at QBE_HEAP_MB=1 and 2, answered 6000/5999/1
-# (one silently wrong record) at 4 AND AT 8, and answered 6000/6000/0 at DEFAULT
-# knobs.  So a default-knob row WOULD HAVE PASSED the segfault entirely, rung 8
-# is not decoration (it covers the (4, default] band a variant could fire in
-# alone), and the ladder is what makes the row fail-able at all.
-run_heap_ladder() {
-  local name="$1" fixture="$2" entry="$3" want="$4"
-  local bin
-  bin="$("$ROOT/tools/qbe/qbe-mk.sh" "$fixture" "$entry" "$TMP/$name")" || {
-    echo "FAIL $name: qbe-mk"; FAIL=1; return
-  }
-  local mb out rc first=""
-  for mb in 1 2 4 8 default; do
-    if [ "$mb" = "default" ]; then
-      out="$(timeout 120 "$bin" "$entry" 2>&1)"
-    else
-      out="$(timeout 120 env QBE_HEAP_MB="$mb" "$bin" "$entry" 2>&1)"
-    fi
-    rc=$?
-    if [ "$rc" != 0 ]; then
-      echo "FAIL $name: QBE_HEAP_MB=$mb exited $rc (a crash IS the defect: an unrooted or half-filled array walked by the collector) — $out"
-      FAIL=1
-      return
-    fi
-    if [ "$out" != "$want" ]; then
-      echo "FAIL $name: QBE_HEAP_MB=$mb printed '$out', expected '$want'"
-      FAIL=1
-      return
-    fi
-    first="$out"
-  done
-  echo "PASS $name: 5 heap rungs (QBE_HEAP_MB=1/2/4/8/default) all exit 0 and print '$first' — record insertion survives a collection on the DEFAULT arm"
-}
-
-if [ -f "$ROOT/tools/qbe/fixtures/recinschurn.elm" ]; then
-  run_heap_ladder recins-churn "tools/qbe/fixtures/recinschurn.elm" M.main '"6000/6000/0"' 
-else
-  echo "FAIL recins-churn: tools/qbe/fixtures/recinschurn.elm is missing — the ONLY oracle that collects under record INSERTION was deleted"
-  FAIL=1
-fi
+# ---- RECORD INSERTION ACROSS COLLECTIONS: MOVED TO word-arm-gcchurn ----
+# This row was a five-rung heap ladder (QBE_HEAP_MB=1/2/4/8/default) on the VAL
+# arm, with a literal expectation, because the defect it pins was val-arm code
+# "with no word-arm twin — the word arm refuses RecordUpdate outright".  Both
+# halves of that premise are gone: the word arm has records now, and
+# `word-arm-gcchurn.sh`'s `rec`/`recupd` ladders run record INSERTION and the
+# update hit path across collections on the word arm against frozen
+# expectations (h1/h2/h4/default each, with the collecting-rung assertion).  The
+# val-arm row is deleted with the arm; the rungs are not lost.
 
 # ---- THE WORD ARM'S FIXNUM BOUNDARY, EXECUTED ON BOTH ARMS (perf word-arm-arith;
 # REWRITTEN by perf word-arm-area4 — this row's PREMISE CHANGED) ----
