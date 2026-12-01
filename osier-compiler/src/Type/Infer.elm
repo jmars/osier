@@ -352,29 +352,45 @@ inferUnitHatch hatch env file =
                                 Err (Error.atNode hole "an annotation hole `_` is not closed yet (M1 U2)" "")
 
                             Nothing ->
-                                -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
-                                -- each non-recursive SCC before its dependents are checked — the authentic
-                                -- HM/Elm treatment (a helper used at many types, like `show`, must be
-                                -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
-                                checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [], givenChoices = [], givenTable = Dict.empty, givenSites = [] }
-                                    |> Result.map
-                                        (\( rewritten, finalTop, finalState ) ->
-                                            { file = rebuildFile rewritten file
-                                            , schemes =
-                                                -- A3 U2: the constraint marker is
-                                                -- ERASED before a scheme leaves
-                                                -- the checker — a dependent unit
-                                                -- and the monomorphiser see the
-                                                -- ordinary dictionary type.
-                                                List.map (\( n, s ) -> ( selfStr ++ "." ++ n, { s | body = Env.stripGiven s.body } )) (Dict.toList finalTop)
-                                            , nodeTypes =
-                                                List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
-                                            , refinedVars = refinedVarsOf finalState
-                                            , inferredHoles = inferredHolesOf selfStr finalState
-                                            , holeRequests = finalState.holeRequests
-                                            , givenChoices = List.reverse finalState.givenChoices
-                                            }
-                                        )
+                                -- A4 PATTERN SEATS (the review's S1): a
+                                -- constructor whose per-ctor RESULT is not the
+                                -- ADT it belongs to (a bare record, an alias of
+                                -- a record, a foreign ADT) has no tag for the
+                                -- lowering to test, so `case … of Mk v` would
+                                -- compile and die `non-exhaustive case` at
+                                -- runtime (MEASURED). Refused BY NAME here,
+                                -- after every annotation-position rule so a
+                                -- `_`/binder/`given` in the same result keeps
+                                -- its own sentence. The walk is
+                                -- `Env.firstForeignCtorResult`.
+                                case Env.firstForeignCtorResult file.declarations of
+                                    Just ( resultNode, message ) ->
+                                        Err (Error.atNode resultNode message "")
+
+                                    Nothing ->
+                                        -- Check the unit's top-level groups in DEPENDENCY order (SCCs), generalizing
+                                        -- each non-recursive SCC before its dependents are checked — the authentic
+                                        -- HM/Elm treatment (a helper used at many types, like `show`, must be
+                                        -- polymorphic at its use sites; only mutually-recursive SCCs stay mono).
+                                        checkSccs ctx unsignatured groups sccs { uni = state0, appends = [], refinedTargets = [], refinedTails = [], refinedTypeEqs = [], existentials = [], nonExhaustive = Nothing, nodeTypes = [], refinedVars = [], ambientEqs = [], quoteStore = Nothing, pendingHoles = [], pendingTypeHoles = [], closedTypeHoles = [], hatch = hatch, holeRequests = [], givenChoices = [], givenTable = Dict.empty, givenSites = [] }
+                                            |> Result.map
+                                            (\( rewritten, finalTop, finalState ) ->
+                                                { file = rebuildFile rewritten file
+                                                , schemes =
+                                                    -- A3 U2: the constraint marker is
+                                                    -- ERASED before a scheme leaves
+                                                    -- the checker — a dependent unit
+                                                    -- and the monomorphiser see the
+                                                    -- ordinary dictionary type.
+                                                    List.map (\( n, s ) -> ( selfStr ++ "." ++ n, { s | body = Env.stripGiven s.body } )) (Dict.toList finalTop)
+                                                , nodeTypes =
+                                                    List.map (\( r, t ) -> ( r, Rep.zonk finalState.uni.subst t )) finalState.nodeTypes
+                                                , refinedVars = refinedVarsOf finalState
+                                                , inferredHoles = inferredHolesOf selfStr finalState
+                                                , holeRequests = finalState.holeRequests
+                                                , givenChoices = List.reverse finalState.givenChoices
+                                                }
+                                            )
 
 
 

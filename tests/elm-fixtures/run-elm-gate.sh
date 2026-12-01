@@ -4004,10 +4004,20 @@ aliasrun aliassador_funarg main "$(read_expected aliassador_funarg)"
 aliasrun aliassador_wild main "$(read_expected aliassador_wild)"
 aliasrun aliassador_poly main "$(read_expected aliassador_poly)"
 aliasrun2 aliassador_xmod aliassador_xaux main "$(read_expected aliassador_xmod)"
+
 aliasreject aliassador_nest 'the record-alias constructor `C` carries no tag to test'
 
 aliasreject aliassador_xqual 'unknown name: AliassadorXaux.W'
 aliasreject aliassador_xas 'unknown name: Y.W'
+
+# S1 (the A4 review's soundness hole, the compile-then-die class the seat
+# itself opened): a GADT constructor whose per-ctor RESULT is not the ADT it
+# belongs to has no tag for the lowering to test. MEASURED red on 77e5312 on
+# native AND interp (`non-exhaustive case` rc=1) for BOTH fixtures below — the
+# bare record and its alias spelling — so the refusal is at the DECLARATION
+# (`Env.firstForeignCtorResult`), not merely at a record literal.
+elmerr gadtrec       'the result type of constructor `Mk` is not `T`'
+elmerr gadtrec_alias 'the result type of constructor `Mk` is not `T`'
 
 # ==================== ELM_GATE_MATRIX: dump the registry ====================
 # ELM_GATE_MATRIX=1 prints every REGISTERED check as TSV (one row per check, in
