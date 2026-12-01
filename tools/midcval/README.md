@@ -63,8 +63,9 @@ Stated once, so nobody has to guess what is assumed:
   (`docs/qbe-backend.md:645`) and frozen in
   `tools/osier-corpus-baseline.ssa.sha256` — one entry per artifact; the script
   counts them (`n_base`) and prints `BASELINE: N of N match`, so the number
-  moves with the corpus and is never restated here (this branch's baseline has
-  159 entries, `main`'s has 162).
+  moves with the corpus and is never restated here — the tree's file is the
+  count (196 lines at W500, MEASURED `wc -l`: one per artifact, against the
+  gate's 228 REGISTRATIONS; counting registrations is not counting artifacts).
 - **The frame ABI constants are axioms**: a 24-byte header (`live` in slot 0),
   slots at `%f`, `%lp = %f−24`, `live = 0` at enter, the link stored **last**,
   the `storel N, %lp` bump before a safepoint. An `.ssa` whose prologue does not
@@ -141,9 +142,12 @@ operand carried a row it must not — no row now), `float-add-edge.ssa` (the sam
 bin spelled `add`: the edge is unscoped, so the row stays on both binaries) and
 `word-div-edge.ssa` (the same `div` with a `=l` destination: a word-class edge,
 so the row stays on both binaries).
-The fixture set is **53 files** under
-`tools/midcval/fixtures/`, 42 of them from units 1–6 and byte-identical across
-these changes. The derivation edge is scoped to the shapes that are genuinely a
+The fixture set is **61 files** under
+`tools/midcval/fixtures/` (MEASURED `ls | wc -l`; this line said 53 while the
+directory already held 60 — a stale count is the one thing this README keeps
+producing, so it is measured, not recalled), 42 of them from units 1–6 and
+byte-identical across these changes, 11 from units 7–11, `escape-ghost-middefun`
+(w497) and `escape-ghost-middefun-slot` (W500) the last two. The derivation edge is scoped to the shapes that are genuinely a
 copy or a derivation through temps (unit 8): `add`/`sub` record both operands
 whatever their shapes; every other op records both operands when BOTH are
 temps, plus the copied operand of an identity constant — for a WORD-class (`=l`)
@@ -218,13 +222,13 @@ Exit codes:
 
 **Not every artifact is IL.** The gate registers compile_error rows, and those
 groups emit the compiler's `err ...` payload — which the frozen baseline pins
-exactly as it pins a `.ssa` (**MEASURED: 34 of this branch's 159**; `main`'s
-three extra baseline entries move that split, so read the live `NON-IL` count
-the run prints). They have no frame to check, so they are tallied **NON-IL** and
+exactly as it pins a `.ssa` (**MEASURED: 45 of this branch's 196**; the
+registration count moves that split, so read the live `NON-IL` count the run
+prints). They have no frame to check, so they are tallied **NON-IL** and
 never handed to the validator: a validator that REFUSED them (exit 2, its
 fail-closed rule) would turn every corpus run into a harness failure instead of
-a measurement. The invariant table therefore covers the IL artifacts (125 of
-159 here) plus the seed.
+a measurement. The invariant table therefore covers the IL artifacts (151 of
+196 here) plus the seed.
 
 Where things land: `<KEEP_DIR>/ssa/*.ssa` (the artifacts), `<KEEP_DIR>/logs/`
 (per-group emit logs + per-artifact validator captures), `<KEEP_DIR>/plan.tsv`
@@ -296,7 +300,7 @@ R3 20,086 — the unit before F12 moved the emit). Every class and its verdict:
 
 | class (mechanism) | verdict |
 | --- | --- |
-| R2 at a call handed a frame-slot ADDRESS (an out-parameter) | **STALE CHECK, FIXED** — `Flow.escapeSlots` erased the slot to TOP, so every later safepoint in the defun reported it. A `q_*` callee writes under the emit's own slot discipline (a VAL or 0), so the slot's fact is `Fact.valueCell`; an extern/indirect callee still keeps TOP (deny by default). 1,470 of the 2,110 R2 rows on a w64 Vecfill emit. |
+| R2 at a call handed a frame-slot ADDRESS (an out-parameter) | **STALE CHECK, FIXED** — `Flow.escapeSlots` erased the slot to TOP, so every later safepoint in the defun reported it. A `q_*` callee THE ARTIFACT DEFINES writes under the emit's own slot discipline (a VAL or 0), so the slot's fact is `Fact.valueCell`; an extern, an INDIRECT callee, or an UNDEFINED `q_*` (W500: `Ctx.defined`, the R2 twin of R3's `escapesToUnchecked`) still keeps TOP (deny by default) — that last one is pinned by `fixtures/escape-ghost-middefun-slot.ssa`, which was PASS on the pre-fix binary. 1,470 of the 2,110 R2 rows on a w64 Vecfill emit. |
 | R1a on an unboxed word handed to `Rt.boxInt`/`Rt.boxFloat` | **STALE CHECK, FIXED** — the boxers' `l` parameter is the RAW number they box (`Abi.isAllocSeat` names them as allocation seats), so `Origin.callInfo` reads it as an integer use, not a Value use. 490 rows on that emit. |
 | R1a on the three-way UNBOX join (`extsw`/`loadl`-of-a-cell/`sar`, then `add x, y` then `shl x, 3`) | **STALE CHECK, FIXED** — the use-shape pass's integer closure had no anchor when both operands of a sum are each other's only candidate; the arithmetic arms now propagate integer-ness BACKWARD along `add`/`sub` edges (`UseInfo.arithEdges`). 498 rows on that emit. |
 | R1a on a `%t`/`%a` held in a register across a collecting call inside a runtime seat (`Rt.applyGo`, `Rt.execGo`, `Rt.gcScavenge`, …) | **KNOWN IMPRECISION, NOT FIXED** — the plan's D4/Q1 class (§8 Q1): the value or its derivation is a `q_*` word the origin table cannot resolve; the row ranks, it does not convict. |
@@ -349,7 +353,15 @@ in its own header** (`tools/midcval/fixture-check.sh`). An artifact whose count
 RISES, an artifact the baseline does not name, a REFUSED file, a validator whose
 exit code disagrees with its last line, or a fixture off its pin FAILS the
 phase; a count that FALLS is what the analysis units are for and needs no
-baseline edit.
+baseline edit. **A VERDICT THAT DIFFERS FROM THE BASELINE ALSO FAILS** — the
+header claimed that from the start and the code did not do it until W500 (it
+refused only `REFUSED`; MEASURED: a row claiming PASS for an artifact the
+validator FAILs exited 0). The direction that matters is baseline FAIL → now
+PASS, the stale-freeze shape a count comparison cannot see, and the rule is
+**self-probed on every run** (the first IL artifact against a one-row baseline
+claiming the opposite verdict; `GATE_SWEEP_NO_PROBE=1` is the recursion guard),
+because a rule no clean run can exercise is a rule that is asserted or
+forgotten.
 
 **THE PHASE IS A HUNK, AND IT HAS BEEN LOST ONCE.**  It was added by `4ac8dd9`,
 deleted by a later WHOLE-FILE take of `run-elm-gate.sh` (`d3be8ad`), and
@@ -362,7 +374,12 @@ PLAN.**  Those are different accumulations of the same groups (a directory glob
 double-counts the multiply-registered groups), and a baseline frozen from the
 wrong one fails the phase on the FIRST run — MEASURED here: 228 registered
 outputs / 196 distinct names, and the `run-corpus.sh` plan's `affinev` differed
-R2 734 vs 730.  The discipline: `ELM_GATE_MANIFEST_ONLY=1` to get the gate's
+R2 734 vs 730. The plan's dedupe was ALSO a no-op until W500 (`awk` without
+`-F'|'`, so the whole line was the key: 227 plan lines over 196 names, and the
+multiply-registered `affinev`/`defuncv`/`affince` artifacts were whichever
+writer finished last under `-P` — MEASURED: 193 of 196 against the corpus
+sha256 on one run, 196 of 196 on the next). With `-F'|'` those three artifacts
+are the FIRST registration, i.e. the bytes the corpus baseline pins.  The discipline: `ELM_GATE_MANIFEST_ONLY=1` to get the gate's
 manifest, `node run.js --batch` on it, then `gate-sweep.sh --freeze` over that
 set.
 
