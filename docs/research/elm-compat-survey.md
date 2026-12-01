@@ -165,7 +165,8 @@ findSubString "42" offset row col "Is 42 the answer?"
 If `offset = 0` we would get `(3, 1, 4)`      -- index 3 = where "42" STARTS
 ```
 
-`parserFindHelp` (`Prelude.elm:1840-1866`) returns `( i + n, … )` — the offset **past** the match.
+`parserFindHelp` (`Prelude.elm:1825-1839`, the return is line 1839) returns `( i + n, … )` — the
+offset **past** the match.
 `chompUntil` then sets `offset = newOffset` (`Advanced.elm:888-900`), so our chomped region runs
 *through* the terminator. MEASURED end to end:
 
@@ -181,7 +182,7 @@ If `offset = 0` we would get `(3, 1, 4)`      -- index 3 = where "42" STARTS
 content — chomp up to a character, then consume it — **does not parse at all on ours**, because the
 delimiter is already consumed. This is not a Unicode problem; it fires on pure ASCII.
 
-The sibling `parserIsSubString` (`Prelude.elm:1801`) returns `offset + n` too, but *its* callers
+The sibling `parserIsSubString` (`Prelude.elm:1797-1816`, whose comment at :1797 states *that* contract) returns `offset + n` too, but *its* callers
 (`chompWhileHelp`, `Advanced.elm:860-880`) expect the past-match offset, so it is consistent — the
 asymmetry between the two kernel functions is exactly what unit 1's port missed.
 
@@ -250,7 +251,7 @@ order, each sized to one worker-unit, each with a measured oracle:
 
 | # | unit | what it changes | size | oracle |
 |---|---|---|---|---|
-| **U1** | `findSubString` returns the match START | `Prelude.parserFindHelp` (`Prelude.elm:1840`): return `i`, not `i+n`; re-derive the row/col walk (it must walk to `i`, not `i+n`) | **S** (one function + its two callers) | `run-semantics.sh`: the 5 rows `chompUntil`, `chompUntil-b`, `chompUntil-cd`, `until-then-symbol`, `until-offset` go green; corpus byte-identity may move (Prelude is a corpus module) → attribute + re-freeze in-unit |
+| **U1** | `findSubString` returns the match START | `Prelude.parserFindHelp` (`Prelude.elm:1825-1839`): return `i`, not `i+n`; re-derive the row/col walk (it must walk to `i`, not `i+n`) | **S** (one function + its two callers) | `run-semantics.sh`: the 5 rows `chompUntil`, `chompUntil-b`, `chompUntil-cd`, `until-then-symbol`, `until-offset` go green; corpus byte-identity may move (Prelude is a corpus module) → attribute + re-freeze in-unit |
 | **U2** | `String.slice` negative bounds | `Prelude.stringSlice` | **S** | the 2 rows `slice-2_-1`, `slice-3_100` |
 | **U3** | `modBy` floor semantics (+ `remainderBy` exist, or the pair is one unit) | `Prelude.modBy`; `Resolve` row for `remainderBy` | **S** | rows `modBy3_-7` = 2, `modBy-3_7` = -2, plus `remainderBy` rows |
 | **U4** | float text at the edges | `runtime.mid`'s float text: exponent ≥ 64 (`1e+63` bug), subnormals, `-0` | **M** (`runtime.mid` is a hot file owned by the mid-c lane — coordinate) | 4 rows: `fromFloat1e300`, `fromFloat5e-324`, `fromFloat-0.0`, `toFloat-str-0`; plus the existing float fixtures |
