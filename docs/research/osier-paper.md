@@ -539,7 +539,8 @@ filled by search), 6.10 the annotation hole — a `_` in a type, closed over the
 reported for the generator — and 6.11 the provenance of the artifact. Section 7 organizes
 related work by the feature-pair map — the organization itself is a contribution, because it
 makes the empty cell visible — and closes with the multi-stage line (7.6), the adjacent axis
-staging belongs to, and the synthesis line (7.7). Section 8 states limitations; Section 9 concludes.
+staging belongs to, and the synthesis line (7.7). Section 8 states the limitations and the
+future-work queue; Section 9 concludes.
 
 ---
 
@@ -2405,20 +2406,20 @@ boundary between the two halves is this project's actual history.
 
 The organization of this section is itself a contribution. Three features — **R** row
 polymorphism, **G** GADT refinement, **A** explicit/locally abstract polymorphism — pick out
-cells by the pairs they combine, and the map (26 rows — 24 retrieved from primary
-sources, 2 carried second-hand; the survey with verbatim quotes and URLs is the companion
-`docs/research/osier-related-work.md`) makes two things visible at once: *which adjacent cells
-are occupied* — so that "but X did rows" and "but Y did GADTs" are answered before they are
-asked — and *that one specific cell is empty*. No published type system refines a row variable
-by a branch-local GADT equation, and no published system therefore says which record operations
-remain typable when such an equation is active. (The nearest sounding sentence in the literature —
-CORELINKS' "our case construct refines variant types" — is examined in §7.2: presence flip,
-variant row, no equation.) The claim is about published systems with a
+cells by the pairs they combine, and the map (28 rows over the R/G/A cells — 26 read from a
+primary source, 2 carrying a second-hand entry, Frank and Eff; the survey with verbatim quotes and
+URLs is the companion `docs/research/osier-related-work.md`) makes two things visible at once:
+*which adjacent cells are occupied* — so "but X did rows" and "but Y did GADTs" are answered
+before they are asked — and *that one specific cell is empty*. No published type system refines a
+row variable by a branch-local GADT equation, and no published system therefore says which record
+operations remain typable when such an equation is active. (The nearest sounding sentence in the
+literature — CORELINKS' "our case construct refines variant types" — is examined in §7.2: presence
+flip, variant row, no equation.) The claim is about published systems with a
 *designed discipline*; it is never worded "rows and GADTs have never been combined" — OCaml
 ships the raw combination as an idiom, and its boundary is discovered empirically by its users.
 
 The claim is falsifiable, and the survey that backs it states the method. Every row of the
-map is a published system — 24 of the 26 retrieved from a primary source (paper, language
+map is a published system — 26 of the 28 retrieved from a primary source (paper, language
 documentation, or maintainer record), 2 carried second-hand — and classified by the feature
 pairs it ships; the survey records the query terms run and a would-be-breakers table giving
 each candidate examined and why it falls short of the cell. A referee who knows a published
@@ -2612,9 +2613,26 @@ metatheory about synthesis (there is nothing new to prove — the term is checke
 rules), no claim about intent (Section 8), and no claim about Djinn's behaviour on our inputs,
 which we did not run.
 
+**What each area's claim carries.** The qualifier is part of the claim, and it differs by area.
+The *empty cell* is a statement about the surveyed set — one published system with a designed
+discipline that refines a row variable by a branch-local equation refutes it, which is why the map
+prints how many rows were read from a primary source and which two were not. The *dial* claims (7.1)
+are about positions a system takes **explicitly** in its own type rules — Rémy's unconditional
+extension, Gaster & Jones' strict one, CORELINKS' quantified presence, our conditional restriction —
+and never about what an author would have chosen. The *grammar* claims (7.2, 7.3) are grep-measured
+on the retrieved texts and say what a system's type grammar can **state**, which is why they name
+the absent construct rather than asserting that its authors never considered one; 7.3's positioning
+sentence is the narrow claim — the instantiation plus the two row obligations — and explicitly not a
+new frame. The *combination* claims (7.4, 7.5) describe an idiom with empirical failure modes and a
+frontier that is actively moving, so they are dated at the retrieval and cite the maintainers rather
+than paraphrase them. The *adjacent axes* (7.6, 7.7) are claimed as "no work above" — the absence of
+a row-polymorphism account in the staging literature and of an obligation in the synthesis line —
+never as priority, and the label half of 7.6 is Gaster & Jones's. The wording these sentence shapes
+protect is Appendix A's do-not-claim list, and the survey's §6 is that list's source.
+
 ---
 
-## 8 Limitations
+## 8 Limitations and future work
 
 We state the limitations as first-class results, not as apology: several of them are theorem-
 or fixture-backed boundaries (marked), and none is silently hedged.
@@ -2627,6 +2645,18 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   abstracted as a parameter. What they carry are exactly the two row-specific obligations the
   argued soundness rests on; the whole judgment is not covered. Later revisions must not upgrade
   "argued" to "proved".
+- **The fidelity marks are limits, and four seats sit behind them** *(the §2.5 table)*. Every seat
+  the implementation has beyond the calculus is marked there as mechanized, implemented, or named,
+  and this paper's claim for each follows its mark rather than the paragraph's rhetoric. Four are
+  **implemented and not mechanized**, so their assurance is gate-level: R-CHECK-POLY (the four
+  positions are pinned by rows, not carried by a theorem — `appPoly` is the term-level relative);
+  R-KIND-APP, whose injectivity premise is *named* and not proved, and which the calculus cannot
+  state at all because it has no kind judgement; the label kind and label *terms*, where the
+  calculus keeps labels as surface strings (only the staging binder over them is mechanized,
+  `clam_hygienic`); and the case-projection seat, which has no rule and is a checker limitation.
+  That is why the features leaning on them — higher-kinded application, the lens surface, the label
+  kind — are reported here as fail-closed fragments with a gate behind them, never as typing
+  theorems.
 - **The escape check is sound but over-approximate — proved, not hedged** (`h2b_overapproximation`):
   it rejects some legitimate returns. The duplicate-label case is *coarse* — proved
   (`h2b_domain_exactness`: exact for fresh labels, coarse for duplicates) — and its false reject
@@ -2810,37 +2840,65 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   surface, the last closed by a class-level repair), and one runnability bug the gate could not
   see; absence of more is evidence, not proof. No performance numbers are claimed (the
   retry fires only on the failure path).
+- **The validator's assurance is bounded by its trust base, and its pilot's cost is not corpus-wide**
+  *(Section 6.6)*. `midcval` reads the emitted `.ssa` text and nothing else: the frame ABI constants
+  are **axioms**, an emit whose prologue disagrees with them is *refused* rather than accepted
+  vacuously, and the invariants are proven once in Lean rather than searched for per run, so a
+  verdict is a decision. Three limits follow and are stated rather than implied. It checks the frame
+  contract on the emitted text and never the mid-c source, so **a GC-safe miscompile passes** — that
+  is the differential gate's job, and neither mechanism replaces Section 4's typing development. Its
+  own rows carry two known imprecisions: R1 rows on a value held in a register across a collecting
+  call *inside a runtime seat* rank rather than convict (the origin table cannot resolve a `q_*` word
+  there), and R2 rows on a slot written by a `blit` out of a temp are a known gap; the 10,117 R3 rows
+  are a pre-existing **emitter** finding, open where it lives and not the validator's to fix. And the
+  Datalog pilot is narrower than the validator: it is an optional stage that no gate phase calls, its
+  cost was measured **per artifact on the 129 IL artifacts of the 32-bit emit** (5.4 s each, about
+  2 m 15 s at `CHECK_JOBS=8`), and an aggregate over one fact set and one process is *not done* — so
+  this paper claims seconds per artifact, never "seconds over the corpus". Its correctness half was
+  gated two-sided on the artifact it was built to catch: `Vecfill.fill` at word width 4 answers
+  **0 rows** on the current emit against **2,451** (2,003 of them value-slot writes) on the pre-fix
+  emit.
 
 **The staging half.** Contribution 6 is scoped by these facts, stated verbatim and not hedged:
 
-- **One DSL wall stands, two were compiler walls that the work then removed.** Each is a named
-  finding with its message, and the demo works *around* the one that stands rather
-  than claiming past it. **D2 — still a wall, unpatched.** `There` cannot be *constructed* against a concrete row:
-  `Var (Label "y") (There (Label "x") Here)` over `{ x : Int, y : Int }` errs
-  `cannot unify a with {a:b| c}`; the constructor's *definition* is fine (it types over a
-  parameter witness), so the demo builds both witnesses with `Here` — a record row is unordered, so
-  `Here`'s `{ l : t | rho }` splits at whichever field the label names. **D3 — fixed.** A `Let`
-  over an extended row was a kind mismatch: `cannot unify a with a (kind mismatch: a row variable
-  vs a value type variable)`, because one ADT parameter carried two kinds across its own
-  constructors (diagnosed in `docs/research/label-variables.md` §13.1). The repair is at the
-  declaration: `ctorScheme` now pre-binds every ADT generic at the kind its own declaration gives
-  it, so a parameter that is a row tail in one constructor is `KRow` in all of them, and the
-  extended-row `Let` type-checks and *runs* (`d3row` → `15`, a nested extended-row `Let` with a
-  GADT evaluator). The flagship's DSL still has no `Let` — its program set was not changed — so
-  the shadowing case remains out of the corpus; the wall itself is gone, and the control shapes
-  that still refuse do so for their own reasons (`D3ctl` → `missing field k`: no label term exists
-  to commit `k`). **D4 — fixed, and mechanized.** `getField` could not sit behind a generic
-  environment: `type variable a is rigid (from the signature) and cannot be unified with {l:a| b}`.
-  The repair is the use-site record discharge of Section 4.1 (`appRecordDisch`, with the freeze as
-  its premise): `labelenvget` now compiles **and runs** to `52` — two different labels read over
-  one record, so a wrong-field answer would move the sum — while the unlicensed shapes stay
-  refused by name (`labelenv_noeq`, `labelenv_absorb`, `labelenv_leak`, `labelenv_wildcard`,
-  `labelenv_twolabels`, `labelenv_krow`). What survives is a residue, stated in Section 4.1: the
-  freeze's marks are permanent for the branch's remainder, and the one-level recursion on a second
-  rigid variable has no Lean image. The twin still reads a variable by its *name* (`labelName` +
-  an association list) — the same name the residual carries — because its environment is a list of
-  name/value bindings, not a record: the environment's typing is row-indexed, its runtime form is
-  name-keyed (Section 6.7).
+- **Three DSL walls stood; all three are gone, and one of them was not what it looked like.** Each
+  is a named finding with its message, and the demo's program set was never changed to use the
+  shapes the walls had refused — it still builds its witnesses with `Here`. **D2 — dissolved, and
+  it was a unifier arm.** `There` could not be *constructed* against a concrete row:
+  `Var (Label "y") (There (Label "x") Here)` over `{ x : Int, y : Int }` errs `cannot unify a with
+  {a:b| c}`. The constructor's *definition* was never the problem, and neither was the label: the
+  wall was the unifier's kind guard refusing a **flex** row variable bound to a record outside
+  branch mode, and the ADT-level kind fix that removed D3 removed that path with it. In the D2
+  diagnosis's own probe table (`docs/research/label-variables.md` §14.2, two compilers built side
+  by side for it) the construction, the label-free spelling, a three-deep walk, a consumer with a
+  rigid tail, and a two-field environment both of whose fields are read through `There` all
+  compile — but that is a *probe* record, not a gate row: the row that would pin it is not written,
+  and the shipped flagship still builds its witnesses with `Here`, because a record row is unordered
+  and `Here`'s `{ l : t | rho }` splits at whichever field the label names. Dissolving D2 exposed
+  the more interesting defect, and it is the bullet above: the same unifier arm *accepted* calls
+  whose witness the record cannot satisfy, and the accepted program halted at run time — that hole
+  is closed, and the row-tail alias spelling that reached it is now refused at its declaration.
+  **D3 — fixed.** A `Let` over an extended row was a kind mismatch: `cannot unify a with a (kind
+  mismatch: a row variable vs a value type variable)`, because one ADT parameter carried two kinds
+  across its own constructors (diagnosed in `docs/research/label-variables.md` §13.1). The repair
+  is at the declaration: `ctorScheme` now pre-binds every ADT generic at the kind its own
+  declaration gives it, so a parameter that is a row tail in one constructor is `KRow` in all of
+  them, and the extended-row `Let` type-checks and *runs* (`d3row` → `15`, a nested extended-row
+  `Let` with a GADT evaluator). The flagship's DSL still has no `Let` — its program set was not
+  changed — so the shadowing case remains out of the corpus; the wall itself is gone, and the
+  control shapes that still refuse do so for their own reasons (`D3ctl` → `missing field k`: no
+  label term exists to commit `k`). **D4 — fixed, and mechanized.** `getField` could not sit behind
+  a generic environment: `type variable a is rigid (from the signature) and cannot be unified with
+  {l:a| b}`. The repair is the use-site record discharge of Section 4.1
+  (`appRecordDisch`, with the freeze as its premise): `labelenvget` now compiles **and runs** to
+  `52` — two different labels read over one record, so a wrong-field answer would move the sum —
+  while the unlicensed shapes stay refused by name (`labelenv_noeq`, `labelenv_absorb`,
+  `labelenv_leak`, `labelenv_wildcard`, `labelenv_twolabels`, `labelenv_krow`). What survives is a
+  residue, stated in Section 4.1: the freeze's marks are permanent for the branch's remainder, and
+  the one-level recursion on a second rigid variable has no Lean image. The twin still reads a
+  variable by its *name* (`labelName` + an association list) — the same name the residual carries —
+  because its environment is a list of name/value bindings, not a record: the environment's typing
+  is row-indexed, its runtime form is name-keyed (Section 6.7).
 - **The typed route's residual is lambda-shaped, and binder ORDER is unchecked.** A checked binder
   is a `Code ctx τ` value, so it cannot sit on a raw template's definition left-hand side: the
   typed route has its own pin (2,479 B) and `answer5 = (\x -> (\y -> (x + y)))` rather than the raw
@@ -2869,12 +2927,18 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   printer's recursion), so stage-1 generators run on the node lane and the native driver twin is
   not built. The flagship is unaffected (its generator is String-valued), but the paper must not
   imply the staged path is self-hosted.
-- **The stage-1 interpreter lane's remaining B-items are future work, named so a referee can check
-  the list**: B4/B5 (unit patterns — every `Platform`-shaped program dies at `config.init ()`),
-  B9 (two fixture divergences: `arraybasic` 20919 vs 20799; `dictstress` 1533355 vs 1533354), B10
-  (the interpreter's i64 division is 32-bit, so `String.fromInt` corrupts beyond ~10 digits), and
-  `compare` on mixed Int/Float tags. B6 and B8 are fixed and gated. The flagship avoids all of the
-  open ones by carrying records and Ints.
+- **The stage-1 interpreter lane: what was open is now gated, and what is not is named.** The lane
+  carried six defects when the staging work started and all six are closed, each by a named
+  assertion of its own in `tools/qbe/interp-gate.sh`: the tuple-stride shift (B6) and cons-chain
+  equality (B8); unit patterns and the `Platform` shapes that died at `config.init ()` (B4/B5 — a
+  hello-world `Platform.worker` now runs interpreted end to end, with `Platform.program`'s init
+  asserted interpreted-only because native *drives* the program while this lane prints it); the i64
+  division that corrupted `String.fromInt` beyond ~10 digits (B10); and the two fixture divergences,
+  `arraybasic` 20919 vs 20799 and `dictstress` 1533355 vs 1533354 (B9), pinned against the same
+  expected files the native rows assert. What remains open on the lane is named as it was —
+  `compare` on mixed Int/Float tags, and the selfhost lane's float *printing*, the bullet above —
+  and the flagship needs neither: it carries records and Ints, which is why its numbers did not move
+  when the six closed.
 - **The timing spread is single-host and single-shape** — 41.0×, 39.6× and 40.8× are one property
   measured in three sessions on one host, on one workload (a balanced 511-node tree, 2000 calls,
   `benchSum` 512,256,000 unchanged across both DSL versions). The *direction* of the de
@@ -2895,6 +2959,55 @@ or fixture-backed boundaries (marked), and none is silently hedged.
   runs, `cmp`), not across machines. The v1 *syntax* limits are the same list as before: quotes do
   not nest; `>.` and `.~` cannot appear literally in template text; a splice's closing `.` must not
   be followed by a lower-case letter; one generated module per invocation.
+
+**Future work, as the parked lists actually have it.** Five queues, each owned by a document rather
+than by this paper; the metatheory items Section 9 names are not repeated here, and an entry is
+listed only where the queue itself lists it, with the row that flips when it lands.
+
+- **Stages 4 and 5 of the mechanization** *(the Lean typing arc; weeks each)*: stage 4 makes
+  unification a relation and proves its soundness and the substitution lemma — the premise every
+  "argued" paragraph of Section 4 is conditional on — and stage 5 carries full progress and
+  preservation for the core fragment. Beside them, the named premises the paper's own marks point
+  at: R-KIND-APP with its injectivity premise, a *kinded* `appPoly` skolem, R-CHECK-POLY's type rule,
+  and the `Resolves` relation behind modular implicits, whose v1 soundness is gate-level
+  (`docs/research/row-gadt-calculus.md` §8 item 12; `docs/implicits.md` §6). The record-bodied
+  discharge is *not* on this list — it landed with its freeze premise (`appRecordDisch`, Section
+  4.1) and its refutation of the unfrozen form.
+- **Kind and position work** *(`docs/hkt.md` §8, P1–P7)*: cross-module kinds (P1 — the imported-ADT
+  false reject `aliasrow_xmodule` is its red-first row), convert-time arity and unknown-name
+  validation (P2), kind-annotation syntax (P3), higher-rank and row/label-transformer kinds (P4 —
+  `hkt_domain` flips), kind polymorphism proper (P5: kind variables and a `type k.` binder; the
+  landed `type f.` binder is body-determined and kind-monomorphic), per-call-site `given` resolution
+  (P6 — `a3_given_parked` is the wall it flips), and the Lean statement of the application rule (P7).
+  Each refusal these address is fail-closed today, which is why they are a queue and not a hole.
+- **The resolver and the record seat** *(`docs/implicits.md` §6)*: superclass and inductive search,
+  defaulting, local instances, the functor re-elaboration (`A3b-functor-reelab` — the package *type*
+  and its application check landed; what remains is the given re-elaboration that splices package
+  applications instead of dictionaries), row-polymorphic signatures (never "1ML-style": 1ML has no
+  row polymorphism), the parametric constraint whose argument is a GADT index
+  (`given_codec_parametric`), and the `{| r |}` bare-tail-first spelling. (The record-update seat
+  the earlier drafts queued was fixed by A3f U3 — `polyFieldOf` dispatches `containsForall`, and
+  `a3f_upd_inline`/`a3f_upd_rigid` are the landed rows.) Canonicity is *not* on
+  this list: it was abandoned, and the claim is uniqueness per resolution.
+- **The staging and label residuals** *(`docs/staging.md`; `docs/research/label-variables.md`
+  §15/§16)*: the flex-literal discharge defect — LANDED (fix shape B, `recheckDischarged`; the
+  delete-or-invert row inverted and the six `flexlit_*` rows are the pins), the **binder
+  order** of two equal-typed contextual binders (a context is an unordered row, so no row refuses
+  the other order), a typed quote written directly inside another typed quote's body, the typed
+  route's unmeasured timing, and adopting the typed-quote form in the compiler's own sources (each
+  adoption owes `--emit-check` plus emit byte-identity). One asymmetry is queued as a defect rather
+  than a limit: a rigid row variable meeting a bare `{| b}` is refused in one orientation and
+  aliased in the mirrored one.
+- **The artifact and the evaluation** *(Section 6.6 and this section)*: the emitter's R3 finding
+  (10,117 unscanned defuns keeping a value temp live across a collection point) is open in the
+  emitter; the Datalog pilot has no aggregated fact set, so its cost stays per artifact; the
+  self-host fixed point has not been re-run since the selfhost sources moved; the `--stage` hook's
+  unpinned branches are named above and one of them (`OSIER_STAGE_DIR`'s default) is a one-line
+  exercise; and the evaluation's two gaps are what an outside user would close — a second external
+  program beyond the FSM translation, and an independent study, since we claim a characterized
+  boundary and no user-facing benefit. The adversarial battery now exists (`tools/g13-battery.sh`, 30 probes) and its first pass found
+  two unsound accepts in the current rule — nested-case delayed row equations escaping at the
+  clause-result unify (row `G13-U1` in the battery's RESULTS.md, fix owed).
 
 **A methods note on where these measurements were taken** *(an artifact of the build, not a
 limitation of the language)*. Since the emit was made working-directory sensitive (`7554d0e`), every
@@ -3737,3 +3850,70 @@ are the companion specification's, and §2.5's marks (implemented / implemented-
 named-with-no-rule) are cited, not restated. No gate run, no corpus run, no unit suite, no fixture
 edit, and no re-measurement of any figure already in the file: every other count §3/§4 print is
 quoted at the commit named beside it.
+
+### Appendix A correction (2026-12-01, G10-s4: Section 7 reconciled, Section 8 completed)
+
+**This unit (`w540`) moves no source, fixture, baseline or Lean file; it is the drafting pass for
+the related work and for the limitations-plus-future-work section.** Section 7 already existed as a
+drafted section (an earlier refresh wrote it), so this pass *reconciled* it against the survey
+rather than rewriting it; Section 8 gained the future-work queue the plan's outline requires and
+lost two stale claims. What it changed:
+
+- **§7's map count is re-measured and corrected**: "26 rows — 24 retrieved, 2 second-hand" is now
+  **28 rows over the R/G/A cells, 26 read from a primary source, 2 carrying a second-hand entry
+  (Frank; Eff)**, in both places the figure appears. The map grew after the plan's figure was taken
+  (the 2026-11-22 implicits/optics pass added two rows to the R/G/A table and the Chen & Erwig
+  retrieval upgraded one from second-hand), and the plan's own "26-work" phrasing (§4's §7 outline,
+  spine row `C1`) is the older figure — the paper now prints what the survey's table holds.
+- **§7 closes with the per-area qualifier paragraph** ("What each area's claim carries"): the
+  empty-cell claim is about the surveyed set, the dial claims are about positions a system takes
+  explicitly, the grammar claims are about what a grammar can *state*, the combination claims are
+  dated at the retrieval and cite maintainers, and the adjacent axes are "no work above". It names
+  Appendix A as the wording list and the survey's §6 as that list's source — so a reader of §7 can
+  see which kind of claim each area makes without opening the survey.
+- **§8 is retitled "Limitations and future work"** (the plan's title for it) and §1.7's map sentence
+  says so.
+- **Two stale §8 claims are corrected, each against the document that owns the fact.** (i) The
+  staging half's "**D2 — still a wall, unpatched**" is wrong on this tree: D2 was the unifier's kind
+  guard on a flex row variable meeting a record, and the ADT-level kind fix that removed D3 removed
+  it (`docs/research/label-variables.md` §14.1–§14.2). The bullet now states that, states what
+  dissolving it exposed (the accepted-calls-that-halt hole, closed at `d3085ef`), and states the
+  honest remainder: the positive is a *probe* record, no gate row pins it, and the shipped flagship
+  still builds its witnesses with `Here`. (ii) "The stage-1 interpreter lane's remaining B-items"
+  listed B4/B5/B9/B10 as open; all four are closed and each is now asserted by the interp gate
+  (its `Units`, `HelloWorker`, `Div` subjects and the B9 byte-pins at the end), so the bullet says
+  what is gated and leaves only `compare` on mixed Int/Float tags and the selfhost float-print limit
+  named as open.
+- **§8 gains two limits it lacked.** (i) A bullet on the §2.5 fidelity marks: the four seats marked
+  *implemented and not mechanized* are why the higher-kinded, lens and label fragments are reported
+  at gate-level strength. (ii) A bullet on `midcval`'s trust base and its pilot: the frame ABI
+  constants are axioms, a GC-safe miscompile passes, the R1/R2 row imprecisions and the 10,117 R3
+  emitter rows are named, and the Datalog pilot's cost is per artifact on the **129 IL artifacts of
+  the 32-bit emit** — an aggregate over one fact set and one process is not done, which is the
+  "129-IL-artifact sweep gap" stated rather than implied.
+- **§8 gains the future-work queue** ("Future work, as the parked lists actually have it"): five
+  queues, each attributed to the document that owns it — stage 4/5 plus the named Lean premises;
+  `docs/hkt.md` §8's P1–P7; `docs/implicits.md` §6's resolver items plus the package seat's own
+  follow-up; the staging and label residuals (`docs/staging.md`, `label-variables.md` §15/§16); and
+  the artifact/evaluation queue. Each entry carries the row that flips where the source names one
+  (`aliasrow_xmodule`, `hkt_domain`, `a3_given_parked`, `given_codec_parametric`).
+
+**Measured here.** The survey's map counted row by row: **28** rows in the R/G/A table (lines
+71–101 of `docs/research/osier-related-work.md`), of which **2** carry a second-hand entry (Frank;
+Eff) and the other 26 were read from a primary source; the staging block is **11** primaries (the
+figure §7 already printed), the optics block 4, the synthesis block 2. The interp gate's own text
+names the closed defects: subjects `Tuples`, `Eqchains`, `Units`, `HelloWorker`, `Div`, `Floatmix`,
+`Join` and the `arraybasic`/`dictstress` byte-pins against `tests/elm-fixtures/expected/`. The
+`There` evidence is §14.2's probe table (two compilers, current tree vs `d0912eb`), *not* a gate
+row; `rg 'There \('` over `tests/elm-fixtures/` finds only the HList witness's uses.
+
+**What this pass did NOT do.** No `file:line` citation was added or refreshed (that is G14's pass),
+and none of the paper's frozen counts (gate, corpus, TestMain, Lean) was re-measured or moved: they
+are quoted at the commits named beside them. The compat lane's policy question (converge vs
+document) is **omitted** from the future-work queue on purpose: the owner has not answered it —
+`ledger` records the survey as in review with the call still the owner's — and a queue entry that
+presupposes an answer would be a claim the record does not support. §7's plan-mandated "use HMG(X)
+as the topic sentence" is likewise not applied: the landed §7 opens with the map-as-contribution
+(which §1.7 and the plan's §7 *Argues* paragraph both endorse) and puts HMG(X) at §7.3 as the
+positioning sentence; re-ordering would have moved every cross-reference §1.7 and §6 make to the
+section's shape, so the divergence is reported here rather than taken.
