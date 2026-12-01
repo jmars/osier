@@ -492,8 +492,9 @@ evidence carries rather than folding it into the composition claim.
   abandoned — the proposal's own requirement, as the survey reads it. This is a *mechanism* the
   rank-2 and lens evidence rests on, not a contribution of this paper: resolution is admitted
   incomplete (a second instance makes a parametric consumer ambiguous), the parametric spelling over
-  a GADT index is a pinned refusal, and the paper reports the mechanism where it carries another
-  result rather than as a claim of its own.
+  a GADT index is a pinned refusal, and **no section of this paper reports the resolver** — it is
+  named here only because the package seat (§5.4) and the lens dictionary (§8) would otherwise
+  appear from nowhere. It is stated at that scale on purpose rather than as a claim no row backs.
 - **Higher-kinded and lens fragments.** A class may be parameterised by a type *constructor* and a
   van Laarhoven lens library runs on the trio (rank-2, the resolver, the class) — gate rows
   `hkt_example` and `lens_example` — but their soundness is **gate-level**: this calculus has no
