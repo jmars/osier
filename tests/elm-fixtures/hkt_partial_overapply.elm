@@ -12,7 +12,7 @@ module HktPartialOverapply exposing (main)
 --
 -- MEASURED:
 --
---   err type error at 29:5: cannot unify a with HktPartialOverapply.Const Int
+--   err type error at 29:5: cannot unify f with HktPartialOverapply.Const Int
 --   String (kind mismatch: a type-constructor variable of kind Type -> Type vs
 --   a value type)
 --

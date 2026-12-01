@@ -8,7 +8,7 @@ module HktFunctorAmbig exposing (main)
 -- both candidates' heads unify with it and uniqueness-per-resolution fails at
 -- the CONSTRAINT's own node:
 --
---   err type error at 45:8: ambiguous instance for HktFunctorAmbig.Functor a: HktFunctorAmbig, HktFunctorAmbig
+--   err type error at 45:8: ambiguous instance for HktFunctorAmbig.Functor f: HktFunctorAmbig, HktFunctorAmbig
 --
 -- The `a` in that message is the `Type -> Type` variable rendered as a letter
 -- (plan §7 R-h: `Rep.pretty` names every var `a`, `b`, … — a prettier for

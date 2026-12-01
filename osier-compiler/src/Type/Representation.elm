@@ -601,34 +601,63 @@ occursTail target tail =
 
 pretty : Type -> String
 pretty t =
-    let
-        ordered =
-            dedupe (collectVars t [])
-
-        names =
-            Dict.fromList
-                (List.map2 Tuple.pair
-                    (List.map .id ordered)
-                    (List.map nameFor (List.range 0 (List.length ordered - 1)))
-                )
-    in
-    render names t
+    render (namesFor (dedupe (collectVars t []))) t
 
 
 prettyRow : Row -> String
 prettyRow row =
-    let
-        ordered =
-            dedupe (collectVarsRow row [])
+    renderRow (namesFor (dedupe (collectVarsRow row []))) row
 
-        names =
-            Dict.fromList
-                (List.map2 Tuple.pair
-                    (List.map .id ordered)
-                    (List.map nameFor (List.range 0 (List.length ordered - 1)))
-                )
+
+{-| P8 — the naming, and the one thing a reader cannot see otherwise: a
+CONSTRUCTOR variable (`KArrow` kind, `f : Type -> Type`) takes the next
+CONSTRUCTOR letter (`f`, `g`, …) instead of the next value letter, so an error
+message never says `a` where it means a type constructor — the `f a` shape a
+source annotation would spell. Value/row/label variables keep `a`, `b`, …; a
+name already taken is skipped, so two different variables never print alike.
+-}
+namesFor : List VarId -> Dict Int String
+namesFor vars =
+    let
+        step v ( dict, nextVal, nextCtor ) =
+            if Dict.member v.id dict then
+                ( dict, nextVal, nextCtor )
+
+            else if isArrowKind v.kind then
+                ( Dict.insert v.id (freeName dict 102 21 nextCtor) dict, nextVal, nextCtor + 1 )
+
+            else
+                ( Dict.insert v.id (freeName dict 97 26 nextVal) dict, nextVal + 1, nextCtor )
+
+        ( names, _, _ ) =
+            List.foldl step ( Dict.empty, 0, 0 ) vars
     in
-    renderRow names row
+    names
+
+
+{-| The `i`th name in a series — value variables from `a` (base 97, 26
+letters), constructor variables from `f` (base 102, 21) — with the next index
+taken while that name is already assigned, so two different variables never
+print alike in one message.
+-}
+freeName : Dict Int String -> Int -> Int -> Int -> String
+freeName taken base bound i =
+    let
+        letter =
+            String.fromChar (Char.fromCode (base + modBy bound i))
+
+        candidate =
+            if i < bound then
+                letter
+
+            else
+                letter ++ String.fromInt (i // bound)
+    in
+    if List.member candidate (Dict.values taken) then
+        freeName taken base bound (i + 1)
+
+    else
+        candidate
 
 
 render : Dict Int String -> Type -> String
@@ -812,14 +841,4 @@ dedupe xs =
         xs
 
 
-nameFor : Int -> String
-nameFor i =
-    let
-        letter =
-            String.fromChar (Char.fromCode (97 + modBy 26 i))
-    in
-    if i < 26 then
-        letter
 
-    else
-        letter ++ String.fromInt (i // 26)
