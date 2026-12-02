@@ -324,7 +324,7 @@ on the Stage-4 unifier. -/
 theorem demoPayload_at_branch_store :
     HasType demoΓ [] demoΔᵢ Rigid.empty (Expr.sel (Expr.var "r") demoℓ) demoInt := by
   refine HasType.selDisch demoΓ [] demoΔᵢ Rigid.empty (Expr.var "r") demoℓ
-    (Row.var demoρ) demoρ demoρ' demoInt ?_ rfl ?_
+    (Row.var demoρ) demoρ demoρ' demoInt ?_ rfl ?_ rfl
   · exact HasType.var demoΓ [] demoΔᵢ Rigid.empty "r" ⟨[], Ty.record (Row.var demoρ)⟩
       (Ty.record (Row.var demoρ)) (by simp [demoΓ, lookupVar])
       ⟨fun x => x, by simp [substVarTy, substVarRow]⟩
@@ -349,7 +349,7 @@ theorem payload_untypeable_ambient :
     ¬ HasType demoΓ [] [] Rigid.empty (Expr.sel (Expr.var "r") demoℓ) demoInt := by
   intro h
   cases h with
-  | selDisch _ _ _ _ _ _ _ _ _ _ he htail heq =>
+  | selDisch _ _ _ _ _ _ _ _ _ _ he htail heq hnot =>
       -- the store is empty, so no row equation on ρ can exist
       simp [rowEqFor] at heq
 
@@ -408,7 +408,7 @@ theorem clean_rejects_escape_through_a_binder {α : Ty} :
         have h' := base_inversion hbody
         simpa [payloadStore] using h'
       cases hb with
-      | selDisch _ _ _ _ _ _ _ _ _ _ he htail heq => simp [rowEqFor] at heq
+      | selDisch _ _ _ _ _ _ _ _ _ _ he htail heq hnot => simp [rowEqFor] at heq
 
 --------------------------------------------------------------------------------
 -- 5. THE DECLARATIVE CHECK, in the two-tier rule's shape
