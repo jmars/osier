@@ -684,38 +684,64 @@ move the call into a `val`-ABI defun, or pass a `word`. Fixture
 `PALLOC (g)`/`PALLOC (g2)` — and note the arm: pointer-reading is the value arm's, so the
 word arm (where a `val` parameter IS its word) is unchanged.
 
-**A STRUCT PARAMETER'S ENTRY COPY IS NOT ROOTED.** A struct passed BY VALUE crosses as
-the address of the caller's storage, and the callee copies it into an `alloc8` block at
-entry. That copy is (i) outside the frame's rooted slot range and (ii) invisible to the
-liveness analysis (which resolves only `frame + k` slot addresses) — and a struct
-parameter is admissible only in an all-word signature, so the callee is the frame-free
-`PAlloc` shape and nothing roots the copy. Any reference in it is therefore stale after
-the callee's first collection, and the compiler refuses that shape by name: `defun 'M.f'
-takes struct 'S' which may hold a reference while it is frame-free and allocating — its
-entry copy is never scanned`, with a hint to pass the reference as its own `val`
-parameter (and a warning that rooting the frame does NOT help — see below). The key is
-two-fold, and both halves were measured: the STRUCT'S FIELDS must be able to hold a
-reference (`val`, a nested struct that does, an array of one — `word`/`int`/`bool`/`*T`
-fields and an array of those are fine, and a `float` field
-cannot be declared at all: J11, §6) AND the
-callee must be able to reach a safepoint (one allocating `call`). So `struct W { a :
-word; b : word; }` by value with the same allocating call still compiles and prints 3,
-and a `val`-carrying struct with NO allocating call prints 1 and still compiles; only the
-two together are refused. Unlike the pointer-reading door below, this refuse is
-**arm-blind**: the word arm has the same `PAlloc` entry copy and the same hazard
-(measured, `midgc: scavenge s=1 copied=64 bodies=1` at the default heap on both arms).
-Fixture `tools/qbe/fixtures/user-mid-structref.mid` (refusal rows `f2bstructref` and
-`f2bstructrefword` — one per arm), `TestMain` rows `PALLOC (F2b-a)`–`PALLOC (F2b-e)`.
+**A STRUCT PARAMETER'S ENTRY COPY IS ROOTED (mid-c G2 — the F2b refuse narrowed).** A
+struct passed BY VALUE crosses as the address of the caller's storage, and the callee
+copies it into an `alloc8` block at entry. That copy is (i) outside the frame's rooted slot
+range and (ii) invisible to the liveness analysis (which resolves only `frame + k` slot
+addresses) — and a struct parameter is admissible only in an all-word signature (J11), so
+the callee is the frame-free `PAlloc` shape and nothing roots the copy. From F2b until G2
+the compiler REFUSED that shape by name (`its entry copy is never scanned`); G2 roots it
+instead:
 
-**WHY THE COPY CANNOT MOVE INTO THE FRAME'S SLOTS (mid-c F13, MEASURED — the root-cause
-fix that was built and does not work).** The obvious successor is to reserve `width` frame
-slots for the struct parameter, copy its words into them and bind the binder to the slot
-address, so the liveness analysis sees the range and the rooted frame's scan keeps the
-copy fresh. All of that was built and measured on the word arm: the emit is
-`%f =l alloc8 104` + `add %f, 24` + the chain link, the copy is `storel %cv0_k, %s<1+k>`,
-the bump before the allocating call covers the copy (`storel 9, %lp`), the defun is
-`PFrame` — and the reproducer still DIES. The reason is the SCAN's shape, not the
-lowering's:
+  * **which words.**  `Mid.Rt.structValFieldWords` computes, per struct type, the WORD
+    INDICES that hold a `val`-class value: a `val` field is its own word (offset / 8, the
+    four padding words are NOT roots), a nested struct contributes its words at the
+    NESTED offset, an array contributes each element at its own stride (so `val[2]` is
+    words 0 and 5 — the inline 5-word layout), and `word`/`int`/`bool`/`*T` contribute
+    nothing. Every offset comes from `Check.structFields`, the same `layoutOf` table the
+    checker lays out with — there is no second layout rule.
+  * **the emit.**  AFTER the entry copy, one `call $q_Rt_x2erootPushValue(<copy> + 8*k)`
+    per such word, against the COPY's block (`%bx<reg>`), never the caller's `%a<reg>`;
+    between the copy and the pushes the entry-time registry depth is snapshotted into a
+    temp (`%rwg = add $rt_glob, 40` / `%rwm = loadl %rwg`); at EVERY exit (the `@ret`
+    block and every `TailCall`) the depth is restored with
+    `call $q_Rt_x2erootPopTo(l %rwm)`. The copied block is still never scanned — only its
+    val words are registered — which is exactly what keeps a RAW `word` field out of the
+    frame walk (`o.n = 7` stays legal).
+  * **the root kind is 1 (`Rt.rootPushValue`), not 0.**  A `val` field's word is a TAGGED
+    value word, and kind 1's walker is `Rt.gcScavValue` (tag 1 relocates `v-1` in place and
+    re-tags, tag 7 is the loud poison die, anything else is an immediate) — each arm's own
+    value walk. Kind 0 (`rootPushPtr`) hands the slot's word to `gcScavPtr` as a RAW
+    pointer and reads a block header one byte off for a tagged value; the plan named kind 0
+    and the measurement overruled it.
+  * **the refuse that stays.**  Rooting cannot cover a reference inside a `union` block:
+    its members share one word and differ in class, so that word can hold a RAW `word` at
+    run time. Those structs (`Mid.Rt.structUnrooted`, computed from the same table — two
+    fields at one offset IS the union tell) keep the loud refuse, now worded for what is
+    actually wrong: `takes struct 'U' whose reference field cannot be rooted ... cannot be
+    registered as a value root`. The refusal is still keyed on the struct's field classes
+    AND an alloc-capable site, and it is still arm-blind.
+
+MEASURED: `tools/qbe/fixtures/user-mid-structref.mid`'s `read` (the F2b reproducer, one
+allocating churn then `payload(s.v, 0)`) now prints `1` at the default 64 MB heap and at
+`QBE_HEAP_MB=16`; pre-G2 it printed `0` there after `midgc: scavenge s=1 copied=64
+bodies=1`. The controls are unchanged and pinned: `struct W { a : word; b : word; }` by
+value with the same allocating call compiles, prints 3, and carries NO registry traffic;
+the `val`-carrying struct with no allocating call compiles and STILL emits the push and
+the pop (a callee that gains an allocating call later stays correct — the emit does not
+consult the alloc-site conjunct). Fixture `tools/qbe/fixtures/user-mid-structref.mid`
+(gate row `f2bstructrefword`, now a RUN with golden `1` on both heaps), `TestMain` rows
+`PALLOC (F2b-a)`–`PALLOC (F2b-i)` (emit shape, both arms, the controls, the three tables,
+the nested and array offsets, the union refusals, the seed gate).
+
+**WHY THE COPY CANNOT MOVE INTO THE FRAME'S SLOTS (mid-c F13, MEASURED — the design G2
+did not take).** The other successor is to reserve `width` frame slots for the struct
+parameter, copy its words into them and bind the binder to the slot address, so the
+liveness analysis sees the range and the rooted frame's scan keeps the copy fresh. All of
+that was built and measured on the word arm: the emit is `%f =l alloc8 104` + `add %f,
+24` + the chain link, the copy is `storel %cv0_k, %s<1+k>`, the bump before the allocating
+call covers the copy (`storel 9, %lp`), the defun is `PFrame` — and the reproducer still
+DIES. The reason is the SCAN's shape, not the lowering's:
 
   * a `.mid` struct's storage is a **mixed block**: `struct S { v : val; n : word; }` is
     six words (`Check.sizeofStruct`), a `val` field being 5 words INLINE (one Value word
@@ -730,11 +756,10 @@ lowering's:
     `o.n = 0`, `= 1` and `= 8` print the correct `1`.
 
 So the prerequisite is a per-word scan map (the frame header is `{live, next, wm}` and
-`live` is a contiguous prefix, so a raw word between two Value words cannot be skipped),
-or kind-0 registry roots (`Rt.rootPushPtr` — the runtime's own note calls kind 0 "a rooted
-C/Mid struct field") pushed for each `val`-class field word with the copy's slots kept
-outside the live prefix. Neither is in this lane yet; the refuse stays as the floor, and
-`TestMain` row `PALLOC (F13-a)` pins the layout numbers that block the design.
+`live` is a contiguous prefix, so a raw word between two Value words cannot be skipped) —
+G2 took the other way round: the copy keeps its own block, the block stays out of every
+scan, and the VAL words (and only those) are registered individually. `TestMain` row
+`PALLOC (F13-a)` still pins the layout numbers that rule the slot design out.
 
 **THE RUNTIME'S OWN SEATS ARE ROOTED, NOT REFUSED (mid-c F3).** The `Rt.*` namespace is
 the runtime lane's, so the three refusals above stop at its boundary — a runtime defun
@@ -811,7 +836,7 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | a `call` to a key that is no defun and no extern of this program | `call target 'Rt.noSuchKey' resolves to no defun and no extern` + hint "spell an existing key, or declare the callee/`extern` in this module" / `-- Dang.f: J2` | check the module name, the export block, and the spelling |
 | `allocraw(n)` in an all-word defun with a `val` read AFTER it | `frame-free (PAlloc) defun 'M.f' holds a live reference across an allocating call — slot 2 live at allocslow_0:1` + hint | the raw allocation is a `call` to the runtime's allocation seat, so it is a safepoint: read the local BEFORE it, or root it (a `val`-ABI defun / `withroots`) |
 | an all-word defun staging a `val` and passing it to a direct-only `val`-parameter callee | `frame-free (PAlloc) defun 'M.f' passes a value staged in its UNSCANNED frame to a pointer-reading callee — slot 2 staged for the call to 'M.read' at body:3` + hint | that callee reads its argument through YOUR slot instead of copying it into its own rooted frame: move the call into a rooted (`val`-ABI) defun, or pass a `word` instead of a `val` |
-| a struct parameter whose fields may hold a reference, in a defun that also allocates (`struct S { v : val; n : word; }` + one allocating `call`, then `s.v`) | `defun 'M.f' takes struct 'S' which may hold a reference while it is frame-free and allocating — its entry copy is never scanned` + hint | the entry copy is an `alloc8` block nothing roots or scans (a struct parameter forces the word ABI), so a reference in it is stale after the first collection: pass the reference as its own `val` parameter (staged and rooted by the caller) or make the struct's fields all scalar. ROOTING THE FRAME IS NOT A FIX: a struct's storage mixes `val` words with RAW `word` fields and the frame walk scans every slot as a Value (mid-c F13, measured — §3's F13 paragraph) A word-only struct with the same allocating call is legal, and so is a `val`-carrying struct with no allocating call |
+| a struct parameter whose fields may hold a reference **inside a `union` block**, in a defun that also allocates (`struct U { union { n : word; v : val; }; }` + one allocating `call`) | `defun 'M.f' takes struct 'U' whose reference field cannot be rooted ... cannot be registered as a value root` + hint | the entry copy is an `alloc8` block nothing roots or scans (a struct parameter forces the word ABI), so a reference in it is stale after the first collection: pass the reference as its own `val` parameter (staged and rooted by the caller) or make the struct's fields all scalar. ROOTING THE FRAME IS NOT A FIX: a struct's storage mixes `val` words with RAW `word` fields and the frame walk scans every slot as a Value (mid-c F13, measured — §3's F13 paragraph) A word-only struct with the same allocating call is legal, and so is a `val`-carrying struct with no allocating call |
 | `rawcall` with the wrong number of arguments | a J3 arity reject naming the symbol and the expected count | match the `rawcallArity` row or your `extern` declaration |
 | a bare call `getpid()` | accepted: the plain head IS the C symbol (`TestMain` row ``S2 bare call: `getpid()` IS `EBareCall "getpid" []` — a PLAIN head is the C symbol, exactly what `rawcall getpid()` names``) | nothing to fix — it means `rawcall getpid()` |
 | a local named like a C symbol, then a bare call to it | a **reject**: a bare head naming a local binder is loud (`TestMain` row ``S2 bare call SHADOW reject: a bare head naming a LOCAL BINDER is loud — the surface does not say which table it means, so it must not silently pick one``), because a bare head must never silently mean "the extern, not the local" | rename the local, or spell `rawcall` |

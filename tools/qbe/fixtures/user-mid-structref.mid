@@ -29,12 +29,21 @@
 // word-only struct (`W { a : word; b : word; }` prints 3) and the same struct
 // with no allocating call (prints 1).
 //
-// AFTER THE FIX: this module never builds.  The compile REFUSES by name —
-// `defun 'UserMidStructref.read' takes struct 'S' which may hold a reference
-// while it is frame-free and allocating — its entry copy is never scanned` —
-// and the check is ARM-BLIND (unlike the pointer-read door, which is the value
-// arm's): `proKind` is `PAlloc` on the word arm too, and the hazard reproduces
-// there.
+// AFTER THE F2b REFUSE: this module did not build — the compile REFUSED by
+// name (`defun 'UserMidStructref.read' takes struct 'S' which may hold a
+// reference while it is frame-free and allocating — its entry copy is never
+// scanned`), ARM-BLIND (unlike the pointer-read door, which is the value arm's):
+// `proKind` is `PAlloc` on the word arm too, and the hazard reproduced there.
+//
+// AFTER G2 (mid-c): IT BUILDS, AND IT PRINTS 1.  The prologue registers the
+// copy's `val` field WORD as a kind-1 registry root (`Rt.rootPushValue`, AFTER
+// the copy) and pops the entry-time depth at the exit (`Rt.rootPopTo`), so the
+// copy's reference is relocated with the value unit and the read after the
+// allocating call sees the live object.  MEASURED on this tree: `1` at the
+// default 64 MB heap and at QBE_HEAP_MB=16 (pre-G2: `0` after
+// `midgc: scavenge s=1 copied=64 bodies=1`).  The copied block is still NEVER
+// scanned — only its one val word is registered — which is what keeps the
+// `word` field at byte 40 out of the frame walk (`o.n = 7` stays legal).
 //
 // F13 TRIED THE ROOT-CAUSE FIX AND MEASURED IT UNSOUND (w482), so the refuse
 // above is still the floor and this fixture is still a REFUSAL row.  The

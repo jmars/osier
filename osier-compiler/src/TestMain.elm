@@ -195,6 +195,8 @@ emitUserSsaSeeded rt src =
                                     , valParams = Dict.union rt.valParams m.valParams
                                     , structRef = Rt.structRefMerge rt.structRef m.structRef
                                     , structParam = Dict.union rt.structParam m.structParam
+                                    , structUnrooted = Rt.structUnrootedMerge rt.structUnrooted m.structUnrooted
+                                    , structParamRoots = Dict.union rt.structParamRoots m.structParamRoots
                                 }
                                 True
                                 False
@@ -21395,6 +21397,8 @@ emitUserSsa rt src =
                                         , valParams = Dict.union rt.valParams m.valParams
                                         , structRef = Rt.structRefMerge rt.structRef m.structRef
                                         , structParam = Dict.union rt.structParam m.structParam
+                                        , structUnrooted = Rt.structUnrootedMerge rt.structUnrooted m.structUnrooted
+                                        , structParamRoots = Dict.union rt.structParamRoots m.structParamRoots
                                     }
                                 True
                                 False
@@ -21455,6 +21459,8 @@ emitUserSsaAt layout rep rt src =
                                     , valParams = Dict.union rt.valParams m.valParams
                                     , structRef = Rt.structRefMerge rt.structRef m.structRef
                                     , structParam = Dict.union rt.structParam m.structParam
+                                    , structUnrooted = Rt.structUnrootedMerge rt.structUnrooted m.structUnrooted
+                                    , structParamRoots = Dict.union rt.structParamRoots m.structParamRoots
                                 }
                                 rep
                                 False
@@ -21726,6 +21732,8 @@ b6SsaAt rt entryKey src =
                                         , valParams = Dict.union rt.valParams m.valParams
                                         , structRef = Rt.structRefMerge rt.structRef m.structRef
                                         , structParam = Dict.union rt.structParam m.structParam
+                                        , structUnrooted = Rt.structUnrootedMerge rt.structUnrooted m.structUnrooted
+                                        , structParamRoots = Dict.union rt.structParamRoots m.structParamRoots
                                     }
                                 True
                                 False
@@ -21894,6 +21902,8 @@ f11WordCensus rawMidText entryKey src =
                             , valParams = Dict.union wordRt.valParams m.valParams
                             , structRef = Rt.structRefMerge wordRt.structRef m.structRef
                             , structParam = Dict.union wordRt.structParam m.structParam
+                            , structUnrooted = Rt.structUnrootedMerge wordRt.structUnrooted m.structUnrooted
+                            , structParamRoots = Dict.union wordRt.structParamRoots m.structParamRoots
                         }
                         True
                         False
@@ -28760,6 +28770,8 @@ mkUser name keys =
     , valParams = Dict.empty
     , structRef = Dict.empty
     , structParam = Dict.empty
+    , structUnrooted = Dict.empty
+    , structParamRoots = Dict.empty
     }
 
 
@@ -30286,6 +30298,14 @@ not updated.
 -}
 midcPallocRootRows : Rt.Runtime -> String -> List String
 midcPallocRootRows rt rawMidText =
+    let
+        -- (mid-c G2) the WORD arm's runtime, ONCE, for the struct-param rooting
+        -- rows: the same load they would each make inline, with a total default
+        -- so a row can spell one name (`runTests` loads through the same
+        -- arm-splice first, so a bad runtime never reaches here).
+        wordArmRt =
+            Result.withDefault rt (Rt.loadArm True 64 rawMidText)
+    in
     [ -- ---- (a) THE REFUSE ----
       check "PALLOC (a) a frame-free (PAlloc) defun that holds a `val` slot ACROSS an allocating call is a LOUD refuse that names the defun key, the live slot and the call site's label — and the hint names both ways out (root it in a `val`-ABI defun, or re-read after the call).  Keyed on the LIVE SET at the safepoint, never on `the defun allocates`"
         (case emitUserSsa rt pallocRootMid of
@@ -30444,30 +30464,41 @@ midcPallocRootRows rt rawMidText =
                             == Just [ False ]
         )
 
-    , -- ---- (F2b) THE STRUCT-PARAM ENTRY-COPY REFUSE ----
-      check "PALLOC (F2b-a) THE STRUCT-PARAM ENTRY COPY IS REFUSED BY NAME (val arm): a `.mid` defun that takes a STRUCT parameter BY VALUE lowers with the word ABI (so `proKind` is `PAlloc`), copies the incoming struct into an `alloc8` block that is (i) outside the frame's rooted slot range and (ii) invisible to `Liveness.analyze` (`slotOf` resolves only `f + k`), and then makes ONE allocating call — so a REFERENCE in the copy is stale after the first collection.  MEASURED before the refuse (w380, real binaries, `tools/qbe/qbe-mk.sh`, BOTH arms): `struct S { v : val; n : word; }` + a 300000-iteration churn printed 0 at the DEFAULT and 16 MB heaps (`midgc: scavenge s=1 copied=64 bodies=1 rs=0`) and 1 at 2048 MB on the SAME source; the word-only and no-allocation twins below are the measured-SAFE controls"
-        (case emitUserSsa rt f2bHazardMid of
-            Err msg ->
-                String.contains "defun 'Uf2b.read' takes struct 'S' which may hold a reference while it is frame-free and allocating" msg
-                    && String.contains "entry copy is never scanned" msg
-
-            Ok _ ->
-                False
-        )
-    , check "PALLOC (F2b-b) THE SAME REFUSAL ON THE WORD ARM: `proKind` is `PAlloc` there too and the hazard reproduces there (the F2 measurement printed 0 on both arms), so the refuse is ARM-BLIND — unlike the door-2 pointer-read rule, whose callee set is empty on the word arm.  A val-arm-only refuse would ship `closed` over a program that still miscompiles on the other arm"
-        (case Rt.loadArm True 64 rawMidText of
+    , -- ---- (F2b/G2) THE STRUCT-PARAM ENTRY COPY IS ROOTED, FIELD WORD BY FIELD WORD ----
+      check "PALLOC (F2b-a) THE ROOTED SHAPE COMPILES ON THE WORD ARM AND THE EMIT IS THE DESIGN: a `.mid` defun taking a struct BY VALUE is word-ABI (J11), so its entry copy is an unsigned `alloc8` block — and G2 registers every `val`-class FIELD WORD of that copy as a kind-1 registry root (`Rt.rootPushValue`) AFTER the copy, then pops the entry-time depth (`Rt.rootPopTo`) at the exit. This row pins the whole shape from one emit: the copy block, the push address being the COPY's word (`%bx0 + 0`, never the caller's `%a0`), the watermark load BEFORE the push, the push BEFORE the allocating call, and the pop BEFORE the `ret`. MEASURED on this tree: the same fixture's binary now prints 1 (it printed 0 after `midgc: scavenge s=1 copied=64 bodies=1` before the fix)"
+        (case emitUserSsaWord wordArmRt f2bHazardMid of
             Err _ ->
                 False
 
-            Ok wordRt ->
-                case emitUserSsaWord wordRt f2bHazardMid of
-                    Err msg ->
-                        String.contains "defun 'Uf2b.read' takes struct 'S' which may hold a reference while it is frame-free and allocating" msg
-
-                    Ok _ ->
-                        False
+            Ok ssa ->
+                String.contains "%bx0 =l alloc8 48" ssa
+                    && String.contains "%rsa0_0 =l add %bx0, 0" ssa
+                    && String.contains "call $q_Rt_x2erootPushValue(l %rsa0_0)" ssa
+                    && not (String.contains "%rsa0_0 =l add %a0, 0" ssa)
+                    && String.contains "call $q_Rt_x2erootPopTo(l %rwm)" ssa
+                    && (firstIndexOf "%rwm =l loadl %rwg" ssa < firstIndexOf "call $q_Rt_x2erootPushValue" ssa)
+                    && (firstIndexOf "call $q_Rt_x2erootPushValue" ssa < firstIndexOf "call $q_Uf2b_x2echurn" ssa)
+                    && (let
+                            -- READ'S OWN FUNCTION, not the whole emit: the lowering
+                            -- prints `churn` first, so a whole-emit `firstIndexOf
+                            -- "ret %"` finds CHURN's return.  MEASURED (w545): the
+                            -- whole-emit form reds on a correct tree.
+                            readEmit =
+                                String.dropLeft (firstIndexOf "function l $q_Uf2b_x2eread" ssa) ssa
+                        in
+                        firstIndexOf "call $q_Rt_x2erootPopTo" readEmit < firstIndexOf "ret %" readEmit
+                       )
         )
-    , check "PALLOC (F2b-c) CONTROL — a WORD-ONLY struct parameter with the SAME allocating call STAYS LEGAL: nothing in the entry copy can go stale (MEASURED: prints 3 on every arm and heap), so the refuse must key on the STRUCT'S FIELDS and not on `valParams` (which answers `True` for every struct parameter, whatever its fields).  If this row reddens, the field-class table stopped coming from the AST"
+    , check "PALLOC (F2b-b) THE SAME ROOTING ON THE OTHER ARM: the entry copy and the root rule are arm-blind (the copy is emitted under `rawAbi` on both arms, and kind 1's `Rt.gcScavValue` is each arm's own value walk), so the val-arm emit carries the same push and the same exit pop. A val-arm-only or word-arm-only root would ship the other arm with a stale copy"
+        (case emitUserSsa rt f2bHazardMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                String.contains "call $q_Rt_x2erootPushValue(l %rsa0_0)" ssa
+                    && String.contains "call $q_Rt_x2erootPopTo(l %rwm)" ssa
+        )
+    , check "PALLOC (F2b-c) CONTROL — a WORD-ONLY struct parameter with the same allocating call stays legal AND carries NO registry traffic: nothing in the copy can go stale, so the field-word table must answer empty (a push here would root a raw word as a Value — the F13 hazard). If this row reddens, the table stopped reading the field CLASSES"
         (case emitUserSsa rt f2bWordOnlyMid of
             Err _ ->
                 False
@@ -30475,8 +30506,10 @@ midcPallocRootRows rt rawMidText =
             Ok ssa ->
                 String.contains "%bx0 =l alloc8 16" ssa
                     && String.contains "call $q_Uf2w_x2echurn" ssa
+                    && not (String.contains "rootPushValue" ssa)
+                    && not (String.contains "rootPopTo" ssa)
         )
-    , check "PALLOC (F2b-d) CONTROL — the SAME `val`-CARRYING struct with NO allocating call in the callee STAYS LEGAL: with no safepoint there is nothing for the copy to go stale across (MEASURED: prints 1 on every arm and heap), so the second conjunct is the ALLOC-CAPABLE SITE and not the parameter's mere presence.  `allocSiteExists` reads the analysis the slot rules already ran (`Computed []` is `analyze`'s no-alloc-site answer; `NotComputed` fails closed)"
+    , check "PALLOC (F2b-d) THE ROOTS ARE PUSHED EVEN WITH NO ALLOCATING CALL: the plan's ALWAYS decision, taken because it is simpler and because a callee that gains an allocating call LATER is still correct — the refuse's second conjunct (`allocSiteExists`) stays in the REFUSE (a no-safepoint shape needs no root to be legal), but the EMIT does not consult it. MEASURED: the same struct with no allocating call emits the push and the pop and no churn call"
         (case emitUserSsa rt f2bNoAllocMid of
             Err _ ->
                 False
@@ -30485,8 +30518,10 @@ midcPallocRootRows rt rawMidText =
                 String.contains "function l $q_Uf2n_x2eread(l %a0) {" ssa
                     && String.contains "%bx0 =l alloc8 48" ssa
                     && not (String.contains "call $q_Uf2n_x2echurn" ssa)
+                    && String.contains "call $q_Rt_x2erootPushValue(l %rsa0_0)" ssa
+                    && String.contains "call $q_Rt_x2erootPopTo(l %rwm)" ssa
         )
-    , check "PALLOC (F2b-e) THE FIELD-CLASS TABLE, pinned at its SOURCE: `Mid.Rt.structRefTable` reads the `.mid` AST's `StructDecl`s, so `val` is a reference and `word`/`int`/`bool`/`float`/`*T` are not; a nested struct is TRANSITIVE (`Outer` holds `Inner`, whose `k` is a `val`); an ARRAY field takes its ELEMENT's class (`word[3]` is not a reference — finer than `isValClass`'s parameter-level answer); and a UNION BLOCK counts if ANY member does (its members share the block's offsets).  `structParamTable` is the projection the lowerer reads: defun key -> the struct type names among its parameters, in declaration order, one per position that IS a struct"
+    , check "PALLOC (F2b-e) THE THREE TABLES, pinned at their SOURCE: `structRef` still says what a struct MAY hold; `structValFieldWords` says WHICH words are rootable (`val` -> its word, a nested struct -> its words at the nested offset, an array -> each element at its own stride, a union block -> NOTHING); `structUnrooted` says which struct has a reference the word table cannot cover (the union member, a rejected layout); `structParamRoots` carries the words per PARAMETER ORDINAL (what the emitter needs and `structParam` cannot give). Every offset is `Check.structFields`' — the same `layoutOf` table the checker lays out with"
         (case Rt.parseUserModule f2bTableMid of
             Err _ ->
                 False
@@ -30497,6 +30532,13 @@ midcPallocRootRows rt rawMidText =
                         False
 
                     Ok m ->
+                        let
+                            wordsTable =
+                                Rt.structValFieldWords (declsOf f2bTableMid)
+
+                            unrootedTable =
+                                Rt.structUnrooted (declsOf f2bTableMid)
+                        in
                         Dict.get "S" m.structRef
                             == Just True
                             && Dict.get "W" m.structRef
@@ -30515,6 +30557,102 @@ midcPallocRootRows rt rawMidText =
                             == Just [ "W" ]
                             && Dict.get "Uf2t.plain" m.structParam
                             == Just []
+                            && Dict.get "S" wordsTable
+                            == Just [ 0 ]
+                            && Dict.get "W" wordsTable
+                            == Just []
+                            && Dict.get "Inner" wordsTable
+                            == Just [ 0 ]
+                            && Dict.get "Outer" wordsTable
+                            == Just [ 1 ]
+                            && Dict.get "WA" wordsTable
+                            == Just []
+                            && Dict.get "U" wordsTable
+                            == Just []
+                            && Dict.get "U" unrootedTable
+                            == Just True
+                            && Dict.get "S" unrootedTable
+                            == Just False
+                            && Dict.get "Uf2t.va" m.structParamRoots
+                            == Just [ [ 0 ] ]
+                            && Dict.get "Uf2t.wa" m.structParamRoots
+                            == Just [ [] ]
+                            && Dict.get "Uf2t.plain" m.structParamRoots
+                            == Just [ [] ]
+        )
+    , check "PALLOC (F2b-f) THE NESTED AND ARRAY OFFSETS ARE THE LAYOUT'S, end to end: a nested struct's `val` field is rooted at the NESTED offset (Outer{w:word; inner:Inner{k:val}} is `w` at word 0 and `inner` at word 1, so the root is `%bx0 + 8`), and a `val[2]` field's TWO element words are rooted at their own 5-word stride (words 0 and 5 = bytes 0 and 40 — the inline layout `sizeofStruct` reports). Both rows read the same table the emit does, so a stride that drifted would redden the emit half too"
+        (let
+            nestedWords =
+                Rt.structValFieldWords (declsOf f2bNestedMid)
+
+            arrayWords =
+                Rt.structValFieldWords (declsOf f2bArrayMid)
+         in
+         Dict.get "Outer" nestedWords
+            == Just [ 1 ]
+            && Dict.get "Inner" nestedWords
+            == Just [ 0 ]
+            && Dict.get "Arr" arrayWords
+            == Just [ 0, 5 ]
+            && (case emitUserSsaWord wordArmRt f2bNestedMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        String.contains "call $q_Rt_x2erootPushValue(l %rsa0_1)" ssa
+                            && String.contains "%rsa0_1 =l add %bx0, 8" ssa
+               )
+            && (case emitUserSsaWord wordArmRt f2bArrayMid of
+                    Err _ ->
+                        False
+
+                    Ok ssa ->
+                        String.contains "call $q_Rt_x2erootPushValue(l %rsa0_0)" ssa
+                            && String.contains "call $q_Rt_x2erootPushValue(l %rsa0_5)" ssa
+                            && String.contains "%rsa0_5 =l add %bx0, 40" ssa
+               )
+        )
+    , check "PALLOC (F2b-g) THE NARROWED REFUSE — A REFERENCE INSIDE A `union` BLOCK IS STILL REFUSED BY NAME: union members share ONE word and differ in class, so that word can hold a RAW `word` at run time and registering it as a value root would make the walker read it as tag+1 (the F13 poison class one level down). This is the shape rooting cannot cover, so it keeps the loud refuse instead of shipping a stale pointer — and a WORD-ONLY union (no reference at all) stays legal with no registry traffic"
+        (case emitUserSsaWord wordArmRt f2bUnionMid of
+            Err msg ->
+                String.contains "takes struct 'U' whose reference field cannot be rooted" msg
+                    && String.contains "cannot be registered as a value root" msg
+
+            Ok _ ->
+                False
+        )
+    , check "PALLOC (F2b-h) CONTROL — a WORD-ONLY `union` block is NOT a reference, so the struct is not unrootable and its parameter needs no root: `union { a : word; b : word; }` lowers with the refuse silent and the prologue free of registry traffic. Without this control, `structUnrooted` could answer `True` for every union and the refuse would redden a legal program"
+        (case emitUserSsaWord wordArmRt f2bUnionWordMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                not (String.contains "rootPushValue" ssa)
+                    && not (String.contains "rootPopTo" ssa)
+        )
+    , check "PALLOC (F2b-i) THE PUSHERS ARE IN THE REAL PIPELINE'S EMIT, AND ONLY A ROOTED DEFUN EMITS A PUSH SITE. Driven through `QbeModule.compileEntry` — the native driver, with the runtime splice, the seed closure and U1/P2's dead-defun pass all in their SHIPPING settings — the rooted module's emit carries the `q_Rt_x2erootPushValue` call site and its exit `q_Rt_x2erootPopTo`, and the word-only control carries NEITHER. `MidRt.structRootSeeds` names both pushers, which is the fail-closed seed a future program needs when its runtime closure would otherwise drop a lower-generated callee (MEASURED: the pushers are also reachable through `Rt.rootPushValue(acc)` in the runtime's own apply arm, so today the seed changes no byte — the corpus's 196-artifact byte identity is the proof of that, and this row is what pins the CALL SITE's presence and its absence)."
+        (List.member "Rt.rootPushValue" Rt.structRootSeeds
+            && List.member "Rt.rootPopTo" Rt.structRootSeeds
+            && (case pallocEntrySsa wordArmRt "Uf2b.read" f2bHazardMid of
+                    Ok ssa ->
+                        String.contains "call $q_Rt_x2erootPushValue(l %rsa0_0)" ssa
+                            && String.contains "call $q_Rt_x2erootPopTo(l %rwm)" ssa
+
+                    Err _ ->
+                        False
+               )
+            && (case pallocEntrySsa wordArmRt "Uf2w.read" f2bWordOnlyMid of
+                    Ok ssa ->
+                        -- THE SUFFIXED SPELLINGS, deliberately: a bare
+                        -- `q_Rt_x2erootPushValue` substring also matches the
+                        -- runtime's own `rootPushValueArray` call sites, which
+                        -- the emit carries whatever this module does.
+                        not (String.contains "call $q_Rt_x2erootPushValue(l %rsa0_0)" ssa)
+                            && not (String.contains "call $q_Rt_x2erootPopTo(l %rwm)" ssa)
+
+                    Err _ ->
+                        False
+               )
         )
     , -- ---- (F13) THE BLOCKER: the copy cannot move into the frame's slots ----
       check "PALLOC (F13-a) THE F13 BLOCKER, pinned at its source — WHY the entry copy cannot simply move into the parameter's reserved FRAME SLOTS (the design F13 was briefed to build, which was BUILT and MEASURED to be unsound).  A `.mid` struct's storage is a MIXED block, not a Value array: `struct S { v : val; n : word; }` is SIX words with `v` at byte 0 and `n` at byte 40, because a `val` field is 5 words INLINE (one Value word + four padding words) while a `word` field is a RAW word.  The word arm's frame walk scans every slot of the live prefix as a Value (`Rt.gcScavRoots` -> `gcScavValueArray(f + 24, live)`), and the word arm's `gcScavValue` decides by the LOW THREE BITS (`word tag = v & 7`, pinned below): tag 1 relocates, tag 7 IS the forwarded-young POISON sentinel, everything else is an immediate.  MEASURED (w482, `tools/qbe/qbe-mk.sh`, QBE_HEAP_MB=16, the same binary with ONE constant changed): with the copy in slots and the defun rooted, `o.n = 7` dies with `scavenge read a POISONED (forwarded young) body`, while `o.n = 0`, `= 1` and `= 8` print the correct `1`.  So this row is the alarm for the PREREQUISITE: the day a struct's storage is all GC-safe words (or the frame gains a per-word scan map), these numbers move and F13 can be re-decided on a sound basis"
@@ -30527,6 +30665,53 @@ midcPallocRootRows rt rawMidText =
             && String.contains "word tag = v & 7" rawMidText
         )
     ]
+
+
+{-| (mid-c G2) ROW (F2b-i)'s driver: the module through `QbeModule.compileEntry`,
+the NATIVE driver (runtime splice + seed closure + U1/P2), not the row's own
+lowering.  The entry key is the `.mid` defun itself — a struct parameter cannot
+be spelled in the Elm group, so nothing there calls it, but the reachability
+root is the key, which is enough for the seed decision to see a reached defun
+that roots.  The flag record is the shipping shape (`mono`/`midCons`/`rtLean`/
+`deadFn` ON, the word arm at 64); only the MEASUREMENT hatches are off.
+-}
+pallocEntrySsa : Rt.Runtime -> String -> String -> Result String String
+pallocEntrySsa rt entryKey midSrc =
+    QbeModule.compileEntry rt
+        []
+        [ "module T exposing (f)\n\nf : Int -> Int\nf x = x\n" ]
+        [ midSrc ]
+        entryKey
+        { flatten = True
+        , rep = True
+        , primDirect = True
+        , midRt = True
+        , midCons = True
+        , rtLean = True
+        , mono = True
+        , defunc = False
+        , affine = False
+        , deadFn = True
+        , affineCensus = False
+        , wordVal = True
+        , wordWidth = 64
+        , consArr = True
+        , rec = True
+        , typeSpec = True
+        , midGc = True
+        , cseLevel = 1
+        , midGcYoung = True
+        , leafFree = True
+        , fastPayload = True
+        , eqPtrFast = True
+        , typeCensus = False
+        , typeCtlLit = True
+        , lowCensus = False
+        , holeModel = ""
+        , holeK = 8
+        , holeSeed = 0
+        , holeCandidates = Dict.empty
+        }
 
 
 {-| (mid-c F2b) THE ENTRY-COPY REPRODUCER, inline: `read` is the FIRST defun
@@ -30565,6 +30750,41 @@ projection (`structParamTable`) is pinned on both sides of its own boundary.
 f2bTableMid : String
 f2bTableMid =
     "module Uf2t\nstruct S { v : val; n : word; }\nstruct W { a : word; b : word; }\nstruct Inner { k : val; }\nstruct Outer { a : word; inner : Inner; }\nstruct WA { xs : word[3]; }\nstruct U { union { n : word; v : val; }; }\ndefun Uf2t.va(s : S) -> word {\n  return payload(s.v, 0);\n}\ndefun Uf2t.wa(s : W) -> word {\n  return s.a + s.b;\n}\ndefun Uf2t.plain(w : word) -> word {\n  return w;\n}"
+
+
+{-| (mid-c G2) THE NESTED SHAPE: `Outer`'s `val` field is inside `Inner`, so
+the root has to land at the NESTED offset (word 1, byte 8) — the table's
+transitive half, measured end to end by the row that emits this module.
+-}
+f2bNestedMid : String
+f2bNestedMid =
+    "module Uf2o\nstruct Inner { k : val; }\nstruct Outer { w : word; inner : Inner; }\ndefun Uf2o.read(o : Outer) -> word {\n  val junk = call Uf2o.churn(mknum(20));\n  return payload(o.inner.k, 0);\n}\ndefun Uf2o.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uf2o.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| (mid-c G2) THE ARRAY SHAPE: `val[2]` is TWO element words at a 5-word
+stride (words 0 and 5), so the row can tell an inline-array layout from a
+pointer-to-array one.
+-}
+f2bArrayMid : String
+f2bArrayMid =
+    "module Uf2r\nstruct Arr { xs : val[2]; }\ndefun Uf2r.read(a : Arr) -> word {\n  val junk = call Uf2r.churn(mknum(20));\n  return payload(a.xs[0], 0) + payload(a.xs[1], 0);\n}\ndefun Uf2r.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uf2r.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| (mid-c G2) THE SHAPE ROOTING CANNOT COVER: a `val` inside a `union` block
+shares its word with the other members, so it cannot be registered as a value
+root — this module must stay REFUSED, by name.
+-}
+f2bUnionMid : String
+f2bUnionMid =
+    "module Uf2u\nstruct U { union { n : word; v : val; }; }\ndefun Uf2u.read(s : U) -> word {\n  val junk = call Uf2u.churn(mknum(20));\n  return payload(s.v, 0);\n}\ndefun Uf2u.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uf2u.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| (mid-c G2) THE WORD-ONLY UNION CONTROL: one word, no reference, so the
+refuse must stay silent and no root may be registered.
+-}
+f2bUnionWordMid : String
+f2bUnionWordMid =
+    "module Uf2v\nstruct UW { union { a : word; b : word; }; }\ndefun Uf2v.read(s : UW) -> word {\n  val junk = call Uf2v.churn(mknum(20));\n  return s.a;\n}\ndefun Uf2v.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uf2v.churn(mknum(payload(n, 0) - 1));\n  }\n}"
 
 
 {-| DOOR 1's reproducer (EMITTER6): the raw allocation is the ONLY allocating

@@ -1169,7 +1169,18 @@ run_midref pallocroot UserMidRootrefRun.main tools/qbe/fixtures/user-mid-rootref
 # unlike `pallocptrread`, the word arm is not exempt — `proKind` is `PAlloc`
 # there too and the hazard reproduced there.  The fragment names the defun, the
 # struct and the cause, so a row cannot pass on an unrelated failure.
-run_midref f2bstructrefword UserMidStructrefRun.main tools/qbe/fixtures/user-mid-structref.elm tools/qbe/fixtures/user-mid-structref.mid "'UserMidStructref.read' takes struct 'S' which may hold a reference"
+# AFTER G2: this row FLIPPED from a refusal to a RUN, because the shape it pins
+# is now handled — the callee's entry copy registers its `val` field word as a
+# kind-1 registry root after the copy and pops the depth at the exit, so the
+# copy's reference moves with the collection instead of going stale. The golden
+# is the hand-computed answer (1: the callee's read of its own copy and the
+# caller's rooted slot name the same string cell), asserted on the DEFAULT heap
+# and again under the churn arm at QBE_HEAP_MB=16, where the scavenge that used
+# to make this program print 0 happens. The `union` shape — the reference
+# rooting cannot cover — keeps a refusal and is pinned by TestMain's row
+# `PALLOC (F2b-g)`; a gate row for it would need a second fixture and is the
+# compiler's own table's job today.
+run_mid f2bstructrefword UserMidStructrefRun.main tools/qbe/fixtures/user-mid-structref.elm tools/qbe/fixtures/user-mid-structref.mid
 # M4 (goal 1): the LOUD header-mismatch refusal — importmis.elm imports
 # `Mismatch`, but Mismatch.mid declares `module Othername`; the reader refuses
 # because a .mid's module header must match the import name.
