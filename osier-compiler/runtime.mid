@@ -11417,17 +11417,23 @@ defun Rt.apply(fslot : word, args : word, nargs : word) -> val {
 // saturated arm `tcall`s and never returns, so a free here would never run.
 // The 8 bytes BEFORE `buf` hold the provenance canary (see the guard).
 defun Rt.stage-apply(fslot : word, argblock : word, nargs : word) -> word {
-  // >>> QBE_W32-ONLY
-  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
-  // is the whole statement: its body is not width-ported, so a 4-byte-word
-  // program that reaches it must stop loudly rather than run 8-byte strides
-  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
-  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
-  // the 64-bit collector's behaviour moved.
-  call Rt.die(rawstr("qbe-rt: w32: Rt.stage-apply is not width-ported yet (VAL-REMOVAL U1c-3): its staged block is copied a value word at a time by Rt.copyWords, the MACHINE-word copy, so a w32 partial application or generic tail call would corrupt it"));
-  return 0;
-  // <<< QBE_W32-ONLY
-  // >>> QBE_W64-ONLY
+  // (VAL-REMOVAL U1c-3) WIDTH-PORTED — WHAT DIED HERE AND WHAT REPLACED IT.
+  // Until this unit the 4-byte arm was a die by name, because the staged block
+  // was copied a value CELL at a time by `Rt.copyWords` — the MACHINE-word
+  // copy, 8 bytes a step at either width — and a 4-byte cell is half of that
+  // step: the closure cell's copy would swallow arg 0 and every later cell
+  // would land one cell too high, so the block would be corrupt rather than
+  // merely slow (and `Rt.apply-tail`'s shape guard, `args == fslot + VALBYTES`,
+  // would refuse the well-formed call anyway).
+  //
+  // The port is the 4-byte VALUE-CELL COPY at the same two addresses: the
+  // WORD arm's cell stride IS the value stride on both widths (8 / 4), the
+  // canary stays 8 raw bytes below the block on both (apply-tail reads it with
+  // a machine `wload` and applyTailGo frees `fslot - 8`), and the args start
+  // one cell past the base — the address the caller derives from
+  // `s.layout.valSizeBytes` and the one the shape guard compares against.
+  // The 8-byte arm keeps its `Rt.copyWords` lines VERBATIM inside a width
+  // region, so its emit is byte-identical (the corpus is the proof).
   // >>> QBE_VAL-ONLY
   word blk = rawcall malloc(8 + (nargs + 1) * 40);
   // <<< QBE_VAL-ONLY
@@ -11458,11 +11464,21 @@ defun Rt.stage-apply(fslot : word, argblock : word, nargs : word) -> word {
   call Rt.copyWords(buf + 40, argblock, nargs * 5);
   // <<< QBE_VAL-ONLY
   // >>> QBE_WORDVAL-ONLY
+  // >>> QBE_W32-ONLY
+  // THE 4-BYTE ARM'S COPY: value cells, at the value stride.  `Rt.copyVals` is
+  // `Rt.copyWords`'s VALUE-cell twin (vload/vstore, so it follows the width by
+  // construction) and it exists only in the 4-byte text — it has no `rtDeps`
+  // edge from this defun for that reason, and rides `Rt.word32Seeds` instead
+  // (see that table's note).
+  call Rt.copyVals(buf, fslot, 1);
+  call Rt.copyVals(buf + VALBYTES, argblock, nargs);
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   call Rt.copyWords(buf, fslot, 1);
   call Rt.copyWords(buf + 8, argblock, nargs);
+  // <<< QBE_W64-ONLY
   // <<< QBE_WORDVAL-ONLY
   return buf;
-  // <<< QBE_W64-ONLY
 }
 defun Rt.apply-tail(fslot : word, args : word, nargs : word) -> val {
   // >>> QBE_WORDVAL-ONLY
