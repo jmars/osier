@@ -126,8 +126,8 @@ g13_discharge_wrong|refuse|escaping row equation
 g13_discharge_occurs|refuse|is rigid
 g13_discharge_tuple|refuse|is rigid
 g13_existential|refuse|is rigid
-g13_chain_two_case|hole|1
-g13_chain_three_case|hole|1
+g13_chain_two_case|refuse|escaping row equation
+g13_chain_three_case|refuse|escaping row equation
 g13_pos_rebuild|run|42
 g13_pos_quote_ambient|run|"r.y + 1"
 g13_pos_quote_nested|run|"r.x"
@@ -266,7 +266,7 @@ echo
 echo "g13-battery: $TOTAL probes — $REFUSED refused, $ACCEPTED accepted ($SOUND sound, $HOLES unsound holes)"
 if [ "$HOLES" -gt 0 ]; then
   echo "g13-battery: UNSOUND ACCEPTS FOUND — each is a named red-first row for its own FIX unit"
-  echo "  (this unit does not fix; the diagnosis is tests/g13-battery/RESULTS.md)"
+  echo "  (the diagnosis and the fix rows are in tests/g13-battery/RESULTS.md)"
 fi
 if [ "$DIVERGED" -gt 0 ]; then
   echo "g13-battery: RED — ${DIVERGED} probe(s) diverged from the record: ${DIVERGED_NAMES[*]}"

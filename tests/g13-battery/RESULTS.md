@@ -1,14 +1,17 @@
 # G13 — the fresh adversarial battery against the DOMAIN-BASED escape rule
 
-**Status: GREEN with 2 UNSOUND ACCEPTS found.** The battery reproduces its record
-(`tools/g13-battery.sh` → exit 0); the two unsound accepts are reported as holes,
-not fixed here (this unit is probe-only by its brief).
+**Status: GREEN — the 2 UNSOUND ACCEPTS this battery found are now REFUSED
+(fix row G13-U1, closed; see §G13-U1 below).** The battery reproduces its record
+(`tools/g13-battery.sh` → exit 0), and the record now demands the refusal on both
+chain rows: `30 probes — 22 refused, 8 accepted (30 sound, 0 unsound holes)`.
 
-- Tree: `cnc/wt/w537`, cut from `main` @ `623db03`.
-- Compiler bundle the numbers were measured on:
+- Probe unit (the discovery): tree `cnc/wt/w537`, cut from `main` @ `623db03`.
+- Fix unit (G13-U1): tree `cnc/wt/w541`, cut from `main` @ `4b76ecc`.
+- Compiler bundle the ORIGINAL table below was measured on:
   `osier-compiler/compiler.js` md5 `44fda9aa82f091fc6a2ef3832771fd86`
-  (a pristine rebuild — the same digest w529's green full-suite run recorded; this
-  unit changed no compiler source).
+  (a pristine rebuild — the same digest w529's green full-suite run recorded; the
+  probe unit changed no compiler source). The §G13-U1 numbers were measured on
+  `46169d0530c2e926bfde3a35d859b5a7`, the bundle this unit's seat change produces.
 - Probes: `tests/g13-battery/*.elm` (30). Runner: `tools/g13-battery.sh`
   (standalone; it registers nothing in `tests/elm-fixtures/run-elm-gate.sh`).
 
@@ -53,8 +56,8 @@ Every probe is classified against what its TYPES claim:
 | 18 | `g13_discharge_occurs` | the `a ~ List a` equation escaped by returning the field | refuse `is rigid` | refused | sound |
 | 19 | `g13_discharge_tuple` | tuple equation `a ~ (a1,b1)`, branch returns one component | refuse `is rigid` | refused | sound |
 | 20 | `g13_existential` | a constructor's existential reaching the result (`Some v -> v : Int`) | refuse `is rigid` | refused | sound |
-| 21 | **`g13_chain_two_case`** | **the two-step tail-to-head chain: the Here branch refines `rho`, an INNER case on the tail refines `rho'`, the branch returns `rho''` at `HList rho`** | **hole `1`** | **ACCEPTED; runs and prints `3`** | **UNSOUND** |
-| 22 | **`g13_chain_three_case`** | the same chain at depth 3 | **hole `1`** | **ACCEPTED; runs and prints `4`** | **UNSOUND** |
+| 21 | **`g13_chain_two_case`** | **the two-step tail-to-head chain: the Here branch refines `rho`, an INNER case on the tail refines `rho'`, the branch returns `rho''` at `HList rho`** | **refuse `escaping row equation`** (was `hole 1`) | refused, "returned only its tail where the full row is expected" (was: ACCEPTED, printed `3`) | sound — **closed by G13-U1** |
+| 22 | **`g13_chain_three_case`** | the same chain at depth 3 | **refuse `escaping row equation`** (was `hole 1`) | refused, same message (was: ACCEPTED, printed `4`) | sound — **closed by G13-U1** |
 | 23 | `g13_pos_rebuild` | the domain-preserving REBUILD inside a branch (an `HCons lbl x rest` rebuild at the full row) | run `42` | accepted, prints `42` | sound accept |
 | 24 | `g13_pos_quote_ambient` | a template over an AMBIENT record field the signature names | run `"r.y + 1"` | accepted, residual text `r.y + 1` | sound accept |
 | 25 | `g13_pos_quote_nested` | a template that reads the OUTER branch's refined field, inside an INNER branch (the ambient store is "before the NEAREST branch") | run `"r.x"` | accepted, residual text `r.x` | sound accept (see the note) |
@@ -64,10 +67,11 @@ Every probe is classified against what its TYPES claim:
 | 29 | `g13_pos_select` | the crux selection under a branch-local row refinement | clean | accepted | sound accept |
 | 30 | `g13_pos_splice_labelvar` | a spliced `Code env Int` whose context is established by a LABEL VARIABLE's reference, returned at the branch-refined `env` | clean | accepted | sound accept |
 
-Summary line the runner prints:
-`30 probes — 20 refused, 10 accepted (28 sound, 2 unsound holes)`.
+Summary line the runner printed BEFORE the fix:
+`30 probes — 20 refused, 10 accepted (28 sound, 2 unsound holes)`; it now prints
+`30 probes — 22 refused, 8 accepted (30 sound, 0 unsound holes)`.
 
-## HOLE 1 — the chained-refinement drop (two rows: `g13_chain_two_case`, `g13_chain_three_case`)
+## HOLE 1 (CLOSED by `G13-U1`, below) — the chained-refinement drop (two rows: `g13_chain_two_case`, `g13_chain_three_case`)
 
 **What the types claim.** `bad : type l t rho. Has l t rho -> HList rho -> HList rho`.
 The `Here` witness refines `rho ~ { l : t | rho' }`; `HCons _ _ rest` is the tail
@@ -115,20 +119,66 @@ wildcard leak), reached by a different route.
    refused, which isolates the cause to the store's lifetime, not to the chain
    shape per se.
 
-**Not fixed here** (the brief says do not fix). The fix-unit row this belongs to,
-with its red-first fixture:
+**Fixed by `G13-U1`** — see the next section, which supersedes this one's
+"not fixed here" status. The red-first fixture it named is the two chain rows
+flipped in `tools/g13-battery.sh`; the two `run` rows (`g13_pos_*`) and the
+existing `rowgadt_escape{,_launder,_wildcard}`, `rowgadt_shape_rebuild`,
+`typedquote_binder_alias` rows stayed as they were.
 
-- **FIX row `G13-U1`**: "a refined tail re-refined in a nested branch — the
-  clause-level drop check must compose the chain". Red-first:
-  `tests/g13-battery/g13_chain_two_case.elm` and `g13_chain_three_case.elm` must
-  become `refuse escaping row equation` (flip their manifest kind in
-  `tools/g13-battery.sh` from `hole` to `refuse`); the two `run` rows
-  (`g13_pos_*`) and the existing `rowgadt_escape{,_launder,_wildcard}`,
-  `rowgadt_shape_rebuild`, `typedquote_binder_alias` rows must stay as they are.
-  Fix hypothesis (not attempted): retain the row equations' BODIES across the
-  branch the way `refinedTypeEqs` does, and let `tailReachesHead` compose a chain
-  through them (or run the drop check when the branch's own result unify first
-  sees the shared result var, before the store is dropped).
+## G13-U1 — the chain composes: the fix (MEASURED, tree `cnc/wt/w541` @ `4b76ecc`)
+
+**The cause is the one §HOLE 1 names, and the shape of the fix is its step 3**: a
+row equation's TAIL survives its branch (`refinedTails`, head+tail ids) but its
+BODY does not, so the link between two tails of a chain is gone by the time the
+enclosing result unify asks the question.
+
+**The seat.** `InferState.refinedRowEqs : List (VarId, Type)` — the ROW mirror of
+`refinedTypeEqs`, populated in `unifyBranchM` for every pushed equation whose body
+is a `TRecord` (first equation per target wins, like the KType list). It is a
+recording, never a live store: the discharge sites still read `uni.eqs` only, so
+branch semantics are unchanged, and `restoreEqsM` still drops the store at branch
+end exactly as before.
+
+**The check.** `tailReachesHeadThrough` (and its one-link helper `rowTailOf`):
+`tailReachesHead` on a var's ZONKED substitution, else follow ONE tail link
+through the retained body, up to a 16-link fuel bound. `dropIntroduced` reads it
+for all three baselines (post-pattern, pre-result, post-result), so the existing
+"this unify NEWLY made the tail reach its head" discipline is unchanged; a chain
+that was already closed before this unify still does not fire. It walks only the
+TAIL SPINE, never a zonked-and-occurred field type, because a field type may name
+an unrelated row (`HList rho`).
+
+**Why it is the sound direction on both sides** (the battery is the oracle; the
+argument is why it should hold):
+- The UNSOUND direction: a chain `rho ~ {l|rho'}` / `rho' ~ {k|rho''}` refined in
+  NESTED branches, with this unify binding `rho'' := rho`, IS the drop — the
+  returned value is 2 (3 at depth 3) cells shorter than `HList rho` claims. Both
+  hole rows now refuse with the seat's own words.
+- The SOUND direction: the retained bodies are consulted only from a recorded
+  TAIL, and only for a link that exists in a branch that actually refined it. A
+  domain-preserving REBUILD never binds the tail, so its chain stops at the first
+  hop (`rebuildMatches` still decides that arm) — `g13_pos_rebuild` still prints
+  `42`, and the six other `g13_pos_*` accepts are unchanged.
+
+MEASURED on the fixed bundle (`compiler.js` md5 `46169d05…`):
+
+```sh
+tools/g13-battery.sh                    # exit 0
+#   g13-battery: 30 probes — 22 refused, 8 accepted (30 sound, 0 unsound holes)
+#   g13-battery: GREEN — every probe reproduces its recorded behaviour
+tools/g13-battery.sh --only chain       # both rows: refused by name (escaping row equation)
+```
+
+RED-FIRST, measured BEFORE the compiler change (pristine `Type/Infer.elm`, manifest
+already flipped): `FAIL g13_chain_two_case ACCEPTED but the record refuses it` and
+the same for `g13_chain_three_case` — `g13-battery: RED — 2 probe(s) diverged`.
+
+The unchanged-direction gates for this unit (all MEASURED on these bytes):
+`tests/elm-fixtures/run-elm-gate.sh --only 'rowgadt|lens|hkt|a2b|rank2|aliassador|labelget'`
+→ `PASS=121 FAIL=0`; full TestMain; the corpus byte-identity anchor
+`tools/osier-corpus-ssa.sh` → `196 artifacts = 196 baseline entries`, BYTE-IDENTICAL;
+`tools/qbe-bootstrap.sh --emit-check` → OK. The numbers that matter are in the
+unit's handoff, since they are re-measured at landing.
 
 ## Sound-accept notes
 
