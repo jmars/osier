@@ -297,6 +297,8 @@ type alias Cold =
     , valParams : Dict String (List Bool) -- EMITTER6 F1: each key's DECLARED parameter classes (`True` = the `:val` class — a possible heap reference); the pointer-read refuse reads it, and a key ABSENT here is all-`:val` (the conservative default)
     , structRef : Dict String Bool -- F2b: each STRUCT TYPE's field class (`True` = its storage may hold a reference — Mid.Rt.structRefTable); read only by the entry-copy refuse, which cannot ask `valParams` (that answers for the whole struct)
     , structParam : Dict String (List String) -- F2b: the STRUCT TYPE NAMES among each key's parameters (Mid.Rt.structParamTable) — the Mid.Ir binder carries no type, so the refuse cannot see them any other way
+    , structParamRoots : Dict String (List (List Int)) -- G2: each key's per-parameter rootable val-class FIELD WORD indices (Mid.Rt.structParamRoots) — what the prologue registers after the entry copy
+    , structUnrooted : Dict String Bool -- G2: each STRUCT TYPE that may hold a reference the root table does NOT list (a union block, a rejected layout); the entry-copy refuse keys on it
     , floatRet : Set String -- THIS UNIT: the defuns whose DECLARED result is a raw `float` (Rt.floatRetTable) — the result is a `d` register on the word tail, so it is NOT a word and NOT an aggregate; read by `rawAbiRetSigClass` and the two float/word argument classifiers
     , floatRetSlot : Maybe Int -- THIS UNIT: the ONE frame slot a `-> float` defun's tail writes its `d` into, and `@ret` loads back out.  The word tail has no phi, so a two-branch tail If joins its branches HERE instead (both store, both `jmp @ret`); a flat tail stores too, so the two shapes have ONE return path.  `Nothing` for every defun that does not return a float — those emit exactly as before
     , wordRetSlot : Maybe Int -- THIS UNIT: the same protocol for a WORD result, and reserved only when the tail CAN produce a two-ret join (`wordTailJoinsTwoRets`), so no defun that compiles today gains one — the corpus's byte identity is the proof of that estimator.  `Nothing` for every other defun, which emits exactly as before
@@ -718,6 +720,7 @@ type alias PendingFunc =
     , paramWords : Bool -- AREA 6: the incoming `l` registers ARE the VALUE WORDS (the word arm's RtGeneric ABI), so the prologue STORES each one into its slot instead of blitting from it as a pointer
     , ptrRead : Bool -- VR1: the prologue skips the param blits — the body reads them through the incoming `l` pointer
     , paramWidths : List Int -- B6: this defun's per-parameter word widths (a struct VALUE parameter is its layout size; the entry copy spills that many words)
+    , structParamRoots : List (List Int) -- G2: this defun's per-parameter rootable val-class FIELD WORD indices (Mid.Rt.structParamRoots); empty for every defun that takes no val-carrying struct by value
     , entryKey : Maybe String -- Just key for top-level defuns (meta table)
     , allocHoist : Maybe AllocHoist -- C1: the prologue instructions this defun's sites share (Nothing = no inline site, so no cost)
     , preFrame : Maybe PreFrame -- handoff-rt2b-preframe: this body IS a comparison-family fixnum guard (see `preFrameShape`), so `withPrologue` can put a frameless entry in front of it.  Nothing on every other defun.
@@ -2989,6 +2992,21 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                                     else
                                         []
                                    )
+                                -- (mid-c G2) THE STRUCT-PARAM ROOT SEATS.  A
+                                -- root push is a LOWER-GENERATED call site
+                                -- (with no RawCall node for a GRef walk and no
+                                -- prim to seed it), so its two defuns are seed
+                                -- ROOTS — GATED on a reached defun actually
+                                -- having one, because seeding them
+                                -- unconditionally would add both to every
+                                -- artifact and move the corpus for a program
+                                -- that takes no struct parameter at all.
+                                ++ (if List.any (defunHasStructRoots runtime.structParamRoots) surfaceKeys then
+                                        List.filter (\k -> not (List.member k surfaceKeys)) (unique MidRt.structRootSeeds)
+
+                                    else
+                                        []
+                                   )
                                 ++ List.filter (\k -> not (List.member k surfaceKeys)) (unique MidRt.driverSeeds)
                                 -- THE QBE_MIDHOST GATE (stage 7A): the Mid effect
                                 -- host joins ONLY when the surface text carries the
@@ -3108,6 +3126,8 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                         , valParams = runtime.valParams
                         , structRef = runtime.structRef
                         , structParam = runtime.structParam
+                        , structParamRoots = runtime.structParamRoots
+                        , structUnrooted = runtime.structUnrooted
                         , floatRet = runtime.floatRet
                         , floatRetSlot = Nothing
                         , wordRetSlot = Nothing
@@ -4926,6 +4946,7 @@ pallocSlotRefusal :
     , valParams : Dict String (List Bool)
     , structRef : Dict String Bool
     , structParam : Dict String (List String)
+    , structUnrooted : Dict String Bool
     }
     -> S
     -> Result String Pro
@@ -4992,7 +5013,7 @@ pallocSlotRefusal opts s =
                         Ok opts.proKind
 
 
-{-| (mid-c F2b) THE STRUCT-PARAM ENTRY-COPY REFUSE.
+{-| (mid-c F2b, NARROWED BY G2) THE STRUCT-PARAM ENTRY-COPY REFUSE.
 
 A `.mid` defun that takes a struct parameter BY VALUE lowers with the WORD ABI
 (Check's J11 admits a struct parameter only in an all-word signature, and
@@ -5002,6 +5023,19 @@ block is (i) OUTSIDE the frame's rooted slot range and (ii) INVISIBLE to
 `Liveness.analyze`, whose `slotOf` resolves only `f + k` addresses.  So no
 safepoint in the callee can be shown to be safe for it: any REFERENCE the copy
 holds is a stale pointer after the first collection, silently.
+
+G2 ANSWERED THE ORDINARY SHAPE, SO THE RULE IS NOW THE FALLBACK.  The prologue
+REGISTERS every `val`-class field word of the copy as a kind-1 registry root
+(`Rt.rootPushValue`, Mid.Rt.structParamRoots) after the copy and pops the depth
+back at every exit (`Rt.rootPopTo`), so a struct whose reference words are
+ORDINARY FIELDS needs no refuse at all: the frame-free block stays unscanned
+and its reference words move with the value those roots name.  What is left
+here is the shape that rooting cannot cover — a reference inside a UNION BLOCK
+(one word shared by members of different classes, so the word can hold a RAW
+`word` at run time and registering it would make the walker read that raw word
+as a heap pointer: the F13 poison class one level down), or a struct whose
+layout the checker rejects.  `structUnrooted` is that table, computed beside
+the word table from the SAME `Check.structFields` layout.
 
 MEASURED (w380, both arms, the shipping DEFAULT heap; `tools/qbe/qbe-mk.sh`):
 `struct S { v : val; n : word; }`, callee `val junk = call churn(mknum(300000));
@@ -5056,23 +5090,33 @@ the wrong shape:
 
 The prerequisite for the copy-in-slots design is therefore a PER-WORD scan map
 (the frame's `{live, next, wm}` header has none, and `live` is a contiguous
-prefix, so a raw word between two Value words cannot be skipped), or kind-0
-registry roots (`Rt.rootPushPtr` — the runtime's own note calls kind 0 "a rooted
-C/Mid struct field") pushed for each `val`-class field word with the copy's
-slots kept OUTSIDE the live prefix.  Neither is this unit: the first is a
-runtime+ABI change and the second needs the copy's slots above every body slot
-(the slot counter allocates the parameter prefix FIRST) plus the push/watermark
-protocol in a defun that may not otherwise call a pusher.  Recorded so the next
-attempt starts from the measurement instead of the plan.
+prefix, so a raw word between two Value words cannot be skipped) — which G2
+took the other way round: the copy keeps its own block, and the VAL words (and
+only those) are registered individually.  MEASURED while choosing the root
+KIND: the plan named `Rt.rootPushPtr` (kind 0), whose walker passes the slot's
+word to `Rt.gcScavPtr` as a RAW pointer and whose own note calls it "a one-word
+pointer variable".  A `.mid` `val` field's word is a TAGGED value word (a heap
+pointer rides as `addr+1`, a fixnum as its value), and `gcScavPtr` reads a
+block header at `ptr-16` — a tagged pointer is one byte off that read and a
+fixnum is below the young range.  So the field words are registered as kind 1
+(`Rt.rootPushValue`, "slot is a Value"), whose scavenge arm is exactly
+`gcScavValue`: tag 1 relocates in place, tag 7 is the loud poison die, anything
+else is an immediate.  That is the same read the frame walk would do on a word
+arm slot, one word at a time, and it is arm-correct by construction (each arm's
+`gcScavValue` owns its own value layout).
 -}
 structCopyRefusal :
-    { r | key : String, structRef : Dict String Bool, structParam : Dict String (List String) }
+    { r | key : String, structRef : Dict String Bool, structParam : Dict String (List String), structUnrooted : Dict String Bool }
     -> Liveness.Analysis
     -> Maybe String
 structCopyRefusal opts analysis =
     let
         refs =
-            List.filter (\name -> Maybe.withDefault False (Dict.get name opts.structRef))
+            List.filter
+                (\name ->
+                    Maybe.withDefault False (Dict.get name opts.structRef)
+                        && Maybe.withDefault True (Dict.get name opts.structUnrooted)
+                )
                 (Maybe.withDefault [] (Dict.get opts.key opts.structParam))
     in
     case refs of
@@ -5085,6 +5129,16 @@ structCopyRefusal opts analysis =
 
         [] ->
             Nothing
+
+
+{-| (mid-c G2) does this defun take a struct parameter with a rootable val-class
+field word?  Read by the SEED decision above, from the same table the prologue
+registers from, so "a push is emitted" and "the pushers are seeded" are one
+answer.
+-}
+defunHasStructRoots : Dict String (List (List Int)) -> String -> Bool
+defunHasStructRoots roots key =
+    List.any (\ws -> not (List.isEmpty ws)) (Maybe.withDefault [] (Dict.get key roots))
 
 
 {-| "This body can reach a GC safepoint", read off the analysis
@@ -5112,8 +5166,8 @@ structCopyMessage key structName =
         ++ key
         ++ "' takes struct '"
         ++ structName
-        ++ "' which may hold a reference while it is frame-free and allocating — its entry copy is never scanned"
-        ++ ", so a reference field in it is stale after the first collection.  Hint: pass the reference as its own `val` parameter (the caller stages it in a rooted slot).  Rooting THIS frame does not help: a struct's storage mixes `val` words with RAW `word` fields and the frame walk scans every slot as a Value (see structCopyRefusal's F13 note)"
+        ++ "' whose reference field cannot be rooted, while the defun is frame-free and allocating — its entry copy is never scanned"
+        ++ ", so a reference field in it is stale after the first collection.  The field sits in a `union` block (or behind a layout the checker rejects), so its word is shared with members of other classes and cannot be registered as a value root.  Hint: pass the reference as its own `val` parameter (the caller stages it in a rooted slot), or give the struct an ordinary `val` field instead of a union member (see structCopyRefusal's G2 and F13 notes)"
 
 
 {-| THE SAME REFUSE, FOR THE SECOND KEY (mid-c EMITTER6, door 2): the call's
@@ -5550,6 +5604,8 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                 , valParams = sOuter.c.valParams
                 , structRef = sOuter.c.structRef
                 , structParam = sOuter.c.structParam
+                , structParamRoots = sOuter.c.structParamRoots
+                , structUnrooted = sOuter.c.structUnrooted
                 , floatRet = sOuter.c.floatRet
                 , floatRetSlot = Nothing
                 , wordRetSlot = Nothing
@@ -5857,6 +5913,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                             )
                     , structRef = s1.c.structRef
                     , structParam = s1.c.structParam
+                    , structUnrooted = s1.c.structUnrooted
                     , ptrReadCallees =
                         -- THE ARM IS DECIDED WHERE THE CALLEE READS (VR1's
                         -- ptrReadD excludes the word arm: `%a<i>` there IS the
@@ -6075,6 +6132,8 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                         , paramWords = paramWordsD
                         , ptrRead = ptrReadD
                         , paramWidths = widths
+                        , structParamRoots =
+                            Maybe.withDefault [] (Dict.get key sOuter.c.structParamRoots)
                         , entryKey =
                             if entry then
                                 Just key
@@ -21197,6 +21256,57 @@ withPrologue layout pending0 =
                 )
                 (paramBases pending.paramWidths)
 
+        -- (mid-c G2) THE STRUCT-PARAM FIELD ROOTS.  For every `val`-class field
+        -- word of every struct parameter's entry copy: register the COPY's
+        -- word as a kind-1 registry root (`Rt.rootPushValue`).  AFTER the copy
+        -- (a root naming a word that does not hold the pointer yet would
+        -- relocate garbage), pointing at `%bx<reg>` — the callee's own block,
+        -- NEVER the caller's `%a<reg>` (the caller's struct is the caller's
+        -- problem, and its frame roots it its own way).
+        --
+        -- WHY KIND 1 AND NOT KIND 0: the field word holds a TAGGED value word.
+        -- `Rt.rootPushValue` scans it with `Rt.gcScavValue` (tag 1 relocates
+        -- `v-1` in place and re-tags, tag 7 is the poison die, anything else is
+        -- an immediate) — the exact read a word-arm frame slot gets, and each
+        -- arm's own `gcScavValue` owns its value layout.  `Rt.rootPushPtr`
+        -- (kind 0) would hand `gcScavPtr` the TAGGED word as a raw pointer and
+        -- read a block header one byte off.  See `structCopyRefusal`'s G2 note.
+        --
+        -- THE WATERMARK IS SNAPSHOTTED FIRST (`%rwm` = registry depth, from the
+        -- globals block), in the same two instructions `frameLinkWm` uses, so
+        -- the exits truncate to the depth this defun ENTERED at rather than
+        -- counting its own pushes (F3-REGR: never raise the depth).
+        structRootPushes =
+            if pending.rawAbi then
+                List.concatMap
+                    (\( i, ws ) ->
+                        List.concatMap
+                            (\k ->
+                                let
+                                    sfx =
+                                        String.fromInt i ++ "_" ++ String.fromInt k
+                                in
+                                [ Bin (Just ("rsa" ++ sfx)) L Add (Il.Tmp ("bx" ++ String.fromInt i)) (Il.Con (8 * k))
+                                , Call (Just ("rsp" ++ sfx)) (Base L) (Il.Sym "q_Rt_x2erootPushValue") [ ArgVal (Base L) (Il.Tmp ("rsa" ++ sfx)) ]
+                                ]
+                            )
+                            ws
+                    )
+                    (List.indexedMap Tuple.pair pending.structParamRoots)
+
+            else
+                []
+
+        structRootPro =
+            if List.isEmpty structRootPushes then
+                []
+
+            else
+                [ Bin (Just "rwg") L Add (Il.Sym RtGc.globDataSym) (Il.Con registryDepthOff)
+                , Load (Just "rwm") L LoadL (Il.Tmp "rwg")
+                ]
+                    ++ structRootPushes
+
         paramBlits =
             -- rawAbi params are `l` REGISTERS (never blitted into slots —
             -- the body reads them through `s.rawWord`); VR1's ptrRead defuns
@@ -21557,6 +21667,7 @@ withPrologue layout pending0 =
                 ++ zeroStores
                 ++ leafTailZero
                 ++ paramBlits
+                ++ structRootPro
                 ++ capBlitsPro
                 ++ allocHoistPro
                 ++ frameLinkWm
@@ -21591,7 +21702,75 @@ withPrologue layout pending0 =
                         [] ->
                             []
     in
-    { f | blocks = prologue }
+    { f
+        | blocks =
+            if List.isEmpty structRootPushes then
+                prologue
+
+            else
+                spliceStructRootExits structRootExit prologue
+    }
+
+
+{-| G2's exit protocol: hand the registry back to the depth the defun entered at
+before it leaves, at EVERY exit — the `@ret` block's `Ret` and every `TailCall`.
+`Rt.rootPopTo` pops exactly what this defun pushed however many, and its guard
+(`wm > n` dies) makes a lost balance loud instead of a stale kind-1 root that
+the next collect would chase through a dead stack word.  A missed exit leaks
+roots into the caller's activation; that is the F3-REGR class, which is why the
+splice is keyed on the INSTRUCTION (`Ret`/`TailCall`) rather than on a site the
+lowering would have to remember to mark.
+-}
+structRootExit : List Inst
+structRootExit =
+    [ Call (Just "rwpop") (Base L) (Il.Sym "q_Rt_x2erootPopTo") [ ArgVal (Base L) (Il.Tmp "rwm") ] ]
+
+
+spliceStructRootExits : List Inst -> List Block -> List Block
+spliceStructRootExits exit blocks =
+    List.map
+        (\b ->
+            -- a RETURN block and a TAIL-CALL block are this defun's only exits
+            -- (`Rt.die`/`Rt.halt` never come back).  A `TailCall` is an
+            -- INSTRUCTION, so the pop goes immediately before it (the same
+            -- placement `rootTailCallSites` uses); a `Ret` is the block's JUMP,
+            -- so the pop is the last body instruction.
+            let
+                withTailCall =
+                    List.concatMap
+                        (\i ->
+                            case i of
+                                TailCall _ _ _ ->
+                                    exit ++ [ i ]
+
+                                _ ->
+                                    [ i ]
+                        )
+                        b.body
+            in
+            case b.jump of
+                Ret _ ->
+                    if List.any isTailCallInst b.body then
+                        { b | body = withTailCall }
+
+                    else
+                        { b | body = withTailCall ++ exit }
+
+                _ ->
+                    { b | body = withTailCall }
+        )
+        blocks
+
+
+isTailCallInst : Inst -> Bool
+isTailCallInst i =
+    case i of
+        TailCall _ _ _ ->
+            True
+
+        _ ->
+            False
+
 
 
 -- ==================== U-P3's LIVE-BUMP ANALYSIS ====================

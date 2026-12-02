@@ -27,9 +27,14 @@ module Mid.Rt
         , seeds
         , spliceArm
         , spliceSurface
+        , structParamRoots
         , structParamTable
         , structRefMerge
         , structRefTable
+        , structRootSeeds
+        , structUnrooted
+        , structUnrootedMerge
+        , structValFieldWords
         )
 
 -- Mid.Rt — the MID-WRITTEN RUNTIME's program assembly (handoff
@@ -112,6 +117,8 @@ type alias Runtime =
     , valParams : Dict String (List Bool)
     , structRef : Dict String Bool
     , structParam : Dict String (List String)
+    , structUnrooted : Dict String Bool
+    , structParamRoots : Dict String (List (List Int))
     , hosted : Bool
     }
 
@@ -365,6 +372,206 @@ structParamTable defuns =
         )
         Dict.empty
         defuns
+
+
+{-| (mid-c G2) THE VAL-CLASS FIELD WORDS OF EACH STRUCT TYPE: struct name ->
+the WORD INDICES (0-based, from the struct's start) that hold a `val`-class
+field's value word — the words a callee's entry copy must REGISTER as roots.
+
+WHY THIS TABLE EXISTS.  F2b's `structRefTable` answers only "may this struct
+hold a reference"; the rooting design needs to know WHICH words, because a
+`.mid` struct is a MIXED block (a `val` field is 5 words inline, one Value word
++ four padding; a `word` field is a RAW word) and the frame walk reads every
+slot it sees as a Value.  Registering one root per val word is exactly what
+lets the mixed block stay unscanned.
+
+THE LAYOUT IS THE CHECKER'S, NOT A SECOND COPY: every offset comes from
+`Check.structFields` (the `layoutOf` table the `.mid` checker itself lays out
+with) and every field's width from `Check.fieldWidth`, so a word index here is
+the same word the access rules emit.
+
+THE RULES, in the order they apply:
+  * `val` -> that word (offset / 8; the four padding words are NOT roots).
+  * `word`/`int`/`bool`/`*T` -> no word.  A `*T` is a word the author roots
+    explicitly; the collector never rewrites a pointer VALUE.
+  * a nested STRUCT by value -> ITS words, at the nested field's offset
+    (transitive; a by-value cycle is a J11 reject and answers NOTHING rootable).
+  * `T[n]` -> each element, at `n` element-strides from the field's base.  The
+    element stride comes from the field's own width divided by its count, so
+    `val[2]` roots words 0 and 5 (a `val` field is 5 words), which is the
+    inline layout `sizeofStruct` reports.
+  * a UNION BLOCK's members -> NOT rootable, and the struct is reported
+    unrootable instead (`structUnrooted`): union members share one word and the
+    members can differ in class, so the word could hold a RAW `word` at run
+    time.  Registering it as a value root would read that raw word as tag+1 (a
+    pointer) — the F13 poison-class hazard, one level down.  MEASURED that the
+    offsets ARE the tell: `Check` places every union member at the block's
+    offset, so two fields sharing an offset is exactly a union block.
+  * an UNKNOWN struct name or a rejected layout -> nothing rootable, and the
+    struct is reported unrootable (fail closed, the `structRefTable` rule).
+-}
+structValFieldWords : List RtAst.Decl -> Dict String (List Int)
+structValFieldWords decls =
+    let
+        fields =
+            structFieldTypes decls
+    in
+    Dict.map (\name _ -> Tuple.first (valWordsOf decls fields [] name)) fields
+
+
+{-| (mid-c G2) THE UNROOTABLE-REFERENCE SET: struct name -> "this struct may
+hold a reference that `structValFieldWords` does NOT list", i.e. one inside a
+UNION block, or behind a layout the checker rejects.  The entry-copy refuse
+keys on this plus `structRefTable`: a struct that MAY hold a reference and is
+NOT fully rootable has no sound rooting, so it stays refused by name instead of
+shipping a stale pointer.
+-}
+structUnrooted : List RtAst.Decl -> Dict String Bool
+structUnrooted decls =
+    let
+        fields =
+            structFieldTypes decls
+    in
+    Dict.map (\name _ -> Tuple.second (valWordsOf decls fields [] name)) fields
+
+
+{-| The OR-UNION of two unrootable tables (the `structRefMerge` rule: a name
+either side calls unrootable stays unrootable, so two `.mid` modules of one
+group cannot DROP a refusal by colliding on a struct name).
+-}
+structUnrootedMerge : Dict String Bool -> Dict String Bool -> Dict String Bool
+structUnrootedMerge a b =
+    Dict.foldl
+        (\name bad acc ->
+            Dict.insert name (bad || Maybe.withDefault False (Dict.get name acc)) acc
+        )
+        a
+        b
+
+
+{-| (mid-c G2) THE PER-DEFUN PARAM ROOT TABLE: defun key -> one entry per
+PARAMETER, in declaration order, holding that parameter's rootable val-class
+WORD INDICES (empty for a non-struct parameter and for a word-only struct).
+
+The INDEX IS THE PARAMETER'S ORDINAL, which is what the emitter needs and what
+`structParamTable` cannot give: that table lists the STRUCT parameter names in
+order, so a mixed signature (`f(s : S, n : word)`) would lose the ordinal, and
+the register a parameter arrives in (`%a<i>`) IS its ordinal.
+-}
+structParamRoots : List RtAst.Decl -> RtAst.Program -> Dict String (List (List Int))
+structParamRoots decls defuns =
+    let
+        words =
+            structValFieldWords decls
+    in
+    List.foldl
+        (\d acc ->
+            Dict.insert d.key
+                (List.map
+                    (\p ->
+                        case p.ty of
+                            RtAst.TStruct name ->
+                                Maybe.withDefault [] (Dict.get name words)
+
+                            _ ->
+                                []
+                    )
+                    d.params
+                )
+                acc
+        )
+        Dict.empty
+        defuns
+
+
+{-| (mid-c G2) THE VAL-FIELD WORD WALK behind `structValFieldWords` and
+`structUnrooted`: (the rootable word indices relative to the struct's start,
+"may hold a reference that is not in that list").  `seen` names a by-value
+cycle (a J11 reject, answered unrootable — fail closed).
+-}
+valWordsOf : List RtAst.Decl -> Dict String (List RtAst.Type) -> List String -> String -> ( List Int, Bool )
+valWordsOf decls fields seen name =
+    if List.member name seen then
+        ( [], True )
+
+    else
+        case RtCheck.structFields decls name of
+            Nothing ->
+                ( [], True )
+
+            Just fs ->
+                List.foldl
+                    (\f ( acc, bad ) ->
+                        if isUnionMember f fs then
+                            -- SHARED WORD: not rootable, and a reference here
+                            -- makes the struct unrootable.
+                            ( acc, bad || refType fields (name :: seen) f.ty )
+
+                        else
+                            case RtCheck.fieldWidth decls name f.name of
+                                Nothing ->
+                                    ( acc, True )
+
+                                Just w ->
+                                    let
+                                        ( ws, b ) =
+                                            valWordsAt decls fields (name :: seen) (f.offset // 8) w f.ty
+                                    in
+                                    ( acc ++ ws, bad || b )
+                    )
+                    ( [], False )
+                    fs
+
+
+isUnionMember : { a | offset : Int } -> List { a | offset : Int } -> Bool
+isUnionMember f fs =
+    List.length (List.filter (\g -> g.offset == f.offset) fs) > 1
+
+
+{-| One field's val words, given its base word index and its TOTAL width in
+words (the array walk's element stride is that width divided by the count).
+-}
+valWordsAt : List RtAst.Decl -> Dict String (List RtAst.Type) -> List String -> Int -> Int -> RtAst.Type -> ( List Int, Bool )
+valWordsAt decls fields seen base words ty =
+    case ty of
+        RtAst.TVal ->
+            ( [ base ], False )
+
+        RtAst.TWord ->
+            ( [], False )
+
+        RtAst.TBool ->
+            ( [], False )
+
+        RtAst.TPtr _ ->
+            ( [], False )
+
+        RtAst.TFloat ->
+            -- A float field is a J11 reject; fail closed if one ever arrives.
+            ( [], True )
+
+        RtAst.TStruct inner ->
+            let
+                ( ws, bad ) =
+                    valWordsOf decls fields seen inner
+            in
+            ( List.map (\w -> base + w) ws, bad )
+
+        RtAst.TArray elem n ->
+            if n <= 0 then
+                ( [], True )
+
+            else
+                List.foldl
+                    (\k ( acc, bad ) ->
+                        let
+                            ( ws, b ) =
+                                valWordsAt decls fields seen (base + k * (words // n)) (words // n) elem
+                        in
+                        ( acc ++ ws, bad || b )
+                    )
+                    ( [], False )
+                    (List.range 0 (n - 1))
 
 
 {-| THE FLOAT-RESULT SET: the defun keys whose declared result is a raw `float`
@@ -1012,6 +1219,8 @@ loadText wordVal source =
                         , valParams = valParamsTable ast
                         , structRef = structRefTable module_.decls
                         , structParam = structParamTable ast
+                        , structUnrooted = structUnrooted module_.decls
+                        , structParamRoots = structParamRoots module_.decls ast
                         , hosted = List.any (\d -> d.key == "Rt.hostRun") ast
                         }
 
@@ -1283,6 +1492,8 @@ type alias UserModule =
     , valParams : Dict String (List Bool)
     , structRef : Dict String Bool
     , structParam : Dict String (List String)
+    , structUnrooted : Dict String Bool
+    , structParamRoots : Dict String (List (List Int))
     }
 
 
@@ -1445,6 +1656,8 @@ checkLowerUserModule externs parsed =
                 , valParams = valParamsTable parsed.ast
                 , structRef = structRefTable parsed.decls
                 , structParam = structParamTable parsed.ast
+                , structUnrooted = structUnrooted parsed.decls
+                , structParamRoots = structParamRoots parsed.decls parsed.ast
                 }
             )
 
@@ -2717,6 +2930,24 @@ build's seed closure and Lower would die "unknown global".
 lowerSeatSeeds : List String
 lowerSeatSeeds =
     keepRtDependencies [ "Rt.vecStorePlain", "Rt.globalClosure" ]
+
+
+{-| (mid-c G2) THE STRUCT-PARAM ROOT SEEDS: the two registry defuns a defun
+with rooted val-class struct-param fields calls from LOWER-GENERATED sites
+(`Rt.rootPushValue` per field word after the entry copy, `Rt.rootPopTo` at
+every exit).  The closure is `rtDeps`' (push -> rootPush -> rootGrow ->
+copyWords, popTo -> die), so seeding the two roots pulls the whole push body.
+
+GATED, NOT ALWAYS-ON (the lesson `hostSeeds`/`youngGcSeeds` carry): these
+defuns are named by LOWER, never by a surface prim, so nothing else can seed
+them — but seeding them unconditionally would add them to EVERY artifact and
+move the corpus for a program that takes no struct parameter at all.
+`Mid.Qbe.Lower` seeds this list only when a reached defun has a rootable
+val-class struct parameter, which is exactly when a push is emitted.
+-}
+structRootSeeds : List String
+structRootSeeds =
+    keepRtDependencies [ "Rt.rootPushValue", "Rt.rootPopTo" ]
 
 
 {-| THE RAW-WORD DEFUN CONVENTION (stage 6 U2, plan obs-4): the Rt keys that
