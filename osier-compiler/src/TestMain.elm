@@ -6355,6 +6355,50 @@ checks rt rawMidText =
             , ( "the absence witness is not vacuous (both sentences are FOUND at 32)", firstIndexOf arrMsg copy32 >= 0 && firstIndexOf strMsg go32 >= 0 && firstIndexOf arrMsg splice64 == -1 && firstIndexOf strMsg splice64 == -1 )
             ]
         )
+    -- === VAL-REMOVAL U1c-3: THE F-SITE STAGING SEAT AT FOUR BYTES.  Its own
+    -- block, so a concurrent TestMain edit stays disjoint.  THE END-TO-END
+    -- ACCEPTANCE IS A HAND MEASUREMENT, not a gate row: `argvroot` at
+    -- QBE_WORDWIDTH=32 with AOTRUN_ARGV=1 printed 3000003 (a = b = 3) at the
+    -- default heap and 3/3 at QBE_HEAP_MB=16, and 200000200 on the 200-arg
+    -- churn, where the pre-fix binary died rc 1 on this defun's own sentence
+    -- ("Rt.stage-apply is not width-ported yet").  A w32 GATE ROW IS REFUSED
+    -- HERE for the reason the f9-word row block above states: the 4-byte
+    -- reservation is address-space luck (~3% flaky).  What the suite pins is
+    -- the SPLICE and the SHAPE AGREEMENT, which is how every other w32-only
+    -- seat in this file is pinned. ===
+    , check "U1C-3 (Rt.stage-apply IS WIDTH-PORTED: the staged block's cells are VALUE cells, so the 4-byte arm copies with Rt.copyVals at the value stride and the 8-byte arm keeps Rt.copyWords VERBATIM) — the block is [closure, arg0 .. argN-1] at `s.layout.valSizeBytes` stride, i.e. 4 bytes at four bytes, and `Rt.copyWords` is the MACHINE-word copy (8 bytes a step at either width): one step would overwrite arg 0 with the closure cell's upper half and then stride two cells at a time, so the seat died by name instead (MEASURED pre-fix: argvroot at QBE_WORDWIDTH=32 -> rc 1, that sentence).  The port changes the CRITICAL PATH bytes at 32 and NOTHING at 64 (the frozen oracle)."
+        (let
+            splice32 =
+                Result.withDefault "" (Rt.spliceArm True 32 rawMidText)
+
+            splice64 =
+                Result.withDefault "" (Rt.spliceArm True 64 rawMidText)
+
+            sa32 =
+                defunText "Rt.stage-apply" splice32
+
+            sa64 =
+                defunText "Rt.stage-apply" splice64
+
+            tail32 =
+                defunText "Rt.apply-tail" splice32
+
+            tail64 =
+                defunText "Rt.apply-tail" splice64
+        in
+        allChecks
+            [ ( "the defun exists at BOTH widths (a row reading an empty body would be vacuous)", not (String.isEmpty sa32) && not (String.isEmpty sa64) )
+            , ( "the 4-byte arm no longer dies by name (no sentence, no Rt.die)", firstIndexOf "not width-ported" sa32 == -1 && firstIndexOf "Rt.die" sa32 == -1 )
+            , ( "the 4-byte copy is the VALUE-cell copy, one cell, at the block base", countOf "call Rt.copyVals(buf, fslot, 1);" sa32 == 1 )
+            , ( "...and the args start ONE VALUE CELL past it — the same `fslot + VALBYTES` `Rt.apply-tail` guards", countOf "call Rt.copyVals(buf + 4, argblock, nargs);" sa32 == 1 && countOf "if (args != fslot + 4)" tail32 == 1 )
+            , ( "the 4-byte block is `malloc(8 + (nargs + 1) * 4)` and the canary stays 8 RAW bytes below the base", countOf "malloc(8 + (nargs + 1) * 4)" sa32 == 1 && countOf "word buf = blk + 8;" sa32 == 1 )
+            , ( "no machine-word COPY survives in the 4-byte body (the word appears only in prose there)", countOf "call Rt.copyWords(" sa32 == 0 )
+            , ( "THE 8-BYTE ARM IS UNTOUCHED: copyWords at the base and at +8, no copyVals, the * 8 block, the + 8 shape guard", countOf "call Rt.copyWords(buf, fslot, 1);" sa64 == 1 && countOf "call Rt.copyWords(buf + 8, argblock, nargs);" sa64 == 1 && countOf "copyVals" sa64 == 0 && countOf "malloc(8 + (nargs + 1) * 8)" sa64 == 1 && countOf "if (args != fslot + 8)" tail64 == 1 )
+            , ( "the width regions are EXACTLY the two copies (the body itself is shared, so nothing else moved) — read on the RAW file, since the splice blanks every marker", countOf ">>> QBE_W32-ONLY" (defunText "Rt.stage-apply" rawMidText) == 1 && countOf ">>> QBE_W64-ONLY" (defunText "Rt.stage-apply" rawMidText) == 1 && countOf "QBE_W32-ONLY" sa32 == 0 )
+            , ( "`Rt.copyVals` has NO rtDeps edge from this defun (an edge would name an absent defun at 8 bytes — `unknown global`, MEASURED) and rides `Rt.word32Seeds` instead", List.member "Rt.copyVals" Rt.word32Seeds && Maybe.withDefault [] (Dict.get "Rt.stage-apply" Rt.rtDeps) == [ "Rt.copyWords" ] )
+            , ( "the needle is not vacuous: a `call Rt.copyVals(` is FOUND at 32 and ABSENT at 64; the machine-word call the reverse", countOf "call Rt.copyVals(" splice32 >= 1 && countOf "call Rt.copyVals(" splice64 == 0 && countOf "call Rt.copyWords(buf, fslot, 1);" splice64 == 1 && countOf "call Rt.copyWords(buf, fslot, 1);" splice32 == 0 )
+            ]
+        )
     , check "VAL-REMOVAL U1c-1 R9 (D1, the U1b review's F1) — THE PROVEN-INT COMPARE IS A VALUE-WORD COMPARE: `a != b` on two typed `int` parameters with `rep` ON (run.js's default) lowers at `word32Layout` to `=w ceqw` and NOT `=l ceql` — the hardcoded `=l ceql` was `invalid type for first operand %s in ceql` at qbe for a construct the width gate ADMITS, i.e. a 4-byte compile that died at assembly. The widening that follows stays `=l extuw` (the flag word is a `w` at both widths). At 8 bytes the compare is `=l ceql`, byte-identical to its pre-unit spelling"
         (let
             -- THE F1 SHAPE, in the form a hand-built probe can carry: the
