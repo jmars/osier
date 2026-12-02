@@ -17,14 +17,18 @@
 # gate run.  Both are named on their claim's SKIP line with the cost measured
 # here, so nothing is silently absent.
 #
-# COST TIERS (measured on the artifact host; see docs/artifact/README.md):
-#   --fast   the build + the Lean build + the counts + the fixture matrix
-#            + the battery                                   (~5 min)
-#   (default) + the fixture gate over the SPINE'S OWN ROWS (one --only
-#            invocation), the validator's fixture pins + sweep, and the staged
-#            interpreter's measured half                   (~15-20 min)
-#   --all    + the corpus byte-identity emit, the unit suite, the runTask
-#            recount                                    (~45 min on a busy host)
+# COST TIERS (MEASURED — see docs/artifact/README.md §3/§6; the numbers are
+# from a host running five other lanes, so they are upper bounds):
+#   --fast      build + Lean build + the counts + the fixture matrix + the
+#               document claims                                     (15 s)
+#   (default)   + the fixture gate over the SPINE'S OWN ROWS in ONE --only
+#               invocation, the validator's fixture pins + sweep, the battery,
+#               the corpus byte-identity emit               (~60 min loaded)
+#   --all       + the staged-interp measure and the runTask recount
+#                                                          (~75 min loaded)
+# The instruments are the cost: the gate re-typechecks the corpus per selected
+# row, the corpus emit is one node process per group, and the battery compiles
+# 30 probes.  A quiet host is several times faster; --jobs is passed through.
 # A tier the reviewer does not run is reported as SKIP with the exact command
 # and the measured cost, never silently.
 #
@@ -427,22 +431,25 @@ for c in "${SCRIPT_CMDS[@]:-}"; do [ -n "$c" ] && run_once "$c"; done
 # ---------------------------------------------------------------------------
 # PHASE 4 — evaluate every check and print one line per CLAIM.
 declare -A CLAIM_STATE CLAIM_DETAIL
-verdict() { # $1 = id, $2 = state (PASS|FAIL|STALE|SKIP), $3 = detail
+verdict() { # $1 = id, $2 = the state this CHECK reached (PASS|FAIL|STALE|SKIP), $3 = detail
   local id="$1" st="$2" d="$3"
-  # FAIL outranks PASS; STALE/SKIP only ever stand alone.
-  case "${CLAIM_STATE[$id]:-}" in
-    FAIL) return ;;
-    STALE|SKIP)
-      if [ "${CLAIM_STATE[$id]}" = PASS ]; then CLAIM_DETAIL[$id]="${CLAIM_DETAIL[$id]} | NOT DECIDED: $d"
-      else CLAIM_STATE[$id]="$st"; CLAIM_DETAIL[$id]="$d"
-      fi
-      return ;;
+  local cur="${CLAIM_STATE[$id]:-}"
+  # FAIL outranks everything; a claim PASSES only when all its checks passed; a
+  # SKIP/STALE half of an otherwise-PASSed claim stays VISIBLE on the line.
+  case "$st" in
+    FAIL) CLAIM_STATE[$id]=FAIL; CLAIM_DETAIL[$id]="$d" ;;
     PASS)
-      if [ "$st" = FAIL ]; then CLAIM_STATE[$id]=FAIL; CLAIM_DETAIL[$id]="$d"
-      elif [ "$st" = PASS ]; then CLAIM_DETAIL[$id]="${CLAIM_DETAIL[$id]} | $d"
-      fi
-      return ;;
-    *) CLAIM_STATE[$id]="$st"; CLAIM_DETAIL[$id]="$d" ;;
+      case "$cur" in
+        FAIL) ;;
+        "") CLAIM_STATE[$id]=PASS; CLAIM_DETAIL[$id]="$d" ;;
+        PASS) CLAIM_DETAIL[$id]="${CLAIM_DETAIL[$id]} | $d" ;;
+      esac ;;
+    STALE|SKIP)
+      case "$cur" in
+        FAIL) ;;
+        "") CLAIM_STATE[$id]="$st"; CLAIM_DETAIL[$id]="$d" ;;
+        PASS) CLAIM_DETAIL[$id]="${CLAIM_DETAIL[$id]} | NOT DECIDED: $d" ;;
+      esac ;;
   esac
 }
 

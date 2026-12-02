@@ -138,9 +138,21 @@ How a claim is decided, by class (`claims.md`'s `tier` column and the script's c
 - **skip** / **stale** — named with the command, the cost and the reason. Never silent.
 
 `--list`'s `tier` column: **fast** (seconds: the Lean build, the counts, the matrix, the document
-greps), **default** (adds the gate `--only` run, the validator's sweep, the battery, the corpus
-identity), **--all** (adds the staged-interp measure, the filtered unit suite, the runTask
+greps), **mid** (the default tier adds the gate `--only` run, the validator's sweep, the battery
+and the corpus identity), **all** (`--all` adds the staged-interp measure and the runTask
 recount), **never** (named and not run: §5).
+
+**Measured cost of each tier** on a host running five other lanes (so: upper bounds):
+
+| tier | what runs | wall time |
+|---|---|---|
+| `--fast` | the four builds (present after the first run) + `lake build` + the counts + the matrix + the document greps | **15 s** |
+| default | `--fast` + the gate `--only` over the spine's 105 rows (one invocation) + the validator's sweep + the battery + the corpus emit | **~60 min** (gate 1013 s, corpus 1218 s, battery 996 s) |
+| `--all` | the default + the staged-interp measure + the runTask recount | **~75 min** (staged 166 s, recount 267 s) |
+
+That is the honest arithmetic of the instruments the claims name; `--fast` is the ten-second look,
+and the tier you run is the budget you choose. A quiet host is several times faster — the corpus
+emit alone went from 37 min at its default width to 20 min at `OSIER_CORPUS_J=24`.
 
 ## 4. Measured on this tree, with the paper's frozen figures beside them
 
