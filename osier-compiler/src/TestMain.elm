@@ -30058,7 +30058,16 @@ midcPallocRootRows rt rawMidText =
                     && String.contains "call $q_Rt_x2erootPopTo(l %rwm)" ssa
                     && (firstIndexOf "%rwm =l loadl %rwg" ssa < firstIndexOf "call $q_Rt_x2erootPushValue" ssa)
                     && (firstIndexOf "call $q_Rt_x2erootPushValue" ssa < firstIndexOf "call $q_Uf2b_x2echurn" ssa)
-                    && (firstIndexOf "call $q_Rt_x2erootPopTo" ssa < firstIndexOf "ret %" ssa)
+                    && (let
+                            -- READ'S OWN FUNCTION, not the whole emit: the lowering
+                            -- prints `churn` first, so a whole-emit `firstIndexOf
+                            -- "ret %"` finds CHURN's return.  MEASURED (w545): the
+                            -- whole-emit form reds on a correct tree.
+                            readEmit =
+                                String.dropLeft (firstIndexOf "function l $q_Uf2b_x2eread" ssa) ssa
+                        in
+                        firstIndexOf "call $q_Rt_x2erootPopTo" readEmit < firstIndexOf "ret %" readEmit
+                       )
         )
     , check "PALLOC (F2b-b) THE SAME ROOTING ON THE OTHER ARM: the entry copy and the root rule are arm-blind (the copy is emitted under `rawAbi` on both arms, and kind 1's `Rt.gcScavValue` is each arm's own value walk), so the val-arm emit carries the same push and the same exit pop. A val-arm-only or word-arm-only root would ship the other arm with a stale copy"
         (case emitUserSsa rt f2bHazardMid of
@@ -30201,16 +30210,29 @@ midcPallocRootRows rt rawMidText =
                 not (String.contains "rootPushValue" ssa)
                     && not (String.contains "rootPopTo" ssa)
         )
-    , check "PALLOC (F2b-i) THE PUSHERS ARE SEEDED, AND ONLY WHEN A REACHED DEFUN ROOTS. A root push is a LOWER-GENERATED call site: no RawCall node for the GRef walk and no prim to seed it, so `Mid.Rt.structRootSeeds` is a GATED seed root. This row emits the SAME module WITH the runtime program attached: the rooted one carries both `q_Rt_x2erootPushValue` and `q_Rt_x2erootPopTo` as DEFUNS, the word-only control carries neither symbol at all. Ungated seeding would add both to every artifact and move the corpus"
-        (case ( emitUserSsaSeeded wordArmRt f2bHazardMid, emitUserSsaSeeded wordArmRt f2bWordOnlyMid ) of
-            ( Ok rooted, Ok plain ) ->
-                String.contains "function l $q_Rt_x2erootPushValue" rooted
-                    && String.contains "function l $q_Rt_x2erootPopTo" rooted
-                    && not (String.contains "q_Rt_x2erootPushValue" plain)
-                    && not (String.contains "q_Rt_x2erootPopTo" plain)
+    , check "PALLOC (F2b-i) THE PUSHERS ARE IN THE REAL PIPELINE'S EMIT, AND ONLY A ROOTED DEFUN EMITS A PUSH SITE. Driven through `QbeModule.compileEntry` — the native driver, with the runtime splice, the seed closure and U1/P2's dead-defun pass all in their SHIPPING settings — the rooted module's emit carries the `q_Rt_x2erootPushValue` call site and its exit `q_Rt_x2erootPopTo`, and the word-only control carries NEITHER. `MidRt.structRootSeeds` names both pushers, which is the fail-closed seed a future program needs when its runtime closure would otherwise drop a lower-generated callee (MEASURED: the pushers are also reachable through `Rt.rootPushValue(acc)` in the runtime's own apply arm, so today the seed changes no byte — the corpus's 196-artifact byte identity is the proof of that, and this row is what pins the CALL SITE's presence and its absence)."
+        (List.member "Rt.rootPushValue" Rt.structRootSeeds
+            && List.member "Rt.rootPopTo" Rt.structRootSeeds
+            && (case pallocEntrySsa wordArmRt "Uf2b.read" f2bHazardMid of
+                    Ok ssa ->
+                        String.contains "call $q_Rt_x2erootPushValue(l %rsa0_0)" ssa
+                            && String.contains "call $q_Rt_x2erootPopTo(l %rwm)" ssa
 
-            _ ->
-                False
+                    Err _ ->
+                        False
+               )
+            && (case pallocEntrySsa wordArmRt "Uf2w.read" f2bWordOnlyMid of
+                    Ok ssa ->
+                        -- THE SUFFIXED SPELLINGS, deliberately: a bare
+                        -- `q_Rt_x2erootPushValue` substring also matches the
+                        -- runtime's own `rootPushValueArray` call sites, which
+                        -- the emit carries whatever this module does.
+                        not (String.contains "call $q_Rt_x2erootPushValue(l %rsa0_0)" ssa)
+                            && not (String.contains "call $q_Rt_x2erootPopTo(l %rwm)" ssa)
+
+                    Err _ ->
+                        False
+               )
         )
     , -- ---- (F13) THE BLOCKER: the copy cannot move into the frame's slots ----
       check "PALLOC (F13-a) THE F13 BLOCKER, pinned at its source — WHY the entry copy cannot simply move into the parameter's reserved FRAME SLOTS (the design F13 was briefed to build, which was BUILT and MEASURED to be unsound).  A `.mid` struct's storage is a MIXED block, not a Value array: `struct S { v : val; n : word; }` is SIX words with `v` at byte 0 and `n` at byte 40, because a `val` field is 5 words INLINE (one Value word + four padding words) while a `word` field is a RAW word.  The word arm's frame walk scans every slot of the live prefix as a Value (`Rt.gcScavRoots` -> `gcScavValueArray(f + 24, live)`), and the word arm's `gcScavValue` decides by the LOW THREE BITS (`word tag = v & 7`, pinned below): tag 1 relocates, tag 7 IS the forwarded-young POISON sentinel, everything else is an immediate.  MEASURED (w482, `tools/qbe/qbe-mk.sh`, QBE_HEAP_MB=16, the same binary with ONE constant changed): with the copy in slots and the defun rooted, `o.n = 7` dies with `scavenge read a POISONED (forwarded young) body`, while `o.n = 0`, `= 1` and `= 8` print the correct `1`.  So this row is the alarm for the PREREQUISITE: the day a struct's storage is all GC-safe words (or the frame gains a per-word scan map), these numbers move and F13 can be re-decided on a sound basis"
@@ -30223,6 +30245,53 @@ midcPallocRootRows rt rawMidText =
             && String.contains "word tag = v & 7" rawMidText
         )
     ]
+
+
+{-| (mid-c G2) ROW (F2b-i)'s driver: the module through `QbeModule.compileEntry`,
+the NATIVE driver (runtime splice + seed closure + U1/P2), not the row's own
+lowering.  The entry key is the `.mid` defun itself — a struct parameter cannot
+be spelled in the Elm group, so nothing there calls it, but the reachability
+root is the key, which is enough for the seed decision to see a reached defun
+that roots.  The flag record is the shipping shape (`mono`/`midCons`/`rtLean`/
+`deadFn` ON, the word arm at 64); only the MEASUREMENT hatches are off.
+-}
+pallocEntrySsa : Rt.Runtime -> String -> String -> Result String String
+pallocEntrySsa rt entryKey midSrc =
+    QbeModule.compileEntry rt
+        []
+        [ "module T exposing (f)\n\nf : Int -> Int\nf x = x\n" ]
+        [ midSrc ]
+        entryKey
+        { flatten = True
+        , rep = True
+        , primDirect = True
+        , midRt = True
+        , midCons = True
+        , rtLean = True
+        , mono = True
+        , defunc = False
+        , affine = False
+        , deadFn = True
+        , affineCensus = False
+        , wordVal = True
+        , wordWidth = 64
+        , consArr = True
+        , rec = True
+        , typeSpec = True
+        , midGc = True
+        , cseLevel = 1
+        , midGcYoung = True
+        , leafFree = True
+        , fastPayload = True
+        , eqPtrFast = True
+        , typeCensus = False
+        , typeCtlLit = True
+        , lowCensus = False
+        , holeModel = ""
+        , holeK = 8
+        , holeSeed = 0
+        , holeCandidates = Dict.empty
+        }
 
 
 {-| (mid-c F2b) THE ENTRY-COPY REPRODUCER, inline: `read` is the FIRST defun
