@@ -1815,8 +1815,18 @@ parserIsSubString sub offset row col src =
         ( -1, row, col )
 
 
--- The first offset at or after `offset` where `sub` fits.  Failure: -1 and the
--- row/col advanced to the END of src (deviation 3).
+-- The first offset at or after `offset` where `sub` fits.  Success: the match
+-- START (it is `bigString.indexOf(sub, offset)` in elm/parser's kernel, so the
+-- terminator is NOT consumed) with the row/col advanced PAST the match.  That
+-- split is the kernel's own: `_Parser_findSubString` sets
+-- `target = newOffset + smallString.length`, walks row/col up to `target`, and
+-- then returns `newOffset`.  So `chompUntil "|" |. symbol "|"` leaves the "|"
+-- for the `symbol` (the consumer-breaking idiom that used to fail here), and
+-- the (row, col) we report is elm's -- past the match, deliberately, because
+-- that is the pair the kernel returns.
+--
+-- Failure: -1 and the row/col advanced to the END of src (deviation 3 -- the
+-- kernel walks to `bigString.length` when `indexOf` misses, and so do we).
 parserFindSubString : String -> Int -> Int -> Int -> String -> ( Int, Int, Int )
 parserFindSubString sub offset row col src =
     parserFindHelp sub (String.length sub) offset (String.length src - String.length sub) row col src
@@ -1836,7 +1846,7 @@ parserFindHelp sub n i end row col src =
             ( r2, c2 ) =
                 parserWalk i (i + n) row col src
         in
-        ( i + n, r2, c2 )
+        ( i, r2, c2 )
 
     else
         let
