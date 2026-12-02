@@ -1961,6 +1961,263 @@ boundaryHelpers =
     ]
 
 
+{-| THE 4-BYTE WORD'S MARSHALLING SURFACE (VAL-REMOVAL V2/J4) — the
+`__box_*`/`__unbox_*` twins for `word32Layout`, or `Nothing` when this name is
+not word-shaped (the heap seats, `__boot`) or is a seat this unit leaves
+FAIL-CLOSED (the two closure helpers, which trap on use).
+
+THE ABI, stated once.  At w32 a Value IS one 32-bit word — `payload << tagBits`
+for a fixnum, `body + heapPtrTag` for a heap object — and the module's i64
+parameters carry it sign-extended (this emitter's "a cell pointer is an i64
+holding an i32 address").  So:
+
+  * `__box_int` is the IDENTITY of the word (a fixnum is its own box), and the
+    host is what builds the word (`Js.Emit`'s `$mkfixnum`);
+  * `__box_bool` writes the instance's TWO immediates (`tagTrue`/`tagFalse`),
+    which is why `booleanSplit` makes it a compare rather than a payload bit;
+  * every HEAP box needs the runtime's GC HEADER, which a val cell does not have:
+    the 2-word header sits BEFORE the body and its KIND CODE
+    (`kind << heapKindShift`) is what a word-arm tag test reads.  The scan bit
+    is DERIVED from the code (`RtLayout.heapKindScanned`, as `Rt.kindHdr` does)
+    and the CLASS field is written 0 — no collector runs in this module (its
+    `Rt.collect` is the synthesized bump-nil body), so nothing reads a class.
+
+THE KIND CODE IS THE VALTAG INTEGER, NOT THE INSTANCE'S TAG FIELD — and that is
+the one way this file can be got wrong silently: at `word32Layout` the tag
+FIELDS are the low-3-bit word tags (`tagCons`/`tagVector`/`tagString`/... are all
+1, `heapPtrTag`), so a header written from `l.tagCons` would say "code 1" for
+every object.  The header's bits 24..27 are the `RtLayout` MODULE-level constants
+(the ValTag integers: cons 4, vector 10, float 12, stream 11, string 1, symbol
+2) — the same numbers `runtime.mid`'s KIND-CONTRACT block lists and
+`heapKindScanned` takes.  MEASURED (the probe): every box read back kind 1 until
+the constants were the module-level ones.
+
+WHAT A BODY WORD IS, per code, is the runtime's own layout (RtLayout's "WHERE A
+WORD-ARM STRING KEEPS ITS LENGTH" and the string/closure seats): a string is
+`[byte pointer, length]`, a cons/vector is `count` Value words, a float is the
+f64's 8 bytes at body unit 0, a stream is `[fd, flags]`.
+
+THE CLOSURE SEATS ARE NOT PORTED and they TRAP rather than read the val cell's
+shape: a w32 closure body is `[code, arity, captures..]` with the arity a
+FIXNUM (`count * 8`) and the host marker's polarity checked by `rt_callN`, and
+that seat is J4's remaining work.  A trap is loud; a val-shaped read would be a
+silent wrong number.
+-}
+wordHelperFunc : Fx -> String -> Maybe Helper
+wordHelperFunc fx name =
+    let
+        l =
+            fx.layout
+
+        allocIdx =
+            Maybe.withDefault 0 fx.alloc
+
+        headerBytes =
+            2 * l.wordBytes
+
+        hdr kind =
+            i32c ((if RtLayout.heapKindScanned kind then 2 else 0) + kind * (2 ^ l.heapKindShift))
+
+        -- THE UNTAGGED BODY ADDRESS (`w & untagMask`) — defined before its
+        -- readers because the self-host front end (this file is in
+        -- `selfhost/manifest.json`) does not resolve a FORWARD reference in a
+        -- `let` (MEASURED: `--emit-check` answered "type error ... unknown name:
+        -- bodyOf" when this binding sat below `kindOfBody`).
+        bodyOf =
+            w32 (lget 0) ++ i32s (0 - (l.tagMask + 1)) ++ [ 0x71 ]
+
+        tagged slot =
+            lget slot ++ i64c headerBytes ++ [ 0x7C ] ++ i64c 1 ++ [ 0x84 ]
+
+        unit slot i =
+            off (lget slot) (headerBytes + l.wordBytes * i)
+
+        -- THE HEADER'S SECOND WORD IS THE COUNT (`gcAlloc` writes it at
+        -- `cursor - 1`), which is where a word-arm VECTOR's length lives
+        -- (`wordVecLen` reads `body + heapHeaderOffset + wordBytes`).  It is
+        -- written by every box below: right for a scanned body, and unread for a
+        -- raw one (a string's length is body unit 1, `allocRaw`'s own count is a
+        -- byte-derived number no reader of this module asks for).
+        countWord slot =
+            off (lget slot) (headerBytes - l.wordBytes)
+
+        -- The header word's KIND CODE, `(hdr >> heapKindShift) & heapKindMask`,
+        -- read at `body + heapHeaderOffset`.
+        kindOfBody =
+            bodyOf
+                ++ i32s (0 - headerBytes)
+                ++ [ 0x6A, 0x28, 0x02, 0x00 ]
+                ++ i32c l.heapKindShift
+                ++ [ 0x76 ]
+                ++ i32c l.heapKindMask
+                ++ [ 0x71 ]
+
+        cell kind units words arity =
+            Just
+                { name = name
+                , arity = arity
+                , results = 1
+                , body =
+                    localGroups [ 1 ]
+                        ++ i64c (headerBytes + units * l.wordBytes)
+                        ++ callIdx allocIdx
+                        ++ lset 2
+                        ++ store32 (lget 2) (hdr kind)
+                        ++ store32 (countWord 2) (i32c units)
+                        ++ List.concat (List.indexedMap (\i w -> store32 (unit 2 i) w) words)
+                        ++ tagged 2
+                        ++ [ 0x0B ]
+                }
+
+        unary body =
+            Just { name = name, arity = 1, results = 1, body = localGroups [] ++ body ++ [ 0x0B ] }
+    in
+    case name of
+        "__box_int" ->
+            -- THE WORD IS THE BOX: `$boxedInt` hands `n * 2^tagBits`.
+            unary (lget 0)
+
+        "__box_bool" ->
+            -- `tagTrue + (flag == 0)` — the boolean WRITE's own arithmetic
+            -- (RtLayout's `booleanSplit`: the two immediates are adjacent).
+            unary (w32 (lget 0) ++ [ 0x45 ] ++ i32c l.tagTrue ++ [ 0x6A, 0xAC ])
+
+        "__box_nil" ->
+            Just { name = name, arity = 0, results = 1, body = localGroups [] ++ i64c l.tagNil ++ [ 0x0B ] }
+
+        "__box_float" ->
+            -- Locals: 1 = block (arity 1, so the first local is index 1).  The
+            -- double's 8 bytes ARE body units 0..1, so one i64 store covers
+            -- both (alignment is a hint, never a trap).
+            Just
+                { name = name
+                , arity = 1
+                , results = 1
+                , body =
+                    localGroups [ 1 ]
+                        ++ i64c (headerBytes + 2 * l.wordBytes)
+                        ++ callIdx allocIdx
+                        ++ lset 1
+                        ++ store32 (lget 1) (hdr RtLayout.tagFloat)
+                        ++ store64 (unit 1 0) (lget 0)
+                        ++ tagged 1
+                        ++ [ 0x0B ]
+                }
+
+        "__box_string" ->
+            cell RtLayout.tagString 2 [ w32 (lget 0), w32 (lget 1) ] 2
+
+        "__box_symbol" ->
+            cell RtLayout.tagSymbol 2 [ w32 (lget 0), w32 (lget 1) ] 2
+
+        "__box_cons" ->
+            cell RtLayout.tagCons 2 [ w32 (lget 0), w32 (lget 1) ] 2
+
+        "__box_stream" ->
+            cell RtLayout.tagStream 2 [ w32 (lget 0), w32 (lget 1) ] 2
+
+        "__box_vector" ->
+            -- `__box_vector(n, args)`: the host STAGES the n element words (the
+            -- same array `__box_vector` takes at the val arm), so the body is
+            -- one `memory.copy` of `n` words.  Locals: 2 = block, 3 = i (used
+            -- by the dynamic size only through the stack).
+            Just
+                { name = name
+                , arity = 2
+                , results = 1
+                , body =
+                    localGroups [ 1 ]
+                        ++ i64c headerBytes
+                        ++ lget 0
+                        ++ i64c l.wordBytes
+                        ++ [ 0x7E, 0x7C ]
+                        ++ callIdx allocIdx
+                        ++ lset 2
+                        ++ store32 (lget 2) (hdr RtLayout.tagVector)
+                        ++ store32 (countWord 2) (w32 (lget 0))
+                        ++ w32 (off (lget 2) headerBytes)
+                        ++ w32 (lget 1)
+                        ++ w32 (lget 0)
+                        ++ i32c l.wordBytes
+                        ++ [ 0x6C ]
+                        ++ [ 0xFC, 0x0A, 0x00, 0x00 ]
+                        ++ tagged 2
+                        ++ [ 0x0B ]
+                }
+
+        "__box_lambda" ->
+            Just { name = name, arity = 2, results = 1, body = localGroups [] ++ [ 0x00, 0x0B ] }
+
+        "__unbox_lambda" ->
+            Just { name = name, arity = 1, results = 1, body = localGroups [] ++ [ 0x00, 0x0B ] }
+
+        "__vec_get" ->
+            Just
+                { name = name
+                , arity = 2
+                , results = 1
+                , body =
+                    localGroups []
+                        ++ bodyOf
+                        ++ w32 (lget 1)
+                        ++ i32c l.wordBytes
+                        ++ [ 0x6C, 0x6A, 0x28, 0x02, 0x00, 0xAC, 0x0B ]
+                }
+
+        "__unbox_tag" ->
+            unary (w32 (lget 0) ++ i32c l.tagMask ++ [ 0x71, 0xAC ])
+
+        "__unbox_bool" ->
+            unary (w32 (lget 0) ++ i32c l.tagTrue ++ [ 0x46, 0xAC ])
+
+        "__unbox_int" ->
+            -- A NUMBER HAS TWO WORD ENCODINGS (RtLayout's AREA 4): the `...000`
+            -- fixnum is `word >> tagBits`, a boxed (code-13) one carries the raw
+            -- i32 in body unit 0.
+            unary
+                (w32 (lget 0)
+                    ++ i32c l.tagMask
+                    ++ [ 0x71, 0x45 ]
+                    ++ ifShape
+                        (w32 (lget 0) ++ i32c l.tagBits ++ [ 0x75, 0xAC ])
+                        (bodyOf ++ [ 0x28, 0x02, 0x00, 0xAC ])
+                )
+
+        "__unbox_float" ->
+            -- The f64's bits: an i64.load AT the body address (the address is
+            -- the 4-byte word, so no wrap is needed — unlike `load64`, whose
+            -- argument is an i64).
+            unary (bodyOf ++ [ 0x29, 0x03, 0x00 ])
+
+        "__unbox_data" ->
+            unary (bodyOf ++ [ 0x28, 0x02, 0x00, 0xAC ])
+
+        "__unbox_len" ->
+            -- TWO SHAPES, and the KIND decides (this node is what `$unboxVal`
+            -- asks for a string or a vector): a VECTOR's length is the header's
+            -- count word (`body + heapHeaderOffset + wordBytes`, `wordVecLen`'s
+            -- own address — body unit 1 is element 1), while a STRING's byte
+            -- length is body unit 1 (`allocRaw`'s shape).  A record shares the
+            -- vector's shape.
+            unary
+                (kindOfBody
+                    ++ i32c RtLayout.tagVector
+                    ++ [ 0x46 ]
+                    ++ kindOfBody
+                    ++ i32c RtLayout.tagRecord
+                    ++ [ 0x46, 0x72 ]
+                    ++ ifShape
+                        (bodyOf
+                            ++ i32s (l.wordBytes - headerBytes)
+                            ++ [ 0x6A, 0x28, 0x02, 0x00, 0xAC ]
+                        )
+                        (bodyOf ++ i32c l.wordBytes ++ [ 0x6A, 0x28, 0x02, 0x00, 0xAC ])
+                )
+
+        _ ->
+            Nothing
+
+
 {-| One helper: its name, parameter count, result count and CODE BODY (local
 declarations, code, end).
 -}
@@ -1978,6 +2235,27 @@ helperFunc fx name =
                 Nothing ->
                     Err "wasm: the boundary helpers need the heap (this module was emitted without it)"
     in
+    case wordHelperFunc fx name of
+        Just helper ->
+            -- VAL-REMOVAL V2/J4: THE 4-BYTE WORD'S BOUNDARY ABI.  At
+            -- `word32Layout` a Value IS one 32-bit word (`payload << 3` for a
+            -- fixnum, `body | 1` for a heap object), so this marshalling
+            -- surface is a different set of instructions: the val bodies below
+            -- would allocate 4 bytes and `store64` a cell's tag+payload into
+            -- them.  The branch is keyed on `fx.word32`, so a val artifact's
+            -- bytes are untouched by construction.
+            Ok helper
+
+        Nothing ->
+            helperFuncVal fx cell allocCall name
+
+
+{-| The helper bodies this emitter has always had, unchanged: the val arm's
+cell marshalling.  Every name `wordHelperFunc` answers `Nothing` for (the heap
+seats, `__boot`, and the two closure seats) lands here at either layout.
+-}
+helperFuncVal : Fx -> Cell -> Result String Bytes -> String -> Result String Helper
+helperFuncVal fx cell allocCall name =
     case name of
         "__alloc" ->
             allocCall
