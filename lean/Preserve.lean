@@ -17,7 +17,14 @@ SCOPE, held deliberately tight:
     than added to `HasType`, so this file does not re-emit Typing.lean and does
     not force a new case into TypingStore's `weakenTy`/`weakenBr` total
     functions. This is a FINDING: preservation for selection is not even
-    STATEABLE against `HasType` without it.
+    STATEABLE against `HasType` without it. The relation has TWO bases — `nil`
+    closes a literal at `Row.empty`, and `openTail` types the literal's EMPTY
+    remainder at a row VARIABLE (`Row.var ρ`), the open tail the implementation
+    gives a literal (`Type/Infer.elm`:3063-3071, the fresh `KRow` tail). The
+    second base is not decoration: with `nil` alone EVERY derivation is closed,
+    so a hypothesis `tailVar r = some ρ` has no instance and the discharge
+    theorems state nothing (the stage-3 review's F1; §14 below is the
+    non-vacuity witness).
   * SELECT preservation (both `sel` and the DISCHARGED `selDisch`), UPDATE
     preservation (`upd`), the DISCHARGED update `updDisch` (R-UPD-DISCH, §11 —
     the record rule that had no preservation theorem), the two-tier soundness
@@ -79,25 +86,32 @@ inductive Step : Expr -> Expr -> Prop where
 -- 2. Static first-occurrence type (at the FULL `Row` of Typing.lean)
 --------------------------------------------------------------------------------
 
-/-- Static first occurrence: the type at the FIRST `ℓ` in the row's field
-prefix (the row-level mirror of the dynamic `firstOccurrence`; `none` at a bare
-tail variable or empty tail, because a tail variable exposes no known field). -/
-def firstType : Row -> Label -> Option Ty
-  | Row.field l t r, m => if l = m then some t else firstType r m
-  | Row.empty, _ => none
-  | Row.var _, _ => none
+/- `firstType` (the type at the FIRST `ℓ` in a row's KNOWN prefix) now lives in
+Typing.lean's row algebra, beside `restrict` whose walk it mirrors: the
+absent-label guard of `HasType.selDisch`/`updDisch` is stated with it, and the
+rules cannot mention a definition this file owns. Section uses are unchanged
+(`open Typing` brings it in). -/
 
 --------------------------------------------------------------------------------
 -- 3. Record-literal typing (the rule the skeleton omits)
 --------------------------------------------------------------------------------
 
-/-- **R-REC** (the missing rule). A closed record literal `{ (ℓ₁,v₁) :: … }`
-types against a row whose field prefix is exactly `(ℓ₁,t₁) :: …` — head-field to
+/-- **R-REC** (the missing rule). A record literal `{ (ℓ₁,v₁) :: … }` types
+against a row whose field prefix is exactly `(ℓ₁,t₁) :: …` — head-field to
 head-field. Declared as a SEPARATE relation (not a `HasType` constructor) so
-Typing.lean and TypingStore.lean are untouched; see the header's finding. -/
+Typing.lean and TypingStore.lean are untouched; see the header's finding.
+
+The TWO bases: `nil` is the CLOSED literal (`{} : {}`), `openTail` is the literal
+whose remainder is an UNKNOWN tail (`{ (ℓ,v) :: … } : { ℓ : t | ρ }`). The
+implementation gives a literal a fresh ROW VARIABLE as its tail
+(`Type/Infer.elm`:3063-3071), so `openTail` is the faithful base and `nil` is its
+closed instance. Without `openTail` the relation types only closed rows, and a
+discharge theorem (which needs `tailVar r = some ρ`) has no derivation to be
+about — §14. -/
 inductive RecordHasType (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) :
     List (Label × Expr) -> Row -> Prop where
   | nil : RecordHasType Γ CEnv Δ R [] Row.empty
+  | openTail (ρ : RowVar) : RecordHasType Γ CEnv Δ R [] (Row.var ρ)
   | cons {ℓ : Label} {v : Expr} {t : Ty} {fs : List (Label × Expr)} {r : Row} :
       HasType Γ CEnv Δ R v t ->
       RecordHasType Γ CEnv Δ R fs r ->
@@ -122,6 +136,9 @@ theorem record_first_occ {Γ : Ctx} {CEnv : CtorEnv} {Δ : Store} {R : Rigid}
   | nil =>
       intro ℓ v t hf ht
       cases hf
+  | openTail ρ =>
+      intro ℓ v t hf ht
+      cases hf
   | cons hv hrest ih =>
       rename_i hℓ hv' ht' hfs hr'
       intro ℓ v t hf ht
@@ -144,6 +161,7 @@ theorem record_domain {Γ : Ctx} {CEnv : CtorEnv} {Δ : Store} {R : Rigid}
   intro h
   induction h with
   | nil => intro x; simp [containsLabel, contains]
+  | openTail ρ => intro x; simp [containsLabel, contains]
   | cons hv hrest ih =>
       intro x
       unfold containsLabel contains
@@ -633,10 +651,19 @@ substitution lemma:
 THE HYPOTHESIS THAT MATTERS: `firstType r ℓ = none`. It is the implementation's
 `restrictField`-fails precondition (`Type/Infer.elm` `dischargeSetterM` :3083,
 reached only where `restrictField` :3168 fails — measured on this tree; the
-calculus doc's R-UPD-DISCH prints the same as `restrict(known, ℓ) fails`, §2.4);
-`HasType.updDisch` does not carry it. Without it the conclusion is FALSE (see
-§13): with `ℓ` already in the known prefix the rule's result row's first `ℓ` is
-the PREFIX occurrence's type, while the runtime's first `ℓ` is the new value.
+calculus doc's R-UPD-DISCH prints the same as `restrict(known, ℓ) fails`, §2.4),
+and it is now the RULE's own premise too: `HasType.updDisch` carries it (the
+stage-3 fix round; `HasType.selDisch` likewise). The theorem repeats it because
+its record premise is stated separately from the rule application. WITHOUT it
+the conclusion is FALSE: with `ℓ` already in the known prefix the rule's result
+row's first `ℓ` is the PREFIX occurrence's type, while the runtime's first `ℓ`
+is the new value (§13 pins the divergence).
+
+WHAT THE PROOF RESTS ON, named because a previous round's commit message got it
+wrong: `firstType_subst_rowvar` (the equation's head is the expanded row's first
+`ℓ`), `contains_substRowVarRow` (substitution's label set) and `record_domain`
+(static domain = dynamic label set). It does NOT use `upd_prepend_preserves` —
+that is R-UPD's prepend law, used by §12.
 
 RESIDUE (named, not papered over): for a label `x ≠ ℓ` that `r`'s prefix
 already carries, the discharged row's field type is the SUBSTITUTED one
@@ -723,12 +750,15 @@ theorem record_weakening_right {Γ : Ctx} {CEnv : CtorEnv} {Δ : Store} {R : Rig
   intro h
   induction h with
   | nil => exact RecordHasType.nil
+  | openTail ρ => exact RecordHasType.openTail ρ
   | cons hv _ ih => exact RecordHasType.cons (TypingStore.weakening_right_ty hΔ' hv) ih
 
 /-- **The SELECT half of §12.** The discharged selection, checked at a store
 extension: the field's value is typed at the equation's head type at `Δ ++ Δ'`
 — the record's derivation weakens with `hΔ'` and the discharge is read
-syntactically, so no unifier and no result check enters. -/
+syntactically, so no unifier and no result check enters. INHABITED, not vacuous:
+`r = Row.var ρ` with `fs = [(ℓ, v)]` at the substituted row `{ ℓ : t' | ρ'' }`
+is a derivation (`cons hv (openTail ρ'')`), and §14's witness uses it. -/
 theorem selDisch_preserves_under_extension {Γ : Ctx} {CEnv : CtorEnv} {Δ Δ' : Store}
     {R : Rigid} {fs : List (Label × Expr)} {r : Row} {ℓ : Label} {ρ ρ'' : RowVar}
     {t' : Ty} {v : Expr}
@@ -744,12 +774,18 @@ theorem selDisch_preserves_under_extension {Γ : Ctx} {CEnv : CtorEnv} {Δ Δ' :
     firstType_subst_rowvar r ρ ℓ t' ρ'' htail hnot
   exact record_first_occ (record_weakening_right Δ' hΔ' hrec) ℓ v t' hocc hft
 
-/-- **Stage 3 under a store extension: the record reduction's typing and the
-branch-result check survive the SAME `Δ ++ Δ'`.** The record half needs
-`hΔ'` (through `weakening_right_ty`, directly and via
-`record_weakening_right`); the result half is UNCONDITIONAL
-(`result_weakening_right`) — the asymmetry stage 2 recorded. -/
-theorem upd_preserves_under_extension {Γ : Ctx} {CEnv : CtorEnv} {Δ Δ' : Store}
+/-- **Update's prepend law and the branch-result check, under a store
+extension.** `upd_prepend_preserves`'s statement (the record is typed at the
+PREPENDED row `{ ℓ : t_v | r }`) survives `Δ ++ Δ'`, and the branch-result check
+`Result Δ R t_b t_r Verdict.ok` survives it too. The record half needs `hΔ'`
+(through `record_weakening_right` and `weakening_right_ty`); the result half is
+UNCONDITIONAL (`result_weakening_right`) — the asymmetry stage 2 recorded.
+
+NAMED FOR WHAT IT PROVES (a previous round called it
+`upd_preserves_under_extension`, which reads as `upd_preserves`'s domain
+statement at `Δ ++ Δ'`; it is not that — the first conjunct is the PREPEND law,
+the convergence point of `Step.upd`). -/
+theorem prepend_typing_and_result_preserve_under_extension {Γ : Ctx} {CEnv : CtorEnv} {Δ Δ' : Store}
     {R : Rigid} {fs : List (Label × Expr)} {r : Row} {ℓ : Label} {v : Expr}
     {t_v t_b t_r : Ty}
     (hΔ' : ∀ r, ¬ InsertionRejected Δ' r)
@@ -783,29 +819,28 @@ but that ACCEPT is untypeable, so the record theorems above are stated for
 derivations and never for a rebuild-accepted branch result. Keep the same honesty in the paper: the
 mechanization is the safe direction, not the faithful one.
 
-THE SKELETON IS ALSO LOOSER IN ONE PLACE (found while proving §11, and it is
-the opposite direction). The two DISCHARGED record rules omit the
-implementation's absent-label guard:
-  * `HasType.selDisch` (Typing.lean:685-689) has no `firstType r ℓ = none`;
-    the doc licenses the rule by the FAILURE of the global unification (§2.4
-    "on rigid failure: R-SEL-DISCH below"), which fails only when the known
-    prefix does not carry `ℓ`, and `selDisch_preserves` already had to carry the
-    guard as a THEOREM hypothesis.
-  * `HasType.updDisch` (Typing.lean:698-705) has no such premise either, while
-    the calculus doc's R-UPD-DISCH prints `restrict(known, ℓ) fails` (§2.4) and
-    the implementation reaches the rule only after `restrictField` fails
-    (`Type/Infer.elm` :3168, `dischargeSetterM` :3083).
-WITHOUT THE GUARD THE RULE OVER-ACCEPTS, and concretely: let
-`r = { x : Int | ρ }` and `ρ ≐ { x : Bool | ρ'' } ∈ Δ` (the label `x` in the
-known prefix AND in the equation's head). The rule's result row is
-`r[ρ := { x : t_v | ρ'' }]`, whose FIRST `x` is the prefix's `Int` — but the
-runtime's first `x` after cons-prepend-shadow is the NEW value `v`, and the rule
-only requires `Unifies t_v Bool`, so it types a record whose first `x` is a
-`Bool` as one whose first `x` is an `Int`. The fix is one premise on each rule
-plus its pass-through in TypingStore's weakening arms; it is NOT taken here
-because it changes the rule set the paper's §2.4 prints and every `file:line`
-in the doc's rule inventory, which is the lander's unit. §11 carries the guard
-as a hypothesis instead, exactly as `selDisch_preserves` already did.
+THE LOOSER DIRECTION IS CLOSED AT THE RULE (the stage-3 fix round). The two
+DISCHARGED record rules originally omitted the implementation's absent-label
+guard, and §11 had to carry it as a theorem hypothesis. `HasType.selDisch` and
+`HasType.updDisch` now carry `firstType r ℓ = none` as a RULE premise
+(Typing.lean; the pass-through in TypingStore's weakening arms is premise-only —
+the guard mentions neither Δ nor R). That premise is exactly the printed
+R-UPD-DISCH's `restrict(known, ℓ) fails` (§2.4) and exactly the implementation's
+seat: `restrictField` fails, then `dischargeSetterM`
+(`Type/Infer.elm`:3046 -> :3083; `restrictField` :3168). So the rules, the lemma
+set and the paper now agree, and the guard is no longer an extra assumption
+that a theorem has to carry.
+
+WITHOUT IT THE RULE OVER-ACCEPTS, and concretely: let `r = { x : Int | ρ }` and
+`ρ ≐ { x : Bool | ρ'' } ∈ Δ` (the label `x` in the known prefix AND in the
+equation's head). The rule's result row is `r[ρ := { x : t_v | ρ'' }]`, whose
+FIRST `x` is the prefix's `Int` — but the runtime's first `x` after
+cons-prepend-shadow is the NEW value `v`, and the rule only requires
+`Unifies t_v Bool`, so it would type a record whose first `x` is a `Bool` as one
+whose first `x` is an `Int`. The guard removes the step: on this row
+`firstType r "x" = some Int`, so the premise FAILS; the implementation takes the
+R-UPD path (restrict SUCCEEDS) and `unifyM tv Int` REFUSES the Bool value. The
+four facts below are machine-checked on that exact shape.
 
 THE THIRD DIRECTION — update's pre-existing fields. §11 proves the discharged
 update's NEW head and its DOMAIN; for a label `x ≠ ℓ` already in the known
@@ -813,28 +848,127 @@ prefix the discharged row's field type is the substituted one, so typing that
 field's value at it is Stage 4's substitution lemma, not a record obligation.
 `upd_prepend_preserves` states the same fact at the un-substituted prepended row
 `{ ℓ : t_v | r }`, where it is complete.
-
-Below, the LOOSER direction is pinned as two machine-checked facts on the exact
-shape rather than left as prose: with `r = { x : Int | ρ }` and the equation's
-body `{ x : Bool | ρ'' }`, the rule's result row still reads `x` at the OLD
-type, because substitution rewrites only `r`'s tail.
 -/
 
 
-/-- The shape of §13's looseness: `r = { x : Int | ρ }` with the equation body
-`{ x : Bool | ρ'' }`. The rule's result row is `r[ρ := { x : Bool | ρ'' }]`, and
-its FIRST `x` is the known prefix's `Int` — the substituted body's `Bool` is
-shadowed by the prefix, exactly as `firstType`'s first-match rule says. -/
+/-- **The rule's premise IS the implementation's precondition**: `firstType r ℓ`
+walks exactly the KNOWN prefix that `restrict` walks, so "the prefix does not
+carry `ℓ`" says the same thing in either spelling — and `restrictField`
+(`Type/Infer.elm`:3168) is the `restrict` spelling. This is what licenses the
+guard on `HasType.selDisch`/`updDisch` as the implementation's own condition. -/
+theorem firstType_none_iff_restrict_none (r : Row) (ℓ : Label) :
+    firstType r ℓ = none ↔ restrict r ℓ = none := by
+  refine Row.rec (motive_1 := fun _ => True)
+      (motive_2 := fun r => firstType r ℓ = none ↔ restrict r ℓ = none)
+      (motive_3 := fun _ => True)
+      (fun a => by trivial)
+      (fun n ts ih => by trivial)
+      (fun a b iha ihb => by trivial)
+      (fun ts ih => by trivial)
+      (fun r' ih => by trivial)
+      (fun B t iht => by trivial)
+      (by simp [firstType, restrict])
+      (fun l t r' ihTy ihRow => by
+        by_cases hl : l = ℓ
+        · subst hl
+          simp [firstType, restrict]
+        · simp only [firstType, restrict, hl, ite_false]
+          cases hres : restrict r' ℓ with
+          | none =>
+              have hf : firstType r' ℓ = none := ihRow.mpr hres
+              simp [hf]
+          | some p =>
+              rcases p with ⟨t'', r''⟩
+              have hf : ¬ firstType r' ℓ = none := fun h => by
+                rw [ihRow.mp h] at hres
+                cases hres
+              simp [hf])
+      (by simp [firstType, restrict])
+      (by trivial)
+      (fun h tl ihh iht => by trivial)
+      r
+
+/-- **The guard fails on §13's base row**: `r = { x : Int | ρ }` already carries
+`x`, so `firstType r "x = none` is FALSE and the guarded discharge rule cannot
+take the step. -/
+example (ρ : RowVar) :
+    firstType (Row.field "x" (Ty.tcon "Int" []) (Row.var ρ)) "x" = some (Ty.tcon "Int" []) := by
+  simp [firstType]
+
+/-- **And the implementation takes the OTHER path**: `restrict` SUCCEEDS on the
+same row, exactly as `restrictField` does at `Infer.elm:3168`, so the update is
+checked by R-UPD (`unifyM tv Int` then refuses a `Bool` value). -/
+example (ρ : RowVar) :
+    restrict (Row.field "x" (Ty.tcon "Int" []) (Row.var ρ)) "x"
+      = some (Ty.tcon "Int" [], Row.var ρ) := by
+  simp [restrict]
+
+/-- What the UNGUARDED rule would have read: `r[ρ := { x : Bool | ρ'' }]`'s first
+`x` is the known prefix's `Int` — the substituted body's `Bool` is shadowed by
+the prefix, exactly as `firstType`'s first-match rule says. -/
 example (ρ ρ'' : RowVar) :
     firstType (substRowVarRow ρ (Row.field "x" (Ty.tcon "Bool" []) (Row.var ρ''))
       (Row.field "x" (Ty.tcon "Int" []) (Row.var ρ))) "x" = some (Ty.tcon "Int" []) := by
   simp [firstType, substRowVarRow, substRowVar]
 
 /-- The other side: at the PREPENDED row (what the reduction actually builds,
-`{ x = v } :: fs`), the first `x` is the NEW field's type. Together with the
-previous fact this is the divergence the absent-label guard removes. -/
+`{ x = v } :: fs`), the first `x` is the NEW field's type — the divergence the
+guard removes. -/
 example (r : Row) (t_v : Ty) :
     firstType (Row.field "x" t_v r) "x" = some t_v := by
   simp [firstType]
+
+--------------------------------------------------------------------------------
+-- 14. NON-VACUITY: an open-tail derivation and the theorems that consume it
+--------------------------------------------------------------------------------
+
+/- The review's F1 was that §11's theorems had ZERO instances: with `nil` as the
+only base, every `RecordHasType` derivation was at a CLOSED row, so no
+derivation could satisfy `tailVar r = some ρ`. `RecordHasType.openTail` is the
+missing base; the two witnesses below DERIVE the hypotheses and apply the
+theorems, so the statements are inhabited. `hv : HasType … v t_v` is the one
+premise left as a parameter (a value's typing is orthogonal — the arm adds no
+rule about values); it is itself inhabited (`HasType.var`). -/
+
+/-- **The open-tail derivation `{ } : { ρ }`** — the base the closed-only
+relation was missing. It is what makes `tailVar r = some ρ` and
+`firstType r ℓ = none` simultaneously satisfiable. -/
+theorem record_open (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (ρ : RowVar) :
+    RecordHasType Γ CEnv Δ R [] (Row.var ρ) :=
+  RecordHasType.openTail ρ
+
+/-- **NON-VACUITY OF §11.** With `fs = []` and `r = Row.var ρ` — the
+open-tail derivation above — `updDisch_preserves`'s hypotheses hold and its
+conclusion follows for a REAL instance: `firstType (substRowVarRow ρ
+{ ℓ : t_v | ρ'' } (Row.var ρ)) ℓ = some t_v` and the dynamic label set is the
+discharged row's. This is the instance the review demanded: the step below
+names the consuming theorem on its first line. -/
+theorem updDisch_preserves_open_tail {Γ : Ctx} {CEnv : CtorEnv} {Δ : Store} {R : Rigid}
+    {ℓ : Label} {ρ ρ'' : RowVar} {t' : Ty} {v : Expr} {t_v : Ty}
+    (heq : rowEqFor Δ ρ = some (Row.field ℓ t' (Row.var ρ'')))
+    (hv : HasType Γ CEnv Δ R v t_v) :
+    firstType (substRowVarRow ρ (Row.field ℓ t_v (Row.var ρ'')) (Row.var ρ)) ℓ = some t_v ∧
+    (∀ x, containsLabel [(ℓ, v)] x
+          ↔ contains x (substRowVarRow ρ (Row.field ℓ t_v (Row.var ρ'')) (Row.var ρ))) := by
+  have h := updDisch_preserves (r := Row.var ρ) (fs := [])
+    heq rfl rfl (record_open Γ CEnv Δ R ρ) hv
+  exact ⟨h.1, h.2.2⟩
+
+/-- **NON-VACUITY OF THE PRE-EXISTING `selDisch_preserves`** (the review found it
+shared the vacuity): `fs = [(ℓ, v)]` at the substituted row `{ ℓ : t' | ρ'' }`
+is `cons hv (open ρ'')`, and the selection at its first `ℓ` is exactly `v` — so
+the values to the left have an instance, and `selDisch_preserves` reads `v : t'`.
+The open tail is what the record premise needed: the substituted row's tail is
+`ρ''`, not `Row.empty`. -/
+theorem selDisch_preserves_open_tail {Γ : Ctx} {CEnv : CtorEnv} {Δ : Store} {R : Rigid}
+    {ℓ : Label} {ρ ρ'' : RowVar} {t' : Ty} {v : Expr}
+    (heq : rowEqFor Δ ρ = some (Row.field ℓ t' (Row.var ρ'')))
+    (hv : HasType Γ CEnv Δ R v t') :
+    HasType Γ CEnv Δ R v t' := by
+  have hrec : RecordHasType Γ CEnv Δ R [(ℓ, v)] (Row.field ℓ t' (Row.var ρ'')) :=
+    RecordHasType.cons hv (record_open Γ CEnv Δ R ρ'')
+  have hocc : firstOccurrence [(ℓ, v)] ℓ = some v := by simp [firstOccurrence]
+  refine selDisch_preserves (r := Row.var ρ) (fs := [(ℓ, v)]) heq rfl rfl ?_ hocc
+  simpa [substRowVarRow] using hrec
 
 end Preserve

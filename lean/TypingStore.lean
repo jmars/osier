@@ -816,18 +816,19 @@ mutual
           (tyEqFor_append_right Δ Δ' a τ heq) hrec hocc hU
     | HasType.sel _ _ _ _ e' ℓ r a β he hU =>
         HasType.sel Γ CEnv (Δ ++ Δ') R e' ℓ r a β (weakenTy Δ' hΔ' he) hU
-    | HasType.selDisch _ _ _ _ e' ℓ r ρ ρ'' t' he htail heq =>
+    | HasType.selDisch _ _ _ _ e' ℓ r ρ ρ'' t' he htail heq hnot =>
         HasType.selDisch Γ CEnv (Δ ++ Δ') R e' ℓ r ρ ρ'' t'
           (weakenTy Δ' hΔ' he) htail
           (rowEqFor_append_right Δ Δ' ρ (Row.field ℓ t' (Row.var ρ'')) heq)
+          hnot
     | HasType.upd _ _ _ _ e' v ℓ r r' t_ℓ t_v he hres hv hU =>
         HasType.upd Γ CEnv (Δ ++ Δ') R e' v ℓ r r' t_ℓ t_v
           (weakenTy Δ' hΔ' he) hres (weakenTy Δ' hΔ' hv) hU
-    | HasType.updDisch _ _ _ _ e' v ℓ r ρ ρ'' t' t_v he htail heq hv hU =>
+    | HasType.updDisch _ _ _ _ e' v ℓ r ρ ρ'' t' t_v he htail heq hnot hv hU =>
         HasType.updDisch Γ CEnv (Δ ++ Δ') R e' v ℓ r ρ ρ'' t' t_v
           (weakenTy Δ' hΔ' he) htail
           (rowEqFor_append_right Δ Δ' ρ (Row.field ℓ t' (Row.var ρ'')) heq)
-          (weakenTy Δ' hΔ' hv) hU
+          hnot (weakenTy Δ' hΔ' hv) hU
     | HasType.ins _ _ _ _ e' v ℓ r t_v he hv hrej =>
         HasType.ins Γ CEnv (Δ ++ Δ') R e' v ℓ r t_v
           (weakenTy Δ' hΔ' he) (weakenTy Δ' hΔ' hv)

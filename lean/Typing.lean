@@ -391,6 +391,17 @@ def restrict : Row -> Label -> Option (Ty × Row)
   | Row.empty, _ => none
   | Row.var _, _ => none
 
+/-- Static first occurrence: the type at the FIRST `ℓ` in the row's KNOWN field
+prefix (the row-level mirror of the dynamic first-occurrence lookup; `none` at a
+bare tail variable or an empty tail, because a tail variable exposes no known
+field — this is WHY it is the discharge's absent-label guard). Walks the same
+prefix `restrict` does, so `firstType r ℓ = none` and `restrict r ℓ = none` agree
+(machine-checked in `Preserve.lean` §13). -/
+def firstType : Row -> Label -> Option Ty
+  | Row.field l t r, m => if l = m then some t else firstType r m
+  | Row.empty, _ => none
+  | Row.var _, _ => none
+
 /-- Build a CLOSED row (empty tail) from a field-type list, left-to-right
 (R-REC's record-literal result, §1.5: literals are closed). -/
 def rowOfFields : List (Label × Ty) -> Row
@@ -682,10 +693,19 @@ mutual
         Unifies R (Ty.record r) (Ty.record (Row.field ℓ (Ty.tvar a) (Row.var β))) ->
         HasType Γ CEnv Δ R (Expr.sel e ℓ) (Ty.tvar a)
 
+    /-- **R-SEL-DISCH — the DISCHARGED selection, with the absent-label guard.**
+    `firstType r ℓ = none` is the rule's own premise: the implementation takes
+    this path only after `restrictField` fails on the KNOWN prefix
+    (`Type/Infer.elm` :3170, called at the update seat :3048), and WITHOUT it the
+    rule over-accepts — with `r = { x : Int | ρ }` and `ρ ≐ { x : Bool | ρ'' }`
+    it would read the prefix's `Int` while the runtime's first `x` is the new
+    value (the divergence `Preserve.lean` §13 pins). The printed rule carries
+    the same premise as `restrict(known, ℓ) fails`. -/
     | selDisch (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (e : Expr) (ℓ : Label) (r : Row) (ρ ρ'' : RowVar) (t' : Ty) :
         HasType Γ CEnv Δ R e (Ty.record r) ->
         tailVar r = some ρ ->
         rowEqFor Δ ρ = some (Row.field ℓ t' (Row.var ρ'')) ->
+        firstType r ℓ = none ->
         HasType Γ CEnv Δ R (Expr.sel e ℓ) t'
 
     | upd (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (e v : Expr) (ℓ : Label) (r r' : Row) (t_ℓ t_v : Ty) :
@@ -695,10 +715,17 @@ mutual
         Unifies R t_v t_ℓ ->
         HasType Γ CEnv Δ R (Expr.upd e ℓ v) (Ty.record (Row.field ℓ t_v r'))
 
+    /-- **R-UPD-DISCH — the DISCHARGED update, with the absent-label guard.**
+    `firstType r ℓ = none` is the rule's own premise (the printed rule's
+    `restrict(known, ℓ) fails`); the implementation reaches this path only after
+    `restrictField` fails (`Infer.elm:3046`, `dischargeSetterM`). The guard is
+    the only thing that makes the result row's first `ℓ` the NEW head at
+    `t_v` — see `Preserve.lean` §13. -/
     | updDisch (Γ : Ctx) (CEnv : CtorEnv) (Δ : Store) (R : Rigid) (e v : Expr) (ℓ : Label) (r : Row) (ρ ρ'' : RowVar) (t' t_v : Ty) :
         HasType Γ CEnv Δ R e (Ty.record r) ->
         tailVar r = some ρ ->
         rowEqFor Δ ρ = some (Row.field ℓ t' (Row.var ρ'')) ->
+        firstType r ℓ = none ->
         HasType Γ CEnv Δ R v t_v ->
         Unifies R t_v t' ->
         HasType Γ CEnv Δ R (Expr.upd e ℓ v)
