@@ -5534,6 +5534,7 @@ checks rt rawMidText =
                 , defunc = True
                 , affine = True
                 , deadFn = True
+                , cloneMerge = True
                 , affineCensus = False
                 , wordVal = wordVal
                 , wordWidth = wordWidth
@@ -23554,6 +23555,7 @@ affineWordRows rt =
             -- on the same program, and a pass that deletes whole functions in
             -- both arms would put a second mover in the comparison.
             , deadFn = False
+            , cloneMerge = False
             , affineCensus = census
             , wordVal = wordVal
             -- (VAL-REMOVAL U1a) the width knob: 64 keeps these rows on the
@@ -23783,6 +23785,8 @@ affineWordRows rt =
     ++ affineSpineRows rt
 
     ++ u1Rows rt
+
+    ++ u2Rows
 
 
 -- ==================== U1 (P1 + P2): THE REDUCTION PASSES ====================
@@ -24272,6 +24276,422 @@ u1Rows rt =
                     ]
          in
          QbePeephole.optimize untouched == untouched
+        )
+    ]
+
+
+-- ==================== U2 (P3): MONO-CLONE DEDUP ====================
+-- P3 is the whole-module pass that merges two clones of ONE source defun whose
+-- emitted bodies are the same code (the specialiser makes one per monotype;
+-- the word arm erases the difference, so the bodies are equal modulo Lower's
+-- fresh names).  Every row here is RED against a build whose `dedupeClones` is
+-- the identity, EXCEPT the four that red the opposite failure — an
+-- OVER-merging mutant — and the representative-choice row, which reds the
+-- plan's own first-in-module-order rule:
+--
+--   * the distinct-source row reds a key cut that groups by BODY equality
+--     alone (two different source defuns with identical bodies must stay two);
+--   * the exported row reds deleting an exported symbol;
+--   * the desc-arity row reds a merge that compares the body but not the
+--     `$desc` `(arity, ncaps)` words — the plan's R5, where a closure would be
+--     built with the wrong call arity (`rt_callN` dies at run time);
+--   * the lambda / lifted-defun row reds a key cut that trusts `_x24` alone:
+--     `cloN_…` and `q_defunc_x24…` siblings are DISTINCT source bodies, and
+--     `==` on closures is reference equality.
+--
+-- The probes are hand-built `Il` modules (the u1 helpers), so a row reads the
+-- REWRITE, not the emitter: temps and labels are deliberately DIFFERENT between
+-- the two clones in every merge probe, because equal fresh names are not what
+-- makes a merge legal (the canonical body is).
+
+
+u2CloneModule : Il.Module
+u2CloneModule =
+    { layout = RtLayout.wordLayout
+    , types = []
+    , datas =
+        -- two `$desc`s over ONE source key: `l $code, w <arity>, w <ncaps>`
+        [ { name = "u2descA"
+          , align = Nothing
+          , items = [ Il.DRef "q_P_x2ef_x24A", Il.DWord 2, Il.DWord 0, Il.DZero 8 ]
+          , export_ = False
+          }
+        , { name = "u2descB"
+          , align = Nothing
+          , items = [ Il.DRef "q_P_x2ef_x24B", Il.DWord 2, Il.DWord 0, Il.DZero 8 ]
+          , export_ = False
+          }
+        , { name = "u2descC"
+          , align = Nothing
+          , items = [ Il.DRef "q_P_x2ef_x24C", Il.DWord 2, Il.DWord 0, Il.DZero 8 ]
+          , export_ = False
+          }
+        ]
+    , funcs =
+        [ u1Func "main" True
+            [ u1Block
+                [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24A") []
+                , Il.Call Nothing
+                    (Il.Base Il.L)
+                    (Il.Sym "q_P_x2ef_x24C")
+                    -- a FUNCTION VALUE handed over as an argument: a symbol
+                    -- outside a call target position, which the rewrite must
+                    -- also close (a missed one is an undefined symbol at qbe)
+                    [ Il.ArgVal (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24C") ]
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24B") []
+                ]
+            ]
+        , u1Func "q_P_x2ef_x24A" False
+            [ { label = "@l1"
+              , body = [ Il.Bin (Just "t1") Il.L Il.Add (Il.Con 1) (Il.Con 2) ]
+              , jump = Il.Ret (Just (Il.Tmp "t1"))
+              }
+            ]
+        , u1Func "q_P_x2ef_x24B" False
+            [ { label = "@l7"
+              , body = [ Il.Bin (Just "t9") Il.L Il.Add (Il.Con 1) (Il.Con 2) ]
+              , jump = Il.Ret (Just (Il.Tmp "t9"))
+              }
+            ]
+        , u1Func "q_P_x2ef_x24C" False
+            [ { label = "@l9"
+              , body = [ Il.Bin (Just "t4") Il.L Il.Add (Il.Con 1) (Il.Con 2) ]
+              , jump = Il.Ret (Just (Il.Tmp "t4"))
+              }
+            ]
+        ]
+    }
+
+
+u2BaseModule : Il.Module
+u2BaseModule =
+    { layout = RtLayout.wordLayout
+    , types = []
+    , datas =
+        -- the BASE defun and both clones each carry a descriptor
+        [ { name = "u2descBase"
+          , align = Nothing
+          , items = [ Il.DRef "q_P_x2ef", Il.DWord 2, Il.DWord 0, Il.DZero 8 ]
+          , export_ = False
+          }
+        , { name = "u2descInt"
+          , align = Nothing
+          , items = [ Il.DRef "q_P_x2ef_x24Int", Il.DWord 2, Il.DWord 0, Il.DZero 8 ]
+          , export_ = False
+          }
+        , { name = "u2descFloat"
+          , align = Nothing
+          , items = [ Il.DRef "q_P_x2ef_x24Float", Il.DWord 2, Il.DWord 0, Il.DZero 8 ]
+          , export_ = False
+          }
+        ]
+    , funcs =
+        [ u1Func "main" True
+            [ u1Block
+                [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef") []
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24Int") []
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24Float") []
+                ]
+            ]
+        , u1Func "q_P_x2ef" False [ u1Block [ u2ConstBody "t1" ] ]
+        , u1Func "q_P_x2ef_x24Int" False [ u1Block [ u2ConstBody "t2" ] ]
+        , u1Func "q_P_x2ef_x24Float" False [ u1Block [ u2ConstBody "t3" ] ]
+        ]
+    }
+
+
+u2ShortestModule : Il.Module
+u2ShortestModule =
+    { layout = RtLayout.wordLayout
+    , types = []
+    , datas =
+        [ { name = "u2descA"
+          , align = Nothing
+          , items = [ Il.DRef "q_P_x2ef_x24AVeryLongInstantiationName", Il.DWord 2, Il.DWord 0, Il.DZero 8 ]
+          , export_ = False
+          }
+        , { name = "u2descBase"
+          , align = Nothing
+          , items = [ Il.DRef "q_P_x2ef", Il.DWord 2, Il.DWord 0, Il.DZero 8 ]
+          , export_ = False
+          }
+        ]
+    , funcs =
+        -- the CLONE is FIRST in module order and the BASE is second, and the
+        -- base's name is shorter: the representative is the base
+        [ u1Func "main" True
+            [ u1Block
+                [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24AVeryLongInstantiationName") []
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef") []
+                ]
+            ]
+        , u1Func "q_P_x2ef_x24AVeryLongInstantiationName" False [ u1Block [ u2ConstBody "t1" ] ]
+        , u1Func "q_P_x2ef" False [ u1Block [ u2ConstBody "t2" ] ]
+        ]
+    }
+
+
+u2DistinctModule : Il.Module
+u2DistinctModule =
+    u1Module
+        [ u1Func "main" True
+            [ u1Block
+                [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24Int") []
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2eg_x24Int") []
+                ]
+            ]
+        , u1Func "q_P_x2ef_x24Int" False [ u1Block [ u2ConstBody "t1" ] ]
+        , u1Func "q_P_x2eg_x24Int" False [ u1Block [ u2ConstBody "t2" ] ]
+        ]
+
+
+u2ExportedModule : Il.Module
+u2ExportedModule =
+    u1Module
+        [ u1Func "main" True
+            [ u1Block
+                [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24A") []
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24B") []
+                ]
+            ]
+        , u1Func "q_P_x2ef_x24A" True [ u1Block [ u2ConstBody "t1" ] ]
+        , u1Func "q_P_x2ef_x24B" False [ u1Block [ u2ConstBody "t2" ] ]
+        ]
+
+
+u2DifferingModule : Il.Module
+u2DifferingModule =
+    u1Module
+        [ u1Func "main" True
+            [ u1Block
+                [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24A") []
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24B") []
+                ]
+            ]
+        , u1Func "q_P_x2ef_x24A" False [ u1Block [ u2ConstBody "t1" ] ]
+        , u1Func "q_P_x2ef_x24B" False
+            [ u1Block [ Il.Bin (Just "t2") Il.L Il.Add (Il.Con 1) (Il.Con 3) ] ]
+        ]
+
+
+u2DescMismatchModule : Il.Module
+u2DescMismatchModule =
+    { layout = RtLayout.wordLayout
+    , types = []
+    , datas =
+        -- ONE source key, identical bodies, descriptors that disagree on the
+        -- arity word (2 vs 3) — the only difference the group test must see
+        [ { name = "u2descA"
+          , align = Nothing
+          , items = [ Il.DRef "q_P_x2ef_x24A", Il.DWord 2, Il.DWord 0, Il.DZero 8 ]
+          , export_ = False
+          }
+        , { name = "u2descB"
+          , align = Nothing
+          , items = [ Il.DRef "q_P_x2ef_x24B", Il.DWord 3, Il.DWord 0, Il.DZero 8 ]
+          , export_ = False
+          }
+        ]
+    , funcs =
+        [ u1Func "main" True
+            [ u1Block
+                [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24A") []
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_P_x2ef_x24B") []
+                ]
+            ]
+        , u1Func "q_P_x2ef_x24A" False [ u1Block [ u2ConstBody "t1" ] ]
+        , u1Func "q_P_x2ef_x24B" False [ u1Block [ u2ConstBody "t2" ] ]
+        ]
+    }
+
+
+u2LambdaModule : Il.Module
+u2LambdaModule =
+    u1Module
+        [ u1Func "main" True
+            [ u1Block
+                [ Il.Call Nothing (Il.Base Il.L) (Il.Sym "clo7_P_x2ef_x24Int") []
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "clo7_P_x2ef_x24Str") []
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_defunc_x24P_x2ef_x241") []
+                , Il.Call Nothing (Il.Base Il.L) (Il.Sym "q_defunc_x24P_x2ef_x242") []
+                ]
+            ]
+        , u1Func "clo7_P_x2ef_x24Int" False [ u1Block [ u2ConstBody "t1" ] ]
+        , u1Func "clo7_P_x2ef_x24Str" False [ u1Block [ u2ConstBody "t2" ] ]
+        , u1Func "q_defunc_x24P_x2ef_x241" False [ u1Block [ u2ConstBody "t3" ] ]
+        , u1Func "q_defunc_x24P_x2ef_x242" False [ u1Block [ u2ConstBody "t4" ] ]
+        ]
+
+
+u2ConstBody : String -> Il.Inst
+u2ConstBody t =
+    Il.Bin (Just t) Il.L Il.Add (Il.Con 1) (Il.Con 2)
+
+
+u2AllSyms : Il.Module -> List String
+u2AllSyms m =
+    let
+        fromInst i =
+            List.filterMap
+                (\a ->
+                    case a of
+                        Il.Sym n ->
+                            Just n
+
+                        _ ->
+                            Nothing
+                )
+                (u2InstArgs i)
+
+        fromJump j =
+            case j of
+                Il.Jnz (Il.Sym n) _ _ ->
+                    [ n ]
+
+                Il.Ret (Just (Il.Sym n)) ->
+                    [ n ]
+
+                _ ->
+                    []
+    in
+    List.concatMap
+        (\f -> List.concatMap (\b -> List.concatMap fromInst b.body ++ fromJump b.jump) f.blocks)
+        m.funcs
+        ++ List.concatMap
+            (\d ->
+                List.filterMap
+                    (\i ->
+                        case i of
+                            Il.DRef n ->
+                                Just n
+
+                            _ ->
+                                Nothing
+                    )
+                    d.items
+            )
+            m.datas
+
+
+u2InstArgs : Il.Inst -> List Il.Arg
+u2InstArgs i =
+    let
+        ca c =
+            case c of
+                Il.ArgVal _ a ->
+                    [ a ]
+
+                Il.ArgEnv a ->
+                    [ a ]
+
+                Il.ArgEllipsis ->
+                    []
+    in
+    case i of
+        Il.Bin _ _ _ a b ->
+            [ a, b ]
+
+        Il.Cmp _ _ _ a b ->
+            [ a, b ]
+
+        Il.Load _ _ _ a ->
+            [ a ]
+
+        Il.Store _ v a ->
+            [ v, a ]
+
+        Il.Blit s d _ ->
+            [ s, d ]
+
+        Il.Call _ _ tgt args ->
+            tgt :: List.concatMap ca args
+
+        Il.TailCall _ tgt args ->
+            tgt :: List.concatMap ca args
+
+        Il.Unary _ _ _ a ->
+            [ a ]
+
+        Il.Alloc _ _ ->
+            []
+
+        Il.Cmt _ ->
+            []
+
+
+u2CallTargets : Il.Module -> List String
+u2CallTargets m =
+    List.concatMap
+        (\f ->
+            List.concatMap
+                (\b ->
+                    List.filterMap
+                        (\i ->
+                            case i of
+                                Il.Call _ _ (Il.Sym n) _ ->
+                                    Just n
+
+                                _ ->
+                                    Nothing
+                        )
+                        b.body
+                )
+                f.blocks
+        )
+        m.funcs
+
+
+u2Rows : List String
+u2Rows =
+    let
+        merged =
+            QbeModule.dedupeClones u2CloneModule
+    in
+    [ check "U2/P3 TWO CLONES OF ONE SOURCE KEY MERGE — AND BOTH REFERENCES MOVE: `q_P_x2ef_x24{A,B,C}` are one source defun at three type instantiations with bodies differing ONLY in Lower's fresh names (temp `t1`/`t9`/`t4`, label `@l1`/`@l7`/`@l9`), so ONE of them is kept (`…_x24A` — the three names are the same length, so the shortest-name rule's tie-break, module order, decides) and both call sites, the function VALUE passed as an argument, and the `$desc` data item are rewritten to it — the deleted names survive nowhere in the module (a missed one is an undefined symbol at qbe, the one failure that cannot be silent)"
+        (u1FuncNames merged
+            == [ "main", "q_P_x2ef_x24A" ]
+            && u2CallTargets merged
+            == [ "q_P_x2ef_x24A", "q_P_x2ef_x24A", "q_P_x2ef_x24A" ]
+            && u2AllSyms merged
+            == [ "q_P_x2ef_x24A", "q_P_x2ef_x24A", "q_P_x2ef_x24A", "q_P_x2ef_x24A", "q_P_x2ef_x24A", "q_P_x2ef_x24A", "q_P_x2ef_x24A" ]
+            && not (List.member "q_P_x2ef_x24B" (u2AllSyms merged))
+            && not (List.member "q_P_x2ef_x24C" (u2AllSyms merged))
+        )
+    , check "U2/P3 THE KEPT BODY IS THE FIRST CLONE'S, UNTOUCHED: the representative's block is returned with its OWN temp and label names (`t1`, `@l1`) — the pass renames nothing inside the body it keeps, it only deletes the others, so a body that went through the canonicalizer would be a different (and wrong) function"
+        (u1Body "q_P_x2ef_x24A" merged == [ u2ConstBody "t1" ])
+    , check "U2/P3 A BASE DEFUN AND ITS CLONES ARE ONE GROUP: `q_P_x2ef` is the base and `…_x24Int`/`…_x24Float` are its clones at two instantiations — a clone's key is `<base key>$<monotype>`, so the base's OWN name is the source key, and with equal bodies the base (shortest name AND first in module order) is the representative and both clones are dropped into it. MEASURED on the corpus: `cmporder`'s `CmpOrder.show` lowers its base and its two clones to three identical bodies, so a clones-only rule would keep one body more"
+        (u1FuncNames (QbeModule.dedupeClones u2BaseModule)
+            == [ "main", "q_P_x2ef" ]
+            && u2CallTargets (QbeModule.dedupeClones u2BaseModule)
+            == [ "q_P_x2ef", "q_P_x2ef", "q_P_x2ef" ]
+        )
+    , check "U2/P3 THE REPRESENTATIVE IS THE SHORTEST NAME, NOT THE FIRST IN MODULE ORDER (a DIVERGENCE from the plan's rule, MEASURED): here the clone is FIRST and the base second, and the base is only 8 characters against the clone's 39 — keeping the first would rename every call site to the long monotype name. MEASURED on the selfhost: the first-in-module-order rule GROWS the emit by +4.8 MB (85,849,223 -> 90,648,542 B) because P2 has already dropped the base of most groups, so the first survivor is a clone whose name runs 200-600 characters — the shortest-name rule gives -1,779,784 B (-2.07%) with the same deletions"
+        (u1FuncNames (QbeModule.dedupeClones u2ShortestModule)
+            == [ "main", "q_P_x2ef" ]
+            && u2CallTargets (QbeModule.dedupeClones u2ShortestModule)
+            == [ "q_P_x2ef", "q_P_x2ef" ]
+        )
+    , check "U2/P3 SAME-SOURCE-KEY ONLY: two clones of DIFFERENT source defuns (`q_P_x2ef_x24Int` and `q_P_x2eg_x24Int`) with byte-identical bodies do NOT merge — they are two source functions and `==` on functions is reference identity, so collapsing them would change observable behaviour"
+        (QbeModule.dedupeClones u2DistinctModule
+            == u2DistinctModule
+        )
+    , check "U2/P3 AN EXPORTED CLONE IS NEVER DELETED: `q_P_x2ef_x24A` is exported, its same-key sibling is not, and BOTH survive — the exported symbol is linked by name from outside the module, and the pass does not use an exported function as a representative either (so the sibling stays rather than merging into it)"
+        (u1FuncNames (QbeModule.dedupeClones u2ExportedModule)
+            == [ "main", "q_P_x2ef_x24A", "q_P_x2ef_x24B" ]
+        )
+    , check "U2/P3 A CLONE WHOSE BODY DIFFERS UNDER THE SAME KEY IS LEFT ALONE: same source key, one `add 1, 2` and one `add 1, 3` — the canonical bodies differ, so both stay and the call sites are not rewritten"
+        (QbeModule.dedupeClones u2DifferingModule == u2DifferingModule)
+    , check "U2/P3 THE `$desc` ARITY WORDS MUST MATCH TOO (plan §5 R5): identical bodies and equal param lists but descriptors saying arity 2 and arity 3 — the descriptors' `(arity, ncaps)` words ARE the closure's call arity, so merging would build one closure with the wrong one (`rt_callN`'s arity mismatch), and the group is refused"
+        (QbeModule.dedupeClones u2DescMismatchModule == u2DescMismatchModule)
+    , check "U2/P3 THE KEY CUT IS NOT `_x24` ALONE: `clo7_P_x2ef_x24Int`/`_x24Str` (two DISTINCT lambdas) and `q_defunc_x24P_x2ef_x241`/`_x242` (two DISTINCT lifted defuns) each share a key prefix and have identical bodies, and NONE of them merges — a lambda and a lifted defun are their own source bodies, and their identity is observable"
+        (u1FuncNames (QbeModule.dedupeClones u2LambdaModule)
+            == [ "main", "clo7_P_x2ef_x24Int", "clo7_P_x2ef_x24Str", "q_defunc_x24P_x2ef_x241", "q_defunc_x24P_x2ef_x242" ]
+        )
+    , check "U2/P3 THE PASS IS IDEMPOTENT AND MOVES NOTHING WITH NO GROUP (the control): a second application finds no group left to merge, and a module whose clones are all refused (here: an exported one and its sibling) comes back BYTE-IDENTICAL — the pass rewrites a PROVEN group, not every `_x24` name"
+        (QbeModule.dedupeClones merged
+            == merged
+            && QbeModule.dedupeClones u2ExportedModule
+            == u2ExportedModule
         )
     ]
 
@@ -34053,6 +34473,7 @@ gapELowCensusRows rawMidText =
             -- U1/P2's dead-defun pass OFF for the same reason: these rows pin
             -- pre-U1 bytes.
             , deadFn = False
+            , cloneMerge = False
             , affineCensus = False
             , wordVal = True
             , wordWidth = 64
@@ -34198,6 +34619,7 @@ binderKeyRows rawMidText =
             -- U1/P2's dead-defun pass OFF for the same reason: these rows pin
             -- pre-U1 bytes.
             , deadFn = False
+            , cloneMerge = False
             , affineCensus = False
             , wordVal = True
             , wordWidth = 64

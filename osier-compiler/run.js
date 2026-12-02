@@ -444,6 +444,19 @@ const QBE_AFFINE = process.env.QBE_NOAFFINE !== '0';
 // "turn off"), DEFAULT ON.  WORD ARM ONLY: gated on `wordVal` too, and V3
 // deleted the val arm.
 const QBE_DEADFN = process.env.QBE_NODEADFN !== '1';
+// QBE_NOCLONEMERGE=1 DISABLES THE MONO-CLONE DEDUP (U2/P3,
+// Mid.QbeModule.dedupeClones): two clones of ONE source defun with the same
+// emitted body (same source key, via the first `_x24` of the mangled name) are
+// merged after lowering — the group's member with the SHORTEST NAME is kept
+// (the plan's first-in-module-order rule GROWS the seed by +4.8 MB, MEASURED)
+// and every call target and `$desc` data item is rewritten to it.  Sound by
+// construction: the kept body IS the deleted one (compared as a canonicalized
+// whole function), and a group also requires equal param ABIs and equal `$desc`
+// arity words (the closure's call arity).  Spelling `=1` (a `NO*` name means
+// "turn off"), DEFAULT ON.
+// Knob-off reproduces the pre-P3 emit byte for byte, so this is the rollback
+// hatch AND the attribution oracle.  WORD ARM ONLY, gated on `wordVal` too.
+const QBE_CLONEMERGE = process.env.QBE_NOCLONEMERGE !== '1';
 // QBE_AFFINECENSUS=1 REPORTS the affine analysis's counters (the single-use
 // binder pool and how it partitions into fresh-cell stores / reads / unknown,
 // the parameters proven not-retained, the SCC and edge counts, and the
@@ -745,6 +758,7 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       qbeDefunc: QBE_DEFUNC,
       qbeAffine: QBE_AFFINE,
       qbeDeadFn: QBE_DEADFN,
+      qbeCloneMerge: QBE_CLONEMERGE,
       qbeAffineCensus: QBE_AFFINECENSUS,
       qbeConsArr: QBE_CONSARR,
       qbeRec: QBE_REC,
@@ -879,6 +893,7 @@ function compileGroups(groups, opts) {
       qbeDefunc: QBE_DEFUNC,
       qbeAffine: QBE_AFFINE,
       qbeDeadFn: QBE_DEADFN,
+      qbeCloneMerge: QBE_CLONEMERGE,
       qbeAffineCensus: QBE_AFFINECENSUS,
       qbeConsArr: QBE_CONSARR,
       qbeRec: QBE_REC,
