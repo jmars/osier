@@ -6461,11 +6461,23 @@ checks rt rawMidText =
             splice64 =
                 Result.withDefault "" (Rt.spliceArm True 64 rawMidText)
 
+            -- THE DEFUN'S OWN TEXT, BOUNDED AT ITS CLOSING BRACE.  `defunText`
+            -- runs to the NEXT `\ndefun `, and after this defun that is 100+
+            -- lines of prose about the U3b deletions which names `Rt.die` and
+            -- `Rt.copyVals` — so an unbounded slice lets a row below read PROSE
+            -- instead of the body (MEASURED: `firstIndexOf "Rt.die"` lands ~9 KB
+            -- past the defun's `}`).  The cut is the idiom at TestMain:392.
+            body key text =
+                defunText key text
+                    |> String.split "\n}"
+                    |> List.head
+                    |> Maybe.withDefault ""
+
             st32 =
-                defunText "Rt.stage-tail" splice32
+                body "Rt.stage-tail" splice32
 
             st64 =
-                defunText "Rt.stage-tail" splice64
+                body "Rt.stage-tail" splice64
 
             -- THE SHARED STORAGE SEAT, spelled once: the block is tsbuf for
             -- <=3 args and allocvec above it, and the box between the two is
@@ -6478,9 +6490,9 @@ checks rt rawMidText =
             [ ( "the defun exists at BOTH widths (a row reading an empty body would be vacuous)", not (String.isEmpty st32) && not (String.isEmpty st64) )
             , ( "the 4-byte arm no longer dies by name (no sentence, no Rt.die)", firstIndexOf "not width-ported" st32 == -1 && firstIndexOf "Rt.die" st32 == -1 )
             , ( "the 4-byte copy is the VALUE-cell copy of the ARG CELLS — `nargs` cells, i.e. the count the 8-byte arm multiplies by five", countOf "call Rt.copyVals(buf, argblock, nargs);" st32 == 1 && countOf "call Rt.copyWords(" st32 == 0 && countOf "nargs * 5" st32 == 0 )
-            , ( "THE 8-BYTE ARM IS UNTOUCHED: the machine-word copy of `nargs * 5` words at the block base, and no copyVals anywhere in it", countOf "call Rt.copyWords(buf, argblock, nargs * 5);" st64 == 1 && countOf "copyVals" st64 == 0 )
+            , ( "THE 8-BYTE ARM IS UNTOUCHED: the machine-word copy of `nargs * 5` words at the block base, and no CALL to the value-cell copy anywhere in it (the shared prose may name it — the CALL is the claim)", countOf "call Rt.copyWords(buf, argblock, nargs * 5);" st64 == 1 && countOf "call Rt.copyVals(" st64 == 0 )
             , ( "the STORAGE seat is SHARED text (the tsbuf/allocvec box and the two glob loads), so a 4-byte body is not a second body", countOf seats st32 == 1 && countOf seats st64 == 1 && countOf "word tsbuf = wload(g, 12);" st32 == 1 && countOf "word tsbuf = wload(g, 12);" st64 == 1 && countOf "word noStage = wload(g, 13);" st32 == 1 )
-            , ( "the width regions inside the raw defun are EXACTLY the two copies — the die arm is REPLACED, not widened — read on the RAW file, since the splice blanks every marker", countOf ">>> QBE_W32-ONLY" (defunText "Rt.stage-tail" rawMidText) == 1 && countOf ">>> QBE_W64-ONLY" (defunText "Rt.stage-tail" rawMidText) == 1 && countOf "QBE_W32-ONLY" st32 == 0 )
+            , ( "the width regions inside the raw defun are EXACTLY the two copies — the die arm is REPLACED, not widened — read on the RAW file, since the splice blanks every marker", countOf ">>> QBE_W32-ONLY" (body "Rt.stage-tail" rawMidText) == 1 && countOf ">>> QBE_W64-ONLY" (body "Rt.stage-tail" rawMidText) == 1 && countOf "QBE_W32-ONLY" st32 == 0 )
             , ( "`Rt.copyVals` has NO rtDeps edge from this defun (an edge would name an absent defun at 8 bytes — `unknown global`, MEASURED) and rides `Rt.word32Seeds` instead", List.member "Rt.copyVals" Rt.word32Seeds && Maybe.withDefault [] (Dict.get "Rt.stage-tail" Rt.rtDeps) == [ "Rt.copyWords" ] )
             , ( "the needle is not vacuous: a `call Rt.copyVals(` is FOUND at 32 and ABSENT at 64; this defun's machine-word `nargs * 5` call the reverse", countOf "call Rt.copyVals(" splice32 >= 1 && countOf "call Rt.copyVals(" splice64 == 0 && countOf "call Rt.copyWords(buf, argblock, nargs * 5);" splice64 == 1 && countOf "call Rt.copyWords(buf, argblock, nargs * 5);" splice32 == 0 )
             ]
