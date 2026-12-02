@@ -1058,7 +1058,7 @@ Referee attacks, strongest first, each with the pre-empted answer:
 | G8 | Check whether OCaml's 2012 objects/poly-variants+GADT restriction is still current (manual/issue tracker); if unverifiable, keep "restricted in its first implementation" (the defensible wording, survey §5.4) | One sentence in §1/§7 depends on it | 2–4 h | lit |
 | G9 | Decide T1/T2 presentation: (a) argued + the reduction note (ICFP frame — recommended); (b) invest 2–4 weeks in a pencil T2 sketch with the two row clauses carried by H1 + the update theorem (OOPSLA-R2 scale). Do NOT attempt full mechanization pre-submission | The venue calibration depends on this decision | 1 h decision; (b) 2–4 weeks | decision |
 | G10 | Drafting (the writing units, in order): §1+§2 (design is settled) → §6 (most material exists) → §3+§4 (from the calculus doc + Lean) → §5 → §7 (from the survey) → §8 → abstract last. Run the reviewer preset on the full draft; then a strategist pass on the contribution list and abstract | The paper itself | 2–3 weeks of units | write |
-| G11 | Artifact packaging: repo + the G2 verification script + fixture matrix + `lean/` build instructions (note the bare-`lean` gotcha: `lake build` from `lean/`) + the artifact note (the three Lean files are one Lake project, one definition of the row algebra) | ICFP artifact evaluation; also makes the referee's spot-check trivial | 1 day | packaging |
+| G11 | ~~Artifact packaging: repo + the G2 verification script + fixture matrix + `lean/` build instructions (note the bare-`lean` gotcha: `lake build` from `lean/`) + the artifact note (the three Lean files are one Lake project, one definition of the row algebra)~~ **DONE**: `docs/artifact/README.md` (prerequisites, the tiers, the `lake` gotcha, the claims it does not verify, the two stale spine rows it reports rather than hides) + `tools/artifact-check.sh` (PASS/FAIL/STALE/SKIP per claim, one `--only` gate run, `--list`/`--check-list` for the generated `docs/artifact/claims.md`); the stray `ARTIFACT.md` is the historical tag note and now points at it | ICFP artifact evaluation; also makes the referee's spot-check trivial | 1 day | packaging |
 | G12 | Figures: F1 (verbatim from fixtures), F2/F3 (from the calculus doc), F4 (from the code comments), F5 (counterexamples), F6 (L3 table), T1 (fixture matrix) | The paper's figures are all derivative of existing material | 1–2 days | write |
 | G13 | *(optional)* A fresh adversarial battery against the domain-based escape rule (two-step tail-to-head chains through zonk; `dropIntroduced`'s pre/post scoping) | Strengthens the empirical-sufficiency sentence; the hunt found two accepts in the *previous* rule, so this rule deserves its own pass | 0.5 day (pro-coder probe unit) | probe |
 | G14 | Line-number refresh pass: re-verify every `file:line` citation in the draft against the paper-frozen commit hash (cite the hash in the artifact note). The ✎-meta seats (from the meta node's addendum) predate the domain fix; the ✎ seats are current as of `0207dd2` | Line drift is a documented failure mode on this project | 0.5 day (fold into G10) | verify |
@@ -1317,6 +1317,11 @@ raw route's `Code = String`, H3 not built), and the v1 syntax limits. The one li
 
 Every command below is the instrument a §5b row cites. Run from the repo root unless a line says
 otherwise; `ulimit -n 16384` first on a busy host.
+
+**Per claim, not per script:** `tools/artifact-check.sh` runs each §5/§5b row's own instrument and
+prints PASS/FAIL/STALE/SKIP per claim (`--fast`/`--all` select the cost tier; the claim → command
+table is `docs/artifact/claims.md`). The 58-minute `--verify` and the full gate are named there
+and not run, and the rows whose evidence is not in the tree are named as SKIP with the reason.
 
 ```sh
 # ---- prerequisites: a fresh worktree has neither compiler.js nor a qbe binary ----

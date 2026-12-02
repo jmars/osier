@@ -4,6 +4,13 @@ This note is the referee's entry point. It says what the artifact is, which tag 
 numbers are frozen at, the one command that reproduces them, what that command must print, what
 to do when a prerequisite is missing, and what is deliberately not in this repository.
 
+**For the tip of the repository, start elsewhere.** This note is the *tag's* note (§9 records the
+retirement it was frozen at). The tip's per-claim evaluation package — one command per claim of
+the paper's spine, the prerequisites a fresh clone lacks, the `lean/`/`lake` gotcha, and the
+claims it does not verify — is **`docs/artifact/README.md`**, driven by
+**`tools/artifact-check.sh`** (its generated claim → command table is
+`docs/artifact/claims.md`).
+
 **License:** the code (everything outside `docs/`) is MIT-licensed; `docs/` — the paper and the
 research notes — is CC-BY-4.0. See `LICENSE` and `LICENSE-CC-BY-4.0` at the repository root.
 
