@@ -104,11 +104,13 @@ tools/artifact-check.sh --jobs 16 --keep  # parallelism; keep the scratch logs
 It runs the instrument each claim of the paper's spine names — `C1–C27` (`paper-plan.md` §5) and
 `S1–S21` (§5b) — plus the four claims those tables do not carry: `BAT` (the adversarial battery,
 paper §8), `MAT` (the fixture matrix is generated and current), `M1` (the frame-contract validator
-and its sweep, §6.6) and `M2` (the Datalog pilot). One line per claim:
+and its sweep, §6.6) and `M2` (the Datalog pilot). One line per selected claim; these are the
+SHAPES (the C21/S13 lines are this tree's, the S6/FAIL ones are illustrative):
 
 ```
 PASS  S6   PASS lines: stagegen=1 stageemit=1 stagewords=2 stagenoq=1 stageopen=1 stagensp=1
-FAIL  C2   output does not match /GADTs is not well specified/ — /tmp/artifact-check.xxxx/cmd-<sha>.log
+FAIL  S18  missing or failing row(s): links_main=1 … links_openrender=0 [FAIL links_openrender:
+           expected err containing […], got []] — a `got []` row LOST ITS COMPILE … re-run with a smaller --jobs
 STALE C21  SUPERSEDED: the spine says "no TForall in the type representation"; TForall is
            declared at osier-compiler/src/Type/Representation.elm:155 by the rank-2 arc (S17)
 SKIP  S13  ~58-minute CHECKPOINT instrument: not a gate, not run here  command: tools/qbe-bootstrap.sh --verify
@@ -133,8 +135,9 @@ How a claim is decided, by class (`claims.md`'s `tier` column and the script's c
 - **script** — the claim's own instrument (`tools/…`) exits 0 and its output matches the line the
   paper quotes. Commands shared by several claims run **once** (S8/S11 share one staged-interp
   run).
-- **count** — a count is measured and printed beside the verdict, with the paper's frozen value as
-  the floor (the counts only grow; see §4).
+- **count** — a count is measured and printed beside the verdict, with the tree's own value at
+  this freeze as the floor (a count that moves is quoted with its commit — §4 records three that
+  did).
 - **skip** / **stale** — named with the command, the cost and the reason. Never silent.
 
 `--list`'s `tier` column: **fast** (seconds: the Lean build, the counts, the matrix, the document
