@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**591 registered checks.** Run from the repo root, the gate prints
-`PASS=591 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**592 registered checks.** Run from the repo root, the gate prints
+`PASS=592 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -94,561 +94,562 @@ fails loudly rather than letting this listing go stale.
 | 34 | `affinev` | `run` | `pair` | `34` | `3 4` | — | `affinev.elm` |
 | 35 | `affinev` | `run` | `litArg` | `17` | `10` | — | `affinev.elm` |
 | 36 | `affinev` | `run` | `retRead` | `15` | `10` | — | `affinev.elm` |
-| 37 | `affince` | `run` | `main` | `376` | — | — | `affince.elm` |
-| 38 | `affince` | `run` | `relink` | `15` | — | — | `affince.elm` |
-| 39 | `affince` | `run` | `maphead` | `36` | — | — | `affince.elm` |
-| 40 | `affince` | `run` | `trunc` | `30` | — | — | `affince.elm` |
-| 41 | `affince` | `run` | `shared` | `37` | — | — | `affince.elm` |
-| 42 | `affince` | `run` | `callarg` | `10` | — | — | `affince.elm` |
-| 43 | `affince` | `run` | `emptyArg` | `4` | — | — | `affince.elm` |
-| 44 | `affince` | `run` | `consTail` | `10` | — | — | `affince.elm` |
-| 45 | `affince` | `run` | `deep` | `231` | — | — | `affince.elm` |
-| 46 | `lexselftail` | `run` | `main` | `500500` | — | — | `lexselftail.elm` |
-| 47 | `applytwice` | `run` | `main` | `12` | — | — | `applytwice.elm` |
-| 48 | `countdown` | `run` | `countdown` | `0` | `100000` | — | `countdown.elm` |
-| 49 | `eqlist` | `run` | `main` | `true` | — | — | `eqlist.elm` |
-| 50 | `const` | `run` | `answer` | `42` | — | — | `const.elm` |
-| 51 | `partial` | `run` | `main` | `8` | — | — | `partial.elm` |
-| 52 | `subpartial` | `run` | `main` | `2` | — | — | `subpartial.elm` |
-| 53 | `overapply` | `run` | `main` | `10` | — | — | `overapply.elm` |
-| 54 | `curry` | `run` | `main` | `3` | — | — | `curry.elm` |
-| 55 | `opvalue` | `run` | `main` | `3` | — | — | `opvalue.elm` |
-| 56 | `crossref` | `run` | `main` | `42` | — | — | `crossref.elm` |
-| 57 | `selfqual` | `run` | `main` | `42` | — | — | `selfqual.elm` |
-| 58 | `listcase` | `run` | `main` | `15` | — | — | `listcase.elm` |
-| 59 | `adteval` | `run` | `main` | `20` | — | — | `adteval.elm` |
-| 60 | `adtcase` | `run` | `main` | `13` | — | — | `adtcase.elm` |
-| 61 | `letcase` | `run` | `main` | `4` | — | — | `letcase.elm` |
-| 62 | `countcase` | `run` | `main` | `0` | — | — | `countcase.elm` |
-| 63 | `symeq` | `run` | `main` | `1` | — | — | `symeq.elm` |
-| 64 | `fdstream` | `run` | `main` | `1` | — | — | `fdstream.elm` |
-| 65 | `patterns` | `run` | `main` | `1151` | — | — | `patterns.elm` |
-| 66 | `boolcase` | `run` | `main` | `0` | — | — | `boolcase.elm` |
-| 67 | `records` | `run` | `main` | `40` | — | — | `records.elm` |
-| 68 | `shortcircuit` | `run` | `main` | `1` | — | — | `shortcircuit.elm` |
-| 69 | `biglist` | `run` | `main` | `2003000` | — | — | `biglist.elm` |
-| 70 | `strings` | `run` | `main` | `"6:5:x, y, z"` | — | — | `strings.elm` |
-| 71 | `multimod` | `run2` | `main` | `42` | — | — | `multimod.elm` |
-| 72 | `floatlit` | `run` | `main` | `2.0` | — | — | `floatlit.elm` |
-| 73 | `floatarith` | `run` | `main` | `4.0` | — | — | `floatarith.elm` |
-| 74 | `floatdiv` | `run` | `main` | `3.5` | — | — | `floatdiv.elm` |
-| 75 | `floatmix` | `run` | `main` | `3.5` | — | — | `floatmix.elm` |
-| 76 | `floatcmp` | `run` | `main` | `true` | — | — | `floatcmp.elm` |
-| 77 | `floatfun` | `run` | `area` | `12.0` | `2.0` | — | `floatfun.elm` |
-| 78 | `floatpartial` | `run` | `main` | `3.5` | — | — | `floatpartial.elm` |
-| 79 | `floatineq` | `run` | `main` | `true` | — | — | `floatineq.elm` |
-| 80 | `tofloatexp` | `intproc` | `e6022` | `0\|"6.022e+23"\|` | — | — | `tofloatexp.elm` |
-| 81 | `tofloatexp` | `intproc` | `eneg7` | `0\|"1e-7"\|` | — | — | `tofloatexp.elm` |
-| 82 | `tofloatexp` | `intproc` | `denormal` | `0\|"4.9406564584124655e-16"\|` | — | — | `tofloatexp.elm` |
-| 83 | `tofloatexp` | `intproc` | `negfrac` | `0\|"-0.0025"\|` | — | — | `tofloatexp.elm` |
-| 84 | `tofloatexp` | `intproc` | `plain` | `0\|"1.602177"\|` | — | — | `tofloatexp.elm` |
-| 85 | `tofloatexp` | `intproc` | `bigexp` | `0\|"1e+22 1e+23"\|` | — | — | `tofloatexp.elm` |
-| 86 | `tofloatexp` | `intproc` | `tinyexp` | `0\|"1e-22"\|` | — | — | `tofloatexp.elm` |
-| 87 | `tofloatexp` | `intproc` | `bits` | `0\|"ok ok ok ok ok ok ok ok"\|` | — | — | `tofloatexp.elm` |
-| 88 | `tofloatexp` | `intproc` | `rejects` | `0\|"Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing"\|` | — | — | `tofloatexp.elm` |
-| 89 | `typelit` | `intproc` | `floatarg` | `0\|4.0\|` | — | — | `typelit.elm` |
-| 90 | `typelit` | `intproc` | `intarg` | `0\|4\|` | — | — | `typelit.elm` |
-| 91 | `typelit` | `intproc` | `flexlit` | `0\|3\|` | — | — | `typelit.elm` |
-| 92 | `typelit` | `intproc` | `negfloat` | `0\|-3.0\|` | — | — | `typelit.elm` |
-| 93 | `typelit` | `intproc` | `negint` | `0\|-3\|` | — | — | `typelit.elm` |
-| 94 | `monolit` | `intproc` | `main` | `0\|6765\|` | — | — | `monolit.elm` |
-| 95 | `mxint` | `run` | `main` | `175` | — | — | `mxint.elm` |
-| 96 | `mxstring` | `run` | `main` | `"2:Ann, Bo\|Hi Ann!"` | — | — | `mxstring.elm` |
-| 97 | `iofile` | `run_io` | `main` | `"echo:hello\n"` | — | `hello.txt` | `iofile.elm` |
-| 98 | `iofile` | `out_cmp` | — | — | — | — | — |
-| 99 | `ioecho` | `run_io` | `main` | `hello\nworld\n2` | — | `echo.txt` | `ioecho.elm` |
-| 100 | `readfile` | `run` | `main` | `runtime: cannot open file for read-file-as-string\n"hello=[hello\n] missing=[] empty=[] big=70000/tail-ok"` | — | — | `readfile.elm` |
-| 101 | `taskpure` | `run` | `main` | `42` | — | — | `taskpure.elm` |
-| 102 | `taskseq` | `run` | `main` | `6` | — | — | `taskseq.elm` |
-| 103 | `taskattempt` | `run` | `main` | `"boom"` | — | — | `taskattempt.elm` |
-| 104 | `execpipe` | `run` | `main` | `"0\|ho\|"` | — | — | `execpipe.elm` |
-| 105 | `execenv` | `run` | `main` | `"hello\|1\|/tmp"` | — | — | `execenv.elm` |
-| 106 | `execglob` | `run` | `main` | `"tests/elm-fixtures/globdir/?\|.\ntests/elm-fixtures/globdir/*\|.,..,x.txt\ntests/elm-fixtures/globdir/.*\|.,..\nexecbig.txt,execchain.txt,execenv.txt,execfallback.out.txt,execfallback.txt,execglob.txt,exechost.txt,execmal.txt,execnofile.txt,execpipe.txt,execsubchain.txt"` | — | — | `execglob.elm` |
-| 107 | `asyncorder` | `run` | `main` | `"file,ran"` | — | — | `asyncorder.elm` |
-| 108 | `fastexec` | `run` | `main` | `"0\|hi\n\|"` | — | — | `fastexec.elm` |
-| 109 | `exechost` | `runhost` | `main` | `"3\|88894\|12345678910\|oops"` | — | — | `exechost.elm` |
-| 110 | `execfallback` | `runhost` | `main` | `"ok"` | — | — | `execfallback.elm` |
-| 111 | `execfallback` | `out_cmp` | — | — | — | — | — |
-| 112 | `execmal` | `run` | `main` | `qbe-rt: qbe-rt: halt (a Mid prim reached its halt arm)` | — | — | `execmal.elm` |
-| 113 | `execchain` | `run` | `main` | `"0\|start\nor-ran\nend\n\|"` | — | — | `execchain.elm` |
-| 114 | `execsubchain` | `run` | `main` | `"0\|a\nb\n\|"` | — | — | `execsubchain.elm` |
-| 115 | `execbig` | `run` | `main` | `"0\|168894\|0"` | — | — | `execbig.elm` |
-| 116 | `execnofile` | `run` | `main` | `"1\|\|Input redirect file not found: no-such-file.txt\n"` | — | — | `execnofile.elm` |
-| 117 | `asyncpure` | `run` | `main` | `"abc"` | — | — | `asyncpure.elm` |
-| 118 | `signaldeath` | `sigdeath` | `main` | `"137\|\|"` | — | — | `signaldeath.elm` |
-| 119 | `signaldeathasync` | `sigdeath` | `main` | `"137\|\|"` | — | — | `signaldeathasync.elm` |
-| 120 | `dup` | `compile_error` | — | `duplicate top-level definition in Dup: f` | — | — | `dup.elm` |
-| 121 | `shadowerr` | `compile_error` | — | `is both a top-level definition and imported via` | — | — | `shadowerr.elm` |
-| 122 | `shadowtyperr` | `compile_error` | — | `is both a top-level definition and imported via` | — | — | `shadowtyperr.elm` |
-| 123 | `ambimperr` | `compile_error` | — | `from two different modules` | — | — | `ambimperr.elm` |
-| 124 | `cmporder` | `run` | `main` | `"LT GT EQ LT EQ LT GT EQ LT EQ LT EQ GT LT EQ LT LT EQ"` | — | — | `cmporder.elm` |
-| 125 | `resultmaybe` | `run` | `main` | `"42 7 12 N 1 0 7 N 123 O42 E 9 5 O42 E E4 77 N O8 E 1 0 O6"` | — | — | `resultmaybe.elm` |
-| 126 | `dictbasic` | `run` | `main` | `-1956` | — | — | `dictbasic.elm` |
-| 127 | `setops` | `run` | `main` | `168` | — | — | `setops.elm` |
-| 128 | `dictstress` | `run` | `main` | `1533354` | — | — | `dictstress.elm` |
-| 129 | `bitwise` | `run` | `main` | `446` | — | — | `bitwise.elm` |
-| 130 | `arraybasic` | `run` | `main` | `20799` | — | — | `arraybasic.elm` |
-| 131 | `arraystress` | `run` | `main` | `7947531` | — | — | `arraystress.elm` |
-| 132 | `vecfill` | `run` | `fill` | `499999500000` | `1000000` | — | `vecfill.elm` |
-| 133 | `strunit` | `run` | `main` | `"111111111111111111111111111111111111111111111111111\|42.5\|2.0\|  一"` | — | — | `strunit.elm` |
-| 134 | `p2pad` | `run` | `main` | `"11111111111111\|========================================\|    ab\|ab    "` | — | — | `p2pad.elm` |
-| 135 | `nowunit` | `run` | `main` | `"now-ok order-ok"` | — | — | `nowunit.elm` |
-| 136 | `progio` | `run_hostio` | `main` | `echo:01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\n"01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\|set\|pid-ok\|/tmp"` | — | `progio.txt` | `progio.elm` |
-| 137 | `progio` | `out_cmp` | — | — | — | — | — |
-| 138 | `readpipe` | `run_pipe` | `main` | `"pipe=[hello] big=70000"` | — | — | `readpipe.elm` |
-| 139 | `dirunit` | `run` | `main` | `"alpha.txt,beta.txt,gamma/"` | — | — | `dirunit.elm` |
-| 140 | `statunit` | `run` | `main` | `"s12-ok nd-ok reg-ok treg-ok mtime-ok s8-ok dir-ok nfile-ok tdir-ok miss-ok"` | — | — | `statunit.elm` |
-| 141 | `statplus` | `run` | `main` | `"statplus-ok"` | — | — | `statplus.elm` |
-| 142 | `rowpoly` | `run` | `main` | `34` | — | — | `rowpoly.elm` |
-| 143 | `extrec` | `run` | `main` | `29` | — | — | `extrec.elm` |
-| 144 | `insrec` | `run` | `main` | `105` | — | — | `insrec.elm` |
-| 145 | `remrec` | `run` | `main` | `8` | — | — | `remrec.elm` |
-| 146 | `rmprobe` | `run` | `main` | `6` | — | — | `rmprobe.elm` |
-| 147 | `scopedup` | `run` | `main` | `17` | — | — | `scopedup.elm` |
-| 148 | `recalias` | `run` | `main` | `33` | — | — | `recalias.elm` |
-| 149 | `appendres` | `run` | `main` | `5` | — | — | `appendres.elm` |
-| 150 | `tyerr_update_missing_field` | `compile_error` | — | `does not have field` | — | — | `tyerr_update_missing_field.elm` |
-| 151 | `tyerr_ambiguous_append` | `compile_error` | — | `ambiguous` | — | — | `tyerr_ambiguous_append.elm` |
-| 152 | `tyerr_numstr` | `compile_error` | — | `unify number with String` | — | — | `tyerr_numstr.elm` |
-| 153 | `tyerr_arity` | `compile_error` | — | `apply non-function` | — | — | `tyerr_arity.elm` |
-| 154 | `tyerr_remove_absent` | `compile_error` | — | `does not have field` | — | — | `tyerr_remove_absent.elm` |
-| 155 | `rowgadt_select` | `compile_clean` | — | — | — | — | `rowgadt_select.elm` |
-| 156 | `rowgadt_setx` | `compile_clean` | — | — | — | — | `rowgadt_setx.elm` |
-| 157 | `rowgadt_absentfield` | `compile_error` | — | `is rigid` | — | — | `rowgadt_absentfield.elm` |
-| 158 | `rowgadt_escape` | `compile_error` | — | `record does not have field l` | — | — | `rowgadt_escape.elm` |
-| 159 | `rowgadt_eval` | `run` | `main` | `[cons 1 . true]` | — | — | `rowgadt_eval.elm` |
-| 160 | `rowgadt_evalbad` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_evalbad.elm` |
-| 161 | `rowgadt_het` | `run` | `main` | `"hi3"` | — | — | `rowgadt_het.elm` |
-| 162 | `rowgadt_noescape` | `compile_error` | — | `is rigid` | — | — | `rowgadt_noescape.elm` |
-| 163 | `rowgadt_l3i` | `run` | `main` | `"3"` | — | — | `rowgadt_l3i.elm` |
-| 164 | `rowgadt_l3ii` | `compile_error` | — | `cannot unify {k:a\| b} with {\| a}` | — | — | `rowgadt_l3ii.elm` |
-| 165 | `rowgadt_l3iii` | `run` | `main` | `1` | — | — | `rowgadt_l3iii.elm` |
-| 166 | `rowgadt_hget` | `compile_clean` | — | — | — | — | `rowgadt_hget.elm` |
-| 167 | `rowgadt_hget_bare` | `compile_clean` | — | — | — | — | `rowgadt_hget_bare.elm` |
-| 168 | `rowgadt_hget_escape` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_hget_escape.elm` |
-| 169 | `rowgadt_hget_badhead` | `compile_error` | — | `is rigid` | — | — | `rowgadt_hget_badhead.elm` |
-| 170 | `rowgadt_escape_launder` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_escape_launder.elm` |
-| 171 | `rowgadt_escape_wildcard` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_escape_wildcard.elm` |
-| 172 | `rowgadt_ce1_prealias` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_ce1_prealias.elm` |
-| 173 | `rowgadt_shape_rebuild` | `compile_clean` | — | — | — | — | `rowgadt_shape_rebuild.elm` |
-| 174 | `rowgadt_dup_rebuild` | `compile_clean` | — | — | — | — | `rowgadt_dup_rebuild.elm` |
-| 175 | `rowgadt_dup_fewer` | `compile_error` | — | `cannot unify a with {x:Int\|` | — | — | `rowgadt_dup_fewer.elm` |
-| 176 | `rowgadt_fsm` | `run` | `main` | `"open:42"` | — | — | `rowgadt_fsm.elm` |
-| 177 | `rowgadt_fsm_bad` | `compile_error` | — | `missing field closed` | — | — | `rowgadt_fsm_bad.elm` |
-| 178 | `rowgadt_fsm_narrow` | `compile_error` | — | `cannot be unified with {broken:a\| b}` | — | — | `rowgadt_fsm_narrow.elm` |
-| 179 | `rowgadt_fsm_nested` | `run` | `main` | `"open:42"` | — | — | `rowgadt_fsm_nested.elm` |
-| 180 | `rowgadt_fsm_nested_bad` | `compile_error` | — | `cannot be unified with {broken:a\| b}` | — | — | `rowgadt_fsm_nested_bad.elm` |
-| 181 | `aliasrow_readl` | `compile_error` | — | `is rigid (from the signature) and cannot be unified with {l:a\| b}` | — | — | `aliasrow_readl.elm` |
-| 182 | `aliasrow_tailread` | `compile_error` | — | `is rigid (from the signature) and cannot be unified with {l:a\| b}` | — | — | `aliasrow_tailread.elm` |
-| 183 | `aliasrow_boguswitness` | `compile_error` | — | `cannot determine label a from a row with no fields` | — | — | `aliasrow_boguswitness.elm` |
-| 184 | `aliasrow_twocalls` | `compile_error` | — | `missing field l` | — | — | `aliasrow_twocalls.elm` |
-| 185 | `aliasrow_plainread` | `compile_error` | — | `annotation is too general` | — | — | `aliasrow_plainread.elm` |
-| 186 | `aliasrow_known` | `run` | `main` | `"7"` | — | — | `aliasrow_known.elm` |
-| 187 | `aliasrow_fsm` | `run` | `main` | `"open:42\|open:42"` | — | — | `aliasrow_fsm.elm` |
-| 188 | `aliasrow_witnessok` | `run` | `main` | `"1"` | — | — | `aliasrow_witnessok.elm` |
-| 189 | `aliasrow_twook` | `run` | `main` | `"4"` | — | — | `aliasrow_twook.elm` |
-| 190 | `aliasrow_inline_twin` | `compile_error` | — | `missing field l` | — | — | `aliasrow_inline_twin.elm` |
-| 191 | `aliasrow_xmodule` | `compile_error2` | — | `cannot unify a with {\| a}` | — | — | `aliasrow_xmodule.elm` |
-| 192 | `alias_poly_field_disconnect` | `compile_error` | — | `annotation is too general: the definition specializes a type variable the annotation promises to keep general` | — | — | `alias_poly_field_disconnect.elm` |
-| 193 | `alias_swap_hang` | `run` | `main` | `"1s"` | — | — | `alias_swap_hang.elm` |
-| 194 | `alias_inout_hang` | `run` | `main` | `"3"` | — | — | `alias_inout_hang.elm` |
-| 195 | `alias_hk2_hang` | `run` | `main` | `"3"` | — | — | `alias_hk2_hang.elm` |
-| 196 | `alias_row2` | `compile_error` | — | `cannot unify a with {\| a}` | — | — | `alias_row2.elm` |
-| 197 | `rowgadt_lvar` | `run` | `main` | `"(1 + x)"` | — | — | `rowgadt_lvar.elm` |
-| 198 | `rowgadt_lvar_refuse` | `compile_error` | — | `is rigid` | — | — | `rowgadt_lvar_refuse.elm` |
-| 199 | `labelget` | `run` | `main` | `"7:hi"` | — | — | `labelget.elm` |
-| 200 | `labelname` | `stagehook` | `main` | `"x"` | `LabelGen.emit labelgen_gen` | — | `labelname.elm` |
-| 201 | `labelnarrow` | `run` | `main` | `"7:42"` | — | — | `labelnarrow.elm` |
-| 202 | `labelrefuse` | `compile_error` | — | `is a label variable here` | — | — | `labelrefuse.elm` |
-| 203 | `labeluser_type` | `run` | `main` | `"5"` | — | — | `labeluser_type.elm` |
-| 204 | `labeluser_ctor` | `run` | `main` | `"x:y"` | — | — | `labeluser_ctor.elm` |
-| 205 | `adtgaps` | `compile_error` | — | `non-exhaustive case` | — | — | `adtgaps.elm` |
-| 206 | `refutneg` | `compile_error` | — | `non-exhaustive case` | — | — | `refutneg.elm` |
-| 207 | `refutpos` | `run` | `main` | `5` | — | — | `refutpos.elm` |
-| 208 | `refutbare` | `compile_error` | — | `non-exhaustive case` | — | — | `refutbare.elm` |
-| 209 | `rowgadt_ce2_barevar` | `compile_error` | — | `cannot unify Int with String` | — | — | `rowgadt_ce2_barevar.elm` |
-| 210 | `rowgadt_ce2_plain` | `compile_error` | — | `cannot unify RowgadtCe2Plain.Expr with String` | — | — | `rowgadt_ce2_plain.elm` |
-| 211 | `rowgadt_ce3_fieldalias` | `compile_error` | — | `type variable a is rigid` | — | — | `rowgadt_ce3_fieldalias.elm` |
-| 212 | `rowgadt_ce3a_tuple` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3a_tuple.elm` |
-| 213 | `rowgadt_ce3b_prealias` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3b_prealias.elm` |
-| 214 | `rowgadt_ce3c_let` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3c_let.elm` |
-| 215 | `liftself` | `run` | `main` | `515` | — | — | `liftself.elm` |
-| 216 | `liftmutual` | `run` | `main` | `42` | — | — | `liftmutual.elm` |
-| 217 | `liftfirstclass` | `run` | `main` | `100` | — | — | `liftfirstclass.elm` |
-| 218 | `liftshadow` | `run` | `main` | `13` | — | — | `liftshadow.elm` |
-| 219 | `liftfwd` | `run` | `main` | `6` | — | — | `liftfwd.elm` |
-| 220 | `liftfwdmix` | `run` | `main` | `11` | — | — | `liftfwdmix.elm` |
-| 221 | `liftnested` | `run` | `main` | `1002` | — | — | `liftnested.elm` |
-| 222 | `liftnestedtuple` | `run` | `main` | `1003` | — | — | `liftnestedtuple.elm` |
-| 223 | `liftnestedfinal` | `run` | `main` | `1002` | — | — | `liftnestedfinal.elm` |
-| 224 | `liftnestedrec` | `run` | `main` | `100` | — | — | `liftnestedrec.elm` |
-| 225 | `liftdelegate` | `run` | `main` | `5` | — | — | `liftdelegate.elm` |
-| 226 | `liftdelegmut` | `run` | `main` | `0` | — | — | `liftdelegmut.elm` |
-| 227 | `liftprelude` | `run` | `main` | `7` | — | — | `liftprelude.elm` |
-| 228 | `liftenclosing` | `run` | `main` | `100` | — | — | `liftenclosing.elm` |
-| 229 | `liftseqcap` | `run` | `main` | `2` | — | — | `liftseqcap.elm` |
-| 230 | `liftfwdback` | `run` | `main` | `6` | — | — | `liftfwdback.elm` |
-| 231 | `liftcapconfl` | `run` | `main` | `51` | — | — | `liftcapconfl.elm` |
-| 232 | `liftcapconfl2` | `run` | `main` | `51` | — | — | `liftcapconfl2.elm` |
-| 233 | `liftmodfwd` | `run` | `main` | `999` | — | — | `liftmodfwd.elm` |
-| 234 | `liftpreludefwd` | `run` | `main` | `2` | — | — | `liftpreludefwd.elm` |
-| 235 | `liftprelfwdfn` | `run` | `main` | `1000` | — | — | `liftprelfwdfn.elm` |
-| 236 | `liftstaycall` | `run` | `main` | `702` | — | — | `liftstaycall.elm` |
-| 237 | `liftdisjoint` | `run` | `main` | `35` | — | — | `liftdisjoint.elm` |
-| 238 | `liftvaluecycle` | `compile_error` | — | `unknown name: v` | — | — | `liftvaluecycle.elm` |
-| 239 | `liftrefuse` | `compile_error` | — | `unknown name: a` | — | — | `liftrefuse.elm` |
-| 240 | `liftstayfwd` | `run` | `main` | `999` | — | — | `liftstayfwd.elm` |
-| 241 | `liftcycshadows` | `run` | `main` | `0` | — | — | `liftcycshadows.elm` |
-| 242 | `liftrelaxleak` | `run` | `main` | `999` | — | — | `liftrelaxleak.elm` |
-| 243 | `liftdisjointshadow` | `run` | `main` | `3` | — | — | `liftdisjointshadow.elm` |
-| 244 | `natcalloverflow` | `natdepth` | `main` | `500500` | `1000 20000 100000` | — | `natcalloverflow.elm` |
-| 245 | `intcorner` | `intproc` | `wrapmul` | `0\|0\|` | `1` | — | `intcorner.elm` |
-| 246 | `intcorner` | `intproc` | `truncdiv` | `0\|-3\|` | `7` | — | `intcorner.elm` |
-| 247 | `intcorner` | `intproc` | `divzero` | `1\|\|qbe-rt: division by zero: `// 0` has no i64 value` | `0` | — | `intcorner.elm` |
-| 248 | `intcorner` | `intproc` | `minbyneg` | `1\|\|qbe-rt: division overflow: `INT64_MIN // -1` is 2^63, which is not an i64` | `1` | — | `intcorner.elm` |
-| 249 | `intbig` | `intproc` | `maxi64` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
-| 250 | `intbig` | `intproc` | `mini64` | `0\|-9223372036854775808\|` | — | — | `intbig.elm` |
-| 251 | `intbig` | `intproc` | `above53` | `0\|9007199254740993\|` | — | — | `intbig.elm` |
-| 252 | `intbig` | `intproc` | `bigmul` | `0\|1152921504606846975\|` | — | — | `intbig.elm` |
-| 253 | `intbig` | `intproc` | `bigdiff` | `0\|1152921504606846976\|` | — | — | `intbig.elm` |
-| 254 | `intbig` | `intproc` | `hexmax` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
-| 255 | `intbig` | `intproc` | `patmatch` | `0\|1\|` | `9223372036854775807` | — | `intbig.elm` |
-| 256 | `intbig` | `intproc` | `patmatch` | `0\|0\|` | `5` | — | `intbig.elm` |
-| 257 | `inttoobigparse` | `intreject` | — | `parse error at row 16 column 5: integer literal `99999999999999999999` is out of range: this language's Int is a signed 64-bit integer` | — | — | `inttoobigparse.elm` |
-| 258 | `inttoobig` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobig.elm` |
-| 259 | `inttoobighex` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobighex.elm` |
-| 260 | `boxfloat` | `intproc` | `boxadd` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
-| 261 | `boxfloat` | `intproc` | `boxaddrev` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
-| 262 | `boxfloat` | `intproc` | `boxbigsum` | `0\|11152921504606847000.0\|` | — | — | `boxfloat.elm` |
-| 263 | `boxfloat` | `intproc` | `boxaddint` | `0\|2305843009213693953\|` | — | — | `boxfloat.elm` |
-| 264 | `boxfloat` | `intproc` | `boxnegint` | `0\|-2305843009213693952\|` | — | — | `boxfloat.elm` |
-| 265 | `boxfloat` | `intproc` | `boxnegbox` | `0\|-2305843009213693954\|` | — | — | `boxfloat.elm` |
-| 266 | `cmpfast` | `intproc` | `ltfix` | `0\|1\|` | `1` | — | `cmpfast.elm` |
-| 267 | `cmpfast` | `intproc` | `lefix` | `0\|1\|` | `1` | — | `cmpfast.elm` |
-| 268 | `cmpfast` | `intproc` | `gtfix` | `0\|0\|` | `1` | — | `cmpfast.elm` |
-| 269 | `cmpfast` | `intproc` | `gefix` | `0\|0\|` | `1` | — | `cmpfast.elm` |
-| 270 | `cmpfast` | `intproc` | `boolgt` | `0\|false\|` | `1` | — | `cmpfast.elm` |
-| 271 | `cmpfast` | `intproc` | `ltfloat` | `0\|1\|` | `1` | — | `cmpfast.elm` |
-| 272 | `cmpfast` | `intproc` | `boxedlt` | `0\|1\|` | `1` | — | `cmpfast.elm` |
-| 273 | `cmpfast` | `intproc` | `boxfix` | `0\|1\|` | `1` | — | `cmpfast.elm` |
-| 274 | `cmpfast` | `intproc` | `nanlt` | `0\|0\|` | `1` | — | `cmpfast.elm` |
-| 275 | `cmpfast` | `intproc` | `nanle` | `0\|0\|` | `1` | — | `cmpfast.elm` |
-| 276 | `cmpfast` | `intproc` | `inflt` | `0\|1\|` | `1` | — | `cmpfast.elm` |
-| 277 | `cmpfast` | `intproc` | `infge` | `0\|1\|` | `1` | — | `cmpfast.elm` |
-| 278 | `s4w` | `intproc` | `main` | `0\|11111110110101\|` | `3` | — | `s4w.elm` |
-| 279 | `s4w` | `intproc` | `bigLt` | `0\|true\|` | `1152921504606846976` | — | `s4w.elm` |
-| 280 | `s4w` | `intproc` | `bigEq` | `0\|true\|` | `1152921504606846976` | — | `s4w.elm` |
-| 281 | `s4w` | `intproc` | `bigEq2` | `0\|true\|` | `1152921504606846976 1152921504606846976` | — | `s4w.elm` |
-| 282 | `s4w` | `intproc` | `bigGe` | `0\|true\|` | `1152921504606846976` | — | `s4w.elm` |
-| 283 | `s4w` | `intproc` | `negBig` | `0\|true\|` | `-1152921504606846977` | — | `s4w.elm` |
-| 284 | `s4w` | `intproc` | `wrapCmp` | `0\|false\|` | `9223372036854775807` | — | `s4w.elm` |
-| 285 | `s4w` | `intproc` | `regDiv` | `0\|-3\|` | `0` | — | `s4w.elm` |
-| 286 | `s4w` | `intproc` | `regMod` | `0\|1\|` | `0` | — | `s4w.elm` |
-| 287 | `s4w` | `intproc` | `regNegDiv` | `0\|-3\|` | `0` | — | `s4w.elm` |
-| 288 | `s4w` | `intproc` | `addp` | `0\|8\|` | `3 5` | — | `s4w.elm` |
-| 289 | `s4w` | `intproc` | `addp` | `0\|-1\|` | `-4 3` | — | `s4w.elm` |
-| 290 | `s4w` | `intproc` | `subp` | `0\|-2\|` | `3 5` | — | `s4w.elm` |
-| 291 | `s4w` | `intproc` | `subp` | `0\|-1\|` | `-4 -3` | — | `s4w.elm` |
-| 292 | `s4w` | `intproc` | `mulp` | `0\|42\|` | `6 7` | — | `s4w.elm` |
-| 293 | `s4w` | `intproc` | `mulp` | `0\|-12\|` | `-3 4` | — | `s4w.elm` |
-| 294 | `s4w` | `intproc` | `chain3` | `0\|6\|` | `1 2 3` | — | `s4w.elm` |
-| 295 | `s4w` | `intproc` | `mixed` | `0\|15\|` | `2 3 4 1` | — | `s4w.elm` |
-| 296 | `s4w` | `intproc` | `letTwice` | `0\|14\|` | `3 4` | — | `s4w.elm` |
-| 297 | `s4w` | `intproc` | `letCall` | `0\|21\|` | `3 4` | — | `s4w.elm` |
-| 298 | `s4w` | `intproc` | `letList` | `0\|14\|` | `3 4` | — | `s4w.elm` |
-| 299 | `s4w` | `intproc` | `letCapture` | `0\|7\|` | `3 4` | — | `s4w.elm` |
-| 300 | `s4w` | `intproc` | `letCase` | `0\|10\|` | `1 0` | — | `s4w.elm` |
-| 301 | `s4w` | `intproc` | `letCase` | `0\|20\|` | `2 0` | — | `s4w.elm` |
-| 302 | `s4w` | `intproc` | `appArm` | `0\|14\|` | `3 4` | — | `s4w.elm` |
-| 303 | `s4w` | `intproc` | `appCtl` | `0\|7\|` | `3 4` | — | `s4w.elm` |
-| 304 | `s4w` | `intproc` | `ovAdd` | `0\|1152921504606846976\|` | `1152921504606846975` | — | `s4w.elm` |
-| 305 | `s4w` | `intproc` | `ovMul` | `0\|4611686018427387900\|` | `1152921504606846975` | — | `s4w.elm` |
-| 306 | `s4w` | `intproc` | `ovSub` | `0\|-1152921504606846977\|` | `-1152921504606846976` | — | `s4w.elm` |
-| 307 | `s4w` | `intproc` | `ovMax` | `0\|-9223372036854775808\|` | `9223372036854775807` | — | `s4w.elm` |
-| 308 | `s4w` | `intproc` | `ovCell` | `0\|1152921504606846975\|` | `1152921504606846976` | — | `s4w.elm` |
-| 309 | `s4w` | `intproc` | `ovRound` | `0\|1152921504606846975\|` | `1152921504606846975` | — | `s4w.elm` |
-| 310 | `s4w` | `intproc` | `wrapAddCmp` | `0\|true\|` | `9223372036854775807` | — | `s4w.elm` |
-| 311 | `intpow` | `intproc` | `powsmall` | `0\|1024\|` | — | — | `intpow.elm` |
-| 312 | `intpow` | `intproc` | `powzero` | `0\|1\|` | — | — | `intpow.elm` |
-| 313 | `intpow` | `intproc` | `powwrap` | `0\|0\|` | — | — | `intpow.elm` |
-| 314 | `intpow` | `intproc` | `powbig` | `0\|4052555153018976267\|` | — | — | `intpow.elm` |
-| 315 | `intpow` | `intproc` | `powneg` | `1\|\|qbe-rt: negative exponent: `^` requires an exponent >= 0` | `1` | — | `intpow.elm` |
-| 316 | `floatkernel` | `intproc` | `sqrtt` | `0\|1.5\|` | — | — | `floatkernel.elm` |
-| 317 | `floatkernel` | `intproc` | `sqrttwo` | `0\|1.4142135623730951\|` | — | — | `floatkernel.elm` |
-| 318 | `floatkernel` | `intproc` | `logbasetwo` | `0\|10.0\|` | — | — | `floatkernel.elm` |
-| 319 | `floatkernel` | `intproc` | `logbasten` | `0\|2.9999999999999996\|` | — | — | `floatkernel.elm` |
-| 320 | `floatkernel` | `intproc` | `logbasee` | `0\|1.6094379124341003\|` | — | — | `floatkernel.elm` |
-| 321 | `floatkernel` | `intproc` | `sint` | `0\|0.8414709848078965\|` | — | — | `floatkernel.elm` |
-| 322 | `floatkernel` | `intproc` | `cost` | `0\|0.5403023058681398\|` | — | — | `floatkernel.elm` |
-| 323 | `floatkernel` | `intproc` | `tant` | `0\|1.5574077246549023\|` | — | — | `floatkernel.elm` |
-| 324 | `floatkernel` | `intproc` | `asint` | `0\|0.5235987755982989\|` | — | — | `floatkernel.elm` |
-| 325 | `floatkernel` | `intproc` | `acost` | `0\|1.0471975511965979\|` | — | — | `floatkernel.elm` |
-| 326 | `floatkernel` | `intproc` | `atant` | `0\|0.7853981633974483\|` | — | — | `floatkernel.elm` |
-| 327 | `floatkernel` | `intproc` | `atan2t` | `0\|0.4636476090008061\|` | — | — | `floatkernel.elm` |
-| 328 | `floatkernel` | `intproc` | `et` | `0\|2.718281828459045\|` | — | — | `floatkernel.elm` |
-| 329 | `floatkernel` | `intproc` | `pit` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
-| 330 | `floatkernel` | `intproc` | `degreet` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
-| 331 | `floatkernel` | `intproc` | `degreet60` | `0\|1.0471975511965976\|` | — | — | `floatkernel.elm` |
-| 332 | `floatkernel` | `intproc` | `radianst` | `0\|1.0\|` | — | — | `floatkernel.elm` |
-| 333 | `floatkernel` | `intproc` | `turnst` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
-| 334 | `floatkernel` | `intproc` | `roundt` | `0\|3\|` | — | — | `floatkernel.elm` |
-| 335 | `floatkernel` | `intproc` | `roundneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
-| 336 | `floatkernel` | `intproc` | `roundez` | `0\|0\|` | — | — | `floatkernel.elm` |
-| 337 | `floatkernel` | `intproc` | `roundhalf` | `0\|0\|` | — | — | `floatkernel.elm` |
-| 338 | `floatkernel` | `intproc` | `floort` | `0\|2\|` | — | — | `floatkernel.elm` |
-| 339 | `floatkernel` | `intproc` | `floorneg` | `0\|-3\|` | — | — | `floatkernel.elm` |
-| 340 | `floatkernel` | `intproc` | `ceilt` | `0\|3\|` | — | — | `floatkernel.elm` |
-| 341 | `floatkernel` | `intproc` | `ceilneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
-| 342 | `floatkernel` | `intproc` | `trunct` | `0\|2\|` | — | — | `floatkernel.elm` |
-| 343 | `floatkernel` | `intproc` | `truncneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
-| 344 | `floatkernel` | `intproc` | `isnansq` | `0\|1\|` | — | — | `floatkernel.elm` |
-| 345 | `floatkernel` | `intproc` | `isnanplain` | `0\|0\|` | — | — | `floatkernel.elm` |
-| 346 | `floatkernel` | `intproc` | `isnannull` | `0\|1\|` | — | — | `floatkernel.elm` |
-| 347 | `floatkernel` | `intproc` | `isinft` | `0\|1\|` | — | — | `floatkernel.elm` |
-| 348 | `floatkernel` | `intproc` | `isinfplain` | `0\|0\|` | — | — | `floatkernel.elm` |
-| 349 | `floatkernel` | `intproc` | `roundnan` | `1\|\|qbe-rt: round: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
-| 350 | `floatkernel` | `intproc` | `floorinf` | `1\|\|qbe-rt: floor: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
-| 351 | `floatkernel` | `intproc` | `ceilinf` | `1\|\|qbe-rt: ceiling: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
-| 352 | `floatkernel` | `intproc` | `truncinf` | `1\|\|qbe-rt: truncate: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
-| 353 | `letstar` | `letrow` | `main` | `42` | — | — | `letstar.elm` |
-| 354 | `letstar` | `letrow` | `andplus` | `42` | — | — | `letstar.elm` |
-| 355 | `letstar` | `letrow` | `shortcircuit` | `-1` | — | — | `letstar.elm` |
-| 356 | `letstar_res` | `letrow` | `main` | `42` | — | — | `letstar_res.elm` |
-| 357 | `letstar_res` | `letrow` | `andplus` | `42` | — | — | `letstar_res.elm` |
-| 358 | `letstar_res` | `letrow` | `shortcircuit` | `-1` | — | — | `letstar_res.elm` |
-| 359 | `letstar_nobind` | `intreject` | — | `type error at 11:5: unknown name: andThen` | — | — | `letstar_nobind.elm` |
-| 360 | `letstar_mixed` | `intreject` | — | `cannot unify Prelude.Maybe number with Prelude.Result` | — | — | `letstar_mixed.elm` |
-| 361 | `letstar_ambig` | `intreject` | — | `is imported via `exposing` from two different modules: Maybe and Result` | — | — | `letstar_ambig.elm` |
-| 362 | `letstar_three` | `intreject` | — | ``let+` takes exactly two bindings` | — | — | `letstar_three.elm` |
-| 363 | `stageemit` | `stagerow` | `main` | `"hello, world!"` | — | — | `stageemit.elm` |
-| 364 | `stagegen` | `stagerow` | `main` | `"module StageEmit exposing (main)\n\nmain : String\nmain = "hello, world!"\n"` | — | — | `stagegen.elm` |
-| 365 | `stagewords` | `stagerow` | `main` | `"dot.sep 2 and bob"` | — | — | `stagewords.elm` |
-| 366 | `stagewords` | `stagerow` | `blank` | `""` | — | — | `stagewords.elm` |
-| 367 | `stageemit` | `stagesame` | — | `stagegen.module` | — | — | `stageemit.elm` |
-| 368 | `stagenoq` | `intreject` | — | `a splice `.~e.` is only valid inside a quote` | — | — | `stagenoq.elm` |
-| 369 | `stageopen` | `intreject` | — | `unterminated quote: the template must be closed with `>.`` | — | — | `stageopen.elm` |
-| 370 | `stagensp` | `stagereject` | — | `cannot unify number with Staging.Code` | — | — | `stagensp.elm` |
-| 371 | `stagenostr` | `stagereject` | — | `cannot unify Staging.Code with String` | — | — | `stagenostr.elm` |
-| 372 | `stageconcat` | `stagereject` | — | `cannot unify appendable with Staging.Code` | — | — | `stageconcat.elm` |
-| 373 | `typedquote_clean` | `stagerow` | `main` | `"40 + 2"` | — | — | `typedquote_clean.elm` |
-| 374 | `typedquote_mini` | `stagerow` | `main` | `"(n) + ((n) + (n))"` | — | — | `typedquote_mini.elm` |
-| 375 | `typedquote_residual` | `stagerow` | `main` | `"(1) + ((2) + (3))"` | — | — | `typedquote_residual.elm` |
-| 376 | `typedquote_escape` | `stagereject` | — | `CodeResult tier_R` | — | — | `typedquote_escape.elm` |
-| 377 | `typedquote_badbody` | `stagereject` | — | `cannot unify number with String` | — | — | `typedquote_badbody.elm` |
-| 378 | `typedquote_badsplice` | `stagereject` | — | `cannot unify number with Code` | — | — | `typedquote_badsplice.elm` |
-| 379 | `typedquote_notstring` | `stagereject` | — | `cannot unify Code {} Int with String` | — | — | `typedquote_notstring.elm` |
-| 380 | `typedquote_binder_unchecked` | `stagereject` | — | `cannot unify a -> number with Int` | — | — | `typedquote_binder_unchecked.elm` |
-| 381 | `typedquote_openrender` | `stagereject` | — | `open code cannot be rendered: bind x first` | — | — | `typedquote_openrender.elm` |
-| 382 | `typedquote_labelref_rigid` | `stagereject` | — | `a label reference needs its label in the code` | — | — | `typedquote_labelref_rigid.elm` |
-| 383 | `typedquote_binder_wronglabel` | `stagereject` | — | `a label binder must name a label the code` | — | — | `typedquote_binder_wronglabel.elm` |
-| 384 | `typedquote_binder_dup` | `stagereject` | — | `a label binder must name a label the code` | — | — | `typedquote_binder_dup.elm` |
-| 385 | `typedquote_binder_open` | `stagereject` | — | `open code cannot be rendered: bind y first` | — | — | `typedquote_binder_open.elm` |
-| 386 | `typedquote_binder_escape` | `stagereject` | — | `escaping row equation` | — | — | `typedquote_binder_escape.elm` |
-| 387 | `typedquote_binder_branch` | `stagereject` | — | `escaping row equation` | — | — | `typedquote_binder_branch.elm` |
-| 388 | `typedquote_binder_badname` | `stagereject` | — | `a label binder` | — | — | `typedquote_binder_badname.elm` |
-| 389 | `typedquote_binder_ok` | `stagerow` | `main` | `"(\\x -> x + 1)"` | — | — | `typedquote_binder_ok.elm` |
-| 390 | `typedquote_ref_merge` | `stagerow` | `main` | `"(\\x -> (\\y -> x + y))"` | — | — | `typedquote_ref_merge.elm` |
-| 391 | `typedquote_binder_alias` | `stagerow` | `main` | `"(\\q -> q)"` | — | — | `typedquote_binder_alias.elm` |
-| 392 | `flexlit_quote` | `stagerow` | `main` | `"1"` | — | — | `flexlit_quote.elm` |
-| 393 | `flexlit_flagship` | `stagerow` | `main` | `"1"` | — | — | `flexlit_flagship.elm` |
-| 394 | `flexlit_int` | `flexlit_int` | `main` | `1` | — | — | `flexlit_int.elm` |
-| 395 | `flexlit_float` | `flexlit_float` | `main` | `1.5` | — | — | `flexlit_float.elm` |
-| 396 | `flexlit_string` | `elmerr` | — | `cannot unify number with a` | — | — | `flexlit_string.elm` |
-| 397 | `flexlit_boolnum` | `elmerr` | — | `cannot unify number with a` | — | — | `flexlit_boolnum.elm` |
-| 398 | `d3row` | `d3row` | `main` | `15` | — | — | `d3row.elm` |
-| 399 | `labelenvget` | `labelenvget` | `main` | `"52"` | — | — | `labelenvget.elm` |
-| 400 | `labelenv_noeq` | `intreject` | — | `is rigid (from the signature) and cannot be unified with {a:b\| c}` | — | — | `labelenv_noeq.elm` |
-| 401 | `labelenv_absorb` | `intreject` | — | `cannot be unified with {a:Int\| b}` | — | — | `labelenv_absorb.elm` |
-| 402 | `labelenv_leak` | `intreject` | — | `cannot be unified with {a:Int\| b}` | — | — | `labelenv_leak.elm` |
-| 403 | `labelenv_wildcard` | `intreject` | — | `cannot be unified with {a:Int\| b}` | — | — | `labelenv_wildcard.elm` |
-| 404 | `labelenv_twolabels` | `intreject` | — | `cannot be unified with {a:Int\| b}` | — | — | `labelenv_twolabels.elm` |
-| 405 | `labelenv_krow` | `intreject` | — | `cannot be unified with {y:Int\| a}` | — | — | `labelenv_krow.elm` |
-| 406 | `labelenv_quote` | `stagereject` | — | `CodeResult tier_R` | — | — | `labelenv_quote.elm` |
-| 407 | `rank2_id` | `rank2_id` | `main` | `"1\|x"` | — | — | `rank2_id.elm` |
-| 408 | `rank2_spec` | `rank2_spec` | `main` | `"1\|x"` | — | — | `rank2_spec.elm` |
-| 409 | `rank2_nested` | `rank2_nested` | `main` | `2` | — | — | `rank2_nested.elm` |
-| 410 | `rank2_rigid_neg` | `elmerr` | — | `cannot unify number with a` | — | — | `rank2_rigid_neg.elm` |
-| 411 | `rank2_branch_neg` | `elmerr` | — | `is rigid (from the signature) and cannot be unified with {x:a\| b}` | — | — | `rank2_branch_neg.elm` |
-| 412 | `rank2_escape_neg` | `elmerr` | — | `the polymorphic argument's type variable escapes its argument` | — | — | `rank2_escape_neg.elm` |
-| 413 | `rank2_posrefuse` | `rank2_posrefuse` | `main` | `"2\|x"` | — | — | `rank2_posrefuse.elm` |
-| 414 | `rank2_shadow` | `elmerr` | — | `a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)` | — | — | `rank2_shadow.elm` |
-| 415 | `rank2_alpha` | `rank2_alpha` | `main` | `1` | — | — | `rank2_alpha.elm` |
-| 416 | `rank2_aliasfield` | `rank2_aliasfield` | `main` | `41` | — | — | `rank2_aliasfield.elm` |
-| 417 | `a2b_tuplepos` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_tuplepos.elm` |
-| 418 | `a2b_ctorarg` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_ctorarg.elm` |
-| 419 | `a2b_ctorresult` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_ctorresult.elm` |
-| 420 | `a2b_aliastop` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_aliastop.elm` |
-| 421 | `a2b_letsig` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_letsig.elm` |
-| 422 | `a2b_letsig_ok` | `a2b_letsig_ok` | `main` | `3` | — | — | `a2b_letsig_ok.elm` |
-| 423 | `a2b_fieldpos` | `a2b_fieldpos` | `main` | `"1\|x"` | — | — | `a2b_fieldpos.elm` |
-| 424 | `a2b_fieldalias` | `a2b_fieldalias` | `main` | `"1\|x"` | — | — | `a2b_fieldalias.elm` |
-| 425 | `a2b_fieldarg` | `a2b_fieldarg` | `main` | `"1\|x"` | — | — | `a2b_fieldarg.elm` |
-| 426 | `a2b_resrec` | `a2b_resrec` | `main` | `"2\|x"` | — | — | `a2b_resrec.elm` |
-| 427 | `a2b_fieldupdate` | `a2b_fieldupdate` | `main` | `"1\|x"` | — | — | `a2b_fieldupdate.elm` |
-| 428 | `a2b_resarrow` | `a2b_resarrow` | `main` | `"7\|x"` | — | — | `a2b_resarrow.elm` |
-| 429 | `a2b_fieldrigid` | `elmerr` | — | `cannot unify number with a` | — | — | `a2b_fieldrigid.elm` |
-| 430 | `a2b_fieldshape` | `elmerr` | — | `missing field h` | — | — | `a2b_fieldshape.elm` |
-| 431 | `a2b_fieldescape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `a2b_fieldescape.elm` |
-| 432 | `a2b_resescape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `a2b_resescape.elm` |
-| 433 | `a2b_holepoly` | `elmerr` | — | `cannot be closed over a shape containing a rigid type variable` | — | — | `a2b_holepoly.elm` |
-| 434 | `a2b_polyunify` | `elmerr` | — | `a polymorphic type may not be unified` | — | — | `a2b_polyunify.elm` |
-| 435 | `a2b_letpos` | `a2b_letpos` | `main` | `"1\|x"` | — | — | `a2b_letpos.elm` |
-| 436 | `a2b_tuplefield` | `a2b_tuplefield` | `main` | `"1\|x"` | — | — | `a2b_tuplefield.elm` |
-| 437 | `a2b_fieldpat` | `a2b_fieldpat` | `main` | `"1\|x"` | — | — | `a2b_fieldpat.elm` |
-| 438 | `a2b_letgen` | `elmerr` | — | `a binding may not be let-generalized to a polytype` | — | — | `a2b_letgen.elm` |
-| 439 | `a2b_letescape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `a2b_letescape.elm` |
-| 440 | `a2b_tupleescape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `a2b_tupleescape.elm` |
-| 441 | `a2b_letfieldval` | `elmerr` | — | `a polymorphic type may not be unified` | — | — | `a2b_letfieldval.elm` |
-| 442 | `a2b_letgen_free` | `elmerr` | — | `annotation is too general` | — | — | `a2b_letgen_free.elm` |
-| 443 | `a2b_modrec` | `a2b_modrec` | `main` | `"3\|x!!\|3\|y"` | — | — | `Records.elm` |
-| 444 | `a2b_modrec_rigid` | `elmerr` | — | `cannot unify number with a` | — | — | `RefuseRigid.elm` |
-| 445 | `a2b_modrec_alias` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `RefuseAlias.elm` |
-| 446 | `a3f_pkg_named` | `a3f_pkg_named` | `main` | `"3\|x!!"` | — | — | `a3f_pkg_named.elm` |
-| 447 | `a3f_pkg_inline` | `a3f_pkg_inline` | `main` | `"3\|x!!"` | — | — | `a3f_pkg_inline.elm` |
-| 448 | `a3f_pkg_result` | `a3f_pkg_result` | `main` | `"3\|x!!"` | — | — | `a3f_pkg_result.elm` |
-| 449 | `a3f_pkg_hof` | `a3f_pkg_hof` | `main` | `"3"` | — | — | `a3f_pkg_hof.elm` |
-| 450 | `a3f_pkg_direct` | `a3f_pkg_direct` | `main` | `"3\|x!!"` | — | — | `a3f_pkg_direct.elm` |
-| 451 | `a3f_pkg_escape` | `elmerr` | — | `type variable a is rigid (from the signature) and cannot be unified with a -> a` | — | — | `a3f_pkg_escape.elm` |
-| 452 | `a3f_pkg_rigid` | `elmerr` | — | `cannot unify number with a` | — | — | `a3f_pkg_rigid.elm` |
-| 453 | `a3f_pkg_shape` | `elmerr` | — | `missing field extra` | — | — | `a3f_pkg_shape.elm` |
-| 454 | `a3f_upd_inline` | `a3f_upd_inline` | `main` | `"3\|x!!"` | — | — | `a3f_upd_inline.elm` |
-| 455 | `a3f_upd_rigid` | `elmerr` | — | `cannot unify number with a` | — | — | `a3f_upd_rigid.elm` |
-| 456 | `a3f_example` | `a3f_example` | `main` | `"3\|x!!\|3\|y/3\|x!!\|3\|y/3\|x!!\|3\|y#3\|x!!\|3\|y"` | — | — | `Functors.elm` |
-| 457 | `rank2_handler` | `rank2_handler` | `main` | `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` | — | — | `Handler.elm` |
-| 458 | `rank2_flagship` | `rank2_flagship` | `main` | `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\\x -> (x + 3))"` | — | — | `StagedRank2.elm` |
-| 459 | `rank2_openbinder_neg` | `elmerr` | — | `open code cannot be rendered: bind x first` | — | — | `rank2_openbinder_neg.elm` |
-| 460 | `rank2_render_name` | `rank2_render_name` | `main` | `"2;1;0\|<hi>"` | — | — | `rank2_render_name.elm` |
-| 461 | `letgen_rigid_launder` | `intreject` | — | `cannot unify number with a` | — | — | `letgen_rigid_launder.elm` |
-| 462 | `letgen_alias_launder` | `intreject` | — | `cannot unify Int with String` | — | — | `letgen_alias_launder.elm` |
-| 463 | `stagehook_main` | `stagehook` | `main` | `"20:30:0"` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
-| 464 | `stagehook_main` | `stagehooktwin` | `main` | `"20:30:0"` | — | — | `stagehook_main.elm` |
-| 465 | `stagehook_main` | `stagetext` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
-| 466 | `stagehook_main` | `stagedet` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
-| 467 | `stagehook_bad` | `stagerefuse` | — | `type error at 4:1: cannot unify String with Int` | — | — | `stagehook_bad.elm` |
-| 468 | `stagehook_nomod` | `stagerefuse` | — | `declares no `module <Name>` header` | — | — | `stagehook_nomod.elm` |
-| 469 | `m1_stage` | `stagetypes` | `main` | `m1_stage` | `StageHookGen.emit stagehook_gen` | — | `m1_stage.elm` |
-| 470 | `stagedinterp_main` | `stagedinterp` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedMain.elm` |
-| 471 | `stagedinterp_main` | `stagedinterptwin` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTwin.elm` |
-| 472 | `stagedinterp_main` | `stagedinterpdet` | `main` | `StagedEmit` | — | — | `StagedMain.elm` |
-| 473 | `stagedinterp_main` | `stageinterptext` | `main` | `StagedEmit` | `StagedEmit stagedinterp.module` | — | `StagedMain.elm` |
-| 474 | `stagedtyped_main` | `stagedtyped` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTypedMain.elm` |
-| 475 | `stagedtyped_main` | `stagedtypedtext` | `main` | `StagedTypedEmit` | `text StagedTypedEmit stagedtyped.module` | — | `StagedTypedMain.elm` |
-| 476 | `stagedtyped_main` | `stagedtypeddet` | `main` | `StagedTypedEmit` | `det StagedTypedEmit` | — | `StagedTypedMain.elm` |
-| 477 | `stagedtyped_oracle` | `stagedtypedoracle` | `main` | `"p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok"` | — | — | `StagedTypedOracle.elm` |
-| 478 | `stagedtyped_open` | `stagedtypedopen` | — | `code cannot be rendered: bind x first` | `open code cannot be rendered: bind x first` | — | `StagedTypedMain.elm` |
-| 479 | `links_main` | `linkstab` | `main` | `"/user/42\|user=/user/42=>42;search=/search/q/cat=>cat;"` | — | — | `LinksMain.elm` |
-| 480 | `links_emit_text` | `linkstab` | `main` | `main` | `text LinksEmit links_emit.module` | — | `LinksMain.elm` |
-| 481 | `links_det` | `linkstab` | `main` | `main` | `det LinksEmit` | — | `LinksMain.elm` |
-| 482 | `links_oracle` | `linkstab` | `main` | `"user=ok:search=ok:link=ok"` | — | — | `LinksOracle.elm` |
-| 483 | `links_mismatch` | `linkstab` | `main` | — | `refuse missing field user` | — | `links_mismatch.elm` |
-| 484 | `links_notlist` | `linkstab` | `main` | — | `refuse cannot unify number with` | — | `links_notlist.elm` |
-| 485 | `links_dup` | `linkstab` | `main` | — | `refuse a record field label must be defined once: `user` is defined twice` | — | `links_dup.elm` |
-| 486 | `links_openrender` | `stagereject` | — | `open code cannot be rendered: bind n first` | — | — | `links_openrender.elm` |
-| 487 | `links_rigid` | `stagereject` | — | `type variable a is rigid (from the signature) and cannot be unified with String` | — | — | `links_rigid.elm` |
-| 488 | `router_app` | `routerstab` | `main` | `"user 42\|index\|2"` | `app` | — | `App.elm` |
-| 489 | `router_types` | `routerstab` | `main` | `router_types` | `types` | — | `App.elm` |
-| 490 | `router_main` | `routerstab` | `main` | `"user 42\|404\|user 42"` | `main` | — | `App.elm` |
-| 491 | `router_emit_text` | `routerstab` | `main` | `main` | `text RouterEmit router_emit.module` | — | `App.elm` |
-| 492 | `router_oracle` | `routerstab` | `main` | `"user=ok:index=ok:miss=ok:table=ok"` | `oracle` | — | `App.elm` |
-| 493 | `router_det` | `routerstab` | `main` | `main` | `det RouterEmit` | — | `App.elm` |
-| 494 | `router_mismatch` | `routerstab` | `main` | `main` | `refuse router_mismatch.elm unknown name: handleUserz` | — | `App.elm` |
-| 495 | `router_badparam` | `routerstab` | `main` | `main` | `refuse1 router_badparam.elm cannot be written as a module` | — | `App.elm` |
-| 496 | `router_duplabel` | `routerstab` | `main` | `main` | `refuse router_duplabel.elm a record field label must be defined once: `user` is defined twice` | — | `App.elm` |
-| 497 | `letstar` | `expandrow` | — | `expected/letstar.txt` | — | — | `letstar.elm` |
-| 498 | `argument` | `expandrow` | — | `expected/argument.txt` | — | — | `argument.elm` |
-| 499 | `nesting` | `expandrow` | — | `expected/nesting.txt` | — | — | `nesting.elm` |
-| 500 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
-| 501 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
-| 502 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
-| 503 | `hole_synth_adt` | `holerow` | `main` | `"red"` | — | — | `hole_synth_adt.elm` |
-| 504 | `hole_synth_record` | `holerow` | `main` | `"\|0"` | — | — | `hole_synth_record.elm` |
-| 505 | `hole_synth_fun` | `holerow` | `main` | `0` | — | — | `hole_synth_fun.elm` |
-| 506 | `hole_synth_deep` | `holerow` | `main` | `"0\|0"` | — | — | `hole_synth_deep.elm` |
-| 507 | `hole_synth_value` | `holerow` | `main` | `0` | — | — | `hole_synth_value.elm` |
-| 508 | `hole_unchecked` | `elmerr` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_unchecked.elm` |
-| 509 | `hole_undetermined` | `elmerr` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_undetermined.elm` |
-| 510 | `hole_rigid` | `elmerr` | — | `cannot synthesize a term at the rigid type variable` | — | — | `hole_rigid.elm` |
-| 511 | `hole_toodeep` | `elmerr` | — | `cannot synthesize a term of type HoleToodeep.L1 after depth 3 - candidates tried: MkL1/1` | — | — | `hole_toodeep.elm` |
-| 512 | `hole_never` | `elmerr` | — | `cannot synthesize a term of type Never after depth 3 - candidates tried: (none)` | — | — | `hole_never.elm` |
-| 513 | `hole_quote` | `stagereject` | — | `a synthesis hole inside a quote is not supported yet (holesynth U2)` | — | — | `hole_quote.elm` |
-| 514 | `hole_toodeep` | `m3row` | `main` | `0` | — | — | `hole_toodeep.elm` |
-| 515 | `m3_refuse` | `m3reject` | — | ` + model: 0` | — | — | `m3_refuse.elm` |
-| 516 | `hole_toodeep` | `m3det` | `main` | — | — | — | `hole_toodeep.elm` |
-| 517 | `hole_rigid` | `m3reject` | — | `cannot synthesize a term at the rigid type variable` | — | — | `hole_rigid.elm` |
-| 518 | `hole_undetermined` | `m3reject` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_undetermined.elm` |
-| 519 | `hole_toodeep` | `m3rdet` | `main` | — | — | — | `hole_toodeep.elm` |
-| 520 | `m3_refuse` | `m3k` | — | — | — | — | `m3_refuse.elm` |
-| 521 | `m3_refuse` | `m3seed` | — | — | — | — | `m3_refuse.elm` |
-| 522 | `m3_refuse` | `m3bad` | — | — | — | — | `m3_refuse.elm` |
-| 523 | `m3bench` | `m3bench` | — | — | — | — | — |
-| 524 | `m1_handler` | `holerow` | `main` | `"x"` | — | — | `m1_handler.elm` |
-| 525 | `m1_multifield` | `holerow` | `main` | `"ab"` | — | — | `m1_multifield.elm` |
-| 526 | `m1_nested` | `holerow` | `main` | `"deep"` | — | — | `m1_nested.elm` |
-| 527 | `m1_undetermined` | `elmerr` | — | `an annotation hole `_` is not determined by its definition's demands` | — | — | `m1_undetermined.elm` |
-| 528 | `m1_rigid` | `elmerr` | — | `an annotation hole `_` cannot be closed over a shape containing a rigid type variable` | — | — | `m1_rigid.elm` |
-| 529 | `m1_nonrow` | `elmerr` | — | `an annotation hole `_` was constrained to a type that is not a record row` | — | — | `m1_nonrow.elm` |
-| 530 | `m1_twohole` | `elmerr` | — | `two annotation holes `_` would share a row; the interaction is refused` | — | — | `m1_twohole.elm` |
-| 531 | `m1_conflicting` | `elmerr` | — | `cannot unify Int with String` | — | — | `m1_conflicting.elm` |
-| 532 | `m1_extra_field` | `elmerr` | — | `missing field extra` | — | — | `m1_extra_field.elm` |
-| 533 | `m1_unchecked` | `elmerr` | — | `an annotation hole `_` is not closed yet (M1 U2)` | — | — | `m1_unchecked.elm` |
-| 534 | `dupfield` | `elmerr` | — | `a record field label must be defined once: `user` is defined twice` | — | — | `dupfield.elm` |
-| 535 | `dupinsert` | `elmerr` | — | `a record field label must be defined once: `x` is defined twice` | — | — | `dupinsert.elm` |
-| 536 | `a3_given_show` | `givenrow` | `main` | `"7!"` | — | — | `a3_given_show.elm` |
-| 537 | `a3_given_decode` | `givenrow` | `main` | `"40"` | — | — | `a3_given_decode.elm` |
-| 538 | `a3_given_here` | `givenrow` | `main` | `42` | — | — | `a3_given_here.elm` |
-| 539 | `a3_given_parked` | `givenrow` | `main` | `15` | — | — | `a3_given_parked.elm` |
-| 540 | `a3_given_ambig` | `givenreject` | — | `ambiguous instance for A3GivenAmbiglib.Show a: A3GivenAmbig, A3GivenAmbiglib` | — | — | `a3_given_ambig.elm` |
-| 541 | `a3_given_none` | `elmerr` | — | `no instance for A3GivenNone.Decode a` | — | — | `a3_given_none.elm` |
-| 542 | `a3_given_wrong` | `elmerr` | — | `no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int` | — | — | `a3_given_wrong.elm` |
-| 543 | `a3_given_rank2` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a3_given_rank2.elm` |
-| 544 | `a3_given_wildcard` | `givenreject` | — | `no instance for A3GivenWildcard.Show a` | — | — | `a3_given_wildcard.elm` |
-| 545 | `given_alt` | `given_alt` | `main` | `"7\|none"` | — | — | `GivenAlt.elm` |
-| 546 | `given_codec` | `given_codec` | `main` | `"42\|hi"` | — | — | `GivenCodec.elm` |
-| 547 | `given_codec_parametric` | `elmerr` | — | `no instance for GivenCodecParametric.Codec a` | — | — | `GivenCodecParametric.elm` |
-| 548 | `hkt_id` | `run` | `main` | `"ok"` | — | — | `hkt_id.elm` |
-| 549 | `hkt_wrap` | `run` | `main` | `"5"` | — | — | `hkt_wrap.elm` |
-| 550 | `hkt_param` | `run` | `main` | `"1:2"` | — | — | `hkt_param.elm` |
-| 551 | `hkt_flip` | `run` | `main` | `"1"` | — | — | `hkt_flip.elm` |
-| 552 | `hkt_alias` | `run` | `main` | `"1"` | — | — | `hkt_alias.elm` |
-| 553 | `hkt_arity` | `elmerr` | — | `f is applied to 1 argument and to 2` | — | — | `hkt_arity.elm` |
-| 554 | `hkt_role` | `elmerr` | — | `type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail` | — | — | `hkt_role.elm` |
-| 555 | `hkt_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_typepos.elm` |
-| 556 | `hkt_domain` | `elmerr` | — | `a type constructor variable may not take a constructor variable as an argument` | — | — | `hkt_domain.elm` |
-| 557 | `hkt_binder` | `run` | `main` | `"ok"` | — | — | `hkt_binder.elm` |
-| 558 | `hkt_binder_arity` | `elmerr` | — | `f is applied to 1 argument and to 2` | — | — | `hkt_binder_arity.elm` |
-| 559 | `hkt_binder_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_binder_typepos.elm` |
-| 560 | `hkt_binder_rigid` | `elmerr` | — | `type variable f is rigid (from the signature) and cannot be unified with List` | — | — | `hkt_binder_rigid.elm` |
-| 561 | `hkt_binder_escape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `hkt_binder_escape.elm` |
-| 562 | `hkt_binder_arity2` | `run` | `main` | `"1"` | — | — | `hkt_binder_arity2.elm` |
-| 563 | `hkt_wrongarg` | `elmerr` | — | `Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type` | — | — | `hkt_wrongarg.elm` |
-| 564 | `hkt_overapply` | `elmerr` | — | `f has kind Type -> Type but is applied to 2 arguments` | — | — | `hkt_overapply.elm` |
-| 565 | `hkt_mismatch` | `elmerr` | — | `cannot unify Prelude.Maybe with List` | — | — | `hkt_mismatch.elm` |
-| 566 | `hkt_functor_list` | `run` | `main` | `"1,2"` | — | — | `hkt_functor_list.elm` |
-| 567 | `hkt_functor_maybe` | `run` | `main` | `"7"` | — | — | `hkt_functor_maybe.elm` |
-| 568 | `hkt_functor_wrongarity` | `elmerr` | — | `Map has kind Type -> Type -> Type but Functor's parameter f expects Type -> Type` | — | — | `hkt_functor_wrongarity.elm` |
-| 569 | `hkt_functor_wrongtype` | `elmerr` | — | `cannot unify List Int with Prelude.Maybe number` | — | — | `hkt_functor_wrongtype.elm` |
-| 570 | `hkt_functor_ambig` | `elmerr` | — | `ambiguous instance for HktFunctorAmbig.Functor f: HktFunctorAmbig, HktFunctorAmbig` | — | — | `hkt_functor_ambig.elm` |
-| 571 | `hkt_peruse` | `run` | `main` | `"2\|s"` | — | — | `hkt_peruse.elm` |
-| 572 | `hkt_noarity` | `elmerr` | — | `cannot unify number with List Int Int` | — | — | `hkt_noarity.elm` |
-| 573 | `hkt_partial_saturated` | `elmerr` | — | `List is a type, not a type constructor: Functor's parameter f expects Type -> Type` | — | — | `hkt_partial_saturated.elm` |
-| 574 | `hkt_partial_overapply` | `elmerr` | — | `cannot unify f with HktPartialOverapply.Const Int String` | — | — | `hkt_partial_overapply.elm` |
-| 575 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
-| 576 | `lens_example` | `lens_example` | `main` | `"36\|7\|37\|36\|jo!\|TTTTTTT\|n=36"` | — | — | `LensExample.elm` |
-| 577 | `lens_dict_proj` | `lens_dict_proj` | `main` | `"42\|42\|7"` | — | — | `lens_dict_proj.elm` |
-| 578 | `lens_dict_case` | `lens_dict_case` | `main` | `"36"` | — | — | `lens_dict_case.elm` |
-| 579 | `lens_view_const` | `lens_view_const` | `main` | `"ada\|ada\|36"` | — | — | `lens_view_const.elm` |
-| 580 | `aliassador_case` | `aliasrun` | `main` | `"7"` | — | — | `aliassador_case.elm` |
-| 581 | `aliassador_funarg` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_funarg.elm` |
-| 582 | `aliassador_wild` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_wild.elm` |
-| 583 | `aliassador_poly` | `aliasrun` | `main` | `"42"` | — | — | `aliassador_poly.elm` |
-| 584 | `aliassador_xmod` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xmod.elm` |
-| 585 | `aliassador_xqualrun` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xqualrun.elm` |
-| 586 | `aliassador_nest` | `aliasreject` | — | `the record-alias constructor `C` carries no tag to test` | — | — | `aliassador_nest.elm` |
-| 587 | `aliassador_as` | `aliasrun` | `main` | `"10"` | — | — | `aliassador_as.elm` |
-| 588 | `aliassador_xqual` | `aliasreject` | — | `unknown name: AliassadorXaux.W` | — | — | `aliassador_xqual.elm` |
-| 589 | `aliassador_xas` | `aliasreject` | — | `unknown name: Y.W` | — | — | `aliassador_xas.elm` |
-| 590 | `gadtrec` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec.elm` |
-| 591 | `gadtrec_alias` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec_alias.elm` |
+| 37 | `p4slotgap` | `run` | `main` | `43` | — | — | `p4slotgap.elm` |
+| 38 | `affince` | `run` | `main` | `376` | — | — | `affince.elm` |
+| 39 | `affince` | `run` | `relink` | `15` | — | — | `affince.elm` |
+| 40 | `affince` | `run` | `maphead` | `36` | — | — | `affince.elm` |
+| 41 | `affince` | `run` | `trunc` | `30` | — | — | `affince.elm` |
+| 42 | `affince` | `run` | `shared` | `37` | — | — | `affince.elm` |
+| 43 | `affince` | `run` | `callarg` | `10` | — | — | `affince.elm` |
+| 44 | `affince` | `run` | `emptyArg` | `4` | — | — | `affince.elm` |
+| 45 | `affince` | `run` | `consTail` | `10` | — | — | `affince.elm` |
+| 46 | `affince` | `run` | `deep` | `231` | — | — | `affince.elm` |
+| 47 | `lexselftail` | `run` | `main` | `500500` | — | — | `lexselftail.elm` |
+| 48 | `applytwice` | `run` | `main` | `12` | — | — | `applytwice.elm` |
+| 49 | `countdown` | `run` | `countdown` | `0` | `100000` | — | `countdown.elm` |
+| 50 | `eqlist` | `run` | `main` | `true` | — | — | `eqlist.elm` |
+| 51 | `const` | `run` | `answer` | `42` | — | — | `const.elm` |
+| 52 | `partial` | `run` | `main` | `8` | — | — | `partial.elm` |
+| 53 | `subpartial` | `run` | `main` | `2` | — | — | `subpartial.elm` |
+| 54 | `overapply` | `run` | `main` | `10` | — | — | `overapply.elm` |
+| 55 | `curry` | `run` | `main` | `3` | — | — | `curry.elm` |
+| 56 | `opvalue` | `run` | `main` | `3` | — | — | `opvalue.elm` |
+| 57 | `crossref` | `run` | `main` | `42` | — | — | `crossref.elm` |
+| 58 | `selfqual` | `run` | `main` | `42` | — | — | `selfqual.elm` |
+| 59 | `listcase` | `run` | `main` | `15` | — | — | `listcase.elm` |
+| 60 | `adteval` | `run` | `main` | `20` | — | — | `adteval.elm` |
+| 61 | `adtcase` | `run` | `main` | `13` | — | — | `adtcase.elm` |
+| 62 | `letcase` | `run` | `main` | `4` | — | — | `letcase.elm` |
+| 63 | `countcase` | `run` | `main` | `0` | — | — | `countcase.elm` |
+| 64 | `symeq` | `run` | `main` | `1` | — | — | `symeq.elm` |
+| 65 | `fdstream` | `run` | `main` | `1` | — | — | `fdstream.elm` |
+| 66 | `patterns` | `run` | `main` | `1151` | — | — | `patterns.elm` |
+| 67 | `boolcase` | `run` | `main` | `0` | — | — | `boolcase.elm` |
+| 68 | `records` | `run` | `main` | `40` | — | — | `records.elm` |
+| 69 | `shortcircuit` | `run` | `main` | `1` | — | — | `shortcircuit.elm` |
+| 70 | `biglist` | `run` | `main` | `2003000` | — | — | `biglist.elm` |
+| 71 | `strings` | `run` | `main` | `"6:5:x, y, z"` | — | — | `strings.elm` |
+| 72 | `multimod` | `run2` | `main` | `42` | — | — | `multimod.elm` |
+| 73 | `floatlit` | `run` | `main` | `2.0` | — | — | `floatlit.elm` |
+| 74 | `floatarith` | `run` | `main` | `4.0` | — | — | `floatarith.elm` |
+| 75 | `floatdiv` | `run` | `main` | `3.5` | — | — | `floatdiv.elm` |
+| 76 | `floatmix` | `run` | `main` | `3.5` | — | — | `floatmix.elm` |
+| 77 | `floatcmp` | `run` | `main` | `true` | — | — | `floatcmp.elm` |
+| 78 | `floatfun` | `run` | `area` | `12.0` | `2.0` | — | `floatfun.elm` |
+| 79 | `floatpartial` | `run` | `main` | `3.5` | — | — | `floatpartial.elm` |
+| 80 | `floatineq` | `run` | `main` | `true` | — | — | `floatineq.elm` |
+| 81 | `tofloatexp` | `intproc` | `e6022` | `0\|"6.022e+23"\|` | — | — | `tofloatexp.elm` |
+| 82 | `tofloatexp` | `intproc` | `eneg7` | `0\|"1e-7"\|` | — | — | `tofloatexp.elm` |
+| 83 | `tofloatexp` | `intproc` | `denormal` | `0\|"4.9406564584124655e-16"\|` | — | — | `tofloatexp.elm` |
+| 84 | `tofloatexp` | `intproc` | `negfrac` | `0\|"-0.0025"\|` | — | — | `tofloatexp.elm` |
+| 85 | `tofloatexp` | `intproc` | `plain` | `0\|"1.602177"\|` | — | — | `tofloatexp.elm` |
+| 86 | `tofloatexp` | `intproc` | `bigexp` | `0\|"1e+22 1e+23"\|` | — | — | `tofloatexp.elm` |
+| 87 | `tofloatexp` | `intproc` | `tinyexp` | `0\|"1e-22"\|` | — | — | `tofloatexp.elm` |
+| 88 | `tofloatexp` | `intproc` | `bits` | `0\|"ok ok ok ok ok ok ok ok"\|` | — | — | `tofloatexp.elm` |
+| 89 | `tofloatexp` | `intproc` | `rejects` | `0\|"Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing"\|` | — | — | `tofloatexp.elm` |
+| 90 | `typelit` | `intproc` | `floatarg` | `0\|4.0\|` | — | — | `typelit.elm` |
+| 91 | `typelit` | `intproc` | `intarg` | `0\|4\|` | — | — | `typelit.elm` |
+| 92 | `typelit` | `intproc` | `flexlit` | `0\|3\|` | — | — | `typelit.elm` |
+| 93 | `typelit` | `intproc` | `negfloat` | `0\|-3.0\|` | — | — | `typelit.elm` |
+| 94 | `typelit` | `intproc` | `negint` | `0\|-3\|` | — | — | `typelit.elm` |
+| 95 | `monolit` | `intproc` | `main` | `0\|6765\|` | — | — | `monolit.elm` |
+| 96 | `mxint` | `run` | `main` | `175` | — | — | `mxint.elm` |
+| 97 | `mxstring` | `run` | `main` | `"2:Ann, Bo\|Hi Ann!"` | — | — | `mxstring.elm` |
+| 98 | `iofile` | `run_io` | `main` | `"echo:hello\n"` | — | `hello.txt` | `iofile.elm` |
+| 99 | `iofile` | `out_cmp` | — | — | — | — | — |
+| 100 | `ioecho` | `run_io` | `main` | `hello\nworld\n2` | — | `echo.txt` | `ioecho.elm` |
+| 101 | `readfile` | `run` | `main` | `runtime: cannot open file for read-file-as-string\n"hello=[hello\n] missing=[] empty=[] big=70000/tail-ok"` | — | — | `readfile.elm` |
+| 102 | `taskpure` | `run` | `main` | `42` | — | — | `taskpure.elm` |
+| 103 | `taskseq` | `run` | `main` | `6` | — | — | `taskseq.elm` |
+| 104 | `taskattempt` | `run` | `main` | `"boom"` | — | — | `taskattempt.elm` |
+| 105 | `execpipe` | `run` | `main` | `"0\|ho\|"` | — | — | `execpipe.elm` |
+| 106 | `execenv` | `run` | `main` | `"hello\|1\|/tmp"` | — | — | `execenv.elm` |
+| 107 | `execglob` | `run` | `main` | `"tests/elm-fixtures/globdir/?\|.\ntests/elm-fixtures/globdir/*\|.,..,x.txt\ntests/elm-fixtures/globdir/.*\|.,..\nexecbig.txt,execchain.txt,execenv.txt,execfallback.out.txt,execfallback.txt,execglob.txt,exechost.txt,execmal.txt,execnofile.txt,execpipe.txt,execsubchain.txt"` | — | — | `execglob.elm` |
+| 108 | `asyncorder` | `run` | `main` | `"file,ran"` | — | — | `asyncorder.elm` |
+| 109 | `fastexec` | `run` | `main` | `"0\|hi\n\|"` | — | — | `fastexec.elm` |
+| 110 | `exechost` | `runhost` | `main` | `"3\|88894\|12345678910\|oops"` | — | — | `exechost.elm` |
+| 111 | `execfallback` | `runhost` | `main` | `"ok"` | — | — | `execfallback.elm` |
+| 112 | `execfallback` | `out_cmp` | — | — | — | — | — |
+| 113 | `execmal` | `run` | `main` | `qbe-rt: qbe-rt: halt (a Mid prim reached its halt arm)` | — | — | `execmal.elm` |
+| 114 | `execchain` | `run` | `main` | `"0\|start\nor-ran\nend\n\|"` | — | — | `execchain.elm` |
+| 115 | `execsubchain` | `run` | `main` | `"0\|a\nb\n\|"` | — | — | `execsubchain.elm` |
+| 116 | `execbig` | `run` | `main` | `"0\|168894\|0"` | — | — | `execbig.elm` |
+| 117 | `execnofile` | `run` | `main` | `"1\|\|Input redirect file not found: no-such-file.txt\n"` | — | — | `execnofile.elm` |
+| 118 | `asyncpure` | `run` | `main` | `"abc"` | — | — | `asyncpure.elm` |
+| 119 | `signaldeath` | `sigdeath` | `main` | `"137\|\|"` | — | — | `signaldeath.elm` |
+| 120 | `signaldeathasync` | `sigdeath` | `main` | `"137\|\|"` | — | — | `signaldeathasync.elm` |
+| 121 | `dup` | `compile_error` | — | `duplicate top-level definition in Dup: f` | — | — | `dup.elm` |
+| 122 | `shadowerr` | `compile_error` | — | `is both a top-level definition and imported via` | — | — | `shadowerr.elm` |
+| 123 | `shadowtyperr` | `compile_error` | — | `is both a top-level definition and imported via` | — | — | `shadowtyperr.elm` |
+| 124 | `ambimperr` | `compile_error` | — | `from two different modules` | — | — | `ambimperr.elm` |
+| 125 | `cmporder` | `run` | `main` | `"LT GT EQ LT EQ LT GT EQ LT EQ LT EQ GT LT EQ LT LT EQ"` | — | — | `cmporder.elm` |
+| 126 | `resultmaybe` | `run` | `main` | `"42 7 12 N 1 0 7 N 123 O42 E 9 5 O42 E E4 77 N O8 E 1 0 O6"` | — | — | `resultmaybe.elm` |
+| 127 | `dictbasic` | `run` | `main` | `-1956` | — | — | `dictbasic.elm` |
+| 128 | `setops` | `run` | `main` | `168` | — | — | `setops.elm` |
+| 129 | `dictstress` | `run` | `main` | `1533354` | — | — | `dictstress.elm` |
+| 130 | `bitwise` | `run` | `main` | `446` | — | — | `bitwise.elm` |
+| 131 | `arraybasic` | `run` | `main` | `20799` | — | — | `arraybasic.elm` |
+| 132 | `arraystress` | `run` | `main` | `7947531` | — | — | `arraystress.elm` |
+| 133 | `vecfill` | `run` | `fill` | `499999500000` | `1000000` | — | `vecfill.elm` |
+| 134 | `strunit` | `run` | `main` | `"111111111111111111111111111111111111111111111111111\|42.5\|2.0\|  一"` | — | — | `strunit.elm` |
+| 135 | `p2pad` | `run` | `main` | `"11111111111111\|========================================\|    ab\|ab    "` | — | — | `p2pad.elm` |
+| 136 | `nowunit` | `run` | `main` | `"now-ok order-ok"` | — | — | `nowunit.elm` |
+| 137 | `progio` | `run_hostio` | `main` | `echo:01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\n"01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\|set\|pid-ok\|/tmp"` | — | `progio.txt` | `progio.elm` |
+| 138 | `progio` | `out_cmp` | — | — | — | — | — |
+| 139 | `readpipe` | `run_pipe` | `main` | `"pipe=[hello] big=70000"` | — | — | `readpipe.elm` |
+| 140 | `dirunit` | `run` | `main` | `"alpha.txt,beta.txt,gamma/"` | — | — | `dirunit.elm` |
+| 141 | `statunit` | `run` | `main` | `"s12-ok nd-ok reg-ok treg-ok mtime-ok s8-ok dir-ok nfile-ok tdir-ok miss-ok"` | — | — | `statunit.elm` |
+| 142 | `statplus` | `run` | `main` | `"statplus-ok"` | — | — | `statplus.elm` |
+| 143 | `rowpoly` | `run` | `main` | `34` | — | — | `rowpoly.elm` |
+| 144 | `extrec` | `run` | `main` | `29` | — | — | `extrec.elm` |
+| 145 | `insrec` | `run` | `main` | `105` | — | — | `insrec.elm` |
+| 146 | `remrec` | `run` | `main` | `8` | — | — | `remrec.elm` |
+| 147 | `rmprobe` | `run` | `main` | `6` | — | — | `rmprobe.elm` |
+| 148 | `scopedup` | `run` | `main` | `17` | — | — | `scopedup.elm` |
+| 149 | `recalias` | `run` | `main` | `33` | — | — | `recalias.elm` |
+| 150 | `appendres` | `run` | `main` | `5` | — | — | `appendres.elm` |
+| 151 | `tyerr_update_missing_field` | `compile_error` | — | `does not have field` | — | — | `tyerr_update_missing_field.elm` |
+| 152 | `tyerr_ambiguous_append` | `compile_error` | — | `ambiguous` | — | — | `tyerr_ambiguous_append.elm` |
+| 153 | `tyerr_numstr` | `compile_error` | — | `unify number with String` | — | — | `tyerr_numstr.elm` |
+| 154 | `tyerr_arity` | `compile_error` | — | `apply non-function` | — | — | `tyerr_arity.elm` |
+| 155 | `tyerr_remove_absent` | `compile_error` | — | `does not have field` | — | — | `tyerr_remove_absent.elm` |
+| 156 | `rowgadt_select` | `compile_clean` | — | — | — | — | `rowgadt_select.elm` |
+| 157 | `rowgadt_setx` | `compile_clean` | — | — | — | — | `rowgadt_setx.elm` |
+| 158 | `rowgadt_absentfield` | `compile_error` | — | `is rigid` | — | — | `rowgadt_absentfield.elm` |
+| 159 | `rowgadt_escape` | `compile_error` | — | `record does not have field l` | — | — | `rowgadt_escape.elm` |
+| 160 | `rowgadt_eval` | `run` | `main` | `[cons 1 . true]` | — | — | `rowgadt_eval.elm` |
+| 161 | `rowgadt_evalbad` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_evalbad.elm` |
+| 162 | `rowgadt_het` | `run` | `main` | `"hi3"` | — | — | `rowgadt_het.elm` |
+| 163 | `rowgadt_noescape` | `compile_error` | — | `is rigid` | — | — | `rowgadt_noescape.elm` |
+| 164 | `rowgadt_l3i` | `run` | `main` | `"3"` | — | — | `rowgadt_l3i.elm` |
+| 165 | `rowgadt_l3ii` | `compile_error` | — | `cannot unify {k:a\| b} with {\| a}` | — | — | `rowgadt_l3ii.elm` |
+| 166 | `rowgadt_l3iii` | `run` | `main` | `1` | — | — | `rowgadt_l3iii.elm` |
+| 167 | `rowgadt_hget` | `compile_clean` | — | — | — | — | `rowgadt_hget.elm` |
+| 168 | `rowgadt_hget_bare` | `compile_clean` | — | — | — | — | `rowgadt_hget_bare.elm` |
+| 169 | `rowgadt_hget_escape` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_hget_escape.elm` |
+| 170 | `rowgadt_hget_badhead` | `compile_error` | — | `is rigid` | — | — | `rowgadt_hget_badhead.elm` |
+| 171 | `rowgadt_escape_launder` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_escape_launder.elm` |
+| 172 | `rowgadt_escape_wildcard` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_escape_wildcard.elm` |
+| 173 | `rowgadt_ce1_prealias` | `compile_error` | — | `escaping row equation` | — | — | `rowgadt_ce1_prealias.elm` |
+| 174 | `rowgadt_shape_rebuild` | `compile_clean` | — | — | — | — | `rowgadt_shape_rebuild.elm` |
+| 175 | `rowgadt_dup_rebuild` | `compile_clean` | — | — | — | — | `rowgadt_dup_rebuild.elm` |
+| 176 | `rowgadt_dup_fewer` | `compile_error` | — | `cannot unify a with {x:Int\|` | — | — | `rowgadt_dup_fewer.elm` |
+| 177 | `rowgadt_fsm` | `run` | `main` | `"open:42"` | — | — | `rowgadt_fsm.elm` |
+| 178 | `rowgadt_fsm_bad` | `compile_error` | — | `missing field closed` | — | — | `rowgadt_fsm_bad.elm` |
+| 179 | `rowgadt_fsm_narrow` | `compile_error` | — | `cannot be unified with {broken:a\| b}` | — | — | `rowgadt_fsm_narrow.elm` |
+| 180 | `rowgadt_fsm_nested` | `run` | `main` | `"open:42"` | — | — | `rowgadt_fsm_nested.elm` |
+| 181 | `rowgadt_fsm_nested_bad` | `compile_error` | — | `cannot be unified with {broken:a\| b}` | — | — | `rowgadt_fsm_nested_bad.elm` |
+| 182 | `aliasrow_readl` | `compile_error` | — | `is rigid (from the signature) and cannot be unified with {l:a\| b}` | — | — | `aliasrow_readl.elm` |
+| 183 | `aliasrow_tailread` | `compile_error` | — | `is rigid (from the signature) and cannot be unified with {l:a\| b}` | — | — | `aliasrow_tailread.elm` |
+| 184 | `aliasrow_boguswitness` | `compile_error` | — | `cannot determine label a from a row with no fields` | — | — | `aliasrow_boguswitness.elm` |
+| 185 | `aliasrow_twocalls` | `compile_error` | — | `missing field l` | — | — | `aliasrow_twocalls.elm` |
+| 186 | `aliasrow_plainread` | `compile_error` | — | `annotation is too general` | — | — | `aliasrow_plainread.elm` |
+| 187 | `aliasrow_known` | `run` | `main` | `"7"` | — | — | `aliasrow_known.elm` |
+| 188 | `aliasrow_fsm` | `run` | `main` | `"open:42\|open:42"` | — | — | `aliasrow_fsm.elm` |
+| 189 | `aliasrow_witnessok` | `run` | `main` | `"1"` | — | — | `aliasrow_witnessok.elm` |
+| 190 | `aliasrow_twook` | `run` | `main` | `"4"` | — | — | `aliasrow_twook.elm` |
+| 191 | `aliasrow_inline_twin` | `compile_error` | — | `missing field l` | — | — | `aliasrow_inline_twin.elm` |
+| 192 | `aliasrow_xmodule` | `compile_error2` | — | `cannot unify a with {\| a}` | — | — | `aliasrow_xmodule.elm` |
+| 193 | `alias_poly_field_disconnect` | `compile_error` | — | `annotation is too general: the definition specializes a type variable the annotation promises to keep general` | — | — | `alias_poly_field_disconnect.elm` |
+| 194 | `alias_swap_hang` | `run` | `main` | `"1s"` | — | — | `alias_swap_hang.elm` |
+| 195 | `alias_inout_hang` | `run` | `main` | `"3"` | — | — | `alias_inout_hang.elm` |
+| 196 | `alias_hk2_hang` | `run` | `main` | `"3"` | — | — | `alias_hk2_hang.elm` |
+| 197 | `alias_row2` | `compile_error` | — | `cannot unify a with {\| a}` | — | — | `alias_row2.elm` |
+| 198 | `rowgadt_lvar` | `run` | `main` | `"(1 + x)"` | — | — | `rowgadt_lvar.elm` |
+| 199 | `rowgadt_lvar_refuse` | `compile_error` | — | `is rigid` | — | — | `rowgadt_lvar_refuse.elm` |
+| 200 | `labelget` | `run` | `main` | `"7:hi"` | — | — | `labelget.elm` |
+| 201 | `labelname` | `stagehook` | `main` | `"x"` | `LabelGen.emit labelgen_gen` | — | `labelname.elm` |
+| 202 | `labelnarrow` | `run` | `main` | `"7:42"` | — | — | `labelnarrow.elm` |
+| 203 | `labelrefuse` | `compile_error` | — | `is a label variable here` | — | — | `labelrefuse.elm` |
+| 204 | `labeluser_type` | `run` | `main` | `"5"` | — | — | `labeluser_type.elm` |
+| 205 | `labeluser_ctor` | `run` | `main` | `"x:y"` | — | — | `labeluser_ctor.elm` |
+| 206 | `adtgaps` | `compile_error` | — | `non-exhaustive case` | — | — | `adtgaps.elm` |
+| 207 | `refutneg` | `compile_error` | — | `non-exhaustive case` | — | — | `refutneg.elm` |
+| 208 | `refutpos` | `run` | `main` | `5` | — | — | `refutpos.elm` |
+| 209 | `refutbare` | `compile_error` | — | `non-exhaustive case` | — | — | `refutbare.elm` |
+| 210 | `rowgadt_ce2_barevar` | `compile_error` | — | `cannot unify Int with String` | — | — | `rowgadt_ce2_barevar.elm` |
+| 211 | `rowgadt_ce2_plain` | `compile_error` | — | `cannot unify RowgadtCe2Plain.Expr with String` | — | — | `rowgadt_ce2_plain.elm` |
+| 212 | `rowgadt_ce3_fieldalias` | `compile_error` | — | `type variable a is rigid` | — | — | `rowgadt_ce3_fieldalias.elm` |
+| 213 | `rowgadt_ce3a_tuple` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3a_tuple.elm` |
+| 214 | `rowgadt_ce3b_prealias` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3b_prealias.elm` |
+| 215 | `rowgadt_ce3c_let` | `compile_error` | — | `infinite type` | — | — | `rowgadt_ce3c_let.elm` |
+| 216 | `liftself` | `run` | `main` | `515` | — | — | `liftself.elm` |
+| 217 | `liftmutual` | `run` | `main` | `42` | — | — | `liftmutual.elm` |
+| 218 | `liftfirstclass` | `run` | `main` | `100` | — | — | `liftfirstclass.elm` |
+| 219 | `liftshadow` | `run` | `main` | `13` | — | — | `liftshadow.elm` |
+| 220 | `liftfwd` | `run` | `main` | `6` | — | — | `liftfwd.elm` |
+| 221 | `liftfwdmix` | `run` | `main` | `11` | — | — | `liftfwdmix.elm` |
+| 222 | `liftnested` | `run` | `main` | `1002` | — | — | `liftnested.elm` |
+| 223 | `liftnestedtuple` | `run` | `main` | `1003` | — | — | `liftnestedtuple.elm` |
+| 224 | `liftnestedfinal` | `run` | `main` | `1002` | — | — | `liftnestedfinal.elm` |
+| 225 | `liftnestedrec` | `run` | `main` | `100` | — | — | `liftnestedrec.elm` |
+| 226 | `liftdelegate` | `run` | `main` | `5` | — | — | `liftdelegate.elm` |
+| 227 | `liftdelegmut` | `run` | `main` | `0` | — | — | `liftdelegmut.elm` |
+| 228 | `liftprelude` | `run` | `main` | `7` | — | — | `liftprelude.elm` |
+| 229 | `liftenclosing` | `run` | `main` | `100` | — | — | `liftenclosing.elm` |
+| 230 | `liftseqcap` | `run` | `main` | `2` | — | — | `liftseqcap.elm` |
+| 231 | `liftfwdback` | `run` | `main` | `6` | — | — | `liftfwdback.elm` |
+| 232 | `liftcapconfl` | `run` | `main` | `51` | — | — | `liftcapconfl.elm` |
+| 233 | `liftcapconfl2` | `run` | `main` | `51` | — | — | `liftcapconfl2.elm` |
+| 234 | `liftmodfwd` | `run` | `main` | `999` | — | — | `liftmodfwd.elm` |
+| 235 | `liftpreludefwd` | `run` | `main` | `2` | — | — | `liftpreludefwd.elm` |
+| 236 | `liftprelfwdfn` | `run` | `main` | `1000` | — | — | `liftprelfwdfn.elm` |
+| 237 | `liftstaycall` | `run` | `main` | `702` | — | — | `liftstaycall.elm` |
+| 238 | `liftdisjoint` | `run` | `main` | `35` | — | — | `liftdisjoint.elm` |
+| 239 | `liftvaluecycle` | `compile_error` | — | `unknown name: v` | — | — | `liftvaluecycle.elm` |
+| 240 | `liftrefuse` | `compile_error` | — | `unknown name: a` | — | — | `liftrefuse.elm` |
+| 241 | `liftstayfwd` | `run` | `main` | `999` | — | — | `liftstayfwd.elm` |
+| 242 | `liftcycshadows` | `run` | `main` | `0` | — | — | `liftcycshadows.elm` |
+| 243 | `liftrelaxleak` | `run` | `main` | `999` | — | — | `liftrelaxleak.elm` |
+| 244 | `liftdisjointshadow` | `run` | `main` | `3` | — | — | `liftdisjointshadow.elm` |
+| 245 | `natcalloverflow` | `natdepth` | `main` | `500500` | `1000 20000 100000` | — | `natcalloverflow.elm` |
+| 246 | `intcorner` | `intproc` | `wrapmul` | `0\|0\|` | `1` | — | `intcorner.elm` |
+| 247 | `intcorner` | `intproc` | `truncdiv` | `0\|-3\|` | `7` | — | `intcorner.elm` |
+| 248 | `intcorner` | `intproc` | `divzero` | `1\|\|qbe-rt: division by zero: `// 0` has no i64 value` | `0` | — | `intcorner.elm` |
+| 249 | `intcorner` | `intproc` | `minbyneg` | `1\|\|qbe-rt: division overflow: `INT64_MIN // -1` is 2^63, which is not an i64` | `1` | — | `intcorner.elm` |
+| 250 | `intbig` | `intproc` | `maxi64` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
+| 251 | `intbig` | `intproc` | `mini64` | `0\|-9223372036854775808\|` | — | — | `intbig.elm` |
+| 252 | `intbig` | `intproc` | `above53` | `0\|9007199254740993\|` | — | — | `intbig.elm` |
+| 253 | `intbig` | `intproc` | `bigmul` | `0\|1152921504606846975\|` | — | — | `intbig.elm` |
+| 254 | `intbig` | `intproc` | `bigdiff` | `0\|1152921504606846976\|` | — | — | `intbig.elm` |
+| 255 | `intbig` | `intproc` | `hexmax` | `0\|9223372036854775807\|` | — | — | `intbig.elm` |
+| 256 | `intbig` | `intproc` | `patmatch` | `0\|1\|` | `9223372036854775807` | — | `intbig.elm` |
+| 257 | `intbig` | `intproc` | `patmatch` | `0\|0\|` | `5` | — | `intbig.elm` |
+| 258 | `inttoobigparse` | `intreject` | — | `parse error at row 16 column 5: integer literal `99999999999999999999` is out of range: this language's Int is a signed 64-bit integer` | — | — | `inttoobigparse.elm` |
+| 259 | `inttoobig` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobig.elm` |
+| 260 | `inttoobighex` | `intreject` | — | `integer literal `9223372036854775808` is out of range: it is the magnitude of INT64_MIN` | — | — | `inttoobighex.elm` |
+| 261 | `boxfloat` | `intproc` | `boxadd` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
+| 262 | `boxfloat` | `intproc` | `boxaddrev` | `0\|1152921504606847000.0\|` | — | — | `boxfloat.elm` |
+| 263 | `boxfloat` | `intproc` | `boxbigsum` | `0\|11152921504606847000.0\|` | — | — | `boxfloat.elm` |
+| 264 | `boxfloat` | `intproc` | `boxaddint` | `0\|2305843009213693953\|` | — | — | `boxfloat.elm` |
+| 265 | `boxfloat` | `intproc` | `boxnegint` | `0\|-2305843009213693952\|` | — | — | `boxfloat.elm` |
+| 266 | `boxfloat` | `intproc` | `boxnegbox` | `0\|-2305843009213693954\|` | — | — | `boxfloat.elm` |
+| 267 | `cmpfast` | `intproc` | `ltfix` | `0\|1\|` | `1` | — | `cmpfast.elm` |
+| 268 | `cmpfast` | `intproc` | `lefix` | `0\|1\|` | `1` | — | `cmpfast.elm` |
+| 269 | `cmpfast` | `intproc` | `gtfix` | `0\|0\|` | `1` | — | `cmpfast.elm` |
+| 270 | `cmpfast` | `intproc` | `gefix` | `0\|0\|` | `1` | — | `cmpfast.elm` |
+| 271 | `cmpfast` | `intproc` | `boolgt` | `0\|false\|` | `1` | — | `cmpfast.elm` |
+| 272 | `cmpfast` | `intproc` | `ltfloat` | `0\|1\|` | `1` | — | `cmpfast.elm` |
+| 273 | `cmpfast` | `intproc` | `boxedlt` | `0\|1\|` | `1` | — | `cmpfast.elm` |
+| 274 | `cmpfast` | `intproc` | `boxfix` | `0\|1\|` | `1` | — | `cmpfast.elm` |
+| 275 | `cmpfast` | `intproc` | `nanlt` | `0\|0\|` | `1` | — | `cmpfast.elm` |
+| 276 | `cmpfast` | `intproc` | `nanle` | `0\|0\|` | `1` | — | `cmpfast.elm` |
+| 277 | `cmpfast` | `intproc` | `inflt` | `0\|1\|` | `1` | — | `cmpfast.elm` |
+| 278 | `cmpfast` | `intproc` | `infge` | `0\|1\|` | `1` | — | `cmpfast.elm` |
+| 279 | `s4w` | `intproc` | `main` | `0\|11111110110101\|` | `3` | — | `s4w.elm` |
+| 280 | `s4w` | `intproc` | `bigLt` | `0\|true\|` | `1152921504606846976` | — | `s4w.elm` |
+| 281 | `s4w` | `intproc` | `bigEq` | `0\|true\|` | `1152921504606846976` | — | `s4w.elm` |
+| 282 | `s4w` | `intproc` | `bigEq2` | `0\|true\|` | `1152921504606846976 1152921504606846976` | — | `s4w.elm` |
+| 283 | `s4w` | `intproc` | `bigGe` | `0\|true\|` | `1152921504606846976` | — | `s4w.elm` |
+| 284 | `s4w` | `intproc` | `negBig` | `0\|true\|` | `-1152921504606846977` | — | `s4w.elm` |
+| 285 | `s4w` | `intproc` | `wrapCmp` | `0\|false\|` | `9223372036854775807` | — | `s4w.elm` |
+| 286 | `s4w` | `intproc` | `regDiv` | `0\|-3\|` | `0` | — | `s4w.elm` |
+| 287 | `s4w` | `intproc` | `regMod` | `0\|1\|` | `0` | — | `s4w.elm` |
+| 288 | `s4w` | `intproc` | `regNegDiv` | `0\|-3\|` | `0` | — | `s4w.elm` |
+| 289 | `s4w` | `intproc` | `addp` | `0\|8\|` | `3 5` | — | `s4w.elm` |
+| 290 | `s4w` | `intproc` | `addp` | `0\|-1\|` | `-4 3` | — | `s4w.elm` |
+| 291 | `s4w` | `intproc` | `subp` | `0\|-2\|` | `3 5` | — | `s4w.elm` |
+| 292 | `s4w` | `intproc` | `subp` | `0\|-1\|` | `-4 -3` | — | `s4w.elm` |
+| 293 | `s4w` | `intproc` | `mulp` | `0\|42\|` | `6 7` | — | `s4w.elm` |
+| 294 | `s4w` | `intproc` | `mulp` | `0\|-12\|` | `-3 4` | — | `s4w.elm` |
+| 295 | `s4w` | `intproc` | `chain3` | `0\|6\|` | `1 2 3` | — | `s4w.elm` |
+| 296 | `s4w` | `intproc` | `mixed` | `0\|15\|` | `2 3 4 1` | — | `s4w.elm` |
+| 297 | `s4w` | `intproc` | `letTwice` | `0\|14\|` | `3 4` | — | `s4w.elm` |
+| 298 | `s4w` | `intproc` | `letCall` | `0\|21\|` | `3 4` | — | `s4w.elm` |
+| 299 | `s4w` | `intproc` | `letList` | `0\|14\|` | `3 4` | — | `s4w.elm` |
+| 300 | `s4w` | `intproc` | `letCapture` | `0\|7\|` | `3 4` | — | `s4w.elm` |
+| 301 | `s4w` | `intproc` | `letCase` | `0\|10\|` | `1 0` | — | `s4w.elm` |
+| 302 | `s4w` | `intproc` | `letCase` | `0\|20\|` | `2 0` | — | `s4w.elm` |
+| 303 | `s4w` | `intproc` | `appArm` | `0\|14\|` | `3 4` | — | `s4w.elm` |
+| 304 | `s4w` | `intproc` | `appCtl` | `0\|7\|` | `3 4` | — | `s4w.elm` |
+| 305 | `s4w` | `intproc` | `ovAdd` | `0\|1152921504606846976\|` | `1152921504606846975` | — | `s4w.elm` |
+| 306 | `s4w` | `intproc` | `ovMul` | `0\|4611686018427387900\|` | `1152921504606846975` | — | `s4w.elm` |
+| 307 | `s4w` | `intproc` | `ovSub` | `0\|-1152921504606846977\|` | `-1152921504606846976` | — | `s4w.elm` |
+| 308 | `s4w` | `intproc` | `ovMax` | `0\|-9223372036854775808\|` | `9223372036854775807` | — | `s4w.elm` |
+| 309 | `s4w` | `intproc` | `ovCell` | `0\|1152921504606846975\|` | `1152921504606846976` | — | `s4w.elm` |
+| 310 | `s4w` | `intproc` | `ovRound` | `0\|1152921504606846975\|` | `1152921504606846975` | — | `s4w.elm` |
+| 311 | `s4w` | `intproc` | `wrapAddCmp` | `0\|true\|` | `9223372036854775807` | — | `s4w.elm` |
+| 312 | `intpow` | `intproc` | `powsmall` | `0\|1024\|` | — | — | `intpow.elm` |
+| 313 | `intpow` | `intproc` | `powzero` | `0\|1\|` | — | — | `intpow.elm` |
+| 314 | `intpow` | `intproc` | `powwrap` | `0\|0\|` | — | — | `intpow.elm` |
+| 315 | `intpow` | `intproc` | `powbig` | `0\|4052555153018976267\|` | — | — | `intpow.elm` |
+| 316 | `intpow` | `intproc` | `powneg` | `1\|\|qbe-rt: negative exponent: `^` requires an exponent >= 0` | `1` | — | `intpow.elm` |
+| 317 | `floatkernel` | `intproc` | `sqrtt` | `0\|1.5\|` | — | — | `floatkernel.elm` |
+| 318 | `floatkernel` | `intproc` | `sqrttwo` | `0\|1.4142135623730951\|` | — | — | `floatkernel.elm` |
+| 319 | `floatkernel` | `intproc` | `logbasetwo` | `0\|10.0\|` | — | — | `floatkernel.elm` |
+| 320 | `floatkernel` | `intproc` | `logbasten` | `0\|2.9999999999999996\|` | — | — | `floatkernel.elm` |
+| 321 | `floatkernel` | `intproc` | `logbasee` | `0\|1.6094379124341003\|` | — | — | `floatkernel.elm` |
+| 322 | `floatkernel` | `intproc` | `sint` | `0\|0.8414709848078965\|` | — | — | `floatkernel.elm` |
+| 323 | `floatkernel` | `intproc` | `cost` | `0\|0.5403023058681398\|` | — | — | `floatkernel.elm` |
+| 324 | `floatkernel` | `intproc` | `tant` | `0\|1.5574077246549023\|` | — | — | `floatkernel.elm` |
+| 325 | `floatkernel` | `intproc` | `asint` | `0\|0.5235987755982989\|` | — | — | `floatkernel.elm` |
+| 326 | `floatkernel` | `intproc` | `acost` | `0\|1.0471975511965979\|` | — | — | `floatkernel.elm` |
+| 327 | `floatkernel` | `intproc` | `atant` | `0\|0.7853981633974483\|` | — | — | `floatkernel.elm` |
+| 328 | `floatkernel` | `intproc` | `atan2t` | `0\|0.4636476090008061\|` | — | — | `floatkernel.elm` |
+| 329 | `floatkernel` | `intproc` | `et` | `0\|2.718281828459045\|` | — | — | `floatkernel.elm` |
+| 330 | `floatkernel` | `intproc` | `pit` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
+| 331 | `floatkernel` | `intproc` | `degreet` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
+| 332 | `floatkernel` | `intproc` | `degreet60` | `0\|1.0471975511965976\|` | — | — | `floatkernel.elm` |
+| 333 | `floatkernel` | `intproc` | `radianst` | `0\|1.0\|` | — | — | `floatkernel.elm` |
+| 334 | `floatkernel` | `intproc` | `turnst` | `0\|3.141592653589793\|` | — | — | `floatkernel.elm` |
+| 335 | `floatkernel` | `intproc` | `roundt` | `0\|3\|` | — | — | `floatkernel.elm` |
+| 336 | `floatkernel` | `intproc` | `roundneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
+| 337 | `floatkernel` | `intproc` | `roundez` | `0\|0\|` | — | — | `floatkernel.elm` |
+| 338 | `floatkernel` | `intproc` | `roundhalf` | `0\|0\|` | — | — | `floatkernel.elm` |
+| 339 | `floatkernel` | `intproc` | `floort` | `0\|2\|` | — | — | `floatkernel.elm` |
+| 340 | `floatkernel` | `intproc` | `floorneg` | `0\|-3\|` | — | — | `floatkernel.elm` |
+| 341 | `floatkernel` | `intproc` | `ceilt` | `0\|3\|` | — | — | `floatkernel.elm` |
+| 342 | `floatkernel` | `intproc` | `ceilneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
+| 343 | `floatkernel` | `intproc` | `trunct` | `0\|2\|` | — | — | `floatkernel.elm` |
+| 344 | `floatkernel` | `intproc` | `truncneg` | `0\|-2\|` | — | — | `floatkernel.elm` |
+| 345 | `floatkernel` | `intproc` | `isnansq` | `0\|1\|` | — | — | `floatkernel.elm` |
+| 346 | `floatkernel` | `intproc` | `isnanplain` | `0\|0\|` | — | — | `floatkernel.elm` |
+| 347 | `floatkernel` | `intproc` | `isnannull` | `0\|1\|` | — | — | `floatkernel.elm` |
+| 348 | `floatkernel` | `intproc` | `isinft` | `0\|1\|` | — | — | `floatkernel.elm` |
+| 349 | `floatkernel` | `intproc` | `isinfplain` | `0\|0\|` | — | — | `floatkernel.elm` |
+| 350 | `floatkernel` | `intproc` | `roundnan` | `1\|\|qbe-rt: round: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
+| 351 | `floatkernel` | `intproc` | `floorinf` | `1\|\|qbe-rt: floor: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
+| 352 | `floatkernel` | `intproc` | `ceilinf` | `1\|\|qbe-rt: ceiling: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
+| 353 | `floatkernel` | `intproc` | `truncinf` | `1\|\|qbe-rt: truncate: NaN or Infinity has no Int value` | — | — | `floatkernel.elm` |
+| 354 | `letstar` | `letrow` | `main` | `42` | — | — | `letstar.elm` |
+| 355 | `letstar` | `letrow` | `andplus` | `42` | — | — | `letstar.elm` |
+| 356 | `letstar` | `letrow` | `shortcircuit` | `-1` | — | — | `letstar.elm` |
+| 357 | `letstar_res` | `letrow` | `main` | `42` | — | — | `letstar_res.elm` |
+| 358 | `letstar_res` | `letrow` | `andplus` | `42` | — | — | `letstar_res.elm` |
+| 359 | `letstar_res` | `letrow` | `shortcircuit` | `-1` | — | — | `letstar_res.elm` |
+| 360 | `letstar_nobind` | `intreject` | — | `type error at 11:5: unknown name: andThen` | — | — | `letstar_nobind.elm` |
+| 361 | `letstar_mixed` | `intreject` | — | `cannot unify Prelude.Maybe number with Prelude.Result` | — | — | `letstar_mixed.elm` |
+| 362 | `letstar_ambig` | `intreject` | — | `is imported via `exposing` from two different modules: Maybe and Result` | — | — | `letstar_ambig.elm` |
+| 363 | `letstar_three` | `intreject` | — | ``let+` takes exactly two bindings` | — | — | `letstar_three.elm` |
+| 364 | `stageemit` | `stagerow` | `main` | `"hello, world!"` | — | — | `stageemit.elm` |
+| 365 | `stagegen` | `stagerow` | `main` | `"module StageEmit exposing (main)\n\nmain : String\nmain = "hello, world!"\n"` | — | — | `stagegen.elm` |
+| 366 | `stagewords` | `stagerow` | `main` | `"dot.sep 2 and bob"` | — | — | `stagewords.elm` |
+| 367 | `stagewords` | `stagerow` | `blank` | `""` | — | — | `stagewords.elm` |
+| 368 | `stageemit` | `stagesame` | — | `stagegen.module` | — | — | `stageemit.elm` |
+| 369 | `stagenoq` | `intreject` | — | `a splice `.~e.` is only valid inside a quote` | — | — | `stagenoq.elm` |
+| 370 | `stageopen` | `intreject` | — | `unterminated quote: the template must be closed with `>.`` | — | — | `stageopen.elm` |
+| 371 | `stagensp` | `stagereject` | — | `cannot unify number with Staging.Code` | — | — | `stagensp.elm` |
+| 372 | `stagenostr` | `stagereject` | — | `cannot unify Staging.Code with String` | — | — | `stagenostr.elm` |
+| 373 | `stageconcat` | `stagereject` | — | `cannot unify appendable with Staging.Code` | — | — | `stageconcat.elm` |
+| 374 | `typedquote_clean` | `stagerow` | `main` | `"40 + 2"` | — | — | `typedquote_clean.elm` |
+| 375 | `typedquote_mini` | `stagerow` | `main` | `"(n) + ((n) + (n))"` | — | — | `typedquote_mini.elm` |
+| 376 | `typedquote_residual` | `stagerow` | `main` | `"(1) + ((2) + (3))"` | — | — | `typedquote_residual.elm` |
+| 377 | `typedquote_escape` | `stagereject` | — | `CodeResult tier_R` | — | — | `typedquote_escape.elm` |
+| 378 | `typedquote_badbody` | `stagereject` | — | `cannot unify number with String` | — | — | `typedquote_badbody.elm` |
+| 379 | `typedquote_badsplice` | `stagereject` | — | `cannot unify number with Code` | — | — | `typedquote_badsplice.elm` |
+| 380 | `typedquote_notstring` | `stagereject` | — | `cannot unify Code {} Int with String` | — | — | `typedquote_notstring.elm` |
+| 381 | `typedquote_binder_unchecked` | `stagereject` | — | `cannot unify a -> number with Int` | — | — | `typedquote_binder_unchecked.elm` |
+| 382 | `typedquote_openrender` | `stagereject` | — | `open code cannot be rendered: bind x first` | — | — | `typedquote_openrender.elm` |
+| 383 | `typedquote_labelref_rigid` | `stagereject` | — | `a label reference needs its label in the code` | — | — | `typedquote_labelref_rigid.elm` |
+| 384 | `typedquote_binder_wronglabel` | `stagereject` | — | `a label binder must name a label the code` | — | — | `typedquote_binder_wronglabel.elm` |
+| 385 | `typedquote_binder_dup` | `stagereject` | — | `a label binder must name a label the code` | — | — | `typedquote_binder_dup.elm` |
+| 386 | `typedquote_binder_open` | `stagereject` | — | `open code cannot be rendered: bind y first` | — | — | `typedquote_binder_open.elm` |
+| 387 | `typedquote_binder_escape` | `stagereject` | — | `escaping row equation` | — | — | `typedquote_binder_escape.elm` |
+| 388 | `typedquote_binder_branch` | `stagereject` | — | `escaping row equation` | — | — | `typedquote_binder_branch.elm` |
+| 389 | `typedquote_binder_badname` | `stagereject` | — | `a label binder` | — | — | `typedquote_binder_badname.elm` |
+| 390 | `typedquote_binder_ok` | `stagerow` | `main` | `"(\\x -> x + 1)"` | — | — | `typedquote_binder_ok.elm` |
+| 391 | `typedquote_ref_merge` | `stagerow` | `main` | `"(\\x -> (\\y -> x + y))"` | — | — | `typedquote_ref_merge.elm` |
+| 392 | `typedquote_binder_alias` | `stagerow` | `main` | `"(\\q -> q)"` | — | — | `typedquote_binder_alias.elm` |
+| 393 | `flexlit_quote` | `stagerow` | `main` | `"1"` | — | — | `flexlit_quote.elm` |
+| 394 | `flexlit_flagship` | `stagerow` | `main` | `"1"` | — | — | `flexlit_flagship.elm` |
+| 395 | `flexlit_int` | `flexlit_int` | `main` | `1` | — | — | `flexlit_int.elm` |
+| 396 | `flexlit_float` | `flexlit_float` | `main` | `1.5` | — | — | `flexlit_float.elm` |
+| 397 | `flexlit_string` | `elmerr` | — | `cannot unify number with a` | — | — | `flexlit_string.elm` |
+| 398 | `flexlit_boolnum` | `elmerr` | — | `cannot unify number with a` | — | — | `flexlit_boolnum.elm` |
+| 399 | `d3row` | `d3row` | `main` | `15` | — | — | `d3row.elm` |
+| 400 | `labelenvget` | `labelenvget` | `main` | `"52"` | — | — | `labelenvget.elm` |
+| 401 | `labelenv_noeq` | `intreject` | — | `is rigid (from the signature) and cannot be unified with {a:b\| c}` | — | — | `labelenv_noeq.elm` |
+| 402 | `labelenv_absorb` | `intreject` | — | `cannot be unified with {a:Int\| b}` | — | — | `labelenv_absorb.elm` |
+| 403 | `labelenv_leak` | `intreject` | — | `cannot be unified with {a:Int\| b}` | — | — | `labelenv_leak.elm` |
+| 404 | `labelenv_wildcard` | `intreject` | — | `cannot be unified with {a:Int\| b}` | — | — | `labelenv_wildcard.elm` |
+| 405 | `labelenv_twolabels` | `intreject` | — | `cannot be unified with {a:Int\| b}` | — | — | `labelenv_twolabels.elm` |
+| 406 | `labelenv_krow` | `intreject` | — | `cannot be unified with {y:Int\| a}` | — | — | `labelenv_krow.elm` |
+| 407 | `labelenv_quote` | `stagereject` | — | `CodeResult tier_R` | — | — | `labelenv_quote.elm` |
+| 408 | `rank2_id` | `rank2_id` | `main` | `"1\|x"` | — | — | `rank2_id.elm` |
+| 409 | `rank2_spec` | `rank2_spec` | `main` | `"1\|x"` | — | — | `rank2_spec.elm` |
+| 410 | `rank2_nested` | `rank2_nested` | `main` | `2` | — | — | `rank2_nested.elm` |
+| 411 | `rank2_rigid_neg` | `elmerr` | — | `cannot unify number with a` | — | — | `rank2_rigid_neg.elm` |
+| 412 | `rank2_branch_neg` | `elmerr` | — | `is rigid (from the signature) and cannot be unified with {x:a\| b}` | — | — | `rank2_branch_neg.elm` |
+| 413 | `rank2_escape_neg` | `elmerr` | — | `the polymorphic argument's type variable escapes its argument` | — | — | `rank2_escape_neg.elm` |
+| 414 | `rank2_posrefuse` | `rank2_posrefuse` | `main` | `"2\|x"` | — | — | `rank2_posrefuse.elm` |
+| 415 | `rank2_shadow` | `elmerr` | — | `a nested `type` binder may not reuse a name that is used elsewhere in the same annotation (no shadowing)` | — | — | `rank2_shadow.elm` |
+| 416 | `rank2_alpha` | `rank2_alpha` | `main` | `1` | — | — | `rank2_alpha.elm` |
+| 417 | `rank2_aliasfield` | `rank2_aliasfield` | `main` | `41` | — | — | `rank2_aliasfield.elm` |
+| 418 | `a2b_tuplepos` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_tuplepos.elm` |
+| 419 | `a2b_ctorarg` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_ctorarg.elm` |
+| 420 | `a2b_ctorresult` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_ctorresult.elm` |
+| 421 | `a2b_aliastop` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_aliastop.elm` |
+| 422 | `a2b_letsig` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a2b_letsig.elm` |
+| 423 | `a2b_letsig_ok` | `a2b_letsig_ok` | `main` | `3` | — | — | `a2b_letsig_ok.elm` |
+| 424 | `a2b_fieldpos` | `a2b_fieldpos` | `main` | `"1\|x"` | — | — | `a2b_fieldpos.elm` |
+| 425 | `a2b_fieldalias` | `a2b_fieldalias` | `main` | `"1\|x"` | — | — | `a2b_fieldalias.elm` |
+| 426 | `a2b_fieldarg` | `a2b_fieldarg` | `main` | `"1\|x"` | — | — | `a2b_fieldarg.elm` |
+| 427 | `a2b_resrec` | `a2b_resrec` | `main` | `"2\|x"` | — | — | `a2b_resrec.elm` |
+| 428 | `a2b_fieldupdate` | `a2b_fieldupdate` | `main` | `"1\|x"` | — | — | `a2b_fieldupdate.elm` |
+| 429 | `a2b_resarrow` | `a2b_resarrow` | `main` | `"7\|x"` | — | — | `a2b_resarrow.elm` |
+| 430 | `a2b_fieldrigid` | `elmerr` | — | `cannot unify number with a` | — | — | `a2b_fieldrigid.elm` |
+| 431 | `a2b_fieldshape` | `elmerr` | — | `missing field h` | — | — | `a2b_fieldshape.elm` |
+| 432 | `a2b_fieldescape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `a2b_fieldescape.elm` |
+| 433 | `a2b_resescape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `a2b_resescape.elm` |
+| 434 | `a2b_holepoly` | `elmerr` | — | `cannot be closed over a shape containing a rigid type variable` | — | — | `a2b_holepoly.elm` |
+| 435 | `a2b_polyunify` | `elmerr` | — | `a polymorphic type may not be unified` | — | — | `a2b_polyunify.elm` |
+| 436 | `a2b_letpos` | `a2b_letpos` | `main` | `"1\|x"` | — | — | `a2b_letpos.elm` |
+| 437 | `a2b_tuplefield` | `a2b_tuplefield` | `main` | `"1\|x"` | — | — | `a2b_tuplefield.elm` |
+| 438 | `a2b_fieldpat` | `a2b_fieldpat` | `main` | `"1\|x"` | — | — | `a2b_fieldpat.elm` |
+| 439 | `a2b_letgen` | `elmerr` | — | `a binding may not be let-generalized to a polytype` | — | — | `a2b_letgen.elm` |
+| 440 | `a2b_letescape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `a2b_letescape.elm` |
+| 441 | `a2b_tupleescape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `a2b_tupleescape.elm` |
+| 442 | `a2b_letfieldval` | `elmerr` | — | `a polymorphic type may not be unified` | — | — | `a2b_letfieldval.elm` |
+| 443 | `a2b_letgen_free` | `elmerr` | — | `annotation is too general` | — | — | `a2b_letgen_free.elm` |
+| 444 | `a2b_modrec` | `a2b_modrec` | `main` | `"3\|x!!\|3\|y"` | — | — | `Records.elm` |
+| 445 | `a2b_modrec_rigid` | `elmerr` | — | `cannot unify number with a` | — | — | `RefuseRigid.elm` |
+| 446 | `a2b_modrec_alias` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `RefuseAlias.elm` |
+| 447 | `a3f_pkg_named` | `a3f_pkg_named` | `main` | `"3\|x!!"` | — | — | `a3f_pkg_named.elm` |
+| 448 | `a3f_pkg_inline` | `a3f_pkg_inline` | `main` | `"3\|x!!"` | — | — | `a3f_pkg_inline.elm` |
+| 449 | `a3f_pkg_result` | `a3f_pkg_result` | `main` | `"3\|x!!"` | — | — | `a3f_pkg_result.elm` |
+| 450 | `a3f_pkg_hof` | `a3f_pkg_hof` | `main` | `"3"` | — | — | `a3f_pkg_hof.elm` |
+| 451 | `a3f_pkg_direct` | `a3f_pkg_direct` | `main` | `"3\|x!!"` | — | — | `a3f_pkg_direct.elm` |
+| 452 | `a3f_pkg_escape` | `elmerr` | — | `type variable a is rigid (from the signature) and cannot be unified with a -> a` | — | — | `a3f_pkg_escape.elm` |
+| 453 | `a3f_pkg_rigid` | `elmerr` | — | `cannot unify number with a` | — | — | `a3f_pkg_rigid.elm` |
+| 454 | `a3f_pkg_shape` | `elmerr` | — | `missing field extra` | — | — | `a3f_pkg_shape.elm` |
+| 455 | `a3f_upd_inline` | `a3f_upd_inline` | `main` | `"3\|x!!"` | — | — | `a3f_upd_inline.elm` |
+| 456 | `a3f_upd_rigid` | `elmerr` | — | `cannot unify number with a` | — | — | `a3f_upd_rigid.elm` |
+| 457 | `a3f_example` | `a3f_example` | `main` | `"3\|x!!\|3\|y/3\|x!!\|3\|y/3\|x!!\|3\|y#3\|x!!\|3\|y"` | — | — | `Functors.elm` |
+| 458 | `rank2_handler` | `rank2_handler` | `main` | `"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;"` | — | — | `Handler.elm` |
+| 459 | `rank2_flagship` | `rank2_flagship` | `main` | `"(1 + 2)\|(if (1 < 2) then 10 else 20)\|((1 + 2) < 4)\|(\\x -> (x + 3))"` | — | — | `StagedRank2.elm` |
+| 460 | `rank2_openbinder_neg` | `elmerr` | — | `open code cannot be rendered: bind x first` | — | — | `rank2_openbinder_neg.elm` |
+| 461 | `rank2_render_name` | `rank2_render_name` | `main` | `"2;1;0\|<hi>"` | — | — | `rank2_render_name.elm` |
+| 462 | `letgen_rigid_launder` | `intreject` | — | `cannot unify number with a` | — | — | `letgen_rigid_launder.elm` |
+| 463 | `letgen_alias_launder` | `intreject` | — | `cannot unify Int with String` | — | — | `letgen_alias_launder.elm` |
+| 464 | `stagehook_main` | `stagehook` | `main` | `"20:30:0"` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
+| 465 | `stagehook_main` | `stagehooktwin` | `main` | `"20:30:0"` | — | — | `stagehook_main.elm` |
+| 466 | `stagehook_main` | `stagetext` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
+| 467 | `stagehook_main` | `stagedet` | `main` | `stagehookspec` | `StageHookGen.emit stagehook_gen` | — | `stagehook_main.elm` |
+| 468 | `stagehook_bad` | `stagerefuse` | — | `type error at 4:1: cannot unify String with Int` | — | — | `stagehook_bad.elm` |
+| 469 | `stagehook_nomod` | `stagerefuse` | — | `declares no `module <Name>` header` | — | — | `stagehook_nomod.elm` |
+| 470 | `m1_stage` | `stagetypes` | `main` | `m1_stage` | `StageHookGen.emit stagehook_gen` | — | `m1_stage.elm` |
+| 471 | `stagedinterp_main` | `stagedinterp` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedMain.elm` |
+| 472 | `stagedinterp_main` | `stagedinterptwin` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTwin.elm` |
+| 473 | `stagedinterp_main` | `stagedinterpdet` | `main` | `StagedEmit` | — | — | `StagedMain.elm` |
+| 474 | `stagedinterp_main` | `stageinterptext` | `main` | `StagedEmit` | `StagedEmit stagedinterp.module` | — | `StagedMain.elm` |
+| 475 | `stagedtyped_main` | `stagedtyped` | `main` | `"3:10:7:104:9:true:512256000"` | — | — | `StagedTypedMain.elm` |
+| 476 | `stagedtyped_main` | `stagedtypedtext` | `main` | `StagedTypedEmit` | `text StagedTypedEmit stagedtyped.module` | — | `StagedTypedMain.elm` |
+| 477 | `stagedtyped_main` | `stagedtypeddet` | `main` | `StagedTypedEmit` | `det StagedTypedEmit` | — | `StagedTypedMain.elm` |
+| 478 | `stagedtyped_oracle` | `stagedtypedoracle` | `main` | `"p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok"` | — | — | `StagedTypedOracle.elm` |
+| 479 | `stagedtyped_open` | `stagedtypedopen` | — | `code cannot be rendered: bind x first` | `open code cannot be rendered: bind x first` | — | `StagedTypedMain.elm` |
+| 480 | `links_main` | `linkstab` | `main` | `"/user/42\|user=/user/42=>42;search=/search/q/cat=>cat;"` | — | — | `LinksMain.elm` |
+| 481 | `links_emit_text` | `linkstab` | `main` | `main` | `text LinksEmit links_emit.module` | — | `LinksMain.elm` |
+| 482 | `links_det` | `linkstab` | `main` | `main` | `det LinksEmit` | — | `LinksMain.elm` |
+| 483 | `links_oracle` | `linkstab` | `main` | `"user=ok:search=ok:link=ok"` | — | — | `LinksOracle.elm` |
+| 484 | `links_mismatch` | `linkstab` | `main` | — | `refuse missing field user` | — | `links_mismatch.elm` |
+| 485 | `links_notlist` | `linkstab` | `main` | — | `refuse cannot unify number with` | — | `links_notlist.elm` |
+| 486 | `links_dup` | `linkstab` | `main` | — | `refuse a record field label must be defined once: `user` is defined twice` | — | `links_dup.elm` |
+| 487 | `links_openrender` | `stagereject` | — | `open code cannot be rendered: bind n first` | — | — | `links_openrender.elm` |
+| 488 | `links_rigid` | `stagereject` | — | `type variable a is rigid (from the signature) and cannot be unified with String` | — | — | `links_rigid.elm` |
+| 489 | `router_app` | `routerstab` | `main` | `"user 42\|index\|2"` | `app` | — | `App.elm` |
+| 490 | `router_types` | `routerstab` | `main` | `router_types` | `types` | — | `App.elm` |
+| 491 | `router_main` | `routerstab` | `main` | `"user 42\|404\|user 42"` | `main` | — | `App.elm` |
+| 492 | `router_emit_text` | `routerstab` | `main` | `main` | `text RouterEmit router_emit.module` | — | `App.elm` |
+| 493 | `router_oracle` | `routerstab` | `main` | `"user=ok:index=ok:miss=ok:table=ok"` | `oracle` | — | `App.elm` |
+| 494 | `router_det` | `routerstab` | `main` | `main` | `det RouterEmit` | — | `App.elm` |
+| 495 | `router_mismatch` | `routerstab` | `main` | `main` | `refuse router_mismatch.elm unknown name: handleUserz` | — | `App.elm` |
+| 496 | `router_badparam` | `routerstab` | `main` | `main` | `refuse1 router_badparam.elm cannot be written as a module` | — | `App.elm` |
+| 497 | `router_duplabel` | `routerstab` | `main` | `main` | `refuse router_duplabel.elm a record field label must be defined once: `user` is defined twice` | — | `App.elm` |
+| 498 | `letstar` | `expandrow` | — | `expected/letstar.txt` | — | — | `letstar.elm` |
+| 499 | `argument` | `expandrow` | — | `expected/argument.txt` | — | — | `argument.elm` |
+| 500 | `nesting` | `expandrow` | — | `expected/nesting.txt` | — | — | `nesting.elm` |
+| 501 | `letplus` | `expandrow` | — | `expected/letplus.txt` | — | — | `letplus.elm` |
+| 502 | `quotes` | `expandrow` | — | `expected/quotes.txt` | — | — | `quotes.elm` |
+| 503 | `noedits` | `expandrow` | — | `expected/noedits.txt` | — | — | `noedits.elm` |
+| 504 | `hole_synth_adt` | `holerow` | `main` | `"red"` | — | — | `hole_synth_adt.elm` |
+| 505 | `hole_synth_record` | `holerow` | `main` | `"\|0"` | — | — | `hole_synth_record.elm` |
+| 506 | `hole_synth_fun` | `holerow` | `main` | `0` | — | — | `hole_synth_fun.elm` |
+| 507 | `hole_synth_deep` | `holerow` | `main` | `"0\|0"` | — | — | `hole_synth_deep.elm` |
+| 508 | `hole_synth_value` | `holerow` | `main` | `0` | — | — | `hole_synth_value.elm` |
+| 509 | `hole_unchecked` | `elmerr` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_unchecked.elm` |
+| 510 | `hole_undetermined` | `elmerr` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_undetermined.elm` |
+| 511 | `hole_rigid` | `elmerr` | — | `cannot synthesize a term at the rigid type variable` | — | — | `hole_rigid.elm` |
+| 512 | `hole_toodeep` | `elmerr` | — | `cannot synthesize a term of type HoleToodeep.L1 after depth 3 - candidates tried: MkL1/1` | — | — | `hole_toodeep.elm` |
+| 513 | `hole_never` | `elmerr` | — | `cannot synthesize a term of type Never after depth 3 - candidates tried: (none)` | — | — | `hole_never.elm` |
+| 514 | `hole_quote` | `stagereject` | — | `a synthesis hole inside a quote is not supported yet (holesynth U2)` | — | — | `hole_quote.elm` |
+| 515 | `hole_toodeep` | `m3row` | `main` | `0` | — | — | `hole_toodeep.elm` |
+| 516 | `m3_refuse` | `m3reject` | — | ` + model: 0` | — | — | `m3_refuse.elm` |
+| 517 | `hole_toodeep` | `m3det` | `main` | — | — | — | `hole_toodeep.elm` |
+| 518 | `hole_rigid` | `m3reject` | — | `cannot synthesize a term at the rigid type variable` | — | — | `hole_rigid.elm` |
+| 519 | `hole_undetermined` | `m3reject` | — | `cannot synthesize a term for a hole whose type is not determined by its context` | — | — | `hole_undetermined.elm` |
+| 520 | `hole_toodeep` | `m3rdet` | `main` | — | — | — | `hole_toodeep.elm` |
+| 521 | `m3_refuse` | `m3k` | — | — | — | — | `m3_refuse.elm` |
+| 522 | `m3_refuse` | `m3seed` | — | — | — | — | `m3_refuse.elm` |
+| 523 | `m3_refuse` | `m3bad` | — | — | — | — | `m3_refuse.elm` |
+| 524 | `m3bench` | `m3bench` | — | — | — | — | — |
+| 525 | `m1_handler` | `holerow` | `main` | `"x"` | — | — | `m1_handler.elm` |
+| 526 | `m1_multifield` | `holerow` | `main` | `"ab"` | — | — | `m1_multifield.elm` |
+| 527 | `m1_nested` | `holerow` | `main` | `"deep"` | — | — | `m1_nested.elm` |
+| 528 | `m1_undetermined` | `elmerr` | — | `an annotation hole `_` is not determined by its definition's demands` | — | — | `m1_undetermined.elm` |
+| 529 | `m1_rigid` | `elmerr` | — | `an annotation hole `_` cannot be closed over a shape containing a rigid type variable` | — | — | `m1_rigid.elm` |
+| 530 | `m1_nonrow` | `elmerr` | — | `an annotation hole `_` was constrained to a type that is not a record row` | — | — | `m1_nonrow.elm` |
+| 531 | `m1_twohole` | `elmerr` | — | `two annotation holes `_` would share a row; the interaction is refused` | — | — | `m1_twohole.elm` |
+| 532 | `m1_conflicting` | `elmerr` | — | `cannot unify Int with String` | — | — | `m1_conflicting.elm` |
+| 533 | `m1_extra_field` | `elmerr` | — | `missing field extra` | — | — | `m1_extra_field.elm` |
+| 534 | `m1_unchecked` | `elmerr` | — | `an annotation hole `_` is not closed yet (M1 U2)` | — | — | `m1_unchecked.elm` |
+| 535 | `dupfield` | `elmerr` | — | `a record field label must be defined once: `user` is defined twice` | — | — | `dupfield.elm` |
+| 536 | `dupinsert` | `elmerr` | — | `a record field label must be defined once: `x` is defined twice` | — | — | `dupinsert.elm` |
+| 537 | `a3_given_show` | `givenrow` | `main` | `"7!"` | — | — | `a3_given_show.elm` |
+| 538 | `a3_given_decode` | `givenrow` | `main` | `"40"` | — | — | `a3_given_decode.elm` |
+| 539 | `a3_given_here` | `givenrow` | `main` | `42` | — | — | `a3_given_here.elm` |
+| 540 | `a3_given_parked` | `givenrow` | `main` | `15` | — | — | `a3_given_parked.elm` |
+| 541 | `a3_given_ambig` | `givenreject` | — | `ambiguous instance for A3GivenAmbiglib.Show a: A3GivenAmbig, A3GivenAmbiglib` | — | — | `a3_given_ambig.elm` |
+| 542 | `a3_given_none` | `elmerr` | — | `no instance for A3GivenNone.Decode a` | — | — | `a3_given_none.elm` |
+| 543 | `a3_given_wrong` | `elmerr` | — | `no instance for A3GivenWrong.Show Bool matches A3GivenWrong.showInt : A3GivenWrong.Show Int` | — | — | `a3_given_wrong.elm` |
+| 544 | `a3_given_rank2` | `elmerr` | — | `a `type` binder is allowed only in a function's argument or result position, a record field, or a let annotation` | — | — | `a3_given_rank2.elm` |
+| 545 | `a3_given_wildcard` | `givenreject` | — | `no instance for A3GivenWildcard.Show a` | — | — | `a3_given_wildcard.elm` |
+| 546 | `given_alt` | `given_alt` | `main` | `"7\|none"` | — | — | `GivenAlt.elm` |
+| 547 | `given_codec` | `given_codec` | `main` | `"42\|hi"` | — | — | `GivenCodec.elm` |
+| 548 | `given_codec_parametric` | `elmerr` | — | `no instance for GivenCodecParametric.Codec a` | — | — | `GivenCodecParametric.elm` |
+| 549 | `hkt_id` | `run` | `main` | `"ok"` | — | — | `hkt_id.elm` |
+| 550 | `hkt_wrap` | `run` | `main` | `"5"` | — | — | `hkt_wrap.elm` |
+| 551 | `hkt_param` | `run` | `main` | `"1:2"` | — | — | `hkt_param.elm` |
+| 552 | `hkt_flip` | `run` | `main` | `"1"` | — | — | `hkt_flip.elm` |
+| 553 | `hkt_alias` | `run` | `main` | `"1"` | — | — | `hkt_alias.elm` |
+| 554 | `hkt_arity` | `elmerr` | — | `f is applied to 1 argument and to 2` | — | — | `hkt_arity.elm` |
+| 555 | `hkt_role` | `elmerr` | — | `type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail` | — | — | `hkt_role.elm` |
+| 556 | `hkt_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_typepos.elm` |
+| 557 | `hkt_domain` | `elmerr` | — | `a type constructor variable may not take a constructor variable as an argument` | — | — | `hkt_domain.elm` |
+| 558 | `hkt_binder` | `run` | `main` | `"ok"` | — | — | `hkt_binder.elm` |
+| 559 | `hkt_binder_arity` | `elmerr` | — | `f is applied to 1 argument and to 2` | — | — | `hkt_binder_arity.elm` |
+| 560 | `hkt_binder_typepos` | `elmerr` | — | `f is applied as a type constructor elsewhere in this annotation and cannot also be used as a type` | — | — | `hkt_binder_typepos.elm` |
+| 561 | `hkt_binder_rigid` | `elmerr` | — | `type variable f is rigid (from the signature) and cannot be unified with List` | — | — | `hkt_binder_rigid.elm` |
+| 562 | `hkt_binder_escape` | `elmerr` | — | `the polymorphic binder's type variable escapes its position` | — | — | `hkt_binder_escape.elm` |
+| 563 | `hkt_binder_arity2` | `run` | `main` | `"1"` | — | — | `hkt_binder_arity2.elm` |
+| 564 | `hkt_wrongarg` | `elmerr` | — | `Int is a type, not a type constructor: Wrapped's parameter f expects Type -> Type` | — | — | `hkt_wrongarg.elm` |
+| 565 | `hkt_overapply` | `elmerr` | — | `f has kind Type -> Type but is applied to 2 arguments` | — | — | `hkt_overapply.elm` |
+| 566 | `hkt_mismatch` | `elmerr` | — | `cannot unify Prelude.Maybe with List` | — | — | `hkt_mismatch.elm` |
+| 567 | `hkt_functor_list` | `run` | `main` | `"1,2"` | — | — | `hkt_functor_list.elm` |
+| 568 | `hkt_functor_maybe` | `run` | `main` | `"7"` | — | — | `hkt_functor_maybe.elm` |
+| 569 | `hkt_functor_wrongarity` | `elmerr` | — | `Map has kind Type -> Type -> Type but Functor's parameter f expects Type -> Type` | — | — | `hkt_functor_wrongarity.elm` |
+| 570 | `hkt_functor_wrongtype` | `elmerr` | — | `cannot unify List Int with Prelude.Maybe number` | — | — | `hkt_functor_wrongtype.elm` |
+| 571 | `hkt_functor_ambig` | `elmerr` | — | `ambiguous instance for HktFunctorAmbig.Functor f: HktFunctorAmbig, HktFunctorAmbig` | — | — | `hkt_functor_ambig.elm` |
+| 572 | `hkt_peruse` | `run` | `main` | `"2\|s"` | — | — | `hkt_peruse.elm` |
+| 573 | `hkt_noarity` | `elmerr` | — | `cannot unify number with List Int Int` | — | — | `hkt_noarity.elm` |
+| 574 | `hkt_partial_saturated` | `elmerr` | — | `List is a type, not a type constructor: Functor's parameter f expects Type -> Type` | — | — | `hkt_partial_saturated.elm` |
+| 575 | `hkt_partial_overapply` | `elmerr` | — | `cannot unify f with HktPartialOverapply.Const Int String` | — | — | `hkt_partial_overapply.elm` |
+| 576 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
+| 577 | `lens_example` | `lens_example` | `main` | `"36\|7\|37\|36\|jo!\|TTTTTTT\|n=36"` | — | — | `LensExample.elm` |
+| 578 | `lens_dict_proj` | `lens_dict_proj` | `main` | `"42\|42\|7"` | — | — | `lens_dict_proj.elm` |
+| 579 | `lens_dict_case` | `lens_dict_case` | `main` | `"36"` | — | — | `lens_dict_case.elm` |
+| 580 | `lens_view_const` | `lens_view_const` | `main` | `"ada\|ada\|36"` | — | — | `lens_view_const.elm` |
+| 581 | `aliassador_case` | `aliasrun` | `main` | `"7"` | — | — | `aliassador_case.elm` |
+| 582 | `aliassador_funarg` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_funarg.elm` |
+| 583 | `aliassador_wild` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_wild.elm` |
+| 584 | `aliassador_poly` | `aliasrun` | `main` | `"42"` | — | — | `aliassador_poly.elm` |
+| 585 | `aliassador_xmod` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xmod.elm` |
+| 586 | `aliassador_xqualrun` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xqualrun.elm` |
+| 587 | `aliassador_nest` | `aliasreject` | — | `the record-alias constructor `C` carries no tag to test` | — | — | `aliassador_nest.elm` |
+| 588 | `aliassador_as` | `aliasrun` | `main` | `"10"` | — | — | `aliassador_as.elm` |
+| 589 | `aliassador_xqual` | `aliasreject` | — | `unknown name: AliassadorXaux.W` | — | — | `aliassador_xqual.elm` |
+| 590 | `aliassador_xas` | `aliasreject` | — | `unknown name: Y.W` | — | — | `aliassador_xas.elm` |
+| 591 | `gadtrec` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec.elm` |
+| 592 | `gadtrec_alias` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec_alias.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 591 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 592 checks.
