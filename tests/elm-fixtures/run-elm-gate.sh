@@ -1015,6 +1015,17 @@ run affinev    nobind     "7"                10
 run affinev    pair       "34"               3 4
 run affinev    litArg     "17"               10
 run affinev    retRead    "15"               10
+# ==================== P4: THE OBSERVED-SLOT BLOCK ====================
+# `tests/elm-fixtures/p4slotgap.elm` — a nested let-function that captures TWO
+# enclosing values, one of them a constructor cell whose ONE use is the `case`
+# inside it (so the cell stays and the enclosing frame carries slots that die
+# before the closure is built — the padding the coalescer's observed-block move
+# reclaims).  `Rt.closure` receives the capture block's BASE as a boxed number
+# and `Rt.closureFill` reads BOTH words through it, so this row is the semantic
+# oracle for the move: the block's slots are renumbered (MEASURED: the frame
+# 168 -> 152 bytes and the base %s5 -> %s2) and word 8 must still be the second
+# capture.  The structural half lives in TestMain's P4 rows.
+run p4slotgap  main       "43"
 # ==================== AFFINE U3: RULE C1 (the cons-spine relink) ====================
 # `tests/elm-fixtures/affince.elm` — one function per shape of RULE C1
 # (src/Mid/Qbe/Affine.elm): a list built in this frame and handed to a
