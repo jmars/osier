@@ -417,6 +417,8 @@ compileGroup rt env corpusNodeTypes corpusRefinedVars corpusUnits corpusGlobals 
                                                                                         , valParams = userValParams userModules
                                                                                         , structRef = userStructRef userModules
                                                                                         , structParam = userStructParam userModules
+                                                                                        , structUnrooted = userStructUnrooted userModules
+                                                                                        , structParamRoots = userStructParamRoots userModules
                                                                                         }
                                                                                         entryKey
                                                                                     )
@@ -1075,6 +1077,22 @@ userStructParam modules =
     List.foldl Dict.union Dict.empty (List.map .structParam modules)
 
 
+{-| (mid-c G2) the UNROOTABLE-REFERENCE table's merge — the `userStructRef`
+rule one table over: OR, so a name collision can only ADD a refusal.
+-}
+userStructUnrooted : List MidRt.UserModule -> Dict String Bool
+userStructUnrooted modules =
+    List.foldl (\m acc -> MidRt.structUnrootedMerge acc m.structUnrooted) Dict.empty modules
+
+
+{-| (mid-c G2) the per-defun PARAM ROOT table's merge — the `userStructParam`
+rule (module-qualified keys, so the plain union is collision-free).
+-}
+userStructParamRoots : List MidRt.UserModule -> Dict String (List (List Int))
+userStructParamRoots modules =
+    List.foldl Dict.union Dict.empty (List.map .structParamRoots modules)
+
+
 lowerAll :
     MidRt.Runtime
     -> Flags
@@ -1089,6 +1107,8 @@ lowerAll :
        , valParams : Dict String (List Bool)
        , structRef : Dict String Bool
        , structParam : Dict String (List String)
+       , structUnrooted : Dict String Bool
+       , structParamRoots : Dict String (List (List Int))
        }
     -> String
     -> Result String Emitted
@@ -1291,6 +1311,8 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                                     , valParams = Dict.union rt.valParams userTables.valParams
                                                                     , structRef = MidRt.structRefMerge rt.structRef userTables.structRef
                                                                     , structParam = Dict.union rt.structParam userTables.structParam
+                                                                    , structUnrooted = MidRt.structUnrootedMerge rt.structUnrooted userTables.structUnrooted
+                                                                    , structParamRoots = Dict.union rt.structParamRoots userTables.structParamRoots
                                                                 }
                                                                 flags.rep
                                                                 flags.primDirect

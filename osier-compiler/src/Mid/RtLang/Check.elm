@@ -12,6 +12,7 @@ module Mid.RtLang.Check exposing
     , guardsHold
     , sizeofStruct
     , structAlign
+    , structFields
     , structSizeBytes
     )
 
@@ -2245,6 +2246,19 @@ number the size was rounded to.
 structAlign : List Decl -> String -> Maybe Int
 structAlign decls name =
     Maybe.map .align (structInfo decls name)
+
+
+{-| (mid-c G2) A struct's ORDERED FIELD TABLE — name, type, width and the BYTE
+offset `layoutOf` derived — for a consumer that needs EVERY field at once rather
+than one name at a time (`fieldOffset`/`fieldWidth` go through the same table,
+one lookup per call).  `Nothing` when the struct is undeclared or the table
+rejects it, the same failure mode as its two single-field siblings.  A union
+block's members are in here at the block's own offset, in declaration order,
+which is what lets `Mid.Rt.structValFieldWords` see which words SHARE a slot.
+-}
+structFields : List Decl -> String -> Maybe (List StructField)
+structFields decls name =
+    Maybe.map .fields (structInfo decls name)
 
 
 structInfo : List Decl -> String -> Maybe StructInfo
