@@ -154,10 +154,19 @@ with the commit, never presented as the claim.
 | Lean axioms (declarations) / `sorry` | 3 / 0 | **3 / 0** | C27 |
 | gate registry rows | 597 | **591** | the gate's own `FILTERED … of N declared rows` line; `MATRIX.md` agrees and `--check` is green |
 | corpus artifacts (byte-identity groups) | 170 | **196** | `tools/osier-corpus-ssa.sh` (S14/C16) |
-| unit-suite assertions | 1502 | see note | the full suite is **not** minutes-scale here (§5) |
-| staged vs twin (wall-clock ratio) | ~40× | **31.0×** on a 5-way loaded host | `tools/osier-staged-interp.sh` (S8; §6) |
+| unit-suite assertions | 1502 | not re-derived | the full suite is **not** minutes-scale here, and neither is a filtered block (§5) |
+| staged vs twin (wall-clock ratio) | ~40× | **33.0×** in the full `--all` run (31.0× in an earlier run), on a host running five other lanes | `tools/osier-staged-interp.sh` (S8; §6) |
+| interpreter branches that check honestly (C17) | 16 of 20 | **17 of 20** (3 fail) | `tools/osier-recount-runTask.sh` — see the note below |
 | staged `.ssa` / twin `.ssa` / delta | 1,956,816 / 2,051,254 / −4.60 % | **1,875,947 / 1,968,553 / −4.70 %** | S11 |
 | the generated residual module | 2,466 B | **2,466 B** | S10/S11 — byte-pinned by the gate row |
+
+**The branch recount moved UP (16 of 20 → 17 of 20)** between the paper's C17 measurement and this
+tip: the recount's own header records the cause (the O1 flex-literal discharge gained a second
+door, `TaskNow` stopped failing, and the script's mask list lost its `TaskNow` step — "the count
+moved 16/20 -> 17/20 and the bisection is three masks, not four"). Measured here:
+`RESULT: 17 of 20 branches check honestly; 3 fail`. The claim ("the interpreter's branches mostly
+check honestly, and the residue is enumerated") still holds; the *number* in the spine is one
+behind. The script asserts the instrument's line, prints the number it got, and this note is why.
 
 **The registry count moved DOWN (597 → 591)** between the paper's freeze and this tip. The paper's
 S14 row words the invariant as "the count only grows"; on this range it did not (six rows left the
@@ -175,7 +184,7 @@ is not in the tree.
 |---|---|---|
 | `S13` the self-host fixed point | `tools/qbe-bootstrap.sh --verify` | a ~**58-minute** checkpoint instrument (three stdout lines, exit 0 iff emit OK and fixpoint EXACT). Never a gate; it reads no seed. |
 | the full fixture gate (591 rows) | `tests/elm-fixtures/run-elm-gate.sh` | the whole gate is the chain's own step (`tools/osier-numbers.sh`); this package asks the gate only for the spine's rows (`--only`). |
-| the full unit suite | `(cd osier-compiler && node test-run.js)` | measured **>25 min** with three other suites running on the host; the package's minutes-scale instrument is the filtered subset (`TESTMAIN_FILTER=ROWGADT`, S14). A filtered run reports `N of M assertions passed (filtered)` — never "all". |
+| the unit suite (S14's second half) | `(cd osier-compiler && node test-run.js)` | measured **>25 min** with three other suites on the host, and a **filtered** block (`TESTMAIN_FILTER=…`, the suite's own seam) still took **>10 min**: the cost is the harness's setup, not the number of assertions. So the paper's assertion count is **not** re-derived here, and S14 is decided on its corpus half. The suite is cheap to run *once* on a quiet host, which is what `tools/osier-numbers.sh` does. |
 | `M2` the Datalog pilot | `tools/midcval/souffle/gate.sh` | needs `souffle` on `PATH`; it is an **optional stage** no gate phase calls (paper §6.6 says so). Its committed fixture pair runs in seconds when the tool is present. |
 | `C18` the typed-representation probes | — | `probeA`/`probeA2`/`probeA_neg` are `/tmp` artifacts: gap **G3**, nothing in the tree to run. |
 | `C24` the retry-completeness probe | — | `gNeg_letcase` is a `/tmp` artifact: gap **G3**. |
@@ -211,6 +220,17 @@ green.** Both are findings for the drafting lane, recorded verbatim:
   a quiescent host is faster, a slower one is slower. The corpus emit is the one that varies most
   (per-group, one node process each: 37 min measured here with 5-way contention; the script's own
   header records ~0.4–0.9 s per group on an idle host, which is the same instrument).
+- **The gate's own 120-second compile budget is the fragile edge under load.** In the verification
+  run of this package (`--all --jobs 24`) five gate rows reported `expected err containing […], got
+  []` — `links_openrender`, `links_rigid`, `hole_unchecked`, `m1_rigid` and one `m3_refuse`: the
+  row's compile produced no output at all, because the compile-only / reject rows run under an
+  explicit `timeout 120` (and the batch's shards write the rest) while five other lanes were
+  compiling on the same cores. All five PASS when re-run — measured individually with
+  `--serial`: `PASS=8 FAIL=0` for exactly those rows. So this is a **budget-vs-load** edge of the
+  gate, not a red in the tree: it is pre-existing, it is not specific to the claims, and the
+  package's answer is to *say so* on the claim's line ("a `got []` row LOST ITS COMPILE … re-run
+  with a smaller `--jobs`") rather than to retry a red away. On a quiet host the same invocation is
+  green; if you see this, lower `--jobs`.
 - **The gate's transcript is deterministic** (serial and parallel runs are byte-identical; the
   gate buffers each row and prints in declaration order), so a PASS count is comparable across
   runs even when the wall time is not.
