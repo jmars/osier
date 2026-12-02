@@ -1,4 +1,4 @@
-module Mid.Qbe.Lower exposing (Census, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, libcNoCollect, lower, lowerWith, lowerWithCensus, regionSlots, wordArmDefunRefusals, wordArmLayout, wordArmUnported, word32UnportedList, wordSurfaceUnported, wordSurfaceUnportedWith)
+module Mid.Qbe.Lower exposing (Census, SlotUnit, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, libcNoCollect, lower, lowerWith, lowerWithCensus, regionSlots, slotUnits, wordArmDefunRefusals, wordArmLayout, wordArmUnported, word32UnportedList, wordSurfaceUnported, wordSurfaceUnportedWith)
 
 -- Mid.Qbe.Lower — Mid.Ir -> Qbe.Il (native-backend stage 1; handoff-qbe-lower).
 --
@@ -19537,6 +19537,22 @@ coalesceOnly =
     []
 
 
+{-| THE OBSERVED-BLOCK MOVE (P4), and its bisect hatch in the same shape as
+`coalesceTempsOn`/`coalesceOnly`: with this `False` an observed slot's block is
+pinned where the emitter left it (the pre-P4 layout), which is the exact
+rollback the corpus attribution compares the new layout against.
+
+A top-level constant rather than a `Flags` field: the coalescer sits BELOW
+`lowerWith`'s argument list, and threading a flag would move Main.elm, run.js,
+selfhost/NativeMain.elm and TestMain's four flag records — outside this unit's
+file set, for a hatch whose whole use is a bisect.  This file's own hatches are
+constants for the same reason.
+-}
+slotGapColor : Bool
+slotGapColor =
+    True
+
+
 coalescePending : RtLayout.ValLayout -> PendingFunc -> PendingFunc
 coalescePending layout pending =
     let
@@ -20357,9 +20373,42 @@ regionRuns nslots regSet =
 
 
 {-| The allocatable units, plus the slots that stay where they are: every member
-of a region that contains an observed slot, every observed slot, every WIDE
-slot (`wide`: a machine-word result cell's two halves, slot layout w32), and
-(added by the caller) the reserved prefix.
+of a region that contains a WIDE slot (`wide`: a machine-word result cell's two
+halves, slot layout w32), and (added by the caller) the reserved prefix.
+
+THE ONE BLOCK THAT TRAVELS WHOLE (P4).  A slot whose address is OBSERVED — a
+bounding of it as a VALUE, which on the word arm is `Rt.closure(desc, capBase,
+cnt)`'s capBase and `Rt.con`'s staged arg array — is the BASE of a block a
+CALLEE reads at a stride this analysis cannot see: `cnt` is a runtime number,
+`stageSlots` builds the block out of consecutive `freshSlot`s and passes only
+the base, so the extent is not in the IL.  The block's slots must therefore keep
+their RELATIVE geometry.
+
+That is not a reason to pin them where the emitter left them, and pinning them
+there is what costs the frame: an observed slot sits at a HIGH index (the
+staging block is created late), and every slot below it that the analysis could
+not place then stays as padding.  MEASURED on the selfhost before this change:
+`Lower.rawIntOfW` allocated 299 slots and used 23 — the gap was slots 10..285,
+contiguous and interior; 635 selfhost defuns carry such a gap.  So the block is
+ONE unit of that width, and it is placed like any other unit: first-fit, at the
+LOWEST free window at or after the reserved prefix.  Everything below it that is
+dead is then gone from the frame (and from `slotDefs` and the zero stores,
+which `withPrologue` generates from the post-pass slot count).
+
+THE INTERVAL IS THE WHOLE FUNCTION (`lo = 0`, `hi = the last index in it`): the
+block's extent is a runtime count, so no other unit may be placed inside its
+window at ANY point, not just while the observed slot's own interval is live.
+
+THE FIXED POINT.  A region that reaches into the block must travel WITH it — a
+derived address reads across the pair, so a block base between a run's two ends
+would split one geometry in two.  `settle` therefore pulls the base down to the
+start of any run that ends at or above it, until no run straddles it.  It
+terminates (each round strictly lowers the base, 0 is the floor).
+
+THE ONE FALLBACK.  The reserved prefix is immovable, so a region that reaches
+BELOW it cannot be carried by the block: that defun keeps the pre-P4 layout
+(everything from the lowest observed slot up stays pinned).  MEASURED on the
+corpus and the selfhost: no defun takes this arm.
 -}
 slotUnits : Int -> Int -> Set Int -> Set Int -> List ( Int, Int ) -> Dict Int ( Int, Int ) -> ( Set Int, List SlotUnit )
 slotUnits nslots prefix observed wide runs ivs =
@@ -20385,27 +20434,81 @@ slotUnits nslots prefix observed wide runs ivs =
                 Nothing
                 (List.range a b)
 
-        -- A slot whose address is OBSERVED is pinned TOGETHER WITH EVERY SLOT
-        -- AFTER IT.  The reason is measured, not cautious: `Rt.closure(desc,
-        -- capBase, cnt)` receives `capBase` as a BOXED NUMBER whose payload is
-        -- a slot address and reads `cnt` words THERE (`Rt.closureFill`), so the
-        -- region [base, base+cnt-1] is live in the callee and `cnt` is a RUNTIME
-        -- value the IL does not spell.  `stageSlots` builds such a block out of
-        -- consecutive `freshSlot`s and passes only the base, so the extent is
-        -- invisible here; pinning the suffix keeps the layout exactly as the
-        -- emitter built it (MEASURED: coalescing clo4_Runtime_x2etaskMap2 alone
-        -- turned taskseq RED by sharing the second capture slot).
+        -- The lowest observed slot: the block starts at it or below.
         suffix =
             Set.foldl (\k acc -> min acc k) nslots observed
 
-        -- A slot the layout may not move: observed (and its suffix rule) or
-        -- one half of a wide result cell, whose two halves must stay adjacent.
+        settle base =
+            let
+                next =
+                    List.foldl (\( a, b ) acc -> if b >= base then min acc a else acc) base (runs ++ wideRuns)
+            in
+            if next == base then
+                base
+
+            else
+                settle next
+
+        -- A wide result cell's two halves are a two-slot region: the block may
+        -- not start between them (they are also pinned below, which is a belt
+        -- and not the argument — `wide` is EMPTY on the 8-byte arm, where a slot
+        -- IS a machine word, so only the botched layout of the w32 arm could
+        -- ever reach it).
+        wideRuns =
+            Set.foldl
+                (\k acc ->
+                    if Set.member (k + 1) wide then
+                        ( k, k + 1 ) :: acc
+
+                    else
+                        acc
+                )
+                []
+                wide
+
+        blockLo =
+            if slotGapColor then
+                settle suffix
+
+            else
+                suffix
+
+        freeBlock =
+            slotGapColor && suffix < nslots && blockLo >= prefix
+
+        blockBase =
+            if freeBlock then
+                blockLo
+
+            else
+                suffix
+
+        wholeHi =
+            Dict.foldl (\_ ( _, hi ) acc -> max acc hi) 0 ivs
+
+        blockUnit =
+            if freeBlock then
+                [ { base = blockBase, width = nslots - blockBase, lo = 0, hi = wholeHi } ]
+
+            else
+                []
+
+        -- One half of a wide result cell may not move on its own: the two
+        -- halves must stay adjacent.  (The block carries a wide cell that sits
+        -- inside it, which keeps them adjacent by construction.)
         held k =
-            Set.member k observed || Set.member k wide
+            Set.member k wide
 
         stepRun ( a, b ) ( pin, us ) =
-            if a < prefix || b >= suffix || List.any held (List.range a b) then
+            if a < prefix || List.any held (List.range a b) then
                 ( Set.union pin (Set.fromList (List.range a b)), us )
+
+            else if b >= blockBase then
+                if freeBlock then
+                    ( pin, us )
+
+                else
+                    ( Set.union pin (Set.fromList (List.range a b)), us )
 
             else
                 case rangeIv a b of
@@ -20419,8 +20522,15 @@ slotUnits nslots prefix observed wide runs ivs =
             if inRun k then
                 ( pin, us )
 
-            else if k < prefix || k >= suffix || held k then
+            else if k < prefix || held k then
                 ( Set.insert k pin, us )
+
+            else if k >= blockBase then
+                if freeBlock then
+                    ( pin, us )
+
+                else
+                    ( Set.insert k pin, us )
 
             else
                 case Dict.get k ivs of
@@ -20432,7 +20542,7 @@ slotUnits nslots prefix observed wide runs ivs =
 
         ( pins, units ) =
             List.foldl stepSlot
-                (List.foldl stepRun ( Set.fromList (List.range 0 (prefix - 1)), [] ) runs)
+                (List.foldl stepRun ( Set.fromList (List.range 0 (prefix - 1)), blockUnit ) runs)
                 (List.range 0 (nslots - 1))
     in
     ( pins, List.reverse units )

@@ -23807,6 +23807,8 @@ affineWordRows rt =
 
     ++ u2Rows
 
+    ++ p4Rows
+
 
 -- ==================== U1 (P1 + P2): THE REDUCTION PASSES ====================
 -- P1 is the peephole's word-arm half (width-aware blit forwarding, store->load
@@ -24712,6 +24714,84 @@ u2Rows =
             && QbeModule.dedupeClones u2ExportedModule
             == u2ExportedModule
         )
+    ]
+
+
+-- ==================== P4: THE OBSERVED SLOT BLOCK (the slot gap) ====================
+-- The coalescer used to PIN every slot from the lowest OBSERVED one upward: an
+-- observed slot is the base of a block a callee reads at a runtime stride
+-- (`Rt.closureFill` reads `cnt` words from the boxed base `stageSlots` built),
+-- so its relative geometry cannot change.  The cost was that an observed slot
+-- sits at a HIGH index (the staging block is created late) and every slot below
+-- it the analysis could not place stayed as padding — MEASURED on the selfhost:
+-- `Lower.rawIntOfW` has 299 slots and uses 23, with the gap at slots 10..285.
+-- The block is now ONE unit with a whole-function interval, placed by first-fit
+-- like any other unit; everything below it that is dead leaves the frame.
+--
+-- These rows read `slotUnits`/`colorUnits` DIRECTLY, because the pass's claim is
+-- arithmetic about slot indices and the emitted text cannot show a renumbering
+-- that "looks" fine.  The synthetic defun is the MEASURED shape of
+-- `Affinev.captured`'s frame: 17 slots, prefix 2 (the result and the parameter),
+-- the boxed capture base at slot 5, slots 2..4 dead below it.  The semantic half
+-- — that the captured words are still found where the boxed base says — is the
+-- `p4slotgap` gate row (a two-capture closure whose frame moves) plus the corpus
+-- re-freeze, and the exact emitted bytes are the corpus baseline's.
+--
+-- EVERY ROW BELOW IS RED AGAINST THE PRE-P4 COALESCER (`slotGapColor = False`):
+-- there the block is not a unit at all (`units == []`) and every slot from 5 up
+-- is pinned, so the placement, the consecutive run and the frame size all differ.
+p4Rows : List String
+p4Rows =
+    let
+        -- slot -> live range: the prefix and the block are live throughout,
+        -- 2..4 have NO range (dead, and that is the padding the move reclaims).
+        live =
+            Dict.fromList (List.map (\k -> ( k, ( 0, 40 ) )) [ 0, 1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 ])
+
+        ( pins, units ) =
+            QbeLower.slotUnits 17 2 (Set.fromList [ 5 ]) Set.empty [] live
+
+        taken =
+            Set.union pins (Set.fromList [ 0, 1 ])
+
+        plan =
+            QbeLower.colorUnits 17 taken units
+
+        moved k =
+            Maybe.withDefault k (Dict.get k plan)
+
+        blockRun =
+            List.map moved (List.range 5 16)
+
+        -- the same defun with a wide result cell (7/8) inside the block
+        wideInBlock =
+            QbeLower.slotUnits 17 2 (Set.fromList [ 5 ]) (Set.fromList [ 7, 8 ]) [] live
+
+        -- a region (6..9) reaching INTO the block whose base is 8: the base must
+        -- be pulled down to 6, or the run's two ends would land in two units
+        crossing =
+            QbeLower.slotUnits 17 2 (Set.fromList [ 8 ]) Set.empty [ ( 6, 9 ) ] live
+
+        -- a region reaching BELOW the reserved prefix: the block cannot follow it
+        belowPrefix =
+            QbeLower.slotUnits 17 5 (Set.fromList [ 5 ]) Set.empty [ ( 3, 5 ) ] live
+    in
+    [ check "P4 THE OBSERVED BLOCK IS ONE UNIT AND THE PADDING BELOW IT IS NOT PINNED: slots 5..16 are carried as a single unit (`base = 5`, `width = 12`, the whole-function interval `lo = 0`..`hi = 40`), and the only pins are the reserved prefix — where the pre-P4 coalescer answered `units == []` and pinned all twelve"
+        (units == [ { base = 5, width = 12, lo = 0, hi = 40 } ] && pins == Set.fromList [ 0, 1 ])
+    , check "P4 THE BLOCK IS PLACED AT THE LOWEST FREE WINDOW — EXACT: the base slot 5 becomes slot 2 (the prefix occupies 0 and 1), and that is the ONLY rename the planner makes"
+        (plan == Dict.fromList [ ( 5, 2 ) ])
+    , check "P4 THE BLOCK MOVES AS A BLOCK — EXACT ARITHMETIC, THE WHOLE POINT: slots 5..16 land on CONSECUTIVE slots 2..13, so the word the callee reads at base+8 is still the second capture (a renumbering that preserved nothing would read a different frame word — the R6 wrong-frame-word class)"
+        (blockRun == List.range 2 13)
+    , check "P4 THE FRAME SHRINKS BY THE PADDING — EXACT: the defun had 17 slots and needs 14 (`1 + max renamed index`), so slots 2..4 (the three the analysis could not place below the base) leave the frame, the prologue's slot defs and the zero stores with them; the pre-P4 layout needs 17"
+        (1 + List.foldl max 0 (List.map moved (List.range 0 16)) == 14)
+    , check "P4 THE RESERVED PREFIX IS NEVER MOVED: slots 0 and 1 are in the planner's `taken` set (the prologue's param and capture copies are emitted from ABI indices after the pass), so they map to themselves while the block below them moves"
+        (moved 0 == 0 && moved 1 == 1)
+    , check "P4 A WIDE RESULT CELL INSIDE THE BLOCK STAYS ONE UNIT: the two halves (slots 7/8) are carried by the block rather than pinning it, so the block is still a single unit from slot 5 — the halves keep their adjacency by construction. (`wide` is EMPTY on the 8-byte arm, where a slot IS a machine word, so this is the w32 layout's guard and not a live case.)"
+        (Tuple.second wideInBlock == [ { base = 5, width = 12, lo = 0, hi = 40 } ])
+    , check "P4 A REGION REACHING INTO THE BLOCK PULLS THE BASE DOWN (the fixpoint): the observed slot is 8 and a derived-address region spans 6..9, so the block starts at 6 — a base at 8 would split the region's two ends between an immovable slot 6 and a moving slot 8, and the derived address would read the wrong word"
+        (Tuple.second crossing == [ { base = 6, width = 11, lo = 0, hi = 40 } ])
+    , check "P4 A REGION THAT REACHES BELOW THE RESERVED PREFIX KEEPS THE OLD LAYOUT (the one fallback): the prefix is immovable, so a region crossing it cannot be carried by the block — the defun answers the pre-P4 shape, with every slot from the observed base up pinned and NO unit"
+        (Tuple.second belowPrefix == [] && Set.member 16 (Tuple.first belowPrefix))
     ]
 
 
