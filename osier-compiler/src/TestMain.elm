@@ -30692,6 +30692,7 @@ pallocEntrySsa rt entryKey midSrc =
         , defunc = False
         , affine = False
         , deadFn = True
+        , cloneMerge = True
         , affineCensus = False
         , wordVal = True
         , wordWidth = 64
