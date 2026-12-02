@@ -11423,8 +11423,8 @@ defun Rt.stage-apply(fslot : word, argblock : word, nargs : word) -> word {
   // copy, 8 bytes a step at either width — and a 4-byte cell is half of that
   // step: the closure cell's copy would swallow arg 0 and every later cell
   // would land one cell too high, so the block would be corrupt rather than
-  // merely slow (and `Rt.apply-tail`'s shape guard, `args == fslot + VALBYTES`,
-  // would refuse the well-formed call anyway).
+  // merely slow (and `Rt.apply-tail`'s shape guard, `args` one value cell past
+  // the block base, would refuse the well-formed call anyway).
   //
   // The port is the 4-byte VALUE-CELL COPY at the same two addresses: the
   // WORD arm's cell stride IS the value stride on both widths (8 / 4), the
