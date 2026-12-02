@@ -3311,6 +3311,88 @@ Locals: 3 = kindW, 4 = countW, 5 = bytes, 6 = body, 7 = the answer cell.
 -}
 gcAllocCore : Fx -> Result String Bytes
 gcAllocCore fx =
+    if fx.word32 then
+        gcAllocCoreWord fx
+
+    else
+        gcAllocCoreVal fx
+
+
+{-| `Rt.gcAlloc` AT w32 — the WORD-ARM block, and the ONE place the module's
+allocator differs from the val arm's beyond the header shape.
+
+The block is `2 + count` WORDS (`gcAlloc`'s own `QBE_WORDVAL-ONLY` arithmetic),
+the 2-word header is written by the allocator exactly as the runtime's does
+(scan kind derived from the code, class 0 — no collector runs here), and the
+answer is `mknum(body)`: a FIXNUM carrying the body, which is the word arm's
+tag-0 "number" shape and the one `vecbody`/`payload(v, 0)` read back.  The val
+arm answers a 4-field cell whose payload word 0 is the same body; at this width
+that cell is the corruption this port removes (a 4-byte block with an 8-byte
+payload store, and a value word that reads back as the fixnum 0).
+
+Locals: 3 = kindW, 4 = countW, 5 = block.  (7 is left unused, so the wrapper's
+local count and `wrapBody fx 8` stay the val arm's.)
+-}
+gcAllocCoreWord : Fx -> Result String Bytes
+gcAllocCoreWord fx =
+    let
+        -- The scanned codes, from the ONE statement of them (`Rt.kindHdr`'s
+        -- scanK sum, derived rather than copied).
+        scanSum =
+            case List.filter RtLayout.heapKindScanned (List.range 1 14) of
+                [] ->
+                    i32c 0
+
+                first :: rest ->
+                    List.foldl
+                        (\k acc -> acc ++ w32 (lget 3) ++ i32c k ++ [ 0x46, 0x6A ])
+                        (w32 (lget 3) ++ i32c first ++ [ 0x46 ])
+                        rest
+    in
+    case Dict.get "__malloc" fx.helpers of
+        Just mallocIdx ->
+            Ok
+                (List.concat
+                    [ wordPayloadBytes fx 0 1
+                    , lset 3
+                    , wordPayloadBytes fx 0 2
+                    , lset 4
+                    , i64c 2
+                    , lget 4
+                    , [ 0x7C ]
+                    , i64c fx.layout.wordBytes
+                    , [ 0x7E ]
+                    , callIdx mallocIdx
+                    , lset 5
+                    , store32 (lget 5)
+                        (scanSum
+                            ++ i32c 2
+                            ++ [ 0x6C ]
+                            ++ w32 (lget 3)
+                            ++ i32c fx.layout.heapKindShift
+                            ++ [ 0x74, 0x6A ]
+                        )
+                    , store32 (off (lget 5) fx.layout.wordBytes) (w32 (lget 4))
+                    , lget 5
+                    , i64c (2 * fx.layout.wordBytes)
+                    , [ 0x7C ]
+                    , i64c fx.layout.tagBits
+                    , [ 0x86 ]
+                    ]
+                )
+
+        Nothing ->
+            Err "wasm: Rt.gcAlloc's replacement body needs the boundary heap (__malloc)"
+
+
+{-| The val arm's `Rt.gcAlloc` replacement: bump-allocate the val arm's block and
+answer a number cell naming its body.  `region` is UNUSED — the parameter is the
+runtime's own spelling of "which heap", and this backend has one.
+
+Locals: 3 = kindW, 4 = countW, 5 = bytes, 6 = body, 7 = the answer cell.
+-}
+gcAllocCoreVal : Fx -> Result String Bytes
+gcAllocCoreVal fx =
     let
         c =
             cellOf fx.layout
@@ -3366,25 +3448,32 @@ Locals: none (local 0 is the parameter, and it is dead).
 -}
 collectCore : Fx -> Result String Bytes
 collectCore fx =
-    let
-        c =
-            cellOf fx.layout
-    in
-    case fx.alloc of
-        Just allocIdx ->
-            Ok
-                (List.concat
-                    [ i64c c.size
-                    , callIdx allocIdx
-                    , lset 0
-                    , store32 (lget 0) (i32c fx.layout.tagNil)
-                    , store64 (off (lget 0) c.payload) (i64c 0)
-                    , lget 0
-                    ]
-                )
+    if fx.word32 then
+        -- J4b: at w32 `mknil` IS the `tagNil` immediate — there is no cell to
+        -- allocate and no payload word to zero, and a 4-byte cell with an
+        -- 8-byte payload store is exactly the corruption this port removes.
+        Ok (i64c fx.layout.tagNil)
 
-        Nothing ->
-            Err "wasm: Rt.collect's replacement body needs the boundary heap (__alloc)"
+    else
+        let
+            c =
+                cellOf fx.layout
+        in
+        case fx.alloc of
+            Just allocIdx ->
+                Ok
+                    (List.concat
+                        [ i64c c.size
+                        , callIdx allocIdx
+                        , lset 0
+                        , store32 (lget 0) (i32c fx.layout.tagNil)
+                        , store64 (off (lget 0) c.payload) (i64c 0)
+                        , lget 0
+                        ]
+                    )
+
+            Nothing ->
+                Err "wasm: Rt.collect's replacement body needs the boundary heap (__alloc)"
 
 
 {-| `Rt.gcInit(dummy)`: the REGION allocator's init, replaced (W8e).
@@ -3422,46 +3511,63 @@ Locals: none — local 0 is the parameter and it is reused as the answer cell.
 -}
 gcInitCore : Fx -> Result String Bytes
 gcInitCore fx =
-    let
-        c =
-            cellOf fx.layout
-    in
-    case fx.alloc of
-        Just allocIdx ->
-            Ok
-                (List.concat
-                    [ (case Dict.get "rt_glob_addr" fx.imports of
-                        -- wstore(rt_glob_addr(), 0, marker): the import answers
-                        -- the block's base as an i64 WORD (every import here is
-                        -- `() -> i64`), so the store's ADDRESS operand is that
-                        -- call WRAPPED to i32 — without the `w32` the body is
-                        -- `i64.store` with an i64 address and the module does
-                        -- not validate.  MEASURED (V2 wave 2's J4 probe, at
-                        -- word32Layout with the program refusal lifted): the
-                        -- module failed with "Compiling function #109 <Rt.gcInit>
-                        -- failed: i64.store[0] expected type i32, found call of
-                        -- type i64", and every val-arm artifact escapes it only
-                        -- because the val reach never takes Rt.gcInit.
-                        Just globIdx ->
-                            w32 (callIdx globIdx) ++ i64c regionMarker ++ [ 0x37, 0x03, 0x00 ]
+    if fx.word32 then
+        -- J4b: the answer is `mknum(regionMarker)` — the word arm's tag-0
+        -- "number" carrying the marker — and the glob store is the same one
+        -- instruction (the import answers an i64 word, so the address operand
+        -- is wrapped to i32).
+        Ok
+            ((case Dict.get "rt_glob_addr" fx.imports of
+                Just globIdx ->
+                    w32 (callIdx globIdx) ++ i64c regionMarker ++ [ 0x37, 0x03, 0x00 ]
 
-                        -- No defun in the module reads the glob word, so there
-                        -- is nothing to publish to (and no caller could take
-                        -- the early path either).
-                        Nothing ->
-                            []
-                      )
-                    , i64c c.size
-                    , callIdx allocIdx
-                    , lset 0
-                    , store32 (lget 0) (i32c fx.layout.tagNumber)
-                    , store64 (off (lget 0) c.payload) (i64c regionMarker)
-                    , lget 0
-                    ]
-                )
+                Nothing ->
+                    []
+             )
+                ++ i64c (regionMarker * (2 ^ fx.layout.tagBits))
+            )
 
-        Nothing ->
-            Err "wasm: Rt.gcInit's replacement body needs the boundary heap (__alloc)"
+    else
+        let
+            c =
+                cellOf fx.layout
+        in
+        case fx.alloc of
+            Just allocIdx ->
+                Ok
+                    (List.concat
+                        [ (case Dict.get "rt_glob_addr" fx.imports of
+                            -- wstore(rt_glob_addr(), 0, marker): the import answers
+                            -- the block's base as an i64 WORD (every import here is
+                            -- `() -> i64`), so the store's ADDRESS operand is that
+                            -- call WRAPPED to i32 — without the `w32` the body is
+                            -- `i64.store` with an i64 address and the module does
+                            -- not validate.  MEASURED (V2 wave 2's J4 probe, at
+                            -- word32Layout with the program refusal lifted): the
+                            -- module failed with "Compiling function #109 <Rt.gcInit>
+                            -- failed: i64.store[0] expected type i32, found call of
+                            -- type i64", and every val-arm artifact escapes it only
+                            -- because the val reach never takes Rt.gcInit.
+                            Just globIdx ->
+                                w32 (callIdx globIdx) ++ i64c regionMarker ++ [ 0x37, 0x03, 0x00 ]
+
+                            -- No defun in the module reads the glob word, so there
+                            -- is nothing to publish to (and no caller could take
+                            -- the early path either).
+                            Nothing ->
+                                []
+                          )
+                        , i64c c.size
+                        , callIdx allocIdx
+                        , lset 0
+                        , store32 (lget 0) (i32c fx.layout.tagNumber)
+                        , store64 (off (lget 0) c.payload) (i64c regionMarker)
+                        , lget 0
+                        ]
+                    )
+
+            Nothing ->
+                Err "wasm: Rt.gcInit's replacement body needs the boundary heap (__alloc)"
 
 
 {-| The non-zero region word `gcInitCore` publishes.  Any non-zero value means
@@ -3573,25 +3679,41 @@ emitExp st exp =
 
         -- W4: a boolean literal is a canonical boxed boolean (`reboxBoolean`'s
         -- shape: tag 3, payload 1/0).
+        --
+        -- J4b AT w32: it is the `tagTrue`/`tagFalse` IMMEDIATE — no cell, no
+        -- allocation, and the encoding `$cond`/`isFalse` test.
         Lit (LBoolean b) ->
-            case st.fx.alloc of
-                Nothing ->
-                    refuse "a boolean literal (the heap — this module was emitted without the boundary helpers)"
+            if st.fx.word32 then
+                Ok
+                    ( i64c
+                        (if b then
+                            st.fx.layout.tagTrue
 
-                Just allocIdx ->
-                    let
-                        cell =
-                            st.next
-                    in
-                    Ok
-                        ( i64c c.size
-                            ++ callIdx allocIdx
-                            ++ lset cell
-                            ++ store32 (lget cell) (i32c st.fx.layout.tagBoolean)
-                            ++ store64 (off (lget cell) c.payload) (i64c (if b then 1 else 0))
-                            ++ lget cell
-                        , { st | next = cell + 1 }
+                         else
+                            st.fx.layout.tagFalse
                         )
+                    , st
+                    )
+
+            else
+                case st.fx.alloc of
+                    Nothing ->
+                        refuse "a boolean literal (the heap — this module was emitted without the boundary helpers)"
+
+                    Just allocIdx ->
+                        let
+                            cell =
+                                st.next
+                        in
+                        Ok
+                            ( i64c c.size
+                                ++ callIdx allocIdx
+                                ++ lset cell
+                                ++ store32 (lget cell) (i32c st.fx.layout.tagBoolean)
+                                ++ store64 (off (lget cell) c.payload) (i64c (if b then 1 else 0))
+                                ++ lget cell
+                            , { st | next = cell + 1 }
+                            )
 
         Lit lit ->
             refuse ("the literal " ++ litLabel lit ++ " (this emitter lowers word and static string/symbol literals only)")
@@ -3676,15 +3798,37 @@ emitStaticCell st tag str len =
             let
                 cell =
                     st.next
+
+                -- J4b: AT w32 the literal is a code-`tag` block whose body
+                -- units 0/1 are the static's address and length (`__box_string`'s
+                -- shape, and the shape every w32 reader expects).  The val arm's
+                -- 40-byte cell is built otherwise — untouched.
+                wordCell =
+                    i64c (2 * st.fx.layout.wordBytes + 2 * st.fx.layout.wordBytes)
+                        ++ callIdx allocIdx
+                        ++ lset cell
+                        ++ store32 (lget cell) (wordHdr st.fx tag)
+                        ++ store32 (off (lget cell) st.fx.layout.wordBytes) (i32c 2)
+                        ++ store32 (off (lget cell) (2 * st.fx.layout.wordBytes)) (i32c addr)
+                        ++ store32 (off (lget cell) (3 * st.fx.layout.wordBytes)) (i32c len)
+                        ++ lget cell
+                        ++ i64c (2 * st.fx.layout.wordBytes)
+                        ++ [ 0x7C ]
+                        ++ i64c (RtLayout.heapPtrTag st.fx.layout)
+                        ++ [ 0x84, 0xA7, 0xAC ]
             in
             Ok
-                ( i64c c.size
-                    ++ callIdx allocIdx
-                    ++ lset cell
-                    ++ store32 (lget cell) (i32c tag)
-                    ++ store64 (off (lget cell) c.payload) (i64c addr)
-                    ++ store64 (off (lget cell) (c.payload + c.word)) (i64c len)
-                    ++ lget cell
+                ( if st.fx.word32 then
+                    wordCell
+
+                  else
+                    i64c c.size
+                        ++ callIdx allocIdx
+                        ++ lset cell
+                        ++ store32 (lget cell) (i32c tag)
+                        ++ store64 (off (lget cell) c.payload) (i64c addr)
+                        ++ store64 (off (lget cell) (c.payload + c.word)) (i64c len)
+                        ++ lget cell
                 , { st | next = cell + 1 }
                 )
 
@@ -3947,12 +4091,21 @@ emitLoop st block =
                                         ++ [ 0x0D, 0x01 ]
                                         ++ bodyBytes
                                         ++ [ 0x0C, 0x00, 0x0B, 0x0B ]
-                                        ++ i64c (cellOf st.fx.layout).size
-                                        ++ callIdx allocIdx
-                                        ++ lset slot
-                                        ++ store32 (lget slot) (i32c st.fx.layout.tagNil)
-                                        ++ store64 (off (lget slot) (cellOf st.fx.layout).payload) (i64c 0)
-                                        ++ lget slot
+                                        ++ (if st.fx.word32 then
+                                                -- J4b: a word-arm nil IS the
+                                                -- `tagNil` immediate, so the node's
+                                                -- dead value costs no allocation and
+                                                -- there is no cell to zero.
+                                                i64c st.fx.layout.tagNil
+
+                                            else
+                                                i64c (cellOf st.fx.layout).size
+                                                    ++ callIdx allocIdx
+                                                    ++ lset slot
+                                                    ++ store32 (lget slot) (i32c st.fx.layout.tagNil)
+                                                    ++ store64 (off (lget slot) (cellOf st.fx.layout).payload) (i64c 0)
+                                                    ++ lget slot
+                                           )
                                     , { st2 | loopBases = st.loopBases }
                                     )
                                 )
@@ -4365,15 +4518,480 @@ emitShortAnd st block =
 
 {-| `tag==3 && payload==0` on the value the local points at — the val arm's
 "is this false" test, as an i32 0/1.
--}
+
+J4b AT w32: a word-arm boolean is TWO IMMEDIATES (`booleanSplit`), so truth is
+the tag COMPARE and there is no payload word to read — `(w AND tagMask) ==
+tagTrue` answers "true", inverted here. -}
 isFalse : RtLayout.ValLayout -> Int -> Bytes
 isFalse layout slot =
-    load32 (lget slot)
-        ++ i32c layout.tagBoolean
-        ++ [ 0x46 ]
-        ++ load32 (off (lget slot) (cellOf layout).payload)
-        ++ i32c 0
-        ++ [ 0x46, 0x71 ]
+    if RtLayout.isWord32Layout layout then
+        w32 (lget slot)
+            ++ i32c layout.tagMask
+            ++ [ 0x71 ]
+            ++ i32c layout.tagTrue
+            ++ [ 0x46, 0x45 ]
+
+    else
+        load32 (lget slot)
+            ++ i32c layout.tagBoolean
+            ++ [ 0x46 ]
+            ++ load32 (off (lget slot) (cellOf layout).payload)
+            ++ i32c 0
+            ++ [ 0x46, 0x71 ]
+
+
+-- ============ THE 4-BYTE WORD'S IN-WASM SEATS (VAL-REMOVAL V2 / J4b) ============
+-- J4 landed the boundary ABI — the `__box_*`/`__unbox_*` word twins and the JS
+-- host's word half — and proved it on an emitted module's exports.  THESE are
+-- the seats that marshalling was a prerequisite for: the `Unsafe` arms that
+-- read and write the value model INSIDE the module, which is where a w32
+-- program spends its life.
+--
+-- THE SPEC IS THE NATIVE LANE, and each seat below names its twin in
+-- `Mid.Qbe.Lower`.  The three steps are `RtLayout`'s and they are the SAME three
+-- everywhere: the value word's low bits are the tag (`tagMask`), a HEAP tag is
+-- `heapPtrTag` (= 1 — every heap constructor collapses to it), and the
+-- UNTAGGED WORD IS THE BODY, because the 2-word GC header sits
+-- `heapHeaderOffset` (= -8 here, not -16) BEFORE it.  WHICH object a heap word
+-- names is the header's KIND CODE (`wordKindOf`), and that code is the
+-- MODULE-LEVEL VALTAG integer (`RtLayout.tagCons` 4, `tagVector` 10, ...) —
+-- never `layout.tagCons`, which is the word tag 1.
+--
+-- WHERE THIS LANE CANNOT SPEAK THE NATIVE ARM'S SENTENCE, stated once rather
+-- than repeated: `Mid.Qbe.Lower`'s refusals are `Rt.die` calls carrying a data
+-- string, and this emitter's data segment is derived from the TREE's `rawstr`
+-- nodes before any arm runs while its import list is pinned by TestMain — so an
+-- arm cannot mint a message or a seat.  The instrument HERE is `unreachable`: a
+-- `RuntimeError`, loud and catchable and never a wrong number, with no text.
+-- Every refusal below says so at its seat and the probe pins it.
+
+
+{-| The value word of a w32 value as an i32: `i32.wrap_i64` of the local that
+holds it.  The word class on this emitter's stack is ALWAYS i64 (a value word is
+an i64 holding a sign-extended i32), so every reader wraps and every writer
+extends — the same narrowing `RawPayload32`'s val arm has always spelled. -}
+wordOf : Int -> Bytes
+wordOf slot =
+    w32 (lget slot)
+
+
+{-| THE TAG: `w AND tagMask`. -}
+wordTagOf : Fx -> Int -> Bytes
+wordTagOf fx slot =
+    wordOf slot ++ i32c fx.layout.tagMask ++ [ 0x71 ]
+
+
+{-| THE BODY ADDRESS: `w AND untagMask` (`RtLayout`'s step 1). -}
+wordBodyOf : Fx -> Int -> Bytes
+wordBodyOf fx slot =
+    wordOf slot ++ i32s (0 - (fx.layout.tagMask + 1)) ++ [ 0x71 ]
+
+
+{-| THE HEADER'S KIND CODE as an i32 — `(hdr >> heapKindShift) & heapKindMask`,
+read at `body + heapHeaderOffset` (`Mid.Qbe.Lower.wordKindCode`). -}
+wordKindOf : Fx -> Int -> Bytes
+wordKindOf fx slot =
+    wordBodyOf fx slot
+        ++ i32s (RtLayout.heapHeaderOffset fx.layout)
+        ++ [ 0x6A, 0x28, 0x02, 0x00 ]
+        ++ i32c fx.layout.heapKindShift
+        ++ [ 0x76 ]
+        ++ i32c fx.layout.heapKindMask
+        ++ [ 0x71 ]
+
+
+{-| THE KIND READ WITH CODE 0 REFUSED (`wordTagIs`'s heap half).  The code is
+stored in `scratch` — an i64 local, because wasm locals are one class — and 0
+TRAPS: code 0 has no owner on the word arm (no word-arm allocator writes it), so
+a reader that meets one has been handed a val-arm block or uninitialised memory,
+and answering "not the code you asked for" would hide that.
+
+The trap is this lane's refusal (`Rt.die`'s counterpart, see the section note):
+`unreachable`. -}
+wordKindChecked : Fx -> Int -> Int -> Bytes
+wordKindChecked fx slot scratch =
+    wordKindOf fx slot
+        ++ [ 0xAC ]
+        ++ lset scratch
+        ++ wordOf scratch
+        ++ [ 0x45, 0x04, 0x40, 0x00, 0x0B ]
+
+
+{-| `cond` then/else as an I64 expression — the value class of every arm here
+(`ifShape`'s shape with the arms named in source order). -}
+ifWord : Bytes -> Bytes -> Bytes -> Bytes
+ifWord cond thenBytes elseBytes =
+    cond ++ [ 0x04, 0x7E ] ++ thenBytes ++ [ 0x05 ] ++ elseBytes ++ [ 0x0B ]
+
+
+{-| THE IMMEDIATE TAG TEST (`Mid.Qbe.Lower.wordImmediateTagIs`): the tag alone
+answers, with TWO compares OR'd for a boolean (which has two immediates).
+MEASURED on the native lane: the compare results need their own temp per tag —
+folding them into the tag temp made `tagis(v, 3)` answer false for `false`. -}
+wordImmediateIs : Fx -> List Int -> Int -> Bytes
+wordImmediateIs fx tags slot =
+    case tags of
+        [] ->
+            i32c 0 ++ [ 0xAC ]
+
+        first :: rest ->
+            (List.foldl
+                (\one acc -> acc ++ wordTagOf fx slot ++ i32c one ++ [ 0x46, 0x72 ])
+                (wordTagOf fx slot ++ i32c first ++ [ 0x46 ])
+                rest
+            )
+                ++ [ 0xAC ]
+
+
+{-| `tagis(v, code)` AT w32 — `Mid.Qbe.Lower.wordTagIs`, seat for seat.
+
+A VALTAG is what the caller asks about and its WORD ENCODING is
+`RtLayout.wordTagShape`'s: an IMMEDIATE is a tag compare (nil 2, true 3/false 4,
+error 5), a HEAP CODE is "the tag is `heapPtrTag` AND the header's kind is that
+code" (the header read is BRANCHED — a fixnum untagged is a small integer, so an
+unconditional header load would fault), and a code with no word form is refused
+BY NAME at compile time by the arm.
+
+`tagis(v, 0)` is the ONE immediate test that is not a tag compare: a word-arm
+NUMBER has two encodings, the `...000` fixnum and a code-13 box (AREA 4), and
+this is the numeric predicate the whole runtime asks (`Rt.+ - * / = <`, `Rt.asF`,
+`Rt.number?`, the printer's dispatch). -}
+wordTagIsBytes : Fx -> Int -> RtLayout.WordTagShape -> Int -> Int -> Bytes
+wordTagIsBytes fx code shape slot scratch =
+    case shape of
+        RtLayout.WordNoForm _ ->
+            -- unreachable in fact: `emitUnsafe` refuses this shape AT COMPILE
+            -- TIME by name (the native lane's refusal is compile-time too), so
+            -- this arm is the total function's bottom, not a runtime path.
+            [ 0x00 ]
+
+        RtLayout.WordHeapCode kindCode ->
+            ifWord
+                (wordTagOf fx slot ++ i32c (RtLayout.heapPtrTag fx.layout) ++ [ 0x46 ])
+                (wordKindChecked fx slot scratch ++ wordOf scratch ++ i32c kindCode ++ [ 0x46, 0xAC ])
+                (i32c 0 ++ [ 0xAC ])
+
+        RtLayout.WordImmediate tags ->
+            if code == RtLayout.tagNumber then
+                ifWord
+                    (wordTagOf fx slot ++ i32c (RtLayout.heapPtrTag fx.layout) ++ [ 0x46 ])
+                    (wordKindChecked fx slot scratch ++ wordOf scratch ++ i32c RtLayout.tagBigInt ++ [ 0x46, 0xAC ])
+                    (wordTagOf fx slot ++ [ 0x45, 0xAC ])
+
+            else
+                wordImmediateIs fx tags slot
+
+
+{-| A PAYLOAD WORD AT w32 — `Mid.Qbe.Lower.wordPayloadLadder`, arm for arm, with
+the two arms this lane answers differently named:
+
+  * `...000` FIXNUM, word 0: the payload IS the value shifted DOWN (`i32.shr_s`
+    by `tagBits`, sign-preserving, the exact inverse of the writer's `shl`);
+  * `...001` HEAP: untag, step PAST the header, `wordIndex` units in, load 4
+    bytes and sign-extend — at this width a payload word IS 4 bytes, so the
+    8-byte read (`RawPayload`) and the 32-bit read (`RawPayload32`) are ONE
+    instruction and both reach this seat;
+  * nil / true / false: 0.  That is the val arm's UNWRITTEN payload slot (the
+    tag write is the whole of `mknil`/`mkbool`) and sites lean on it —
+    `Rt.main`'s `payload(prc, 0) != 0` — so 0 is the faithful twin, not a
+    refusal;
+  * anything else (the error tag, or a fixnum at a word index above 0): TRAP.
+    The native ladder DIES BY NAME here (an error's payload word 0 is a real
+    message pointer on the val arm, so a word-arm error has no equivalent read);
+    this lane's refusal is `unreachable`, and the seat is unreachable from a
+    well-formed program that already tested its shape. -}
+wordPayloadBytes : Fx -> Int -> Int -> Bytes
+wordPayloadBytes fx wordIndex slot =
+    let
+        heapRead =
+            wordBodyOf fx slot
+                ++ i32c (fx.layout.wordBytes * wordIndex)
+                ++ [ 0x6A, 0x28, 0x02, 0x00, 0xAC ]
+
+        fixRead =
+            wordOf slot ++ i32c fx.layout.tagBits ++ [ 0x75, 0xAC ]
+
+        isZeroShape =
+            (wordTagOf fx slot ++ i32c fx.layout.tagNil ++ [ 0x46 ])
+                ++ (wordTagOf fx slot ++ i32c fx.layout.tagTrue ++ [ 0x46, 0x72 ])
+                ++ (wordTagOf fx slot ++ i32c fx.layout.tagFalse ++ [ 0x46, 0x72 ])
+
+        nonFixnum =
+            ifWord isZeroShape (i32c 0 ++ [ 0xAC ]) [ 0x00 ]
+    in
+    ifWord
+        (wordTagOf fx slot ++ i32c (RtLayout.heapPtrTag fx.layout) ++ [ 0x46 ])
+        heapRead
+        (if wordIndex == 0 then
+            ifWord (wordTagOf fx slot ++ [ 0x45 ]) fixRead nonFixnum
+
+         else
+            nonFixnum
+        )
+
+
+{-| AN i32 FIELD OF A PAYLOAD WORD AT w32 — `Mid.Qbe.Lower.wordPayloadField32`
+(`payload32(v, w)`), and DIFFERENT FROM `wordPayloadBytes` in exactly one arm:
+a BOOLEAN's field is its FLAG, and at this width the flag IS the tag
+(`...011` true, `...100` false), so `payload32(true, 0)` answers 1 and
+`payload32(false, 0)` answers 0 — the tag compare, not the ladder's 0.  The
+native twin has the measurement: without the boolean arm, `Rt.cStrEq` (which
+returns `payload32(eq, 0)` of its own boolean) dies, and `Rt.pvV`'s boolean print
+arm reads this field to choose between "true" and "false".
+
+The other shapes are the ladder's: fixnum (word 0) `>> tagBits`, heap
+`load32(body + wordBytes*w)` sign-extended.  Anything else TRAPS — the native
+field reader dies by name here (it has no zero arm: an i32 FIELD exists only in
+a heap body, and nil is not one). -}
+wordField32Bytes : Fx -> Int -> Int -> Bytes
+wordField32Bytes fx wordIndex slot =
+    let
+        heapRead =
+            wordBodyOf fx slot
+                ++ i32c (fx.layout.wordBytes * wordIndex)
+                ++ [ 0x6A, 0x28, 0x02, 0x00, 0xAC ]
+
+        fixRead =
+            wordOf slot ++ i32c fx.layout.tagBits ++ [ 0x75, 0xAC ]
+
+        -- `t == tagTrue` — true's flag is 1, false's is 0.
+        boolRead =
+            wordTagOf fx slot ++ i32c fx.layout.tagTrue ++ [ 0x46, 0xAC ]
+
+        isBool =
+            (wordTagOf fx slot ++ i32c fx.layout.tagTrue ++ [ 0x46 ])
+                ++ (wordTagOf fx slot ++ i32c fx.layout.tagFalse ++ [ 0x46, 0x72 ])
+    in
+    ifWord
+        (wordTagOf fx slot ++ i32c (RtLayout.heapPtrTag fx.layout) ++ [ 0x46 ])
+        heapRead
+        (if wordIndex == 0 then
+            ifWord (wordTagOf fx slot ++ [ 0x45 ]) fixRead (ifWord isBool boolRead [ 0x00 ])
+
+         else
+            [ 0x00 ]
+        )
+
+
+{-| The header word for a heap code: the SCAN KIND from `RtLayout.heapKindScanned`
+(as `Rt.kindHdr` derives it) plus the code at `heapKindShift`.  The CLASS field
+is 0: no collector runs in a module this emitter produces (its `Rt.collect` is
+the synthesized bump-nil body), so nothing reads a class.
+
+THE CODE IS THE MODULE-LEVEL CONSTANT, never `layout.tag*` — at `word32Layout`
+every heap tag field is 1, so a header written from one would say "code 1" for a
+cons, a vector and a string alike (the defect class w564's probe caught). -}
+wordHdr : Fx -> Int -> Bytes
+wordHdr fx kind =
+    i32c ((if RtLayout.heapKindScanned kind then 2 else 0) + kind * (2 ^ fx.layout.heapKindShift))
+
+
+{-| `(body | heapPtrTag)`, the word-arm heap Value word, from a body address held
+in a local (as an i64 whose low 32 bits are the address). -}
+wordTagged : Fx -> Int -> Bytes
+wordTagged fx slot =
+    wordOf slot ++ i32c (RtLayout.heapPtrTag fx.layout) ++ [ 0x72, 0xAC ]
+
+
+{-| THE WORD-ARM VALUE WRITER AT w32 — `Mid.Qbe.Lower.storeWordCellWith`, code
+for code, and the ONE place this emitter writes a Value word for the word
+layout.
+
+  * `mknum` — `w << tagBits` with the AREA 4 OVERFLOW BOX: a word outside i29
+    becomes a code-13 (RAW) heap cell holding the raw i32, which is exactly what
+    `__unbox_int` forks on.  The fit test is the i29 BOUND, not a shift round
+    trip (at this width `shl` truncates before `sar` sees it, so the round trip
+    passes on the low 32 bits of anything — `emitFixnumFit`'s measured note).
+  * `mkbool` — `tagTrue + (w == 0)`: two IMMEDIATES, no payload word to carry
+    the flag (`RtLayout.booleanSplit`).
+  * `mknil` / an error — the immediate alone, nothing allocated.
+  * `mkstr` — the seat-return convention's string: the word handed in is the
+    BYTE BASE of the cell `Rt.allocRaw` already filled, so the body is
+    `base - 2 units`, the length goes at body unit `lenFieldWord`, and the value
+    is `body | heapPtrTag` (`storeWordStringCell`, blunder for blunder — its
+    MEASURED note records the header-arithmetic cut that pointed one whole
+    object too low).
+  * `mkfloat` — a code-12 block the EMITTER lays out: `Rt.allocFloat` is a
+    defun this module may not contain, and a float cell is RAW by construction,
+    so the header is written here (the boundary helpers write their own for the
+    same reason).
+  * any other heap code with ONE word — `body | heapPtrTag`: the caller already
+    allocated and filled the body through the code's seat, which wrote the
+    header (`allocCons`/`allocKind`/`allocVector` return `mknum(body)`).
+  * anything else — refused by name, exactly as `wordCellRefusal` does: a body
+    the emitter laid out itself would carry the val arm's raw pointers into a
+    body the collector SCANS. -}
+wordMkValueBytes : Fx -> Int -> Int -> List Exp -> St -> Result String ( Bytes, St )
+wordMkValueBytes fx tag allocIdx words st =
+    emitExps st words
+        |> Result.andThen
+            (\( ws, st1 ) ->
+                let
+                    slot =
+                        st.next
+
+                    second =
+                        st.next + 1
+
+                    cell =
+                        st.next + 2
+
+                    limit =
+                        RtLayout.wordFixnumLimitOf fx.layout
+
+                    headerBytes =
+                        2 * fx.layout.wordBytes
+
+                    -- `-limit <= w <= limit - 1`, both compares at i64 (the word
+                    -- class) and ANDed as their i32 results.
+                    fits =
+                        lget slot
+                            ++ i64c (0 - limit)
+                            ++ [ 0x59 ]
+                            ++ lget slot
+                            ++ i64c (limit - 1)
+                            ++ [ 0x57, 0x71 ]
+
+                    -- `(cell + headerBytes) | heapPtrTag`, normalised to the
+                    -- sign-extended i32 the value class carries.
+                    taggedCell =
+                        lget cell
+                            ++ i64c headerBytes
+                            ++ [ 0x7C ]
+                            ++ i64c (RtLayout.heapPtrTag fx.layout)
+                            ++ [ 0x84, 0xA7, 0xAC ]
+
+                    boxBytes =
+                        i64c (headerBytes + fx.layout.wordBytes)
+                            ++ callIdx allocIdx
+                            ++ lset cell
+                            ++ store32 (lget cell) (wordHdr fx RtLayout.tagBigInt)
+                            ++ store32 (off (lget cell) fx.layout.wordBytes) (i32c 1)
+                            ++ store32 (off (lget cell) headerBytes) (wordOf slot)
+                            ++ taggedCell
+
+                    answer =
+                        case RtLayout.wordTagShape tag of
+                            RtLayout.WordNoForm why ->
+                                Err ("RawMkValue — a cell with " ++ why)
+
+                            RtLayout.WordImmediate tags ->
+                                case ws of
+                                    [] ->
+                                        Ok (i64c (Maybe.withDefault 0 (List.head tags)))
+
+                                    w :: [] ->
+                                        if tag == RtLayout.tagNumber then
+                                            Ok
+                                                (w
+                                                    ++ lset slot
+                                                    ++ ifWord
+                                                        fits
+                                                        (wordOf slot ++ i32c fx.layout.tagBits ++ [ 0x74, 0xAC ])
+                                                        boxBytes
+                                                )
+
+                                        else if tag == RtLayout.tagBoolean then
+                                            Ok
+                                                (w
+                                                    ++ lset slot
+                                                    ++ (wordOf slot
+                                                            ++ [ 0x45 ]
+                                                            ++ i32c fx.layout.tagTrue
+                                                            ++ [ 0x6A, 0xAC ]
+                                                       )
+                                                )
+
+                                        else
+                                            Err
+                                                ("RawMkValue — a cell with the code "
+                                                    ++ String.fromInt tag
+                                                    ++ " and one payload word (that code's word encoding is a bare immediate)"
+                                                )
+
+                                    _ ->
+                                        Err
+                                            ("RawMkValue — a cell with the code "
+                                                ++ String.fromInt tag
+                                                ++ " and "
+                                                ++ String.fromInt (List.length ws)
+                                                ++ " payload words (that code's word encoding is a single immediate)"
+                                            )
+
+                            RtLayout.WordHeapCode code ->
+                                if code == RtLayout.tagString then
+                                    -- THE ONE PLACE THIS LANE'S `mkstr` DIFFERS
+                                    -- FROM THE NATIVE WRITER, and why.  The
+                                    -- native `storeWordStringCell` takes the BYTE
+                                    -- BASE of a cell `Rt.allocRaw` allocated with
+                                    -- the bytes INLINE (its unit 0 is `body + 2
+                                    -- units`, so the writer derives the body and
+                                    -- never writes unit 0).  This lane's
+                                    -- `allocraw(n)` is a bare block from the bump
+                                    -- heap with NO header (§W4: the node's value
+                                    -- IS the address), so the cell has to be
+                                    -- BUILT: header, unit 0 = the byte base, unit
+                                    -- 1 = the length — `__box_string`'s shape,
+                                    -- which is what every reader of a w32 string
+                                    -- expects.
+                                    case ws of
+                                        b :: l :: [] ->
+                                            Ok
+                                                (b
+                                                    ++ lset slot
+                                                    ++ l
+                                                    ++ lset second
+                                                    ++ i64c (headerBytes + 2 * fx.layout.wordBytes)
+                                                    ++ callIdx allocIdx
+                                                    ++ lset cell
+                                                    ++ store32 (lget cell) (wordHdr fx RtLayout.tagString)
+                                                    ++ store32 (off (lget cell) fx.layout.wordBytes) (i32c 2)
+                                                    ++ store32 (off (lget cell) headerBytes) (wordOf slot)
+                                                    ++ store32
+                                                        (off (lget cell) (headerBytes + fx.layout.wordBytes * RtLayout.lenFieldWord))
+                                                        (wordOf second)
+                                                    ++ taggedCell
+                                                )
+
+                                        _ ->
+                                            Err "RawMkValue — a string cell that is not exactly (byte base, length)"
+
+                                else if code == RtLayout.tagFloat then
+                                    case ws of
+                                        f :: [] ->
+                                            Ok
+                                                (f
+                                                    ++ lset slot
+                                                    ++ i64c (headerBytes + 2 * fx.layout.wordBytes)
+                                                    ++ callIdx allocIdx
+                                                    ++ lset cell
+                                                    ++ store32 (lget cell) (wordHdr fx RtLayout.tagFloat)
+                                                    ++ store32 (off (lget cell) fx.layout.wordBytes) (i32c 2)
+                                                    ++ store64 (off (lget cell) headerBytes) (lget slot)
+                                                    ++ taggedCell
+                                                )
+
+                                        _ ->
+                                            Err "RawMkValue — a float cell that is not exactly one float word"
+
+                                else
+                                    case ws of
+                                        body :: [] ->
+                                            Ok (body ++ lset slot ++ wordTagged fx slot)
+
+                                        _ ->
+                                            Err
+                                                ("RawMkValue — a heap cell with the kind code "
+                                                    ++ String.fromInt code
+                                                    ++ " and "
+                                                    ++ String.fromInt (List.length ws)
+                                                    ++ " payload words (a word-arm heap cell is written by its ALLOCATOR: one word, the body the seat returned)"
+                                                )
+                in
+                answer
+                    |> Result.map
+                        (\( b ) -> ( b, { st1 | next = max st1.next (cell + 1) } ))
+            )
 
 
 boxBool : Fx -> Int -> Bytes
@@ -4521,32 +5139,93 @@ emitUnsafe st node =
                                 )
                     )
 
+        -- J4b: THE TAG TEST AT w32 is `wordTagIsBytes` — the tag compare for an
+        -- immediate, and "heap tag AND the header's KIND code" for a heap
+        -- constructor (`tagis(v, 4)` on a cons), with code 0 refused and the
+        -- number tag answering either of its TWO encodings.  A code with no
+        -- word form is refused HERE, at compile time, by name — the native
+        -- lane's refusal is compile-time too.
         RawTagIs r ->
-            emitExp st r.value
-                |> Result.map
-                    (\( valueBytes, st1 ) ->
-                        ( load32 valueBytes
-                            ++ i32c r.tag
-                            ++ [ 0x46, 0xAD ]
-                        , st1
-                        )
-                    )
+            if st.fx.word32 then
+                case RtLayout.wordTagShape r.tag of
+                    RtLayout.WordNoForm why ->
+                        refuse ("RawTagIs(v, " ++ String.fromInt r.tag ++ ") — " ++ why)
 
+                    shape ->
+                        emitExp st r.value
+                            |> Result.map
+                                (\( valueBytes, st1 ) ->
+                                    let
+                                        slot =
+                                            st.next
+
+                                        scratch =
+                                            st.next + 1
+                                    in
+                                    ( valueBytes
+                                        ++ lset slot
+                                        ++ wordTagIsBytes st.fx r.tag shape slot scratch
+                                    , { st1 | next = max st1.next (scratch + 1) }
+                                    )
+                                )
+
+            else
+                emitExp st r.value
+                    |> Result.map
+                        (\( valueBytes, st1 ) ->
+                            ( load32 valueBytes
+                                ++ i32c r.tag
+                                ++ [ 0x46, 0xAD ]
+                            , st1
+                            )
+                        )
+
+        -- J4b: THE PAYLOAD READ.  At w32 it is `wordPayloadBytes` (the ladder:
+        -- fixnum `>> tagBits`, heap body word, nil/true/false 0, error a trap),
+        -- and both nodes reach it: at this width a payload word IS 4 bytes.
         RawPayload r ->
-            emitExp st r.value
-                |> Result.map
-                    (\( valueBytes, st1 ) ->
-                        ( load64 (off valueBytes (c.payload + c.word * r.word)), st1 )
-                    )
+            if st.fx.word32 then
+                emitExp st r.value
+                    |> Result.map
+                        (\( valueBytes, st1 ) ->
+                            let
+                                slot =
+                                    st.next
+                            in
+                            ( valueBytes ++ lset slot ++ wordPayloadBytes st.fx r.word slot
+                            , { st1 | next = max st1.next (slot + 1) }
+                            )
+                        )
+
+            else
+                emitExp st r.value
+                    |> Result.map
+                        (\( valueBytes, st1 ) ->
+                            ( load64 (off valueBytes (c.payload + c.word * r.word)), st1 )
+                        )
 
         RawPayload32 r ->
-            emitExp st r.value
-                |> Result.map
-                    (\( valueBytes, st1 ) ->
-                        ( load32 (off valueBytes (c.payload + c.word * r.word)) ++ [ 0xAC ]
-                        , st1
+            if st.fx.word32 then
+                emitExp st r.value
+                    |> Result.map
+                        (\( valueBytes, st1 ) ->
+                            let
+                                slot =
+                                    st.next
+                            in
+                            ( valueBytes ++ lset slot ++ wordField32Bytes st.fx r.word slot
+                            , { st1 | next = max st1.next (slot + 1) }
+                            )
                         )
-                    )
+
+            else
+                emitExp st r.value
+                    |> Result.map
+                        (\( valueBytes, st1 ) ->
+                            ( load32 (off valueBytes (c.payload + c.word * r.word)) ++ [ 0xAC ]
+                            , st1
+                            )
+                        )
 
         RawMkNumAssert a ->
             -- THE ASSERT (perf payload u1) IS THE SAME CELL WRITER, AT THE NUMBER
@@ -4557,26 +5236,105 @@ emitUnsafe st node =
             -- refused BY NAME until the runtime's own collector internals carried
             -- the spelling: the js lane links those defuns, so the refusal turned
             -- a shipping gate row red.
-            emitValueCell st "RawMkNumAssert (the asserted fixnum — the same cell writer as RawMkValue)" st.fx.layout.tagNumber [ a.word ]
+            --
+            -- AT w32 IT IS THE WORD WRITER TOO, WITH THE BOX KEPT.  The native
+            -- arm's failure path is a `Rt.die` NAMING the defun whose
+            -- precondition was false; this lane cannot mint a message, and the
+            -- BOX answers the SAME NUMBER (`__unbox_int` reads it) rather than a
+            -- wrong one — so the assert's failure arm is the overflow box here,
+            -- which a well-formed site (a count, a class code, an offset, a
+            -- pointer) never takes.
+            if st.fx.word32 then
+                case st.fx.alloc of
+                    Nothing ->
+                        refuse "RawMkNumAssert (the boxed-integer cell — this module was emitted without the boundary heap)"
+
+                    Just allocIdx ->
+                        wordMkValueBytes st.fx RtLayout.tagNumber allocIdx [ a.word ] st
+
+            else
+                emitValueCell st "RawMkNumAssert (the asserted fixnum — the same cell writer as RawMkValue)" st.fx.layout.tagNumber [ a.word ]
 
         RawMkValue mk ->
-            emitValueCell st "RawMkValue" mk.tag mk.words
+            if st.fx.word32 then
+                case st.fx.alloc of
+                    Nothing ->
+                        refuse "RawMkValue (the heap cell a value is built in — the boundary heap is W2's)"
 
+                    Just allocIdx ->
+                        wordMkValueBytes st.fx mk.tag allocIdx mk.words st
+
+            else
+                emitValueCell st "RawMkValue" mk.tag mk.words
+
+        -- J4b: THE ELEMENT BASE.  A fixnum's payload IS the base word (how a raw
+        -- C pointer travels: `mknum(ptr)`), a heap object's body is the untag and
+        -- NOTHING ELSE — the body's first word IS element 0 on this arm, so a
+        -- payload LOAD here would use a tagged value as an address.  Anything
+        -- else has no elements: trap (the native `wordVecBody` dies by name).
         RawVecBody r ->
-            emitExp st r.value
-                |> Result.map
-                    (\( valueBytes, st1 ) ->
-                        ( load64 (off valueBytes c.payload), st1 )
-                    )
+            if st.fx.word32 then
+                emitExp st r.value
+                    |> Result.map
+                        (\( valueBytes, st1 ) ->
+                            let
+                                slot =
+                                    st.next
+                            in
+                            ( valueBytes
+                                ++ lset slot
+                                ++ ifWord
+                                    (wordTagOf st.fx slot ++ i32c (RtLayout.heapPtrTag st.fx.layout) ++ [ 0x46 ])
+                                    (wordBodyOf st.fx slot ++ [ 0xAC ])
+                                    (ifWord
+                                        (wordTagOf st.fx slot ++ [ 0x45 ])
+                                        (wordOf slot ++ i32c st.fx.layout.tagBits ++ [ 0x75, 0xAC ])
+                                        [ 0x00 ]
+                                    )
+                            , { st1 | next = max st1.next (slot + 1) }
+                            )
+                        )
+
+            else
+                emitExp st r.value
+                    |> Result.map
+                        (\( valueBytes, st1 ) ->
+                            ( load64 (off valueBytes c.payload), st1 )
+                        )
 
         RawVecLoad r ->
+            -- J4b: THE ELEMENT'S VALUE, WHICH IS A LOAD.  `Mid.Qbe.Lower`'s arm
+            -- is `Blit elemAddr dest valSizeBytes` — "Element i's VALUE" — so an
+            -- address is only half the node, and an address used as a value is
+            -- how a w32 list printed its own heap offset (`[cons 9140 . false]`:
+            -- addresses at the element base and one word on) instead of its
+            -- element.  At w32 an element IS one 4-byte value word, so the read
+            -- is `i64.load32_s` (sign-extending into the word class exactly like
+            -- every other value read); the val arm keeps the cell ADDRESS it
+            -- always answered, byte for byte.
             emitExp st r.vec
                 |> Result.andThen
                     (\( vecBytes, st1 ) ->
                         emitExp st1 r.index
                             |> Result.map
                                 (\( indexBytes, st2 ) ->
-                                    ( elemAddr c vecBytes indexBytes, st2 )
+                                    let
+                                        addr =
+                                            elemAddr c vecBytes indexBytes
+                                    in
+                                    ( if st.fx.word32 then
+                                        w32 addr ++ [ 0x35, 0x02, 0x00 ]
+
+                                      else
+                                        -- THE VAL ARM IS AN ADDRESS, NOT A LOAD,
+                                        -- and that is not the w32 shape: this
+                                        -- lane's val Value IS the cell's address
+                                        -- (a frame slot or an inline array
+                                        -- element), so `elemAddr` already names
+                                        -- it.  Left byte-for-byte as it was.
+                                        addr
+                                    , st2
+                                    )
                                 )
                     )
 
@@ -4772,28 +5530,102 @@ emitUnsafe st node =
 
         -- W4: byte i of a STRING value's bytes (`strbyte`): the data pointer is
         -- payload word 0, exactly as `pvS`/`cStrLenGo` read it.
+        --
+        -- J4b AT w32: the data pointer is BODY UNIT 0 of the code-1 cell (the
+        -- same word `__unbox_data` answers), reached by untagging first — the
+        -- val arm's payload load would read the block header.
         RawStrByte r ->
-            emitExp st r.str
-                |> Result.andThen
-                    (\( s, st1 ) ->
-                        emitExp st1 r.index
-                            |> Result.map
-                                (\( i, st2 ) ->
-                                    ( w32 (load64 (off s c.payload) ++ i ++ [ 0x7C ])
-                                        ++ [ 0x2D, 0x00, 0x00, 0xAD ]
-                                    , st2
+            if st.fx.word32 then
+                emitExp st r.str
+                    |> Result.andThen
+                        (\( s, st1 ) ->
+                            emitExp st1 r.index
+                                |> Result.map
+                                    (\( i, st2 ) ->
+                                        let
+                                            -- THE SLOTS COME FROM st2, NOT st:
+                                            -- `i`'s own temporaries start at
+                                            -- st1.next and the store to `slot`
+                                            -- runs BEFORE them, so a slot taken
+                                            -- from st.next is clobbered by the
+                                            -- index expression it is about to
+                                            -- index with (`strbyte(a, payload(i,
+                                            -- 0))` read the payload AS the
+                                            -- string and trapped on its tag).
+                                            slot =
+                                                st2.next
+
+                                            islot =
+                                                st2.next + 1
+                                        in
+                                        ( s
+                                            ++ lset slot
+                                            ++ i
+                                            ++ lset islot
+                                            ++ ifWord
+                                                (wordTagOf st.fx slot ++ i32c (RtLayout.heapPtrTag st.fx.layout) ++ [ 0x46 ])
+                                                (wordBodyOf st.fx slot
+                                                    ++ [ 0x28, 0x02, 0x00 ]
+                                                    ++ wordOf islot
+                                                    ++ [ 0x6A, 0x2D, 0x00, 0x00, 0xAC ]
+                                                )
+                                                [ 0x00 ]
+                                        , { st2 | next = max st2.next (islot + 1) }
+                                        )
                                     )
-                                )
-                    )
+                        )
+
+            else
+                emitExp st r.str
+                    |> Result.andThen
+                        (\( s, st1 ) ->
+                            emitExp st1 r.index
+                                |> Result.map
+                                    (\( i, st2 ) ->
+                                        ( w32 (load64 (off s c.payload) ++ i ++ [ 0x7C ])
+                                            ++ [ 0x2D, 0x00, 0x00, 0xAD ]
+                                        , st2
+                                        )
+                                    )
+                        )
 
         -- W4: the ELEMENT COUNT of a vector/record — `payload32(v, 1)` on the val
         -- arm (Mid.Ir's RawVecLen contract), sign-extended into the word class.
+        --
+        -- J4b AT w32 it is the GC HEADER'S COUNT WORD, one instance word past the
+        -- header's start (`body + heapHeaderOffset + wordBytes`), exactly as
+        -- `Mid.Qbe.Lower.wordVecLen` reads it: the body IS the elements here, so
+        -- the count is not in the body.  Only a heap object answers — a fixnum is
+        -- a number and an immediate is not a collection, so both trap (the native
+        -- reader dies by name).
         RawVecLen r ->
-            emitExp st r.value
-                |> Result.map
-                    (\( v, st1 ) ->
-                        ( load32 (off v (c.payload + c.word)) ++ [ 0xAC ], st1 )
-                    )
+            if st.fx.word32 then
+                emitExp st r.value
+                    |> Result.map
+                        (\( v, st1 ) ->
+                            let
+                                slot =
+                                    st.next
+                            in
+                            ( v
+                                ++ lset slot
+                                ++ ifWord
+                                    (wordTagOf st.fx slot ++ i32c (RtLayout.heapPtrTag st.fx.layout) ++ [ 0x46 ])
+                                    (wordBodyOf st.fx slot
+                                        ++ i32s (RtLayout.heapHeaderOffset st.fx.layout + st.fx.layout.wordBytes)
+                                        ++ [ 0x6A, 0x28, 0x02, 0x00, 0xAC ]
+                                    )
+                                    [ 0x00 ]
+                            , { st1 | next = max st1.next (slot + 1) }
+                            )
+                        )
+
+            else
+                emitExp st r.value
+                    |> Result.map
+                        (\( v, st1 ) ->
+                            ( load32 (off v (c.payload + c.word)) ++ [ 0xAC ], st1 )
+                        )
 
         -- W4: the ADDRESS of element `index` of a body base — the same
         -- `base + 40*i` RawVecLoad answers; the two nodes differ only in whether
@@ -4924,15 +5756,30 @@ emitUnsafe st node =
                                                     ++ lset idxSlot
                                                     ++ valBytes
                                                     ++ lset valSlot
-                                                    ++ List.concat
-                                                        (List.map
-                                                            (\k ->
-                                                                store64
-                                                                    (off (elemAddr c (lget vecSlot) (lget idxSlot)) (c.word * k))
-                                                                    (load64 (off (lget valSlot) (c.word * k)))
-                                                            )
-                                                            [ 0, 1, 2, 3, 4 ]
-                                                        )
+                                                    ++ (if st.fx.word32 then
+                                                            -- J4b: ONE element IS one
+                                                            -- 4-byte value word at this
+                                                            -- width, so the write is the
+                                                            -- single `store32` the val
+                                                            -- arm's five words collapse
+                                                            -- into (and the barrier is
+                                                            -- still a no-op: the bump
+                                                            -- heap never collects).
+                                                            store32
+                                                                (elemAddr c (lget vecSlot) (lget idxSlot))
+                                                                (wordOf valSlot)
+
+                                                        else
+                                                            List.concat
+                                                                (List.map
+                                                                    (\k ->
+                                                                        store64
+                                                                            (off (elemAddr c (lget vecSlot) (lget idxSlot)) (c.word * k))
+                                                                            (load64 (off (lget valSlot) (c.word * k)))
+                                                                    )
+                                                                    [ 0, 1, 2, 3, 4 ]
+                                                                )
+                                                       )
                                                     ++ i64c 0
                                                 , { st3 | next = valSlot + 1 }
                                                 )
@@ -5022,11 +5869,34 @@ emitUnsafe st node =
         -- float printer is the first code that does, and `f64.load` would leave
         -- an f64 on the stack where the surrounding emitter expects an i64.
         RawLoadFlt e ->
-            emitExp st e
-                |> Result.map
-                    (\( bytes, st1 ) ->
-                        ( load64 (off bytes c.payload), st1 )
-                    )
+            if st.fx.word32 then
+                -- J4b: a w32 float is a code-12 cell whose body unit 0 holds
+                -- the f64's 8 bytes, so the read UNTAGS first and loads 8 bytes
+                -- at the body (`Mid.Qbe.Lower.wordFloatPayload`).  The val arm's
+                -- `payload` load would read the block's header.
+                emitExp st e
+                    |> Result.map
+                        (\( bytes, st1 ) ->
+                            let
+                                slot =
+                                    st.next
+                            in
+                            ( bytes
+                                ++ lset slot
+                                ++ ifWord
+                                    (wordTagOf st.fx slot ++ i32c (RtLayout.heapPtrTag st.fx.layout) ++ [ 0x46 ])
+                                    (wordBodyOf st.fx slot ++ [ 0x29, 0x03, 0x00 ])
+                                    [ 0x00 ]
+                            , { st1 | next = max st1.next (slot + 1) }
+                            )
+                        )
+
+            else
+                emitExp st e
+                    |> Result.map
+                        (\( bytes, st1 ) ->
+                            ( load64 (off bytes c.payload), st1 )
+                        )
 
         -- W4: a DECLARED-C-SEAT call (`extern` in the .mid header): an import,
         -- exactly like `rawcall`, with the DECLARATION's widths deciding the

@@ -177,16 +177,23 @@ word32ProbeModule =
     WasmEmit.word32ProbeModule RtLayout.word32Layout
 
 
-{-| THE WORD32 PROGRAM GATE (VAL-REMOVAL V2 wave 1).  The js lane's value model
-is ported for the LAYOUT (`word32ProbeModule` asserts it and validates); the
-PROGRAM path is wave 2's (the boundary marshalling, the boot printer and every
-value-model seat).  A program at word32 therefore refuses BY NAME here instead
-of emitting a half-w32 artifact that would link cleanly and read the wrong
-bytes — the U1b/U1c-1 fail-closed rule.
+{-| THE WORD32 PROGRAM GATE (VAL-REMOVAL V2, J4b).  The value model IS ported
+now — the boundary marshalling (`wordHelperFunc`'s word twins, proved by
+`tools/wasm/w32-boundary-probe.js`), the boot printer, the JS host's word half
+and the in-wasm seats (`wordTagIsBytes`/`wordPayloadBytes`/`wordField32Bytes`/
+`wordMkValueBytes` and the arms that reach them) — and the gate stays CLOSED
+because the port's ORACLE, the natrun sweep, has not been run green yet.  A
+program at word32 still refuses BY NAME here rather than landing unproven: the
+U1b/U1c-1 fail-closed rule, and the same reason a refusal has to say WHAT
+remains.  THE GAPS NAMED, so the next unit does not have to rediscover them:
+the TWO CLOSURE MARSHALLING SEATS (`__box_lambda`/`__unbox_lambda`) TRAP on
+purpose (a w32 closure body is [code, arity-as-fixnum, captures..] and the host
+handle's seat was never read at this width); the sweep and the flip happen
+TOGETHER, and the gate opens only on a green sweep.
 -}
 word32ProgramRefusal : String
 word32ProgramRefusal =
-    "wasm: the 4-byte word value model is not ported to a program yet (VAL-REMOVAL V2 wave 1: J1-J3 land the LAYOUT and the emit-shape probe; the boundary marshalling, the boot printer and every value-model seat are wave 2 / U1c-2b's). The width-32 layout itself is proven by word32ProbeModule (R5)"
+    "wasm: the 4-byte word value model is PORTED (J4b: the boundary marshalling, the boot printer, the JS host's word half and the in-wasm value-model seats) but the natrun sweep that would prove it has not run green yet, so a w32 PROGRAM still refuses BY NAME (VAL-REMOVAL V2 / J4b). REMAINING: the two closure marshalling seats (__box_lambda/__unbox_lambda) TRAP by design at this width, and the sweep must be green before this gate opens. The width-32 layout itself is proven by word32ProbeModule (R5)"
 
 
 compileEntryAt : RtLayout.ValLayout -> MidRt.Runtime -> List String -> List String -> List String -> String -> Bool -> Result String String
