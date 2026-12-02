@@ -317,6 +317,7 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitBoundaryModuleAt, emitMod
 
 import Dict exposing (Dict)
 import Mid.Ir exposing (Binder, Defun, Exp(..), LetBinder(..), Lit(..), MemWidth(..), RawUnit(..), RawBinOp(..), RawCmpOp(..), RawFltBinOp(..), RawFltCmpOp(..), RawUnOp(..), UnsafeNode(..))
+import Mid.RtGc as RtGc
 import Mid.RtLayout as RtLayout
 import Mid.Wasm.Bin as Bin exposing (Bytes)
 import Set exposing (Set)
@@ -442,11 +443,25 @@ emitWith layout boundary rawAbiKeys defuns keys =
                 -- seats, so a module that needs neither keeps the byte-identical
                 -- layout it had before this unit (helper list, arena and pages
                 -- unchanged).
+                --
+                -- V2/J4 (F1): THE WORD ARM REACHES THE GLOBALS BLOCK AS DATA.
+                -- The word text's census instrumentation spells its seat
+                -- `wload(rawsym("rt_glob"), 7)` (runtime.mid, the QBE_WORDVAL-ONLY
+                -- regions), which `collectImports` cannot see: it walks
+                -- `RawCallRaw` seats only, and a `RawSym` is not a call.  So the
+                -- block would go unreserved under the one arm whose text reads
+                -- it.  Reserving it whenever the word layout is selected is the
+                -- fail-closed reading — the census is a property of the arm, not
+                -- of a name this module happens to spell — and it leaves the val
+                -- arm's `imports`-driven answer untouched, because `word32` is
+                -- False there.
                 needsCells =
                     boundary
-                        && List.any
-                            (\( s, _ ) -> s == "rt_glob_addr" || s == "__errno_location")
-                            imports
+                        && (RtLayout.isWord32Layout layout
+                                || List.any
+                                    (\( s, _ ) -> s == "rt_glob_addr" || s == "__errno_location")
+                                    imports
+                           )
 
                 cellsBase =
                     alignUp staticEnd
@@ -1320,6 +1335,15 @@ chosen here: `Rt.intTab` lazily publishes the intern table at GLOBALS words
 registry uses words 14/15.  The block is zero at boot (wasm memory starts
 zeroed), which is exactly the state those seats expect: a zero intern-table
 pointer means "malloc it", a zero stream count means "none registered".
+
+V2/J4 (F1): THE BLOCK IS 8-BYTE WORDED AT BOTH LAYOUTS, AND THAT IS NOT AN
+OVERSIGHT.  Every seat in the runtime's globals text is a `wload`/`wstore`, and
+those are MACHINE words: `Mid.Qbe.Lower.wordAddr` strides 8 whatever the width
+(`unitAddr` is the value-unit one), so `wload(glob, 8208)` names byte 65664 at
+w32 exactly as it does at w64, and the QBE lane's own block is `z 65664` at both
+widths.  Sizing this block in `layout.wordBytes` would put the intern table past
+its end and into the arena — the "seat 2 read words 8208..8210 past the emitted
+block" corruption `Mid.RtGc`'s note records, reintroduced at w32.
 -}
 hostCellsBytes : Int
 hostCellsBytes =
@@ -1329,6 +1353,28 @@ hostCellsBytes =
 globBlockWords : Int
 globBlockWords =
     8211
+
+
+{-| V2/J4 (F1): THE DATA SYMBOL'S WASM ADDRESS, or `Nothing` when this module
+has no such symbol.  `Mid.RtGc.globDataSym` ("rt_glob") is the ONE name the
+word arm's runtime text spells as a `rawsym` that is NOT a function: the QBE
+lane resolves it as a `.bss` block and hands out its address through
+`rt_glob_addr`.  Here the twin is the FIXED CELL BLOCK's globals half, which
+starts after the 8-byte errno cell — the very `fx.cells + 8` that the JS host's
+`rt_glob_addr` answers (`Js/Emit.elm`'s `$hostCells() + 8n`), so the two
+spellings of the seat name one address.
+
+GATED ON `word32` ON PURPOSE: at the val layout no runtime text spells this
+name (the census lives in `QBE_WORDVAL-ONLY` regions), so answering an address
+there would hand out a pointer to a cell block the emitter did not reserve.
+-}
+globDataAddress : String -> Fx -> Maybe Int
+globDataAddress sym fx =
+    if fx.word32 && sym == RtGc.globDataSym then
+        Just (fx.cells + 8)
+
+    else
+        Nothing
 
 
 alignUp : Int -> Int
@@ -4282,17 +4328,46 @@ emitUnsafe st node =
         -- an address.  A name the table does not hold is refused BY NAME rather
         -- than guessed: a mangled QBE label (`q_Rt_...`) is not a key of this
         -- module, and a defun the reach did not take has no slot.
+        --
+        -- V2/J4 (F1): THE ONE DATA SYMBOL.  `rawsym` names a table slot in this
+        -- emitter BECAUSE every name the val arm spells that way is a code
+        -- pointer; the word arm adds one spelling that is NOT — the GLOBALS
+        -- BLOCK, `Mid.RtGc.globDataSym` ("rt_glob"), which the QBE lane resolves
+        -- as a `.bss` block (`globAddrSym`/`rt_glob_addr` answer its address).
+        -- Its wasm twin is the fixed cell block's globals half: the block starts
+        -- 8 bytes into it (`$hostCells() + 8` on the JS side, Js/Emit.elm), so
+        -- the address is `fx.cells + 8` — the SAME address `rt_glob_addr`
+        -- answers, which is the property that makes the two spellings one seat.
+        -- MEASURED before this arm existed: the word32 program refused with
+        -- "the function symbol rawSym \"rt_glob\" ... is not ported by this
+        -- emitter".  It is reachable only when the block is reserved, which is
+        -- why `needsCells` takes the word layout as a trigger; a module that
+        -- spelled this name without the block would read bytes below the arena
+        -- that are not the globals, so the arm is gated on `fx.word32` and the
+        -- reservation is gated on the same fact.
         RawSym sym ->
             case Dict.get sym st.fx.table of
                 Just slot ->
                     Ok ( i64c slot, st )
 
                 Nothing ->
-                    refuse
-                        ("the function symbol rawSym \""
-                            ++ sym
-                            ++ "\" (it is not in this module's function table — the table holds the reached defuns by key and the synthesized rt_call0..rt_call16/rt_call2r dispatchers, and a name outside that set is a QBE-mangled label or a defun the reach did not take)"
-                        )
+                    case globDataAddress sym st.fx of
+                        Just addr ->
+                            Ok ( i64c addr, st )
+
+                        Nothing ->
+                            refuse
+                                ("the function symbol rawSym \""
+                                    ++ sym
+                                    ++ "\" (it is not in this module's function table — the table holds the reached defuns by key and the synthesized rt_call0..rt_call16/rt_call2r dispatchers, and a name outside that set is a QBE-mangled label or a defun the reach did not take"
+                                    ++ (if st.fx.word32 then
+                                            ", and the only data symbol the word arm resolves is \"" ++ RtGc.globDataSym ++ "\""
+
+                                        else
+                                            ""
+                                       )
+                                    ++ ")"
+                                )
 
         -- W8b: AN AGGREGATE CALL — `aggcall <shape> <callee>(args)`, the
         -- runtime's own indirect call (`rt_callN`/`rt_call2r` by symbol, or a

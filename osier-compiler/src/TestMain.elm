@@ -4036,6 +4036,50 @@ checks rt rawMidText =
                     && not (hasRun [ 0x10, 0x06, 0x42, 0x01 ] bytes)
         )
 
+    -- ===== V2 WAVE 2 / J4 (F1): THE WORD ARM'S ONE DATA SYMBOL =====
+    -- THE GAP TWO ROWS MEASURED BEFORE IT WAS CLOSED.  The word arm's runtime
+    -- text spells its census seat `wload(rawsym("rt_glob"), 7)` (runtime.mid's
+    -- QBE_WORDVAL-ONLY regions).  `Mid.Wasm.Emit`'s `RawSym` arm resolved a
+    -- FUNCTION TABLE SLOT and nothing else, so the word32 program refused with
+    -- "the function symbol rawSym \"rt_glob\" ... is not ported by this
+    -- emitter" — the FIRST of J4's measured blockers (handoff-jswave2-result,
+    -- F1).  The QBE lane resolves that name as DATA (a `.bss` block reached
+    -- through `rt_glob_addr`); its wasm twin is the fixed cell block's globals
+    -- half, `fx.cells + 8`, which is exactly the address the JS host's
+    -- `rt_glob_addr` answers (`Js/Emit.elm`'s `$hostCells() + 8n`).
+    --
+    -- (1/2) pins the RESOLUTION and its width gate; (2/2) pins the
+    -- RESERVATION, which is the half `collectImports` cannot see: it walks
+    -- `RawCallRaw` seats, and a `RawSym` is not a call.  WOULD FAIL: the data
+    -- arm deleted (the refusal returns), the arm answered at the val layout (no
+    -- cell block is reserved there — the resolution would point below the
+    -- arena), or `needsCells` losing its word-layout trigger (the block is then
+    -- unreserved and `__host_cells` is not exported).
+    , check "WASM WORD32 GLOB (1/2): THE WORD ARM RESOLVES `rawsym(\"rt_glob\")` AS THE GLOBALS BLOCK'S ADDRESS, AND ONLY AT THE WORD LAYOUT. A defun spelling `wload(rawsym(\"rt_glob\"), 7)` — the census seat's exact node, a `RawWordLoad` whose base is a `RawSym` — emits `Ok` at the 4-byte layout, where before F1 the emitter refused BY NAME (\"is not ported by this emitter\"). The SAME defun at the val layout must still refuse, naming rt_glob: the data arm is gated on `fx.word32` because no reservation exists at val, so answering an address there would hand out a pointer to bytes that are not globals. WOULD FAIL: a regression to the table-only `RawSym` arm (the first leg stops answering Ok) or an arm that ignores the width (the second leg stops refusing)."
+        (case
+            ( wasmGlobDataEmit rawMidText True 32 RtLayout.word32Layout
+            , wasmGlobDataEmit rawMidText False 64 RtLayout.valLayout
+            )
+         of
+            ( Ok _, Err msg ) ->
+                String.contains "rt_glob" msg
+
+            _ ->
+                False
+        )
+    , check "WASM WORD32 GLOB (2/2): THE FIXED CELL BLOCK IS RESERVED AT THE WORD LAYOUT — `__host_cells` IS EXPORTED — AND NOT AT VAL. `needsCells` used to read the word arm's `imports` only (`rt_glob_addr`, `__errno_location`), and a census seat is neither: it is a `RawSym`. Since the census is a property of the ARM (every word-arm program carries it) rather than of a name this module happens to spell, the trigger is the word layout itself, and the block it reserves is the SAME 8-byte-worded 8211-word block the val arm reserves for its two seats (`wload(glob, 8208)` is a MACHINE-word offset — `Mid.Qbe.Lower.wordAddr` strides 8 at both widths). The export is the observable: helper exports are emitted from `helperNames`, and `__host_cells` joins that list exactly when `needsCells` holds. WOULD FAIL: `needsCells` dropping the layout trigger (word32 stops exporting it), or the tidying that widens the block to `layout.wordBytes` (it would still export, so this row does NOT pin the size — `hostCellsBytes`'s own note names why the size must stay 8-byte worded, and the QBE lane's `z 65664` is the same statement)."
+        (case
+            ( wasmSynthEmit rawMidText True 32 (wasmSynthKeys ++ wasmBootStubs) RtLayout.word32Layout
+            , wasmSynthEmit rawMidText False 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.valLayout
+            )
+         of
+            ( Ok w32Bytes, Ok valBytes ) ->
+                wasmHasExport "__host_cells" w32Bytes && not (wasmHasExport "__host_cells" valBytes)
+
+            _ ->
+                False
+        )
+
     -- THE LATENT SET IS EMPTY, AND THE PROLOGUE IS WHAT IS PINNED (perf
     -- word-arm-latent settle).  The class audit table in `Mid/Rt.elm` named
     -- `Rt.absvector`/`Rt.intern`/`Rt.intInsertAt` — plus `intInsert`/
@@ -21612,6 +21656,111 @@ wasmSynthEmit midText wordVal width keys layout =
 wasmGlobProbe : String -> Result String (List Int)
 wasmGlobProbe midText =
     wasmSynthEmit midText True 32 (wasmSynthKeys ++ wasmBootStubs ++ [ "Test.globStub" ]) RtLayout.word32Layout
+
+
+{-| V2/J4 (F1): THE DATA-SYMBOL PROBE.  `wasmGlobDataEmit` is `wasmSynthEmit`'s
+module WITH one more defun in it — `wasmGlobDataStub`, whose body is the census
+seat's exact node (`wload(rawsym("rt_glob"), 7)` as a `RawWordLoad` over a
+`RawSym`).  It differs from `wasmSynthEmit` in that the stub is in the DICT as
+well as in `keys`: the mismatch the audit's N3 note records (the dict is a
+superset and `keys` is the module) would otherwise make a val-layout control
+emit a module that simply does not contain the defun, and a row comparing on
+`Err` would then pass for the wrong reason.
+
+`wasmGlobStub` is deliberately NOT here: `rt_glob_addr` is a boundary seat that
+reserves the cell block by itself, so mixing it in would hide whether the DATA
+arm needs the reservation.
+-}
+wasmGlobDataStub : Defun
+wasmGlobDataStub =
+    { key = "Test.globDataStub"
+    , value =
+        Lam
+            { params = []
+            , body =
+                Unsafe
+                    (RawWordLoad
+                        { ptr = Unsafe (RawSym "rt_glob")
+                        , index = Lit (LNumber 7)
+                        , unit = UnitMachine
+                        }
+                    )
+            }
+    }
+
+
+wasmGlobDataEmit : String -> Bool -> Int -> RtLayout.ValLayout -> Result String (List Int)
+wasmGlobDataEmit midText wordVal width layout =
+    case Rt.loadArm wordVal width midText of
+        Err e ->
+            Err e
+
+        Ok armRt ->
+            case armRt.programPair True True True of
+                Err e ->
+                    Err e
+
+                Ok ( primHalf, gcHalf ) ->
+                    let
+                        stubs =
+                            wasmBootStubs
+                                |> List.indexedMap (\i k -> wasmFakeDefun k (if k == "Rt.hostRun" then 2 else 1))
+                    in
+                    WasmEmit.emitBoundaryModuleAt layout
+                        Rt.rawAbi
+                        (Dict.fromList
+                            (List.map (\d -> ( d.key, d ))
+                                ((wasmGlobDataStub :: stubs)
+                                    ++ List.filter (\d -> List.member d.key wasmSynthKeys) (primHalf ++ gcHalf)
+                                )
+                            )
+                        )
+                        (wasmSynthKeys ++ wasmBootStubs ++ [ "Test.globDataStub" ])
+
+
+{-| Is `name` an EXPORT of this module?  Walks section 7's payload (a vec of
+`name: utf8, kind: byte, index: u32`), so a name that also occurs in the data
+segment cannot answer yes — the reason the import row decodes its section
+rather than searching for a string.  A malformed module answers False, so a
+decode failure is a FAIL, never a silent pass.
+-}
+wasmHasExport : String -> List Int -> Bool
+wasmHasExport name bytes =
+    case wasmSection 7 (List.drop 8 bytes) of
+        Nothing ->
+            False
+
+        Just payload ->
+            case uleb payload of
+                Nothing ->
+                    False
+
+                Just ( _, entries ) ->
+                    wasmHasExportGo (List.map Char.toCode (String.toList name)) entries
+
+
+wasmHasExportGo : List Int -> List Int -> Bool
+wasmHasExportGo name bytes =
+    case uleb bytes of
+        Nothing ->
+            False
+
+        Just ( n, rest ) ->
+            if List.take n rest == name then
+                True
+
+            else
+                case List.drop n rest of
+                    _ :: rest2 ->
+                        case uleb rest2 of
+                            Nothing ->
+                                False
+
+                            Just ( _, rest3 ) ->
+                                wasmHasExportGo name rest3
+
+                    [] ->
+                        False
 
 
 {-| Does `needle` occur as a CONTIGUOUS run in `hay`?  TAIL RECURSIVE: a haystack is
