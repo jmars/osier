@@ -25004,8 +25004,20 @@ p4Rows =
         plan =
             QbeLower.colorUnits 17 taken units
 
+        -- THE PASS'S OWN MAPPING, NOT THE PLANNER'S DICT READ.  `colorUnits`
+        -- keys a unit by its BASE (`Dict.insert (unitBase u) idx`), and
+        -- `coalescePending` renames member `i` of that unit to
+        -- `rename base + i` (Lower.elm's `names`), so reading the dict directly
+        -- answers the base and the IDENTITY for every other member — which is
+        -- not what the emit does.  These rows are about where the MEMBERS land,
+        -- so they map through the unit, the same way the emit does.
         moved k =
-            Maybe.withDefault k (Dict.get k plan)
+            case List.head (List.filter (\u -> k >= u.base && k < u.base + u.width) units) of
+                Just u ->
+                    Maybe.withDefault u.base (Dict.get u.base plan) + (k - u.base)
+
+                Nothing ->
+                    k
 
         blockRun =
             List.map moved (List.range 5 16)
@@ -25035,8 +25047,8 @@ p4Rows =
         (moved 0 == 0 && moved 1 == 1)
     , check "P4 A WIDE RESULT CELL INSIDE THE BLOCK STAYS ONE UNIT: the two halves (slots 7/8) are carried by the block rather than pinning it, so the block is still a single unit from slot 5 — the halves keep their adjacency by construction. (`wide` is EMPTY on the 8-byte arm, where a slot IS a machine word, so this is the w32 layout's guard and not a live case.)"
         (Tuple.second wideInBlock == [ { base = 5, width = 12, lo = 0, hi = 40 } ])
-    , check "P4 A REGION REACHING INTO THE BLOCK PULLS THE BASE DOWN (the fixpoint): the observed slot is 8 and a derived-address region spans 6..9, so the block starts at 6 — a base at 8 would split the region's two ends between an immovable slot 6 and a moving slot 8, and the derived address would read the wrong word"
-        (Tuple.second crossing == [ { base = 6, width = 11, lo = 0, hi = 40 } ])
+    , check "P4 A REGION REACHING INTO THE BLOCK PULLS THE BASE DOWN (the fixpoint): the observed slot is 8 and a derived-address region spans 6..9, so the block starts at 6 — a base at 8 would split the region's two ends between an immovable slot 6 and a moving slot 8, and the derived address would read the wrong word.  Slot 5 sits BELOW the run and is live throughout (it is no part of the block), so it is its own one-slot unit whose interval overlaps the block's whole-function one: the answer is TWO units, and the block is the one at 6"
+        (Tuple.second crossing == [ { base = 6, width = 11, lo = 0, hi = 40 }, { base = 5, width = 1, lo = 0, hi = 40 } ])
     , check "P4 A REGION THAT REACHES BELOW THE RESERVED PREFIX KEEPS THE OLD LAYOUT (the one fallback): the prefix is immovable, so a region crossing it cannot be carried by the block — the defun answers the pre-P4 shape, with every slot from the observed base up pinned and NO unit"
         (Tuple.second belowPrefix == [] && Set.member 16 (Tuple.first belowPrefix))
     ]
