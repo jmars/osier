@@ -4696,7 +4696,16 @@ the two arms this lane answers differently named:
   * `...001` HEAP: untag, step PAST the header, `wordIndex` units in, load 4
     bytes and sign-extend — at this width a payload word IS 4 bytes, so the
     8-byte read (`RawPayload`) and the 32-bit read (`RawPayload32`) are ONE
-    instruction and both reach this seat;
+    instruction and both reach this seat.  THE ONE EXCEPTION IS A FLOAT CELL,
+    and it is not a width question: a code-12 cell's body unit 0 holds the
+    whole f64 (8 bytes, `RtLayout.storeWordFloatCell` / `__box_float`), so
+    `payload(f, 0)` must answer those 8 bytes — which is exactly what the val
+    arm's payload word 0 answered (the bits).  A 4-byte read here returns the
+    LOW HALF of the bits, which is 0 for every float whose fraction and
+    exponent low half vanish (MEASURED: 3.5 against 4.0 compared EQUAL this
+    way, so `Rt.fShortest`'s round-trip search stopped at p=1 and the printer
+    rendered "4.0" for 3.5).  The read is a WORD load into the same i64 stack
+    class the rest of the arms use, so no conversion is needed.
   * nil / true / false: 0.  That is the val arm's UNWRITTEN payload slot (the
     tag write is the whole of `mknil`/`mkbool`) and sites lean on it —
     `Rt.main`'s `payload(prc, 0) != 0` — so 0 is the faithful twin, not a
@@ -4709,10 +4718,20 @@ the two arms this lane answers differently named:
 wordPayloadBytes : Fx -> Int -> Int -> Bytes
 wordPayloadBytes fx wordIndex slot =
     let
-        heapRead =
+        wordRead =
             wordBodyOf fx slot
                 ++ i32c (fx.layout.wordBytes * wordIndex)
                 ++ [ 0x6A, 0x28, 0x02, 0x00, 0xAC ]
+
+        heapRead =
+            if wordIndex == 0 then
+                ifWord
+                    (wordKindOf fx slot ++ i32c RtLayout.tagFloat ++ [ 0x46 ])
+                    (wordBodyOf fx slot ++ [ 0x29, 0x03, 0x00 ])
+                    wordRead
+
+            else
+                wordRead
 
         fixRead =
             wordOf slot ++ i32c fx.layout.tagBits ++ [ 0x75, 0xAC ]
@@ -5188,7 +5207,10 @@ emitUnsafe st node =
 
         -- J4b: THE PAYLOAD READ.  At w32 it is `wordPayloadBytes` (the ladder:
         -- fixnum `>> tagBits`, heap body word, nil/true/false 0, error a trap),
-        -- and both nodes reach it: at this width a payload word IS 4 bytes.
+        -- and both nodes reach it: at this width a payload word IS 4 bytes —
+        -- EXCEPT a float cell's word 0, which is the whole 8-byte f64 (see the
+        -- ladder's own note; the read is the i64 load the val arm's payload
+        -- word answered).
         RawPayload r ->
             if st.fx.word32 then
                 emitExp st r.value
