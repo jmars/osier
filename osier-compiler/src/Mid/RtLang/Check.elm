@@ -389,6 +389,7 @@ type alias Env =
     { surfaces : Dict Key ( List Type, Type )
     , externs : Dict Key ExportSig
     , structs : StructTable
+    , unrootable : Dict String Bool
     , enums : EnumTable
     , ffi : Dict Sym FfiSig
     }
@@ -1238,6 +1239,7 @@ envOf externs flags program decls tables =
     { surfaces = surfacesOf flags program
     , externs = externs
     , structs = Tuple.first tables
+    , unrootable = structUnrootableRefs decls
     , enums = Tuple.second tables
     , ffi = ffiTable decls
     }
@@ -2441,25 +2443,46 @@ collector read a raw word as tag+1 — the F13 poison class one level down, whic
 is also why `structUnrooted` keeps the struct PARAM's refuse.  A local has no
 copy to refuse, so the declaration itself is the seat.
 
-Asked of the checker's own table (`ctx.env.structs`) rather than of the AST, so
-the answer is the layout the field stores address (`StructInfo.fields` carries a
-union block's members at the block's offset — the offsets ARE the tell).
+ONE WALK, BOTH REFUSES.  The answer comes from `structUnrootableRefs`, i.e. the
+SAME recursive `valWordsOf`/`valWordsAt` walk the parameter-side
+`structCopyRefusal` reads (`structRefTable` && `structUnrooted`) — never from a
+top-level scan of the struct's own fields, which sees a union block one level up
+but not one inside a nested by-value struct or an array of structs.  MEASURED
+(handoff-midc-scanmap-result, F1): with the top-level scan, `struct Outer { w :
+word; leaf : Leaf; }` for `Leaf { tag : word; union { n : word; v : val; }; }`
+compiled and answered 0 at the default heap and at 16 MB versus 1 at 2048 MB —
+the exact silent-stale class this rule exists to kill, one nesting level down.
+
+The walk is over the DECLARATIONS (the layout the field stores address — a union
+block's members carry the block's offset, which is the tell), the same source
+the parameter refuse reads; a struct that is not in the table at all is `False`
+here because `checkStructBind` has already refused it by name (J11).
 -}
-structLocalRefusal : StructTable -> String -> Bool
-structLocalRefusal table sname =
-    case Dict.get sname table of
-        Nothing ->
-            False
-
-        Just info ->
-            List.any
-                (\f -> isUnionMember f info.fields && refTypeIn (tableFieldTypes table) [ sname ] f.ty)
-                info.fields
+structLocalRefusal : Dict String Bool -> String -> Bool
+structLocalRefusal unrootable sname =
+    Maybe.withDefault False (Dict.get sname unrootable)
 
 
-tableFieldTypes : StructTable -> String -> Maybe (List Type)
-tableFieldTypes table name =
-    Maybe.map (\i -> List.map .ty i.fields) (Dict.get name table)
+{-| (mid-c scan-map J18) THE UNROOTABLE-REFERENCE SET, AS BOTH REFUSES ASK IT:
+"this struct MAY hold a reference (`structRefTable`) AND that reference is NOT
+in the rootable word list (`structUnrooted`)" — so no offset-based root covers
+it.  The struct PARAMETER's refuse (`Mid.Qbe.Lower.structCopyRefusal`) asks this
+same conjunction of its merged tables; the struct LOCAL's J18 asks it of this
+module's, through `Env.unrootable`.  One walk, one answer: the nested and array
+shapes that the recursive walk finds are refused on BOTH sides instead of one.
+-}
+structUnrootableRefs : List Decl -> Dict String Bool
+structUnrootableRefs decls =
+    let
+        refs =
+            structRefTable decls
+    in
+    Dict.foldl
+        (\name bad acc ->
+            Dict.insert name (bad && Maybe.withDefault False (Dict.get name refs)) acc
+        )
+        Dict.empty
+        (structUnrooted decls)
 
 
 {-| (mid-c G2) THE VAL-CLASS FIELD WORDS OF EACH STRUCT TYPE: struct name ->
@@ -3486,7 +3509,7 @@ checkStructBind ctx sname name init =
                         |> withHint "rename the new binder, or assign to the existing one"
                     )
 
-            else if structLocalRefusal ctx.env.structs sname then
+            else if structLocalRefusal ctx.env.unrootable sname then
                 Err
                     -- J18 (mid-c scan-map): a struct LOCAL's `val` field words
                     -- are ROOTED BY OFFSET, so the class of every one of them
