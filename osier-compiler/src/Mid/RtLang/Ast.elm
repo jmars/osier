@@ -162,11 +162,25 @@ THE TWO OBLIGATIONS (documented; the compiler CANNOT check them).  Both come
 from one fact: a `val` is a handful of WORDS, and only the roots the frame
 machinery REGISTERED are scanned.
 
-  1. ROOTING.  A `val` stored in RAW MEMORY — a struct field, an array
-     element, a `*val` view, any seat that is not a `val` binder — is
-     INVISIBLE to the collector: that copy roots nothing.  Its REFERENT must
-     be rooted across every safepoint between the store and the last read of
-     the copy.  The sanctioned long-lived seats are (a) a `val` BINDER:
+  1. ROOTING.  A `val` stored in RAW MEMORY — an array element, a `*val`
+     view, ANY seat that is not a `val` binder — is INVISIBLE to the
+     collector: that copy roots nothing.  Its REFERENT must be rooted across
+     every safepoint between the store and the last read of the copy.
+     ONE BIG EXCEPTION, AND IT IS THE COMPILER'S NOW: a `val` STRUCT FIELD —
+     of a struct value that is a LOCAL of the defun (mid-c scan-map) or a
+     PARAMETER taken by value (G2) — IS ROOTED, at the compiler's hand: the
+     lowering zeroes the block and registers one kind-1 root per `val`-class
+     word (`Rt.rootPushValue`), and the defun's exits pop the registry back to
+     the depth it entered at (`Rt.rootPopTo`).  So obligation (a) for a `val`
+     FIELD is DISCHARGED, not the author's — reading such a field after an
+     allocating call is now correct, and a struct type that puts a reference
+     in a UNION block (where no offset-based root is sound) is refused at its
+     declaration (Check's J18) instead.  What STAYS the author's is every copy
+     NOT of that shape: a `val` ARRAY element, a `*val` view, and a raw WORD
+     copy of a handle (`wstore(raw, 0, base)`) — the last one is legal to
+     spell and illegal to rely on (see `Wyoung.mid`'s `unbarred` arm, which
+     pins the hole instead of pretending coverage).
+     The sanctioned long-lived seats are (a) a `val` BINDER:
      `rt_frame_enter` registers the whole pooled frame as one
      ROOT_VALUE_ARRAY, which is also why `withroots` is a documented NO-OP on
      this backend (Mid.Qbe.Lower's WithRoots arm — the roots it names already
@@ -1262,9 +1276,13 @@ consequences, all stated rather than hidden:
      the frame, which `Check`'s escape rule enforces (see its
      `frameAddrOf` note for what is enforced and what stays a documented
      obligation).
-  2. The GC does NOT see it, so a `val` FIELD is an unrooted handle —
-     exactly plan §Q11's obligation (no-safepoint window + rooted
-     referent), which B7 owns.  This is forced, not a shortcut:
+  2. The GC does NOT see the BLOCK as a block — but it does see a struct
+     LOCAL's `val` words, one kind-1 root per word, registered at the
+     declaration and popped at the exit (mid-c scan-map; B7's obligation (a)
+     for a `val` FIELD is the COMPILER's now, see its own note).  So the
+     handle is rooted; what stays unscanned is every word the table does not
+     name, which is exactly the point of a per-word root list.  Forced, not a
+     shortcut:
      `RawAllocRaw` (the GC's own raw block) would be no better — a raw
      block that no root points at is SWEPT, because `runtime.mid`'s
      gcMarkRoots only follows the MID ROOT REGISTRY's slots (and the values

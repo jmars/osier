@@ -225,103 +225,6 @@ isValClass ty =
             True
 
 
-{-| (mid-c F2b) THE STRUCT-FIELD-CLASS TABLE: a struct TYPE's name -> "its
-storage may hold a heap REFERENCE".
-
-WHY IT EXISTS.  A `.mid` defun that takes a struct parameter BY VALUE lowers
-with the word ABI (`abiTable`'s `wordAbiSig`; a struct parameter is legal only
-where the whole signature is word-class), so `proKind` is `PAlloc` and the
-callee's entry copy (`Mid.Qbe.Lower`'s `structParamCopies`) is an `alloc8`
-block that is neither inside the frame's rooted slot range nor visible to
-`Liveness.analyze` (whose `slotOf` resolves only `f + k`).  Any reference the
-copy holds is therefore stale after the callee's first scavenge — MEASURED
-(both arms, default heap) as a silent wrong answer.  The refuse in
-`pallocSlotRefusal` keys on exactly one question about the struct: CAN it hold
-a reference?  `valParams` cannot answer it (it says `True` for the whole struct,
-whatever its fields), so the field TYPES come from the `.mid` AST's
-`StructDecl`s, through the SAME classifier `isValClass` states for a parameter.
-
-THE RULES, in the order they apply:
-  * `val` -> a reference.  This is the field the measured hazard used.
-  * `word`/`int`/`bool`/`float`/`*T` -> NOT a reference (a `*T` is a word the
-    author roots explicitly; the collector never rewrites the pointer VALUE).
-  * `T[n]` -> the ELEMENT's class (a `word[3]` field holds no handle, a
-    `val[3]` does), which is finer than `isValClass`'s parameter-level answer
-    and is what keeps an all-scalar array field out of the refuse.
-  * a nested STRUCT by value -> ITS fields' classes, transitively.  A by-value
-    cycle is a J11 reject, but the walk still NAMES one (`seen`) and answers
-    `True` there: a table that fails closed cannot mis-refuse a legal program
-    into stale pointers, only into a loud error.  An UNKNOWN struct name (a
-    decl this module does not carry) is `True` for the same reason.
-  * a UNION block (`MUnion`) -> any member's class.  Union members share the
-    block's offsets, so one reference member is enough.
--}
-structRefTable : List RtAst.Decl -> Dict String Bool
-structRefTable decls =
-    let
-        fields =
-            structFieldTypes decls
-    in
-    Dict.map (\_ tys -> List.any (refType fields []) tys) fields
-
-
-{-| The struct declarations' field TYPES, flattened: a union block contributes
-its members' types (see `structRefTable`'s union rule).  Unions are flattened
-here rather than in the consumer because the block's SHAPE is irrelevant to the
-one question asked — may any word in the struct hold a reference.
--}
-structFieldTypes : List RtAst.Decl -> Dict String (List RtAst.Type)
-structFieldTypes decls =
-    List.foldl
-        (\d acc ->
-            case d of
-                RtAst.StructDecl sd ->
-                    Dict.insert sd.name
-                        (List.concatMap
-                            (\m ->
-                                case m of
-                                    RtAst.MField f ->
-                                        [ f.ty ]
-
-                                    RtAst.MUnion fs ->
-                                        List.map .ty fs
-                            )
-                            sd.members
-                        )
-                        acc
-
-                _ ->
-                    acc
-        )
-        Dict.empty
-        decls
-
-
-refType : Dict String (List RtAst.Type) -> List String -> RtAst.Type -> Bool
-refType fields seen ty =
-    case ty of
-        RtAst.TVal ->
-            True
-
-        RtAst.TArray elem _ ->
-            refType fields seen elem
-
-        RtAst.TStruct name ->
-            if List.member name seen then
-                True
-
-            else
-                case Dict.get name fields of
-                    Nothing ->
-                        True
-
-                    Just tys ->
-                        List.any (refType fields (name :: seen)) tys
-
-        _ ->
-            False
-
-
 {-| The OR-UNION of two struct-field-class tables: a name either side calls
 reference-carrying stays `True`.
 
@@ -374,204 +277,37 @@ structParamTable defuns =
         defuns
 
 
-{-| (mid-c G2) THE VAL-CLASS FIELD WORDS OF EACH STRUCT TYPE: struct name ->
-the WORD INDICES (0-based, from the struct's start) that hold a `val`-class
-field's value word — the words a callee's entry copy must REGISTER as roots.
-
-WHY THIS TABLE EXISTS.  F2b's `structRefTable` answers only "may this struct
-hold a reference"; the rooting design needs to know WHICH words, because a
-`.mid` struct is a MIXED block (a `val` field is 5 words inline, one Value word
-+ four padding; a `word` field is a RAW word) and the frame walk reads every
-slot it sees as a Value.  Registering one root per val word is exactly what
-lets the mixed block stay unscanned.
-
-THE LAYOUT IS THE CHECKER'S, NOT A SECOND COPY: every offset comes from
-`Check.structFields` (the `layoutOf` table the `.mid` checker itself lays out
-with) and every field's width from `Check.fieldWidth`, so a word index here is
-the same word the access rules emit.
-
-THE RULES, in the order they apply:
-  * `val` -> that word (offset / 8; the four padding words are NOT roots).
-  * `word`/`int`/`bool`/`*T` -> no word.  A `*T` is a word the author roots
-    explicitly; the collector never rewrites a pointer VALUE.
-  * a nested STRUCT by value -> ITS words, at the nested field's offset
-    (transitive; a by-value cycle is a J11 reject and answers NOTHING rootable).
-  * `T[n]` -> each element, at `n` element-strides from the field's base.  The
-    element stride comes from the field's own width divided by its count, so
-    `val[2]` roots words 0 and 5 (a `val` field is 5 words), which is the
-    inline layout `sizeofStruct` reports.
-  * a UNION BLOCK's members -> NOT rootable, and the struct is reported
-    unrootable instead (`structUnrooted`): union members share one word and the
-    members can differ in class, so the word could hold a RAW `word` at run
-    time.  Registering it as a value root would read that raw word as tag+1 (a
-    pointer) — the F13 poison-class hazard, one level down.  MEASURED that the
-    offsets ARE the tell: `Check` places every union member at the block's
-    offset, so two fields sharing an offset is exactly a union block.
-  * an UNKNOWN struct name or a rejected layout -> nothing rootable, and the
-    struct is reported unrootable (fail closed, the `structRefTable` rule).
+{-| (mid-c G2) THE STRUCT TABLES' PUBLIC NAMES, kept here for the callers that
+already spell `Mid.Rt.<name>` (QbeModule, TestMain, `structCopyRefusal`).  THE
+BODIES LIVE IN `Mid.RtLang.Check`, beside the ONE layout table they walk
+(`structFields`/`fieldWidth`), because the SURFACE lowering needs them too and
+`Mid.Rt` imports `Mid.RtLang.LowerToIr` — the reverse import would be a cycle.
+Every one of these is a one-line forwarder: a second body here would be the
+second layout rule G2 refused (Lower.elm's `structCopyRefusal` note).
 -}
+structRefTable : List RtAst.Decl -> Dict String Bool
+structRefTable decls =
+    RtCheck.structRefTable decls
+
+
 structValFieldWords : List RtAst.Decl -> Dict String (List Int)
 structValFieldWords decls =
-    let
-        fields =
-            structFieldTypes decls
-    in
-    Dict.map (\name _ -> Tuple.first (valWordsOf decls fields [] name)) fields
+    RtCheck.structValFieldWords decls
 
 
-{-| (mid-c G2) THE UNROOTABLE-REFERENCE SET: struct name -> "this struct may
-hold a reference that `structValFieldWords` does NOT list", i.e. one inside a
-UNION block, or behind a layout the checker rejects.  The entry-copy refuse
-keys on this plus `structRefTable`: a struct that MAY hold a reference and is
-NOT fully rootable has no sound rooting, so it stays refused by name instead of
-shipping a stale pointer.
--}
 structUnrooted : List RtAst.Decl -> Dict String Bool
 structUnrooted decls =
-    let
-        fields =
-            structFieldTypes decls
-    in
-    Dict.map (\name _ -> Tuple.second (valWordsOf decls fields [] name)) fields
+    RtCheck.structUnrooted decls
 
 
-{-| The OR-UNION of two unrootable tables (the `structRefMerge` rule: a name
-either side calls unrootable stays unrootable, so two `.mid` modules of one
-group cannot DROP a refusal by colliding on a struct name).
--}
 structUnrootedMerge : Dict String Bool -> Dict String Bool -> Dict String Bool
 structUnrootedMerge a b =
-    Dict.foldl
-        (\name bad acc ->
-            Dict.insert name (bad || Maybe.withDefault False (Dict.get name acc)) acc
-        )
-        a
-        b
+    RtCheck.structUnrootedMerge a b
 
 
-{-| (mid-c G2) THE PER-DEFUN PARAM ROOT TABLE: defun key -> one entry per
-PARAMETER, in declaration order, holding that parameter's rootable val-class
-WORD INDICES (empty for a non-struct parameter and for a word-only struct).
-
-The INDEX IS THE PARAMETER'S ORDINAL, which is what the emitter needs and what
-`structParamTable` cannot give: that table lists the STRUCT parameter names in
-order, so a mixed signature (`f(s : S, n : word)`) would lose the ordinal, and
-the register a parameter arrives in (`%a<i>`) IS its ordinal.
--}
 structParamRoots : List RtAst.Decl -> RtAst.Program -> Dict String (List (List Int))
 structParamRoots decls defuns =
-    let
-        words =
-            structValFieldWords decls
-    in
-    List.foldl
-        (\d acc ->
-            Dict.insert d.key
-                (List.map
-                    (\p ->
-                        case p.ty of
-                            RtAst.TStruct name ->
-                                Maybe.withDefault [] (Dict.get name words)
-
-                            _ ->
-                                []
-                    )
-                    d.params
-                )
-                acc
-        )
-        Dict.empty
-        defuns
-
-
-{-| (mid-c G2) THE VAL-FIELD WORD WALK behind `structValFieldWords` and
-`structUnrooted`: (the rootable word indices relative to the struct's start,
-"may hold a reference that is not in that list").  `seen` names a by-value
-cycle (a J11 reject, answered unrootable — fail closed).
--}
-valWordsOf : List RtAst.Decl -> Dict String (List RtAst.Type) -> List String -> String -> ( List Int, Bool )
-valWordsOf decls fields seen name =
-    if List.member name seen then
-        ( [], True )
-
-    else
-        case RtCheck.structFields decls name of
-            Nothing ->
-                ( [], True )
-
-            Just fs ->
-                List.foldl
-                    (\f ( acc, bad ) ->
-                        if isUnionMember f fs then
-                            -- SHARED WORD: not rootable, and a reference here
-                            -- makes the struct unrootable.
-                            ( acc, bad || refType fields (name :: seen) f.ty )
-
-                        else
-                            case RtCheck.fieldWidth decls name f.name of
-                                Nothing ->
-                                    ( acc, True )
-
-                                Just w ->
-                                    let
-                                        ( ws, b ) =
-                                            valWordsAt decls fields (name :: seen) (f.offset // 8) w f.ty
-                                    in
-                                    ( acc ++ ws, bad || b )
-                    )
-                    ( [], False )
-                    fs
-
-
-isUnionMember : { a | offset : Int } -> List { a | offset : Int } -> Bool
-isUnionMember f fs =
-    List.length (List.filter (\g -> g.offset == f.offset) fs) > 1
-
-
-{-| One field's val words, given its base word index and its TOTAL width in
-words (the array walk's element stride is that width divided by the count).
--}
-valWordsAt : List RtAst.Decl -> Dict String (List RtAst.Type) -> List String -> Int -> Int -> RtAst.Type -> ( List Int, Bool )
-valWordsAt decls fields seen base words ty =
-    case ty of
-        RtAst.TVal ->
-            ( [ base ], False )
-
-        RtAst.TWord ->
-            ( [], False )
-
-        RtAst.TBool ->
-            ( [], False )
-
-        RtAst.TPtr _ ->
-            ( [], False )
-
-        RtAst.TFloat ->
-            -- A float field is a J11 reject; fail closed if one ever arrives.
-            ( [], True )
-
-        RtAst.TStruct inner ->
-            let
-                ( ws, bad ) =
-                    valWordsOf decls fields seen inner
-            in
-            ( List.map (\w -> base + w) ws, bad )
-
-        RtAst.TArray elem n ->
-            if n <= 0 then
-                ( [], True )
-
-            else
-                List.foldl
-                    (\k ( acc, bad ) ->
-                        let
-                            ( ws, b ) =
-                                valWordsAt decls fields seen (base + k * (words // n)) (words // n) elem
-                        in
-                        ( acc ++ ws, bad || b )
-                    )
-                    ( [], False )
-                    (List.range 0 (n - 1))
+    RtCheck.structParamRoots decls defuns
 
 
 {-| THE FLOAT-RESULT SET: the defun keys whose declared result is a raw `float`

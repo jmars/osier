@@ -1181,6 +1181,17 @@ run_midref pallocroot UserMidRootrefRun.main tools/qbe/fixtures/user-mid-rootref
 # `PALLOC (F2b-g)`; a gate row for it would need a second fixture and is the
 # compiler's own table's job today.
 run_mid f2bstructrefword UserMidStructrefRun.main tools/qbe/fixtures/user-mid-structref.elm tools/qbe/fixtures/user-mid-structref.mid
+# mid-c SCAN-MAP: A STRUCT LOCAL'S `val` WORD.  `user-mid-structlocal.mid`'s
+# `read` declares the `S` LOCAL, writes its `val` word, then makes an allocating
+# call and reads the word back — the shape G2's prologue roots cannot cover (the
+# block is a QBE temp, not a `%s<i>` slot and not an entry copy) and the frame
+# walk cannot either.  MEASURED pre-fix (w577, QBE_MIDGC=1): 0 at the DEFAULT
+# heap and at 16 MB, 1 at 2048 MB on the same source.  POST-FIX: 1 on the
+# default heap and under the churn arm, because the declaration now emits
+# `Rt.rootPushValue` per `val`-class WORD after the block's zero and the backend
+# pops the registry to `%rwm` at the exit (`o.n = 7` stays a RAW word, in no
+# registry entry).  The golden is the hand-computed answer.
+run_mid slstructlocal UserMidStructlocalRun.main tools/qbe/fixtures/user-mid-structlocal.elm tools/qbe/fixtures/user-mid-structlocal.mid
 # M4 (goal 1): the LOUD header-mismatch refusal — importmis.elm imports
 # `Mismatch`, but Mismatch.mid declares `module Othername`; the reader refuses
 # because a .mid's module header must match the import name.
