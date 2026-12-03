@@ -2563,7 +2563,30 @@ helperFuncVal fx cell allocCall name =
                 |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 1 ] ++ boxCell fx.layout a 2 11 [ lget 0, lget 1 ] ++ [ 0x0B ] })
 
         "__reset" ->
-            Ok { name = name, arity = 0, results = 0, body = localGroups [] ++ gget 2 ++ gset 0 ++ [ 0x0B ] }
+            -- THE W32 BOUNDARY'S RESET IS A NO-OP: THE ARENA IS MONOTONE.
+            -- It used to rewind the cursor to the malloc floor after every
+            -- boundary call, which is only sound if no boxed value outlives its
+            -- call — and the JS half breaks that by DESIGN: a record is an assoc
+            -- chain of `$sym`-boxed field names held in `Rt.cons` cells, and a
+            -- cons is IMMORTAL (the runtime allocates through `__malloc`), so
+            -- the callee STORES a per-call box in an object that outlives the
+            -- call.  The next call's boxes then re-use those bytes and the
+            -- stored word names a different object's block base, which every
+            -- kind reader refuses ("a heap value word whose header KIND code is
+            -- 0" — the in-wasm trap; the JS-side `$die`).  MEASURED: with this
+            -- reset disabled in the ARTIFACT, mxint/records/mxstring answer
+            -- 175/40/their golden from the same emitted module, and with it
+            -- enabled all three trap.
+            --
+            -- THE COST IS NAMED RATHER THAN HIDDEN: nothing the host allocates
+            -- is reclaimed, so a host-side loop that boxes a value per iteration
+            -- grows the arena until the 64 MiB ceiling (a named OOM line), and
+            -- that is the SAME policy the rest of this lane already has —
+            -- `Rt.gcAlloc` is `__malloc`-backed and `Rt.collect` is the
+            -- documented no-op, so no runtime object is reclaimed either.  A
+            -- reclamation that spares a rooted box needs a real host-side GC or
+            -- an intern table for the JS half's symbols; that is not this unit.
+            Ok { name = name, arity = 0, results = 0, body = localGroups [] ++ [ 0x0B ] }
 
         "__malloc" ->
             -- W7c: THE IMMORTAL ALLOCATION (`malloc`'s seat).  `__alloc` gives
