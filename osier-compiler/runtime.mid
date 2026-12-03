@@ -11454,10 +11454,10 @@ defun Rt.stage-apply(fslot : word, argblock : word, nargs : word) -> word {
   // why `args == fslot + 40` could not.
   wstore(blk, 0, 1447119948);
   // THE CANARY IS 8 BYTES ON BOTH ARMS AT 64 (one raw machine word), and this
-  // line lives inside a QBE_W64-ONLY region, so the offset is a LITERAL: a
-  // width token here would be spelled in SHARED text, where the val arm's
-  // substitution is the 8-byte word's number (U1c-1 R6).  The enclosing
-  // malloc spells the same 8 for the canary.
+  // line is SHARED text since U1c-3 (the body is no longer W64-wrapped), so the
+  // offset is a LITERAL: a width token here would be substituted in the val
+  // arm's spelling too, where the only answer is the 8-byte word's number
+  // (U1c-1 R6).  The enclosing malloc spells the same 8 for the canary.
   word buf = blk + 8;
   // >>> QBE_VAL-ONLY
   call Rt.copyWords(buf, fslot, 5);
