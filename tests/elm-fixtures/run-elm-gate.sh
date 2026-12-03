@@ -2128,6 +2128,25 @@ intproc floatkernel floorinf  1 ""   'qbe-rt: floor: NaN or Infinity has no Int 
 intproc floatkernel ceilinf   1 ""   'qbe-rt: ceiling: NaN or Infinity has no Int value'
 intproc floatkernel truncinf  1 ""   'qbe-rt: truncate: NaN or Infinity has no Int value'
 
+# --- the Int family PAST 2^31 (the f64->Int i64 unit) ---
+#
+# Every row above stays inside 2^31, where ftoi32 and the i64 seat agree — which
+# is why they all passed while `floor`/`ceiling`/`round`/`truncate` still went
+# through the 32-bit node.  THESE rows cross the boundary, and each expectation
+# is node's (`Math.trunc`/`Math.round`/`Math.floor`/`Math.ceil` on the same
+# expression), i.e. real Elm's Int: exact to 2^53, with round's tie going toward
+# +Infinity.  RED-FIRST: every one of them answers INT32_MIN (or wraps at 2^32)
+# under the old ftoi32 seat.
+intproc floatkernel truncbig     0 "3000000000"    ""
+intproc floatkernel truncbigneg  0 "-3000000000"   ""
+intproc floatkernel roundbig     0 "3000000001"    ""
+intproc floatkernel roundpastlog 0 "2147483649"    ""
+intproc floatkernel floorbig     0 "4294967296"    ""
+intproc floatkernel ceilbigneg   0 "-2147483649"   ""
+intproc floatkernel roundbigneg  0 "-2147483649"   ""
+intproc floatkernel trunc2p53    0 "9007199254740992"  ""
+intproc floatkernel floor2p53neg 0 "-9007199254740992" ""
+
 # --- A1: the BINDING OPERATORS `let*` / `let+ … and+` (handoff letstar) ---
 #
 # A pure pre-typecheck desugar in the parser: `let* p = e in b` becomes

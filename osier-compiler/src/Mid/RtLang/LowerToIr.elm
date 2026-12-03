@@ -3140,6 +3140,9 @@ buildBuiltin b es =
         FToI32 ->
             build1 (\f -> Unsafe (RawUn { op = RFToI32, v = f })) es
 
+        FToI64 ->
+            build1 (\f -> Unsafe (RawUn { op = RFToI64, v = f })) es
+
         Sext ->
             build1 (\w -> Unsafe (RawUn { op = RSext, v = w })) es
 

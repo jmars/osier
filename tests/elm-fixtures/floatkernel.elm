@@ -1,9 +1,11 @@
 module Floatkernel exposing
-    ( acost, asint, atant, atan2t, ceilinf, ceilneg, ceilt, cost
-    , degreet, degreet60, et, floorinf, floorneg, floort, isinfplain
-    , isinft, isnannull, isnanplain, isnansq, logbasee, logbasten
-    , logbasetwo, pit, radianst, roundez, roundhalf, roundnan, roundneg
-    , roundt, sint, sqrtt, sqrttwo, tant, truncinf, truncneg, trunct, turnst
+    ( acost, asint, atant, atan2t, ceilbigneg, ceilinf, ceilneg
+    , ceilt, cost, degreet, degreet60, et, floor2p53neg, floorbig, floorinf
+    , floorneg, floort, isinfplain, isinft, isnannull, isnanplain, isnansq
+    , logbasee, logbasten, logbasetwo, pit, radianst, roundbig, roundbigneg
+    , roundez, roundhalf, roundnan, roundneg, roundpastlog, roundt, sint
+    , sqrtt, sqrttwo, tant, trunc2p53, truncbig, truncbigneg, truncinf
+    , truncneg, trunct, turnst
     )
 
 -- THE `Basics` FLOAT KERNEL — the sixteen runtime seats (runtime.mid) and the
@@ -310,6 +312,107 @@ isinfplain =
 
     else
         0
+
+
+-- --------------------- the Int family PAST 2^31 (the i64 seat) ---------------------
+--
+-- THE WIDE HALF OF THE INT FAMILY, added by the f64->Int i64 unit.  Every row
+-- above stays INSIDE 2^31, where the old ftoi32 seat and the required i64 seat
+-- agree bit for bit — which is why they all passed while the seat was wrong.
+-- These rows are the ones that DISCRIMINATE: each crosses a 2^31 boundary, so
+-- the i32 conversion answers INT32_MIN (or wraps) and every expectation here
+-- turns red.
+--
+-- THE EXPECTED VALUES ARE NODE'S, exactly as above: `Math.trunc`/`Math.round`/
+-- `Math.floor`/`Math.ceil` on the same expressions, pasted.  That is real Elm's
+-- Int (a JS number, exact to 2^53), and the runtime's own rounding rules are
+-- the JS ones the rows above pin — `round` is half toward +Infinity, NOT
+-- banker's rounding and not libm's half-away-from-zero (so `round -2147483649.5`
+-- is -2147483649: the negative tie still goes UP).
+--
+--   truncbig     truncate 3000000000.7   -> 3000000000   (past 2^31, fraction dropped)
+--   truncbigneg  truncate -3000000000.7  -> -3000000000  (toward ZERO, not floor)
+--   roundbig     round 3000000000.5      -> 3000000001   (the half, past 2^31)
+--   roundpastlog round 2147483648.5      -> 2147483649   (2^31 + 1, so an i32 result cannot hold it)
+--   floorbig     floor 4294967296.5      -> 4294967296   (the 2^32 boundary)
+--   ceilbigneg   ceiling -2147483649.5   -> -2147483649  (below INT32_MIN)
+--   roundbigneg  round -2147483649.5     -> -2147483649  (the negative tie rounds UP)
+--   trunc2p53    truncate 2^53           -> 9007199254740992 (the top of real Elm's Int)
+--   floor2p53neg floor -9007199254740991.5 -> -9007199254740992 (the -2^53 side; the literal
+--                itself is 2^53 by the double grid, and floor of it is exact)
+--
+-- THE TWO 2^53 ROWS ARE NATIVE-ONLY ORACLES, MEASURED rather than preferred:
+-- the INTERPRETER lane prints 8589934592 for 9007199254740992 — for a bare Int
+-- literal as well as for `truncate 9007199254740992.0`, while 2^32/2^34/2^40/
+-- 2^46 print exactly — so tools/qbe/interp-gate.sh's FKROWS lists the seven
+-- wide rows this lane CAN print and leaves trunc2p53/floor2p53neg to the
+-- native rows here.  That lane defect is pre-existing and unrelated to the
+-- conversion seat (a bare literal never reaches it).
+
+{-| Past 2^31: the value an i32 conversion cannot represent at all.
+-}
+truncbig : Int
+truncbig =
+    truncate 3000000000.7
+
+
+{-| The negative side of the same: TRUNCATION, so the fraction is dropped
+rather than driving the value further from zero.
+-}
+truncbigneg : Int
+truncbigneg =
+    truncate (0 - 3000000000.7)
+
+
+{-| `round` past 2^31, with a real tie (3000000000.5 is representable).
+-}
+roundbig : Int
+roundbig =
+    round 3000000000.5
+
+
+{-| 2^31 + 0.5 — its rounded value is 2^31 + 1, which no i32 result holds.
+-}
+roundpastlog : Int
+roundpastlog =
+    round 2147483648.5
+
+
+{-| The 2^32 boundary (`truncate` in real Elm WRAPS here; the i64 seat does
+not, because Int is not ToInt32).
+-}
+floorbig : Int
+floorbig =
+    floor 4294967296.5
+
+
+{-| Below INT32_MIN: ceiling of -(2^31 + 1.5) is -(2^31 + 1).
+-}
+ceilbigneg : Int
+ceilbigneg =
+    ceiling (0 - 2147483649.5)
+
+
+{-| The negative tie at that magnitude: half toward +Infinity, so -2147483649.
+-}
+roundbigneg : Int
+roundbigneg =
+    round (0 - 2147483649.5)
+
+
+{-| 2^53 exactly — the top of the range real Elm's Int keeps.
+-}
+trunc2p53 : Int
+trunc2p53 =
+    truncate 9007199254740992.0
+
+
+{-| The -2^53 side (the literal is 2^53 on the double grid, and floor is exact
+there, so this pins the sign path at the top of the range).
+-}
+floor2p53neg : Int
+floor2p53neg =
+    floor (0 - 9007199254740991.5)
 
 
 -- --------------------------- the loud refusals ---------------------------

@@ -11565,6 +11565,20 @@ rawWordArg exp s =
                                 , emit (Unary (Just t) W Dtosi vT) s3
                                     |> emit (Unary (Just rT) L Extsw (Il.Tmp t))
                                 )
+
+                            RFToI64 ->
+                                -- f64 word -> i64: the SAME `dtosi`, one class
+                                -- wider.  QBE's `dtosi` takes an `l` result
+                                -- (vendor/qbe/doc/il.txt:866, the `I(dd)`
+                                -- signature), so nothing narrows and there is
+                                -- no `extsw` re-widening step: the result IS
+                                -- the word class, which is what makes a
+                                -- magnitude past 2^31 survive into `mknum`.
+                                let
+                                    ( rT, s2 ) =
+                                        freshTmp s1
+                                in
+                                ( Il.Tmp rT, emit (Unary (Just rT) L Dtosi vT) s2 )
                     )
 
         Unsafe (RawCmp cmp) ->

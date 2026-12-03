@@ -797,10 +797,18 @@ else
 fi
 
 # THE KERNEL FIXTURE ON THE INTERP LANE: one row per `intproc` line of
-# tests/elm-fixtures/MATRIX.md (rows 212-248), each `row|status|stdout|stderr`
+# tests/elm-fixtures/MATRIX.md (rows 317-362), each `row|status|stdout|stderr`
 # exactly as that file pins it.  The interp lane is the ONLY lane built here —
 # the native lane is what the elm gate and those pins already cover — so this
 # is the interpreter answering the FIXTURE's own rows, not a private subject.
+#
+# THE WIDE INT ROWS (the f64->Int i64 unit, rows 354-362) ARE LISTED EXCEPT THE
+# TWO AT 2^53, and that exclusion is MEASURED rather than tidy: this lane's big
+# Int path answers 8589934592 for the plain literal `9007199254740992` (and for
+# `9007199254740992 + 1`), while 2^32 and 2^34 print correctly — a pre-existing
+# interpreter defect in a path this fixture's own rows would otherwise hide
+# behind, so `trunc2p53`/`floor2p53neg` stay pinned on the NATIVE lane only
+# (MATRIX rows 361-362) until that lane is fixed.
 FK="$ROOT/tests/elm-fixtures/floatkernel.elm"
 fk_pass=0
 fk_fail=0
@@ -859,11 +867,18 @@ roundnan|1||qbe-rt: round: NaN or Infinity has no Int value
 floorinf|1||qbe-rt: floor: NaN or Infinity has no Int value
 ceilinf|1||qbe-rt: ceiling: NaN or Infinity has no Int value
 truncinf|1||qbe-rt: truncate: NaN or Infinity has no Int value
+truncbig|0|3000000000|
+truncbigneg|0|-3000000000|
+roundbig|0|3000000001|
+roundpastlog|0|2147483649|
+floorbig|0|4294967296|
+ceilbigneg|0|-2147483649|
+roundbigneg|0|-2147483649|
 FKROWS
-if [ "$fk_pass" = "37" ] && [ "$fk_fail" = "0" ]; then
-  ok "fixture/floatkernel: all 37 kernel rows are native == interpreted (16 seats, the printer, 4 refusals)"
+if [ "$fk_pass" = "44" ] && [ "$fk_fail" = "0" ]; then
+  ok "fixture/floatkernel: all 44 kernel rows are native == interpreted (16 seats, the printer, 4 refusals, the 7 wide-Int rows the lane can print)"
 else
-  bad "fixture/floatkernel: $fk_pass of 37 rows agree with the MATRIX pin ($fk_fail differ)"
+  bad "fixture/floatkernel: $fk_pass of 44 rows agree with the MATRIX pin ($fk_fail differ)"
 fi
 
 # ============================ THE RULE (per arm) ============================

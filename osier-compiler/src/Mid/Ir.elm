@@ -858,6 +858,10 @@ type RawUnOp
     | RSext -- w -> l sign-extend (the i32 result of a bitwise op)
     | RUext -- w -> l zero-extend (shift-right-zf's 0..2^32-1)
     | RFToI32 -- f64 word -> i32 (JS ToInt32: truncate toward zero), i32 result
+    | RFToI64 -- f64 word -> i64 (truncate toward zero, the FULL word class: no
+      -- narrowing step, so a magnitude past 2^31 survives — the seat
+      -- `round`/`floor`/`ceiling`/`truncate` need, where RFToI32's ToInt32
+      -- semantics are the BITWISE family's and must stay 32-bit)
 
 
 type RawCmpOp
