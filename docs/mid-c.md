@@ -805,6 +805,25 @@ initialiser is a safepoint between an earlier `val` store and any push-after-ini
     on the same source; post-fix 1 at both, with `%rwm` in the prologue and
     `rootPopTo(%rwm)` before `ret` in the emit. `user-mid-wordstruct`'s control gets NO
     registry traffic. `f2bstructrefword` is unchanged (`1`/`1`).
+  * **THE REFUSE RECURSES (F1/F4).** J18 asks `structUnrootableRefs` — the recursive
+    `valWordsOf`/`valWordsAt` walk the struct-PARAMETER refuse reads (`structRefTable &&
+    structUnrooted`), carried in `Env.unrootable` — never a scan of the struct's own
+    top-level fields. So a union `val` one level down (`Outer { leaf : Leaf }` over
+    `Leaf { union { n : word; v : val; }; }`) and one inside an array of structs
+    (`Holder { xs : Leaf[2] }`) are refused like the flat shape; MEASURED pre-fix, both
+    COMPILED with zero registry traffic and answered 0 at the default heap and at 16 MB
+    versus 1 at 2048 MB. A nested PLAIN `val` keeps ROOTING (byte 8, `TestMain` SL-d),
+    it is not refused. Rows SL-i/SL-j pin the two new populations.
+  * **MOVEMENT-CHURN COVERAGE IS IN LIEU, NOT AN ORACLE (F3, ledger #1101).** The
+    movement probe `tools/qbe/probe-midgc-young.sh` (arms 1-2, the 10001/10011 pair) is
+    DEAD at both value reps: it still spells `QBE_VALREP=val`, which `run.js` refuses
+    since VAL-REMOVAL V3, and the default word arm answers "QBE_VALREP=word is NOT
+    IMPLEMENTED (perf VR3b2)". `slstructlocal` is therefore this unit's only
+    movement-churn row, and the class is covered by the gate's own churn contract: every
+    `run_mid` row (it included) is re-run at `QBE_HEAP_MB=16` and must print the identical
+    golden, and the `lap-apply` row sweeps ""/`YOUNG_MB=1`/`VERIFY=1`/`YOUNG=0`. Nothing
+    currently pins RELOCATION itself — a future lane that needs that must re-seat the
+    oracle.
   * **WHAT IT DOES NOT DO.** No `runtime.mid` line (no new registry kind, no walker change);
     no new Ir node; a struct local in a LOOP body still `subq`s the machine stack per
     iteration (PD1 — follow-up H1 hoists constant allocs to the start block, which would
@@ -887,7 +906,7 @@ idiom** — that is what makes a cold author's loop converge in one or two passe
 | `allocraw(n)` in an all-word defun with a `val` read AFTER it | `frame-free (PAlloc) defun 'M.f' holds a live reference across an allocating call — slot 2 live at allocslow_0:1` + hint | the raw allocation is a `call` to the runtime's allocation seat, so it is a safepoint: read the local BEFORE it, or root it (a `val`-ABI defun / `withroots`) |
 | an all-word defun staging a `val` and passing it to a direct-only `val`-parameter callee | `frame-free (PAlloc) defun 'M.f' passes a value staged in its UNSCANNED frame to a pointer-reading callee — slot 2 staged for the call to 'M.read' at body:3` + hint | that callee reads its argument through YOUR slot instead of copying it into its own rooted frame: move the call into a rooted (`val`-ABI) defun, or pass a `word` instead of a `val` |
 | a struct parameter whose fields may hold a reference **inside a `union` block**, in a defun that also allocates (`struct U { union { n : word; v : val; }; }` + one allocating `call`) | `defun 'M.f' takes struct 'U' whose reference field cannot be rooted ... cannot be registered as a value root` + hint | the entry copy is an `alloc8` block nothing roots or scans (a struct parameter forces the word ABI), so a reference in it is stale after the first collection: pass the reference as its own `val` parameter (staged and rooted by the caller) or make the struct's fields all scalar. ROOTING THE FRAME IS NOT A FIX: a struct's storage mixes `val` words with RAW `word` fields and the frame walk scans every slot as a Value (mid-c F13, measured — §3's F13 paragraph) A word-only struct with the same allocating call is legal, and so is a `val`-carrying struct with no allocating call |
-| a struct **LOCAL** whose fields put a reference inside a `union` block (`struct U { tag : word; union { n : word; v : val; }; }` then `U o;`) | banner `UNROOTABLE LOCAL`, rule ``'U o' — a struct local whose reference field sits in a union block cannot be rooted`` + hint ``pass the struct as a `*S` and root the reference yourself, or keep the union's words word-class`` | a struct local's `val` words are ROOTED BY OFFSET at the declaration (mid-c scan-map), and a union block's members share one word, so its class is dynamic — registering it would make the collector read a raw word as tag+1. Keep the union word-class, or hold the reference in a `val` binder/`*val` seat of its own |
+| a struct **LOCAL** whose fields put a reference inside a `union` block — at ANY DEPTH, i.e. also one inside a nested by-value struct or an array of structs (`struct U { tag : word; union { n : word; v : val; }; }` then `U o;`, or `struct Outer { w : word; leaf : U; }` then `Outer o;`) | banner `UNROOTABLE LOCAL`, rule ``'U o' — a struct local whose reference field sits in a union block cannot be rooted`` + hint ``pass the struct as a `*S` and root the reference yourself, or keep the union's words word-class`` | a struct local's `val` words are ROOTED BY OFFSET at the declaration (mid-c scan-map), and a union block's members share one word, so its class is dynamic — registering it would make the collector read a raw word as tag+1. Keep the union word-class, or hold the reference in a `val` binder/`*val` seat of its own |
 | `rawcall` with the wrong number of arguments | a J3 arity reject naming the symbol and the expected count | match the `rawcallArity` row or your `extern` declaration |
 | a bare call `getpid()` | accepted: the plain head IS the C symbol (`TestMain` row ``S2 bare call: `getpid()` IS `EBareCall "getpid" []` — a PLAIN head is the C symbol, exactly what `rawcall getpid()` names``) | nothing to fix — it means `rawcall getpid()` |
 | a local named like a C symbol, then a bare call to it | a **reject**: a bare head naming a local binder is loud (`TestMain` row ``S2 bare call SHADOW reject: a bare head naming a LOCAL BINDER is loud — the surface does not say which table it means, so it must not silently pick one``), because a bare head must never silently mean "the extern, not the local" | rename the local, or spell `rawcall` |

@@ -1191,6 +1191,20 @@ run_mid f2bstructrefword UserMidStructrefRun.main tools/qbe/fixtures/user-mid-st
 # `Rt.rootPushValue` per `val`-class WORD after the block's zero and the backend
 # pops the registry to `%rwm` at the exit (`o.n = 7` stays a RAW word, in no
 # registry entry).  The golden is the hand-computed answer.
+#
+# MOVEMENT-CHURN COVERAGE (mid-c scan-map F3, ledger #1101).  Since the movement
+# ORACLE died, this is the scan-map unit's only movement-churn row — and the
+# oracle that would have pinned the relocation itself is DEAD: `probe-midgc-young.sh`'s
+# arms 1-2 (the 10001/10011 pair) still spell `QBE_VALREP=val`, which run.js
+# REFUSES since VAL-REMOVAL V3 ("DELETED ... the WORD arm is the only
+# representation"), and the default word arm dies "QBE_VALREP=word is NOT
+# IMPLEMENTED (perf VR3b2)".  The class is covered IN LIEU, and this comment is
+# the record of it: every `run_mid` row (this one included) is re-run at
+# `QBE_HEAP_MB=$CHURN_MB` = 16 and must print the IDENTICAL golden, so a
+# rooting that goes stale under a real scavenge fails the row; and the
+# `lap-apply` row's four configurations sweep ""/YOUNG_MB=1/VERIFY=1/YOUNG=0.
+# A future lane that wants a relocation oracle must re-seat one; do not read
+# this row's green as "movement is measured by a movement probe".
 run_mid slstructlocal UserMidStructlocalRun.main tools/qbe/fixtures/user-mid-structlocal.elm tools/qbe/fixtures/user-mid-structlocal.mid
 # M4 (goal 1): the LOUD header-mismatch refusal — importmis.elm imports
 # `Mismatch`, but Mismatch.mid declares `module Othername`; the reader refuses
