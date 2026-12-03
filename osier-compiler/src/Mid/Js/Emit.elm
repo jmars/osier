@@ -1779,7 +1779,15 @@ emitLit layout lit =
                 )
 
         LFloat f ->
-            Ok (floatText f)
+            Ok
+                (if RtLayout.isWord32Layout layout then
+                    -- J4b: a w32 Float IS a code-12 heap cell (its body unit 0
+                    -- holds the f64's bits), not the JS number — see $flt.
+                    "$flt(" ++ floatText f ++ ")"
+
+                 else
+                    floatText f
+                )
 
         LString s ->
             Ok ("$mkstr($enc(" ++ jsString s ++ "))")
@@ -2178,6 +2186,16 @@ shimWord32 layout =
     , "function $sym(name) { var nb = new TextEncoder().encode(name); return Number($wasmEx.__box_symbol($stageZ(nb), BigInt(nb.length))); }"
     , "function $con(tag, args) { var ws = [$sym(tag)].concat(args); return Number($wasmEx.__box_vector(BigInt(ws.length), $stageWords(ws))); }"
     , "function $idx(v, i) { return Number($wasmEx.__vec_get(BigInt(v), BigInt(i))); }"
+    , "// A FLOAT IS A code-12 CELL at this width (`mkflt`/`fload`), so a JS-side"
+    , "// float cannot cross as a number: it is boxed through the module's own"
+    , "// `__box_float` (the bits go in as the f64's i64 REINTERPRETATION, which is"
+    , "// what every w32 float seat carries).  Emitted at the LITERAL site — a JS"
+    , "// `3.5` handed to `$boxVal` is the TypeError this line removes."
+    , "function $flt(x) {"
+    , "  var d = new DataView(new ArrayBuffer(8));"
+    , "  d.setFloat64(0, x, true);"
+    , "  return Number($wasmEx.__box_float(d.getBigInt64(0, true)));"
+    , "}"
     , "function $fst(v) { return $idx(v, 0); }"
     , "function $snd(v) { return $idx(v, 1); }"
     , "// THE WORD-ARM TAG TEST (`Mid.Qbe.Lower.wordTagIs`), and it is NOT the"
