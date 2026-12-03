@@ -12177,24 +12177,44 @@ defun Rt.copyValsGo(dst : word, src : word, cnt : word) -> word {
 // already excludes a tail-called defun from the lazy pointer-read
 // optimization, so every tail-callee blits at entry.
 defun Rt.stage-tail(argblock : word, nargs : word) -> word {
-  // >>> QBE_W32-ONLY
-  // (VAL-REMOVAL V1/U1c-2a) THIS DEFUN DIES BY NAME AT 4 BYTES, and the WHILE
-  // is the whole statement: its body is not width-ported, so a 4-byte-word
-  // program that reaches it must stop loudly rather than run 8-byte strides
-  // over 4-byte cells.  The body below is KEPT VERBATIM in a W64 region, so the
-  // 8-byte emit is byte-identical (the corpus is the proof) and nothing about
-  // the 64-bit collector's behaviour moved.
-  call Rt.die(rawstr("qbe-rt: w32: Rt.stage-tail is not width-ported yet (VAL-REMOVAL U1c-3): it stages the caller's arg block with Rt.copyWords, the MACHINE-word copy"));
-  return 0;
-  // <<< QBE_W32-ONLY
-  // >>> QBE_W64-ONLY
+  // (VAL-REMOVAL U1c-3) WIDTH-PORTED — WHAT DIED HERE AND WHAT REPLACED IT.
+  // Until this unit the 4-byte arm was a die by name, because the staged arg
+  // block was copied by `Rt.copyWords` — the MACHINE-word copy, 8 bytes a step
+  // at either width — and a 4-byte arg cell is half of that step: arg 0 would
+  // swallow arg 1 and every later cell would land one cell too high, so a
+  // 4-byte tail call that reached here would hand the callee's prologue blit a
+  // CORRUPT arg block rather than a slow copy.
+  //
+  // The port is the 4-byte VALUE-CELL COPY at the same address, counting the
+  // cells instead of the words: the block's cells ARE value cells, one per
+  // argument — which is exactly why the 8-byte line multiplies by five (five
+  // machine words to the val arm's 40-byte cell) — so `Rt.copyVals` copies
+  // `nargs` cells and follows the width by construction (`vload`/`vstore`).
+  // The 8-byte arm keeps its own line VERBATIM inside a width region, so its
+  // emit is byte-identical (the corpus is the proof).
+  //
+  // WHAT DID NOT MOVE, and why it needed no argument of its own: the STORAGE
+  // seats are width-neutral.  `tsbuf` is malloc'd 120 bytes at Rt.boot (ample
+  // for three 4-byte cells), `allocvec(nargs)` is `nargs` value cells on
+  // either width, and the box between them (`payload(..)` of a `mknum`) is the
+  // same text at both — the two addresses it can carry are the boot tsbuf and
+  // the Mid heap, both of which live in the low region the 4-byte box needs.
   word g = rawcall rt_glob_addr();
   word tsbuf = wload(g, 12);
   word noStage = wload(g, 13);
   word buf = payload((mkbool(nargs <= 3) && mkbool(noStage == 0)) ? mknum(tsbuf) : mknum(allocvec(nargs)), 0);
+  // >>> QBE_W32-ONLY
+  // THE 4-BYTE ARM'S COPY: value cells, one per argument.  `Rt.copyVals` is
+  // `Rt.copyWords`'s VALUE-cell twin (vload/vstore, so it follows the width by
+  // construction) and it exists only in the 4-byte text — no `rtDeps` edge may
+  // name it (that edge is followed at 8 bytes too and would be `unknown
+  // global`), so it rides `Rt.word32Seeds` instead.
+  call Rt.copyVals(buf, argblock, nargs);
+  // <<< QBE_W32-ONLY
+  // >>> QBE_W64-ONLY
   call Rt.copyWords(buf, argblock, nargs * 5);
-  return buf;
   // <<< QBE_W64-ONLY
+  return buf;
 }
 // ===== U3b DELETED THE BOUNCE TRAMPOLINE (stage-6 B2: rt.zig rt_tail_known /
 // bounce).  Rt.tail-known (the `.tail` builder), Rt.bounce (the one-hop
