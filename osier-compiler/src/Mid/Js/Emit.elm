@@ -892,9 +892,9 @@ emitTail arities self params path exp =
         If block ->
             Result.map3
                 (\c t e ->
-                    "if (("
+                    "if ($cond("
                         ++ c
-                        ++ ") === true) { "
+                        ++ ")) { "
                         ++ t
                         ++ " } else { "
                         ++ e
@@ -1125,9 +1125,9 @@ emitExp arities exp =
         If block ->
             Result.map3
                 (\c t e ->
-                    "(function() { if (("
+                    "(function() { if ($cond("
                         ++ c
-                        ++ ") === true) { return "
+                        ++ ")) { return "
                         ++ t
                         ++ "; } else { return "
                         ++ e
@@ -1139,13 +1139,13 @@ emitExp arities exp =
 
         ShortAnd block ->
             Result.map2
-                (\l r -> "((" ++ l ++ ") === true ? ((" ++ r ++ ") === true) : false)")
+                (\l r -> "($cond(" ++ l ++ ") ? ($cond(" ++ r ++ ")) : false)")
                 (emitExp arities block.left)
                 (emitExp arities block.right)
 
         ShortOr block ->
             Result.map2
-                (\l r -> "((" ++ l ++ ") === true ? true : ((" ++ r ++ ") === true))")
+                (\l r -> "($cond(" ++ l ++ ") ? true : ($cond(" ++ r ++ ")))")
                 (emitExp arities block.left)
                 (emitExp arities block.right)
 
@@ -1160,7 +1160,7 @@ emitExp arities exp =
             -- Ints, `2.5` and `2.5` both as Floats).  Typing ONE side would make
             -- `2.0 == 2.0` false.
             Result.map2
-                (\l r -> "(!$bnd(\"Rt.=\", [" ++ l ++ ", " ++ r ++ "]))")
+                (\l r -> "$not($bnd(\"Rt.=\", [" ++ l ++ ", " ++ r ++ "]))")
                 (emitExp arities block.left)
                 (emitExp arities block.right)
 
@@ -1779,7 +1779,15 @@ emitLit layout lit =
                 )
 
         LFloat f ->
-            Ok (floatText f)
+            Ok
+                (if RtLayout.isWord32Layout layout then
+                    -- J4b: a w32 Float IS a code-12 heap cell (its body unit 0
+                    -- holds the f64's bits), not the JS number — see $flt.
+                    "$flt(" ++ floatText f ++ ")"
+
+                 else
+                    floatText f
+                )
 
         LString s ->
             Ok ("$mkstr($enc(" ++ jsString s ++ "))")
@@ -1789,7 +1797,20 @@ emitLit layout lit =
 
         LBoolean b ->
             Ok
-                (if b then
+                (if RtLayout.isWord32Layout layout then
+                    -- J4b: at w32 a boolean IS an immediate word
+                    -- (`tagTrue`/`tagFalse`), so the JS half's value for it is
+                    -- the WORD — the JS `true` would be a tag-1 heap-shaped
+                    -- number and `$cond` would read it as "not true".
+                    String.fromInt
+                        (if b then
+                            layout.tagTrue
+
+                         else
+                            layout.tagFalse
+                        )
+
+                 else if b then
                     "true"
 
                  else
@@ -2082,6 +2103,11 @@ shimValues layout =
     , "function $sym(name) { return { t: " ++ String.fromInt layout.tagSymbol ++ ", e: [name] }; }"
     , "function $con(tag, args) { return { t: " ++ String.fromInt layout.tagVector ++ ", e: [$sym(tag)].concat(args) }; }"
     , "function $isTag(v, t) { return v !== null && typeof v === 'object' && v.t === t; }"
+    , "// THE CONDITION TEST, one name per value model (J4b): this arm's boolean IS"
+    , "// the JS boolean, the word arm's is an immediate word, so the four `if`/`&&`/"
+    , "// `||` emission sites ask $cond and never restate the encoding."
+    , "function $cond(v) { return v === true; }"
+    , "function $not(v) { return !v; }"
     , "function $fst(v) { return v.e[0]; }"
     , "function $snd(v) { return v.e[1]; }"
     , "function $idx(v, i) { return v.e[i]; }"
@@ -2160,9 +2186,61 @@ shimWord32 layout =
     , "function $sym(name) { var nb = new TextEncoder().encode(name); return Number($wasmEx.__box_symbol($stageZ(nb), BigInt(nb.length))); }"
     , "function $con(tag, args) { var ws = [$sym(tag)].concat(args); return Number($wasmEx.__box_vector(BigInt(ws.length), $stageWords(ws))); }"
     , "function $idx(v, i) { return Number($wasmEx.__vec_get(BigInt(v), BigInt(i))); }"
+    , "// A FLOAT IS A code-12 CELL at this width (`mkflt`/`fload`), so a JS-side"
+    , "// float cannot cross as a number: it is boxed through the module's own"
+    , "// `__box_float` (the bits go in as the f64's i64 REINTERPRETATION, which is"
+    , "// what every w32 float seat carries).  Emitted at the LITERAL site — a JS"
+    , "// `3.5` handed to `$boxVal` is the TypeError this line removes."
+    , "function $flt(x) {"
+    , "  var d = new DataView(new ArrayBuffer(8));"
+    , "  d.setFloat64(0, x, true);"
+    , "  return Number($wasmEx.__box_float(d.getBigInt64(0, true)));"
+    , "}"
     , "function $fst(v) { return $idx(v, 0); }"
     , "function $snd(v) { return $idx(v, 1); }"
-    , "function $isTag(w, t) { return (w & $TAGMASK) === t; }"
+    , "// THE WORD-ARM TAG TEST (`Mid.Qbe.Lower.wordTagIs`), and it is NOT the"
+    , "// immediate compare it was: at w32 every heap constructor's tag is the ONE"
+    , "// heap tag, so `isTag(v, 10)` (a vector) is the HEADER'S KIND CODE, read"
+    , "// through the body address.  Kind 0 is refused BY NAME here - the JS half"
+    , "// can say why, so it does (the in-wasm seat traps for want of a message)."
+    , "// The immediate row is `RtLayout.wordTagShape`'s: number 0, true "
+        ++ String.fromInt (RtLayout.word32Layout.tagTrue)
+        ++ ", false "
+        ++ String.fromInt (RtLayout.word32Layout.tagFalse)
+        ++ ", nil "
+        ++ String.fromInt (RtLayout.word32Layout.tagNil)
+        ++ ", error "
+        ++ String.fromInt (RtLayout.word32Layout.tagError)
+        ++ "."
+    , "function $kind(w) {"
+    , "  var v = $wasmMem();"
+    , "  return (v.getInt32($body(w) + " ++ String.fromInt (RtLayout.heapHeaderOffset layout) ++ ", true) >>> "
+        ++ String.fromInt layout.heapKindShift
+        ++ ") & "
+        ++ String.fromInt layout.heapKindMask
+        ++ ";"
+    , "}"
+    , "function $isTag(w, t) {"
+    , "  var k = w & $TAGMASK;"
+    , "  if (k === " ++ String.fromInt (RtLayout.heapPtrTag layout) ++ ") {"
+    , "    var c = $kind(w);"
+    , "    if (c === 0) { $die(\"js: word arm: a heap value word whose header KIND code is 0 - a val-arm header or uninitialised memory, not a word-arm object\"); }"
+    , "    if (t === " ++ String.fromInt RtLayout.tagNumber ++ ") { return c === " ++ String.fromInt RtLayout.tagBigInt ++ "; }"
+    , "    return c === t;"
+    , "  }"
+    , "  if (t === " ++ String.fromInt RtLayout.tagNumber ++ ") { return k === " ++ String.fromInt RtLayout.tagNumber ++ "; }"
+    , "  if (t === " ++ String.fromInt RtLayout.tagBoolean ++ ") { return k === " ++ String.fromInt layout.tagTrue ++ " || k === " ++ String.fromInt layout.tagFalse ++ "; }"
+    , "  if (t === " ++ String.fromInt RtLayout.tagNil ++ ") { return k === " ++ String.fromInt layout.tagNil ++ "; }"
+    , "  if (t === " ++ String.fromInt RtLayout.tagError ++ ") { return k === " ++ String.fromInt layout.tagError ++ "; }"
+    , "  return false;"
+    , "}"
+    , "// THE CONDITION TEST at this width: TRUE is the `tagTrue` immediate, so the"
+    , "// four emission sites ask $cond instead of comparing to the JS `true`."
+    , "function $cond(w) { return (w & $TAGMASK) === " ++ String.fromInt layout.tagTrue ++ "; }"
+    , "// `!` on a VALUE is the canonical OTHER immediate, not a JS boolean: the"
+    , "// runtime's own `mkbool` writes `tagTrue + (w == 0)` and this is its"
+    , "// complement (true -> false, false -> true)."
+    , "function $not(w) { return $cond(w) ? " ++ String.fromInt layout.tagFalse ++ " : " ++ String.fromInt layout.tagTrue ++ "; }"
     , "function $die(msg) { process.stderr.write(msg + String.fromCharCode(10)); process.exit(1); }"
     , ""
     ]
