@@ -2399,12 +2399,11 @@ refType fields seen ty =
     refTypeIn (\n -> Dict.get n fields) seen ty
 
 
-{-| The ONE "may this type hold a heap reference" rule, over a LOOKUP rather
-than a `Dict` — so the same rule answers for the `.mid` AST's declarations
-(`refType`) and for the CHECKER'S OWN layout table (`structLocalRefusal`, which
-sees `StructInfo`, not `Decl`s).  Two copies of this walk would be the second
-layout rule that `structCopyRefusal` refuses; a second SOURCE of the same table
-is not.
+{-| The ONE "may this type hold a heap reference" rule, over a LOOKUP rather than
+a `Dict` — so a caller holding a table (rather than the declarations' `Dict`) can
+ask exactly the same question.  Its consumer today is `refType`, the `.mid`
+declarations' field-class rule that `structRefTable` and the union arms of
+`valWordsOf` read.
 -}
 refTypeIn : (String -> Maybe (List Type)) -> List String -> Type -> Bool
 refTypeIn lookupTys seen ty =
