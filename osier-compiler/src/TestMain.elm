@@ -14739,7 +14739,9 @@ checks rt rawMidText =
     -- foldr OR-chain, spelled per defun).  Rt.+, Rt.*, Rt./, Rt.f/ and
     -- the four `?` keys needed THREE more key characters (`* / ?`) in
     -- Parse's key charset — the T8b/T12 precedent; the T20 grammar rows
-    -- below pin the new keys and the untouched `?:` join.
+    -- below pin that a key-position `?` never touches the `?:` join (the
+    -- join's own exact-tree row, "parse: c ? a : b is EIf (the value join's
+    -- exact tree)", stands in the `?:` section further down).
 
     -- ---- parse: the new key characters (each measured ambiguity pinned) ----
     , check "parse: defun Rt.*(a, b) lexes the * key verbatim and calls it -- a key-position * never touches the body's mul operator"

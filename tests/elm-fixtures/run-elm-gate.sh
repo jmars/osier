@@ -3835,15 +3835,12 @@ else
     # THE REGISTERED GROUP OUTPUTS, and nothing else: PHASE 2.5 also leaves
     # <name>.nat.ssa (the natdepth rows' raised-limit variant) in $OUT, and a
     # directory glob would drag those in as artifacts the corpus never pinned.
-    # ONE PATH PER ARTIFACT: two rows can register the same output (the `sub`
-    # pair PHASE 2 now compiles once), and validating one file twice is the same
-    # check run twice.
+    # A path may repeat here (defuncv/affinev/affince register one output under
+    # many entries); gate-sweep reads the list through `sort -u`, so validating
+    # one file once is its own job, not this loop's.
     : > "$OUT/midcval-list.txt"
-    declare -A MIDCVAL_SEEN=()
     for ((i=0;i<ngroup;i++)); do
       [ -f "${GOUT[$i]}" ] || continue
-      [ -z "${MIDCVAL_SEEN[${GOUT[$i]}]:-}" ] || continue
-      MIDCVAL_SEEN[${GOUT[$i]}]=1
       printf '%s\n' "${GOUT[$i]}" >> "$OUT/midcval-list.txt"
     done
     if MIDCVAL_BIN="$MIDCVAL_BIN" bash "$ROOT/tools/midcval/gate-sweep.sh" \
