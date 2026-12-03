@@ -5138,6 +5138,58 @@ checks rt rawMidText =
         )
         )
 
+    , check "THE f64->Int WIDE SEAT (the mlton f64int unit): `Rt.truncate` lowers to ONE `=l dtosi` — the FULL word class, so no `=w` narrowing and no `extsw` re-widening — while `Rt.toI32`, the Bitwise family's ToInt32, still lowers to `=w dtosi` + `extsw`. AND runtime.mid spells the wide node at exactly the four Int-returning float sites (`round`, which has two — the +1 branch and the plain one — plus `floor`/`ceiling`/`truncate`), `Rt.toI32` alone keeping ftoi32"
+        -- WHY THE ROW EXISTS: `floor`/`ceiling`/`round`/`truncate` of a
+        -- magnitude past 2^31 answered INT32_MIN before this seat, because the
+        -- f64 -> Int direction had ONE node (`ftoi32`, ToInt32).  The gate's
+        -- fixture rows are the BEHAVIOURAL proof (`floatkernel`'s truncbig /
+        -- roundbig / floorbig / trunc2p53 family, MEASURED red-first: all nine
+        -- answered -2147483648 under the old spelling); this row is the EMIT
+        -- proof, i.e. that the wide node is a class change and not a 2^32
+        -- split, which is what QBE's `dtosi -- I(dd)` allows
+        -- (vendor/qbe/doc/il.txt:866).
+        --
+        -- THE CONTROL IS LOAD-BEARING: `Rt.toI32` must stay 32-bit.  Its
+        -- ToInt32 semantics are the Bitwise family's (`n | 0`, which WRAPS at
+        -- 2^32), so a unit that widened the shared node instead of adding one
+        -- would pass the fixture's nine rows and silently change `&`/`<<`/
+        -- `>>` — the row that would have caught it is this one.
+        --
+        -- WOULD FAIL: a lowering that emits `=w dtosi` + `extsw` for RFToI64
+        -- (the old shape, one class too narrow); a `Rt.toI32` that took the
+        -- wide node (no `=w dtosi` left); a runtime that spelled ftoi64 at
+        -- fewer than the five sites.
+        ((case Rt.loadArm True 64 rawMidText of
+            Ok wordRt ->
+                let
+                    wordProg =
+                        rtProgram wordRt True True True ++ rtProgramGc wordRt True True True
+
+                    arities =
+                        rtArities wordProg
+
+                    lowerText name =
+                        QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty arities wordProg name
+                            |> Result.map Print.print
+                in
+                case ( lowerText "Rt.truncate", lowerText "Rt.toI32" ) of
+                    ( Ok wTxt, Ok bTxt ) ->
+                        String.contains "=l dtosi" wTxt
+                            && not (String.contains "=w dtosi" wTxt)
+                            && String.contains "=w dtosi" bTxt
+                            && String.contains "=l extsw" bTxt
+                            && not (String.contains "=l dtosi" bTxt)
+                            && (List.length (String.split "mknum(ftoi64(" rawMidText) == 6)
+                            && (List.length (String.split "mknum(ftoi32(" rawMidText) == 2)
+
+                    _ ->
+                        False
+
+            _ ->
+                False
+        )
+        )
+
     , check "rawAbi set + classification: Rt.cStrEq/Rt.die/Rt.halt/Rt.main + the B0 frame pair + stage 7A's die family (dieErr/hostDieErr — hostDieUnported left BOTH the family and the runtime at 7E, the unit that gave every Task ctor a real arm) are the word-ABI keys and the die/halt/cStrEq/metaGo/parseArgsGo/frame set are frame-free (a die path must not reach a safepoint; the meta-walk compare and the A4a arg loop are non-allocating — their only seat calls are rawcall, which the classifier treats alloc-free — so they stay frame-free; Rt.main stays rawAbi frame-free regardless of its RawCallAgg dispatch, because the rawAbi arm is checked before the allocating set; the frame pair is FRAME-FREE by construction — its only nodes are rawcall/raw-word loads/stores and rawAbi->rawAbi calls to its one non-allocating helper)"
         (Rt.rawAbi
             == Set.fromList [ "Rt.cStrEq", "Rt.die", "Rt.halt", "Rt.main", "Rt.frame-enter", "Rt.frame-leave", "Rt.frameBlock", "Rt.apply", "Rt.apply-tail", "Rt.copyWords", "Rt.copyWordsGo", "Rt.stage-tail", "Rt.stage-apply", "Rt.applyTailGo", "Rt.dieErr", "Rt.hostDieErr", "Rt.rootGrow", "Rt.rootPush", "Rt.rootPushPtr", "Rt.rootPushValue", "Rt.rootPushValueArray", "Rt.rootPop", "Rt.rootWatermark", "Rt.rootPopTo", "Rt.vecStorePlain", "Rt.vecStoreYoung", "Rt.globalClosure", "Rt.boxInt" ]
@@ -9480,6 +9532,7 @@ checks rt rawMidText =
             , ( "itof(w)", Ast.EBuiltin Ast.IToF [ Ast.EVar "w" ] )
             , ( "fload(v)", Ast.EBuiltin Ast.FLoad [ Ast.EVar "v" ] )
             , ( "ftoi32(f)", Ast.EBuiltin Ast.FToI32 [ Ast.EVar "f" ] )
+            , ( "ftoi64(f)", Ast.EBuiltin Ast.FToI64 [ Ast.EVar "f" ] )
             , ( "sext(w)", Ast.EBuiltin Ast.Sext [ Ast.EVar "w" ] )
             , ( "uext(w)", Ast.EBuiltin Ast.Uext [ Ast.EVar "w" ] )
             , ( "bitnot(w)", Ast.EBuiltin Ast.BitNot [ Ast.EVar "w" ] )

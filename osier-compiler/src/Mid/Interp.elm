@@ -2899,6 +2899,34 @@ evalUnsafe node env k m =
                             -- so the value is read out of the table first.
                             Ret (signExtend32 (truncate (floatOf (headOrNil vals) m1))) k m1
 
+                        RFToI64 ->
+                            -- ftoi64 is the SAME truncation with no 32-bit
+                            -- narrowing, so it needs no sign extension — and
+                            -- it must NOT be spelled `truncate`, MEASURED:
+                            -- stock Elm's `_Basics_truncate` is `n | 0`
+                            -- (Elm/Kernel/Basics.js:48), i.e. ToInt32, so the
+                            -- host's own `truncate` answers -1294967296 for
+                            -- 3000000000.7.  Truncation toward zero is spelled
+                            -- the exact way instead: floor above, ceiling below
+                            -- (Math.floor/Math.ceil on the node host and
+                            -- Rt.floor/Rt.ceiling on the selfhost host, both
+                            -- exact across 2^53).  The runtime's four seats have
+                            -- already refused NaN/Infinity by name, so the sign
+                            -- test never sees one.
+                            let
+                                x =
+                                    floatOf (headOrNil vals) m1
+                            in
+                            Ret
+                                (if x < 0 then
+                                    ceiling x
+
+                                 else
+                                    floor x
+                                )
+                                k
+                                m1
+
                         _ ->
                             Ret (unOp r.op (headOrNil vals)) k m1
                 )
@@ -3218,6 +3246,11 @@ unOp op v =
             -- NOT REACHED: `evalUnsafe`'s RawUn arm answers RFToI32 itself,
             -- because the raw float word is a HANDLE into `Mach.floats` and
             -- this pure function has no machine to read it from.
+            0
+
+        RFToI64 ->
+            -- NOT REACHED, for the same reason as RFToI32: the float word is a
+            -- handle this pure function cannot read.  `evalUnsafe` answers it.
             0
 
 

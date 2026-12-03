@@ -5825,7 +5825,11 @@ target class; each row is a checker judgment AND a lowering:
     NOTHING emitted.
   * `[float](e)` — word -> float: `RawIToF` (the existing itof).
   * `[word](f)` / `[int](f)` — float -> word: `RawUn RFToI32` (the
-    existing ftoi32, an i32 result — Q10's row, stated as it is).
+    existing ftoi32, an i32 result — Q10's row, stated as it is).  It stays
+    ToInt32 BY DESIGN even though `ftoi64` now exists: the Elm surface's
+    `[word](f)` cast is the Bitwise family's semantics, while the wide node
+    is the Int-returning float kernel's (`round`/`floor`/`ceiling`/
+    `truncate` in runtime.mid).
   * `[val](b)` — bool -> val: the ONE box, explicit (`RawMkValue
     tagBoolean`).
 

@@ -5708,6 +5708,17 @@ emitUnsafe st node =
 
                                     RFToI32 ->
                                         [ 0xBF, 0xAA, 0xAC ]
+
+                                    RFToI64 ->
+                                        -- THE SAME READ, ONE INSTRUCTION SHORTER:
+                                        -- `f64.reinterpret_i64` then
+                                        -- `i64.trunc_f64_s` (0xB0) — no
+                                        -- `i64.extend_i32_s` narrowing step, so
+                                        -- the i64 the node promises IS the i64
+                                        -- the backend's word class holds.  The
+                                        -- trap/UB divergence named above applies
+                                        -- to this arm unchanged.
+                                        [ 0xBF, 0xB0 ]
                                )
                         , st1
                         )

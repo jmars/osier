@@ -9027,8 +9027,9 @@ defun Rt.pow(b : val, e : val) -> val {
 //   * `logBase base n` is `Math.log(n) / Math.log(base)` — divide the two
 //     logs, never `log(n)/log(base)` routed through libm's log2/pow, and the
 //     argument order is the JS F2's (base first).
-//   * `truncate` is `n | 0` (JS ToInt32, truncation toward zero), i.e. the
-//     ftoi32 node — the same node Rt.toI32 uses for the Bitwise family.
+//   * `truncate` truncates TOWARD ZERO, i.e. the `ftoi64` node (an i64: the
+//     Bitwise family's `n | 0` spelling is Rt.toI32's `ftoi32`, a DIFFERENT
+//     node on purpose — ToInt32 wraps at 2^32, Int does not).
 //   * `isNaN`/`isInfinite` are IEEE arithmetic, not libm: `isnan`/`isinf` are
 //     <math.h> MACROS, not symbols, so a rawcall to either cannot link.
 //     `x != x` is NaN's definition; infinity is `x - x != x - x` (inf - inf
@@ -9041,12 +9042,18 @@ defun Rt.pow(b : val, e : val) -> val {
 // elsewhere (Rt./'s divzero, Rt.pow's negative exponent), so these four halt
 // through Rt.die with a message naming the function.
 //
-// ONE KNOWN GAP, STATED: the f64 -> Int direction has exactly one node
-// (ftoi32, ToInt32), so `floor`/`ceiling`/`round`/`truncate` of a magnitude
-// beyond 2^31 land on INT32_MIN, where real Elm's Int (a JS number) keeps
-// going to 2^53 and `truncate` WRAPS at 2^32 (`n | 0`).  Inside 2^31 the two
-// agree bit for bit, which is the range the fixture pins; a wider seat needs
-// an i64 conversion node, i.e. a Lower/Il unit, not this one.
+// THE GAP THIS FAMILY USED TO HAVE IS CLOSED (the f64->Int i64 unit).  These
+// four seats once read the f64 -> Int direction through `ftoi32` — the ONE
+// node that existed — so a magnitude past 2^31 landed on INT32_MIN where real
+// Elm's Int (a JS number) keeps going to 2^53.  The wide node now exists
+// (`ftoi64` = RawUn RFToI64 = QBE's `dtosi` at result class `l`: truncate
+// toward zero with no 32-bit narrowing), and these four spell it.  ROUNDING IS
+// NOT A PROPERTY OF THE CONVERSION and never was: `round`/`floor`/`ceiling`
+// round in FLOAT arithmetic first (`floor`/`ceil` rawcalls, and `round`'s
+// exact `x - floor(x) >= 0.5` rule) and reach the conversion on an integral
+// double, where truncate-toward-zero is exact; `truncate` is the only one that
+// leans on the node's own truncation.  `Rt.toI32` KEEPS `ftoi32`: that node's
+// ToInt32 semantics are the Bitwise family's (`n | 0`), not Int's.
 defun Rt.sqrt(a : val) -> val {
   return mkflt(rawcall sqrt(fload(call Rt.asF(a))));
 }
@@ -9089,9 +9096,9 @@ defun Rt.round(a : val) -> val {
   // (MEASURED: "float-word position holds a non-raw expression"), while the
   // cast of an int literal IS `itof` and 1/2 is exact in binary.
   if (mkbool((fload(x) f- fload(f)) f>= ([float](1) f/ [float](2)))) {
-    return mknum(ftoi32(fload(f) f+ [float](1)));
+    return mknum(ftoi64(fload(f) f+ [float](1)));
   }
-  return mknum(ftoi32(fload(f)));
+  return mknum(ftoi64(fload(f)));
 }
 defun Rt.floor(a : val) -> val {
   val x = call Rt.asF(a);
@@ -9099,7 +9106,7 @@ defun Rt.floor(a : val) -> val {
     call Rt.die(rawstr("qbe-rt: floor: NaN or Infinity has no Int value"));
     return mknil;
   }
-  return mknum(ftoi32(rawcall floor(fload(x))));
+  return mknum(ftoi64(rawcall floor(fload(x))));
 }
 defun Rt.ceiling(a : val) -> val {
   val x = call Rt.asF(a);
@@ -9107,7 +9114,7 @@ defun Rt.ceiling(a : val) -> val {
     call Rt.die(rawstr("qbe-rt: ceiling: NaN or Infinity has no Int value"));
     return mknil;
   }
-  return mknum(ftoi32(rawcall ceil(fload(x))));
+  return mknum(ftoi64(rawcall ceil(fload(x))));
 }
 defun Rt.truncate(a : val) -> val {
   val x = call Rt.asF(a);
@@ -9115,7 +9122,7 @@ defun Rt.truncate(a : val) -> val {
     call Rt.die(rawstr("qbe-rt: truncate: NaN or Infinity has no Int value"));
     return mknil;
   }
-  return mknum(ftoi32(fload(x)));
+  return mknum(ftoi64(fload(x)));
 }
 defun Rt.isNaN(a : val) -> val {
   val x = call Rt.asF(a);

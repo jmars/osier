@@ -1402,6 +1402,7 @@ type Builtin
     | IToF
     | FLoad
     | FToI32
+    | FToI64
     | Sext
     | Uext
     | BitNot
@@ -1494,6 +1495,11 @@ the DSL helper that builds the node):
   * FToI32     `[float] -> word`      RawUn RFToI32 (Dtosi; JS ToInt32 —
     its operand is the float word, MEASURED: Lower's RawUn reaches it
     through the same raw-arg evaluator that admits float nodes)
+  * FToI64     `[float] -> word`      RawUn RFToI64 (the SAME `dtosi` at
+    result class `l`: truncate toward zero with NO 32-bit narrowing, so a
+    magnitude past 2^31 survives.  The Int-returning float kernel
+    (`round`/`floor`/`ceiling`/`truncate`) spells this one; the `[word](f)`
+    CAST stays FToI32, whose ToInt32 semantics are the Bitwise family's)
   * Sext       `[word] -> word`       RawUn RSext
   * Uext       `[word] -> word`       RawUn RUext
   * BitNot     `[word] -> word`       RawUn RBitNot
@@ -1598,6 +1604,9 @@ builtinClass b =
             Sig [ TVal ] TFloat
 
         FToI32 ->
+            Sig [ TFloat ] TWord
+
+        FToI64 ->
             Sig [ TFloat ] TWord
 
         Sext ->
@@ -1731,6 +1740,9 @@ builtinName b =
 
         FToI32 ->
             "ftoi32"
+
+        FToI64 ->
+            "ftoi64"
 
         Sext ->
             "sext"
@@ -2035,6 +2047,7 @@ allBuiltins =
     , IToF
     , FLoad
     , FToI32
+    , FToI64
     , Sext
     , Uext
     , BitNot
