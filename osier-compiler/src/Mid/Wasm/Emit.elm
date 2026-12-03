@@ -3671,11 +3671,17 @@ emitExp st exp =
         -- content-keyed `str:` data def (Mid.Qbe.Lower:10308).  The bytes live
         -- in this module's data segment (`layoutStatics`), so nothing is copied
         -- and nothing can move.
+        -- J4b: THE KIND CODE IS THE MODULE CONSTANT, not the instance's TAG
+        -- FIELD.  At `word32Layout` `layout.tagSymbol` is 1 (the heap pointer
+        -- tag), so a w32 symbol cell's header said "kind 1" — a STRING — and
+        -- `Rt.=`'s symbol arm was skipped for the string arm, which died on the
+        -- shape (MEASURED: `Rt.=` trapped inside `affinev`).  The val values are
+        -- unchanged: on the val arm the two names are the same integers.
         Lit (LString s) ->
-            emitStaticCell st st.fx.layout.tagString s (List.length (Bin.utf8Bytes s))
+            emitStaticCell st RtLayout.tagString s (List.length (Bin.utf8Bytes s))
 
         Lit (LSymbol s) ->
-            emitStaticCell st st.fx.layout.tagSymbol s 0
+            emitStaticCell st RtLayout.tagSymbol s 0
 
         -- W4: a boolean literal is a canonical boxed boolean (`reboxBoolean`'s
         -- shape: tag 3, payload 1/0).

@@ -1435,13 +1435,20 @@ emitMatch arities scrutId match =
             -- route `lowerEqMatch` takes (the pointer-inline `lowerPtrEqMatch` is
             -- a QBE optimisation with the same answer).  Untyped boxing, for the
             -- reason `NotEqual`'s comment gives: both sides must be tagged alike.
+            -- J4b: THE TEST IS A VALUE, NOT A JS BOOLEAN.  `$bnd("Rt.=", ..)`
+            -- answers a WORD (3 true / 4 false at w32) and EVERY non-zero JS
+            -- number is truthy, so the guarded test's `!(...)` wrapped a
+            -- constant-false and the alt was taken unconditionally (MEASURED:
+            -- `case y of Empty -> ..; Box n -> ..` always took `Empty`).
+            -- `$cond` decodes the word per value model; on the val arm it is
+            -- `=== true`, i.e. the same test as before.
             Result.map
-                (\p -> "$bnd(\"Rt.=\", [" ++ p ++ ", $sym(" ++ jsString tag ++ ")])")
+                (\p -> "$cond($bnd(\"Rt.=\", [" ++ p ++ ", $sym(" ++ jsString tag ++ ")]))")
                 (emitPath arities scrutId steps)
 
         MLitEq steps lit ->
             Result.map2
-                (\litText p -> "$bnd(\"Rt.=\", [" ++ litText ++ ", " ++ p ++ "])")
+                (\litText p -> "$cond($bnd(\"Rt.=\", [" ++ litText ++ ", " ++ p ++ "]))")
                 (emitLit arities.layout lit)
                 (emitPath arities scrutId steps)
 
