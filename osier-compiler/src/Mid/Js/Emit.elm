@@ -1139,13 +1139,13 @@ emitExp arities exp =
 
         ShortAnd block ->
             Result.map2
-                (\l r -> "($cond(" ++ l ++ ") ? ($cond(" ++ r ++ ")) : false)")
+                (\l r -> "$bool($cond(" ++ l ++ ") ? ($cond(" ++ r ++ ")) : false)")
                 (emitExp arities block.left)
                 (emitExp arities block.right)
 
         ShortOr block ->
             Result.map2
-                (\l r -> "($cond(" ++ l ++ ") ? true : ($cond(" ++ r ++ ")))")
+                (\l r -> "$bool($cond(" ++ l ++ ") ? true : ($cond(" ++ r ++ ")))")
                 (emitExp arities block.left)
                 (emitExp arities block.right)
 
@@ -1211,14 +1211,16 @@ SHAPE per argument (`shapeText`) — `1` when the checker types it `Float`, a co
 descriptor when it is a container whose elements have a decidable shape, and
 `0` when nothing is known (the F1 rule).
 
-THE BOXING STAYS IN `$bnd`, and this is the reason: an argument's VALUE is a
-plain JS value, but a BOXED one is a cell in the wasm arena, and EVERY `$bnd`
-call RESETS that arena when it returns.  So a call site that boxed its own
-arguments would have the first argument's cell freed by any LATER argument that
-calls `$bnd` (`Rt.+`'s own inner `Rt.+`, MEASURED: the loop index read back as
-0).  `$bnd` boxes all of its arguments in one go, after every argument has been
-evaluated and before the export is called, which is the order this whole lane's
-rooting rule rests on.  The shapes are the only thing the call site knows and
+THE BOXING STAYS IN `$bnd`: an argument's VALUE is a plain JS value, but a BOXED
+one is a cell in the wasm arena, and `$bnd` is the one place that has every
+argument's shape at once.  It also boxes them in one go, after every argument has
+been evaluated and before the export is called, which is the order this lane's
+rooting rule rests on.  (The original reason was stronger: every `$bnd` call used
+to REWIND that arena on return, so a call site that boxed its own arguments would
+have the first argument's cell freed by any LATER argument that called `$bnd`
+(`Rt.+`'s own inner `Rt.+`, MEASURED: the loop index read back as 0).  The rewind
+is a no-op now — the arena is monotone — but the single-boxing-site rule is what
+keeps the order uniform.)  The shapes are the only thing the call site knows and
 `$bnd` does not.
 
 The shape list is returned as `""` when every argument is a plain `0`, so a call
@@ -1620,8 +1622,10 @@ isMidExport ctx key =
 
 
 {-| A boundary call: `$bnd` boxes every argument, calls the export, unboxes the
-result and resets the box arena (§2 D3's box-call-unbox-within-one-call rooting
-rule).  One host function, so the emitted text never repeats the marshalling.
+result and calls `__reset` — a NO-OP at w32, where the arena is monotone (§2
+D3's box-call-unbox-within-one-call rooting rule, with the rewind retired; see
+Mid.Wasm.Emit's seat).  One host function, so the emitted text never repeats the
+marshalling.
 
 `shapesText` is the per-argument SHAPE list from `emitBndArgs`, emitted as a
 third argument only when `emitBndArgs` decided at least one of them — a program
@@ -2115,6 +2119,16 @@ shimValues layout =
     , "// `||` emission sites ask $cond and never restate the encoding."
     , "function $cond(v) { return v === true; }"
     , "function $not(v) { return !v; }"
+    , "// `&&`/`||` ARE LAZY IN JS BUT A BINARY OPERATOR'S RESULT IS A VALUE: this"
+    , "// arm's boolean IS the JS boolean, so the canonicalisation is the identity's"
+    , "// twin — named, because the word arm's is an IMMEDIATE and the two emission"
+    , "// sites ($bool(...) around the ternary) must not restate the encoding."
+    , "// VAL-ARM ONLY, and therefore UNREACHABLE text in a live artifact: `shim`"
+    , "// emits this block only when the layout is NOT word32, and run.js refuses"
+    , "// `QBE_VALREP=val` by name since V3 (VAL-REMOVAL), so no run reaches it."
+    , "// It is kept because `valueModelText` exposes this layout to the V2/J2 row"
+    , "// and because the val arm is the model the word arm is a compression of."
+    , "function $bool(b) { return b ? true : false; }"
     , "function $fst(v) { return v.e[0]; }"
     , "function $snd(v) { return v.e[1]; }"
     , "function $idx(v, i) { return v.e[i]; }"
@@ -2244,6 +2258,12 @@ shimWord32 layout =
     , "// THE CONDITION TEST at this width: TRUE is the `tagTrue` immediate, so the"
     , "// four emission sites ask $cond instead of comparing to the JS `true`."
     , "function $cond(w) { return (w & $TAGMASK) === " ++ String.fromInt layout.tagTrue ++ "; }"
+    , "// `&&`/`||`: the JS ternary decides LAZILY, but its answer must be a VALUE"
+    , "// word — the two booleans are IMMEDIATES here (`mkbool`'s shape: true = the"
+    , "// tagTrue tag, false = tagFalse), never the JS `true`/`false`.  MEASURED:"
+    , "// without this, `if True || False then 1 else 3` answered 3 (the ternary's"
+    , "// JS `true` reached $cond, and `true & 7` is 1, not the tag)."
+    , "function $bool(b) { return b ? " ++ String.fromInt layout.tagTrue ++ " : " ++ String.fromInt layout.tagFalse ++ "; }"
     , "// `!` on a VALUE is the canonical OTHER immediate, not a JS boolean: the"
     , "// runtime's own `mkbool` writes `tagTrue + (w == 0)` and this is its"
     , "// complement (true -> false, false -> true)."
@@ -2319,7 +2339,10 @@ boundaryBoxText layout =
         , "// BigInt form for the module's i64 parameters (the module carries a word in"
         , "// an i64, this emitter's \"a cell pointer is an i64 holding an i32 address\"),"
         , "// and unboxing is its inverse.  Nothing crosses as a cell, so there is no"
-        , "// tag to read here and no box arena to reset from this side."
+        , "// tag to read here and no box arena to reset from this side.  The `__reset`"
+        , "// call below stays for the export contract; at this width its body is `end`"
+        , "// (the arena is MONOTONE — nothing the host allocates is reclaimed; see the"
+        , "// seat in Mid.Wasm.Emit for why and for the 64 MiB ceiling it costs)."
         , "function $boxVal(w, fl) { return BigInt(w); }"
         , "function $unboxVal(w) { return Number(w); }"
         , "function $bnd(key, args, floats) {"
@@ -2448,9 +2471,12 @@ boundaryBoxText layout =
     , "  $die(\"js: wasm boundary: cannot unbox value tag \" + tag);"
     , "}"
     , "// THE BOUNDARY CALL: box every argument, call the export, unbox, reset."
-    , "// The BOXING IS HERE, not at the call site: every call resets the box arena,"
-    , "// so a cell built by one argument would be freed by a LATER argument that"
-    , "// itself crosses the boundary.  `floats` is the CHECKER's per-argument"
+    , "// The BOXING IS HERE, not at the call site, because this is the one place"
+    , "// with the per-argument `floats` shapes.  The `__reset` below is a NO-OP at"
+    , "// this width (the wasm arena is MONOTONE — see its seat in Mid.Wasm.Emit),"
+    , "// so no box is reclaimed and a box the callee STORES outlives the call; the"
+    , "// old \"a later argument's boxes would free an earlier one\" hazard is gone."
+    , "// `floats` is the CHECKER's per-argument"
     , "// answer (`1` = Float, `{c: …}` = a cons chain's element shapes, `0`/absent"
     , "// = the F1 rule) and it is the only part of the tag this call cannot work"
     , "// out for itself."
@@ -2475,10 +2501,15 @@ wasmHost layout bridge entryShape =
     , "// defuns this program reached across the JS<->wasm boundary, exported by key,"
     , "// plus the box/unbox helpers and the bump heap those calls marshal through."
     , "//"
-    , "// THE ROOTING RULE (§2 D3, plan §8 Q4): box-call-unbox WITHIN ONE boundary"
-    , "// call.  $bnd boxes every argument, calls the export, unboxes the result and"
-    , "// resets the arena, so no boxed value is ever live across two calls and no GC"
-    , "// is needed on this side (the Mid GC is W4's)."
+    , "// THE ROOTING RULE (§2 D3, plan §8 Q4), AS IT NOW STANDS: box-call-unbox"
+    , "// WITHIN ONE boundary call.  $bnd boxes every argument, calls the export,"
+    , "// unboxes the result and calls `__reset` — which at this width is a NO-OP"
+    , "// (the arena is MONOTONE: a box the callee stores in an immortal runtime"
+    , "// object must survive the call, so nothing allocated through it is ever"
+    , "// reclaimed).  No GC is needed on this side for the same reason: nothing is"
+    , "// freed, so nothing can go stale (the Mid GC is W4's).  The cost, named: the"
+    , "// arena grows to the 64 MiB ceiling and exhaustion is the loud"
+    , "// `osier_out_of_memory` line, never a silent corruption."
     , "var $wasmB64 = " ++ jsString bridge.b64 ++ ";"
     , "// THE FEATURE-DETECT (W5, plan §2 D8): decided ONCE, here, before anything is"
     , "// decoded.  WebAssembly present -> the module below, byte-for-byte as W4 ran"
@@ -2591,9 +2622,13 @@ wasmHost layout bridge entryShape =
     , "  rt_halt: function () { process.exit(1); return 0n; },"
     , "  // THE LIBC SEATS the reached runtime calls.  `malloc`/`free` come out of the"
     , "  // SAME linear memory the mid heap uses, but from the IMMORTAL FLOOR"
-    , "  // (`__malloc`, W7c): the arena is rewound by `__reset` after every boundary"
-    , "  // call, and the runtime's `malloc` is state that outlives one — the intern"
-    , "  // table, and the string-stream registry `open` fills and `read-byte` reads."
+    , "  // (`__malloc`, W7c): the arena used to be rewound by `__reset` after every"
+    , "  // boundary call, so `malloc`'d blocks had to sit ABOVE a floor the rewind"
+    , "  // spared — and the runtime's `malloc` is state that outlives a call (the"
+    , "  // intern table, and the string-stream registry `open` fills and `read-byte`"
+    , "  // reads).  Since the boundary `__reset` became a no-op the whole arena is"
+    , "  // monotone, so the floor is write-only: nothing is reclaimed above it or"
+    , "  // below it, and the split survives as the marker a host GC would reclaim to."
     , "  // `free` is a no-op, which is what the runtime already assumes (its name"
     , "  // buffers are documented as immortal), so the floor only ever rises."
     , "  malloc: function ($n) { return $wasmEx.__malloc(BigInt.asIntN(64, $n)); },"
@@ -2660,9 +2695,10 @@ wasmHost layout bridge entryShape =
     , "  //"
     , "  // THE FIXED CELLS (the GC ABI's and libc's): `__errno_location` is the"
     , "  // reserved cell itself, `rt_glob_addr` is the GLOBALS BLOCK eight bytes"
-    , "  // above it (Mid.Wasm.Emit reserves both below the arena, because `__reset`"
-    , "  // rewinds the arena after every boundary call and these cells must outlive"
-    , "  // it)."
+    , "  // above it (Mid.Wasm.Emit reserves both below the arena — they must outlive"
+    , "  // every boundary call by contract; the per-call rewind used to overwrite an"
+    , "  // arena cell, and the reservation is what keeps a later arena policy from"
+    , "  // moving them too)."
     , "  __errno_location: function () { return $hostCells(); },"
     , "  rt_glob_addr: function () { return $hostCells() + 8n; },"
     , "  // THE FLOAT KERNEL (libm).  node's Math IS the C library's double routine on"
@@ -3387,8 +3423,10 @@ wasmHost layout bridge entryShape =
     , "// memory, where a tag-6 cell's payload word 0 is a HANDLE into this table."
     , "// The table is the host's, so a cell can be copied anywhere inside wasm (a"
     , "// cons, a vector, a record field) and still name the same function when it"
-    , "// comes back out.  It is APPEND-ONLY and never reset: `__reset` wipes the"
-    , "// arena, never the functions.  Ids are per-run and handed out in boxing order,"
+    , "// comes back out.  It is APPEND-ONLY and nothing ever removes a function: the"
+    , "// boundary's `__reset` never touched this table (and is a no-op now — the"
+    , "// arena is monotone), so a handle stays valid for the life of the run.  Ids"
+    , "// are per-run and handed out in boxing order,"
     , "// so they are not part of the emitted bytes (nothing here is compile-time)."
     , "var $fnTab = [null];"
     , "var $fnIds = new Map();"

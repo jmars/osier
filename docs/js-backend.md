@@ -83,8 +83,13 @@ but inert; ledger #1062 owns the re-ground.
   wasm rides as base64 in the artifact. `run.js` needed no change for the payload.
 - **Boundary**: every reached mid defun is exported by key; JS calls `wasm.exports[key](...)` with
   values as i32 pointers into wasm linear memory, boxed/unboxed by wasm-exported `__box_*`/
-  `__unbox_*` helpers. Wasm owns the heap (bump arena + immortal floor for `malloc`); the JS side
-  does box→call→unbox→`__reset` per call, so no box outlives its call and no JS-side GC is needed.
+  `__unbox_*` helpers. Wasm owns the heap (bump arena; the JS side does box→call→unbox→`__reset` per
+  call, but `__reset` is a NO-OP since wave 2d: the arena is MONOTONE, because a callee can store a
+  per-call box in an immortal runtime object, so **a box DOES outlive its call** and nothing is
+  reclaimed). `__malloc` still advances the immortal floor, which is now write-only. The cost is
+  arena growth to the pinned 64 MiB ceiling, where `osier_out_of_memory` makes it one named line
+  (exit 1) — the same policy as `Rt.collect` being a documented no-op, and never corruption. No
+  JS-side GC is needed because nothing is freed.
   A JS closure crosses as a tag-6 cell whose payload is an id into the host's `$fnTab` (identity-
   preserving; `__unbox_lambda` reads it back), and the synthesized `rt_callN` dispatchers' `fn < 0`
   branch forwards to the `__host_call` import, which re-enters JS (`$app`). The reverse direction

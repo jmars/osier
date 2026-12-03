@@ -4002,8 +4002,9 @@ checks rt rawMidText =
     -- the runtime's three GC doors with bump-only bodies and `collectImports`
     -- takes no import edge from them, so an emitted module holds NO scanning,
     -- moving or reclaiming code.  A wasm local is a raw word or a body address;
-    -- the bump heap never moves what it holds, and `__reset` rewinds the pointer
-    -- only BETWEEN host calls, when no wasm value is live.  The three rows are
+    -- the bump heap never moves what it holds, and nothing rewinds the pointer
+    -- (the boundary's `__reset` is a NO-OP since the arena went monotone), so no
+    -- word goes stale between host calls either.  The three rows are
     -- one property each: (1) the synthesized set BY NAME, (2) those bodies emit
     -- at BOTH layouts and declare no runtime import, (3) `Rt.gcInit`'s glob
     -- store WRAPS its address — the instruction shape that was wrong and that

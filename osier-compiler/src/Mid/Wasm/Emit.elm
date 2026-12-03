@@ -83,11 +83,12 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitBoundaryModuleAt, emitMod
 -- ======================== THE HEAP (plan §5 item 1, R7) ========================
 -- THE ROOTING RULE IS ENFORCED BY CONSTRUCTION HERE, not by the runtime's GC:
 -- the wasm side owns a BUMP ALLOCATOR over linear memory, and the generated
--- host calls `__reset` after EVERY boundary call, so a boxed value never
--- outlives the call that made it (§2 D3's box-call-unbox-within-one-call
--- convention, plan §8 Q4).  No collection runs, so a pointer cannot go stale
--- inside a call, and nothing is left to go stale across one.  The Mid GC is
--- W4's (it is mid code and lands in wasm natively there).
+-- host still calls `__reset` after EVERY boundary call — but at this width that
+-- export is a NO-OP: the arena is MONOTONE (see that seat for the measurement
+-- that forced it, and the 64 MiB ceiling it costs), so a boxed value DOES
+-- outlive the call that made it, by design.  No collection runs, so a pointer
+-- cannot go stale inside a call, and nothing is left to go stale across one.
+-- The Mid GC is W4's (it is mid code and lands in wasm natively there).
 --
 -- ============ THE SAFEPOINT DISCIPLINE (ledger #952, V2 wave 2's audit) ============
 -- THE RULE, stated as the property this emitter guarantees: a Value that lives
@@ -112,8 +113,9 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitBoundaryModuleAt, emitMod
 -- CONSEQUENCE, and it is the whole point: there is no collect seat in an
 -- emitted module, so "a Value live only in a local across a collect seat"
 -- cannot arise here.  A local (i64) is a raw word or a body address; the bump
--- heap never moves what it holds, and `__reset` rewinds the bump pointer only
--- BETWEEN host calls, when no wasm value is live.  The hazard becomes real the
+-- heap never moves what it holds, and nothing rewinds the bump pointer (the
+-- boundary's `__reset` is a no-op — the arena is monotone), so no word is
+-- invalidated between host calls either.  The hazard becomes real the
 -- day a collecting seat is wired in: then a value crossing it must be stored
 -- into the frame/rooted cell BEFORE the seat, and `TestMain`'s
 -- "WASM SAFEPOINT ..." rows are the instrument that goes red (they pin the
@@ -271,7 +273,8 @@ module Mid.Wasm.Emit exposing (emitBoundaryModule, emitBoundaryModuleAt, emitMod
 --   * `Rt.gcAlloc` and `Rt.collect` are the two defuns whose BODY this emitter
 --     REPLACES (`synthesizedKeys`): the runtime's allocation door becomes a
 --     bump allocation out of the IMMORTAL half of the heap (`__malloc`, above
---     the floor `__reset` rewinds to) and its collect becomes a documented
+--     the floor a rewind used to spare — since the arena went monotone nothing
+--     is reclaimed at all) and its collect becomes a documented
 --     no-op returning nil.  Both are the W8 plan's §2(b) decision; the reasons,
 --     and the floor interaction, are stated at the bodies;
 --   * the MEMORY SECTION gains a pinned MAXIMUM (`Bin.memoryLimits`,
@@ -434,9 +437,12 @@ emitWith layout boundary rawAbiKeys defuns keys =
                 -- syscall-shaped import) and `rt_glob_addr` (the runtime's
                 -- GLOBALS BLOCK — the string-stream registry at words 14/15 and
                 -- the intern table at words 8208..8210, runtime.mid's O5 notes).
-                -- The arena cannot hold them: `__reset` rewinds the bump pointer
-                -- after every boundary call, so a cell taken from it would be
-                -- overwritten by the next allocation.  So the block is reserved
+                -- The arena is the wrong home for them: these addresses must be
+                -- stable for the LIFE of the instance by contract, not by an
+                -- allocator's policy (the per-call rewind used to overwrite them
+                -- outright; even with the monotone arena, a cell taken from it is
+                -- only as durable as the policy that handed it out).  So the
+                -- block is reserved
                 -- BELOW the arena and exposed by one helper (`__host_cells`).
                 --
                 -- It is emitted ONLY when a reached defun calls one of the two
@@ -860,12 +866,14 @@ assemble boundary imports helpers funcs picked statics arena typeKeys synthetic 
                         , -- the depth counter the guard increments (W4's pinned
                           -- stack bound); a mutable i64 global, index 1.
                           [ 0x7E, 0x01 ] ++ i64c 0 ++ [ 0x0B ]
-                        , -- W7c: THE IMMORTAL FLOOR, index 2.  The bump cursor
-                          -- (global 0) is rewound to THIS, not to `arena`, so a
-                          -- `malloc`'d block survives `__reset` while every box
-                          -- allocated after it is still reclaimed.  It starts at
-                          -- `arena`, so a module that never calls `malloc`
-                          -- behaves exactly as it did before this unit.
+                        , -- W7c: THE FLOOR, index 2.  It used to be where the
+                          -- boundary's `__reset` rewound the cursor (global 0),
+                          -- so a `malloc`'d block below it survived the rewind
+                          -- while boxes above it were reclaimed.  `__reset` is a
+                          -- NO-OP since the arena went monotone, so no rewind
+                          -- reads this global: `__malloc` still advances it as the
+                          -- marker a host GC would reclaim ABOVE.  It starts at
+                          -- `arena`.
                           [ 0x7E, 0x01 ] ++ i64c arena ++ [ 0x0B ]
                         ]
                     )
@@ -2563,18 +2571,47 @@ helperFuncVal fx cell allocCall name =
                 |> Result.map (\a -> { name = name, arity = 2, results = 1, body = localGroups [ 1 ] ++ boxCell fx.layout a 2 11 [ lget 0, lget 1 ] ++ [ 0x0B ] })
 
         "__reset" ->
-            Ok { name = name, arity = 0, results = 0, body = localGroups [] ++ gget 2 ++ gset 0 ++ [ 0x0B ] }
+            -- THE W32 BOUNDARY'S RESET IS A NO-OP: THE ARENA IS MONOTONE.
+            -- THIS SEAT IS LAYOUT-SHARED: `wordHelperFunc` answers Nothing for
+            -- `__reset`, so helperFuncVal — the fall-through BOTH layouts use —
+            -- builds it, and a val artifact's export is a no-op too.  Only the
+            -- w32 host ever reaches it live: run.js refuses `QBE_VALREP=val`
+            -- by name since V3, so the val arm's `$bnd` never runs.
+            -- It used to rewind the cursor to the malloc floor after every
+            -- boundary call, which is only sound if no boxed value outlives its
+            -- call — and the JS half breaks that by DESIGN: a record is an assoc
+            -- chain of `$sym`-boxed field names held in `Rt.cons` cells, and a
+            -- cons is IMMORTAL (the runtime allocates through `__malloc`), so
+            -- the callee STORES a per-call box in an object that outlives the
+            -- call.  The next call's boxes then re-use those bytes and the
+            -- stored word names a different object's block base, which every
+            -- kind reader refuses ("a heap value word whose header KIND code is
+            -- 0" — the in-wasm trap; the JS-side `$die`).  MEASURED: with this
+            -- reset disabled in the ARTIFACT, mxint/records/mxstring answer
+            -- 175/40/their golden from the same emitted module, and with it
+            -- enabled all three trap.
+            --
+            -- THE COST IS NAMED RATHER THAN HIDDEN: nothing the host allocates
+            -- is reclaimed, so a host-side loop that boxes a value per iteration
+            -- grows the arena until the 64 MiB ceiling (a named OOM line), and
+            -- that is the SAME policy the rest of this lane already has —
+            -- `Rt.gcAlloc` is `__malloc`-backed and `Rt.collect` is the
+            -- documented no-op, so no runtime object is reclaimed either.  A
+            -- reclamation that spares a rooted box needs a real host-side GC or
+            -- an intern table for the JS half's symbols; that is not this unit.
+            Ok { name = name, arity = 0, results = 0, body = localGroups [] ++ [ 0x0B ] }
 
         "__malloc" ->
-            -- W7c: THE IMMORTAL ALLOCATION (`malloc`'s seat).  `__alloc` gives
-            -- the value arena, which `__reset` rewinds after every boundary call;
-            -- the runtime's `malloc` is IMMORTAL by design (the intern table, the
+            -- W7c: THE IMMORTAL ALLOCATION (`malloc`'s seat).  The runtime's
+            -- `malloc` is IMMORTAL by design (the intern table, the
             -- string-stream registry and their name buffers are read in LATER
             -- boundary calls — `open` registers a stream, `read-byte` reads it).
-            -- So this arm is `__alloc` plus one store: the floor (global 2)
-            -- follows the cursor, and `__reset` rewinds only to the floor.  A
-            -- box allocated after a malloc is still reclaimed; the malloc'd block
-            -- never is, which is what "free is a no-op" already meant.
+            -- So this arm is `__alloc` plus one store that advances the floor
+            -- (global 2) to the cursor after the block.  The floor used to be
+            -- what `__reset`'s rewind spared; the rewind is a no-op now (the
+            -- arena is monotone), so the store has no reader — it is kept as the
+            -- marker a host GC would reclaim ABOVE, which is what "free is a
+            -- no-op" already meant.
             allocCall
                 |> Result.andThen
                     (\_ ->
@@ -2618,10 +2655,11 @@ allocBody oom =
 
 
 {-| `__alloc`'s body with an optional FLOOR ADVANCE appended after the cursor
-store.  W7c's `__malloc` passes `global.get 0; global.set 2` so the immortal
-floor follows the cursor — the CURSOR AFTER the block just handed out, which is
-what makes that block (and everything below it) survive `__reset`.  `__alloc`
-passes nothing.
+store.  W7c's `__malloc` passes `global.get 0; global.set 2` so the floor
+follows the cursor — the CURSOR AFTER the block just handed out, which is what
+used to make that block (and everything below it) survive the boundary's rewind
+(the rewind is a no-op now: the whole arena is monotone, so every block
+survives).  `__alloc` passes nothing.
 
 W8e FOUND THIS ARM WRONG: it used to pass `global.get 2; global.set 2`, which
 writes the floor back to itself and therefore never advances it.  The defect was
@@ -2816,8 +2854,9 @@ boxCons layout allocCall =
 cells — element 0 is the ADT's tag SYMBOL for a constructor value and just the
 first element for a plain vector, because the runtime makes no distinction
 (`Rt.con` builds the same {tag, args..} array `absvector` builds).  `args` is a
-host-staged array of n pointers, allocated through `__alloc` too, so it is
-inside the same reset window.
+host-staged array of n pointers, allocated through `__alloc` too, so it comes out
+of the same monotone arena as the element cells — nothing reclaims it (the
+per-call reset window the old contract named is gone).
 
 Locals: 2 = i, 3 = body, 4 = cell.
 -}
@@ -3178,13 +3217,16 @@ stackLimit =
 --     every caller reads `payload(v, 0)`.
 --
 --     THE FLOOR DECISION, stated: this allocation comes from `__malloc`, the
---     IMMORTAL half of the bump heap, not from `__alloc`.  `__reset` rewinds
---     the cursor to the floor (global 2) after EVERY boundary call, so
---     `__alloc`'s blocks are the boundary's boxes — they live inside one call
---     by construction (the box-call-unbox convention, §2 D3).  A runtime heap
---     object is the opposite: the intern table, a stream cell, a closure a
---     global holds — it is read in LATER boundary calls, and the native arm's
---     collector is free to keep it forever.  So the split is the same one
+--     IMMORTAL half of the bump heap, not from `__alloc`.  The floor (global 2)
+--     is where `__reset`'s rewind used to cut, so `__alloc`'s blocks were the
+--     boundary's boxes — they lived inside one call by construction (the
+--     box-call-unbox convention, §2 D3).  The rewind is a NO-OP now (the arena
+--     is monotone), so both halves are immortal; the choice is kept for the
+--     record and for the marker a host GC would reclaim above.  A runtime heap
+--     object is the opposite of a transient box: the intern table, a stream
+--     cell, a closure a global holds — it is read in LATER boundary calls, and
+--     the native arm's collector is free to keep it forever.  So the split is
+--     the same one
 --     `malloc`/`__malloc` already made (W7c), applied to the runtime's own
 --     allocations: `gcAlloc` advances the floor exactly as `__malloc` does.
 --     The consequence is honest and is what `pinnedMaxPages` is about: NOTHING
@@ -4688,15 +4730,28 @@ wordTagIsBytes fx code shape slot scratch =
                 wordImmediateIs fx tags slot
 
 
-{-| A PAYLOAD WORD AT w32 — `Mid.Qbe.Lower.wordPayloadLadder`, arm for arm, with
-the two arms this lane answers differently named:
+{-| A PAYLOAD WORD AT w32 — `Mid.Qbe.Lower.wordPayloadLadder`'s shape, with ONE
+arm this width ADDS over the native ladder and one it answers differently:
 
   * `...000` FIXNUM, word 0: the payload IS the value shifted DOWN (`i32.shr_s`
     by `tagBits`, sign-preserving, the exact inverse of the writer's `shl`);
   * `...001` HEAP: untag, step PAST the header, `wordIndex` units in, load 4
     bytes and sign-extend — at this width a payload word IS 4 bytes, so the
     8-byte read (`RawPayload`) and the 32-bit read (`RawPayload32`) are ONE
-    instruction and both reach this seat;
+    instruction and both reach this seat.  THE ONE EXCEPTION IS A FLOAT CELL,
+    AND IT IS THE ARM THIS WIDTH ADDS: native has no such branch and needs
+    none — its stride is already 8, so its value-width load of body word 0 IS
+    the whole f64 (`Lower.elm`'s `wordPayloadLadder` heap arm is one
+    `emitValueLoad` with no kind test).  At stride 4 the read has to be special
+    or it returns half the bits: a code-12 cell's body unit 0 holds the whole
+    f64 (8 bytes, `RtLayout.storeWordFloatCell` / `__box_float`), so
+    `payload(f, 0)` must answer those 8 bytes — exactly what the val arm's
+    payload word 0 answered (the bits).  A 4-byte read here returns the LOW
+    HALF of the bits, which is 0 for every float whose fraction and exponent
+    low half vanish (MEASURED: 3.5 against 4.0 compared EQUAL this way, so
+    `Rt.fShortest`'s round-trip search stopped at p=1 and the printer rendered
+    "4.0" for 3.5).  The read is a WORD load into the same i64 stack class the
+    rest of the arms use, so no conversion is needed.
   * nil / true / false: 0.  That is the val arm's UNWRITTEN payload slot (the
     tag write is the whole of `mknil`/`mkbool`) and sites lean on it —
     `Rt.main`'s `payload(prc, 0) != 0` — so 0 is the faithful twin, not a
@@ -4709,10 +4764,20 @@ the two arms this lane answers differently named:
 wordPayloadBytes : Fx -> Int -> Int -> Bytes
 wordPayloadBytes fx wordIndex slot =
     let
-        heapRead =
+        wordRead =
             wordBodyOf fx slot
                 ++ i32c (fx.layout.wordBytes * wordIndex)
                 ++ [ 0x6A, 0x28, 0x02, 0x00, 0xAC ]
+
+        heapRead =
+            if wordIndex == 0 then
+                ifWord
+                    (wordKindOf fx slot ++ i32c RtLayout.tagFloat ++ [ 0x46 ])
+                    (wordBodyOf fx slot ++ [ 0x29, 0x03, 0x00 ])
+                    wordRead
+
+            else
+                wordRead
 
         fixRead =
             wordOf slot ++ i32c fx.layout.tagBits ++ [ 0x75, 0xAC ]
@@ -5188,7 +5253,10 @@ emitUnsafe st node =
 
         -- J4b: THE PAYLOAD READ.  At w32 it is `wordPayloadBytes` (the ladder:
         -- fixnum `>> tagBits`, heap body word, nil/true/false 0, error a trap),
-        -- and both nodes reach it: at this width a payload word IS 4 bytes.
+        -- and both nodes reach it: at this width a payload word IS 4 bytes —
+        -- EXCEPT a float cell's word 0, which is the whole 8-byte f64 (see the
+        -- ladder's own note; the read is the i64 load the val arm's payload
+        -- word answered).
         RawPayload r ->
             if st.fx.word32 then
                 emitExp st r.value
@@ -5474,8 +5542,9 @@ emitUnsafe st node =
         -- THE LIFETIME OBLIGATION IS THE QBE ARM'S, and it still holds: the
         -- address must not outlive the frame (Mid.Ir's note — the surface
         -- rejects `return &local` for exactly this reason).  Here a block
-        -- lives until `__reset`, which is the END of the boundary call, and a
-        -- frame is strictly shorter than that, so every use the language
+        -- lives until the arena is reclaimed — which never happens (the
+        -- boundary's `__reset` is a no-op), so it outlives the boundary call
+        -- far more easily than the obligation needs, and every use the language
         -- permits is still in range.  What this arm does NOT get is the
         -- reclamation: a RECURSIVE defun allocates one block per frame (depth
         -- bounded by `stackLimit`), and a LOOP allocates one block per
@@ -5810,9 +5879,10 @@ emitUnsafe st node =
             -- `rt_frame_enter` registers the whole pooled frame as one
             -- ROOT_VALUE_ARRAY, so every Value binder of `rooted.binders` is a
             -- live root for the entire body, and the node costs no code.  THIS
-            -- backend has no collector at all — values live in a bump arena the
-            -- boundary resets (`__reset`), and a root is a root until the arena
-            -- dies — so the same conclusion holds for a stronger reason.  The
+            -- backend has no collector at all — values live in a bump arena
+            -- nothing reclaims (the boundary's `__reset` is a no-op), and a root
+            -- is a root until the arena dies — so the same conclusion holds for
+            -- a stronger reason.  The
             -- node is the backend-INDEPENDENT statement of the rooting
             -- discipline (Mid.Ir's header), and a backend without the
             -- rooted-frame convention lowers it to real pushes; this one has
@@ -6244,9 +6314,10 @@ gset i =
     0x24 :: Bin.u32 i
 
 
-{-| `global.get` — the read half of `gset`.  W7c needs it for the IMMORTAL
-FLOOR (global 2): `__reset` rewinds the bump cursor to the floor, not to the
-arena's base.
+{-| `global.get` — the read half of `gset`.  W7c needs it for the floor
+(global 2): `__malloc` reads the CURSOR and advances the floor to it.  The
+write half's other reader, the boundary's `__reset` rewind, is gone (that
+export is a no-op since the arena went monotone).
 -}
 gget : Int -> Bytes
 gget i =
