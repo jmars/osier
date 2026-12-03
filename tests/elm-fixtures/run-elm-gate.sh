@@ -3705,8 +3705,21 @@ fi
 
 # ============================ PHASE 2: batch compile ============================
 # Build the manifest {groups:[{sources:[...],output:"..."}]} and run.js ONCE.
+#
+# ONE COMPILE PER GROUP: two registrations whose (output, sources, ENTRY) are
+# identical ARE the same compile — today that is `sub`'s two `run` rows (the
+# same argv-less module compiled once and run twice, `10 3` then `3 10`), which
+# used to appear twice in the manifest so the batch emitted the same bytes to
+# the same path TWICE (two writers on one file under --jobs; the collision
+# tools/osier-corpus-ssa.sh documents at its own dedupe).  A group differing in
+# ANY of the three keys is NOT deduped: defuncv/affinev register one output
+# under many entries, and each entry emits its own bytes.
+declare -A GSEEN=()
 : > "$OUT/groups.jsonl"
 for ((i=0;i<ngroup;i++)); do
+  gkey="${GOUT[$i]}|${GSRC[$i]}|${GENTRY[$i]:-}"
+  [ -z "${GSEEN[$gkey]:-}" ] || continue
+  GSEEN[$gkey]=1
   read -r -a srcs <<< "${GSRC[$i]}"
   jq -n --arg out "${GOUT[$i]}" \
         --arg entry "${GENTRY[$i]:-}" \
@@ -3822,9 +3835,16 @@ else
     # THE REGISTERED GROUP OUTPUTS, and nothing else: PHASE 2.5 also leaves
     # <name>.nat.ssa (the natdepth rows' raised-limit variant) in $OUT, and a
     # directory glob would drag those in as artifacts the corpus never pinned.
+    # ONE PATH PER ARTIFACT: two rows can register the same output (the `sub`
+    # pair PHASE 2 now compiles once), and validating one file twice is the same
+    # check run twice.
     : > "$OUT/midcval-list.txt"
+    declare -A MIDCVAL_SEEN=()
     for ((i=0;i<ngroup;i++)); do
-      [ -f "${GOUT[$i]}" ] && printf '%s\n' "${GOUT[$i]}" >> "$OUT/midcval-list.txt"
+      [ -f "${GOUT[$i]}" ] || continue
+      [ -z "${MIDCVAL_SEEN[${GOUT[$i]}]:-}" ] || continue
+      MIDCVAL_SEEN[${GOUT[$i]}]=1
+      printf '%s\n' "${GOUT[$i]}" >> "$OUT/midcval-list.txt"
     done
     if MIDCVAL_BIN="$MIDCVAL_BIN" bash "$ROOT/tools/midcval/gate-sweep.sh" \
          --list "$OUT/midcval-list.txt" --jobs "$JOBS" > "$OUT/midcval-sweep.txt" 2>&1; then

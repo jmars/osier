@@ -14795,8 +14795,10 @@ checks rt rawMidText =
             && Parse.parseExp "x / y"
             == Ok (Ast.EWordBin Ast.WDiv (Ast.EVar "x") (Ast.EVar "y"))
         )
-    , check "parse: the ?: join is UNTOUCHED by the ? key char (T9b's accept row, re-run -- a body ? is still the value join)"
-        (Parse.parseExp "c ? a : b" == Ok (Ast.EIf (Ast.EVar "c") (Ast.EVar "a") (Ast.EVar "b")))
+    -- (T9b's accept row that stood here asserted `Parse.parseExp "c ? a : b"`
+    -- against the same EIf tree as the value join's own exact-tree row in the
+    -- `?:` section — ONE assertion, written twice.  The surviving row is the
+    -- one there, beside the precedence/associativity rows it belongs with.)
 
     , t8SplicedRow rt "Rt.+"
     , t8SplicedRow rt "Rt.-"
