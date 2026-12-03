@@ -1139,13 +1139,13 @@ emitExp arities exp =
 
         ShortAnd block ->
             Result.map2
-                (\l r -> "($cond(" ++ l ++ ") ? ($cond(" ++ r ++ ")) : false)")
+                (\l r -> "$bool($cond(" ++ l ++ ") ? ($cond(" ++ r ++ ")) : false)")
                 (emitExp arities block.left)
                 (emitExp arities block.right)
 
         ShortOr block ->
             Result.map2
-                (\l r -> "($cond(" ++ l ++ ") ? true : ($cond(" ++ r ++ ")))")
+                (\l r -> "$bool($cond(" ++ l ++ ") ? true : ($cond(" ++ r ++ ")))")
                 (emitExp arities block.left)
                 (emitExp arities block.right)
 
@@ -2115,6 +2115,11 @@ shimValues layout =
     , "// `||` emission sites ask $cond and never restate the encoding."
     , "function $cond(v) { return v === true; }"
     , "function $not(v) { return !v; }"
+    , "// `&&`/`||` ARE LAZY IN JS BUT A BINARY OPERATOR'S RESULT IS A VALUE: this"
+    , "// arm's boolean IS the JS boolean, so the canonicalisation is the identity's"
+    , "// twin — named, because the word arm's is an IMMEDIATE and the two emission"
+    , "// sites ($bool(...) around the ternary) must not restate the encoding."
+    , "function $bool(b) { return b ? true : false; }"
     , "function $fst(v) { return v.e[0]; }"
     , "function $snd(v) { return v.e[1]; }"
     , "function $idx(v, i) { return v.e[i]; }"
@@ -2244,6 +2249,12 @@ shimWord32 layout =
     , "// THE CONDITION TEST at this width: TRUE is the `tagTrue` immediate, so the"
     , "// four emission sites ask $cond instead of comparing to the JS `true`."
     , "function $cond(w) { return (w & $TAGMASK) === " ++ String.fromInt layout.tagTrue ++ "; }"
+    , "// `&&`/`||`: the JS ternary decides LAZILY, but its answer must be a VALUE"
+    , "// word — the two booleans are IMMEDIATES here (`mkbool`'s shape: true = the"
+    , "// tagTrue tag, false = tagFalse), never the JS `true`/`false`.  MEASURED:"
+    , "// without this, `if True || False then 1 else 3` answered 3 (the ternary's"
+    , "// JS `true` reached $cond, and `true & 7` is 1, not the tag)."
+    , "function $bool(b) { return b ? " ++ String.fromInt layout.tagTrue ++ " : " ++ String.fromInt layout.tagFalse ++ "; }"
     , "// `!` on a VALUE is the canonical OTHER immediate, not a JS boolean: the"
     , "// runtime's own `mkbool` writes `tagTrue + (w == 0)` and this is its"
     , "// complement (true -> false, false -> true)."
