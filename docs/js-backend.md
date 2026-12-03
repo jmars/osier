@@ -36,6 +36,18 @@ cafc843 whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (
   crashed wrapper has an empty FAIL list.
 - **In-flight**: none. No workers, no worktrees.
 
+## LANING STATE (2026-12-03, orchestrator2 — supersedes the block above where they disagree)
+
+Main tip: `e5324b3`. TestMain **All 1803**; interp 87/0; gate 592 rows.
+
+- **J4 progress this arc** (all landed; the w32 PROGRAM gate stays CLOSED, refusal names what remains):
+  - **F1, the `rt_glob` data-symbol arm** (`06193d7`, w557+w563): `globDataAddress` resolves the one data symbol at the word layout, `needsCells` takes the word layout as a trigger; the measured correction: `hostCellsBytes` stays 8-byte worded at BOTH layouts (the runtime globals text is machine-word `wload`/`wstore`; sizing the wasm block in `wordBytes` would put the intern table past the block's end).
+  - **The boundary ABI** (`a4392e8`, w564): `wordHelperFunc` — the w32 twins of the whole `__box_*`/`__unbox_*` marshalling surface (closure helpers TRAP fail-closed); `shimWord32` gains `$stageWords`/`$stageZ`/word-correct `$mkstr`/`$sym`/`$con`/`$boxedInt` (the i29 scale + named `$die`); `boundaryBoxText` splits the shared box/unbox block. Proved 22/22 by the boundary probe; seven bytecode defects caught by the probe (recorded in the result node — the header KIND code is the MODULE constant, not the instance tag field; negative i32 immediates need signed LEB; a word-arm vector's length is the header count word).
+  - **The arms** (`0c540f0`, w567+w569; + `d0e295c` the two fixes the harvest missed): `wordTagIs`/`wordPayload`/`wordField32`/`wordMkValue` + `gcAllocCoreWord`/`collectCore`/`gcInitCore`, `RawVecBody/Len/StrByte/Load/Store` (RawVecLoad reads the element's VALUE), `RawStrByte`'s slot discipline, `emitStaticCell` takes the MODULE kind code (a w32 symbol cell's header was kind 1 = string), `emitMatch`'s tests wrap `$cond` (a JS-side value IS the word; every non-zero number is truthy — the first case alt was always taken). MEASURED frontier: every 0-arity natrun row compiles+instantiates at w32; sample sweep 13 pass / 5 diff / 4 cfail.
+  - **The durable probe** (`53ebb21`): `tools/wasm/w32-boundary-probe.js` + `tools/wasm/README.md` — 22 properties, mutant-verified, the artifact recipe while the gate is closed.
+- **REMAINING (the queue, in order — handoff-jswave2c-result is the work list)**: (1) the float printer (`3.5` renders `"4.0"`; values compare correctly); (2) the ~10 rows trapping at the kind-0 read (candidates: `__allocVector`'s val-shaped zero-fill stride, `mkval(code, allocvec(n))`); (3) the two closure seats (the w32 body layout is read and recorded: `[desc, arity*8, caps+1, cnt*8]`, `apply-at`'s `payload32(cN,1)/8`; the host marker's polarity is UNPROVEN — they trap fail-closed); (4) THEN the 175-row natrun sweep, and only when it is green the `word32ProgramRefusal` flips (J6 re-registration at the end). The trap-site instrument (scratch: every w32 trap arm stores its site id into MEM0) named RawStrByte in one run — reuse it.
+- **Per-landing protocol**: touched rows + `--emit-check` + the probe; the sweep ONLY at the end; TestMain full is ORCHESTRATOR-ONLY (ledger #1156).
+
 ## The split (owner decision 2026-11-26)
 
 - **Osier-surface programs** (the Elm-like language) lower to **generated JS** (`Mid/Js/Emit.elm`).
