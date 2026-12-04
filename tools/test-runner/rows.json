@@ -1,0 +1,131 @@
+{
+  "comment": "First slice of the one test runner (handoff-test-runner-plan §A). Transcribed from tests/elm-fixtures/MATRIX.md (the gate's own registry) and tools/osier-corpus-baseline.ssa.sha256; every id is a stable slug naming the gate row it came from. Rows share UNITS on purpose: the two `sub` runs and the four `fib` rows are six rows over two compiles. Not sorted: the runner orders its transcript by id, not by this file.",
+  "units": {
+    "fib": {
+      "sources": ["tests/elm-fixtures/fib.elm"],
+      "entry": "Fib.fib",
+      "width": 64,
+      "flags": {}
+    },
+    "sub": {
+      "sources": ["tests/elm-fixtures/sub.elm"],
+      "entry": "Sub.sub",
+      "width": 64,
+      "flags": {}
+    },
+    "div": {
+      "sources": ["tests/elm-fixtures/div.elm"],
+      "entry": "Div.main",
+      "width": 64,
+      "flags": {}
+    },
+    "dup": {
+      "sources": ["tests/elm-fixtures/dup.elm"],
+      "entry": "Dup.main",
+      "width": 64,
+      "flags": {}
+    },
+    "tyerr_numstr": {
+      "sources": ["tests/elm-fixtures/tyerr_numstr.elm"],
+      "entry": "TyerrNumstr.main",
+      "width": 64,
+      "flags": {}
+    },
+    "rowgadt_select": {
+      "sources": ["tests/elm-fixtures/rowgadt_select.elm"],
+      "entry": "RowgadtSelect.main",
+      "width": 64,
+      "flags": {}
+    }
+  },
+  "rows": [
+    {
+      "id": "gate/run/fib.10",
+      "engine": "artifact",
+      "unit": "fib",
+      "expect": [{ "run": { "args": ["10"], "exit": 0, "stdout": "55" } }],
+      "tags": ["gate", "run", "full"],
+      "doc": "MATRIX.md #1: fib 10 -> 55 (kind run). The gate's execution model end to end: .ssa -> vendored qbe -> cc -> the binary's own argv."
+    },
+    {
+      "id": "gate/run/sub.10.3",
+      "engine": "artifact",
+      "unit": "sub",
+      "expect": [{ "run": { "args": ["10", "3"], "exit": 0, "stdout": "7" } }],
+      "tags": ["gate", "run", "full"],
+      "doc": "MATRIX.md #4: sub 10 3 -> 7."
+    },
+    {
+      "id": "gate/err/tyerr_numstr",
+      "engine": "artifact",
+      "unit": "tyerr_numstr",
+      "expect": [{ "compileError": { "contains": "cannot unify number with String" } }],
+      "tags": ["gate", "compile", "fast"],
+      "doc": "MATRIX.md #153: the compile must refuse with `err type error at 10:5: cannot unify number with String`."
+    },
+    {
+      "id": "corpus/w64/fib.ssa",
+      "engine": "artifact",
+      "unit": "fib",
+      "expect": [{ "sha256": "4eb87948428694a9f0f048d5c36494e4646e012ad2cf68a92b2d8f1706fe4646" }],
+      "tags": ["corpus", "never-weaken", "fast"],
+      "doc": "tools/osier-corpus-baseline.ssa.sha256, entry `fib.ssa`: the artifact's exact bytes. The same unit the run row above uses, so a re-run of this row costs a cache read."
+    },
+    {
+      "id": "gate/run/sub.3.10",
+      "engine": "artifact",
+      "unit": "sub",
+      "expect": [{ "run": { "args": ["3", "10"], "exit": 0, "stdout": "-7" } }],
+      "tags": ["gate", "run", "full"],
+      "doc": "MATRIX.md #5: sub 3 10 -> -7 — the same unit as #4 and a different assertion: compile once, assert many."
+    },
+    {
+      "id": "artifact/fib/defun-emitted",
+      "engine": "artifact",
+      "unit": "fib",
+      "expect": [{ "artifact": { "contains": "function l $q_Fib_x2efib(l %a0) {" } }],
+      "tags": ["artifact", "fast"],
+      "doc": "The artifact must carry fib's mangled defun — the entry-reachable function the QBE root emitted."
+    },
+    {
+      "id": "gate/ok/rowgadt_select",
+      "engine": "artifact",
+      "unit": "rowgadt_select",
+      "expect": [{ "compileOk": true }],
+      "tags": ["gate", "compile", "fast"],
+      "doc": "MATRIX.md #156: compile_clean — a real output, not an `err …` payload (no value check; the fixture's value cannot be driven from argv)."
+    },
+    {
+      "id": "gate/run/fib.exit",
+      "engine": "artifact",
+      "unit": "fib",
+      "expect": [{ "run": { "args": ["10"], "exit": 0 } }],
+      "tags": ["gate", "run", "full"],
+      "doc": "The exit-code expectation on its own: same unit and args as gate/run/fib.10, asserting only that the process exits 0."
+    },
+    {
+      "id": "gate/err/dup",
+      "engine": "artifact",
+      "unit": "dup",
+      "expect": [{ "compileError": { "contains": "duplicate top-level definition in Dup: f" } }],
+      "tags": ["gate", "compile", "fast"],
+      "doc": "MATRIX.md #121: a compile refusal whose message names the construct."
+    },
+    {
+      "id": "gate/run/div",
+      "engine": "artifact",
+      "unit": "div",
+      "expect": [{ "run": { "args": [], "exit": 0, "stdout": "14" } }],
+      "tags": ["gate", "run", "full"],
+      "doc": "MATRIX.md #6: div main -> 14 (100 // 7), no argv."
+    },
+    {
+      "id": "artifact/fib/compile-ok",
+      "engine": "artifact",
+      "unit": "fib",
+      "expect": [{ "compileOk": true }],
+      "tags": ["artifact", "fast"],
+      "doc": "The same unit as the corpus row, asserted clean: the corpus hash is only meaningful over a non-`err` artifact."
+    }
+  ]
+}
