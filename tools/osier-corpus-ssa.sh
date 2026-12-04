@@ -31,9 +31,16 @@
 # COST: one node process per group (the QBE path re-typechecks the corpus per
 # group), MEASURED ~0.4-0.9 s each; -P OSIER_CORPUS_J (default 8) parallel.
 #
+# WIDTH.  OSIER_CORPUS_WIDTH=32 puts QBE_WORDWIDTH=32 into every emit and pins
+# against the SECOND baseline (tools/osier-corpus-baseline-w32.ssa.sha256), so
+# the 4-byte arm has the same byte oracle as the 8-byte one instead of a hand
+# measurement.  The only difference between the two runs is that knob, so a
+# hash that moves at one width and not the other names the width-only site.
+#
 # Usage (from the repo root):
 #   tools/osier-corpus-ssa.sh             # check mode: diff vs the baseline
 #   tools/osier-corpus-ssa.sh --freeze    # (re)write tools/osier-corpus-baseline.ssa.sha256
+#   OSIER_CORPUS_WIDTH=32 tools/osier-corpus-ssa.sh [--freeze]   # the 4-byte arm
 #
 # Exit: 0 = byte-identical (or frozen); 1 = DIFFERS (or a compile produced no
 # output at all — that is a failure, not a hash); 2 = tooling/prerequisite.
@@ -42,6 +49,15 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 BASELINE="$ROOT/tools/osier-corpus-baseline.ssa.sha256"
+WIDTH="${OSIER_CORPUS_WIDTH:-64}"
+case "$WIDTH" in
+  64) ;;
+  32) BASELINE="$ROOT/tools/osier-corpus-baseline-w32.ssa.sha256" ;;
+  *)
+    echo "osier-corpus-ssa: OSIER_CORPUS_WIDTH must be 64 or 32 (got '$WIDTH')" >&2
+    exit 2
+    ;;
+esac
 GATE="$ROOT/tests/elm-fixtures/run-elm-gate.sh"
 J="${OSIER_CORPUS_J:-8}"
 MODE=check
@@ -91,7 +107,7 @@ cat > "$WORK/one.sh" <<'EOJ'
 IFS='|' read -r name srcs entry <<< "$1"
 out="$2/$name.ssa"
 if ! ( cd "$OSIER_ROOT/osier-compiler" &&
-       QBE=1 QBE_ENTRY="$entry" node run.js $srcs "$out" ) > "$out.log" 2>&1; then
+       QBE=1 QBE_WORDWIDTH="$OSIER_WIDTH" QBE_ENTRY="$entry" node run.js $srcs "$out" ) > "$out.log" 2>&1; then
   : # run.js exits 0 on a compile error and writes the payload — a NONZERO
     # exit is the driver failing; the emptiness check below catches both.
 fi
@@ -107,7 +123,7 @@ while IFS= read -r line; do
   [ -n "$line" ] || continue
   printf '%s\0' "$line"
 done < "$WORK/plan.tsv" \
-  | OSIER_ROOT="$ROOT" xargs -0 -r -P "$J" -I{} "$WORK/one.sh" "{}" "$WORK/ssa" || rc=1
+  | OSIER_ROOT="$ROOT" OSIER_WIDTH="$WIDTH" xargs -0 -r -P "$J" -I{} "$WORK/one.sh" "{}" "$WORK/ssa" || rc=1
 [ "$rc" -eq 0 ] || { echo "osier-corpus-ssa: one or more groups failed to emit" >&2; exit 1; }
 
 n_emitted="$(ls "$WORK/ssa"/*.ssa | wc -l | tr -d ' ')"
@@ -117,7 +133,7 @@ n_emitted="$(ls "$WORK/ssa"/*.ssa | wc -l | tr -d ' ')"
 
 if [ "$MODE" = freeze ]; then
   sort -k2 > "$BASELINE" < "$WORK/current.sha"
-  echo "osier-corpus-ssa: FROZE $n_emitted .ssa hashes into $BASELINE"
+  echo "osier-corpus-ssa: FROZE $n_emitted .ssa hashes at QBE_WORDWIDTH=$WIDTH into $BASELINE"
   echo "  (a later re-freeze is a COMMIT that says why — the 8da6fd7 discipline)"
   exit 0
 fi
