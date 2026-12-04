@@ -235,6 +235,16 @@ it to refuse a KNOWN constructor applied at the wrong arity at a constructor-
 variable position (`given fm : Functor Map`). An unknown name gets no row — and
 in U2 that is a REFUSAL, never a default, which is what keeps `Functor Foreign`
 from being admitted at a use site with someone else's message.
+
+ARITY 0 is a ROW, not an omission: the primitive value types are `TCon`s with
+no parameters (`Rep.tInt` is `TCon "Int" []`), so a table that omitted them
+would call every `Int` an unknown name. That matters because the same table is
+the unifier's KIND channel for a value-type variable (`Unify.kindAdmitsBinding`
+KType arm): a name the table does not know is REFUSED there (fail-closed), and
+the refusal is only sound over a table COMPLETE for every spelling the
+converter can emit — the declared types (`Env.ctorArities`, qualified), the
+builtin constructors (`List` …), the opaque VM types (`Stream`, `JsArray`, no
+declaring unit: JsArray/Array are trusted-skipped) and the primitives.
 -}
 typeConstructorArities : Dict String Int
 typeConstructorArities =
@@ -247,6 +257,15 @@ typeConstructorArities =
         , ( "Set", 1 )
         , ( "Code", 2 )
         , ( "Label", 1 )
+        , ( "Stream", 0 )
+        , ( "JsArray", 1 )
+        , ( "Int", 0 )
+        , ( "Float", 0 )
+        , ( "Bool", 0 )
+        , ( "Char", 0 )
+        , ( "String", 0 )
+        , ( "()", 0 )
+        , ( "Never", 0 )
         ]
 
 

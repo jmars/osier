@@ -3412,7 +3412,18 @@ elmerr a3_given_rank2 'a `type` binder is allowed only in a function'"'"'s argum
 # boundary with teeth (the row goes RED the day the gap closes).
 #
 # The arithmetic from main's 605 registered checks is 605 + 4 = 609.
-givenreject a3_given_wildcard a3_given_wildcardlib 'no instance for A3GivenWildcard.Show a'
+# P0_BARE's fail-closed value arm MOVED this row's message, and the move is
+# recorded rather than papered over: under a wildcard import the class name is
+# what the type table cannot resolve (TODOS 2026-11-24 (9) — `exposing (..)`
+# does not populate the bare tables), so the converter SELF-QUALIFIES it to
+# `A3GivenWildcard.Show`, which no arity table keys. The value arm used to admit
+# that name ("no arity, no information") and the refusal arrived later as the
+# missing instance; it is now fail-closed, so the same bind is refused first as
+# a kind error. Still a REFUSAL, never a silently chosen instance — and the
+# missing-instance path itself stays pinned by `a3_given_none` below. Lifting
+# the wildcard-import limitation makes this row move back (the name would
+# resolve and the instance refusal would win again).
+givenreject a3_given_wildcard a3_given_wildcardlib 'cannot unify a with A3GivenWildcard.Show a'
 
 GA="$ROOT/examples/research/given-alternative"
 GC="$ROOT/examples/research/given-codec"
@@ -3521,6 +3532,58 @@ elmerr hkt_noarity 'cannot unify number with List Int Int'
 # the guard needs is `Env.ctorArities` -> `Unify.State.ctorArities`.
 elmerr hkt_partial_saturated 'List is a type, not a type constructor: Functor'"'"'s parameter f expects Type -> Type'
 elmerr hkt_partial_overapply 'cannot unify f with HktPartialOverapply.Const Int String'
+
+# --- P0_BARE: a VALUE-type variable does not hold a partially applied CONSTRUCTOR ---
+#
+# The other side of P10's arity table: `kindAdmitsBinding`'s `KType` arm used to
+# admit ANYTHING, so a `type f.` binder that nothing head-applies — kinded
+# `Type`, since prescan clause (1) has no arity for it and clause (2) sees only
+# a class parameter — bound `f := Const c` freely. A value type is a COMPLETE
+# type, and a `TCon n args` is one exactly when `n` is SATURATED, so the arm now
+# asks the same table the constructor arm asks. The fixture compiled on the base
+# (the accept this unit closes); a name NEITHER table knows was initially left
+# admitted there (no arity read as no information), and the row below closes
+# that residual class — fail-closed, see P0_BARE_UNDECL. The table is the merged
+# environment's arities UNIONED with `Builtins.typeConstructorArities`, so a
+# builtin spelling (`List`, which no unit declares) is answered instead of
+# falling into that fallback.
+elmerr p0_bare 'cannot unify a with P0Bare.Const a'
+
+# --- P0_BARE_BUILTIN: the builtin spelling of the same hole ---
+#
+# `List` has no declaring type, so `Env.ctorArities` (qualified result names)
+# omits it and the "unknown name" fallback admitted a bare `List` at a
+# value-type variable — the same partial application as `p0_bare`, through the
+# table's key gap. Seeding the builtin arities (`Builtins.typeConstructorArities`,
+# arity 1) closes it; a SATURATED `List c` is a complete type and stays a legal
+# accept (`P0_BARE (j)` in TestMain pins that side).
+elmerr p0_bare_builtin 'cannot unify a with List'
+
+# --- P0_BARE_UNDECL: a name NOBODY declares — the residual class, closed ---
+#
+# The two rows above are answered by the arity TABLE; this one is the class
+# the table cannot answer at all. A name no unit declares (`Foo`) has no
+# constructor scheme, so `Env.ctorArities` cannot key it and the builtin table
+# has no entry — before this row the value arm read "no arity" as "no
+# information" (`Nothing -> True`) and admitted the bind, which is why the
+# reviewer's `Foo` probe compiled on the previous arm. The arm is now
+# fail-closed over an AUTHORITATIVE table (non-empty: the checker's seed),
+# which is sound only because that seed also carries the builtin AND primitive
+# spellings — `Int` is a `TCon` with arity 0 and an ordinary value bind must
+# still answer. An empty table stays the historical "no table" reading.
+elmerr p0_bare_undecl 'cannot unify a with P0BareUndecl.Foo'
+
+# --- P0_BARE_JSARRAY: the reviewer's F2 falsifier ---
+#
+# `JsArray`/`Stream` are opaque VM types with no declaring unit, so
+# `Builtins.typeConstructorArities` carries them (arity 1 / 0) alongside the
+# primitives. The probe that motivated the entry is REFUSED — but note HOW: the
+# converter self-qualifies an unresolvable spelling (`P0BareJsArray.JsArray`,
+# `qualifyTypeName` has no JsArray special case), so the refusal arrives through
+# the fail-closed fallback above rather than through the table row. The row is
+# still the truthful data and answers the U1 seat (`Env.kindOfName` dequalifies
+# before its lookup), which is why it is pinned rather than dropped.
+elmerr p0_bare_jsarray 'cannot unify a with P0BareJsArray.JsArray'
 
 # ==================== A5 U4: THE EXAMPLE (examples/research/a5-hkt/) =======
 #
@@ -3724,7 +3787,6 @@ fi
 
 # ============================ PHASE 2: batch compile ============================
 # Build the manifest {groups:[{sources:[...],output:"..."}]} and run.js ONCE.
-#
 # ONE COMPILE PER GROUP: two registrations whose (output, sources, ENTRY) are
 # identical ARE the same compile — today that is `sub`'s two `run` rows (the
 # same argv-less module compiled once and run twice, `10 3` then `3 10`), which

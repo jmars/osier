@@ -77,8 +77,15 @@ n args` does not say whether `args` is the constructor's whole application or a
 PREFIX of it — and without it a saturated application (`List Int`) and a
 partially applied constructor (`Const b`) are the same shape. `Env.ctorArities`
 builds it from the MERGED environment's constructor schemes (every ADT this
-compilation declares); `emptyState` has NO table, which is the fail-closed
-direction (an unknown name admits no partial application).
+compilation declares) and `Builtins.typeConstructorArities` adds the BUILTIN
+and PRIMITIVE spellings (`List`, `Stream`, `Int` …), which no declared type
+owns. A name neither table knows has no arity, and when the table is
+authoritative (non-empty) the value arm REFUSES it while the constructor arm
+refuses it too — fail-closed, since an unmeasurable application is the shape
+both arms exist to catch. `emptyState` has NO table, which keeps the pre-P10
+readings (an unknown name at a value variable admits no partial application
+there either once a table is present, and with no table at all the historical
+admission stands).
 -}
 type alias State =
     { subst : Subst
@@ -107,9 +114,11 @@ emptyState =
 
 
 {-| Seed the constructor-arity table (the P10 kind guard's input). The checker
-calls it ONCE per unit from `Env.ctorArities`; a state without it — every
-`TestMain` unit row that builds `emptyState` — keeps the pre-P10 readings, so a
-partial application is refused there and no row moves by omission.
+calls it ONCE per unit with `Env.ctorArities` unioned with
+`Builtins.typeConstructorArities` (the builtin spellings); a state without it —
+every `TestMain` unit row that builds `emptyState` — keeps the pre-P10
+readings, so a partial application is refused there and no row moves by
+omission.
 -}
 withCtorArities : Dict String Int -> State -> State
 withCtorArities arities state =
@@ -811,20 +820,72 @@ bindVar branch state v t =
 
 
 {-| May `bindVar` commit a variable of this kind to `t`? A VALUE type (`KType`)
-admits any value type (the label/label-value guards are separate arms); a
-CONSTRUCTOR variable (`KArrow`) admits a bare `TCon n []` (a constructor value,
-P18) or — P10 — a partially applied constructor: `TCon n args` whose arity
-leaves exactly this variable's kind (`arity - length args == kindArity kind`).
-`arity` comes from `State.ctorArities`, and a name the table does not know is a
-REFUSAL, never a guess — that is what keeps a saturated `List Int` (arity 1,
-one argument, `Type -> Type` wanted: 0 /= 1) refused while `Const b` (arity 2,
-one argument: 1 == 1) is admitted. A `KRow` variable is bound by `bindRowVar`,
-never here, and `KLabel` has its own arm.
+admits a COMPLETE type — a `TCon` is one once its arity no longer exceeds its
+argument count, so a PARTIALLY APPLIED constructor (kind `Type -> Type -> …`) is
+not (the label/label-value guards are separate arms). A CONSTRUCTOR variable
+(`KArrow`) admits a bare `TCon n []` (a constructor value, P18) or —
+P10 — a partially applied constructor: `TCon n args` whose arity leaves exactly
+this variable's kind (`arity - length args == kindArity kind`). `arity` comes
+from `State.ctorArities`, and a name the table does not know is a REFUSAL at a
+constructor variable, never a guess — that is what keeps a saturated `List Int`
+(arity 1, one argument, `Type -> Type` wanted: 0 /= 1) refused while `Const b`
+(arity 2, one argument: 1 == 1) is admitted. A `KRow` variable is bound by
+`bindRowVar`, never here, and `KLabel` has its own arm.
 -}
 kindAdmitsBinding : Dict String Int -> Kind -> Type -> Bool
 kindAdmitsBinding arities kind t =
     if kind == KType then
-        True
+        -- A value-type variable holds a COMPLETE type, so a PARTIALLY APPLIED
+        -- constructor — a `TCon n args` whose arity exceeds its argument count,
+        -- kind `Type -> Type -> …` — is not one. Before this arm read the table
+        -- it admitted anything, so a `type f.` binder that nothing head-applies
+        -- is kinded `KType` (prescan clause (1) has no arity for it, clause (2)
+        -- only sees a class parameter) and a partial application bound it
+        -- freely — the P10 opening reached through a value-type variable.
+        -- MEASURED, the red-first shape: `bad : (type f. f -> Int) -> Const c
+        -- -> Int` bound `f := Const c` and compiled.
+        --
+        -- A name the table does not know is REFUSED, because a name with no
+        -- arity is exactly the shape this arm exists to catch: `Foo c` (an
+        -- undeclared spelling — the converter self-qualifies it, no ctor
+        -- scheme keys it) is a partial application the table cannot measure,
+        -- and the old ADMISSION here left the whole class open (MEASURED: `bad
+        -- : (type f. f -> Int) -> Foo -> Int` with `Foo` declared nowhere
+        -- COMPILED). The table is this arm's only kind channel, so the
+        -- refusal is only sound over a table that is COMPLETE, which is why
+        -- the checker's seed (`Infer.seedTop`: `Env.ctorArities` unioned with
+        -- `Builtins.typeConstructorArities`) also carries the builtin and
+        -- PRIMITIVE spellings — `Int`/`String`/… are `TCon`s with arity 0 and
+        -- an ordinary value bind must still answer. An EMPTY table is "no
+        -- table" (the `emptyState` readings) and keeps the historical
+        -- admission; the KArrow arm answers the opposite way for an unknown
+        -- name because there the arity IS the question. A bare `TCon n []`
+        -- whose arity is non-zero is the zero-argument case of the same
+        -- partial application and is refused with it. An OVER-applied `TCon`
+        -- (`Const Int String Int`) is left ADMITTED: it has no kind at all
+        -- rather than an arrow one, and its arity check is the parked P2 seat —
+        -- `hkt_partial_overapply` pins that the refusal a reader sees for it is
+        -- the CONSTRUCTOR variable's (`cannot unify f with …`, kind mismatch),
+        -- and this arm must not answer first.
+        case t of
+            TCon name args ->
+                case Dict.get name arities of
+                    Just arity ->
+                        arity - List.length args <= 0
+
+                    Nothing ->
+                        -- FAIL-CLOSED when the table is AUTHORITATIVE: a name
+                        -- it does not know has no arity, and no arity is
+                        -- exactly the `List`-shaped hole (an undeclared name
+                        -- spelling). An EMPTY table is "no table" — the
+                        -- pre-P10 readings that `emptyState` and every literal
+                        -- `State` in TestMain keep; no caller that has arity
+                        -- information passes an empty one (the checker's seed
+                        -- always carries the builtin/primitive spellings).
+                        Dict.isEmpty arities
+
+            _ ->
+                True
 
     else if Rep.isArrowKind kind then
         case t of

@@ -240,8 +240,18 @@ inferUnitHatch hatch env file =
         ( top, unsignatured, state0 ) =
             -- The constructor-arity table the unifier's kind guard reads (P10):
             -- built from the MERGED environment, so a constructor declared in
-            -- any unit of this compilation is known at every use site.
-            seedTop env selfStr names (Uni.withCtorArities (Env.ctorArities env) Uni.emptyState)
+            -- any unit of this compilation is known at every use site. The
+            -- BUILTIN arities are unioned in too: they carry the UNQUALIFIED
+            -- spellings a `TCon` uses for a type no unit declares (`List` has
+            -- no declaring type, so `Env.ctorArities` — keyed by qualified
+            -- result name — omits it, and the guard's "unknown name" fallback
+            -- then admitted a bare `List` at a value-type variable). Keys
+            -- cannot collide: the env's are qualified, these are not.
+            seedTop env selfStr names
+                (Uni.withCtorArities
+                    (Dict.union (Env.ctorArities env) Builtins.typeConstructorArities)
+                    Uni.emptyState
+                )
 
         ctx =
             { self = self
