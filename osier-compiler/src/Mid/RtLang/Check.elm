@@ -3622,7 +3622,7 @@ initFieldsWalk ctx sname info name fields seen =
 
 
 {-| B3 (plan Q5) — the ARRAY BINDER `word[N] a;` / `word[N] a = { e1, ..,
-eN };`.  Four judgments, all loud:
+eN };`.  Five judgments, all loud:
 
   1. the type must be an ARRAY (`TArray`) — the arm is only reachable that
      way, so a non-array here is a lowerer/parser drift, reported as such;
@@ -3636,7 +3636,11 @@ eN };`.  Four judgments, all loud:
      program did not spell would put tag-0 handles in the `val` elements it
      skipped — a garbage-tag trap manufactured by the compiler, which is
      exactly what the bare declaration (a `memset`) does NOT do (it zeroes
-     all of them, visibly).
+     all of them, visibly);
+  5. the ELEMENT struct's reference field must not sit in a UNION block (J18,
+     fix round 2).  The array block owns the element storage, so no rooting
+     covers a dynamic-class word in it — the same refuse the struct-BIND seat
+     makes, reached through the only binder a `Leaf[2] xs;` can spell.
 
 A nested-array element cannot be initialised from a value (`{{1,2},{3,4}}` is
 not in this grammar): the reject names the leaves' spelling.
@@ -3657,6 +3661,23 @@ checkArrayBind ctx aty name init =
                             (reject ctx "J5"
                                 ("'" ++ name ++ "' is already a binder in scope") |> withTitle "NAMING PROBLEM"
                                 |> withHint "rename the new binder, or store into the existing array's elements"
+                            )
+
+                    else if arrayElemUnrootable ctx elem then
+                        Err
+                            -- J18 (mid-c scan-map, fix round 2): the BARE
+                            -- array-of-struct binder is J18's array seat.  Its
+                            -- element struct's storage is the array block, and
+                            -- no rooting covers a union-block word there either
+                            -- (`structRootPushes` roots a struct LOCAL's words
+                            -- by the ONE table, which lists nothing for a union
+                            -- word) — so a `Leaf[2] xs;` whose `Leaf` carries a
+                            -- union `val` used to compile unrooted and go
+                            -- silently stale at the first collection.
+                            (reject ctx "J18"
+                                ("'" ++ typeStr aty ++ " " ++ name ++ "' — an array local whose reference field sits in a union block cannot be rooted")
+                                |> withTitle "UNROOTABLE LOCAL"
+                                |> withHint "keep the union's words word-class, or hold the elements behind a `*S` you root yourself"
                             )
 
                     else
@@ -3707,6 +3728,37 @@ checkArrayBind ctx aty name init =
                 (reject ctx "INTERNAL"
                     ("an ARRAY binder needs an array type, got " ++ typeStr aty)
                 )
+
+
+{-| (mid-c scan-map, fix round 2) J18's ARRAY SEAT: `True` when a bare array
+binder's ELEMENT type puts a reference in a union block, at any depth.
+
+WHY THE BINDER NEEDS ITS OWN SEAT: `Leaf[2] xs;` allocates its element block
+itself (`arrayAlloc`/`arrayZero`), so `structRootPushes` — which walks ONE
+struct type's field words at a struct LOCAL's declaration — never sees it, and
+`structLocalRefusal` was never asked.  MEASURED pre-fix: writing a `val` into
+`xs[0].v`, churning 300000 allocations, then reading it back printed 0 at the
+DEFAULT heap and at 16 MB versus 1 at 2048 MB, with zero registry traffic in
+the emit (handoff-midc-scanmap-result, w593's F2).
+
+The walk mirrors `valWordsAt`'s own shapes: `TStruct` asks the SAME
+`Env.unrootable` conjunction the struct-bind seat asks, and a nested array
+(`Leaf[2][3] xs`) recurses because the element stride covers the whole run —
+there is one answer per element struct, not one per dimension.  A `val` ARRAY
+element is deliberately not refused here: its handles are rootable by offset
+and the shape is legal (`val[1] a;` in the user-mid fixtures).
+-}
+arrayElemUnrootable : Ctx -> Type -> Bool
+arrayElemUnrootable ctx elem =
+    case elem of
+        TStruct sname ->
+            structLocalRefusal ctx.env.unrootable sname
+
+        TArray inner _ ->
+            arrayElemUnrootable ctx inner
+
+        _ ->
+            False
 
 
 arrayElemWalk : Ctx -> Type -> String -> List Exp -> Int -> Result MidcError ()

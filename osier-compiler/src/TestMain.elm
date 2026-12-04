@@ -31192,6 +31192,16 @@ midcPallocRootRows rt rawMidText =
             Ok _ ->
                 False
         )
+    , check "SL-k (mid-c scan-map FIX ROUND 2) THE BARE ARRAY-OF-STRUCT BINDER HAS ITS OWN J18 SEAT: `Leaf[2] xs;` whose element struct carries a union `val` is refused at the DECLARATION — banner `UNROOTABLE LOCAL`, a rule naming the binder `'Leaf[2] xs'` and \"union block\" — because the array block owns its element storage, so `structRootPushes` (which walks ONE struct type's field words at a struct LOCAL's declaration) never sees it and there was no refuse either. MEASURED pre-fix: this exact source COMPILED with zero registry traffic and printed 0 at the default heap and at 16 MB versus 1 at 2048 MB; post-fix it refuses alloc-blind. The seat is keyed on `structLocalRefusal`'s unrootable answer, never on \"array\": a `val[1] a;` binder and a word-only union's array stay LEGAL"
+        (case emitUserSsaSeeded rt slArrayBindUnionMid of
+            Err msg ->
+                String.contains "UNROOTABLE LOCAL" msg
+                    && String.contains "'Leaf[2] xs'" msg
+                    && String.contains "union block" msg
+
+            Ok _ ->
+                False
+        )
     ]
 
 
@@ -39312,6 +39322,17 @@ well as its `TStruct` arm to refuse it.
 slArrayUnionLocalMid : String
 slArrayUnionLocalMid =
     "module Uslna\nstruct Leaf { tag : word; union { n : word; v : val; }; }\nstruct Holder { w : word; xs : Leaf[2]; }\ndefun Uslna.read(a0 : word) -> word {\n  Holder h;\n  h.w = 5;\n  return [word](h.w);\n}"
+
+
+{-| (mid-c scan-map FIX ROUND 2) J18's BARE-ARRAY-BINDER population: the
+union-valued struct is the ELEMENT of the local's own array — no struct LOCAL
+wraps it, so the struct-bind seat never runs, and the array block owns the
+element storage so `structRootPushes` never sees it either.  Alloc-blind: the
+defun below never allocates, and the refuse still fires at the declaration.
+-}
+slArrayBindUnionMid : String
+slArrayBindUnionMid =
+    "module Uslab\nstruct Leaf { tag : word; union { n : word; v : val; }; }\ndefun Uslab.read() -> word {\n  Leaf[2] xs;\n  xs[0].n = 5;\n  return [word](xs[0].n);\n}"
 
 
 {-| (mid-c scan-map) ONE DEFUN'S OWN EMIT — from its signature line to the next
