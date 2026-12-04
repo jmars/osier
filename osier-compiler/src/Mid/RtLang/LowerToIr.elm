@@ -227,7 +227,7 @@ freshLabels st =
 -- `RtLayout.valLayout.` prefix, so that sweep is a search, not a re-read.
 mkNilExp : Exp
 mkNilExp =
-    Unsafe (RawMkValue { tag = RtLayout.valLayout.tagNil, words = [] })
+    Unsafe (RawMkValue { tag = RtLayout.tagNil, words = [] })
 
 
 
@@ -2406,7 +2406,7 @@ word it has already lowered.
 -}
 boolToVal : Exp -> Exp
 boolToVal word =
-    Unsafe (RawMkValue { tag = RtLayout.valLayout.tagBoolean, words = [ word ] })
+    Unsafe (RawMkValue { tag = RtLayout.tagBoolean, words = [ word ] })
 
 
 {-| Does this expression have class `bool`?  The LOWERING's mirror of
@@ -2984,7 +2984,7 @@ buildBuiltin : Builtin -> List Exp -> Result MidcError Exp
 buildBuiltin b es =
     case b of
         MkNum ->
-            buildMk RtLayout.valLayout.tagNumber es
+            buildMk RtLayout.tagNumber es
 
         MkNumAssert ->
             -- THE ASSERTED FIXNUM (perf payload u1): one node, its own
@@ -2999,24 +2999,24 @@ buildBuiltin b es =
                     Err arityBug
 
         MkBool ->
-            buildMk RtLayout.valLayout.tagBoolean es
+            buildMk RtLayout.tagBoolean es
 
         MkNil ->
             case es of
                 [] ->
-                    Ok (Unsafe (RawMkValue { tag = RtLayout.valLayout.tagNil, words = [] }))
+                    Ok (Unsafe (RawMkValue { tag = RtLayout.tagNil, words = [] }))
 
                 _ ->
                     Err arityBug
 
         MkStr ->
-            buildMk2 RtLayout.valLayout.tagString es
+            buildMk2 RtLayout.tagString es
 
         MkFlt ->
-            buildMk RtLayout.valLayout.tagFloat es
+            buildMk RtLayout.tagFloat es
 
         MkVec ->
-            buildMk2 RtLayout.valLayout.tagVector es
+            buildMk2 RtLayout.tagVector es
 
         MkVal ->
             -- The generic value constructor: `mkval(tag, words..)`.  The tag
@@ -3169,7 +3169,7 @@ buildBuiltin b es =
                                         (RawBin
                                             { op = RSub
                                             , a = Lit (LNumber 1)
-                                            , b = Unsafe (RawTagIs { value = v, tag = RtLayout.valLayout.tagNil })
+                                            , b = Unsafe (RawTagIs { value = v, tag = RtLayout.tagNil })
                                             }
                                         )
                                 }
