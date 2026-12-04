@@ -174,31 +174,27 @@ word32ProbeModule =
     WasmEmit.word32ProbeModule RtLayout.word32Layout
 
 
-{-| THE WORD32 PROGRAM GATE (VAL-REMOVAL V2, J4b).  The value model IS ported
-now — the boundary marshalling (`wordHelperFunc`'s word twins, proved by
+{-| THE WORD32 PROGRAM GATE IS OPEN (J4/J6).  The 4-byte word IS this lane's
+value model — the boundary marshalling (`wordHelperFunc`'s word twins, proved by
 `tools/wasm/w32-boundary-probe.js`), the boot printer, the JS host's word half
 and the in-wasm seats (`wordTagIsBytes`/`wordPayloadBytes`/`wordField32Bytes`/
-`wordMkValueBytes` and the arms that reach them) — and the gate stays CLOSED
-because the port's ORACLE, the natrun sweep, has not been run green yet.  A
-program at word32 still refuses BY NAME here rather than landing unproven: the
-U1b/U1c-1 fail-closed rule, and the same reason a refusal has to say WHAT
-remains.  THE GAPS NAMED, so the next unit does not have to rediscover them:
-the TWO CLOSURE MARSHALLING SEATS (`__box_lambda`/`__unbox_lambda`) TRAP on
-purpose (a w32 closure body is [code, arity-as-fixnum, captures..] and the host
-handle's seat was never read at this width); the sweep and the flip happen
-TOGETHER, and the gate opens only on a green sweep.
+`wordMkValueBytes` and the arms that reach them) — so a w32 program compiles and
+runs.  `compileEntryAt` therefore has no refusal branch: `isWord32Layout` is a
+SELECTION check (`layoutOf` answers that one instance), not a gate.
+
+THE LANE'S PROOF IS THE GATE'S ROW SET, not a frozen baseline (ledger #1249):
+`tests/elm-fixtures/run-elm-gate.sh` compiles `jsrun`/`jsfallback` artifacts
+through this door at `QBE_WORDWIDTH=32`, runs each under `node`, and requires
+its stdout to equal the SAME `expected/<name>.txt` the native twin checks in
+that same run.  THE FRONTIER — what w32 does not do yet — is named there beside
+the lists, so an unregistered row says so instead of silently proving nothing:
+the two closure marshalling seats (`__box_lambda`/`__unbox_lambda`) still TRAP
+by design at this width, and the first end-to-end row is `nested`.
 -}
-word32ProgramRefusal : String
-word32ProgramRefusal =
-    "wasm: the 4-byte word value model is PORTED (J4b: the boundary marshalling, the boot printer, the JS host's word half and the in-wasm value-model seats) but the natrun sweep that would prove it has not run green yet, so a w32 PROGRAM still refuses BY NAME (VAL-REMOVAL V2 / J4b). REMAINING: the two closure marshalling seats (__box_lambda/__unbox_lambda) TRAP by design at this width, and the sweep must be green before this gate opens. The width-32 layout itself is proven by word32ProbeModule (R5)"
 
 
 compileEntryAt : RtLayout.ValLayout -> MidRt.Runtime -> List String -> List String -> List String -> String -> Bool -> Result String String
 compileEntryAt layout rt corpusSources groupSources groupMids entryKey typeCtlLit =
-    if RtLayout.isWord32Layout layout then
-        Err word32ProgramRefusal
-
-    else
     -- W3: the group's user `.mid` modules are loaded FIRST, through the QBE
     -- lane's own two-phase loader (`Mid.QbeModule.loadUserMids`: parse all,
     -- then check+lower each against the runtime's exported keys UNION every
@@ -932,8 +928,8 @@ runtimeTainted rt =
 {-| From units to the SPLIT program: one `compileUnitJoin` per unit with the
 group's own infix table and the checker's per-node types, the unsafe-node audit
 over the ELM PROGRAM (the `.mid`/runtime side is the sanctioned unsafe lane),
-then the runtime's two halves at the val-arm representation flags (`Mid.Js.Emit`'s
-value model is the val arm's — `QBE_VALREP=val`).
+then the runtime's two halves (`programPair True True True` — the splice's only
+arm parameter is the WIDTH now, and this lane's value model is the 4-byte word).
 -}
 lowerUnits :
     MidRt.Runtime
