@@ -1922,16 +1922,30 @@ moduleTarget =
         )
 
 
-{-| The header: `module Name` (optional, at most one, first), then
-`export*`.  Both halves hand back their empty form without committing when
-the next line is not theirs, so the whole header is OPTIONAL.
+{-| The header: `module Name` (optional, at most one, first), then a
+`type`-export/`export` block.  Both halves hand back their empty form without
+committing when the next line is not theirs, so the whole header is OPTIONAL.
+
+A TYPE-EXPORT line (`export type <Mod>.<Name>`) produces NO `Export` — see
+`exportLine` for why the carry is the resolver unit's — so the accumulator
+drops it and every other line appends.
 -}
 header : ParserFast.Parser Header
 header =
     ParserFast.map2
         (\mname exports -> { name = mname, exports = exports })
         moduleNameLine
-        (ParserFast.loopWhileSucceeds exportLine [] (\e acc -> acc ++ [ e ]) identity)
+        (ParserFast.loopWhileSucceeds exportLine []
+            (\line acc ->
+                case line of
+                    Just e ->
+                        acc ++ [ e ]
+
+                    Nothing ->
+                        acc
+            )
+            identity
+        )
 
 
 -- ============================ file-scoped declarations (U1) ============================
@@ -2515,17 +2529,46 @@ moduleName =
     surfaceName
 
 
-{-| One `export key : ty markers` line, entered by peeking for the
-`export` token exactly (the key is read verbatim by `keyName` — the same
-reader as the defun header, so the two can never disagree on a key's
-spelling).
+{-| One export-block line, entered by peeking for the `export` token exactly
+(the key is read verbatim by `keyName` — the same reader as the defun header,
+so the two can never disagree on a key's spelling).
+
+TWO LINES LIVE HERE (handoff-midc-xmod-types P1):
+
+  * `export key : ty markers` — an export ENTRY, `Just`.
+  * `export type <Mod>.<Name>` — a TYPE EXPORT, `Nothing`. The `type` keyword is
+    peeked AFTER `export` and the peek is NON-COMMITTED, so a defun export's
+    line is read exactly as before (the `export` dispatch above already
+    committed on the keyword; the second dispatch commits only when the next
+    token is `type`).
+
+WHY `Nothing` AND NOT A CARRIED ENTRY, STATED PLAINLY (the phase boundary):
+the carrier is `Ast.Header.typeExports` plus its two copy sites in
+`Mid/Rt.elm` (`ParsedUserModule` and the `Module` it builds), and those files
+belong to the RESOLVER unit (P2), not this one. An entry carried in the
+EXISTING shape would be a lie the checker cannot tell from a defun export:
+`Header.exports : List Export` is `{ key, sig }`, and `Check.checkExportsMidc`
+refuses any entry whose key names no defun ("names no defun in the module") —
+so a type export smuggled in there would refuse every legal module. So this
+unit contributes the GRAMMAR (which is what moves every xmod fixture from a
+PARSE reject to the importer's J11 — the red-first evidence the fixtures
+exist for) and the carry lands with the resolver.
+
+WHAT IS VALIDATED HERE: the exported name is the KEY grammar's (`keyName`
+reads the dotted token — `isTokenChar` already includes `.`, which is why
+`Foo.S` needs no lexer change) and it must be QUALIFIED (`hasDot`): the
+identity being declared is (module name, bare name), so a bare spelling is a
+loud reject here rather than a silent no-op. Ownership (the prefix must be the
+module's OWN name) and "the name is a declaration of this module" need the
+module's name and its decls, which this parser does not have — they are the
+resolver's judgments (P2).
 -}
-exportLine : ParserFast.Parser Export
+exportLine : ParserFast.Parser (Maybe Export)
 exportLine =
     ParserFast.offsetSourceAndThen exportLineAt
 
 
-exportLineAt : Int -> String -> ParserFast.Parser Export
+exportLineAt : Int -> String -> ParserFast.Parser (Maybe Export)
 exportLineAt offset src =
     let
         at =
@@ -2534,14 +2577,52 @@ exportLineAt offset src =
     case tokenAtOff at src of
         Just ( "export", _ ) ->
             skipWsCommentsFollowedBy
-                (ParserFast.map2
-                    (\key sig -> { key = key, sig = sig })
-                    (spelled "export" keyName)
-                    (spelled ":" exportSig)
+                (spelled "export"
+                    (ParserFast.offsetSourceAndThen
+                        (\afterExport src2 ->
+                            case typeTokenAtOff (skipWsCommentsAt afterExport src2) src2 of
+                                Just ( "type", _ ) ->
+                                    spelled "type" (ParserFast.map (\_ -> Nothing) exportTypeName)
+
+                                _ ->
+                                    ParserFast.map Just
+                                        (ParserFast.map2
+                                            (\key sig -> { key = key, sig = sig })
+                                            keyName
+                                            (spelled ":" exportSig)
+                                        )
+                        )
+                    )
                 )
 
         _ ->
             ParserFast.problem "expected `export` or `defun` (or the end of the program)"
+
+
+{-| The exported type's name: `<Mod>.<Name>`, read with the KEY token reader so
+the spelling is the key grammar's, and REFUSED when unqualified (see
+`exportLine`). The value is discarded — the carrier is the resolver's.
+-}
+exportTypeName : ParserFast.Parser String
+exportTypeName =
+    ParserFast.offsetSourceAndThen
+        (\offset src ->
+            case keyTokenAtOff offset src of
+                Just ( tok, _ ) ->
+                    if not (isValidKey tok) then
+                        ParserFast.problem
+                            ("expected an exported type name (a dotted `Mod.Name`, e.g. Shapes.Pt), found `" ++ tok ++ "`")
+
+                    else if not (hasDot tok) then
+                        ParserFast.problem
+                            ("an exported type is declared by its module: write `<Mod>.<Name>`, found `" ++ tok ++ "`")
+
+                    else
+                        spelled tok (succeed tok)
+
+                Nothing ->
+                    ParserFast.problem "expected an exported type name (`<Mod>.<Name>`)"
+        )
 
 
 {-| `ty markers` — the declared type expression plus the postfix marker

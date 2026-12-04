@@ -1,0 +1,22 @@
+// xmod-priv.mid — F5's EXPORTER (plan §4 D-F5): a struct the module DECLARES but
+// does not export.
+//
+// `struct Secret` is file-private. There is no `export type Priv.Secret`, so
+// the design's visibility rule (§B2: a type is visible iff its exporter lists it
+// in an `export type` line — the defun rule's twin, "an UNEXPORTED defun is
+// MODULE-PRIVATE") says a sibling module may not name it. This module itself is
+// perfectly legal: `mk` is an ordinary word defun.
+//
+// NO TYPE EXPORT LINE, DELIBERATELY: this module PARSES today (nothing here is
+// new grammar), so the group's first refusal is in xmod-snoop.mid and the row
+// measures the snoop's seat alone.
+module Priv
+
+export Priv.mk : word -> word
+
+struct Secret { k : word; }
+
+
+defun Priv.mk(a : word) -> word {
+  return (a + 1);
+}

@@ -1,0 +1,42 @@
+// xmod-ulocal.mid — F7b: A UNION-CARRYING IMPORTED STRUCT AS A LOCAL
+// (plan §4 D-F7b, §S4 / §B5).
+//
+// `U.Box b;` is the local that J18 refuses, and this module is the ONE shape
+// that can observe §S4's silent hole: if the checker's unrootable set is built
+// from the module's own decls instead of the EFFECTIVE ones (the injected
+// decls), the name is unknown and the refusal is J11; if the CHECKER sees the
+// injection but the resolution is missing entirely, the local would compile and
+// the `val` word in the union would be a stale pointer after the allocating
+// call — at QBE_HEAP_MB=16 that prints 0 where the live value says 1 (the
+// measured F2b symptom class).
+//
+// WHERE THE REFUSAL IS (MEASURED on the pre-P1 tree, `export type` stripped so
+// the parse gets past it): the struct-LOCAL bind seat, `'U.Box b' — no such
+// struct is declared in this module` (Check.elm:3480-3500) — a different
+// message from the binder J11 F1 shows, because a struct local is checked by
+// the declaration. AFTER P2, J18 by the imported name:
+// `'U.Box b' — a struct local whose reference field sits in a union block
+// cannot be rooted`. The row's expected substring moves at P2; that move is the
+// evidence.
+module L
+
+export L.go : val -> val
+
+export L.churn : val -> val
+
+defun L.churn(n : val) -> val {
+  if (payload(n, 0) == 0) {
+    return mknil;
+  } else {
+    allocraw(24);
+    return call L.churn(mknum(payload(n, 0) - 1));
+  }
+}
+
+defun L.go(dummy : val) -> val {
+  U.Box b;
+  b.tag = 0;
+  b.v = mknum(41);
+  val junk = call L.churn(mknum(300000));
+  return mknum(payload(b.v, 0));
+}

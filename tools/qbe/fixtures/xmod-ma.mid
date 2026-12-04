@@ -1,0 +1,40 @@
+// xmod-ma.mid — F6's HALF A (plan §4 D-F6): a struct whose POINTER FIELD names
+// a struct in ANOTHER module, and a reader that walks the cycle.
+//
+// `struct A { b : *Mb.B; }` and Mb's `struct B { a : *Ma.A; }` are a MODULE
+// CYCLE. §B4 resolves it with a HEADER-FIRST pass (every module is parsed before
+// any is checked, so neither module is "first"), and the by-POINTER cycle is
+// legal: `structSizeOf` only refuses a BY-VALUE cycle.
+//
+// F6neg (xmod-cyc-a.mid/xmod-cyc-b.mid) is the same two structs BY VALUE, and
+// IS refused ("contains itself BY VALUE"). The pair is the point: a resolver
+// that accepted the pointer case by accident (say, by refusing nothing) would
+// pass F6 and fail F6neg; one that refused both would fail F6.
+//
+// REVISION to §4 F6, STATED (this unit): §4 spells `export Ma.peek : *Ma.A ->
+// word`. That needs P3's `OPtr`, and §5's P2 gate expects F6 green at P2 — the
+// two cannot both hold. So `peek` takes the address as a `word` and casts here,
+// the same erasure as xmod-shapes.mid; the nominal `OPtr` signature is pinned
+// by F3/F4 and not needed twice.
+//
+// WHERE THE REFUSAL IS: TODAY the `export type` line is a PARSE reject; after
+// P1 this module refuses J11 at the DECL — `struct 'A' field type '*Mb.B' names
+// no declared struct` (S-b, `fieldTySize`, Check.elm:2000-2020), which is a
+// different seat from the binder J11 F1 shows; after P2 the walk compiles and
+// the row prints 7.
+module Ma
+
+export type Ma.A
+
+export Ma.peek : word -> word
+
+struct A {
+  b : *Mb.B;
+  n : word;
+}
+
+
+defun Ma.peek(w : word) -> word {
+  *A p = [*A](w);
+  return p->b->a->n;
+}

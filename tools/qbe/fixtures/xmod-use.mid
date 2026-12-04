@@ -1,0 +1,27 @@
+// xmod-use.mid — F1: IMPORT A STRUCT TYPE AND READ A FIELD (plan §4 D-F1).
+//
+// `*Shapes.Pt` here names a struct declared in ANOTHER module of this group.
+// The SPELLING already parses today (`isTokenChar` includes `.`,
+// Parse.elm:4502-4504; `ptrPointeeAt` reads the token into `PStruct tok`), so
+// the refusal is the CHECKER's, never the parser's:
+//
+//   TODAY (and after P1, which only teaches the `export type` line):
+//     J11, `pointer type '*Shapes.Pt' names no declared struct`
+//     (Check.validateTypeAt, S-a, Check.elm:2981-3004) — `Env.structs` is a
+//     BARE-name table built from THIS module's own decls (Check.elm:713-734).
+//   AFTER P2 (the resolver injects Shapes' `Pt` as `Shapes.Pt`): this prints
+//     34 — `p->x * 10 + p->y` = 3*10 + 4, read through the EXPORTER's field
+//     offsets (LowerToIr.fieldLoad over `Check.fieldOffset st.decls`).
+//
+// WHAT THE 34 IS LOAD-BEARING ON: the offsets are 0 and 8 (Shapes' `Pt` is
+// two words); a re-derivation that read the importer's OWN table (empty here)
+// cannot produce a number at all, and any wrong offset reads a neighbouring
+// word. The row is a golden, not a shape pin: the value is the claim.
+module Use
+
+export Use.go : val -> val
+
+defun Use.go(dummy : val) -> val {
+  *Shapes.Pt p = [*Shapes.Pt](call Shapes.mk(3, 4));
+  return mknum((p->x * 10) + p->y);
+}

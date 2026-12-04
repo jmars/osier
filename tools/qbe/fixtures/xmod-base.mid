@@ -1,0 +1,66 @@
+// xmod-base.mid — F2's EXPORTER (plan §4 D-F2, the S1a row): two structs, one
+// of them reached only THROUGH the other, both exported by name.
+//
+// REVISION to §4 F2, STATED (this unit): §4 spells `export Base.sum : *Base.Node
+// -> word`. That spelling needs P3's `OPtr` atom, and §5's P2 gate requires F2
+// to be GREEN at P2 ("F2 xmod-shadow -> its golden") — the two cannot both hold.
+// So `Base.sum` takes the address as a `word` and casts INSIDE Base, exactly
+// the erasure xmod-shapes.mid explains; the `OPtr`/nominal-call grammar has its
+// own fixtures (F3 xmod-geo/xmod-pass, F4 xmod-linkbase/xmod-mismatch) and does
+// not need to be pinned twice. WHAT IS LOST: nothing about §S1a — F2's proof is
+// a RUNTIME NUMBER read through offsets, not a signature.
+//
+// THE LAYOUT F2 PINS:
+//   struct Link { n : word; }            // 8 bytes,  `n` at word 0
+//   struct Node { next : *Link; v : word; }  // `next` at 0, `v` at 8
+// and the importer (xmod-shadow.mid) declares its OWN `Link { other; n; }` —
+// 16 bytes, `n` at word 1 — with the SAME FIELD NAME. So an injection that
+// left `next`'s pointee BARE would type-check in the importer (its `Link` does
+// have an `n`) and write `n` at the WRONG offset: silent, no refusal anywhere.
+// Only the re-qualification (§B3's rename, `*Link` -> `*Base.Link`) makes the
+// write land where Base.sum reads it.
+//
+// WHERE THE REFUSAL IS: TODAY the `export type` line is a PARSE reject; after
+// P1 the importer refuses J11 (`pointer type '*Base.Node' names no declared
+// struct`); after P2 this module's layout is what xmod-shadow reads and the row
+// prints 12.
+//
+// WHY THE LINK CELL IS OVER-ALLOCATED (16 bytes for an 8-byte struct): the
+// MUTATION ARM must be in-bounds. With the correct typing the write is word 0;
+// with a bare-name injection it is word 1 — 8 bytes past an 8-byte cell, which
+// would scribble on whatever `allocraw` put next (undefined, possibly a crash).
+// Sixteen bytes makes the wrong arm DETERMINISTIC: Base.sum still reads word 0
+// (the value Base.make stored) and the row prints 4 instead of 12.
+module Base
+
+export type Base.Node
+
+export type Base.Link
+
+export Base.make : word -> word -> word
+
+export Base.sum : word -> word
+
+struct Link { n : word; }
+
+struct Node {
+  next : *Link;
+  v : word;
+}
+
+// `v` for the node, `tailn` for the Link it points at.
+defun Base.make(v : word, tailn : word) -> word {
+  word lraw = allocraw(16);
+  *Link l = [*Link](lraw);
+  l->n = tailn;
+  word raw = allocraw(sizeof(Node));
+  *Node nd = [*Node](raw);
+  nd->v = v;
+  nd->next = [*Link](lraw);
+  return raw;
+}
+
+defun Base.sum(w : word) -> word {
+  *Node p = [*Node](w);
+  return p->v + p->next->n;
+}

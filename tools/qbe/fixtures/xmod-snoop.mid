@@ -1,0 +1,24 @@
+// xmod-snoop.mid — F5: A PRIVATE STRUCT REFUSES BY NAME (plan §4 D-F5, the §B2
+// visibility boundary, and the §S10 message split).
+//
+// This module spells `*Priv.Secret`, which Priv declares and does NOT export.
+//
+// THE MESSAGE IS THE ROW (red-first on the TEXT, not on the failure):
+//   * TODAY: J11 — `pointer type '*Priv.Secret' names no declared struct`
+//     (validateTypeAt, S-a). True and useless: it is the same message an
+//     UNDECLARED name produces, and it is why the privacy rule cannot be
+//     inferred from today's refusal.
+//   * AFTER P2 (the resolver): the resolver knows Priv is in the group and does
+//     not export `Secret`, and refuses with the reason that is actually true —
+//     a message naming `Priv.Secret` and `not exported` (§S10: three different
+//     mistakes, three messages, one J11 seat today).
+// The row's expected substring is TODAY's message; P2 moves it and updates the
+// row. That move IS the evidence this fixture exists to produce.
+module Snoop
+
+export Snoop.go : val -> val
+
+defun Snoop.go(dummy : val) -> val {
+  *Priv.Secret s = [*Priv.Secret](call Priv.mk(41));
+  return mknum(s->k);
+}

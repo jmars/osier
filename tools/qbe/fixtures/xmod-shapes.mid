@@ -1,0 +1,49 @@
+// xmod-shapes.mid — THE EXPORTER of a struct TYPE that crosses a module
+// boundary (handoff-midc-xmod-types plan §4 D-F1; the grammar is §B2's
+// `export type <Mod>.<Name>`).
+//
+// `Pt` is declared HERE and `export type Shapes.Pt` claims it for the group.
+// The BODY never leaves this file: the resolver (§B3) injects the exporter's
+// own declaration into the IMPORTER's `decls`, renamed and re-qualified, so an
+// importer's offsets are this file's layout by construction — "read the
+// exporter's declaration, never a copy".
+//
+// WHERE THE REFUSAL IS, per phase (this row is RED-FIRST by design):
+//   * TODAY (before this unit's P1): `export type Shapes.Pt` is a PARSE
+//     reject — `exportLineAt` (Parse.elm:2528-2544) commits `export`, reads a
+//     key and then REQUIRES `:`. Nothing below this line is reached.
+//   * AFTER P1 (this unit): the line parses and is deliberately carried
+//     NOWHERE yet — the AST slot (`Header.typeExports`) and its `Rt.elm` copy
+//     sites belong to the NEXT unit, so this module parses clean and the
+//     refusal moves to the IMPORTER (see xmod-use.mid):
+//     `pointer type '*Shapes.Pt' names no declared struct` (J11, S-a).
+//   * AFTER P2 (the resolver) F1 goes GREEN: xmod-use prints 34.
+//
+// WHY THE EXPORT IS `word -> word -> word`. An exported defun cannot spell a
+// pointer to a struct yet: `OTy` (Ast.elm:389-397) has no `*Mod.S` atom, and
+// adding `OPtr` is P3 of this plan. `Shapes.mk` therefore RETURNS THE
+// ADDRESS AS A RAW WORD, and the importer writes the J12 view-cast
+// `[*Shapes.Pt](...)` — today's only spelling (`user-mid-wordstruct.mid`'s
+// `hold(p : word)` is the same erasure). F3 (xmod-geo.mid/xmod-pass.mid) is
+// the fixture that pins `OPtr` itself, in its OWN modules, so F1 is not
+// blocked by P3.
+module Shapes
+
+export type Shapes.Pt
+
+export Shapes.mk : word -> word -> word
+
+struct Pt {
+  x : word;
+  y : word;
+}
+
+defun Shapes.mk(a : word, b : word) -> word {
+  // A real heap cell: the importer's field reads must come off the exporter's
+  // layout (the two words at 0 and 8), not off a pointer to nothing.
+  word raw = allocraw(sizeof(Pt));
+  *Pt p = [*Pt](raw);
+  p->x = a;
+  p->y = b;
+  return raw;
+}

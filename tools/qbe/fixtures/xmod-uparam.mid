@@ -1,0 +1,59 @@
+// xmod-uparam.mid — F7a: A UNION-CARRYING IMPORTED STRUCT AS A PARAMETER
+// (plan §4 D-F7a, the §S4 seat).
+//
+// §D's shape is `defun P.take(b : U.Box) -> word` with an allocating call in a
+// FRAME-FREE defun, so the QBE lowerer's `structCopyRefusal` refuses the
+// parameter's entry copy — the unscanned-block hazard (F2b's class) under the
+// IMPORTED name.
+//
+// MEASURED FINDING (this unit, not a guess — see the report): that seat is
+// UNREACHABLE for a union-carrying struct, and this fixture records why. A
+// struct VALUE can only be made by (a) a local declaration — refused by J18 for
+// exactly this struct (`'U.Box b' — a struct local whose reference field sits in
+// a union block cannot be rooted`), (b) a parameter — whose caller needs (a),
+// (c) a struct-typed result — refused J11 (a struct result is not in the ABI),
+// or (d) `p[0]` on a struct pointer — which is a `word`, not a struct value
+// (MEASURED: `call 'Probe.take' argument 1 needs Box, got word`). So the local
+// in `P.enter` below is the ONLY origin, and it is refused one seat earlier
+// than §D expected.
+//
+// Consequence for the plan: §S4's silent hole is NOT observable through the
+// parameter seat. It IS observable through a ROOTABLE imported struct with a
+// `val` field (xmod-valstruct.mid's shape, = user-mid-structref.mid's imported
+// twin): a local is legal there, and if the five QBE tables miss the injected
+// decl, the entry copy registers no root and prints a stale 0 at a small heap.
+// That fixture is the next unit's to add (out of this unit's enumerated scope).
+//
+// WHERE THE REFUSAL IS (MEASURED on the pre-P1 tree, `export type` stripped so
+// the parse gets past it): `field access on 'U.Box' — no such struct is
+// declared` (S-c, Check.elm:4341) at `b.v` — NOT a parameter check. A struct
+// PARAMETER's type is not validated at the signature at all (the refusal is the
+// first USE of the value), which is why this module's seat is the field read.
+// AFTER P2 the field resolves and the LOCAL refuses J18 by the imported name.
+// Either way the lowerer's seat is never reached.
+module P
+
+export P.enter : val -> val
+
+export P.churn : val -> val
+
+defun P.churn(n : val) -> val {
+  if (payload(n, 0) == 0) {
+    return mknil;
+  } else {
+    allocraw(24);
+    return call P.churn(mknum(payload(n, 0) - 1));
+  }
+}
+
+defun P.take(b : U.Box) -> word {
+  val junk = call P.churn(mknum(300000));
+  return payload(b.v, 0) + b.tag;
+}
+
+defun P.enter(dummy : val) -> val {
+  U.Box b;
+  b.tag = 0;
+  b.v = mknum(41);
+  return mknum(call P.take(b));
+}
