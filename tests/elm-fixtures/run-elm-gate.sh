@@ -3585,6 +3585,31 @@ elmerr p0_bare_undecl 'cannot unify a with P0BareUndecl.Foo'
 # before its lookup), which is why it is pinned rather than dropped.
 elmerr p0_bare_jsarray 'cannot unify a with P0BareJsArray.JsArray'
 
+# --- P0_BARE_WORD: the `.mid` `Word` opaque is a COMPLETE value type (ACCEPT) ---
+#
+# The reviewer's F2 (w592): the `.mid` export path emits a bare `TCon "Word" []`
+# (`QbeModule.otyToElm`'s `OWord` arm) that NO arity table keyed, so the
+# fail-closed fallback above refused a legal value bind — `a` bound to a
+# complete, arity-0 type. The fix is ONE row, `( "Word", 0 )` in
+# `Builtins.typeConstructorArities`, and this row is its positive pin: the
+# bind must COMPILE, not refuse.
+#
+# WHY IT IS A `natrun` AND NOT `compile_clean`: a compile group would move the
+# corpus baseline's artifact set (197 groups) for a type-level claim. This row
+# registers NO group — its binary is built on demand — so the corpus stays
+# byte-identical. WHY THE FIXTURE HOLDS THE BIND IN AN UNREACHED DEFINITION: the
+# typechecker's acceptance is the claim; emitting a raw word in a VALUE position
+# is a separate, correct refusal (`qbe: raw WORD node in a value position …`),
+# and an unreached top-level defun is pruned before lowering (MEASURED: the same
+# fixture with the bind at a reachable position typechecks and then refuses at
+# emit). The row therefore proves the typecheck bind, and runs `main` = 0.
+#
+# RED-FIRST, MEASURED on the branch's own compiler.js with the `Word` row
+# removed: `err type error at 43:13: cannot unify a with Word` — this exact
+# fixture. The `.mid` (`P0BareWordMid.mid`, same directory) is what puts the
+# bare `Word` in the scheme; a source-spelled `Word` self-qualifies instead.
+add_check natrun p0_bare_word main "$(read_expected p0_bare_word)" "" "" "$FIX/p0_bare_word.elm" "" p0_bare_word "$FIX/p0_bare_word.elm"
+
 # ==================== A5 U4: THE EXAMPLE (examples/research/a5-hkt/) =======
 #
 # The arc's program, as a program rather than a fixture:

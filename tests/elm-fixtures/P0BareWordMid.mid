@@ -1,0 +1,20 @@
+// P0_BARE_WORD's producer — the ONLY route by which a bare `Word` TCon
+// reaches the unifier.
+//
+// A `word` export atom's checker scheme is the rigid opaque `Word`
+// (`Mid.QbeModule.exportScheme`, `Rep.TCon "Word" []`), and a SOURCE-spelled
+// `Word` never becomes that name: `qualifyTypeName` self-qualifies an
+// unresolvable spelling (`P0BareWord.Word`), which is the fail-closed class
+// `p0_bare_undecl` pins. So the `.mid` export is where the bare `Word` of
+// `QbeModule.otyToElm`'s `OWord` arm originates.
+//
+// `mk : val -> word` (not `word -> word`) so the fixture can CALL it from a
+// concrete Osier program: a `val` argument is spellable, a `word` one is not
+// (the opaque has no inhabitant).
+module P0BareWordMid
+
+export P0BareWordMid.mk : val -> word
+
+defun P0BareWordMid.mk(a : val) -> word {
+  return payload(a, 0);
+}

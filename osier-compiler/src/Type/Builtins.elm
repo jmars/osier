@@ -244,7 +244,9 @@ KType arm): a name the table does not know is REFUSED there (fail-closed), and
 the refusal is only sound over a table COMPLETE for every spelling the
 converter can emit — the declared types (`Env.ctorArities`, qualified), the
 builtin constructors (`List` …), the opaque VM types (`Stream`, `JsArray`, no
-declaring unit: JsArray/Array are trusted-skipped) and the primitives.
+declaring unit: JsArray/Array are trusted-skipped), the `.mid` export's `Word`
+opaque (a `word` atom's scheme is a bare `TCon "Word" []`,
+`Mid.QbeModule.otyToElm`) and the primitives.
 -}
 typeConstructorArities : Dict String Int
 typeConstructorArities =
@@ -259,6 +261,7 @@ typeConstructorArities =
         , ( "Label", 1 )
         , ( "Stream", 0 )
         , ( "JsArray", 1 )
+        , ( "Word", 0 )
         , ( "Int", 0 )
         , ( "Float", 0 )
         , ( "Bool", 0 )
