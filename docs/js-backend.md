@@ -61,19 +61,21 @@ Main tip: `e5324b3`. TestMain **All 1803**; interp 87/0; gate 592 rows.
 
 ```
 cd osier-compiler
-OSIER_BACKEND=js QBE_VALREP=val QBE_ENTRY=<Mod>.main node run.js <input.elm> [input2.elm ...] out.js
+OSIER_BACKEND=js QBE_WORDWIDTH=32 QBE_ENTRY=<Mod>.main node run.js <input.elm> [input2.elm ...] out.js
 node out.js            # wasm path
 OSIER_NO_WASM=1 node out.js   # wasm2js fallback sidecar path (needs tools/wasm/wasm-fallback.sh run first)
 ```
 
-V3 (VAL-REMOVAL, `2917c78`) deleted the val arm: `QBE_VALREP=val` now refuses at run.js with a
-named deletion message, and the js/wasm lanes have NO runnable value model until wave 2's J4 (the
-word32 value-model port) lands — `OSIER_BACKEND=js QBE_WORDWIDTH=32` fail-closes with "the 4-byte
-word value model is not ported to a program yet". The gate's 234 jsrun/jsfallback rows are DROPPED,
-not re-pinned (that is J6, gated on J4). `RtLayout.valLayout` remains as a documented dead
-selection: LowerToIr's tag vocabulary and the wasm emitter's cell model still name it — deleting it
-is J4's job. Residual val-splice rows in TestMain (`Rt.elm:692`, 53 `valLayout` mentions) are green
-but inert; ledger #1062 owns the re-ground.
+V3 (VAL-REMOVAL, `2917c78`) deleted the val arm and phase 0 (0.2–0.7) finished the removal:
+`QBE_VALREP` refuses EVERY value at run.js — `=val` with the deletion sentence, `=word` with the
+knob-is-gone one — `RtLayout.valLayout` is deleted, `Mid.Rt`'s splice has no arm parameter left,
+`QBE_WORDVAL` is gone from the driver, and the suite's base runtime is the word arm (the 325 rows
+that only observed the val arm were cut). So there is no representation to select anywhere: the
+js/wasm lanes still have NO runnable value model until wave 2's J4 (the word32 value-model port)
+lands — `OSIER_BACKEND=js QBE_WORDWIDTH=32` fail-closes with "the 4-byte word value model is not
+ported to a program yet" — and the gate's 234 jsrun/jsfallback rows stay DROPPED, not re-pinned
+(that is J6, gated on J4). What remains of the val arm in the wasm/js emitters is 0.7's business,
+not a selectable instance.
 
 ## Architecture
 

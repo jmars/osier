@@ -143,8 +143,9 @@ is lowered under the enclosing block's names (only the binder-id/label counters 
 of an arm). Before that fix the lowerer threaded ONE name-keyed state through an arm, so
 an arm's re-declaration LEAKED: MEASURED, `if (c == 1) { val x = mkbool(1); if (c == 9) {
 return 3; } } else { return 5; } if (x) { return 22; } return 11;` — with `x` a `bool`
-PARAMETER — printed `22` for `x = false` on both arms, and the `word x = 5;` twin printed
-`11` on the word arm and `22` on the val arm for the SAME `x = true` source. `TestMain`
+PARAMETER — printed `22` for `x = false`, and the `word x = 5;` twin printed `11` for the
+SAME `x = true` source (one representation, two spellings; the val arm these numbers were
+once contrasted across is DELETED, VAL-REMOVAL 0.3). `TestMain`
 rows `ARMBIND (a)`…`(e)` pin the shapes on BOTH arms: `(a)` the `val` re-declaration,
 `(b)` the `word` twin, `(c)` the LOOP-BODY control (`lowerLoopStmt` already restored —
 it must stay green), `(d)` arm-internal visibility (a name IS visible in its own arm),
@@ -215,15 +216,18 @@ per-defun fixed point runs (which is what makes the one-step alias `val b = a;` 
 DEMOTES it — and the demotion also refuses a `bool`-typed read of that name. That second
 half was written when the LOWERING's binder table was keyed by name and a declaration
 inside a diverging arm reached the continuation (rows `(ae)`…`(ag)`; MEASURED then: the
-demoted spelling printed `2222` on the word arm and `1111` on the val arm); the arm
+demoted spelling printed `2222` under one reading and `1111` under the other); the arm
 boundary now restores those tables (`ARMBIND (a)`…`(f)`, which is the fix this sentence's
 reason named), so the demotion is retained as a checker rule while the miscompile it
 guarded against is gone — it is now conservative rather than load-bearing. Anything else
 — a `val` binder holding `mknum(..)`, a `val` PARAMETER, a `call` returning `-> val`, a
-bare `payload(..)` — is a J1 reject (`BAD CONDITION`), because the two arms disagree
-about a non-boolean: the word arm tests `tag == tagTrue` (a non-boolean is FALSY) and
-the val arm jumps on `isBool && payload == 0` (TRUTHY), so `val x = mknum(5); if (x)
-{ return 11; } return 22;` printed `22` on one arm and `11` on the other. Citations:
+bare `payload(..)` — is a J1 reject (`BAD CONDITION`), because the tag test and the
+payload test disagreed about a non-boolean when both representations existed: the word arm
+tests `tag == tagTrue` (a non-boolean is FALSY) and the deleted val arm jumped on
+`isBool && payload == 0` (TRUTHY), so `val x = mknum(5); if (x)
+{ return 11; } return 22;` printed `22` on one and `11` on the other. The val arm is
+gone (VAL-REMOVAL 0.3) and the reject is KEPT: it is the rule that keeps the surface
+from ever spelling a condition whose meaning depended on that disagreement. Citations:
 `TestMain` rows `BOOLCOND (a)` (the reject names the binder), `(b)` (a `mkbool` binder
 compiles), `(c)` (a shadowing re-declaration demotes the name), `(d)` (a `val`
 parameter is unknown), `(e)` (an alias chain is transitive), `(f)` (a join of known

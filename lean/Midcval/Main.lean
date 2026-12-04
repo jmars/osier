@@ -166,7 +166,7 @@ def sniffLayout (src : String) : Except String Layout :=
     match d with
     | "l" => .ok word64Layout
     | "w" => .ok word32Layout
-    | "w,l,l,l,l" => .error "the VAL arm (`QBE_VALREP=val`, a 40-byte cell and a POOLED frame) is not modelled: REFUSED"
+    | "w,l,l,l,l" => .error "a 40-byte cell (`{ w, l, l, l, l }`, the DELETED val arm) is not modelled: REFUSED"
     | other => .error s!"unrecognized `:val` field list '{other}'"
 
 /-- The slot store op the text actually uses, when it uses one: the SECOND
