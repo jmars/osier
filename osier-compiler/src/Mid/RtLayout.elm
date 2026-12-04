@@ -18,7 +18,7 @@ module Mid.RtLayout exposing
     , payloadBase, payloadWordOffset
     , tagBigInt, tagBoolean, tagCons, tagError, tagFloat, tagLambda, tagMark, tagNil, tagNumber, tagPrim, tagRecord, tagStream, tagString, tagSymbol, tagVector
     , untagMask
-    , ValLayout, valLayout
+    , ValLayout
     , WordTagShape(..), wordHeapCodes, wordLitAllocSeat, wordMkAllocSeat, wordTagShape
     , bigLiteralFitsFixnum, bigLiteralFitsFixnumOf, wordFixnumLimit, wordFixnumLimitOf, wordLayout
     , isWord32Layout, word32Layout
@@ -693,32 +693,18 @@ wordLitAllocSeat code =
 
 
 -- ==================== THE VALUE LAYOUT, AS A VALUE (VR3a) ====================
--- The constants above are the VAL arm's numbers.  `valLayout` is the ONE
--- INSTANCE the emitters read, and it is built FROM those constants — every
--- field IS the constant above it, so this record holds no second copy of any
--- number and `valLayout.valSizeBytes == 40` is true by construction.
+-- The constants above are the SHIPPING arm's numbers.  `wordLayout` (8 bytes)
+-- and `word32Layout` (4 bytes) are the two instances the emitters read, and
+-- each is built FROM those constants — every field IS a constant declared above
+-- it, so a record holds no second copy of any number.
 --
--- VAL-REMOVAL V3 DELETED THE VAL ARM — `run.js` refuses `QBE_VALREP=val` (exit
--- 2) and `Mid.QbeModule.layoutOf` refuses `wordVal = False` BY NAME, so no QBE
--- compile selects this instance any more.  IT IS NOT DELETED YET, and the two
--- reasons are measured, not sentimental:
---
---   * Mid.RtLang.LowerToIr names `valLayout`'s TAG numbers at 10 sites
---     (`tagNil`/`tagBoolean`/`tagNumber`/`tagString`/`tagFloat`/`tagVector`).
---     That module builds Mid IR BEFORE any emitter state exists, so the tag
---     vocabulary its `RawMkValue` nodes carry is this instance's numbering on
---     EVERY arm — `Mid.Qbe.Lower`'s `numFastGuard`/`preFrameAnswer` compare
---     against it for that reason.  The record is therefore still the IR's tag
---     source, not an arm.
---   * `Mid.Wasm/Emit` (`valSize`/`payloadBase`/`wordWidth`) and
---     `Mid.WasmModule.layoutOf` still model the js/wasm backend's value as this
---     cell.  That backend's word32 value model is V2 wave 2 (J4, javascript's
---     lane); deleting the instance here would stop the wasm emitter compiling.
---
--- WHAT MUST HAPPEN BEFORE IT GOES: J4 ports the wasm value model to 4-byte
--- words, LowerToIr threads its tag source explicitly, and then this instance is
--- deleted.  Until then `valLayout` is a DEAD SELECTION with LIVE CONSTANTS, and
--- that is the honest description.
+-- `valLayout` — the 40-byte {tag,payload} instance — IS DELETED (VAL-REMOVAL
+-- 0.6).  Its two reasons for surviving V3 were discharged rather than argued
+-- away: `Mid.RtLang.LowerToIr` now names the MODULE constants for the Mid IR's
+-- tag vocabulary (0.5; the values are the same Ints), and the js/wasm lane's
+-- val cell is gone from `WasmModule.layoutOf` (0.4) with the emitter's cell arms
+-- deleted in 0.7.  Nothing in the tree can select a representation any more:
+-- `QBE_VALREP` is refused for every value at the driver.
 --
 -- WHY A RECORD.  The representation is a compile-time choice: `wordLayout`
 -- below is the SECOND instance (VR3b1, the word arm) and `QBE_VALREP` selects
@@ -798,40 +784,6 @@ type alias ValLayout =
     , tagStream : Int
     , tagFloat : Int
     , tagRecord : Int
-    }
-
-
-valLayout : ValLayout
-valLayout =
-    { valSizeBytes = valSizeBytes
-    , valuePayloadWords = valuePayloadWords
-    , payloadBase = payloadBase
-    , wordBytes = wordBytes
-    , valueTagBytes = valueTagBytes
-    , valQbeFields = valQbeFields
-    , maxArity = maxArity
-    , tagMask = 0
-    , tagBits = 0
-    , tagTrue = tagBoolean
-    , tagFalse = tagBoolean
-    , booleanSplit = False
-    , heapTagIsKind = False
-    , heapKindShift = 0
-    , heapKindMask = 0
-    , tagNumber = tagNumber
-    , tagString = tagString
-    , tagSymbol = tagSymbol
-    , tagBoolean = tagBoolean
-    , tagCons = tagCons
-    , tagNil = tagNil
-    , tagLambda = tagLambda
-    , tagMark = tagMark
-    , tagPrim = tagPrim
-    , tagError = tagError
-    , tagVector = tagVector
-    , tagStream = tagStream
-    , tagFloat = tagFloat
-    , tagRecord = tagRecord
     }
 
 

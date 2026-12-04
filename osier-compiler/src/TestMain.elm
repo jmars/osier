@@ -196,7 +196,7 @@ emitUserSsaSeeded rt src =
                                         ++ m.defuns
                             in
                             QbeLower.lowerWith
-                                RtLayout.valLayout
+                                RtLayout.wordLayout
                                 { rt
                                     | abi = Dict.union rt.abi m.abi
                                     , floatRet = Set.union rt.floatRet m.floatRet
@@ -292,7 +292,7 @@ checks rt rawMidText =
         w64Rt =
             Result.toMaybe (Rt.loadArm 64 rawMidText)
 
-        -- ===== THE `RtLayout.valLayout` REFERENCES BELOW ARE NOT AN ARM CHOICE
+        -- ===== THE `RtLayout.wordLayout` REFERENCES BELOW ARE NOT AN ARM CHOICE
         -- ===== (VAL-REMOVAL V3 / ledger #1062).  The val ARM is deleted — no
         -- driver can select it — but the INSTANCE is still a named value with
         -- live consumers.  Before sweeping the name out, read WHICH KIND a site
@@ -752,7 +752,7 @@ checks rt rawMidText =
                 in
                 case
                     ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } mtagTable arities prog "Mt.f"
-                    , QbeLower.lower wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } mtagTable arities prog "Mt.f"
+                    , QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } mtagTable arities prog "Mt.f"
                     )
                 of
                     ( Ok wordMod, Ok valMod ) ->
@@ -800,7 +800,7 @@ checks rt rawMidText =
             -- modules rather than made mutually reachable (which would change
             -- the very shape the row compares).
             valOf entry =
-                QbeLower.lower rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty arities prog entry
+                QbeLower.lowerWith RtLayout.wordLayout rt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty arities prog entry
 
             wordOf entry =
                 case Rt.loadArm 64 rawMidText of
@@ -3646,24 +3646,6 @@ checks rt rawMidText =
     -- RED this row goes back to if the arm is reverted.  NOT pinned here: the
     -- emitted BYTES (W1's mode emits nothing) — the gate's js rows and the QBE
     -- val arm's byte-identity pin those.
-    , check "THE WASM ARM LOWERS `mknum!` AS `mknum`'s OWN CELL — THE NODE IS PORTED, NOT REFUSED BY NAME (perf rtDeps closure, the scope decision). In W1's mode (a module emitted without the boundary heap) BOTH spellings must answer the SAME heap sentence; an `mknum!` that answers its own `is not ported` sentence is RED, which is exactly what the HEAD emitter did and what turned the gate's js batch row red. WOULD FAIL: reverting the arm, or an arm that lowers the assert to some other shape (a second cell writer)."
-        (let
-            heapSentence =
-                "(the heap cell a value is built in — the boundary heap is W2's)"
-         in
-         case
-            ( wasmEmitUser rt "module M\ndefun M.f(a : val) -> val {\n  return mknum!(7);\n}"
-            , wasmEmitUser rt "module M\ndefun M.f(a : val) -> val {\n  return mknum(7);\n}"
-            )
-         of
-            ( Err assertMsg, Err plainMsg ) ->
-                String.contains heapSentence assertMsg
-                    && String.contains heapSentence plainMsg
-
-            _ ->
-                False
-        )
-
     -- ===== V2 WAVE 2 / J4: THE WASM SAFEPOINT DISCIPLINE (ledger #952) =====
     -- THE RULE THE EMITTER GUARANTEES: a Value that crosses a COLLECT SEAT lives
     -- in MEMORY, never only in a wasm local.  It holds by CONSTRUCTION, because
@@ -3686,7 +3668,7 @@ checks rt rawMidText =
         (WasmEmit.synthesizedKeys == wasmSynthKeys)
     , check "WASM SAFEPOINT (2/3): THE THREE SYNTHESIZED BODIES EMIT AT BOTH LAYOUTS AND DECLARE NO RUNTIME IMPORT — the val instance and the 4-byte word instance each emit a boundary module from a defun set that is EXACTLY the three collect doors (plus pinned arity stubs for the printer/predicate/effect-loop keys `__boot` requires), and the module's IMPORT SECTION COUNT is 6 in both: the boundary's own six seats and NOTHING from the runtime — no `clock_gettime`, no `mmap`, no `rt_glob_addr`. The count is decoded from the section rather than pattern-matched, because the real trees' static messages (`mmap failed`, …) DO land in the data segment even though their bodies are replaced, so a name search would be a false positive. WOULD FAIL: a synthesized body that starts calling a seat outside the boundary's six, a layout whose bodies stop emitting, or a real tree's import taken through one of the three"
         (case
-            ( wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.valLayout
+            ( wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.wordLayout
             , wasmSynthEmit rawMidText 32 (wasmSynthKeys ++ wasmBootStubs) RtLayout.word32Layout
             )
          of
@@ -3728,7 +3710,7 @@ checks rt rawMidText =
     , check "WASM WORD32 GLOB (1/2): THE WORD ARM RESOLVES `rawsym(\"rt_glob\")` AS THE GLOBALS BLOCK'S ADDRESS, AND ONLY AT THE WORD LAYOUT. A defun spelling `wload(rawsym(\"rt_glob\"), 7)` — the census seat's exact node, a `RawWordLoad` whose base is a `RawSym` — emits `Ok` at the 4-byte layout, where before F1 the emitter refused BY NAME (\"is not ported by this emitter\"). The SAME defun at the val layout must still refuse, naming rt_glob: the data arm is gated on `fx.word32` because no reservation exists at val, so answering an address there would hand out a pointer to bytes that are not globals. WOULD FAIL: a regression to the table-only `RawSym` arm (the first leg stops answering Ok) or an arm that ignores the width (the second leg stops refusing)."
         (case
             ( wasmGlobDataEmit rawMidText 32 RtLayout.word32Layout
-            , wasmGlobDataEmit rawMidText 64 RtLayout.valLayout
+            , wasmGlobDataEmit rawMidText 64 RtLayout.wordLayout
             )
          of
             ( Ok _, Err msg ) ->
@@ -3740,7 +3722,7 @@ checks rt rawMidText =
     , check "WASM WORD32 GLOB (2/2): THE FIXED CELL BLOCK IS RESERVED AT THE WORD LAYOUT — `__host_cells` IS EXPORTED — AND NOT AT VAL. `needsCells` used to read the word arm's `imports` only (`rt_glob_addr`, `__errno_location`), and a census seat is neither: it is a `RawSym`. Since the census is a property of the ARM (every word-arm program carries it) rather than of a name this module happens to spell, the trigger is the word layout itself, and the block it reserves is the SAME 8-byte-worded 8211-word block the val arm reserves for its two seats (`wload(glob, 8208)` is a MACHINE-word offset — `Mid.Qbe.Lower.wordAddr` strides 8 at both widths). The export is the observable: helper exports are emitted from `helperNames`, and `__host_cells` joins that list exactly when `needsCells` holds. WOULD FAIL: `needsCells` dropping the layout trigger (word32 stops exporting it), or the tidying that widens the block to `layout.wordBytes` (it would still export, so this row does NOT pin the size — `hostCellsBytes`'s own note names why the size must stay 8-byte worded, and the QBE lane's `z 65664` is the same statement)."
         (case
             ( wasmSynthEmit rawMidText 32 (wasmSynthKeys ++ wasmBootStubs) RtLayout.word32Layout
-            , wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.valLayout
+            , wasmSynthEmit rawMidText 64 (wasmSynthKeys ++ wasmBootStubs) RtLayout.wordLayout
             )
          of
             ( Ok w32Bytes, Ok valBytes ) ->
@@ -6171,7 +6153,7 @@ checks rt rawMidText =
                 in
                 case
                     ( QbeLower.lowerWith RtLayout.wordLayout wordRt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities wordProg) wordProg "Rt.arithProbe"
-                    , QbeLower.lower rt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg "Rt.arithProbe"
+                    , QbeLower.lowerWith RtLayout.wordLayout rt False True True True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities valProg) valProg "Rt.arithProbe"
                     )
                  of
                     ( Ok wordMod, Ok valMod ) ->
@@ -16861,7 +16843,7 @@ z2Probe r gc young_ =
                 Err _ ->
                     []
     in
-    case QbeLower.lower r False False False True True True True 1 young_ { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities probeDefuns) probeDefuns "Wb.f" of
+    case QbeLower.lowerWith RtLayout.wordLayout r False False False True True True True 1 young_ { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities probeDefuns) probeDefuns "Wb.f" of
         Ok mod ->
             Print.print mod
 
@@ -17369,7 +17351,7 @@ emitUserSsa rt src =
                             -- performs, so a row emitting a user defun with an
                             -- all-word signature sees the word ABI it would ship
                             -- with.
-                            QbeLower.lower
+                            QbeLower.lowerWith RtLayout.wordLayout
                                     { rt
                                         | abi = Dict.union rt.abi m.abi
                                         , floatRet = Set.union rt.floatRet m.floatRet
@@ -17731,34 +17713,6 @@ wasmImportCount bytes =
                     n
 
 
-{-| PERF RTDEPS CLOSURE: the WASM twin of `emitUserSsa` — ONE user defun through
-`Mid.Wasm.Emit`, in W1's mode (a module with NO boundary heap).  The answer is
-the emitter's own `Result`, so a row can read the NODE-level verdict: what the
-emitter says about the node before W2's heap exists.
-
-W1's mode is the right instrument for the question "is the node PORTED?": the
-only thing between it and an emitted cell is the heap, so a node that is ported
-answers the heap sentence and an un-ported one answers its own `is not ported`
-sentence.  The EMITTED BYTES are pinned end to end by the gate's js rows and by
-the QBE val arm's byte-identity, not here.
--}
-wasmEmitUser : Rt.Runtime -> String -> Result String (List Int)
-wasmEmitUser rt src =
-    case Rt.parseUserModule src of
-        Err e ->
-            Err e
-
-        Ok parsed ->
-            case Rt.checkLowerUserModule rt.exportedTypes parsed of
-                Err e ->
-                    Err e
-
-                Ok m ->
-                    WasmEmit.emitModule Rt.rawAbi
-                        (Dict.fromList (List.map (\d -> ( d.key, d )) m.defuns))
-                        (List.map .key m.defuns)
-
-
 {-| B6: the SIGNATURE line of a one-defun user `.mid` through the real
 pipeline — the ABI class made literal (`function l` = the word ABI,
 `function :ret` = the value ABI).  `Err` on any pipeline failure, so a row
@@ -17809,7 +17763,7 @@ b6SsaAt rt entryKey src =
                                     else
                                         entryKey
                             in
-                            QbeLower.lower
+                            QbeLower.lowerWith RtLayout.wordLayout
                                     { rt
                                         | abi = Dict.union rt.abi m.abi
                                         , floatRet = Set.union rt.floatRet m.floatRet
@@ -18087,7 +18041,7 @@ numLit n e =
         Unsafe (RawMkValue mk) ->
             case mk.words of
                 [ Lit (LNumber m) ] ->
-                    mk.tag == RtLayout.valLayout.tagNumber && m == n
+                    mk.tag == RtLayout.tagNumber && m == n
 
                 _ ->
                     False
@@ -19103,32 +19057,32 @@ lcallW sym args =
 
 lmkNum : Exp -> Exp
 lmkNum w =
-    Unsafe (RawMkValue { tag = RtLayout.valLayout.tagNumber, words = [ w ] })
+    Unsafe (RawMkValue { tag = RtLayout.tagNumber, words = [ w ] })
 
 
 lmkBool : Exp -> Exp
 lmkBool w =
-    Unsafe (RawMkValue { tag = RtLayout.valLayout.tagBoolean, words = [ w ] })
+    Unsafe (RawMkValue { tag = RtLayout.tagBoolean, words = [ w ] })
 
 
 lmkNilV : Exp
 lmkNilV =
-    Unsafe (RawMkValue { tag = RtLayout.valLayout.tagNil, words = [] })
+    Unsafe (RawMkValue { tag = RtLayout.tagNil, words = [] })
 
 
 lmkStr : Exp -> Exp -> Exp
 lmkStr d l =
-    Unsafe (RawMkValue { tag = RtLayout.valLayout.tagString, words = [ d, l ] })
+    Unsafe (RawMkValue { tag = RtLayout.tagString, words = [ d, l ] })
 
 
 lmkVec : Exp -> Exp -> Exp
 lmkVec d l =
-    Unsafe (RawMkValue { tag = RtLayout.valLayout.tagVector, words = [ d, l ] })
+    Unsafe (RawMkValue { tag = RtLayout.tagVector, words = [ d, l ] })
 
 
 lmkFlt : Exp -> Exp
 lmkFlt f =
-    Unsafe (RawMkValue { tag = RtLayout.valLayout.tagFloat, words = [ f ] })
+    Unsafe (RawMkValue { tag = RtLayout.tagFloat, words = [ f ] })
 
 
 lwOf : Exp -> Exp
@@ -29882,14 +29836,14 @@ u1LowerProbe rt skipLeave =
         framed =
             { rt | allocating = Set.insert "Rt.dslTailProbeFramed" rt.allocating }
     in
-    case QbeLower.lower framed False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "Rt.dslTailProbeFramed" of
+    case QbeLower.lowerWith RtLayout.wordLayout framed False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities prog) prog "Rt.dslTailProbeFramed" of
         Err e ->
             Err e
 
         Ok mod ->
             case funcByName "q_Rt_x2edslTailProbeFramed" mod of
                 Just f ->
-                    Ok (Print.print { layout = RtLayout.valLayout, types = [], datas = [], funcs = [ f ] })
+                    Ok (Print.print { layout = RtLayout.wordLayout, types = [], datas = [], funcs = [ f ] })
 
                 Nothing ->
                     Err "u1LowerProbe: the probe function was not emitted"

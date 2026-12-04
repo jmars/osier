@@ -2084,8 +2084,8 @@ shim layout =
 
 
 {-| THE JS-SIDE VALUE-MODEL TEXT for one layout instance — the seam the V2/J2
-row reads (R3): at `valLayout` it is the 40-byte cell's tag block, byte-for-byte
-the text this module always emitted; at `word32Layout` it is the 4-byte word's.
+row reads (R3): at the 8-byte word it is that cell's tag block; at
+`word32Layout` it is the 4-byte word's (the lane that ships).
 Exported so the row can assert CONTAINMENT of the record's numbers without
 emitting a whole program at w32 (the program path is wave 2's).
 -}
