@@ -1,0 +1,16 @@
+// xmod-pass.mid — F3: PASS AN IMPORTED STRUCT POINTER TO AN EXPORTED DEFUN
+// (plan §4 D-F3). The point is the NOMINAL check on the exported signature:
+// `Geo.getx` declares `*Geo.Pt`, and this call passes exactly that type, so
+// the argument is admitted by name (not structurally, not by a `word`
+// erasure). The expected stdout once P3 lands is 3.
+//
+// TODAY: the group refuses in xmod-geo.mid (the `export type` line, then the
+// `OPtr` grammar) — this module is never reached.
+module Pass
+
+export Pass.go : val -> val
+
+defun Pass.go(dummy : val) -> val {
+  *Geo.Pt p = [*Geo.Pt](call Geo.mk(3, 4));
+  return mknum(call Geo.getx(p));
+}

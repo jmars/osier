@@ -1,0 +1,29 @@
+// xmod-mismatch.mid — F4: NO STRUCTURAL COERCION ACROSS NAMESPACES (plan §4
+// D-F4, the §B1 identity rule).
+//
+// This module declares its own `Link` and passes `*Link` to `LinkBase.first`,
+// whose export declares `*LinkBase.Link`. The two layouts are IDENTICAL (one
+// word); they are still two DIFFERENT types, because identity is (module name,
+// bare name) — so the call must be refused BY NAME:
+//
+//   call 'LinkBase.first' argument 1 needs *LinkBase.Link, got *Link
+//
+// (J2 TYPE MISMATCH, Check.elm:6928-7008 over `argOk`; `coerce` admits no
+// `*S1 -> *S2`, J12.) That message is the pin: a structural rule ("layouts that
+// agree are one type") would accept this program silently, and it is exactly
+// the hazard the plan's §S1 forbids.
+//
+// TODAY / AFTER P1: the group refuses earlier, in xmod-linkbase.mid (the
+// `export type` line, then the `OPtr` grammar) — this module is never reached.
+// AFTER P3: this exact refusal.
+module Mismatch
+
+export Mismatch.go : val -> val
+
+struct Link { n : word; }
+
+defun Mismatch.go(dummy : val) -> val {
+  Link l;
+  l.n = 5;
+  return mknum(call LinkBase.first(&l));
+}

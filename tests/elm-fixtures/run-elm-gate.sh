@@ -3496,6 +3496,31 @@ givenreject() {
   local name="$1" aux="$2" exp="$3"
   add_check givenreject "$name" "" "$exp" "" "" "$FIX/$name.elm" "" givenreject "$FIX/$aux.elm $FIX/$name.elm"
 }
+# midrefuse <name> <expected> <elm> <src>...
+#
+# `givenreject`'s twin for a group whose extra sources are USER `.mid` files
+# instead of an `.elm` module (the xmod rows, handoff-midc-xmod-types): the
+# source list is the Osier driver plus its mid-c modules, classified by
+# extension inside run.js — the same list `tools/qbe/qbe-mk.sh` hands it for a
+# `run_mid` row. The payload must be an `err ` carrying <expected> (a LITERAL
+# substring: the messages spell `*Mod.S`, so the case's quoted expansion is
+# what makes the `*` a star).
+#
+# It registers NO compile group: a row whose compile is EXPECTED to fail must
+# not add an artifact to the corpus baseline's set.
+midrefuse() {
+  local name="$1" exp="$2" elm="$3"; shift 3
+  add_check midrefuse "$name" "" "$exp" "" "" "$elm" "" midrefuse "$elm $*"
+}
+
+# midrefuse32 <name> <expected> <elm> <src>... — the same row at
+# `QBE_WORDWIDTH=32` (the width twin the xmod plan's F1w asks for: it must
+# refuse at the SAME seat, because no declaration may carry a width).
+midrefuse32() {
+  local name="$1" exp="$2" elm="$3"; shift 3
+  add_check midrefuse32 "$name" "" "$exp" "" "" "$elm" "" midrefuse32 "$elm $*"
+}
+
 
 givenrow a3_given_show   main "$(read_expected a3_given_show)"
 givenrow a3_given_decode main "$(read_expected a3_given_decode)"
@@ -3738,6 +3763,47 @@ elmerr p0_bare_jsarray 'cannot unify a with P0BareJsArray.JsArray'
 # fixture. The `.mid` (`P0BareWordMid.mid`, same directory) is what puts the
 # bare `Word` in the scheme; a source-spelled `Word` self-qualifies instead.
 add_check natrun p0_bare_word main "$(read_expected p0_bare_word)" "" "" "$FIX/p0_bare_word.elm" "" p0_bare_word "$FIX/p0_bare_word.elm"
+
+# ========== CROSS-MODULE TYPE IMPORTS — PHASE 0+1 (xmod F1..F7) ============
+#
+# handoff-midc-xmod-types, PHASE 0 (the red-first fixtures) + PHASE 1 (the
+# `export type <Mod>.<Name>` grammar).  The FIXTURES live in
+# tools/qbe/fixtures/ (with the other user `.mid` groups) and the plan §4 (D)
+# enumerates them; THIS registration is the dev-loop oracle (`--only 'xmod-'`),
+# and tools/qbe/qbe-check.sh carries the same rows in the runner where the 19
+# `run_mid` rows live. Both point at ONE copy of each fixture, so they cannot
+# disagree about what is measured.
+#
+# EVERY ROW IS A REFUSAL ROW TODAY AND THAT IS THE PASS CONDITION (red-first):
+# the resolver (§B3/P2) and `OPtr` (§B6/P3) are the NEXT units, so what this
+# file can pin today is the SEAT and the MESSAGE. A row that PASSED today would
+# be the finding — it would mean the fixture does not exercise the gap — and
+# each fixture's own header says which phase moves it, so the next unit knows
+# what each row becomes (a `run` row with a frozen golden, or a different
+# message at the same seat).
+#
+# `midrefuse` is `givenreject`'s twin for a group whose extra sources are USER
+# `.mid` files rather than an `.elm` module: qbe-mk/run.js classify by
+# extension (the `run_mid` lanes' rule), so the source list is the driver plus
+# its mids. It registers NO compile group — the corpus artifact set does not
+# move for a row whose compile is EXPECTED to fail.
+#
+# THE MESSAGES ARE THE POST-P1 SEATS, MEASURED on this unit's tree (the P0
+# baseline, before the grammar, is recorded in the fixture headers and the
+# result node: seven of these groups refused at PARSE — `expected ':'` on the
+# `export type` line — and the grammar is what moved them to a declaration
+# seat; the two `OPtr` fixtures moved one line down and are still PARSE).
+XMOD="$ROOT/tools/qbe/fixtures"
+midrefuse xmod-use      "pointer type '*Shapes.Pt' names no declared struct" "$XMOD/xmod-use.elm" "$XMOD/xmod-shapes.mid" "$XMOD/xmod-use.mid"
+midrefuse32 xmod-use-w32 "pointer type '*Shapes.Pt' names no declared struct" "$XMOD/xmod-use.elm" "$XMOD/xmod-shapes.mid" "$XMOD/xmod-use.mid"
+midrefuse xmod-shadow   "pointer type '*Base.Node' names no declared struct"  "$XMOD/xmod-shadow.elm" "$XMOD/xmod-base.mid" "$XMOD/xmod-shadow.mid"
+midrefuse xmod-pass     "expected a type, found"                              "$XMOD/xmod-pass.elm" "$XMOD/xmod-geo.mid" "$XMOD/xmod-pass.mid"
+midrefuse xmod-mismatch "expected a type, found"                              "$XMOD/xmod-mismatch.elm" "$XMOD/xmod-linkbase.mid" "$XMOD/xmod-mismatch.mid"
+midrefuse xmod-private  "pointer type '*Priv.Secret' names no declared struct" "$XMOD/xmod-snoop.elm" "$XMOD/xmod-priv.mid" "$XMOD/xmod-snoop.mid"
+midrefuse xmod-mutual   "struct 'A' field type '*Mb.B' names no declared struct" "$XMOD/xmod-mutual.elm" "$XMOD/xmod-ma.mid" "$XMOD/xmod-mb.mid"
+midrefuse xmod-mutual-byvalue "field type 'CycB.B' names no declared struct"  "$XMOD/xmod-mneg.elm" "$XMOD/xmod-cyc-a.mid" "$XMOD/xmod-cyc-b.mid"
+midrefuse xmod-union-param "field access on 'U.Box'"                          "$XMOD/xmod-uparam.elm" "$XMOD/xmod-u.mid" "$XMOD/xmod-uparam.mid"
+midrefuse xmod-union-local "'U.Box b'"                                        "$XMOD/xmod-ulocal.elm" "$XMOD/xmod-u.mid" "$XMOD/xmod-ulocal.mid"
 
 # ==================== A5 U4: THE EXAMPLE (examples/research/a5-hkt/) =======
 #
@@ -4454,6 +4520,25 @@ dispatch() {
       # the ambiguity refusal names TWO modules and one file cannot hold two.
       mod=$(module_name "$fixfile")
       ( cd "$CDIR" && QBE_ENTRY="$mod.main" timeout 120 node run.js ${CNAT[$i]} "$ROW/$name.reject.ssa" >/dev/null 2>&1 )
+      got="$(cat "$ROW/$name.reject.ssa" 2>/dev/null || true)"
+      case "$got" in
+        err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
+        *) echo "FAIL $name: expected err containing [$exp], got [$got]"; fail=$((fail+1));;
+      esac
+      ;;
+    midrefuse|midrefuse32)
+      # The xmod rows' loud-refusal check (see the midrefuse helper): the
+      # group is the Osier driver plus its user `.mid` modules, and the payload
+      # must be an `err ` carrying the row's expected fragment. `midrefuse32`
+      # compiles the SAME group at QBE_WORDWIDTH=32 — the width twin — so a
+      # seat that moved with the word width would fail the row instead of
+      # passing it.
+      mod=$(module_name "$fixfile")
+      if [ "$kind" = midrefuse32 ]; then
+        ( cd "$CDIR" && QBE_WORDWIDTH=32 QBE_ENTRY="$mod.main" timeout 120 node run.js ${CNAT[$i]} "$ROW/$name.reject.ssa" >/dev/null 2>&1 )
+      else
+        ( cd "$CDIR" && QBE_ENTRY="$mod.main" timeout 120 node run.js ${CNAT[$i]} "$ROW/$name.reject.ssa" >/dev/null 2>&1 )
+      fi
       got="$(cat "$ROW/$name.reject.ssa" 2>/dev/null || true)"
       case "$got" in
         err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;

@@ -1,0 +1,46 @@
+// xmod-geo.mid — the EXPORTER for F3 (plan §4 D-F3): an exported defun whose
+// SIGNATURE spells `*Mod.S`.
+//
+// This module exists separately from xmod-shapes.mid so that F1 (the
+// declaration import) is not blocked on P3: `export Geo.getx : *Geo.Pt -> word`
+// is a PARSE reject until `OTy` grows an `OPtr String` atom.
+//
+// WHERE THE REFUSAL IS, per phase:
+//   * TODAY: `export type Geo.Pt` is a parse reject first (the header is read
+//     before the export signature line).
+//   * AFTER P1: the refusal moves one line down and is STILL a PARSE reject —
+//     `otype` (Parse.elm:2637-2656) has no `*` atom, so `*Geo.Pt` refuses
+//     with the type grammar's own message. This is the ONE fixture family the
+//     brief lets stay red for a phase: P3 is `OPtr`'s unit.
+//   * AFTER P3: F3's xmod-pass.mid binds `*Geo.Pt` and calls `Geo.getx`,
+//     printing 3 — the call is checked NOMINALLY (`project (OPtr s) =
+//     TPtr (PStruct s)`, `argOk`'s `expected == actual` for pointers), and the
+//     exporter's own bare `*Pt` agrees with the export's `*Geo.Pt` through the
+//     DE-QUALIFICATION rule (exportMismatch: `OPtr "<own module>.S"` ≡
+//     `PStruct "S"`, plan §4's B6 revision / R8).
+module Geo
+
+export type Geo.Pt
+
+export Geo.mk : word -> word -> word
+
+export Geo.getx : *Geo.Pt -> word
+
+struct Pt {
+  x : word;
+  y : word;
+}
+
+defun Geo.mk(a : word, b : word) -> word {
+  word raw = allocraw(sizeof(Pt));
+  *Pt p = [*Pt](raw);
+  p->x = a;
+  p->y = b;
+  return raw;
+}
+
+// The exporter spells its OWN struct BARE (`*Pt`) — the importer's spelling is
+// `*Geo.Pt`. The two must be the same type at the export line (R8).
+defun Geo.getx(p : *Pt) -> word {
+  return p->x;
+}

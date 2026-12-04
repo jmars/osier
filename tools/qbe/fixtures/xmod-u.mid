@@ -1,0 +1,37 @@
+// xmod-u.mid — F7's EXPORTER (plan §4 D-F7): a struct whose UNION block mixes a
+// `word` member and a `val` member. That is the §Q11 class: one word shared by
+// members of DIFFERENT classes, so at run time the word may hold a RAW word or
+// a handle, and no offset-based root can cover it (`structUnrooted` -> True).
+//
+// The hazard is a property of the DECLARATION, so it crosses the boundary with
+// the injected decl (§B5): `structRefTable["U.Box"]` = True (a reference may
+// live there), `structUnrooted["U.Box"]` = True (it cannot be rooted), and
+// `structValFieldWords["U.Box"]` lists nothing rootable. Both existing refusals
+// then fire in an importer by the IMPORTED name — the LOCAL one (J18) is what
+// F7b pins, because (see xmod-uparam.mid) the parameter one is unreachable.
+//
+// TODAY the `export type` line is a PARSE reject; after P1 the importers refuse
+// J11; after P2 this module's tables are what they read.
+module U
+
+export type U.Box
+
+export U.mk : val -> val
+
+struct Box {
+  tag : word;
+  union { n : word; v : val; };
+}
+
+
+// A union-carrying struct is usable through a POINTER inside its own module
+// (no local is ever declared: J18 would refuse one). This is the control the
+// two importers beside it are missing — and it is why §D F7a's shape (a
+// struct VALUE crossing into a frame-free allocating defun) cannot be built.
+defun U.mk(x : val) -> val {
+  word raw = allocraw(sizeof(Box));
+  *Box b = [*Box](raw);
+  b->tag = 0;
+  b->v = x;
+  return mknum(raw);
+}

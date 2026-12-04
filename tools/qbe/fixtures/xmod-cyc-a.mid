@@ -1,0 +1,28 @@
+// xmod-cyc-a.mid — F6neg, the BY-VALUE twin of F6 (plan §4 D-F6neg, §S7): the
+// same two-struct module cycle, with the fields by VALUE instead of by pointer.
+//
+// A by-value cycle has no finite layout, so the resolver must refuse it through
+// the EXISTING walk (`structSizeOf`'s `seen` list over the effective decls,
+// Check.elm:2074-2098):
+//
+//   struct 'A' contains itself BY VALUE (A -> CycB.B -> A)
+//
+// — as opposed to F6, which is legal and must RUN. That pair is the whole
+// evidence: refuse-nothing fails F6neg, refuse-everything fails F6.
+//
+// WHERE THE REFUSAL IS: TODAY the `export type` lines are PARSE rejects; after
+// P1 this module refuses J11 at the DECL — `struct 'A' field type 'CycB.B' names
+// no declared struct` (S-b); after P2 the by-value cycle message above. P2 moves
+// this row's expected substring; the move is the unit's evidence.
+module CycA
+
+export type CycA.A
+
+export CycA.go : val -> val
+
+struct A { b : CycB.B; }
+
+
+defun CycA.go(dummy : val) -> val {
+  return dummy;
+}

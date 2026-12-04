@@ -1,0 +1,34 @@
+// xmod-shadow.mid — F2, the S1a row: TWO STRUCTS WITH ONE SPELLING (plan §4
+// D-F2).
+//
+// This module declares its OWN `Link` — a DIFFERENT layout from Base's, with
+// the SAME field name `n`, one word later — and then walks a `*Base.Node`
+// through `p->next`. If the imported `Node`'s `next` field arrived with a BARE
+// `*Link`, THIS module's `Link` would win the lookup (the field name exists on
+// both), the write below would land at word 1 of Base's Link cell, and
+// Base.sum — which reads word 0 — would return the untouched `tailn`.
+//
+// So the row's NUMBER is the whole proof, and it is the number the plan's §S1a
+// calls the silent case: 12 = 3 (Base.make's `v`) + 9 (this module's write,
+// read back by Base at `Base.Link`'s offset); a bare-name injection prints 4 =
+// 3 + 1 (the `tailn` Base.make stored and nobody overwrote). NOTHING REFUSES
+// in the wrong arm — that is why this fixture exists.
+//
+// AFTER P2: 12. TODAY: the group refuses in xmod-base.mid (the `export type`
+// line, then J11 on this module's `*Base.Node` binder).
+module Shadow
+
+export Shadow.go : val -> val
+
+// The impostor: same field NAME as Base's Link, one word later, twice the
+// size. A bare-name field type in the imported decl would resolve here.
+struct Link {
+  other : word;
+  n : word;
+}
+
+defun Shadow.go (dummy : val) -> val {
+  *Base.Node p = [*Base.Node](call Base.make(3, 1));
+  p->next->n = 9;
+  return mknum(call Base.sum(p));
+}

@@ -1,0 +1,25 @@
+// xmod-linkbase.mid — F4's EXPORTER (plan §4 D-F4): a struct, exported, and a
+// defun whose EXPORT SIGNATURE spells `*LinkBase.Link`.
+//
+// Its own file, not xmod-base.mid, so that F2 does not inherit F4's P3
+// dependency: `*LinkBase.Link` in an `export` line is a PARSE reject until
+// `OTy` grows `OPtr` (P3), and F2 must be able to go green at P2.
+//
+// TODAY: the `export type` line refuses at PARSE; AFTER P1: the `*LinkBase.Link`
+// line refuses at PARSE (otype has no `*`); AFTER P3: this module compiles and
+// xmod-mismatch.mid's call is refused NOMINALLY.
+module LinkBase
+
+export type LinkBase.Link
+
+export LinkBase.first : *LinkBase.Link -> word
+
+struct Link { n : word; }
+
+// The exporter's own spelling is BARE (`*Link`); the export line spells the
+// qualified name. `exportMismatch` de-qualifies `OPtr "<own module>.S"` to
+// `PStruct "S"` before comparing (plan §4's B6 revision), so the two agree —
+// and an `OPtr` naming ANOTHER module is the export refusal (§S2).
+defun LinkBase.first(p : *Link) -> word {
+  return p->n;
+}

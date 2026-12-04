@@ -1,0 +1,16 @@
+// xmod-cyc-b.mid — F6neg's other side (see xmod-cyc-a.mid): the by-value module
+// cycle `A { b : B; }` / `B { a : A; }`. Either direction is enough to make the
+// size infinite; together they are the shape a header-first pass must see from
+// BOTH files (neither is "first").
+module CycB
+
+export type CycB.B
+
+export CycB.go : val -> val
+
+struct B { a : CycA.A; }
+
+
+defun CycB.go(dummy : val) -> val {
+  return dummy;
+}
