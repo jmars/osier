@@ -155,7 +155,6 @@ type alias Flags =
     , deadFn : Bool -- QBE_NODEADFN=1 -> False (U1/P2's DEAD DEFUN ELIMINATION at the IL, Mid/Qbe/Peephole.dropUnreachable; the rollback hatch, so the default is ON and the spelling is `=1`). SCOPE (w542 F1): the knob rolls back P2 ONLY — P1's forwarding (Peephole) and the const fold (Lower.constScaledAddr) are UNCONDITIONAL; the P1 rollback oracle is the 12 u1Rows + the corpus attribution script, not this flag
     , cloneMerge : Bool -- QBE_NOCLONEMERGE=1 -> False (U2/P3's MONO-CLONE DEDUP at the IL, dedupeClones below; the rollback hatch, default ON, spelling `=1`). Knob-OFF reproduces the pre-P3 emit BYTE FOR BYTE (the pass is the only thing the flag gates), so it is also the A/B attribution oracle
     , affineCensus : Bool -- QBE_AFFINECENSUS=1 -> True (prepend the pass's ONE `# affine: …` counter line; a MEASUREMENT hatch like typeCensus/lowCensus, off by default so the emitted bytes cannot move)
-    , wordVal : Bool -- QBE_VALREP=word -> True (THE WORD ARM, VR3b1: Lower stops loudly, no IL)
     , wordWidth : Int -- QBE_WORDWIDTH=32|64 (default 64): the WORD ARM's word width (VAL-REMOVAL V1/U1a). 64 selects `wordLayout` (QBE `l`), 32 selects `word32Layout` (QBE `w`, U1a: refused loudly by Lower until U1b/U1c). It does not apply to the val arm (`QBE_VALREP=val` + 32 is refused by the driver) and an unknown value is refused by `layoutOf` below, never resolved to 64.
     , consArr : Bool -- QBE_NOCONSARR=1 -> False (the pre-(A) 2-word cons)
     , rec : Bool -- QBE_NOREC=1 -> False (the pre-(E) assoc-chain records)
@@ -187,21 +186,16 @@ this function would be reachable from the native driver with no loud line
 anywhere.  An unknown width is NEVER resolved to 64 (the `QBE_VALREP`
 precedent).
 
-VAL-REMOVAL V3 DELETED THE VAL ARM, and the arm flag is refused by NAME here as
-well as in `run.js` (exit 2 there): a `wordVal = False` flag record is the ONE
-thing this function must never answer with a layout, because answering
-`valLayout` would compile the 40-byte cell that no longer has a driver, a gate
-row or an instrument behind it.  The flag itself stays in the record — every
-splice and emitter still branches on it — but `False` is now a refusal, not an
-arm.
+VAL-REMOVAL 0.4 DELETED THE FLAG.  It read `QBE_VALREP=word` and its `False` had
+been a by-name refusal since V3 (no driver could ask for the 40-byte cell); with
+the cell gone from `runtime.mid` (0.3) the flag had one value left, so it is not
+a field any more and `layoutOf` has no arm to refuse — the WIDTH check below is
+the whole of it.
 -}
 layoutOf : Flags -> Result String RtLayout.ValLayout
 layoutOf flags =
     if flags.wordWidth /= 32 && flags.wordWidth /= 64 then
         Err ("qbe: QBE_WORDWIDTH=" ++ String.fromInt flags.wordWidth ++ " is not a word width (expected 32 or 64)")
-
-    else if not flags.wordVal then
-        Err "qbe: QBE_VALREP=val is DELETED (VAL-REMOVAL V3) — the 40-byte {tag,payload} cell is gone and the word arm is the only representation; set wordVal = True with QBE_WORDWIDTH=64|32"
 
     else if flags.wordWidth == 32 then
         Ok RtLayout.word32Layout
@@ -1256,13 +1250,12 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                     -- and pre-Lower means the arity table below is
                                                     -- recomputed from ITS output, so a lifted
                                                     -- `defunc$…` defun gets its dispatch entry for
-                                                    -- free.  Gated on `wordVal` AS WELL AS its own
-                                                    -- knob: under `QBE_VALREP=val` the program is
-                                                    -- untouched, which is what makes the val arm
-                                                    -- byte-identical by construction.
+                                                    -- free.  (It used to be gated on `wordVal`
+                                                    -- as well; that flag is gone with the val
+                                                    -- arm — VAL-REMOVAL 0.4.)
                                                     let
                                                         defunced =
-                                                            if flags.wordVal && flags.defunc then
+                                                            if flags.defunc then
                                                                 QbeDefunc.run specialised.program
 
                                                             else
@@ -1272,14 +1265,14 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                         -- immediately AFTER the defunctionaliser and
                                                         -- BEFORE the emitter, the same seat, and it
                                                         -- RETURNS THE PROGRAM UNCHANGED — it only
-                                                        -- counts (see Mid/Qbe/Affine.elm).  Gated on
-                                                        -- `wordVal` AS WELL AS its own knob, so under
-                                                        -- `QBE_VALREP=val` it is not called at all.
+                                                        -- counts (see Mid/Qbe/Affine.elm).  Its
+                                                        -- own knob is the only gate since the arm
+                                                        -- flag went (VAL-REMOVAL 0.4).
                                                         -- `QBE_NOAFFINE=0` skips it (the rollback
                                                         -- hatch); `QBE_AFFINECENSUS=1` is what makes
                                                         -- its one `# affine:` line visible.
                                                         affined =
-                                                            if flags.wordVal && flags.affine then
+                                                            if flags.affine then
                                                                 QbeAffine.run defunced.program
 
                                                             else
@@ -1345,13 +1338,13 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
 {-| U1/P2: THE DEAD DEFUNS GO, LAST, ON THE PRINTED-FORM IL.  The seat is
 after the peephole because both earlier passes can only REMOVE references (a
 forwarded blit's source, a renamed load's temp), never add one, so nothing a
-reachability walk reads is stale.  The `wordVal` conjunct is the
-by-construction control the other word-arm passes use (§4: the pass reasons on
-word-arm IL only); `deadFn` is the rollback hatch.
+reachability walk reads is stale.  It used to be gated on `wordVal` too (the
+pass reasons on word-arm IL only); that flag is gone with the arm
+(VAL-REMOVAL 0.4), so `deadFn` is the whole gate.
 -}
 thenDropDeadDefuns : Flags -> QbeIl.Module -> QbeIl.Module
 thenDropDeadDefuns flags il =
-    if flags.wordVal && flags.deadFn then
+    if flags.deadFn then
         QbePeephole.dropUnreachable il
 
     else
@@ -1362,11 +1355,11 @@ thenDropDeadDefuns flags il =
 defuns, so the group scan walks only functions something can still enter (a
 clone reachable from nothing cannot be a representative).
 `cloneMerge` is the rollback hatch (mirroring `deadFn`); the `wordVal` conjunct
-is the same by-construction control the other word-arm passes carry.
+it used to carry went with the arm (VAL-REMOVAL 0.4).
 -}
 thenMergeClones : Flags -> QbeIl.Module -> QbeIl.Module
 thenMergeClones flags il =
-    if flags.wordVal && flags.cloneMerge then
+    if flags.cloneMerge then
         dedupeClones il
 
     else

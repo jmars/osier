@@ -30,7 +30,7 @@
 #
 # COST: one node process per group (the QBE path re-typechecks the corpus per
 # group), MEASURED ~0.4-0.9 s each; -P OSIER_CORPUS_J (default 8) parallel.
-#
+##
 # Usage (from the repo root):
 #   tools/osier-corpus-ssa.sh             # check mode: diff vs the baseline
 #   tools/osier-corpus-ssa.sh --freeze    # (re)write tools/osier-corpus-baseline.ssa.sha256

@@ -1,4 +1,4 @@
-module Mid.Wasm.Emit exposing (emitBoundaryModule, emitBoundaryModuleAt, emitModule, emitModuleAt, pinnedMaxPages, stackLimit, synthesizedKeys, word32ProbeModule)
+module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitModuleAt, pinnedMaxPages, stackLimit, synthesizedKeys, word32ProbeModule)
 
 -- Mid.Wasm.Emit — `Mid.Ir` -> a WebAssembly BINARY module (W1 of the wasm
 -- plan: handoff-jsbackend-wasm-plan §2 D6/D7, §3 W1; the JS<->wasm BOUNDARY is
@@ -329,30 +329,15 @@ import Set exposing (Set)
 -- ============================ THE MODULE ============================
 
 
-{-| W1's mode: the defuns named by `keys`, in that order, each exported under
-its `Mid.Ir` key, plus the linear memory under the name `memory`.
--}
-emitModule : Set String -> Dict String Defun -> List String -> Result String Bytes
-emitModule =
-    emitWith RtLayout.valLayout False
-
-
-{-| The same module at an EXPLICIT value-layout instance (VAL-REMOVAL V2/J2).
-`Mid.WasmModule` selects `valLayout` or `word32Layout`; the word32 instance is
-refused by name at `emitWith` until the value-model port is complete (wave 2),
-so this entry is the LAYOUT-PARAMETERISED door, not a half-wired second arm.
+{-| The module at an EXPLICIT layout instance (VAL-REMOVAL V2/J2).  This is the
+ONLY door (0.7 deleted the `valLayout`-defaulted `emitModule`/`emitBoundaryModule`):
+`Mid.WasmModule` passes the instance it selected, and a PROGRAM at the 4-byte
+word is still refused by name at `emitWith` until the value-model port lands
+(wave 2).
 -}
 emitModuleAt : RtLayout.ValLayout -> Set String -> Dict String Defun -> List String -> Result String Bytes
 emitModuleAt layout =
     emitWith layout False
-
-
-{-| W2's mode: the same module plus the boundary's box/unbox helpers, its bump
-heap and its rawcall imports.  See this module's header.
--}
-emitBoundaryModule : Set String -> Dict String Defun -> List String -> Result String Bytes
-emitBoundaryModule =
-    emitWith RtLayout.valLayout True
 
 
 {-| The boundary module at an EXPLICIT value-layout instance.  See
@@ -1178,11 +1163,11 @@ twoRangeArm fx n =
 
 
 {-| Param `i`'s pointer, BRANCHLESS — `rtCallTwoRange.paramPtr` exactly:
-`(i < napp) ? caps + i*valSize : args + (i - napp)*valSize`, computed as
-`base + (i < napp)*diff + i*valSize`, with the comparison widened to a 0/1 word
+`(i < napp) ? caps + i*valSizeBytes : args + (i - napp)*valSizeBytes`, computed as
+`base + (i < napp)*diff + i*valSizeBytes`, with the comparison widened to a 0/1 word
 (`i64.lt_s` then `i64.extend_i32_u`) so `diff` is either counted or dropped.
 
-The stride is `valSize` (the val arm's 40-byte cell): this is the ARM the wasm
+The stride is the cell's `valSizeBytes`: this is the ARM the wasm
 backend emits, and `Mid.Qbe.Lower.rtCallTwoRange`'s twin strides on
 `layout.valSizeBytes` for the same reason.
 -}
@@ -6239,11 +6224,11 @@ rawFltCmpOpcode op =
 of `Mid.RtLayout.ValLayout`'s sizes (`valSizeBytes`/`payloadBase`/`wordBytes`).
 
 VAL-REMOVAL V2/J2: the emitters take the record instead of the three constants,
-so the 40-byte val cell and the 4-byte word instance are the SAME code with a
-different record.  `cellOf` is the only place `RtLayout.valLayout` is named now;
-a builder that needs numbers takes a `Cell` (a `fx`/`st` site passes
-`cellOf fx.layout` / `cellOf st.fx.layout`).  At the val instance every field IS
-the old constant, so the val artifacts stay byte-identical.
+so the 8-byte and 4-byte instances are the SAME code with a different record; a
+builder that needs numbers takes a `Cell` (a `fx`/`st` site passes
+`cellOf fx.layout` / `cellOf st.fx.layout`).  The 40-byte instance this was
+first written for is gone (0.6/0.7) — `cellOf` reads a layout, never a named
+instance.
 -}
 type alias Cell =
     { size : Int
@@ -6260,24 +6245,14 @@ cellOf layout =
     }
 
 
-{-| The val instance's cell — retained for the two machine-word seats the
-U1c-2a FENCE owns (`RawWordLoad`/`RawWordStore` and `wordAddr`), which are the
-MACHINE word at any width and therefore never read the value record.  Every
-other reader goes through `cellOf`.
+{-| THE MACHINE WORD, for the two seats the U1c-2a FENCE owns
+(`RawWordLoad`/`RawWordStore` and `wordAddr`): they address MEMORY words, not
+value cells, so they read the module constant and never a layout instance
+(VAL-REMOVAL 0.7 — the `valLayout` they used to spell is gone).
 -}
-valSize : Int
-valSize =
-    RtLayout.valLayout.valSizeBytes
-
-
-payloadBase : Int
-payloadBase =
-    RtLayout.valLayout.payloadBase
-
-
 wordWidth : Int
 wordWidth =
-    RtLayout.valLayout.wordBytes
+    RtLayout.wordBytes
 
 
 i64c : Int -> Bytes
@@ -6695,9 +6670,9 @@ refuse what =
 
 
 {-| THE VALUE CELL WRITER, and the reason `RawMkValue` and `RawMkNumAssert` are
-one arm's worth of code: on this lane they are the SAME cell.  `__alloc(valSize)`
+one arm's worth of code: on this lane they are the SAME cell.  `__alloc(valSizeBytes)`
 + the tag at offset 0 + one payload word per word at `payloadBase + wordWidth*i`
-(the boundary heap's `valSize` block, plan §2 D3).  `what` is the name a refusal
+(the boundary heap's cell block, plan §2 D3).  `what` is the name a refusal
 reports when the module was emitted without a heap (W1's mode) — the only way
 this writer can fail.
 -}

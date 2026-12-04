@@ -132,9 +132,9 @@ entry, the base64-embedded wasm module + its host for a mid entry.
 `typeCtlLit` is the front end's literal-flip switch, threaded here so this lane
 lowers exactly the tree the QBE and JS lanes do for the same flags.
 -}
-compileEntry : MidRt.Runtime -> Bool -> Int -> List String -> List String -> List String -> String -> Bool -> Result String String
-compileEntry rt wordVal wordWidth corpusSources groupSources groupMids entryKey typeCtlLit =
-    case layoutOf wordVal wordWidth of
+compileEntry : MidRt.Runtime -> Int -> List String -> List String -> List String -> String -> Bool -> Result String String
+compileEntry rt wordWidth corpusSources groupSources groupMids entryKey typeCtlLit =
+    case layoutOf wordWidth of
         Err msg ->
             Err msg
 
@@ -143,22 +143,19 @@ compileEntry rt wordVal wordWidth corpusSources groupSources groupMids entryKey 
 
 
 {-| THE VALUE-LAYOUT SELECTION (VAL-REMOVAL V2/J1/J2): the js/wasm lane's ONE
-`RtLayout.ValLayout` instance.  `QBE_VALREP=val` is the shipping 40-byte cell
-(`valLayout`); `QBE_VALREP=word QBE_WORDWIDTH=32` is the 4-byte word
-(`word32Layout`).  Every other pairing is refused BY NAME here as well as in
+`RtLayout.ValLayout` instance.  `QBE_WORDWIDTH=32` is the 4-byte word
+(`word32Layout`) and every other width is refused BY NAME here as well as in
 `run.js`, so a caller that bypasses the CLI (a test, a script) cannot compile a
 representation nobody asked for.
+
+THE VAL ARM'S `not wordVal -> valLayout` BRANCH IS GONE (VAL-REMOVAL 0.4): it was
+reachable only from a caller that bypassed the CLI, and the 40-byte cell it
+answered with is not a representation any more (0.3 deleted its text).  The
+js/wasm lane's own val-cell arms are 0.7's.
 -}
-layoutOf : Bool -> Int -> Result String RtLayout.ValLayout
-layoutOf wordVal wordWidth =
-    if not wordVal then
-        if wordWidth == 32 then
-            Err "wasm: QBE_WORDWIDTH=32 cannot be asked for with QBE_VALREP=val — the val arm's 40-byte cell has no word width"
-
-        else
-            Ok RtLayout.valLayout
-
-    else if wordWidth == 32 then
+layoutOf : Int -> Result String RtLayout.ValLayout
+layoutOf wordWidth =
+    if wordWidth == 32 then
         Ok RtLayout.word32Layout
 
     else

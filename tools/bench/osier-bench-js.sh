@@ -2,7 +2,7 @@
 # osier-bench-js.sh — the SAME bench-suite programs timed on THREE arms:
 #
 #   native    tools/qbe/qbe-mk.sh <src> <Entry> <outdir>   ->  <outdir>/<base> <Entry>
-#   js/wasm   OSIER_BACKEND=js QBE_VALREP=val QBE_ENTRY=<Mod>.<fn> node run.js <src> <out>.js
+#   js/wasm   OSIER_BACKEND=js QBE_WORDWIDTH=32 QBE_ENTRY=<Mod>.<fn> node run.js <src> <out>.js
 #             node <out>.js
 #   fallback  tools/wasm/wasm-fallback.sh <out>.js   ->  <out>.fallback.js
 #             OSIER_NO_WASM=1 node <out>.js
@@ -178,7 +178,7 @@ for src in "${selected[@]}"; do
   art="$work/$name.js"
   t0="$(date +%s%N)"
   set +e
-  OSIER_BACKEND=js QBE_VALREP=val QBE_ENTRY="$entry" node "$RUNJS" "tools/bench/suite/$name.elm" "$art" \
+  OSIER_BACKEND=js QBE_WORDWIDTH=32 QBE_ENTRY="$entry" node "$RUNJS" "tools/bench/suite/$name.elm" "$art" \
       >"$work/js.build.log" 2>&1
   rc=$?
   set -e

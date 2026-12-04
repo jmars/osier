@@ -11,11 +11,9 @@ port module Main exposing (main)
 --   {entriesJson}       — a JSON array of strings, one ENTRY DEFUN KEY per
 --     group ("<Mod>.<fn>"): the QBE backend roots reachability at the
 --     group's own entry, so a batch can lower every group in one process.
---   {qbeFlatten}/{qbeRep}/{...}/{qbeMono}/{qbeWordVal}/{qbeWordWidth} — the
---     QBE backend's A/B switches (see run.js).  `qbeWordVal` is
---     `QBE_VALREP=word` (VR3b1): it selects the WORD value-representation
---     instance, which the emitter does not lower yet — it stops with a loud
---     error naming the construct.  `qbeWordWidth` is `QBE_WORDWIDTH=32|64`
+--   {qbeFlatten}/{qbeRep}/{...}/{qbeMono}/{qbeWordWidth} — the
+--     QBE backend's A/B switches (see run.js).  `qbeWordWidth` is
+--     `QBE_WORDWIDTH=32|64`
 --     (default 64, VAL-REMOVAL V1/U1a): the word arm's WIDTH, mapped to its
 --     instance by `Mid.QbeModule.layoutOf` (32 is refused by the lowering
 --     until U1b/U1c).
@@ -106,7 +104,6 @@ type alias Flags =
     , qbeCseLevel : Int
     , qbeLeafFree : Bool
     , qbeFastPayload : Bool
-    , qbeWordVal : Bool
     , qbeWordWidth : Int
     , qbeWordArmProbe : String
     , -- VAL-REMOVAL V2/J2's LAYOUT PROBE: emit the width-32 probe module (base64
@@ -152,7 +149,7 @@ compileAll flags =
         -- WORD arm unconditionally — the interpreter's value representation IS
         -- the word arm (Mid.Interp's header), and it is the native lane's
         -- default arm, so both lanes run the same `runtime.mid` regions.
-        case MidRt.loadArm True flags.qbeWordWidth flags.runtimeMidJson of
+        case MidRt.loadArm flags.qbeWordWidth flags.runtimeMidJson of
             Err msg ->
                 encodeStrings [ "err " ++ msg ]
 
@@ -257,11 +254,10 @@ compileAllReport flags =
     -- hoist that keeps the corpus wall ~16 s-class (the O(n^2) re-parse wall
     -- returns if this becomes per-compileEntry-call).  A runtime.mid that does
     -- not parse fails EVERY group loudly — never a silently-reduced runtime.
-    -- (perf VR3c) the arm splice: `QBE_VALREP=word` selects the runtime text's
-    -- word-arm regions (`Mid.Rt.loadArm`); on the val arm this is byte-for-byte
-    -- the text this hoist always parsed.  (VAL-REMOVAL V1/U1c-1) the WIDTH rides
-    -- the same call: `QBE_WORDWIDTH=32` picks the 4-byte bindings and constants.
-    case MidRt.loadArm flags.qbeWordVal flags.qbeWordWidth flags.runtimeMidJson of
+    -- (perf VR3c; VAL-REMOVAL 0.4) the WIDTH splice: `Mid.Rt.loadArm` selects
+    -- the runtime text's width regions.  The representation-arm argument is gone
+    -- with the val arm; `QBE_WORDWIDTH=32|64` is the only axis left.
+    case MidRt.loadArm flags.qbeWordWidth flags.runtimeMidJson of
         Err msg ->
             ( [ "err " ++ msg ], [], [] )
 
@@ -310,7 +306,7 @@ compileAllReport flags =
                                             -- JS half reports no holes (it is the
                                             -- Wasm driver's entry, not the
                                             -- checker's).
-                                            case WasmModule.compileEntry rt flags.qbeWordVal flags.qbeWordWidth corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
+                                            case WasmModule.compileEntry rt flags.qbeWordWidth corpusSources groupSources groupMids entry flags.qbeTypeCtlLit of
                                                 Ok js ->
                                                     ( js, "[]", [] )
 
@@ -373,7 +369,6 @@ toQbeFlags flags =
     , deadFn = flags.qbeDeadFn
     , cloneMerge = flags.qbeCloneMerge
     , affineCensus = flags.qbeAffineCensus
-    , wordVal = flags.qbeWordVal
     , wordWidth = flags.qbeWordWidth
     , consArr = flags.qbeConsArr
     , rec = flags.qbeRec

@@ -1196,9 +1196,9 @@ run_mid f2bstructrefword UserMidStructrefRun.main tools/qbe/fixtures/user-mid-st
 # ORACLE died, this is the scan-map unit's only movement-churn row — and the
 # oracle that would have pinned the relocation itself is DEAD: `probe-midgc-young.sh`'s
 # arms 1-2 (the 10001/10011 pair) still spell `QBE_VALREP=val`, which run.js
-# REFUSES since VAL-REMOVAL V3 ("DELETED ... the WORD arm is the only
-# representation"), and the default word arm dies "QBE_VALREP=word is NOT
-# IMPLEMENTED (perf VR3b2)".  The class is covered IN LIEU, and this comment is
+# REFUSES since VAL-REMOVAL V3 ("DELETED ... the word is the only value
+# representation"), and since VAL-REMOVAL 0.8 it refuses EVERY value of that
+# variable, so the arms cannot be repaired by spelling the word instead.  The class is covered IN LIEU, and this comment is
 # the record of it: every `run_mid` row (this one included) is re-run at
 # `QBE_HEAP_MB=$CHURN_MB` = 16 and must print the IDENTICAL golden, so a
 # rooting that goes stale under a real scavenge fails the row; and the
@@ -1595,9 +1595,10 @@ frame_perf_gate
 frame_wordcond_pin() {
   local ssa fb fe fb3 fb_i fe_memset bound ok
   ssa="$TMP/frame-wordcond-word.ssa"
-  # THE ARM IS EXPLICIT (`QBE_VALREP=word`, also the default): a pin that reads
-  # the default silently changes subject when the default does.
-  (cd "$ROOT/osier-compiler" && QBE=1 QBE_VALREP=word QBE_ENTRY=Fib.fib node run.js "$ROOT/tests/elm-fixtures/fib.elm" "$ssa") >/dev/null 2>&1
+  # THE ARM IS NOT NAMED AND CANNOT BE (VAL-REMOVAL 0.8): `QBE_VALREP` is
+  # refused for every value now, so the pin asks for the one representation by
+  # asking for nothing.
+  (cd "$ROOT/osier-compiler" && QBE=1 QBE_ENTRY=Fib.fib node run.js "$ROOT/tests/elm-fixtures/fib.elm" "$ssa") >/dev/null 2>&1
   if [ ! -s "$ssa" ]; then
     echo "FAIL frame-wordcond: fib .ssa missing (compile failed)"
     FAIL=1; return
@@ -3397,7 +3398,7 @@ if [ -x "$ROOT/tools/qbe/word-arm-probe.sh" ]; then
   if probe_out="$(TMPDIR="$TMP" "$ROOT/tools/qbe/word-arm-probe.sh" 2>&1)"; then
     echo "PASS word-arm-probe: $(printf '%s\n' "$probe_out" | grep -c '^PASS ') probe(s) RUN and passed ($(printf '%s\n' "$probe_out" | grep -c '^PASS ') of $(printf '%s\n' "$probe_out" | grep -c '^PASS '), $(printf '%s\n' "$probe_out" | grep -oE '[0-9]+ checks' | grep -oE '^[0-9]+' | paste -sd+ | bc) checks) — the word arm's heap side AND its CALL ABI execute against the runtime's seat convention"
   else
-    echo "FAIL word-arm-probe: the word arm's behaviour probe FAILED (the heap side no longer runs correctly under QBE_VALREP=word)"
+    echo "FAIL word-arm-probe: the word arm's behaviour probe FAILED (the heap side no longer runs correctly)"
     printf '%s\n' "$probe_out" | sed 's/^/    /'
     FAIL=1
   fi

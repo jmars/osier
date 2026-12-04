@@ -1,4 +1,4 @@
-module Mid.Qbe.Lower exposing (Census, SlotUnit, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, libcNoCollect, lower, lowerWith, lowerWithCensus, regionSlots, slotUnits, wordArmDefunRefusals, wordArmLayout, wordArmUnported, word32UnportedList, wordSurfaceUnported, wordSurfaceUnportedWith)
+module Mid.Qbe.Lower exposing (Census, SlotUnit, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, libcNoCollect, lowerWith, lowerWithCensus, regionSlots, slotUnits, wordArmDefunRefusals, wordArmLayout, wordArmUnported, word32UnportedList, wordSurfaceUnported, wordSurfaceUnportedWith)
 
 -- Mid.Qbe.Lower — Mid.Ir -> Qbe.Il (native-backend stage 1; handoff-qbe-lower).
 --
@@ -1125,8 +1125,8 @@ narrower — record equality answers False for it and every per-construct gate
 would flip to the VAL path on a word-family layout: the silent-wrong the plan
 named as this unit's likeliest defect.  So the predicate is the two fields that
 DEFINE the family — the tag names the kind (`heapTagIsKind`) and a body unit is
-ONE word (`valuePayloadWords` 0) — and both word instances answer True while
-`valLayout` answers False (TestMain pins all three).
+ONE word (`valuePayloadWords` 0) — and both width instances answer True
+(the third, the 40-byte `valLayout`, is deleted: VAL-REMOVAL 0.6).
 -}
 wordArmLayout : RtLayout.ValLayout -> Bool
 wordArmLayout layout =
@@ -2845,20 +2845,6 @@ type alias Switches =
     { leafFree : Bool
     , fastPayload : Bool
     }
-
-
-{-| The VAL-arm entry point — the layout this whole tree has always emitted,
-and what every existing caller (TestMain's pins included) means by `lower`.
-
-Spelled as a FULL application and not as `lower = lowerWith RtLayout.valLayout`:
-a top-level PARTIAL application of a 16-parameter defun is a shape nothing in
-this tree compiles today (this entry is unreachable from the self-host manifest,
-so the fixed point never lowers it), and VR3b1 already paid once for shipping a
-shape no oracle exercised.
--}
-lower : MidRt.Runtime -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Int -> Bool -> Switches -> QbeTypes.Table -> Dict String Int -> List Defun -> String -> Result String Il.Module
-lower runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey =
-    lowerWith RtLayout.valLayout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLevel midGcYoung switches table arityTable program entryKey
 
 
 {-| The SAME lowering, FOR A GIVEN LAYOUT INSTANCE (VR3b1).  The instance is
@@ -6922,12 +6908,8 @@ lowerRawVal node dest s =
             -- the round trip is still COMPUTED on every dynamic word, so a
             -- wrong assertion is a loud death at the first execution instead of
             -- a silently dropped top three bits.
-            if wordArm s then
-                rawWordArg a.word s
-                    |> Result.andThen (\( w, s1 ) -> storeWordCellWith True RtLayout.tagNumber [ w ] dest s1)
-
-            else
-                storeValueWords RtLayout.valLayout.tagNumber [ a.word ] dest s
+            rawWordArg a.word s
+                |> Result.andThen (\( w, s1 ) -> storeWordCellWith True RtLayout.tagNumber [ w ] dest s1)
 
         RawVecLoad load ->
             -- Element i's VALUE, blitted into the dest slot (a load never
@@ -21223,7 +21205,7 @@ numFastGuard id e =
     case e of
         Unsafe (RawMkValue mk) ->
             mk.tag
-                == RtLayout.valLayout.tagBoolean
+                == RtLayout.tagBoolean
                 && (case mk.words of
                         [ Unsafe (RawTagIs ti) ] ->
                             ti.tag == 0 && ti.value == Var id
@@ -21244,7 +21226,7 @@ preFrameAnswer : Int -> Int -> Exp -> Maybe PreFrame
 preFrameAnswer id1 id2 e =
     case e of
         Unsafe (RawMkValue mk) ->
-            if mk.tag /= RtLayout.valLayout.tagBoolean then
+            if mk.tag /= RtLayout.tagBoolean then
                 Nothing
 
             else

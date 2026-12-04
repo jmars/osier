@@ -12,7 +12,7 @@
 #
 # WHAT IT DOES, per group the LANGUAGE GATE registers (the gate's own manifest,
 # as tools/osier-corpus-ssa.sh reads it): compile the group through the QBE
-# backend on the WORD arm (QBE_VALREP=word, EXPLICIT) and classify the result:
+# backend on the word arm and classify the result:
 #
 #   OK              the word arm emitted IL                  (not blocked)
 #   REFUSED         the word arm refused BY NAME, folded by construct class —
@@ -101,10 +101,10 @@ cat > "$WORK/one.sh" <<'EOJ'
 #!/usr/bin/env bash
 # $1 = "<name>|<src...>|<entry>"  $2 = out dir
 IFS='|' read -r name srcs entry <<< "$1"
-# THE ARM IS EXPLICIT, never "the default": a census that reads the default
-# silently changes subject when the default does.
+# THE ARM IS NOT NAMED (VAL-REMOVAL 0.8): `QBE_VALREP` is refused for every
+# value, so asking for nothing IS asking for the word.
 ( cd "$OSIER_ROOT/osier-compiler" &&
-  QBE_VALREP=word QBE=1 QBE_ENTRY="$entry" node run.js $srcs "$2/$name.ssa" ) >/dev/null 2>&1
+  QBE=1 QBE_ENTRY="$entry" node run.js $srcs "$2/$name.ssa" ) >/dev/null 2>&1
 EOJ
 chmod +x "$WORK/one.sh"
 

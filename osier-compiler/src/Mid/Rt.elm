@@ -6,7 +6,6 @@ module Mid.Rt
         , UserModule
         , checkLowerUserModule
         , floatRetTable
-        , load
         , loadArm
         , parseUserModule
         , closureSeeds
@@ -390,14 +389,11 @@ had, so the 8-byte emit is byte-identical — the corpus is the proof.
 -}
 
 
--- `spliceArm`'s two region axes and their balance counters (see `go`).
+-- `spliceArm`'s width axis and its balance counters (see `go`).  The
+-- VAL/WORDVAL axis is GONE (VAL-REMOVAL 0.4): the val representation is not in
+-- the file any more, so the only choice the splice makes is the width.
 type alias SpliceState =
-    { region : Int
-    , widthRegion : Int
-    , beganVal : Int
-    , endedVal : Int
-    , beganWord : Int
-    , endedWord : Int
+    { widthRegion : Int
     , beganW32 : Int
     , endedW32 : Int
     , beganW64 : Int
@@ -405,21 +401,9 @@ type alias SpliceState =
     }
 
 
-spliceArm : Bool -> Int -> String -> Result String String
-spliceArm wordVal width source =
+spliceArm : Int -> String -> Result String String
+spliceArm width source =
     let
-        beginVal =
-            "// >>> QBE_VAL-ONLY"
-
-        endVal =
-            "// <<< QBE_VAL-ONLY"
-
-        beginWord =
-            "// >>> QBE_WORDVAL-ONLY"
-
-        endWord =
-            "// <<< QBE_WORDVAL-ONLY"
-
         beginW32 =
             "// >>> QBE_W32-ONLY"
 
@@ -431,12 +415,6 @@ spliceArm wordVal width source =
 
         endW64 =
             "// <<< QBE_W64-ONLY"
-
-        -- 0 = outside every region, 1 = inside QBE_VAL-ONLY, 2 = inside
-        -- QBE_WORDVAL-ONLY.
-        kept : Int -> Bool
-        kept region =
-            (region == 1 && not wordVal) || (region == 2 && wordVal)
 
         -- 0 = outside every width region, 1 = inside QBE_W32-ONLY, 2 = inside
         -- QBE_W64-ONLY.
@@ -453,11 +431,8 @@ spliceArm wordVal width source =
         go lines st acc =
             case lines of
                 [] ->
-                    if st.region /= 0 || st.widthRegion /= 0 then
-                        Err "runtime.mid: an arm-splice region is UNTERMINATED — refusing to compile a half-spliced runtime"
-
-                    else if st.beganVal /= st.endedVal || st.beganWord /= st.endedWord then
-                        Err "runtime.mid: the arm-splice regions are UNBALANCED (a begin without its end, or the reverse) — refusing to compile a half-spliced runtime"
+                    if st.widthRegion /= 0 then
+                        Err "runtime.mid: the width-splice regions are UNTERMINATED — refusing to compile a half-spliced runtime"
 
                     else if st.beganW32 /= st.endedW32 || st.beganW64 /= st.endedW64 then
                         Err "runtime.mid: the width-splice regions are UNBALANCED (a begin without its end, or the reverse) — refusing to compile a half-spliced runtime"
@@ -466,19 +441,7 @@ spliceArm wordVal width source =
                         Ok (List.reverse acc)
 
                 line :: rest ->
-                    if startsAt beginVal line then
-                        go rest { st | region = 1, beganVal = st.beganVal + 1 } ("" :: acc)
-
-                    else if startsAt beginWord line then
-                        go rest { st | region = 2, beganWord = st.beganWord + 1 } ("" :: acc)
-
-                    else if startsAt endVal line then
-                        go rest { st | region = 0, endedVal = st.endedVal + 1 } ("" :: acc)
-
-                    else if startsAt endWord line then
-                        go rest { st | region = 0, endedWord = st.endedWord + 1 } ("" :: acc)
-
-                    else if startsAt beginW32 line then
+                    if startsAt beginW32 line then
                         go rest { st | widthRegion = 1, beganW32 = st.beganW32 + 1 } ("" :: acc)
 
                     else if startsAt beginW64 line then
@@ -490,7 +453,7 @@ spliceArm wordVal width source =
                     else if startsAt endW64 line then
                         go rest { st | widthRegion = 0, endedW64 = st.endedW64 + 1 } ("" :: acc)
 
-                    else if (st.region == 0 || kept st.region) && (st.widthRegion == 0 || widthKept st.widthRegion) then
+                    else if st.widthRegion == 0 || widthKept st.widthRegion then
                         go rest st (line :: acc)
 
                     else
@@ -529,12 +492,7 @@ spliceArm wordVal width source =
     in
     case
         go (RtAst.splitLines source)
-            { region = 0
-            , widthRegion = 0
-            , beganVal = 0
-            , endedVal = 0
-            , beganWord = 0
-            , endedWord = 0
+            { widthRegion = 0
             , beganW32 = 0
             , endedW32 = 0
             , beganW64 = 0
@@ -630,80 +588,48 @@ replaceGo needle repl nlen i hlen hay acc =
         replaceGo needle repl nlen (i + 1) hlen hay (acc ++ String.slice i (i + 1) hay)
 
 
-{-| (VAL-REMOVAL V3, ledger #1062) THE VAL LOAD — and NO DRIVER CALLS IT.  Every
-driver goes through `loadArm`: `Main.elm:153`/`:262` pass the flags the flag
-record carries, and `run.js` refuses `QBE_VALREP=val`, so `wordVal = False`
-reaches `Mid.QbeModule.layoutOf`'s by-name refusal before a compile starts.
-
-Its ONE live caller is TestMain's base runtime (`runTests`, `Rt.load
-runtimeMidText`), which is the residual this alias names: the suite's census and
-text rows still read the val arm's spliced program, and moving them is the base
-re-ground measured in that file's `runTests` comment (19 assertions red on the
-load alone, 47 with the emit helpers).  Do not delete this binding until that
-unit lands, and do not add a caller.
--}
-load : String -> Result String Runtime
-load =
-    loadArm False 64
 
 
-{-| (perf VR3c) THE ARM SPLICE — `loadArm wordVal width text` selects the runtime
-TEXT for the representation arm AND the word width before it is parsed (the
-width axis is VAL-REMOVAL V1/U1c-1's: `width` is the WORD ARM's word width, 64
+{-| (perf VR3c; VAL-REMOVAL 0.4) THE WIDTH SPLICE — `loadArm width text`
+selects the runtime TEXT for the WORD WIDTH before it is parsed (`width` is 64
 or 32, and it also picks the inline constants' substitutions — `spliceArm`).
 
+IT USED TO SELECT A REPRESENTATION ARM AS WELL, and that axis is gone: the
+40-byte {tag,payload} cell is not in the file any more (VAL-REMOVAL 0.3 deleted
+its 136 regions), so `wordVal` had no second answer to give and the parameter
+went with it.  What it still protects is the WIDTH, which has the same shape and
+the same hazard:
+
+    // >>> QBE_W32-ONLY  ..  // <<< QBE_W32-ONLY   (kept at 32)
+    // >>> QBE_W64-ONLY  ..  // <<< QBE_W64-ONLY   (kept at 64)
+
 WHY A TEXT SPLICE AND NOT A FLAG THREADED THROUGH EVERY DEFUN.  `runtime.mid`
-is the Mid SURFACE source: its strides are written as arithmetic (`40 * nslots`,
-`2 + (countW + 4 * countW * kindW)`, `iW * 48`), so the two arms cannot share a
-body — the val arm's numbers are 40-byte Values and the word arm's are 8-byte
-words, and a body that tried to serve both would need a layout VALUE in the
-surface language, which it does not have.  So each stride site carries BOTH
-spellings, side by side, in two marker-delimited regions:
+is the Mid SURFACE source: its strides are written as arithmetic (`* 8` vs
+`* 4`, `2^61` vs `2^28`), so the two widths cannot share a body — a body that
+tried to serve both would need a layout VALUE in the surface language, which it
+does not have.  The splice is the same discipline `run.js` already applies to
+the nursery's `QBE_MIDGC_YOUNG-ONLY` region (that one is a BUILD flag and stays
+in the driver).
 
-    // >>> QBE_VAL-ONLY      ..  // <<< QBE_VAL-ONLY       (kept on the val arm)
-    // >>> QBE_WORDVAL-ONLY  ..  // <<< QBE_WORDVAL-ONLY   (kept on the word arm)
-
-and this function keeps one and DROPS the other — the same splice discipline
-`run.js` already applies to the nursery's `QBE_MIDGC_YOUNG-ONLY` region (that
-one is a BUILD flag and stays in the driver; this one is the per-compile
-`QBE_VALREP` knob, which is why it lives here, where `Mid.QbeModule`'s flags
-already reach the parse).
-
-THE SPLICED TEXT KEEPS THE FILE'S ROWS (u12).  The marker lines are dropped in
-BOTH arms and a region's body is kept only for its own arm — but every dropped
-line is replaced by an EMPTY line, so row N of the spliced text is row N of
+THE SPLICED TEXT KEEPS THE FILE'S ROWS (u12).  The marker lines are dropped and
+a region's body is kept only for its own width — but every dropped line is
+replaced by an EMPTY line, so row N of the spliced text is row N of
 `osier-compiler/runtime.mid` and a rejection rendered from that text names the
-row an editor of the file must go to.  Without it the splice shifted every
-later line up: MEASURED, a J10 planted at FILE row 3029 rendered `2973|` (56
-rows off, the first drop being the marker at file row 2530), i.e. a caret
-pointing at the wrong site — the failure class this arc exists to remove.
-`run.js`'s `spliceMidRegion` (the nursery build flag) carries the same rule for
-the same reason.
-
-WHAT THAT COSTS, AND WHAT IT DOES NOT.  The kept lines are byte-identical to the
-file's, and the emitted IL is unchanged — blank lines are whitespace, so the
-parse is unaffected and the corpus baseline stays byte-identical (MEASURED:
-`tools/osier-corpus-ssa.sh` 159/159 after the change).  What no longer holds is
-the older, stronger claim that `loadArm False`'s output was byte-for-byte the
-pre-VR3c file: it is now that file with every marker line and every word-arm
-line BLANKED rather than REMOVED, i.e. line-identical and emit-identical, not
-byte-identical.  THE RULE THAT KEEPS THE KEPT LINES TRUE (perf VR3c, after
-review): a twin's PROSE belongs INSIDE its own region, and a twin never
-re-indents a line that the other arm keeps.  Both were violated once: a lead
-comment sitting between the two regions survives into the val text, and a
-line-wise edit that re-indents a live val line makes the val text merely
-PARSE-identical (comments are emit-inert, so the emitted IL was byte-identical
-even then — but a doc that overclaims is the thing this repo keeps paying for).
+row an editor of the file must go to.  Without it the splice shifted every later
+line up: MEASURED, a J10 planted at FILE row 3029 rendered `2973|` (56 rows off,
+the first drop being the marker at file row 2530), i.e. a caret pointing at the
+wrong site — the failure class this arc exists to remove.  `run.js`'s
+`spliceMidRegion` (the nursery build flag) carries the same rule.
 
 A region that is unterminated or unbalanced is a LOUD refusal: a half-spliced
 runtime would link cleanly and read the wrong bytes.  The marker text and the
 die messages inside the regions must also be ASCII — the surface language
 rejects a non-ASCII byte in a string literal, which is how a twin that would
-have compiled on one arm only is caught at the parse instead of at run time.
+have compiled at one width only is caught at the parse instead of at run time.
 -}
-loadArm : Bool -> Int -> String -> Result String Runtime
-loadArm wordVal width source =
-    case spliceArm wordVal width source of
+loadArm : Int -> String -> Result String Runtime
+loadArm width source =
+    case spliceArm width source of
         Err msg ->
             -- the splice refusal is a runtime.mid failure like any other (a
             -- half-spliced runtime is osier's own defect, never the user's
@@ -712,12 +638,12 @@ loadArm wordVal width source =
             Err (withOwnRuntimeNote msg)
 
         Ok text ->
-            loadText wordVal text
+            loadText text
 
 
 -- the parse half of `loadArm`, unchanged: the hoisted per-process parse.
-loadText : Bool -> String -> Result String Runtime
-loadText wordVal source =
+loadText : String -> Result String Runtime
+loadText source =
     case Mid.RtLang.Parse.parseModule source of
         -- THE RUNTIME LANE'S PARSE EXIT (U10): the parser renders a SYNTAX
         -- PROBLEM before any lane knows a file name, so the banner's PATH slot
@@ -939,7 +865,12 @@ loadText wordVal source =
                             else
                                 grow new
                     in
-                    grow (Set.fromList (List.filter (directArm wordVal) rtProgram |> List.map .key))
+                    -- THE ARM ARGUMENT IS `True` (the word arm): the val arm is
+                    -- gone (VAL-REMOVAL 0.4), so the classifier's answer cannot
+                    -- depend on which arm the TEXT was spliced for.  The
+                    -- parameter stays because every branch below still states
+                    -- both answers; only the word one is reachable.
+                    grow (Set.fromList (List.filter (directArm True) rtProgram |> List.map .key))
             in
             case RtCheck.checkExportsMidc header.exports moduleShapes of
                 -- U13: the RECORD, rendered — banner (`runtime.mid`), the law,
@@ -961,7 +892,7 @@ loadText wordVal source =
                         , externTypes = externTypes
                         , exportedTypes = exportedSigs
                         , allocating = allocating
-                        , direct = directArm wordVal
+                        , direct = directArm True
                         , abi = abiTable module_.decls ast
                         , floatRet = floatRetTable ast
                         , valParams = valParamsTable ast

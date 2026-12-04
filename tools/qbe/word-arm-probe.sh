@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # word-arm-probe.sh — THE WORD ARM'S BEHAVIOUR GATE (perf VR3b3).
 #
-# WHAT IT PROVES.  Under QBE_VALREP=word no program compiled through run.js can
+# WHAT IT PROVES.  Under the word arm no program compiled through run.js can
 # run: the runtime is always injected, so the emitted set always reaches
 # Rt.main and the runtime's FIRST CALL stops the arm at AREA 6.  That leaves the
 # emitter's heap side — the tag writes (A), the payload reads (B), the tag tests
@@ -13,7 +13,7 @@
 # that catches them, so it runs in the gate.
 #
 # HOW.  For each probe in Mid.Qbe.WordArmProbe:
-#   1. `QBE_VALREP=word QBE_WORDARM_PROBE=<name> node run.js out.ssa` emits the
+#   1. `QBE_WORDARM_PROBE=<name> node run.js out.ssa` emits the
 #      module — the SAME defun TestMain pins, through the SAME lowering path
 #      run.js uses (so what runs is the emitter's own output, not a
 #      hand-written module);
@@ -89,7 +89,7 @@ fails=0
 for spec in "${PROBES[@]}"; do
   IFS='|' read -r name sym flag want extras <<<"$spec"
   ssa="$BUILD/$name.ssa"
-  ( cd "$CDIR" && QBE_VALREP=word QBE_WORDARM_PROBE="$name" node run.js "$ssa" >/dev/null 2>"$BUILD/$name.emit.err" )
+  ( cd "$CDIR" && QBE_WORDARM_PROBE="$name" node run.js "$ssa" >/dev/null 2>"$BUILD/$name.emit.err" )
   if [ ! -s "$ssa" ]; then
     echo "FAIL $name: emitted nothing"; fails=$((fails + 1)); continue
   fi

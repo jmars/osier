@@ -109,12 +109,12 @@ fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 
 # build <src> <tag> -> $BUILD/<tag> (or a FAIL and a non-zero return)
 #
-# THE ARM IS NAMED EXPLICITLY (`QBE_VALREP=word`) even though it is also the
-# default: a row that reads the default silently changes meaning when the
-# default does, and this file's whole subject is which representation ran.
+# THE ARM IS NOT NAMED AND CANNOT BE (VAL-REMOVAL 0.8): `QBE_VALREP` is gone and
+# naming it is an exit-2 refusal — the word is the only representation left, so
+# this file has no other subject to accidentally read.
 build() {
   local src="$1" tag="$2" ssa="$BUILD/$2.ssa"
-  (cd "$CDIR" && QBE_VALREP=word QBE_ENTRY=M.main node run.js "$src" "$ssa") >/dev/null 2>&1
+  (cd "$CDIR" && QBE_ENTRY=M.main node run.js "$src" "$ssa") >/dev/null 2>&1
   if [ ! -s "$ssa" ]; then fail "$tag: no .ssa emitted"; return 1; fi
   case "$(head -c 4 "$ssa")" in
     "err "*) fail "$tag: the compile REFUSED — $(head -c 200 "$ssa")"; return 1 ;;
