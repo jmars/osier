@@ -68,3 +68,14 @@ if [ "$stale" = 1 ]; then
 fi
 
 ELM_BIN="$ELM" "$SEAM" make . src/Main.elm compiler.js
+
+# Hoist-lint (REPORT ONLY, never fatal): the test suite's cost class is repeated
+# applications of the runtime-sized helpers (`rtProgram`/`Rt.loadArm`/`lowerWith`
+# each parse, check+lower or print the whole runtime).  Elm has no CSE, so the
+# repetition is only visible by reading; this names the mechanical hoists after
+# a successful build.  It reads src/ and writes nothing, a missing python3 skips
+# it, `|| true` keeps it out of the exit status, and CNC_HOIST_LINT=0 restores
+# the build's output byte for byte.
+if [ "${CNC_HOIST_LINT:-1}" != "0" ] && command -v python3 >/dev/null 2>&1; then
+  python3 "$(cd .. && pwd)/tools/hoist-lint.py" --summary || true
+fi
