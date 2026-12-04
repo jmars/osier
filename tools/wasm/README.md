@@ -67,92 +67,41 @@ count of "22" is of DISTINCT properties: two `ok` calls in the original file wer
 the two branches of the closure-trap assertion, which this file folds into one
 property so that the summary line (`PROBE PASS 22/22`) and the property count agree.
 
-**What it does NOT prove.** It calls the module's exports directly, so it says
-nothing about the generated host's own `$boxVal`/`$unboxVal` twins; and it does
-not run the in-wasm value-model arms (`RawTagIs`, `RawPayload`, `RawMkValue`,
-`RawVec*`, the cond class), which are J4's remaining frontier. A probe-able
-artifact is therefore **not yet a runnable program**: MEASURED on the fresh
-artifact, `node <artifact>.js` dies inside the module (`js: non-exhaustive case`
-at `$FlexlitInt_pick` — the `case` dispatch reads a val-shaped tag). That is the
-expected state while `word32ProgramRefusal` is closed, and it is why the probe is
-worth having: it can judge the marshalling today, before the arms land.
+**What it does NOT prove.** It calls the module's exports directly, so it says nothing
+about the generated host's own `$boxVal`/`$unboxVal` twins; and it does not run the
+in-wasm value-model arms (`RawTagIs`, `RawPayload`, `RawMkValue`, `RawVec*`, the
+cond class). Those are the GATE ROWS' business — and since J4/J6 P1 the program
+gate is OPEN, so the whole path (front end → wasm → boot → print) is a row:
+`tests/elm-fixtures/run-elm-gate.sh --only '^nested$'` runs `nested` through the
+native twin, the js artifact and the wasm2js sidecar. The probe is the ABI's
+instrument beside those rows, not a substitute for them.
 
-## Producing a probe-able artifact (while the program gate is closed)
+## Producing a probe-able artifact
 
-`word32ProgramRefusal` (`osier-compiler/src/Mid/WasmModule.elm:187`, returned by
-`compileEntryAt` at `:194`) refuses every w32 PROGRAM by name. The layout itself
-is already proven (`word32ProbeModule`, Matryoshka R5), so the artifact the probe
-needs is one scratch build with that ONE `if` neutralised. Steps, exactly
-(measured 2026-12-02 on this host, worktree `w565`, main `a4392e8`):
+There is nothing to neutralise any more: `word32ProgramRefusal` is deleted
+(`osier-compiler/src/Mid/WasmModule.elm`, J4/J6 P1) and `layoutOf` is a selection
+check, so ANY w32 compile answers an artifact. The boundary exports are emitted
+whether or not the program calls across the boundary:
 
-1. **Save the pristine source first.** The restore is checked against this file,
-   not against memory:
+```
+cd osier-compiler
+OSIER_BACKEND=js QBE_WORDWIDTH=32 QBE_ENTRY=Nested.main \
+  node run.js ../tests/elm-fixtures/nested.elm /tmp/nested32.js
+cd .. && node tools/wasm/w32-boundary-probe.js /tmp/nested32.js
+```
 
-   ```
-   cp osier-compiler/src/Mid/WasmModule.elm /tmp/WasmModule.pristine.elm
-   ```
+→ `PROBE PASS 22/22`, rc 0 (MEASURED on the J4/J6 P1 tree).
 
-2. **Neutralise the gate** — `compileEntryAt`'s first branch, and only that one:
+`run.js` REFUSES the other spellings by name, and that is the as-built state, not a
+missing knob: `QBE_VALREP=val` (VAL-REMOVAL V3 deleted the val arm) and any
+`QBE_WORDWIDTH` other than 32 (the js side's BigInt question is parked, plan F1).
 
-   ```elm
-   if RtLayout.isWord32Layout layout then          -- before
-   if RtLayout.isWord32Layout layout && False then -- scratch
-   ```
-
-   `word32ProbeModule` has its own path and is untouched, so the layout probe is
-   unaffected by this edit.
-
-3. **Rebuild `compiler.js` through the expansion seam** (a private `ELM_HOME`
-   keeps concurrent lanes apart; `compiler.js` is gitignored, so nothing of the
-   scratch build can dirty the tree — MEASURED, `git status` after the whole
-   sequence showed only the files that were meant to be there):
-
-   ```
-   ELM_HOME=/tmp/elmhome tools/elm-make-expanded.sh make osier-compiler src/Main.elm compiler.js
-   ```
-
-   MEASURED: 20.4 s cold, 16.9 s on the restore rebuild.
-
-4. **Compile ONE fixture to a w32 js artifact.** Any fixture works — the boundary
-   exports are emitted whether or not the program calls across the boundary —
-   and `FlexlitInt.main` is the one the probe was built against:
-
-   ```
-   cd osier-compiler
-   OSIER_BACKEND=js QBE_VALREP=word QBE_WORDWIDTH=32 QBE_ENTRY=FlexlitInt.main \
-     node run.js ../tests/elm-fixtures/flexlit_int.elm /tmp/out32.js
-   ```
-
-   MEASURED: rc 0, 41.8 s, a 267,362-byte artifact holding a 158,268-byte module
-   (`$wasmB64` sha256 `91e5449b…`). Note the two env vars `run.js` REQUIRES on
-   this lane: `QBE_VALREP=val` is refused by name (VAL-REMOVAL V3 deleted the val
-   arm) and `QBE_WORDWIDTH=64` too (the js side's BigInt question is parked), so
-   w32 is the lane's only route.
-
-5. **Restore, and prove the restore two ways:**
-
-   ```
-   cp /tmp/WasmModule.pristine.elm osier-compiler/src/Mid/WasmModule.elm
-   diff -q /tmp/WasmModule.pristine.elm osier-compiler/src/Mid/WasmModule.elm
-   ELM_HOME=/tmp/elmhome tools/elm-make-expanded.sh make osier-compiler src/Main.elm compiler.js
-   ```
-
-   then re-run step 4's command and check it answers the refusal TEXT (MEASURED:
-   rc 1, `wasm: the 4-byte word value model is not ported to a program yet …`).
-   A `diff -q` alone would not catch a stale `compiler.js`; the refusal is the
-   end-to-end proof that the gate is back.
-
-6. **Probe the artifact** (the artifact from step 4 survives the restore — it is
-   bytes on disk, not a build product):
-
-   ```
-   node tools/wasm/w32-boundary-probe.js /tmp/out32.js
-   ```
-
-   → `PROBE PASS 22/22`, rc 0.
-
-If a step's output disagrees with this file, the file is wrong: the probe is the
-oracle for the marshalling and the refusal text is the oracle for step 5.
+**THE GATE RUNS THIS PROBE ITSELF** — the `jsrun` arm's FIRST registered row
+(`JS_FIRST`) probes its own artifact and requires the exact summary line, so the
+marshalling ABI is a gate row rather than a hand step. The property COUNT is spelled
+in three places — this file, the probe's own header and that gate line — so adding a
+property moves all three in one unit, and a stale count reads as a gate FAIL, never as
+a quieter green.
 
 ## The seven bytecode defects the probe caught
 

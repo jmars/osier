@@ -10,9 +10,9 @@
 // It instantiates the module the compiler emitted and calls those exports with
 // hand-built words, reading the arena through a DataView.  NOTHING here runs the
 // in-wasm value-model arms (the remaining J4 frontier: RawTagIs/RawPayload/…) and
-// NOTHING here needs the program gate to flip: it consumes an already-built
-// artifact.  See tools/wasm/README.md for how to produce one while
-// word32ProgramRefusal (osier-compiler/src/Mid/WasmModule.elm) is closed.
+// NOTHING here needs the program gate: it consumes an already-built artifact, and
+// since J4/J6 P1 the gate is OPEN — the gate's `jsrun` arm runs THIS file on its
+// first row, so the marshalling ABI is a row (see tools/wasm/README.md).
 //
 // 22 PROPERTIES, each printing its own line — 8 immediates/fixnums, 4 cons, 3
 // host-staged vector, 3 string, 2 float, 2 boxed-int, 1 fail-closed closure

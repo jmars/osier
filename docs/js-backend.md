@@ -1,14 +1,41 @@
 # The JS/WASM backend (osier/mid split) — design, usage, limits
 
 Status: landed on main (arc: U1–U4, W1–W8f, shard, docs, perf, selfhost wiring; merges through
-`762d43a`/`9061178`). Since VAL-REMOVAL V2 wave 1 (`6b042b9`, ledger #929) the emitters' VALUE
-LAYOUT is a parameter (`RtLayout.ValLayout` selected at ONE site, `WasmModule.layoutOf`): the val
-path is byte-frozen, and `OSIER_BACKEND=js QBE_VALREP=word QBE_WORDWIDTH=32` is admitted with a
-fail-closed program refusal (`word32ProgramRefusal`) until wave 2's value-model port. Current main
-also carries the row-filtered dev gate (`--only`/`--skip` re-landed at `5c66a43` after the
-cafc843 whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #992).
+`762d43a`/`9061178`). VAL-REMOVAL V2 wave 1 (`6b042b9`, ledger #929) made the emitters' VALUE
+LAYOUT a parameter (`RtLayout.ValLayout` selected at ONE site, `WasmModule.layoutOf`); V3 (`2917c78`)
+deleted the val arm, and phase 0 (0.2–0.7) finished the removal — `RtLayout.valLayout` is gone and
+`QBE_VALREP` refuses every value. The lane's ONE value model is now the 4-byte tagged word
+(`QBE_WORDWIDTH=32`), and a w32 PROGRAM compiles: `word32ProgramRefusal` is deleted (J4/J6 P1) and
+`run-elm-gate.sh` proves the model end-to-end with `jsrun`/`jsfallback` rows. Current main also
+carries the row-filtered dev gate (`--only`/`--skip` re-landed at `5c66a43` after the cafc843
+whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #992).
 
-## LANING STATE (2026-11-30, for the consolidation)
+## LANING STATE (2026-12-04, J4/J6 P1 — the gate opened)
+
+- **The flip**: `Mid/WasmModule.elm`'s `compileEntryAt` has no w32 refusal branch; `layoutOf` is a
+  SELECTION check (32 → `word32Layout`, every other width refuses by name — the js host has no
+  64-bit word, plan F1). The doc block where the refusal lived names the frontier instead.
+- **The rows are back, measured**: `run-elm-gate.sh` PHASE 2b compiles the `jsrun` groups in ONE
+  batch at `OSIER_BACKEND=js QBE_WORDWIDTH=32` (no `QBE_VALREP`), and each row's stdout must equal
+  the SAME `expected/<name>.txt` its native twin checks in that run; `jsfallback` re-runs the same
+  artifact through the wasm2js sidecar under `OSIER_NO_WASM=1`. THE REGISTERED SET IS ONE PAIR
+  (`nested`) on purpose: a measured list, not "every native row" — a compile refusal in the js
+  batch kills the batch and hides every other verdict (run.js writes no `err ` bundle for a js
+  lowering refusal). The arm's FIRST row also runs the boundary probe
+  (`tools/wasm/w32-boundary-probe.js`, 22/22) so the marshalling ABI is a gate row, not a hand step.
+- **The frontier, named**: (a) the two closure marshalling seats — `__box_lambda`/`__unbox_lambda`
+  TRAP by design at w32, and the `rt_callN` argv block's stride at w32 is internally inconsistent
+  (`c.word`-sized block, 8-byte stores, `getBigInt64` reads) — so a program that crosses the
+  boundary with a JS function dies with `BigInt(function)`; (b) 12 StreamRef rows (the JS half has
+  no arm at any width); (c) 3 int-literal refusals ([2^31) band) and `fdstream` (CWD-dependent pin);
+  (d) two w32-only correctness debts the flip EXPOSES and the sweep does not reach:
+  `RawWordLoad`/`RawWordStore` ignore the IR's `unit` (a `vload` reads 8 bytes at an 8-byte stride
+  where the native w32 lane reads 4 at 4) and `__box_int` is the IDENTITY of its argument, so an Int
+  literal in [2^28, 2^31) crosses as a raw integer. Both are the widening phase's red-first inputs.
+- **Per-landing protocol**: touched rows + `--emit-check` + the probe; the sweep only when the row
+  set widens; TestMain full is ORCHESTRATOR-ONLY (ledger #1156).
+
+## LANING STATE (2026-11-30, for the consolidation — SUPERSEDED by the 2026-12-04 block above)
 
 - **Lane owner**: the `javascript` agent (js/wasm lane). Queue: V2 WAVE 2 only (below).
 - **V2 wave 1 LANDED** (`6b042b9`; worker w434, review node `handoff-jsbackend-v2w1-review`,
@@ -36,7 +63,7 @@ cafc843 whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (
   crashed wrapper has an empty FAIL list.
 - **In-flight**: none. No workers, no worktrees.
 
-## LANING STATE (2026-12-03, orchestrator2 — supersedes the block above where they disagree)
+## LANING STATE (2026-12-03, orchestrator2 — supersedes the block above where they disagree; itself SUPERSEDED by the 2026-12-04 block: the program gate is OPEN)
 
 Main tip: `e5324b3`. TestMain **All 1803**; interp 87/0; gate 592 rows.
 
@@ -70,12 +97,12 @@ V3 (VAL-REMOVAL, `2917c78`) deleted the val arm and phase 0 (0.2–0.7) finished
 `QBE_VALREP` refuses EVERY value at run.js — `=val` with the deletion sentence, `=word` with the
 knob-is-gone one — `RtLayout.valLayout` is deleted, `Mid.Rt`'s splice has no arm parameter left,
 `QBE_WORDVAL` is gone from the driver, and the suite's base runtime is the word arm (the 325 rows
-that only observed the val arm were cut). So there is no representation to select anywhere: the
-js/wasm lanes still have NO runnable value model until wave 2's J4 (the word32 value-model port)
-lands — `OSIER_BACKEND=js QBE_WORDWIDTH=32` fail-closes with "the 4-byte word value model is not
-ported to a program yet" — and the gate's 234 jsrun/jsfallback rows stay DROPPED, not re-pinned
-(that is J6, gated on J4). What remains of the val arm in the wasm/js emitters is 0.7's business,
-not a selectable instance.
+that only observed the val arm were cut). So the lane has ONE representation and nothing selects it:
+`OSIER_BACKEND=js QBE_WORDWIDTH=32` compiles a PROGRAM (J4/J6 P1 deleted `word32ProgramRefusal`),
+and the gate's `jsrun`/`jsfallback` rows are registered again against it. The set is a MEASURED
+list and starts at ONE pair (`nested`); everything the w32 model does not do yet is named in the
+2026-12-04 laning block above and in the gate's registration header — a row is added by measuring
+it green, never by hand.
 
 ## Architecture
 
@@ -123,8 +150,9 @@ binaryen-130's ESM output to CJS, and aliases mangled export names (`Rt.<-addres
 back from the artifact's own export list, with the keys checked position-for-position against
 wasm2js's own export table (a disagreement dies loudly, no sidecar). The generated host
 feature-detects `typeof WebAssembly`; with no wasm it loads `<artifact>.fallback.js`; with neither,
-one named stderr line + exit 1. The gate pins 121 `jsfallback` rows (wasm / sidecar /
-WebAssembly-undefined all byte-identical).
+one named stderr line + exit 1. The gate pins one `jsfallback` row per registered `jsrun` row (the arm re-runs the SAME artifact, so
+the two cannot drift), plus — on the arm's first row — a liveness check that with the sidecar ABSENT
+the artifact refuses loudly instead of silently taking the wasm path.
 
 ## Limits (all measured, recorded on the handoff-* nodes)
 
