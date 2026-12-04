@@ -483,12 +483,14 @@ ssaJobsCorpus entryKey jobs elmTexts =
                         -- "host: apply of a non-function value".  MEASURED: the
                         -- whole-compiler emit under this driver failed at 48 min
                         -- with exactly those two messages; the STOCK compiler
-                        -- (run.js -> Main.elm -> `MidRt.loadArm flags.qbeWordVal`)
+                        -- (run.js -> Main.elm -> `MidRt.loadArm flags.qbeWordWidth`)
                         -- was always right, which is why every fixture and the
                         -- corpus passed while the self-hosted emit could not.
-                        -- ONE ARM, ONE SOURCE OF TRUTH: this call now derives it
-                        -- from the SAME `wordVal` the flag record carries, so the
-                        -- two cannot drift apart again.
+                        -- ONE ARM, ONE SOURCE OF TRUTH: the call was fixed to
+                        -- take the arm the record carried, so the two could not
+                        -- drift apart again; the arm ARGUMENT is gone altogether
+                        -- (VAL-REMOVAL 0.4 — the word arm is the only one), so
+                        -- the drift is now unexpressible.
                         --
                         -- (VAL-REMOVAL V1/U1c-1) AND ONE WIDTH: 64 is the flag
                         -- record's `wordWidth` twin below (`wordWidth = 64`,
@@ -498,7 +500,7 @@ ssaJobsCorpus entryKey jobs elmTexts =
                         -- native compiler splice the 4-byte runtime while the
                         -- stock one splices the 8-byte text, and the .ssa fixed
                         -- point would stop closing.
-                        case Rt.loadArm True 64 rtText of
+                        case Rt.loadArm 64 rtText of
                             Err msg ->
                                 errLine ("runtime.mid: " ++ msg)
 
@@ -605,7 +607,7 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     , mono = True
                     -- DEFUNCTIONALIZE v1 (defunc, `QBE_NODEFUNC=0` off): ON,
                     -- matching run.js's default.  It is word-arm only
-                    -- (`wordVal = True` above), so this twin states the
+                    -- (it was gated on the now-deleted `wordVal` flag), so this twin states the
                     -- default of a pass that DOES move the seed's bytes — the
                     -- seed is this file's own emit, so a twin left off would
                     -- stop the .ssa fixed point closing on its first run.
@@ -639,7 +641,6 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
                     -- twin left at False would make the native compiler emit
                     -- the val arm while the stock one emits the word arm, i.e.
                     -- the .ssa fixed point would stop closing on its first run.
-                    , wordVal = True
                     -- (VAL-REMOVAL U1a) THE WORD WIDTH: 64, matching run.js's
                     -- default (`QBE_WORDWIDTH` unset -> 64).  Hand-copied like
                     -- every other default here, and it MUST agree: the seed is
@@ -755,7 +756,7 @@ interpretJob entryKey job args =
                         -- THE ARM IS THE WORD ARM, the same `True` the .ssa lane
                         -- passes to Rt.loadArm and the same arm the interpreter's
                         -- value representation is (Mid.Interp's header).
-                        case Rt.loadArm True 64 rtText of
+                        case Rt.loadArm 64 rtText of
                             Err msg ->
                                 errLine ("runtime.mid: " ++ msg)
 

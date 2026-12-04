@@ -25,9 +25,12 @@
 # with `tools/qbe/word-arm-diff.sh --freeze` — deliberately a separate step, so
 # a behaviour change cannot land by re-running the gate.
 #
-# WHY THE WORD ARM IS NAMED EXPLICITLY (`QBE_VALREP=word`) even though it is
-# also the default: a row that reads the default silently changes meaning when
-# the default does, and this row's whole subject is which representation ran.
+# THE ARM IS NOT NAMED AND CANNOT BE (VAL-REMOVAL 0.8): `QBE_VALREP` is gone —
+# the word is the only value representation — and naming it would now be an
+# exit-2 refusal.  What this file used to say ("naming the arm keeps a row from
+# silently changing subject when the default does") is discharged by there being
+# no second subject left; the WIDTH knob (`QBE_WORDWIDTH`) is the naming that
+# still exists, and the w32 rows name it.
 #
 # WHAT IT CANNOT SEE, still true and still the probes' job: a VECTOR built by
 # the surface, a FLOAT (area 5) and CHAR/STRING ORDERING are out of the
@@ -70,7 +73,7 @@ for src in "$HERE"/*.elm; do
   entry="$mod.main"
   want="$EXP/$name.txt"
 
-  (cd "$CDIR" && QBE_VALREP=word QBE_ENTRY="$entry" node run.js "$src" "$BUILD/$name.ssa") >/dev/null 2>&1
+  (cd "$CDIR" && QBE_ENTRY="$entry" node run.js "$src" "$BUILD/$name.ssa") >/dev/null 2>&1
   ssa="$BUILD/$name.ssa"
   if [ ! -s "$ssa" ]; then
     echo "FAIL $name: no .ssa emitted"

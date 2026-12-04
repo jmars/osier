@@ -471,14 +471,14 @@ const QBE_AFFINECENSUS = process.env.QBE_AFFINECENSUS === '1';
 // (Mid.RtLayout.wordLayout; the tag lives in the low 3 bits, body strides
 // shrink, the 2-word GC header does not move).
 //
-// VAL-REMOVAL V3 DELETED THE VAL ARM.  `QBE_VALREP=val` selected the 40-byte
-// cell and was the differential oracle for the five word-arm instruments; both
-// roles are gone with it (the instruments re-ground to PINNED word-arm
-// baselines, tools/qbe/word-arm-*.sh).  The variable is still PARSED, so the
-// refusal can NAME the arm that was asked for instead of reporting a typo:
-// `val` gets its own sentence, anything else the unknown-arm one.  A refusal
-// is exit 2 and nothing is compiled — a silently-ignored `val` would emit the
-// word arm and print a headline about a representation nobody chose.
+// VAL-REMOVAL V3 DELETED THE VAL ARM and VAL-REMOVAL 0.8 deleted the KNOB: the
+// representation is not a switch any more, so `QBE_VALREP` is REFUSED for EVERY
+// value (`=val` and `=word` alike).  It stays PARSED only so a stale invocation
+// gets a sentence naming what happened instead of silently compiling the word
+// arm and printing a headline about a representation nobody chose — and because
+// the refusal IS the absence pin: it is the one place "there is no val arm" is
+// observable once `RtLayout.valLayout` and the splice's arm parameter are gone.
+// A refusal is exit 2 and nothing is compiled.
 //
 // THE CHOKE POINT IS UNCHANGED IN KIND (VR3b1): a construct the word arm
 // cannot lower still stops at Mid.Qbe.Lower's wordArmUnsupported with a loud
@@ -488,29 +488,23 @@ const QBE_AFFINECENSUS = process.env.QBE_AFFINECENSUS === '1';
 // reaches no such construct (census: 125 both / 34 same-error / 0 blocked);
 // the seat stays because the next ported construct is what will reach it.
 const QBE_VALREP_RAW = process.env.QBE_VALREP;
-// THE DELETED ARM IS REFUSED BEFORE THE UNKNOWN-ARM REFUSAL, so `val` gets a
-// sentence about the DELETION (and the way forward) rather than a typo report.
-if (QBE_VALREP_RAW === 'val') {
-  console.error(
-    "run.js: QBE_VALREP=val is DELETED (VAL-REMOVAL V3) - the 40-byte {tag,payload} value cell " +
-    "is gone and there is no differential oracle left to compare against; the WORD arm is the " +
-    "only representation: QBE_VALREP=word (also the default) with QBE_WORDWIDTH=64|32"
-  );
+// THE DELETED ARM KEEPS ITS OWN SENTENCE (it is the absence pin, and `val` is
+// what a reader of an old script will type); every other value — including the
+// `word` that used to be the way forward — gets the KNOB-IS-GONE one.
+if (QBE_VALREP_RAW !== undefined) {
+  if (QBE_VALREP_RAW === 'val') {
+    console.error(
+      "run.js: QBE_VALREP=val is DELETED (VAL-REMOVAL V3) - the 40-byte {tag,payload} value cell " +
+      "is gone; the word is the only value representation and it is not a choice: QBE_WORDWIDTH=64|32"
+    );
+  } else {
+    console.error(
+      `run.js: QBE_VALREP='${QBE_VALREP_RAW}' is gone along with the val arm (VAL-REMOVAL 0.8) - ` +
+      "the value representation is not a switch any more; unset QBE_VALREP and set QBE_WORDWIDTH=64|32"
+    );
+  }
   process.exit(2);
 }
-// AN UNKNOWN ARM NAME IS REFUSED, never silently resolved to the default (the
-// five word-arm instruments refuse one too, word-arm-corpusrun.sh's arm gate).
-// `QBE_VALREP=Word` must not quietly measure the other arm and print a headline
-// about the one that was asked for.
-if (QBE_VALREP_RAW !== undefined && QBE_VALREP_RAW !== 'word') {
-  console.error(`run.js: QBE_VALREP='${QBE_VALREP_RAW}' is not an arm (expected 'word'; 'val' is DELETED by VAL-REMOVAL V3)`);
-  process.exit(2);
-}
-// THE ARM FLAG IS NOW CONSTANT: the word arm is the only one that exists, and
-// the flag survives because the splices and the emitters still branch on it —
-// every one of those branches is now unreachable-in-fact, and the QBE side's
-// are deleted with the layout instance (VAL-REMOVAL V3's phase 5).
-const QBE_WORDVAL = true;
 // OSIER_BACKEND=js selects THE JS BACKEND (handoff-jsbackend U1): the same
 // front end, `Mid.JsModule`/`Mid.Js.Emit` instead of `Mid.QbeModule`, so the
 // group's output file holds JavaScript text rather than QBE IL.  Unset (or
@@ -771,7 +765,6 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       qbeCseLevel: QBE_NOCSE,
       qbeLeafFree: QBE_LEAFFREE,
       qbeFastPayload: QBE_FASTPAYLOAD,
-      qbeWordVal: true,
       // THE HOST INTERPRETER IS THE 64-BIT WORD (VAL-REMOVAL O3): it evaluates Mid on
       // this machine and emits nothing, so the width knob has no reader here.  Stated as
       // 64 rather than threaded, so the flag record says what the lane does.
@@ -906,7 +899,6 @@ function compileGroups(groups, opts) {
       qbeCseLevel: QBE_NOCSE,
       qbeLeafFree: QBE_LEAFFREE,
       qbeFastPayload: QBE_FASTPAYLOAD,
-      qbeWordVal: QBE_WORDVAL,
       qbeWordWidth: QBE_WORDWIDTH,
       qbeWordArmProbe: process.env.QBE_WORDARM_PROBE || '',
       word32Probe: process.env.OSIER_WORD32_PROBE === '1',
