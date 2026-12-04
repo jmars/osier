@@ -13,7 +13,12 @@ module Mid.RtLang.Check exposing
     , sizeofStruct
     , structAlign
     , structFields
+    , structParamRoots
+    , structRefTable
     , structSizeBytes
+    , structUnrooted
+    , structUnrootedMerge
+    , structValFieldWords
     )
 
 {-| Mid.RtLang.Check — the surface language's TYPECHECKER, judgments
@@ -384,6 +389,7 @@ type alias Env =
     { surfaces : Dict Key ( List Type, Type )
     , externs : Dict Key ExportSig
     , structs : StructTable
+    , unrootable : Dict String Bool
     , enums : EnumTable
     , ffi : Dict Sym FfiSig
     }
@@ -1233,6 +1239,7 @@ envOf externs flags program decls tables =
     { surfaces = surfacesOf flags program
     , externs = externs
     , structs = Tuple.first tables
+    , unrootable = structUnrootableRefs decls
     , enums = Tuple.second tables
     , ffi = ffiTable decls
     }
@@ -2315,6 +2322,370 @@ fieldWidth decls structName fieldName =
                     Nothing
 
 
+{-| (mid-c F2b) THE STRUCT-FIELD-CLASS TABLE: a struct TYPE's name -> "its
+storage may hold a heap REFERENCE".
+
+WHY IT EXISTS.  A `.mid` defun that takes a struct parameter BY VALUE lowers
+with the word ABI (`abiTable`'s `wordAbiSig`; a struct parameter is legal only
+where the whole signature is word-class), so `proKind` is `PAlloc` and the
+callee's entry copy (`Mid.Qbe.Lower`'s `structParamCopies`) is an `alloc8`
+block that is neither inside the frame's rooted slot range nor visible to
+`Liveness.analyze` (whose `slotOf` resolves only `f + k`).  Any reference the
+copy holds is therefore stale after the callee's first scavenge — MEASURED
+(both arms, default heap) as a silent wrong answer.  The refuse in
+`pallocSlotRefusal` keys on exactly one question about the struct: CAN it hold
+a reference?  `valParams` cannot answer it (it says `True` for the whole struct,
+whatever its fields), so the field TYPES come from the `.mid` AST's
+`StructDecl`s, through the SAME classifier `isValClass` states for a parameter.
+
+THE RULES, in the order they apply:
+  * `val` -> a reference.  This is the field the measured hazard used.
+  * `word`/`int`/`bool`/`float`/`*T` -> NOT a reference (a `*T` is a word the
+    author roots explicitly; the collector never rewrites the pointer VALUE).
+  * `T[n]` -> the ELEMENT's class (a `word[3]` field holds no handle, a
+    `val[3]` does), which is finer than `isValClass`'s parameter-level answer
+    and is what keeps an all-scalar array field out of the refuse.
+  * a nested STRUCT by value -> ITS fields' classes, transitively.  A by-value
+    cycle is a J11 reject, but the walk still NAMES one (`seen`) and answers
+    `True` there: a table that fails closed cannot mis-refuse a legal program
+    into stale pointers, only into a loud error.  An UNKNOWN struct name (a
+    decl this module does not carry) is `True` for the same reason.
+  * a UNION block (`MUnion`) -> any member's class.  Union members share the
+    block's offsets, so one reference member is enough.
+-}
+structRefTable : List Decl -> Dict String Bool
+structRefTable decls =
+    let
+        fields =
+            structFieldTypes decls
+    in
+    Dict.map (\_ tys -> List.any (refType fields []) tys) fields
+
+
+{-| The struct declarations' field TYPES, flattened: a union block contributes
+its members' types (see `structRefTable`'s union rule).  Unions are flattened
+here rather than in the consumer because the block's SHAPE is irrelevant to the
+one question asked — may any word in the struct hold a reference.
+-}
+structFieldTypes : List Decl -> Dict String (List Type)
+structFieldTypes decls =
+    List.foldl
+        (\d acc ->
+            case d of
+                StructDecl sd ->
+                    Dict.insert sd.name
+                        (List.concatMap
+                            (\m ->
+                                case m of
+                                    MField f ->
+                                        [ f.ty ]
+
+                                    MUnion fs ->
+                                        List.map .ty fs
+                            )
+                            sd.members
+                        )
+                        acc
+
+                _ ->
+                    acc
+        )
+        Dict.empty
+        decls
+
+
+refType : Dict String (List Type) -> List String -> Type -> Bool
+refType fields seen ty =
+    refTypeIn (\n -> Dict.get n fields) seen ty
+
+
+{-| The ONE "may this type hold a heap reference" rule, over a LOOKUP rather than
+a `Dict` — so a caller holding a table (rather than the declarations' `Dict`) can
+ask exactly the same question.  Its consumer today is `refType`, the `.mid`
+declarations' field-class rule that `structRefTable` and the union arms of
+`valWordsOf` read.
+-}
+refTypeIn : (String -> Maybe (List Type)) -> List String -> Type -> Bool
+refTypeIn lookupTys seen ty =
+    case ty of
+        TVal ->
+            True
+
+        TArray elem _ ->
+            refTypeIn lookupTys seen elem
+
+        TStruct name ->
+            if List.member name seen then
+                True
+
+            else
+                case lookupTys name of
+                    Nothing ->
+                        True
+
+                    Just tys ->
+                        List.any (refTypeIn lookupTys (name :: seen)) tys
+
+        _ ->
+            False
+
+
+{-| (mid-c scan-map J18) CAN THIS STRUCT TYPE BE A LOCAL AT ALL — i.e. does it
+put a heap reference in a word the lowering cannot root by OFFSET?
+
+The lowering registers one kind-1 registry root per `val`-class word of a struct
+LOCAL (`Check.structValFieldWords`), which is sound exactly because the class of
+each of those words is STATIC.  A UNION block is where that stops being true:
+its members share one word and may differ in class, so the same word can hold a
+`val` in one variant and a raw `word` in another.  Registering it would make the
+collector read a raw word as tag+1 — the F13 poison class one level down, which
+is also why `structUnrooted` keeps the struct PARAM's refuse.  A local has no
+copy to refuse, so the declaration itself is the seat.
+
+ONE WALK, BOTH REFUSES.  The answer comes from `structUnrootableRefs`, i.e. the
+SAME recursive `valWordsOf`/`valWordsAt` walk the parameter-side
+`structCopyRefusal` reads (`structRefTable` && `structUnrooted`) — never from a
+top-level scan of the struct's own fields, which sees a union block one level up
+but not one inside a nested by-value struct or an array of structs.  MEASURED
+(handoff-midc-scanmap-result, F1): with the top-level scan, `struct Outer { w :
+word; leaf : Leaf; }` for `Leaf { tag : word; union { n : word; v : val; }; }`
+compiled and answered 0 at the default heap and at 16 MB versus 1 at 2048 MB —
+the exact silent-stale class this rule exists to kill, one nesting level down.
+
+The walk is over the DECLARATIONS (the layout the field stores address — a union
+block's members carry the block's offset, which is the tell), the same source
+the parameter refuse reads; a struct that is not in the table at all is `False`
+here because `checkStructBind` has already refused it by name (J11).
+-}
+structLocalRefusal : Dict String Bool -> String -> Bool
+structLocalRefusal unrootable sname =
+    Maybe.withDefault False (Dict.get sname unrootable)
+
+
+{-| (mid-c scan-map J18) THE UNROOTABLE-REFERENCE SET, AS BOTH REFUSES ASK IT:
+"this struct MAY hold a reference (`structRefTable`) AND that reference is NOT
+in the rootable word list (`structUnrooted`)" — so no offset-based root covers
+it.  The struct PARAMETER's refuse (`Mid.Qbe.Lower.structCopyRefusal`) asks this
+same conjunction of its merged tables; the struct LOCAL's J18 asks it of this
+module's, through `Env.unrootable`.  One walk, one answer: the nested and array
+shapes that the recursive walk finds are refused on BOTH sides instead of one.
+-}
+structUnrootableRefs : List Decl -> Dict String Bool
+structUnrootableRefs decls =
+    let
+        refs =
+            structRefTable decls
+    in
+    Dict.foldl
+        (\name bad acc ->
+            Dict.insert name (bad && Maybe.withDefault False (Dict.get name refs)) acc
+        )
+        Dict.empty
+        (structUnrooted decls)
+
+
+{-| (mid-c G2) THE VAL-CLASS FIELD WORDS OF EACH STRUCT TYPE: struct name ->
+the WORD INDICES (0-based, from the struct's start) that hold a `val`-class
+field's value word — the words a callee's entry copy must REGISTER as roots.
+
+WHY THIS TABLE EXISTS.  F2b's `structRefTable` answers only "may this struct
+hold a reference"; the rooting design needs to know WHICH words, because a
+`.mid` struct is a MIXED block (a `val` field is 5 words inline, one Value word
++ four padding; a `word` field is a RAW word) and the frame walk reads every
+slot it sees as a Value.  Registering one root per val word is exactly what
+lets the mixed block stay unscanned.
+
+THE LAYOUT IS THE CHECKER'S, NOT A SECOND COPY: every offset comes from
+`structFields` (the `layoutOf` table the `.mid` checker itself lays out
+with) and every field's width from `Check.fieldWidth`, so a word index here is
+the same word the access rules emit.
+
+THE RULES, in the order they apply:
+  * `val` -> that word (offset / 8; the four padding words are NOT roots).
+  * `word`/`int`/`bool`/`*T` -> no word.  A `*T` is a word the author roots
+    explicitly; the collector never rewrites a pointer VALUE.
+  * a nested STRUCT by value -> ITS words, at the nested field's offset
+    (transitive; a by-value cycle is a J11 reject and answers NOTHING rootable).
+  * `T[n]` -> each element, at `n` element-strides from the field's base.  The
+    element stride comes from the field's own width divided by its count, so
+    `val[2]` roots words 0 and 5 (a `val` field is 5 words), which is the
+    inline layout `sizeofStruct` reports.
+  * a UNION BLOCK's members -> NOT rootable, and the struct is reported
+    unrootable instead (`structUnrooted`): union members share one word and the
+    members can differ in class, so the word could hold a RAW `word` at run
+    time.  Registering it as a value root would read that raw word as tag+1 (a
+    pointer) — the F13 poison-class hazard, one level down.  MEASURED that the
+    offsets ARE the tell: `Check` places every union member at the block's
+    offset, so two fields sharing an offset is exactly a union block.
+  * an UNKNOWN struct name or a rejected layout -> nothing rootable, and the
+    struct is reported unrootable (fail closed, the `structRefTable` rule).
+-}
+structValFieldWords : List Decl -> Dict String (List Int)
+structValFieldWords decls =
+    let
+        fields =
+            structFieldTypes decls
+    in
+    Dict.map (\name _ -> Tuple.first (valWordsOf decls fields [] name)) fields
+
+
+{-| (mid-c G2) THE UNROOTABLE-REFERENCE SET: struct name -> "this struct may
+hold a reference that `structValFieldWords` does NOT list", i.e. one inside a
+UNION block, or behind a layout the checker rejects.  The entry-copy refuse
+keys on this plus `structRefTable`: a struct that MAY hold a reference and is
+NOT fully rootable has no sound rooting, so it stays refused by name instead of
+shipping a stale pointer.
+-}
+structUnrooted : List Decl -> Dict String Bool
+structUnrooted decls =
+    let
+        fields =
+            structFieldTypes decls
+    in
+    Dict.map (\name _ -> Tuple.second (valWordsOf decls fields [] name)) fields
+
+
+{-| The OR-UNION of two unrootable tables (the `structRefMerge` rule: a name
+either side calls unrootable stays unrootable, so two `.mid` modules of one
+group cannot DROP a refusal by colliding on a struct name).
+-}
+structUnrootedMerge : Dict String Bool -> Dict String Bool -> Dict String Bool
+structUnrootedMerge a b =
+    Dict.foldl
+        (\name bad acc ->
+            Dict.insert name (bad || Maybe.withDefault False (Dict.get name acc)) acc
+        )
+        a
+        b
+
+
+{-| (mid-c G2) THE PER-DEFUN PARAM ROOT TABLE: defun key -> one entry per
+PARAMETER, in declaration order, holding that parameter's rootable val-class
+WORD INDICES (empty for a non-struct parameter and for a word-only struct).
+
+The INDEX IS THE PARAMETER'S ORDINAL, which is what the emitter needs and what
+`structParamTable` cannot give: that table lists the STRUCT parameter names in
+order, so a mixed signature (`f(s : S, n : word)`) would lose the ordinal, and
+the register a parameter arrives in (`%a<i>`) IS its ordinal.
+-}
+structParamRoots : List Decl -> Program -> Dict String (List (List Int))
+structParamRoots decls defuns =
+    let
+        words =
+            structValFieldWords decls
+    in
+    List.foldl
+        (\d acc ->
+            Dict.insert d.key
+                (List.map
+                    (\p ->
+                        case p.ty of
+                            TStruct name ->
+                                Maybe.withDefault [] (Dict.get name words)
+
+                            _ ->
+                                []
+                    )
+                    d.params
+                )
+                acc
+        )
+        Dict.empty
+        defuns
+
+
+{-| (mid-c G2) THE VAL-FIELD WORD WALK behind `structValFieldWords` and
+`structUnrooted`: (the rootable word indices relative to the struct's start,
+"may hold a reference that is not in that list").  `seen` names a by-value
+cycle (a J11 reject, answered unrootable — fail closed).
+-}
+valWordsOf : List Decl -> Dict String (List Type) -> List String -> String -> ( List Int, Bool )
+valWordsOf decls fields seen name =
+    if List.member name seen then
+        ( [], True )
+
+    else
+        case structFields decls name of
+            Nothing ->
+                ( [], True )
+
+            Just fs ->
+                List.foldl
+                    (\f ( acc, bad ) ->
+                        if isUnionMember f fs then
+                            -- SHARED WORD: not rootable, and a reference here
+                            -- makes the struct unrootable.
+                            ( acc, bad || refType fields (name :: seen) f.ty )
+
+                        else
+                            case fieldWidth decls name f.name of
+                                Nothing ->
+                                    ( acc, True )
+
+                                Just w ->
+                                    let
+                                        ( ws, b ) =
+                                            valWordsAt decls fields (name :: seen) (f.offset // 8) w f.ty
+                                    in
+                                    ( acc ++ ws, bad || b )
+                    )
+                    ( [], False )
+                    fs
+
+
+isUnionMember : { a | offset : Int } -> List { a | offset : Int } -> Bool
+isUnionMember f fs =
+    List.length (List.filter (\g -> g.offset == f.offset) fs) > 1
+
+
+{-| One field's val words, given its base word index and its TOTAL width in
+words (the array walk's element stride is that width divided by the count).
+-}
+valWordsAt : List Decl -> Dict String (List Type) -> List String -> Int -> Int -> Type -> ( List Int, Bool )
+valWordsAt decls fields seen base words ty =
+    case ty of
+        TVal ->
+            ( [ base ], False )
+
+        TWord ->
+            ( [], False )
+
+        TBool ->
+            ( [], False )
+
+        TPtr _ ->
+            ( [], False )
+
+        TFloat ->
+            -- A float field is a J11 reject; fail closed if one ever arrives.
+            ( [], True )
+
+        TStruct inner ->
+            let
+                ( ws, bad ) =
+                    valWordsOf decls fields seen inner
+            in
+            ( List.map (\w -> base + w) ws, bad )
+
+        TArray elem n ->
+            if n <= 0 then
+                ( [], True )
+
+            else
+                List.foldl
+                    (\k ( acc, bad ) ->
+                        let
+                            ( ws, b ) =
+                                valWordsAt decls fields seen (base + k * (words // n)) (words // n) elem
+                        in
+                        ( acc ++ ws, bad || b )
+                    )
+                    ( [], False )
+                    (List.range 0 (n - 1))
+
+
+
+
 {-| (cffi U6) BYTES -> the whole WORDS they occupy, rounded up.  Every field
 is `align >= size`-placed, so a field never straddles a word boundary and this
 round-up is the count of words it touches; a word-class field's byte size is a
@@ -3135,6 +3506,18 @@ checkStructBind ctx sname name init =
                     (reject ctx "J5"
                         ("'" ++ name ++ "' is already a binder in scope") |> withTitle "NAMING PROBLEM"
                         |> withHint "rename the new binder, or assign to the existing one"
+                    )
+
+            else if structLocalRefusal ctx.env.unrootable sname then
+                Err
+                    -- J18 (mid-c scan-map): a struct LOCAL's `val` field words
+                    -- are ROOTED BY OFFSET, so the class of every one of them
+                    -- must be static.  A reference inside a UNION block is not,
+                    -- and no rooting can cover it.
+                    (reject ctx "J18"
+                        ("'" ++ sname ++ " " ++ name ++ "' — a struct local whose reference field sits in a union block cannot be rooted")
+                        |> withTitle "UNROOTABLE LOCAL"
+                        |> withHint "pass the struct as a `*S` and root the reference yourself, or keep the union's words word-class"
                     )
 
             else

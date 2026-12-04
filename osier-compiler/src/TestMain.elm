@@ -256,6 +256,25 @@ firstIndexOf sub s =
     String.indexes sub s |> List.head |> Maybe.withDefault -1
 
 
+{-| `orderedBefore a b s` — BOTH needles occur in `s` and `a` comes first.  An ordered
+clause written as `firstIndexOf a s < firstIndexOf b s` is VACUOUS whenever one
+needle is ABSENT, because the missing one answers -1 and -1 is below every real
+index — MEASURED (F2, mid-c scan-map): SL-a's `%rwm` prologue clause stayed green
+with the snapshot deleted from the emit, which is exactly the leak class the row
+exists to catch.  Guard both needles, not one.
+-}
+orderedBefore : String -> String -> String -> Bool
+orderedBefore a b s =
+    let
+        ia =
+            firstIndexOf a s
+
+        ib =
+            firstIndexOf b s
+    in
+    ia >= 0 && ib >= 0 && ia < ib
+
+
 checks : Rt.Runtime -> String -> List String
 checks rt rawMidText =
     let
@@ -31051,6 +31070,128 @@ midcPallocRootRows rt rawMidText =
             == Just 40
             && String.contains "word tag = v & 7" rawMidText
         )
+    , -- ---- (SL) mid-c scan-map: a struct LOCAL's `val` words ----
+      check "SL-a (mid-c scan-map) A STRUCT LOCAL'S `val` WORD IS ROOTED, in the ONE order that is sound: the block is ZEROED first, then one `Rt.rootPushValue` per `val`-class WORD, then the init stores — and the defun's exit pops the registry to the depth it entered at (`%rwm`).  The zero-first rule is what PD2 needs (an un-named word was stack garbage, and a push before the zero would register garbage whose low bits `...111` are the collector's poison sentinel); the push-before-stores rule is what the `InitFields` window needs (a later field's allocating initialiser is a safepoint).  Read from the defun's OWN emit, not the file's (the lowerer does not preserve defun order)"
+        (case emitUserSsaSeeded rt slLocalMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                let
+                    e =
+                        defunEmit "Usl_x2eread" ssa
+                in
+                String.contains "call $memset(" e
+                    && String.contains "call $q_Rt_x2erootPushValue(l %t" e
+                    && orderedBefore "%rwm =l loadl %rwg" "call $q_Rt_x2erootPushValue" e
+                    && orderedBefore "call $memset(" "call $q_Rt_x2erootPushValue" e
+                    && orderedBefore "call $q_Rt_x2erootPushValue" "call $q_Rt_x2evecStoreYoung" e
+                    && orderedBefore "call $q_Rt_x2erootPushValue" "call $q_Usl_x2echurn" e
+                    && String.contains "call $q_Rt_x2erootPopTo(l %rwm)" e
+                    && orderedBefore "call $q_Rt_x2erootPopTo" "ret %" e
+        )
+    , check "SL-b (mid-c scan-map) THE END-TO-END: through `QbeModule.compileEntry` — the native driver, with the runtime splice, the seed closure and U1/P2's dead-defun pass in their SHIPPING settings — the struct-local module carries the body push site AND the exit pop, and the word-only control carries NEITHER.  This is the row that would red if the pushers stopped arriving (the surface push is a `RawCall`, so an unseeded `Rt.rootPushValue` is the loud 'not in this compile' error, never a silent miss)"
+        (case pallocEntrySsa wordArmRt "Usl.read" slLocalMid of
+            Ok ssa ->
+                String.contains "call $q_Rt_x2erootPushValue(l %t" ssa
+                    && String.contains "call $q_Rt_x2erootPopTo(l %rwm)" ssa
+                    && (case pallocEntrySsa wordArmRt "Uslw.read" slWordOnlyMid of
+                            Ok wSsa ->
+                                not (String.contains "call $q_Rt_x2erootPopTo(l %rwm)" wSsa)
+
+                            Err _ ->
+                                False
+                       )
+
+            Err _ ->
+                False
+        )
+    , check "SL-c (mid-c scan-map) THE WORD-ONLY LOCAL CONTROL: a struct local with no `val` word gets NO registry traffic at all — no `%rwm`, no push, no pop — while its block is still zeroed.  Without this row 'root every struct local' would pass every other row and move the emit of every all-word struct in the tree"
+        (case emitUserSsaSeeded rt slWordOnlyMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                let
+                    e =
+                        defunEmit "Uslw_x2eread" ssa
+                in
+                String.contains "call $memset(" e
+                    && not (String.contains "rootPushValue" e)
+                    && not (String.contains "%rwm" e)
+                    && not (String.contains "rootPopTo" e)
+        )
+    , check "SL-d (mid-c scan-map) THE OFFSET WALK IN A LOCAL: a `val` inside a NESTED struct roots at the NESTED byte offset (`Outer{ w : word; inner : Inner{ k : val; } }` -> byte 8), and a `val[2]` roots BOTH element words (bytes 0 and 40 — the 5-word inline stride).  Both come from the ONE table (`Check.structValFieldWords`, which walks `Check.structFields`), which is why this row pins the offsets and not just the count"
+        (case ( emitUserSsaSeeded rt slNestedLocalMid, emitUserSsaSeeded rt slArrayLocalMid ) of
+            ( Ok nSsa, Ok aSsa ) ->
+                let
+                    ne =
+                        defunEmit "Usln_x2eread" nSsa
+
+                    ae =
+                        defunEmit "Usla_x2eread" aSsa
+                in
+                String.contains "add %t0, 8" ne
+                    && orderedBefore "add %t0, 8" "call $q_Rt_x2erootPushValue" ne
+                    && String.contains "add %t0, 40" ae
+                    && List.length (String.indexes "call $q_Rt_x2erootPushValue" ae)
+                    == 2
+
+            _ ->
+                False
+        )
+    , check "SL-e (mid-c scan-map) `InitFields` ZEROES FIRST AND PUSHES BOTH WORDS: `T t = { a = call Uslt.mk() };` for `struct T { a : val; b : val; }` emits the memset, then TWO pushes (both val words, named or not), then the store — so the un-named `b` reads 0 instead of stack garbage (PD2) and the stored `a` is rooted before the later allocation"
+        (case emitUserSsaSeeded rt slTwoValLocalMid of
+            Err _ ->
+                False
+
+            Ok ssa ->
+                let
+                    e =
+                        defunEmit "Uslt_x2eread" ssa
+                in
+                String.contains "call $memset(" e
+                    && List.length (String.indexes "call $q_Rt_x2erootPushValue" e)
+                    == 2
+                    && firstIndexOf "call $memset(" e < firstIndexOf "call $q_Rt_x2erootPushValue" e
+                    && firstIndexOf "call $q_Rt_x2erootPushValue" e < firstIndexOf "call $q_Uslt_x2emk" e
+        )
+    , check "SL-g (mid-c scan-map) THE REFUSE FOR THE SHAPE ROOTING CANNOT COVER, AND ITS CONTROL: a struct LOCAL whose reference sits in a UNION block is refused at the declaration by name (`UNROOTABLE LOCAL`, rule J18) — alloc-BLIND, so a defun that never allocates refuses too — while a WORD-ONLY union block's local compiles and registers nothing.  The union word's class is dynamic (its members share the word), so no offset-based root is sound: registering it would make the collector read a raw word as tag+1"
+        (case emitUserSsaSeeded rt slUnionLocalMid of
+            Err msg ->
+                String.contains "UNROOTABLE LOCAL" msg
+                    && String.contains "union block" msg
+                    && (case emitUserSsaSeeded rt slUnionWordLocalMid of
+                            Ok ssa ->
+                                not (String.contains "%rwm" (defunEmit "Usluw_x2eread" ssa))
+
+                            Err _ ->
+                                False
+                       )
+
+            Ok _ ->
+                False
+        )
+    , check "SL-i (mid-c scan-map F1) THE REFUSE RECURSES: a union-valued struct LOCAL is refused when the union block sits ONE LEVEL DOWN — `struct Leaf { tag : word; union { n : word; v : val; }; }` behind `struct Outer { w : word; leaf : Leaf; }` — because J18 asks the SAME recursive walk the struct-PARAMETER refuse asks (`structUnrootableRefs`, i.e. `structRefTable && structUnrooted`), never a scan of the struct's own top-level fields. MEASURED pre-fix: this exact source COMPILED, its `read` carried ZERO registry traffic, and a `val` written into the nested union word answered 0 at the default heap and at 16 MB versus 1 at 2048 MB — the silent-stale class, one nesting level down. The nested PLAIN `val` control is SL-d and must keep ROOTING, not refusing"
+        (case emitUserSsaSeeded rt slNestedUnionLocalMid of
+            Err msg ->
+                String.contains "UNROOTABLE LOCAL" msg
+                    && String.contains "'Outer o'" msg
+                    && String.contains "union block" msg
+
+            Ok _ ->
+                False
+        )
+    , check "SL-j (mid-c scan-map F1) THE REFUSE RECURSES THROUGH AN ARRAY OF STRUCTS TOO: the same union-valued struct as a `Leaf[2]` FIELD of the local's type is refused, which is `valWordsAt`'s `TArray` arm reaching the same walk (a row that only pinned the by-value nesting could pass while the array stride answered \"nothing rootable\" or \"all rootable\"). MEASURED pre-fix: COMPILED, zero registry traffic, and a `val` written into `h.xs[1].v` answered 0 at the default heap and at 16 MB versus 1 at 2048 MB"
+        (case emitUserSsaSeeded rt slArrayUnionLocalMid of
+            Err msg ->
+                String.contains "UNROOTABLE LOCAL" msg
+                    && String.contains "'Holder h'" msg
+                    && String.contains "union block" msg
+
+            Ok _ ->
+                False
+        )
     ]
 
 
@@ -39094,3 +39235,107 @@ a4P10Rows =
                 False
         )
     ]
+
+
+{-| (mid-c scan-map) THE STRUCT LOCAL: `S`'s `val` word is written, an allocating
+call runs in the SAME defun, then the word is read — the shape no frame walk and
+no entry-copy root can reach (the block is a QBE temp).
+-}
+slLocalMid : String
+slLocalMid =
+    "module Usl\nstruct S { v : val; n : word; }\ndefun Usl.read(a0 : word) -> word {\n  *val q = [*val](a0);\n  S o;\n  o.v = q[0];\n  o.n = 7;\n  val junk = call Usl.churn(mknum(200));\n  return payload(o.v, 0);\n}\ndefun Usl.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Usl.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| (mid-c scan-map) THE WORD-ONLY CONTROL: same shape, no `val` word, so there
+is nothing to register and no registry traffic may appear.
+-}
+slWordOnlyMid : String
+slWordOnlyMid =
+    "module Uslw\nstruct W { a : word; b : word; }\ndefun Uslw.read(a0 : word) -> word {\n  W o;\n  o.a = 3;\n  o.b = 4;\n  val junk = call Uslw.churn(mknum(200));\n  return [word](o.a + o.b);\n}\ndefun Uslw.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uslw.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| (mid-c scan-map) THE OFFSET SHAPES IN A LOCAL: `Outer`'s `val` sits in a
+NESTED struct (word 1, byte 8) and `Arr`'s is a `val[2]` (words 0 and 5), so the
+row can tell an offset walk that reads the nested/array rules from one that
+always pushes word 0.
+-}
+slNestedLocalMid : String
+slNestedLocalMid =
+    "module Usln\nstruct Inner { k : val; }\nstruct Outer { w : word; inner : Inner; }\ndefun Usln.read(a0 : word) -> word {\n  Outer o;\n  o.w = 5;\n  val junk = call Usln.churn(mknum(20));\n  return [word](o.w);\n}\ndefun Usln.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Usln.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+slArrayLocalMid : String
+slArrayLocalMid =
+    "module Usla\nstruct Arr { xs : val[2]; }\ndefun Usla.read(a0 : word) -> word {\n  Arr a;\n  val junk = call Usla.churn(mknum(20));\n  return payload(a.xs[0], 0);\n}\ndefun Usla.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Usla.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| (mid-c scan-map) THE `InitFields` WINDOW: two `val` fields, only ONE named in
+the initialiser, and the NAMED one's value is an allocating expression.  The zero
+must come first (the un-named word is otherwise stack garbage), and BOTH pushes
+must precede the store — a push after the stores would leave the store's value
+unrooted across the second field's allocation.
+-}
+slTwoValLocalMid : String
+slTwoValLocalMid =
+    "module Uslt\nstruct T { a : val; b : val; }\ndefun Uslt.read(a0 : word) -> val {\n  T t = { a = call Uslt.mk(); };\n  val junk = call Uslt.churn(mknum(20));\n  return mknum(payload(t.a, 0));\n}\ndefun Uslt.mk() -> val {\n  word raw = allocraw(8);\n  return mkstr(raw, 8);\n}\ndefun Uslt.churn(n : val) -> val {\n  if (payload(n, 0) == 0) {\n    return mknil;\n  } else {\n    allocraw(24);\n    return call Uslt.churn(mknum(payload(n, 0) - 1));\n  }\n}"
+
+
+{-| (mid-c scan-map) J18's REFUSAL POPULATION: a struct local whose reference
+sits in a UNION block (dynamic word class, no sound offset root).
+-}
+slUnionLocalMid : String
+slUnionLocalMid =
+    "module Uslu\nstruct U { tag : word; union { n : word; v : val; }; }\ndefun Uslu.read(a0 : word) -> word {\n  U o;\n  o.tag = 1;\n  o.n = 7;\n  return [word](o.n);\n}"
+
+
+{-| (mid-c scan-map) J18's CONTROL: a word-only union block has no reference, so
+the local must stay legal and register NOTHING.
+-}
+slUnionWordLocalMid : String
+slUnionWordLocalMid =
+    "module Usluw\nstruct U { tag : word; union { n : word; p : *U; }; }\ndefun Usluw.read(a0 : word) -> word {\n  U o;\n  o.tag = 1;\n  o.n = 7;\n  return [word](o.n + o.tag);\n}"
+
+
+{-| (mid-c scan-map F1) J18's NESTED population: the SAME union-valued struct,
+one level down, behind a by-value field — the shape a top-level field scan cannot
+see and the recursive walk (`structUnrootableRefs`) does.
+-}
+slNestedUnionLocalMid : String
+slNestedUnionLocalMid =
+    "module Uslnu\nstruct Leaf { tag : word; union { n : word; v : val; }; }\nstruct Outer { w : word; leaf : Leaf; }\ndefun Uslnu.read(a0 : word) -> word {\n  Outer o;\n  o.w = 5;\n  return [word](o.w);\n}"
+
+
+{-| (mid-c scan-map F1) J18's ARRAY-OF-STRUCT population: the same union-valued
+struct as an ARRAY FIELD, so the walk has to take `valWordsAt`'s `TArray` arm as
+well as its `TStruct` arm to refuse it.
+-}
+slArrayUnionLocalMid : String
+slArrayUnionLocalMid =
+    "module Uslna\nstruct Leaf { tag : word; union { n : word; v : val; }; }\nstruct Holder { w : word; xs : Leaf[2]; }\ndefun Uslna.read(a0 : word) -> word {\n  Holder h;\n  h.w = 5;\n  return [word](h.w);\n}"
+
+
+{-| (mid-c scan-map) ONE DEFUN'S OWN EMIT — from its signature line to the next
+top-level `}`.  The rows must read the defun, not the file: the lowerer does NOT
+preserve defun order, so a whole-emit `firstIndexOf "ret %"` finds whichever
+defun was printed first (MEASURED in w545, on the F2b-a row).
+-}
+defunEmit : String -> String -> String
+defunEmit name ssa =
+    let
+        at =
+            firstIndexOf ("function l $q_" ++ name ++ " {") ssa
+
+        after =
+            String.dropLeft at ssa
+
+        end =
+            firstIndexOf "\n}" after
+    in
+    if at < 0 then
+        ""
+
+    else if end < 0 then
+        after
+
+    else
+        String.left end after

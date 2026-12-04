@@ -1,0 +1,82 @@
+// mid-c scan-map — A STRUCT LOCAL'S `val` FIELD WORD IS AN UNROOTED HANDLE
+// (and, before this unit, an UNREFUSED one): the per-word scan map's red-first.
+//
+// A `.mid` struct LOCAL lowers to its own `alloc8` block (B2's `RawAllocN`), a
+// QBE TEMP — not a slot of the frame, so not in the collector's slot range; and
+// not an entry copy either, so G2's prologue roots do not cover it.  A `val`
+// field word inside it was therefore a heap reference NOTHING rooted: the first
+// collection reclaimed its referent and the read after it saw a dead word.
+//
+// MEASURED BEFORE THE FIX (w577, real binaries through tools/qbe/qbe-mk.sh,
+// `QBE_MIDGC=1`, `/tmp` probes, NOTHING written under the tree): `read` below
+// printed 0 at the DEFAULT heap and at QBE_HEAP_MB=16, and 1 at QBE_HEAP_MB=2048
+// (no collection) on the SAME source.  Its pre-fix emit was
+// `%t0 =l alloc8 48` / `%t1 =l call $memset(l %t0, l 0, l 48)` / the `vecStoreYoung`
+// for `o.v` / `storel 7` for `o.n` — no registry entry, and `read` is PAlloc, so
+// its frame is not in the chain either: the registry was its only possible root
+// path and nothing wrote to it.
+//
+// AFTER THE FIX (mid-c scan-map): the SURFACE emits, at the declaration, ZERO ->
+// ONE `Rt.rootPushValue` PER `val`-CLASS WORD -> the init stores, and the
+// backend snapshots the registry depth (`%rwm`) in the prologue and splices
+// `Rt.rootPopTo(%rwm)` before every exit.  MEASURED: 1 at the default heap, at
+// QBE_HEAP_MB=16 AND at 2048 MB, so the collection no longer changes the answer.
+// The emit, verbatim from this module's .ssa:
+//   %rwm =l loadl %rwg            (prologue, before the body)
+//   %t0 =l alloc8 48
+//   %t1 =l call $memset(l %t0, l 0, l 48)
+//   %t2 =l call $q_Rt_x2erootPushValue(l %t0)
+//   call $q_Rt_x2evecStoreYoung(l %t0, l 0, %s2)     (o.v = q[0])
+//   storel 7, %t4                                    (o.n = 7)
+//   ... @ret / %rwpop =l call $q_Rt_x2erootPopTo(l %rwm)
+//
+// THE `word` FIELD IS WHY THE BLOCK STAYS UNSCANNED: `o.n = 7` is a RAW 7 in a
+// live word — the collector's POISON sentinel if anything ever walked it as a
+// Value — and no registry entry names it, while the frame walk cannot reach the
+// block at all.  The word-only control (`user-mid-wordstruct`) has no `val` word
+// and gets NO registry traffic.
+module UserMidStructlocal
+
+export UserMidStructlocal.go : val -> val
+
+struct S { v : val; n : word; }
+
+// THE HAZARD: the struct LOCAL's `val` word is written, then an allocating call
+// runs in the SAME defun (the safepoint), then the word is read.
+defun UserMidStructlocal.read(p : word) -> word {
+  *val q = [*val](p);
+  S o;
+  o.v = q[0];
+  o.n = 7;
+  val junk = call UserMidStructlocal.churn(mknum(300000));
+  return payload(o.v, 0);
+}
+
+// One real heap object: a string cell whose bytes are its own body.
+defun UserMidStructlocal.mk() -> val {
+  word raw = allocraw(8);
+  return mkstr(raw, 8);
+}
+
+// Garbage until the collection fires: `allocraw` is a real allocation seat.
+defun UserMidStructlocal.churn(n : val) -> val {
+  if (payload(n, 0) == 0) {
+    return mknil;
+  } else {
+    allocraw(24);
+    return call UserMidStructlocal.churn(mknum(payload(n, 0) - 1));
+  }
+}
+
+// The caller owns the handle (`keep`, a ROOTED `val` binder, read AFTER the
+// call so it is in the frame's live count at the safepoint) and hands the raw
+// element's address to `read`.
+defun UserMidStructlocal.go(dummy : val) -> val {
+  val[1] arr;
+  val keep = call UserMidStructlocal.mk();
+  arr[0] = keep;
+  word aw = arr;
+  word r = call UserMidStructlocal.read(aw);
+  word k = payload(keep, 0);
+  return mknum([word](r == k));
+}

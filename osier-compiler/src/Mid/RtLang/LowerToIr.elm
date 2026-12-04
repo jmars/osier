@@ -4015,20 +4015,67 @@ fieldStoreNodes st sname f base e =
                     Ok [ fieldStore fld base off e ]
 
 
-{-| The store nodes one `S s = ...` initialiser needs, WITH the state the
-initialiser expressions consumed (an `InitCopy`/`InitFields` operand is a
-real expression, lowered in order like any other).
+{-| The node sequence one `S s = ...` declaration emits, in THIS order:
+
+    zero the whole block  ->  one kind-1 root per `val`-class word  ->  init stores
+
+`structInitNodes` is the one place that ORDER is stated, and both ends of it
+are load-bearing (mid-c scan-map, the plan's §5(1)):
+
+  * THE ZERO COMES FIRST, FOR EVERY INIT FORM.  `InitFields` used to emit no
+    zero at all (only `InitZero` did), so an un-named word of `S o = { v = e };`
+    was STACK GARBAGE (PD2) — and, worse, a push placed before the zero would
+    register garbage: a word whose low bits are `...111` is the collector's
+    POISON sentinel, and a tag-1 garbage word makes the walk read a header at a
+    non-address.  Zero is tag 0 (a fixnum), which every walker treats as a no-op.
+  * THE PUSHES COME BEFORE THE INIT STORES, not after.  `initFieldsNodes` emits
+    each field's store with its initialiser expression INLINE, so a later
+    field's allocating initialiser is a SAFEPOINT between an earlier `val`
+    field's store and any push-after-all-inits — the value stored early would
+    be unrooted at that safepoint and the collection would reclaim it (the
+    window the scan-map plan MEASURED).
 -}
 structInitNodes : St -> String -> Exp -> StructInit -> Result MidcError ( St, List Exp )
 structInitNodes st sname addr init =
-    case init of
-        InitZero ->
-            case structZero st sname addr of
+    case structZero st sname addr of
+        Err msg ->
+            Err msg
+
+        Ok zero ->
+            case initStoreNodes st sname addr init of
                 Err msg ->
                     Err msg
 
-                Ok zero ->
-                    Ok ( st, [ zero ] )
+                Ok ( st1, stores ) ->
+                    Ok ( st1, zero :: (structRootPushes st sname addr ++ stores) )
+
+
+{-| (mid-c scan-map) THE ROOTS OF A STRUCT LOCAL'S `val`-CLASS FIELD WORDS: one
+`Rt.rootPushValue` per word the ONE table names (`Check.structValFieldWords`,
+which walks `Check.structFields` — the same layout the field stores address), so
+a mixed struct block stays UNSCANNED while every word in it that can hold a
+handle is a kind-1 registry root.  The counterweight is emitted by the backend
+(`Mid.Qbe.Lower`'s `%rwm` snapshot + `Rt.rootPopTo` at every exit), keyed on the
+`Rt.rootPushValue` RawCall this function is the only surface producer of.
+
+A word-only struct has no `val` word and costs NO registry traffic (`[]`), which
+is what keeps the word-only shape's emit byte-identical.
+-}
+structRootPushes : St -> String -> Exp -> List Exp
+structRootPushes st sname addr =
+    List.map
+        (\k -> Unsafe (RawCall { sym = "Rt.rootPushValue", args = [ addrPlus addr (8 * k) ] }))
+        (Maybe.withDefault [] (Dict.get sname (Check.structValFieldWords st.decls)))
+
+
+{-| The initialiser's own stores, WITHOUT the zero and WITHOUT the roots — the
+tail of `structInitNodes`'s sequence.
+-}
+initStoreNodes : St -> String -> Exp -> StructInit -> Result MidcError ( St, List Exp )
+initStoreNodes st sname addr init =
+    case init of
+        InitZero ->
+            Ok ( st, [] )
 
         InitFields fields ->
             initFieldsNodes st sname addr fields []
@@ -4093,10 +4140,19 @@ node in B4's row; `Il.Alloc` itself is a tier BELOW this module and was
 never reachable from here).
 
 WHAT THE SWAP CHANGES, stated because it is observable: the block belongs to
-the FRAME, so (1) it can never leak, (2) its ADDRESS is the same on every
-execution of the declaration (a `word[4] a;` inside a loop body reuses one
-frame slot for every iteration — C's usual behaviour, not a guarantee), and
-(3) the address must not outlive the frame (`Check`'s escape rule).
+the FRAME, so (1) it can never leak and (2) the address must not outlive the
+frame (`Check`'s escape rule).  (2) IS THE WHOLE LIST: the third claim this note
+used to make — that the address is the SAME on every execution of the
+declaration, "a `word[4] a;` inside a loop body reuses one frame slot for every
+iteration" — is FALSE on this tree, and MEASURED false (mid-c scan-map, PD1): a
+`RawAllocN` in a LATER block is not one of `fn->start`'s allocs, so vendor/qbe
+makes it a `salloc` — a bare `subq $sizeof, %rsp` at the site
+(vendor/qbe/amd64/isel.c's `seladdr`, emit.c's epilogue restore at `ret` only) —
+which means a struct/array local in a LOOP BODY leaks the machine stack once per
+iteration (MEASURED: 2,000,000 iterations x 48 B SEGVed at a 16 MB stack).  The
+fix is to hoist the constant `Alloc` into the start block (follow-up H1, which
+retires this leak AND lets a struct local's roots move to the prologue); until
+then, a per-iteration declaration is a per-iteration `subq`.
 -}
 arrayAlloc : St -> Ast.Type -> Result MidcError Exp
 arrayAlloc st aty =

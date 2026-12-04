@@ -299,6 +299,7 @@ type alias Cold =
     , structParam : Dict String (List String) -- F2b: the STRUCT TYPE NAMES among each key's parameters (Mid.Rt.structParamTable) — the Mid.Ir binder carries no type, so the refuse cannot see them any other way
     , structParamRoots : Dict String (List (List Int)) -- G2: each key's per-parameter rootable val-class FIELD WORD indices (Mid.Rt.structParamRoots) — what the prologue registers after the entry copy
     , structUnrooted : Dict String Bool -- G2: each STRUCT TYPE that may hold a reference the root table does NOT list (a union block, a rejected layout); the entry-copy refuse keys on it
+    , bodyRootPush : Bool -- mid-c scan-map: THIS body pushed a kind-1 registry root (`Rt.rootPushValue`) from a surface struct LOCAL's declaration, so `withPrologue` must snapshot the registry depth and the exit splice must pop it.  Set by the RawCall arm below, per defun, and NEVER for an `Rt.*` body (runtime.mid keeps its hand-rooted shapes)
     , floatRet : Set String -- THIS UNIT: the defuns whose DECLARED result is a raw `float` (Rt.floatRetTable) — the result is a `d` register on the word tail, so it is NOT a word and NOT an aggregate; read by `rawAbiRetSigClass` and the two float/word argument classifiers
     , floatRetSlot : Maybe Int -- THIS UNIT: the ONE frame slot a `-> float` defun's tail writes its `d` into, and `@ret` loads back out.  The word tail has no phi, so a two-branch tail If joins its branches HERE instead (both store, both `jmp @ret`); a flat tail stores too, so the two shapes have ONE return path.  `Nothing` for every defun that does not return a float — those emit exactly as before
     , wordRetSlot : Maybe Int -- THIS UNIT: the same protocol for a WORD result, and reserved only when the tail CAN produce a two-ret join (`wordTailJoinsTwoRets`), so no defun that compiles today gains one — the corpus's byte identity is the proof of that estimator.  `Nothing` for every other defun, which emits exactly as before
@@ -378,6 +379,15 @@ setBinderN v s =
             s.c
     in
     { s | c = { c0 | binderN = v } }
+
+
+setBodyRootPush : Bool -> S -> S
+setBodyRootPush v s =
+    let
+        c0 =
+            s.c
+    in
+    { s | c = { c0 | bodyRootPush = v } }
 
 
 setFloatRetSlot : Maybe Int -> S -> S
@@ -721,6 +731,7 @@ type alias PendingFunc =
     , ptrRead : Bool -- VR1: the prologue skips the param blits — the body reads them through the incoming `l` pointer
     , paramWidths : List Int -- B6: this defun's per-parameter word widths (a struct VALUE parameter is its layout size; the entry copy spills that many words)
     , structParamRoots : List (List Int) -- G2: this defun's per-parameter rootable val-class FIELD WORD indices (Mid.Rt.structParamRoots); empty for every defun that takes no val-carrying struct by value
+    , bodyRootPush : Bool -- mid-c scan-map: this body pushed a kind-1 root from a struct LOCAL's declaration (Cold.bodyRootPush after the body walk), so the prologue snapshots the registry depth even with no param pushes and the exit splice pops it
     , entryKey : Maybe String -- Just key for top-level defuns (meta table)
     , allocHoist : Maybe AllocHoist -- C1: the prologue instructions this defun's sites share (Nothing = no inline site, so no cost)
     , preFrame : Maybe PreFrame -- handoff-rt2b-preframe: this body IS a comparison-family fixnum guard (see `preFrameShape`), so `withPrologue` can put a frameless entry in front of it.  Nothing on every other defun.
@@ -3128,6 +3139,7 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                         , structParam = runtime.structParam
                         , structParamRoots = runtime.structParamRoots
                         , structUnrooted = runtime.structUnrooted
+                        , bodyRootPush = False
                         , floatRet = runtime.floatRet
                         , floatRetSlot = Nothing
                         , wordRetSlot = Nothing
@@ -5088,11 +5100,17 @@ the wrong shape:
     correct answer) at the same heap.  So a raw `word` field in a scanned slot
     is read as a Value, and 7 is literally the poison sentinel.
 
-The prerequisite for the copy-in-slots design is therefore a PER-WORD scan map
+RETIRED — DO NOT RE-TRY THE SLOT COPY (mid-c scan-map).  A PER-WORD scan map
 (the frame's `{live, next, wm}` header has none, and `live` is a contiguous
-prefix, so a raw word between two Value words cannot be skipped) — which G2
-took the other way round: the copy keeps its own block, and the VAL words (and
-only those) are registered individually.  MEASURED while choosing the root
+prefix, so a raw word between two Value words cannot be skipped) WAS the copy-in-
+slots design's prerequisite, and both write surfaces that needed the job done
+now do it WITHOUT one: G2 registers a struct PARAMETER copy's val-class words
+individually, and mid-c's scan-map unit does the same for a struct LOCAL at its
+declaration (with the block zeroed first, so a push never registers garbage).
+Both were evaluated against the alternatives — a frame-header bitmap, a
+per-alloca class map as a new registry kind — and declined for the write surface
+they cost, not deferred; the per-word map buys nothing the individual roots do
+not.  MEASURED while choosing the root
 KIND: the plan named `Rt.rootPushPtr` (kind 0), whose walker passes the slot's
 word to `Rt.gcScavPtr` as a RAW pointer and whose own note calls it "a one-word
 pointer variable".  A `.mid` `val` field's word is a TAGGED value word (a heap
@@ -5606,6 +5624,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                 , structParam = sOuter.c.structParam
                 , structParamRoots = sOuter.c.structParamRoots
                 , structUnrooted = sOuter.c.structUnrooted
+                , bodyRootPush = False
                 , floatRet = sOuter.c.floatRet
                 , floatRetSlot = Nothing
                 , wordRetSlot = Nothing
@@ -6134,6 +6153,7 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                         , paramWidths = widths
                         , structParamRoots =
                             Maybe.withDefault [] (Dict.get key sOuter.c.structParamRoots)
+                        , bodyRootPush = sRet.c.bodyRootPush
                         , entryKey =
                             if entry then
                                 Just key
@@ -11907,7 +11927,20 @@ rawWordArg exp s =
                                         freshTmp s1
                                 in
                                 ( Il.Tmp t
-                                , emit (Call (Just t) (rawAbiRetSigClass s1 call.sym) (Il.Sym ("q_" ++ mangle call.sym)) args) s2
+                                , emit (Call (Just t) (rawAbiRetSigClass s1 call.sym) (Il.Sym ("q_" ++ mangle call.sym)) args)
+                                    -- mid-c scan-map: a push from a SURFACE body is the
+                                    -- one this defun must unwind at its exits.  An
+                                    -- `Rt.*` body's own `call Rt.rootPushValue(..)` is
+                                    -- the runtime's HAND-ROOTED shape (Rt.argvGo), which
+                                    -- balances its own `Rt.rootPop`; snapshotting and
+                                    -- splicing there would add instructions to the
+                                    -- runtime's emit and move the corpus.
+                                    (if call.sym == "Rt.rootPushValue" && not (isRtKey s1.c.defunKey) then
+                                        setBodyRootPush True s2
+
+                                     else
+                                        s2
+                                    )
                                 )
                             )
 
@@ -21400,6 +21433,13 @@ withPrologue layout pending0 =
         -- globals block), in the same two instructions `frameLinkWm` uses, so
         -- the exits truncate to the depth this defun ENTERED at rather than
         -- counting its own pushes (F3-REGR: never raise the depth).
+        --
+        -- mid-c scan-map WIDENED THE GATE, NOT THE PROTOCOL: a body push (a
+        -- struct LOCAL's declaration, `pending.bodyRootPush`) needs the SAME
+        -- snapshot with no param pushes at all, so this list is emitted when
+        -- EITHER says "this defun pushes".  The splice below is gated the same
+        -- way, and it skips `preframe_fast` (a return that never ran this
+        -- prologue tail, so `%rwm` is undefined there).
         structRootPushes =
             if pending.rawAbi then
                 List.concatMap
@@ -21422,7 +21462,7 @@ withPrologue layout pending0 =
                 []
 
         structRootPro =
-            if List.isEmpty structRootPushes then
+            if List.isEmpty structRootPushes && not pending.bodyRootPush then
                 []
 
             else
@@ -21828,7 +21868,7 @@ withPrologue layout pending0 =
     in
     { f
         | blocks =
-            if List.isEmpty structRootPushes then
+            if List.isEmpty structRootPushes && not pending.bodyRootPush then
                 prologue
 
             else
@@ -21859,6 +21899,12 @@ spliceStructRootExits exit blocks =
             -- INSTRUCTION, so the pop goes immediately before it (the same
             -- placement `rootTailCallSites` uses); a `Ret` is the block's JUMP,
             -- so the pop is the last body instruction.
+            --
+            -- `preframe_fast` IS NOT AN EXIT THIS PROTOCOL CAN SEE: it is the
+            -- pre-frame guard's frameless return and it jumps `Ret` WITHOUT
+            -- running `prologueTail`, so `%rwm` is undefined there (mid-c
+            -- scan-map; a pop spliced into it is a QBE undefined temp, or a pop
+            -- of a garbage depth).
             let
                 withTailCall =
                     List.concatMap
@@ -21874,7 +21920,10 @@ spliceStructRootExits exit blocks =
             in
             case b.jump of
                 Ret _ ->
-                    if List.any isTailCallInst b.body then
+                    if b.label == "preframe_fast" then
+                        b
+
+                    else if List.any isTailCallInst b.body then
                         { b | body = withTailCall }
 
                     else
