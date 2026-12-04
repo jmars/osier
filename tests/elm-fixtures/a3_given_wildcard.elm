@@ -10,10 +10,20 @@ module A3GivenWildcard exposing (main)
 -- for a wildcard or absent exposing list). So `showLib` is NOT a candidate and
 -- the constraint has no instance:
 --
---     err type error at 37:10: no instance for A3GivenWildcard.Show a
+--     err type error at 38:1: cannot unify a with A3GivenWildcard.Show a
 --
--- THE SOUND DIRECTION, and that is the whole point of the row: the refusal is
--- a MISSING INSTANCE, never a silently chosen wrong one. A regression that let
+-- MOVED by P0_BARE's fail-closed value arm (MEASURED before and after): the
+-- refusal used to be the missing instance, and it is now the KIND refusal of
+-- the self-qualified class name — `exposing (..)` does not populate the bare
+-- type tables (TODOS 2026-11-24 (9)), so `Show` is emitted as
+-- `A3GivenWildcard.Show`, which no arity table keys, and the value arm no
+-- longer admits a name it cannot measure. The row's property survives (refused,
+-- never a silently chosen instance); the missing-instance refusal itself is
+-- pinned by `a3_given_none`. Lifting the wildcard limitation moves this back.
+--
+-- THE SOUND DIRECTION, and that is the whole point of the row: the outcome is a
+-- REFUSAL — the missing instance before the fail-closed arm, the class name's
+-- kind refusal now — never a silently chosen wrong one. A regression that let
 -- a wildcard import populate the candidate table — or one that dropped the
 -- `no instance` refusal altogether — would pass every other A3 row, because
 -- every other row names its instance explicitly (`exposing (Show(..),

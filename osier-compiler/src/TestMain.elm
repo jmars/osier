@@ -18099,6 +18099,7 @@ checks rt rawMidText =
         ++ a4AliasCtorRows
         ++ a4PatSeatRows
         ++ a4P10Rows
+        ++ p0BareRows
 
 
 {-| RANK-2 U2 (A2) — THE CHECKER. `TForall` in argument position, checking mode
@@ -39360,3 +39361,178 @@ defunEmit name ssa =
 
     else
         String.left end after
+
+
+{-| P0_BARE — THE VALUE-TYPE VARIABLE DOES NOT HOLD A CONSTRUCTOR.
+
+`kindAdmitsBinding`'s `KType` arm admitted ANYTHING, so a variable the kinding
+surface could only call a value type was bindable to a PARTIALLY APPLIED
+constructor (kind `Type -> Type`): the P10 opening reached through the wrong
+variable kind. The shape that reaches it is a nested `type f.` binder that
+NOTHING head-applies — prescan clause (1) has no arity for it and clause (2)
+sees only a class parameter — so `f` is `KType`, and the first use that supplies
+a constructor-typed argument binds it. MEASURED on the base, end to end:
+
+    bad : (type f. f -> Int) -> Const c -> Int
+    bad k x = k x
+
+compiled, with `f := Const c`.
+
+The `KType` arm now asks the arity table for a `TCon`: a `TCon n args` is a
+value type once `arity n <= length args` (saturated, including the zero-argument
+case of a bare `Const`, arity 2). The table is the merged environment's
+constructor arities UNIONED with the builtin and primitive spellings
+(`Infer.seedTop`), so a builtin name no unit declares (`List`) is answered
+rather than falling into the unknown-name case — the residual the first review's
+F2 named, MEASURED end to end as a bare `List` binding the value-type variable
+before the union and refused after it — and an ordinary `Int`/`String` bind
+keeps answering too, because the table carries them at arity 0.
+
+A name NEITHER table knows is REFUSED (the second review's F1). That was the
+residual class this arm used to leave open: `Nothing -> True` read "no arity" as
+"no information", so ANY undeclared spelling (`Foo c` — the converter
+self-qualifies it and no ctor scheme keys it) bound a value-type variable. The
+refusal is fail-closed over an AUTHORITATIVE table (non-empty), and it is sound
+only because that table is COMPLETE for the spellings the converter emits —
+which is why the primitive rows matter: without them, fail-closed would call
+every `Int` an unknown name (MEASURED: `cannot unify a with Bool` out of the
+corpus). An EMPTY table is "no table" — every pre-P10 `emptyState` reading — and
+keeps the historical admission, so no other row in this file moves by omission.
+An OVER-applied `TCon` stays admitted too: it has no kind at all, and its arity
+check is the parked P2 seat, whose refusal a reader already sees from the
+constructor variable (`hkt_partial_overapply`). The gate fixtures `p0_bare`,
+`p0_bare_builtin`, `p0_bare_undecl` and `p0_bare_jsarray` pin the four shapes
+end to end.
+
+Every row names the plausible WRONG implementation it reds.
+-}
+p0BareRows : List String
+p0BareRows =
+    let
+        -- The table the checker seeds, as the checker seeds it: the declared
+        -- names this file's scenarios need, UNIONED with the builtin/primitive
+        -- spellings `Builtins.typeConstructorArities` carries. The union is not
+        -- decoration — an authoritative table that omitted `Int` would refuse
+        -- an ordinary value bind (row (d)).
+        arities =
+            Dict.union
+                (Dict.fromList [ ( "Const", 2 ) ])
+                Builtins.typeConstructorArities
+
+        seeded =
+            Uni.withCtorArities arities Uni.emptyState
+
+        ktype id =
+            Rep.var id Rep.KType Rep.FNone
+
+        karrow id =
+            Rep.var id (Rep.KArrow Rep.KType Rep.KType) Rep.FNone
+
+        -- Bind `var ~ t` and answer what the variable BECAME (Nothing = refused).
+        admittance state var t =
+            case Uni.unify state (Rep.TVar var) t of
+                Ok st ->
+                    Just (Rep.zonk st.subst (Rep.TVar var))
+
+                Err _ ->
+                    Nothing
+
+        -- THE SAME MODULE NAME as the gate fixture (`tests/elm-fixtures/
+        -- p0_bare.elm`), and the same `bad` declaration: the refusal names the
+        -- module (`P0Bare.Const`), so the two pins spell it identically instead
+        -- of agreeing only because each source names its own module. The
+        -- `main`s differ (each needs a term of its own), which the message
+        -- does not read.
+        bareSrc =
+            "module P0Bare exposing (main)\n\n\ntype Const b a\n    = Const b\n\n\nbad : (type f. f -> Int) -> Const c -> Int\nbad k x =\n    k x\n\n\nmain : Int\nmain =\n    bad (\\_ -> 0) (Const 1)\n"
+
+        -- The BUILTIN spelling: `List` has no declaring type, so the merged
+        -- environment's table omits it and only the builtin table answers its
+        -- arity (1) — a bare `List` is one argument short of complete.
+        builtinBareSrc =
+            "module P0BareBuiltin exposing (main)\n\n\nbad : (type f. f -> Int) -> List -> Int\nbad k x =\n    k x\n\n\nmain : Int\nmain =\n    0\n"
+
+        -- The same builtin SATURATED (`List c`, arity 1, one argument) is a
+        -- COMPLETE type: the seeded arity must not turn the builtin spelling
+        -- into a refusal by itself.
+        builtinCompleteSrc =
+            "module P0BareBuiltinComplete exposing (main)\n\n\nbad : (type f. f -> Int) -> List c -> Int\nbad k x =\n    k x\n\n\nmain : Int\nmain =\n    bad (\\_ -> 0) [ 1 ]\n"
+
+        -- THE RESIDUAL CLASS (the second review's F1): `Foo` is declared
+        -- NOWHERE, so the converter resolves it through no type table and
+        -- self-qualifies it — the same module name the gate fixture
+        -- `tests/elm-fixtures/p0_bare_undecl.elm` carries, so the two pins
+        -- spell the refusal identically.
+        undeclSrc =
+            "module P0BareUndecl exposing (main)\n\n\nbad : (type f. f -> Int) -> Foo -> Int\nbad k x =\n    k x\n\n\nmain : Int\nmain =\n    0\n"
+
+        summaryOf src =
+            case inferSrc src of
+                Err e ->
+                    e.summary
+
+                Ok _ ->
+                    "<accepted>"
+    in
+    [ check "P0_BARE (a) THE HOLE: a PARTIALLY APPLIED constructor is refused at a VALUE-type variable — `f ~ Const b` with `Const`'s arity (2) in the table. WOULD FAIL: the pre-unit `KType` arm (`True`, so the bind is admitted and the program compiles — the base-measured accept this unit closes)"
+        (admittance seeded (ktype 301) (Rep.TCon "Const" [ Rep.tInt ])
+            == Nothing
+        )
+    , check "P0_BARE (b) the ZERO-ARGUMENT case of the same partial application is refused with it: a bare `Const` (arity 2, no arguments) is not a value type either. WOULD FAIL: a tightening that keyed on `args` being NON-EMPTY (`TCon n args` with `args /= []`), which leaves `f ~ Const` binding a constructor to a value variable"
+        (admittance seeded (ktype 302) (Rep.TCon "Const" [])
+            == Nothing
+        )
+    , check "P0_BARE (b2) an OVER-APPLIED `TCon` is NOT this arm's refusal: `Const Int String Int` (arity 2, three arguments) has no kind at all rather than an arrow one, and its arity check is the parked P2 seat — the refusal a reader sees is the CONSTRUCTOR variable's (`hkt_partial_overapply` pins that message end to end). WOULD FAIL: an arm demanding `arity == length args` (it would answer first, and the over-apply bar would read `cannot unify a with …`, losing its kind-mismatch wording)"
+        (admittance seeded (ktype 308) (Rep.TCon "Const" [ Rep.tInt, Rep.tString, Rep.tInt ])
+            == Just (Rep.TCon "Const" [ Rep.tInt, Rep.tString, Rep.tInt ])
+        )
+    , check "P0_BARE (c) and the SATURATED reading is untouched: `f ~ Const Int String` (arity 2, two arguments, kind `Type`) is a COMPLETE type and still binds. WOULD FAIL: a tightening that refused every `TCon` at a value variable (every ordinary type would then refuse)"
+        (admittance seeded (ktype 303) (Rep.TCon "Const" [ Rep.tInt, Rep.tString ])
+            == Just (Rep.TCon "Const" [ Rep.tInt, Rep.tString ])
+        )
+    , check "P0_BARE (d) a plain value type binds as it always did: `f ~ Int`. WOULD FAIL: an arm that read the table for the wrong shape (a non-`TCon` reaching the arity test and failing it), and a FAIL-CLOSED arm over a table missing the PRIMITIVES — `Int` is a `TCon` with arity 0, and `Builtins.typeConstructorArities` carries that row (without it this bind would red as an unknown name)"
+        (admittance seeded (ktype 304) Rep.tInt
+            == Just Rep.tInt
+        )
+    , check "P0_BARE (e) A NAME THE TABLE DOES NOT KNOW IS REFUSED — the residual class the review's F1 measured end to end: `f ~ Mystery Int` binds nothing, because `Mystery` is declared nowhere, so no arity exists for it and an unmeasurable application is exactly what this arm refuses. WOULD FAIL: the historical `Nothing -> True` (the admission the reviewer's `Foo` probe compiled through — row (l) is the same class end to end), and an arm that made the unknown-name refusal unconditional over an EMPTY table too (row (f))"
+        (admittance seeded (ktype 305) (Rep.TCon "Mystery" [ Rep.tInt ])
+            == Nothing
+        )
+    , check "P0_BARE (f) and an EMPTY table is \"no table\", not \"no names\": with nothing seeded even an unknown name binds, so every pre-P10 `emptyState` row in this file keeps its reading. WOULD FAIL: a fail-closed arm that refused an unknown name regardless of the table (`emptyState` is what dozens of ordinary `Int`/`List` binds in this file are unified under, and they would all red), and a table defaulted to something restrictive inside `kindAdmitsBinding` (every state without one would then refuse partial applications at value variables, moving the P10 rows' reading)"
+        (admittance Uni.emptyState (ktype 306) (Rep.TCon "Const" [ Rep.tInt ])
+            == Just (Rep.TCon "Const" [ Rep.tInt ])
+        )
+    , check "P0_BARE (g) the CONSTRUCTOR arm is unchanged: the same partial application, at a `Type -> Type` variable, still binds to the prefix (P10 — the lens route). WOULD FAIL: a fix that returned `False` from the whole predicate instead of narrowing the `KType` arm (`lens_view_const` and every `hkt_partial_*` admission would red with it)"
+        (admittance seeded (karrow 307) (Rep.TCon "Const" [ Rep.tInt ])
+            == Just (Rep.TCon "Const" [ Rep.tInt ])
+        )
+    , check "P0_BARE (h) END TO END on source: the bare binder program is REFUSED by the unifier, naming the partial application — `bad : (type f. f -> Int) -> Const c -> Int` with `bad k x = k x`, under the module name the gate fixture `tests/elm-fixtures/p0_bare.elm` carries (`P0Bare`), so this pin and the gate's spell the refusal identically. WOULD FAIL: any seat that re-admits the bind (the base compiled this program), and a module rename on either side alone"
+        (summaryOf bareSrc
+            == "cannot unify a with P0Bare.Const a"
+        )
+    , check "P0_BARE (i) A BUILTIN SPELLING IS NOT AN UNKNOWN NAME: `List` has no declaring type, so `Env.ctorArities` (qualified keys) omits it — the table the checker seeds is that table UNIONED with `Builtins.typeConstructorArities`, so the builtin arity (1) answers and a bare `List` at a value-type variable is REFUSED with the partial applications. WOULD FAIL: the state seeded from `Env.ctorArities` alone (MEASURED: the base compiled this program), and any fallback that treats a builtin as unknown"
+        (summaryOf builtinBareSrc
+            == "cannot unify a with List"
+        )
+    , check "P0_BARE (j) and the builtin SATURATED application is still a COMPLETE type: `f ~ List c` (arity 1, one argument, kind `Type`) binds at a value-type variable, because that is what a complete type IS — the seeded arity must not refuse a builtin spelling by itself. WOULD FAIL: an arm tightened to refuse every `TCon` whose arity the table knows, and a strict `arity - length args < 0` reading (both would red the reviewer's named `List c` probe, which is a LEGAL accept and not the hole)"
+        (summaryOf builtinCompleteSrc
+            == "<accepted>"
+        )
+    , check "P0_BARE (k) THE TABLE CARRIES THE OPAQUE VM TYPES AND THE PRIMITIVES — the reviewer's F2 — which is what makes the fail-closed fallback of (e) sound rather than merely strict: `Stream` is `TCon \"Stream\" []` (arity 0) and `JsArray` is `TCon \"JsArray\" [elem]` (arity 1), neither with a declaring unit (JsArray/Array are trusted-skipped), and the primitives are `TCon`s with arity 0 that an ordinary value bind must still answer. WOULD FAIL: the table without them (the U1 seat `Env.kindOfName` loses the arity for `given … : Functor JsArray`, and fail-closed would call every `Int` an unknown name — MEASURED: `cannot unify a with Bool` out of the corpus before the primitive rows were added)"
+        (Dict.get "Stream" Builtins.typeConstructorArities
+            == Just 0
+            && Dict.get "JsArray" Builtins.typeConstructorArities
+            == Just 1
+            && Dict.get "Int" Builtins.typeConstructorArities
+            == Just 0
+            && Dict.get "String" Builtins.typeConstructorArities
+            == Just 0
+            && Dict.get "Never" Builtins.typeConstructorArities
+            == Just 0
+        )
+    , check "P0_BARE (l) END TO END on source, the residual class: `bad : (type f. f -> Int) -> Foo -> Int` with `Foo` declared NOWHERE is REFUSED — the reviewer's F1 probe, which COMPILED on the branch's previous compiler.js (MEASURED), under the module name the gate fixture `tests/elm-fixtures/p0_bare_undecl.elm` carries (`P0BareUndecl`), so this pin and the gate's spell the refusal identically. WOULD FAIL: the historical `Nothing -> True` fallback (the acceptance the reviewer measured), and a module rename on either side alone"
+        (summaryOf undeclSrc
+            == "cannot unify a with P0BareUndecl.Foo"
+        )
+    ]
+

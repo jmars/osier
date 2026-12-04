@@ -100,11 +100,29 @@ candidate (`docs/implicits.md` §5.3).
      `f := Const c` — which is what a partially applied constructor is.
    Everything else — a `TApp` against a function, tuple, record, label, polytype, or an
    arity mismatch — is `CannotUnify`. `bindVar`'s kind guard
-   (`Type/Unify.elm:711`, predicate `kindAdmitsBinding`) admits, under a
+   (`Type/Unify.elm:760`, predicate `kindAdmitsBinding`) admits, under a
    `KArrow` variable, a bare `TCon _ []`, a same-kind variable, or — P10 — a PARTIALLY
    APPLIED constructor whose remaining kind IS the variable's kind
    (`arity n - length args == kindArity kind`, with `n`'s arity from
    `Env.ctorArities`; an unknown name is a refusal, never a guess).
+   The SAME table answers the `KType` arm (P0_BARE, §8): a value type is a COMPLETE
+   type, so a `TCon n args` binds a value-type variable only once
+   `arity n <= length args` — a partially applied constructor, including the bare
+   `Const` of arity 2, is refused there, the zero-argument case of the same kind
+   error. The table is `Env.ctorArities` UNIONED with `Builtins.typeConstructorArities`
+   (`List` has no declaring type, so the environment's qualified keys omit it; the
+   opaque VM types `Stream`/`JsArray` have no declaring unit either, and the
+   primitives — `Int`, `String`, … — are `TCon`s with arity 0 that an ordinary value
+   bind must still answer). A name NEITHER table knows is FAIL-CLOSED REFUSED: no
+   arity is the `List`-shaped hole under a spelling nobody declares, which is the
+   residual class the first P0_BARE review measured end to end (`p0_bare_undecl`
+   pins it). The refusal is sound only because the table is COMPLETE for the
+   spellings the converter emits — and its limit is where it is not: a name
+   self-qualified by the converter's type table (the `exposing (..)` limitation)
+   is unknown here too and now refuses as a kind error (§8 says which row moved).
+   An EMPTY table is "no table" (the `emptyState` readings) and keeps the historical
+   admission; an over-applied `TCon` (`Const Int String Int`, the parked P2 seat)
+   stays admitted too — it has no kind at all.
    `sameKindUnifiable` (`:611-615`) is structural, so `Type -> Type` never aliases
    `Type -> Type -> Type`.
 6. **`zonk` reduces a resolved head** (`TApp (TCon n as) args` → `TCon n (as ++ args)`,
@@ -248,6 +266,7 @@ Both are over-refusals (sound direction), never a hole.
 | P8 | a pretty-printer for `KArrow` variables — LANDED: `Rep.pretty` named every kind from one alphabet, so a constructor variable printed `a` and read as a value variable. `namesFor` (`Type/Representation.elm`) now assigns a `KArrow` variable the next CONSTRUCTOR letter (`f`, `g`, …, 21 letters) and a value/row/label variable the next value letter (`a`, `b`, …), skipping a name already assigned so two variables never print alike | MEASURED both sides: `hkt_binder_rigid` printed `type variable a is rigid … List` and prints `type variable f is rigid … List`; `hkt_partial_overapply` printed `cannot unify a with …` and prints `cannot unify f with …` (both gate rows re-pinned). TestMain pins the unit shapes (`f`, `f a`, the skip); the row that asks `Rep.pretty` to print `a` for a KArrow variable is the one that had to move |
 | P9 | A4 lenses — LANDED (U2 `ecd6ba7`, `docs/lenses.md`): the alias-of-record hybrid, the dictionary explicit; the case-in-field boundary OPENED by the existential payload seat (`lens_dict_case`, `lens_dict_proj`); the record-ALIAS ctor spelling LANDED by the pattern seats (positive rows `aliassador_case`/`aliassador_xmod`/`aliassador_xqualrun`) | nothing left in that family — the GADT escape refuses at the declaration (`aliassador_nest`/`Env.firstForeignCtorResult`) |
 | P10 | the PARTIALLY APPLIED CONSTRUCTOR at a constructor variable — LANDED (`docs/lenses.md` §8 has the A4-side history): the application rule binds the head to the constructor's PREFIX and `kindAdmitsBinding` admits `TCon n args` at kind `k` iff `arity n - length args == k`, with the arity from `Env.ctorArities` -> `Unify.State.ctorArities` | `lens_view_const` (a `view` DERIVED from `run` through the Const functor, `"ada|ada|36"`); the bars `hkt_partial_saturated`/`hkt_partial_overapply` stay refused |
+| P0_BARE | a VALUE-type variable holding a PARTIALLY APPLIED or UNDECLARED constructor name — closed in TWO steps, and the second is the residual class the first review left open: (1) `kindAdmitsBinding`'s `KType` arm asks `Env.ctorArities` UNIONED with `Builtins.typeConstructorArities` (builtin constructors, the opaque `Stream`/`JsArray`, and the primitives at arity 0), where `TCon n args` binds a value variable only when `arity n <= length args`; (2) a name NEITHER table knows has no arity, which is exactly the `List`-shaped hole, so it is FAIL-CLOSED REFUSED where the old `Nothing -> True` admitted it. The class as stated — "any undeclared type name spelling reaches the fallback" — is CLOSED. What remains is not a fallback but the table's honest limit: a name that IS declared somewhere but is self-qualified by the converter's type table (`exposing (..)` does not populate the bare type tables, TODOS 2026-11-24 (9)) is unknown HERE too, so `a3_given_wildcard` now refuses as this kind error instead of the missing-instance message it used to reach; the missing-instance path stays pinned by `a3_given_none`. An EMPTY arity table is "no table" and keeps the historical admission | the fixtures `p0_bare` (`cannot unify a with P0Bare.Const a`), `p0_bare_builtin` (`cannot unify a with List` — `List` has no declaring type, so only the builtin table answers its arity), `p0_bare_undecl` (`cannot unify a with P0BareUndecl.Foo`, a name declared NOWHERE — the class the first review measured) and `p0_bare_jsarray` (the F2 falsifier) are REFUSED; all four COMPILED before. Its class-position twin is NOT this hole — clause (2) kinds it `Type -> Type` and the partial-application bind there is P10's legal accept (`lens_view_const`) |
 
 ## 9. Reproduce
 
