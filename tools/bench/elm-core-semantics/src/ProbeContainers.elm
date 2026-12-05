@@ -74,4 +74,18 @@ report =
         , l "maybe-withDefault" (fi (Maybe.withDefault 0 (Just 4)))
         , l "eq-records" (if { a = 1 } == { a = 1 } then "T" else "F")
         , l "eq-maybe" (if Just 1 == Just 1 then "T" else "F")
+
+        -- ================= S5: List.sort / sortBy / map3 =================
+        -- sort STABILITY is elm's contract (Array.prototype.sort is stable),
+        -- so sortBy-stable is the row that catches an unstable port: the two
+        -- 0-keyed and the two 1-keyed elements must keep their INPUT order.
+        , l "sort-ints" (fs (List.sort [ 3, 1, 2, 1, 3 ]))
+        , l "sort-empty" (fs (List.sort []))
+        , l "sort-one" (fs (List.sort [ 5 ]))
+        , l "sort-strings" (String.join "," (List.sort [ "b", "a", "C", "A", "ab" ]))
+        , l "sortBy-len" (String.join "," (List.sortBy String.length [ "aaa", "b", "cc" ]))
+        , l "sortBy-stable" (String.join "," (List.map Tuple.second (List.sortBy Tuple.first [ ( 1, "a" ), ( 0, "b" ), ( 1, "c" ), ( 0, "d" ) ])))
+        , l "sortBy-neg" (fs (List.sortBy (\x -> 0 - x) [ 1, 3, 2 ]))
+        , l "map3" (fs (List.map3 (\a b c -> a + b + c) [ 1, 2 ] [ 10, 20 ] [ 100, 200 ]))
+        , l "map3-ragged" (fs (List.map3 (\a b c -> a + b + c) [ 1, 2, 3 ] [ 10 ] [ 100, 200 ]))
         ]

@@ -28,5 +28,9 @@ tools/bench/elm-core-semantics/run-semantics.sh --oracle    # re-derive expected
 Needs `osier-compiler/compiler.js` and `vendor/qbe/qbe` (built on demand), and elm/parser's sources
 from the package corpus (`tools/bench/fetch-elm-corpus.sh`, or `--parser-dir`).
 
-**State at 2026-12-01 (`2917c78`): 33 of 178 rows diverge.** The survey that reads them, ranks them
-and costs the fixes: `docs/research/elm-compat-survey.md`.
+**State at 2026-12-05 (`7ba4c1f` + the S5 kernel shims): 28 of 255 rows diverge.** The 28 are
+the byte-model/float classes (byte vs UTF-16 indexing, `fromFloat` text, the int32 bitwise family);
+the S5 rows — every `String.contains/split/lines/words/indexes/trim/trimLeft/trimRight/replace/
+repeat/left/right/toInt/all/filter` and `String.indices` edge case, plus `List.sort/sortBy/map3`
+— agree with the oracle. The survey that reads them, ranks them and costs the fixes:
+`docs/research/elm-compat-survey.md`.
