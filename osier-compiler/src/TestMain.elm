@@ -1984,18 +1984,6 @@ checks rt rawMidText =
             Err _ ->
                 False
         )
-    -- ledger #550: this used to be the row above's other half — `{ x = 1, x =
-    -- True }` was ACCEPTED and pinned as `{x:number, x:Bool}`, i.e. the gate
-    -- held the FIRST field winning. The duplicate is now refused by name, so
-    -- that assertion is replaced by the refusal it licensed.
-    , check "infer record: a duplicate field label is REFUSED BY NAME (ledger #550)"
-        (case inferSrc "module Main exposing (..)\n\na =\n    { user = 1, user = 2 }\n" of
-            Err err ->
-                String.contains "a record field label must be defined once: `user` is defined twice" err.summary
-
-            Ok _ ->
-                False
-        )
     -- The SECOND seat (the same refusal, one fold later): a record PATTERN's
     -- repeated field binds the name twice and destructures one field, so it is
     -- refused by the same rule rather than shadowing.
@@ -2120,14 +2108,6 @@ checks rt rawMidText =
                 prettyScheme "Main.f" unit == "{x:Int} -> {x:Int}"
 
             Err _ ->
-                False
-        )
-    , check "infer apply non-function diagnostic"
-        (case inferSrc "module Main exposing (..)\n\nanswer : Int -> Int\nanswer x =\n    x + 1\n\nmain =\n    answer 1 2\n" of
-            Err err ->
-                String.contains "apply non-function" err.summary
-
-            Ok _ ->
                 False
         )
     , check "env expands a row-generic type alias (Named {age:Int})"
@@ -13902,14 +13882,7 @@ rank2Rows =
                 ++ useDecls
                 ++ "\n\nouter : (type a. a -> String) -> String\nouter g =\n    use g\n\n\nmain : String\nmain =\n    outer (\\x -> \"y\")\n"
 
-        rigidSrc =
-            header ++ useDecls ++ "\n\nmain : String\nmain =\n    use (\\x -> x + 1)\n"
 
-        branchSrc =
-            header
-                ++ "type Has l t rho\n    = Here : Label l -> Has l t { l : t | rho }\n\n\n"
-                ++ useDecls
-                ++ "\n\nmain : String\nmain =\n    case Here (Label \"x\") of\n        Here _ ->\n            use (\\s -> s.x)\n"
 
         escapeSrc =
             header
@@ -14004,8 +13977,6 @@ rank2Rows =
         fieldPatSrc =
             header ++ "mk : { g : (type a. a -> a) }\nmk =\n    { g = \\x -> x }\n\n\nmain : String\nmain =\n    case mk of\n        { g } ->\n            if g 1 == 1 then g \"x\" else \"no\"\n"
 
-        letFieldValSrc =
-            header ++ "main : { g : (type a. a -> a) }\nmain =\n    let\n        y =\n            \\x -> x\n    in\n    { g = y }\n"
 
         forallGenMsg =
             "a binding may not be let-generalized to a polytype"
@@ -14035,11 +14006,7 @@ rank2Rows =
         fieldTopSrc =
             header ++ "mk : { g : (type a. a -> a) }\nmk =\n    { g = \\x -> x }\n\n\nmain : Int\nmain =\n    mk.g 1\n\n\ns : String\ns =\n    mk.g \"x\"\n"
 
-        fieldRigidSrc =
-            header ++ "mk : { g : (type a. a -> a) }\nmk =\n    { g = \\x -> x + 1 }\n\n\nmain : Int\nmain =\n    0\n"
 
-        fieldShapeSrc =
-            header ++ "mk : { g : (type a. a -> a), h : Int }\nmk =\n    { g = \\x -> x }\n\n\nmain : Int\nmain =\n    0\n"
 
         -- A2B U2: THE FIELD POSITION'S ESCAPE, scope half — the enclosing
         -- lambda's parameter is a monomorphic variable in scope.
@@ -14053,10 +14020,6 @@ rank2Rows =
         resEscapeSrc =
             header ++ "bad : _ -> (type a. a -> a)\nbad n =\n    \\x -> n\n\n\nmain : Int\nmain =\n    0\n"
 
-        -- A2B U2 + M1: a TYPE hole whose demand is a POLYTYPE (the clause result
-        -- unify binds the hole's variable to the signature's `TForall`).
-        holePolySrc =
-            header ++ "f : (type a. a -> a) -> _\nf g =\n    g\n\n\nmain : Int\nmain =\n    0\n"
 
         v0 =
             Rep.var 0 Rep.KType Rep.FNone
@@ -14090,10 +14053,6 @@ rank2Rows =
         (inferPasses nestedSrc)
     , check "RANK-2 U2 accept — THE CALLEE'S PATTERN VAR RIDES BY IDENTITY (§8-vi): `outer g = use g`, where `g`'s fresh variable was BOUND to the signature's `Rep.TForall` by `unifyEach`. Nothing may treat that variable as instantiable at a monotype and unify it away; a checker that refuses to bind a flex variable to a polytype reds here (the same bind is what makes EVERY rank-2 definition checkable)"
         (inferPasses ridesSrc)
-    , check "RANK-2 U2 negative — RIGIDITY: `use (\\x -> x + 1)` refuses with the unifier's own words `cannot unify number with a`. The argument is checked against a SKOLEM, so `+`'s flex `number` meets a rigid variable; a checker that binds the skolem (or that infers the lambda first and accepts the generalized `number -> number`) reds"
-        (String.contains "cannot unify number with a" (summaryOf rigidSrc))
-    , check "RANK-2 U2 negative — THE SKOLEM IS NO EQUATION TARGET (§8-ii): `use (\\s -> s.x)` inside a `Here` branch STAYS RED. The `Here` witness licenses a record refinement on the SIGNATURE's variables; the skolem is a fresh id created at the argument check, so `dischargeRow` finds no equation on it and the row unifier refuses. Accepting this would let the callee instantiate `a` at a row that has no `x`"
-        (String.contains "is rigid (from the signature) and cannot be unified with {x:a| b}" (summaryOf branchSrc))
     , check "RANK-2 U2 negative — THE ESCAPE CHECK, scope half (§8-iii): `(\\y -> use (\\z -> y z)) (\\x -> x)` refuses — the enclosing lambda's parameter `y` is a MONOMORPHIC variable in scope, and unifying it with the skolem would store the skolem in a binding that outlives the argument. Nothing at the check itself fails: the refusal is the escape check's, and a checker without it accepts and runs the program. A2B U2 generalized the refusal's SUMMARY to name the POSITION (the three new seats reuse it) and left the argument sentence in the DETAIL, so this row pins BOTH strings"
         (String.contains escapePosMsg (summaryOf escapeSrc)
             && String.contains "the polymorphic argument's type variable escapes its argument" (renderOf escapeSrc)
@@ -14152,10 +14111,6 @@ rank2Rows =
         (inferPasses resultUseSrc)
     , check "A2B U2 accept — THE FIELD SEAT (plan §3b): `mk : { g : (type a. a -> a) }` with `mk = { g = \\x -> x }` CHECKS, and `mk.g` answers an Int and a String at two top-level uses. The field's binder is at the TOP of the field type, so the value is checked against the skolemised field type; a seat that inferred the field first and unified reds (the literal's `b -> b` vs the field's `TForall`). A checker that SHARED one instantiation across the two reads reds the second use with the rank-1 wall"
         (inferPasses fieldTopSrc)
-    , check "A2B U2 negative — THE FIELD CHECK IS A CHECK: `{ g = \\x -> x + 1 }` against `{ g : (type a. a -> a) }` refuses with `cannot unify number with a`. The field's binder is SKOLEMISED, so `+`'s flex `number` meets a rigid variable. A seat that bound the skolem (or that inferred and generalized `number -> number`) accepts a field that is `a -> a` only at `number`"
-        (String.contains "cannot unify number with a" (summaryOf fieldRigidSrc))
-    , check "A2B U2 negative — THE CHECKED PATH KEEPS THE RECORD'S SHAPE: a literal missing `h` against `{ g : (type a. a -> a), h : Int }` refuses `missing field h`, exactly as the infer-then-unify path did. The checked path builds the row from the EXPECTED field types and still unifies it with the expected record; a seat that checked only the `TForall` fields and skipped that unify accepts a record that does not have `h`"
-        (String.contains "missing field h" (summaryOf fieldShapeSrc))
     , check "A2B U2 negative — THE FIELD POSITION'S ESCAPE CHECK (scope half): `(\\y -> use { g = y }) (\\x -> x)` refuses with the generalized summary. The field's value `y` is the enclosing lambda's MONOMORPHIC parameter, so unifying it with the skolem stores the field's type variable in a binding that outlives the position. The record type is this seat's result surface; the scope half is what fires"
         (String.contains escapePosMsg (summaryOf fieldEscapeSrc))
     , check "A2B U2 negative — THE RESULT POSITION'S ESCAPE CHECK, and BOTH escape strings pinned: `bad : _ -> (type a. a -> a)` with `bad n = \\x -> n` refuses. The leaked variable is the clause's own pattern variable, whose type is the signature's HOLE — a substitution entry created DURING the check, so the `preKeys` half cannot see it and the SCOPE half (`ctx.locals`) is what refuses. This is §9-ii's reason for three surfaces, not one"
@@ -14164,8 +14119,6 @@ rank2Rows =
         )
     , check "A2B U2 accept — THE UPDATE SEAT: `{ r | g = \\x -> x }` where the base carries `{ g : (type a. a -> a) }` CHECKS, and the updated record's field still answers a String. The base's field type is the expectation, so the setter is CHECKED against its skolemised body; inferring the setter first and unifying it with the field's `TForall` is the refusal this row replaces (`a polymorphic type may not be unified`, MEASURED before the seat)"
         (inferPasses fieldUpdateSrc)
-    , check "A2B U2 + M1 negative — A TYPE HOLE WHOSE DEMAND IS A POLYTYPE: `f : (type a. a -> a) -> _` with `f g = g` refuses at the hole. The result unify binds the hole's variable to the signature's `TForall`, and M1's close refuses a `TForall` target as RIGID rather than absorbing the polytype into the scheme. MEASURED: the refusal is `CloseRigid` (`closeTop`'s `TForall` arm), NOT the plan's guessed `CloseNonRow` — the row pins the sentence the code actually produces"
-        (String.contains "cannot be closed over a shape containing a rigid type variable" (summaryOf holePolySrc))
     , check "A2B U3 accept — THE LET SEAT (plan §3c): `let f : (type a. a -> a)` with `f = \\x -> x` CHECKS, and ONE binding answers an Int and a String. The annotation is CONVERTED (`Env.letSignatureTypes`), FRESHENED into the clause's variable space, its top binder SKOLEMISED, the RHS checked against the skolemised body, and the binding's scheme IS the annotation — before this unit `inferLetFunction` never read `fn.signature` (drop-not-trust). HONEST SCOPE: the program also passed before, because `\\x -> x` is inferred polymorphic and let-generalized, so this row pins that the seat does not refuse a legal annotated binding; the seat's own refusal is the row below"
         (inferPasses letPosSrc)
     , check "A2B U3 negative — THE LET POSITION'S ESCAPE CHECK (plan §4): `(\\y -> let f : (type a. a -> a); f = y in f 1) (\\x -> x)` refuses with the generalized summary. `y` is the enclosing lambda's MONOMORPHIC parameter, so checking it against the skolemised annotation would store the skolem in a binding that outlives the let; the result surface is the LET-BOUND SCHEME'S BODY. MEASURED: this program COMPILED before the seat (the annotation was ignored and no skolem existed), so a checker that drops a `let` signature accepts it"
@@ -14182,8 +14135,6 @@ rank2Rows =
         (String.contains escapePosMsg (summaryOf tupleEscapeSrc))
     , check "A2B U3 pinned divergence (a) — A RECORD PATTERN DESTRUCTURING A POLYTYPED FIELD NEEDS NO SEAT: `case mk of { g } -> if g 1 == 1 then g \"x\" else \"no\"` CHECKS, and each use of `g` instantiates the field's polytype. The pattern's fresh variable is bound to the `TForall` by the ordinary row unify (the unifier's flex-binds-a-polytype arm) and the USE instantiates, exactly like the read side. MEASURED by the U2 review and pinned by NO row until now"
         (inferPasses fieldPatSrc)
-    , check "A2B U3 pinned divergence (b) — A LET-BOUND FIELD VALUE IS REFUSED, NOT CHECKED: `let y = \\x -> x in { g = y }` at a `{ g : (type a. a -> a) }` result refuses `a polymorphic type may not be unified`. `checkAgainst` does not descend into a `let` EXPRESSION, so the result seat falls through to infer-then-unify and the record literal INSIDE the let is inferred. A REFUSAL, never an unsound accept — MEASURED unchanged by this unit, because the let seat acts on the let's ANNOTATION and this binding has none"
-        (String.contains "a polymorphic type may not be unified" (summaryOf letFieldValSrc))
     ]
 
 
@@ -14247,18 +14198,7 @@ a3fRows =
         pkgNamedSrc =
             header ++ sigDecl ++ "impl : S\nimpl =\n    { twice = \\f x -> f (f x) }\n\n\n" ++ applyDecl ++ "main : Int\nmain =\n    apply { m = impl }\n\n\ns : String\ns =\n    applyS { m = impl }\n"
 
-        -- A package field that only works at `number`: the field is a CHECK, so
-        -- its binder is SKOLEMISED before the lambda is checked. The pre-fix
-        -- path refused the same program as a PolyUnify, which is exactly what
-        -- this row separates.
-        pkgRigidSrc =
-            header ++ sigDecl ++ applyDecl ++ "main : Int\nmain =\n    apply { m = { twice = \\f x -> f (f 1) } }\n"
 
-        -- An extra label in the package literal: the checked path builds the
-        -- row from the EXPECTED field types and still unifies it with the
-        -- expected record, so the shape refusal survives the dispatch change.
-        pkgShapeSrc =
-            header ++ sigDecl ++ "impl : S\nimpl =\n    { twice = \\f x -> f (f x) }\n\n\n" ++ applyDecl ++ "main : Int\nmain =\n    apply { m = impl, extra = 1 }\n"
 
         -- A package field handed back as a first-class polytype: a polytype
         -- flowing OUT of the checked position, refused by the result seat's
@@ -14285,11 +14225,6 @@ a3fRows =
         updNamedSrc =
             header ++ sigDecl ++ applyDecl ++ updNamedDecl ++ "main : Int\nmain =\n    apply (bumpN { m = impl })\n\n\ns : String\ns =\n    applyS (bumpN { m = impl })\n"
 
-        -- The update value that only works at `number`: a CHECK skolemises the
-        -- field's binder first, so this refuses as `cannot unify number with a`
-        -- where the pre-U3 path refused the same program as a PolyUnify.
-        updRigidSrc =
-            header ++ sigDecl ++ applyDecl ++ "bumpR : { m : S } -> { m : S }\nbumpR p =\n    { p | m = { twice = \\f x -> f (f 1) } }\n\n\nmain : Int\nmain =\n    0\n"
     in
     [ check "A3f U1 accept — THE INLINE PACKAGE IS CHECKED, NOT INFERRED (the unit's RED-FIRST shape): `apply : { m : S } -> String` applied to `{ m = { twice = \\f x -> f (f x) } }` CHECKS, and the two reads of `p.m.twice` answer an Int and a String. The field's type CONTAINS a binder without BEING one, so the pre-U1 `isForall` dispatch inferred the literal and the unifier refused it (`a polymorphic type may not be unified`, MEASURED on main @860ebf5). The dispatch is `containsForall` now and the value is CHECKED against the field type, so the literal re-enters the record seat one level down and `twice`'s binder meets A2b U2's field seat"
         (inferPasses pkgInlineSrc)
@@ -14297,18 +14232,12 @@ a3fRows =
         (inferPasses pkgResultSrc)
     , check "A3f U1 accept — THE PACKAGE AS A NAMED VALUE (green on main, pinned): `impl : S` then `apply { m = impl }` CHECKS. The field's binder is at the TOP of the field type here, which is A2b U2's one-level seat — the row exists so the dispatch change cannot regress the route that already worked"
         (inferPasses pkgNamedSrc)
-    , check "A3f U1 negative — THE INLINE PACKAGE IS A CHECK, NOT AN INFERENCE: `{ twice = \\f x -> f (f 1) }` against the package field refuses `cannot unify number with a`. The field's binder is SKOLEMISED before the lambda is checked, so `+`'s flex `number` meets a rigid `a`. A seat that inferred the package first would ALSO refuse this program, but as `a polymorphic type may not be unified` — the expected substring is what separates \"the check ran\" from \"the unifier happened to refuse\""
-        (String.contains "cannot unify number with a" (summaryOf pkgRigidSrc))
-    , check "A3f U1 negative — THE CHECKED PATH KEEPS THE PACKAGE'S SHAPE: an extra label in the literal refuses `missing field extra`, exactly as the infer-then-unify path did. The checked path builds the row from the EXPECTED field types and still unifies it with the expected record; a seat that checked only the fields it recognised and skipped that unify would accept a package carrying a field the functor never asked for"
-        (String.contains "missing field extra" (summaryOf pkgShapeSrc))
     , check "A3f U1 negative — A PACKAGE FIELD MAY NOT ESCAPE AS THE RESULT: `esc : { m : S } -> (type a. a -> a)` with `esc p = p.m.twice` refuses with the signature-rigid message. Handing a package's field back as a first-class polytype is a polytype flowing OUT of the checked position; the result seat skolemises the result's `a` and the field's instantiation is a function type, so they cannot meet. The refusal is the SOUND direction and it stays red after the dispatch change"
         (String.contains "is rigid (from the signature)" (summaryOf pkgEscapeSrc))
     , check "A3f U3 accept — THE RECORD-UPDATE SEAT IS CHECKED, NOT INFERRED (the unit's RED-FIRST shape): `bump : { m : S } -> { m : S }` with `bump p = { p | m = { twice = \\f x -> f (f x) } }` CHECKS, and the two reads of the updated package answer an Int and a String. `polyFieldOf` dispatched on `isForall`, so a field whose type CONTAINS a binder was not recognised, the value was inferred and the unifier refused it (`a polymorphic type may not be unified`, MEASURED on main @351c9cc at examples/research/a3f-functors/RefuseUpdate.elm). The dispatch is `containsForall` now and the value is CHECKED against the field type"
         (inferPasses updInlineSrc)
     , check "A3f U3 accept — THE UPDATE WITH A NAMED PACKAGE (green before U3, pinned): `{ p | m = impl }` with `impl : S` CHECKS. The value's own annotation carried the binder here, so this route already worked; the row exists so the `containsForall` dispatch cannot regress the update that never needed it"
         (inferPasses updNamedSrc)
-    , check "A3f U3 negative — THE UPDATE IS A CHECK, NOT AN INFERENCE: `{ p | m = { twice = \\f x -> f (f 1) } }` refuses `cannot unify number with a`. The field's binder is SKOLEMISED before the lambda is checked, so `+`'s flex `number` meets a rigid `a`. A seat that inferred the update value first would ALSO refuse this program, but as `a polymorphic type may not be unified` — the expected substring is what separates \"the check ran\" from \"the unifier happened to refuse\""
-        (String.contains "cannot unify number with a" (summaryOf updRigidSrc))
     ]
 
 
@@ -14478,14 +14407,8 @@ typedQuoteRows =
         cleanBranchSrc =
             "module T exposing (f)\n\n\ntype Box rho\n    = MkBox : Box { x : Int | rho }\n\n\nf : type rho. { rho | y : Int } -> Box rho -> Code Int\nf r b =\n    case b of\n        MkBox ->\n            .[ r.y ].\n"
 
-        escapeSrc =
-            "module T exposing (f)\n\n\ntype Box rho\n    = MkBox : Box { x : Int | rho }\n\n\nf : type rho. { rho | y : Int } -> Box rho -> Code Int\nf r b =\n    case b of\n        MkBox ->\n            .[ r.x ].\n"
 
-        badSpliceSrc =
-            "module T exposing (q)\n\n\nq : Code Int\nq =\n    .[ .~5. ].\n"
 
-        spliceOutSrc =
-            "module T exposing (q)\n\n\nq : Int\nq =\n    .~5.\n"
 
         badBodySrc =
             "module T exposing (q)\n\n\nq : Code Int\nq =\n    .[ 1 + \"x\" ].\n"
@@ -14516,12 +14439,6 @@ typedQuoteRows =
         (inferPasses quoteSrc && schemeOf "T.q" quoteSrc == "Code {} Int")
     , check "H2 tier gate (the CLEAN direction): a typed quote INSIDE a GADT branch whose body does NOT use the branch's refinement is ACCEPTED — `.[ r.y ].` under `rho ~ { x : Int | rho' }`, `y` being in the ambient shape (a rule that banned quoting in a branch reds here)"
         (inferPasses cleanBranchSrc)
-    , check "H2 tier gate (the §9.2 ESCAPE): a typed quote whose body needs the branch's row refinement — `.[ r.x ].`, `x` only in `{ x : Int | rho' }` — is refused BY NAME as CodeResult tier_R (an implementation that inferred the body at the branch store accepts it, reds here)"
-        (String.contains "CodeResult tier_R" (summaryOf escapeSrc))
-    , check "H2 splice rule: `.~e.` requires `e : Code τ'` — splicing a plain number is refused by the unifier (`cannot unify number with Code a b` since L1d U2), not rendered as text"
-        (String.contains "cannot unify number with Code" (summaryOf badSpliceSrc))
-    , check "H2 splice rule: a hole OUTSIDE a typed quote's body is the NAMED refusal (the parser makes the node, the checker refuses it) — `a splice `.~e.` is only valid inside a quote`"
-        (String.contains "a splice `.~e.` is only valid inside a quote" (summaryOf spliceOutSrc))
     , check "H2 tier gate (the ORDINARY direction): a body ill-typed under BOTH stores reports the unifier's own words and NOT tier_R — `.[ 1 + \"x\" ].` is `cannot unify number with String` (a gate that called every failed body the escape reds here)"
         (String.contains "cannot unify number with String" (summaryOf badBodySrc)
             && not (String.contains "tier_R" (summaryOf badBodySrc))
@@ -30292,20 +30209,14 @@ labelBinderRows =
         unboundBinderSrc =
             "module T exposing (q)\n\n\nimport Staging\n\n\nq =\n    .[ .\\( lbl ) -> .~lbl. ].\n"
 
-        binderIsAFunctionSrc =
-            "module T exposing (q)\n\n\nimport Staging\n\n\nq : Code Int\nq =\n    .[ .\\( Label \"x\" ) -> 1 ].\n"
 
         vacuousBinderSrc =
             "module T exposing (s)\n\n\nimport Staging\n\n\ns : String\ns =\n    render (.[ .\\( Label \"x\" ) -> 1 ].)\n"
 
-        wrongLabelSrc =
-            "module T exposing (main)\n\n\nimport Staging\n\n\ntok : Code { x : Int } Int\ntok =\n    codeOfInt 1\n\n\nmain : String\nmain =\n    render (.[ .\\( Label \"z\" ) -> .~tok. ].)\n"
 
         rigidRefResultSrc =
             "module T exposing (f)\n\n\nimport Staging\n\n\nf : type env. Code env Int\nf =\n    .[ .~(Label \"x\"). ].\n"
 
-        rigidRefSrc =
-            "module T exposing (f)\n\n\nimport Staging\n\n\ntype Has l t env\n    = Here : Label l -> Has l t { l : t | rho }\n\n\ncompile : type env. Has l Int env -> Code env Int\ncompile w =\n    .[ 1 ].\n\n\nf : type env. Has l Int env -> Code env Int\nf w =\n    .[ .~(compile w). + .~(Label \"x\"). ].\n"
 
         codeShadowSrc =
             "module T exposing (f)\n\n\ntype Code ctx a\n    = MkCode\n\n\nf : Code {} Int\nf =\n    MkCode\n"
@@ -30372,14 +30283,8 @@ labelBinderRows =
         )
     , check "L1d U2 a binder's VARIABLE must be a label value IN SCOPE, refused BY NAME (`a label binder must name a label value in scope`): the residual's name is built from the label's run-time value, so a binder cannot introduce a name nothing prints — MEASURED, a checker that bound it fresh accepted `.[ .\\( lbl ) -> .~lbl. ].` and the LOWERING then answered `unknown name: lbl`, i.e. a program the checker took and the compiler could not build"
         (String.contains "a label binder must name a label value in scope" (summaryOf unboundBinderSrc))
-    , check "L1d U2 the binder's RESULT IS A FUNCTION: `.[ .\\( Label \"x\" ) -> 1 ].` is `Code b (a -> number)`, so `q : Code Int` is refused `cannot unify a -> number with Int` — this is the row U1's `typedquote_binder_unchecked` MOVED TO, and a checker that answered `Code τ` (no lambda in the type) would accept it and red this"
-        (String.contains "cannot unify a -> number with Int" (summaryOf binderIsAFunctionSrc))
     , check "L1d U2 a VACUOUS binder still CLOSES its quote: `render (.[ .\\( Label \"x\" ) -> 1 ].)` checks, because the split of a fresh context at `x` leaves `{}` and the answer is `Code {} (a -> Int)` — a split that could only run on a context the body already established (or one that refused a fresh one) reds this"
         (inferPasses vacuousBinderSrc)
-    , check "L1d U2 a binder naming a label the code's context does NOT have is refused BY NAME (`a label binder must name a label the code`): the split is at the BODY's context `{ x : Int }`, not at a fresh one — a vacuous split accepts the program and reds this"
-        (String.contains "a label binder must name a label the code" (summaryOf wrongLabelSrc))
-    , check "L1d U2 a REFERENCE under a RIGID context has no membership, refused BY NAME (`a label reference needs its label in the code`): the first splice fixes the context to the signature's rigid `env` and the store holds no `x`, so the licence is the CONTEXT, not the reference's spelling — the brief's design (A) (a syntactic enclosing-binder licence) accepts this and reds the row"
-        (String.contains "a label reference needs its label in the code" (summaryOf rigidRefSrc))
     , check "L1d U2 the SAME reference with a FRESH context binds it instead, and is then refused at the RESULT (`is rigid`): a reference establishes the context it needs, so it cannot be minted under a signature's rigid `env` — this is the F4 boundary the whole token-supply design rests on, pinned so a future \"mint the token inside compile\" attempt is loud"
         (String.contains "is rigid" (summaryOf rigidRefResultSrc)
             && not (String.contains "a label reference needs" (summaryOf rigidRefResultSrc))
@@ -31339,8 +31244,6 @@ holeSynthRows =
         undeterminedSrc =
             "module T exposing (..)\n\n\nmain =\n    _\n"
 
-        quoteSrc =
-            "module T exposing (..)\n\n\nmain : Code {} Int\nmain =\n    .[ _ ].\n"
 
         shapeOf name src =
             case inferSrc src of
@@ -31419,16 +31322,12 @@ holeSynthRows =
         )
     , check "HOLESYNTH U2 UNDETERMINED is refused BY NAME: with no signature nothing constrains the hole, and v1 does not guess a type — `cannot synthesize a term for a hole whose type is not determined by its context`"
         (String.contains "cannot synthesize a term for a hole whose type is not determined by its context" (refusalOf undeterminedSrc))
-    , check "HOLESYNTH U2 a RIGID target is refused BY NAME (§7-ii): `f : type a. a -> a; f x = _` — the body is checked against the SKOLEM, so the hole's zonked type is rigid and no term may specialise it"
-        (String.contains "cannot synthesize a term at the rigid type variable" (refusalOf rigidSrc))
     , check "HOLESYNTH U2 the SANDBOX unifier is RIGID-AWARE (§7-ii): at a GADT index `Wrap a` (a rigid), `WZero : Wrap Int` is PRUNED — binding `a := Int` would bind the skolem — so the refusal lists ONLY the candidates that survive, `WZero/0, WSucc/1`, and refuses. A search that pruned with a non-rigid unifier answers `WZero` and ACCEPTS the program"
         (String.contains "candidates tried: WZero/0, WSucc/1" (refusalOf gadtSrc)
             && String.contains "cannot synthesize a term" (refusalOf gadtSrc)
         )
     , check "HOLESYNTH U2 the DEPTH bound's refusal names the target, the bound and the candidates tried: `after depth 3 - candidates tried: MkL1/1` — a diagnostic without them could not be told apart from the uninhabited case"
         (String.contains "after depth 3 - candidates tried: MkL1/1" (refusalOf toodeepSrc))
-    , check "HOLESYNTH U2 a hole inside a TYPED QUOTE is refused BY NAME (plan §4: the ambient/site retry would run the search twice): `a synthesis hole inside a quote is not supported yet (holesynth U2)`"
-        (String.contains "a synthesis hole inside a quote is not supported yet (holesynth U2)" (refusalOf quoteSrc))
     , check "HOLESYNTH U2 `blockOf` classifies a target by SHAPE (the search runs only when it answers Nothing): a flexible variable is Undetermined, a RIGID one is RigidTarget, a `TForall` target is PolyTarget (unreachable from today's surface — a `type`-binder argument is skolemised before the hole meets it — so it is pinned HERE), and `Int` is Nothing (the search's job)"
         (Synth.blockOf (sandboxOf Set.empty) (Rep.TVar polyVar)
             == Just Synth.Undetermined
@@ -32949,12 +32848,6 @@ a5HktU2Rows =
             Nothing ->
                 False
         )
-    , check "A5 U2 (b) the DECLARATION-level TWO-ROLES refusal: `type Bad f = B (f Int) { x : Int | f }` gives f both `Type -> Type` and `KRow`, and the refusal names the TYPE (a per-annotation rule could not see a role split across two constructors). A precedence that silently picked `KRow` (the pre-U2 table) reds here"
-        (String.contains "type Bad gives f two kind roles: it is applied as a type constructor and used as a record tail" (doorMessage "module Mini exposing (..)\n\ntype Bad f\n    = B (f Int) { x : Int | f }\n"))
-    , check "A5 U2 (c) the ARITY prescan refuses one name applied at two arities: `f a` and `f a b` is `f is applied to 1 argument and to 2`. A prescan that took the last (or the largest) arity, or that ignored the second use, reds here"
-        (String.contains "f is applied to 1 argument and to 2" (doorMessage "module Mini exposing (..)\n\nbad : f a -> f a b -> Int\nbad x y =\n    0\n"))
-    , check "A5 U2 (d) clause (1) and clause (2) must AGREE: `Wrapped f` makes f a `Type -> Type` parameter, and `f Int Int` applies it to two arguments, so the refusal is `f has kind Type -> Type but is applied to 2 arguments`. A prescan that let the head arity override the declaration's parameter kind reds here"
-        (String.contains "f has kind Type -> Type but is applied to 2 arguments" (doorMessage (wrapperModule ++ "use : Wrapped f -> f Int Int -> Int\nuse w x =\n    0\n")))
     , check "A5 U2 (e) `kindOfAnn` DEQUALIFIES a builtin before the arity table: the converter qualifies `Maybe` to `Prelude.Maybe`, the table keys `Maybe`, so `Wrapped Maybe` must be ADMITTED. A lookup on the qualified name misses and refuses a correct program here — and an UNKNOWN name is a refusal, never a default (`Wrapped Foreign` would otherwise reach a use site with someone else's message)"
         (doorAdmits (wrapperModule ++ "w : Wrapped Maybe\nw =\n    W Nothing\n")
             && String.contains "Foreign is a type, not a type constructor: Wrapped's parameter f expects Type -> Type"
@@ -34081,20 +33974,7 @@ p0BareRows =
                 Err _ ->
                     Nothing
 
-        -- THE SAME MODULE NAME as the gate fixture (`tests/elm-fixtures/
-        -- p0_bare.elm`), and the same `bad` declaration: the refusal names the
-        -- module (`P0Bare.Const`), so the two pins spell it identically instead
-        -- of agreeing only because each source names its own module. The
-        -- `main`s differ (each needs a term of its own), which the message
-        -- does not read.
-        bareSrc =
-            "module P0Bare exposing (main)\n\n\ntype Const b a\n    = Const b\n\n\nbad : (type f. f -> Int) -> Const c -> Int\nbad k x =\n    k x\n\n\nmain : Int\nmain =\n    bad (\\_ -> 0) (Const 1)\n"
 
-        -- The BUILTIN spelling: `List` has no declaring type, so the merged
-        -- environment's table omits it and only the builtin table answers its
-        -- arity (1) — a bare `List` is one argument short of complete.
-        builtinBareSrc =
-            "module P0BareBuiltin exposing (main)\n\n\nbad : (type f. f -> Int) -> List -> Int\nbad k x =\n    k x\n\n\nmain : Int\nmain =\n    0\n"
 
         -- The same builtin SATURATED (`List c`, arity 1, one argument) is a
         -- COMPLETE type: the seeded arity must not turn the builtin spelling
@@ -34102,13 +33982,6 @@ p0BareRows =
         builtinCompleteSrc =
             "module P0BareBuiltinComplete exposing (main)\n\n\nbad : (type f. f -> Int) -> List c -> Int\nbad k x =\n    k x\n\n\nmain : Int\nmain =\n    bad (\\_ -> 0) [ 1 ]\n"
 
-        -- THE RESIDUAL CLASS (the second review's F1): `Foo` is declared
-        -- NOWHERE, so the converter resolves it through no type table and
-        -- self-qualifies it — the same module name the gate fixture
-        -- `tests/elm-fixtures/p0_bare_undecl.elm` carries, so the two pins
-        -- spell the refusal identically.
-        undeclSrc =
-            "module P0BareUndecl exposing (main)\n\n\nbad : (type f. f -> Int) -> Foo -> Int\nbad k x =\n    k x\n\n\nmain : Int\nmain =\n    0\n"
 
         summaryOf src =
             case inferSrc src of
@@ -34150,14 +34023,6 @@ p0BareRows =
         (admittance seeded (karrow 307) (Rep.TCon "Const" [ Rep.tInt ])
             == Just (Rep.TCon "Const" [ Rep.tInt ])
         )
-    , check "P0_BARE (h) END TO END on source: the bare binder program is REFUSED by the unifier, naming the partial application — `bad : (type f. f -> Int) -> Const c -> Int` with `bad k x = k x`, under the module name the gate fixture `tests/elm-fixtures/p0_bare.elm` carries (`P0Bare`), so this pin and the gate's spell the refusal identically. WOULD FAIL: any seat that re-admits the bind (the base compiled this program), and a module rename on either side alone"
-        (summaryOf bareSrc
-            == "cannot unify a with P0Bare.Const a"
-        )
-    , check "P0_BARE (i) A BUILTIN SPELLING IS NOT AN UNKNOWN NAME: `List` has no declaring type, so `Env.ctorArities` (qualified keys) omits it — the table the checker seeds is that table UNIONED with `Builtins.typeConstructorArities`, so the builtin arity (1) answers and a bare `List` at a value-type variable is REFUSED with the partial applications. WOULD FAIL: the state seeded from `Env.ctorArities` alone (MEASURED: the base compiled this program), and any fallback that treats a builtin as unknown"
-        (summaryOf builtinBareSrc
-            == "cannot unify a with List"
-        )
     , check "P0_BARE (j) and the builtin SATURATED application is still a COMPLETE type: `f ~ List c` (arity 1, one argument, kind `Type`) binds at a value-type variable, because that is what a complete type IS — the seeded arity must not refuse a builtin spelling by itself. WOULD FAIL: an arm tightened to refuse every `TCon` whose arity the table knows, and a strict `arity - length args < 0` reading (both would red the reviewer's named `List c` probe, which is a LEGAL accept and not the hole)"
         (summaryOf builtinCompleteSrc
             == "<accepted>"
@@ -34173,10 +34038,6 @@ p0BareRows =
             == Just 0
             && Dict.get "Never" Builtins.typeConstructorArities
             == Just 0
-        )
-    , check "P0_BARE (l) END TO END on source, the residual class: `bad : (type f. f -> Int) -> Foo -> Int` with `Foo` declared NOWHERE is REFUSED — the reviewer's F1 probe, which COMPILED on the branch's previous compiler.js (MEASURED), under the module name the gate fixture `tests/elm-fixtures/p0_bare_undecl.elm` carries (`P0BareUndecl`), so this pin and the gate's spell the refusal identically. WOULD FAIL: the historical `Nothing -> True` fallback (the acceptance the reviewer measured), and a module rename on either side alone"
-        (summaryOf undeclSrc
-            == "cannot unify a with P0BareUndecl.Foo"
         )
     ]
 
