@@ -1764,7 +1764,14 @@ emitLit layout lit =
                     Ok (String.fromInt (n * 8))
 
                 else if n >= 0 - (2 ^ 31) && n < 2 ^ 31 then
-                    Ok ("$wasmEx.__box_int(" ++ String.fromInt n ++ ")")
+                    -- THE BOXED INT (w32 P2b): outside the fixnum band the word
+                    -- is the code-13 cell `$boxedInt` builds — one 4-byte body
+                    -- word holding the raw i32.  It used to emit
+                    -- `$wasmEx.__box_int(n)`, whose w32 body is the IDENTITY of
+                    -- its argument ("the host builds the word"), so the raw
+                    -- integer crossed as a value word and came back as the
+                    -- fixnum n/8 (or as a heap pointer, a kind-0 trap).
+                    Ok ("$boxedInt(" ++ String.fromInt n ++ ")")
 
                 else
                     Err
@@ -2183,9 +2190,34 @@ shimWord32 layout =
     , "// the SCALE and the i29 bound (RtLayout's fixnum range: the low "
         ++ String.fromInt layout.tagBits
         ++ " bits are the tag)."
+    , "// OUTSIDE IT an Int is the OTHER word encoding: a code-"
+        ++ String.fromInt RtLayout.tagBigInt
+        ++ " cell whose body unit 0 is the raw i32 (RtLayout's AREA 4; the shape"
+    , "// the boundary probe builds by hand and `__unbox_int` already reads).  The"
+    , "// cell is built HERE because the host owns the arena: `__alloc` gives the"
+    , "// block, the header is the runtime's own (`Rt.kindHdr`'s packing — the kind"
+    , "// code at `heapKindShift`, the scan bit from `heapKindScanned`, class 0),"
+    , "// the count word is 1 and the word is `body | heapPtrTag`."
     , "function $boxedInt(n) {"
     , "  if (n >= " ++ String.fromInt (0 - (2 ^ (31 - layout.tagBits))) ++ " && n <= " ++ String.fromInt ((2 ^ (31 - layout.tagBits)) - 1) ++ ") { return $mkfixnum(n); }"
-    , "  $die(\"js: wasm boundary: an Int outside i29 (\" + n + \") needs the code-13 boxed cell, which this host does not build yet\");"
+    , "  var p = Number($wasmEx.__alloc(BigInt("
+        ++ String.fromInt (3 * layout.wordBytes)
+        ++ ")));"
+    , "  var v = $wasmMem();"
+    , "  v.setInt32(p, "
+        ++ String.fromInt
+            ((if RtLayout.heapKindScanned RtLayout.tagBigInt then
+                2
+
+              else
+                0
+             )
+                + RtLayout.tagBigInt * (2 ^ layout.heapKindShift)
+            )
+        ++ ", true);"
+    , "  v.setInt32(p + " ++ String.fromInt layout.wordBytes ++ ", 1, true);"
+    , "  v.setInt32(p + " ++ String.fromInt (2 * layout.wordBytes) ++ ", n, true);"
+    , "  return (p + " ++ String.fromInt (2 * layout.wordBytes + RtLayout.heapPtrTag layout) ++ ") | 0;"
     , "}"
     , "// THE BOUNDARY'S STAGING: the module owns the heap, so a host-built block's"
     , "// words are written into the arena through `__alloc` and the module's own"

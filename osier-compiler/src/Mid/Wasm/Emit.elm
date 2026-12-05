@@ -5138,17 +5138,35 @@ emitUnsafe st node =
                             )
 
         RawWordLoad r ->
+            -- (w32 P2) THE UNIT DECIDES THE STRIDE **AND** THE WIDTH, and that
+            -- is the ONE thing a width changes here (`Mid.Ir`'s node note):
+            -- `UnitMachine` is the host word — 8 bytes at BOTH widths
+            -- (`wordWidth`) — while `UnitValue` is one word of the VALUE
+            -- representation, `layout.wordBytes` (4 at QBE_WORDWIDTH=32).  A
+            -- value unit read at w32 is an `i32.load` widened into the word
+            -- class in one instruction, exactly the native lane's `loadw` +
+            -- `extsw` (`Mid.Qbe.Lower`'s RawWordLoad arm).  At 8 bytes the two
+            -- units emit the same instructions, which is why every w64 emit —
+            -- the corpus's pins — is byte-identical across this change.
+            let
+                stride =
+                    unitBytes st.fx r.unit
+            in
             emitExp st r.ptr
                 |> Result.andThen
                     (\( ptrBytes, st1 ) ->
                         emitExp st1 r.index
                             |> Result.map
                                 (\( indexBytes, st2 ) ->
-                                    ( wordAddr ptrBytes indexBytes ++ [ 0x29, 0x03, 0x00 ], st2 )
+                                    ( unitAddr stride ptrBytes indexBytes ++ unitLoad stride, st2 )
                                 )
                     )
 
         RawWordStore r ->
+            let
+                stride =
+                    unitBytes st.fx r.unit
+            in
             emitExp st r.ptr
                 |> Result.andThen
                     (\( ptrBytes, st1 ) ->
@@ -5158,9 +5176,8 @@ emitUnsafe st node =
                                     emitExp st2 r.value
                                         |> Result.map
                                             (\( valueBytes, st3 ) ->
-                                                ( wordAddr ptrBytes indexBytes
-                                                    ++ valueBytes
-                                                    ++ [ 0x37, 0x03, 0x00 ]
+                                                ( unitAddr stride ptrBytes indexBytes
+                                                    ++ unitStore stride valueBytes
                                                     ++ i64c 0
                                                 , st3
                                                 )
@@ -6092,16 +6109,58 @@ emitExps st exps =
                     )
 
 
-{-| The address of word `index`: `ptr + 8*index`, narrowed to the i32 a wasm
-memory operand is.  The index is a WORD index.
+{-| The address of word `index` at a stride of `bytes`: `ptr + bytes*index`,
+narrowed to the i32 a wasm memory operand is.  The index is a WORD index in that
+unit: `unitAddr wordWidth` for the host word, `unitAddr layout.wordBytes` for the
+value word (`RawWordLoad`/`RawWordStore`'s `unit`).
 -}
-wordAddr : Bytes -> Bytes -> Bytes
-wordAddr ptrBytes indexBytes =
+unitAddr : Int -> Bytes -> Bytes -> Bytes
+unitAddr bytes ptrBytes indexBytes =
     ptrBytes
         ++ indexBytes
         ++ [ 0x42 ]
-        ++ Bin.s64 wordWidth
+        ++ Bin.s64 bytes
         ++ [ 0x7E, 0x7C, 0xA7 ]
+
+
+{-| HOW MANY BYTES ONE RAW WORD IS, per the IR's `unit` (`Mid.Ir`'s node note):
+the host word for `UnitMachine` — 8 at every width — and the VALUE word for
+`UnitValue`, `layout.wordBytes` (4 at QBE_WORDWIDTH=32).
+-}
+unitBytes : Fx -> RawUnit -> Int
+unitBytes fx unit =
+    case unit of
+        UnitMachine ->
+            wordWidth
+
+        UnitValue ->
+            fx.layout.wordBytes
+
+
+{-| The load of one raw word of `bytes` bytes, widened into the word class: an
+`i64.load` at 8 (the machine word — and the value word at w64, which is why the
+w64 emit is unchanged), an `i32.load` + `i64.extend_i32_s` at 4 (the native
+lane's `loadw` + `extsw`).
+-}
+unitLoad : Int -> Bytes
+unitLoad bytes =
+    if bytes == wordWidth then
+        [ 0x29, 0x03, 0x00 ]
+
+    else
+        [ 0x28, 0x02, 0x00, 0xAC ]
+
+
+{-| The store half of `unitLoad`: the value expression is an i64 at the word
+class, so the narrow arm wraps it to the i32 the store takes.
+-}
+unitStore : Int -> Bytes -> Bytes
+unitStore bytes valueBytes =
+    if bytes == wordWidth then
+        valueBytes ++ [ 0x37, 0x03, 0x00 ]
+
+    else
+        valueBytes ++ [ 0xA7, 0x36, 0x02, 0x00 ]
 
 
 {-| How a `RawBinOp` lowers: an i64 instruction at the word class, or an i32
@@ -6245,10 +6304,12 @@ cellOf layout =
     }
 
 
-{-| THE MACHINE WORD, for the two seats the U1c-2a FENCE owns
-(`RawWordLoad`/`RawWordStore` and `wordAddr`): they address MEMORY words, not
-value cells, so they read the module constant and never a layout instance
-(VAL-REMOVAL 0.7 — the `valLayout` they used to spell is gone).
+{-| THE MACHINE WORD — the host word, 8 bytes at every width: the fixed cell
+block and the `UnitMachine` half of `RawWordLoad`/`RawWordStore` are host data,
+so they read the module constant and never a layout instance (VAL-REMOVAL 0.7 —
+the `valLayout` they used to spell is gone).  The `UnitValue` half is the VALUE
+word and reads `layout.wordBytes` through `unitBytes` instead; at w64 the two
+coincide, which is the whole reason this constant was once enough.
 -}
 wordWidth : Int
 wordWidth =

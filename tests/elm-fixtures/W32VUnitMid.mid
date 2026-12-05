@@ -1,0 +1,27 @@
+// W32VUNIT'S probe — the machine-word seats' `unit` field, as a VALUE access.
+//
+// `vload`/`vstore` lower to `RawWordLoad`/`RawWordStore` with `unit = UnitValue`
+// (Mid.RtLang.LowerToIr), i.e. "one word of the VALUE representation": stride
+// `layout.wordBytes` — 8 at QBE_WORDWIDTH=64 and 4 at 32.  `wload`/`wstore` are
+// the same nodes with `unit = UnitMachine`, whose stride is the host word (8) at
+// BOTH widths (Mid.Ir's node note; Mid.Qbe.Lower:11662-11701 is the native
+// reader).
+//
+// THE PROBE READS A BLOCK THE CALLER BUILT, which is what makes the stride
+// observable.  `vecbody` is the element base of a Value (a width-aware untag —
+// `RawVecBody`), so with the READ correct body unit 1 is the tuple's second
+// element at EVERY width — while an emitter that ignored `unit` reads 8 bytes
+// at `body + 8`, i.e. past the 2-word body of a 2-tuple at w32.
+//
+// EXPECTED STDOUT: 160.  The driver passes ( 10, 20 ): a tuple is a cons cell
+// whose body is [head, tail], and the tail is the LAST element's raw word —
+// 20 << 3 = 160, a 4-byte fixnum word, the same number at both widths.  An
+// emitter that ignored `unit` reads 8 bytes at `body + 8`, i.e. past that
+// 8-byte body at w32, and answers 0 (MEASURED pre-fix).
+module W32VUnitMid
+
+export W32VUnitMid.el : val -> val
+
+defun W32VUnitMid.el(t : val) -> val {
+  return mknum(vload(vecbody(t), 1));
+}
