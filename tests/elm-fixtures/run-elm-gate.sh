@@ -3899,6 +3899,26 @@ midrefuse xmod-dotted   "is dotted"                                  "$XMOD/xmod
 midrefuse xmod-fptr     "is not a type of module"                    "$XMOD/xmod-fptr.elm" "$XMOD/xmod-fptr.mid"
 midrefuse xmod-privsig  "but module Privsig does"                    "$XMOD/xmod-privsig.elm" "$XMOD/xmod-privsig.mid"
 
+# ============ THE WIDTH-VARIANT MECHANISM'S OWN PAIR (width phase 1) ========
+#
+# Sub-phase 1 of the width port adds `W32`/`W64` to the `@flag` variant
+# system: ONE key, TWO checked defuns, selected by the checker's J8 law from
+# the driver's QBE_WORDWIDTH — instead of the `// >>> QBE_W32-ONLY` text
+# regions that blank an arm before the parse.  The pair's witness must be a
+# width pair that PRINTS, so `WidthSel.mid` answers the value word's width in
+# bytes: 8 at 64, 4 at 32.  The two rows are the same two sources compiled
+# twice; the number is the selection.
+#
+# THE ROW'S TEETH (both directions measured): with the prune REMOVED from
+# `checkLowerUserModuleAt`, the group is refused — `err -- NAMING PROBLEM /
+# key 'WidthSel.probe' is defined by two modules / -- NS` — so a prune that
+# keeps the inactive twin fails this pair loudly; a prune that drops both
+# would be J8's "no active defun for key 'WidthSel.probe'".  Only a selection
+# that picks at the wrong width can still print a number, and then it is the
+# other row's number.
+midrun   widthsel     8 "$XMOD/widthsel.elm" "$XMOD/WidthSel.mid"
+midrun32 widthsel-w32 4 "$XMOD/widthsel.elm" "$XMOD/WidthSel.mid"
+
 # ==================== A5 U4: THE EXAMPLE (examples/research/a5-hkt/) =======
 #
 # The arc's program, as a program rather than a fixture:
