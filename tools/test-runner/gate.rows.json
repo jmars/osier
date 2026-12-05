@@ -4493,7 +4493,8 @@
             "args": [
               "10"
             ],
-            "stdout": "55"
+            "stdout": "55",
+            "merged": true
           }
         }
       ],
@@ -4512,7 +4513,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "7"
+            "stdout": "7",
+            "merged": true
           }
         }
       ],
@@ -4531,7 +4533,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "-7"
+            "stdout": "-7",
+            "merged": true
           }
         }
       ],
@@ -4553,7 +4556,8 @@
               "10",
               "3"
             ],
-            "stdout": "7"
+            "stdout": "7",
+            "merged": true
           }
         }
       ],
@@ -4575,7 +4579,8 @@
               "3",
               "10"
             ],
-            "stdout": "-7"
+            "stdout": "-7",
+            "merged": true
           }
         }
       ],
@@ -4594,7 +4599,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "14"
+            "stdout": "14",
+            "merged": true
           }
         }
       ],
@@ -4613,7 +4619,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "7"
+            "stdout": "7",
+            "merged": true
           }
         }
       ],
@@ -4632,7 +4639,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "8"
+            "stdout": "8",
+            "merged": true
           }
         }
       ],
@@ -4651,7 +4659,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "-1"
+            "stdout": "-1",
+            "merged": true
           }
         }
       ],
@@ -4670,7 +4679,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "18"
+            "stdout": "18",
+            "merged": true
           }
         }
       ],
@@ -4689,7 +4699,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "20000"
+            "stdout": "20000",
+            "merged": true
           }
         }
       ],
@@ -4708,7 +4719,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "15"
+            "stdout": "15",
+            "merged": true
           }
         }
       ],
@@ -4729,7 +4741,8 @@
             "args": [
               "3"
             ],
-            "stdout": "4"
+            "stdout": "4",
+            "merged": true
           }
         }
       ],
@@ -4750,7 +4763,8 @@
             "args": [
               "5"
             ],
-            "stdout": "90"
+            "stdout": "90",
+            "merged": true
           }
         }
       ],
@@ -4771,7 +4785,8 @@
             "args": [
               "3"
             ],
-            "stdout": "9"
+            "stdout": "9",
+            "merged": true
           }
         }
       ],
@@ -4790,7 +4805,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"ab!\""
+            "stdout": "\"ab!\"",
+            "merged": true
           }
         }
       ],
@@ -4811,7 +4827,8 @@
             "args": [
               "1"
             ],
-            "stdout": "13"
+            "stdout": "13",
+            "merged": true
           }
         }
       ],
@@ -4832,7 +4849,8 @@
             "args": [
               "3"
             ],
-            "stdout": "6"
+            "stdout": "6",
+            "merged": true
           }
         }
       ],
@@ -4853,7 +4871,8 @@
             "args": [
               "3"
             ],
-            "stdout": "3"
+            "stdout": "3",
+            "merged": true
           }
         }
       ],
@@ -4874,7 +4893,8 @@
             "args": [
               "3"
             ],
-            "stdout": "6"
+            "stdout": "6",
+            "merged": true
           }
         }
       ],
@@ -4895,7 +4915,8 @@
             "args": [
               "3"
             ],
-            "stdout": "5"
+            "stdout": "5",
+            "merged": true
           }
         }
       ],
@@ -4917,7 +4938,8 @@
               "1",
               "2"
             ],
-            "stdout": "211"
+            "stdout": "211",
+            "merged": true
           }
         }
       ],
@@ -4938,7 +4960,8 @@
             "args": [
               "3"
             ],
-            "stdout": "14"
+            "stdout": "14",
+            "merged": true
           }
         }
       ],
@@ -4957,7 +4980,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "186"
+            "stdout": "186",
+            "merged": true
           }
         }
       ],
@@ -4978,7 +5002,8 @@
             "args": [
               "10"
             ],
-            "stdout": "11"
+            "stdout": "11",
+            "merged": true
           }
         }
       ],
@@ -4999,7 +5024,8 @@
             "args": [
               "10"
             ],
-            "stdout": "11"
+            "stdout": "11",
+            "merged": true
           }
         }
       ],
@@ -5020,7 +5046,8 @@
             "args": [
               "10"
             ],
-            "stdout": "30"
+            "stdout": "30",
+            "merged": true
           }
         }
       ],
@@ -5041,7 +5068,8 @@
             "args": [
               "10"
             ],
-            "stdout": "23"
+            "stdout": "23",
+            "merged": true
           }
         }
       ],
@@ -5062,7 +5090,8 @@
             "args": [
               "5"
             ],
-            "stdout": "6"
+            "stdout": "6",
+            "merged": true
           }
         }
       ],
@@ -5083,7 +5112,8 @@
             "args": [
               "10"
             ],
-            "stdout": "10"
+            "stdout": "10",
+            "merged": true
           }
         }
       ],
@@ -5104,7 +5134,8 @@
             "args": [
               "10"
             ],
-            "stdout": "10"
+            "stdout": "10",
+            "merged": true
           }
         }
       ],
@@ -5125,7 +5156,8 @@
             "args": [
               "10"
             ],
-            "stdout": "12"
+            "stdout": "12",
+            "merged": true
           }
         }
       ],
@@ -5146,7 +5178,8 @@
             "args": [
               "10"
             ],
-            "stdout": "7"
+            "stdout": "7",
+            "merged": true
           }
         }
       ],
@@ -5168,7 +5201,8 @@
               "3",
               "4"
             ],
-            "stdout": "34"
+            "stdout": "34",
+            "merged": true
           }
         }
       ],
@@ -5189,7 +5223,8 @@
             "args": [
               "10"
             ],
-            "stdout": "17"
+            "stdout": "17",
+            "merged": true
           }
         }
       ],
@@ -5210,7 +5245,8 @@
             "args": [
               "10"
             ],
-            "stdout": "15"
+            "stdout": "15",
+            "merged": true
           }
         }
       ],
@@ -5229,7 +5265,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "43"
+            "stdout": "43",
+            "merged": true
           }
         }
       ],
@@ -5248,7 +5285,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "376"
+            "stdout": "376",
+            "merged": true
           }
         }
       ],
@@ -5267,7 +5305,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "15"
+            "stdout": "15",
+            "merged": true
           }
         }
       ],
@@ -5286,7 +5325,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "36"
+            "stdout": "36",
+            "merged": true
           }
         }
       ],
@@ -5305,7 +5345,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "30"
+            "stdout": "30",
+            "merged": true
           }
         }
       ],
@@ -5324,7 +5365,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "37"
+            "stdout": "37",
+            "merged": true
           }
         }
       ],
@@ -5343,7 +5385,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "10"
+            "stdout": "10",
+            "merged": true
           }
         }
       ],
@@ -5362,7 +5405,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "4"
+            "stdout": "4",
+            "merged": true
           }
         }
       ],
@@ -5381,7 +5425,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "10"
+            "stdout": "10",
+            "merged": true
           }
         }
       ],
@@ -5400,7 +5445,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "231"
+            "stdout": "231",
+            "merged": true
           }
         }
       ],
@@ -5419,7 +5465,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "500500"
+            "stdout": "500500",
+            "merged": true
           }
         }
       ],
@@ -5438,7 +5485,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "12"
+            "stdout": "12",
+            "merged": true
           }
         }
       ],
@@ -5459,7 +5507,8 @@
             "args": [
               "100000"
             ],
-            "stdout": "0"
+            "stdout": "0",
+            "merged": true
           }
         }
       ],
@@ -5478,7 +5527,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "true"
+            "stdout": "true",
+            "merged": true
           }
         }
       ],
@@ -5497,7 +5547,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -5516,7 +5567,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "8"
+            "stdout": "8",
+            "merged": true
           }
         }
       ],
@@ -5535,7 +5587,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "2"
+            "stdout": "2",
+            "merged": true
           }
         }
       ],
@@ -5554,7 +5607,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "10"
+            "stdout": "10",
+            "merged": true
           }
         }
       ],
@@ -5573,7 +5627,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "3"
+            "stdout": "3",
+            "merged": true
           }
         }
       ],
@@ -5592,7 +5647,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "3"
+            "stdout": "3",
+            "merged": true
           }
         }
       ],
@@ -5611,7 +5667,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -5630,7 +5687,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -5649,7 +5707,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "15"
+            "stdout": "15",
+            "merged": true
           }
         }
       ],
@@ -5668,7 +5727,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "20"
+            "stdout": "20",
+            "merged": true
           }
         }
       ],
@@ -5687,7 +5747,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "13"
+            "stdout": "13",
+            "merged": true
           }
         }
       ],
@@ -5706,7 +5767,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "4"
+            "stdout": "4",
+            "merged": true
           }
         }
       ],
@@ -5725,7 +5787,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "0"
+            "stdout": "0",
+            "merged": true
           }
         }
       ],
@@ -5744,7 +5807,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1"
+            "stdout": "1",
+            "merged": true
           }
         }
       ],
@@ -5763,7 +5827,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1"
+            "stdout": "1",
+            "merged": true
           }
         }
       ],
@@ -5782,7 +5847,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1151"
+            "stdout": "1151",
+            "merged": true
           }
         }
       ],
@@ -5801,7 +5867,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "0"
+            "stdout": "0",
+            "merged": true
           }
         }
       ],
@@ -5820,7 +5887,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "40"
+            "stdout": "40",
+            "merged": true
           }
         }
       ],
@@ -5839,7 +5907,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1"
+            "stdout": "1",
+            "merged": true
           }
         }
       ],
@@ -5858,7 +5927,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "2003000"
+            "stdout": "2003000",
+            "merged": true
           }
         }
       ],
@@ -5877,7 +5947,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"6:5:x, y, z\""
+            "stdout": "\"6:5:x, y, z\"",
+            "merged": true
           }
         }
       ],
@@ -5896,7 +5967,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -5915,7 +5987,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "2.0"
+            "stdout": "2.0",
+            "merged": true
           }
         }
       ],
@@ -5934,7 +6007,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "4.0"
+            "stdout": "4.0",
+            "merged": true
           }
         }
       ],
@@ -5953,7 +6027,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "3.5"
+            "stdout": "3.5",
+            "merged": true
           }
         }
       ],
@@ -5972,7 +6047,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "3.5"
+            "stdout": "3.5",
+            "merged": true
           }
         }
       ],
@@ -5991,7 +6067,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "true"
+            "stdout": "true",
+            "merged": true
           }
         }
       ],
@@ -6012,7 +6089,8 @@
             "args": [
               "2.0"
             ],
-            "stdout": "12.0"
+            "stdout": "12.0",
+            "merged": true
           }
         }
       ],
@@ -6031,7 +6109,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "3.5"
+            "stdout": "3.5",
+            "merged": true
           }
         }
       ],
@@ -6050,7 +6129,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "true"
+            "stdout": "true",
+            "merged": true
           }
         }
       ],
@@ -6384,7 +6464,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "175"
+            "stdout": "175",
+            "merged": true
           }
         }
       ],
@@ -6403,7 +6484,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"2:Ann, Bo|Hi Ann!\""
+            "stdout": "\"2:Ann, Bo|Hi Ann!\"",
+            "merged": true
           }
         }
       ],
@@ -6423,6 +6505,7 @@
           "run": {
             "args": [],
             "stdout": "\"echo:hello\n\"",
+            "merged": true,
             "stdin": "hello\n"
           }
         }
@@ -6443,6 +6526,7 @@
           "run": {
             "args": [],
             "stdout": "hello\nworld\n2",
+            "merged": true,
             "stdin": "hello\nworld\nquit\n"
           }
         }
@@ -6462,7 +6546,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "runtime: cannot open file for read-file-as-string\n\"hello=[hello\n] missing=[] empty=[] big=70000/tail-ok\""
+            "stdout": "runtime: cannot open file for read-file-as-string\n\"hello=[hello\n] missing=[] empty=[] big=70000/tail-ok\"",
+            "merged": true
           }
         }
       ],
@@ -6481,7 +6566,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -6500,7 +6586,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "6"
+            "stdout": "6",
+            "merged": true
           }
         }
       ],
@@ -6519,7 +6606,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"boom\""
+            "stdout": "\"boom\"",
+            "merged": true
           }
         }
       ],
@@ -6538,7 +6626,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"0|ho|\""
+            "stdout": "\"0|ho|\"",
+            "merged": true
           }
         }
       ],
@@ -6557,7 +6646,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"hello|1|/tmp\""
+            "stdout": "\"hello|1|/tmp\"",
+            "merged": true
           }
         }
       ],
@@ -6576,7 +6666,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"tests/elm-fixtures/globdir/?|.\ntests/elm-fixtures/globdir/*|.,..,x.txt\ntests/elm-fixtures/globdir/.*|.,..\nexecbig.txt,execchain.txt,execenv.txt,execfallback.out.txt,execfallback.txt,execglob.txt,exechost.txt,execmal.txt,execnofile.txt,execpipe.txt,execsubchain.txt\""
+            "stdout": "\"tests/elm-fixtures/globdir/?|.\ntests/elm-fixtures/globdir/*|.,..,x.txt\ntests/elm-fixtures/globdir/.*|.,..\nexecbig.txt,execchain.txt,execenv.txt,execfallback.out.txt,execfallback.txt,execglob.txt,exechost.txt,execmal.txt,execnofile.txt,execpipe.txt,execsubchain.txt\"",
+            "merged": true
           }
         }
       ],
@@ -6595,7 +6686,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"file,ran\""
+            "stdout": "\"file,ran\"",
+            "merged": true
           }
         }
       ],
@@ -6614,7 +6706,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"0|hi\n|\""
+            "stdout": "\"0|hi\n|\"",
+            "merged": true
           }
         }
       ],
@@ -6633,7 +6726,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "qbe-rt: qbe-rt: halt (a Mid prim reached its halt arm)"
+            "stdout": "qbe-rt: qbe-rt: halt (a Mid prim reached its halt arm)",
+            "merged": true
           }
         }
       ],
@@ -6652,7 +6746,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"0|start\nor-ran\nend\n|\""
+            "stdout": "\"0|start\nor-ran\nend\n|\"",
+            "merged": true
           }
         }
       ],
@@ -6671,7 +6766,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"0|a\nb\n|\""
+            "stdout": "\"0|a\nb\n|\"",
+            "merged": true
           }
         }
       ],
@@ -6690,7 +6786,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"0|168894|0\""
+            "stdout": "\"0|168894|0\"",
+            "merged": true
           }
         }
       ],
@@ -6709,7 +6806,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1||Input redirect file not found: no-such-file.txt\n\""
+            "stdout": "\"1||Input redirect file not found: no-such-file.txt\n\"",
+            "merged": true
           }
         }
       ],
@@ -6728,7 +6826,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"abc\""
+            "stdout": "\"abc\"",
+            "merged": true
           }
         }
       ],
@@ -6819,7 +6918,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"LT GT EQ LT EQ LT GT EQ LT EQ LT EQ GT LT EQ LT LT EQ\""
+            "stdout": "\"LT GT EQ LT EQ LT GT EQ LT EQ LT EQ GT LT EQ LT LT EQ\"",
+            "merged": true
           }
         }
       ],
@@ -6838,7 +6938,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"42 7 12 N 1 0 7 N 123 O42 E 9 5 O42 E E4 77 N O8 E 1 0 O6\""
+            "stdout": "\"42 7 12 N 1 0 7 N 123 O42 E 9 5 O42 E E4 77 N O8 E 1 0 O6\"",
+            "merged": true
           }
         }
       ],
@@ -6857,7 +6958,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "-1956"
+            "stdout": "-1956",
+            "merged": true
           }
         }
       ],
@@ -6876,7 +6978,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "168"
+            "stdout": "168",
+            "merged": true
           }
         }
       ],
@@ -6895,7 +6998,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1533354"
+            "stdout": "1533354",
+            "merged": true
           }
         }
       ],
@@ -6914,7 +7018,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "446"
+            "stdout": "446",
+            "merged": true
           }
         }
       ],
@@ -6933,7 +7038,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "20799"
+            "stdout": "20799",
+            "merged": true
           }
         }
       ],
@@ -6952,7 +7058,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "7947531"
+            "stdout": "7947531",
+            "merged": true
           }
         }
       ],
@@ -6973,7 +7080,8 @@
             "args": [
               "1000000"
             ],
-            "stdout": "499999500000"
+            "stdout": "499999500000",
+            "merged": true
           }
         }
       ],
@@ -6992,7 +7100,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"111111111111111111111111111111111111111111111111111|42.5|2.0|  一\""
+            "stdout": "\"111111111111111111111111111111111111111111111111111|42.5|2.0|  一\"",
+            "merged": true
           }
         }
       ],
@@ -7011,7 +7120,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"11111111111111|========================================|    ab|ab    \""
+            "stdout": "\"11111111111111|========================================|    ab|ab    \"",
+            "merged": true
           }
         }
       ],
@@ -7030,7 +7140,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"now-ok order-ok\""
+            "stdout": "\"now-ok order-ok\"",
+            "merged": true
           }
         }
       ],
@@ -7050,6 +7161,7 @@
           "run": {
             "args": [],
             "stdout": "echo:01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\n\"01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789|set|pid-ok|/tmp\"",
+            "merged": true,
             "stdin": "01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\nsecond\n"
           }
         }
@@ -7069,7 +7181,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"alpha.txt,beta.txt,gamma/\""
+            "stdout": "\"alpha.txt,beta.txt,gamma/\"",
+            "merged": true
           }
         }
       ],
@@ -7088,7 +7201,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"s12-ok nd-ok reg-ok treg-ok mtime-ok s8-ok dir-ok nfile-ok tdir-ok miss-ok\""
+            "stdout": "\"s12-ok nd-ok reg-ok treg-ok mtime-ok s8-ok dir-ok nfile-ok tdir-ok miss-ok\"",
+            "merged": true
           }
         }
       ],
@@ -7107,7 +7221,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"statplus-ok\""
+            "stdout": "\"statplus-ok\"",
+            "merged": true
           }
         }
       ],
@@ -7126,7 +7241,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "34"
+            "stdout": "34",
+            "merged": true
           }
         }
       ],
@@ -7145,7 +7261,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "29"
+            "stdout": "29",
+            "merged": true
           }
         }
       ],
@@ -7164,7 +7281,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "105"
+            "stdout": "105",
+            "merged": true
           }
         }
       ],
@@ -7183,7 +7301,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "8"
+            "stdout": "8",
+            "merged": true
           }
         }
       ],
@@ -7202,7 +7321,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "6"
+            "stdout": "6",
+            "merged": true
           }
         }
       ],
@@ -7221,7 +7341,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "17"
+            "stdout": "17",
+            "merged": true
           }
         }
       ],
@@ -7240,7 +7361,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "33"
+            "stdout": "33",
+            "merged": true
           }
         }
       ],
@@ -7259,7 +7381,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "5"
+            "stdout": "5",
+            "merged": true
           }
         }
       ],
@@ -7436,7 +7559,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "[cons 1 . true]"
+            "stdout": "[cons 1 . true]",
+            "merged": true
           }
         }
       ],
@@ -7473,7 +7597,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"hi3\""
+            "stdout": "\"hi3\"",
+            "merged": true
           }
         }
       ],
@@ -7510,7 +7635,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3\""
+            "stdout": "\"3\"",
+            "merged": true
           }
         }
       ],
@@ -7547,7 +7673,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1"
+            "stdout": "1",
+            "merged": true
           }
         }
       ],
@@ -7738,7 +7865,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"open:42\""
+            "stdout": "\"open:42\"",
+            "merged": true
           }
         }
       ],
@@ -7793,7 +7921,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"open:42\""
+            "stdout": "\"open:42\"",
+            "merged": true
           }
         }
       ],
@@ -7920,7 +8049,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"7\""
+            "stdout": "\"7\"",
+            "merged": true
           }
         }
       ],
@@ -7939,7 +8069,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"open:42|open:42\""
+            "stdout": "\"open:42|open:42\"",
+            "merged": true
           }
         }
       ],
@@ -7958,7 +8089,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1\""
+            "stdout": "\"1\"",
+            "merged": true
           }
         }
       ],
@@ -7977,7 +8109,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"4\""
+            "stdout": "\"4\"",
+            "merged": true
           }
         }
       ],
@@ -8050,7 +8183,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1s\""
+            "stdout": "\"1s\"",
+            "merged": true
           }
         }
       ],
@@ -8069,7 +8203,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3\""
+            "stdout": "\"3\"",
+            "merged": true
           }
         }
       ],
@@ -8088,7 +8223,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3\""
+            "stdout": "\"3\"",
+            "merged": true
           }
         }
       ],
@@ -8125,7 +8261,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"(1 + x)\""
+            "stdout": "\"(1 + x)\"",
+            "merged": true
           }
         }
       ],
@@ -8162,7 +8299,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"7:hi\""
+            "stdout": "\"7:hi\"",
+            "merged": true
           }
         }
       ],
@@ -8181,7 +8319,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"7:42\""
+            "stdout": "\"7:42\"",
+            "merged": true
           }
         }
       ],
@@ -8218,7 +8357,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"5\""
+            "stdout": "\"5\"",
+            "merged": true
           }
         }
       ],
@@ -8237,7 +8377,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"x:y\""
+            "stdout": "\"x:y\"",
+            "merged": true
           }
         }
       ],
@@ -8292,7 +8433,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "5"
+            "stdout": "5",
+            "merged": true
           }
         }
       ],
@@ -8437,7 +8579,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "515"
+            "stdout": "515",
+            "merged": true
           }
         }
       ],
@@ -8456,7 +8599,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -8475,7 +8619,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "100"
+            "stdout": "100",
+            "merged": true
           }
         }
       ],
@@ -8494,7 +8639,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "13"
+            "stdout": "13",
+            "merged": true
           }
         }
       ],
@@ -8513,7 +8659,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "6"
+            "stdout": "6",
+            "merged": true
           }
         }
       ],
@@ -8532,7 +8679,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "11"
+            "stdout": "11",
+            "merged": true
           }
         }
       ],
@@ -8551,7 +8699,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1002"
+            "stdout": "1002",
+            "merged": true
           }
         }
       ],
@@ -8570,7 +8719,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1003"
+            "stdout": "1003",
+            "merged": true
           }
         }
       ],
@@ -8589,7 +8739,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1002"
+            "stdout": "1002",
+            "merged": true
           }
         }
       ],
@@ -8608,7 +8759,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "100"
+            "stdout": "100",
+            "merged": true
           }
         }
       ],
@@ -8627,7 +8779,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "5"
+            "stdout": "5",
+            "merged": true
           }
         }
       ],
@@ -8646,7 +8799,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "0"
+            "stdout": "0",
+            "merged": true
           }
         }
       ],
@@ -8665,7 +8819,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "7"
+            "stdout": "7",
+            "merged": true
           }
         }
       ],
@@ -8684,7 +8839,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "100"
+            "stdout": "100",
+            "merged": true
           }
         }
       ],
@@ -8703,7 +8859,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "2"
+            "stdout": "2",
+            "merged": true
           }
         }
       ],
@@ -8722,7 +8879,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "6"
+            "stdout": "6",
+            "merged": true
           }
         }
       ],
@@ -8741,7 +8899,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "51"
+            "stdout": "51",
+            "merged": true
           }
         }
       ],
@@ -8760,7 +8919,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "51"
+            "stdout": "51",
+            "merged": true
           }
         }
       ],
@@ -8779,7 +8939,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "999"
+            "stdout": "999",
+            "merged": true
           }
         }
       ],
@@ -8798,7 +8959,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "2"
+            "stdout": "2",
+            "merged": true
           }
         }
       ],
@@ -8817,7 +8979,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1000"
+            "stdout": "1000",
+            "merged": true
           }
         }
       ],
@@ -8836,7 +8999,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "702"
+            "stdout": "702",
+            "merged": true
           }
         }
       ],
@@ -8855,7 +9019,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "35"
+            "stdout": "35",
+            "merged": true
           }
         }
       ],
@@ -8910,7 +9075,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "999"
+            "stdout": "999",
+            "merged": true
           }
         }
       ],
@@ -8929,7 +9095,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "0"
+            "stdout": "0",
+            "merged": true
           }
         }
       ],
@@ -8948,7 +9115,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "999"
+            "stdout": "999",
+            "merged": true
           }
         }
       ],
@@ -8967,7 +9135,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "3"
+            "stdout": "3",
+            "merged": true
           }
         }
       ],
@@ -11558,7 +11727,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -11577,7 +11747,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -11596,7 +11767,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "-1"
+            "stdout": "-1",
+            "merged": true
           }
         }
       ],
@@ -11615,7 +11787,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -11634,7 +11807,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -11653,7 +11827,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "-1"
+            "stdout": "-1",
+            "merged": true
           }
         }
       ],
@@ -11744,7 +11919,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"hello, world!\""
+            "stdout": "\"hello, world!\"",
+            "merged": true
           }
         }
       ],
@@ -11763,7 +11939,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"module StageEmit exposing (main)\n\nmain : String\nmain = \"hello, world!\"\n\""
+            "stdout": "\"module StageEmit exposing (main)\n\nmain : String\nmain = \"hello, world!\"\n\"",
+            "merged": true
           }
         }
       ],
@@ -11782,7 +11959,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"dot.sep 2 and bob\""
+            "stdout": "\"dot.sep 2 and bob\"",
+            "merged": true
           }
         }
       ],
@@ -11801,7 +11979,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"\""
+            "stdout": "\"\"",
+            "merged": true
           }
         }
       ],
@@ -11856,7 +12035,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"40 + 2\""
+            "stdout": "\"40 + 2\"",
+            "merged": true
           }
         }
       ],
@@ -11875,7 +12055,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"(n) + ((n) + (n))\""
+            "stdout": "\"(n) + ((n) + (n))\"",
+            "merged": true
           }
         }
       ],
@@ -11894,7 +12075,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"(1) + ((2) + (3))\""
+            "stdout": "\"(1) + ((2) + (3))\"",
+            "merged": true
           }
         }
       ],
@@ -11913,7 +12095,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"(\\x -> x + 1)\""
+            "stdout": "\"(\\x -> x + 1)\"",
+            "merged": true
           }
         }
       ],
@@ -11932,7 +12115,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"(\\x -> (\\y -> x + y))\""
+            "stdout": "\"(\\x -> (\\y -> x + y))\"",
+            "merged": true
           }
         }
       ],
@@ -11951,7 +12135,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"(\\q -> q)\""
+            "stdout": "\"(\\q -> q)\"",
+            "merged": true
           }
         }
       ],
@@ -11970,7 +12155,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1\""
+            "stdout": "\"1\"",
+            "merged": true
           }
         }
       ],
@@ -11989,7 +12175,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1\""
+            "stdout": "\"1\"",
+            "merged": true
           }
         }
       ],
@@ -12008,7 +12195,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1"
+            "stdout": "1",
+            "merged": true
           }
         }
       ],
@@ -12027,7 +12215,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1.5"
+            "stdout": "1.5",
+            "merged": true
           }
         }
       ],
@@ -12082,7 +12271,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "15"
+            "stdout": "15",
+            "merged": true
           }
         }
       ],
@@ -12101,7 +12291,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"52\""
+            "stdout": "\"52\"",
+            "merged": true
           }
         }
       ],
@@ -12228,7 +12419,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1|x\""
+            "stdout": "\"1|x\"",
+            "merged": true
           }
         }
       ],
@@ -12247,7 +12439,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1|x\""
+            "stdout": "\"1|x\"",
+            "merged": true
           }
         }
       ],
@@ -12266,7 +12459,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "2"
+            "stdout": "2",
+            "merged": true
           }
         }
       ],
@@ -12339,7 +12533,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"2|x\""
+            "stdout": "\"2|x\"",
+            "merged": true
           }
         }
       ],
@@ -12376,7 +12571,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1"
+            "stdout": "1",
+            "merged": true
           }
         }
       ],
@@ -12395,7 +12591,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "41"
+            "stdout": "41",
+            "merged": true
           }
         }
       ],
@@ -12504,7 +12701,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "3"
+            "stdout": "3",
+            "merged": true
           }
         }
       ],
@@ -12523,7 +12721,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1|x\""
+            "stdout": "\"1|x\"",
+            "merged": true
           }
         }
       ],
@@ -12542,7 +12741,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1|x\""
+            "stdout": "\"1|x\"",
+            "merged": true
           }
         }
       ],
@@ -12561,7 +12761,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1|x\""
+            "stdout": "\"1|x\"",
+            "merged": true
           }
         }
       ],
@@ -12580,7 +12781,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"2|x\""
+            "stdout": "\"2|x\"",
+            "merged": true
           }
         }
       ],
@@ -12599,7 +12801,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1|x\""
+            "stdout": "\"1|x\"",
+            "merged": true
           }
         }
       ],
@@ -12618,7 +12821,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"7|x\""
+            "stdout": "\"7|x\"",
+            "merged": true
           }
         }
       ],
@@ -12745,7 +12949,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1|x\""
+            "stdout": "\"1|x\"",
+            "merged": true
           }
         }
       ],
@@ -12764,7 +12969,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1|x\""
+            "stdout": "\"1|x\"",
+            "merged": true
           }
         }
       ],
@@ -12783,7 +12989,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1|x\""
+            "stdout": "\"1|x\"",
+            "merged": true
           }
         }
       ],
@@ -12892,7 +13099,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3|x!!|3|y\""
+            "stdout": "\"3|x!!|3|y\"",
+            "merged": true
           }
         }
       ],
@@ -12947,7 +13155,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3|x!!\""
+            "stdout": "\"3|x!!\"",
+            "merged": true
           }
         }
       ],
@@ -12966,7 +13175,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3|x!!\""
+            "stdout": "\"3|x!!\"",
+            "merged": true
           }
         }
       ],
@@ -12985,7 +13195,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3|x!!\""
+            "stdout": "\"3|x!!\"",
+            "merged": true
           }
         }
       ],
@@ -13004,7 +13215,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3\""
+            "stdout": "\"3\"",
+            "merged": true
           }
         }
       ],
@@ -13023,7 +13235,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3|x!!\""
+            "stdout": "\"3|x!!\"",
+            "merged": true
           }
         }
       ],
@@ -13096,7 +13309,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3|x!!\""
+            "stdout": "\"3|x!!\"",
+            "merged": true
           }
         }
       ],
@@ -13133,7 +13347,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3|x!!|3|y/3|x!!|3|y/3|x!!|3|y#3|x!!|3|y\""
+            "stdout": "\"3|x!!|3|y/3|x!!|3|y/3|x!!|3|y#3|x!!|3|y\"",
+            "merged": true
           }
         }
       ],
@@ -13152,7 +13367,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;\""
+            "stdout": "\"/sum=(1 + 2)=>3;/greet=(<hi> ++ <!>)=>hi!;\"",
+            "merged": true
           }
         }
       ],
@@ -13171,7 +13387,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"(1 + 2)|(if (1 < 2) then 10 else 20)|((1 + 2) < 4)|(\\x -> (x + 3))\""
+            "stdout": "\"(1 + 2)|(if (1 < 2) then 10 else 20)|((1 + 2) < 4)|(\\x -> (x + 3))\"",
+            "merged": true
           }
         }
       ],
@@ -13208,7 +13425,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"2;1;0|<hi>\""
+            "stdout": "\"2;1;0|<hi>\"",
+            "merged": true
           }
         }
       ],
@@ -13263,7 +13481,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"20:30:0\""
+            "stdout": "\"20:30:0\"",
+            "merged": true
           }
         }
       ],
@@ -13282,7 +13501,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3:10:7:104:9:true:512256000\""
+            "stdout": "\"3:10:7:104:9:true:512256000\"",
+            "merged": true
           }
         }
       ],
@@ -13301,7 +13521,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok\""
+            "stdout": "\"p1=ok:p2=ok:pb=ok:p3=ok:p4=ok:p5=ok:bench=ok\"",
+            "merged": true
           }
         }
       ],
@@ -13320,7 +13541,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"red\""
+            "stdout": "\"red\"",
+            "merged": true
           }
         }
       ],
@@ -13339,7 +13561,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"|0\""
+            "stdout": "\"|0\"",
+            "merged": true
           }
         }
       ],
@@ -13358,7 +13581,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "0"
+            "stdout": "0",
+            "merged": true
           }
         }
       ],
@@ -13377,7 +13601,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"0|0\""
+            "stdout": "\"0|0\"",
+            "merged": true
           }
         }
       ],
@@ -13396,7 +13621,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "0"
+            "stdout": "0",
+            "merged": true
           }
         }
       ],
@@ -13505,7 +13731,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"x\""
+            "stdout": "\"x\"",
+            "merged": true
           }
         }
       ],
@@ -13524,7 +13751,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"ab\""
+            "stdout": "\"ab\"",
+            "merged": true
           }
         }
       ],
@@ -13543,7 +13771,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"deep\""
+            "stdout": "\"deep\"",
+            "merged": true
           }
         }
       ],
@@ -13724,7 +13953,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "160"
+            "stdout": "160",
+            "merged": true
           }
         }
       ],
@@ -13743,7 +13973,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "300000000"
+            "stdout": "300000000",
+            "merged": true
           }
         }
       ],
@@ -13762,7 +13993,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "32768"
+            "stdout": "32768",
+            "merged": true
           }
         }
       ],
@@ -13781,7 +14013,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "1"
+            "stdout": "1",
+            "merged": true
           }
         }
       ],
@@ -13800,7 +14033,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "8192"
+            "stdout": "8192",
+            "merged": true
           }
         }
       ],
@@ -13819,7 +14053,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "3"
+            "stdout": "3",
+            "merged": true
           }
         }
       ],
@@ -13838,7 +14073,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -13857,7 +14093,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"7!\""
+            "stdout": "\"7!\"",
+            "merged": true
           }
         }
       ],
@@ -13876,7 +14113,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"40\""
+            "stdout": "\"40\"",
+            "merged": true
           }
         }
       ],
@@ -13895,7 +14133,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "42"
+            "stdout": "42",
+            "merged": true
           }
         }
       ],
@@ -13914,7 +14153,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "15"
+            "stdout": "15",
+            "merged": true
           }
         }
       ],
@@ -13987,7 +14227,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"7|none\""
+            "stdout": "\"7|none\"",
+            "merged": true
           }
         }
       ],
@@ -14006,7 +14247,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"42|hi\""
+            "stdout": "\"42|hi\"",
+            "merged": true
           }
         }
       ],
@@ -14043,7 +14285,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"ok\""
+            "stdout": "\"ok\"",
+            "merged": true
           }
         }
       ],
@@ -14062,7 +14305,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"5\""
+            "stdout": "\"5\"",
+            "merged": true
           }
         }
       ],
@@ -14081,7 +14325,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1:2\""
+            "stdout": "\"1:2\"",
+            "merged": true
           }
         }
       ],
@@ -14100,7 +14345,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1\""
+            "stdout": "\"1\"",
+            "merged": true
           }
         }
       ],
@@ -14119,7 +14365,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1\""
+            "stdout": "\"1\"",
+            "merged": true
           }
         }
       ],
@@ -14210,7 +14457,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"ok\""
+            "stdout": "\"ok\"",
+            "merged": true
           }
         }
       ],
@@ -14301,7 +14549,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1\""
+            "stdout": "\"1\"",
+            "merged": true
           }
         }
       ],
@@ -14374,7 +14623,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1,2\""
+            "stdout": "\"1,2\"",
+            "merged": true
           }
         }
       ],
@@ -14393,7 +14643,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"7\""
+            "stdout": "\"7\"",
+            "merged": true
           }
         }
       ],
@@ -14466,7 +14717,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"2|s\""
+            "stdout": "\"2|s\"",
+            "merged": true
           }
         }
       ],
@@ -14611,7 +14863,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "0"
+            "stdout": "0",
+            "merged": true
           }
         }
       ],
@@ -14630,13 +14883,15 @@
         {
           "run": {
             "args": [],
-            "stdout": "34"
+            "stdout": "34",
+            "merged": true
           }
         },
         {
           "run": {
             "args": [],
             "stdout": "34",
+            "merged": true,
             "env": {
               "QBE_HEAP_MB": "16"
             }
@@ -14658,13 +14913,15 @@
         {
           "run": {
             "args": [],
-            "stdout": "34"
+            "stdout": "34",
+            "merged": true
           }
         },
         {
           "run": {
             "args": [],
             "stdout": "34",
+            "merged": true,
             "env": {
               "QBE_HEAP_MB": "16"
             }
@@ -14686,13 +14943,15 @@
         {
           "run": {
             "args": [],
-            "stdout": "12"
+            "stdout": "12",
+            "merged": true
           }
         },
         {
           "run": {
             "args": [],
             "stdout": "12",
+            "merged": true,
             "env": {
               "QBE_HEAP_MB": "16"
             }
@@ -14714,13 +14973,15 @@
         {
           "run": {
             "args": [],
-            "stdout": "3"
+            "stdout": "3",
+            "merged": true
           }
         },
         {
           "run": {
             "args": [],
             "stdout": "3",
+            "merged": true,
             "env": {
               "QBE_HEAP_MB": "16"
             }
@@ -14742,13 +15003,15 @@
         {
           "run": {
             "args": [],
-            "stdout": "7"
+            "stdout": "7",
+            "merged": true
           }
         },
         {
           "run": {
             "args": [],
             "stdout": "7",
+            "merged": true,
             "env": {
               "QBE_HEAP_MB": "16"
             }
@@ -14770,13 +15033,15 @@
         {
           "run": {
             "args": [],
-            "stdout": "1"
+            "stdout": "1",
+            "merged": true
           }
         },
         {
           "run": {
             "args": [],
             "stdout": "1",
+            "merged": true,
             "env": {
               "QBE_HEAP_MB": "16"
             }
@@ -14978,13 +15243,15 @@
         {
           "run": {
             "args": [],
-            "stdout": "8"
+            "stdout": "8",
+            "merged": true
           }
         },
         {
           "run": {
             "args": [],
             "stdout": "8",
+            "merged": true,
             "env": {
               "QBE_HEAP_MB": "16"
             }
@@ -15006,13 +15273,15 @@
         {
           "run": {
             "args": [],
-            "stdout": "4"
+            "stdout": "4",
+            "merged": true
           }
         },
         {
           "run": {
             "args": [],
             "stdout": "4",
+            "merged": true,
             "env": {
               "QBE_HEAP_MB": "16"
             }
@@ -15034,7 +15303,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"1,2|6,8\""
+            "stdout": "\"1,2|6,8\"",
+            "merged": true
           }
         }
       ],
@@ -15053,7 +15323,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"36|7|37|36|jo!|TTTTTTT|n=36\""
+            "stdout": "\"36|7|37|36|jo!|TTTTTTT|n=36\"",
+            "merged": true
           }
         }
       ],
@@ -15072,7 +15343,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"42|42|7\""
+            "stdout": "\"42|42|7\"",
+            "merged": true
           }
         }
       ],
@@ -15091,7 +15363,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"36\""
+            "stdout": "\"36\"",
+            "merged": true
           }
         }
       ],
@@ -15110,7 +15383,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"ada|ada|36\""
+            "stdout": "\"ada|ada|36\"",
+            "merged": true
           }
         }
       ],
@@ -15129,7 +15403,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"7\""
+            "stdout": "\"7\"",
+            "merged": true
           }
         }
       ],
@@ -15148,7 +15423,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3\""
+            "stdout": "\"3\"",
+            "merged": true
           }
         }
       ],
@@ -15167,7 +15443,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"3\""
+            "stdout": "\"3\"",
+            "merged": true
           }
         }
       ],
@@ -15186,7 +15463,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"42\""
+            "stdout": "\"42\"",
+            "merged": true
           }
         }
       ],
@@ -15205,7 +15483,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"5\""
+            "stdout": "\"5\"",
+            "merged": true
           }
         }
       ],
@@ -15224,7 +15503,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"5\""
+            "stdout": "\"5\"",
+            "merged": true
           }
         }
       ],
@@ -15261,7 +15541,8 @@
         {
           "run": {
             "args": [],
-            "stdout": "\"10\""
+            "stdout": "\"10\"",
+            "merged": true
           }
         }
       ],

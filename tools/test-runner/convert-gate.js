@@ -355,7 +355,7 @@ function build(rows) {
     const args = r.args ? r.args.split(/\s+/).filter(Boolean) : [];
     let expect;
     if (map.expect === 'run') {
-      expect = [{ run: { args, stdout: r.expected } }];
+      expect = [{ run: { args, stdout: r.expected, merged: true } }];
       if (map.stdinFile) {
         const sf = path.join(FIX, 'input', r.stdin);
         if (!fs.existsSync(sf)) {
@@ -364,7 +364,7 @@ function build(rows) {
         expect[0].run.stdin = fs.readFileSync(sf, 'utf8');
       }
       if (map.churn) {
-        expect.push({ run: { args, stdout: r.expected, env: { QBE_HEAP_MB: '16' } } });
+        expect.push({ run: { args, stdout: r.expected, merged: true, env: { QBE_HEAP_MB: '16' } } });
       }
     } else if (map.expect === 'proc') {
       const [st, so, se] = r.expected.split('|');
