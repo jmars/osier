@@ -1,0 +1,51 @@
+{
+  "comment": "The SELF-CONFORMANCE rows (handoff-runner-contract-ctx): `--self-conformance` replays these through the runner itself, cold, and compares the whole transcript against tools/test-runner/conformance.golden.json. Four rows over two units, chosen so the recorded transcript carries every line class the CONTRACT freezes: two PASS `run` rows on one unit, a PASS `compileError` row on a unit the compiler REFUSES, and a `run` row over that same refusal — a row FAIL by construction, which is what pins `a row FAIL is exit 1, a driver failure is exit 2` (before the contract slice this exited 2 from qbe). Nothing here is a gate row: no MATRIX entry, no corpus entry, and the runner never runs it unless asked.",
+  "units": {
+    "fib": {
+      "sources": ["tests/elm-fixtures/fib.elm"],
+      "entry": "Fib.fib",
+      "width": 64,
+      "flags": {}
+    },
+    "dup": {
+      "sources": ["tests/elm-fixtures/dup.elm"],
+      "entry": "Dup.main",
+      "width": 64,
+      "flags": {}
+    }
+  },
+  "rows": [
+    {
+      "id": "conformance/err/dup",
+      "engine": "artifact",
+      "unit": "dup",
+      "expect": [{ "compileError": { "contains": "duplicate top-level definition in Dup: f" } }],
+      "tags": ["conformance", "compile", "fast"],
+      "doc": "The refusal itself, asserted on the artifact: an `err …` payload, as the gate's natreject rows assert it."
+    },
+    {
+      "id": "conformance/run/dup-over-refusal",
+      "engine": "artifact",
+      "unit": "dup",
+      "expect": [{ "run": { "args": [], "exit": 0, "stdout": "" } }],
+      "tags": ["conformance", "run", "fast"],
+      "doc": "THE EXIT-CONTRACT ROW. This unit's artifact is a refusal, so there is no binary to run: the row FAILs and the run exits 1. Until the contract slice it exited 2 (a qbe parse error on the refusal text took the `fatal` path), which reported a row-level fact as a usage error."
+    },
+    {
+      "id": "conformance/run/fib.10",
+      "engine": "artifact",
+      "unit": "fib",
+      "expect": [{ "run": { "args": ["10"], "exit": 0, "stdout": "55" } }],
+      "tags": ["conformance", "run", "fast"],
+      "doc": "A PASS `run` row: .ssa -> vendored qbe -> cc -> the binary's own argv, and the expected stdout."
+    },
+    {
+      "id": "conformance/run/fib.5",
+      "engine": "artifact",
+      "unit": "fib",
+      "expect": [{ "run": { "args": ["5"], "exit": 0, "stdout": "5" } }],
+      "tags": ["conformance", "run", "fast"],
+      "doc": "A second assertion on the SAME unit: one compile, two rows — the `unit` sharing the contract freezes."
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+2026-12-05T13:14:01Z	12 transcript lines, exit 1	the contract slice: first golden (4 rows / 2 units, cold). conformance/run/dup-over-refusal FAILs by construction, so the recorded exit is 1 where the pre-slice runner exited 2 (qbe could not assemble the refusal text).
