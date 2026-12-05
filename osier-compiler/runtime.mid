@@ -8641,13 +8641,13 @@ defun Rt.bitwise-not(a : val) -> val {
   return mknum(bitnot(payload(call Rt.toI32(a), 0)));
 }
 defun Rt.bitwise-shift-left(count : val, value : val) -> val {
-  return mknum(payload(call Rt.toI32(value), 0) << (payload(call Rt.toI32(count), 0) & 31));
+  return mknum(((payload(call Rt.toI32(value), 0) << (payload(call Rt.toI32(count), 0) & 31)) << 32) >> 32);
 }
 defun Rt.bitwise-shift-right(count : val, value : val) -> val {
-  return mknum(payload(call Rt.toI32(value), 0) >> (payload(call Rt.toI32(count), 0) & 31));
+  return mknum(((payload(call Rt.toI32(value), 0) << 32) >> 32) >> (payload(call Rt.toI32(count), 0) & 31));
 }
 defun Rt.bitwise-shift-right-zf(count : val, value : val) -> val {
-  return mknum(payload(call Rt.toI32(value), 0) >>> (payload(call Rt.toI32(count), 0) & 31));
+  return mknum(((payload(call Rt.toI32(value), 0) << 32) >>> 32) >>> (payload(call Rt.toI32(count), 0) & 31));
 }
 defun Rt.c-strlen(s : val) -> val {
   return mknum(len32(s));

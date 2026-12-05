@@ -566,11 +566,15 @@ emits them at QBE's `l` class (and the wasm arm as `i64.shl`/`i64.shr_s`/
 `i64.shr_u`), so the OPERAND is the whole 64-bit word and the COUNT is the
 hardware's — taken modulo 64, not modulo 32. Inside that class `>>` is the
 ARITHMETIC shift (sign-filling, `sar`) and `>>>` the ZERO-FILL one (`shr`); that
-distinction is what `sh64sign` pins in one number. The bitwise three
-(`and`/`or`/`xor`, and the `Bitwise` prims built on them) stay at 32 bits: the
-`w` class truncates the operand to i32, sign-extends the result back, and the
-count there is masked modulo 32 in the seat (`Rt.bitwise-shift-*`'s `& 31`) —
-the JS/Elm contract, not the machine's. Reading a word's HIGH half is therefore
+distinction is what `sh64sign` pins in one number. The bitwise
+`and`/`or`/`xor`/`not` prims (`Rt.bitwise-*`) stay at 32 bits: the `w` class
+truncates the operand to i32 and sign-extends the result back — the JS/Elm
+contract, not the machine's. The `Bitwise` SHIFT prims are that same contract
+at a different spelling: `Rt.bitwise-shift-*` sit on the 64-bit family above,
+so they narrow explicitly — the operand through `Rt.toI32`, the count `& 31`,
+and the result back with `<< 32 >> 32` (sign) or `<< 32 >>> 32` (zero-fill) —
+because `&` is itself `w`-class and cannot zero-extend a word for a `>>>`.
+Reading a word's HIGH half is therefore
 still a 64-bit COMPARE against `2^32`, and not a `>>> 32`: the compare does not
 depend on the shift family's width (the shift spelling was the one that read the
 ARITY back while the family was 32-bit). One `w` shift does survive on purpose:
