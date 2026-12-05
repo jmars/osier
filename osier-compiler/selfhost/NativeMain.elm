@@ -187,15 +187,20 @@ start () =
                         -- the refusal names the path the caller typed.
                         withDoors "" env
                             (\doors ->
-                                Task.andThen
-                                    (\st ->
-                                        if st.isFile then
-                                            Task.andThen (runSsa doors entry) (Io.readFile path)
+                                case ssaEntryKey doors entry of
+                                    Err msg ->
+                                        errLine msg
 
-                                        else
-                                            errLine ("manifest not found: " ++ path)
-                                    )
-                                    (Io.stat path)
+                                    Ok entryKey ->
+                                        Task.andThen
+                                            (\st ->
+                                                if st.isFile then
+                                                    Task.andThen (runSsa doors entryKey) (Io.readFile path)
+
+                                                else
+                                                    errLine ("manifest not found: " ++ path)
+                                            )
+                                            (Io.stat path)
                             )
 
                     Ok ("--interpret" :: rest) ->
@@ -314,7 +319,7 @@ runFixtureLane doors argv_ =
                         errLine ("QBE_ENTRY is unset: the single-fixture door takes the entry key from the environment (run.js's contract): QBE_ENTRY=<Mod>.<fn> elmc " ++ joinPaths srcs ++ " " ++ out)
 
                     else
-                        runGroups doors [ splitJob srcs out ]
+                        runGroups doors doors.entry [ splitJob srcs out ]
 
 
 joinPaths : List String -> String
@@ -462,6 +467,30 @@ revGo xs acc =
 -- byte-for-byte).
 
 
+-- THE `--ssa` ENTRY, RESOLVED ONCE AT THE DOOR.  The argv entry is the
+-- contract the driver's own usage line and every script that drives it already
+-- promise (`qbe-bootstrap.sh`'s emit₂ and `qbe-selfhost.sh` both pass
+-- `--ssa <entry>`), and `QBE_ENTRY` is the single-fixture door's environment
+-- form of the SAME key — so the argv value wins and the knob is the fallback.
+-- BOTH EMPTY IS A REFUSAL IN SECONDS, NOT A COMPILE: `doors.entry` used to be
+-- the only source, so `--ssa NativeMain.main <manifest>` with no QBE_ENTRY in
+-- the env lowered reachability from "" and every group failed AFTER the whole
+-- compile (~46 min, `err qbe: unknown global referenced: `, ledger #1305) —
+-- a missing argv PLUMBING bug reported as a lowering error.  Threading
+-- `entryKey` (never re-reading the knob downstream) is what makes the argv
+-- value the one the pipeline compiles with.
+ssaEntryKey : Doors -> String -> Result String String
+ssaEntryKey doors argEntry =
+    if argEntry /= "" then
+        Ok argEntry
+
+    else if doors.entry /= "" then
+        Ok doors.entry
+
+    else
+        Err "no entry: pass --ssa <entry> <manifest> (or set QBE_ENTRY) — with both empty the lowering reaches from an empty key and every group fails after the whole compile"
+
+
 runSsa : Doors -> String -> String -> Runtime.Task x String
 runSsa doors entryKey text =
     case manifestJobs (Str.lines text) of
@@ -472,7 +501,7 @@ runSsa doors entryKey text =
             errLine "manifest has no groups"
 
         Ok jobs ->
-            runGroups doors jobs
+            runGroups doors entryKey jobs
 
 
 -- THE LANE-INDEPENDENT COMPILE: the presence guards and the per-group
@@ -480,8 +509,8 @@ runSsa doors entryKey text =
 -- cannot disagree about what a missing source, corpus or runtime.mid means.
 
 
-runGroups : Doors -> List Job -> Runtime.Task x String
-runGroups doors jobs =
+runGroups : Doors -> String -> List Job -> Runtime.Task x String
+runGroups doors entryKey jobs =
             -- A MANIFEST NAMES FILES, AND A FILE THAT IS NOT THERE IS A
             -- REFUSAL BY NAME, NOT AN EMPTY COMPILE.  `Io.readFile` maps a
             -- failed open to "" (the host lane's documented M6 arm,
@@ -530,7 +559,7 @@ runGroups doors jobs =
                                         errLine ("source not found: " ++ path)
 
                                     Nothing ->
-                                        runSsaJobs doors jobs
+                                        runSsaJobs doors entryKey jobs
                             )
                             (firstMissing (allSourcePaths jobs))
 
@@ -540,9 +569,9 @@ runGroups doors jobs =
                 (Io.stat corpusRoot)
 
 
-runSsaJobs : Doors -> List Job -> Runtime.Task x String
-runSsaJobs doors jobs =
-    Task.andThen (ssaJobs doors jobs) (readAll (allElmPaths jobs))
+runSsaJobs : Doors -> String -> List Job -> Runtime.Task x String
+runSsaJobs doors entryKey jobs =
+    Task.andThen (ssaJobs doors entryKey jobs) (readAll (allElmPaths jobs))
 
 
 -- Every path the manifest NAMES, Elm and .mid alike, in manifest order.
@@ -620,8 +649,8 @@ regroupElm jobs elmTexts =
     splitAt (List.map (\j -> count j.sources) jobs) elmTexts
 
 
-ssaJobs : Doors -> List Job -> List String -> Runtime.Task x String
-ssaJobs doors jobs elmTexts =
+ssaJobs : Doors -> String -> List Job -> List String -> Runtime.Task x String
+ssaJobs doors entryKey jobs elmTexts =
     -- AN ABSENT runtime.mid IS A REFUSAL BY NAME, NOT AN EMPTY RUNTIME.
     -- `Io.readFile` maps a failed open to "" (Rt.hostLeafReadFile's documented
     -- M6 arm), and "" is a VALID runtime.mid with no defuns: `Rt.loadArm`
@@ -652,7 +681,7 @@ ssaJobs doors jobs elmTexts =
     Task.andThen
         (\st ->
             if st.isFile then
-                ssaJobsCorpus doors jobs elmTexts
+                ssaJobsCorpus doors entryKey jobs elmTexts
 
             else
                 errLine ("runtime.mid not found: " ++ rtMidPath)
@@ -660,8 +689,8 @@ ssaJobs doors jobs elmTexts =
         (Io.stat rtMidPath)
 
 
-ssaJobsCorpus : Doors -> List Job -> List String -> Runtime.Task x String
-ssaJobsCorpus doors jobs elmTexts =
+ssaJobsCorpus : Doors -> String -> List Job -> List String -> Runtime.Task x String
+ssaJobsCorpus doors entryKey jobs elmTexts =
     readCorpus
         |> Task.andThen
             (\corpus ->
@@ -755,7 +784,7 @@ ssaJobsCorpus doors jobs elmTexts =
                                                     writeBundles
                                                         doors
                                                         (zipJobs jobs
-                                                            (zipWith (renderJob doors rt corpus)
+                                                            (zipWith (renderJob doors entryKey rt corpus)
                                                                 (zipWith (\job elmGroup -> ( job, elmGroup )) jobs elmGroups)
                                                                 midResults
                                                             )
@@ -767,8 +796,8 @@ ssaJobsCorpus doors jobs elmTexts =
             )
 
 
-renderJob : Doors -> Rt.Runtime -> List String -> ( Job, List String ) -> Result String (List String) -> String
-renderJob doors rt corpus ( job, elmGroup ) midResult =
+renderJob : Doors -> String -> Rt.Runtime -> List String -> ( Job, List String ) -> Result String (List String) -> String
+renderJob doors entryKey rt corpus ( job, elmGroup ) midResult =
     case midResult of
         Err msg ->
             "err " ++ msg
@@ -783,7 +812,7 @@ renderJob doors rt corpus ( job, elmGroup ) midResult =
             -- caused it, while the QBE lane's `err ` payload IS the artifact
             -- convention the corpus and the compile_error rows read.
             if doors.backend == "js" then
-                case WasmModule.compileEntry rt doors.wordWidth corpus elmGroup midTexts doors.entry doors.typeCtlLit of
+                case WasmModule.compileEntry rt doors.wordWidth corpus elmGroup midTexts entryKey doors.typeCtlLit of
                     Ok js ->
                         js
 
@@ -801,7 +830,7 @@ renderJob doors rt corpus ( job, elmGroup ) midResult =
                 -- .ssa fixed point closing.  A field run.js gains is now a
                 -- MISSING FIELD — a type error in whichever compiler builds
                 -- this file — never a silently shifted slot.
-                renderSsa (QbeModule.compileEntry rt corpus elmGroup midTexts doors.entry doors.flags)
+                renderSsa (QbeModule.compileEntry rt corpus elmGroup midTexts entryKey doors.flags)
 
 
 -- ======================= the `--interpret` lane =======================
