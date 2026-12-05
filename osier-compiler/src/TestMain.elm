@@ -27070,7 +27070,7 @@ f1EmitRows rt wordRt =
       -- The DRIVER's own emission, not a user module's: `Rt.main` is reached
       -- only from `driverProg`, so `emitUserSsa`'s module does not contain it
       -- (row (a) reads the meta table, which every module has).
-      check "F1 (b) THE DRIVER REFUSES A `d`-CLASS ENTRY BY NAME, before any `rt_callN` dispatch and before the boot: the emitted runtime carries the message (it names the entry AND the cause) and the class test is a 64-bit COMPARE against 2^32 — the class is the row word's HIGH half, and Mid's `word` arithmetic is 32-bit, so a `>>> 32` would read the ARITY back (MEASURED: it refused every entry, arity 1 read as the class).  WOULD FAIL: a refuse placed after the dispatch or the boot, a message that does not name the entry/cause, or the class read by a 32-bit shift"
+      check "F1 (b) THE DRIVER REFUSES A `d`-CLASS ENTRY BY NAME, before any `rt_callN` dispatch and before the boot: the emitted runtime carries the message (it names the entry AND the cause) and the class test is a 64-bit COMPARE against 2^32 — the class is the row word's HIGH half, and a COMPARE does not depend on the shift family's width where the `>>> 32` spelling does (while `word` shifts were 32-bit it read the ARITY back — MEASURED: it refused every entry, arity 1 read as the class).  WOULD FAIL: a refuse placed after the dispatch or the boot, a message that does not name the entry/cause, or the class read by a 32-bit shift"
         (case QbeLower.lowerWith RtLayout.wordLayout wordRt False False False True True True True 1 False { leafFree = True, fastPayload = True } QbeTypes.empty (rtArities (driverProg wordRt)) (driverProg wordRt) "Rt.main" of
             Err _ ->
                 False

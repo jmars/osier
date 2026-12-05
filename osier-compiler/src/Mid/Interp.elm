@@ -3208,13 +3208,133 @@ binOp op a b =
             signExtend32 (Bitwise.xor (toInt32 a) (toInt32 b))
 
         RShl ->
-            signExtend32 (Bitwise.shiftLeftBy (modBy 32 b) (toInt32 a))
+            shiftLeftWord a b
 
         RShAr ->
-            signExtend32 (Bitwise.shiftRightBy (modBy 32 b) (toInt32 a))
+            shiftRightArithWord a b
 
         RShR ->
-            modBy 4294967296 (Bitwise.shiftRightZfBy (modBy 32 b) (toInt32 a))
+            shiftRightZeroWord a b
+
+
+{-| THE THREE SHIFTS ARE WORD OPS AT 64 BITS (W8/w634's lift; `Mid.Ir`'s
+`RawBin` note is the contract).  Both emitters move the WHOLE 64-bit word —
+QBE at its `l` class, wasm as `i64.shl`/`i64.shr_s`/`i64.shr_u` — and take the
+count from the HARDWARE, i.e. modulo 64.  This was the family's THIRD
+implementation and shifted at 32: `toInt32` on the operand and `modBy 32` on
+the count, so the `--interpret` lane answered 0 for `2^34 >> 3 >> 16` (32768
+natively), 0 for `2^32 >>> 32` (1), and 0 for `-(2^34) >> 3` (-2147483648).
+
+EXACTNESS, which is why this is halves rather than a shift: an Elm `Int` IS a
+JS double (the memory header above), so a 64-bit word is exact only below
+2^53.  Each half is under 2^32 and therefore exact, every intermediate here is
+an exact double (`modBy`, `*` of two values under 2^21 and 2^31, `//` whose
+quotient stays under 2^31), and the halves are joined at the end — so the
+answer is EXACT whenever the result fits 2^53 and an approximation beyond it,
+the same standing limit as `RAdd`/`RMul` and `divWord`.  Nothing here uses a
+`Bitwise` shift: after the lift those are 64-bit on the selfhost lane and
+32-bit on the node one (`Rt.bitwise-shift-*`), so a shift in this module's own
+helpers would make the two lanes disagree.
+
+`RBitAnd`/`RBitOr`/`RBitXor` stay at i32 above: that is what the emitters do
+for them (`w` class, then sign-extend), and the count masking of a `w` shift is
+the CALLER's contract in that class, not this IR's.
+-}
+shiftLeftWord : Int -> Int -> Int
+shiftLeftWord v count =
+    let
+        k =
+            modBy 64 count
+
+        lo =
+            lowHalf v
+
+        hi =
+            highHalf v
+    in
+    if k == 0 then
+        v
+
+    else if k < 32 then
+        -- `carry` is the top k bits of `lo`, which the left shift moves into
+        -- the high half; the low half keeps the rest, so the two parts land in
+        -- disjoint bit fields and `+` IS the or.
+        joinHalves
+            (modBy 4294967296 (hi * pow2 k + lo // pow2 (32 - k)))
+            (modBy (pow2 (32 - k)) lo * pow2 k)
+
+    else
+        joinHalves (modBy (pow2 (64 - k)) lo * pow2 (k - 32)) 0
+
+
+shiftRightZeroWord : Int -> Int -> Int
+shiftRightZeroWord v count =
+    let
+        k =
+            modBy 64 count
+
+        lo =
+            lowHalf v
+
+        hi =
+            modBy 4294967296 (highHalf v)
+    in
+    if k == 0 then
+        v
+
+    else if k < 32 then
+        joinHalves (hi // pow2 k)
+            (lo // pow2 k + modBy 4294967296 (highHalf v * pow2 (32 - k)))
+
+    else if k == 32 then
+        joinHalves 0 hi
+
+    else
+        joinHalves 0 (hi // pow2 (k - 32))
+
+
+{-| The ARITHMETIC shift, from the zero-fill one through the two's-complement
+identity `v >> k == ~(~v >>> k)`: `-1 - v` is `~v`, which is never negative, so
+every shift below happens on a non-negative operand and stays exactly
+representable.
+-}
+shiftRightArithWord : Int -> Int -> Int
+shiftRightArithWord v count =
+    if v < 0 then
+        0 - shiftRightZeroWord (0 - v - 1) count - 1
+
+    else
+        shiftRightZeroWord v count
+
+
+lowHalf : Int -> Int
+lowHalf v =
+    -- Two's-complement low half, `0 <= lo < 2^32` for EITHER sign of `v`
+    -- (`modBy` is floored, which is what makes the negative case's bit pattern
+    -- right instead of zero).
+    modBy 4294967296 v
+
+
+highHalf : Int -> Int
+highHalf v =
+    -- `v - lowHalf v` is a multiple of 2^32 and the quotient of a word this
+    -- lane can hold is under 2^21, so `//`'s 32-bit truncation on the node
+    -- lane cannot bite (the case `floorDiv256` documents).
+    (v - lowHalf v) // 4294967296
+
+
+joinHalves : Int -> Int -> Int
+joinHalves hi lo =
+    signExtend32 hi * 4294967296 + lo
+
+
+pow2 : Int -> Int
+pow2 k =
+    if k <= 0 then
+        1
+
+    else
+        2 * pow2 (k - 1)
 
 
 toInt32 : Int -> Int

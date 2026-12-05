@@ -1041,6 +1041,41 @@ for b9 in "arraybasic ArrayBasic" "dictstress DictStress"; do
   fi
 done
 
+# ============================ THE SHIFT WIDTH ============================
+# THE SHIFT-WIDTH ROW (w638): `<<`/`>>`/`>>>` are WORD ops at 64 bits (the W8
+# lift), and this is the family's THIRD implementation — `Mid/Interp.elm`'s
+# `binOp` — which shifted at 32 bits (`toInt32` operand, `modBy 32` count) for a
+# whole unit after the emitters moved.  `tests/elm-fixtures/sh64elm.elm` reaches
+# the three arms from plain Elm through `Rt.bitwise-shift-*`, so it does not
+# need the user `.mid` module this lane refuses.
+#
+# A LANE-EQUALITY ROW, NOT A LITERAL PIN, deliberately: the fixture's ABSOLUTE
+# answer is the native seats' own contract question — `Bitwise.shiftRightZfBy`
+# is Elm's int32 `>>>`, and the lift left `tests/elm-fixtures/bitwise.elm`'s 446
+# RED on the native lane (MEASURED 445 on this tree, both before and after this
+# row: the seats keep the 64-bit result instead of narrowing it).  The literal
+# belongs to whichever unit re-narrows `Rt.bitwise-shift-*`, and it moves both
+# pins in that unit; what THIS row owns is the claim that the interpreter
+# answers what the emitter does.  MEASURED pre-port: native `6000|0|1` vs
+# interpreted `1705|2147483648|-4294967295`; a lane that shifts at 32 answers
+# the second again.
+SH64="$ROOT/tests/elm-fixtures/sh64elm.elm"
+bash "$ROOT/tools/qbe/qbe-mk.sh" "$SH64" Sh64elm.main "$W/native/sh64elm" \
+  >"$W/native/sh64elm.log" 2>&1
+if [ -x "$W/native/sh64elm/sh64elm" ]; then
+  ( cd "$W/run" && timeout 300 "$W/native/sh64elm/sh64elm" Sh64elm.main ) \
+    >"$W/out/sh64elm.native" 2>&1
+  ( cd "$CDIR" && timeout 300 node run.js --interpret Sh64elm.main "$SH64" ) \
+    >"$W/out/sh64elm.interp" 2>/dev/null
+  if cmp -s "$W/out/sh64elm.native" "$W/out/sh64elm.interp"; then
+    ok "sh64elm: native == interpreted on the 64-bit shift family ($(tr -d '\n' <"$W/out/sh64elm.native"))"
+  else
+    bad "sh64elm: native != interpreted (native '$(tr -d '\n' <"$W/out/sh64elm.native")', interp '$(tr -d '\n' <"$W/out/sh64elm.interp")')"
+  fi
+else
+  bad "sh64elm: native build failed (log: $W/native/sh64elm.log)"
+fi
+
 # ============================ VERDICT ============================
 echo "interp-gate: $pass passed, $fail failed"
 if [ "$fail" -ne 0 ]; then

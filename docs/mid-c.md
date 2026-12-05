@@ -560,9 +560,29 @@ read a raw word of its `val` parameter, though: the lowering refuses it loudly
 (`qbe: raw WORD node in a value position — word producers …`), so the shape is admitted
 only where the result is a value-boundary word.
 
+**The shift family, as built** (W8; the lift that made this section's old "Mid's
+`word` shift is 32-bit" clause false). `<<`/`>>`/`>>>` are WORD ops: the lowering
+emits them at QBE's `l` class (and the wasm arm as `i64.shl`/`i64.shr_s`/
+`i64.shr_u`), so the OPERAND is the whole 64-bit word and the COUNT is the
+hardware's — taken modulo 64, not modulo 32. Inside that class `>>` is the
+ARITHMETIC shift (sign-filling, `sar`) and `>>>` the ZERO-FILL one (`shr`); that
+distinction is what `sh64sign` pins in one number. The bitwise three
+(`and`/`or`/`xor`, and the `Bitwise` prims built on them) stay at 32 bits: the
+`w` class truncates the operand to i32, sign-extends the result back, and the
+count there is masked modulo 32 in the seat (`Rt.bitwise-shift-*`'s `& 31`) —
+the JS/Elm contract, not the machine's. Reading a word's HIGH half is therefore
+still a 64-bit COMPARE against `2^32`, and not a `>>> 32`: the compare does not
+depend on the shift family's width (the shift spelling was the one that read the
+ARITY back while the family was 32-bit). One `w` shift does survive on purpose:
+the emitter's own HEADER-KIND read spells `%t =w shr %t7, heapKindShift` beside
+`%t =w and %t, heapKindMask` (`Lower.elm`'s `wordKindCode`) because that shift
+reads a FIELD of the header's low word, not the program's `>>` — so a `=w shr`
+in an emit is not by itself evidence that the family is still 32-bit
+(`TestMain`'s VR3b3 AREA C pin asserts exactly that spelling and is correct).
+
 Citations: `TestMain` rows ``F1 (a) THE META ROW CARRIES THE ENTRY'S ABI CLASS…``,
-``F1 (b) THE DRIVER REFUSES A `d`-CLASS ENTRY BY NAME…`` (the class test is a 64-bit
-compare against `2^32`, because Mid's `word` shift is 32-bit), ``F1 (c) THE CLASS
+``F1 (b) THE DRIVER REFUSES A `d`-CLASS ENTRY BY NAME…`` (the class test is the
+64-bit compare against `2^32` above), ``F1 (c) THE CLASS
 CANNOT DRIFT FROM THE SIGNATURE…``; F9's ``F9 (a) THE META ROW'S CLASS IS 2 FOR A
 WORD-ABI ENTRY…``, ``F9 (b) THE WORD ARM DISPATCHES A CLASS-2 ENTRY THROUGH
 `rt_callwN`…``, ``F9 (c) THE CLASS CANNOT DRIFT FROM THE SIGNATURE…``, ``F9 (d) THE

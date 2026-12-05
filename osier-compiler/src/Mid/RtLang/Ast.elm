@@ -1344,8 +1344,11 @@ type SizeTarget
 
 {-| The word binops, 1:1 with Mid.Ir's RawBinOp (the lowerer maps each
 constructor straight across; QBE widths/mnemonics stay in Lower).  `>>` is
-the arithmetic shift (RShAr), `>>>` the zero-fill one (RShR) — the JS
-contract Lower implements.
+the arithmetic shift (RShAr), `>>>` the zero-fill one (RShR) — and the shifts
+are WORD ops on the WHOLE 64 bits: both emitters emit them at QBE's `l` class
+(i64.shl/i64.shr_s/i64.shr_u in the wasm arm), with the count the hardware
+takes, modulo 64.  `and`/`or`/`xor` beside them stay at 32 bits.  Mid.Ir's
+`RawBin` note is the full contract.
 -}
 type WordBinOp
     = WAdd
