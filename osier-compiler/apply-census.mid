@@ -1,0 +1,140 @@
+// apply-census.mid — THE APPLY-SITE CENSUS (apply-dispatch U0, QBE_APPLY_CENSUS).
+//
+// A TEXT FRAGMENT, not a module: it has no `module` line and no `extern` block,
+// because its ONE reader APPENDS it to runtime.mid's text (same module `Rt`).
+// That is what makes the knob's carrier the text itself — the appended program
+// either defines `Rt.censApplySite` or it does not, and `Mid.Rt.loadArm` reads
+// that absence as `Runtime.applyCensus = False` (the structural witness, the
+// same shape `hosted`'s `Rt.hostRun` test has).
+//
+//   * node lane:  run.js's `RUNTIME_MID_APPLY_CENSUS` appends this file to
+//                 runtime.mid's text iff `QBE_APPLY_CENSUS=1`;
+//   * native lane: selfhost/NativeMain.elm reads the same file and appends it
+//                 under the same knob.
+//
+// With the knob OFF nothing here is parsed, so the emit cannot move (the E1
+// bar: `tools/qbe-bootstrap.sh --emit-check` is the proof).  With it ON the
+// LOWERER emits one tick per generic apply site (`q_Rt_x2ercensApplySite(l
+// <id>)`) and seeds these four defuns — see Mid.Qbe.Lower's `rtApply` and
+// Mid.Rt's `applyCensusSeeds`.
+//
+// THE EXIT HOOK IS `atexit`, registered by the FIRST tick: `Rt.censDump` and
+// `Rt.apply` are ALWAYS emitted, so a call added inside either would move every
+// corpus artifact.  The table rides the allocation census's block (its reserved
+// word 128 = the per-site base), so `QBE_APPLY_CENSUS=1` is read against
+// `QBE_ALLOC_CENSUS=1`'s table.
+
+// ============ THE APPLY-SITE CENSUS (apply-dispatch U0, QBE_APPLY_CENSUS) ===
+// WHAT IT IS FOR.  The allocation census counts DISPATCHES — words 34/35/36 are
+// ONE total each for all the generic apply sites — which prices the family but
+// cannot rank its SITES.  The apply-dispatch lane (C0/C1/U3/U5) turns on one
+// question: what share of the dynamic apply/apply-tail mass sits at sites whose
+// callee is statically a singleton?  Per site it must be counted.
+//
+// THE SHAPE.  A static id is assigned by the LOWERER (Mid.Qbe.Lower's rtApply,
+// one id per emitted apply / apply-tail site) and the emit carries it as the
+// single immediate argument of the tick:
+//
+//     q_Rt_x2ercensApplySite(l <id>)
+//
+// so the table below is indexed by the same id the compiler's own
+// `# applysite: <id> <shape> <n> <arity> <tail> <callee> <defun>` note line describes.
+// The note (QBE-side, emitted with the .ssa) is the static half; this is the
+// dynamic half, and reading one against the other is the census.
+//
+// THE TABLE rides the allocation census's ONE malloc'd block: its reserved
+// word 128 holds the per-site base, and that base is a SECOND malloc (64 KiB =
+// 8192 words, ids 0..8191 — the plan's 1,466 sites fit twice over).  So
+// QBE_APPLY_CENSUS=1 is read against QBE_ALLOC_CENSUS=1's table: with no table
+// the tick answers 0 and nothing is counted (the note line still says the site
+// exists, which is how a reader sees an uncounted run).
+//
+// THE COUNTING WINDOW, stated because a smoke measured it: the table is
+// `Rt.censInit`'s, installed by the FIRST HEAP ALLOCATION (it is called from
+// `Rt.gcInit`, after the region word is published), so a site's entries are
+// counted from that moment on.  A program whose applies all happen BEFORE its
+// first Mid-heap allocation reports NOTHING (MEASURED: applytwice, whose two
+// applies precede the one 64-byte allocation, prints `apply entries=0`, no
+// per-site rows, and the right answer 12), and a program that never allocates
+// reports nothing at all.  That is the SAME window the allocation census's own
+// `apply`/`apply-tail` counters have — they read the same block — so the two
+// halves agree by construction, and the per-site sum equalling
+// `apply entries=` is the check that the window was not truncated (it is exact
+// on a 2M-apply fixture: 1008+1032258+1+1000000 = 2033267).  On the target (a
+// self-compile: ~0.5 G allocations, 1+ G applies) the window opens in
+// microseconds.  It cannot be widened from here: the table would have to be
+// installed by an ALWAYS-EMITTED seat, and every such seat is a corpus
+// artifact.
+defun Rt.censApplySite(site : word) -> word {
+  word glob = rawcall rt_glob_addr();
+  word tab = wload(glob, 7);
+  if (mkbool(tab == 0)) {
+    return 0;
+  }
+  word st = wload(tab, 128);
+  // THE FIRST TICK: the per-site table, then the exit hook.  A ONE-SIDED GUARD
+  // and not an if-expression: a branch `return` inside an if-EXPRESSION is that
+  // branch's VALUE, and returning a RAW WORD BINDER there is a lowerer reject
+  // ("raw word binder read in a VALUE position", MEASURED on this defun's first
+  // draft).  The guard's continuation is the false path, which is exactly the
+  // steady-state bump.
+  if (mkbool(st == 0)) {
+    word t = rawcall malloc(65536);
+    rawcall memset(t, 0, 65536);
+    wstore(tab, 128, t);
+    rawcall atexit(rawsym("q_Rt_x2ecensApplyDump"));
+    wstore(t, site, 1);
+    return 0;
+  }
+  wstore(st, site, wload(st, site) + 1);
+  return 0;
+}
+// Rt.censApplyDumpOne: ONE fired site's row.  `applysite: <id> <count>`, the id
+// being the compiler's id — so the join to the note line is by number, and the
+// row carries no name the runtime would have to duplicate.
+defun Rt.censApplyDumpOne(site : val, n : val, region : val) -> val {
+  call Rt.gcNumOut(mknum(rawstr("applysite: ")), site, region);
+  call Rt.gcNumOut(mknum(rawstr(" ")), n, region);
+  rawcall write(2, rawstr("\n"), 1);
+  return mknil;
+}
+// Rt.censApplyDumpGo: the walk over ids 0..8191, printing the non-zero ones.
+// A `recur` chain on val params and NOT a `while`: the row needs a branch
+// (print or not) and a mid-block if may not fall through (J7), so the branch
+// is an if-EXPRESSION whose arms are the call and `mknil`.
+defun Rt.censApplyDumpGo(i : val, region : val) -> val {
+  word iw = payload(i, 0);
+  if (mkbool(iw >= 8192)) {
+    return mknil;
+  }
+  word tab = wload(rawcall rt_glob_addr(), 7);
+  word st = wload(tab, 128);
+  word n = wload(st, iw);
+  // `mknum!` and not `mknum`: a RAW WORD BINDER as an argument to `mknum` is a
+  // hard lowerer reject ("raw word binder read in a VALUE position") — MEASURED
+  // on this very defun — while the asserted spelling is the file's idiom for a
+  // word that is known to fit a fixnum (both of these do: id < 8192, count is
+  // an increment).
+  val row = (n != 0) ? call Rt.censApplyDumpOne(i, mknum!(n), region) : mknil;
+  recur(mknum!(iw + 1), region);
+}
+// Rt.censApplyDump: the atexit handler.  NO PARAMETERS, deliberately: libc
+// calls a `void (*)(void)`, and a `val` parameter would be a POINTER the
+// prologue dereferences (`blit %a0, …` is a byte copy FROM the address it is
+// handed) — MEASURED: the first draft took `(dummy : val)` and SIGSEGV'd
+// inside exit() after the allocation census had printed, i.e. every row lost
+// to one wrong parameter class.  A `word` parameter would also do; none is
+// honest.  The answer is a word so the C call site needs no aggregate.
+defun Rt.censApplyDump() -> word {
+  word glob = rawcall rt_glob_addr();
+  word tab = wload(glob, 7);
+  if (mkbool(tab == 0)) {
+    return 0;
+  }
+  word st = wload(tab, 128);
+  if (mkbool(st == 0)) {
+    return 0;
+  }
+  call Rt.censApplyDumpGo(mknum(0), mknum(wload(glob, 0)));
+  return 0;
+}

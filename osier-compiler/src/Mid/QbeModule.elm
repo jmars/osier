@@ -1989,7 +1989,7 @@ lowerAll rt flags globals nodeTypesByModule groupTypes refinedVarsByModule units
                                                                 entryKey
                                                                 |> Result.map
                                                                     (\( il, lowCensus ) ->
-                                                                        { note = noteOf flags joined.census (QbeLower.censusSummary lowCensus) specialised.note affined.note
+                                                                        { note = noteOf flags joined.census (QbeLower.censusSummary lowCensus) specialised.note affined.note (QbeLower.applySiteLines lowCensus)
                                                                         , il = thenMergeClones flags (thenDropDeadDefuns flags (QbePeephole.optimize il))
                                                                         }
                                                                     )
@@ -2604,29 +2604,54 @@ present: `prependNote` prefixes a single `# `, so a newline inside the note
 would emit an unprefixed line and qbe would reject it. The `lowcensus:` payload
 is the FIRST field, so a reader of a `# lowcensus: …` line can cut at the first
 `join:`/`mono:` boundary.
+
+THE APPLY-SITE CENSUS (apply-dispatch U0) is the ONE note that is MULTI-LINE:
+its static half is one `applysite: <id> <shape> <n> <tail> <callee> <defun>` row
+PER SITE (Mid.Qbe.Lower.applySiteLines, `Dict.keys` order), so every row after
+the first carries its own `# `. `<callee>` is `-` where the callee is not
+statically named and the DEFUN is the LAST column because a monomorphised
+clone's key embeds its type signature and so contains spaces (the reader takes
+the first token as the id and the last one as the defun). It is EMPTY on a
+compile without the census — no flag
+gates it, because the site list is empty exactly when the census never ran —
+which is what keeps a default artifact byte-identical.
 -}
-noteOf : Flags -> String -> String -> String -> String -> String
-noteOf flags census lowCensus mono affineNote =
-    String.join " "
-        (List.filter (\part -> part /= "")
-            [ if flags.lowCensus then
-                lowCensus
+noteOf : Flags -> String -> String -> String -> String -> List String -> String
+noteOf flags census lowCensus mono affineNote applySites =
+    let
+        base =
+            String.join " "
+                (List.filter (\part -> part /= "")
+                    [ if flags.lowCensus then
+                        lowCensus
 
-              else
-                ""
-            , if flags.typeCensus then
-                census
+                      else
+                        ""
+                    , if flags.typeCensus then
+                        census
 
-              else
-                ""
-            , mono
-            , if flags.affineCensus then
-                affineNote
+                      else
+                        ""
+                    , mono
+                    , if flags.affineCensus then
+                        affineNote
 
-              else
-                ""
-            ]
-        )
+                      else
+                        ""
+                    ]
+                )
+
+        rows =
+            List.map (\row -> "applysite: " ++ row) applySites
+    in
+    if List.isEmpty rows then
+        base
+
+    else if base == "" then
+        String.join "\n# " rows
+
+    else
+        base ++ "\n# " ++ String.join "\n# " rows
 
 
 {-| The specialiser's ONE-LINE report, prepended to the emitted `.ssa` when

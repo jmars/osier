@@ -285,6 +285,21 @@ const RUNTIME_MID_YOUNG = spliceMidRegion(RUNTIME_MID_RAW, MIDGC_YOUNG_BEGIN, MI
 const QBE_NOMKASSERT = process.env.QBE_NOMKASSERT === '1';
 const RUNTIME_MID = QBE_NOMKASSERT ? RUNTIME_MID_YOUNG.split('mknum!(').join('mknum(') : RUNTIME_MID_YOUNG;
 
+// QBE_APPLY_CENSUS=1 — THE APPLY-SITE CENSUS (apply-dispatch U0).  The knob's
+// carrier is the RUNTIME TEXT: apply-census.mid is a FRAGMENT appended to
+// runtime.mid (same module `Rt`), so the parsed program either defines
+// `Rt.censApplySite` or it does not — `Mid.Rt.loadArm` reads that absence as
+// `Runtime.applyCensus = False` (the structural witness, the same shape as
+// `hosted`'s `Rt.hostRun` test; a `String.contains` on the text is not
+// available to the selfhost lane).  With the knob off NOTHING of the fragment
+// is parsed, so the emit cannot move — the E1 bar, and `--emit-check` is the
+// proof.  With it on, Mid.Qbe.Lower emits one tick per generic apply site and
+// seeds the fragment's four defuns.
+const QBE_APPLY_CENSUS = process.env.QBE_APPLY_CENSUS === '1';
+const RUNTIME_MID_APPLY_CENSUS = QBE_APPLY_CENSUS
+  ? RUNTIME_MID + '\n' + fs.readFileSync(path.join(__dirname, 'apply-census.mid'), 'utf8')
+  : RUNTIME_MID;
+
 // M3: extension classification — a source whose path ends `.mid` is a mid-c
 // module (compiled by Mid.RtLang and merged as a per-group input), NOT an
 // Osier/Elm source.  Classified HERE at the reader (it sees paths; the Elm
@@ -876,7 +891,7 @@ function runInterpret({ sources, mids, entry, args, mode, onResult, onError }) {
       groupsJson: JSON.stringify([sources]),
       midsJson: JSON.stringify([mids]),
       entriesJson: JSON.stringify([entry]),
-      runtimeMidJson: RUNTIME_MID,
+      runtimeMidJson: RUNTIME_MID_APPLY_CENSUS,
       qbeFlatten: QBE_FLATTEN,
       qbeRep: QBE_REP,
       qbePrimDirect: QBE_PRIMDIRECT,
@@ -1010,7 +1025,7 @@ function compileGroups(groups, opts) {
       groupsJson: JSON.stringify(groups.map((g) => g.sources)),
       midsJson: JSON.stringify(groups.map((g) => g.mids)),
       entriesJson: JSON.stringify(groups.map((g) => g.entry)),
-      runtimeMidJson: RUNTIME_MID,
+      runtimeMidJson: RUNTIME_MID_APPLY_CENSUS,
       qbeFlatten: QBE_FLATTEN,
       qbeRep: QBE_REP,
       qbePrimDirect: QBE_PRIMDIRECT,
