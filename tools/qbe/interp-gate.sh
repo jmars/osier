@@ -1042,23 +1042,30 @@ for b9 in "arraybasic ArrayBasic" "dictstress DictStress"; do
 done
 
 # ============================ THE SHIFT WIDTH ============================
-# THE SHIFT-WIDTH ROW (w638): `<<`/`>>`/`>>>` are WORD ops at 64 bits (the W8
-# lift), and this is the family's THIRD implementation — `Mid/Interp.elm`'s
-# `binOp` — which shifted at 32 bits (`toInt32` operand, `modBy 32` count) for a
-# whole unit after the emitters moved.  `tests/elm-fixtures/sh64elm.elm` reaches
-# the three arms from plain Elm through `Rt.bitwise-shift-*`, so it does not
-# need the user `.mid` module this lane refuses.
+# THE SHIFT-WIDTH ROW (w638, re-recorded by w643): `<<`/`>>`/`>>>` are WORD ops
+# at 64 bits (the W8 lift), and this is the family's THIRD implementation —
+# `Mid/Interp.elm`'s `binOp` — which shifted at 32 bits (`toInt32` operand,
+# `modBy 32` count) for a whole unit after the emitters moved.
+# `tests/elm-fixtures/sh64elm.elm` reaches the three arms from plain Elm
+# through `Rt.bitwise-shift-*`, so it does not need the user `.mid` module this
+# lane refuses.
 #
-# A LANE-EQUALITY ROW, NOT A LITERAL PIN, deliberately: the fixture's ABSOLUTE
-# answer is the native seats' own contract question — `Bitwise.shiftRightZfBy`
-# is Elm's int32 `>>>`, and the lift left `tests/elm-fixtures/bitwise.elm`'s 446
-# RED on the native lane (MEASURED 445 on this tree, both before and after this
-# row: the seats keep the 64-bit result instead of narrowing it).  The literal
-# belongs to whichever unit re-narrows `Rt.bitwise-shift-*`, and it moves both
-# pins in that unit; what THIS row owns is the claim that the interpreter
-# answers what the emitter does.  MEASURED pre-port: native `6000|0|1` vs
-# interpreted `1705|2147483648|-4294967295`; a lane that shifts at 32 answers
-# the second again.
+# A LANE-EQUALITY ROW, NOT A LITERAL PIN: the row owns the claim that the
+# interpreter answers what the emitter does, and the fixture's own header
+# carries the measured literal.  That literal is NOW
+# `1705|2147483648|-4294967295` on BOTH lanes — the seats' int32 contract, after
+# w643 re-narrowed `Rt.bitwise-shift-*` (`Rt.toI32` the operand, narrow the
+# result back with `<< 32 >> 32` / `<< 32 >>> 32`).  Between the W8 lift and
+# that fix both lanes answered the WIDE `6000|0|1`: they agreed, and they
+# agreed on the answer `tests/elm-fixtures/bitwise.elm`'s 446 pin calls wrong
+# (MEASURED 445 on native then).
+#
+# WHAT THIS ROW NO LONGER CATCHES, stated plainly: because the seats narrow to
+# i32, a correct 32-bit shift path and a correct 64-bit one answer these three
+# points IDENTICALLY, so the row can no longer see the interpreter's count mask
+# (`modBy 64` vs `modBy 32`).  The 64-bit arms are pinned by the `.mid` rows
+# (`sh64shr`/`sh64cnt`/`sh64shl`/`sh64sign`) on the native lane, which this
+# lane cannot run.
 SH64="$ROOT/tests/elm-fixtures/sh64elm.elm"
 bash "$ROOT/tools/qbe/qbe-mk.sh" "$SH64" Sh64elm.main "$W/native/sh64elm" \
   >"$W/native/sh64elm.log" 2>&1
