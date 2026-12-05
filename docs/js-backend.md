@@ -18,20 +18,43 @@ whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #
 - **The rows are back, measured**: `run-elm-gate.sh` PHASE 2b compiles the `jsrun` groups in ONE
   batch at `OSIER_BACKEND=js QBE_WORDWIDTH=32` (no `QBE_VALREP`), and each row's stdout must equal
   the SAME `expected/<name>.txt` its native twin checks in that run; `jsfallback` re-runs the same
-  artifact through the wasm2js sidecar under `OSIER_NO_WASM=1`. THE REGISTERED SET IS ONE PAIR
-  (`nested`) on purpose: a measured list, not "every native row" — a compile refusal in the js
-  batch kills the batch and hides every other verdict (run.js writes no `err ` bundle for a js
-  lowering refusal). The arm's FIRST row also runs the boundary probe
-  (`tools/wasm/w32-boundary-probe.js`, 22/22) so the marshalling ABI is a gate row, not a hand step.
-- **The frontier, named**: (a) the two closure marshalling seats — `__box_lambda`/`__unbox_lambda`
-  TRAP by design at w32, and the `rt_callN` argv block's stride at w32 is internally inconsistent
-  (`c.word`-sized block, 8-byte stores, `getBigInt64` reads) — so a program that crosses the
-  boundary with a JS function dies with `BigInt(function)`; (b) 12 StreamRef rows (the JS half has
-  no arm at any width); (c) 3 int-literal refusals ([2^31) band) and `fdstream` (CWD-dependent pin);
-  (d) two w32-only correctness debts the flip EXPOSES and the sweep does not reach:
-  `RawWordLoad`/`RawWordStore` ignore the IR's `unit` (a `vload` reads 8 bytes at an 8-byte stride
-  where the native w32 lane reads 4 at 4) and `__box_int` is the IDENTITY of its argument, so an Int
-  literal in [2^28, 2^31) crosses as a raw integer. Both are the widening phase's red-first inputs.
+  artifact through the wasm2js sidecar under `OSIER_NO_WASM=1`. THE REGISTERED SET IS A MEASURED
+  LIST, never "every native row": a compile refusal in the js batch kills the batch and hides every
+  other verdict (run.js writes no `err ` bundle for a js lowering refusal). Since P2/P3 it holds SIX
+  pairs — `nested`, `w32vunit`, `w32biglit`, `w32clos`, `dictbasic`, `setops` — each one measured
+  green at `QBE_WORDWIDTH=32` (stdout == its pin, rc 0) at js AND through the wasm2js sidecar. The
+  arm's FIRST row also runs the boundary probe (`tools/wasm/w32-boundary-probe.js`, 25/25 since the
+  closure port) so the marshalling ABI is a gate row, not a hand step.
+- **The frontier, named** (as-built after P2 and P3):
+  (a) THE CLOSURE CROSSING IS PORTED (P3). A JS closure crosses as the runtime's own tag-6 cell —
+  `[desc, arity<<3, handle+1, cnt<<3]`, with the NEGATIVE host marker at the descriptor's word 0 —
+  built by `__box_lambda`, read back by `__unbox_lambda`, and applied from inside wasm by a host arm
+  in BOTH dispatchers (`rt_callN` and the two-range `rt_call2r`, which had none: a boxed closure
+  applied through `Rt.apply` used to trap `table index is out of bounds`). The `argv` contract is
+  settled at the VALUE WORD: the block holds 4-byte words (the value stride) and the host reads
+  `getInt32(argv + 4*i)` — MEASURED, the old 8-byte store at a 4-byte stride answered
+  `arg1<<32 | arg0` for argument 0. `$app` unboxes a word-shaped closure read back out of a
+  wasm-built structure, and `$unboxVal` maps a tag-6 cell to its `$fnTab` function.
+  (b) SEVEN of the eleven closure-crossing rows are STILL RED and NOT for the closure seat: they get
+  as far as the closing brace and then trap inside the wasm boot (`memory access out of bounds`, no
+  `__host_call` reached) — the effect/timing family (asyncorder asyncpure dirunit fastexec nowunit
+  statplus statunit), whose blocker is the effect host, not the value model.
+  (c) 12 StreamRef rows: the JS half REFUSES `StreamRef` BY NAME with the code-11 `[fd, flags]`
+  shape spelled in the message. Porting the arm alone cannot run them — every one is a
+  `Platform.worker` program whose boot needs `Rt.hostRun`, which this emitter refuses by name
+  (`__osier_no_effect_loop`) — so the arm belongs to the unit that lowers the effect loop.
+  (d) the 3 int-literal refusals (arraybasic arraystress bitwise) are NOT the i32 band any more: the
+  fixture spells `4294967295`, outside `[-2^31, 2^31)`, i.e. an Int the 4-byte word cannot represent
+  at all — refused by name and correctly so. `fdstream` compiles and runs and dies in the host's
+  `write` seat with `EBADF` (the runtime hands it a stream word that is not an OS fd), a host-seat
+  gap at any width.
+  (e) THE TWO w32 CORRECTNESS DEBTS ARE CLOSED (P2): `RawWordLoad`/`RawWordStore` read the IR's
+  `unit` (rows `w32vunit`, `w32biglit`), and the [2^28, 2^31) Int literal boxes to a code-13 cell
+  (`$boxedInt`) instead of crossing as a raw integer.
+- **The sweep is P4's and is still OWED**: the measured list above is the SET; re-registering the
+  rest of the 113 + 8 (and the rows added since) is the sweep unit, which owns
+  `tools/wasm/w32-sweep.sh` and the row list. Nothing here may be widened by hand: register only
+  what a measurement calls MATCH, at js AND through the sidecar, over a green native twin.
 - **Per-landing protocol**: touched rows + `--emit-check` + the probe; the sweep only when the row
   set widens; TestMain full is ORCHESTRATOR-ONLY (ledger #1156).
 
