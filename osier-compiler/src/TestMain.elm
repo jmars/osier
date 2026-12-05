@@ -939,7 +939,7 @@ checks rt rawMidText =
             Err _ ->
                 False
         )
-    , check "DEFUNC U2 ARITY CEILING (the pre-check is load-bearing): a lambda whose params + captures exceed `RtLayout.maxArity` (16) is NOT lifted — the counters say `deniedArity=1, rewritten=0`, the program comes back UNCHANGED, and the site still dispatches through `rt_apply` with NO `defunc$` defun. FAIL-ABILITY: delete the pre-check and the lift makes a 17-parameter defun that `Lower` refuses outright (`qbe: defun ... has arity > 16`), so the Ok arm below stops matching"
+    , check "DEFUNC U2 ARITY CEILING (the pre-check is load-bearing): a lambda whose params + captures exceed `RtLayout.maxArity` (32) is NOT lifted — the counters say `deniedArity=1, rewritten=0`, the program comes back UNCHANGED, and the site still dispatches through `rt_apply` with NO `defunc$` defun. FAIL-ABILITY: delete the pre-check and the lift makes a 33-parameter defun that `Lower` refuses outright (`qbe: defun ... has arity > 32`), so the Ok arm below stops matching"
         (let
             out =
                 QbeDefunc.run [ defuncArityProbe ]
@@ -21593,8 +21593,8 @@ defuncIntTable =
     { defuns = Dict.fromList [ ( "U2raw.f", entry ) ], notes = [] }
 
 
-{-| U2 (b) THE ARITY CEILING: 16 lambda parameters plus ONE capture = 17, one
-over `RtLayout.maxArity`.  The closure is legal (16 parameters), so the only
+{-| U2 (b) THE ARITY CEILING: 32 lambda parameters plus ONE capture = 33, one
+over `RtLayout.maxArity`.  The closure is legal (32 parameters), so the only
 thing that can keep this program compilable is rule A's own pre-check.
 -}
 defuncArityProbe : Defun
@@ -21603,7 +21603,7 @@ defuncArityProbe =
         ps =
             List.indexedMap
                 (\i _ -> { id = i + 1, name = "p" ++ String.fromInt i })
-                (List.range 1 16)
+                (List.range 1 32)
     in
     { key = "U2arity.f"
     , value =
@@ -21613,11 +21613,11 @@ defuncArityProbe =
                 Let
                     { binders =
                         [ LetBind
-                            { binder = { id = 17, name = "k" }
+                            { binder = { id = 33, name = "k" }
                             , value = Lam { params = ps, body = Var 0 }
                             }
                         ]
-                    , body = App { fn = Var 17, args = List.map (\_ -> Lit (LNumber 0)) ps }
+                    , body = App { fn = Var 33, args = List.map (\_ -> Lit (LNumber 0)) ps }
                     }
             }
     }
