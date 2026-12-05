@@ -5552,7 +5552,6 @@ defun Rt.gcInit(dummy : val) -> val {
     // mark bit there CORRUPTS IT.  Cost: capBytes/512 bytes of VAS at 8-byte
     // granularity (2 MB at a 128 MB ceiling), of which only the pages covering
     // the reached frontier are ever touched.
-    // >>> QBE_W32-ONLY
     // THE FIRST BLOCK'S HEADER SITS BELOW heapStart (U1c-3c).  A block's header
     // is the two VALUE words before its body (`vstore(cursor, -2)` / `-1`), so
     // the first block's header is at heapStart - 8 at 4 bytes.  With the map
@@ -5573,10 +5572,6 @@ defun Rt.gcInit(dummy : val) -> val {
     // 8 MB dies legitimately on both arms): rc 1 "out of memory" unfixed,
     // rc 0 out=131240 once the +16 was in both texts, 3/3 each.
     word bmBytes = capBytes / 64 + 16;
-    // <<< QBE_W32-ONLY
-    // >>> QBE_W64-ONLY
-    word bmBytes = capBytes / 64 + 16;
-    // <<< QBE_W64-ONLY
     // THE NURSERY PLAN (GC NURSERY unit) — SHARED text, present in every
     // MIDGC build, inert unless the young build's spliced-in code reads the
     // slots: youngBytes is 0 unless the ENVIRONMENT asks for the nursery
@@ -6050,12 +6045,7 @@ defun Rt.allocKind(code : val, count : val) -> val {
   } else {
     // THE ZEROING RUNS OVER THE BODY IN VALUE UNITS (U1c-2b): `count * 8` at 4
     // bytes would zero TWICE the block and walk into the NEXT block's header.
-    // >>> QBE_W64-ONLY
-    rawcall memset(payload(body, 0), 0, payload(count, 0) * 8);
-    // <<< QBE_W64-ONLY
-    // >>> QBE_W32-ONLY
     rawcall memset(payload(body, 0), 0, payload(count, 0) * VALBYTES);
-    // <<< QBE_W32-ONLY
     return body;
   }
 }
