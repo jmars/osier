@@ -55,7 +55,7 @@ BASE="$OUTDIR/$(basename "$LAST_SRC" .elm)"
 # There is no rt.o any more: the runtime is Mid (runtime.mid), emitted INTO the
 # .ssa, so the artifact links against libc and nothing else.  The measured
 # proof that this is a deletion and not a wish: scraping the emitted symbol set
-# of all 159 corpus groups yields $rt_call0..16, $rt_call2r, $rt_glob and
+# of all 159 corpus groups yields $rt_call0..32, $rt_call2r, $rt_glob and
 # $rt_glob_addr — all of which the .ssa itself defines — and ZERO references to
 # any symbol the old object exported.  A remaining client would be a LINK
 # ERROR here, loudly, which is the guard this comment replaces.

@@ -9807,7 +9807,7 @@ defun Rt.parseArgsGo(blk : val, j : val) -> val {
   // word-arm-corpusrun).  It used to be a PRIVATE 40 on both arms — "agreed by
   // writer and reader, so correct" — and that was WRONG IN THE DIRECTION THAT
   // DROPS LIVE VALUES: `Rt.main` registers the buffer with
-  // `Rt.rootPushValueArray(abuf, abuf + 640)`, and a kind-2 root's COUNT is the
+  // `Rt.rootPushValueArray(abuf, abuf + 1280)`, and a kind-2 root's COUNT is the
   // number of VALUES the collector scans at the layout's stride (8 on the word
   // arm), so at a 40-byte pitch the scan covered `8 * nargs` bytes of a region
   // whose args sit at `40 * j` — arg 1 was OUTSIDE the root for any nargs <= 5,
@@ -9815,13 +9815,13 @@ defun Rt.parseArgsGo(blk : val, j : val) -> val {
   // registration and `rt_callN` would have handed the entry a stale Value.
   // Twinning the pitch makes the region exactly `nargs` Values, which is what
   // the registration already says.  The WRITER below and the READERS in
-  // `Rt.main` (`a1 .. a15`) move TOGETHER or the entry reads its arguments from
+  // `Rt.main` (`a1 .. a31`) move TOGETHER or the entry reads its arguments from
   // the wrong cells — `word-arm-corpusrun.sh` is the row that catches a
   // one-sided move (120 registered argument vectors, both arms, stdout+rc).
   // (VAL-REMOVAL V1/U1c-2b-fix PART 4) THE PITCH IS `VALBYTES`, NOT 8.  At 8
   // bytes the two are the same number, which is why the one-sided 8 survived:
-  // the READER (Rt.main's `a1 .. a15`, `abuf + VALBYTES*j`) and the ROOT
-  // REGISTRATION (`rootPushValueArray(abuf, abuf + 640)` = `nargs` Values at
+  // the READER (Rt.main's `a1 .. a31`, `abuf + VALBYTES*j`) and the ROOT
+  // REGISTRATION (`rootPushValueArray(abuf, abuf + 1280)` = `nargs` Values at
   // the layout's stride) both move with the layout, and only this writer did
   // not — so at 4 bytes arg `j` was written at `8*j` and read at `4*j`, and
   // every argument past the first landed outside the registered root.
@@ -9863,7 +9863,7 @@ defun Rt.parseArgsGo(blk : val, j : val) -> val {
 
 defun Rt.main(argc : word, argv : word) -> word {
   word usage = rawstr("usage: <prog> <entry-name> [int|float-arg ...]\n");
-  word toomany = rawstr("qbe-rt: >16 entry args not supported\n");
+  word toomany = rawstr("qbe-rt: >32 entry args not supported\n");
   word u = if (mkbool(argc < 2)) {
     val len = call Rt.cStrLenGo(mknum(usage), mknum(0));
     rawcall write(2, usage, payload(len, 0));
@@ -9874,7 +9874,7 @@ defun Rt.main(argc : word, argv : word) -> word {
   };
   word nargs = argc - 2;
   word argvMode = rawcall getenv(rawstr("AOTRUN_ARGV"));
-  word t = if (mkbool(argvMode == 0) && mkbool(nargs > 16)) {
+  word t = if (mkbool(argvMode == 0) && mkbool(nargs > 32)) {
     val len2 = call Rt.cStrLenGo(mknum(toomany), mknum(0));
     rawcall write(2, toomany, payload(len2, 0));
     rawcall exit(2);
@@ -10037,7 +10037,7 @@ defun Rt.main(argc : word, argv : word) -> word {
   wstore(rawcall rt_glob_addr(), 13, ntailstage != 0);
   word tsbuf = rawcall malloc(120);
   wstore(rawcall rt_glob_addr(), 12, tsbuf);
-  word abuf = rawcall malloc(648);
+  word abuf = rawcall malloc(1288);
   word entry_nargs = payload(mkbool(argvMode != 0) ? mknum(0) : mknum(nargs), 0);
   word pblk = rawcall malloc(24);
   wstore(pblk, 0, abuf);
@@ -10064,15 +10064,17 @@ defun Rt.main(argc : word, argv : word) -> word {
   // A kind-2 registration's COUNT is the number of VALUES the collector scans
   // at the LAYOUT's stride (`Rt.gcScavRoots`/`gcMarkRoots` read the i32 at `np`
   // and call `gcScanValueArray`), so the region must be a real Value array: the
-  // args at `a1 .. a15`, one per 40 bytes on the val arm and one per 8 on the
-  // word arm.  The count cell (word 80 = byte 640) is OUTSIDE the scanned
-  // region on BOTH arms — 16 args is the most `Rt.main` admits (`nargs > 16` is
-  // the usage error), so the region is 40*16 = 640 bytes on the val arm (the
-  // cell starts AT 640) and 8*16 = 128 on the word arm.  That matters: the cell
-  // holds a raw i64 count, not a Value, and a scan that reached it would read
-  // it as one.  TestMain pins the arithmetic per arm.
-  wstore(abuf, 80, entry_nargs);
-  call Rt.rootPushValueArray(abuf, abuf + 640);
+  // args at `a1 .. a31`, one per value word (8 bytes at QBE_WORDWIDTH=64, 4 at
+  // 32).  The count cell (word 160 = byte 1280) is OUTSIDE the scanned region
+  // on BOTH arms — 32 args is the most `Rt.main` admits (`nargs > 32` is the
+  // usage error), so the live region is 32*8 = 256 bytes at 64 and 32*4 = 128
+  // at 32, and 1280 is past 32 cells at ANY cell size this tree has ever
+  // emitted (the retired 40-byte val cell is the widest, 40*32 = 1280, and the
+  // cell starts where that would end).  THAT matters: the cell holds a raw i64
+  // count, not a Value, and a scan that reached it would read it as one.  The
+  // bound is `RtLayout.maxArity`'s (32) and every number here moves with it.
+  wstore(abuf, 160, entry_nargs);
+  call Rt.rootPushValueArray(abuf, abuf + 1280);
   // >>> QBE_W32-ONLY
   // (RESIDUALS-A) `argv` IS A C-STACK POINTER AND IS BOXED ON THE NEXT LINE:
   // copy it (the pointer array AND every string in it) to the low C heap first.
@@ -10100,6 +10102,22 @@ defun Rt.main(argc : word, argv : word) -> word {
   word a13 = abuf + VALBYTES13;
   word a14 = abuf + VALBYTES14;
   word a15 = abuf + VALBYTES15;
+  word a16 = abuf + VALBYTES16;
+  word a17 = abuf + VALBYTES17;
+  word a18 = abuf + VALBYTES18;
+  word a19 = abuf + VALBYTES19;
+  word a20 = abuf + VALBYTES20;
+  word a21 = abuf + VALBYTES21;
+  word a22 = abuf + VALBYTES22;
+  word a23 = abuf + VALBYTES23;
+  word a24 = abuf + VALBYTES24;
+  word a25 = abuf + VALBYTES25;
+  word a26 = abuf + VALBYTES26;
+  word a27 = abuf + VALBYTES27;
+  word a28 = abuf + VALBYTES28;
+  word a29 = abuf + VALBYTES29;
+  word a30 = abuf + VALBYTES30;
+  word a31 = abuf + VALBYTES31;
   word fslot = rawcall malloc(8);
   word modelslot = rawcall malloc(40);
   // >>> QBE_W64-ONLY
@@ -10406,6 +10424,526 @@ defun Rt.main(argc : word, argv : word) -> word {
     } else {
       return 0;
     };
+    word wa17 = if (mkbool(arity == 17)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word wr17 = aggcall val rawsym("rt_callw17")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa18 = if (mkbool(arity == 18)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word wr18 = aggcall val rawsym("rt_callw18")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa19 = if (mkbool(arity == 19)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word wr19 = aggcall val rawsym("rt_callw19")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa20 = if (mkbool(arity == 20)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word wr20 = aggcall val rawsym("rt_callw20")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa21 = if (mkbool(arity == 21)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word wr21 = aggcall val rawsym("rt_callw21")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa22 = if (mkbool(arity == 22)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word wr22 = aggcall val rawsym("rt_callw22")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa23 = if (mkbool(arity == 23)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word wr23 = aggcall val rawsym("rt_callw23")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa24 = if (mkbool(arity == 24)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word wr24 = aggcall val rawsym("rt_callw24")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa25 = if (mkbool(arity == 25)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word wr25 = aggcall val rawsym("rt_callw25")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa26 = if (mkbool(arity == 26)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word wr26 = aggcall val rawsym("rt_callw26")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa27 = if (mkbool(arity == 27)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word wr27 = aggcall val rawsym("rt_callw27")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa28 = if (mkbool(arity == 28)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word x27 = payload(vecload(a27, 0), 0);
+      word wr28 = aggcall val rawsym("rt_callw28")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa29 = if (mkbool(arity == 29)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word x27 = payload(vecload(a27, 0), 0);
+      word x28 = payload(vecload(a28, 0), 0);
+      word wr29 = aggcall val rawsym("rt_callw29")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa30 = if (mkbool(arity == 30)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word x27 = payload(vecload(a27, 0), 0);
+      word x28 = payload(vecload(a28, 0), 0);
+      word x29 = payload(vecload(a29, 0), 0);
+      word wr30 = aggcall val rawsym("rt_callw30")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa31 = if (mkbool(arity == 31)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word x27 = payload(vecload(a27, 0), 0);
+      word x28 = payload(vecload(a28, 0), 0);
+      word x29 = payload(vecload(a29, 0), 0);
+      word x30 = payload(vecload(a30, 0), 0);
+      word wr31 = aggcall val rawsym("rt_callw31")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
+    word wa32 = if (mkbool(arity == 32)) {
+      word x0 = payload(vecload(abuf, 0), 0);
+      word x1 = payload(vecload(a1, 0), 0);
+      word x2 = payload(vecload(a2, 0), 0);
+      word x3 = payload(vecload(a3, 0), 0);
+      word x4 = payload(vecload(a4, 0), 0);
+      word x5 = payload(vecload(a5, 0), 0);
+      word x6 = payload(vecload(a6, 0), 0);
+      word x7 = payload(vecload(a7, 0), 0);
+      word x8 = payload(vecload(a8, 0), 0);
+      word x9 = payload(vecload(a9, 0), 0);
+      word x10 = payload(vecload(a10, 0), 0);
+      word x11 = payload(vecload(a11, 0), 0);
+      word x12 = payload(vecload(a12, 0), 0);
+      word x13 = payload(vecload(a13, 0), 0);
+      word x14 = payload(vecload(a14, 0), 0);
+      word x15 = payload(vecload(a15, 0), 0);
+      word x16 = payload(vecload(a16, 0), 0);
+      word x17 = payload(vecload(a17, 0), 0);
+      word x18 = payload(vecload(a18, 0), 0);
+      word x19 = payload(vecload(a19, 0), 0);
+      word x20 = payload(vecload(a20, 0), 0);
+      word x21 = payload(vecload(a21, 0), 0);
+      word x22 = payload(vecload(a22, 0), 0);
+      word x23 = payload(vecload(a23, 0), 0);
+      word x24 = payload(vecload(a24, 0), 0);
+      word x25 = payload(vecload(a25, 0), 0);
+      word x26 = payload(vecload(a26, 0), 0);
+      word x27 = payload(vecload(a27, 0), 0);
+      word x28 = payload(vecload(a28, 0), 0);
+      word x29 = payload(vecload(a29, 0), 0);
+      word x30 = payload(vecload(a30, 0), 0);
+      word x31 = payload(vecload(a31, 0), 0);
+      word wr32 = aggcall val rawsym("rt_callw32")(code, 0, wout, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30, x31);
+      vecstore(rcell, 0, mknum(wload(wout, 0)));
+      wstore(fslot, 0, rcell);
+      return 0;
+    } else {
+      return 0;
+    };
     return 0;
   } else {
     return 0;
@@ -10548,6 +11086,118 @@ defun Rt.main(argc : word, argv : word) -> word {
   word d16 = if (mkbool(arityRaw == 16)) {
     word r16 = aggcall val rawsym("rt_call16")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
     wstore(fslot, 0, r16);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d17 = if (mkbool(arityRaw == 17)) {
+    word r17 = aggcall val rawsym("rt_call17")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16);
+    wstore(fslot, 0, r17);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d18 = if (mkbool(arityRaw == 18)) {
+    word r18 = aggcall val rawsym("rt_call18")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17);
+    wstore(fslot, 0, r18);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d19 = if (mkbool(arityRaw == 19)) {
+    word r19 = aggcall val rawsym("rt_call19")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18);
+    wstore(fslot, 0, r19);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d20 = if (mkbool(arityRaw == 20)) {
+    word r20 = aggcall val rawsym("rt_call20")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19);
+    wstore(fslot, 0, r20);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d21 = if (mkbool(arityRaw == 21)) {
+    word r21 = aggcall val rawsym("rt_call21")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20);
+    wstore(fslot, 0, r21);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d22 = if (mkbool(arityRaw == 22)) {
+    word r22 = aggcall val rawsym("rt_call22")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21);
+    wstore(fslot, 0, r22);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d23 = if (mkbool(arityRaw == 23)) {
+    word r23 = aggcall val rawsym("rt_call23")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22);
+    wstore(fslot, 0, r23);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d24 = if (mkbool(arityRaw == 24)) {
+    word r24 = aggcall val rawsym("rt_call24")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23);
+    wstore(fslot, 0, r24);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d25 = if (mkbool(arityRaw == 25)) {
+    word r25 = aggcall val rawsym("rt_call25")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24);
+    wstore(fslot, 0, r25);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d26 = if (mkbool(arityRaw == 26)) {
+    word r26 = aggcall val rawsym("rt_call26")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25);
+    wstore(fslot, 0, r26);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d27 = if (mkbool(arityRaw == 27)) {
+    word r27 = aggcall val rawsym("rt_call27")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26);
+    wstore(fslot, 0, r27);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d28 = if (mkbool(arityRaw == 28)) {
+    word r28 = aggcall val rawsym("rt_call28")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27);
+    wstore(fslot, 0, r28);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d29 = if (mkbool(arityRaw == 29)) {
+    word r29 = aggcall val rawsym("rt_call29")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28);
+    wstore(fslot, 0, r29);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d30 = if (mkbool(arityRaw == 30)) {
+    word r30 = aggcall val rawsym("rt_call30")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29);
+    wstore(fslot, 0, r30);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d31 = if (mkbool(arityRaw == 31)) {
+    word r31 = aggcall val rawsym("rt_call31")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30);
+    wstore(fslot, 0, r31);
+    return 0;
+  } else {
+    return 0;
+  };
+  word d32 = if (mkbool(arityRaw == 32)) {
+    word r32 = aggcall val rawsym("rt_call32")(code, 0, abuf, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31);
+    wstore(fslot, 0, r32);
     return 0;
   } else {
     return 0;
@@ -11191,8 +11841,88 @@ defun Rt.callArity(disp : val) -> val {
                                   word r = aggcall val rawsym("rt_call15")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14);
                                   return vecload(r, 0);
                                 } else {
-                                  word r = aggcall val rawsym("rt_call16")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15);
-                                  return vecload(r, 0);
+                                  if (mkbool(arity == 16)) {
+                                    word r = aggcall val rawsym("rt_call16")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15);
+                                    return vecload(r, 0);
+                                  } else {
+                                    if (mkbool(arity == 17)) {
+                                      word r = aggcall val rawsym("rt_call17")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16);
+                                      return vecload(r, 0);
+                                    } else {
+                                      if (mkbool(arity == 18)) {
+                                        word r = aggcall val rawsym("rt_call18")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17);
+                                        return vecload(r, 0);
+                                      } else {
+                                        if (mkbool(arity == 19)) {
+                                          word r = aggcall val rawsym("rt_call19")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18);
+                                          return vecload(r, 0);
+                                        } else {
+                                          if (mkbool(arity == 20)) {
+                                            word r = aggcall val rawsym("rt_call20")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19);
+                                            return vecload(r, 0);
+                                          } else {
+                                            if (mkbool(arity == 21)) {
+                                              word r = aggcall val rawsym("rt_call21")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20);
+                                              return vecload(r, 0);
+                                            } else {
+                                              if (mkbool(arity == 22)) {
+                                                word r = aggcall val rawsym("rt_call22")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21);
+                                                return vecload(r, 0);
+                                              } else {
+                                                if (mkbool(arity == 23)) {
+                                                  word r = aggcall val rawsym("rt_call23")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22);
+                                                  return vecload(r, 0);
+                                                } else {
+                                                  if (mkbool(arity == 24)) {
+                                                    word r = aggcall val rawsym("rt_call24")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23);
+                                                    return vecload(r, 0);
+                                                  } else {
+                                                    if (mkbool(arity == 25)) {
+                                                      word r = aggcall val rawsym("rt_call25")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24);
+                                                      return vecload(r, 0);
+                                                    } else {
+                                                      if (mkbool(arity == 26)) {
+                                                        word r = aggcall val rawsym("rt_call26")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25);
+                                                        return vecload(r, 0);
+                                                      } else {
+                                                        if (mkbool(arity == 27)) {
+                                                          word r = aggcall val rawsym("rt_call27")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26);
+                                                          return vecload(r, 0);
+                                                        } else {
+                                                          if (mkbool(arity == 28)) {
+                                                            word r = aggcall val rawsym("rt_call28")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26, buf + VALBYTES27);
+                                                            return vecload(r, 0);
+                                                          } else {
+                                                            if (mkbool(arity == 29)) {
+                                                              word r = aggcall val rawsym("rt_call29")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26, buf + VALBYTES27, buf + VALBYTES28);
+                                                              return vecload(r, 0);
+                                                            } else {
+                                                              if (mkbool(arity == 30)) {
+                                                                word r = aggcall val rawsym("rt_call30")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26, buf + VALBYTES27, buf + VALBYTES28, buf + VALBYTES29);
+                                                                return vecload(r, 0);
+                                                              } else {
+                                                                if (mkbool(arity == 31)) {
+                                                                  word r = aggcall val rawsym("rt_call31")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26, buf + VALBYTES27, buf + VALBYTES28, buf + VALBYTES29, buf + VALBYTES30);
+                                                                  return vecload(r, 0);
+                                                                } else {
+                                                                  word r = aggcall val rawsym("rt_call32")(code, caps, buf, buf + VALBYTES, buf + VALBYTES2, buf + VALBYTES3, buf + VALBYTES4, buf + VALBYTES5, buf + VALBYTES6, buf + VALBYTES7, buf + VALBYTES8, buf + VALBYTES9, buf + VALBYTES10, buf + VALBYTES11, buf + VALBYTES12, buf + VALBYTES13, buf + VALBYTES14, buf + VALBYTES15, buf + VALBYTES16, buf + VALBYTES17, buf + VALBYTES18, buf + VALBYTES19, buf + VALBYTES20, buf + VALBYTES21, buf + VALBYTES22, buf + VALBYTES23, buf + VALBYTES24, buf + VALBYTES25, buf + VALBYTES26, buf + VALBYTES27, buf + VALBYTES28, buf + VALBYTES29, buf + VALBYTES30, buf + VALBYTES31);
+                                                                  return vecload(r, 0);
+                                                                }
+                                                              }
+                                                            }
+                                                          }
+                                                        }
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            }
+                                          }
+                                        }
+                                      }
+                                    }
+                                  }
                                 }
                               }
                             }

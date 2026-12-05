@@ -375,7 +375,7 @@ its ROW behind, see `loadArm`), and refuse a malformed file loudly.
 
 THE REGIONS ARE THE ONLY TEXT MECHANISM LEFT.  The inline-constant
 substitution that used to run HERE, over the lines this function kept, is gone
-(width phase 1, sub-phase 2): `VALBYTES` .. `VALBYTES15`, `HDRBYTES`, `RSBIT`
+(width phase 1, sub-phase 2): `VALBYTES` .. `VALBYTES31`, `HDRBYTES`, `RSBIT`
 and `FWDBIT` are BUILTINS now (`Ast.WidthConst`), parsed like any other atom
 and resolved to the width's value by the LOWERER (`LowerToIr.buildBuiltin`).
 
@@ -429,7 +429,9 @@ spliceArm width source =
         -- defunc pass lifts this `let`-bound `go` once per use site and the
         -- lifted defun's arity is params + captures, so eleven params plus the
         -- captures crossed rt_callN's 16-parameter table (`--emit-check`:
-        -- `Mid.Rt.go$lift_10 has arity > 16`).
+        -- `Mid.Rt.go$lift_10 has arity > 16`, measured when the bound WAS 16;
+        -- it is 32 now, so the crossing that motivated this can no longer
+        -- happen — the shape is kept because one record beats eleven params).
         go : List String -> SpliceState -> List String -> Result String (List String)
         go lines st acc =
             case lines of
@@ -2261,7 +2263,7 @@ rtDeps =
         , -- ===== the stage-6 B1 apply family.  Rt.apply/Rt.apply-tail are
           -- rawAbi WRAPPERS (root the caller's f/args, then hand off); their
           -- one RawCall edge each is the val-ABI LOOP.  The loops reach
-          -- Rt.callArity (the 17-arm rt_callN dispatch) and Rt.copyWords (the
+          -- Rt.callArity (the 33-arm rt_callN dispatch) and Rt.copyWords (the
           -- raw-word Value-array copy) and Rt.die (the non-function/
           -- closure-env panics — already a driverSeed, so these are closure
           -- edges, not new roots).  rt_callN is an aggcall (RawCallAgg — NOT

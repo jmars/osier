@@ -222,7 +222,7 @@ module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitModuleAt, pinnedMaxPage
 --
 --   * THE TABLE (section 4) plus ONE ACTIVE ELEMENT SEGMENT (section 9) over
 --     every REACHED defun in reach order, followed by the SYNTHESIZED
---     DISPATCHERS `rt_call0` .. `rt_call16` and `rt_call2r` — the wasm analog of
+--     DISPATCHERS `rt_call0` .. `rt_call32` and `rt_call2r` — the wasm analog of
 --     `Mid.Qbe.Lower.rtCallFuncs`/`rtCallTwoRange` (:19229/:19303) and of the
 --     `qbe_meta` table it publishes.  A table index is a SLOT NUMBER and tables
 --     are a separate index space, so no function/import/export index moves;
@@ -254,7 +254,7 @@ module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitModuleAt, pinnedMaxPage
 --   * THE CONVENTION, in one sentence: in THIS lane a `rawsym` argument is a
 --     `Mid` KEY (`W8bMem.ident`), because the function table is keyed by `Mid`
 --     key — reached defuns in reach order, then the synthesized
---     `rt_call0`..`rt_call16`/`rt_call2r` dispatchers, which the runtime names
+--     `rt_call0`..`rt_call32`/`rt_call2r` dispatchers, which the runtime names
 --     unmangled on both lanes anyway.  The QBE lane instead bakes the symbol
 --     verbatim as a LINKER symbol, so a user defun there needs the MANGLED label
 --     (`q_W8bMem_x2eident`) — the divergence W8b's result recorded as finding
@@ -5591,7 +5591,7 @@ emitUnsafe st node =
                             refuse
                                 ("the function symbol rawSym \""
                                     ++ sym
-                                    ++ "\" (it is not in this module's function table — the table holds the reached defuns by key and the synthesized rt_call0..rt_call16/rt_call2r dispatchers, and a name outside that set is a QBE-mangled label or a defun the reach did not take"
+                                    ++ "\" (it is not in this module's function table — the table holds the reached defuns by key and the synthesized rt_call0..rt_call32/rt_call2r dispatchers, and a name outside that set is a QBE-mangled label or a defun the reach did not take"
                                     ++ (if st.fx.word32 then
                                             ", and the only data symbol the word arm resolves is \"" ++ RtGc.globDataSym ++ "\""
 

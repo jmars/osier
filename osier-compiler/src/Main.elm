@@ -352,8 +352,9 @@ translation site for the node driver (VR3b1: the vector is a record because the
 positional form crossed the language's own 16-parameter ceiling — see
 `Mid.QbeModule.Flags`).  `cseLevel` is THE CONTRACTION FAMILY's attribution level: it rides the
 slot the RETIRED collector switch (zighost Z0) left, because `Mid.Qbe.Lower`'s
-parameter list is at the language's own 16-argument ceiling and a 17th would be
-`err qbe: defun ... has arity > 16` when the compiler compiles itself.
+parameter list is at the language's own argument ceiling (32) and one more
+would be `err qbe: defun ... has arity > 32` when the compiler compiles
+itself.
 -}
 toQbeFlags : Flags -> QbeModule.Flags
 toQbeFlags flags =

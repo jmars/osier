@@ -188,8 +188,9 @@ callee directly; the generic apply chain `tcall`s
 `Rt.apply-tail → Rt.applyTailGo → rt_call2r → the closure`; every closure body
 returns the finished value — `:val` on the val arm, the WORD (`l`) on the word
 arm since FM-1 (`d9f73bb`, see the frame-arc section at the foot of this file).
-The 17-arm linear if-chain survives only in
-`Rt.callArity` (the APPLIER seat, a different consumer).  What the tail path
+The linear if-chain survives only in
+`Rt.callArity` (the APPLIER seat, a different consumer) — 17 arms when this
+was written, 33 since the arity ceiling went 16 -> 32.  What the tail path
 costs now is measured by `qbe-check.sh`'s `tail-perf` (6x bound against the
 frozen reference) and `clostail-big` (constant stack at 1e6 hops under an owned
 8 MiB stack), not by this section.

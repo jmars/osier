@@ -1480,11 +1480,14 @@ type Builtin
       WidthConst WidthConst
 
 
-{-| The 18 width constants, by name.  `ValBytes` is ONE value word in bytes;
+{-| The 34 width constants, by name.  `ValBytes` is ONE value word in bytes;
 `ValBytesAt k` is the k-th one (`k` >= 2), which is what an argument block's
 pitch needs — one instruction at both widths, which is why the family exists
-instead of an index times `ValBytes`.  `HdrBytes` is the GC header (two value
-words).  `RsBit`/`FwdBit` are the collector's remembered-set and forward bits.
+instead of an index times `ValBytes`.  The range is `RtLayout.maxArity`'s: an
+argument block pitches up to `VALBYTES31` (arity 32's last parameter), and a
+spelling outside this list is not a builtin.  `HdrBytes` is the GC header (two
+value words).  `RsBit`/`FwdBit` are the collector's remembered-set and forward
+bits.
 
 The VALUES are the width's, not this module's: 8/16/2^61/2^62 at eight bytes,
 4/8/2^28/2^29 at four.  `Mid.Rt.widthTokens` held the same table; the shape it
@@ -2180,7 +2183,7 @@ allBuiltins =
     , WidthConst RsBit
     , WidthConst FwdBit
     ]
-        ++ List.map (\k -> WidthConst (ValBytesAt k)) (List.range 2 15)
+        ++ List.map (\k -> WidthConst (ValBytesAt k)) (List.range 2 31)
 
 
 -- ==================== THE SOURCE-POSITION SEAT (U1) ====================

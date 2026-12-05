@@ -18,7 +18,7 @@ module Mid.Qbe.Defunc exposing (Counts, Output, run, zeroCounts)
 --       the head of an `App` whose argument count equals the lambda's parameter
 --       count (saturated);
 --   (c) `params ++ captures` fits the language's own arity ceiling
---       (`RtLayout.maxArity` = 16, the `rt_callN` table bound) — otherwise the
+--       (`RtLayout.maxArity` = 32, the `rt_callN` table bound) — otherwise the
 --       site is left alone rather than lifted into a defun `Lower` refuses;
 --   (d) the lifted defun is keyed `defunc$<defunKey>$<n>`, `n` the first index
 --       whose key collides with NO program key and no `Rt.*` key; its

@@ -1930,15 +1930,24 @@ epKindHstr =
 
 
 -- ============================ the arity ceiling ============================
--- The `rt_call0..rt_call16` dispatch-table bound.  NOT a QBE or C ABI limit:
--- QBE takes any fixed argument list; the table is how `rt_apply` bridges a
--- runtime code pointer to a fixed-arity call.  `tools/qbe/rt.zig`'s
--- `max_arity` is the same number and is asserted against this one.
+-- The `rt_call0..rt_call32` dispatch-table bound.  NOT a QBE or C ABI limit:
+-- QBE takes any fixed argument list (MEASURED: both the vendored qbe and
+-- upstream parse and lower 40-argument defuns and calls, stack-spilling past
+-- the 6 int + 8 SSE registers correctly); the table is how `rt_apply` bridges
+-- a runtime code pointer to a fixed-arity call, so THIS number is the one
+-- ceiling in the tree that is ours.
+--
+-- 32 = 2x the old 16, a power of two.  Raising it is a range change in
+-- `Mid.Qbe.Lower.rtCallFuncs`/`rtCallwFuncs` and `Mid.Wasm.Emit.dispatchers`,
+-- but the HAND-WRITTEN ladders in `runtime.mid` (Rt.callArity, Rt.main's two)
+-- must gain the matching arms: they end at the top dispatcher, so an arity
+-- the table can emit but a ladder does not test would dispatch the last arm
+-- and read parameters past the argument block (silent corruption).
 
 
 maxArity : Int
 maxArity =
-    16
+    32
 
 
 
