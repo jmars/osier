@@ -33,6 +33,132 @@
 const fs = require('fs');
 const path = require('path');
 
+// ==================== --trace-inputs: THE MEASURED-INPUTS TRIPWIRE =======
+// (handoff-test-runner-plan §B / the P1 slice of the one test runner.)
+//
+//   node run.js --trace-inputs <trace.json> [the same args as any compile]
+//
+// writes, on exit, a JSON record of EVERY file this process READ or PROBED and
+// every QBE_*/OSIER_* knob in the environment.  tools/test-runner/runner.js
+// hashes exactly that set into a unit's cache key, so a cache hit can only be
+// served for bytes the compile actually consumed.  An input the trace misses
+// is an input the key cannot cover — which is the stale-artifact hole this
+// closes (`run.js`'s fixed CORPUS and the ambient knobs were invisible to the
+// key before it).
+//
+// WHY WRAPPING AND NOT A LIST: a hand-maintained list rots — a ninth core-lib
+// or a new reader path is an input the key silently forgets, and nothing goes
+// red.  These are the fs entry points THIS driver uses; anything it opens is
+// recorded by construction, in the order the fs call is made.
+//
+// WHY HERE: the wrapping is installed before the module-load reads of CORPUS
+// and runtime.mid below, because a trace that starts after them cannot see
+// them.  (That is also why the flag is parsed and stripped by hand here rather
+// than in main()'s argv loop.)
+//
+// PATHS are repo-relative when they resolve under the compiler's parent
+// directory, so a cache stays valid across checkouts and worktrees; anything
+// else (a seam's expanded copy under /tmp, /usr, ...) is absolute and is
+// recorded as such.
+//
+// A PROBE is a statSys/existsSync, not a read: its ANSWER is an input too.  A
+// `.mid` import that resolves to nothing today is recorded as absent, so a file
+// appearing at that path later moves the key instead of being ignored.
+const TRACE_ARG = (() => {
+  for (let i = 2; i < process.argv.length; i++) {
+    const a = process.argv[i];
+    if (a === '--trace-inputs') return { i, n: 2, out: process.argv[i + 1] || '' };
+    const m = /^--trace-inputs=(.*)$/.exec(a);
+    if (m) return { i, n: 1, out: m[1] };
+  }
+  return null;
+})();
+const TRACE = TRACE_ARG ? { out: TRACE_ARG.out, reads: new Map(), probes: new Map(), skip: false } : null;
+if (TRACE) {
+  if (!TRACE.out) {
+    console.error('run.js: --trace-inputs needs a file path');
+    process.exit(2);
+  }
+  const traceRoot = path.resolve(__dirname, '..');
+  const nameOf = (p) => {
+    if (typeof p !== 'string') return null; // a file DESCRIPTOR, not a path
+    const abs = path.resolve(p);
+    if (abs === traceRoot) return '.';
+    return abs.startsWith(traceRoot + path.sep) ? abs.slice(traceRoot.length + 1) : abs;
+  };
+  const traceCrypto = require('crypto');
+  const noteRead = (p, buf) => {
+    const n = nameOf(p);
+    if (n === null || TRACE.reads.has(n)) return;
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf));
+    TRACE.reads.set(n, {
+      path: n,
+      sha256: traceCrypto.createHash('sha256').update(b).digest('hex'),
+      bytes: b.length,
+    });
+  };
+  const noteProbe = (p, isFile) => {
+    const n = nameOf(p);
+    if (n === null || TRACE.probes.has(n)) return;
+    TRACE.probes.set(n, { path: n, isFile });
+  };
+  const realReadFileSync = fs.readFileSync;
+  fs.readFileSync = function (file, ...rest) {
+    const buf = realReadFileSync.call(fs, file, ...rest);
+    noteRead(file, buf);
+    return buf;
+  };
+  const realStatSync = fs.statSync;
+  fs.statSync = function (p, ...rest) {
+    try {
+      const st = realStatSync.call(fs, p, ...rest);
+      noteProbe(p, st.isFile());
+      return st;
+    } catch (e) {
+      noteProbe(p, false); // the ABSENCE is the answer, and the input
+      throw e;
+    }
+  };
+  const realExistsSync = fs.existsSync;
+  fs.existsSync = function (p) {
+    const r = realExistsSync.call(fs, p);
+    noteProbe(p, r === true);
+    return r;
+  };
+  // THE KNOB RULE, mirrored by the runner's knobsOf(): every QBE_*/OSIER_*
+  // name the environment holds, plus RUN_STACK_KB.  A knob ABSENT is a knob at
+  // its default, and every default lives in this file's byte hash (which is in
+  // the key), so a changed default cannot hide behind an absent env entry.
+  const KNOB_RE = /^(QBE_|OSIER_)|^RUN_STACK_KB$/;
+  process.on('exit', () => {
+    // A parent that re-execs for RUN_STACK_KB writes nothing: the CHILD
+    // inherits the flag and writes the complete trace (the parent has seen
+    // only the module-load corpus reads).
+    if (TRACE.skip) return;
+    const knobs = {};
+    for (const k of Object.keys(process.env).filter((k) => KNOB_RE.test(k)).sort()) {
+      knobs[k] = process.env[k];
+    }
+    const doc = {
+      version: 1,
+      driver: path.basename(__filename),
+      reads: Array.from(TRACE.reads.values()).sort((a, b) => (a.path < b.path ? -1 : 1)),
+      probes: Array.from(TRACE.probes.values()).sort((a, b) => (a.path < b.path ? -1 : 1)),
+      knobs,
+    };
+    try {
+      fs.writeFileSync(TRACE.out, JSON.stringify(doc, null, 2) + '\n');
+      console.error(
+        `run.js: traced ${doc.reads.length} file${doc.reads.length === 1 ? '' : 's'}, ` +
+          `${doc.probes.length} probe${doc.probes.length === 1 ? '' : 's'}, ` +
+          `${Object.keys(knobs).length} knob${Object.keys(knobs).length === 1 ? '' : 's'} -> ${TRACE.out}`
+      );
+    } catch (e) {
+      console.error(`run.js: could not write the input trace ${TRACE.out}: ${e.message}`);
+    }
+  });
+}
+
 // The fixed corpus, in the order Main/run.js historically appended them:
 // Prelude, Runtime, then the eight elm/core ports (Dict/Set/Maybe/Result/
 // Tuple live in core-libs/ — NOT src/ — because elm's ambiguity check
@@ -711,6 +837,9 @@ const QBE_ENTRY = process.env.QBE_ENTRY || '';
 // using the ordinary entry points.  Unset => no re-exec, no behaviour change.
 // (This is the same mechanism the retired MIDTIER_STACK knob provided.)
 if (process.env.RUN_STACK_KB && !process.env.RUN_STACK_KB_DONE) {
+  // The flag stays in argv for the child (it passes process.argv.slice(1)),
+  // and this process writes no trace: the child sees every read this one does.
+  if (TRACE) TRACE.skip = true;
   const res = require('child_process').spawnSync(
     process.execPath,
     ['--stack-size=' + process.env.RUN_STACK_KB].concat(process.argv.slice(1)),
@@ -718,6 +847,12 @@ if (process.env.RUN_STACK_KB && !process.env.RUN_STACK_KB_DONE) {
   );
   process.exit(res.status === null ? 1 : res.status);
 }
+
+// The trace flag has done its job (the wrappers are installed and the re-exec
+// case is the child's): strip it so every argument parser below — usage(),
+// --stage, --interpret, --batch and the single-fixture lane — sees exactly the
+// compile it was handed.
+if (TRACE_ARG) process.argv.splice(TRACE_ARG.i, TRACE_ARG.n);
 
 const { Elm } = require('./compiler.js');
 
@@ -1049,7 +1184,8 @@ function usage() {
     '       OSIER_BACKEND=js QBE_WORDWIDTH=32 QBE_ENTRY=<Mod>.<fn> node run.js <input1.elm> [input2.elm ...] <output.js>\n' +
     '       QBE_ENTRY=<Mod>.<fn> node run.js --stage <Gen>.<entry> <gen1.elm> [gen2.elm ...] -- <input1.elm> [input2.elm ...] <output.ssa>\n' +
     '       node run.js --interpret [--dump|--trace] <Entry.key> <src1.elm> [src2.elm ...] [-- args...]\n' +
-    '       node run.js --batch <manifest.json> [--jobs N] [--shard i/n]'
+    '       node run.js --batch <manifest.json> [--jobs N] [--shard i/n]\n' +
+    '       node run.js --trace-inputs <trace.json> [any of the above]'
   );
   process.exit(2);
 }
@@ -1341,6 +1477,14 @@ function main() {
       }
     }
     if (!shard && jobs > 1) {
+      if (TRACE) {
+        console.error(
+          'run.js: --trace-inputs cannot trace a --jobs batch — every shard is its own process, ' +
+            'so this one would record only the manifest. Trace one group per process.'
+        );
+        TRACE.skip = true; // a refused invocation leaves no half-trace behind
+        process.exit(2);
+      }
       runShards(manifestPath, groups, jobs);
       return;
     }
