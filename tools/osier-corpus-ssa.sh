@@ -35,6 +35,14 @@
 #   tools/osier-corpus-ssa.sh             # check mode: diff vs the baseline
 #   tools/osier-corpus-ssa.sh --freeze    # (re)write tools/osier-corpus-baseline.ssa.sha256
 #
+# THE FAST PATH (opt-in): OSIER_CORPUS_VIA_RUNNER=1 runs the same 197 checks
+# through tools/test-runner/runner.js, against the same content-keyed artifact
+# cache the gate's compiles fill — so a warm cache turns the whole check into
+# seconds instead of one node process per group.  It prints the same verdict
+# line, LAST, so `| tail -1` is unchanged.  A --freeze through the runner needs
+# OSIER_CORPUS_REASON (the reason is recorded).  Without the env var this script
+# behaves byte for byte as before.
+#
 # Exit: 0 = byte-identical (or frozen); 1 = DIFFERS (or a compile produced no
 # output at all — that is a failure, not a hash); 2 = tooling/prerequisite.
 set -u
@@ -51,6 +59,31 @@ command -v node >/dev/null 2>&1 || { echo "osier-corpus-ssa: node not found" >&2
 command -v jq   >/dev/null 2>&1 || { echo "osier-corpus-ssa: jq not found" >&2; exit 2; }
 [ -f "$ROOT/osier-compiler/compiler.js" ] || {
   echo "osier-corpus-ssa: osier-compiler/compiler.js missing (run build.sh)" >&2; exit 2; }
+
+# ---- the runner's fast path (opt-in) ----
+# The runner builds the same plan from this gate's manifest (ELM_GATE_MANIFEST_ONLY=1)
+# and checks each baseline entry against the content-keyed artifact cache, so an
+# artifact the gate already compiled is a VERIFIED hit (every input the compile
+# measured is re-hashed) instead of a second compile.  Opt-in: a caller that has
+# not adopted the runner keeps this script's own path, byte for byte.
+#
+# The three OSIER_CORPUS_* variables are THIS script's, but the runner hashes
+# every OSIER_* knob into a unit's key (an unkeyed knob is a stale hit waiting
+# to happen), so leaving them set would key the corpus under a name no earlier
+# run used and every unit would MISS.  They are unset for the runner, and only
+# they — any OTHER ambient knob still reaches the key, as it must.
+if [ "${OSIER_CORPUS_VIA_RUNNER:-0}" = "1" ]; then
+  if [ "$MODE" = freeze ]; then
+    [ -n "${OSIER_CORPUS_REASON:-}" ] || {
+      echo "osier-corpus-ssa: a --freeze via the runner needs OSIER_CORPUS_REASON (the reason is recorded)" >&2
+      exit 2; }
+    exec env -u OSIER_CORPUS_VIA_RUNNER -u OSIER_CORPUS_REASON -u OSIER_CORPUS_J \
+      node "$ROOT/tools/test-runner/runner.js" --corpus --update \
+      --reason "$OSIER_CORPUS_REASON" --jobs "$J"
+  fi
+  exec env -u OSIER_CORPUS_VIA_RUNNER -u OSIER_CORPUS_REASON -u OSIER_CORPUS_J \
+    node "$ROOT/tools/test-runner/runner.js" --corpus --jobs "$J"
+fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/osier-corpus-ssa.XXXXXX")" || exit 2
 trap 'rm -rf "$WORK"' EXIT
@@ -119,6 +152,7 @@ if [ "$MODE" = freeze ]; then
   sort -k2 > "$BASELINE" < "$WORK/current.sha"
   echo "osier-corpus-ssa: FROZE $n_emitted .ssa hashes into $BASELINE"
   echo "  (a later re-freeze is a COMMIT that says why — the 8da6fd7 discipline)"
+  echo "  (node tools/test-runner/runner.js --corpus --update --reason \"<why>\" records the why)"
   exit 0
 fi
 

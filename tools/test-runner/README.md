@@ -9,7 +9,9 @@ today is refused by name instead of served. **This slice pins the CONTRACT** —
 the schema, the flags, the exit codes and the transcript lines are frozen
 because the runner is the second self-host target — and adds
 `--self-conformance`, which replays the runner against its own recorded
-transcript.
+transcript. The same runner also checks the **corpus** baseline through the
+unit cache (`--corpus`), so the 197-group artifact check is a warm, verified
+cache hit instead of a 20-minute recompile.
 
 It is **additive** — it drives the existing `node run.js` CLI and the vendored
 QBE backend. The one compiler file it changes is `osier-compiler/run.js`, and
@@ -24,6 +26,8 @@ node tools/test-runner/runner.js --list          # ids, no compile, no run
 node tools/test-runner/runner.js --no-timing     # a transcript two runs `cmp`s
 node tools/test-runner/runner.js --trace-sample 0  # skip the re-trace sample
 node tools/test-runner/runner.js --self-conformance # the port harness
+node tools/test-runner/runner.js --corpus        # the corpus baseline, via the cache
+node tools/test-runner/runner.js --corpus --filter fib  # one baseline entry
 ```
 
 Exit: `0` every selected row passed; `1` a row failed, a cached artifact is not
@@ -79,8 +83,9 @@ written with the unit inlined in every row loads unchanged.
 | `--filter ERE` | a case-sensitive JS `RegExp` over row `id`. **A filter that selects nothing is exit 2**, never a vacuous green: `no row selected (tier=…, filter=…) — a vacuous green is refused` |
 | `--tier fast\|full` | `fast` = rows tagged `fast`; `full` = every row (the default); any other value is exit 2 |
 | `--no-timing` | no per-row ms, no lookup/compile/build ms, no `wall=` — two runs of the same tree and cache state are **byte-identical** (`cmp`) |
-| `--trace-sample N` | re-trace up to N HIT units per run and compare the measured input sets; default `1`, `0` disables; a negative or non-integer N is exit 2 |
-| `--update --reason "<text>"` | the **only** door that rewrites a recorded baseline. `--update` without `--reason` is exit 2; the reason is appended to the baseline's ledger file (one line per update). Nothing else may rewrite a baseline quietly |
+| `--trace-sample N` | re-trace up to N HIT units per run and compare the measured input sets; default `1` (`0` under `--corpus`, where a warm check must be seconds); a negative or non-integer N is exit 2 |
+| `--update --reason "<text>"` | the **only** door that rewrites a recorded baseline, and it applies to the **active mode's** baseline: the corpus baseline under `--corpus`, the transcript golden under `--self-conformance`. `--update` without `--reason` is exit 2; the reason is appended to that baseline's ledger file (one line per update). Nothing else may rewrite a baseline quietly |
+| `--corpus`, `--baseline <file>` | check `tools/osier-corpus-baseline.ssa.sha256` (or `--baseline`'s file) instead of `--rows`; the mode is checked below |
 | `--list` | the selected rows as `id\tengine\tunit\ttags`, then `rows=N units=M tier=T`; no compile, no run, exit 0 |
 | `--rows <file>`, `--cache-dir <dir>`, `--self-conformance`, `-h` | where the rows/cache are, the port harness (below), usage |
 
@@ -102,31 +107,42 @@ run stops with exit 2 and no verdicts. (A `run` row over a refusal artifact used
 to take the second path, exit 2, from qbe's `unknown keyword err`; this slice
 moves it to the first, exit 1 — `conformance/run/dup-over-refusal` pins it.)
 
+`--corpus` and `--self-conformance` are exclusive (they check different
+baselines; both at once is exit 2). In corpus mode the same rule holds: a moved
+artifact hash is a row FAIL (exit 1), the artifact SET having moved is exit 1,
+and a missing `compiler.js`/gate or a truncated `--update` is exit 2.
+
 ### 4. The transcript shape (frozen)
 
 Lines appear in this order, each in this exact shape (a port must emit these
 bytes; `<…>` is a substituted value).
 
 ```
-rows: <rows file>  tier=<fast|full>  jobs=<N>  rows=<n>  units=<m>
+rows: <rows file|corpus <baseline>>  tier=<fast|full>  jobs=<N>  rows=<n>  units=<m>
 cache: unit <name> MISS <key8> (traced <F> files + <P> probes[; compiled in <ms> ms])
 cache: unit <name> MISS <key8> (refused a hit: <why>; traced <F> files + <P> probes[; compiled in <ms> ms])
 cache: unit <name> HIT <key8> ([lookup <ms> ms; ][refused a hit: <why>; ]<F> files + <P> probes verified[; compiled earlier in <ms> ms])
 build: unit <name> HIT|MISS ([<ms> ms])
 build: unit <name> SKIP (compiler refusal — a run row FAILs)
-PASS <id> ([<ms> ms, unit <name>])
-FAIL <id> ([<ms> ms, unit <name>]): <why>[; <why>…]
+PASS <id> ([<ms> ms, unit <name>])[; BYTE-IDENTICAL via cache, <N> inputs verified | ; BYTE-IDENTICAL, recompiled (<N> inputs traced)]
+FAIL <id> ([<ms> ms, unit <name>]): <why>[; <why>…][; first divergence at byte <i> of <A> …]
 trace-sample: unit <name> re-traced ([<ms> ms]) — same <F> files, <P> probes; artifact byte-identical
 trace-sample: unit <name> RED ([<ms> ms]): <why>
 PASS=<p> FAIL=<f> cache=<hits>/<units> units, <bh> hit + <bm> miss of <b> builds [wall=<s.N>s ]jobs=<N> tier=<tier> sample=<N>
 timings: <cache dir>/timings.tsv
+corpus .ssa: BYTE-IDENTICAL|DIFFERS|UPDATED (…) — <h> via cache, <m> recompiled
 ```
+
+The `corpus .ssa:` line is printed **only** under `--corpus`, and it is the
+LAST line (after `timings:`), because `tools/osier-numbers.sh` reads
+`tail -1`; a rows run has no such line.
 
 Rules the port must keep:
 
 - **cache lines sorted by their own text, build lines sorted by their own text**;
   `PASS`/`FAIL` in **row-id order**, whatever order the children finished in;
-  the summary line is **last but one** and `timings:` is the last line.
+  the summary line is **last but one** and `timings:` is the last line (under
+  `--corpus` the `corpus .ssa:` verdict is last).
 - A unit's cache line appears even when nothing among the rows needs its binary;
   a `build:` line appears only for a unit with a `run` row.
 - `<key8>` is the first 8 hex digits of the unit key; counts read
@@ -315,11 +331,94 @@ worktree has neither `compiler.js` (`osier-compiler/build.sh`, ~13 s) nor
 `vendor/qbe/qbe` (`tools/qbe-build.sh`, ~3 s) — both are gitignored build
 products, and the runner refuses with that remedy rather than building them.
 
+## The corpus (P4): `--corpus` checks the baseline through the cache
+
+`tools/osier-corpus-baseline.ssa.sha256` pins the emitted `.ssa` of all 197 gate
+groups. Checking it used to mean `tools/osier-corpus-ssa.sh`: one `node run.js`
+per group, 20+ minutes. Those are the **same groups, the same driver, the same
+inputs** the gate compiles — so the artifacts they hash are artifacts a cache can
+hold. `--corpus` is that check, through the unit cache:
+
+```sh
+node tools/test-runner/runner.js --corpus                 # check the committed baseline
+node tools/test-runner/runner.js --corpus --list          # 197 ids, no compile
+node tools/test-runner/runner.js --corpus --filter fib     # one entry
+OSIER_CORPUS_VIA_RUNNER=1 tools/osier-corpus-ssa.sh        # the same, via the shell script
+```
+
+The rows are not in `rows.json`: one row per **baseline entry**
+(`corpus/w64/<name>.ssa`), its unit taken from the gate's own registry
+(`ELM_GATE_MANIFEST_ONLY=1 tests/elm-fixtures/run-elm-gate.sh`, deduped by group
+name, first registration wins — the script's own rule). The gate stays the owner
+of the corpus's group list; this mode only reads it. The rows go through the
+same `checkedRows` validation a rows file does.
+
+**Verdict, and what it rests on.** The last line is the shell script's line, so
+`| tail -1` (and `tools/osier-numbers.sh`) is unchanged:
+
+```
+corpus .ssa: BYTE-IDENTICAL (197 artifacts = 197 baseline entries) — 197 via cache, 0 recompiled
+corpus .ssa: DIFFERS (197 artifacts vs 197 baseline entries) — 196 via cache, 1 recompiled
+```
+
+The parenthetical is the shell script's line verbatim — `tools/artifact-check.sh`'s
+S14 claim greps `BYTE-IDENTICAL \([0-9]+ artifacts = [0-9]+ baseline entries\)` —
+and what this mode adds about HOW the bytes were checked rides after it.
+
+Each PASS also says WHICH of the two it was — a cache hit is evidence only if the
+inputs are re-verified, so the per-row line carries the tripwire's count:
+
+```
+PASS corpus/w64/fib.ssa (2 ms, unit fib); BYTE-IDENTICAL via cache, 13 inputs verified
+PASS corpus/w64/fib.ssa (81234 ms, unit fib); BYTE-IDENTICAL, recompiled (13 inputs traced)
+```
+
+A mismatch is a FAIL on the sha256 row, and — because a MISS leaves the previous
+artifact on disk — it names the **first divergent byte** against the bytes the
+baseline's hash came from:
+
+```
+FAIL corpus/w64/fib.ssa (…): sha256: expected 4eb8…, got 9f21…; first divergence at byte 4211 of 51877 (baseline) vs 51877 (now): baseline "…ret 42\n" … now "…ret 43\n"
+```
+
+Exit: `0` byte-identical, `1` DIFFERS (or the artifact set moved: a baseline
+entry with no group, or — without `--update` — a group with no entry), `2`
+environment (no `compiler.js`, no gate, a truncated `--update`). `--tier`/
+`--filter` still select rows, so a filtered green says `N artifacts vs 197
+baseline entries` rather than pretending it checked the corpus.
+
+**`--update --reason "<why>"`** is the only path that rewrites the baseline, and
+it refuses to run without a reason or with a selection smaller than the whole
+corpus:
+
+```
+corpus .ssa: UPDATED (197 artifacts; 1 moved, 0 added, 0 removed; reason recorded in tools/osier-corpus-baseline.ssa.sha256.reasons)
+```
+
+The reason goes to **`tools/osier-corpus-baseline.ssa.sha256.reasons`** (one
+`<time>  <counts>  <reason>` line per update), not into a header inside the
+baseline: that file is a pure hash list, and two committed tools parse it that
+way (`tools/osier-corpus-ssa.sh`'s diff and `tools/midcval/run-corpus.sh`'s
+count + diff), so a `#` header would make both report a moved corpus. The
+8da6fd7 discipline is unchanged — a re-bless is a COMMIT that says why — it just
+now leaves a machine-readable trail beside the file.
+
+**Why this is not a weaker check.** The hash is over the same bytes, produced by
+the same driver from the same sources; the difference is only WHO compiled them
+and WHEN. The keys say when the bytes are valid (every measured input re-hashed
+on every hit), and the transcript says whether the bytes were recomputed — the
+two are printed separately on purpose, so an auditor never has to assume.
+
+`--trace-sample` defaults to **0** in corpus mode (a warm check must be seconds;
+the lookup tripwire still re-hashes every measured input on every hit). Pass
+`--trace-sample 1` to also re-trace one hit unit from scratch.
+
 ## Still not in this slice
 
-No `internals` engine, no `--shell` rows, no registry generation, and no
-`--update` for anything but the recorded conformance golden: one engine
-(`artifact`), one hand-transcribed rows file, one frozen conformance file.
+No `internals` engine, no `--shell` rows, and no registry generation: one engine
+(`artifact`), one hand-transcribed rows file, one frozen conformance file, plus
+the corpus mode above. `--update` has exactly two baselines it may rewrite (the
+conformance golden, the corpus baseline) and no others.
 `run.js --batch` accepts `--trace-inputs` only when it is NOT sharded
 (`--jobs 1`, the default): a sharded batch fans out to one process per shard, so
 the parent would record only the manifest, and the driver refuses that loudly.
