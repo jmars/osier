@@ -90,7 +90,8 @@
         "osier-compiler/src/Mid/Wasm/Emit.elm",
         "osier-compiler/src/Mid/Js/Emit.elm",
         "osier-compiler/src/Mid/JsModule.elm",
-        "osier-compiler/src/Mid/WasmModule.elm"
+        "osier-compiler/src/Mid/WasmModule.elm",
+        "osier-compiler/src/Mid/Qbe/WordArmProbe.elm"
       ],
       "output": "zig-out/selfhost.ssa",
       "entry": "NativeMain.main"
