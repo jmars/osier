@@ -65,12 +65,23 @@ behind.
 scratch probe) answered the same three lines and the same `19 of 22`, and its
 count of "22" is of DISTINCT properties: two `ok` calls in the original file were
 the two branches of the closure-trap assertion, which this file folds into one
-property so that the summary line (`PROBE PASS 22/22`) and the property count agree.
+property so that the summary line and the property count agree.
+
+**25 PROPERTIES SINCE THE CLOSURE PORT (js/wasm w32 P3).** Property 22 flipped from
+the fail-closed trap to the positive (`__box_lambda` builds the runtime's tag-6
+closure cell) and 23-25 pin what the port had to MEASURE first: the cell's
+`[desc, arity<<3, handle+1, cnt<<3]` body, the desc's NEGATIVE host marker at +0
+with the arity at +8, and an apply FROM INSIDE wasm reaching `__host_call` with
+(handle, nargs, the argument VALUE WORDS at the 4-byte stride) through BOTH
+dispatchers (`Rt.apply-at`'s `rt_callN` and `Rt.applyGo`'s two-range `rt_call2r`).
+The summary line, the header above and the gate's grep move together — the count is
+spelled in three places, so a probe edit that touches one is a false red.
 
 **What it does NOT prove.** It calls the module's exports directly, so it says nothing
 about the generated host's own `$boxVal`/`$unboxVal` twins; and it does not run the
 in-wasm value-model arms (`RawTagIs`, `RawPayload`, `RawMkValue`, `RawVec*`, the
-cond class). Those are the GATE ROWS' business — and since J4/J6 P1 the program
+cond class). Those are the GATE ROWS' business, except the closure apply property 25 reaches —
+and since J4/J6 P1 the program
 gate is OPEN, so the whole path (front end → wasm → boot → print) is a row:
 `tests/elm-fixtures/run-elm-gate.sh --only '^nested$'` runs `nested` through the
 native twin, the js artifact and the wasm2js sidecar. The probe is the ABI's
@@ -90,7 +101,8 @@ OSIER_BACKEND=js QBE_WORDWIDTH=32 QBE_ENTRY=Nested.main \
 cd .. && node tools/wasm/w32-boundary-probe.js /tmp/nested32.js
 ```
 
-→ `PROBE PASS 22/22`, rc 0 (MEASURED on the J4/J6 P1 tree).
+→ `PROBE PASS 25/25`, rc 0 (MEASURED on the P3 tree; it answered 22/22 on the
+J4/J6 P1 tree, before the closure port added 23-25 and flipped 22).
 
 `run.js` REFUSES the other spellings by name, and that is the as-built state, not a
 missing knob: `QBE_VALREP=val` (VAL-REMOVAL V3 deleted the val arm) and any

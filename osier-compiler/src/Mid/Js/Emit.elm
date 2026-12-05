@@ -1190,6 +1190,28 @@ emitExp arities exp =
         RecordUpdate update ->
             emitExp arities (buildRecordUpdate update)
 
+        StreamRef { varName } ->
+            -- REFUSED BY NAME, and the reason is one seat beyond this one (w32
+            -- P5).  A StreamRef IS expressible at this width: it lowers, in the
+            -- native lane, exactly like a symbol literal through the runtime's
+            -- `value` prim, and at w32 a stream is the runtime's code-11 cell
+            -- `[fd, flags]` (`__box_stream` and `Rt.mkStream` build it).  But a
+            -- stream value has no meaning on its own — it is consumed by the
+            -- stream prims, reached from a `Platform.worker`'s boot, and THIS
+            -- emitter refuses the effect loop by name (`__osier_no_effect_loop`).
+            -- So an arm here would build a cell one seat before that refusal, and
+            -- the twelve fixtures that carry a `StreamRef` (readfile
+            -- taskattempt taskpure taskseq execpipe execenv execglob execmal
+            -- execsubchain execchain execbig execnofile) would still not run.
+            -- The port belongs to the unit that lowers the effect loop.
+            Err
+                ("js: StreamRef ("
+                    ++ varName
+                    ++ ") names the runtime's code-"
+                    ++ String.fromInt RtLayout.tagStream
+                    ++ " stream cell [fd, flags], which this half does not lower: the value is only ever consumed by the stream prims through the effect loop, and the effect loop is refused by name here (__osier_no_effect_loop) — port the two together"
+                )
+
         other ->
             Err
                 ("js: "
@@ -2078,14 +2100,14 @@ shim layout =
     if RtLayout.isWord32Layout layout then
         List.concat
             [ shimWord32 layout
-            , shimClosures
+            , shimClosures layout
             , shimText
             ]
 
     else
         List.concat
             [ shimValues layout
-            , shimClosures
+            , shimClosures layout
             , shimText
             ]
 
@@ -2305,14 +2327,30 @@ shimWord32 layout =
     ]
 
 
-shimClosures : List String
-shimClosures =
+shimClosures : RtLayout.ValLayout -> List String
+shimClosures layout =
     [ "// ============ closures: the elm-compiler crib's F/A idiom ============"
     , "// $app: apply a closure VALUE.  The arity rides on the function object"
     , "// (`.a`): saturated -> call, under-applied -> a partial closure whose arity"
     , "// is what is left, over-applied -> call, then apply the rest."
     , "function $app(f, args) {"
-    , "  if (typeof f !== 'function' || typeof f.a !== 'number') {"
+    ]
+        ++ (if RtLayout.isWord32Layout layout then
+                -- W32 P3: A CLOSURE READ BACK OUT OF WASM IS A WORD, not a JS
+                -- function — the cons/vector accessors (`$fst`/`$snd`/`$idx`) are
+                -- the module's `__vec_get`, so an element the runtime stored comes
+                -- back as its value word.  This is the ONE place this half applies
+                -- a value, so it is the one place the word becomes a function
+                -- again; `$unboxVal`'s tag-6 arm reads the handle out of the cell
+                -- and answers the `$fnTab` entry.  A word that is not a closure
+                -- still fails the check below, with the same message.
+
+                [ "  if (typeof f !== \'function\') { f = $unboxVal(f); }" ]
+
+            else
+                []
+           )
+        ++ [ "  if (typeof f !== 'function' || typeof f.a !== 'number') {"
     , "    throw new Error('js: applied a value that is not a closure');"
     , "  }"
     , "  if (args.length === f.a) { return f.apply(null, args); }"
@@ -2375,15 +2413,41 @@ boundaryBoxText layout =
         , "// call below stays for the export contract; at this width its body is `end`"
         , "// (the arena is MONOTONE — nothing the host allocates is reclaimed; see the"
         , "// seat in Mid.Wasm.Emit for why and for the 64 MiB ceiling it costs)."
-        , "function $boxVal(w, fl) { return BigInt(w); }"
-        , "function $unboxVal(w) { return Number(w); }"
+        , "//"
+        , "// A FUNCTION IS THE ONE VALUE THAT IS NOT ALREADY A WORD (W32 P3): it crosses"
+        , "// as the runtime's own tag-6 closure cell, built by the module's"
+        , "// `__box_lambda(handle, arity)` — `handle` is this function's id in `$fnTab`"
+        , "// (so a cell that comes back names the SAME function) and the arity is `.a`"
+        , "// (the field `$app` reads), which makes the cell always SATURATED on the"
+        , "// wasm side.  Before this arm `$bnd` pushed `BigInt(function)` and the"
+        , "// process died with a SyntaxError."
+        , "function $boxVal(w, fl) {"
+        , "  if (typeof w === \"function\") { return $wasmEx.__box_lambda(BigInt($fnIdOf(w)), BigInt(typeof w.a === \"number\" ? w.a : 0)); }"
+        , "  return BigInt(w);"
+        , "}"
+        , "function $unboxVal(w) {"
+        , "  // W32 P3: THE CLOSURE COMES BACK AS A FUNCTION.  A value crossing out of"
+        , "  // wasm is a WORD, and a closure's word is the tag-6 cell `__box_lambda`"
+        , "  // (or a runtime defun) built; `$fnTab` is the table that maps its handle"
+        , "  // back to the JS function, which is what makes a partial application or a"
+        , "  // `Platform.program` continuation usable on this side again.  Every other"
+        , "  // word is itself."
+        , "  var x = Number(w);"
+        , "  if ($isTag(x, " ++ String.fromInt RtLayout.tagLambda ++ ")) {"
+        , "    var hid = Number($wasmEx.__unbox_lambda(BigInt(x)));"
+        , "    var hfn = $fnTab[hid];"
+        , "    if (typeof hfn !== \"function\") { $die(\"js: wasm boundary: a closure cell carries handle \" + hid + \", which is not in this host's table (a tag-6 cell built in wasm)\"); }"
+        , "    return hfn;"
+        , "  }"
+        , "  return x;"
+        , "}"
         , "function $bnd(key, args, floats) {"
         , "  var f = $wasmEx[key];"
         , "  if (typeof f !== \"function\") {"
         , "    $die(\"js: wasm boundary: the emitted module does not export \" + key);"
         , "  }"
         , "  var ps = [];"
-        , "  for (var i = 0; i < args.length; i = i + 1) { ps.push(BigInt(args[i])); }"
+        , "  for (var i = 0; i < args.length; i = i + 1) { ps.push($boxVal(args[i], floats === undefined ? 0 : floats[i])); }"
         , "  var out = $unboxVal(f.apply(null, ps));"
         , "  $wasmEx.__reset();"
         , "  return out;"
@@ -2614,13 +2678,22 @@ wasmHost layout bridge entryShape =
     , "  // `call_indirect`ing a table slot that does not exist.  `handle` is the"
     , "  // closure's id in `$fnTab`, `argv` an array of `nargs` :val cells; the"
     , "  // answer is a boxed :val, because the caller is wasm code that expects one."
+    , "  //"
+    , "  // THE BLOCK HOLDS VALUE WORDS AT THE VALUE STRIDE (W32 P3, MEASURED): four"
+    , "  // bytes each, so the read is `getInt32(argv + 4*i)`.  The block is a"
+    , "  // WINDOW, never a copy, when the arm is `rt_call2r`'s (the caller's own"
+    , "  // value-cell block) and an `__alloc`'d block of the same words when it is"
+    , "  // `rt_callN`'s — both seats agree on the 4-byte word because that is what"
+    , "  // `$unboxVal` wants.  The 8-byte form this read used to have was the val"
+    , "  // ABI's cell-pointer convention read at the wrong stride: MEASURED, a"
+    , "  // two-argument call answered `arg1<<32 | arg0` for argument 0."
     , "  __host_call: function ($handle, $nargs, $argv) {"
     , "    var f = $fnTab[Number($handle)];"
     , "    if (typeof f !== \"function\") { $die(\"js: wasm boundary: a host closure cell carries handle \" + Number($handle) + \", which is not in this host's table\"); }"
     , "    var n = Number($nargs);"
     , "    var v = $wasmMem();"
     , "    var ps = [];"
-    , "    for (var i = 0; i < n; i = i + 1) { ps.push($unboxVal(v.getBigInt64(Number($argv) + 8 * i, true))); }"
+    , "    for (var i = 0; i < n; i = i + 1) { ps.push($unboxVal(v.getInt32(Number($argv) + 4 * i, true))); }"
     , "    return $boxVal($app(f, ps));"
     , "  },"
     , "  // THE EFFECT-PROGRAM REFUSAL (todo #4b): the boot calls this when the entry"
