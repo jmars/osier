@@ -95,6 +95,24 @@ module Prelude exposing
     , stringToFloat
     , stringIsEmpty
     , stringUncons
+    , stringContains
+    , stringSplit
+    , stringLines
+    , stringWords
+    , stringIndexes
+    , stringTrim
+    , stringReplace
+    , stringRepeat
+    , stringLeft
+    , stringRight
+    , stringTrimLeft
+    , stringTrimRight
+    , stringToInt
+    , stringAll
+    , stringFilter
+    , listSort
+    , listSortBy
+    , listMap3
     , parserChompBase10
     , parserConsumeBase
     , parserConsumeBase16
@@ -1661,6 +1679,511 @@ stringUncons s =
 
     else
         Just ( charFromCode (charCode s 0), stringSlice 1 n s )
+
+
+-- ============ elm/core String + List.sort (S5 kernel shims) ===================
+-- THE MISSING elm/core SURFACE for the sources outside the selfhost manifest
+-- (TestMain's 799 call sites, Expand's 7, Main's 1 — MEASURED by a dotted-name
+-- walk over src/, ranked in the S5 report).  These are the dotted
+-- `String.*`/`List.*` spellings, so the rows that reach them live in
+-- Lower/Resolve.elm's preludeTable beside the 21 existing String rows — NOT in
+-- a core-libs/String.elm, which nothing would load: a qualified `String.x` is
+-- resolved by (a) an alias-table row and (b) globals membership, and a
+-- core-libs module would have to be in run.js's CORPUS *and*
+-- selfhost/NativeMain.elm's coreLibs list to be in anyone's source set, while
+-- the 21 existing rows would still SHADOW it (alias rows are tried before raw
+-- globals: Mid/FromAst.elm:900-924).
+--
+-- EVERY BODY IS ELM'S, read from elm/core 1.0.5 (String.elm + its
+-- Elm/Kernel/String.js) at the byte model this file already fixes at :862: one
+-- Char per byte, offsets are BYTE offsets.  NOT from core-libs/Str.elm, which
+-- is lipgloss-flavoured and differs from elm on exactly the three points that
+-- matter (`split "" s` = [ s ], `lines` keeps a trailing "", `replace ""` is
+-- identity — Str.elm:28-40 says so itself).
+--
+-- The byte model's one systematic deviation, unchanged by this block: a
+-- character model where elm counts UTF-16 code units, we count bytes.  It is
+-- invisible on ASCII input (every measured call site) and shows up as extra
+-- entries/offsets on multi-byte input; tools/bench/elm-core-semantics pins the
+-- ASCII answers against a real-elm oracle (see the String/list rows there).
+
+
+-- JS `indexOf`, over BYTES: the first offset >= `from` where `needle` occurs,
+-- or -1.  An empty needle matches at `from` (elm's `contains ""` is True).
+stringIndexOf : String -> String -> Int -> Int
+stringIndexOf needle hay from =
+    let
+        n =
+            String.length needle
+
+        hlen =
+            String.length hay
+    in
+    if from < 0 || from > hlen - n then
+        -1
+
+    else if stringMatchAt needle hay from 0 n then
+        from
+
+    else
+        stringIndexOf needle hay (from + 1)
+
+
+stringMatchAt : String -> String -> Int -> Int -> Int -> Bool
+stringMatchAt needle hay i j n =
+    if j >= n then
+        True
+
+    else if charCode needle j == charCode hay (i + j) then
+        stringMatchAt needle hay i (j + 1) n
+
+    else
+        False
+
+
+-- `_String_contains`: `str.indexOf(sub) > -1`.
+stringContains : String -> String -> Bool
+stringContains sub s =
+    stringIndexOf sub s 0 > -1
+
+
+-- `_String_split` (JS String.prototype.split with a STRING separator): the
+-- separator is non-overlapping, a separator at either end yields an empty
+-- entry, `split "" ""` is [] and `split "" "ab"` is one entry per BYTE.
+stringSplit : String -> String -> List String
+stringSplit sep s =
+    if String.length sep == 0 then
+        stringSplitBytes s 0 (String.length s)
+
+    else
+        stringSplitGo sep s 0 (String.length s)
+
+
+stringSplitBytes : String -> Int -> Int -> List String
+stringSplitBytes s i n =
+    if i >= n then
+        []
+
+    else
+        String.sliceLen i 1 s :: stringSplitBytes s (i + 1) n
+
+
+stringSplitGo : String -> String -> Int -> Int -> List String
+stringSplitGo sep s from n =
+    let
+        at =
+            stringIndexOf sep s from
+    in
+    if at < 0 then
+        [ String.sliceLen from (n - from) s ]
+
+    else
+        String.sliceLen from (at - from) s
+            :: stringSplitGo sep s (at + String.length sep) n
+
+
+-- `_String_lines`: `split /\r\n|\r|\n/` — "\r\n" is ONE separator, a trailing
+-- newline leaves a trailing "" (elm's, unlike Str.lines' Go-parity answer for
+-- the same input is the SAME here; the difference is only `split "\n"`), and
+-- "" is [ "" ].
+stringLines : String -> List String
+stringLines s =
+    stringLinesGo s 0 0 (String.length s)
+
+
+stringLinesGo : String -> Int -> Int -> Int -> List String
+stringLinesGo s from i n =
+    if i >= n then
+        [ String.sliceLen from (n - from) s ]
+
+    else
+        let
+            b =
+                charCode s i
+        in
+        if b == 10 || b == 13 then
+            let
+                next =
+                    if b == 13 && charCode s (i + 1) == 10 then
+                        i + 2
+
+                    else
+                        i + 1
+            in
+            String.sliceLen from (i - from) s :: stringLinesGo s next next n
+
+        else
+            stringLinesGo s from (i + 1) n
+
+
+-- The BYTE LENGTH of the whitespace character at `i`, or 0 when the byte there
+-- starts no whitespace.  JS `\s` is what `_String_trim`/`_String_words` use:
+-- the six ASCII ones, then the UTF-8 spellings of U+00A0, U+1680,
+-- U+2000..U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and U+FEFF.  Trimming
+-- whole sequences (not single bytes) is what makes `String.trim` agree with
+-- elm on non-ASCII whitespace while every index it returns stays a BYTE index.
+wsLenAt : String -> Int -> Int
+wsLenAt s i =
+    let
+        b0 =
+            charCode s i
+
+        b1 =
+            charCode s (i + 1)
+
+        b2 =
+            charCode s (i + 2)
+    in
+    if b0 == 32 || b0 == 9 || b0 == 10 || b0 == 11 || b0 == 12 || b0 == 13 then
+        1
+
+    else if b0 == 194 && b1 == 160 then
+        2
+
+    else if b0 == 225 && b1 == 154 && b2 == 128 then
+        3
+
+    else if b0 == 226 && b1 == 128 && (128 <= b2 && b2 <= 138) then
+        3
+
+    else if b0 == 226 && b1 == 128 && (b2 == 168 || b2 == 169 || b2 == 175) then
+        3
+
+    else if b0 == 226 && b1 == 129 && b2 == 159 then
+        3
+
+    else if b0 == 227 && b1 == 128 && b2 == 128 then
+        3
+
+    else if b0 == 239 && b1 == 187 && b2 == 191 then
+        3
+
+    else
+        0
+
+
+wsSkip : String -> Int -> Int -> Int
+wsSkip s i n =
+    if i >= n then
+        i
+
+    else
+        let
+            w =
+                wsLenAt s i
+        in
+        if w > 0 then
+            wsSkip s (i + w) n
+
+        else
+            i
+
+
+-- `_String_trim` (JS String.prototype.trim, which is `\s` on both ends).
+stringTrim : String -> String
+stringTrim s =
+    let
+        n =
+            String.length s
+
+        start =
+            wsSkip s 0 n
+    in
+    stringSlice start (trimEndAt s start n) s
+
+
+-- The END offset (exclusive) of the last non-whitespace character: walk once,
+-- remembering the end of the last character that was not whitespace.
+trimEndAt : String -> Int -> Int -> Int
+trimEndAt s i n =
+    trimEndAtGo s i n i
+
+
+trimEndAtGo : String -> Int -> Int -> Int -> Int
+trimEndAtGo s i n last =
+    if i >= n then
+        last
+
+    else
+        let
+            w =
+                wsLenAt s i
+        in
+        if w > 0 then
+            trimEndAtGo s (i + w) n last
+
+        else
+            trimEndAtGo s (i + 1) n (i + 1)
+
+
+-- `_String_words`: `str.trim().split(/\s+/)`.  NOTE the empty case: JS's
+-- "".split(regex) is [ "" ], so `String.words ""` is [ "" ] and not [] — that
+-- is elm's answer, not a slip here.
+stringWords : String -> List String
+stringWords s =
+    let
+        t =
+            stringTrim s
+    in
+    if String.length t == 0 then
+        [ "" ]
+
+    else
+        stringWordsGo t 0 0 (String.length t)
+
+
+stringWordsGo : String -> Int -> Int -> Int -> List String
+stringWordsGo t from i n =
+    if i >= n then
+        [ String.sliceLen from (n - from) t ]
+
+    else
+        let
+            w =
+                wsLenAt t i
+        in
+        if w > 0 then
+            let
+                next =
+                    wsSkip t i n
+            in
+            String.sliceLen from (i - from) t :: stringWordsGo t next next n
+
+        else
+            stringWordsGo t from (i + 1) n
+
+
+-- `_String_indexes`: non-overlapping BYTE offsets of `sub`; [] for an empty or
+-- absent needle (elm short-circuits on `subLen < 1`, so it is NOT a match at
+-- every offset).
+stringIndexes : String -> String -> List Int
+stringIndexes sub s =
+    if String.length sub == 0 then
+        []
+
+    else
+        stringIndexesGo sub s 0
+
+
+stringIndexesGo : String -> String -> Int -> List Int
+stringIndexesGo sub s from =
+    let
+        at =
+            stringIndexOf sub s from
+    in
+    if at < 0 then
+        []
+
+    else
+        at :: stringIndexesGo sub s (at + String.length sub)
+
+
+-- `_String_trim*`: trimLeft/trimRight are the same walk bounded to one end.
+stringTrimLeft : String -> String
+stringTrimLeft s =
+    stringDropLeft (wsSkip s 0 (String.length s)) s
+
+
+stringTrimRight : String -> String
+stringTrimRight s =
+    let
+        n =
+            String.length s
+    in
+    stringSlice 0 (trimEndAt s 0 n) s
+
+
+-- `repeat n chunk` (String.repeat): n <= 0 repeats nothing.  Rides the native
+-- `repeat` prim (ONE allocRaw, filled by doubling) through the typed
+-- `repeatPrim` alias — the same body core-libs/Str.elm:128 uses; the prim's
+-- own bound (cnt <= 0 or an empty chunk) is elm's answer too.
+stringRepeat : Int -> String -> String
+stringRepeat n chunk =
+    repeatPrim n chunk
+
+
+-- `String.left n` = `if n < 1 then "" else slice 0 n string`, with the end
+-- clamped at the length (the `substring` prim clamps anyway; the guard keeps
+-- the intent readable and avoids a copy when n >= length).
+stringLeft : Int -> String -> String
+stringLeft n s =
+    let
+        len =
+            String.length s
+    in
+    if n < 1 then
+        ""
+
+    else if n >= len then
+        s
+
+    else
+        String.sliceLen 0 n s
+
+
+-- `String.right n` = `if n < 1 then "" else slice -n length string`.
+stringRight : Int -> String -> String
+stringRight n s =
+    let
+        len =
+            String.length s
+    in
+    if n < 1 then
+        ""
+
+    else if n >= len then
+        s
+
+    else
+        String.sliceLen (len - n) n s
+
+
+-- `replace before after string = join after (split before string)` — elm/core's
+-- own definition, so the empty-needle case falls out of `split` (one entry per
+-- byte, then `after` between them) exactly as elm does it.
+stringReplace : String -> String -> String -> String
+stringReplace before after s =
+    join after (stringSplit before s)
+
+
+-- `_String_toInt`: an optional '+'/'-', then DIGITS and nothing else (no
+-- surrounding space, no "1.0", no "0x1A"); a lone sign and "" are Nothing.  The
+-- accumulator is an Int: elm accumulates in a JS double, so a value past 2^53
+-- would differ — no call site reaches that (line/column numbers).
+stringToInt : String -> Maybe Int
+stringToInt s =
+    let
+        n =
+            String.length s
+
+        first =
+            charCode s 0
+
+        start =
+            if first == 43 || first == 45 then
+                1
+
+            else
+                0
+    in
+    if start >= n || not (stringAllDigits s start n) then
+        Nothing
+
+    else
+        let
+            value =
+                stringDigitsValue s start n 0
+        in
+        if first == 45 then
+            Just (0 - value)
+
+        else
+            Just value
+
+
+stringAllDigits : String -> Int -> Int -> Bool
+stringAllDigits s i n =
+    if i >= n then
+        True
+
+    else
+        let
+            b =
+                charCode s i
+        in
+        if 48 <= b && b <= 57 then
+            stringAllDigits s (i + 1) n
+
+        else
+            False
+
+
+stringDigitsValue : String -> Int -> Int -> Int -> Int
+stringDigitsValue s i n acc =
+    if i >= n then
+        acc
+
+    else
+        stringDigitsValue s (i + 1) n (acc * 10 + (charCode s i - 48))
+
+
+-- String.all / String.filter: one Char per byte, exactly like `stringAny` and
+-- `stringFoldr` above (the byte model; elm's kernel walks code points).
+stringAll : (Char -> Bool) -> String -> Bool
+stringAll f s =
+    all f (stringToList s)
+
+
+stringFilter : (Char -> Bool) -> String -> String
+stringFilter f s =
+    stringFromList (filter f (stringToList s))
+
+
+-- ELM'S STABILITY IS THE CONTRACT: `_List_sort`/`_List_sortBy` are
+-- Array.prototype.sort, which ECMAScript defines as STABLE, so this is a merge
+-- sort that takes the LEFT element on equal keys.  Keys compare with
+-- Prelude.compare (UTF-8 byte order for strings — Dict.elm:36-40).
+listSort : List comparable -> List comparable
+listSort xs =
+    listSortBy identity xs
+
+
+listSortBy : (a -> comparable) -> List a -> List a
+listSortBy f xs =
+    listMergeSort (\a b -> compare (f a) (f b)) xs
+
+
+listMergeSort : (a -> a -> Order) -> List a -> List a
+listMergeSort cmp xs =
+    let
+        n =
+            length xs
+    in
+    if n < 2 then
+        xs
+
+    else
+        listMerge cmp (listMergeSort cmp (take (n // 2) xs)) (listMergeSort cmp (drop (n // 2) xs))
+
+
+listMerge : (a -> a -> Order) -> List a -> List a -> List a
+listMerge cmp xs ys =
+    case xs of
+        [] ->
+            ys
+
+        x :: xr ->
+            case ys of
+                [] ->
+                    xs
+
+                y :: yr ->
+                    case cmp x y of
+                        GT ->
+                            y :: listMerge cmp xs yr
+
+                        _ ->
+                            x :: listMerge cmp xr ys
+
+
+listMap3 : (a -> b -> c -> d) -> List a -> List b -> List c -> List d
+listMap3 f xs ys zs =
+    case xs of
+        x :: xr ->
+            case ys of
+                y :: yr ->
+                    case zs of
+                        z :: zr ->
+                            f x y z :: listMap3 f xr yr zr
+
+                        [] ->
+                            []
+
+                [] ->
+                    []
+
+        [] ->
+            []
 
 
 parserIsDigitByte : Int -> Bool

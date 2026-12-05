@@ -226,6 +226,14 @@ preludeTable =
             , ( "partition", "partition" )
             , ( "range", "range" )
             , ( "repeat", "repeat" )
+
+            -- S5: elm/core List's two sorts (+ the map3 that Main.elm needs).
+            -- `sort` must be STABLE (Array.prototype.sort is, and
+            -- Prelude.listMergeSort takes the left element on EQ); map4/map5
+            -- have NO call site in src/ and are not added.
+            , ( "sort", "listSort" )
+            , ( "sortBy", "listSortBy" )
+            , ( "map3", "listMap3" )
             ]
         ++ dottedRows ""
             [ ( "String.concat", "concat" )
@@ -260,6 +268,31 @@ preludeTable =
             -- `isEmpty` in scope is the LIST one, so the dotted form is a row).
             , ( "String.isEmpty", "stringIsEmpty" )
             , ( "String.uncons", "stringUncons" )
+
+            -- S5: THE REST OF elm/core's String, for the sources outside the
+            -- selfhost manifest (TestMain 799 sites, Expand 7, Main 1 —
+            -- MEASURED).  The bodies are Prelude.string* and are elm/core
+            -- 1.0.5's own definitions on the byte model; the seat is HERE and
+            -- not a core-libs/String.elm because a qualified `String.x` is
+            -- resolved by this table first (Mid/FromAst.elm:900-924) and a
+            -- core-libs module would not be in any compile's source set
+            -- (run.js's CORPUS, NativeMain's coreLibs).
+            , ( "String.contains", "stringContains" )
+            , ( "String.split", "stringSplit" )
+            , ( "String.lines", "stringLines" )
+            , ( "String.words", "stringWords" )
+            , ( "String.indexes", "stringIndexes" )
+            , ( "String.indices", "stringIndexes" )
+            , ( "String.trim", "stringTrim" )
+            , ( "String.trimLeft", "stringTrimLeft" )
+            , ( "String.trimRight", "stringTrimRight" )
+            , ( "String.replace", "stringReplace" )
+            , ( "String.repeat", "stringRepeat" )
+            , ( "String.left", "stringLeft" )
+            , ( "String.right", "stringRight" )
+            , ( "String.toInt", "stringToInt" )
+            , ( "String.all", "stringAll" )
+            , ( "String.filter", "stringFilter" )
 
             -- THE KERNEL SEAT: `import Elm.Kernel.Parser` in a package source is
             -- an import this compiler never validates (there is no Elm.Kernel
