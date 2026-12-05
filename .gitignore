@@ -62,3 +62,5 @@ tests/elm-fixtures/out/progio.out
 # (deterministic random weights), and a trained model is U3's, fetched rather
 # than stored (plan §4: "the .m3bin model artifact is NOT committed").
 *.m3bin
+tools/bench/elm-core-semantics/oracle/elm-stuff/
+tools/bench/elm-core-semantics/oracle.js
