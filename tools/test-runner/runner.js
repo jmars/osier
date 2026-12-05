@@ -1,20 +1,40 @@
 #!/usr/bin/env node
 'use strict';
-// tools/test-runner/runner.js — the FIRST SLICE of the one test runner
-// (handoff-test-runner-plan §A/§B): rows, a content-keyed unit cache, four
-// expectation kinds, per-row timing, deterministic ordering and `--jobs N`
-// row processes.  ADDITIVE: nothing in osier-compiler/src, run.js,
-// test-run.js, runtime.mid or the gate is touched; it drives the EXISTING
-// `node run.js` CLI and the vendored QBE backend.
+// tools/test-runner/runner.js — THE ONE TEST RUNNER, P1: the MEASURED-INPUTS
+// TRIPWIRE (handoff-test-runner-plan §B).  Rows, a content-keyed unit cache,
+// the expectation kinds, per-row timing, deterministic ordering and `--jobs N`
+// row processes came in the first slice; this slice makes the cache TRUSTWORTHY
+// by keying it on what the compiler MEASUREDLY read instead of on what the
+// rows file claimed.
 //
 //   node tools/test-runner/runner.js [--rows <file>] [--cache-dir <dir>]
 //                                    [--jobs N] [--tier fast|full]
 //                                    [--filter REGEX] [--list] [--no-timing]
+//                                    [--trace-sample N]
 //
 // A ROW is {id, engine, unit, expect[], tags[], doc?}.  A UNIT is
 // {sources[], entry, width, flags{}} — the smallest thing the compiler
-// compiles ONCE.  Rows sharing a unit share its artifact; the artifact is
-// cached by a sha256 over EVERY INPUT the compile depends on (see unitKey).
+// compiles ONCE.  Rows sharing a unit share its artifact.
+//
+// THE KEY HAS TWO HALVES, because the second is only knowable AFTER a compile:
+//   LOOKUP (L)  — computable up front: run.js's bytes, compiler.js's bytes,
+//                 runtime.mid's bytes, the declared sources, the entry, the
+//                 width, the flags and the QBE_*/OSIER_* knobs in force.
+//                 L names the index entry at out/test-cache/units/<L>.json.
+//   KEY         — L plus the MEASURED inputs: every file run.js actually read
+//                 (hashed) and every path it probed (with the answer), taken
+//                 from `run.js --trace-inputs`.  The artifact lives at
+//                 out/test-cache/artifacts/<key>.ssa.
+// An index entry is a HIT only when re-hashing its traced files today
+// reproduces the key's own record: a moved file refuses the hit by name (the
+// TRIPWIRE), a file set that no longer verifies is a MISS that recompiles, and
+// a cached artifact whose bytes are not its key's bytes is a RED.
+//
+// THE UNDECLARED-INPUT CHECK (`--trace-sample N`, default 1): a trace is only
+// as good as the mechanism that made it, so one HIT unit per run is re-traced
+// from scratch and the two MEASURED sets are compared.  A path the fresh trace
+// read and the stored one does not hold is an input the key never covered, and
+// it is RED — never a silently tolerated stale hit.
 //
 // EXPECTATION KINDS (the closed set this slice implements).  Each row's
 // `expect` is a list, and a row PASSes iff every entry passes:
@@ -27,9 +47,11 @@
 // The `run` kind appends the binary's argv[1] = the unit's entry key, exactly
 // as the gate's natrun rows call `"$bin" "$qname" "$*"`.
 //
-// EXIT: 0 every selected row passed (and >=1 was selected); 1 a row failed;
-// 2 usage/environment — a missing compiler build, QBE, cc, a missing cache-key
-// input, or a filter that selects nothing (a vacuous green is refused).
+// EXIT: 0 every selected row passed (and >=1 was selected); 1 a row failed, a
+// cached artifact is not the bytes its key recorded, or the re-trace found an
+// undeclared input; 2 usage/environment — a missing compiler build, QBE, cc, a
+// missing declared key input, or a filter that selects nothing (a vacuous green
+// is refused).
 
 const fs = require('fs');
 const path = require('path');
@@ -76,11 +98,22 @@ const USAGE = `usage: node tools/test-runner/runner.js [options]
   --filter <regex>   select rows by id (case-sensitive JS regex)
   --list             print the selected rows and exit (no compile, no run)
   --no-timing        omit the per-row ms from the transcript
+  --trace-sample <n> re-trace n hit units per run to catch an undeclared
+                     input (default 1; 0 disables — the sample costs one
+                     compile, which is the point: it re-MEASURES)
 `;
 
 function fatal(msg) {
   console.error('test-runner: ' + msg);
   process.exit(2);
+}
+
+// A CACHE RED: the cache itself is not what it says it is.  Distinct from
+// `fatal` (a usage/environment error, exit 2) and from a FAIL row (exit 1 is
+// shared): red means "a hit would have been a lie", which is never tolerated.
+function red(msg) {
+  console.error('test-runner: RED — ' + msg);
+  process.exit(1);
 }
 
 function parseArgs(argv) {
@@ -92,6 +125,7 @@ function parseArgs(argv) {
     filter: null,
     list: false,
     timing: true,
+    traceSample: 1,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -107,12 +141,16 @@ function parseArgs(argv) {
       case '--filter': o.filter = val(); break;
       case '--list': o.list = true; break;
       case '--no-timing': o.timing = false; break;
+      case '--trace-sample': o.traceSample = Number(val()); break;
       case '-h': case '--help': process.stdout.write(USAGE); process.exit(0); break;
       default: fatal(`unknown option ${a}\n\n${USAGE}`);
     }
   }
   if (!['fast', 'full'].includes(o.tier)) fatal(`--tier ${o.tier} is not fast|full`);
   if (!Number.isInteger(o.jobs) || o.jobs < 1) fatal(`--jobs ${o.jobs} is not a positive integer`);
+  if (!Number.isInteger(o.traceSample) || o.traceSample < 0) {
+    fatal(`--trace-sample ${o.traceSample} is not a non-negative integer`);
+  }
   return o;
 }
 
@@ -162,43 +200,134 @@ function select(doc, opts) {
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-// ----------------------------------------------------------- unit key ----
+// ------------------------------------------- the key: lookup + measured ----
 
-// The key is a sha256 over EVERY input this slice's compile depends on:
-// each source's bytes (in order, with the path they were read from), the
-// entry, the width, every flag, compiler.js's bytes and runtime.mid's bytes.
-// A missing input is refusal, never a silently narrower key.
-//
-// NOT IN THIS KEY (P1's job, named in the README rather than left implicit):
-// the fixed corpus run.js appends to every compile — src/Prelude.elm,
-// src/Runtime.elm and core-libs/*.elm — and any QBE_*/OSIER_* knob the
-// caller puts in the environment.  Those are the plan's `--trace-inputs`
-// tripwire; until it lands, editing a core-lib does not move this key.
 function requireInput(p, what) {
   if (!fs.existsSync(p)) fatal(`cache key input missing: ${what} (${rel(p)})`);
   return p;
 }
 
-function unitKey(u) {
+// THE KNOB RULE — the same regex run.js's trace applies to the environment
+// (its KNOB_RE), so the declared half and the traced half agree on what "a
+// knob" is.  QBE=1 (the "this is a QBE emit" marker) is deliberately not
+// matched: it is constant and selects nothing.
+const KNOB_RE = /^(QBE_|OSIER_)|^RUN_STACK_KB$/;
+
+// The environment a unit's compile runs under — ONE function, used both for
+// the spawn and for the knob half of the key, so the two cannot drift.
+function compileEnv(spec) {
+  const env = Object.assign({}, process.env, { QBE: '1', QBE_ENTRY: spec.entry });
+  if (spec.width === 32) env.QBE_WORDWIDTH = '32';
+  Object.assign(env, spec.flags || {});
+  return env;
+}
+
+function knobsOf(env) {
+  const o = {};
+  for (const k of Object.keys(env).filter((k) => KNOB_RE.test(k)).sort()) o[k] = env[k];
+  return o;
+}
+
+// THE LOOKUP ID (L): everything the key needs that is knowable WITHOUT
+// compiling — the driver's bytes, the compiler build's bytes, runtime.mid's
+// bytes, the unit's declared sources, the entry, the width, the flags and the
+// knobs in force.  A missing input is a refusal (exit 2), never a silently
+// narrower key.  L names the INDEX entry; it is not the artifact key, because
+// the artifact key also holds the inputs the compile had to MEASURE.
+function declaredKey(spec) {
+  requireInput(RUN_JS, 'the compiler driver');
   requireInput(COMPILER_JS, 'the compiler build');
   requireInput(RUNTIME_MID, 'the runtime surface');
   const h = crypto.createHash('sha256');
-  h.update('test-runner/unit-key/v1\n');
+  h.update('test-runner/unit-key/v2\n');
+  h.update('run.js ' + sha256File(RUN_JS) + '\n');
   h.update('compiler.js ' + sha256File(COMPILER_JS) + '\n');
   h.update('runtime.mid ' + sha256File(RUNTIME_MID) + '\n');
-  h.update('entry ' + u.entry + '\n');
-  h.update('width ' + (u.width === undefined ? 64 : u.width) + '\n');
-  const flags = u.flags || {};
+  h.update('entry ' + spec.entry + '\n');
+  h.update('width ' + (spec.width === undefined ? 64 : spec.width) + '\n');
+  const flags = spec.flags || {};
   for (const f of Object.keys(flags).sort()) h.update(`flag ${f}=${flags[f]}\n`);
-  h.update('sources ' + u.sources.length + '\n');
-  for (const s of u.sources) {
+  h.update('sources ' + spec.sources.length + '\n');
+  for (const s of spec.sources) {
     const p = requireInput(absRel(s), 'a unit source');
     h.update(`src ${rel(p)} ${sha256File(p)}\n`);
   }
+  const knobs = knobsOf(compileEnv(spec));
+  for (const k of Object.keys(knobs)) h.update(`knob ${k}=${knobs[k]}\n`);
   return h.digest('hex');
 }
 
-// The unit's distinct key, computed once even when several rows name it.
+// THE UNIT KEY: L plus the trace's MEASURED set — every file the compile read
+// (path + bytes) and every path it probed (path + the answer).  This is the
+// artifact's name, so two states of the tree can never share one artifact.
+function tracedKey(lookup, trace) {
+  const h = crypto.createHash('sha256');
+  h.update('test-runner/traced-key/v2\n');
+  h.update('lookup ' + lookup + '\n');
+  for (const r of trace.reads) h.update(`read ${r.path} ${r.sha256}\n`);
+  for (const p of trace.probes) h.update(`probe ${p.path} ${p.isFile ? 'file' : 'absent'}\n`);
+  return h.digest('hex');
+}
+
+// THE TRIPWIRE, at lookup time: re-hash every file an entry's trace recorded
+// and re-ask every probe.  The first answer that MOVED names itself, so a MISS
+// is never silent about why it could not be a hit — and a hit is a statement
+// about the tree as it is NOW, not when the entry was written.
+function verifyTrace(trace) {
+  for (const r of trace.reads) {
+    const p = absRel(r.path);
+    if (!fs.existsSync(p)) return { ok: false, why: `traced input GONE: ${r.path}` };
+    if (sha256File(p) !== r.sha256) return { ok: false, why: `traced input MOVED: ${r.path}` };
+  }
+  for (const pr of trace.probes) {
+    let isFile = false;
+    try {
+      isFile = fs.statSync(absRel(pr.path)).isFile();
+    } catch (e) {
+      isFile = false;
+    }
+    if (isFile !== pr.isFile) {
+      return {
+        ok: false,
+        why:
+          `traced probe moved: ${pr.path} was ${pr.isFile ? 'a file' : 'absent'}, ` +
+          `is now ${isFile ? 'a file' : 'absent'}`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+// The index: one JSON file per LOOKUP id holding every trace recorded for it
+// (most recent first).  Two states of the tree (before and after a core-lib
+// edit, say) are two entries, so flipping back re-hits the ORIGINAL artifact
+// instead of recompiling it.
+function indexPath(lookup) {
+  return path.join(OPTS.cacheDir, 'units', lookup + '.json');
+}
+
+function readIndex(lookup) {
+  const f = indexPath(lookup);
+  if (!fs.existsSync(f)) return { version: 1, lookup, entries: [] };
+  try {
+    const doc = JSON.parse(fs.readFileSync(f, 'utf8'));
+    if (!Array.isArray(doc.entries)) throw new Error('no `entries` array');
+    return doc;
+  } catch (e) {
+    // The index is bookkeeping, not evidence: a damaged one costs a compile,
+    // never a wrong answer.
+    console.error(`test-runner: ignoring a damaged index ${rel(f)} (${e.message}) — recompiling`);
+    return { version: 1, lookup, entries: [] };
+  }
+}
+
+function writeIndex(lookup, unitName, entries) {
+  const f = indexPath(lookup);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify({ version: 1, lookup, unit: unitName, entries }, null, 2) + '\n');
+}
+
+// The unit's distinct LOOKUP id, computed once even when several rows name it.
 function unitTable(rows) {
   const byName = new Map();
   for (const r of rows) {
@@ -208,7 +337,7 @@ function unitTable(rows) {
     }
     byName.get(name).rows.push(r);
   }
-  for (const u of byName.values()) u.key = unitKey(u.spec);
+  for (const u of byName.values()) u.lookup = declaredKey(u.spec);
   return byName;
 }
 
@@ -270,72 +399,220 @@ async function pool(items, jobs, fn) {
 
 // -------------------------------------------------------- unit compile ----
 
-// Compile ONE unit with the existing single-fixture CLI:
-//   QBE_ENTRY=<Mod>.<fn> node run.js <src…> <out>.ssa
+// run.js's own diagnostics, minus the trace summary it prints on exit (which
+// would otherwise be the "first" line of every failure).
+function firstStderrLine(stderr) {
+  const lines = String(stderr)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('run.js: traced '));
+  return lines[0] || 'no stderr';
+}
+
+
+// Compile ONE unit with the existing single-fixture CLI, WITH the trace on:
+//   QBE_ENTRY=<Mod>.<fn> node run.js --trace-inputs <t.json> <src…> <out>.ssa
 // (run.js reads the fixed corpus once per process; a MISS therefore costs a
-// whole-corpus check+lower — MEASURED ~32–52 s on this tree).  The artifact
-// lands under its KEY, so two units can never write one path, and the meta
-// file is written last: an artifact without meta is a MISS next run.
+// whole-corpus check+lower — MEASURED ~50–70 s on this tree).  The artifact
+// lands under the key computed FROM the trace, so two units can never write
+// one path and a state of the tree can never be served another's bytes.
+//
+// LOOKUP, in order:
+//   (1) read the index for this unit's LOOKUP id;
+//   (2) for each recorded trace, oldest-first is irrelevant — the first that
+//       VERIFIES against the tree as it is now is the hit (verifyTrace), and
+//       the entry it verifies is exactly the state the artifact was built in;
+//   (3) if any trace failed to verify, the MISS names it (the tripwire's
+//       evidence), so a stale hit is not only refused but REPORTED;
+//   (4) a verified trace whose artifact is gone or empty is a MISS;
+//   (5) a verified trace whose artifact's bytes are not the bytes its entry
+//       recorded is a RED: the cache is lying, and recompiling would hide it.
 async function compileUnit(u) {
   const dir = path.join(OPTS.cacheDir, 'artifacts');
+  const traceDir = path.join(OPTS.cacheDir, 'traces');
   fs.mkdirSync(dir, { recursive: true });
-  const out = path.join(dir, u.key + '.ssa');
-  const meta = path.join(dir, u.key + '.json');
+  fs.mkdirSync(traceDir, { recursive: true });
   const t0 = nowMs();
-  if (fs.existsSync(out) && fs.existsSync(meta)) {
-    if (fs.statSync(out).size > 0) {
-      const m = JSON.parse(fs.readFileSync(meta, 'utf8'));
-      return { hit: true, artifact: out, meta: m, ms: ms(t0) };
+  const index = readIndex(u.lookup);
+  let refused = null;
+  for (const e of index.entries) {
+    if (!Array.isArray(e.reads) || !Array.isArray(e.probes) || typeof e.key !== 'string') {
+      refused = refused || 'an index entry is not in this runner\'s format';
+      continue;
     }
-    // An empty artifact is a broken cache entry, never a hit: a compile that
-    // wrote nothing must be re-run, not served.
-    fs.unlinkSync(out);
+    const v = verifyTrace(e);
+    if (!v.ok) {
+      refused = refused || v.why;
+      continue;
+    }
+    const art = path.join(dir, e.key + '.ssa');
+    if (!fs.existsSync(art) || fs.statSync(art).size === 0) {
+      refused = refused || `the artifact for ${e.key.slice(0, 8)} is missing or empty`;
+      continue;
+    }
+    const got = sha256File(art);
+    if (got !== e.artifact_sha256) {
+      red(
+        `cache entry ${e.key.slice(0, 8)} (unit ${u.name}): ${rel(art)} is not the bytes its key recorded ` +
+          `(sha256 ${got}, recorded ${e.artifact_sha256}) — a corrupt cache entry would be served as a ` +
+          `hit, so it is refused. Delete ${rel(art)} to recompile it.`
+      );
+    }
+    return { hit: true, key: e.key, artifact: art, entry: e, refused, ms: ms(t0) };
   }
+
+  const tracePath = path.join(traceDir, `${u.lookup.slice(0, 16)}-${process.pid}-${Date.now()}.json`);
   const tmp = path.join(dir, `.tmp-${process.pid}-${Math.floor(Math.random() * 1e9)}.ssa`);
-  const env = Object.assign({}, process.env, { QBE: '1', QBE_ENTRY: u.spec.entry });
-  if (u.spec.width === 32) env.QBE_WORDWIDTH = '32';
-  Object.assign(env, u.spec.flags || {});
-  const r = await runProcess(process.execPath, [RUN_JS].concat(u.spec.sources.map(absRel), [tmp]), {
-    cwd: COMPILER_DIR,
-    env,
-  });
-  if (r.status !== 0) {
-    try { fs.unlinkSync(tmp); } catch (e) { /* nothing to remove */ }
+  const c = await compileTraced(u, tmp, tracePath);
+  const cleanup = () => {
+    for (const p of [tmp, tracePath]) {
+      try { fs.unlinkSync(p); } catch (e) { /* already gone */ }
+    }
+  };
+  if (c.status !== 0) {
+    cleanup();
     return {
       hit: false,
       error:
-        `unit ${u.name}: run.js exited ${r.status} — a NONZERO exit is the driver failing, ` +
+        `unit ${u.name}: run.js exited ${c.status} — a NONZERO exit is the driver failing, ` +
         `not a compile refusal (which exits 0 with an \`err …\` payload): ` +
-        (r.stderr.trim().split('\n')[0] || 'no stderr'),
+        firstStderrLine(c.stderr),
       ms: ms(t0),
     };
   }
   if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) {
-    try { fs.unlinkSync(tmp); } catch (e) { /* nothing to remove */ }
+    cleanup();
     return { hit: false, error: `unit ${u.name}: run.js exited 0 but wrote NO artifact`, ms: ms(t0) };
   }
-  fs.renameSync(tmp, out);
+  let trace;
+  try {
+    trace = JSON.parse(fs.readFileSync(tracePath, 'utf8'));
+  } catch (e) {
+    cleanup();
+    red(
+      `unit ${u.name}: run.js --trace-inputs wrote no readable trace at ${rel(tracePath)} (${e.message}) — ` +
+        `the measured-inputs tripwire CANNOT key this unit, so no artifact may be cached for it.`
+    );
+  }
+  const key = tracedKey(u.lookup, trace);
+  const art = path.join(dir, key + '.ssa');
+  fs.renameSync(tmp, art);
+  try { fs.unlinkSync(tracePath); } catch (e) { /* already gone */ }
   const took = ms(t0);
-  fs.writeFileSync(
-    meta,
-    JSON.stringify(
-      {
-        key: u.key,
-        unit: u.name,
-        entry: u.spec.entry,
-        width: u.spec.width === undefined ? 64 : u.spec.width,
-        flags: u.spec.flags || {},
-        sources: u.spec.sources.map((s) => ({ path: s, sha256: sha256File(absRel(s)) })),
-        compiler_sha256: sha256File(COMPILER_JS),
-        runtime_sha256: sha256File(RUNTIME_MID),
-        artifact_bytes: fs.statSync(out).size,
-        compiled_ms: took,
-      },
-      null,
-      2
-    ) + '\n'
+  const entry = {
+    key,
+    unit: u.name,
+    entry_key: u.spec.entry,
+    width: u.spec.width === undefined ? 64 : u.spec.width,
+    flags: u.spec.flags || {},
+    sources: u.spec.sources.map((s) => ({ path: s, sha256: sha256File(absRel(s)) })),
+    compiler_sha256: sha256File(COMPILER_JS),
+    runtime_sha256: sha256File(RUNTIME_MID),
+    // THE MEASURED SET, stored WITH the entry: the key's own evidence, and
+    // what the next lookup re-verifies.
+    reads: trace.reads,
+    probes: trace.probes,
+    knobs: trace.knobs || {},
+    artifact_sha256: sha256File(art),
+    artifact_bytes: fs.statSync(art).size,
+    compiled_ms: took,
+  };
+  writeIndex(u.lookup, u.name, [entry].concat(index.entries.filter((e) => e.key !== key)));
+  return { hit: false, key, artifact: art, entry, refused, ms: took };
+}
+
+// ONE traced compile.  Returns the process verdict; the trace file is the
+// caller's to read (and is written by run.js on exit, i.e. even when the
+// compile refuses: a refusal artifact is cached like any other).
+async function compileTraced(u, outPath, tracePath) {
+  const t0 = nowMs();
+  const r = await runProcess(
+    process.execPath,
+    [RUN_JS, '--trace-inputs', tracePath].concat(u.spec.sources.map(absRel), [outPath]),
+    { cwd: COMPILER_DIR, env: compileEnv(u.spec) }
   );
-  return { hit: false, artifact: out, ms: took };
+  return { status: r.status, stderr: r.stderr, ms: ms(t0) };
+}
+
+// THE UNDECLARED-INPUT CHECK (the brief's (3)): re-trace a HIT unit from
+// scratch and compare the two MEASURED sets.  A trace that has stopped
+// recording (a read moved off the wrapped fs entry points, a reader in another
+// process) leaves every stored entry verifying, so the cache would serve an
+// artifact for bytes it never covered.  A path in the fresh set and not the
+// stored one is exactly that, and it is RED.
+async function reTraceSample(u) {
+  const dir = path.join(OPTS.cacheDir, 'artifacts');
+  const traceDir = path.join(OPTS.cacheDir, 'traces');
+  fs.mkdirSync(traceDir, { recursive: true });
+  const tracePath = path.join(traceDir, `sample-${u.lookup.slice(0, 16)}-${process.pid}-${Date.now()}.json`);
+  const tmp = path.join(dir, `.sample-${process.pid}-${Math.floor(Math.random() * 1e9)}.ssa`);
+  const c = await compileTraced(u, tmp, tracePath);
+  const cleanupTmp = () => {
+    for (const p of [tmp, tracePath]) {
+      try { fs.unlinkSync(p); } catch (e) { /* already gone */ }
+    }
+  };
+  if (c.status !== 0 || !fs.existsSync(tmp) || fs.statSync(tmp).size === 0) {
+    cleanupTmp();
+    return {
+      unit: u.name,
+      ms: c.ms,
+      red:
+        `re-tracing unit ${u.name} FAILED (run.js exited ${c.status}: ` +
+        `${firstStderrLine(c.stderr)}) — the tripwire cannot re-measure`,
+    };
+  }
+  let fresh;
+  try {
+    fresh = JSON.parse(fs.readFileSync(tracePath, 'utf8'));
+  } catch (e) {
+    cleanupTmp();
+    return { unit: u.name, ms: c.ms, red: `re-tracing unit ${u.name} wrote no readable trace (${e.message})` };
+  }
+  const artSha = sha256File(tmp);
+  cleanupTmp();
+  const stored = u.trace;
+  const storedReads = new Set(stored.reads.map((r) => r.path));
+  const freshReads = new Set(fresh.reads.map((r) => r.path));
+  const freshOnly = [...freshReads].filter((p) => !storedReads.has(p));
+  const storedOnly = [...storedReads].filter((p) => !freshReads.has(p));
+  const storedProbes = new Map(stored.probes.map((p) => [p.path, p.isFile]));
+  const probeMoves = fresh.probes.filter((p) => storedProbes.get(p.path) !== p.isFile);
+  // The KNOBS the child saw: a divergence here means the runner's knob rule
+  // and run.js's disagree, so a knob could sit outside the key unnoticed.
+  const knobDrift = Object.keys(Object.assign({}, stored.knobs || {}, fresh.knobs || {})).filter(
+    (k) => (stored.knobs || {})[k] !== (fresh.knobs || {})[k]
+  );
+  if (freshOnly.length || storedOnly.length || probeMoves.length || knobDrift.length) {
+    return {
+      unit: u.name,
+      ms: c.ms,
+      red:
+        `UNDECLARED INPUT — re-tracing unit ${u.name} measured a different set than the trace its cache ` +
+        `entry holds` +
+        (freshOnly.length ? `; read but not in the key: ${freshOnly.join(', ')}` : '') +
+        (storedOnly.length ? `; in the key but no longer read: ${storedOnly.join(', ')}` : '') +
+        (probeMoves.length ? `; probe answers moved: ${probeMoves.map((p) => p.path).join(', ')}` : '') +
+        (knobDrift.length ? `; knobs disagree between the two traces: ${knobDrift.join(', ')}` : '') +
+        `. The trace mechanism missed an input; fix run.js's wrapping before trusting a hit.`,
+    };
+  }
+  if (artSha !== u.artifactSha) {
+    return {
+      unit: u.name,
+      ms: c.ms,
+      red:
+        `unit ${u.name}: the SAME key compiled to different bytes on a re-trace ` +
+        `(sha256 ${artSha} vs the cached ${u.artifactSha}) — the key is not a function of the emit, ` +
+        `or the compiler is not deterministic; no hit for this unit is sound until that is resolved.`,
+    };
+  }
+  return {
+    unit: u.name,
+    ms: c.ms,
+    ok: `same ${fresh.reads.length} file${fresh.reads.length === 1 ? '' : 's'}, ` +
+      `${fresh.probes.length} probe${fresh.probes.length === 1 ? '' : 's'}; artifact byte-identical`,
+  };
 }
 
 // --------------------------------------------------------- native build ----
@@ -512,7 +789,8 @@ async function main() {
     `rows: ${rel(OPTS.rows)}  tier=${OPTS.tier}  jobs=${OPTS.jobs}  rows=${rows.length}  units=${units.size}\n`
   );
 
-  // (1) one compile per distinct unit, bounded by --jobs
+  // (1) one compile per distinct unit, bounded by --jobs.  A HIT is a hit only
+  // because every input the compile MEASURED still hashes the same today.
   const unitList = Array.from(units.values()).sort((a, b) => (a.name < b.name ? -1 : 1));
   const compiles = await pool(unitList, OPTS.jobs, (u) => compileUnit(u));
   const unitLines = [];
@@ -522,19 +800,35 @@ async function main() {
     const c = compiles[i];
     if (c.error) fatal(c.error);
     u.artifact = c.artifact;
-    const key8 = u.key.slice(0, 8);
+    u.key = c.key;
+    u.trace = c.entry;
+    u.artifactSha = c.entry.artifact_sha256;
+    u.hit = c.hit;
+    const key8 = c.key.slice(0, 8);
+    const counted =
+      `${c.entry.reads.length} file${c.entry.reads.length === 1 ? '' : 's'} + ` +
+      `${c.entry.probes.length} probe${c.entry.probes.length === 1 ? '' : 's'}`;
+    const refused = c.refused ? `refused a hit: ${c.refused}; ` : '';
     if (c.hit) {
       cacheHits += 1;
-      const saved = c.meta && c.meta.compiled_ms !== undefined ? `${c.meta.compiled_ms} ms` : '?';
       const took = OPTS.timing ? `lookup ${c.ms} ms; ` : '';
-      unitLines.push(`cache: unit ${u.name} HIT ${key8} (${took}the artifact was compiled earlier in ${saved})`);
+      unitLines.push(
+        `cache: unit ${u.name} HIT ${key8} (${took}${refused}${counted} verified; ` +
+          `the artifact was compiled earlier in ${c.entry.compiled_ms} ms)`
+      );
     } else {
-      const took = OPTS.timing ? ` (compiled in ${c.ms} ms)` : '';
-      unitLines.push(`cache: unit ${u.name} MISS ${key8}${took}`);
+      const took = OPTS.timing ? `; compiled in ${c.ms} ms` : '';
+      unitLines.push(`cache: unit ${u.name} MISS ${key8} (${refused}traced ${counted}${took})`);
     }
   }
   unitLines.sort();
   for (const l of unitLines) process.stdout.write(l + '\n');
+
+  // (1b) THE UNDECLARED-INPUT SAMPLE: up to --trace-sample HIT units are
+  // re-traced from scratch below, concurrently with the builds and rows (it
+  // costs one compile — that is the point: it re-MEASURES).
+  const sampleUnits = OPTS.traceSample > 0 ? unitList.filter((u) => u.hit).slice(0, OPTS.traceSample) : [];
+  const samplePromise = Promise.all(sampleUnits.map((u) => reTraceSample(u)));
 
   // (2) one native build per unit that has a `run` row
   const buildLines = [];
@@ -588,17 +882,32 @@ async function main() {
     }
     timing.push([t.row.id, String(t.ms), t.unit.name, t.res && t.res.ok ? 'PASS' : 'FAIL'].join('\t'));
   }
+  // (5) the sample's verdict — an undeclared input is a RED whatever the rows
+  // said, because it means the cache key is not covering the compile
+  let sampleRed = null;
+  if (sampleUnits.length) {
+    for (const s of await samplePromise) {
+      const took = OPTS.timing ? ` (${s.ms} ms)` : '';
+      if (s.red) {
+        sampleRed = s.red;
+        process.stdout.write(`trace-sample: unit ${s.unit} RED${took}: ${s.red}\n`);
+      } else {
+        process.stdout.write(`trace-sample: unit ${s.unit} re-traced${took} — ${s.ok}\n`);
+      }
+    }
+  }
   const wall = ms(wall0);
   process.stdout.write(
     `PASS=${pass} FAIL=${fail} cache=${cacheHits}/${unitList.length} units, ` +
       `${buildHits} hit + ${buildMisses} miss of ${buildHits + buildMisses} builds ` +
-      `${OPTS.timing ? `wall=${(wall / 1000).toFixed(1)}s ` : ''}jobs=${OPTS.jobs} tier=${OPTS.tier}\n`
+      `${OPTS.timing ? `wall=${(wall / 1000).toFixed(1)}s ` : ''}jobs=${OPTS.jobs} tier=${OPTS.tier} ` +
+      `sample=${sampleUnits.length}\n`
   );
   const tsv = path.join(OPTS.cacheDir, 'timings.tsv');
   fs.mkdirSync(OPTS.cacheDir, { recursive: true });
   fs.writeFileSync(tsv, 'id\tms\tunit\tverdict\n' + timing.join('\n') + '\n');
   process.stdout.write(`timings: ${rel(tsv)}\n`);
-  process.exit(fail === 0 ? 0 : 1);
+  process.exit(fail === 0 && sampleRed === null ? 0 : 1);
 }
 
 main().catch((e) => {
