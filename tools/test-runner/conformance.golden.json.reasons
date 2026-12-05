@@ -1,1 +1,2 @@
 2026-12-05T13:14:01Z	12 transcript lines, exit 1	the contract slice: first golden (4 rows / 2 units, cold). conformance/run/dup-over-refusal FAILs by construction, so the recorded exit is 1 where the pre-slice runner exited 2 (qbe could not assemble the refusal text).
+2026-12-05T13:32:41Z	12 transcript lines, exit 1	compiler.js rebuilt at main f3b9872 after the width/xmod/js landings — the golden holds unit keys derived from compiler.js + sources, so key moves are intended per the contract's re-record duty
