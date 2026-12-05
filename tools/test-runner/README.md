@@ -69,11 +69,19 @@ written with the unit inlined in every row loads unchanged.
 - **expectation** — the closed set, each with its exact keys:
   `{"compileOk": true}` · `{"compileError": {"contains": "<text>"}}` ·
   `{"artifact": {"contains"|"notContains": "<text>", "countIs": {"text": "<text>", "n": <int>}}}` ·
-  `{"sha256": "<hex>"}` · `{"run": {"args": [<arg>…], "stdin": "<text>", "exit": <int>, "stdout": "<text>", "stderr": "<text>"}}>`.
+  `{"sha256": "<hex>"}` · `{"run": {"args": [<arg>…], "argv": [<word>…], "stdin": "<text>", "env": {<VAR>: <value>}, "exit": <int>, "stdout": "<text>", "stderr": "<text>"}}>`.
   A `run` compares stdout/stderr with trailing newlines stripped (the gate's
   `$(cat out)` rule) and passes the unit's `entry` as the binary's `argv[1]`
-  (the gate's `"$bin" "$qname"` rule). An expectation outside this set FAILs
-  with `expectation <json> is not in the closed set`.
+  (the gate's `"$bin" "$qname"` rule). `argv`, when present, is the EXACT
+  command line and replaces that (`entry` is not prepended) — a driver-error
+  row pins a command line whose first word is the program's own argument, or no
+  argument at all. `env` is a map of ADDITIONAL environment variables for the
+  RUN only (the compile's knobs stay on the unit's `flags`), which is how a
+  churn arm — the same binary at `QBE_HEAP_MB=16` — is one unit run twice
+  instead of a second compile. A death by signal answers `128 + signum` (the
+  convention every process arm in this tree pins), never the signal's name. An
+  expectation outside this set FAILs with
+  `expectation <json> is not in the closed set`.
 
 ### 2. The CLI surface (frozen)
 
@@ -186,7 +194,7 @@ and `tools/osier-corpus-baseline.ssa.sha256` over 6 units — including two
 | `{"compileError": {"contains": "…"}}` | an `err …` payload containing the text |
 | `{"artifact": {"contains"/"notContains"/"countIs": {"text","n"}}}` | a predicate over the emitted `.ssa` text |
 | `{"sha256": "<hex>"}` | the artifact's exact bytes (the corpus' vocabulary) |
-| `{"run": {"args", "stdin", "exit", "stdout", "stderr"}}` | build + execute; stdout/stderr compare with trailing newlines stripped, as the gate's `$(cat out)` does. The binary's argv[1] is the unit's entry key, exactly as a `natrun` row calls `"$bin" "$qname" "$*"` |
+| `{"run": {"args", "argv", "stdin", "env", "exit", "stdout", "stderr"}}` | build + execute; stdout/stderr compare with trailing newlines stripped, as the gate's `$(cat out)` does. The binary's argv[1] is the unit's entry key, exactly as a `natrun` row calls `"$bin" "$qname" "$*"`; `argv` replaces the built argv, `env` adds run-only variables, and a signal death is compared as `128+n` against `exit` |
 
 A row passes iff **every** entry in its `expect` list passes.
 
@@ -413,12 +421,103 @@ two are printed separately on purpose, so an auditor never has to assume.
 the lookup tripwire still re-hashes every measured input on every hit). Pass
 `--trace-sample 1` to also re-trace one hit unit from scratch.
 
+## The gate's registry, absorbed (P3-migrate, stage 1)
+
+The gate (`tests/elm-fixtures/run-elm-gate.sh`) stays the REGISTRATION SOURCE
+for its rows. The runner becomes the EXECUTION engine for every row whose
+verdict the closed expectation set can express, and the transcription is a
+CONVERTER, not a hand copy:
+
+```sh
+node tools/test-runner/convert-gate.js              # regenerate gate.rows.json
+node tools/test-runner/convert-gate.js --check      # exit 1 if it is stale
+node tools/test-runner/runner.js --rows tools/test-runner/gate.rows.json --filter '^gate/run/fib'
+```
+
+`convert-gate.js` runs the gate with `ELM_GATE_MATRIX=<tmp>` — the SAME TSV that
+renders `MATRIX.md` — and emits `gate.rows.json`. A gate row is added exactly
+once, in the gate; rerun the converter and `--check` keeps the two in step, the
+contract `tools/gen-fixture-matrix.sh` already has with `MATRIX.md`.
+
+MEASURED on the tree this landed on: **553 of the gate's 651 registered checks**
+become runner rows over 547 units. The 98 that do NOT are named in the generated
+file (`gate.notPorted`) and by the converter's own summary, never silently
+dropped — they are the rows whose verdict comes from a bespoke shell driver the
+closed set cannot express:
+
+| not ported | why |
+|---|---|
+| `stagereject` 20, `stagehook` 2, `stagerefuse` 2, `stagetext`/`stagedet`/`stagetypes`/`stagesame` 4, `stageinterp*` 3, `stagedtyped*` 4 | a `--stage` invocation: the generator runs on the interpreter lane and the emitted text is re-parsed; the row's inputs are not a source list |
+| `jsrun` 10, `jsfallback` 10 | the js/wasm batch (`OSIER_BACKEND=js QBE_WORDWIDTH=32`), run by node, not a QBE artifact |
+| `routerstab` 9, `linkstab` 7 | the two- and three-invocation staging drivers |
+| `m3*` 9 | the hole-model hatch (a model file the compile reads) |
+| `expandrow` 6 | the expansion step: a text transform with no compile |
+| `out_cmp` 3 | the runner has no file-vs-file comparator |
+| `nathost` 2, `natsig` 2 | run arms with their own timeout/redirect discipline |
+| `natdepth` 1, `natpipe` 1 | needs `ulimit -s` + a raised stack limit; needs a SLOW PRODUCER pipe |
+
+The gate's own script is UNCHANGED by this: it is still the dev-loop entry (its
+`--only/--skip`, its per-row transcript, its `--jobs`), and its retirement is a
+separate, owner-visible decision. `tools/gen-fixture-matrix.sh --check` still
+renders from the gate's dump and stays green.
+
+## qbe-check's registrations, absorbed (stage 2)
+
+`tools/qbe/qbe-check.sh` registers its rows by CALLING helpers at the foot of
+the file (`run fib Fib.fib tests/elm-fixtures/fib.elm 10`). Those call sites are
+the source, and `convert-qbe-check.js` parses them:
+
+```sh
+node tools/test-runner/convert-qbe-check.js            # regenerate the rows file
+node tools/test-runner/convert-qbe-check.js --check    # exit 1 if it is stale
+node tools/test-runner/runner.js --rows tools/test-runner/qbe-check.rows.json
+```
+
+MEASURED: **146 of 150 registrations** become rows over 121 units (one unit is
+`fib`'s `fib`/`fib20` pair — one compile, two argv). The goldens under
+`tools/qbe/golden/` are READ, unchanged, exactly as the shell script reads them.
+The four not ported are named in `qbeCheck.notPorted`: `run_midws` (2, four
+rewritten `.mid` spellings on disk), `run_midrt` (1, a private CWD with a
+created input file), `run_norefuse_mid` (1, "the driver did not refuse" with no
+golden). ONE HALF OF `run_midshape` IS NOT PORTED and this is where that is
+written down: the row's golden and its `artifact.contains` shape pin are rows
+here, but the LINE-AFTER rule (the extension op that must, or must not, follow
+the call's own line) has no predicate in the closed set. That is a weaker
+oracle for 8 rows, not an equivalent one — the gate still holds it until a
+`lineAfter` predicate exists.
+
+## qbe-check.sh is a shim (stage 3)
+
+`tools/qbe/qbe-check.sh` keeps its CLI and its exit contract (`no args` =
+check; exit `0` every row passed, `1` a row FAILed, `2` environment) and
+DELEGATES the rows to the runner:
+
+```sh
+tools/qbe/qbe-check.sh        # the rows, through tools/test-runner/qbe-check.rows.json
+```
+
+It prints the runner's transcript (so a `FAIL` line names the row AND the
+runner's reason) and then one summary line in the old script's vocabulary,
+`qbe-check: N row(s) passed, M failed — engine: tools/test-runner/runner.js`.
+No shell caller greps this script (MEASURED: `tools/osier-numbers.sh:172`'s
+`tail -1` is the CORPUS script's line, not this one), so the summary's shape is
+for its human readers.
+
+Two things are NAMED rather than preserved, in the shim's own header:
+`--freeze` (a golden is written by the run that produced it; a runner row only
+asserts against one) now exits 2 with the recovery command, and the pre-shim
+script's NON-ROW phases — the root-stores/`.s` greps, the cross-target `qbe -t`
+smoke, the ratio perf and leak gates, the tcall and word-arm probes, the vendor
+testsuite row and `selfhost-compile` — are probes with their own drivers, are
+not part of this migration, and do NOT run behind a green here.
+
 ## Still not in this slice
 
-No `internals` engine, no `--shell` rows, and no registry generation: one engine
-(`artifact`), one hand-transcribed rows file, one frozen conformance file, plus
-the corpus mode above. `--update` has exactly two baselines it may rewrite (the
-conformance golden, the corpus baseline) and no others.
+No `internals` engine and no `--shell` rows: one engine (`artifact`), the gate's
+and qbe-check's generated rows files, one hand-transcribed `rows.json`, one
+frozen conformance file, plus the corpus mode above. `--update` has exactly two
+baselines it may rewrite (the conformance golden, the corpus baseline) and no
+others.
 `run.js --batch` accepts `--trace-inputs` only when it is NOT sharded
 (`--jobs 1`, the default): a sharded batch fans out to one process per shard, so
 the parent would record only the manifest, and the driver refuses that loudly.

@@ -130,6 +130,13 @@ function sha256File(p) {
 function rstripNewlines(s) {
   return String(s).replace(/\n+$/, '');
 }
+
+// The signal's number (os's own table), so a death by signal answers the
+// 128+n the gate and qbe-check pin rather than a name.
+function signum(sig) {
+  const n = require('os').constants.signals[sig];
+  return typeof n === 'number' ? n : 0;
+}
 function absRel(p) {
   return path.isAbsolute(p) ? p : path.join(ROOT, p);
 }
@@ -1034,9 +1041,12 @@ function evalExpect(job, e) {
   }
   if (e.compileError !== undefined) {
     const want = e.compileError.contains;
-    const head = artifactText(job);
-    if (!head.startsWith('err ')) return { ok: false, message: `compileError: expected an \`err …\` payload, got a clean artifact` };
-    if (!head.includes(want)) return { ok: false, message: `compileError: expected the refusal to contain ${JSON.stringify(want)}, got ${JSON.stringify(head.trim().slice(0, 300))}` };
+    // The WHOLE payload, not its first line: the gate's own refusal arms read
+    // the file (`case "$got" in err*"$exp"*`) and an `err …` payload may span
+    // lines. The harness rule (`it must BE a refusal`) stays.
+    const text = artifactText(job);
+    if (!text.startsWith('err ')) return { ok: false, message: `compileError: expected an \`err …\` payload, got a clean artifact` };
+    if (!text.includes(want)) return { ok: false, message: `compileError: expected the refusal to contain ${JSON.stringify(want)}, got ${JSON.stringify(text.trim().slice(0, 300))}` };
     return { ok: true };
   }
   if (e.artifact !== undefined) {
@@ -1063,15 +1073,35 @@ function evalExpect(job, e) {
   }
   if (e.run !== undefined) {
     const b = e.run;
-    const r = require('child_process').spawnSync(job.bin, [job.entry].concat(b.args || []), {
+    // `argv` is the EXACT command line (a driver-error row pins argv[1] itself,
+    // or no argv at all); without it the unit's entry is argv[1], which is what
+    // every `natrun` row in the gate does.
+    const argv = b.argv !== undefined ? b.argv : [job.entry].concat(b.args || []);
+    const r = require('child_process').spawnSync(job.bin, argv, {
       input: b.stdin === undefined ? '' : b.stdin,
       encoding: 'utf8',
       timeout: 120000,
+      // `env` lets ONE unit carry a churn arm (QBE_HEAP_MB=16) without a second
+      // unit: the heap is a RUNTIME knob, not an emit input, so recompiling for
+      // it would be a wasted compile. The compile's own knobs stay on the unit.
+      env: b.env ? Object.assign({}, process.env, b.env) : process.env,
     });
     if (r.error) return { ok: false, message: `run: the binary did not run: ${r.error.message}` };
-    if (r.signal) return { ok: false, message: `run: the binary died by signal ${r.signal} (stdout ${JSON.stringify(rstripNewlines(r.stdout || ''))})` };
-    if (b.exit !== undefined && r.status !== b.exit) {
-      return { ok: false, message: `run: expected exit ${b.exit}, got ${r.status} (stderr ${JSON.stringify(rstripNewlines(r.stderr || '').slice(0, 300))})` };
+    // A death by signal answers 128+signum, which is the convention every arm
+    // in this tree pins (the gate's process rows, qbe-check, waitStatusCode):
+    // a `//0` row is green on exit 136, not on the string "SIGFPE".
+    const status = r.signal ? 128 + signum(r.signal) : r.status;
+    if (b.exit !== undefined && status !== b.exit) {
+      return {
+        ok: false,
+        message:
+          `run: expected exit ${b.exit}, got ${status}` +
+          (r.signal ? ` (died by signal ${r.signal})` : '') +
+          ` (stderr ${JSON.stringify(rstripNewlines(r.stderr || '').slice(0, 300))})`,
+      };
+    }
+    if (r.signal && b.exit === undefined) {
+      return { ok: false, message: `run: the binary died by signal ${r.signal} (stdout ${JSON.stringify(rstripNewlines(r.stdout || ''))})` };
     }
     if (b.stdout !== undefined) {
       const got = rstripNewlines(r.stdout || '');
