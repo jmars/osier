@@ -8,15 +8,19 @@
 // low bits, a heap value is a tagged pointer to a block whose header carries the
 // KIND code and the COUNT word, and a fixnum's payload is `word >> tagBits`.
 // It instantiates the module the compiler emitted and calls those exports with
-// hand-built words, reading the arena through a DataView.  NOTHING here runs the
-// in-wasm value-model arms (the remaining J4 frontier: RawTagIs/RawPayload/…) and
-// NOTHING here needs the program gate: it consumes an already-built artifact, and
+// hand-built words, reading the arena through a DataView.  The in-wasm
+// value-model arms (RawTagIs/RawPayload/…) are exercised only as far as property
+// 25's closure APPLY takes them.  NOTHING here needs the program gate: it
+// consumes an already-built artifact, and
 // since J4/J6 P1 the gate is OPEN — the gate's `jsrun` arm runs THIS file on its
 // first row, so the marshalling ABI is a row (see tools/wasm/README.md).
 //
-// 22 PROPERTIES, each printing its own line — 8 immediates/fixnums, 4 cons, 3
-// host-staged vector, 3 string, 2 float, 2 boxed-int, 1 fail-closed closure
-// trap.  The point of the named lines is the MUTANT DELTA: the properties that
+// 25 PROPERTIES, each printing its own line — 8 immediates/fixnums, 4 cons, 3
+// host-staged vector, 3 string, 2 float, 2 boxed-int, 4 closure (the boxed cell,
+// its three read seats, and an apply FROM INSIDE wasm through both dispatchers).
+// Property 22 used to be the fail-closed closure TRAP and flipped to the positive
+// when js/wasm w32 P3 ported the two seats.  The point of the named lines is the
+// MUTANT DELTA: the properties that
 // go red name the byte the mutation moved, and no other property moves.  MEASURED
 // on the pair of mutants this probe was built against (handoff-jswave2b-result):
 // __box_vector's header count word + __unbox_int's two shape arms swapped ->
@@ -90,10 +94,23 @@ while (i < bytes.length) {
   i = end;
 }
 const env = {};
+// PROPERTY 25's INSTRUMENT: every `__host_call` the module makes is recorded
+// (handle, nargs, and the argv words read at the value stride) instead of being
+// served, so a closure applied INSIDE wasm can be checked at the boundary seat
+// the port added.
+const hostCalls = [];
 for (const [mod, name, t] of imports) {
   if (!env[mod]) env[mod] = {};
   const res = t >= 0 ? types[t] : [];
   env[mod][name] = function () {
+    if (name === '__host_call') {
+      const a = Array.prototype.slice.call(arguments).map(Number);
+      const dv = new DataView(inst.exports.memory.buffer);
+      const words = [];
+      for (let k = 0; k < a[1]; k++) { words.push(dv.getInt32(a[2] + 4 * k, true)); }
+      hostCalls.push({ handle: a[0], nargs: a[1], argv: a[2], words: words });
+      return 24n; // a fixnum 3 — a legal value word for the caller's unbox
+    }
     if (res.length === 0) { return undefined; }
     const r = res[0];
     return r === 0x7F ? 0 : r === 0x7E ? 0n : 0;
@@ -115,7 +132,12 @@ const E = inst.exports;
 // different in each case, so the line has to say which exports are missing.
 const NEEDED = ['memory', '__alloc', '__box_int', '__box_bool', '__box_nil', '__box_cons',
   '__box_vector', '__box_string', '__box_float', '__vec_get', '__unbox_tag', '__unbox_int',
-  '__unbox_bool', '__unbox_len', '__unbox_data', '__unbox_float', '__unbox_lambda'];
+  '__unbox_bool', '__unbox_len', '__unbox_data', '__unbox_float', '__unbox_lambda',
+  '__box_lambda', 'Rt.apply-at'];
+// `Rt.apply-at` is in NEEDED because property 25 APPLIES a boxed closure from
+// inside wasm: every boundary module carries the applier family (the dispatchers
+// and `Rt.apply*` are part of its fixed surface), so a module that lacks it is
+// not one this probe can describe.
 const missing = NEEDED.filter((n) => E[n] === undefined);
 if (missing.length > 0) {
   console.error('PROBE FAIL: the module does not export ' + missing.join(', ') +
@@ -187,17 +209,71 @@ const boxed = ((bptr + 8) | 0) + 1;
 ok(num(E.__unbox_tag(W(boxed))) === 1, 'a code-13 box is a heap word', num(E.__unbox_tag(W(boxed))));
 ok(num(E.__unbox_int(W(boxed))) === 123456789, '__unbox_int reads the boxed i32 (not >> 3)', num(E.__unbox_int(W(boxed))));
 
-// --- the closure seats TRAP (fail-closed, named in the module) (1) ---
-// A w32 closure body is [code, arity-as-fixnum, captures..] and the host handle's
-// seat is J4's remaining work, so __box_lambda/__unbox_lambda are `unreachable`:
-// a w32 program that boxes a JS closure must die LOUDLY, not read payload 2 of a
-// val cell that is not there.  A trap is the PASS here; returning anything is the
-// failure this line exists to catch.
-const trapGot = (() => {
-  try { return 'no throw (' + num(E.__unbox_lambda(W(cons))) + ')'; }
-  catch (e) { return e instanceof WebAssembly.RuntimeError ? null : String(e); }
-})();
-ok(trapGot === null, '__unbox_lambda traps (not ported at w32)', trapGot);
+// --- THE CLOSURE SEATS (P3): boxed, read back, and APPLIED from inside wasm (4) ---
+// Property 22 USED TO BE THE TRAP (the fail-closed `unreachable` both seats had
+// before the port); it is now the positive, and 23-25 pin the three read seats
+// the port had to MEASURE before writing a body:
+//   * the cell's four body words are the runtime's own closure shape
+//     (`Rt.closure`): [desc, arity<<tagBits, handle+1, cnt<<tagBits];
+//   * the desc's word 0 is the NEGATIVE host marker both dispatchers test
+//     (`rt_callN` and the two-range `rt_call2r`) and desc+8 is the arity;
+//   * a cell built by `__box_lambda` really is applied inside wasm — the
+//     artifact's own `Rt.apply-at` and `Rt.applyGo` (the two dispatchers) reach
+//     `__host_call` with the handle, the argument count and the VALUE WORDS.
+const HANDLE = 7;
+const ARITY = 2;
+const lam = num(E.__box_lambda(W(HANDLE), W(ARITY)));
+const lamBody = (lam - 1) | 0;
+const lamHdr = mem.getInt32(lamBody - 8, true);
+ok((lam & 7) === 1 && ((lamHdr >>> 24) & 15) === 6 && ((lamHdr >>> 1) & 1) === 1 && mem.getInt32(lamBody - 4, true) === 4,
+  '__box_lambda builds a tag-6 heap word (scanned header, count 4)',
+  'w&7=' + (lam & 7) + ' kind=' + ((lamHdr >>> 24) & 15) + ' scan=' + ((lamHdr >>> 1) & 1) + ' count=' + mem.getInt32(lamBody - 4, true));
 
-console.log(fails === 0 ? 'PROBE PASS 22/22' : 'PROBE FAIL ' + fails + '/22');
+const lamDesc = mem.getInt32(lamBody, true);
+const lamArity = mem.getInt32(lamBody + 4, true);
+const lamCaps = mem.getInt32(lamBody + 8, true);
+ok(lamArity === ARITY * 8 && lamCaps === HANDLE + 1 && mem.getInt32(lamBody + 12, true) === 0,
+  'the body is [desc, arity<<3, handle+1, 0]',
+  'arity=' + lamArity + ' caps=' + lamCaps + ' cnt=' + mem.getInt32(lamBody + 12, true));
+
+ok(mem.getBigInt64(lamDesc, true) < 0n && Number(mem.getBigInt64(lamDesc + 8, true)) === ARITY,
+  'the desc carries the NEGATIVE host marker at +0 and the arity at +8',
+  'marker=' + mem.getBigInt64(lamDesc, true) + ' arity=' + mem.getBigInt64(lamDesc + 8, true));
+
+// THE APPLY, through BOTH dispatchers.  `Rt.apply-at` is the value-ABI applier
+// (its saturated arm calls `rt_callN`); `Rt.applyGo` is the same apply with the
+// state the runtime itself builds and takes the TWO-RANGE `rt_call2r`, which is
+// the arm this port ADDED — before it, the negative marker went straight into
+// `call_indirect` as a table index (MEASURED: "table index is out of bounds").
+const lamArgs = num(E.__alloc(W(8)));
+mem.setInt32(lamArgs, 16, true);
+mem.setInt32(lamArgs + 4, 24, true);
+let atOk = false, goOk = false, got = [];
+try {
+  hostCalls.length = 0;
+  E['Rt.apply-at'](W(lam), W(lamArgs * 8), W(ARITY * 8));
+  const c = hostCalls[0];
+  atOk = hostCalls.length === 1 && c.handle === HANDLE && c.nargs === ARITY &&
+    c.words.length === 2 && c.words[0] === 16 && c.words[1] === 24;
+  got.push('apply-at:' + JSON.stringify(hostCalls.map((h) => [h.handle, h.nargs, h.words])));
+} catch (e) { got.push('apply-at THREW ' + (e && e.message)); }
+try {
+  hostCalls.length = 0;
+  // the ApplyState the runtime fills (four `word` fields = 8 bytes each)
+  const st = num(E.__malloc(W(32)));
+  mem.setBigInt64(st, BigInt(lamArgs), true);
+  mem.setBigInt64(st + 8, BigInt(ARITY), true);
+  mem.setBigInt64(st + 16, BigInt(ARITY), true);
+  mem.setBigInt64(st + 24, 0n, true);
+  E['Rt.applyGo'](W(st * 8), W(lam));
+  const c = hostCalls[0];
+  goOk = hostCalls.length === 1 && c.handle === HANDLE && c.nargs === ARITY &&
+    c.words.length === 2 && c.words[0] === 16 && c.words[1] === 24;
+  got.push('applyGo:' + JSON.stringify(hostCalls.map((h) => [h.handle, h.nargs, h.words])));
+} catch (e) { got.push('applyGo THREW ' + (e && e.message)); }
+ok(atOk && goOk,
+  'a boxed closure applied inside wasm reaches __host_call with (handle, nargs, value words)',
+  got.join(' '));
+
+console.log(fails === 0 ? 'PROBE PASS 25/25' : 'PROBE FAIL ' + fails + '/25');
 process.exit(fails === 0 ? 0 : 1);

@@ -3336,6 +3336,16 @@ runmid() {
 runmid w32vunit main "$(read_expected w32vunit)" W32VUnitMid.mid
 runmid w32biglit main "$(read_expected w32biglit)"
 
+# ============ THE CLOSURE PORT (js/wasm w32 P3) ==============================
+#
+# A closure that CROSSES the boundary and comes back: the lambdas are boxed by
+# `__box_lambda` on their way into a wasm-built `Rt.cons`, and `List.head` reads
+# one back out and the JS half applies it.  MEASURED BEFORE THE FIX: the js run
+# died at `Rt.cons`'s argument 0 with `SyntaxError: Cannot convert function ...
+# to a BigInt`; the native w64 twin (this row) printed 42 throughout, so the pin
+# is the ordinary one and the js verdict is transitive through it.
+run w32clos main "$(read_expected w32clos)"
+
 # ==================== THE JS/WASM ARM'S ROWS (J4/J6) ====================
 # THE WORD MODEL'S END-TO-END ROWS.  Each row below is a `name fn` PAIR, and
 # every pair names a NO-ARG `natrun` row registered ABOVE: the pair's sources
@@ -3362,13 +3372,33 @@ runmid w32biglit main "$(read_expected w32biglit)"
 # being measured green (stdout == its pin, rc 0) at `QBE_WORDWIDTH=32`, never by
 # being plausible — that is the sweep `tools/wasm/` owes as the list widens.
 #
-# WHAT IS NOT REGISTERED, BY NAME, so the frontier is readable here:
-#   * the TWO CLOSURE MARSHALLING SEATS: `__box_lambda`/`__unbox_lambda` TRAP by
-#     design at w32 (a w32 closure body is [code, arity-as-fixnum, captures..]
-#     and the host handle's seat is unported), so a row whose program crosses
-#     the boundary with a JS function dies with a `BigInt(function)` TypeError;
-#   * the 12 StreamRef rows (a construct the JS half does not lower at ANY
-#     width), the 3 int-literal refusals, `fdstream` (CWD-dependent pin).
+# WHAT IS NOT REGISTERED, BY NAME, so the frontier is readable here.  THE
+# CLOSURE SEATS ARE NO LONGER ONE OF THEM: `__box_lambda`/`__unbox_lambda` and the
+# host-apply arm in both dispatchers landed (w32 P3), and the rows that crossing
+# unblocks are registered above (`w32clos`, `dictbasic`, `setops`) — each one
+# measured green at w32 at js AND through the wasm2js sidecar.  What is left:
+#   * THE SEVEN EFFECT ROWS (asyncorder asyncpure dirunit fastexec nowunit
+#     statplus statunit): measured, they now BOX their closures and die one seat
+#     later, inside the wasm boot (`memory access out of bounds`, no
+#     `__host_call` reached) — the effect host, not the value model.  Register
+#     them in the unit that fixes that;
+#   * 2 more closure-crossing rows (hkt_functor_list hkt_functor_maybe) MEASURE
+#     GREEN at js and jsfallback, but their `natrun` twins are registered BELOW
+#     this block, so the resolution loop cannot see them: they join the set in the
+#     unit that moves this block (or re-registers) — the sweep's business, not a
+#     hand edit here;
+#   * the 12 StreamRef rows (readfile taskattempt taskpure taskseq execpipe
+#     execenv execglob execmal execsubchain execchain execbig execnofile): the JS
+#     half REFUSES `StreamRef` BY NAME with the code-11 `[fd, flags]` shape in the
+#     message, and an arm alone cannot run them — every one is a
+#     `Platform.worker` program whose boot needs `Rt.hostRun`, refused by name as
+#     the effect loop;
+#   * the 3 int-literal refusals (arraybasic arraystress bitwise) — MEASURED and
+#     NOT the i32 band any more: the fixture spells 4294967295, outside
+#     [-2^31, 2^31), which the 4-byte word cannot represent at all;
+#   * `fdstream`: compiles and runs at w32 and dies in the host's `write` seat
+#     with `EBADF` (a stream word handed to `fs.writeSync` that is not an OS fd) —
+#     a host-seat gap at ANY width.
 # WIDENING IS A MEASUREMENT: re-run the sweep, register the rows it calls MATCH,
 # and keep this paragraph true.
 JGOUT=(); JGSRC=(); JGENTRY=()
@@ -3415,6 +3445,9 @@ done <<'JSROWS'
 nested main
 w32vunit main
 w32biglit main
+w32clos main
+dictbasic main
+setops main
 JSROWS
 
 # ============ THE WASM2JS FALLBACK'S ROWS (U4b, widened by U4c) ============
@@ -3471,6 +3504,9 @@ done <<'JSFBROWS'
 nested main
 w32vunit main
 w32biglit main
+w32clos main
+dictbasic main
+setops main
 JSFBROWS
 
 # THE SET MUST COVER EVERY jsrun ROW.  The list above is the jsrun set plus the
@@ -5435,7 +5471,7 @@ dispatch() {
       if [ "$i" -eq "$JS_FIRST" ]; then
         if ! timeout 60 node "$ROOT/tools/wasm/w32-boundary-probe.js" "$jsfile" \
                >"$ROW/$name.probe.out" 2>&1 || \
-           ! grep -qx 'PROBE PASS 22/22' "$ROW/$name.probe.out"; then
+           ! grep -qx 'PROBE PASS 25/25' "$ROW/$name.probe.out"; then
           # The probe's OWN verdict lines, else its first line: a property that
           # went red names itself here, and a probe that could not run at all
           # (a missing file, a broken artifact) is reported by its head, not by

@@ -1060,15 +1060,26 @@ dispatcherFunc fx ( name, arity ) =
                                     ++ i64c 0
                                     ++ [ 0x53 ] -- i64.lt_s: a HOST closure (see hostCodeMarker)
                                     ++ [ 0x04, 0x7E ]
+                                    -- THE ARGUMENT BLOCK HOLDS VALUE WORDS AT THE VALUE
+                                    -- STRIDE (W32 P3).  Each `a_k` is the ADDRESS of
+                                    -- the k-th value cell (`Rt.callArity` passes
+                                    -- `buf + VALBYTES*k`), so the word is LOADED out
+                                    -- of the cell: the consumer is the host's
+                                    -- `$unboxVal`, which wants a word and would
+                                    -- read a pointer as one.  MEASURED before the
+                                    -- fix: `store64` at a 4-byte stride wrote each
+                                    -- 8-byte argument over its neighbour (the block
+                                    -- is `c.word * nargs` = 4*nargs bytes) and the
+                                    -- host read `arg1<<32 | arg0`.
                                     ++ i64c (c.word * max 1 nargs)
                                     ++ callIdx allocIdx
                                     ++ lset block
                                     ++ List.concat
                                         (List.indexedMap
                                             (\k _ ->
-                                                store64
+                                                store32
                                                     (off (lget block) (c.word * k))
-                                                    (lget (2 + k))
+                                                    (load32 (lget (2 + k)))
                                             )
                                             (List.range 0 (nargs - 1))
                                         )
@@ -1108,10 +1119,55 @@ twoRangeBody fx =
                 , localGroups [ 3 ]
                     ++ twoRangeSetup (cellOf fx.layout)
                     ++ [ 0x02, 0x7E ]
+                    ++ twoRangeHost fx
                     ++ List.concat arms
                     ++ [ 0x0B, 0x0B ]
                 )
             )
+
+
+{-| THE HOST-CLOSURE ARM — the seat whose absence made a JS closure
+unapplicable from inside wasm at ANY arity (W32 P3).
+
+`Rt.applyGo`/`Rt.applyTailGo` reach the SATURATED arm of a closure through THIS
+dispatcher (`rt_call2r`), not through `rt_callN`: a JS closure is always
+saturated (`$boxVal` boxes it with its full arity, so `napp = arity - rem = 0`)
+and the saturated path is `rt_call2r(fn, env, napp, args, rem)`.  Before this
+arm, `fn` — the negative host marker — went straight into `call_indirect` as a
+table index.  MEASURED on a hand-built cell: `table index is out of bounds`.
+
+The arm is the same test `rt_callN` makes (`fn < 0`, `i64.lt_s`), then
+`__host_call(caps, nargs, args)` with `caps` the untagged handle the caller
+already computed and `args` the caller's OWN value-cell block — which is why the
+two seats agree at the 4-byte word without a copy.  `napp != 0` is refused by a
+trap rather than served: an applied-capture host call cannot be represented (a
+JS closure's captures live in the JS function), so any such call is a defect
+upstream and must not be silently answered.  A module that does not import
+`__host_call` (which `dispatcherFunc` already refuses) gets no arm, so its host
+closures still trap at `call_indirect` — fail-closed, never a wrong call.
+-}
+twoRangeHost : Fx -> Bytes
+twoRangeHost fx =
+    case Dict.get "__host_call" fx.imports of
+        Just hostIdx ->
+            lget 0
+                ++ i64c 0
+                ++ [ 0x53 ]
+                ++ [ 0x04, 0x40 ]
+                ++ lget 2
+                ++ i64c 0
+                ++ [ 0x52 ]
+                ++ [ 0x04, 0x40 ]
+                ++ [ 0x00, 0x0B ]
+                ++ lget 1
+                ++ lget 4
+                ++ lget 3
+                ++ callIdx hostIdx
+                ++ [ 0x0C, 0x01 ]
+                ++ [ 0x0B ]
+
+        Nothing ->
+            []
 
 
 {-| `base = args - napp*valSize` (local 5), `diff = (caps + napp*valSize) -
@@ -1956,8 +2012,9 @@ boundaryHelpers =
 
 {-| THE 4-BYTE WORD'S MARSHALLING SURFACE (VAL-REMOVAL V2/J4) — the
 `__box_*`/`__unbox_*` twins for `word32Layout`, or `Nothing` when this name is
-not word-shaped (the heap seats, `__boot`) or is a seat this unit leaves
-FAIL-CLOSED (the two closure helpers, which trap on use).
+not word-shaped (the heap seats, `__boot`).  NOTHING in this surface traps any
+more: the two closure helpers were the last fail-closed seats and W32 P3 ported
+them (see their bodies for the measured layout).
 
 THE ABI, stated once.  At w32 a Value IS one 32-bit word — `payload << tagBits`
 for a fixnum, `body + heapPtrTag` for a heap object — and the module's i64
@@ -1990,11 +2047,13 @@ WORD-ARM STRING KEEPS ITS LENGTH" and the string/closure seats): a string is
 `[byte pointer, length]`, a cons/vector is `count` Value words, a float is the
 f64's 8 bytes at body unit 0, a stream is `[fd, flags]`.
 
-THE CLOSURE SEATS ARE NOT PORTED and they TRAP rather than read the val cell's
-shape: a w32 closure body is `[code, arity, captures..]` with the arity a
-FIXNUM (`count * 8`) and the host marker's polarity checked by `rt_callN`, and
-that seat is J4's remaining work.  A trap is loud; a val-shaped read would be a
-silent wrong number.
+THE CLOSURE SEATS ARE PORTED (W32 P3).  A w32 closure body is
+`[desc, arity<<tagBits, handle+1, cnt<<tagBits]` — the runtime's own four words
+with a host marker where a code pointer goes — and BOTH ends of the dispatchers
+check that marker (`rt_callN` and the two-range `rt_call2r`), because a value
+built by `__box_lambda` reaches the runtime through `Rt.applyGo`, not only
+through `Rt.apply-at`.  A trap here would be loud; a val-shaped read would be a
+silent wrong number, which is why the layout was measured before it was written.
 -}
 wordHelperFunc : Fx -> String -> Maybe Helper
 wordHelperFunc fx name =
@@ -2139,10 +2198,67 @@ wordHelperFunc fx name =
                 }
 
         "__box_lambda" ->
-            Just { name = name, arity = 2, results = 1, body = localGroups [] ++ [ 0x00, 0x0B ] }
+            -- W32 P3: THE HOST CLOSURE, in the runtime's OWN shape
+            -- (`Rt.closure`'s four body words) with a host marker where a code
+            -- pointer goes.  MEASURED on a hand-built cell before this body was
+            -- written (handoff-jswasm-w32-result's P3(a) observation):
+            --
+            --     cell  : code 6, 4 body words [desc, arity*8, handle+1, 0]
+            --     desc  : [HOST_CODE_MARKER, arity, cache]  (24 bytes, the
+            --             `descTotalBytes`/`descArityOffset` ABI)
+            --
+            -- and each word's READER is the reason it has this value:
+            --   * body 0 is the DESCRIPTOR ADDRESS: `Rt.applyGo` reads
+            --     `payload(f,0)` and hands it to `wload(code, 0)` — the machine
+            --     word at desc+0, which is the negative marker the two-range
+            --     dispatcher's `i64.lt_s` turns into the `__host_call` arm;
+            --   * body 1 is the REMAINING ARITY AS A FIXNUM (`arity << tagBits`):
+            --     every reader divides by 8 (`payload32(f,1) / 8`);
+            --   * body 2 is the HANDLE TAGGED (`handle + 1`), because every
+            --     reader strips the tag with `payload(f,2) - 1` and passes the
+            --     result to `__host_call` — MEASURED: a cell built with
+            --     `handle+1` there reached the JS seat as exactly `handle`;
+            --   * body 3 is the capture count, 0: a JS closure's captures are
+            --     the function's own, so no wasm-side partial application is
+            --     representable and the remaining arity always equals the arity.
+            Just
+                { name = name
+                , arity = 2
+                , results = 1
+                , body =
+                    localGroups [ 2 ]
+                        ++ i64c 24
+                        ++ callIdx allocIdx
+                        ++ lset 2
+                        ++ store64 (lget 2) (i64c hostCodeMarker)
+                        ++ store64 (off (lget 2) RtLayout.descArityOffset) (lget 1)
+                        ++ store64 (off (lget 2) RtLayout.descCacheOffset) (i64c 0)
+                        ++ i64c (headerBytes + 4 * l.wordBytes)
+                        ++ callIdx allocIdx
+                        ++ lset 3
+                        ++ store32 (lget 3) (hdr RtLayout.tagLambda)
+                        ++ store32 (countWord 3) (i32c 4)
+                        ++ store32 (unit 3 0) (w32 (lget 2))
+                        ++ store32 (unit 3 1) (w32 (lget 1) ++ i32c (2 ^ l.tagBits) ++ [ 0x6C ])
+                        ++ store32 (unit 3 2) (w32 (lget 0) ++ i32c 1 ++ [ 0x6A ])
+                        ++ store32 (unit 3 3) (i32c 0)
+                        ++ tagged 3
+                        ++ [ 0x0B ]
+                }
 
         "__unbox_lambda" ->
-            Just { name = name, arity = 1, results = 1, body = localGroups [] ++ [ 0x00, 0x0B ] }
+            -- W32 P3: THE HANDLE BACK OUT — body word 2 minus the tag its writer
+            -- put there (`__box_lambda`), the inverse of `Rt.applyGo`'s
+            -- `payload(f, 2) - 1`.  `$unboxVal`'s tag-6 arm indexes the host's
+            -- `$fnTab` with the answer, so a cell that returns to the host still
+            -- names the SAME JS function.
+            unary
+                (bodyOf
+                    ++ i32s (l.payloadBase + 2 * l.wordBytes)
+                    ++ [ 0x6A, 0x28, 0x02, 0x00 ]
+                    ++ i32c 1
+                    ++ [ 0x6B, 0xAC ]
+                )
 
         "__vec_get" ->
             Just
