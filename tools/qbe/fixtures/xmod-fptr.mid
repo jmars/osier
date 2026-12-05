@@ -1,0 +1,20 @@
+// xmod-fptr.mid — AN EXPORTED SIGNATURE MAY NOT NAME ANOTHER MODULE'S TYPE
+// (§C S2 / risk R10: a re-export by the back door).
+//
+// `export Fptr.get : *Other.Pt -> word` would declare a callee whose parameter
+// is a type Fptr neither declares nor exports — a private layout crossing a
+// module boundary through a signature, which is exactly what the declaration
+// rule refuses for fields.  The refusal is Check's export judgment (`Fptr` is
+// the export KEY's prefix; any other prefix refuses), so it fires even when
+// `Other` is a module of the group.
+module Fptr
+
+export type Fptr.Pt
+
+export Fptr.get : *Other.Pt -> word
+
+struct Pt { x : word; }
+
+defun Fptr.get(p : *Pt) -> word {
+  return p->x;
+}

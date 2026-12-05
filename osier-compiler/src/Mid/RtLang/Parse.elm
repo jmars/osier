@@ -1912,8 +1912,14 @@ moduleTarget =
         (ParserFast.offsetSourceAndThen
             (\_ src ->
                 ParserFast.map3
-                    (\hdr declarations defs ->
-                        { header = hdr, decls = declarations, defuns = defs, source = src }
+                    (\( hdr, typeNames ) declarations defs ->
+                        { header = hdr
+                        , typeExports = typeNames
+                        , typeModules = Dict.empty
+                        , decls = declarations
+                        , defuns = defs
+                        , source = src
+                        }
                     )
                     header
                     decls
@@ -1926,26 +1932,52 @@ moduleTarget =
 `type`-export/`export` block.  Both halves hand back their empty form without
 committing when the next line is not theirs, so the whole header is OPTIONAL.
 
-A TYPE-EXPORT line (`export type <Mod>.<Name>`) produces NO `Export` — see
-`exportLine` for why the carry is the resolver unit's — so the accumulator
-drops it and every other line appends.
+The block hands back TWO lists (`Header, List String`): the defun export
+entries and the TYPE-export names (`export type <Mod>.<Name>`, carried on
+`Module.typeExports`; see `exportLine`).  `typeModules` is NOT the parser's —
+it is the group context the loader's resolver fills.
 -}
-header : ParserFast.Parser Header
+header : ParserFast.Parser ( Header, List String )
 header =
     ParserFast.map2
-        (\mname exports -> { name = mname, exports = exports })
-        moduleNameLine
-        (ParserFast.loopWhileSucceeds exportLine []
-            (\line acc ->
-                case line of
-                    Just e ->
-                        acc ++ [ e ]
-
-                    Nothing ->
-                        acc
+        (\mname lines ->
+            ( { name = mname, exports = List.filterMap exportEntry lines }
+            , List.filterMap exportTypeOf lines
             )
-            identity
         )
+        moduleNameLine
+        (ParserFast.loopWhileSucceeds exportLine [] (\line acc -> acc ++ [ line ]) identity)
+
+
+{-| One line of the export block: a defun export ENTRY, or a TYPE export's
+qualified name.  Two shapes because they are two different declarations — a
+defun export is `{ key, sig }` (the typed extern table's row), while a type
+export is a NAME the loader resolves into an injected declaration, never an
+`Export` (see `exportLine`).
+-}
+type ExportLine
+    = ExportEntry Export
+    | ExportTypeName String
+
+
+exportEntry : ExportLine -> Maybe Export
+exportEntry line =
+    case line of
+        ExportEntry e ->
+            Just e
+
+        ExportTypeName _ ->
+            Nothing
+
+
+exportTypeOf : ExportLine -> Maybe String
+exportTypeOf line =
+    case line of
+        ExportEntry _ ->
+            Nothing
+
+        ExportTypeName name ->
+            Just name
 
 
 -- ============================ file-scoped declarations (U1) ============================
@@ -2533,26 +2565,21 @@ moduleName =
 (the key is read verbatim by `keyName` — the same reader as the defun header,
 so the two can never disagree on a key's spelling).
 
-TWO LINES LIVE HERE (handoff-midc-xmod-types P1):
+TWO LINES LIVE HERE (handoff-midc-xmod-types P1/P2):
 
-  * `export key : ty markers` — an export ENTRY, `Just`.
-  * `export type <Mod>.<Name>` — a TYPE EXPORT, `Nothing`. The `type` keyword is
-    peeked AFTER `export` and the peek is NON-COMMITTED, so a defun export's
-    line is read exactly as before (the `export` dispatch above already
-    committed on the keyword; the second dispatch commits only when the next
-    token is `type`).
+  * `export key : ty markers` — an export ENTRY, `ExportEntry`.
+  * `export type <Mod>.<Name>` — a TYPE EXPORT, `ExportTypeName`. The `type`
+    keyword is peeked AFTER `export` and the peek is NON-COMMITTED, so a defun
+    export's line is read exactly as before (the `export` dispatch above
+    already committed on the keyword; the second dispatch commits only when
+    the next token is `type`).
 
-WHY `Nothing` AND NOT A CARRIED ENTRY, STATED PLAINLY (the phase boundary):
-the carrier is `Ast.Header.typeExports` plus its two copy sites in
-`Mid/Rt.elm` (`ParsedUserModule` and the `Module` it builds), and those files
-belong to the RESOLVER unit (P2), not this one. An entry carried in the
-EXISTING shape would be a lie the checker cannot tell from a defun export:
-`Header.exports : List Export` is `{ key, sig }`, and `Check.checkExportsMidc`
-refuses any entry whose key names no defun ("names no defun in the module") —
-so a type export smuggled in there would refuse every legal module. So this
-unit contributes the GRAMMAR (which is what moves every xmod fixture from a
-PARSE reject to the importer's J11 — the red-first evidence the fixtures
-exist for) and the carry lands with the resolver.
+WHY TWO SHAPES AND NOT ONE: `Header.exports : List Export` is `{ key, sig }`,
+and `Check.checkExportsMidc` refuses any entry whose key names no defun
+("names no defun in the module") — so a type export smuggled in there would
+refuse every legal module. The two lists are separated at the header
+(`header`) and the type names ride `Module.typeExports`, which is where the
+loader's resolver reads them.
 
 WHAT IS VALIDATED HERE: the exported name is the KEY grammar's (`keyName`
 reads the dotted token — `isTokenChar` already includes `.`, which is why
@@ -2563,12 +2590,12 @@ module's OWN name) and "the name is a declaration of this module" need the
 module's name and its decls, which this parser does not have — they are the
 resolver's judgments (P2).
 -}
-exportLine : ParserFast.Parser (Maybe Export)
+exportLine : ParserFast.Parser ExportLine
 exportLine =
     ParserFast.offsetSourceAndThen exportLineAt
 
 
-exportLineAt : Int -> String -> ParserFast.Parser (Maybe Export)
+exportLineAt : Int -> String -> ParserFast.Parser ExportLine
 exportLineAt offset src =
     let
         at =
@@ -2582,10 +2609,10 @@ exportLineAt offset src =
                         (\afterExport src2 ->
                             case typeTokenAtOff (skipWsCommentsAt afterExport src2) src2 of
                                 Just ( "type", _ ) ->
-                                    spelled "type" (ParserFast.map (\_ -> Nothing) exportTypeName)
+                                    spelled "type" (ParserFast.map ExportTypeName exportTypeName)
 
                                 _ ->
-                                    ParserFast.map Just
+                                    ParserFast.map ExportEntry
                                         (ParserFast.map2
                                             (\key sig -> { key = key, sig = sig })
                                             keyName
@@ -2788,7 +2815,8 @@ oarrowTailAt offset src =
 
 {-| A type atom: `val`/`float`/`word` (the opaque class atoms), a
 parenthesized full type (so an arrow argument can itself be polymorphic:
-`(forall s. Ref s -> Int) -> Int`), an UPPERCASE constructor (bare or
+`(forall s. Ref s -> Int) -> Int`), `*<Mod>.<Name>` (an exported struct's
+pointer — `OPtr`, see `otypePtrName`), an UPPERCASE constructor (bare or
 applied — `Word`, `Val Int`, `Ref s`), or a lowercase type VARIABLE (`s`,
 `a`).  A digit-starting token is a loud reject (a type is a name).
 -}
@@ -2806,6 +2834,15 @@ oatomAt offset src =
     case String.slice at (at + 1) src of
         "(" ->
             spelled "(" (ParserFast.map2 (\ty _ -> ty) otype (spelled ")" (succeed ())))
+
+        "*" ->
+            -- `OPtr` (handoff-midc-xmod-types B6): the ONLY struct shape an
+            -- export signature may spell.  The name reader is the KEY token
+            -- reader (dots included, `isTokenChar` has `.`) and the spelling is
+            -- REFUSED when unqualified — an import always names its exporter,
+            -- and the exporter's own bare `*S` is a DEFUN type (the checker's
+            -- `PStruct`), never an export atom.
+            spelled "*" (ParserFast.map OPtr otypePtrName)
 
         "" ->
             ParserFast.problem "expected a type, found end of input"
@@ -2867,6 +2904,33 @@ isTypeKeyword tok =
         || tok == "word"
         || tok == "io"
         || tok == "taint"
+
+
+{-| The exported pointer type's name: `*<Mod>.<Name>`, read with the KEY
+token reader so the spelling is the key grammar's, and REFUSED when
+unqualified (`*Pt` names no module of the group — the exporter writes that
+spelling in its DEFUNS, where the checker resolves it as a bare `PStruct`).
+-}
+otypePtrName : ParserFast.Parser String
+otypePtrName =
+    ParserFast.offsetSourceAndThen
+        (\offset src ->
+            case keyTokenAtOff offset src of
+                Just ( tok, _ ) ->
+                    if not (isValidKey tok) then
+                        ParserFast.problem
+                            ("expected a pointer type (a dotted `*Mod.Name`, e.g. *Shapes.Pt), found `*" ++ tok ++ "`")
+
+                    else if not (hasDot tok) then
+                        ParserFast.problem
+                            ("a pointer type in an export is named by its module: write `*<Mod>.<Name>`, found `*" ++ tok ++ "`")
+
+                    else
+                        spelled tok (succeed tok)
+
+                Nothing ->
+                    ParserFast.problem "expected a pointer type name after `*` (`*<Mod>.<Name>`)"
+        )
 
 
 {-| `Name` / `Name atom atom ...` — a type constructor, bare (`OCon name

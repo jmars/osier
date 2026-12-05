@@ -1,0 +1,29 @@
+// xmod-vals.mid — F7c's EXPORTER (the plan's REAL §S4 detector, added by the
+// resolver unit): a ROOTABLE imported struct with a `val` field.
+//
+// A union-carrying struct cannot observe §S4's silent hole, MEASURED by the P1
+// unit: the only way to make such a struct VALUE is a local, and J18 refuses
+// that local one seat earlier (`xmod-uparam.mid`'s header records it).  This
+// struct is the imported twin of `user-mid-structlocal.mid`: an ordinary
+// `{ v : val; n : word; }`, whose `v` word the scan map CAN root by offset —
+// IF the five tables that decide it read the EFFECTIVE declarations.
+//
+// `Vals.Holder` is exported so an importer may declare a local of it.  If the
+// injection reached the checker but not `structValFieldWords`/
+// `structUnrooted`, that local's `val` word would be stored, an allocating call
+// would run, and the read after it would see a reclaimed word: right at a large
+// heap, stale at QBE_HEAP_MB=16 (the MEASURED class of the F2b/slstructlocal
+// rows).  The row prints 1 only when the reference is rooted.
+module Vals
+
+export type Vals.Holder
+
+export Vals.mk : word -> val
+
+struct Holder { v : val; n : word; }
+
+// One real heap object: a string cell whose bytes are its own body.
+defun Vals.mk(n : word) -> val {
+  word raw = allocraw(8);
+  return mkstr(raw, 8);
+}

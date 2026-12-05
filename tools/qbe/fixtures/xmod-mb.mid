@@ -5,13 +5,19 @@
 // direction from xmod-ma.mid's `*Mb.B`. Neither file can be resolved "first",
 // which is exactly what the header-first pass (§B4) is for.
 //
-// The body also exercises §B3's ONE VIEW-DEPENDENT RENAME CASE: `A` and `B` are
-// spelled BARE here (this module's own `B`, and `A` as injected from Ma), while
-// the imported `Ma.A`'s field arrives carrying the importer's own module name
-// (`*Mb.B`) and must be mapped BACK to the bare `B` — the mirror of the
-// exporter-side "dotted own name -> bare" rule. A rename that leaves it dotted
-// refuses J11 in this very file (`*Mb.B` names no declared struct), which is
-// what plan risk R1 predicts.
+// The body also exercises §B3's ONE VIEW-DEPENDENT RENAME CASE: `B` is spelled
+// BARE here (this module's own), while the imported `Ma.A`'s field arrives
+// carrying the importer's own module name (`*Mb.B`) and must be mapped BACK to
+// the bare `B` — the mirror of the exporter-side "dotted own name -> bare"
+// rule. A rename that leaves it dotted refuses J11 in this very file (`*Mb.B`
+// names no declared struct), which is what plan risk R1 predicts.
+//
+// `Ma.A` IS SPELLED QUALIFIED IN THE BODY, and that is the visibility rule, not
+// a convenience: an importer names a foreign type by `Mod.Name` everywhere —
+// the injection puts the DECLARATION in this module's table under that name,
+// and there is no bare alias for it. (An earlier draft of this fixture wrote
+// `A a;` bare; that is a J11 in Mb, MEASURED, because no `struct A` is declared
+// in this file.)
 //
 // Reached through the exported `Mb.go` the Osier driver calls. Expected stdout
 // once the resolver lands: 7.
@@ -25,7 +31,7 @@ struct B { a : *Ma.A; }
 
 
 defun Mb.go(dummy : val) -> val {
-  A a;
+  Ma.A a;
   B b;
   a.b = &b;
   b.a = &a;

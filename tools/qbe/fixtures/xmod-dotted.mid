@@ -1,0 +1,17 @@
+// xmod-dotted.mid — A DOTTED DECLARATION NAME REFUSES (§C S1b, the NS rule).
+//
+// `struct Foo.S` looks like it declares the qualified name directly, and the
+// lexer would accept it (`isTokenChar` includes `.`).  It must not: identity is
+// (module header name, bare declaration name), so a declaration is written
+// BARE and the `export type` line is what names it to the group.  Otherwise a
+// module could claim another module's namespace by spelling, without exporting
+// anything — the privacy boundary would have a hole with no line to read.
+module Dotted
+
+export Dotted.go : val -> val
+
+struct Foo.S { k : word; }
+
+defun Dotted.go(dummy : val) -> val {
+  return dummy;
+}

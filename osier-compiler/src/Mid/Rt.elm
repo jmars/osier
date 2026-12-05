@@ -1185,10 +1185,20 @@ than a tuple (A2: Elm caps tuples at 3) so the DECLS ride through — before
 A2 the parse result was a `(name, exports, ast)` 3-tuple that silently
 DROPPED `module_.decls`, so a user `.mid` carrying a `struct` declaration
 parsed it into nothing before the checker.
+
+`typeExports`/`typeModules` are the cross-module TYPE-IMPORT half
+(handoff-midc-xmod-types P2): the module's own `export type` lines, and the
+group's export table `Mid.QbeModule`'s resolver fills in for the checker's
+J11 message split.  `decls` is the module's OWN declarations at the parse
+exit; the resolver REPLACES it with `own ++ injected` before the check, so
+every consumer downstream (the checker's tables, the lowerer's offsets and
+the five QBE rooting tables) reads the effective declarations.
 -}
 type alias ParsedUserModule =
     { name : String
     , exports : List RtAst.Export
+    , typeExports : List String
+    , typeModules : Dict String (List String)
     , decls : List RtAst.Decl
     , ast : RtAst.Program
     , source : String
@@ -1254,6 +1264,8 @@ parseUserModule source =
                                     Ok
                                         { name = name
                                         , exports = module_.header.exports
+                                        , typeExports = module_.typeExports
+                                        , typeModules = Dict.empty
                                         , decls = module_.decls
                                         , ast = module_.defuns
                                         , source = source
@@ -1300,6 +1312,8 @@ checkLowerUserModule externs parsed =
         -- either of them the same act.
         module_ =
             { header = { name = Just parsed.name, exports = parsed.exports }
+            , typeExports = parsed.typeExports
+            , typeModules = parsed.typeModules
             , decls = parsed.decls
             , defuns = parsed.ast
             , source = parsed.source

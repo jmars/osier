@@ -490,18 +490,672 @@ loadUserMids rt sources =
             Err msg
 
         Ok parsed ->
-            let
-                userExterns =
-                    Dict.fromList
-                        (List.concatMap
-                            (\m -> List.map (\e -> ( e.key, e.sig )) m.exports)
-                            parsed
+            -- THE TYPE-IMPORT PASS (handoff-midc-xmod-types P2) runs BEFORE any
+            -- module is checked or lowered, and it is where a `.mid` whose
+            -- `struct`/`enum` another module may name gets that declaration
+            -- INJECTED into its own `decls` under the qualified name — so the
+            -- checker, the lowerer, and the five QBE rooting tables all read the
+            -- effective declarations with no further plumbing.
+            case resolveTypeImports parsed of
+                Err msg ->
+                    Err msg
+
+                Ok resolved ->
+                    let
+                        userExterns =
+                            Dict.fromList
+                                (List.concatMap
+                                    (\m -> List.map (\e -> ( e.key, e.sig )) m.exports)
+                                    resolved
+                                )
+
+                        externs =
+                            Dict.union userExterns rt.exportedTypes
+                    in
+                    sequence (List.map (MidRt.checkLowerUserModule externs) resolved)
+
+
+-- ==================== cross-module TYPE imports (resolver) ====================
+
+
+{-| One exported type of the group: the header name of the module that DECLARES
+it, its bare name, and the exporter's own declaration (never a copy of the
+layout — the injected decl IS this record, renamed and re-qualified).
+-}
+type alias TypeExport =
+    { owner : String
+    , bare : String
+    , decl : RtAst.Decl
+    , source : String
+    }
+
+
+{-| THE RESOLVER (plan §B3/§B4): validate the group's `export type` lines,
+then inject every OTHER module's exported struct/enum declaration into each
+module's `decls`, renamed to `<Owner>.<Bare>` with its field types re-qualified
+into the exporter's namespace.
+
+WHY INJECTION AND NOT A CARRIED LAYOUT: every consumer of a declaration (the
+checker's struct table, `fieldOffset`/`sizeofStruct`, `abiTable` and the four
+rooting tables) is a PURE function of `Module.decls`, so a declaration that
+arrives IN `decls` is read by all of them with no second copy to skew.  The
+importer still never holds the exporter's layout: it holds the exporter's
+DECLARATION, and the numbers are re-derived by the same functions from the same
+input, which is what "read, not recompute" has to mean in one process.
+
+THE JUDGMENTS, in order (each fail-closed, each rendered in the lane's own
+shape so the message names the file a reader can fix):
+
+  1. a DECLARATION name may not be dotted — a struct is declared bare and
+     qualified by its module header (`NS`);
+  2. an `export type <M>.<N>` must name THIS module (the prefix is the header
+     name) and a declaration of THIS file;
+  3. two modules may not export one name;
+  4. the EXPORT CLOSURE: every type an exported struct names — by pointer or by
+     value, at any depth — must itself be exported by its OWNER, so an importer
+     never sees a half-importable type (the S8 rule; the error sits in the
+     owner's file, where the fix is);
+  5. an exported SIGNATURE may only spell a type the module EXPORTS (§S2/R10) —
+     the closure rule's signature twin, so a private layout cannot cross through
+     an `export` line either.
+-}
+resolveTypeImports : List MidRt.ParsedUserModule -> Result String (List MidRt.ParsedUserModule)
+resolveTypeImports parsed =
+    case firstDottedDecl parsed of
+        Just ( m, name ) ->
+            Err
+                (typeImportError m "NS"
+                    ("declaration name '" ++ name ++ "' is dotted")
+                    "a declaration is named BARE and qualified by its module header — write `struct S` and let `export type <Module>.S` name it to the group"
+                )
+
+        Nothing ->
+            case groupTypeExports parsed of
+                Err msg ->
+                    Err msg
+
+                Ok exports ->
+                    case firstDuplicateTypeExport exports of
+                        Just msg ->
+                            Err msg
+
+                        Nothing ->
+                            case closureError parsed exports of
+                                Just msg ->
+                                    Err msg
+
+                                Nothing ->
+                                    case signatureTypeError parsed of
+                                        Just msg ->
+                                            Err msg
+
+                                        Nothing ->
+                                            let
+                                                typeModules =
+                                                    groupTypeModules parsed exports
+                                            in
+                                            Ok (List.map (augmentModule typeModules exports) parsed)
+
+
+-- ---------- (1) a dotted DECLARATION name ----------
+
+
+firstDottedDecl : List MidRt.ParsedUserModule -> Maybe ( MidRt.ParsedUserModule, String )
+firstDottedDecl parsed =
+    case parsed of
+        [] ->
+            Nothing
+
+        m :: rest ->
+            case firstDottedDeclIn m.decls of
+                Just name ->
+                    Just ( m, name )
+
+                Nothing ->
+                    firstDottedDecl rest
+
+
+firstDottedDeclIn : List RtAst.Decl -> Maybe String
+firstDottedDeclIn decls =
+    case decls of
+        [] ->
+            Nothing
+
+        d :: rest ->
+            case declName d of
+                Just name ->
+                    if isDotted name then
+                        Just name
+
+                    else
+                        firstDottedDeclIn rest
+
+                Nothing ->
+                    firstDottedDeclIn rest
+
+
+-- ---------- (2) ownership + "declared here" ----------
+
+
+groupTypeExports : List MidRt.ParsedUserModule -> Result String (List TypeExport)
+groupTypeExports parsed =
+    case parsed of
+        [] ->
+            Ok []
+
+        m :: rest ->
+            case moduleTypeExports m m.typeExports of
+                Err msg ->
+                    Err msg
+
+                Ok here ->
+                    Result.map (\later -> here ++ later) (groupTypeExports rest)
+
+
+moduleTypeExports : MidRt.ParsedUserModule -> List String -> Result String (List TypeExport)
+moduleTypeExports m names =
+    case names of
+        [] ->
+            Ok []
+
+        t :: rest ->
+            case splitQualified t of
+                Nothing ->
+                    Err
+                        (typeImportError m "EXPORT"
+                            ("exported type '" ++ t ++ "' is not qualified by a module name")
+                            "write `export type <Module>.<Name>`"
                         )
 
-                externs =
-                    Dict.union userExterns rt.exportedTypes
-            in
-            sequence (List.map (MidRt.checkLowerUserModule externs) parsed)
+                Just ( owner, bare ) ->
+                    if owner /= m.name then
+                        Err
+                            (typeImportError m "EXPORT"
+                                ("exported type '" ++ t ++ "' names module '" ++ owner ++ "', but this module is '" ++ m.name ++ "'")
+                                ("a module exports only its own declarations — write `export type " ++ m.name ++ "." ++ bare ++ "`, or move the declaration to module " ++ owner)
+                            )
+
+                    else
+                        case findDecl bare m.decls of
+                            Nothing ->
+                                Err
+                                    (typeImportError m "EXPORT"
+                                        ("exported type '" ++ t ++ "' names no struct or enum declared in module " ++ m.name)
+                                        ("add `struct " ++ bare ++ "` (or `enum " ++ bare ++ "`) to this module, or drop the export line")
+                                    )
+
+                            Just d ->
+                                Result.map ((::)
+                                    { owner = m.name
+                                    , bare = bare
+                                    , decl = d
+                                    , source = m.source
+                                    }
+                                )
+                                    (moduleTypeExports m rest)
+
+
+findDecl : String -> List RtAst.Decl -> Maybe RtAst.Decl
+findDecl name decls =
+    case decls of
+        [] ->
+            Nothing
+
+        d :: rest ->
+            if declName d == Just name then
+                Just d
+
+            else
+                findDecl name rest
+
+
+declName : RtAst.Decl -> Maybe String
+declName d =
+    case d of
+        RtAst.StructDecl sd ->
+            Just sd.name
+
+        RtAst.EnumDecl ed ->
+            Just ed.name
+
+        RtAst.ExternDecl _ ->
+            Nothing
+
+
+-- ---------- (3) one name, one exporter ----------
+
+
+firstDuplicateTypeExport : List TypeExport -> Maybe String
+firstDuplicateTypeExport exports =
+    case exports of
+        [] ->
+            Nothing
+
+        e :: rest ->
+            if List.any (\o -> o.owner == e.owner && o.bare == e.bare) rest then
+                Just
+                    (typeImportErrorOf e "NS"
+                        ("type '" ++ e.owner ++ "." ++ e.bare ++ "' is exported by two modules")
+                        "one name, one exporter — a `.mid` declares only its own types, so two modules exporting one name are two files claiming one module header"
+                    )
+
+            else
+                firstDuplicateTypeExport rest
+
+
+-- ---------- (4) the export closure ----------
+
+
+closureError : List MidRt.ParsedUserModule -> List TypeExport -> Maybe String
+closureError parsed exports =
+    closureWalk parsed exports exports
+
+
+closureWalk : List MidRt.ParsedUserModule -> List TypeExport -> List TypeExport -> Maybe String
+closureWalk parsed exports rest =
+    case rest of
+        [] ->
+            Nothing
+
+        e :: more ->
+            case firstUnclosed parsed exports e e.decl of
+                Just msg ->
+                    Just msg
+
+                Nothing ->
+                    closureWalk parsed exports more
+
+
+firstUnclosed : List MidRt.ParsedUserModule -> List TypeExport -> TypeExport -> RtAst.Decl -> Maybe String
+firstUnclosed parsed exports e decl =
+    firstClosed parsed exports e (declTypeNames decl)
+
+
+firstClosed : List MidRt.ParsedUserModule -> List TypeExport -> TypeExport -> List String -> Maybe String
+firstClosed parsed exports e names =
+    case names of
+        [] ->
+            Nothing
+
+        name :: rest ->
+            case closureOfName parsed exports e name of
+                Just msg ->
+                    Just msg
+
+                Nothing ->
+                    firstClosed parsed exports e rest
+
+
+closureOfName : List MidRt.ParsedUserModule -> List TypeExport -> TypeExport -> String -> Maybe String
+closureOfName parsed exports e name =
+    let
+        ( owner, bare ) =
+            case splitQualified name of
+                Just parts ->
+                    parts
+
+                Nothing ->
+                    ( e.owner, name )
+    in
+    if not (List.any (\m -> m.name == owner) parsed) then
+        Just
+            (typeImportErrorOf e "EXPORT"
+                ("type '" ++ e.owner ++ "." ++ e.bare ++ "' names '" ++ owner ++ "." ++ bare ++ "', and no module '" ++ owner ++ "' is in this compile")
+                ("a cross-module type name must name a module of this group by its HEADER name — check the spelling, or bring module " ++ owner ++ " into the group")
+            )
+
+    else if not (List.any (\o -> o.owner == owner && o.bare == bare) exports) then
+        Just
+            (typeImportErrorOf e "EXPORT"
+                ("type '" ++ e.owner ++ "." ++ e.bare ++ "' names '" ++ owner ++ "." ++ bare ++ "', which module " ++ owner ++ " does not export")
+                ("a type crosses a module only when its owner exports it — add `export type " ++ owner ++ "." ++ bare ++ "` to module " ++ owner ++ ", or replace the field with a pointer to a type it does export")
+            )
+
+    else
+        Nothing
+
+
+declTypeNames : RtAst.Decl -> List String
+declTypeNames d =
+    case d of
+        RtAst.StructDecl sd ->
+            List.concatMap memberTypeNames sd.members
+
+        _ ->
+            []
+
+
+memberTypeNames : RtAst.StructMember -> List String
+memberTypeNames member =
+    case member of
+        RtAst.MField f ->
+            typeNames f.ty
+
+        RtAst.MUnion fields ->
+            List.concatMap (\f -> typeNames f.ty) fields
+
+
+typeNames : RtAst.Type -> List String
+typeNames ty =
+    case ty of
+        RtAst.TStruct name ->
+            [ name ]
+
+        RtAst.TPtr (RtAst.PStruct name) ->
+            [ name ]
+
+        RtAst.TArray elem _ ->
+            typeNames elem
+
+        _ ->
+            []
+
+
+-- ---------- (5) an exported SIGNATURE may only name exported types ----------
+
+
+{-| §S2/R10: an `export` line's `OPtr` must name a type the SAME module
+EXPORTS — otherwise a private layout crosses by signature, which is the
+declaration-side closure rule's back door.  A pointer to ANOTHER module
+(`*Foo.S` from Bar) is `Check.checkExportsMidc`'s refusal (it compares the
+export's projected types against the defun's own), so this walk only judges the
+names in the module's OWN namespace.
+-}
+signatureTypeError : List MidRt.ParsedUserModule -> Maybe String
+signatureTypeError parsed =
+    case parsed of
+        [] ->
+            Nothing
+
+        m :: rest ->
+            case firstSignatureError m m.exports of
+                Just msg ->
+                    Just msg
+
+                Nothing ->
+                    signatureTypeError rest
+
+
+firstSignatureError : MidRt.ParsedUserModule -> List RtAst.Export -> Maybe String
+firstSignatureError m exports =
+    case exports of
+        [] ->
+            Nothing
+
+        e :: rest ->
+            case firstPrivateSignatureName m e e.sig.ty of
+                Just bad ->
+                    Just
+                        (typeImportError m "EXPORT"
+                            ("key '" ++ e.key ++ "' is exported with `*" ++ bad ++ "`, but module " ++ m.name ++ " does not export that type")
+                            ("a signature may only spell a type the module EXPORTS — add `export type " ++ bad ++ "` to " ++ m.name ++ ", or keep the type out of the export's arrow")
+                        )
+
+                Nothing ->
+                    firstSignatureError m rest
+
+
+firstPrivateSignatureName : MidRt.ParsedUserModule -> RtAst.Export -> RtAst.OTy -> Maybe String
+firstPrivateSignatureName m e ty =
+    firstOf
+        (List.filterMap
+            (\name ->
+                case splitQualified name of
+                    Just ( owner, bare ) ->
+                        if owner == m.name && not (List.member bare (bareNames m.typeExports)) then
+                            Just name
+
+                        else
+                            Nothing
+
+                    Nothing ->
+                        Nothing
+            )
+            (otyPtrNames ty)
+        )
+
+
+bareNames : List String -> List String
+bareNames names =
+    List.filterMap
+        (\name ->
+            case splitQualified name of
+                Just ( _, bare ) ->
+                    Just bare
+
+                Nothing ->
+                    Just name
+        )
+        names
+
+
+otyPtrNames : RtAst.OTy -> List String
+otyPtrNames ty =
+    case ty of
+        RtAst.OPtr name ->
+            [ name ]
+
+        RtAst.OArrow a b ->
+            otyPtrNames a ++ otyPtrNames b
+
+        RtAst.OCon _ args ->
+            List.concatMap otyPtrNames args
+
+        RtAst.OForall _ t ->
+            otyPtrNames t
+
+        RtAst.OExists _ t ->
+            otyPtrNames t
+
+        _ ->
+            []
+
+
+firstOf : List String -> Maybe String
+firstOf xs =
+    case xs of
+        [] ->
+            Nothing
+
+        x :: _ ->
+            Just x
+
+
+-- ---------- the injection ----------
+
+
+{-| Every module's `decls` become `own ++ injected`: every OTHER module's
+exported declaration, renamed `<Owner>.<Bare>` and with its field types
+re-qualified into the exporter's namespace (see `renameType`).  A module never
+re-imports its OWN exports — they are already bare in its own table.
+-}
+augmentModule : Dict String (List String) -> List TypeExport -> MidRt.ParsedUserModule -> MidRt.ParsedUserModule
+augmentModule typeModules exports m =
+    let
+        injected =
+            List.concatMap
+                (\e ->
+                    if e.owner == m.name then
+                        []
+
+                    else
+                        [ renameDecl m.name e.owner e.bare e.decl ]
+                )
+                exports
+    in
+    { m | decls = m.decls ++ injected, typeModules = typeModules }
+
+
+{-| The group's type-export table (module name -> its exported bare names), over
+EVERY module of the group — a module that exports nothing is present with an
+empty list, so the checker can tell "this module is here and keeps the type
+private" from "no such module" (the J11 message split).
+-}
+groupTypeModules : List MidRt.ParsedUserModule -> List TypeExport -> Dict String (List String)
+groupTypeModules parsed exports =
+    List.foldl
+        (\m acc ->
+            Dict.insert m.name
+                (List.filterMap
+                    (\e ->
+                        if e.owner == m.name then
+                            Just e.bare
+
+                        else
+                            Nothing
+                    )
+                    exports
+                )
+                acc
+        )
+        Dict.empty
+        parsed
+
+
+{-| Rename an exported declaration for the IMPORTER: the name becomes
+`<Owner>.<Bare>` and every field type is re-qualified by `renameType`.
+-}
+renameDecl : String -> String -> String -> RtAst.Decl -> RtAst.Decl
+renameDecl importer owner bare d =
+    case d of
+        RtAst.StructDecl sd ->
+            RtAst.StructDecl
+                { name = owner ++ "." ++ bare
+                , members = List.map (renameMember importer owner) sd.members
+                }
+
+        RtAst.EnumDecl ed ->
+            RtAst.EnumDecl { name = owner ++ "." ++ bare, entries = ed.entries }
+
+        RtAst.ExternDecl _ ->
+            d
+
+
+renameMember : String -> String -> RtAst.StructMember -> RtAst.StructMember
+renameMember importer owner member =
+    case member of
+        RtAst.MField f ->
+            RtAst.MField (renameField importer owner f)
+
+        RtAst.MUnion fields ->
+            RtAst.MUnion (List.map (renameField importer owner) fields)
+
+
+renameField : String -> String -> RtAst.Field -> RtAst.Field
+renameField importer owner f =
+    { f | ty = renameType importer owner f.ty }
+
+
+{-| THE VIEW-DEPENDENT RENAME (plan §B3, risk R1), total over every type
+position an imported declaration can carry:
+
+  * a BARE name `T` is the EXPORTER's own — it becomes `<Owner>.T` (including
+    the exporter's self-reference `next : *T`);
+  * a name already dotted with the IMPORTER's module (`<Importer>.T`) is the
+    importer's own spelling of a type the exporter saw through it — it becomes
+    bare `T`, which is how the importer names its own declarations;
+  * any other dotted name (`<Third>.T`) is already qualified for the importer
+    and is left alone (the closure rule guarantees `Third` exports it).
+
+A missed position is loud in one direction only: an un-renamed bare `T` fails
+J11 in the importer UNLESS the importer declares its own `T` — which is exactly
+the silent case the `xmod-shadow` row exists for.
+-}
+renameType : String -> String -> RtAst.Type -> RtAst.Type
+renameType importer owner ty =
+    case ty of
+        RtAst.TStruct name ->
+            RtAst.TStruct (renameTypeName importer owner name)
+
+        RtAst.TPtr (RtAst.PStruct name) ->
+            RtAst.TPtr (RtAst.PStruct (renameTypeName importer owner name))
+
+        RtAst.TArray elem n ->
+            RtAst.TArray (renameType importer owner elem) n
+
+        _ ->
+            ty
+
+
+renameTypeName : String -> String -> String -> String
+renameTypeName importer owner name =
+    if String.startsWith (importer ++ ".") name then
+        String.slice (String.length importer + 1) (String.length name) name
+
+    else if isDotted name then
+        name
+
+    else
+        owner ++ "." ++ name
+
+
+-- ---------- small shared readers ----------
+
+
+{-| `Mod.Name` split at its FIRST `.` (`Nothing` for a bare name).  Hand-rolled
+by `String.slice` walking, NOT `String.split`: this module rides in
+osier-compiler/selfhost/manifest.json and `String.split` is OUT of the self-host
+subset (the same measured constraint `cloneSource` above records — the only
+oracle that sees it is `tools/qbe-bootstrap.sh --emit-check`).
+-}
+splitQualified : String -> Maybe ( String, String )
+splitQualified name =
+    splitQualifiedFrom 0 name
+
+
+splitQualifiedFrom : Int -> String -> Maybe ( String, String )
+splitQualifiedFrom i name =
+    if i >= String.length name then
+        Nothing
+
+    else if String.slice i (i + 1) name == "." then
+        Just ( String.slice 0 i name, String.slice (i + 1) (String.length name) name )
+
+    else
+        splitQualifiedFrom (i + 1) name
+
+
+isDotted : String -> Bool
+isDotted name =
+    case splitQualified name of
+        Just _ ->
+            True
+
+        Nothing ->
+            False
+
+
+{-| A type-import refusal rendered in the USER LANE's shape (banner, file,
+rule, `Hint:`, `-- <tag>` footer) — the same `MidErr.render` seam
+`Mid.Rt.parseUserModule` and `userCollisions` use, so a reader of any of the
+three reads one message shape.  The path is the OWNER's `.mid` (the file a
+reader can open); `span = Nothing` is honest here — a header line has no span in
+this AST.
+-}
+typeImportError : MidRt.ParsedUserModule -> String -> String -> String -> String
+typeImportError m tag rule hint =
+    MidErr.render
+        { source = m.source, path = m.name ++ ".mid" }
+        { tag = tag
+        , title = MidErr.titleFor tag
+        , rule = rule
+        , hint = Just hint
+        , key = Nothing
+        , span = Nothing
+        }
+
+
+typeImportErrorOf : TypeExport -> String -> String -> String -> String
+typeImportErrorOf e tag rule hint =
+    MidErr.render
+        { source = e.source, path = e.owner ++ ".mid" }
+        { tag = tag
+        , title = MidErr.titleFor tag
+        , rule = rule
+        , hint = Just hint
+        , key = Nothing
+        , span = Nothing
+        }
 
 
 {-| The M3 COLLISION RULES, defined against the EXPORT BLOCK's namespace (the
@@ -804,6 +1458,16 @@ otyToElm ty n =
                     otyToElm b n1
             in
             ( Rep.TFun ta tb, n2 )
+
+        -- handoff-midc-xmod-types B6: `*Mod.S` is OPAQUE to Osier exactly as
+        -- `word` is — the import boundary classifies registers, and a struct
+        -- pointer is an `l` word.  Mapping it to the rigid `Word` is what makes
+        -- it uncallable from concrete Osier code by the same two unifier facts
+        -- `word` already relies on (and callable only through polymorphism's
+        -- known leak), which is the honest state of the boundary, not a
+        -- weakening for this atom.
+        RtAst.OPtr _ ->
+            ( Rep.TCon "Word" [], n )
 
         RtAst.OForall _ t ->
             otyToElm t n

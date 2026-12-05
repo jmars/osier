@@ -1,0 +1,41 @@
+// xmod-valslocal.mid — F7c's IMPORTER: a LOCAL of an imported ROOTABLE struct
+// whose `val` field is written, then read across an allocating call.
+//
+// This is `user-mid-structlocal.mid` with the declaration across the boundary,
+// and it is the row that measures the soundness claim the plan makes for the
+// injection (§C S4): "every consumer reads post-injection decls".  A LOCAL of
+// `Vals.Holder` is legal (its reference sits in a normal field, so J18 does not
+// fire), the store of `keep` into `h.v` goes through the field's `val` class,
+// and the emission of the rooting `rootPushValue`s comes from
+// `structValFieldWords` over THIS module's effective decls — which contain the
+// injected `Vals.Holder`.
+//
+// The answer is 1 iff the word read after the churn still names the cell
+// `keep` names: `keep` is a rooted binder in this frame AND the local's own
+// word was rooted by the declaration's scan map.
+module VL
+
+export VL.go : val -> val
+
+export VL.churn : val -> val
+
+defun VL.churn(n : val) -> val {
+  if (payload(n, 0) == 0) {
+    return mknil;
+  } else {
+    allocraw(24);
+    return call VL.churn(mknum(payload(n, 0) - 1));
+  }
+}
+
+// The hazard shape: the imported struct LOCAL's `val` word is written, an
+// allocating call runs in the SAME defun (the safepoint), then the word is read.
+defun VL.go(dummy : val) -> val {
+  val keep = call Vals.mk(8);
+  Vals.Holder h;
+  h.v = keep;
+  h.n = 7;
+  val junk = call VL.churn(mknum(300000));
+  word k = payload(keep, 0);
+  return mknum([word](payload(h.v, 0) == k));
+}
