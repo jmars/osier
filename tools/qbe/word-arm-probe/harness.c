@@ -47,7 +47,7 @@
  * means "the value AT %s0".
  *
  * ONE MODULE PER BINARY: every emitted module exports the same preamble
- * (qbe_meta, rt_glob, rt_call0..16), so two cannot be linked together.  The
+ * (qbe_meta, rt_glob, rt_call0..32), so two cannot be linked together.  The
  * runner builds one binary per probe and gates on each EXIT CODE: a wrong
  * offset fails as SIGSEGV/SIGABRT (139/134) with no FAIL line, so the exit
  * status is part of the assertion, not a convenience.

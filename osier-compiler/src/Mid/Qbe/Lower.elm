@@ -31,8 +31,8 @@ module Mid.Qbe.Lower exposing (Census, SlotUnit, applySiteLines, bsAll, bsFromLi
 --   stage 4 adds: StreamRef (stdin/stdout/stderr) — lowered EXACTLY like
 --     Mid.ToZinc does (Symbol <varName> + Prim "value"), so the emitted code
 --     reads the SAME value-table slot the VM reads; arity is now 0..maxArity
---     (16, raised from 8 — the rt_callN dispatch table and the runtime's
---     value buffers are the only bounds).  The effect loop itself is HOSTED
+--     (32, raised 8 -> 16 -> 32 — the rt_callN dispatch table and the runtime's
+--     argument buffers are the only bounds).  The effect loop itself is HOSTED
 --     by tools/qbe/rt.zig (mirroring tools/aot/run.zig), not lowered here.
 --   stage 5 adds: record FIELD PATTERNS (VField) — the only remaining
 --     unsupported construct.  A field pattern is snd (assoc (sym field) rec)
@@ -284,7 +284,7 @@ type alias Cold =
     , consArr : Bool -- (A)'s switch (QBE_NOCONSARR=1 -> False = the 2-word cons)
     , typeSpec : Bool -- Unit B's switch (QBE_NOTYPESPEC=1 -> False = no binder-map type specialization)
     , midGcYoung : Bool -- GC NURSERY unit's hatch (QBE_MIDGC_YOUNG=1 -> the nursery's barrier seat + seeding)
-    , cseLevel : Int -- THE CONTRACTION LADDER's HEIGHT (QBE_NOCSE): the highest rung this build ships. 1 = C1's hoist, THE SHIPPING LEVEL; 2 = C1 + C2's site cap (measured NO-GO: +24.4% int7 for -19.2 MB, handoff-c2-cap-result); 0 = nothing (the pre-C1 bytes). It rides the slot the RETIRED collector switch left (zighost Z0), because this parameter list is at the language's own 16-argument ceiling
+    , cseLevel : Int -- THE CONTRACTION LADDER's HEIGHT (QBE_NOCSE): the highest rung this build ships. 1 = C1's hoist, THE SHIPPING LEVEL; 2 = C1 + C2's site cap (measured NO-GO: +24.4% int7 for -19.2 MB, handoff-c2-cap-result); 0 = nothing (the pre-C1 bytes). It rides the slot the RETIRED collector switch left (zighost Z0), because this parameter list is at the language's own argument ceiling (32, `RtLayout.maxArity`)
     , allocHoist : Maybe AllocHoist -- C1: this DEFUN's hoisted region/address temps, materialized at its first inline site (reset at every defun start)
     , funcs : List PendingFunc -- extra (closure) funcs, REVERSED
     , datas : List DataDef -- REVERSED
@@ -2841,9 +2841,10 @@ wordAreaWhat exp =
 
 {-| THE EMISSION SWITCHES this defun's lowering reads that are NOT layout or
 ABI facts, packed into ONE parameter because the list is at the language's own
-16-argument ceiling (`RtLayout.maxArity`, the VR3b1 lesson: a 17th parameter is
-`err qbe: defun ... has arity > 16` the moment the compiler compiles itself).
-A new switch costs a FIELD here, never a positional slot.
+argument ceiling (`RtLayout.maxArity`, 32 now; the VR3b1 lesson still holds:
+one parameter past it is `err qbe: defun ... has arity > 32` the moment the
+compiler compiles itself).  A new switch costs a FIELD here, never a positional
+slot.
 
   * `leafFree` — P5's A/B switch (`QBE_NOLEAF=1`).
   * `fastPayload` — perf payload u2's rollback (`QBE_NOFASTPAYLOAD=1`): every
@@ -2890,9 +2891,10 @@ lowerWithCensus layout runtime rep primDirect midCons rtLean consArr rec typeSpe
 attribution LEVEL (`cseLevel`, `QBE_NOCSE`), which it inherited from the
 RETIRED collector switch (zighost Z0): the Mid collector is the only
 collector, so that bit had no reader left and the slot was dead weight in a
-parameter list already at the language's own 16-argument ceiling
-(`RtLayout.maxArity`, the VR3b1 lesson — a 17th parameter is `err qbe: defun
-... has arity > 16` only when the compiler compiles ITSELF).  The level is the
+parameter list already at the language's own argument ceiling
+(`RtLayout.maxArity`, 32 now — a parameter past it is `err qbe: defun
+... has arity > 32`, which fires only when the compiler compiles ITSELF).  The
+level is the
 LADDER HEIGHT, so the shipping state is a NUMBER a caller spells rather than a
 bit it negates: `1` is C1's hoist (`0` is the pre-C1 bytes, and a level N emit
 is the attribution window for the rung before it).
@@ -22965,13 +22967,15 @@ rtCallwFuncs layout =
 -- hatch, so finishModule emits it unconditionally (the Mid route is the only
 -- route).
 --
--- ARITY > 16: the dispatch chain ends at @arity{maxArity} (the last c{k} test
--- falls through), so arity > maxArity would run the arity-16 block and read
--- params past both ranges — silent corruption.  UNREACHABLE by construction:
--- Lower rejects an arity over maxArity loudly (the same convention as
--- Rt.callArity's table and Rt.bounceGo's 17-arm chain, whose own note at
--- runtime.mid:4332 documents the same gap).  Kept as a stated parity gap, not
--- a live hazard; if maxArity ever grows, this chain follows it automatically.
+-- ARITY > maxArity: the dispatch chain ends at @arity{maxArity} (the last
+-- c{k} test falls through), so an arity past maxArity would run the
+-- arity-{maxArity} block and read params past both ranges — silent corruption.
+-- UNREACHABLE by construction: Lower rejects an arity over maxArity loudly
+-- (`err qbe: defun ... has arity > 32`) — the same convention as the
+-- HAND-WRITTEN ladders in runtime.mid (Rt.callArity's if-chain and Rt.main's
+-- two), which do NOT follow maxArity automatically and must gain arms with it.
+-- Kept as a stated parity gap, not a live hazard; this chain follows maxArity
+-- because it is generated.
 rtCallTwoRange : S -> Func
 rtCallTwoRange s =
     let

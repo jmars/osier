@@ -121,11 +121,11 @@ reason (`( ( Bool, ( Bool, ( Bool, ( Bool, ( Bool, Bool ) ) ) ) ), Bool )` — t
 tuple existed because Elm's tuples stop at three and the parameter list was
 already at the language's own ceiling).  VR3b1 added one more switch (the
 word-arm knob) and pushed `lowerAll`/`compileGroup` to SEVENTEEN parameters —
-past `RtLayout.maxArity` = 16, the `rt_callN` dispatch-table bound this
+past `RtLayout.maxArity` = 32, the `rt_callN` dispatch-table bound this
 language enforces on every defun.  The stock compiler still built: the failure
 only appears when the compiler compiles ITSELF, as
 
-    err qbe: defun Mid.QbeModule.lowerAll has arity > 16 (rt_callN table limit)
+    err qbe: defun Mid.QbeModule.lowerAll has arity > 32 (rt_callN table limit)
 
 because `selfhost/NativeMain.elm` — the other caller of `compileEntry` — is in
 the self-host manifest but NOT in Elm's build graph, so `elm make` never
@@ -160,7 +160,7 @@ type alias Flags =
     , rec : Bool -- QBE_NOREC=1 -> False (the pre-(E) assoc-chain records)
     , typeSpec : Bool -- QBE_NOTYPESPEC=1 -> False (unit B's binder-map specialization)
     , midGc : Bool -- RETIRED as a COLLECTOR switch at zighost Z0 (the Mid collector is the only one) but still READ: it gates whether the gc half of the DSL program is spliced into the Rt program (see rtProgramR). Always True from both drivers.
-    , cseLevel : Int -- QBE_NOCSE: THE CONTRACTION FAMILY's attribution LEVEL. 0 (unset) = every rung ON, the shipping state. 1 = C1's hoist AND C2's cap off = the pre-C1 bytes. 2 = C2's cap off only = C1's bytes. It travels in `Mid.Qbe.Lower`'s 9th POSITIONAL slot, which the RETIRED collector switch (zighost Z0) left empty: that parameter list is at the language's own 16-argument ceiling (`RtLayout.maxArity`), so a live switch took the dead bit rather than a 17th parameter
+    , cseLevel : Int -- QBE_NOCSE: THE CONTRACTION FAMILY's attribution LEVEL. 0 (unset) = every rung ON, the shipping state. 1 = C1's hoist AND C2's cap off = the pre-C1 bytes. 2 = C2's cap off only = C1's bytes. It travels in `Mid.Qbe.Lower`'s 9th POSITIONAL slot, which the RETIRED collector switch (zighost Z0) left empty: that parameter list is at the language's own argument ceiling (`RtLayout.maxArity`, 32), so a live switch took the dead bit rather than a 17th parameter
     , midGcYoung : Bool -- QBE_MIDGC_YOUNG=0 -> False (the nursery)
     , leafFree : Bool -- QBE_NOLEAF=1 -> False (P5's frame-free surface leaves)
     , fastPayload : Bool -- QBE_NOFASTPAYLOAD=1 -> False (perf payload u2's payload-shape hints: OFF is the base tree's word-arm emit byte for byte)

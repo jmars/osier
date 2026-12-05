@@ -1633,7 +1633,7 @@ basicsTurns angleInTurns =
 --
 -- WHY NOT A Mid-C DEFUN IN runtime.mid, function by function:
 --   * isSubChar takes an ELM CLOSURE.  A Mid defun applying a closure needs the
---     val/word-arm call machinery (rt_call0..16 + Rt.apply), and `Rt.apply`'s
+--     val/word-arm call machinery (rt_call0..32 + Rt.apply), and `Rt.apply`'s
 --     own body is `>>> QBE_VAL-ONLY`: there is no arm-neutral closure call a
 --     runtime defun can make.  This is the hard one.
 --   * isSubString/findSubString/consumeBase/consumeBase16 return TUPLES, so a Mid
