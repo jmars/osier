@@ -13,13 +13,13 @@
     "--trace-sample",
     "0"
   ],
-  "recorded": "2026-12-05T13:54:12Z",
+  "recorded": "2026-12-05T17:34:54Z",
   "exit": 1,
-  "sha256": "a9c6bfab7d711e7ea01d1cd31981e03bc18fb770d469962e1fa94b9798694828",
+  "sha256": "e068e56285538085be7508fd433ea6afa5be525a133a67519e5ca7e92b38e95c",
   "lines": [
     "rows: tools/test-runner/conformance.rows.json  tier=full  jobs=2  rows=4  units=2",
-    "cache: unit dup MISS 2dbc6ac6 (traced 13 files + 0 probes)",
-    "cache: unit fib MISS b45d13cf (traced 13 files + 0 probes)",
+    "cache: unit dup MISS 03490cab (traced 13 files + 0 probes)",
+    "cache: unit fib MISS 902fc116 (traced 13 files + 0 probes)",
     "build: unit dup SKIP (compiler refusal — a run row FAILs)",
     "build: unit fib MISS",
     "PASS conformance/err/dup",
