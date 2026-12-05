@@ -3295,6 +3295,47 @@ elmerr dupfield 'a record field label must be defined once: `user` is defined tw
 # expected text is `expected/dupinsert.txt`.
 elmerr dupinsert 'a record field label must be defined once: `x` is defined twice'
 
+# ============ THE w32 PRECONDITIONS: THE `unit` SEAT AND THE BOXED LITERAL ====
+#
+# js/wasm w32 P2.  Two defects the gate's w32 lane had, both SILENT at rc 0 (a
+# wrong number, not a trap), so each gets a red-first row whose WRONG answer is
+# recorded in its fixture header and whose native twin pins the RIGHT one in the
+# same gate run — the js row's oracle is the pin, and the pin is what the native
+# row re-verifies:
+#
+#   * `w32vunit` — the wasm emitter's RawWordLoad/RawWordStore arms ignored the
+#     IR's `unit` (Mid.Ir: `UnitMachine` is the host word at every width,
+#     `UnitValue` is `layout.wordBytes`: 4 at QBE_WORDWIDTH=32), so a `vload` in
+#     a user `.mid` read 8 bytes at an 8-byte stride where the native lane reads
+#     4 at 4.  MEASURED BEFORE THE FIX: js-w32 printed 0, both native widths 160.
+#   * `w32biglit` — an Int literal in [2^28, 2^31) was emitted as
+#     `$wasmEx.__box_int(n)`, whose w32 body is the IDENTITY of its argument, so
+#     the raw integer circulated as a value word.  MEASURED BEFORE THE FIX:
+#     js-w32 threw `TypeError: Cannot convert 300000000 to a BigInt`, the
+#     jsfallback arm printed 37500000 (the fixnum decode), native 300000000.
+#
+# BOTH PINS ARE WIDTH-INVARIANT BY CONSTRUCTION, which is what lets the ordinary
+# w64 native row be the twin: `w32vunit` reads a tuple body unit (one VALUE word
+# per element at EACH width), and an Int literal is the same Int at either one.
+# MEASURED on the w32 native lane too (cc -no-pie, which the emitter's own cc
+# sites pass at w32): 160 for `w32vunit` — the same pin the w64 twin checks.
+#
+# `runmid` is `run`'s shape with the group's user `.mid` modules appended — the
+# xmod rows' source list, but for a program expected to COMPILE.  Like
+# `p0_bare_word` it registers NO compile group: the corpus baseline pins the QBE
+# batch's artifact set, and a row's binary is built on demand from its own source
+# list (PHASE 2.5) whenever `CNAT` is set, so the corpus stays byte-identical.
+runmid() {
+  skiprow "$1" && return 0
+  local name="$1" fn="$2" exp="$3"; shift 3
+  local srcs="$FIX/$name.elm" m
+  for m in "$@"; do srcs="$srcs $FIX/$m"; done
+  add_check natrun "$name" "$fn" "$exp" "" "" "$FIX/$name.elm" "" runmid "$srcs"
+}
+
+runmid w32vunit main "$(read_expected w32vunit)" W32VUnitMid.mid
+runmid w32biglit main "$(read_expected w32biglit)"
+
 # ==================== THE JS/WASM ARM'S ROWS (J4/J6) ====================
 # THE WORD MODEL'S END-TO-END ROWS.  Each row below is a `name fn` PAIR, and
 # every pair names a NO-ARG `natrun` row registered ABOVE: the pair's sources
@@ -3372,6 +3413,8 @@ while read -r n f; do
   jsrun_register "$n" "$f" "$idx"
 done <<'JSROWS'
 nested main
+w32vunit main
+w32biglit main
 JSROWS
 
 # ============ THE WASM2JS FALLBACK'S ROWS (U4b, widened by U4c) ============
@@ -3426,6 +3469,8 @@ while read -r n f; do
   jsfallback_register "$n" "$f"
 done <<'JSFBROWS'
 nested main
+w32vunit main
+w32biglit main
 JSFBROWS
 
 # THE SET MUST COVER EVERY jsrun ROW.  The list above is the jsrun set plus the
