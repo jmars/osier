@@ -51,7 +51,18 @@
 // cached artifact is not the bytes its key recorded, or the re-trace found an
 // undeclared input; 2 usage/environment — a missing compiler build, QBE, cc, a
 // missing declared key input, or a filter that selects nothing (a vacuous green
-// is refused).
+// is refused).  THE LINE BETWEEN THEM: **a row FAIL is exit 1, a driver failure
+// is exit 2.**  So a `run` row whose unit the compiler REFUSED (no binary
+// exists — qbe cannot assemble `err …` text) is a row FAIL, not a usage error.
+//
+// SELF-CONFORMANCE (`--self-conformance`): the runner replays
+// tools/test-runner/conformance.rows.json COLD (a private cache dir, removed
+// first, so the transcript carries MISS lines and no timings), hashes the
+// `--no-timing` transcript and compares hash, lines and exit code against
+// tools/test-runner/conformance.golden.json.  That golden is the port harness:
+// the second self-host target must reproduce the bytes.  `--update --reason
+// "…"` is the ONE door that re-records it, and the reason is appended to the
+// golden's ledger file.
 
 const fs = require('fs');
 const path = require('path');
@@ -65,6 +76,22 @@ const RUN_JS = path.join(COMPILER_DIR, 'run.js');
 const COMPILER_JS = path.join(COMPILER_DIR, 'compiler.js');
 const RUNTIME_MID = path.join(COMPILER_DIR, 'runtime.mid');
 const QBE = path.join(ROOT, 'vendor', 'qbe', 'qbe');
+
+// SELF-CONFORMANCE: the recorded golden, its ledger file, and the ONE frozen
+// invocation it is a statement about.  The cache dir is PRIVATE and is removed
+// before every replay, because the transcript carries the cache lines: a warm
+// directory would say HIT where the golden says MISS, and a cold replay is the
+// only shape that is a function of the tree alone.
+const CONF_GOLDEN = path.join(__dirname, 'conformance.golden.json');
+const CONF_REASONS = CONF_GOLDEN + '.reasons';
+const CONF_CACHE = path.join('out', 'test-conformance');
+const CONF_ARGS = [
+  '--rows', path.join('tools', 'test-runner', 'conformance.rows.json'),
+  '--cache-dir', CONF_CACHE,
+  '--no-timing',
+  '--jobs', '2',
+  '--trace-sample', '0',
+];
 
 const nowMs = () => Number(process.hrtime.bigint() / 1000000n);
 const ms = (t0) => nowMs() - t0;
@@ -101,6 +128,10 @@ const USAGE = `usage: node tools/test-runner/runner.js [options]
   --trace-sample <n> re-trace n hit units per run to catch an undeclared
                      input (default 1; 0 disables — the sample costs one
                      compile, which is the point: it re-MEASURES)
+  --self-conformance replay tools/test-runner/conformance.rows.json cold and
+                     compare its transcript with the recorded golden
+  --update           re-record that golden (needs --reason)
+  --reason <text>    why the golden moved; appended to its ledger file
 `;
 
 function fatal(msg) {
@@ -126,6 +157,9 @@ function parseArgs(argv) {
     list: false,
     timing: true,
     traceSample: 1,
+    selfConformance: false,
+    update: false,
+    reason: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -142,6 +176,9 @@ function parseArgs(argv) {
       case '--list': o.list = true; break;
       case '--no-timing': o.timing = false; break;
       case '--trace-sample': o.traceSample = Number(val()); break;
+      case '--self-conformance': o.selfConformance = true; break;
+      case '--update': o.update = true; break;
+      case '--reason': o.reason = val(); break;
       case '-h': case '--help': process.stdout.write(USAGE); process.exit(0); break;
       default: fatal(`unknown option ${a}\n\n${USAGE}`);
     }
@@ -150,6 +187,13 @@ function parseArgs(argv) {
   if (!Number.isInteger(o.jobs) || o.jobs < 1) fatal(`--jobs ${o.jobs} is not a positive integer`);
   if (!Number.isInteger(o.traceSample) || o.traceSample < 0) {
     fatal(`--trace-sample ${o.traceSample} is not a non-negative integer`);
+  }
+  if (o.update && o.reason === null) {
+    fatal('--update needs --reason <text>: a re-recorded baseline is a decision, and the reason is kept');
+  }
+  if (o.reason !== null && !o.update) fatal(`--reason without --update changes nothing (${JSON.stringify(o.reason)})`);
+  if (o.update && !o.selfConformance) {
+    fatal('--update rewrites the recorded golden, so it needs --self-conformance (there is no other baseline in this runner)');
   }
   return o;
 }
@@ -662,6 +706,18 @@ function artifactText(job) {
   return fs.readFileSync(job.artifact, 'utf8');
 }
 
+// A unit the compiler REFUSED: run.js writes `err <class> at <pos>: <message>`
+// and exits 0 — a refusal is a RESULT, not a driver failure.  Returns the first
+// line, or null when the artifact is a real emit.
+function refusalHead(artifact) {
+  try {
+    const head = fs.readFileSync(artifact, 'utf8').split('\n')[0];
+    return head.startsWith('err ') ? head : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 function evalExpect(job, e) {
   const artifact = job.artifact;
   if (Object.prototype.hasOwnProperty.call(e, 'compileOk')) {
@@ -748,6 +804,101 @@ function workerMain() {
   });
 }
 
+// -------------------------------------------------- self-conformance ----
+
+// THE PORT HARNESS.  Replay the frozen invocation COLD, hash the `--no-timing`
+// transcript, and compare it — hash, lines and EXIT CODE — with the recorded
+// golden.  The exit code is part of the contract (a row FAIL is 1, a driver
+// failure is 2), so a golden records it and a replay that reproduces the text
+// but not the code is RED.
+async function selfConformance() {
+  requireInput(RUN_JS, 'the compiler driver');
+  requireInput(COMPILER_JS, 'the compiler build (run osier-compiler/build.sh)');
+  requireInput(RUNTIME_MID, 'the runtime surface');
+
+  let golden = null;
+  if (fs.existsSync(CONF_GOLDEN)) {
+    try {
+      golden = JSON.parse(fs.readFileSync(CONF_GOLDEN, 'utf8'));
+    } catch (e) {
+      fatal(`${rel(CONF_GOLDEN)} is not JSON: ${e.message}`);
+    }
+    if (typeof golden.sha256 !== 'string' || !Array.isArray(golden.lines) || !Number.isInteger(golden.exit)) {
+      fatal(`${rel(CONF_GOLDEN)} is not a recorded golden (sha256 + lines + exit)`);
+    }
+  } else if (!OPTS.update) {
+    fatal(
+      `no recorded golden at ${rel(CONF_GOLDEN)} — record one: ` +
+        `node tools/test-runner/runner.js --self-conformance --update --reason "<why>"`
+    );
+  }
+
+  // COLD, every time: the transcript carries the cache lines, and a warm
+  // directory would say HIT where the golden says MISS.
+  fs.rmSync(absRel(CONF_CACHE), { recursive: true, force: true });
+  const t0 = nowMs();
+  const r = await runProcess(process.execPath, [__filename].concat(CONF_ARGS), { cwd: ROOT });
+  const transcript = r.stdout;
+  const hash = sha256(Buffer.from(transcript, 'utf8'));
+  const took = OPTS.timing ? ` (${ms(t0)} ms)` : '';
+  process.stdout.write(`conformance: runner.js ${CONF_ARGS.join(' ')}${took}\n`);
+  process.stdout.write(`conformance: replay exit=${r.status} sha256=${hash}\n`);
+  if (r.status !== 0 && r.status !== 1) {
+    fatal(
+      `the replayed runner exited ${r.status} (0/1 are verdict exits; 2 is a refusal): ` +
+        `${(r.stderr || '').trim().split('\n').pop() || 'no stderr'}`
+    );
+  }
+
+  const recorded = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+  if (OPTS.update) {
+    const doc = {
+      comment:
+        'THE PORT-CONFORMANCE GOLDEN (tools/test-runner/README.md, "The contract"). ' +
+        'A recorded cold --no-timing transcript of the SELF-CONFORMANCE rows, its sha256 and its exit code. ' +
+        'Re-record only with --self-conformance --update --reason "…": the reason is appended to ' +
+        path.basename(CONF_REASONS) + '.',
+      invocation: ['node', 'tools/test-runner/runner.js'].concat(CONF_ARGS),
+      recorded,
+      exit: r.status,
+      sha256: hash,
+      lines: transcript.split('\n'),
+    };
+    fs.writeFileSync(CONF_GOLDEN, JSON.stringify(doc, null, 2) + '\n');
+    fs.appendFileSync(
+      CONF_REASONS,
+      `${recorded}\t${doc.lines.length} transcript lines, exit ${r.status}\t${OPTS.reason}\n`
+    );
+    process.stdout.write(
+      `conformance: RECORDED ${rel(CONF_GOLDEN)} — ${doc.lines.length} lines, exit ${r.status}, sha256 ${hash}\n` +
+        `conformance: reason appended to ${rel(CONF_REASONS)}\n`
+    );
+    return;
+  }
+
+  if (hash === golden.sha256 && r.status === golden.exit) {
+    process.stdout.write(
+      `conformance: MATCHES ${rel(CONF_GOLDEN)} — the same ${golden.lines.length} transcript lines ` +
+        `and exit ${golden.exit}, recorded ${golden.recorded}\n`
+    );
+    return;
+  }
+  // Name the FIRST divergence, the way the corpus check names the first
+  // divergent byte: a hash alone would say "something moved", not what.
+  const was = golden.lines.join('\n').split('\n');
+  const now = transcript.split('\n');
+  let i = 0;
+  while (i < was.length && i < now.length && was[i] === now[i]) i++;
+  const line = i < Math.max(was.length, now.length)
+    ? `line ${i + 1} of ${now.length}:\n  golden: ${i < was.length ? was[i] : '(the golden has no more lines)'}\n  now:    ${i < now.length ? now[i] : '(the replay ended here)'}`
+    : 'the same lines in a different order';
+  red(
+    `the transcript is not the recorded golden ${rel(CONF_GOLDEN)} — ${line}` +
+      (r.status !== golden.exit ? `; exit code: golden ${golden.exit}, now ${r.status}` : '') +
+      `. Re-record it only if the change is intended: --self-conformance --update --reason "<why>".`
+  );
+}
+
 // ---------------------------------------------------------------- main ----
 
 let OPTS = null;
@@ -755,6 +906,7 @@ let OPTS = null;
 async function main() {
   if (process.argv[2] === '--worker') return workerMain();
   OPTS = parseArgs(process.argv.slice(2));
+  if (OPTS.selfConformance) return selfConformance();
 
   requireInput(RUN_JS, 'the compiler driver');
   requireInput(COMPILER_JS, 'the compiler build (run osier-compiler/build.sh)');
@@ -812,9 +964,9 @@ async function main() {
     if (c.hit) {
       cacheHits += 1;
       const took = OPTS.timing ? `lookup ${c.ms} ms; ` : '';
+      const earlier = OPTS.timing ? `; compiled earlier in ${c.entry.compiled_ms} ms` : '';
       unitLines.push(
-        `cache: unit ${u.name} HIT ${key8} (${took}${refused}${counted} verified; ` +
-          `the artifact was compiled earlier in ${c.entry.compiled_ms} ms)`
+        `cache: unit ${u.name} HIT ${key8} (${took}${refused}${counted} verified${earlier})`
       );
     } else {
       const took = OPTS.timing ? `; compiled in ${c.ms} ms` : '';
@@ -838,7 +990,18 @@ async function main() {
     const wantsRun = u.rows.some((r) => (r.expect || []).some((e) => e.run !== undefined));
     if (!wantsRun) continue;
     const b = await buildUnit(u, u.artifact, ccVer);
-    if (b.error) fatal(b.error);
+    if (b.error) {
+      // A `run` row over a REFUSAL artifact: qbe cannot assemble `err …` text,
+      // so there is no binary — but that is the ROW's fact, not the runner's
+      // environment, so the rows below FAIL (exit 1) instead of this dying
+      // `fatal` (exit 2).  A build failure on a real emit is still a driver
+      // failure and still exits 2.
+      const refusal = refusalHead(u.artifact);
+      if (refusal === null) fatal(b.error);
+      u.buildError = `run: the compiler REFUSED this unit, so there is no binary to run: ${refusal.slice(0, 300)}`;
+      buildLines.push(`build: unit ${u.name} SKIP (compiler refusal — a run row FAILs)`);
+      continue;
+    }
     u.bin = b.bin;
     if (b.hit) buildHits += 1;
     else buildMisses += 1;
@@ -854,6 +1017,11 @@ async function main() {
   });
   const results = await pool(jobs, OPTS.jobs, async (j) => {
     const t0 = nowMs();
+    // A `run` expectation over a unit that has no binary (a compiled refusal)
+    // is a row FAIL carrying the refusal's own words — never a usage error.
+    if (j.unit.buildError && (j.row.expect || []).some((e) => e.run !== undefined)) {
+      return { row: j.row, unit: j.unit, res: { ok: false, failures: [j.unit.buildError] }, ms: ms(t0) };
+    }
     const r = await runWorker({
       id: j.row.id,
       artifact: j.unit.artifact,
