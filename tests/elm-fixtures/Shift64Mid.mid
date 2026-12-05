@@ -1,0 +1,55 @@
+// SHIFT64'S PROBES — the width of Mid's shift family, as an observable.
+//
+// `<<` is RShl, `>>` is the ARITHMETIC shift (RShAr) and `>>>` the zero-fill
+// one (RShR) (Mid.RtLang.Parse's shiftTable; Mid.Ir's RawBinOp).  A Mid `word`
+// is a 64-bit machine word — the integer family (`+ - * /`) is emitted at QBE's
+// `l` class and was always 64-bit — so a shift of one must happen at `l` too.
+//
+// EACH DEFUN SHIFTS SOMETHING THE 32-BIT PATH CANNOT CARRY and reduces the
+// result to a number small enough to print at BOTH word widths (the js/wasm
+// arm runs these same rows at QBE_WORDWIDTH=32, where a printable value is a
+// 4-byte fixnum):
+//
+//   shr3 — the OPERAND is above 2^32 (2^34), so the 32-bit path truncates it to
+//          0 before the shift; `>> 3 >> 16` is 2^31 >> 16 = 32768, not 0.
+//   cnt  — the COUNT is at the operand's own width: `2^32 >>> 32` is 1, where a
+//          count masked mod 32 becomes `0 >>> 0` = 0.
+//   shl3 — the LEFT shift of the same 2^34 word: `(2^34 << 3) >> 24` is
+//          2^37 >> 24 = 8192, where a 32-bit shift of 0 stays 0.
+//   sign — the SAME high-bit word through both right shifts: `>>` on
+//          0-8 (all high bits set, i.e. negative as an i64) is -1 and `>>>`
+//          is 2^61-1, so the two answers differ by 2^61.  Both halves are
+//          pinned in one number: `(0 - a)` is 1 only if `a` is exactly -1, and
+//          `(b > 4294967295)` is 1 only if the zero-fill result is wider than
+//          32 bits.  3 after, 1 on the 32-bit path.
+//
+// The parameter is the by-name driver's own convention (a `val` argument is
+// spellable from an Osier program, a `word` one is not) and is not read.
+module Shift64Mid
+
+export Shift64Mid.shr3 : val -> val
+export Shift64Mid.cnt : val -> val
+export Shift64Mid.shl3 : val -> val
+export Shift64Mid.sign : val -> val
+
+defun Shift64Mid.shr3(u : val) -> val {
+  word x = 17179869184;
+  return mknum((x >> 3) >> 16);
+}
+
+defun Shift64Mid.cnt(u : val) -> val {
+  word x = 4294967296;
+  return mknum(x >>> 32);
+}
+
+defun Shift64Mid.shl3(u : val) -> val {
+  word x = 17179869184;
+  return mknum((x << 3) >> 24);
+}
+
+defun Shift64Mid.sign(u : val) -> val {
+  word x = 0 - 8;
+  word a = x >> 3;
+  word b = x >>> 3;
+  return mknum((0 - a) + (b > 4294967295) * 2);
+}

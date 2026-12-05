@@ -11442,10 +11442,18 @@ rawWordArg exp s =
                         )
 
         Unsafe (RawBin bin) ->
-            -- RAdd..RDiv at `l` (i64 wrap/trunc); the Bitwise family at `w`
-            -- with the JS contract: and/or/xor + shl/sar SIGN-extend back
-            -- (extsw), shr ZERO-extends (extuw).  The shift count masking is
-            -- the CALLER's (RtPrims) — the node is the bare op.
+            -- RAdd..RDiv AND the three shifts at `l` (i64 wrap/trunc).  A
+            -- shift moves the WHOLE word, so its class is the word's: at `l`
+            -- the count is masked by the RESULT class — the hardware's own
+            -- rule, modulo 64 at a 64-bit result — which is QBE's own
+            -- documented contract ("the shifting amount is taken modulo the
+            -- size of the result type", vendor/qbe/doc/il.txt:698-704) and not
+            -- the mod-32 a `w` op imposes.  The REST of the bitwise family
+            -- (and/or/xor) stays at `w` with the JS contract: SIGN-extend back
+            -- (extsw).  So the mod-32 masking IS the `w` class's rule and
+            -- remains the CALLER's contract THERE (the JS/Elm Bitwise family
+            -- masks mod 32); at `l` it is the hardware's.  The node is the
+            -- bare op.
             rawWordArg bin.a s
                 |> Result.andThen (\( aT, s1 ) -> rawWordArg bin.b s1 |> Result.map (\( bT, s2 ) -> ( aT, bT, s2 )))
                 |> Result.map
@@ -11479,10 +11487,37 @@ rawWordArg exp s =
                                 in
                                 ( Il.Tmp t, emit (Bin (Just t) L Div aT bT) s4 )
 
+                            RShl ->
+                                let
+                                    ( t, s4 ) =
+                                        freshTmp s3
+                                in
+                                ( Il.Tmp t, emit (Bin (Just t) L Shl aT bT) s4 )
+
+                            RShAr ->
+                                let
+                                    ( t, s4 ) =
+                                        freshTmp s3
+                                in
+                                ( Il.Tmp t, emit (Bin (Just t) L Sar aT bT) s4 )
+
+                            RShR ->
+                                let
+                                    ( t, s4 ) =
+                                        freshTmp s3
+                                in
+                                ( Il.Tmp t, emit (Bin (Just t) L Shr aT bT) s4 )
+
                             _ ->
-                                -- the i32 family: op at `w` into t, then the
-                                -- extension INTO the l result temp (extuw for
-                                -- the zero-fill shift, extsw elsewhere)
+                                -- the i32 family: and/or/xor at `w` into t,
+                                -- then the SIGN extension INTO the l result
+                                -- temp.  The three shifts are `l` arms above
+                                -- now (a shift is a word-width op) and the
+                                -- arithmetic family has its own, so the only
+                                -- ops that can ARRIVE here are the three
+                                -- bitwise ones; the catch-all below is the Elm
+                                -- exhaustiveness check's, not the IR's (Elm
+                                -- has no refinement on `bin.op`).
                                 let
                                     ( t, s4 ) =
                                         freshTmp s3
@@ -11501,18 +11536,17 @@ rawWordArg exp s =
                                             RBitXor ->
                                                 Xor
 
-                                            RShl ->
-                                                Shl
-
-                                            RShAr ->
-                                                Sar
-
                                             _ ->
-                                                Shr
+                                                -- UNREACHABLE BY CONSTRUCTION:
+                                                -- the three shifts are the `l`
+                                                -- arms above and `+ - * /` are
+                                                -- their own arms, so nothing
+                                                -- else reaches this case.
+                                                And
                                 in
                                 ( Il.Tmp rT
                                 , emit (Bin (Just t) W wop aT bT) s5
-                                    |> emit (Unary (Just rT) L (if bin.op == RShR then Extuw else Extsw) (Il.Tmp t))
+                                    |> emit (Unary (Just rT) L Extsw (Il.Tmp t))
                                 )
                     )
 
