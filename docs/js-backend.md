@@ -202,16 +202,27 @@ the artifact refuses loudly instead of silently taking the wasm path.
   all fixed in Osier-subset). ELM-INDEPENDENCE P-a WIRED THE DOOR: `selfhost/NativeMain.elm` now
   imports `Mid.WasmModule` and carries a `--js` arm, so the native compiler emits js artifacts
   itself. The seed grew 84,147,249 -> 95,649,796 B doing it, because the js/wasm half is now
-  REACHABLE from `NativeMain.main`. THE DOOR IS OPEN AND NOT YET GREEN (MEASURED, P-a): the
-  w32 artifact `elmc --js` writes for `nested` is 480,762 B against the node lane's 480,766 B and
-  `WebAssembly.validate` REFUSES it — 197 of its 250 function bodies differ from the node lane's,
-  and every divergence is a NEGATIVE integer constant the native lane lowered as `0` (first at
-  code-section byte 5484: node `i32.const -8`, native `i32.const 0`). The seat is therefore the
-  emitter's signed-constant path AS COMPILED BY elmc, not the door (the door calls the same
-  `WasmModule.compileEntry` the node lane calls; the w64 `.ssa` door from the same binary is
-  byte-identical to node's). `OSIER_WORD32_PROBE=1` — `WasmModule.word32ProbeModule`, the layout
-  probe — is the instrument that separates "the layout record is misread" from "the SLEB encoder
-  mis-executes": one elmc compile, ~1 h.
+  REACHABLE from `NativeMain.main`. P-b MADE THE DOOR GREEN (MEASURED, P-b): the w32 artifact
+  `elmc --js` writes for `nested` is now 485,372 B against the node lane's 485,364, its wasm
+  module VALIDATES, `node <artifact>` prints `7`, and `tools/wasm/w32-boundary-probe.js` passes
+  25/25 on it — the probe's first run on an ELMC-BUILT artifact (it had only ever seen node-lane
+  ones). 249 of the module's 250 function bodies are byte-identical to the node lane's; ONE
+  differs by 4 bytes, and the difference is a NODE-lane defect, not a native one: the packed
+  8-byte string chunks of the well-known symbols (`string`, `number`, `symbol`, `append`) are
+  emitted by the node lane as e.g. `0xFFFFFFEE69727473` (the text's first four bytes, then
+  garbage) where elmc emits `0x0000676E69727473` — the text, packed correctly.
+  THE SEAT OF THE P-a RED, corrected: it was NOT `i32c`'s unsigned clamp. `Bin.s64`'s residue was
+  `modBy 128 n`, which is FLOORED under elm/core (the node lane) and TRUNCATING under the selfhost
+  Prelude (Prelude.elm:856-858, pinned by `s4w`), so the native lane emitted a raw negative "byte"
+  for every negative constant and the base64 writer turned it into the wrong one. `Bin.lowBits`
+  now shifts a negative residue into [0,128) with `//`/`modBy`/comparison only, and `i32c` uses the
+  SAME signed encoder as `i64c` (it was `Bin.u32`: a constant in [64,128) was written as one byte
+  whose 0x40 bit reads back NEGATIVE, and one >= 2^31 emitted an immediate whose SLEB decode is
+  negative — 177 of the node lane's own function bodies were carrying such constants, which is why
+  its artifact moves 316,311 -> 317,529 wasm bytes). `OSIER_WORD32_PROBE=1` is a NATIVE-lane
+  instrument now (`selfhost/NativeMain.elm` reads it and writes `WasmModule.word32ProbeModule` as
+  base64, run.js's own shape): one elmc invocation, no compile.
+
 
 ## Records
 

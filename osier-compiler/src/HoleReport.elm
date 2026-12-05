@@ -1,4 +1,4 @@
-module HoleReport exposing (encode, json)
+module HoleReport exposing (json)
 
 -- HoleReport — M1 U3: THE REPORTING CHANNEL's renderer.
 --
@@ -19,23 +19,21 @@ module HoleReport exposing (encode, json)
 -- WHY THIS MODULE AND NOT `Main.elm`: the JSON must be FAIL-ABLE — a TestMain
 -- row pins it — and `Main.elm` is a `port module` whose entry the tests must
 -- not drag in. `HoleReport` is pure, so both the driver and the suite call the
--- same function. It is deliberately NOT in the selfhost manifest: the compiler
--- does not consume its own report, so this file is not part of the seed (the
--- `src/Main.elm` precedent).
+-- same function.
+--
+-- THE ENCODER IS HAND-WRITTEN (P-b S3): `Json.Encode` is not in the selfhost
+-- corpus, so this module could not join the manifest while it imported one —
+-- the driver would have needed elm/json to compile a module the compiler
+-- compiles.  The TEXT it writes is `Json.Encode.encode 2`'s, byte for byte:
+-- TestMain's `m1ReportRows` pin that layout (a two-space indent, one array
+-- element per line, the empty report `[]`), so the artifact the sidecar carries
+-- does not move when the producer does.  The shape is FIXED (an array of
+-- objects with three known fields, one of them a two-integer array), which is
+-- why a builder is enough and a general `Value` type is not needed.
 
 import Elm.Syntax.Range exposing (Range)
-import Json.Encode as JE
 import Type.Representation as Rep exposing (Type)
 import Type.Synthesize as Synth
-
-
-{-| The report as a JSON value — what `Main.elm` puts in the emit payload's
-`types` array (per group, as TEXT: the sidecar's bytes are produced HERE, not
-by a second renderer on the JS side).
--}
-encode : List ( String, Range, Type ) -> JE.Value
-encode holes =
-    JE.list encodeHole holes
 
 
 {-| The report as JSON TEXT — the `.types.json` sidecar's whole content and the
@@ -43,13 +41,90 @@ encode holes =
 -}
 json : List ( String, Range, Type ) -> String
 json holes =
-    JE.encode 2 (encode holes)
+    case holes of
+        [] ->
+            -- `Json.Encode.encode 2` renders an empty list as `[]`, not as
+            -- `[\n]`: the elements are what get one line each.
+            "[]"
+
+        _ ->
+            "[\n" ++ String.join ",\n" (List.map holeText holes) ++ "\n]"
 
 
-encodeHole : ( String, Range, Type ) -> JE.Value
-encodeHole ( name, range, ty ) =
-    JE.object
-        [ ( "name", JE.string name )
-        , ( "range", JE.list JE.int [ range.start.row, range.start.column ] )
-        , ( "type", JE.string (Synth.renderType ty) )
+-- One entry at the array's indent (two spaces); `range` is the one nested
+-- array, so its elements and its closing bracket carry the next indent.
+holeText : ( String, Range, Type ) -> String
+holeText ( name, range, ty ) =
+    String.join "\n"
+        [ "  {"
+        , "    \"name\": " ++ jsonString name ++ ","
+        , "    \"range\": ["
+        , "      " ++ String.fromInt range.start.row ++ ","
+        , "      " ++ String.fromInt range.start.column
+        , "    ],"
+        , "    \"type\": " ++ jsonString (Synth.renderType ty)
+        , "  }"
         ]
+
+
+jsonString : String -> String
+jsonString s =
+    "\"" ++ String.join "" (List.map jsonChar (String.toList s)) ++ "\""
+
+
+-- `Json.Encode.string`'s escaping, which for a JSON string is the set every
+-- encoder agrees on: the quote and the backslash, the five characters with a
+-- short spelling, and `\u00XX` for the rest of the control range.
+jsonChar : Char -> String
+jsonChar c =
+    if c == '"' then
+        "\\\""
+
+    else if c == '\\' then
+        "\\\\"
+
+    else if c == '\n' then
+        "\\n"
+
+    else if c == '\r' then
+        "\\r"
+
+    else if c == '\t' then
+        "\\t"
+
+    else if c == Char.fromCode 8 then
+        "\\b"
+
+    else if c == Char.fromCode 12 then
+        "\\f"
+
+    else if Char.toCode c < 32 then
+        "\\u" ++ hex4 (Char.toCode c)
+
+    else
+        String.fromChar c
+
+
+-- `\u00XX` with LOWERCASE digits, which is what `JSON.stringify` (and so
+-- `Json.Encode.string`) writes for a control character.
+hex4 : Int -> String
+hex4 n =
+    let
+        m =
+            modBy 65536 n
+    in
+    String.fromList
+        [ hexDigit (m // 4096)
+        , hexDigit (modBy 16 (m // 256))
+        , hexDigit (modBy 16 (m // 16))
+        , hexDigit (modBy 16 m)
+        ]
+
+
+hexDigit : Int -> Char
+hexDigit d =
+    if d < 10 then
+        Char.fromCode (48 + d)
+
+    else
+        Char.fromCode (87 + d)

@@ -28,21 +28,39 @@ width rule applies unchanged: the js lane is word@32 and a 64-bit word is
 refused by name.
 
 THE ENV KNOB SURFACE IS DERIVED FROM THE ENVIRONMENT, not hand-copied: every
-`QBE_NO*`/`OSIER_*` switch run.js reads is read here with the SAME default and
-the SAME comparison (`run.js`'s `!== '1'`, `!== '0'`, `=== '1'`, the two
-`QBE_NOCSE` levels, `QBE_WORDWIDTH`, `QBE_ENTRY`, `OSIER_BACKEND`).  The
-hand-copied vector this file used to carry could drift from run.js's silently
-— and the seed IS this file's own emit, so a drifted default stops the .ssa
-fixed point closing.  ONE KNOB IS REFUSED RATHER THAN READ: `OSIER_HOLE_MODEL`
-(non-empty) needs the two-phase driver's model runner, and this lane has no
-runner half; it says so by name instead of compiling with the hatch silently
-off.  TWO KNOBS ARE HALF-PORTABLE AND SAID SO: `QBE_MIDGC_YOUNG=0` and
-`QBE_NOMKASSERT=1` are, in run.js, also TEXT SPLICES of `runtime.mid` (they
-delete a `QBE_MIDGC_YOUNG-ONLY` region / rewrite `mknum!(`).  This driver reads
-that file verbatim, so it honours the FLAG half of `midGcYoung` and cannot
-honour the splice half; `QBE_NOMKASSERT` has no flag half at all and is not
-read.  Both are rollback hatches, unset on every gate and corpus run, so the
-default arm — the one the fixed point pins — is unaffected.
+switch run.js reads that changes a COMPILE's flags or its VALIDITY is read here
+with the SAME default and the SAME comparison (`run.js`'s `!== '1'`,
+`!== '0'`, `=== '1'`, the four `QBE_NOCSE` spellings, `QBE_WORDWIDTH`,
+`QBE_ENTRY`, `OSIER_BACKEND`).  The hand-copied vector this file used to carry
+could drift from run.js's silently — and the seed IS this file's own emit, so a
+drifted default stops the .ssa fixed point closing.  THE REFUSALS ARE KNOBS TOO:
+run.js exits 2 on `QBE_VALREP` (any value), `QBE_MIDGC=0`, `QBE_MIDDRIVER=0` and
+an invalid `QBE_NOCSE`, and `knobRefusal` below refuses by run.js's own
+sentence, in run.js's own order — a lane that silently ACCEPTED one of them
+would be the same drift one level up (it compiled where run.js says the
+invocation is invalid).  `knobRefusal` cannot see the difference between an
+unset knob and an empty one (`Io.getenv` maps both to ""), so `QBE_VALREP=`
+(empty) is accepted where run.js refuses it; every NON-EMPTY value is refused
+exactly as run.js refuses it.
+
+THE KNOBS WITH NO HALF HERE ARE NAMED (this list is the claim's evidence, and
+`rg -o 'process\.env\.[A-Z_0-9]+' run.js` is how it was re-derived for P-b):
+`QBE_NOMKASSERT=1` and `QBE_MIDGC_YOUNG=0` are, in run.js, also TEXT SPLICES of
+`runtime.mid` (rewrite `mknum!(` / delete a `QBE_MIDGC_YOUNG-ONLY` region);
+this driver reads that file verbatim, so it honours the FLAG half of
+`midGcYoung` and neither half of `QBE_NOMKASSERT`.  `QBE_WORDARM_PROBE`,
+`OSIER_TYPES_OUT`, `OSIER_STAGE_DIR`, `OSIER_HOLE_K`/`OSIER_HOLE_SEED` and
+`RUN_STACK_KB`/`RUN_STACK_KB_DONE` drive channels this driver has no half for
+(the word-arm probe defun, the `.types.json` sidecar, the staging hook, the hole
+runner, node's own stack re-exec).  All are rollback/measurement hatches, unset
+on every gate and corpus run, so the default arm — the one the fixed point pins
+— is unaffected.  (Counted for P-b: run.js names 39 of these; `envNames` reads
+31 and the eight above are this paragraph.)
+`OSIER_HOLE_MODEL` (non-empty) IS refused: it needs the two-phase driver's
+model runner and this lane has no runner half, so it says so by name instead of
+compiling with the hatch silently off.  `OSIER_WORD32_PROBE=1` IS read: it
+writes `WasmModule.word32ProbeModule` (base64) to the output instead of
+compiling, which is run.js's own shape (Main.elm's `flags.word32Probe` seat).
 
 The manifest is LINE-ORIENTED (no Json.Decode in the selfhost corpus): one
 source path per line; each group terminated by an output marker line.
@@ -84,6 +102,7 @@ import Dict
 import Mid.Interp as Interp
 import Mid.QbeModule as QbeModule
 import Mid.Rt as Rt
+import Mid.Wasm.Bin as Bin
 import Mid.WasmModule as WasmModule
 
 
@@ -139,64 +158,68 @@ update msg model =
 start () =
     Task.andThen
         (\env ->
-            case parseArgs (stripFlags (Runtime.argv ())) of
-                Err msg ->
-                    errLine msg
+            if onIfOne "OSIER_WORD32_PROBE" env then
+                runWidthProbe (stripFlags (Runtime.argv ()))
 
-                Ok [] ->
-                    errLine usageMain
+            else
+                case parseArgs (stripFlags (Runtime.argv ())) of
+                    Err msg ->
+                        errLine msg
 
-                Ok ("--ssa" :: entry :: path :: []) ->
-                    -- .ssa batch mode: drive the QBE backend (Mid.QbeModule.compileEntry)
-                    -- and write QBE IL per group.  `entry` is the defun key the
-                    -- lowering roots reachability from (run.js's QBE_ENTRY).
-                    --
-                    -- A MANIFEST PATH THAT IS NOT THERE IS A REFUSAL BY NAME, NOT A
-                    -- VERDICT ABOUT THE MANIFEST'S CONTENTS.  `Io.readFile` maps a
-                    -- failed open to "" (Rt.hostLeafReadFile's documented M6 arm), and
-                    -- an absent manifest is then indistinguishable from an empty one:
-                    -- MEASURED before this check, `--ssa M.main /tmp/d2a/nosuch-manifest.txt`
-                    -- -> exit 0 in 0.004 s, stdout `"elmc: manifest has no groups"`,
-                    -- elmc.err `err manifest has no groups` — a complaint about the
-                    -- file's contents for a file that does not exist.  run.js throws
-                    -- ENOENT at this same read, so the two lanes disagreed about
-                    -- whether the run was even valid.  One STAT, before the read, and
-                    -- the refusal names the path the caller typed.
-                    withDoors "" env
-                        (\doors ->
-                            Task.andThen
-                                (\st ->
-                                    if st.isFile then
-                                        Task.andThen (runSsa doors entry) (Io.readFile path)
+                    Ok [] ->
+                        errLine usageMain
 
-                                    else
-                                        errLine ("manifest not found: " ++ path)
-                                )
-                                (Io.stat path)
-                        )
+                    Ok ("--ssa" :: entry :: path :: []) ->
+                        -- .ssa batch mode: drive the QBE backend (Mid.QbeModule.compileEntry)
+                        -- and write QBE IL per group.  `entry` is the defun key the
+                        -- lowering roots reachability from (run.js's QBE_ENTRY).
+                        --
+                        -- A MANIFEST PATH THAT IS NOT THERE IS A REFUSAL BY NAME, NOT A
+                        -- VERDICT ABOUT THE MANIFEST'S CONTENTS.  `Io.readFile` maps a
+                        -- failed open to "" (Rt.hostLeafReadFile's documented M6 arm), and
+                        -- an absent manifest is then indistinguishable from an empty one:
+                        -- MEASURED before this check, `--ssa M.main /tmp/d2a/nosuch-manifest.txt`
+                        -- -> exit 0 in 0.004 s, stdout `"elmc: manifest has no groups"`,
+                        -- elmc.err `err manifest has no groups` — a complaint about the
+                        -- file's contents for a file that does not exist.  run.js throws
+                        -- ENOENT at this same read, so the two lanes disagreed about
+                        -- whether the run was even valid.  One STAT, before the read, and
+                        -- the refusal names the path the caller typed.
+                        withDoors "" env
+                            (\doors ->
+                                Task.andThen
+                                    (\st ->
+                                        if st.isFile then
+                                            Task.andThen (runSsa doors entry) (Io.readFile path)
 
-                Ok ("--interpret" :: rest) ->
-                    -- THE `--interpret` LANE (handoff-native-interp): the node-free twin
-                    -- of `node run.js --interpret <Entry.key> <src...> [-- args...]` —
-                    -- the SAME front end, ONE INTERPRETER (Mid.Interp) instead of the
-                    -- emitter, so no .ssa is written and qbe/cc never run.
-                    case rest of
-                        [] ->
-                            errLine usageInterpret
+                                        else
+                                            errLine ("manifest not found: " ++ path)
+                                    )
+                                    (Io.stat path)
+                            )
 
-                        entry :: more ->
-                            withDoors ""
-                                env
-                                (\doors ->
-                                    runInterpretLane doors entry (interpretProgs more) (interpretArgs more)
-                                )
+                    Ok ("--interpret" :: rest) ->
+                        -- THE `--interpret` LANE (handoff-native-interp): the node-free twin
+                        -- of `node run.js --interpret <Entry.key> <src...> [-- args...]` —
+                        -- the SAME front end, ONE INTERPRETER (Mid.Interp) instead of the
+                        -- emitter, so no .ssa is written and qbe/cc never run.
+                        case rest of
+                            [] ->
+                                errLine usageInterpret
 
-                Ok ("--js" :: rest) ->
-                    -- the single-fixture door with run.js's `OSIER_BACKEND=js`.
-                    withDoors "js" env (\doors -> runFixtureLane doors rest)
+                            entry :: more ->
+                                withDoors ""
+                                    env
+                                    (\doors ->
+                                        runInterpretLane doors entry (interpretProgs more) (interpretArgs more)
+                                    )
 
-                Ok args ->
-                    withDoors "" env (\doors -> runFixtureLane doors args)
+                    Ok ("--js" :: rest) ->
+                        -- the single-fixture door with run.js's `OSIER_BACKEND=js`.
+                        withDoors "js" env (\doors -> runFixtureLane doors rest)
+
+                    Ok args ->
+                        withDoors "" env (\doors -> runFixtureLane doors args)
         )
         (readEnv envNames)
 
@@ -229,6 +252,43 @@ withDoors override env k =
 -- Every guard the manifest lane applies applies here too (they live in
 -- `runGroups`, which both doors share), so an absent source or corpus is a
 -- refusal by name in this lane as well.
+
+
+-- ==================== the width-32 layout probe ====================
+-- run.js's `OSIER_WORD32_PROBE=1` seat (`Main.elm:265`'s `flags.word32Probe`):
+-- the group's slot gets the width-32 LAYOUT PROBE module as base64 instead of
+-- a compiled program — no sources are read, no entry is needed.  It is the
+-- instrument that separates "the layout record is misread" from "the encoder
+-- mis-executes" (docs/js-backend.md), and it was NODE-LANE-ONLY until P-b: the
+-- knob was read by run.js and ignored here, so a reader who ran the probe
+-- through elmc got a silently non-probing compile.  The shape is the fixture
+-- door's — the last argument is the output — and the probe compiles nothing.
+runWidthProbe : List String -> Runtime.Task x String
+runWidthProbe argv_ =
+    case argv_ of
+        ("--ssa" :: _) ->
+            errLine probeUsage
+
+        ("--interpret" :: _) ->
+            errLine probeUsage
+
+        _ ->
+            case reverse argv_ of
+                out :: _ ->
+                    case WasmModule.word32ProbeModule of
+                        Ok bytes ->
+                            Task.andThen (\_ -> Task.succeed ("elmc: wrote " ++ out)) (Io.writeFile out (Bin.base64 bytes))
+
+                        Err msg ->
+                            errLine msg
+
+                [] ->
+                    errLine probeUsage
+
+
+probeUsage : String
+probeUsage =
+    "OSIER_WORD32_PROBE=1 with no output path: the probe is the single-fixture door's shape (elmc [--js] <src...> <out>), and the OUT is where the base64 probe module goes — the batch doors have per-group outputs this driver does not route the probe through"
 
 
 runFixtureLane : Doors -> List String -> Runtime.Task x String
@@ -1368,6 +1428,10 @@ envNames =
     , "QBE_NOCSE"
     , "QBE_NOLEAF"
     , "QBE_NOFASTPAYLOAD"
+    , "QBE_VALREP"
+    , "QBE_MIDGC"
+    , "QBE_MIDDRIVER"
+    , "OSIER_WORD32_PROBE"
     ]
 
 
@@ -1409,8 +1473,10 @@ onIfOne name env =
 
 
 -- `QBE_NOCSE`: unset/empty -> 1 (C1's hoist, the shipping level), `0` -> 0,
--- `2` -> 2.  run.js parses with `Number()`; a level this lane does not know is
--- resolved to the shipping level rather than to a contraction nobody chose.
+-- `2` -> 2.  run.js parses with `Number()`.  A level this lane does not know is
+-- REFUSED before it gets here (`knobRefusal`, run.js:210-212's own sentence),
+-- so this resolver only ever sees the three spellings above — the old
+-- "resolve an unknown level to the shipping one" arm is gone with the refusal.
 cseLevelOf : List ( String, String ) -> Int
 cseLevelOf env =
     case knob "QBE_NOCSE" env of
@@ -1424,7 +1490,44 @@ cseLevelOf env =
             1
 
 
--- THE ONE REFUSAL IN THE KNOB SURFACE.  `OSIER_HOLE_MODEL` needs the two-phase
+-- THE LOUD REFUSALS, in run.js's own order (run.js reads them at module load:
+-- QBE_MIDGC :196, QBE_NOCSE :209, QBE_VALREP :616, QBE_MIDDRIVER :769) and
+-- with run.js's own sentence.  A lane that ACCEPTED one of these would compile
+-- an invocation run.js calls INVALID — the drift this file's env contract
+-- exists to prevent, one level up from a drifted default.  Every sentence is
+-- run.js's verbatim minus its `run.js: ` program prefix (this driver's
+-- refusals land in `elmc.err` as `err <msg>`).
+knobRefusal : List ( String, String ) -> Maybe String
+knobRefusal env =
+    if knob "QBE_MIDGC" env == "0" then
+        Just "QBE_MIDGC=0 is no longer supported — the Zig collector is deleted (zighost Z0); the Mid collector is the only one. Nothing selects a collector any more."
+
+    else if not (List.member (knob "QBE_NOCSE" env) [ "", "0", "1", "2" ]) then
+        Just ("QBE_NOCSE='" ++ knob "QBE_NOCSE" env ++ "' is not a contraction level (expected 0, 1 or 2)")
+
+    else if knob "QBE_VALREP" env /= "" then
+        valRepRefusal (knob "QBE_VALREP" env)
+
+    else if knob "QBE_MIDDRIVER" env == "0" then
+        Just "QBE_MIDDRIVER=0 is no longer supported — the Zig arm is gone; the attribution window closed at B4. The Mid driver is the only route."
+
+    else
+        Nothing
+
+
+-- run.js keeps TWO sentences for `QBE_VALREP` (:620-631): `val` is the DELETED
+-- arm's own sentence (the absence pin — what a reader of an old script types),
+-- and every other value gets the KNOB-IS-GONE one.
+valRepRefusal : String -> Maybe String
+valRepRefusal raw =
+    if raw == "val" then
+        Just "QBE_VALREP=val is DELETED (VAL-REMOVAL V3) - the 40-byte {tag,payload} value cell is gone; the word is the only value representation and it is not a choice: QBE_WORDWIDTH=64|32"
+
+    else
+        Just ("QBE_VALREP='" ++ raw ++ "' is gone along with the val arm (VAL-REMOVAL 0.8) - the value representation is not a switch any more; unset QBE_VALREP and set QBE_WORDWIDTH=64|32")
+
+
+-- THE REFUSAL WITH A RUNNER HALF.  `OSIER_HOLE_MODEL` needs the two-phase
 -- driver (a hole search's refused requests answered by a model runner in
 -- `tools/m3-runner.mjs`); this lane has no runner half, and an empty
 -- `holeCandidates` dict with the hatch ON would compile a report the checker
@@ -1436,6 +1539,16 @@ holeModelRefusal =
 
 doorsFor : String -> List ( String, String ) -> Result String Doors
 doorsFor override env =
+    case knobRefusal env of
+        Just msg ->
+            Err msg
+
+        Nothing ->
+            doorsForKnobs override env
+
+
+doorsForKnobs : String -> List ( String, String ) -> Result String Doors
+doorsForKnobs override env =
     let
         asked =
             if override == "" then

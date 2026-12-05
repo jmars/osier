@@ -36,9 +36,22 @@ module Mid.Wasm.Bin exposing
 -- LEB128 is written with `//` and `modBy` only, never `Bitwise`: the Osier
 -- subset this tree's new modules stay inside has no bitwise primitives
 -- (handoff-jsbackend-wasm-plan's invariants list; `List.sortBy` was the
--- precedent that caught a subset violation at --emit-check).  Both encoders
--- rely on `x - modBy 128 x` being an exact multiple of 128, so `//` (which
--- truncates toward zero) agrees with an arithmetic shift for negative x.
+-- precedent that caught a subset violation at --emit-check).
+--
+-- THE RESIDUE IS NOT `modBy 128 n` ON ITS OWN, AND THAT IS LOAD-BEARING: this
+-- module is compiled by TWO compilers with DIFFERENT `modBy`.  elm/core's
+-- `modBy` is FLOORED (`modBy 128 (-8)` = 120); the selfhost Prelude's is the
+-- truncating remainder `x - (x // n) * n` (`modBy 128 (-8)` = -8 — Prelude.elm
+-- :856-858, pinned by the `s4w` gate rows).  So `x - modBy 128 x` is an exact
+-- multiple of 128 on the node lane and NOT on the native one: the old
+-- `s64Go` emitted -8 itself as a "byte", which is outside the 0..255 domain the
+-- base64 writer assumes, and the .js artifact the native compiler emitted
+-- carried the wrong constant (MEASURED, P-a: node `i64.const -8` vs elmc
+-- `i64.const 0` at code-section byte 5484 — the wasm module then failed
+-- `WebAssembly.validate`).  `lowBits` below shifts a negative residue up into
+-- [0, 128) with `//`/`modBy`/comparison only, so BOTH lanes encode every value
+-- identically; it is the lane-independent spelling of the one line this file's
+-- two-lane semantics had silently split.
 --
 -- WHAT IS DELIBERATELY NOT HERE (recorded, not faked): the f32/f64 bit
 -- encoders (W1's word-class slice has no float constants — a float literal is
@@ -176,11 +189,30 @@ s64 n =
     s64Go n []
 
 
+{-| The 7-bit residue, in [0, 128).  `modBy` alone cannot supply it: it is
+FLOORED under elm/core and TRUNCATING under the selfhost Prelude (see this
+file's header), so a negative `n` yields a negative residue on one lane.  The
+shift-up is what makes the two agree, and `(n - low)` stays an exact multiple of
+128 for either sign, so the `//` below is exact and not a rounding decision.
+-}
+lowBits : Int -> Int
+lowBits n =
+    let
+        m =
+            modBy 128 n
+    in
+    if m < 0 then
+        m + 128
+
+    else
+        m
+
+
 s64Go : Int -> Bytes -> Bytes
 s64Go n acc =
     let
         low =
-            modBy 128 n
+            lowBits n
 
         rest =
             (n - low) // 128
