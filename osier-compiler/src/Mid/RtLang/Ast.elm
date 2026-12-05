@@ -895,15 +895,26 @@ type alias Param =
     }
 
 
-{-| A compilation switch a defun is gated on.  The three constructors are
-the MEASURED set — exactly Rt.elm's `program consArr rec eqPtrFast` switches;
-a fourth switch would be a new emission axis and must be added here (and to
-Rt.elm) explicitly, never smuggled through a String.
+{-| A compilation switch a defun is gated on.  `ConsArr`/`Rec`/`EqPtrFast`
+are the MEASURED build switches — exactly Rt.elm's `program consArr rec
+eqPtrFast` booleans; a fourth SWITCH would be a new emission axis and must be
+added here (and to Rt.elm) explicitly, never smuggled through a String.
+
+`W32`/`W64` are the WIDTH axis (width phase 1, sub-phase 1) and are the one
+pair that is NOT a build switch: the width is the target's, it already reaches
+the compiler as `Flags.wordWidth` (a NUMBER), and `Rt.activeFlags` turns it
+into exactly one of these two — so a twin defun pair is PARSED at both widths
+and CHECKED at the one it is selected for, which is what the text regions
+(`// >>> QBE_W32-ONLY`), removed by sub-phase 3, could never do.  The width
+constructors still obey J8's law ("exactly one active variant per key")
+UNCHANGED: at a given width the sibling is simply inactive.
 -}
 type Flag
     = ConsArr
     | Rec
     | EqPtrFast
+    | W32
+    | W64
 
 
 {-| `@flag` / `@!flag` in the source text.

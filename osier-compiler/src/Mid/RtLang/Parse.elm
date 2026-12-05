@@ -3137,8 +3137,9 @@ moreFlagGuardsAt offset src =
 
 
 {-| `@flag` / `@!flag` — the flag spellings are exactly `Ast.Flag`'s
-three constructors (a fourth switch is a new emission axis: Ast and this
-dispatch both grow, never a String).
+five constructors (a new build switch is a new emission axis: Ast and this
+dispatch both grow, never a String; `w32`/`w64` are the WIDTH axis, selected
+from the driver's `QBE_WORDWIDTH`, not a build switch).
 -}
 flagGuard : ParserFast.Parser FlagGuard
 flagGuard =
@@ -3172,9 +3173,15 @@ flagNameAt offset src =
         Just ( "eqPtrFast", _ ) ->
             spelled "eqPtrFast" (succeed EqPtrFast)
 
+        Just ( "w32", _ ) ->
+            spelled "w32" (succeed W32)
+
+        Just ( "w64", _ ) ->
+            spelled "w64" (succeed W64)
+
         Just ( tok, _ ) ->
             ParserFast.problem
-                ("unknown flag `" ++ tok ++ "` — the defun flags are exactly consArr, rec, eqPtrFast (Ast.Flag)")
+                ("unknown flag `" ++ tok ++ "` — the defun flags are exactly consArr, rec, eqPtrFast, w32, w64 (Ast.Flag)")
 
         Nothing ->
             ParserFast.problem "expected a flag name after `@`"

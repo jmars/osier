@@ -5,6 +5,7 @@ module Mid.Rt
         , Runtime
         , UserModule
         , checkLowerUserModule
+        , checkLowerUserModuleAt
         , floatRetTable
         , loadArm
         , parseUserModule
@@ -103,6 +104,11 @@ fails loudly on a bad surface text, the same behaviour the old top-level
 type alias Runtime =
     { parsedSource : Result String RtAst.Program
     , header : RtAst.Header
+    -- THE WIDTH the text was loaded at (`QBE_WORDWIDTH`). Read by ONE
+    -- consumer outside this record's own closures — the user `.mid` lane,
+    -- whose `@w32`/`@w64` guards must select at the SAME width the runtime
+    -- text was spliced for (`checkLowerUserModuleAt`).
+    , wordWidth : Int
     , surf : List RtAst.Flag -> Result String (Dict String Defun)
     , program : Bool -> Bool -> Bool -> Result String (List Defun)
     , programGc : Bool -> Bool -> Bool -> Result String (List Defun)
@@ -638,12 +644,14 @@ loadArm width source =
             Err (withOwnRuntimeNote msg)
 
         Ok text ->
-            loadText text
+            loadText width text
 
 
 -- the parse half of `loadArm`, unchanged: the hoisted per-process parse.
-loadText : String -> Result String Runtime
-loadText source =
+-- `width` rides here for ONE reader, `activeFlags` (the `@w32`/`@w64` twin
+-- selection) — the splice's own width is `loadArm`'s, above.
+loadText : Int -> String -> Result String Runtime
+loadText width source =
     case Mid.RtLang.Parse.parseModule source of
         -- THE RUNTIME LANE'S PARSE EXIT (U10): the parser renders a SYNTAX
         -- PROBLEM before any lane knows a file name, so the banner's PATH slot
@@ -771,7 +779,7 @@ loadText source =
                         gcKeys =
                             Set.fromList (List.map .key gcProgram)
                     in
-                    surf (activeFlags consArr rec eqPtrFast)
+                    surf (activeFlags consArr rec eqPtrFast width)
                         |> Result.andThen
                             (\surface ->
                                 spliceSurface surface
@@ -885,6 +893,7 @@ loadText source =
                     Ok
                         { parsedSource = Ok ast
                         , header = header
+                        , wordWidth = width
                         , surf = surf
                         , program = program
                         , programGc = programGc
@@ -1272,8 +1281,8 @@ parseUserModule source =
                                         }
 
 
-{-| Check + lower a PARSED user module against the given extern table — the
-SAME decl-carrying pipeline as `runtime.mid` (`Check.checkExports` ->
+{-| Check + lower a PARSED user module against the given extern table, at a
+WORD WIDTH — the SAME decl-carrying pipeline as `runtime.mid` (`Check.checkExports` ->
 `Check.checkModuleMidc` -> `LowerToIr.lowerModule`; A2 fixed this — the user lane
 used to call the DECL-LESS `checkProgram`/`lowerProgram`, so a user `.mid`
 carrying `struct`/`enum` declarations had them dropped), with the runtime's
@@ -1282,12 +1291,26 @@ is the typed extern table the module's `call` sites resolve against: the
 caller (QbeModule) supplies the runtime's EXPORTED keys (`exportedTypes` — the
 M3fix privacy boundary) UNION every group user module's exports, so a user
 module may `call Rt.<exported>` or another user module's exported defun at the
-CHECKER (J2).  Flags are `[]`: user modules carry no `@flag` guards (those are
-the runtime's internal switches).
+CHECKER (J2).
+
+THE FLAG SET IS THE WIDTH'S (width phase 1, sub-phase 1): `[ widthFlag width ]`,
+nothing else.  The runtime's BUILD switches (consArr/rec/eqPtrFast) stay
+absent — they are the runtime's internals — while the target's width is the
+compile's, so a user `.mid` may write a `@w32`/`@w64` twin pair and the
+checker's J8 selects the one the driver's `QBE_WORDWIDTH` made live.  The
+SELECTION is also PRUNED here (`activeSurf`'s predicate, in list order):
+`lowerModule` lowers every parsed defun, so without the prune a twin pair
+reaches the collision check as two defuns of one key and the GROUP is refused
+— MEASURED with the prune removed: `err -- NAMING PROBLEM / key
+'WidthSel.probe' is defined by two modules / -- NS`.  The prune is thus what
+makes a width twin LEGAL, not what saves it from a silent pick.
 -}
-checkLowerUserModule : Dict String RtAst.ExportSig -> ParsedUserModule -> Result String UserModule
-checkLowerUserModule externs parsed =
+checkLowerUserModuleAt : Int -> Dict String RtAst.ExportSig -> ParsedUserModule -> Result String UserModule
+checkLowerUserModuleAt width externs parsed =
     let
+        flags =
+            [ widthFlag width ]
+
         shapes =
             Dict.fromList
                 (List.map
@@ -1336,23 +1359,49 @@ checkLowerUserModule externs parsed =
         |> Result.mapError renderErr
         |> Result.andThen
             (\_ ->
-                RtCheck.checkModuleMidc externs [] True module_ |> Result.mapError renderErr
+                RtCheck.checkModuleMidc externs flags True module_ |> Result.mapError renderErr
             )
         |> Result.andThen (\_ -> Mid.RtLang.LowerToIr.lowerModule module_ |> Result.mapError renderErr)
         |> Result.map
-            (\defuns ->
+            (\lowered ->
+                let
+                    -- J8's selection, PRUNED (see the doc above): the active
+                    -- surface defun paired with its lowered body. The tables
+                    -- below read the SAME list, so an inactive twin
+                    -- contributes no ABI class either (a width twin's
+                    -- parameter class CAN differ — that is the point).
+                    active =
+                        List.filter
+                            (\( a, _ ) -> RtCheck.guardsHold flags a.flags)
+                            (List.map2 Tuple.pair parsed.ast lowered)
+
+                    activeAst =
+                        List.map Tuple.first active
+                in
                 { name = parsed.name
                 , exports = parsed.exports
-                , defuns = defuns
-                , abi = abiTable parsed.decls parsed.ast
-                , floatRet = floatRetTable parsed.ast
-                , valParams = valParamsTable parsed.ast
+                , defuns = List.map Tuple.second active
+                , abi = abiTable parsed.decls activeAst
+                , floatRet = floatRetTable activeAst
+                , valParams = valParamsTable activeAst
                 , structRef = structRefTable parsed.decls
-                , structParam = structParamTable parsed.ast
+                , structParam = structParamTable activeAst
                 , structUnrooted = structUnrooted parsed.decls
-                , structParamRoots = structParamRoots parsed.decls parsed.ast
+                , structParamRoots = structParamRoots parsed.decls activeAst
                 }
             )
+
+
+{-| The width-less face of `checkLowerUserModuleAt`, kept because ONE caller is
+frozen: `TestMain.elm`'s three direct rows (`rt.exportedTypes`/`rt.externTypes`
++ a parsed module) pin this arity, and TestMain is not this unit's file.  Its
+fixtures carry no `@w32`/`@w64` guard, so the width flag is inert for them and
+64 — the word arm the suite loads — is the honest default.  The GROUP lane
+(QbeModule) calls the `…At` form with the runtime's own width.
+-}
+checkLowerUserModule : Dict String RtAst.ExportSig -> ParsedUserModule -> Result String UserModule
+checkLowerUserModule externs parsed =
+    checkLowerUserModuleAt 64 externs parsed
 
 
 {-| The first key in the list that is NOT qualified by `name` (i.e. does
@@ -1421,9 +1470,17 @@ noHeaderError =
 (the `@flag`/`@!flag` guards hold against exactly this list; a False flag
 is simply absent).  The measured variation is 4 defuns — cons/atp/eq/
 deepEq — plus `helperDefuns`' rec emission.
+
+THE WIDTH RIDES HERE TOO (width phase 1, sub-phase 1), and it is NOT a fourth
+boolean: `@w32`/`@w64` name the TARGET's width, which the driver already hands
+`loadArm` as the NUMBER `Flags.wordWidth`, so exactly one of them joins the set
+at any width — J8's "exactly one active variant per key" then selects a twin
+pair with the law it already enforces, unchanged.  A width the layout refuses
+is `layoutOf`'s refusal (and `spliceArm`'s), never resolved to 64 here; this
+function only answers which of the two flags is live.
 -}
-activeFlags : Bool -> Bool -> Bool -> List RtAst.Flag
-activeFlags consArr rec eqPtrFast =
+activeFlags : Bool -> Bool -> Bool -> Int -> List RtAst.Flag
+activeFlags consArr rec eqPtrFast width =
     (if consArr then
         [ RtAst.ConsArr ]
 
@@ -1442,6 +1499,23 @@ activeFlags consArr rec eqPtrFast =
             else
                 []
            )
+        ++ [ widthFlag width ]
+
+
+{-| The ONE `@w32`/`@w64` flag that is live at a width — the width's entry in
+any ACTIVE flag set (the runtime lane's `activeFlags`, and the user `.mid`
+lane's whole flag set: a user module carries the runtime's build switches
+nowhere, but the target's width is the compile's, not a module's).  Mirrors
+`QbeModule.layoutOf`'s selection: 32 is the only width that answers `W32`,
+so a width the layout refuses is refused THERE, by name.
+-}
+widthFlag : Int -> RtAst.Flag
+widthFlag width =
+    if width == 32 then
+        RtAst.W32
+
+    else
+        RtAst.W64
 
 
 {-| The arity of a DSL-built defun (the Lam param count) — `load`'s

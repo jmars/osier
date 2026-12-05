@@ -190,9 +190,11 @@ THE JUDGMENTS ENFORCED HERE (T5 adds J7-J10):
     knows whether a continuation exists to fill the else slot.  If T6
     cannot merge, ITS error fires there — nothing passes silently.
   * **J8** — the `@flag` guards.  The flag environment is a PARAMETER
-    (`List Flag`, the ACTIVE set — `Ast.Flag` is exactly Rt.elm's three
-    switches `consArr`/`rec`/`eqPtrFast`; T7 derives the list from
-    `Rt.program`'s three Bools), so the module stays pure.  A defun is
+    (`List Flag`, the ACTIVE set — `Ast.Flag` is Rt.elm's three build
+    switches `consArr`/`rec`/`eqPtrFast` — T7 derives the list from
+    `Rt.program`'s three Bools — plus the WIDTH pair `W32`/`W64`, which
+    `Rt.activeFlags` provides from `Flags.wordWidth`), so the module stays
+    pure.  A defun is
     ACTIVE iff every one of its guards holds.  Every key must have
     EXACTLY ONE active defun: two or more active → reject (variants
     sharing one logical key must be mutually exclusive); zero active →
@@ -1338,6 +1340,22 @@ sameFlag a b =
         EqPtrFast ->
             case b of
                 EqPtrFast ->
+                    True
+
+                _ ->
+                    False
+
+        W32 ->
+            case b of
+                W32 ->
+                    True
+
+                _ ->
+                    False
+
+        W64 ->
+            case b of
+                W64 ->
                     True
 
                 _ ->

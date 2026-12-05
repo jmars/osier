@@ -512,7 +512,7 @@ loadUserMids rt sources =
                         externs =
                             Dict.union userExterns rt.exportedTypes
                     in
-                    sequence (List.map (MidRt.checkLowerUserModule externs) resolved)
+                    sequence (List.map (MidRt.checkLowerUserModuleAt rt.wordWidth externs) resolved)
 
 
 -- ==================== cross-module TYPE imports (resolver) ====================

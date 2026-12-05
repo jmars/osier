@@ -1,0 +1,39 @@
+// WidthSel.mid — THE `@w32`/`@w64` PAIR'S PIN (width phase 1, sub-phase 1).
+//
+// ONE key, TWO defuns: the variant mechanism's first witness, landed before
+// any of runtime.mid's width regions moves.  `4` is what the W32 variant
+// answers and `8` the W64 one — the value word's width in BYTES, i.e.
+// `layout.wordBytes` — so an end-to-end run STATES which variant the checker
+// selected instead of asserting it in prose.
+//
+// WHAT THE MECHANISM BUYS OVER THE TEXT REGIONS (`// >>> QBE_W32-ONLY`):
+// both variants are PARSED at both widths (a region was blanked before the
+// parse, so a syntax error in the unselected twin was invisible), the
+// selected one is CHECKED at the width it is selected for, and the choice is
+// the checker's own J8 law — "exactly one active variant per key" — against
+// the flag set `Mid.Rt.activeFlags` builds from the driver's QBE_WORDWIDTH.
+// `Mid.Rt.checkLowerUserModuleAt` then PRUNES the inactive twin, so the
+// emitted program has one `WidthSel.probe`.
+//
+// THE TWO ROWS (run-elm-gate.sh, the midrun/midrun32 pair):
+//   `widthsel`      at QBE_WORDWIDTH=64 -> 8
+//   `widthsel-w32`  at QBE_WORDWIDTH=32 -> 4
+// A selection that leaked the wrong variant prints the other number.  A prune
+// that kept BOTH is loud as well — MEASURED with the prune removed from
+// `checkLowerUserModuleAt`: `err -- NAMING PROBLEM / key 'WidthSel.probe' is
+// defined by two modules / -- NS` (the collision check counts the two lowered
+// twins).  And a prune that dropped both is J8's "no active defun for key".
+// None of the three is silent.
+module WidthSel
+
+export WidthSel.probe : val -> val
+
+@w32
+defun WidthSel.probe(dummy : val) -> val {
+  return mknum(4);
+}
+
+@w64
+defun WidthSel.probe(dummy : val) -> val {
+  return mknum(8);
+}
