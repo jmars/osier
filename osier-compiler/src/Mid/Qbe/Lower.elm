@@ -1,4 +1,4 @@
-module Mid.Qbe.Lower exposing (Census, SlotUnit, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, libcNoCollect, lowerWith, lowerWithCensus, regionSlots, slotUnits, wordArmDefunRefusals, wordArmLayout, wordArmUnported, word32UnportedList, wordSurfaceUnported, wordSurfaceUnportedWith)
+module Mid.Qbe.Lower exposing (Census, SlotUnit, applySiteLines, bsAll, bsFromList, bsHighestPlus1, bsPopcount, censusSummary, colorUnits, emptyCensus, libcNoCollect, lowerWith, lowerWithCensus, regionSlots, slotUnits, wordArmDefunRefusals, wordArmLayout, wordArmUnported, word32UnportedList, wordSurfaceUnported, wordSurfaceUnportedWith)
 
 -- Mid.Qbe.Lower — Mid.Ir -> Qbe.Il (native-backend stage 1; handoff-qbe-lower).
 --
@@ -175,7 +175,7 @@ import Bitwise
 libcNoCollect : Set String
 libcNoCollect =
     Set.fromList
-        -- runtime.mid's `extern` block (44).  Grouped as the block is.
+        -- runtime.mid's `extern` block (45).  Grouped as the block is.
         [ "__errno_location"
         , "openat"
         , "waitpid"
@@ -220,6 +220,11 @@ libcNoCollect =
         , "atan2"
         , "floor"
         , "ceil"
+        , -- apply-dispatch U0: the apply-site census's exit hook.  Its only caller
+          -- is the census fragment (apply-census.mid), which is text the driver
+          -- appends only under QBE_APPLY_CENSUS=1; registering a handler cannot
+          -- re-enter Mid, so it belongs in the no-collect set beside the block.
+          "atexit"
         -- the undeclared libc rawcalls (8): the C/OS heap and the host leaves.
         , "free"
         , "malloc"
@@ -324,7 +329,9 @@ type alias Cold =
     , shape : ShapeEnv -- perf payload u2: the payload-shape facts (see THE PAYLOAD-SHAPE FACT).  Module-wide halves seeded once, the two binder sets re-seeded per defun; `fastPayload` is QBE_NOFASTPAYLOAD's reader and the ONLY thing that turns the hint off
     , tailEmit : Bool -- Q1b: may this defun emit a real `tcall`?  TRUE only for an RtGeneric (closure-ABI) body, which is exactly the condition the backend's C4 re-checks — C4 demands the CALLEE's return class EQUAL the enclosing body's, and `closureRetClass` is the one statement of that class (`:val` on both arms)
     , pooledFrame : Bool -- (U1) does this defun hold a ROOTED frame (proKind PFrame)?  A DSL `tailcall` must see the block's own frame EXIT before it, and the two arms spell that exit differently (perf U-N2): the val arm's pooled block goes back to the pool and the CALLEE's frame-enter may pop and memset the very same block, so a tcall that skipped the leave would orphan (leak) the caller's frame per hop; the word arm's native block must be UNLINKED or the chain keeps pointing at a dead stack frame the collector then walks.  A PAlloc block (frame-free lean, rawAbi) dies with the C frame and needs no exit.
-    , census : Census -- QBE_LOWCENSUS: the measurement counters (see THE LOWCENSUS INSTRUMENT below).  Bumped at the four lowering seats and READ only by `censusSummary` (which QbeModule emits under the flag), so no lowering decision can consult one and the hatch-OFF emit is byte-identical — the E1 bar
+    , census : Census -- QBE_LOWCENSUS: the measurement counters (see THE LOWCENSUS INSTRUMENT below).  Bumped at the four lowering seats and READ only by `censusSummary` (which QbeModule emits under the flag), so no lowering decision can consult one and the hatch-OFF emit is byte-identical — the E1 bar.  It also carries the apply-site table's ONE-ENTRY-PER-SITE keys (`applysite: …`, read by `applySiteLines`), which no `censusKeys` row reads
+    , applyCensus : Bool -- apply-dispatch U0: the apply-site census is ON for this compile (`Runtime.applyCensus`, i.e. the driver appended apply-census.mid to the runtime text).  It gates the per-site TICK — the only emit the census has — so with it False every `rtApply` arm emits exactly the pre-U0 instruction stream
+    , applySiteN : Int -- the next apply-site id (0-based, one per emitted apply/apply-tail site).  Assigned in lowering order, so the `# applysite:` note's ids and the runtime tick's immediates agree by construction
     }
 
 
@@ -1005,6 +1012,7 @@ mergeClosureResult pending sInner s5 =
             { c0
                 | funcs = pending :: List.foldl (::) c0.funcs ci.funcs
                 , census = ci.census
+                , applySiteN = ci.applySiteN
                 , datas = ci.datas
                 , dataKeys = ci.dataKeys
                 , dataN = ci.dataN
@@ -3004,6 +3012,18 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                                     else
                                         []
                                    )
+                                -- (apply-dispatch U0) THE APPLY-SITE CENSUS.  Four defuns that
+                                -- exist only when the driver appended apply-census.mid to the
+                                -- runtime text; `runtime.applyCensus` is that fact structurally
+                                -- (the parsed program defines `Rt.censApplySite`).  GATED, not
+                                -- unconditional: on a default compile the keys are ABSENT and a
+                                -- seed naming one is a loud `unknown global`.
+                                ++ (if runtime.applyCensus then
+                                        List.filter (\k -> not (List.member k surfaceKeys)) (unique MidRt.applyCensusSeeds)
+
+                                    else
+                                        []
+                                   )
                                 ++ List.filter (\k -> not (List.member k surfaceKeys)) (unique MidRt.driverSeeds)
                                 -- THE QBE_MIDHOST GATE (stage 7A): the Mid effect
                                 -- host joins ONLY when the surface text carries the
@@ -3090,6 +3110,8 @@ lowerArm layout runtime rep primDirect midCons rtLean consArr rec typeSpec cseLe
                     , c =
                         { layout = layout
                         , census = emptyCensus
+                        , applyCensus = runtime.applyCensus
+                        , applySiteN = 0
                         , binderSlots = Dict.empty
                         , rawInt = Dict.empty
                         , rawFloat = Dict.empty
@@ -5457,6 +5479,11 @@ lowerFunBody entry key qname lambda captures rt sOuter =
                     slotBase + nparams + ncaps
             , c =
                 { census = sOuter.c.census
+                , -- (apply-dispatch U0) a closure body shares the ONE id
+                  -- supply: the ids are per EMIT, so the note lines and the
+                  -- runtime ticks agree across defuns and their closures.
+                  applyCensus = sOuter.c.applyCensus
+                , applySiteN = sOuter.c.applySiteN
                 , binderSlots =
                     Dict.fromList
                         ((if rawAbi then
@@ -14425,7 +14452,7 @@ lowerApp exp dest isTail s =
                         Ok s1
 
                     else
-                        rtApply (slotTmp dest) args dest isTail s1
+                        rtApply "gref_force" ref.key (Just 0) (slotTmp dest) args dest isTail s1
 
             else
                 case Dict.get ref.key s.c.arities of
@@ -14448,7 +14475,7 @@ lowerApp exp dest isTail s =
                             -- (rt_apply builds/saturates partials exactly
                             -- like the VM's apply).
                             let* s1 = lowerGRefValue { key = ref.key, force = False } dest s in
-                            rtApply (slotTmp dest) args dest isTail s1
+                            rtApply "gref_under" ref.key (Just n) (slotTmp dest) args dest isTail s1
 
         _ ->
             -- first-class head (Var, call result, closure): value into a
@@ -14458,7 +14485,153 @@ lowerApp exp dest isTail s =
                     freshSlot s
             in
             let* s2 = lowerVal head hslot s1 in
-            rtApply (slotTmp hslot) args dest isTail s2
+            rtApply (headShape head) "-" Nothing (slotTmp hslot) args dest isTail s2
+
+
+{-| (apply-dispatch U0) THE APPLY-SITE CENSUS'S HEAD SHAPE, read at the ONE
+seat that still knows the expression: `lowerApp` classifies the first-class
+arm's head BEFORE `lowerVal` turns it into a slot.  The buckets are the plan's
+(§C0), and `other` is the DEFAULT — a shape this classifier cannot name is
+never guessed.
+-}
+headShape : Exp -> String
+headShape head =
+    case head of
+        Var _ ->
+            "var"
+
+        Lam _ ->
+            "lam"
+
+        GRef _ ->
+            "gref_value"
+
+        _ ->
+            "other"
+
+
+{-| (apply-dispatch U0) ONE SITE'S NOTE ENTRY — the STATIC half of the census.
+The line is a Dict KEY in the ordinary `Census` (its value is always 1), which
+is what keeps this accumulable through the existing `S` threading with no
+second pass: `censusSummary` ignores it (its fields are `censusKeys`), and
+`applySiteLines` hands the lines to `QbeModule.noteOf`.
+
+COLUMNS: `<id> <shape> <n> <arity> <tail> <callee> <defun>`, the id being the
+runtime tick's immediate; `callee` is the GRef key for the two GRef shapes (the
+static callee identity the brief asks for) and `-` where the callee is not
+statically named (a Var head, a Lam, other) — that number is the JOIN to the `applysite: <id> <count>` rows
+`Rt.censApplyDump` prints at exit.  `<arity>` is the STATIC arity of a named
+callee (`-` when unnamed), so the SATURATED/PARTIAL split is readable per site
+without a second counter: `n < arity` is a site whose every entry builds a
+partial (the `gref_under` arm fires on `|args| /= arity`, so it catches both
+directions), `n == arity` is saturated, `n > arity` is over-applied (saturate,
+then re-apply).  ORDER: `Dict.keys` is lexicographic, so the
+ids come out as strings ("10" before "9"); the note is deterministic, which is
+all the E1 bar needs, and the reader parses the columns.
+-}
+
+applySiteKey : Int -> String -> String -> String -> Maybe Int -> Int -> Bool -> String
+applySiteKey siteId key shape callee calleeArity n isTail =
+    -- THE KEY IS THE LAST COLUMN, deliberately: a monomorphised clone's key
+    -- EMBEDS ITS TYPE SIGNATURE (`Prelude.all$(Mid.Ir.Match -> Bool) -> …`), so
+    -- spaces occur inside it and a middle column cannot be split.  With the key
+    -- last, a reader takes the first token as the id and the last three as
+    -- shape/n/tail (MEASURED: the first draft put the key second and 683 rows
+    -- were unparseable for exactly this reason).
+    applySitePrefix
+        ++ String.fromInt siteId
+        ++ " "
+        ++ shape
+        ++ " "
+        ++ String.fromInt n
+        ++ " "
+        ++ (case calleeArity of
+                Just k ->
+                    String.fromInt k
+
+                Nothing ->
+                    "-"
+           )
+        ++ " "
+        ++ (if isTail then
+                "tail"
+
+            else
+                "nontail"
+           )
+        ++ " "
+        ++ callee
+        ++ " "
+        ++ key
+
+
+applySitePrefix : String
+applySitePrefix =
+    "applysite: "
+
+
+{-| The note's per-site lines (prefix stripped), in `Dict.keys` order.  EMPTY
+when the census never ran, which is what makes `QbeModule` prepend NOTHING then
+— no flag has to gate it, so the knob-off emit cannot gain a byte.
+-}
+applySiteLines : Census -> List String
+applySiteLines c =
+    Dict.keys c
+        |> List.filter (\k -> String.startsWith applySitePrefix k)
+        |> List.map (\k -> String.dropLeft (String.length applySitePrefix) k)
+
+
+{-| Assign this site its id and record its note entry.  The tick's id space is
+8192 wide (apply-census.mid's table), so a site past it is NOT ticked — the
+note line still names it, which is how a reader sees that an id is uncountable
+rather than missing.
+-}
+censusSite : String -> String -> Maybe Int -> List Exp -> Bool -> S -> ( Int, S )
+censusSite shape callee calleeArity args isTail s =
+    let
+        c0 =
+            s.c
+
+        siteId =
+            c0.applySiteN
+    in
+    if c0.applyCensus then
+        ( siteId
+        , { s
+            | c =
+                { c0
+                    | applySiteN = siteId + 1
+                    , -- `binderKey` and not `defunKey`: the latter is "" inside a
+                      -- closure body (it is the SELF-TAIL key), and MEASURED on
+                      -- the first emit 683 of 1,605 sites carried no name at all
+                      -- for that reason.  The binder key is the enclosing defun
+                      -- for both a plain body and a closure's.
+                      census = bump (applySiteKey siteId c0.binderKey shape callee calleeArity (List.length args) isTail) c0.census
+                }
+          }
+        )
+
+    else
+        ( siteId, s )
+
+
+{-| THE PER-SITE TICK — the census's whole presence in an emit, and the reason
+the knob is emit-gated: with `applyCensus` False this function emits NOTHING,
+so every arm below is the pre-U0 instruction stream byte for byte.
+-}
+applyTick : Int -> S -> S
+applyTick siteId s =
+    if s.c.applyCensus && siteId < 8192 then
+        emit
+            (Call Nothing
+                (Base L)
+                (Il.Sym ("q_" ++ mangle "Rt.censApplySite"))
+                [ ArgVal (Base L) (Il.Con siteId) ]
+            )
+            s
+
+    else
+        s
 
 
 lowerSelfTail : List Exp -> S -> Result String S
@@ -14827,8 +15000,8 @@ directCall key args dest isTail s =
 -- seats take nargs as i32 `w`, the rawAbi defuns' params are `l` registers
 -- (QBE subtyping is `l`->`w` only, so a `w` arg to an `l` param would be a
 -- usecheck failure — MEASURED against the vendored qbe).
-rtApply : String -> List Exp -> Int -> Bool -> S -> Result String S
-rtApply fslotTmp args dest isTail s =
+rtApply : String -> String -> Maybe Int -> String -> List Exp -> Int -> Bool -> S -> Result String S
+rtApply shape siteCallee siteCalleeArity fslotTmp args dest isTail s =
     let
         midKey =
             if isTail then
@@ -14853,10 +15026,25 @@ rtApply fslotTmp args dest isTail s =
         -- because the tcall below demands it EQUAL the enclosing body's class.
         retCls =
             rawAbiRetSigClass s midKey
+
+        -- (apply-dispatch U0) THE SITE (see `censusSite`): one id per emitted
+        -- generic apply, recorded in the note and carried as the tick's
+        -- immediate.  A no-op pair when the census is off, so nothing below
+        -- differs from the pre-U0 stream.
+        ( siteId, sSite ) =
+            censusSite shape siteCallee siteCalleeArity args isTail s
     in
-    stageArgs args s
+    stageArgs args sSite
         |> Result.andThen
-            (\( _, baseSlot, s1 ) ->
+            (\( _, baseSlot, s0i ) ->
+                -- THE TICK runs BEFORE the apply call (and before the tail
+                -- arm's frame exit), inside the caller's frame: it is a plain
+                -- word call to a frame-free census defun, so it can neither
+                -- collect nor observe the stated block.
+                let
+                    s1 =
+                        applyTick siteId s0i
+                in
                 rawAbiArityAgree midKey 3
                     |> Result.andThen
                         (\_ ->

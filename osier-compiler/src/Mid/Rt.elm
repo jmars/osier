@@ -32,6 +32,7 @@ module Mid.Rt
         , structRefMerge
         , structRefTable
         , structRootSeeds
+        , applyCensusSeeds
         , structUnrooted
         , structUnrootedMerge
         , structValFieldWords
@@ -125,6 +126,7 @@ type alias Runtime =
     , structUnrooted : Dict String Bool
     , structParamRoots : Dict String (List (List Int))
     , hosted : Bool
+    , applyCensus : Bool
     }
 
 
@@ -812,6 +814,18 @@ loadText width source =
                         , structUnrooted = structUnrooted module_.decls
                         , structParamRoots = structParamRoots module_.decls ast
                         , hosted = List.any (\d -> d.key == "Rt.hostRun") ast
+
+                        -- (apply-dispatch U0) THE APPLY-SITE CENSUS'S WITNESS.
+                        -- The knob's carrier is the TEXT: the drivers append
+                        -- osier-compiler/apply-census.mid to runtime.mid when
+                        -- QBE_APPLY_CENSUS=1, so the parsed program either
+                        -- defines `Rt.censApplySite` or it does not.  The test
+                        -- is STRUCTURAL for the same reason `hosted`'s is: the
+                        -- selfhost lane's Prelude has no `String.contains`, and
+                        -- the defun's absence is the stronger fact anyway (a
+                        -- raw-text reader — TestMain — sees the unappended
+                        -- runtime.mid and therefore reads OFF).
+                        , applyCensus = List.any (\d -> d.key == "Rt.censApplySite") ast
                         }
 
 
@@ -2282,6 +2296,17 @@ rtDeps =
           -- and the 8-byte emit stays byte-identical (the corpus is the proof).
           ( "Rt.copyVals", [ "Rt.copyValsGo" ] )
         , ( "Rt.copyValsGo", [] )
+        , -- (apply-dispatch U0) THE APPLY-SITE CENSUS's own edges.  These keys
+          -- exist ONLY when the driver appended osier-compiler/apply-census.mid
+          -- to the runtime text (QBE_APPLY_CENSUS=1), so on every default
+          -- compile the rows name keys no program carries and nothing walks
+          -- them — `keepRtDependencies` tolerates a key it cannot resolve, and
+          -- the absence is what makes the census unreachable, not an error.
+          -- `Rt.censApplySite`'s atexit target is a rawsym CODE ADDRESS, not a
+          -- call, so the seed list names `Rt.censApplyDump` directly.
+          ( "Rt.censApplyDump", [ "Rt.censApplyDumpGo" ] )
+        , ( "Rt.censApplyDumpGo", [ "Rt.censApplyDumpOne" ] )
+        , ( "Rt.censApplyDumpOne", [ "Rt.gcNumOut" ] )
         , -- Q1b stage 1: the tcall staging seat's only RawCall edge is the same
           -- raw-word Value-array copy (allocvec is a raw node, not an edge).
           ( "Rt.stage-tail", [ "Rt.copyWords" ] )
@@ -2617,6 +2642,22 @@ val-class struct parameter, which is exactly when a push is emitted.
 structRootSeeds : List String
 structRootSeeds =
     keepRtDependencies [ "Rt.rootPushValue", "Rt.rootPopTo" ]
+
+
+{-| (apply-dispatch U0) THE APPLY-SITE CENSUS — the four defuns that live in
+`osier-compiler/apply-census.mid`, a text FRAGMENT the drivers append to
+runtime.mid's text when `QBE_APPLY_CENSUS=1` (run.js's `RUNTIME_MID_APPLY`;
+`selfhost/NativeMain.elm` reads the same file).  Three of the four are reached
+from the first one and `Rt.censApplyDump` from nowhere but a `rawsym` code
+address, so they are ROOTS, not an rtDeps closure — and they must therefore be
+seeded ONLY when `Runtime.applyCensus` says the program defines them: seeding
+them unconditionally on a default compile would name four absent keys and fail
+loudly (the `wordArmSeeds` lesson, `unknown global`), while pruning them is
+what keeps the knob-off emit byte-identical.
+-}
+applyCensusSeeds : List String
+applyCensusSeeds =
+    keepRtDependencies [ "Rt.censApplySite", "Rt.censApplyDump", "Rt.censApplyDumpGo", "Rt.censApplyDumpOne" ]
 
 
 {-| THE RAW-WORD DEFUN CONVENTION (stage 6 U2, plan obs-4): the Rt keys that

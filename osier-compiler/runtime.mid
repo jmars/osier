@@ -137,6 +137,15 @@ extern poll(fds : ptr, nfds : i64, timeout : i32) -> i32;
 // (RLIMIT_STACK = 3), `rlim` the `struct rlimit *`.
 extern getrlimit(resource : i32, rlim : ptr) -> i32;
 extern setrlimit(resource : i32, rlim : ptr) -> i32;
+// THE APPLY-SITE CENSUS'S EXIT HOOK (apply-dispatch U0, QBE_APPLY_CENSUS).
+// Its ONLY caller is `Rt.censApplySite`'s first-tick branch, and that whole
+// family is emitted only when the census is on (see the family's own note
+// under the allocation census), so no default build ever calls it.  `fn` is a
+// CODE pointer: `rawsym("q_Rt_…")` is the producer (`Rt.collect`'s callN
+// dispatch uses the same one), which is why the registration needs no new ABI
+// surface.  In `libcNoCollect` beside the block: registering a handler cannot
+// re-enter Mid.
+extern atexit(fn : ptr) -> i32;
 // STAGE 7C: `fcntl` is DECLARED AS VARIADIC (plan §6 gap G-I), which is the
 // shape the FFI arc made possible and pinned (tools/qbe/fixtures/ffic-vararg.mid:
 // `=w call $fcntl(w 1, w 3, ..., l 0)` + `extsw`, i.e. two C `int` params and a

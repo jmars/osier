@@ -128,6 +128,7 @@ type alias Doors =
     , backend : String
     , wordWidth : Int
     , typeCtlLit : Bool
+    , applyCensus : Bool
     , flags : QbeModule.Flags
     }
 
@@ -593,6 +594,33 @@ rtMidPath =
     corpusRoot ++ "/runtime.mid"
 
 
+-- (apply-dispatch U0) THE APPLY-SITE CENSUS FRAGMENT.  `QBE_APPLY_CENSUS=1`
+-- makes the runtime text runtime.mid PLUS this file — the same concatenation
+-- run.js does — so the parsed program defines `Rt.censApplySite` and
+-- `Mid.Rt.loadArm`'s STRUCTURAL witness (`Runtime.applyCensus`) turns the
+-- census on.  With the knob off the helper answers runtime.mid's text BYTE FOR
+-- BYTE, which is the .ssa fixed point's premise.
+applyCensusPath : String
+applyCensusPath =
+    corpusRoot ++ "/apply-census.mid"
+
+
+-- The runtime text the .ssa lane loads.  The fragment is read only under the
+-- knob; a failed read maps to "" (`Io.readFile`'s documented M6 arm) and costs
+-- one trailing newline, which runtime.mid's header records as emit-inert.
+ioRuntimeText : Doors -> Runtime.Task x String
+ioRuntimeText doors =
+    Task.andThen
+        (\rtText ->
+            if doors.applyCensus then
+                Task.map (\frag -> rtText ++ "\n" ++ frag) (Io.readFile applyCensusPath)
+
+            else
+                Task.succeed rtText
+        )
+        (Io.readFile rtMidPath)
+
+
 corpusPaths : List String
 corpusPaths =
     List.map (\p -> corpusRoot ++ "/" ++ p)
@@ -763,7 +791,7 @@ ssaJobsCorpus doors jobs elmTexts =
                                                         []
                                                 )
                     )
-                    (Io.readFile rtMidPath)
+                    (ioRuntimeText doors)
             )
 
 
@@ -1423,6 +1451,7 @@ envNames =
     , "QBE_NOTYPESPEC"
     , "QBE_TYPECENSUS"
     , "QBE_LOWCENSUS"
+    , "QBE_APPLY_CENSUS"
     , "QBE_NOTYPECTLIT"
     , "QBE_MIDGC_YOUNG"
     , "QBE_NOCSE"
@@ -1593,6 +1622,7 @@ doorsWith backend width env =
     , backend = backend
     , wordWidth = width
     , typeCtlLit = onUnlessOne "QBE_NOTYPECTLIT" env
+    , applyCensus = onIfOne "QBE_APPLY_CENSUS" env
     , flags = flagsFromEnv width env
     }
 
