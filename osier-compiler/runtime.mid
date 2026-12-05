@@ -6273,16 +6273,15 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
   // emit paid for the divergence (`%t =l div` lowers to `cqto` + `idivq`, ~20
   // cycles of latency on EVERY allocation, twice).  MEASURED on the fib emit
   // (w631): `div` sites in `q_Rt_x2egcAlloc` 7 -> 4 (this pair gone; the
-  // trigger's `/ 4` became the scaling form below, the two `/ 64` block-map
-  // offsets and the two `/ 1048576` die-arm prints stay divides).
-  // THE SHIFT IS 32-BIT, so the bound is not sign but WIDTH: Mid lowers a
-  // bitwise node `=w` (`Mid.Qbe.Lower`: Extuw/Extsw, then `shr`), and `>>>`
-  // alone would differ from `/` above 2^32.  Here `total = 2 + countW` is a
-  // CELL COUNT: 2^32 cells is 34,359,738,296 B of body, i.e. the whole of a
-  // QBE_HEAP_MB=32768 heap before its header, so the range where the two
-  // spellings could part is unreachable by any allocation that can succeed.
-  // The masked arm is computed unconditionally and multiplied by 0, which is
-  // exact (both are small positive words).
+  // trigger's `/ 4` became the scaling form below).  The two `/ 1048576`
+  // die-arm prints stay divides; the two `>> 6` block-map offsets below are
+  // shifts since the 64-bit shift lift (W8).
+  // W631 BOUNDED THIS PAIR'S SHIFTS AT 2^32 because Mid lowered a bitwise node
+  // at `w` (2^32 cells is a whole 32768 MB heap, so the two spellings could not
+  // part on any allocation that succeeds).  W8 lifted the shift family to the
+  // word's own class (`=l sar`/`=l shr`), so `>>> 3`/`>>> 12` are exact for
+  // EVERY non-negative word and that bound is no longer needed.  The masked arm
+  // stays for the SELECT's sake, not the shift's.
   word small = total <= 4096;
   word clsLo = (total + 7) >>> 3;
   word clsHi = 512 + ((total - 1) >>> 12);
@@ -6388,8 +6387,8 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
       // THE BLOCK MAP IS WRITTEN ON THE BUMP PATH ONLY (GC ARC unit 2): a block
       // start is a PERMANENT property of the address in a non-moving collector,
       // so a free-list pop (Rt.gcAllocGo) only flips the byte back to LIVE, and
-      // the sweep flips it to FREED.  One division and one byte store.
-      bytestore(regionW->bmPtr + (cursor - regionW->heapStart) / 64, 0, 1);
+      // the sweep flips it to FREED.  One shift and one byte store.
+      bytestore(regionW->bmPtr + ((cursor - regionW->heapStart) >> 6), 0, 1);
       regionW->cursor = cursor + phys * 8;
       regionW->allocated = regionW->allocated + phys * 8;
       return mknum!(cursor);
@@ -6427,7 +6426,7 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
         if (mkbool(cursor + phys * 8 < regionW->heapEnd)) {
           vstore(cursor, -2, hdrW);
           vstore(cursor, -1, countW);
-          bytestore(regionW->bmPtr + (cursor - regionW->heapStart) / 64, 0, 1);
+          bytestore(regionW->bmPtr + ((cursor - regionW->heapStart) >> 6), 0, 1);
           regionW->cursor = cursor + phys * 8;
           regionW->allocated = regionW->allocated + phys * 8;
           return mknum!(cursor);

@@ -553,10 +553,13 @@ type UnsafeNode
       -- makes it a `:val` `If`/`ShortAnd` condition instead.
       RawTagIs { value : Exp, tag : Int }
     | -- semantic word ops (word x word -> word, raw).  The integer family
-      -- (RAdd..RDiv) is i64 wrapping/truncating; the Bitwise family is i32
-      -- (JS/Elm Bitwise: RBitAnd/Or/Xor at w, sign-extended back; RShl/RShAr
-      -- sign-extended, RShR zero-extended; the count is masked mod 32 HERE,
-      -- matching bitwise-shift-*'s shiftAmount) — the QBE widths live in the
+      -- (RAdd..RDiv) and THE THREE SHIFTS (RShl/RShAr/RShR) are i64
+      -- wrapping/truncating: a shift moves the whole 64-bit word, so its
+      -- count follows the HARDWARE (taken modulo the result width — 64 at
+      -- `l`), while the remaining bitwise three (RBitAnd/RBitOr/RBitXor) are
+      -- i32 (JS/Elm Bitwise: at `w`, sign-extended back; the count of a `w`
+      -- shift would be masked mod 32 THERE, and masking at 32 bits stays the
+      -- CALLER's contract in that class) — the QBE/wasm widths live in the
       -- lowering, keeping this IR backend-neutral.
       RawBin { op : RawBinOp, a : Exp, b : Exp }
     | RawUn { op : RawUnOp, v : Exp }

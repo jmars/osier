@@ -3336,6 +3336,27 @@ runmid() {
 runmid w32vunit main "$(read_expected w32vunit)" W32VUnitMid.mid
 runmid w32biglit main "$(read_expected w32biglit)"
 
+# ============ THE 64-BIT SHIFT FAMILY (W8) ==================================
+#
+# `<< >> >>>` are WORD ops, so their operand is the whole 64-bit word and their
+# count is the hardware's (modulo 64), not a 32-bit op's modulo 32.  Each row
+# below shifts something the 32-bit lowering CANNOT carry — an operand at or
+# above 2^32, or a count at or above 32 — and each one is RED FIRST: the wrong
+# answer on the pre-lift compiler is recorded in its driver's header and in the
+# `.mid`'s probe list (MEASURED: 0, 0, 0, 1), and the pins here are the answer
+# after the lift (32768, 1, 8192, 3).  `>>` is the ARITHMETIC shift and `>>>`
+# the zero-fill one, so `sh64sign` pins BOTH halves in one number.
+#
+# LIKE `w32vunit` THESE REGISTER NO COMPILE GROUP: the corpus baseline pins the
+# QBE batch's artifact set, and a `runmid` row's binary is built on demand from
+# its own source list (PHASE 2.5).  Every pin is < 2^20 on purpose — the same
+# expected/<name>.txt is checked at QBE_WORDWIDTH=32 by the js/jsfallback arms
+# (the pair lists below), where a printable value is a 4-byte fixnum.
+runmid sh64shr main "$(read_expected sh64shr)" Shift64Mid.mid
+runmid sh64cnt main "$(read_expected sh64cnt)" Shift64Mid.mid
+runmid sh64shl main "$(read_expected sh64shl)" Shift64Mid.mid
+runmid sh64sign main "$(read_expected sh64sign)" Shift64Mid.mid
+
 # ============ THE CLOSURE PORT (js/wasm w32 P3) ==============================
 #
 # A closure that CROSSES the boundary and comes back: the lambdas are boxed by
@@ -3448,6 +3469,10 @@ w32biglit main
 w32clos main
 dictbasic main
 setops main
+sh64shr main
+sh64cnt main
+sh64shl main
+sh64sign main
 JSROWS
 
 # ============ THE WASM2JS FALLBACK'S ROWS (U4b, widened by U4c) ============
@@ -3507,6 +3532,10 @@ w32biglit main
 w32clos main
 dictbasic main
 setops main
+sh64shr main
+sh64cnt main
+sh64shl main
+sh64sign main
 JSFBROWS
 
 # THE SET MUST COVER EVERY jsrun ROW.  The list above is the jsrun set plus the

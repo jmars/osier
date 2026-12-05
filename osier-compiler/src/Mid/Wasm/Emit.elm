@@ -153,8 +153,12 @@ module Mid.Wasm.Emit exposing (emitBoundaryModuleAt, emitModuleAt, pinnedMaxPage
 -- mirror of `Mid.Qbe.Lower`'s arm rather than a re-derivation:
 --
 --   * `RawBin`'s BITWISE SIX (`RBitAnd`/`RBitOr`/`RBitXor`/`RShl`/`RShAr`/`RShR`)
---     — an i32 op between `i32.wrap_i64` and the matching extension, the QBE
---     lane's `w`-op-then-`extsw`/`extuw` shape;
+--     — the three AND/OR/XOR as an i32 op between `i32.wrap_i64` and the
+--     matching extension (the QBE lane's `w`-op-then-`extsw` shape), and since
+--     W8 the three SHIFTS as plain i64 ops (`i64.shl`/`i64.shr_s`/`i64.shr_u`),
+--     which is the QBE lane's `l`-class shift arm: a shift moves the whole
+--     word, so its count must be the hardware's modulo 64 and not an i32
+--     narrowing's modulo 32;
 --   * `RawUn` (`RBitNot`/`RSext`/`RUext`/`RFToI32`) — the truncating float
 --     conversion is the one place this backend TRAPS where the native lane is
 --     undefined (see the arm);
@@ -5226,17 +5230,18 @@ emitUnsafe st node =
                                     |> Result.map (\( bBytes, st2 ) -> ( aBytes ++ bBytes ++ [ opcode ], st2 ))
                             )
 
-                BinWide opcode zeroExtend ->
-                    -- W7a: THE BITWISE FAMILY.  The op is an i32 op and the
+                BinWide opcode ->
+                    -- W7a: THE BITWISE THREE.  The op is an i32 op and the
                     -- operands are words, so each side is narrowed with
-                    -- `i32.wrap_i64` and the result is widened back — signed,
-                    -- except `RShR` (`shift-right-zf`), whose 0..2^32-1 range
-                    -- needs `i64.extend_i32_u`.  This is `Mid.Qbe.Lower`'s
-                    -- `w`-op-then-`extsw`/`extuw` shape, instruction for
-                    -- instruction.  The shift count needs no masking here:
-                    -- wasm's shift operators take the count modulo 32 by
-                    -- definition, which IS the mid lane's "masked mod 32 HERE"
-                    -- contract (Mid.Ir's `RawBin` note).
+                    -- `i32.wrap_i64` and the result is widened back SIGNED
+                    -- (`i64.extend_i32_s`) — which is what makes and/or/xor
+                    -- i32 ops on a 64-bit word, the JS/Elm Bitwise contract
+                    -- `Mid.Qbe.Lower` implements at its `w` class.  W8 moved
+                    -- THE SHIFTS OUT of this shape: a shift is a word-width op
+                    -- and is emitted as `i64.shl`/`i64.shr_s`/`i64.shr_u` by
+                    -- `rawBinShape`'s `BinWord` arms, so its count is taken
+                    -- modulo 64 by the instruction's definition rather than
+                    -- modulo 32 by a narrowing.
                     emitExp st r.a
                         |> Result.andThen
                             (\( aBytes, st1 ) ->
@@ -5246,8 +5251,7 @@ emitUnsafe st node =
                                             ( aBytes
                                                 ++ [ 0xA7 ]
                                                 ++ bBytes
-                                                ++ [ 0xA7, opcode ]
-                                                ++ [ if zeroExtend then 0xAD else 0xAC ]
+                                                ++ [ 0xA7, opcode, 0xAC ]
                                             , st2
                                             )
                                         )
@@ -6280,14 +6284,14 @@ unitStore bytes valueBytes =
 
 
 {-| How a `RawBinOp` lowers: an i64 instruction at the word class, or an i32
-instruction between two narrowings (`BinWide`, whose `Bool` is "zero-extend the
-result" — `RShR`'s 0..2^32-1 range).  The split is `Mid.Ir`'s own: the integer
-family is i64 wrapping/truncating and the bitwise family is i32 (the IR's
+instruction between two narrowings (`BinWide`) with a SIGNED widening back.  The
+split is `Mid.Ir`'s own: the integer family (`+ - * /`) and THE THREE SHIFTS are
+i64 word ops, and the remaining bitwise three (and/or/xor) are i32 (the IR's
 `RawBin` note, kept backend-neutral there and realised here).
 -}
 type RawBinShape
     = BinWord Int
-    | BinWide Int Bool
+    | BinWide Int
 
 
 rawBinShape : RawBinOp -> RawBinShape
@@ -6308,22 +6312,28 @@ rawBinShape op =
             BinWord 0x7F
 
         RBitAnd ->
-            BinWide 0x71 False
+            BinWide 0x71
 
         RBitOr ->
-            BinWide 0x72 False
+            BinWide 0x72
 
         RBitXor ->
-            BinWide 0x73 False
+            BinWide 0x73
 
         RShl ->
-            BinWide 0x74 False
+            -- W8: the SHIFTS are word-width ops, so they are `i64.shl` (0x86)
+            -- and NOT the `BinWide` i32 shape the three bitwise ops keep.  The
+            -- count is taken modulo 64 by the instruction's own definition —
+            -- the same hardware rule QBE documents for `l`
+            -- (vendor/qbe/doc/il.txt:698-704), and the mirror of
+            -- `Mid.Qbe.Lower`'s `L` arm.
+            BinWord 0x86
 
         RShAr ->
-            BinWide 0x75 False
+            BinWord 0x87
 
         RShR ->
-            BinWide 0x76 True
+            BinWord 0x88
 
 
 {-| The SIGNED i64 comparison opcodes.  Every `RawCmpOp` is ported: a comparison
