@@ -69,7 +69,7 @@ written with the unit inlined in every row loads unchanged.
 - **expectation** — the closed set, each with its exact keys:
   `{"compileOk": true}` · `{"compileError": {"contains": "<text>"}}` ·
   `{"artifact": {"contains"|"notContains": "<text>", "countIs": {"text": "<text>", "n": <int>}}}` ·
-  `{"sha256": "<hex>"}` · `{"run": {"args": [<arg>…], "argv": [<word>…], "stdin": "<text>", "env": {<VAR>: <value>}, "exit": <int>, "stdout": "<text>", "stderr": "<text>"}}>`.
+  `{"sha256": "<hex>"}` · `{"run": {"args": [<arg>…], "argv": [<word>…], "stdin": "<text>", "env": {<VAR>: <value>}, "merged": true, "exit": <int>, "stdout": "<text>", "stderr": "<text>"}}>`.
   A `run` compares stdout/stderr with trailing newlines stripped (the gate's
   `$(cat out)` rule) and passes the unit's `entry` as the binary's `argv[1]`
   (the gate's `"$bin" "$qname"` rule). `argv`, when present, is the EXACT
@@ -78,7 +78,11 @@ written with the unit inlined in every row loads unchanged.
   argument at all. `env` is a map of ADDITIONAL environment variables for the
   RUN only (the compile's knobs stay on the unit's `flags`), which is how a
   churn arm — the same binary at `QBE_HEAP_MB=16` — is one unit run twice
-  instead of a second compile. A death by signal answers `128 + signum` (the
+  instead of a second compile. `merged` compares `stdout + stderr` against
+  `stdout` as ONE string, which is what a source script's `$(... 2>&1)` does:
+  it is how the gate's value rows and qbe-check's driver-error rows are
+  transcribed without deciding, on the reader's behalf, which stream a message
+  belongs to (no ported row writes both streams interleaved). A death by signal answers `128 + signum` (the
   convention every process arm in this tree pins), never the signal's name. An
   expectation outside this set FAILs with
   `expectation <json> is not in the closed set`.
@@ -194,7 +198,7 @@ and `tools/osier-corpus-baseline.ssa.sha256` over 6 units — including two
 | `{"compileError": {"contains": "…"}}` | an `err …` payload containing the text |
 | `{"artifact": {"contains"/"notContains"/"countIs": {"text","n"}}}` | a predicate over the emitted `.ssa` text |
 | `{"sha256": "<hex>"}` | the artifact's exact bytes (the corpus' vocabulary) |
-| `{"run": {"args", "argv", "stdin", "env", "exit", "stdout", "stderr"}}` | build + execute; stdout/stderr compare with trailing newlines stripped, as the gate's `$(cat out)` does. The binary's argv[1] is the unit's entry key, exactly as a `natrun` row calls `"$bin" "$qname" "$*"`; `argv` replaces the built argv, `env` adds run-only variables, and a signal death is compared as `128+n` against `exit` |
+| `{"run": {"args", "argv", "stdin", "env", "merged", "exit", "stdout", "stderr"}}` | build + execute; stdout/stderr compare with trailing newlines stripped, as the gate's `$(cat out)` does. The binary's argv[1] is the unit's entry key, exactly as a `natrun` row calls `"$bin" "$qname" "$*"`; `argv` replaces the built argv, `env` adds run-only variables, `merged` compares `stdout+stderr` as one string (the source's `2>&1`), and a signal death is compared as `128+n` against `exit` |
 
 A row passes iff **every** entry in its `expect` list passes.
 
@@ -463,9 +467,11 @@ renders from the gate's dump and stays green.
 
 ## qbe-check's registrations, absorbed (stage 2)
 
-`tools/qbe/qbe-check.sh` registers its rows by CALLING helpers at the foot of
-the file (`run fib Fib.fib tests/elm-fixtures/fib.elm 10`). Those call sites are
-the source, and `convert-qbe-check.js` parses them:
+The old script registered its rows by CALLING helpers (`run fib Fib.fib
+tests/elm-fixtures/fib.elm 10`). That file is now frozen as
+`tools/qbe/qbe-check-legacy.sh` — the source the rows are generated from, and
+the home of everything that is not a row (see stage 3) — and
+`convert-qbe-check.js` parses its call sites:
 
 ```sh
 node tools/test-runner/convert-qbe-check.js            # regenerate the rows file
@@ -473,13 +479,16 @@ node tools/test-runner/convert-qbe-check.js --check    # exit 1 if it is stale
 node tools/test-runner/runner.js --rows tools/test-runner/qbe-check.rows.json
 ```
 
-MEASURED: **146 of 150 registrations** become rows over 121 units (one unit is
-`fib`'s `fib`/`fib20` pair — one compile, two argv). The goldens under
-`tools/qbe/golden/` are READ, unchanged, exactly as the shell script reads them.
-The four not ported are named in `qbeCheck.notPorted`: `run_midws` (2, four
-rewritten `.mid` spellings on disk), `run_midrt` (1, a private CWD with a
-created input file), `run_norefuse_mid` (1, "the driver did not refuse" with no
-golden). ONE HALF OF `run_midshape` IS NOT PORTED and this is where that is
+MEASURED: **199 of 206 registrations** become rows over 174 units (one unit is
+`fib`'s `fib`/`fib20` pair — one compile, two argv; the two `for e in …` loops at
+the float and norep families and the nine `VAR=value`-prefixed registrations are
+expanded, not skipped). The goldens under `tools/qbe/golden/` are READ,
+unchanged, exactly as the shell script reads them. The seven rows that are not
+ported are named in `qbeCheck.notPorted`: `run_midws` (2, four rewritten `.mid`
+spellings on disk), `run_midrt` (1, a private CWD with a created input file),
+`run_norefuse_mid` (1, "the driver did not refuse" with no golden), and
+`run_io` (3, which need `QBE_IO_IN`/`QBE_IO_OUT` in the run environment AND a
+byte-compare of the file the fixture wrote). ONE HALF OF `run_midshape` IS NOT PORTED and this is where that is
 written down: the row's golden and its `artifact.contains` shape pin are rows
 here, but the LINE-AFTER rule (the extension op that must, or must not, follow
 the call's own line) has no predicate in the closed set. That is a weaker
@@ -503,13 +512,21 @@ No shell caller greps this script (MEASURED: `tools/osier-numbers.sh:172`'s
 `tail -1` is the CORPUS script's line, not this one), so the summary's shape is
 for its human readers.
 
-Two things are NAMED rather than preserved, in the shim's own header:
-`--freeze` (a golden is written by the run that produced it; a runner row only
-asserts against one) now exits 2 with the recovery command, and the pre-shim
-script's NON-ROW phases — the root-stores/`.s` greps, the cross-target `qbe -t`
-smoke, the ratio perf and leak gates, the tcall and word-arm probes, the vendor
-testsuite row and `selfhost-compile` — are probes with their own drivers, are
-not part of this migration, and do NOT run behind a green here.
+Nothing was dropped: the pre-shim script is kept, unchanged, as
+**`tools/qbe/qbe-check-legacy.sh`**, and it is where the parts a row cannot
+express still run — the root-stores/`.s` structural greps, the cross-target
+`qbe -t` smoke compiles, the ratio perf and leak gates, the tcall and word-arm
+probes, the vendor testsuite row, `selfhost-compile`, its `--freeze` mode, and
+the four registrations the rows file cannot carry. The same file is the
+REGISTRATION SOURCE `convert-qbe-check.js` reads, so the rows keep one source of
+truth (`--check` refuses drift) and the battery keeps an engine. Three scripts,
+one job each:
+
+| file | what |
+|---|---|
+| `tools/qbe/qbe-check.sh` | the shim: the rows, through the runner — the entry a caller uses |
+| `tools/qbe/qbe-check-legacy.sh` | the registrations (the rows' source) + the non-row battery + `--freeze` |
+| `tools/test-runner/qbe-check.rows.json` | the rows, generated, executed by the one runner |
 
 ## Still not in this slice
 

@@ -1103,6 +1103,15 @@ function evalExpect(job, e) {
     if (r.signal && b.exit === undefined) {
       return { ok: false, message: `run: the binary died by signal ${r.signal} (stdout ${JSON.stringify(rstripNewlines(r.stdout || ''))})` };
     }
+    if (b.merged) {
+      // MERGED: the source scripts capture `$(... 2>&1)` and compare ONE
+      // string, so a driver-error row's message is in the golden whichever
+      // stream it chose. The two pipes are concatenated; a row that writes
+      // BOTH streams interleaved would need the order, and none does.
+      const got = rstripNewlines((r.stdout || '') + (r.stderr || ''));
+      if (got !== b.stdout) return { ok: false, message: `run: expected merged stdout+stderr ${JSON.stringify(b.stdout)}, got ${JSON.stringify(got)}` };
+      return { ok: true };
+    }
     if (b.stdout !== undefined) {
       const got = rstripNewlines(r.stdout || '');
       if (got !== b.stdout) return { ok: false, message: `run: expected stdout ${JSON.stringify(b.stdout)}, got ${JSON.stringify(got)}` };
