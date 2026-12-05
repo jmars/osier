@@ -1,0 +1,25 @@
+// xmod-unexp.mid — THE EXPORT CLOSURE (§B4/§C S8): an exported struct that names
+// a struct its own module does NOT export.
+//
+// `Outer { s : Secret; }` by value, `Secret` unexported: an importer could not
+// lay `Outer` out, and the owner never said `Secret` crosses.  The rule is
+// FAIL-CLOSED AT THE EXPORTER — the refusal names THIS file, where the fix is:
+//
+//   type 'Unex.Outer' names 'Unex.Secret', which module Unex does not export
+//
+// (A pointer field refuses identically: `*Secret` would be layout-independent,
+// but the owner still never said the type crosses — that refinement, opaque
+// pointers to private structs, is plan §8 (5), deliberately not in this cut.)
+module Unex
+
+export type Unex.Outer
+
+export Unex.go : val -> val
+
+struct Secret { k : word; }
+
+struct Outer { s : Secret; }
+
+defun Unex.go(dummy : val) -> val {
+  return dummy;
+}

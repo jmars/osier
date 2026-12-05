@@ -1,0 +1,19 @@
+// xmod-privsig.mid — AN EXPORTED SIGNATURE MAY NOT NAME ITS OWN PRIVATE TYPE
+// (§C S2 / risk R10, the declaration-closure rule's signature twin).
+//
+// `Secret` is declared here and NOT exported; `export Privsig.get : *Privsig.Secret
+// -> word` would hand every module of the group a pointer to a layout nobody
+// was told about.  The resolver refuses it at the export line, before any
+// module is checked:
+//
+//   key 'Privsig.get' is exported with `*Privsig.Secret`, but module Privsig
+//   does not export that type
+module Privsig
+
+export Privsig.get : *Privsig.Secret -> word
+
+struct Secret { k : word; }
+
+defun Privsig.get(p : *Secret) -> word {
+  return p->k;
+}

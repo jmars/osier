@@ -392,6 +392,13 @@ type alias Env =
     , unrootable : Dict String Bool
     , enums : EnumTable
     , ffi : Dict Sym FfiSig
+
+    -- The group's EXPORTED TYPE NAMES (module name -> bare names), empty for a
+    -- standalone module.  It answers one question `structs` cannot: when a
+    -- dotted name is absent from `structs`, is it because no module of that name
+    -- is in the compile, or because that module keeps the type PRIVATE?
+    -- (`validateTypeAt`'s J11 message split, handoff-midc-xmod-types §S10.)
+    , typeModules : Dict String (List String)
     }
 
 
@@ -635,6 +642,8 @@ checkProgram : Dict Key ExportSig -> List Flag -> Program -> Result MidcError ()
 checkProgram externs flags program =
     checkModuleMidc externs flags False
         { header = { name = Nothing, exports = [] }
+        , typeExports = []
+        , typeModules = Dict.empty
         , decls = []
         , defuns = program
 
@@ -728,7 +737,7 @@ checkModuleMidc externs flags strictValCond module_ =
 
                         Ok tables ->
                             checkAll
-                                (envOf externs flags module_.defuns module_.decls tables)
+                                (envOf externs flags module_.defuns module_.decls tables module_.typeModules)
                                 module_.source
                                 strictValCond
                                 module_.defuns
@@ -821,49 +830,79 @@ checkExportsMidc exports decls =
                         let
                             ( declaredParams, declaredResult ) =
                                 splitArrow e.sig.ty
+
+                            -- THE EXPORT'S OWN NAMESPACE (handoff-midc-xmod-types
+                            -- B6 revision): an `OPtr` in an export must name a
+                            -- type of THIS module, and the defun spells it BARE,
+                            -- so the projected name is de-qualified before the
+                            -- comparison.  The prefix is the export KEY's own —
+                            -- `parseUserModule` guarantees the key's prefix is
+                            -- the module name, so no caller has to pass it.
+                            prefix =
+                                keyPrefix e.key
+
+                            projectedParams =
+                                List.map (\t -> dequalifyPtr prefix (project t)) declaredParams
+
+                            projectedResult =
+                                dequalifyPtr prefix (project declaredResult)
                         in
-                        if List.length declaredParams /= decl.arity then
-                            Err
-                                (bare "EXPORT"
-                                    ("key '"
-                                        ++ e.key
-                                        ++ "' declares arity "
-                                        ++ String.fromInt (List.length declaredParams)
-                                        ++ " but the defun has arity "
-                                        ++ String.fromInt decl.arity
+                        case firstForeignPtr prefix e.sig.ty of
+                            Just bad ->
+                                -- §S2/R10: an `OPtr` naming ANOTHER module is a
+                                -- re-export by the back door — a private layout
+                                -- crossing through a signature.  The closure rule
+                                -- refuses the declaration side (QbeModule); this
+                                -- is the signature side.
+                                Err
+                                    (bare "EXPORT"
+                                        ("key '" ++ e.key ++ "' is exported with `*" ++ bad ++ "`, which is not a type of module '" ++ prefix ++ "'") |> withTitle "BAD SIGNATURE"
+                                        |> withHint ("an export may only spell its own module's exported types — write `*" ++ prefix ++ ".<Name>`, or re-declare the type here")
                                     )
-                                    |> withHint "make the export's arrow list match the defun's parameters"
-                                )
 
-                        else
-                            case decl.types of
-                                Just ( actualParams, actualResult ) ->
-                                    case exportMismatch e.key (List.map project declaredParams) (project declaredResult) actualParams actualResult of
-                                        Just msg ->
-                                            -- THE SHOULD-FIX OF THE REVIEW ROUND:
-                                            -- the declared types are what the
-                                            -- Osier-side import classifies
-                                            -- arguments and the result from, while
-                                            -- the callee's registers come from ITS
-                                            -- signature.  A disagreement is a
-                                            -- silent ABI clash — MEASURED before
-                                            -- this check: `val -> val` over
-                                            -- `float -> word` emitted
-                                            -- `call $q_f(l %t0)` against
-                                            -- `function l $q_f(d %a0)` and
-                                            -- segfaulted (rc=139); `val -> val`
-                                            -- over `word -> float` printed 0
-                                            -- where 4.0 was meant.
-                                            Err
-                                                (bare "EXPORT" msg |> withTitle "BAD SIGNATURE"
-                                                    |> withHint "write the export's types to match the defun's signature exactly — the Osier-side import classifies every argument and the result from the DECLARED types, and the callee's registers come from the defun's own"
-                                                )
+                            Nothing ->
+                                if List.length declaredParams /= decl.arity then
+                                    Err
+                                        (bare "EXPORT"
+                                            ("key '"
+                                                ++ e.key
+                                                ++ "' declares arity "
+                                                ++ String.fromInt (List.length declaredParams)
+                                                ++ " but the defun has arity "
+                                                ++ String.fromInt decl.arity
+                                            )
+                                            |> withHint "make the export's arrow list match the defun's parameters"
+                                        )
 
-                                        Nothing ->
-                                            checkFloatBoundary e rest decls
+                                else
+                                case decl.types of
+                                    Just ( actualParams, actualResult ) ->
+                                        case exportMismatch e.key projectedParams projectedResult actualParams actualResult of
+                                            Just msg ->
+                                                -- THE SHOULD-FIX OF THE REVIEW ROUND:
+                                                -- the declared types are what the
+                                                -- Osier-side import classifies
+                                                -- arguments and the result from, while
+                                                -- the callee's registers come from ITS
+                                                -- signature.  A disagreement is a
+                                                -- silent ABI clash — MEASURED before
+                                                -- this check: `val -> val` over
+                                                -- `float -> word` emitted
+                                                -- `call $q_f(l %t0)` against
+                                                -- `function l $q_f(d %a0)` and
+                                                -- segfaulted (rc=139); `val -> val`
+                                                -- over `word -> float` printed 0
+                                                -- where 4.0 was meant.
+                                                Err
+                                                    (bare "EXPORT" msg |> withTitle "BAD SIGNATURE"
+                                                        |> withHint "write the export's types to match the defun's signature exactly — the Osier-side import classifies every argument and the result from the DECLARED types, and the callee's registers come from the defun's own"
+                                                    )
 
-                                Nothing ->
-                                    checkFloatBoundary e rest decls
+                                            Nothing ->
+                                                checkFloatBoundary e rest decls
+
+                                    Nothing ->
+                                        checkFloatBoundary e rest decls
 
 
 {-| The `float` half of the same boundary, unchanged by the fix round: the
@@ -1019,6 +1058,92 @@ classNote declared actual =
 
     else
         " — a different representation, so the callee would read the other class"
+
+
+{-| The MODULE half of a key (`Geo.getx` -> `Geo`) — the namespace an export
+line's `OPtr` must be spelled in (handoff-midc-xmod-types B6 revision).  Built by
+`String.slice` walking rather than `String.split`/`String.toList`: this module is
+in the selfhost seed, and the split/replace family is OUT of the subset.
+-}
+keyPrefix : String -> String
+keyPrefix key =
+    keyPrefixFrom 0 key
+
+
+keyPrefixFrom : Int -> String -> String
+keyPrefixFrom i key =
+    if i >= String.length key then
+        key
+
+    else if String.slice i (i + 1) key == "." then
+        String.slice 0 i key
+
+    else
+        keyPrefixFrom (i + 1) key
+
+
+{-| De-qualify the export's own pointer names for the `exportMismatch`
+comparison: `*Geo.Pt` (the export line) and `*Pt` (the defun's signature) are the
+SAME type, because the exporter declares `Pt` in its own module.  This is the
+mirror of the importer-side rename (`Mid.QbeModule`), and both are view-dependent
+for the same reason: a name is written in the namespace of the file.
+-}
+dequalifyPtr : String -> Type -> Type
+dequalifyPtr prefix ty =
+    case ty of
+        TPtr (PStruct sname) ->
+            if String.startsWith (prefix ++ ".") sname then
+                TPtr (PStruct (String.slice (String.length prefix + 1) (String.length sname) sname))
+
+            else
+                ty
+
+        _ ->
+            ty
+
+
+{-| The first `OPtr` in an export type that does NOT name the export key's own
+module (§S2/R10: a signature may not re-export another module's type).
+-}
+firstForeignPtr : String -> OTy -> Maybe String
+firstForeignPtr prefix ty =
+    case ty of
+        OPtr sname ->
+            if String.startsWith (prefix ++ ".") sname then
+                Nothing
+
+            else
+                Just sname
+
+        OArrow a b ->
+            firstForeignPtrList prefix [ a, b ]
+
+        OCon _ args ->
+            firstForeignPtrList prefix args
+
+        OForall _ t ->
+            firstForeignPtr prefix t
+
+        OExists _ t ->
+            firstForeignPtr prefix t
+
+        _ ->
+            Nothing
+
+
+firstForeignPtrList : String -> List OTy -> Maybe String
+firstForeignPtrList prefix tys =
+    case tys of
+        [] ->
+            Nothing
+
+        t :: rest ->
+            case firstForeignPtr prefix t of
+                Just bad ->
+                    Just bad
+
+                Nothing ->
+                    firstForeignPtrList prefix rest
 
 
 {-| The one program-shape check this unit owns: a defun's key must be a
@@ -1234,14 +1359,15 @@ checkAll env src strictValCond program =
                     checkAll env src strictValCond rest
 
 
-envOf : Dict Key ExportSig -> List Flag -> Program -> List Decl -> ( StructTable, EnumTable ) -> Env
-envOf externs flags program decls tables =
+envOf : Dict Key ExportSig -> List Flag -> Program -> List Decl -> ( StructTable, EnumTable ) -> Dict String (List String) -> Env
+envOf externs flags program decls tables typeModules =
     { surfaces = surfacesOf flags program
     , externs = externs
     , structs = Tuple.first tables
     , unrootable = structUnrootableRefs decls
     , enums = Tuple.second tables
     , ffi = ffiTable decls
+    , typeModules = typeModules
     }
 
 
@@ -2987,10 +3113,7 @@ validateTypeAt ctx site ty =
                     Ok ()
 
                 Nothing ->
-                    Err
-                        (reject ctx "J11" ("pointer type '*" ++ sname ++ "' names no declared struct") |> withTitle "UNKNOWN STRUCT"
-                            |> withHint ("declare `struct " ++ sname ++ "` in this module")
-                        )
+                    Err (unknownStruct ctx ("pointer type '*" ++ sname ++ "'") sname)
 
         TStruct sname ->
             case Dict.get sname ctx.env.structs of
@@ -2998,10 +3121,7 @@ validateTypeAt ctx site ty =
                     Ok ()
 
                 Nothing ->
-                    Err
-                        (reject ctx "J11" ("type '" ++ sname ++ "' names no declared struct") |> withTitle "UNKNOWN STRUCT"
-                            |> withHint ("declare `struct " ++ sname ++ "` in this module")
-                        )
+                    Err (unknownStruct ctx ("type '" ++ sname ++ "'") sname)
 
         TArray elem n ->
             if n <= 0 then
@@ -3039,6 +3159,66 @@ validateTypeAt ctx site ty =
 
         _ ->
             Ok ()
+
+
+{-| THE J11 MESSAGE SPLIT (handoff-midc-xmod-types §S10): a dotted struct name
+that resolves to nothing has THREE different causes, and the reader's fix
+depends on which one held.  `env.typeModules` is the group's export table —
+`Nothing` for the module means no module of that name is in this compile at all
+(the typo case), a `Just` list WITHOUT the bare name means the module exists and
+keeps the type PRIVATE (the visibility case: add an `export type` line to the
+owner).  A BARE name keeps the old message, because a bare name is this module's
+own namespace and its only cause is "not declared here".
+-}
+unknownStruct : Ctx -> String -> String -> MidcError
+unknownStruct ctx what sname =
+    case dottedParts sname of
+        Just ( owner, declNameBare ) ->
+            case Dict.get owner ctx.env.typeModules of
+                Just exported ->
+                    if List.member declNameBare exported then
+                        -- Exported but not in the struct table: the resolver
+                        -- injected it and `declCheck` refused the layout, so this
+                        -- name is a symptom whose cause is a sibling error.
+                        reject ctx "J11" (what ++ " names no declared struct") |> withTitle "UNKNOWN STRUCT"
+                            |> withHint ("declare `struct " ++ sname ++ "` in this module")
+
+                    else
+                        reject ctx "J11"
+                            (what ++ " names '" ++ sname ++ "', which module " ++ owner ++ " does not export")
+                            |> withTitle "UNKNOWN STRUCT"
+                            |> withHint ("a type crosses a module only when its owner exports it — add `export type " ++ sname ++ "` to module " ++ owner ++ ", or keep the type internal")
+
+                Nothing ->
+                    reject ctx "J11"
+                        (what ++ " names '" ++ sname ++ "', and no module '" ++ owner ++ "' is in this compile")
+                        |> withTitle "UNKNOWN STRUCT"
+                        |> withHint ("a qualified type names its exporter's HEADER name — check the spelling, or bring module " ++ owner ++ " into the group")
+
+        Nothing ->
+            reject ctx "J11" (what ++ " names no declared struct") |> withTitle "UNKNOWN STRUCT"
+                |> withHint ("declare `struct " ++ sname ++ "` in this module")
+
+
+{-| `Mod.Name` split into its two halves; `Nothing` for a bare name.  The first
+`.` is the separator (a module name has none — `Parse.moduleName` reads a plain
+identifier, so a dotted prefix is the exporter's name and the rest is the decl's).
+-}
+dottedParts : String -> Maybe ( String, String )
+dottedParts sname =
+    dottedPartsFrom 0 sname
+
+
+dottedPartsFrom : Int -> String -> Maybe ( String, String )
+dottedPartsFrom i sname =
+    if i >= String.length sname then
+        Nothing
+
+    else if String.slice i (i + 1) sname == "." then
+        Just ( String.slice 0 i sname, String.slice (i + 1) (String.length sname) sname )
+
+    else
+        dottedPartsFrom (i + 1) sname
 
 
 {-| The float-ARRAY reject's hint, chosen by POSITION (`TypeSite`) — see that
@@ -6521,6 +6701,14 @@ project ty =
 
             else
                 TVal
+
+        -- handoff-midc-xmod-types B6: an exported `*Mod.S` is a pointer CLASS,
+        -- never a value.  The name stays QUALIFIED here (the importer spells
+        -- the same thing, and `argOk`'s `expected == actual` is then nominal by
+        -- construction); the EXPORTER side de-qualifies its own prefix before
+        -- this comparison (`exportMismatch`'s caller).
+        OPtr sname ->
+            TPtr (PStruct sname)
 
         OVar _ ->
             TVal

@@ -19,8 +19,8 @@ The dump it is rendered from (no elm/node/jq needed in that mode):
 ELM_GATE_MATRIX=/tmp/matrix.tsv tests/elm-fixtures/run-elm-gate.sh
 ```
 
-**624 registered checks.** Run from the repo root, the gate prints
-`PASS=624 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
+**630 registered checks.** Run from the repo root, the gate prints
+`PASS=630 FAIL=0` on the frozen artifact. `docs/research/osier-paper.md`
 **Appendix A** is the paper's prose counterpart: the *designed* programs the
 paper cites, with the claim each one pins. Appendix A is a selected subset;
 this file is the complete registry. Where the two disagree, **this file and the
@@ -655,33 +655,39 @@ fails loudly rather than letting this listing go stale.
 | 595 | `p0_bare_undecl` | `elmerr` | — | `cannot unify a with P0BareUndecl.Foo` | — | — | `p0_bare_undecl.elm` |
 | 596 | `p0_bare_jsarray` | `elmerr` | — | `cannot unify a with P0BareJsArray.JsArray` | — | — | `p0_bare_jsarray.elm` |
 | 597 | `p0_bare_word` | `p0_bare_word` | `main` | `0` | — | — | `p0_bare_word.elm` |
-| 598 | `xmod-use` | `midrefuse` | — | `pointer type '*Shapes.Pt' names no declared struct` | — | — | `xmod-use.elm` |
-| 599 | `xmod-use-w32` | `midrefuse32` | — | `pointer type '*Shapes.Pt' names no declared struct` | — | — | `xmod-use.elm` |
-| 600 | `xmod-shadow` | `midrefuse` | — | `pointer type '*Base.Node' names no declared struct` | — | — | `xmod-shadow.elm` |
-| 601 | `xmod-pass` | `midrefuse` | — | `expected a type, found` | — | — | `xmod-pass.elm` |
-| 602 | `xmod-mismatch` | `midrefuse` | — | `expected a type, found` | — | — | `xmod-mismatch.elm` |
-| 603 | `xmod-private` | `midrefuse` | — | `pointer type '*Priv.Secret' names no declared struct` | — | — | `xmod-snoop.elm` |
-| 604 | `xmod-mutual` | `midrefuse` | — | `struct 'A' field type '*Mb.B' names no declared struct` | — | — | `xmod-mutual.elm` |
-| 605 | `xmod-mutual-byvalue` | `midrefuse` | — | `field type 'CycB.B' names no declared struct` | — | — | `xmod-mneg.elm` |
-| 606 | `xmod-union-param` | `midrefuse` | — | `field access on 'U.Box'` | — | — | `xmod-uparam.elm` |
-| 607 | `xmod-union-local` | `midrefuse` | — | `'U.Box b'` | — | — | `xmod-ulocal.elm` |
-| 608 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
-| 609 | `lens_example` | `lens_example` | `main` | `"36\|7\|37\|36\|jo!\|TTTTTTT\|n=36"` | — | — | `LensExample.elm` |
-| 610 | `lens_dict_proj` | `lens_dict_proj` | `main` | `"42\|42\|7"` | — | — | `lens_dict_proj.elm` |
-| 611 | `lens_dict_case` | `lens_dict_case` | `main` | `"36"` | — | — | `lens_dict_case.elm` |
-| 612 | `lens_view_const` | `lens_view_const` | `main` | `"ada\|ada\|36"` | — | — | `lens_view_const.elm` |
-| 613 | `aliassador_case` | `aliasrun` | `main` | `"7"` | — | — | `aliassador_case.elm` |
-| 614 | `aliassador_funarg` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_funarg.elm` |
-| 615 | `aliassador_wild` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_wild.elm` |
-| 616 | `aliassador_poly` | `aliasrun` | `main` | `"42"` | — | — | `aliassador_poly.elm` |
-| 617 | `aliassador_xmod` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xmod.elm` |
-| 618 | `aliassador_xqualrun` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xqualrun.elm` |
-| 619 | `aliassador_nest` | `aliasreject` | — | `the record-alias constructor `C` carries no tag to test` | — | — | `aliassador_nest.elm` |
-| 620 | `aliassador_as` | `aliasrun` | `main` | `"10"` | — | — | `aliassador_as.elm` |
-| 621 | `aliassador_xqual` | `aliasreject` | — | `unknown name: AliassadorXaux.W` | — | — | `aliassador_xqual.elm` |
-| 622 | `aliassador_xas` | `aliasreject` | — | `unknown name: Y.W` | — | — | `aliassador_xas.elm` |
-| 623 | `gadtrec` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec.elm` |
-| 624 | `gadtrec_alias` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec_alias.elm` |
+| 598 | `xmod-use` | `midrun` | `main` | `34` | — | — | `xmod-use.elm` |
+| 599 | `xmod-use-w32` | `midrun32` | `main` | `34` | — | — | `xmod-use.elm` |
+| 600 | `xmod-shadow` | `midrun` | `main` | `12` | — | — | `xmod-shadow.elm` |
+| 601 | `xmod-pass` | `midrun` | `main` | `3` | — | — | `xmod-pass.elm` |
+| 602 | `xmod-mutual` | `midrun` | `main` | `7` | — | — | `xmod-mutual.elm` |
+| 603 | `xmod-valslocal` | `midrun` | `main` | `1` | — | — | `xmod-valslocal.elm` |
+| 604 | `xmod-mismatch` | `midrefuse` | — | `needs *LinkBase.Link, got *Link` | — | — | `xmod-mismatch.elm` |
+| 605 | `xmod-private` | `midrefuse` | — | `which module Priv does not` | — | — | `xmod-snoop.elm` |
+| 606 | `xmod-mutual-byvalue` | `midrefuse` | — | `contains itself BY VALUE (A -> CycB.B -> A)` | — | — | `xmod-mneg.elm` |
+| 607 | `xmod-union-param` | `midrefuse` | — | `'U.Box b' — a struct local whose reference field sits in a union block` | — | — | `xmod-uparam.elm` |
+| 608 | `xmod-union-local` | `midrefuse` | — | `'U.Box b' — a struct local whose reference field sits in a union block` | — | — | `xmod-ulocal.elm` |
+| 609 | `xmod-dup` | `midrefuse` | — | `is exported by two modules` | — | — | `xmod-dup.elm` |
+| 610 | `xmod-unexp` | `midrefuse` | — | `which module Unex does not export` | — | — | `xmod-unexp.elm` |
+| 611 | `xmod-dotted` | `midrefuse` | — | `is dotted` | — | — | `xmod-dotted.elm` |
+| 612 | `xmod-fptr` | `midrefuse` | — | `is not a type of module` | — | — | `xmod-fptr.elm` |
+| 613 | `xmod-privsig` | `midrefuse` | — | `but module Privsig does` | — | — | `xmod-privsig.elm` |
+| 614 | `hkt_example` | `hkt_example` | `main` | `"1,2\|6,8"` | — | — | `Functor.elm` |
+| 615 | `lens_example` | `lens_example` | `main` | `"36\|7\|37\|36\|jo!\|TTTTTTT\|n=36"` | — | — | `LensExample.elm` |
+| 616 | `lens_dict_proj` | `lens_dict_proj` | `main` | `"42\|42\|7"` | — | — | `lens_dict_proj.elm` |
+| 617 | `lens_dict_case` | `lens_dict_case` | `main` | `"36"` | — | — | `lens_dict_case.elm` |
+| 618 | `lens_view_const` | `lens_view_const` | `main` | `"ada\|ada\|36"` | — | — | `lens_view_const.elm` |
+| 619 | `aliassador_case` | `aliasrun` | `main` | `"7"` | — | — | `aliassador_case.elm` |
+| 620 | `aliassador_funarg` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_funarg.elm` |
+| 621 | `aliassador_wild` | `aliasrun` | `main` | `"3"` | — | — | `aliassador_wild.elm` |
+| 622 | `aliassador_poly` | `aliasrun` | `main` | `"42"` | — | — | `aliassador_poly.elm` |
+| 623 | `aliassador_xmod` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xmod.elm` |
+| 624 | `aliassador_xqualrun` | `aliasrun2` | `main` | `"5"` | — | — | `aliassador_xqualrun.elm` |
+| 625 | `aliassador_nest` | `aliasreject` | — | `the record-alias constructor `C` carries no tag to test` | — | — | `aliassador_nest.elm` |
+| 626 | `aliassador_as` | `aliasrun` | `main` | `"10"` | — | — | `aliassador_as.elm` |
+| 627 | `aliassador_xqual` | `aliasreject` | — | `unknown name: AliassadorXaux.W` | — | — | `aliassador_xqual.elm` |
+| 628 | `aliassador_xas` | `aliasreject` | — | `unknown name: Y.W` | — | — | `aliassador_xas.elm` |
+| 629 | `gadtrec` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec.elm` |
+| 630 | `gadtrec_alias` | `elmerr` | — | `the result type of constructor `Mk` is not `T`` | — | — | `gadtrec_alias.elm` |
 
 ---
-Generated from `tests/elm-fixtures/run-elm-gate.sh`; 624 checks.
+Generated from `tests/elm-fixtures/run-elm-gate.sh`; 630 checks.

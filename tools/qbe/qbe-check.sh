@@ -1235,85 +1235,98 @@ run_mid f2bstructrefword UserMidStructrefRun.main tools/qbe/fixtures/user-mid-st
 # A future lane that wants a relocation oracle must re-seat one; do not read
 # this row's green as "movement is measured by a movement probe".
 run_mid slstructlocal UserMidStructlocalRun.main tools/qbe/fixtures/user-mid-structlocal.elm tools/qbe/fixtures/user-mid-structlocal.mid
-# ============ CROSS-MODULE TYPE IMPORTS — PHASE 0+1 (xmod F1..F7) ============
+# ============ CROSS-MODULE TYPE IMPORTS — P2 THE RESOLVER + P3 `OPtr` ========
 #
-# handoff-midc-xmod-types, PHASE 0 (the red-first fixtures) + PHASE 1 (`export
-# type <Mod>.<Name>`).  THE PLAN IS THE SPEC: `handoff-midc-xmod-types-plan` §4
-# (D) enumerates the fixtures and §3 (C) the hazards each one is the detector
-# for.  EVERY ROW BELOW IS A REFUSAL ROW TODAY, DELIBERATELY — the feature's
-# resolver (P2) and `OPtr` (P3) are the NEXT units, so each row asserts the
-# seat the fixture refuses at NOW (and the fixture's own header says which
-# phase moves it).  The evidence a red-first row carries is the MESSAGE: the
-# refusal must be the one the fixture claims, not any err.
+# handoff-midc-xmod-types: PHASE 0 wrote the red-first fixtures, PHASE 1 the
+# `export type <Mod>.<Name>` grammar, and THIS unit the resolver (§B3/§B4) and
+# `OPtr` (§B6).  THE PLAN IS THE SPEC: `handoff-midc-xmod-types-plan` §4 (D)
+# enumerates the fixtures and §3 (C) the hazards each one is the detector for.
 #
-# THE P1 GATE, MEASURED: on the pre-P1 tree every group that carries an
-# `export type` line refused at PARSE — `expected ':'` (exportLineAt required
-# the colon) — so none of them reached a J11 at all.  With this unit's
-# grammar they all move to a J11 (or, for the two `OPtr` fixtures, to the type
-# grammar's `expected a type, found '*'`), which is what makes the remaining
-# redness the RESOLVER's and nothing else's.  The rows record the post-P1
-# messages.
+# THE ROWS ARE GREEN BY VALUE, ONE SEAT AT A TIME.  Each `run_mid` row's golden
+# is the answer a correct resolver produces and nothing else can:
+# `xmod-use` 34 and `xmod-shadow` 12 are the offsets read through the EXPORTER's
+# declaration; `xmod-mutual` 7 is the header-first module cycle plus the
+# importer-side rename; `xmod-pass` 3 is `OPtr` in an exported signature,
+# de-qualified at the exporter and checked nominally at the call; `xmod-use-w32`
+# 34 is the width-invariance claim (§B7 i); and `xmod-valslocal` 1 is the §S4
+# detector, run on the default heap AND under run_mid's churn arm — an imported
+# struct's `val` field is rooted only if the rooting tables read the EFFECTIVE
+# declarations.  The refusals below stay pinned BY MESSAGE: a row must carry the
+# fragment its fixture claims, not just any `err`.
 #
-# F1 xmod-use: an IMPORTER names `*Shapes.Pt`, a struct Shapes exports and the
-# importer does not declare.  The seat is the BINDER's J11 (validateTypeAt,
-# S-a) — `Env.structs` is a bare-name table built from the module's OWN decls.
-# AFTER P2 this row goes GREEN (34) and becomes a `run_mid` + frozen golden.
-run_midsref xmod-use XmodUseRun.main tools/qbe/fixtures/xmod-use.elm "pointer type '*Shapes.Pt' names no declared struct" tools/qbe/fixtures/xmod-shapes.mid tools/qbe/fixtures/xmod-use.mid
-# F1w: the SAME group at `QBE_WORDWIDTH=32`.  Its eventual claim is §B7 (i) —
-# the imported layout is width-INVARIANT, so the program prints 34 at both
-# widths — and TODAY the row pins the weaker but honest half of it: the 4-byte
-# word does not change WHICH SEAT refuses (the same J11, not a width error), so
-# nothing width-dependent enters the declaration.  It cannot be a `run_mid`
-# twin until P2 lands (no green to freeze), and after P2 its allocation is the
-# runtime's own w32 question, not this plan's (see xmod-shapes.mid's header).
-run_midsref xmod-use-w32 XmodUseRun.main tools/qbe/fixtures/xmod-use.elm "pointer type '*Shapes.Pt' names no declared struct" tools/qbe/fixtures/xmod-shapes.mid tools/qbe/fixtures/xmod-use.mid -- QBE_WORDWIDTH=32
-# F2 xmod-shadow: TWO STRUCTS WITH ONE SPELLING (S1a).  Shadow declares its own
-# `Link { other; n; }` — `n` one word later than Base's `Link { n; }` — so a
-# field type injected WITHOUT the re-qualification would type-check against the
-# importer's `Link` and write at the wrong offset, silently.  The row refuses
-# at the importer's binder today; AFTER P2 it prints 12 (3 + the 9 written
-# through `*Base.Link`), where a bare-name injection prints 4.
-run_midsref xmod-shadow XmodShadowRun.main tools/qbe/fixtures/xmod-shadow.elm "pointer type '*Base.Node' names no declared struct" tools/qbe/fixtures/xmod-base.mid tools/qbe/fixtures/xmod-shadow.mid
-# F3 xmod-pass: an exported defun whose SIGNATURE spells `*Geo.Pt` — the `OPtr`
-# grammar (P3).  The refusal moved ONE LINE at P1 (the `export type` line now
-# parses; `otype` still has no `*` atom), and the row asserts the type
-# grammar's message.  AFTER P3 this prints 3 and the call is checked NOMINALLY.
-run_midsref xmod-pass XmodPassRun.main tools/qbe/fixtures/xmod-pass.elm "expected a type, found" tools/qbe/fixtures/xmod-geo.mid tools/qbe/fixtures/xmod-pass.mid
-# F4 xmod-mismatch: NO STRUCTURAL COERCION (B1/S1).  Mismatch's own `Link` has
-# the SAME layout as LinkBase's and is still a different type; after P3 the
-# call refuses `needs *LinkBase.Link, got *Link`.  Today the exporter's `OPtr`
-# export line is the parse reject the row pins.
-run_midsref xmod-mismatch XmodMismatchRun.main tools/qbe/fixtures/xmod-mismatch.elm "expected a type, found" tools/qbe/fixtures/xmod-linkbase.mid tools/qbe/fixtures/xmod-mismatch.mid
-# F5 xmod-private: a PRIVATE struct refuses BY NAME (B2/S10).  The message is
-# the row: today's J11 says "names no declared struct" (indistinguishable from
-# an undeclared name), and P2 must move it to a message naming the real reason
-# (`not exported`).  A row that asserted `Priv.Secret` alone would pass in both
-# worlds and prove nothing, so this one asserts TODAY's message.
-run_midsref xmod-private XmodSnoopRun.main tools/qbe/fixtures/xmod-snoop.elm "pointer type '*Priv.Secret' names no declared struct" tools/qbe/fixtures/xmod-priv.mid tools/qbe/fixtures/xmod-snoop.mid
-# F6 xmod-mutual: MUTUAL RECURSION ACROSS THE BOUNDARY, by POINTER (S7/B4) —
-# legal, because the header-first pass resolves the module CYCLE and
-# `structSizeOf` only refuses a BY-VALUE cycle.  The seat today is the DECL's
-# `fieldTySize` J11 (S-b), a different message from the binder J11 F1 shows.
-# AFTER P2 it prints 7.
-run_midsref xmod-mutual XmodMutualRun.main tools/qbe/fixtures/xmod-mutual.elm "struct 'A' field type '*Mb.B' names no declared struct" tools/qbe/fixtures/xmod-ma.mid tools/qbe/fixtures/xmod-mb.mid
-# F6neg: the SAME two structs BY VALUE — must be REFUSED (the pair is the
-# evidence: refuse-nothing fails this row, refuse-everything fails F6).  After
-# P2 the message becomes `contains itself BY VALUE (A -> CycB.B -> A)`; the row
-# moves with it.
-run_midsref xmod-mutual-byvalue XmodMnegRun.main tools/qbe/fixtures/xmod-mneg.elm "field type 'CycB.B' names no declared struct" tools/qbe/fixtures/xmod-cyc-a.mid tools/qbe/fixtures/xmod-cyc-b.mid
-# F7a xmod-union-param: a union-carrying struct's PARAMETER — the §S4 seat, and
-# the row records a MEASURED finding: the lowerer's entry-copy refuse for this
-# shape is UNREACHABLE (a struct value can only be made by a local, and J18
-# refuses the only local), so the refusal is the FIELD READ's J11.  See the
-# fixture's header — the reachable S4 detector is a ROOTABLE imported struct
-# with a `val` field, which is the resolver unit's fixture to add.
-run_midsref xmod-union-param XmodUparamRun.main tools/qbe/fixtures/xmod-uparam.elm "field access on 'U.Box'" tools/qbe/fixtures/xmod-u.mid tools/qbe/fixtures/xmod-uparam.mid
-# F7b xmod-union-local: a LOCAL of the imported union-carrying struct.  The
-# struct-LOCAL bind seat's J11 today; after P2 it becomes J18 by the imported
-# name (`'U.Box b' — a struct local whose reference field sits in a union block
-# cannot be rooted`), and THAT is the row that proves the checker's unrootable
-# set reads the EFFECTIVE decls.
-run_midsref xmod-union-local XmodUlocalRun.main tools/qbe/fixtures/xmod-ulocal.elm "'U.Box b'" tools/qbe/fixtures/xmod-u.mid tools/qbe/fixtures/xmod-ulocal.mid
+# F1 xmod-use — a FOREIGN STRUCT TYPE, END TO END.  An importer binds
+# `*Shapes.Pt` (a type declared in another module of the same group), calls the
+# exporter's defun for a real heap cell and reads two fields through it, then
+# prints `p->x * 10 + p->y` = 34.  The number is the claim: the offsets (0 and
+# 8) are the EXPORTER's, re-derived from its own declaration because that
+# declaration is what the resolver injected under the qualified name (§B3) —
+# the importer never holds a copy of the layout.
+run_mid xmod-use XmodUseRun.main tools/qbe/fixtures/xmod-use.elm tools/qbe/fixtures/xmod-shapes.mid tools/qbe/fixtures/xmod-use.mid
+# F1w: the SAME group at QBE_WORDWIDTH=32, printing the SAME 34 (§B7 i — the
+# imported layout is width-invariant; a `val`-field ACCESS would move with the
+# width, a word field's offset cannot).
+QBE_WORDWIDTH=32 run_mid xmod-use-w32 XmodUseRun.main tools/qbe/fixtures/xmod-use.elm tools/qbe/fixtures/xmod-shapes.mid tools/qbe/fixtures/xmod-use.mid
+# F2 xmod-shadow — TWO STRUCTS WITH ONE SPELLING (S1a).  Shadow declares its own
+# `Link { other; n; }` — `n` one word later than Base's `Link { n; }` — and
+# writes through the imported `Node`'s `next` field, which arrives as
+# `*Base.Link` (the re-qualification).  Base.sum reads word 0.  12 = 3 + 9 when
+# the write lands at Base's offset; a bare-name injection would type-check
+# against Shadow's own Link, write word 1, and print 4 — SILENTLY (nothing
+# refuses in the wrong arm, which is why this row exists).
+run_mid xmod-shadow XmodShadowRun.main tools/qbe/fixtures/xmod-shadow.elm tools/qbe/fixtures/xmod-base.mid tools/qbe/fixtures/xmod-shadow.mid
+# F3 xmod-pass — `OPtr` (P3): an exported defun whose SIGNATURE spells
+# `*Geo.Pt`.  The exporter's own defun spells `*Pt` (bare), the export declares
+# `*Geo.Pt`, and `exportMismatch` DE-QUALIFIES the export's own prefix before
+# comparing — so a legal line does not refuse.  The call site is checked
+# NOMINALLY (`project (OPtr s) = TPtr (PStruct s)`, `argOk`'s `expected ==
+# actual` for pointers), which is what F4 then exercises in the negative.
+run_mid xmod-pass XmodPassRun.main tools/qbe/fixtures/xmod-pass.elm tools/qbe/fixtures/xmod-geo.mid tools/qbe/fixtures/xmod-pass.mid
+# F7c xmod-valslocal — THE §S4 DETECTOR, and the row to run BEFORE any table is
+# switched: a LOCAL of an imported ROOTABLE struct with a `val` field, written,
+# then read after a churning allocation.  It prints 1 only when the tables that
+# decide rooting (`structValFieldWords`/`structUnrooted`, via `parsed.decls`)
+# see the INJECTED declaration; if any of them read the pre-injection decls the
+# word is unrooted and the read after the scavenge is stale (the F2b class:
+# right at a large heap, 0 at QBE_HEAP_MB=16).  run_mid's churn arm is the
+# detector; the default-heap run is the control.
+run_mid xmod-valslocal XmodValsRun.main tools/qbe/fixtures/xmod-valslocal.elm tools/qbe/fixtures/xmod-vals.mid tools/qbe/fixtures/xmod-valslocal.mid
+# F6 xmod-mutual — MUTUAL RECURSION ACROSS THE BOUNDARY, by POINTER (S7/B4).
+# The header-first pass resolves the module CYCLE; the body spells `Ma.A` (an
+# importer names a foreign type qualified) and `B` (its own), and the injected
+# `Ma.A`'s field arrives as bare `*B` — §B3's ONE view-dependent rename, whose
+# failure mode is a J11 in this very file.  Prints 7.
+run_mid xmod-mutual XmodMutualRun.main tools/qbe/fixtures/xmod-mutual.elm tools/qbe/fixtures/xmod-ma.mid tools/qbe/fixtures/xmod-mb.mid
+# F4 xmod-mismatch — REFUSES BY NAME.  Mismatch's own `Link` has the SAME layout
+# as LinkBase's (one word) and is still a DIFFERENT type: identity is (module
+# name, bare name), and `coerce` admits no `*S1 -> *S2`.  A structural rule
+# would accept this program silently; the row pins the refusal.
+run_midsref xmod-mismatch XmodMismatchRun.main tools/qbe/fixtures/xmod-mismatch.elm "needs *LinkBase.Link, got *Link" tools/qbe/fixtures/xmod-linkbase.mid tools/qbe/fixtures/xmod-mismatch.mid
+# F5 xmod-private — a struct the owner DECLARES and does NOT export refuses by
+# the reason that is true, not as an unknown name (§B2/S10): the resolver knows
+# Priv is in the group, so the checker's J11 names the privacy boundary.
+run_midsref xmod-private XmodSnoopRun.main tools/qbe/fixtures/xmod-snoop.elm "which module Priv does not" tools/qbe/fixtures/xmod-priv.mid tools/qbe/fixtures/xmod-snoop.mid
+# F6neg — the SAME two structs BY VALUE: no finite layout, refused through the
+# EXISTING `structSizeOf` walk over the effective decls.  The pair is the
+# evidence: refuse-nothing fails this row, refuse-everything fails F6.
+run_midsref xmod-mutual-byvalue XmodMnegRun.main tools/qbe/fixtures/xmod-mneg.elm "contains itself BY VALUE (A -> CycB.B -> A)" tools/qbe/fixtures/xmod-cyc-a.mid tools/qbe/fixtures/xmod-cyc-b.mid
+# F7a xmod-union-param — the §S4 seat for a UNION-carrying struct is UNREACHABLE
+# (a struct value can only be made by a local, and J18 refuses that local), so
+# the live refusal is J18 by the IMPORTED name, fired at the importer's local in
+# `P.enter`.  This row proves the unrootable set reads the EFFECTIVE decls: a
+# checker seeing only the module's own decls would refuse J11 ("no such struct")
+# rather than J18.
+run_midsref xmod-union-param XmodUparamRun.main tools/qbe/fixtures/xmod-uparam.elm "'U.Box b' — a struct local whose reference field sits in a union block" tools/qbe/fixtures/xmod-u.mid tools/qbe/fixtures/xmod-uparam.mid
+# F7b xmod-union-local — the same J18 at a plain local, one defun.
+run_midsref xmod-union-local XmodUlocalRun.main tools/qbe/fixtures/xmod-ulocal.elm "'U.Box b' — a struct local whose reference field sits in a union block" tools/qbe/fixtures/xmod-u.mid tools/qbe/fixtures/xmod-ulocal.mid
+# THE RESOLVER'S OWN REFUSALS (the negatives this unit added, each pinned so it
+# cannot become an opinion): a duplicate type export (two files, one module
+# header) BEFORE any check; the export CLOSURE at the owner; a DOTTED
+# declaration name; and the two signature rules of §S2/R10.
+run_midsref xmod-dup XmodDupRun.main tools/qbe/fixtures/xmod-dup.elm "is exported by two modules" tools/qbe/fixtures/xmod-dup1.mid tools/qbe/fixtures/xmod-dup2.mid
+run_midsref xmod-unexp XmodUnexpRun.main tools/qbe/fixtures/xmod-unexp.elm "which module Unex does not export" tools/qbe/fixtures/xmod-unexp.mid
+run_midsref xmod-dotted XmodDottedRun.main tools/qbe/fixtures/xmod-dotted.elm "is dotted" tools/qbe/fixtures/xmod-dotted.mid
+run_midsref xmod-fptr XmodFptrRun.main tools/qbe/fixtures/xmod-fptr.elm "is not a type of module" tools/qbe/fixtures/xmod-fptr.mid
+run_midsref xmod-privsig XmodPrivsigRun.main tools/qbe/fixtures/xmod-privsig.elm "but module Privsig does" tools/qbe/fixtures/xmod-privsig.mid
 
 # M4 (goal 1): the LOUD header-mismatch refusal — importmis.elm imports
 # `Mismatch`, but Mismatch.mid declares `module Othername`; the reader refuses

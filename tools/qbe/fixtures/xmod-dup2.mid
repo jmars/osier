@@ -1,0 +1,13 @@
+// xmod-dup2.mid — the DUPLICATE TYPE EXPORT refusal, half 2 (see xmod-dup1.mid):
+// the same module name and the same exported type name, a different layout.
+module Dup
+
+export type Dup.S
+
+export Dup.go : val -> val
+
+struct S { a : word; b : word; }
+
+defun Dup.go(dummy : val) -> val {
+  return dummy;
+}

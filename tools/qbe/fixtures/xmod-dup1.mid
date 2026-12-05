@@ -1,0 +1,23 @@
+// xmod-dup1.mid — the DUPLICATE TYPE EXPORT refusal, half 1 (plan §C S1c / R4):
+// two files claiming ONE module name, each exporting a type called `S`.
+//
+// The natural carrier of a group's export table is `Dict.fromList`, which keeps
+// ONE of two equal keys SILENTLY — so the resolver must refuse the duplicate
+// BEFORE any module is checked.  Its twin message (`userCollisions` rule (b))
+// exists for defun keys for the same reason; a TYPE export needs its own
+// because it never reaches that table.
+//
+// This file also declares `Dup.go`, and so does xmod-dup2.mid: the two files
+// really are one module, which is what makes the export a duplicate.  The
+// resolver's refusal fires first (it runs before any check or collision walk).
+module Dup
+
+export type Dup.S
+
+export Dup.go : val -> val
+
+struct S { k : word; }
+
+defun Dup.go(dummy : val) -> val {
+  return dummy;
+}

@@ -377,6 +377,16 @@ The atoms, matching §2.5's three classes and the Osier names they map to:
   * `OCon name args` — an UPPERCASE type constructor, applied or bare:
     `Val Int`, `Word`, `Ref s`, `Int`.  `OCon "Word" []` is the opaque
     word; `OCon "Val" [...]` the boxed value type.
+  * `OPtr name` — `*<Mod>.<Name>`, a pointer to a STRUCT another module of
+    this compile group exports (`*Geo.Pt`, handoff-midc-xmod-types B6).
+    It is the ONLY shape a struct takes in an export signature: a struct
+    RESULT and a struct PARAMETER are not in the ABI (`validateSig` /
+    `validateParams`), and the pointer is what the word ABI already
+    carries.  The name is spelled QUALIFIED because it must name an
+    exporter; the exporter's own defun spells its struct BARE (`*Pt`),
+    which is why `exportMismatch` DE-QUALIFIES an `OPtr` whose prefix is
+    the export key's own module before comparing.  To the Osier side an
+    `OPtr` is the opaque `Word`, exactly like `word` (`otyToElm`).
   * `OArrow` — `->`, right-associative.
   * `OForall`/`OExists` — `forall s. T` / `exists s. T` (CARRIED, not
     checked or erased in M2).
@@ -392,6 +402,7 @@ type OTy
     | OWord
     | OVar String
     | OCon String (List OTy)
+    | OPtr String
     | OArrow OTy OTy
     | OForall String OTy
     | OExists String OTy
@@ -447,11 +458,22 @@ every lowerer/checker already consumes (the header and the declarations
 are NOT lowered — they ride beside the program, consumed by the
 A1 checker (J11/J14) to build the struct/enum tables and the A2 lowerer to
 lay out fields; an `extern` rides the same slot and is CONSULTED BY NO ONE
-yet, cffi U2's typed call boundary being what reads it).  v1 has NO
-cross-module import: these declarations are
-FILE-SCOPED to their own `.mid` module — a `*S` in one module cannot name
-a struct declared in another (pointers cross a module boundary only as
-the opaque `word`/`*word` the plan §2.5 already pins).
+yet, cffi U2's typed call boundary being what reads it).  These
+declarations are FILE-SCOPED to their own `.mid` module: a `*S` in one
+module cannot name a struct declared in another UNLESS the declaring
+module exports that type.
+
+`typeExports` is this module's `export type <Mod>.<Name>` lines, verbatim
+and qualified — carried out of the parse so the loader's resolver
+(`Mid.QbeModule`'s type-import pass) can check ownership, duplicates and
+the export-closure rule, then INJECT the exporter's declaration into each
+importer's `decls` under the qualified name.  `typeModules` is the same
+pass's answer for the group (module name -> the bare type names it
+exports), which is what lets the checker's J11 seat say WHY a dotted name
+resolves to nothing — a private type of a module that IS in the compile
+reads differently from a module that is not.  Both are empty for a
+standalone module (the runtime lane, `checkProgram`'s decl-less door), so
+nothing below a single `.mid`'s parse can move.
 
 `source` is the EXACT module text this AST was parsed from, verbatim —
 never a re-render of the tree.  It rides the AST so that a diagnostic
@@ -462,6 +484,8 @@ downstream reads it, so it cannot move an emitted byte.
 -}
 type alias Module =
     { header : Header
+    , typeExports : List String
+    , typeModules : Dict String (List String)
     , decls : List Decl
     , defuns : List Defun
     , source : String

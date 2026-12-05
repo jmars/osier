@@ -3566,6 +3566,28 @@ midrefuse32() {
   add_check midrefuse32 "$name" "" "$exp" "" "" "$elm" "" midrefuse32 "$elm $*"
 }
 
+# midrun <name> <expected-stdout> <elm> <src>... — the GREEN xmod rows: the
+# group compiles, the binary runs `<Mod>.main` (the module scanned from the
+# driver header) and stdout must equal <expected>, on the DEFAULT heap AND under
+# the churn arm (QBE_HEAP_MB=16) where an unrooted reference reads stale instead
+# of crashing (the F7c row's whole point).
+#
+# It registers NO compile group and builds its own binary: the shared PHASE 2.5
+# pool builds every row with ONE environment, and `midrun32` has to hand qbe-mk
+# `QBE_WORDWIDTH=32` — a per-row env the pool cannot express.
+midrun() {
+  local name="$1" exp="$2" elm="$3"; shift 3
+  add_check midrun "$name" "main" "$exp" "" "" "$elm" "" midrun "$elm $*"
+}
+
+# midrun32 — the same group at `QBE_WORDWIDTH=32` (plan §B7 (i): the imported
+# layout is width-INVARIANT, so the SAME value must come out; a declaration can
+# carry no width-dependent form, so there is nothing to differ).
+midrun32() {
+  local name="$1" exp="$2" elm="$3"; shift 3
+  add_check midrun32 "$name" "main" "$exp" "" "" "$elm" "" midrun32 "$elm $*"
+}
+
 
 givenrow a3_given_show   main "$(read_expected a3_given_show)"
 givenrow a3_given_decode main "$(read_expected a3_given_decode)"
@@ -3809,46 +3831,73 @@ elmerr p0_bare_jsarray 'cannot unify a with P0BareJsArray.JsArray'
 # bare `Word` in the scheme; a source-spelled `Word` self-qualifies instead.
 add_check natrun p0_bare_word main "$(read_expected p0_bare_word)" "" "" "$FIX/p0_bare_word.elm" "" p0_bare_word "$FIX/p0_bare_word.elm"
 
-# ========== CROSS-MODULE TYPE IMPORTS — PHASE 0+1 (xmod F1..F7) ============
+# ========== CROSS-MODULE TYPE IMPORTS — P2 THE RESOLVER + P3 `OPtr` ========
 #
-# handoff-midc-xmod-types, PHASE 0 (the red-first fixtures) + PHASE 1 (the
-# `export type <Mod>.<Name>` grammar).  The FIXTURES live in
-# tools/qbe/fixtures/ (with the other user `.mid` groups) and the plan §4 (D)
-# enumerates them; THIS registration is the dev-loop oracle (`--only 'xmod-'`),
-# and tools/qbe/qbe-check.sh carries the same rows in the runner where the 19
+# handoff-midc-xmod-types.  The FIXTURES live in tools/qbe/fixtures/ (with the
+# other user `.mid` groups) and the plan §4 (D) enumerates them; THIS
+# registration is the dev-loop oracle (`--only 'xmod-'`), and
+# tools/qbe/qbe-check.sh carries the same rows in the runner where the 19
 # `run_mid` rows live. Both point at ONE copy of each fixture, so they cannot
 # disagree about what is measured.
 #
-# EVERY ROW IS A REFUSAL ROW TODAY AND THAT IS THE PASS CONDITION (red-first):
-# the resolver (§B3/P2) and `OPtr` (§B6/P3) are the NEXT units, so what this
-# file can pin today is the SEAT and the MESSAGE. A row that PASSED today would
-# be the finding — it would mean the fixture does not exercise the gap — and
-# each fixture's own header says which phase moves it, so the next unit knows
-# what each row becomes (a `run` row with a frozen golden, or a different
-# message at the same seat).
+# THE ROWS FLIPPED, one seat at a time, and each green row's VALUE is the
+# evidence (measured on this unit's tree, not asserted): the resolver injects
+# the exporter's declaration under the qualified name, so an importer's field
+# reads, `sizeof`, casts and exported-signature calls work unchanged and the
+# layout question never arises (the offsets ARE the exporter's, re-derived from
+# its own declaration by the same functions).
+#
+#   xmod-use      34  F1  a foreign `*Shapes.Pt` binder + field reads
+#   xmod-use-w32  34  F1w the SAME at QBE_WORDWIDTH=32 (§B7 i: width-invariant)
+#   xmod-shadow   12  F2  two structs with ONE spelling (the S1a silent case:
+#                         a bare-name injection would print 4, silently)
+#   xmod-pass      3  F3  an exported defun whose signature spells `*Geo.Pt`
+#                         (P3's `OPtr`, the de-qualification rule, a nominal call)
+#   xmod-mutual    7  F6  the module CYCLE, resolved header-first; the importer
+#                         body spells `Ma.A` and the injected decl's `*Mb.B`
+#                         arrives as bare `*B` (the view-dependent rename)
+#   xmod-valslocal 1  F7c THE §S4 DETECTOR: a LOCAL of an imported ROOTABLE
+#                         struct with a `val` field, read after a churning
+#                         allocation. It prints 1 only when the five tables that
+#                         decide rooting see the EFFECTIVE decls — the row is
+#                         run on the default heap AND at QBE_HEAP_MB=16.
+#
+# AND THE REFUSALS, each BY NAME (the message is the row — an `err` with any
+# other fragment fails):
+#   xmod-mismatch       no structural coercion across namespaces (S1/B1)
+#   xmod-private        the privacy boundary: `does not export` (B2/S10)
+#   xmod-mutual-byvalue the by-value cycle chain `contains itself BY VALUE` (S7)
+#   xmod-union-param    J18 by the IMPORTED name, at the importer's local
+#   xmod-union-local    J18 by the imported name (the unrootable set reads the
+#                       effective decls)
+#   xmod-dup            two modules exporting one name (S1c/R4)
+#   xmod-unexp          the export closure at the OWNER (S8)
+#   xmod-dotted         a dotted declaration name (S1b)
+#   xmod-fptr           a signature naming ANOTHER module's type (S2/R10)
+#   xmod-privsig        a signature naming its OWN private type (S2/R10)
 #
 # `midrefuse` is `givenreject`'s twin for a group whose extra sources are USER
 # `.mid` files rather than an `.elm` module: qbe-mk/run.js classify by
 # extension (the `run_mid` lanes' rule), so the source list is the driver plus
 # its mids. It registers NO compile group — the corpus artifact set does not
 # move for a row whose compile is EXPECTED to fail.
-#
-# THE MESSAGES ARE THE POST-P1 SEATS, MEASURED on this unit's tree (the P0
-# baseline, before the grammar, is recorded in the fixture headers and the
-# result node: seven of these groups refused at PARSE — `expected ':'` on the
-# `export type` line — and the grammar is what moved them to a declaration
-# seat; the two `OPtr` fixtures moved one line down and are still PARSE).
 XMOD="$ROOT/tools/qbe/fixtures"
-midrefuse xmod-use      "pointer type '*Shapes.Pt' names no declared struct" "$XMOD/xmod-use.elm" "$XMOD/xmod-shapes.mid" "$XMOD/xmod-use.mid"
-midrefuse32 xmod-use-w32 "pointer type '*Shapes.Pt' names no declared struct" "$XMOD/xmod-use.elm" "$XMOD/xmod-shapes.mid" "$XMOD/xmod-use.mid"
-midrefuse xmod-shadow   "pointer type '*Base.Node' names no declared struct"  "$XMOD/xmod-shadow.elm" "$XMOD/xmod-base.mid" "$XMOD/xmod-shadow.mid"
-midrefuse xmod-pass     "expected a type, found"                              "$XMOD/xmod-pass.elm" "$XMOD/xmod-geo.mid" "$XMOD/xmod-pass.mid"
-midrefuse xmod-mismatch "expected a type, found"                              "$XMOD/xmod-mismatch.elm" "$XMOD/xmod-linkbase.mid" "$XMOD/xmod-mismatch.mid"
-midrefuse xmod-private  "pointer type '*Priv.Secret' names no declared struct" "$XMOD/xmod-snoop.elm" "$XMOD/xmod-priv.mid" "$XMOD/xmod-snoop.mid"
-midrefuse xmod-mutual   "struct 'A' field type '*Mb.B' names no declared struct" "$XMOD/xmod-mutual.elm" "$XMOD/xmod-ma.mid" "$XMOD/xmod-mb.mid"
-midrefuse xmod-mutual-byvalue "field type 'CycB.B' names no declared struct"  "$XMOD/xmod-mneg.elm" "$XMOD/xmod-cyc-a.mid" "$XMOD/xmod-cyc-b.mid"
-midrefuse xmod-union-param "field access on 'U.Box'"                          "$XMOD/xmod-uparam.elm" "$XMOD/xmod-u.mid" "$XMOD/xmod-uparam.mid"
-midrefuse xmod-union-local "'U.Box b'"                                        "$XMOD/xmod-ulocal.elm" "$XMOD/xmod-u.mid" "$XMOD/xmod-ulocal.mid"
+midrun   xmod-use      34 "$XMOD/xmod-use.elm" "$XMOD/xmod-shapes.mid" "$XMOD/xmod-use.mid"
+midrun32 xmod-use-w32  34 "$XMOD/xmod-use.elm" "$XMOD/xmod-shapes.mid" "$XMOD/xmod-use.mid"
+midrun   xmod-shadow   12 "$XMOD/xmod-shadow.elm" "$XMOD/xmod-base.mid" "$XMOD/xmod-shadow.mid"
+midrun   xmod-pass      3 "$XMOD/xmod-pass.elm" "$XMOD/xmod-geo.mid" "$XMOD/xmod-pass.mid"
+midrun   xmod-mutual    7 "$XMOD/xmod-mutual.elm" "$XMOD/xmod-ma.mid" "$XMOD/xmod-mb.mid"
+midrun   xmod-valslocal 1 "$XMOD/xmod-valslocal.elm" "$XMOD/xmod-vals.mid" "$XMOD/xmod-valslocal.mid"
+midrefuse xmod-mismatch "needs *LinkBase.Link, got *Link"            "$XMOD/xmod-mismatch.elm" "$XMOD/xmod-linkbase.mid" "$XMOD/xmod-mismatch.mid"
+midrefuse xmod-private  "which module Priv does not"                 "$XMOD/xmod-snoop.elm" "$XMOD/xmod-priv.mid" "$XMOD/xmod-snoop.mid"
+midrefuse xmod-mutual-byvalue "contains itself BY VALUE (A -> CycB.B -> A)" "$XMOD/xmod-mneg.elm" "$XMOD/xmod-cyc-a.mid" "$XMOD/xmod-cyc-b.mid"
+midrefuse xmod-union-param "'U.Box b' — a struct local whose reference field sits in a union block" "$XMOD/xmod-uparam.elm" "$XMOD/xmod-u.mid" "$XMOD/xmod-uparam.mid"
+midrefuse xmod-union-local "'U.Box b' — a struct local whose reference field sits in a union block" "$XMOD/xmod-ulocal.elm" "$XMOD/xmod-u.mid" "$XMOD/xmod-ulocal.mid"
+midrefuse xmod-dup      "is exported by two modules"                 "$XMOD/xmod-dup.elm" "$XMOD/xmod-dup1.mid" "$XMOD/xmod-dup2.mid"
+midrefuse xmod-unexp    "which module Unex does not export"          "$XMOD/xmod-unexp.elm" "$XMOD/xmod-unexp.mid"
+midrefuse xmod-dotted   "is dotted"                                  "$XMOD/xmod-dotted.elm" "$XMOD/xmod-dotted.mid"
+midrefuse xmod-fptr     "is not a type of module"                    "$XMOD/xmod-fptr.elm" "$XMOD/xmod-fptr.mid"
+midrefuse xmod-privsig  "but module Privsig does"                    "$XMOD/xmod-privsig.elm" "$XMOD/xmod-privsig.mid"
 
 # ==================== A5 U4: THE EXAMPLE (examples/research/a5-hkt/) =======
 #
@@ -4570,6 +4619,41 @@ dispatch() {
         err*"$exp"*) echo "PASS $name: $got"; pass=$((pass+1));;
         *) echo "FAIL $name: expected err containing [$exp], got [$got]"; fail=$((fail+1));;
       esac
+      ;;
+    midrun|midrun32)
+      # The GREEN xmod rows (see the midrun helper): the group compiles, the
+      # binary runs `<Mod>.main`, and stdout must equal the expected value on
+      # the default heap AND under the churn arm. `midrun32` builds the same
+      # group at QBE_WORDWIDTH=32, so the row proves the imported layout does
+      # not move with the value width.
+      local srcs="" s
+      for s in ${CNAT[$i]}; do
+        srcs="$srcs ${s#"$ROOT"/}"
+      done
+      mod=$(module_name "$fixfile")
+      qname="$mod.$fn"
+      local midbin
+      if [ "$kind" = midrun32 ]; then
+        midbin="$( QBE_WORDWIDTH=32 "$ROOT/tools/qbe/qbe-mk.sh" $srcs "$qname" "$ROW/$name.mid" \
+                    2>"$ROW/$name.builderr" )" || midbin=""
+      else
+        midbin="$( "$ROOT/tools/qbe/qbe-mk.sh" $srcs "$qname" "$ROW/$name.mid" \
+                    2>"$ROW/$name.builderr" )" || midbin=""
+      fi
+      if [ -z "$midbin" ] || [ ! -x "$midbin" ]; then
+        echo "FAIL $name (mid build): $(tail -c 300 "$ROW/$name.builderr" 2>/dev/null)"
+        fail=$((fail+1)); return
+      fi
+      got="$(timeout 60 "$midbin" "$qname" 2>&1)"
+      if [ "$got" != "$exp" ]; then
+        echo "FAIL $name (mid $qname): exp[$exp] got[$got]"; fail=$((fail+1)); return
+      fi
+      local churn
+      churn="$(QBE_HEAP_MB=16 timeout 60 "$midbin" "$qname" 2>&1)"
+      if [ "$churn" != "$exp" ]; then
+        echo "FAIL $name (mid churn QBE_HEAP_MB=16): exp[$exp] got[$churn]"; fail=$((fail+1)); return
+      fi
+      echo "PASS $name (mid $qname) -> $got (churn identical)"; pass=$((pass+1))
       ;;
     midrefuse|midrefuse32)
       # The xmod rows' loud-refusal check (see the midrefuse helper): the
