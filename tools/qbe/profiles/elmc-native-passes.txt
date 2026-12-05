@@ -1,0 +1,158 @@
+rows 923 samples 568714
+
+bucket                                                           samples       % symbols
+1 RT RUNTIME (=-eq, alloc, GC, cons, apply, str)                  405422   71.3%     96
+3 LAYOUT TABLE MACHINERY (Mid.RtLang.Check)                        87285   15.3%     55
+2 DATA STRUCTURES (Dict/Set/List/Prelude/Array)                    51872    9.1%     90
+D libc allocator/mem                                                8496    1.5%      7
+5 parse                                                             5747    1.0%    178
+B lower/peephole/emit                                               3160    0.6%    213
+Y other (q_Mid)                                                     1567    0.3%     81
+Y other (rt_call2r)                                                 1366    0.2%      1
+Y other (q_char-code)                                               1144    0.2%      1
+Y other (rt_glob_addr)                                              1108    0.2%      1
+Y other (q_string?)                                                  362    0.1%      1
+6 infer/typecheck                                                    301    0.1%     79
+Y other (q_number?)                                                  165    0.0%      1
+Y other (_init)                                                      146    0.0%      1
+Y other (clo7158_Dict)                                               122    0.0%      1
+4 lowerer (Mid.RtLang.LowerToIr)                                     119    0.0%     29
+Y other (q_Maybe)                                                     51    0.0%      2
+Y other (q_substring)                                                 20    0.0%      1
+Y other (clo1941_)                                                    17    0.0%      1
+A affine                                                              17    0.0%     12
+Y other (q_cn)                                                        15    0.0%      1
+7 lift/fromast                                                        15    0.0%      7
+Y other (clo1817_)                                                    14    0.0%      1
+Y other (q_affine$Prelude)                                            14    0.0%      1
+Y other (clo1857_)                                                    12    0.0%      1
+Y other (q_shen)                                                      12    0.0%      1
+Y other (clo1670_)                                                    11    0.0%      1
+Y other (q_Tuple)                                                     11    0.0%      3
+Y other (q_bitwise-shift-right-zf)                                    10    0.0%      1
+Y other (clo1661_)                                                     9    0.0%      1
+Y other (q_bitwise-and)                                                8    0.0%      1
+Y other (clo1453_Mid)                                                  6    0.0%      1
+Y other (clo1663_)                                                     6    0.0%      1
+Y other (q_<-address)                                                  6    0.0%      1
+Y other (q_bitwise-shift-left)                                         6    0.0%      1
+Y other (q_Char)                                                       6    0.0%      3
+Y other (q_Elm)                                                        6    0.0%      4
+9 defunc                                                               5    0.0%      4
+Y other (clo7341_)                                                     4    0.0%      1
+Y other (q_c-strlen)                                                   4    0.0%      1
+Y other (q_Lower)                                                      4    0.0%      2
+Y other (clo1917_)                                                     3    0.0%      1
+Y other (q_cons?)                                                      3    0.0%      1
+Y other (clo1364_)                                                     2    0.0%      1
+Y other (clo1825_)                                                     2    0.0%      1
+Y other (clo1872_)                                                     2    0.0%      1
+Y other (clo7147_Mid)                                                  2    0.0%      1
+Y other (clo815_)                                                      2    0.0%      1
+Y other (q_Result)                                                     2    0.0%      2
+Y other (clo1078_)                                                     1    0.0%      1
+Y other (clo1416_Mid)                                                  1    0.0%      1
+Y other (clo1430_Mid)                                                  1    0.0%      1
+Y other (clo1454_Mid)                                                  1    0.0%      1
+Y other (clo1531_)                                                     1    0.0%      1
+Y other (clo1815_)                                                     1    0.0%      1
+Y other (clo1818_)                                                     1    0.0%      1
+Y other (clo1831_)                                                     1    0.0%      1
+Y other (clo1833_)                                                     1    0.0%      1
+Y other (clo1841_)                                                     1    0.0%      1
+Y other (clo1919_)                                                     1    0.0%      1
+Y other (clo1953_)                                                     1    0.0%      1
+Y other (clo1957_)                                                     1    0.0%      1
+Y other (clo2144_)                                                     1    0.0%      1
+Y other (clo3100_Mid)                                                  1    0.0%      1
+Y other (clo3326_)                                                     1    0.0%      1
+Y other (clo3330_)                                                     1    0.0%      1
+Y other (clo4227_ParserWithComments)                                   1    0.0%      1
+Y other (clo4594_Dict)                                                 1    0.0%      1
+Y other (clo4771_)                                                     1    0.0%      1
+Y other (clo6661_)                                                     1    0.0%      1
+Y other (clo809_)                                                      1    0.0%      1
+Y other (clo990_)                                                      1    0.0%      1
+Y other (q_Parser)                                                     1    0.0%      1
+Y other (q_ParserWithComments)                                         1    0.0%      1
+
+== top symbols inside RT RUNTIME
+21.35% (cum 21.31%)  q_Rt.=
+12.38% (cum 33.66%)  q_Rt.symEq
+10.01% (cum 43.66%)  q_Rt.gcAlloc
+ 5.12% (cum 48.77%)  q_Rt.vecStoreYoung
+ 3.54% (cum 56.66%)  q_Rt.conFill
+ 2.55% (cum 62.37%)  q_Rt.allocKind
+ 1.56% (cum 67.90%)  q_Rt.con
+ 1.45% (cum 70.81%)  q_Rt.char-code
+ 1.27% (cum 72.08%)  q_Rt.bytesEqGo
+ 1.27% (cum 73.35%)  q_Rt.allocCons
+ 1.15% (cum 75.70%)  q_Rt.cons
+ 1.14% (cum 76.83%)  q_Rt.applyGo
+ 0.99% (cum 77.83%)  q_Rt.gcSweep
+ 0.75% (cum 79.34%)  q_Rt.closureFill
+ 0.55% (cum 83.54%)  q_Rt.apply
+ 0.51% (cum 85.65%)  q_Rt.applyPartGo
+ 0.45% (cum 87.09%)  q_Rt./
+ 0.43% (cum 87.52%)  q_Rt.*
+ 0.42% (cum 87.94%)  q_Rt.gcScavCopyWords
+ 0.36% (cum 89.48%)  q_Rt.rootPush
+ 0.34% (cum 90.17%)  q_Rt.closure
+ 0.33% (cum 90.50%)  q_Rt.gcMarkPtr
+ 0.32% (cum 91.15%)  q_Rt.rootPop
+ 0.32% (cum 91.47%)  q_Rt.deepEq
+ 0.26% (cum 92.87%)  q_Rt.gcScavPtr
+ 0.24% (cum 93.61%)  q_Rt.emptylist
+ 0.19% (cum 94.82%)  q_Rt.-
+ 0.18% (cum 95.00%)  q_Rt.gcScavValueArray
+ 0.18% (cum 95.54%)  q_Rt.number?
+ 0.17% (cum 95.71%)  q_Rt.copyWordsGo
+ 0.15% (cum 95.86%)  q_Rt.gcScanValueArray
+ 0.13% (cum 96.54%)  q_Rt.gcScavValue
+ 0.12% (cum 96.78%)  q_Rt.vecEq
+ 0.12% (cum 96.90%)  q_Rt.gcPromoteAlloc
+ 0.12% (cum 97.02%)  q_Rt.string?
+ 0.11% (cum 97.13%)  q_Rt.globalClosure
+ 0.10% (cum 97.33%)  q_Rt.copyWords
+ 0.09% (cum 97.42%)  q_Rt.gcClearClasses
+ 0.07% (cum 97.90%)  q_Rt.gcMarkValue
+ 0.06% (cum 98.10%)  q_Rt.byteCopyGo
+ 0.06% (cum 98.15%)  q_Rt.vecStorePlain
+ 0.06% (cum 98.27%)  q_Rt.rootPushValueArray
+ 0.05% (cum 98.37%)  q_Rt.gcDrain
+ 0.05% (cum 98.42%)  q_Rt.gcScavDrain
+ 0.03% (cum 98.81%)  q_Rt.recGetGo
+ 0.02% (cum 99.02%)  q_Rt.substring
+ 0.01% (cum 99.09%)  q_Rt.applyTailGo
+ 0.01% (cum 99.11%)  q_Rt.toI32
+ 0.01% (cum 99.16%)  q_Rt.c-strlen
+ 0.01% (cum 99.18%)  q_Rt.+
+ 0.01% (cum 99.23%)  q_Rt.fillGo
+ 0.01% (cum 99.24%)  q_Rt.strOf
+ 0.01% (cum 99.25%)  q_Rt.cn2
+ 0.01% (cum 99.27%)  q_Rt.joinLen
+ 0.01% (cum 99.30%)  q_Rt.rootPushPtr
+ 0.01% (cum 99.33%)  q_Rt.joinFill
+ 0.01% (cum 99.34%)  q_Rt.bytesToStr
+ 0.01% (cum 99.36%)  q_Rt.>
+ 0.01% (cum 99.37%)  q_Rt.countGo
+ 0.00% (cum 99.45%)  q_Rt.recGet
+ 0.00% (cum 99.47%)  q_Rt.shen.bytes->string
+ 0.00% (cum 99.50%)  q_Rt.digitCount
+ 0.00% (cum 99.54%)  q_Rt.>=
+ 0.00% (cum 99.58%)  q_Rt.bitwise-and
+ 0.00% (cum 99.58%)  q_Rt.bitwise-shift-right-zf
+ 0.00% (cum 99.60%)  q_Rt.memGo
+ 0.00% (cum 99.60%)  q_Rt.numText
+ 0.00% (cum 99.61%)  q_Rt.apply-tail
+ 0.00% (cum 99.64%)  q_Rt.numFill
+ 0.00% (cum 99.68%)  q_Rt.cn
+ 0.00% (cum 99.68%)  q_Rt.stage-apply
+ 0.00% (cum 99.72%)  q_Rt.<
+ 0.00% (cum 99.73%)  q_Rt.<-address
+ 0.00% (cum 99.73%)  q_Rt.bitwise-shift-left
+ 0.00% (cum 99.73%)  q_Rt.cStrFill
+ 0.00% (cum 99.77%)  q_Rt.countL
+ 0.00% (cum 99.80%)  q_Rt.recUpdCopy
+ 0.00% (cum 99.84%)  q_Mid.Rt.startsAt$lift_6
+ 0.00% (cum 99.85%)  q_Rt.gcScavRoots

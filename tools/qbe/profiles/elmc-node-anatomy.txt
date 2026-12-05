@@ -1,0 +1,71 @@
+## node lane, one-source nested batch; samples 210691 wall 220.6 s at loadavg 23
+
+### responsible elm function, top 20
+ 106440  50.5%  $author$project$Mid$RtLang$Check$structsOf
+  35407  16.8%  $author$project$Mid$RtLang$Check$firstRepeat
+  21475  10.2%  $author$project$Mid$RtLang$Check$duplicateMemberName
+  12100   5.7%  (top-level driver)
+   8573   4.1%  $elm$core$List$concat
+   8265   3.9%  $elm$core$List$reverse
+   2836   1.3%  $author$project$Mid$RtLang$Check$structNames
+   2118   1.0%  lowerKeys
+   1694   0.8%  $author$project$Mid$RtLang$Check$structValFieldWords
+    988   0.5%  $author$project$Mid$RtLang$Check$structUnrooted
+    900   0.4%  value
+    848   0.4%  $author$project$Mid$RtLang$Check$widthSizeAlign
+    805   0.4%  $author$project$Mid$RtLang$Check$memberFieldNames
+    528   0.3%  values
+    527   0.3%  $author$project$Main$compileAllReport
+    487   0.2%  unsafeScan
+    477   0.2%  $author$project$Mid$Qbe$Lower$mangle
+    437   0.2%  $author$project$Mid$RtLang$Check$wordIndexed
+    405   0.2%  surf
+    392   0.2%  $author$project$Mid$RtLang$Parse$parseModule
+
+### per-pass (responsible-function attribution)
+ 170950  81.1%  midc check (R)
+   5901   2.8%  driver
+    925   0.4%  peephole/emit
+    878   0.4%  lower
+    696   0.3%  parse
+    358   0.2%  infer/typecheck
+    150   0.1%  lift/collect
+    144   0.1%  fromast
+    116   0.1%  affine
+     51   0.0%  defunc
+
+### unclassified (top 12)
+  12100   5.7%  (top-level driver)
+   8573   4.1%  $elm$core$List$concat
+   8265   3.9%  $elm$core$List$reverse
+    388   0.2%  $elm$core$Dict$fromList
+    184   0.1%  $elm$core$List$length
+    165   0.1%  wrapModuleLoad
+    165   0.1%  $elm$core$String$toList
+    102   0.0%  spliced
+     71   0.0%  block
+     48   0.0%  $elm$core$Dict$toList
+     46   0.0%  refs
+     39   0.0%  step
+
+### raw self, top 20
+  98636  46.8%  (anon)
+  19651   9.3%  _Utils_eq
+  18584   8.8%  A2
+   8819   4.2%  A5
+   8427   4.0%  $author$project$Mid$RtLang$Check$duplicateMemberName
+   8215   3.9%  _List_Cons
+   7755   3.7%  _Utils_eqHelp
+   6608   3.1%  (garbage collector)
+   4670   2.2%  (program)
+   3975   1.9%  A3
+   3406   1.6%  $author$project$Mid$RtLang$Check$memberFieldNames
+   2928   1.4%  A4
+   2800   1.3%  _Utils_cmp
+   1892   0.9%  F2
+   1783   0.8%  _Utils_Tuple2
+   1661   0.8%  F
+   1569   0.7%  $elm$core$Result$Ok
+   1537   0.7%  $author$project$Mid$RtLang$Check$firstRepeat
+   1485   0.7%  A8
+   1432   0.7%  $author$project$Mid$RtLang$Check$widthSizeAlign
