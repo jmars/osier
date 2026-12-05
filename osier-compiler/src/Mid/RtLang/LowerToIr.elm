@@ -1,6 +1,8 @@
 module Mid.RtLang.LowerToIr exposing
     ( lowerModule
+    , lowerModuleAt
     , lowerProgram
+    , lowerProgramAt
     )
 
 {-| Mid.RtLang.LowerToIr — the surface language's LOWERER (tier-2 plan,
@@ -178,6 +180,7 @@ type alias St =
     , floatRet : Set String
     , ret : Ast.Type
     , cells : Dict String () -- B4: the AUTO-CELL set — every binder assigned anywhere in this defun
+    , width : Int -- (phase 1 sub-phase 2) THE TARGET WIDTH, for the width constants only
     }
 
 
@@ -711,8 +714,26 @@ struct table to read (they can only fire on a structless program — the
 runtime lane, which uses none of the A2 spellings yet).
 -}
 lowerProgram : Program -> Result MidcError (List Defun)
-lowerProgram program =
-    lowerAll [] (floatRetTable program) [] program
+lowerProgram =
+    lowerProgramAt 64
+
+
+{-| (phase 1 sub-phase 2) THE WIDTH-CARRYING ENTRY, for the WIDTH CONSTANTS
+(`Ast.WidthConst`): they are builtins the checker types as `word` and the
+LOWERER resolves to the width's literal (`buildBuiltin`), so a lane that can
+compile at 32 must call this, never the eight-byte default.
+
+WHY THE DEFAULT STILL EXISTS.  `lowerModule`/`lowerProgram` are what
+TestMain's fixture drivers call, and a `.mid` FIXTURE carries no width
+constant; the runtime lane (`Mid.Rt.loadText`) and the user lane
+(`Mid.Rt.checkLowerUserModuleAt`) both have the width in hand and call the
+`At` door.  An eight-byte default is the same answer the text splice always
+gave a caller that did not say otherwise (`Rt.spliceArm`: anything that is
+not 32 is 64).
+-}
+lowerProgramAt : Int -> Program -> Result MidcError (List Defun)
+lowerProgramAt width program =
+    lowerAll width [] (floatRetTable program) [] program
 
 
 {-| Lower a whole MODULE — the decl-carrying entry the user lane and the
@@ -722,8 +743,16 @@ field/index arms read the SAME struct table the A1 checker laid out from
 second copy to skew).
 -}
 lowerModule : Module -> Result MidcError (List Defun)
-lowerModule module_ =
-    lowerAll module_.decls (floatRetTable module_.defuns) [] module_.defuns
+lowerModule =
+    lowerModuleAt 64
+
+
+{-| `lowerModule` at an EXPLICIT width — the door the runtime and user lanes
+use (see `lowerProgramAt` for why the widthless one survives).
+-}
+lowerModuleAt : Int -> Module -> Result MidcError (List Defun)
+lowerModuleAt width module_ =
+    lowerAll width module_.decls (floatRetTable module_.defuns) [] module_.defuns
 
 
 {-| F10 — the MODULE's `-> float` defun keys: the surface mirror of
@@ -755,27 +784,27 @@ floatRetTable defuns =
         defuns
 
 
-lowerAll : List Decl -> Set String -> List Defun -> Program -> Result MidcError (List Defun)
-lowerAll decls floatRet acc program =
+lowerAll : Int -> List Decl -> Set String -> List Defun -> Program -> Result MidcError (List Defun)
+lowerAll width decls floatRet acc program =
     case program of
         [] ->
             Ok (List.reverse acc)
 
         d :: rest ->
-            case lowerDefun decls floatRet d of
+            case lowerDefun width decls floatRet d of
                 Err msg ->
                     Err msg
 
                 Ok idef ->
-                    lowerAll decls floatRet (idef :: acc) rest
+                    lowerAll width decls floatRet (idef :: acc) rest
 
 
 {-| L3's defun shape, identical to the DSL's `lam` (RtPrims.elm:388-393):
 params are binders with ids 1..n in order (the DSL's `p1..p5` convention),
 the body is the block's lowered value.
 -}
-lowerDefun : List Decl -> Set String -> Ast.Defun -> Result MidcError Defun
-lowerDefun decls floatRet d =
+lowerDefun : Int -> List Decl -> Set String -> Ast.Defun -> Result MidcError Defun
+lowerDefun width decls floatRet d =
     let
         params =
             paramBinders 1 d.params
@@ -790,6 +819,7 @@ lowerDefun decls floatRet d =
             , floatRet = floatRet
             , ret = d.ret
             , cells = assignedNames d.body
+            , width = width
             }
 
         -- PARAMCELL: a param whose name is ASSIGNED anywhere is in `cells`, so
@@ -2972,7 +3002,7 @@ lowerBuiltin st b args =
                 es2 =
                     boxBuiltinArgs st b args es
             in
-            case buildBuiltin b es2 of
+            case buildBuiltin st.width b es2 of
                 Err inner ->
                     Err (internal st ("builtin '" ++ builtinName b ++ "'") inner.rule)
 
@@ -2980,9 +3010,61 @@ lowerBuiltin st b args =
                     Ok ( st1, ie )
 
 
-buildBuiltin : Builtin -> List Exp -> Result MidcError Exp
-buildBuiltin b es =
+{-| (phase 1 sub-phase 2) A WIDTH CONSTANT's IR node, from the width.
+
+The VALUES are the retired text substitution's own answers, and so is the
+SHAPE: `VALBYTES`/`HDRBYTES`/`VALBYTES<k>` were substituted as decimal
+literals and stay `Lit (LNumber n)`; `RSBIT`/`FWDBIT` were substituted as the
+two-factor PRODUCTS the surface would otherwise have to spell out
+(`(1073741824 * 2147483648)`), so at eight bytes they stay a `RawBin RMul`
+over two literals — one `Lit` carrying the folded 2^61 would be a different
+tree and would move the emitted .ssa.  At four bytes both are the small
+literal the substitution wrote.
+
+`width /= 32` answers the eight-byte values, the same test `Rt.spliceArm`
+made (`at32 = width == 32`).
+-}
+widthConstNode : Int -> Ast.WidthConst -> Exp
+widthConstNode width w =
+    let
+        unit =
+            if width == 32 then
+                4
+
+            else
+                8
+    in
+    case w of
+        Ast.ValBytes ->
+            Lit (LNumber unit)
+
+        Ast.ValBytesAt k ->
+            Lit (LNumber (k * unit))
+
+        Ast.HdrBytes ->
+            Lit (LNumber (2 * unit))
+
+        Ast.RsBit ->
+            if width == 32 then
+                Lit (LNumber 268435456)
+
+            else
+                Unsafe (RawBin { op = RMul, a = Lit (LNumber 1073741824), b = Lit (LNumber 2147483648) })
+
+        Ast.FwdBit ->
+            if width == 32 then
+                Lit (LNumber 536870912)
+
+            else
+                Unsafe (RawBin { op = RMul, a = Lit (LNumber 2147483648), b = Lit (LNumber 2147483648) })
+
+
+buildBuiltin : Int -> Builtin -> List Exp -> Result MidcError Exp
+buildBuiltin width b es =
     case b of
+        WidthConst w ->
+            Ok (widthConstNode width w)
+
         MkNum ->
             buildMk RtLayout.tagNumber es
 

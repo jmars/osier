@@ -371,27 +371,22 @@ paramWords decls p =
 blank every dropped line (marker and unkept body alike — a dropped line leaves
 its ROW behind, see `loadArm`), and refuse a malformed file loudly.
 
-(VAL-REMOVAL V1/U1c-1 D9) IT SPLICES ON TWO INDEPENDENT AXES.  The ARM axis is
-perf VR3c's: `QBE_VAL-ONLY` / `QBE_WORDVAL-ONLY`, one kept.  The WIDTH axis is
-the 4-byte word's: `QBE_W32-ONLY` / `QBE_W64-ONLY`, one kept, nesting freely
-inside an arm region (a 4-byte-only line is normally also a word-arm-only line,
-and the two states are tracked separately so neither can swallow the other).  A
-line is KEPT iff BOTH states keep it; otherwise it is blanked, which is what
-keeps every row of `runtime.mid` at its own line number.
+THE REGIONS ARE THE ONLY TEXT MECHANISM LEFT.  The inline-constant
+substitution that used to run HERE, over the lines this function kept, is gone
+(width phase 1, sub-phase 2): `VALBYTES` .. `VALBYTES15`, `HDRBYTES`, `RSBIT`
+and `FWDBIT` are BUILTINS now (`Ast.WidthConst`), parsed like any other atom
+and resolved to the width's value by the LOWERER (`LowerToIr.buildBuiltin`).
 
-THE INLINE-CONSTANT TOKENS.  Three names are rewritten AFTER the scan, before the
-parse — `VALBYTES` (8 | 4), `RSBIT` (2^61 | 2^28) and `FWDBIT` (2^62 | 2^29).
-They exist because the collector's flag bits and the value word's stride are
-numbers a width has to change, and twin LINES for every one of them would be four
-rows per site (the region pair, the two bodies) instead of one token.  THE RULE:
-a token is only spelled in text that is either WORD-ARM-only or SHARED.  A
-`VALBYTES` in shared text would be wrong for the val arm's 40-byte cell (the token
-means the WORD ARM's word), and a token inside `QBE_VAL-ONLY` text can only ever
-mean the 8-byte answer, so it belongs as the number.  TestMain walks the file and
-pins both halves of that rule.
-
-At width 64 the substitution is a pure RENAME back to the text the sites always
-had, so the 8-byte emit is byte-identical — the corpus is the proof.
+WHY THAT MATTERS BEYOND TIDINESS.  A substring rewrite cannot tell code from
+prose, so a token that appeared in a COMMENT or a die MESSAGE was rewritten
+too — the D9 defect class (ledger #918's two `VALBYTES` inside W64-only text,
+#1153's prose fix, and `TestMain`'s `tokenRows` row exist because of it).  The
+promoted constant is a parsed name: comments are dropped before it, string
+literals are string content, and where it may appear is the checker's word
+(arity 0, class `word`).  The substitution's answers are preserved exactly, so
+no emit moves: a stride is still the width's literal, and the two bit
+constants keep the two-factor PRODUCT they were spelled as in the text (a
+folded literal would be a different tree).
 -}
 
 
@@ -480,21 +475,6 @@ spliceArm width source =
             else
                 String.startsWith marker line
 
-        -- the width's answers for the three inline constants.  Width 64 is the
-        -- text the sites always had, so the substitution is a rename there.
-        at32 : Bool
-        at32 =
-            width == 32
-
-        substituted : String -> String
-        substituted text =
-            -- PER LINE, through a TOP-LEVEL function taking the width as an
-            -- argument: an inline lambda here is lifted by the selfhost's
-            -- defunc pass into a defun whose captured-parameter count exceeds
-            -- rt_callN's 16 (`--emit-check` refused it as `go$lift_10 has
-            -- arity > 16`), so the closure stays a partial application.
-            String.join "\n" (List.map (substituteLine at32) (RtAst.splitLines text))
-
     in
     case
         go (RtAst.splitLines source)
@@ -510,95 +490,14 @@ spliceArm width source =
             Err msg
 
         Ok lines ->
-            Ok (substituted (String.join "\n" lines))
-
-
-{-| `spliceArm`'s inline-constant substitution for ONE line: the width tokens
-in `widthTokens`, at the width `at32` names.  Width 64's answers are the text
-the sites always had, so the rewrite is a rename there.
--}
-substituteLine : Bool -> String -> String
-substituteLine at32 line =
-    List.foldl (substituteOne at32) line widthTokens
-
-
-{-| THE WIDTH TOKENS, LONGEST NAME FIRST (the substitution is a plain
-substring rewrite, so `VALBYTES15` must be replaced before `VALBYTES`).
-
-`VALBYTES` is ONE value word in BYTES; `VALBYTES2` .. `VALBYTES15` are the
-k-th one, which is what an argument block's pitch needs — a value slot k lives
-at `buf + VALBYTES<k>`, one instruction at both widths, which is why the
-family exists instead of `k * VALBYTES` (that would change the emitted IL at
-64 and move the corpus).  The WORD-ARM pitch sites are `Rt.callArity`'s
-rt_callN chain and `Rt.main`'s fifteen argument cells.
-
-`HDRBYTES` is the byte size of the GC header — two value words — which is the
-offset from a block's BASE to its BODY (Rt.allocRaw's inline byte cell and
-Rt.globalClosure's hand-built block both name it).
-
-`RSBIT`/`FWDBIT` are the collector's remembered-set and forward bits.
--}
-widthTokens : List ( String, String, String )
-widthTokens =
-    [ ( "VALBYTES15", "120", "60" )
-    , ( "VALBYTES14", "112", "56" )
-    , ( "VALBYTES13", "104", "52" )
-    , ( "VALBYTES12", "96", "48" )
-    , ( "VALBYTES11", "88", "44" )
-    , ( "VALBYTES10", "80", "40" )
-    , ( "VALBYTES9", "72", "36" )
-    , ( "VALBYTES8", "64", "32" )
-    , ( "VALBYTES7", "56", "28" )
-    , ( "VALBYTES6", "48", "24" )
-    , ( "VALBYTES5", "40", "20" )
-    , ( "VALBYTES4", "32", "16" )
-    , ( "VALBYTES3", "24", "12" )
-    , ( "VALBYTES2", "16", "8" )
-    , ( "VALBYTES", "8", "4" )
-    , ( "HDRBYTES", "16", "8" )
-    , ( "RSBIT", "(1073741824 * 2147483648)", "268435456" )
-    , ( "FWDBIT", "(2147483648 * 2147483648)", "536870912" )
-    ]
-
-
-substituteOne : Bool -> ( String, String, String ) -> String -> String
-substituteOne at32 ( name, at64, at32Text ) acc =
-    replaceToken name
-        (if at32 then
-            at32Text
-
-         else
-            at64
-        )
-        acc
-
-
-{-| Replace every occurrence of `needle` with `repl`, scanned with the surface's
-own String functions (`String.replace`, `String.split` and `String.contains` are
-NOT in it — the selfhost compiles this file and refused all three names).
--}
-replaceToken : String -> String -> String -> String
-replaceToken needle repl hay =
-    replaceGo needle repl (String.length needle) 0 (String.length hay) hay ""
-
-
-replaceGo : String -> String -> Int -> Int -> Int -> String -> String -> String
-replaceGo needle repl nlen i hlen hay acc =
-    if i >= hlen then
-        acc
-
-    else if String.startsWith needle (String.dropLeft i hay) then
-        replaceGo needle repl nlen (i + nlen) hlen hay (acc ++ repl)
-
-    else
-        replaceGo needle repl nlen (i + 1) hlen hay (acc ++ String.slice i (i + 1) hay)
-
-
+            Ok (String.join "\n" lines)
 
 
 {-| (perf VR3c; VAL-REMOVAL 0.4) THE WIDTH SPLICE — `loadArm width text`
 selects the runtime TEXT for the WORD WIDTH before it is parsed (`width` is 64
-or 32, and it also picks the inline constants' substitutions — `spliceArm`).
+or 32).  THE INLINE CONSTANTS ARE NOT ITS BUSINESS ANY MORE (phase 1
+sub-phase 2): `VALBYTES`/`HDRBYTES`/`RSBIT`/`FWDBIT` are builtins the lowerer
+resolves, so this function moves LINES and nothing else.
 
 IT USED TO SELECT A REPRESENTATION ARM AS WELL, and that axis is gone: the
 40-byte {tag,payload} cell is not in the file any more (VAL-REMOVAL 0.3 deleted
@@ -609,11 +508,14 @@ the same hazard:
     // >>> QBE_W32-ONLY  ..  // <<< QBE_W32-ONLY   (kept at 32)
     // >>> QBE_W64-ONLY  ..  // <<< QBE_W64-ONLY   (kept at 64)
 
-WHY A TEXT SPLICE AND NOT A FLAG THREADED THROUGH EVERY DEFUN.  `runtime.mid`
-is the Mid SURFACE source: its strides are written as arithmetic (`* 8` vs
-`* 4`, `2^61` vs `2^28`), so the two widths cannot share a body — a body that
-tried to serve both would need a layout VALUE in the surface language, which it
-does not have.  The splice is the same discipline `run.js` already applies to
+WHY A TEXT SPLICE FOR THE REGIONS.  The remaining regions are lines a width
+cannot share: the 4-byte arm's heap reservation, its argv copy, its `copyVals`
+seat and the `rt_callw0..15` chain differ in STRUCTURE, not in a number (the
+numbers themselves — strides, header, flag bits — became constants in phase 1
+sub-phase 2, so they are no longer why a region exists).  Until the region
+families convert to `@w32`/`@w64` defun twins (phase 1 sub-phase 3), the two
+widths cannot share these bodies: a body serving both would need a layout
+VALUE in the surface language, which it does not have.  The splice is the same discipline `run.js` already applies to
 the nursery's `QBE_MIDGC_YOUNG-ONLY` region (that one is a BUILD flag and stays
 in the driver).
 
@@ -754,7 +656,7 @@ loadText width source =
                             Err (renderRuntime module_.source e)
 
                         Ok () ->
-                            case Mid.RtLang.LowerToIr.lowerModule module_ of
+                            case Mid.RtLang.LowerToIr.lowerModuleAt width module_ of
                                 Err e ->
                                     Err (renderRuntime module_.source e)
 
@@ -1361,7 +1263,7 @@ checkLowerUserModuleAt width externs parsed =
             (\_ ->
                 RtCheck.checkModuleMidc externs flags True module_ |> Result.mapError renderErr
             )
-        |> Result.andThen (\_ -> Mid.RtLang.LowerToIr.lowerModule module_ |> Result.mapError renderErr)
+        |> Result.andThen (\_ -> Mid.RtLang.LowerToIr.lowerModuleAt width module_ |> Result.mapError renderErr)
         |> Result.map
             (\lowered ->
                 let
