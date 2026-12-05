@@ -1,0 +1,1 @@
+2026-12-05T15:35:55Z	198 artifacts, 152 moved, 1 added, 0 removed	the RShl/RShAr/RShR 64-bit lift — 152 movers, all the shift mechanism (a << >> >>> site moves from =w + extsw/extuw to =l, which renumbers every temp after it); +1 group w32clos, whose gate row was registered on main without a re-freeze (the plan was 198 vs the baseline's 197 before this unit touched anything)
