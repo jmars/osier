@@ -8,6 +8,7 @@ module W32vunit exposing (main)
 -- value words — and the answer is the same at both widths when the stride is
 -- right.
 --
--- Expected stdout: 20.
+-- Expected stdout: 160 — the tuple's raw tail WORD (20 << 3), the same number
+-- at both widths.  MEASURED pre-fix: js-w32 answered 0.
 main =
     W32VUnitMid.el ( 10, 20 )
