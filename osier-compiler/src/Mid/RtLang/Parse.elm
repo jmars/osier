@@ -1735,6 +1735,13 @@ builtinCall b =
         RawSym ->
             rawSymCall
 
+        WidthConst _ ->
+            -- (phase 1 sub-phase 2) A ZERO-ARGUMENT CONSTANT: the spelling IS
+            -- the whole expression, so there is no `(` to consume.  A member
+            -- written as a call (`VALBYTES(3)`) therefore fails at the `(`,
+            -- which is right — the family has one spelling per member.
+            succeed (EBuiltin b [])
+
         _ ->
             ParserFast.map (EBuiltin b) argsInParens
 

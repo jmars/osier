@@ -39,6 +39,7 @@ module Mid.RtLang.Ast exposing
     , TailTarget(..)
     , Term(..)
     , Type(..)
+    , WidthConst(..)
     , WordBinOp(..)
     , WordCmpOp(..)
     , allBuiltins
@@ -1462,6 +1463,36 @@ type Builtin
     | RecLen
     | RawStr
     | RawSym
+    | -- PHASE 1 SUB-PHASE 2 — THE WIDTH CONSTANTS, as a language construct.
+      --
+      -- These are the names `Mid.Rt.widthTokens` used to rewrite in the TEXT
+      -- before the parse.  They are builtins now: the parser reads them as
+      -- atoms, the checker types them (`word`, arity 0 — the class an integer
+      -- literal has, which is what they always lowered to), and the LOWERER
+      -- resolves each to its width's value (`LowerToIr.buildBuiltin`, which
+      -- takes the width for exactly this row).  Nothing rewrites text any
+      -- more, so a comment or a string literal that spells one of these names
+      -- keeps its own bytes — the D9 defect class (a token inside prose
+      -- substituted into nonsense) is unexpressible.
+      WidthConst WidthConst
+
+
+{-| The 18 width constants, by name.  `ValBytes` is ONE value word in bytes;
+`ValBytesAt k` is the k-th one (`k` >= 2), which is what an argument block's
+pitch needs — one instruction at both widths, which is why the family exists
+instead of an index times `ValBytes`.  `HdrBytes` is the GC header (two value
+words).  `RsBit`/`FwdBit` are the collector's remembered-set and forward bits.
+
+The VALUES are the width's, not this module's: 8/16/2^61/2^62 at eight bytes,
+4/8/2^28/2^29 at four.  `Mid.Rt.widthTokens` held the same table; the shape it
+was applied in was the defect, not the numbers.
+-}
+type WidthConst
+    = ValBytes
+    | ValBytesAt Int
+    | HdrBytes
+    | RsBit
+    | FwdBit
 
 
 
@@ -1691,6 +1722,15 @@ builtinClass b =
             -- pattern-matches the EStr exactly as rawstr does.
             Sig [ TVal ] TWord
 
+        WidthConst _ ->
+            -- ZERO-ARGUMENT and a WORD: every site is word arithmetic, and
+            -- an integer literal there (`EInt :word`) is what the retired
+            -- text substitution produced.  The VALUE is the width's and is
+            -- resolved at lowering, so the checker needs no width for it —
+            -- the checker's job here is only that a constant cannot be
+            -- CALLED (arity 0) and cannot sit in a `val` slot.
+            Sig [] TWord
+
 
 {-| The surface spelling of each builtin (the parser's keywords and the
 checker's error messages read these — one spelling, one place).
@@ -1814,6 +1854,31 @@ builtinName b =
 
         RawSym ->
             "rawsym"
+
+        WidthConst w ->
+            widthConstName w
+
+
+{-| A width constant's SURFACE SPELLING — the retired text token's own name,
+kept so `runtime.mid`'s sites read the same as they did before the promotion.
+-}
+widthConstName : WidthConst -> String
+widthConstName w =
+    case w of
+        ValBytes ->
+            "VALBYTES"
+
+        ValBytesAt k ->
+            "VALBYTES" ++ String.fromInt k
+
+        HdrBytes ->
+            "HDRBYTES"
+
+        RsBit ->
+            "RSBIT"
+
+        FwdBit ->
+            "FWDBIT"
 
 
 {-| The operator FAMILIES' signatures.  The class is the family's, not the
@@ -2107,7 +2172,12 @@ allBuiltins =
     , RecLen
     , RawStr
     , RawSym
+    , WidthConst ValBytes
+    , WidthConst HdrBytes
+    , WidthConst RsBit
+    , WidthConst FwdBit
     ]
+        ++ List.map (\k -> WidthConst (ValBytesAt k)) (List.range 2 15)
 
 
 -- ==================== THE SOURCE-POSITION SEAT (U1) ====================
