@@ -6273,16 +6273,29 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
   // re-dispatched the tag to get the word back.  Both arms of each select are
   // exact arithmetic identities over the SAME predicate, so the select becomes
   // a mask:
-  //   total <= 4096  ->  cls = (total + 7) / 8            (the word ladder)
-  //   total >  4096  ->  cls = 512 + (total - 1) / 4096   (the page ladder)
+  //   total <= 4096  ->  cls = (total + 7) >>> 3           (the word ladder)
+  //   total >  4096  ->  cls = 512 + ((total - 1) >>> 12)  (the page ladder)
   // `total - 4096 + 4095` IS `total - 1`; the low arm answers at most 512 and
   // the high arm at least 513, so the second select's `cls <= 512` is the FIRST
   // predicate again — one compare picks both.  Both divisors are powers of
-  // two, so each is a shift.  The masked arm is computed unconditionally and
-  // multiplied by 0, which is exact (both are small positive words).
+  // two, so each is a shift — and they are SHIFTS, not `/`: this comment said
+  // "each is a shift" from U-P2 until w631 while the text kept `/`, and the
+  // emit paid for the divergence (`%t =l div` lowers to `cqto` + `idivq`, ~20
+  // cycles of latency on EVERY allocation, twice).  MEASURED on the fib emit
+  // (w631): `div` sites in `q_Rt_x2egcAlloc` 7 -> 4 (this pair gone; the
+  // trigger's `/ 4` became the scaling form below, the two `/ 64` block-map
+  // offsets and the two `/ 1048576` die-arm prints stay divides).
+  // THE SHIFT IS 32-BIT, so the bound is not sign but WIDTH: Mid lowers a
+  // bitwise node `=w` (`Mid.Qbe.Lower`: Extuw/Extsw, then `shr`), and `>>>`
+  // alone would differ from `/` above 2^32.  Here `total = 2 + countW` is a
+  // CELL COUNT: 2^32 cells is 34,359,738,296 B of body, i.e. the whole of a
+  // QBE_HEAP_MB=32768 heap before its header, so the range where the two
+  // spellings could part is unreachable by any allocation that can succeed.
+  // The masked arm is computed unconditionally and multiplied by 0, which is
+  // exact (both are small positive words).
   word small = total <= 4096;
-  word clsLo = (total + 7) / 8;
-  word clsHi = 512 + (total - 1) / 4096;
+  word clsLo = (total + 7) >>> 3;
+  word clsHi = 512 + ((total - 1) >>> 12);
   word cls = clsHi + small * (clsLo - clsHi);
   word physLo = cls * 8;
   word physHi = (cls - 511) * 4096;
@@ -6337,7 +6350,14 @@ defun Rt.gcAlloc(region : val, kind : val, count : val) -> val {
   // (Rt.recAppendDataGo's `? vecstore(..) : ..`) — with the effect in one arm
   // and `mknil` in the other, read back through `payload` for its class.
   // Rt.collect resets `allocated` itself, so the bound word is discarded.
-  word trig = payload((allocated > (regionW->heapEnd - regionW->heapStart) / 4) ? call Rt.collect(mknum!(0)) : mknil, 0);
+  // THE `/ 4` IS GONE TOO, BY SCALING (w631): `allocated > limit / 4` and
+  // `allocated * 4 > limit` are the same predicate over non-negative integers
+  // (allocated > floor(limit/4) iff 4*allocated > limit), and the multiply is
+  // exact where a shift is not — the operand `heapEnd - heapStart` is a BYTE
+  // LIMIT, not a cell count, and at QBE_HEAP_MB=32768 it is 2^35, well past
+  // the 32-bit width Mid's `>>>` works at.  This divide sat on the same
+  // per-allocation path as the class ladder's two and cost the same `idivq`.
+  word trig = payload((allocated * 4 > (regionW->heapEnd - regionW->heapStart)) ? call Rt.collect(mknum!(0)) : mknil, 0);
   // >>> QBE_MIDGC_YOUNG-ONLY
   // THE NURSERY PATH (GC NURSERY unit): when the young space is active, every
   // request that FITS in it bumps there (never the old free lists — the
