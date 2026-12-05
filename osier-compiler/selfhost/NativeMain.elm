@@ -5,13 +5,44 @@ app that replaces `osier-compiler/run.js` for the QBE batch shape.
 
 CLI:
 
-    elmc --ssa <entryKey> <manifest>
+    elmc --ssa <entryKey> <manifest>          the QBE batch (below)
+    elmc [--js] <src1.elm> [src2.elm ...] <out>   ONE fixture, run.js's own shape
+    elmc --interpret <entry> <src...> [-- args...]
 
 The QBE backend batch mode: each group's output file receives QBE IL text
 (.ssa) lowered from `<entryKey>`'s defun (run.js's QBE_ENTRY=<key>), or
 `err <msg>`.  (The csexp shapes this driver once had — the bare manifest
 compile and the single-group CLI — died with the ZINC-csexp output path at
-P8, osier-delete-zinc; this is now the driver's only mode.)
+P8, osier-delete-zinc.)
+
+THE SINGLE-FIXTURE DOOR is run.js's own CLI minus the node: the sources are
+the arguments up to the last one, the last one is the output file, and the
+entry key comes from `QBE_ENTRY` — the SAME env contract qbe-mk.sh and the
+test-runner already use (`QBE_ENTRY=<Mod>.<fn> node run.js <src...> <out>`).
+It exists because every tool that compiles ONE fixture (tools/qbe/qbe-mk.sh,
+tools/test-runner/runner.js) had no native twin, so the native compiler could
+only ever be driven by a whole batch.  `--js` is the same door with the JS
+backend selected (`Mid.WasmModule`, the backend `OSIER_BACKEND=js` selects in
+run.js); its artifact is JavaScript text to be run under node, and run.js's
+width rule applies unchanged: the js lane is word@32 and a 64-bit word is
+refused by name.
+
+THE ENV KNOB SURFACE IS DERIVED FROM THE ENVIRONMENT, not hand-copied: every
+`QBE_NO*`/`OSIER_*` switch run.js reads is read here with the SAME default and
+the SAME comparison (`run.js`'s `!== '1'`, `!== '0'`, `=== '1'`, the two
+`QBE_NOCSE` levels, `QBE_WORDWIDTH`, `QBE_ENTRY`, `OSIER_BACKEND`).  The
+hand-copied vector this file used to carry could drift from run.js's silently
+— and the seed IS this file's own emit, so a drifted default stops the .ssa
+fixed point closing.  ONE KNOB IS REFUSED RATHER THAN READ: `OSIER_HOLE_MODEL`
+(non-empty) needs the two-phase driver's model runner, and this lane has no
+runner half; it says so by name instead of compiling with the hatch silently
+off.  TWO KNOBS ARE HALF-PORTABLE AND SAID SO: `QBE_MIDGC_YOUNG=0` and
+`QBE_NOMKASSERT=1` are, in run.js, also TEXT SPLICES of `runtime.mid` (they
+delete a `QBE_MIDGC_YOUNG-ONLY` region / rewrite `mknum!(`).  This driver reads
+that file verbatim, so it honours the FLAG half of `midGcYoung` and cannot
+honour the splice half; `QBE_NOMKASSERT` has no flag half at all and is not
+read.  Both are rollback hatches, unset on every gate and corpus run, so the
+default arm — the one the fixed point pins — is unaffected.
 
 The manifest is LINE-ORIENTED (no Json.Decode in the selfhost corpus): one
 source path per line; each group terminated by an output marker line.
@@ -53,6 +84,7 @@ import Dict
 import Mid.Interp as Interp
 import Mid.QbeModule as QbeModule
 import Mid.Rt as Rt
+import Mid.WasmModule as WasmModule
 
 
 type Msg
@@ -63,6 +95,21 @@ type alias Job =
     { sources : List String
     , mids : List String
     , output : String
+    }
+
+
+{-| The knobs every compile lane needs, DERIVED FROM THE ENVIRONMENT once per
+process (see the header's env contract).  `flags` is run.js's own QBE flag
+vector, field for field: it is built by `flagsFromEnv` and never written out by
+hand anywhere else, so a field run.js gains is a field this record is missing —
+a type error in whichever compiler builds it, never a silently shifted slot.
+-}
+type alias Doors =
+    { entry : String
+    , backend : String
+    , wordWidth : Int
+    , typeCtlLit : Bool
+    , flags : QbeModule.Flags
     }
 
 
@@ -90,53 +137,138 @@ update msg model =
 
 
 start () =
-    case parseArgs (stripFlags (Runtime.argv ())) of
+    Task.andThen
+        (\env ->
+            case parseArgs (stripFlags (Runtime.argv ())) of
+                Err msg ->
+                    errLine msg
+
+                Ok [] ->
+                    errLine usageMain
+
+                Ok ("--ssa" :: entry :: path :: []) ->
+                    -- .ssa batch mode: drive the QBE backend (Mid.QbeModule.compileEntry)
+                    -- and write QBE IL per group.  `entry` is the defun key the
+                    -- lowering roots reachability from (run.js's QBE_ENTRY).
+                    --
+                    -- A MANIFEST PATH THAT IS NOT THERE IS A REFUSAL BY NAME, NOT A
+                    -- VERDICT ABOUT THE MANIFEST'S CONTENTS.  `Io.readFile` maps a
+                    -- failed open to "" (Rt.hostLeafReadFile's documented M6 arm), and
+                    -- an absent manifest is then indistinguishable from an empty one:
+                    -- MEASURED before this check, `--ssa M.main /tmp/d2a/nosuch-manifest.txt`
+                    -- -> exit 0 in 0.004 s, stdout `"elmc: manifest has no groups"`,
+                    -- elmc.err `err manifest has no groups` — a complaint about the
+                    -- file's contents for a file that does not exist.  run.js throws
+                    -- ENOENT at this same read, so the two lanes disagreed about
+                    -- whether the run was even valid.  One STAT, before the read, and
+                    -- the refusal names the path the caller typed.
+                    withDoors "" env
+                        (\doors ->
+                            Task.andThen
+                                (\st ->
+                                    if st.isFile then
+                                        Task.andThen (runSsa doors entry) (Io.readFile path)
+
+                                    else
+                                        errLine ("manifest not found: " ++ path)
+                                )
+                                (Io.stat path)
+                        )
+
+                Ok ("--interpret" :: rest) ->
+                    -- THE `--interpret` LANE (handoff-native-interp): the node-free twin
+                    -- of `node run.js --interpret <Entry.key> <src...> [-- args...]` —
+                    -- the SAME front end, ONE INTERPRETER (Mid.Interp) instead of the
+                    -- emitter, so no .ssa is written and qbe/cc never run.
+                    case rest of
+                        [] ->
+                            errLine usageInterpret
+
+                        entry :: more ->
+                            withDoors ""
+                                env
+                                (\doors ->
+                                    runInterpretLane doors entry (interpretProgs more) (interpretArgs more)
+                                )
+
+                Ok ("--js" :: rest) ->
+                    -- the single-fixture door with run.js's `OSIER_BACKEND=js`.
+                    withDoors "js" env (\doors -> runFixtureLane doors rest)
+
+                Ok args ->
+                    withDoors "" env (\doors -> runFixtureLane doors args)
+        )
+        (readEnv envNames)
+
+
+usageMain : String
+usageMain =
+    "usage: elmc --ssa <entry> <manifest> | elmc [--js] <src...> <out> (entry from QBE_ENTRY) | elmc --interpret <entry> <src...> [-- args...]"
+
+
+usageInterpret : String
+usageInterpret =
+    "usage: elmc --interpret <entry> <src...> [-- args...]"
+
+
+-- `doorsFor` refuses by name (an unknown backend or width, the js lane's
+-- 64-bit word, the hole-model hatch this driver has no runner half for), and a
+-- refusal is the final model — never an input to the lane below it.
+withDoors : String -> List ( String, String ) -> (Doors -> Runtime.Task x String) -> Runtime.Task x String
+withDoors override env k =
+    case doorsFor override env of
         Err msg ->
             errLine msg
 
-        Ok [] ->
-            errLine "usage: elmc --ssa <entry> <manifest>"
+        Ok doors ->
+            k doors
 
-        Ok ("--ssa" :: entry :: path :: []) ->
-            -- .ssa batch mode: drive the QBE backend (Mid.QbeModule.compileEntry)
-            -- and write QBE IL per group.  `entry` is the defun key the
-            -- lowering roots reachability from (run.js's QBE_ENTRY).
-            --
-            -- A MANIFEST PATH THAT IS NOT THERE IS A REFUSAL BY NAME, NOT A
-            -- VERDICT ABOUT THE MANIFEST'S CONTENTS.  `Io.readFile` maps a
-            -- failed open to "" (Rt.hostLeafReadFile's documented M6 arm), and
-            -- an absent manifest is then indistinguishable from an empty one:
-            -- MEASURED before this check, `--ssa M.main /tmp/d2a/nosuch-manifest.txt`
-            -- -> exit 0 in 0.004 s, stdout `"elmc: manifest has no groups"`,
-            -- elmc.err `err manifest has no groups` — a complaint about the
-            -- file's contents for a file that does not exist.  run.js throws
-            -- ENOENT at this same read, so the two lanes disagreed about
-            -- whether the run was even valid.  One STAT, before the read, and
-            -- the refusal names the path the caller typed.
-            Task.andThen
-                (\st ->
-                    if st.isFile then
-                        Task.andThen (runSsa entry) (Io.readFile path)
+
+-- ==================== the single-fixture door ====================
+-- run.js's own single-fixture CLI: `<src...> <out>`, entry from QBE_ENTRY.
+-- Every guard the manifest lane applies applies here too (they live in
+-- `runGroups`, which both doors share), so an absent source or corpus is a
+-- refusal by name in this lane as well.
+
+
+runFixtureLane : Doors -> List String -> Runtime.Task x String
+runFixtureLane doors argv_ =
+    case reverse argv_ of
+        [] ->
+            errLine usageMain
+
+        out :: revSrcs ->
+            let
+                srcs =
+                    reverse revSrcs
+            in
+            case srcs of
+                [] ->
+                    errLine usageMain
+
+                first :: _ ->
+                    if String.startsWith "-" first then
+                        errLine usageMain
+
+                    else if doors.entry == "" then
+                        errLine ("QBE_ENTRY is unset: the single-fixture door takes the entry key from the environment (run.js's contract): QBE_ENTRY=<Mod>.<fn> elmc " ++ joinPaths srcs ++ " " ++ out)
 
                     else
-                        errLine ("manifest not found: " ++ path)
-                )
-                (Io.stat path)
+                        runGroups doors [ splitJob srcs out ]
 
-        Ok ("--interpret" :: rest) ->
-            -- THE `--interpret` LANE (handoff-native-interp): the node-free twin
-            -- of `node run.js --interpret <Entry.key> <src...> [-- args...]` —
-            -- the SAME front end, ONE INTERPRETER (Mid.Interp) instead of the
-            -- emitter, so no .ssa is written and qbe/cc never run.
-            case rest of
-                [] ->
-                    errLine "usage: elmc --interpret <entry> <src...> [-- args...]"
 
-                entry :: more ->
-                    runInterpretLane entry (interpretProgs more) (interpretArgs more)
+joinPaths : List String -> String
+joinPaths paths =
+    case paths of
+        [] ->
+            ""
 
-        Ok _ ->
-            errLine "usage: elmc --ssa <entry> <manifest>"
+        p :: rest ->
+            if List.isEmpty rest then
+                p
+
+            else
+                p ++ " " ++ joinPaths rest
 
 
 -- run.js's split: everything before a bare `--` is a source path, everything
@@ -270,8 +402,8 @@ revGo xs acc =
 -- byte-for-byte).
 
 
-runSsa : String -> String -> Runtime.Task x String
-runSsa entryKey text =
+runSsa : Doors -> String -> String -> Runtime.Task x String
+runSsa doors entryKey text =
     case manifestJobs (Str.lines text) of
         Err msg ->
             errLine msg
@@ -280,6 +412,16 @@ runSsa entryKey text =
             errLine "manifest has no groups"
 
         Ok jobs ->
+            runGroups doors jobs
+
+
+-- THE LANE-INDEPENDENT COMPILE: the presence guards and the per-group
+-- pipeline, shared by the manifest door and the single-fixture door so the two
+-- cannot disagree about what a missing source, corpus or runtime.mid means.
+
+
+runGroups : Doors -> List Job -> Runtime.Task x String
+runGroups doors jobs =
             -- A MANIFEST NAMES FILES, AND A FILE THAT IS NOT THERE IS A
             -- REFUSAL BY NAME, NOT AN EMPTY COMPILE.  `Io.readFile` maps a
             -- failed open to "" (the host lane's documented M6 arm,
@@ -328,7 +470,7 @@ runSsa entryKey text =
                                         errLine ("source not found: " ++ path)
 
                                     Nothing ->
-                                        runSsaJobs entryKey jobs
+                                        runSsaJobs doors jobs
                             )
                             (firstMissing (allSourcePaths jobs))
 
@@ -338,9 +480,9 @@ runSsa entryKey text =
                 (Io.stat corpusRoot)
 
 
-runSsaJobs : String -> List Job -> Runtime.Task x String
-runSsaJobs entryKey jobs =
-    Task.andThen (ssaJobs entryKey jobs) (readAll (allElmPaths jobs))
+runSsaJobs : Doors -> List Job -> Runtime.Task x String
+runSsaJobs doors jobs =
+    Task.andThen (ssaJobs doors jobs) (readAll (allElmPaths jobs))
 
 
 -- Every path the manifest NAMES, Elm and .mid alike, in manifest order.
@@ -418,8 +560,8 @@ regroupElm jobs elmTexts =
     splitAt (List.map (\j -> count j.sources) jobs) elmTexts
 
 
-ssaJobs : String -> List Job -> List String -> Runtime.Task x String
-ssaJobs entryKey jobs elmTexts =
+ssaJobs : Doors -> List Job -> List String -> Runtime.Task x String
+ssaJobs doors jobs elmTexts =
     -- AN ABSENT runtime.mid IS A REFUSAL BY NAME, NOT AN EMPTY RUNTIME.
     -- `Io.readFile` maps a failed open to "" (Rt.hostLeafReadFile's documented
     -- M6 arm), and "" is a VALID runtime.mid with no defuns: `Rt.loadArm`
@@ -450,7 +592,7 @@ ssaJobs entryKey jobs elmTexts =
     Task.andThen
         (\st ->
             if st.isFile then
-                ssaJobsCorpus entryKey jobs elmTexts
+                ssaJobsCorpus doors jobs elmTexts
 
             else
                 errLine ("runtime.mid not found: " ++ rtMidPath)
@@ -458,8 +600,8 @@ ssaJobs entryKey jobs elmTexts =
         (Io.stat rtMidPath)
 
 
-ssaJobsCorpus : String -> List Job -> List String -> Runtime.Task x String
-ssaJobsCorpus entryKey jobs elmTexts =
+ssaJobsCorpus : Doors -> List Job -> List String -> Runtime.Task x String
+ssaJobsCorpus doors jobs elmTexts =
     readCorpus
         |> Task.andThen
             (\corpus ->
@@ -500,7 +642,7 @@ ssaJobsCorpus entryKey jobs elmTexts =
                         -- native compiler splice the 4-byte runtime while the
                         -- stock one splices the 8-byte text, and the .ssa fixed
                         -- point would stop closing.
-                        case Rt.loadArm 64 rtText of
+                        case Rt.loadArm doors.wordWidth rtText of
                             Err msg ->
                                 errLine ("runtime.mid: " ++ msg)
 
@@ -551,8 +693,9 @@ ssaJobsCorpus entryKey jobs elmTexts =
                                             |> Task.andThen
                                                 (\midResults ->
                                                     writeBundles
+                                                        doors
                                                         (zipJobs jobs
-                                                            (zipWith (renderJob rt corpus entryKey)
+                                                            (zipWith (renderJob doors rt corpus)
                                                                 (zipWith (\job elmGroup -> ( job, elmGroup )) jobs elmGroups)
                                                                 midResults
                                                             )
@@ -564,131 +707,41 @@ ssaJobsCorpus entryKey jobs elmTexts =
             )
 
 
-renderJob : Rt.Runtime -> List String -> String -> ( Job, List String ) -> Result String (List String) -> String
-renderJob rt corpus entryKey ( job, elmGroup ) midResult =
+renderJob : Doors -> Rt.Runtime -> List String -> ( Job, List String ) -> Result String (List String) -> String
+renderJob doors rt corpus ( job, elmGroup ) midResult =
     case midResult of
         Err msg ->
             "err " ++ msg
 
         Ok midTexts ->
-            -- run.js's DEFAULT flag vector, field for field — the NATIVE twin
-            -- of `run.js`'s `qbe*` flags and of `Main.toQbeFlags`, HAND-COPIED
-            -- because this file is in the self-host manifest but NOT in Elm's
-            -- build graph: `elm make` never type-checks it, so a shape drift
-            -- here is invisible to every Elm-side gate and shows up ONLY when
-            -- the compiler compiles itself (the VR3b1 lesson: a missing
-            -- positional `Bool` here read the nested tuple as a Bool, and one
-            -- extra parameter upstream tripped `arity > 16`).
-            --
-            -- THAT IS WHY THE VECTOR IS ONE RECORD NOW (`Mid.QbeModule.Flags`):
-            -- a new switch is a FIELD, and a field this file forgets is a
-            -- MISSING FIELD — a type error in whichever compiler builds it,
-            -- never a silently shifted positional slot.
-            --
-            -- midGc is RETIRED as a COLLECTOR switch at zighost Z0 (the Mid
-            -- collector is the only one) but still read: it gates the gc half
-            -- of the DSL splice, so it stays True.  midGcYoung is the live
-            -- nursery hatch.  cseLevel is THE CONTRACTION LADDER's HEIGHT
-            -- (1 = C1's hoist, THE SHIPPING LEVEL, matching run.js's default;
-            -- 2 = C1 + C2's cap, which C2 measured and did not ship; 0 =
-            -- nothing) — it lands in `Mid.Qbe.Lower`'s 9th positional slot,
-            -- the bit the retired collector switch left, because that
-            -- parameter list is at the language's 16-argument ceiling.  These defaults must keep matching run.js's,
-            -- or the seed the bootstrap builds stops re-emitting itself (the
-            -- U2-fix-4 twin TestMain pins the collector slot's value).
-            renderSsa
-                (QbeModule.compileEntry rt corpus elmGroup midTexts entryKey
-                    { flatten = True
-                    , rep = True
-                    , primDirect = True
-                    , midRt = True
-                    , midCons = True
-                    , rtLean = True
-                    , mono = True
-                    -- DEFUNCTIONALIZE v1 (defunc, `QBE_NODEFUNC=0` off): ON,
-                    -- matching run.js's default.  It is word-arm only
-                    -- (it was gated on the now-deleted `wordVal` flag), so this twin states the
-                    -- default of a pass that DOES move the seed's bytes — the
-                    -- seed is this file's own emit, so a twin left off would
-                    -- stop the .ssa fixed point closing on its first run.
-                    , defunc = True
-                    -- THE AFFINE ANALYSIS (affine U1, `QBE_NOAFFINE=0` off):
-                    -- ON, matching run.js's default.  It rewrites NOTHING (U1
-                    -- is analysis only), so this twin's value cannot move the
-                    -- seed's bytes; it is stated so the two drivers cannot
-                    -- disagree about whether the pass ran.
-                    , affine = True
-                    -- THE DEAD DEFUN ELIMINATION (U1/P2, `QBE_NODEADFN=1` off):
-                    -- ON, matching run.js's default.  The seed is this file's
-                    -- own emit, so a twin left off would drop the unreachable
-                    -- defuns in one driver's .ssa and keep them in the other's,
-                    -- and the fixed point would stop closing.
-                    , deadFn = True
-                    -- THE MONO-CLONE DEDUP (U2/P3, `QBE_NOCLONEMERGE=1` off):
-                    -- ON, matching run.js's default.  The seed is this file's
-                    -- own emit, so a twin left off would merge the clones in
-                    -- one driver's .ssa and keep them in the other's, and the
-                    -- fixed point would stop closing.
-                    , cloneMerge = True
-                    -- The affine census hatch: OFF, matching run.js's default
-                    -- (`QBE_AFFINECENSUS === '1'`).  A measurement only — the
-                    -- counters are always computed and nothing reads them, so
-                    -- the seed's own emit is unchanged either way.
-                    , affineCensus = False
-                    -- (VR3d) THE FLIP: run.js's default is the WORD arm now
-                    -- (`QBE_VALREP !== 'val'`), so this twin says True.  It is
-                    -- not cosmetic — the seed is this file's own emit, and a
-                    -- twin left at False would make the native compiler emit
-                    -- the val arm while the stock one emits the word arm, i.e.
-                    -- the .ssa fixed point would stop closing on its first run.
-                    -- (VAL-REMOVAL U1a) THE WORD WIDTH: 64, matching run.js's
-                    -- default (`QBE_WORDWIDTH` unset -> 64).  Hand-copied like
-                    -- every other default here, and it MUST agree: the seed is
-                    -- this file's own emit, so a twin left at 32 would make the
-                    -- native compiler emit `word32Layout` while the stock one
-                    -- emits `wordLayout` — the .ssa fixed point would stop
-                    -- closing (and U1a's w32 lowering refuses anyway).
-                    , wordWidth = 64
-                    , consArr = True
-                    , rec = True
-                    , typeSpec = True
-                    , midGc = True
-                    , cseLevel = 1
-                    , midGcYoung = True
-                    , leafFree = True
-                    -- perf payload U2's hatch: ON, matching run.js's default
-                    -- (`QBE_NOFASTPAYLOAD !== '1'`).  The seed is this file's
-                    -- own emit, so a twin left off would make the native
-                    -- compiler emit the LADDER while the stock one emits the
-                    -- hints — the fixed point would stop closing.
-                    , fastPayload = True
-                    , eqPtrFast = True
-                    -- Gap-E E1's census hatch: OFF, matching run.js's default
-                    -- (`QBE_TYPECENSUS === '1'`), so the seed's own emit is
-                    -- unchanged by it.
-                    , typeCensus = False
-                    -- Gap-E E3's LOWCENSUS hatch: OFF, matching run.js's
-                    -- default (`QBE_LOWCENSUS === '1'`).  A measurement only:
-                    -- the counters are written and nothing reads them, so the
-                    -- seed's own emit is unchanged either way — but the twin
-                    -- states it so the two drivers cannot disagree.
-                    , lowCensus = False
-                    -- Gap-E E2's literal flip: ON, matching run.js's default
-                    -- (`QBE_NOTYPECTLIT !== '1'`), so the seed's own emit is
-                    -- what the hatch-OFF arm must reproduce.
-                    , typeCtlLit = True
-                    -- M3 U1's HOLE MODEL hatch: OFF, matching run.js's default
-                    -- (`OSIER_HOLE_MODEL` unset), so the native driver compiles
-                    -- exactly what the node driver compiles with the hatch off.
-                    -- Non-empty here would ask this driver for a two-phase
-                    -- answer it has no driver half for; the empty candidates
-                    -- dict is the OFF state.
-                    , holeModel = ""
-                    , holeK = 8
-                    , holeSeed = 0
-                    , holeCandidates = Dict.empty
-                    }
-                )
+            -- TWO BACKENDS, ONE DISPATCH POINT — run.js's own split
+            -- (`OSIER_BACKEND=js` routes the SAME front end through
+            -- `Mid.WasmModule.compileEntry` and emits JavaScript text).  A
+            -- `.js` output is never written when it starts `err ` (run.js's
+            -- rule, mirrored in `writeBundles`): a refusal in a `.js` file
+            -- would read as a SyntaxError far from the compiler error that
+            -- caused it, while the QBE lane's `err ` payload IS the artifact
+            -- convention the corpus and the compile_error rows read.
+            if doors.backend == "js" then
+                case WasmModule.compileEntry rt doors.wordWidth corpus elmGroup midTexts doors.entry doors.typeCtlLit of
+                    Ok js ->
+                        js
+
+                    Err msg ->
+                        "err " ++ msg
+
+            else
+                -- THE FLAG VECTOR IS run.js's, DERIVED FROM THE ENVIRONMENT
+                -- (`flagsFromEnv`): every `QBE_NO*` switch with run.js's own
+                -- comparison and default.  It used to be a HAND-COPIED literal
+                -- here, which is the drift class this file's history records
+                -- three times (VR3b1's shifted positional slot and two
+                -- "twin left off" fixed-point breaks): the seed is this file's
+                -- own emit, so a default that disagrees with run.js's stops the
+                -- .ssa fixed point closing.  A field run.js gains is now a
+                -- MISSING FIELD — a type error in whichever compiler builds
+                -- this file — never a silently shifted slot.
+                renderSsa (QbeModule.compileEntry rt corpus elmGroup midTexts doors.entry doors.flags)
 
 
 -- ======================= the `--interpret` lane =======================
@@ -712,8 +765,8 @@ renderJob rt corpus entryKey ( job, elmGroup ) midResult =
 -- and report SUCCESS.  A refusal by name is the only honest answer.
 
 
-runInterpretLane : String -> List String -> List String -> Runtime.Task x String
-runInterpretLane entryKey paths args =
+runInterpretLane : Doors -> String -> List String -> List String -> Runtime.Task x String
+runInterpretLane doors entryKey paths args =
     let
         job =
             splitJob paths ""
@@ -731,7 +784,7 @@ runInterpretLane entryKey paths args =
                                 Task.andThen
                                     (\rtStat ->
                                         if rtStat.isFile then
-                                            interpretJob entryKey job args
+                                            interpretJob doors entryKey job args
 
                                         else
                                             errLine ("runtime.mid not found: " ++ rtMidPath)
@@ -746,8 +799,8 @@ runInterpretLane entryKey paths args =
         (Io.stat corpusRoot)
 
 
-interpretJob : String -> Job -> List String -> Runtime.Task x String
-interpretJob entryKey job args =
+interpretJob : Doors -> String -> Job -> List String -> Runtime.Task x String
+interpretJob doors entryKey job args =
     readCorpus
         |> Task.andThen
             (\corpus ->
@@ -756,7 +809,7 @@ interpretJob entryKey job args =
                         -- THE ARM IS THE WORD ARM, the same `True` the .ssa lane
                         -- passes to Rt.loadArm and the same arm the interpreter's
                         -- value representation is (Mid.Interp's header).
-                        case Rt.loadArm 64 rtText of
+                        case Rt.loadArm doors.wordWidth rtText of
                             Err msg ->
                                 errLine ("runtime.mid: " ++ msg)
 
@@ -787,11 +840,11 @@ interpretJob entryKey job args =
                                                                         , entry = entryKey
                                                                         , args = args
                                                                         , mode = "run"
-                                                                        -- The node lane's hand-copied vector
-                                                                        -- pins `typeCtlLit = True` (the default
-                                                                        -- arm); the interpreter lane flips WITH
-                                                                        -- it, so the two lanes agree.
-                                                                        , typeCtlLit = True
+                                                                        -- The env-derived vector's own
+                                                                        -- `QBE_NOTYPECTLIT` value: the
+                                                                        -- interpreter lane flips WITH the
+                                                                        -- qbe lane, so the two agree.
+                                                                        , typeCtlLit = doors.typeCtlLit
                                                                         }
                                                                     )
                                                     )
@@ -1151,16 +1204,28 @@ renderSsa result =
             "err " ++ msg
 
 
-writeBundles : List ( Job, String ) -> List String -> Runtime.Task x String
-writeBundles pairs done =
+writeBundles : Doors -> List ( Job, String ) -> List String -> Runtime.Task x String
+writeBundles doors pairs done =
     case pairs of
         [] ->
             Task.succeed ("elmc: wrote " ++ String.fromInt (count done) ++ " outputs")
 
         ( job, bundle ) :: rest ->
-            Task.andThen
-                (\_ -> writeBundles rest (job.output :: done))
-                (Io.writeFile job.output bundle)
+            -- run.js's js rule, mirrored: a REFUSED group is a process
+            -- failure, never an artifact.  A `.js` file holding `err <msg>`
+            -- would run as a broken program reported as a SyntaxError, far
+            -- from the compiler error that caused it — so nothing is written,
+            -- and the refusal is the final model (plus elmc.err).  The QBE
+            -- lane keeps writing its own error text into the `.ssa`: that IS
+            -- the artifact convention the corpus and the compile_error rows
+            -- read.
+            if doors.backend == "js" && String.startsWith "err " bundle then
+                errLine ("js: " ++ String.dropLeft 4 bundle)
+
+            else
+                Task.andThen
+                    (\_ -> writeBundles doors rest (job.output :: done))
+                    (Io.writeFile job.output bundle)
 
 
 zipJobs : List Job -> List String -> List ( Job, String )
@@ -1263,3 +1328,191 @@ drop n xs =
 errLine : String -> Runtime.Task x String
 errLine msg =
     Task.andThen (\_ -> Task.succeed ("elmc: " ++ msg)) (Io.writeFile "elmc.err" ("err " ++ msg ++ "\n"))
+
+
+-- ================ the environment (run.js's env contract) ================
+-- ONE read of every knob run.js reads, then a pure decode.  The comparison for
+-- each knob is run.js's OWN: `!== '1'` (a rollback hatch, ON unless set to 1),
+-- `!== '0'` (ON unless set to 0), `=== '1'` (a measurement hatch, OFF unless
+-- set), and `QBE_NOCSE`'s three levels.  Copying the DEFAULTS without copying
+-- the comparisons is how a twin drifts, so the comparisons live here and
+-- nowhere else.
+
+
+envNames : List String
+envNames =
+    [ "QBE_ENTRY"
+    , "OSIER_BACKEND"
+    , "QBE_WORDWIDTH"
+    , "OSIER_HOLE_MODEL"
+    , "QBE_NOFLATTEN"
+    , "QBE_NOREP"
+    , "QBE_NOPRIMDIRECT"
+    , "QBE_NOMIDRT"
+    , "QBE_MIDZIG"
+    , "QBE_NORTLEAN"
+    , "QBE_NOMONO"
+    , "QBE_NODEFUNC"
+    , "QBE_NOAFFINE"
+    , "QBE_NODEADFN"
+    , "QBE_NOCLONEMERGE"
+    , "QBE_AFFINECENSUS"
+    , "QBE_NOCONSARR"
+    , "QBE_NOREC"
+    , "QBE_NOEQPTRFAST"
+    , "QBE_NOTYPESPEC"
+    , "QBE_TYPECENSUS"
+    , "QBE_LOWCENSUS"
+    , "QBE_NOTYPECTLIT"
+    , "QBE_MIDGC_YOUNG"
+    , "QBE_NOCSE"
+    , "QBE_NOLEAF"
+    , "QBE_NOFASTPAYLOAD"
+    ]
+
+
+readEnv : List String -> Runtime.Task x (List ( String, String ))
+readEnv names =
+    seqMap (List.map (\n -> Task.map (\v -> ( n, v )) (Io.getenv n)) names)
+
+
+-- An UNSET and an EMPTY variable are the same answer (`""`), which is what
+-- every comparison below wants: `knob "X" env /= "1"` is run.js's
+-- `process.env.X !== '1'` for both spellings.
+knob : String -> List ( String, String ) -> String
+knob name env =
+    case env of
+        ( n, v ) :: rest ->
+            if n == name then
+                v
+
+            else
+                knob name rest
+
+        [] ->
+            ""
+
+
+onUnlessOne : String -> List ( String, String ) -> Bool
+onUnlessOne name env =
+    knob name env /= "1"
+
+
+onUnlessZero : String -> List ( String, String ) -> Bool
+onUnlessZero name env =
+    knob name env /= "0"
+
+
+onIfOne : String -> List ( String, String ) -> Bool
+onIfOne name env =
+    knob name env == "1"
+
+
+-- `QBE_NOCSE`: unset/empty -> 1 (C1's hoist, the shipping level), `0` -> 0,
+-- `2` -> 2.  run.js parses with `Number()`; a level this lane does not know is
+-- resolved to the shipping level rather than to a contraction nobody chose.
+cseLevelOf : List ( String, String ) -> Int
+cseLevelOf env =
+    case knob "QBE_NOCSE" env of
+        "0" ->
+            0
+
+        "2" ->
+            2
+
+        _ ->
+            1
+
+
+-- THE ONE REFUSAL IN THE KNOB SURFACE.  `OSIER_HOLE_MODEL` needs the two-phase
+-- driver (a hole search's refused requests answered by a model runner in
+-- `tools/m3-runner.mjs`); this lane has no runner half, and an empty
+-- `holeCandidates` dict with the hatch ON would compile a report the checker
+-- never gets an answer for.  A sentence is the only honest answer.
+holeModelRefusal : String
+holeModelRefusal =
+    "OSIER_HOLE_MODEL is set: the hole-model hatch needs the two-phase driver's model runner, which this driver has no half for — unset OSIER_HOLE_MODEL (or use run.js) for the native lane"
+
+
+doorsFor : String -> List ( String, String ) -> Result String Doors
+doorsFor override env =
+    let
+        asked =
+            if override == "" then
+                knob "OSIER_BACKEND" env
+
+            else
+                override
+
+        backend =
+            if asked == "" then
+                "qbe"
+
+            else
+                asked
+
+        widthRaw =
+            knob "QBE_WORDWIDTH" env
+    in
+    if backend /= "qbe" && backend /= "js" then
+        Err ("OSIER_BACKEND='" ++ backend ++ "' is not a backend (expected 'qbe' or 'js')")
+
+    else if knob "OSIER_HOLE_MODEL" env /= "" then
+        Err holeModelRefusal
+
+    else if widthRaw == "32" then
+        Ok (doorsWith backend 32 env)
+
+    else if widthRaw == "64" || widthRaw == "" then
+        if backend == "js" then
+            Err "OSIER_BACKEND=js has no 64-bit word — a 64-bit word does not fit a JS number; BigInt is parked (plan F1). Set QBE_WORDWIDTH=32 for the js word model"
+
+        else
+            Ok (doorsWith backend 64 env)
+
+    else
+        Err ("QBE_WORDWIDTH='" ++ widthRaw ++ "' is not a word width (expected '32' or '64')")
+
+
+doorsWith : String -> Int -> List ( String, String ) -> Doors
+doorsWith backend width env =
+    { entry = knob "QBE_ENTRY" env
+    , backend = backend
+    , wordWidth = width
+    , typeCtlLit = onUnlessOne "QBE_NOTYPECTLIT" env
+    , flags = flagsFromEnv width env
+    }
+
+
+flagsFromEnv : Int -> List ( String, String ) -> QbeModule.Flags
+flagsFromEnv width env =
+    { flatten = onUnlessOne "QBE_NOFLATTEN" env
+    , rep = onUnlessOne "QBE_NOREP" env
+    , primDirect = onUnlessOne "QBE_NOPRIMDIRECT" env
+    , midRt = onUnlessOne "QBE_NOMIDRT" env
+    , midCons = onUnlessOne "QBE_MIDZIG" env
+    , rtLean = onUnlessOne "QBE_NORTLEAN" env
+    , mono = onUnlessOne "QBE_NOMONO" env
+    , defunc = onUnlessZero "QBE_NODEFUNC" env
+    , affine = onUnlessZero "QBE_NOAFFINE" env
+    , deadFn = onUnlessOne "QBE_NODEADFN" env
+    , cloneMerge = onUnlessOne "QBE_NOCLONEMERGE" env
+    , affineCensus = onIfOne "QBE_AFFINECENSUS" env
+    , wordWidth = width
+    , consArr = onUnlessOne "QBE_NOCONSARR" env
+    , rec = onUnlessOne "QBE_NOREC" env
+    , typeSpec = onUnlessOne "QBE_NOTYPESPEC" env
+    , midGc = True
+    , cseLevel = cseLevelOf env
+    , midGcYoung = onUnlessZero "QBE_MIDGC_YOUNG" env
+    , leafFree = onUnlessOne "QBE_NOLEAF" env
+    , fastPayload = onUnlessOne "QBE_NOFASTPAYLOAD" env
+    , eqPtrFast = onUnlessOne "QBE_NOEQPTRFAST" env
+    , typeCensus = onIfOne "QBE_TYPECENSUS" env
+    , typeCtlLit = onUnlessOne "QBE_NOTYPECTLIT" env
+    , lowCensus = onIfOne "QBE_LOWCENSUS" env
+    , holeModel = ""
+    , holeK = 8
+    , holeSeed = 0
+    , holeCandidates = Dict.empty
+    }

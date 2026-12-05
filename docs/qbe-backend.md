@@ -610,6 +610,29 @@ bug.  The RUN takes the LINE manifest (`<source>` lines, then `-> <out>`) that
 on stdout: the oracle is the OUTPUT FILE and the exit code read directly,
 never stdout and never a pipeline's `$?`.
 
+`NativeMain`'s OWN CLI (ELM-INDEPENDENCE P-a) is three doors plus run.js's
+single-fixture shape: `elmc --ssa <entry> <manifest>` (the batch above),
+`elmc [--js] <src1.elm> [src2.elm ...] <out>` (ONE fixture, and the entry key
+comes from `QBE_ENTRY` — the node lane's invocation minus the node:
+`QBE_ENTRY=Nested.main elmc tests/elm-fixtures/nested.elm out.ssa`), and
+`elmc --interpret <entry> <src...> [-- args...]`.  Because `Rt.main` takes the
+ENTRY as `argv[1]` and hands the REST to the program, the native form of any
+of them is `AOTRUN_ARGV=1 elmc NativeMain.main <args...>` — passing the app's
+arguments without that leading entry name makes the runtime look up `--js` as
+a qbe_meta entry (`qbe-rt: entry '--js' not in qbe_meta`, MEASURED).  The
+`QBE_NO*`/`OSIER_*` knob surface is READ FROM THE ENVIRONMENT in that driver,
+with run.js's own comparisons and defaults, instead of the hand-copied vector
+it used to carry; `OSIER_HOLE_MODEL` is refused by name (this lane has no
+model-runner half) and `QBE_MIDGC_YOUNG=0`/`QBE_NOMKASSERT=1` are half-portable
+(the flag half is honoured, their `runtime.mid` text splice is not).
+MEASURED (P-a, w64): the single-fixture door is BYTE-IDENTICAL to the node lane
+on `nested` — both 1,730,261 B, sha256 `803e77f3b6f3442d6816be3d` — and costs
+67 min against the node lane's 2 min, because the native lane's per-compile
+cost is a ~1 h FIXED term (corpus parse+check+lower, runtime load, splice), not
+a function of program size.  The `--js` door is wired from the same binary and
+is NOT yet green: see `docs/js-backend.md`'s Selfhost bullet (a signed-constant
+divergence in the wasm emitter when elmc runs it).
+
 MEASURED (2026-10-09, HEAD 1df8530, x86_64, default env; a peer agent ran the
 same whole-compiler emit concurrently on 1 core of 32):
 
