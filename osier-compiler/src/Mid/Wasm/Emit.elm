@@ -6447,18 +6447,25 @@ i64c n =
     0x42 :: Bin.s64 n
 
 
+{-| `i32.const`.  BOTH integer constants' immediates are SLEB128 in the binary
+format, so this is the SAME encoder as `i64c`'s (`Bin.s64`).  It used to be
+`Bin.u32`, which is unsigned: a negative value was CLAMPED to `0x00` and a
+value in [64, 128) was written as one byte whose 0x40 bit reads back NEGATIVE
+(`i32c 100` decoded as -28).  `s64` reproduces `u32`'s bytes on [0, 64) and
+encodes the rest correctly, which is why this change moves no in-range constant.
+-}
 i32c : Int -> Bytes
 i32c n =
-    0x41 :: Bin.u32 n
+    0x41 :: Bin.s64 n
 
 
-{-| `i32.const` with a SIGNED LEB128 immediate — the negative half `i32c`
-cannot encode (`Bin.u32` is unsigned).  A negative memory offset or mask is
-written with this one.
+{-| The name the negative-immediate call sites use (a signed memory offset or
+mask).  ONE encoder, two names: a second body is how `i32c`'s unsigned form
+survived as long as it did.
 -}
 i32s : Int -> Bytes
 i32s n =
-    0x41 :: Bin.s64 n
+    i32c n
 
 
 lget : Int -> Bytes
