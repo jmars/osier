@@ -1120,8 +1120,8 @@ puts `.data` at `0x55…`, above 2^32: every `mknum!` of a static pointer fails 
 and if the diagnostic path itself boxes that pointer the failure cannot be reported.
 **Link a four-byte-word module with `-no-pie`**; every cc site in this tree does
 (`tools/qbe/qbe-mk.sh:95-98`, `tools/test-runner/runner.js:1003`,
-`tools/qbe/qbe-selfhost.sh:266-269`) except `tools/qbe-bootstrap.sh:313/:474`, which
-build the native compiler and are the seats to add it to.
+`tools/qbe/qbe-selfhost.sh:266-269`, and — since the D11 sweep — every other
+`tools/` link script, `tools/qbe-bootstrap.sh` included).
 
 The runtime is the backstop and it now works: `Rt.gcInit` refuses static data ≥ 256 MiB
 by name and `Rt.main` refuses a driver block above 2^32 by name, and `Rt.die`/`Rt.halt`

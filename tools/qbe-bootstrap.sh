@@ -310,7 +310,13 @@ if [ "$MODE" = verify ]; then
   t2=$(now)
   "$QBE" "$E1" > "$WORK/elmc.s" || die "qbe exited non-zero on emit₁"
   [ -s "$WORK/elmc.s" ] || die "qbe produced no output"
-  cc "$WORK/elmc.s" -o "$ELC" -lc -lm || die "cc failed"
+  # (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+  # QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+  PIE_FLAG=()
+  if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+    PIE_FLAG=(-no-pie)
+  fi
+  cc "$WORK/elmc.s" "${PIE_FLAG[@]}" -o "$ELC" -lc -lm || die "cc failed"
   [ -x "$ELC" ] || die "cc produced no executable"
   t3=$(now)
   step "== 3/4 elmc $(stat -c %s "$ELC") B in $(secs "$t2" "$t3") s"
@@ -471,7 +477,13 @@ t3=$(now)
 # Mid runtime is IN the .ssa and the `rt_callN` dispatch table with it — so the
 # link is compiler.s + libc.  B4 had already deleted the Zig `main`, which is
 # why no objcopy strip was needed before; now there is no object to strip.
-cc "$WORK/compiler.s" -o "$BIN" -lc -lm || die "cc failed"
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
+cc "$WORK/compiler.s" "${PIE_FLAG[@]}" -o "$BIN" -lc -lm || die "cc failed"
 [ -x "$BIN" ] || die "cc produced no executable"
 t4=$(now)
 

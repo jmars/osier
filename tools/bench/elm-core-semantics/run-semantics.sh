@@ -67,7 +67,13 @@ if head -c 4 "$OUT/ours.ssa" | grep -q '^err'; then
   exit 3
 fi
 "$ROOT/vendor/qbe/qbe" "$OUT/ours.ssa" > "$OUT/ours.s" || exit 2
-cc -O1 -o "$OUT/ours.bin" "$OUT/ours.s" -lm || exit 2
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
+cc -O1 "${PIE_FLAG[@]}" -o "$OUT/ours.bin" "$OUT/ours.s" -lm || exit 2
 "$OUT/ours.bin" OursMain.main > "$OUT/ours.raw" 2>"$OUT/ours.err" || {
   echo "OURS: runtime exit $? — $(head -1 "$OUT/ours.err")" >&2
   exit 3

@@ -91,6 +91,13 @@ QBE="$ROOT/vendor/qbe/qbe"
 [ -x "$QBE" ] || { echo "word-arm-gcchurn: $QBE missing (run: tools/qbe-build.sh)" >&2; exit 2; }
 command -v cc >/dev/null 2>&1 || { echo "word-arm-gcchurn: cc missing" >&2; exit 2; }
 
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
+
 EXP="$HERE/expected"
 freeze=0
 case "${1:-}" in
@@ -122,7 +129,7 @@ build() {
   if ! "$QBE" "$ssa" > "$BUILD/$tag.s" 2> "$BUILD/$tag.qerr"; then
     fail "$tag: qbe rejected the .ssa — $(head -1 "$BUILD/$tag.qerr")"; return 1
   fi
-  if ! cc "$BUILD/$tag.s" -o "$BUILD/$tag" -lc -lm 2> "$BUILD/$tag.cerr"; then
+  if ! cc "$BUILD/$tag.s" "${PIE_FLAG[@]}" -o "$BUILD/$tag" -lc -lm 2> "$BUILD/$tag.cerr"; then
     fail "$tag: cc failed — $(grep -m1 'undefined reference\|error' "$BUILD/$tag.cerr")"; return 1
   fi
   return 0

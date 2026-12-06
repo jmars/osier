@@ -77,6 +77,13 @@ PROBES=(
 [ -f "$CDIR/compiler.js" ] || { echo "word-arm-probe: $CDIR/compiler.js missing (run: osier-compiler/build.sh)" >&2; exit 2; }
 [ -x "$QBE" ] || { echo "word-arm-probe: $QBE missing (run: tools/qbe-build.sh)" >&2; exit 2; }
 command -v cc >/dev/null 2>&1 || { echo "word-arm-probe: cc missing" >&2; exit 2; }
+
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
 command -v objcopy >/dev/null 2>&1 || { echo "word-arm-probe: objcopy missing" >&2; exit 2; }
 
 KEEP=0
@@ -107,7 +114,7 @@ for spec in "${PROBES[@]}"; do
   for gsym in $sym $extras; do
     objcopy --globalize-symbol="$gsym" "$BUILD/$name.o"
   done
-  if ! cc -O1 -w -D"$flag" -o "$BUILD/p_$name" "$HERE/harness.c" "$BUILD/$name.o" 2>"$BUILD/$name.link.err"; then
+  if ! cc -O1 -w "${PIE_FLAG[@]}" -D"$flag" -o "$BUILD/p_$name" "$HERE/harness.c" "$BUILD/$name.o" 2>"$BUILD/$name.link.err"; then
     echo "FAIL $name: link failed: $(head -3 "$BUILD/$name.link.err" | tr '\n' ' ')"
     fails=$((fails + 1)); continue
   fi
