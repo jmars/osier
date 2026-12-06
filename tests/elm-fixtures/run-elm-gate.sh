@@ -4244,6 +4244,34 @@ if [ $? -ne 0 ]; then
   exit 1
 fi
 
+# ---- THE ARTIFACTS PHASE 2.5 MAY REUSE (handoff gate-dual-emit) -------------
+# The native rows used to pay TWO emits each: this batch emitted the group's
+# .ssa (for the corpus and the midcval sweep) and then PHASE 2.5's qbe-mk.sh
+# emitted the SAME group again inside its own outdir (w667 MEASURED: of the
+# native lane's 21.4 s, 11.0 s was this batch and 10.3 s was those re-emits).
+# A native row that names the same (sources, entry) as a group THIS batch
+# emitted can build from that artifact instead — qbe + cc only — so the emit
+# happens once.  GREUSE keys the map; the plan line at PHASE 2.5 carries the
+# path and qbe-mk.sh's QBE_MK_REUSE_SSA consumes it.
+#
+# ONE OUTPUT UNDER MANY ENTRIES IS NOT REUSABLE: defuncv/affinev/affince
+# register one output path from many entries, each emitting DIFFERENT bytes
+# (run.js's shardGroups sends one output's groups to ONE shard so the LAST
+# declared entry wins, deterministically, and that is what the corpus pins).  A
+# row whose entry is not that last one would be handed the wrong program, so an
+# output claimed by more than one (sources, entry) is left to re-emit.
+declare -A GOWN=() GSMULTI=() GREUSE=()
+for ((i=0;i<ngroup;i++)); do
+  gk="${GSRC[$i]}|${GENTRY[$i]:-}"; go="${GOUT[$i]}"
+  if [ -z "${GOWN[$go]:-}" ]; then GOWN[$go]="$gk"
+  elif [ "${GOWN[$go]}" != "$gk" ]; then GSMULTI[$go]=1; fi
+done
+for ((i=0;i<ngroup;i++)); do
+  [ -n "${GENTRY[$i]:-}" ] || continue
+  [ -z "${GSMULTI[${GOUT[$i]}]:-}" ] || continue
+  GREUSE["${GSRC[$i]}|${GENTRY[$i]}"]="${GOUT[$i]}"
+done
+
 # ====================== PHASE 2b: the js/wasm batch ======================
 # The `jsrun` rows' artifacts, compiled in ONE second batch exactly like PHASE
 # 2: the corpus is parsed+typechecked+lowered once more and every js group is
@@ -4312,21 +4340,34 @@ fi
 # the .ssa path it is handed (osier-compiler/run.js:488/529/550), and
 # vendor/qbe/qbe is a prebuilt binary nothing writes.  There is no shared
 # output path left, so every row goes straight into the pool.
+#
+# A ROW WHOSE GROUP PHASE 2 JUST EMITTED BUILDS FROM THAT ARTIFACT (the fifth
+# plan field, handed to qbe-mk.sh as QBE_MK_REUSE_SSA), so the emit happens
+# once per group instead of twice; a row with no reusable artifact (no compile
+# group at all — `runmid`/`natdepth`/`natreject` — or an entry sharing its
+# output with another entry) carries "-" and qbe-mk emits as it always did.
 {
   mkdir -p "$OUT/nat"
   : > "$OUT/nat.plan"
   for ((i=0;i<ncheck;i++)); do
     [ -n "${CNAT[$i]}" ] || continue
     mod="$(module_name "${CFIX[$i]}")"
-    printf '%d|%s|%s.%s|%s\n' "$i" "${CNAT[$i]}" "$mod" "${CFN[$i]}" "$OUT/nat/$i" >> "$OUT/nat.plan"
+    reuse="${GREUSE["${CNAT[$i]}|$mod.${CFN[$i]}"]:-}"
+    if [ -n "$reuse" ]; then
+      # An artifact the batch REFUSED ("err ...") is not a compile the row may
+      # build from, and a missing one is no artifact at all.
+      [ -s "$reuse" ] && [ "$(head -c 4 "$reuse")" != "err " ] || reuse=""
+    fi
+    printf '%d|%s|%s.%s|%s|%s\n' "$i" "${CNAT[$i]}" "$mod" "${CFN[$i]}" "$OUT/nat/$i" "${reuse:--}" >> "$OUT/nat.plan"
   done
   cat > "$OUT/nat-one.sh" <<'EOJ'
 #!/usr/bin/env bash
 # One native build (spawned by the gate's PHASE 2.5 via xargs).
-# $1 = "<idx>|<src...>|<Entry.key>|<outdir>".  Success writes the binary's
-# path to <outdir>.binpath; failure leaves .builderr for the check to print.
-IFS='|' read -r idx srcs entry outdir <<< "$1"
-if bin="$("$OSIER_ROOT/tools/qbe/qbe-mk.sh" $srcs "$entry" "$outdir" 2>"$outdir.builderr")"; then
+# $1 = "<idx>|<src...>|<Entry.key>|<outdir>|<reuse-ssa|->".  Success writes the
+# binary's path to <outdir>.binpath; failure leaves .builderr for the check.
+IFS='|' read -r idx srcs entry outdir reuse <<< "$1"
+if bin="$( { [ "$reuse" = "-" ] || export QBE_MK_REUSE_SSA="$reuse"
+            "$OSIER_ROOT/tools/qbe/qbe-mk.sh" $srcs "$entry" "$outdir"; } 2>"$outdir.builderr" )"; then
   printf '%s\n' "$bin" > "$outdir.binpath"
 else
   rm -f "$outdir.binpath"

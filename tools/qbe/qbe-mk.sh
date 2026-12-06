@@ -12,6 +12,10 @@
 #            vendor/qbe/qbe <out>.ssa      -> <out>.s   (exit checked)
 #            cc <out>.s                   -> <out>     (linked, -lc; no runtime object since Z6)
 #
+# QBE_MK_REUSE_SSA=<path> skips the node emit and copies that .ssa instead — the
+# fixture gate's PHASE 2 already emitted the same (sources, entry) group, and
+# this is how its PHASE 2.5 builds without paying for the emit twice.
+#
 # ZIGHOST Z6 DELETED the runtime object (tools/qbe/rt.o, built by rt-o.sh from
 # tools/qbe/hostshim.zig + the vendored osier-rt package).  The runtime is Mid
 # and is emitted into the .ssa, so this pipeline no longer invokes zig at all.
@@ -61,8 +65,21 @@ BASE="$OUTDIR/$(basename "$LAST_SRC" .elm)"
 # ERROR here, loudly, which is the guard this comment replaces.
 
 # ---- elm -> .ssa ----
-(cd "$ROOT/osier-compiler" &&
-  QBE=1 QBE_ENTRY="$ENTRY" node run.js "${SRCS[@]}" "$BASE.ssa") >&2
+# THE CALLER MAY HAND IN THE ARTIFACT INSTEAD (handoff gate-dual-emit): the
+# fixture gate's PHASE 2 batch has already emitted exactly this (sources, entry)
+# group's .ssa, so its PHASE 2.5 sets QBE_MK_REUSE_SSA to that path and the
+# emit below is skipped — qbe + cc run on the bytes the batch produced.  The
+# SOURCE GROUP IS NOT RE-CHECKED HERE: the caller owns the (sources, entry)
+# match, and it only sets the variable for an exact match it verified.  A
+# refused artifact ("err ...") is not a compile, so it still fails the build.
+if [ -n "${QBE_MK_REUSE_SSA:-}" ]; then
+  [ -f "$QBE_MK_REUSE_SSA" ] || {
+    echo "qbe-mk: QBE_MK_REUSE_SSA names no file: $QBE_MK_REUSE_SSA" >&2; exit 2; }
+  cp "$QBE_MK_REUSE_SSA" "$BASE.ssa"
+else
+  (cd "$ROOT/osier-compiler" &&
+    QBE=1 QBE_ENTRY="$ENTRY" node run.js "${SRCS[@]}" "$BASE.ssa") >&2
+fi
 
 case "$(head -c 4 "$BASE.ssa")" in
   "err "*) echo "qbe-mk: compile failed: $(cat "$BASE.ssa")" >&2; exit 1;;
