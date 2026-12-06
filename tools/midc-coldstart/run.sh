@@ -62,7 +62,7 @@ fi
 
 [ -f "$TREE/osier-compiler/compiler.js" ] || {
   echo "run.sh: $TREE/osier-compiler/compiler.js is missing — the arm must be BUILT" >&2
-  echo "        (cd $TREE/osier-compiler && ELM_HOME=\$PWD/.elm-cache elm make src/Main.elm --output=compiler.js)" >&2
+  echo "        (cd $TREE/osier-compiler && ../tools/elm-make-expanded.sh make . src/Main.elm compiler.js)" >&2
   exit 2
 }
 
