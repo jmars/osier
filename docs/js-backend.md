@@ -31,6 +31,16 @@ whole-file-take loss) and `TESTMAIN_FILTER` — the per-landing oracle (ledger #
   by hand on this tree, plus the w32 boundary probe 25/25 on one of them). They are NOT yet
   registered as `jsrun` pairs — a row joins the list by being measured green AND being written into
   the registry, and the registry is its owner's file, not this doc's.
+- **THE BOOT CONTRACT IS PORTED (2026-12-06, the js-argv unit)**: `__boot` now runs the same two
+  runtime seats `Rt.main`'s prologue does — `Rt.boot(mknil)` then
+  `Rt.argvInstall(mode, nargs, argv)` — fed by two new host imports `__osier_argc`/`__osier_argv`
+  (node's `process.argv.slice(2)` staged as the C `char**`). So `Runtime.argv ()` answers a real list
+  inside a js artifact instead of `Rt.value`'s interned-symbol MISS. MEASURED: `""` for no arguments,
+  `"alpha|beta|gamma"` for three, rc 0; the full ten-row `jsrun` set still green. Also fixed on the
+  way: the arena's `malloc` seat reserves the 2-word cell header the runtime writes before a block
+  (the JS arena had none, so `Rt.boot`'s first stream cell clobbered the values table's last row).
+  The loop's W2 wall is MET; W1 (the manifest's w64 literals) still blocks the loop's emit — see the
+  loop section below.
 - **The frontier, named** (as-built after the EFFECT-HOST unit):
   (a) THE CLOSURE CROSSING IS PORTED (P3). A JS closure crosses as the runtime's own tag-6 cell —
   `[desc, arity<<3, handle+1, cnt<<3]`, with the NEGATIVE host marker at the descriptor's word 0 —
@@ -174,19 +184,27 @@ group also carries `W32VUnitMid.mid` (a single-fixture door refuses `unknown nam
 MEASURED), and the four `sh64*` rows pin the 64-bit shift shims rather than the word boundary. A
 door the lane REFUSES BY NAME is reported REFUSED, not FAILED (StreamRef and exec-plan are the two
 known ones, frontier (c)/(d) above). Exit: 0 the selected doors PASSed, 1 a door disagreed with its
-pin, 3 a lane wall, 2 tooling. `--wall` pins the two walls below and exits 1 the moment either moves.
+pin, 3 a lane wall, 2 tooling. `--wall` pins W1 (exits 1 the moment it moves) and asserts W2's
+contract in the other direction (exits 2 the moment the argv seat regresses).
+
+REGRESSION NOTE (2026-12-06, same unit, MEASURED): the ten `jsrun` rows were compiled and run at
+`OSIER_BACKEND=js QBE_WORDWIDTH=32` through the tracked compiler after the seats landed — `nested 7`,
+`w32vunit 160`, `w32biglit 300000000`, `w32clos 42`, `dictbasic -1956`, `setops 168`, `sh64shr
+32768`, `sh64cnt 1`, `sh64shl 8192`, `sh64sign 3` — every one printing its `expected/<name>.txt`,
+rc 0, plus the `nested` wasm2js canary under `OSIER_NO_WASM=1` (`7`, rc 0) with the sidecar rebuilt
+by `tools/wasm/wasm-fallback.sh`.
 
 MEASURED 2026-12-06 on this tree (32 cores; loadavg 1.1–3.0; the emit run twice, 186.5 s / 192.5 s):
 
 | stage | native lane | js lane |
 |---|---|---|
 | `emit₁` | 186.5–192.5 s → 96,552,097 B `.ssa`; `qbe` 46–47 s → 107,624,489 B `.s`; `cc` 5 s → 26,613,496 B compiler | reaches its REFUSAL at 58–61 s; cannot complete (W1) |
-| one door (`nested`) | 89.6–93.3 s (504,016 B artifact; `7` = `expected/nested.txt`) | — (W2) |
-| the default five doors | 463.3 s (91.4–94.0 s each; PASS=5 FAIL=0) | — (W2) |
+| one door (`nested`) | 89.6–93.3 s (504,016 B artifact; `7` = `expected/nested.txt`) | not reachable: W1 refuses the emit first (61.1 s) |
+| the default five doors | 463.3 s (91.4–94.0 s each; PASS=5 FAIL=0) | not reachable (W1); the five compile+run GREEN through the TRACKED compiler at the js lane (see the regression note below) |
 | one change → a compiler → one door | **332.2 s** (`--lane native --emit --only '^(nested)$'`) | — |
 | one change → a compiler → the five doors | **702.1 s** (238.8 + 463.3) | — |
 
-THE JS LANE CANNOT RUN THIS LOOP ON THIS TREE, and neither wall is a tooling bug.
+THE JS LANE CANNOT RUN THIS LOOP ON THIS TREE, and the one wall left is not a tooling bug.
 
 (W1) THE MANIFEST IS A w64-WORD PROGRAM AND THE JS LANE IS w32-ONLY. The js emit refuses by name at
 the first literal the 4-byte word cannot represent — `js: int literal 9007199254740992 does not fit
@@ -197,19 +215,39 @@ manifest at `QBE_WORDWIDTH=32` writes a refusal payload naming its census —
 `Mid.RtLayout.wordFixnumLimit` (2^60) and `ParserFast.maxExactInteger` (2^53). (That lane exits 0 and
 puts the text in the group's output — the QBE lane's contract — so a caller must read the payload.)
 
-(W2) A JS ARTIFACT CANNOT BE HANDED ARGV. `Rt.argvInstall`, and `Rt.boot` which installs the values
-table, are `Rt.main`'s; this lane's boot is `__boot`, so `Runtime.argv ()` takes `Rt.value`'s MISS
-path and answers the interned `*argv*` SYMBOL, and a program that walks it as a list dies there
-(MEASURED with a 4-line probe: `js: non-exhaustive case` in `Prelude.length`). Every door
-`NativeMain` has (`--ssa`, `--js`, `--interpret`) is argv-driven, so this blocks the doors even
-after W1.
+(W2) **MET** (2026-12-06, the js-argv unit) — A JS ARTIFACT IS HANDED ITS ARGV. `Rt.main`'s boot
+contract is now `__boot`'s: `Rt.boot(mknil)` (the values table and the three streams,
+`runtime.mid:10187`) then `Rt.argvInstall(mode, nargs, argv)` (`:10239`), with `argc`/`argv` from the
+host's two new imports `__osier_argc`/`__osier_argv` (node's `process.argv.slice(2)` — the driver
+re-execs with the caller's arguments — staged as the C `char**` `Rt.argvGo` walks: 8-byte slots, the
+argument strings NUL-terminated in the same linear memory). `Rt.boot` and `Rt.argvInstall` are the
+two `Mid.WasmModule` boot seeds the unit added. MEASURED, both ways: a 4-line
+`String.join "|" (Runtime.argv ())` probe emits in ~1 s at `OSIER_BACKEND=js QBE_WORDWIDTH=32` and
+prints `""` with no arguments and `"alpha|beta|gamma"` with three (`"a b|cé"` for a spaced + UTF-8
+pair), rc 0; the same probe before the seat died in the list walk. `tools/js-selfhost.sh --wall`
+pins BOTH runs and fails the moment the seat regresses. The price, MEASURED on a plain `"ok"`
+program: every js artifact grows by the two closures — 227 → 237 exported defuns, 499,702 → 516,870 B
+(+17,168 B, 3.4%).
 
-WAYS PAST, each its own unit (none of them this script's): (a) a w64 js arm — `BigInt`, parked as
-plan F1 and refused by name at `run.js:686`; or (b) make the compiler's own sources w32-safe — the
-literals above have no 4-byte representation, but they are guarded arithmetic whose w32 reading is
-vacuous (`n <= 2^53` is always true when `n` is an i32), so a width-aware spelling moves no
-behaviour, plus the float literal in `Prelude.basicsE`; and (c) the argv seat — `__boot` installing
-`*argv*` the way `Rt.main` does, from a host import carrying `process.argv.slice(2)`.
+LANDING IT FOUND A SECOND, OLDER DEFECT — the JS ARENA HAD NO ROOM FOR A CELL HEADER. `Rt.boot`'s
+three stream cells write their 2-word header BEFORE the block (`wstore(s, -2, ...)`/`wstore(s, -1, …)`,
+`runtime.mid:3515-3516`), which libc's `malloc` has room for (its chunk header) and a bump arena does
+not: the FIRST stream's header landed on the values table's last row (`malloc(4096)` at
+`runtime.mid:3510`, 256 rows x 16 B). Nothing noticed until the table could be populated, because a
+`Rt.value` MISS scans all 256 rows — it then read that header AS the row's name pointer and died in
+`strlen` (MEASURED: `strlen` called with 184549380). The fix is one line in the host: the `malloc`
+seat reserves the same 16 bytes before every block and returns `base + 16`, so each block's header
+sits in the gap before it exactly as libc keeps a chunk header. The NATIVE lane has the same latent
+out-of-bounds write (glibc's chunk padding is what saves it today); fixing it at the source is a
+`runtime.mid` change, which moves every native emit and needs a corpus re-freeze — recorded, not
+done, because this unit's brief keeps the native lane byte-identical
+(`tools/osier-corpus-ssa.sh`: BYTE-IDENTICAL, 199 artifacts).
+
+WAYS PAST W1 (neither this script's): (a) a w64 js arm — `BigInt`, parked as plan F1 and refused by
+name at `run.js:686`; or (b) make the compiler's own sources w32-safe — the literals above have no
+4-byte representation, but they are guarded arithmetic whose w32 reading is vacuous (`n <= 2^53` is
+always true when `n` is an i32), so a width-aware spelling moves no behaviour, plus the float literal
+in `Prelude.basicsE`.
 
 THE `~100 s` CLAIM (w608-era: 3057 s native vs 100.3 s node, ledger #887) is NOT met and not
 refutable here: the js emit reaches W1 at ~60 s of a job whose native twin is 186–192 s, and the js

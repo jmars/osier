@@ -57,14 +57,20 @@
 #        w64-word program and the js lane is w32-only, so its own sources'
 #        literals (2^60 in Mid/RtLayout.elm, 2^53 in ParserFast.elm, the 2^50 /
 #        2^53 pair in Mid/Qbe/Lower.elm, …) are refused by name.
-#   (W2) a js artifact cannot be handed ARGV: `Rt.argvInstall` and `Rt.boot`
-#        (the values table's installer) are `Rt.main`'s, and the wasm boot is
-#        `__boot`, so `Runtime.argv ()` takes `Rt.value`'s MISS path — the
-#        interned `*argv*` SYMBOL — and a program that walks it as the list it
-#        should be dies in that walk (MEASURED: `js: non-exhaustive case` in
-#        Prelude.length).  Every door NativeMain has is argv-driven.
-# Exit: 0 the wall is exactly as pinned (the loop still cannot run), 1 the wall
-# MOVED (the loop may proceed — re-measure and update this header), 2 tooling.
+#   (W2) MET — a js artifact CAN be handed argv, since the js-argv unit: `__boot`
+#        calls the runtime's own boot contract (`Rt.boot(mknil)`, then
+#        `Rt.argvInstall(mode, nargs, argv)` — runtime.mid:10187/:10239) with
+#        `argc`/`argv` from the host's two new imports `__osier_argc` /
+#        `__osier_argv` (the node `process.argv.slice(2)` the driver re-execs
+#        with, staged as the C `char**` `Rt.argvGo` walks).  The pin below still
+#        runs, in the other direction: it fails the moment the seat regresses.
+#        Landing it needed one more js-lane fix (the arena's `malloc` seat now
+#        reserves the two-word cell header libc's chunk header provides), which
+#        is why this wall was two defects and not one.
+# Exit: 0 W1 is exactly as pinned and W2's contract holds (the loop still cannot
+# run, because its EMIT is what W1 blocks); 1 W1 MOVED (the loop may proceed —
+# re-measure and update this header); 2 a pin did not match (W2 REGRESSED, or
+# the W1 refusal is a message this pin does not know).
 #
 # Exit (loop modes): 0 every selected door PASSed or was REFUSED by name; 1 a
 # door FAILed (the artifact disagreed with its native pin); 3 a lane wall (the
@@ -278,7 +284,7 @@ run_wall() {
     fi
   fi
 
-  say "== W2: can a js artifact be handed argv?"
+  say "== W2: does a js artifact get its argv? (the boot contract)"
   cat > "$WORK/argv-probe.elm" <<'EOF'
 module ArgvProbe exposing (main)
 
@@ -286,24 +292,29 @@ import Runtime
 
 
 main =
-    String.fromInt (List.length (Runtime.argv ()))
+    String.join "|" (Runtime.argv ())
 EOF
   ( cd "$ROOT" && OSIER_BACKEND=js QBE_WORDWIDTH=32 QBE_ENTRY=ArgvProbe.main \
       node "$CDIR/run.js" "$WORK/argv-probe.elm" "$WORK/argv-probe.js" ) > "$WORK/argv-probe.compile.log" 2>&1
   if [ "$?" != 0 ]; then
-    say "js-selfhost: W2 NOT REACHED — the argv probe would not compile:"
+    say "js-selfhost: W2 REGRESSED — the argv probe would not compile:"
     tail -1 "$WORK/argv-probe.compile.log"
     rc=2
-  elif out="$(node "$WORK/argv-probe.js" 2>"$WORK/argv-probe.run.log")"; then
-    if [ "$out" = '"0"' ]; then
-      say "js-selfhost: W2 THE WALL MOVED — a js artifact answered \"0\" for an empty argv."
-      moved=1
+  else
+    # TWO RUNS: the empty list and three arguments, in the order the native
+    # driver installs them (the process's argv[2:]).  The print is the lane's
+    # quoted value, so the pins are `""` and `"alpha|beta|gamma"`.
+    none="$(node "$WORK/argv-probe.js" 2>"$WORK/argv-probe.run.log")"
+    r1=$?
+    three="$(node "$WORK/argv-probe.js" alpha beta gamma 2>>"$WORK/argv-probe.run.log")"
+    r2=$?
+    if [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$none" = '""' ] && [ "$three" = '"alpha|beta|gamma"' ]; then
+      say "js-selfhost: W2 MET — a js artifact receives its argv (none -> $none, three -> $three)."
     else
-      say "js-selfhost: W2 UNRECOGNISED — the probe ran and printed: $out"
+      say "js-selfhost: W2 REGRESSED — the argv seat is gone or wrong (none -> ${none:-<exit $r1>}, three -> ${three:-<exit $r2>}):"
+      grep -m1 -i 'trapped\|RuntimeError\|Error:\|RangeError' "$WORK/argv-probe.run.log" || tail -1 "$WORK/argv-probe.run.log"
       rc=2
     fi
-  else
-    say "js-selfhost: W2 STANDS — the artifact failed: $(grep -m1 -i 'trapped\|RuntimeError\|Error:' "$WORK/argv-probe.run.log" || tail -1 "$WORK/argv-probe.run.log")"
   fi
 
   say ""
@@ -315,7 +326,7 @@ EOF
     err "the wall pin did not match: read the two blocks above"
     exit 2
   fi
-  say "js-selfhost: both walls stand — the js self-host loop cannot run on this tree (see docs/js-backend.md)."
+  say "js-selfhost: W1 stands and W2 is MET — the js self-host loop still cannot run on this tree, because its EMIT is what W1 blocks (see docs/js-backend.md)."
   exit 0
 }
 

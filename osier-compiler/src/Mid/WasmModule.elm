@@ -658,6 +658,21 @@ bootSeeds =
     , "Rt.gcAlloc"
     , "Rt.collect"
     , "Rt.hostRun"
+    -- THE BOOT CONTRACT'S TWO RUNTIME SEATS.  `Rt.main`'s prologue is
+    -- `Rt.boot(mknil)` then `Rt.argvInstall(mode, nargs, argv)`; `__boot` now
+    -- calls both, so they must be in the module even though no program defun
+    -- names them (they are the DRIVER's calls, and this lane's driver is the
+    -- boot).  Seeding them costs every artifact the two closures — `Rt.boot`'s
+    -- valSlot/valFreeGo/kindHdr, and `Rt.argvInstall`'s arg-entry/cons chain
+    -- (valEntry, valScanGo, argvGo, argvPush, cStrLenGo, cStrCopyGo, cons) — and
+    -- nothing else: no allocator, no region collector (`Rt.argvLowCopy`, the
+    -- w32 C-heap copy, is `Rt.main`'s and is not reached from here).  MEASURED
+    -- on a plain `"ok"` program: 227 -> 237 exported defuns (+10: Rt.boot,
+    -- Rt.valSlot, Rt.valFreeGo, Rt.valEntry, Rt.valScanGo, Rt.kindHdr,
+    -- Rt.rootPushValue, Rt.argvInstall, Rt.argvGo, Rt.argvPush) and
+    -- 499,702 -> 516,870 B of artifact (+17,168 B, 3.4%), nothing removed.
+    , "Rt.boot"
+    , "Rt.argvInstall"
     ]
 
 
