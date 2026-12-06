@@ -38,11 +38,14 @@
 # `jsfallback` row re-runs that artifact down the wasm2js sidecar path
 # (`OSIER_NO_WASM=1`).  VAL-REMOVAL V3 dropped the 234 rows with the val arm,
 # which was that backend's only RUNNABLE value model; the w32 value model is the
-# one that replaced it, and this arm is its proof.  THE SET IS ONE PAIR
-# (`nested`) TODAY: the row set is a MEASURED sweep list, never "every native
-# row", and it widens by re-running the sweep, not by hand.  THE FRONTIER, named
-# at the registration site below: the two closure marshalling seats still trap,
-# and every row not listed there is unproven at this width.
+# one that replaced it, and this arm is its proof.  THE `jsrun` SET IS A
+# MEASURED SWEEP LIST OF 10 PAIRS, never "every native row", and it widens by
+# re-running the sweep, not by hand.  THE `jsfallback` SET IS ONE CANARY PAIR
+# (`nested`): the fallback proves the EMITTER's no-WASM path, not each program's,
+# and the 9 mirrors it used to carry cost 140.6 s of the js lane's 149.8 s for
+# rows that proved nothing beyond the canary (w667 measured, 2026-12-06).  THE
+# FRONTIER, named at the registration site below: the two closure marshalling
+# seats still trap, and every row not listed there is unproven at this width.
 
 # Usage:
 #   tests/elm-fixtures/run-elm-gate.sh [--jobs N|-jN|--serial] [osier-compiler-dir] [fixtures-dir]
@@ -3483,20 +3486,26 @@ sh64shl main
 sh64sign main
 JSROWS
 
-# ============ THE WASM2JS FALLBACK'S ROWS (U4b, widened by U4c) ============
-# Each row below is a `name fn` PAIR.  A pair that IS a `jsrun` row above is
-# resolved THROUGH that twin — same sources, entry, artifact and expected value,
-# so the fallback arm can never drift from the js arm — and a pair with no twin
-# (W5b's `wasm2*` boundary probes and the two tail drivers, which the gate's
-# native registry does not carry) resolves to tests/elm-fixtures/<name>.elm +
-# expected/<name>.txt and registers a js group of its own.  A pair that is
-# neither is a hard `exit 2`, so a typo cannot silently shrink the arm.
+# ============ THE WASM2JS FALLBACK'S ROW (U4b, a canary since 2026-12-06) ===
+# The row below is a `name fn` PAIR.  It IS a `jsrun` row above and is resolved
+# THROUGH that twin — same sources, entry, artifact and expected value, so the
+# fallback arm can never drift from the js arm.  A pair with no twin resolves to
+# tests/elm-fixtures/<name>.elm + expected/<name>.txt and registers a js group
+# of its own; a pair that is neither is a hard `exit 2`, so a typo cannot
+# silently shrink the arm.
 #
-# WHY THE ARM REUSES THE js BATCH: a twin pair already compiles this exact
-# artifact in PHASE 2b, so a twin-less pair costs one extra group, not one extra
-# corpus parse.  The tail of this block asserts the set COVERS every `jsrun`
-# row, so a later unit that widens the jsrun list cannot leave the fallback arm
-# behind.
+# WHY ONE ROW (CANARY, owner decision, 2026-12-06): the fallback proves the
+# EMITTER's no-WASM path, not each program's, so ten twins proved nothing beyond
+# what one proves while costing 140.6 s of the js lane's 149.8 s (w667
+# measured).  Widen only if a new `jsrun` row exercises a code path the canary
+# does not (a new marshalling seat, a new host seat), and name which one in the
+# commit that does it.
+#
+# WHY THE ROW REUSES THE js BATCH: a twin pair already compiles this exact
+# artifact in PHASE 2b, so the canary costs the sidecar build and its run, not
+# one extra corpus parse.  The tail of this block asserts the set IS this canary
+# — no row missing, no row added — so neither a hand edit nor a widened jsrun
+# list can move the arm silently.
 JSFB_FIRST=-1
 
 # jsfallback_register <name> <fn>: register the row's check.  The js compile
@@ -3517,8 +3526,8 @@ jsfallback_register() {
   else
     local fx="$FIX/$name.elm" out="$OUT/js/$name.$fn.js"
     if [ ! -f "$fx" ] || [ ! -f "$FIX/expected/$name.txt" ]; then
-      echo "error: the jsfallback set names '$name $fn', but it is no jsrun row and $name has no fixture + expected/$name.txt pin" >&2
-      echo "       (the set is the jsrun set + the 8 W5b pairs: re-derive it, do not widen it by hand)" >&2
+      echo "error: the jsfallback canary names '$name $fn', but it is no jsrun row and $name has no fixture + expected/$name.txt pin" >&2
+      echo "       (the set is ONE canary pair — nested main: re-derive it, do not widen it by hand)" >&2
       exit 2
     fi
     JGOUT[$jngroup]="$out"
@@ -3535,36 +3544,41 @@ while read -r n f; do
   jsfallback_register "$n" "$f"
 done <<'JSFBROWS'
 nested main
-w32vunit main
-w32biglit main
-w32clos main
-dictbasic main
-setops main
-sh64shr main
-sh64cnt main
-sh64shl main
-sh64sign main
 JSFBROWS
 
-# THE SET MUST COVER EVERY jsrun ROW.  The list above is the jsrun set plus the
-# twin-less pairs; a `jsrun` row with no `jsfallback` twin is a hard error, so a
-# later unit that widens the jsrun list cannot silently leave the fallback arm
-# narrower than the js arm it mirrors.
+# THE SET IS EXACTLY THE CANARY.  CANARY (owner decision, 2026-12-06): the
+# fallback proves the EMITTER's no-WASM path, not each program's; one row proves
+# it.  The old mirror-the-jsrun-set invariant cost 140.6 s of the js lane for 9
+# redundant rows (w667 measured).  Widen only if a new jsrun row exercises a
+# code path the canary does not (a new marshalling seat, a new host seat).
+# What is asserted here is therefore BOTH halves: `nested main` has its jsrun
+# twin and its jsfallback row (so the survival check above is live, not
+# vacuous), and NO other row joined the arm.  A filtered-out canary is not an
+# error: the arm is then legitimately empty for that run.
+have=0; jstwin=0; stray=""
 for ((i=0;i<ncheck;i++)); do
-  [ "${CKIND[$i]}" = jsrun ] || continue
-  have=0
-  for ((j=0;j<ncheck;j++)); do
-    if [ "${CKIND[$j]}" = jsfallback ] && [ "${CNAME[$j]}" = "${CNAME[$i]}" ] && \
-       [ "${CFN[$j]}" = "${CFN[$i]}" ]; then
-      have=1; break
-    fi
-  done
-  if [ "$have" -eq 0 ]; then
-    echo "error: jsrun row '${CNAME[$i]} ${CFN[$i]}' has no jsfallback row" >&2
-    echo "       (the jsfallback set mirrors the jsrun set: add the pair above)" >&2
-    exit 2
+  case "${CKIND[$i]}" in jsrun|jsfallback) ;; *) continue ;; esac
+  if [ "${CNAME[$i]}" = nested ] && [ "${CFN[$i]}" = main ]; then
+    if [ "${CKIND[$i]}" = jsfallback ]; then have=1; else jstwin=1; fi
+  elif [ "${CKIND[$i]}" = jsfallback ]; then
+    stray="${CNAME[$i]} ${CFN[$i]}"
   fi
 done
+if [ -n "$stray" ]; then
+  echo "error: jsfallback row '$stray' is outside the canary set" >&2
+  echo "       (the arm is ONE row: widen it only for a code path nested does not reach)" >&2
+  exit 2
+fi
+if [ "$jstwin" -eq 1 ] && [ "$have" -eq 0 ]; then
+  echo "error: jsrun row 'nested main' has no jsfallback row" >&2
+  echo "       (the canary proves the emitter's no-WASM path: add the pair above)" >&2
+  exit 2
+fi
+if [ "$have" -eq 1 ] && [ "$jstwin" -eq 0 ]; then
+  echo "error: jsfallback row 'nested main' has no jsrun twin" >&2
+  echo "       (the canary must resolve THROUGH the js arm: re-derive it, do not widen it by hand)" >&2
+  exit 2
+fi
 # ==================== A3 U1: THE IMPLICIT-PARAMETER SURFACE ====================
 #
 # `given` is the modular-implicits marker (A3, one token, TWO seats): the
