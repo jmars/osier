@@ -169,6 +169,13 @@ is the MODULE's `-> float` defun keys (F10: the surface mirror of
 `Mid.Rt.floatRetTable`, so a call to one classifies as a float word); `ret`
 is the defun's declared result class (B1: the `return` site needs it to know
 whether a bool operand goes through the bool→val BOX).
+
+`structTable`/`valFields` are the two DERIVED tables `lowerAll` builds ONCE per
+file (w659): the layout table every field/size read answers from, and the
+val-class field words `structRootPushes` roots.  They are derived from `decls`
+by `Check.structTable`/`Check.structValFieldWords`, i.e. by the same
+`Check.layoutOf` rule — carrying them is a cache of that rule, never a second
+one (a reader that goes back through `decls` re-derives the layout per access).
 -}
 type alias St =
     { key : String
@@ -177,6 +184,8 @@ type alias St =
     , scope : Dict String Int
     , types : Dict String Ast.Type
     , decls : List Decl
+    , structTable : Check.StructTable
+    , valFields : Dict String (List Int)
     , floatRet : Set String
     , ret : Ast.Type
     , cells : Dict String () -- B4: the AUTO-CELL set — every binder assigned anywhere in this defun
@@ -786,25 +795,43 @@ floatRetTable defuns =
 
 lowerAll : Int -> List Decl -> Set String -> List Defun -> Program -> Result MidcError (List Defun)
 lowerAll width decls floatRet acc program =
+    let
+        -- THE FILE'S TWO TABLES, built ONCE (w659).  Every field/size read below
+        -- used to go back through `decls` and re-derive the layout of the struct
+        -- it named (`Check.structInfo` — a `layoutOf` per ACCESS, over ~1,000
+        -- field accesses in `runtime.mid`); `structRootPushes` used to rebuild
+        -- `Check.structValFieldWords`' whole-module Dict per struct LOCAL per
+        -- defun.  Both are the file's, not the access's.
+        structs =
+            Check.structTable decls
+
+        valFields =
+            Check.structValFieldWords decls
+    in
+    lowerDefuns width decls structs valFields floatRet acc program
+
+
+lowerDefuns : Int -> List Decl -> Check.StructTable -> Dict String (List Int) -> Set String -> List Defun -> Program -> Result MidcError (List Defun)
+lowerDefuns width decls structs valFields floatRet acc program =
     case program of
         [] ->
             Ok (List.reverse acc)
 
         d :: rest ->
-            case lowerDefun width decls floatRet d of
+            case lowerDefun width decls structs valFields floatRet d of
                 Err msg ->
                     Err msg
 
                 Ok idef ->
-                    lowerAll width decls floatRet (idef :: acc) rest
+                    lowerDefuns width decls structs valFields floatRet (idef :: acc) rest
 
 
 {-| L3's defun shape, identical to the DSL's `lam` (RtPrims.elm:388-393):
 params are binders with ids 1..n in order (the DSL's `p1..p5` convention),
 the body is the block's lowered value.
 -}
-lowerDefun : Int -> List Decl -> Set String -> Ast.Defun -> Result MidcError Defun
-lowerDefun width decls floatRet d =
+lowerDefun : Int -> List Decl -> Check.StructTable -> Dict String (List Int) -> Set String -> Ast.Defun -> Result MidcError Defun
+lowerDefun width decls structs valFields floatRet d =
     let
         params =
             paramBinders 1 d.params
@@ -816,6 +843,8 @@ lowerDefun width decls floatRet d =
             , scope = paramScope params
             , types = paramTypes d.params
             , decls = decls
+            , structTable = structs
+            , valFields = valFields
             , floatRet = floatRet
             , ret = d.ret
             , cells = assignedNames d.body
@@ -2637,7 +2666,7 @@ sizeofWords : St -> Ast.SizeTarget -> Result MidcError Int
 sizeofWords st target =
     case target of
         Ast.SizeStruct name ->
-            case Check.sizeofStruct st.decls name of
+            case Check.sizeofStructInTable st.structTable name of
                 Just n ->
                     Ok n
 
@@ -2650,7 +2679,7 @@ sizeofWords st target =
         Ast.SizeType ty ->
             case ty of
                 Ast.TStruct sname ->
-                    case Check.sizeofStruct st.decls sname of
+                    case Check.sizeofStructInTable st.structTable sname of
                         Just n ->
                             Ok n
 
@@ -3565,7 +3594,7 @@ a word" unrepresentable — there is no second place to read it from.
 -}
 fieldInfo : St -> String -> String -> Result MidcError ( Int, Ast.Field )
 fieldInfo st sname fname =
-    case Check.fieldOffset st.decls sname fname of
+    case Check.fieldOffsetInTable st.structTable sname fname of
         Just off ->
             case fieldDeclIn st.decls sname fname of
                 Just f ->
@@ -3818,7 +3847,7 @@ pointer, and the documented retention obligation).
 -}
 structAlloc : St -> String -> Result MidcError Exp
 structAlloc st sname =
-    case Check.sizeofStruct st.decls sname of
+    case Check.sizeofStructInTable st.structTable sname of
         Just size ->
             -- cffi U6: the table's number is BYTES and `RawAllocN` takes
             -- WORDS; the byte size is always word-quantised (Check's J11
@@ -3840,7 +3869,7 @@ language has no `unsafe` marker to opt into it.
 -}
 structZero : St -> String -> Exp -> Result MidcError Exp
 structZero st sname addr =
-    case Check.structSizeBytes st.decls sname of
+    case Check.structSizeBytesInTable st.structTable sname of
         Just size ->
             Ok
                 (Unsafe
@@ -3915,7 +3944,7 @@ fieldsWords st sname bias members =
         m :: rest ->
             case m of
                 Ast.MField f ->
-                    case Check.fieldOffset st.decls sname f.name of
+                    case Check.fieldOffsetInTable st.structTable sname f.name of
                         Nothing ->
                             Err
                                 (internal st ("field '" ++ sname ++ "." ++ f.name ++ "'")
@@ -3923,6 +3952,11 @@ fieldsWords st sname bias members =
                                 )
 
                         Just off ->
+                            -- `fieldWidth` still takes `decls`, not the table: a
+                            -- field's WORD width is `fieldSizeOf`'s recursive
+                            -- size walk (a nested struct's own layout), not a
+                            -- table entry, and a table-based copy would be a
+                            -- SECOND width rule beside it (w659 kept the one).
                             case Check.fieldWidth st.decls sname f.name of
                                 Nothing ->
                                     Err
@@ -3975,7 +4009,7 @@ unionWords st sname bias ms =
                 )
 
         f :: _ ->
-            case Check.fieldOffset st.decls sname f.name of
+            case Check.fieldOffsetInTable st.structTable sname f.name of
                 Nothing ->
                     Err
                         (internal st ("union member '" ++ sname ++ "." ++ f.name ++ "'")
@@ -4147,7 +4181,7 @@ structRootPushes : St -> String -> Exp -> List Exp
 structRootPushes st sname addr =
     List.map
         (\k -> Unsafe (RawCall { sym = "Rt.rootPushValue", args = [ addrPlus addr (8 * k) ] }))
-        (Maybe.withDefault [] (Dict.get sname (Check.structValFieldWords st.decls)))
+        (Maybe.withDefault [] (Dict.get sname st.valFields))
 
 
 {-| The initialiser's own stores, WITHOUT the zero and WITHOUT the roots — the
@@ -4514,7 +4548,7 @@ indexLoad st pty p1 astI i1 =
             Ok (Unsafe (RawVecLoad { vec = p1, index = i1 }))
 
         PStruct sname ->
-            case Check.sizeofStruct st.decls sname of
+            case Check.sizeofStructInTable st.structTable sname of
                 Just size ->
                     Ok (Unsafe (RawWordLoad { ptr = p1, index = scaledIndex astI i1 size , unit = UnitMachine}))
 
@@ -4537,7 +4571,7 @@ indexStore st pty p1 astI i1 e1 =
             Ok (Unsafe (RawVecStore { vec = p1, index = i1, value = e1 }))
 
         PStruct sname ->
-            case Check.sizeofStruct st.decls sname of
+            case Check.sizeofStructInTable st.structTable sname of
                 Just size ->
                     Ok (Unsafe (RawWordStore { ptr = p1, index = scaledIndex astI i1 size, value = e1 , unit = UnitMachine}))
 

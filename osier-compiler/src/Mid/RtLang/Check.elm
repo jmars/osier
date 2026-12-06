@@ -1,5 +1,6 @@
 module Mid.RtLang.Check exposing
     ( DefunSig
+    , StructTable
     , checkExports
     , checkExportsMidc
     , checkModule
@@ -8,14 +9,18 @@ module Mid.RtLang.Check exposing
     , externSig
     , ffiTable
     , fieldOffset
+    , fieldOffsetInTable
     , fieldWidth
     , guardsHold
     , sizeofStruct
+    , sizeofStructInTable
     , structAlign
     , structFields
     , structParamRoots
     , structRefTable
     , structSizeBytes
+    , structSizeBytesInTable
+    , structTable
     , structUnrooted
     , structUnrootedMerge
     , structValFieldWords
@@ -2460,6 +2465,64 @@ structInfo decls name =
                     Just { fields = fields, size = size, align = align }
 
 
+{-| THE FILE'S STRUCT TABLE, built ONCE for a consumer that reads many layouts
+(the lowerer's `St.structTable`, w659).  Every entry is `structInfo`'s, i.e.
+`layoutOf`'s — the SAME judgment the whole-table `structsOf` makes, entry for
+entry — but this build is TOTAL per name (`structInfo` lays out the one struct
+and answers `Nothing` for a name the rule rejects), so a file holding one
+invalid struct does not empty the table: w652's documented per-struct answer
+(valid beside invalid -> `Just`) is preserved.  `structsOf` stays the CHECKER's
+table (`declTables`) and remains the one place a rejection becomes an `Err`.
+
+WHY IT EXISTS.  A reader that goes through `st.decls` re-derives the layout of
+the struct it names on EVERY access (`structInfo`: `membersOfDecl` + `layoutOf`
+with `duplicateMemberName` and the per-field size walk).  `lowerAll` reads the
+same dozen layouts over `runtime.mid`'s ~1,000 field accesses, so the derivation
+belongs to the FILE, not to the access: build it here once, read it from `St`.
+-}
+structTable : List Decl -> StructTable
+structTable decls =
+    List.foldl
+        (\d acc ->
+            case d of
+                StructDecl s ->
+                    case structInfo decls s.name of
+                        Just info ->
+                            Dict.insert s.name info acc
+
+                        Nothing ->
+                            acc
+
+                _ ->
+                    acc
+        )
+        Dict.empty
+        decls
+
+
+{-| A struct field's BYTE offset, from a table already built (`structTable`) —
+`fieldOffset` without the per-call layout.  Same answer: the entry is the
+layout `fieldOffset` would derive.
+-}
+fieldOffsetInTable : StructTable -> String -> String -> Maybe Int
+fieldOffsetInTable table structName fieldName =
+    Maybe.andThen (\info -> fieldOffsetIn info.fields fieldName) (Dict.get structName table)
+
+
+{-| `sizeofStruct` over a table already built.
+-}
+sizeofStructInTable : StructTable -> String -> Maybe Int
+sizeofStructInTable table name =
+    Maybe.map (\info -> info.size // 8) (Dict.get name table)
+
+
+{-| `structSizeBytes` over a table already built.
+-}
+structSizeBytesInTable : StructTable -> String -> Maybe Int
+structSizeBytesInTable table name =
+    Maybe.map .size (Dict.get name table)
+
+
 {-| A struct field's BYTE offset, from the table — cffi U6 made the unit bytes
 (the pad-hole pin is now `Region._pad` at byte 56, still word 7; `struct
 pollfd`'s `events` is at byte 4, which a word-granular table could not say at
@@ -2800,14 +2863,19 @@ valWordsOf decls fields seen name =
                             ( acc, bad || refType fields (name :: seen) f.ty )
 
                         else
-                            case fieldWidth decls name f.name of
-                                Nothing ->
+                            -- The field's OWN word width, without `fieldWidth`'s
+                            -- per-field re-layout: `fieldWidth` finds this very
+                            -- `StructField` (through `structInfo`/`fieldOfInfo`)
+                            -- and then asks `fieldSizeOf` the same question, so
+                            -- both halves it needs are already in `f` (w659).
+                            case fieldSizeOf decls [ name ] name { name = f.name, ty = f.ty, width = f.width } of
+                                Err _ ->
                                     ( acc, True )
 
-                                Just w ->
+                                Ok ( bytes, _ ) ->
                                     let
                                         ( ws, b ) =
-                                            valWordsAt decls fields (name :: seen) (f.offset // 8) w f.ty
+                                            valWordsAt decls fields (name :: seen) (f.offset // 8) (wordsOf bytes) f.ty
                                     in
                                     ( acc ++ ws, bad || b )
                     )
