@@ -138,7 +138,13 @@ else
   t1=$(now)
   echo "qbe:  $(ms "$t0" "$t1") ms $(wc -c <"$W/selfhost.s") B .s"
   t0=$(now)
-  cc "$W/selfhost.s" -o "$DRIVER" -lc -lm \
+  # (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+  # QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+  PIE_FLAG=()
+  if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+    PIE_FLAG=(-no-pie)
+  fi
+  cc "$W/selfhost.s" "${PIE_FLAG[@]}" -o "$DRIVER" -lc -lm \
     || { echo "native-interp-gate: cc failed to link the driver" >&2; exit 2; }
   t1=$(now)
   echo "cc:   $(ms "$t0" "$t1") ms $(wc -c <"$DRIVER") B driver"

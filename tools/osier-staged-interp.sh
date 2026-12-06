@@ -56,6 +56,13 @@ esac
 [ -x "$QBE" ] || { echo "osier-staged-interp: vendored qbe missing at $QBE (make -C vendor/qbe)" >&2; exit 2; }
 command -v cc >/dev/null 2>&1 || { echo "osier-staged-interp: cc required" >&2; exit 2; }
 
+# (VAL-REMOVAL V1/U1c-2a D11) the same rule as tools/qbe/qbe-mk.sh: a
+# QBE_WORDWIDTH=32 link is non-PIE so static data stays below 2^28.
+PIE_FLAG=()
+if [ "${QBE_WORDWIDTH:-64}" = "32" ]; then
+  PIE_FLAG=(-no-pie)
+fi
+
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 
@@ -107,8 +114,8 @@ t_fns=$(sym "$OUT/twin.ssa" '^function ')
 # ---- the two binaries --------------------------------------------------------
 "$QBE" "$OUT/staged.ssa" > "$OUT/staged.s" || fail "qbe on the staged .ssa"
 "$QBE" "$OUT/twin.ssa" > "$OUT/twin.s" || fail "qbe on the twin .ssa"
-cc "$OUT/staged.s" -o "$OUT/staged.bin" -lc -lm || fail "cc on the staged .s"
-cc "$OUT/twin.s" -o "$OUT/twin.bin" -lc -lm || fail "cc on the twin .s"
+cc "$OUT/staged.s" "${PIE_FLAG[@]}" -o "$OUT/staged.bin" -lc -lm || fail "cc on the staged .s"
+cc "$OUT/twin.s" "${PIE_FLAG[@]}" -o "$OUT/twin.bin" -lc -lm || fail "cc on the twin .s"
 
 # ---- 3. behaviour first, then time ------------------------------------------
 staged_line="$(timeout 120 "$OUT/staged.bin" StagedMain.main 2>&1)"
