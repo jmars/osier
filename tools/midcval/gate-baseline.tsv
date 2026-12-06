@@ -1,7 +1,7 @@
 adtcase	901 893 75 0 0	FAIL
 adteval	901 894 75 0 0	FAIL
 affince	896 885 75 0 0	FAIL
-affinev	901 889 75 0 0	FAIL
+affinev	908 930 75 0 0	FAIL
 aliasrow_fsm	915 1060 75 0 0	FAIL
 aliasrow_known	910 890 75 0 0	FAIL
 aliasrow_twook	910 896 75 0 0	FAIL
@@ -25,7 +25,7 @@ countcase	896 885 75 0 0	FAIL
 countdown	896 885 75 0 0	FAIL
 crossref	896 885 75 0 0	FAIL
 curry	896 885 75 0 0	FAIL
-defuncv	896 885 75 0 0	FAIL
+defuncv	915 929 79 0 0	FAIL
 dictbasic	923 1080 81 0 0	FAIL
 dictstress	908 1033 77 0 0	FAIL
 dirunit	926 995 77 0 0	FAIL
