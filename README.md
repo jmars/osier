@@ -25,7 +25,10 @@ Contents:
   (`MATRIX.md` lists every registered check, generated from the gate).
 - `tools/` — the evidence chain (`osier-numbers.sh`, the corpus baseline, the
   runTask recount) and the QBE native backend (`tools/qbe/`: the gate's native
-  twins, `qbe-check.sh`, `qbe-selfhost.sh`).
+  twins, `qbe-check.sh`, `qbe-selfhost.sh`). `tools/js-selfhost.sh` is the
+  js-first self-host DEV LOOP (emit the manifest, run the compiler's own doors
+  under node, diff the native pins) — its js half is blocked at stage 1 today,
+  by the w32 word boundary, and `--wall` pins that (`docs/js-backend.md`).
 - `docs/` — the paper and research notes.
 
 ## Build

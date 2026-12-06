@@ -155,6 +155,68 @@ list and starts at ONE pair (`nested`); everything the w32 model does not do yet
 2026-12-04 laning block above and in the gate's registration header — a row is added by measuring
 it green, never by hand.
 
+## The self-host dev loop (js-first) — `tools/js-selfhost.sh`
+
+Design (owner, todo #22): the cost a compiler change pays is ONE `emit₁` of
+`selfhost/manifest.json` plus a run of the compiler's own doors. `emit₁` is node's `run.js --batch`
+over the tracked sources, so the artifact that boots the loop is Osier-compiler-EMITTED from them,
+never elm-built (`compiler.js` is only the driver the emit runs on). The js lane is the target door
+runner: `node <artifact> --js <fixture> <out>` then `node <out>`, compared against that fixture's own
+native pin. The native QBE lane stays the MILESTONE oracle (`tools/qbe/qbe-selfhost.sh`, the `.ssa`
+fixed point), not a per-change cost.
+
+`tools/js-selfhost.sh` runs both halves — `--lane js` (default) and `--lane native --emit` (the same
+emit → qbe → cc, then the same doors) — over a door set that defaults to the FIVE single-source gate
+rows with both a js-lane measurement and a native pin (`nested w32biglit w32clos dictbasic setops`;
+the entry key is read from each fixture's own `module` line, never hand-copied). Two rows of that
+registration are excluded by their own shape, not by preference: `w32vunit` is a `runmid` row whose
+group also carries `W32VUnitMid.mid` (a single-fixture door refuses `unknown name: W32VUnitMid.el` —
+MEASURED), and the four `sh64*` rows pin the 64-bit shift shims rather than the word boundary. A
+door the lane REFUSES BY NAME is reported REFUSED, not FAILED (StreamRef and exec-plan are the two
+known ones, frontier (c)/(d) above). Exit: 0 the selected doors PASSed, 1 a door disagreed with its
+pin, 3 a lane wall, 2 tooling. `--wall` pins the two walls below and exits 1 the moment either moves.
+
+MEASURED 2026-12-06 on this tree (32 cores; loadavg 1.1–3.0; the emit run twice, 186.5 s / 192.5 s):
+
+| stage | native lane | js lane |
+|---|---|---|
+| `emit₁` | 186.5–192.5 s → 96,552,097 B `.ssa`; `qbe` 46–47 s → 107,624,489 B `.s`; `cc` 5 s → 26,613,496 B compiler | reaches its REFUSAL at 58–61 s; cannot complete (W1) |
+| one door (`nested`) | 89.6–93.3 s (504,016 B artifact; `7` = `expected/nested.txt`) | — (W2) |
+| the default five doors | 463.3 s (91.4–94.0 s each; PASS=5 FAIL=0) | — (W2) |
+| one change → a compiler → one door | **332.2 s** (`--lane native --emit --only '^(nested)$'`) | — |
+| one change → a compiler → the five doors | **702.1 s** (238.8 + 463.3) | — |
+
+THE JS LANE CANNOT RUN THIS LOOP ON THIS TREE, and neither wall is a tooling bug.
+
+(W1) THE MANIFEST IS A w64-WORD PROGRAM AND THE JS LANE IS w32-ONLY. The js emit refuses by name at
+the first literal the 4-byte word cannot represent — `js: int literal 9007199254740992 does not fit
+the 4-byte word` (`src/Mid/Qbe/Lower.elm:12925`; the 2^50 guard just above it and `Mid/Interp.elm`'s
+2^31/2^32/2^60 sites follow). The boundary is the WIDTH, not the backend: the QBE emit of the SAME
+manifest at `QBE_WORDWIDTH=32` writes a refusal payload naming its census —
+`Prelude.basicsE` (a FLOAT literal: an 8-byte payload does not fit a 4-byte body unit),
+`Mid.RtLayout.wordFixnumLimit` (2^60) and `ParserFast.maxExactInteger` (2^53). (That lane exits 0 and
+puts the text in the group's output — the QBE lane's contract — so a caller must read the payload.)
+
+(W2) A JS ARTIFACT CANNOT BE HANDED ARGV. `Rt.argvInstall`, and `Rt.boot` which installs the values
+table, are `Rt.main`'s; this lane's boot is `__boot`, so `Runtime.argv ()` takes `Rt.value`'s MISS
+path and answers the interned `*argv*` SYMBOL, and a program that walks it as a list dies there
+(MEASURED with a 4-line probe: `js: non-exhaustive case` in `Prelude.length`). Every door
+`NativeMain` has (`--ssa`, `--js`, `--interpret`) is argv-driven, so this blocks the doors even
+after W1.
+
+WAYS PAST, each its own unit (none of them this script's): (a) a w64 js arm — `BigInt`, parked as
+plan F1 and refused by name at `run.js:686`; or (b) make the compiler's own sources w32-safe — the
+literals above have no 4-byte representation, but they are guarded arithmetic whose w32 reading is
+vacuous (`n <= 2^53` is always true when `n` is an i32), so a width-aware spelling moves no
+behaviour, plus the float literal in `Prelude.basicsE`; and (c) the argv seat — `__boot` installing
+`*argv*` the way `Rt.main` does, from a host import carrying `process.argv.slice(2)`.
+
+THE `~100 s` CLAIM (w608-era: 3057 s native vs 100.3 s node, ledger #887) is NOT met and not
+refutable here: the js emit reaches W1 at ~60 s of a job whose native twin is 186–192 s, and the js
+backend is 2.29× faster per fixture than the QBE emit (w667), so a COMPLETED js emit would land near
+85–100 s — PROJECTION, unmeasurable while W1 stands. The native loop's own 332.2 s is the number to
+beat.
+
 ## Architecture
 
 - `Main.elm` has one `backend` flag; the js arm calls `Mid.WasmModule.compileEntry`, which splits the
