@@ -150,15 +150,15 @@ import Bitwise
 -- touches the Mid heap, so it cannot trigger a collection and no slot can go
 -- stale across it.  The set below is the WHOLE of that class the runtime names:
 --
---   * runtime.mid's `extern` block, 50 entries (runtime.mid:108-288) — every
+--   * runtime.mid's `extern` block, 51 entries (runtime.mid:108-301) — every
 --     signature takes i32/i64/f64/ptr only, so NONE takes a callback
 --     (a `qsort`-class extern would be the one entry that breaks the
 --     argument, and there is none); `atexit` is the one entry that names a
 --     callback-shaped API and it is listed below BY ARGUMENT (registering a
 --     handler cannot re-enter Mid);
---   * the 8 libc symbols the runtime ALSO rawcalls without a declaration
+--   * the 7 libc symbols the runtime ALSO rawcalls without a declaration
 --     (`malloc`/`free`/`mmap` are the C/OS heap — never the Mid heap — and
---     `write`/`exit`/`clock_gettime`/`strdup`/`getpid` call back nowhere;
+--     `write`/`exit`/`clock_gettime`/`getpid` call back nowhere;
 --     Mid registers no `atexit` hook, so `exit` runs no Mid code);
 --   * `rt_glob_addr` — NOT a libc extern: the generated 0-arg accessor whose
 --     body is `ret (Il.Sym "rt_glob_data")` (globBlockFunc below).  RawCallRaw
@@ -177,7 +177,7 @@ import Bitwise
 libcNoCollect : Set String
 libcNoCollect =
     Set.fromList
-        -- runtime.mid's `extern` block (50).  Grouped as the block is.
+        -- runtime.mid's `extern` block (51).  Grouped as the block is.
         [ "__errno_location"
         , "openat"
         , "waitpid"
@@ -211,6 +211,11 @@ libcNoCollect =
         , "strcmp"
         , "strcpy"
         , "strlen"
+        -- STRDUP-EXTERN: declared beside the bulk primitives now; its three
+        -- sites are the 4-byte arm's LOW COPY of a stack pointer (all inside
+        -- QBE_W32-ONLY regions), and like them it is opaque C over the C heap
+        -- and cannot re-enter Mid.
+        , "strdup"
         , "poll"
         , "getrlimit"
         , "setrlimit"
@@ -237,14 +242,13 @@ libcNoCollect =
           -- appends only under QBE_APPLY_CENSUS=1; registering a handler cannot
           -- re-enter Mid, so it belongs in the no-collect set beside the block.
           "atexit"
-        -- the undeclared libc rawcalls (8): the C/OS heap and the host leaves.
+        -- the undeclared libc rawcalls (7): the C/OS heap and the host leaves.
         , "free"
         , "malloc"
         , "write"
         , "exit"
         , "clock_gettime"
         , "mmap"
-        , "strdup"
         , "getpid"
         -- the generated Mid GLOBALS-BLOCK accessor (not an extern; verbatim).
         , "rt_glob_addr"

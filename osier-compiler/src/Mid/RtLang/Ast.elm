@@ -1986,6 +1986,11 @@ STAGE 7E ADDED getdents64 3 and fstatat 4 to this list — the effect-loop
 port's dir/stat leaves are their first call sites, and they are declared in
 runtime.mid with the C prototypes' widths (getdents64's `int`, not the raw
 syscall's `long`).
+STAGE STRDUP-EXTERN ADDED strdup 1: the 4-byte arm's LOW COPY of a stack
+pointer (`Rt.argvLowGo`, and `Rt.main`'s entry-argument and entry-name copies)
+rawcalled it undeclared, which the native link resolves and the js/wasm lane
+cannot — its host imports the seat BY NAME, so the declaration is what makes
+the lane's import exist at all.
 
 rt_* seats (tools/qbe/rt.zig exports) called from Rt bodies today:
 
@@ -2056,12 +2061,6 @@ rawcallArity =
         ( "malloc", 1 )
         , ( "free", 1 )
         , ( "write", 3 )
-        , -- (VAL-REMOVAL V1/U1c-2a) `strdup` is the 4-byte word's LOW COPY of an
-          -- argv string: this runtime carries a raw address as an i29 fixnum, and
-          -- argv's bytes live on the STACK (0x7ffc..), so the pointer must be
-          -- copied into the brk heap before it is boxed.  Same shape as
-          -- malloc/free/write: C's own prototype, no extern.
-        ( "strdup", 1 )
         , -- outside U5's list; the all-word shape stands
         ( "mmap", 6 )
         , ( "exit", 1 )
