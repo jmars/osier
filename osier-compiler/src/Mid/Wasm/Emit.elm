@@ -5157,14 +5157,26 @@ wordMkValueBytes fx tag allocIdx words st =
         |> Result.andThen
             (\( ws, st1 ) ->
                 let
+                    -- THE SLOTS START AFTER THE OPERANDS' OWN TEMPORARIES.
+                    -- `emitExps` allocates the locals an operand needs (a
+                    -- `payload(..)` read is a class test plus a load), so its
+                    -- answer state `st1` — not the state handed in — is where
+                    -- this writer's three locals begin.  Reading `st.next`
+                    -- here made an operand's temporary land on `slot`: the
+                    -- string case then wrote THAT value into body unit 0, so
+                    -- `mkstr(dstW, payload(len, 0))` built a cell whose byte
+                    -- base was `mknum(len)` (MEASURED: `Io.getenv` strings came
+                    -- back with the right length and NUL bytes, runtime.mid's
+                    -- `Rt.getenv` being the first site whose second operand is
+                    -- not a bare local).
                     slot =
-                        st.next
+                        st1.next
 
                     second =
-                        st.next + 1
+                        st1.next + 1
 
                     cell =
-                        st.next + 2
+                        st1.next + 2
 
                     limit =
                         RtLayout.wordFixnumLimitOf fx.layout
