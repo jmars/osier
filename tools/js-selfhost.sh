@@ -50,31 +50,48 @@
 # that same emit (tools/qbe/qbe-selfhost.sh).  `osier-compiler/compiler.js`
 # is the DRIVER the emit runs on — node's emit₁ — never the artifact.
 #
-# --wall: THE MEASURED WALLS, PINNED.  On this tree the loop does not run, and
-# the two reasons are structural, not tooling bugs.  `--wall` asserts them so a
-# future unit cannot make the script's advice stale silently:
-#   (W1) the js lane cannot EMIT the self-host manifest: the manifest is a
-#        w64-word program and the js lane is w32-only, so its own sources'
-#        literals (2^60 in Mid/RtLayout.elm, 2^53 in ParserFast.elm, the 2^50 /
-#        2^53 pair in Mid/Qbe/Lower.elm, …) are refused by name.
-#   (W2) MET — a js artifact CAN be handed argv, since the js-argv unit: `__boot`
-#        calls the runtime's own boot contract (`Rt.boot(mknil)`, then
-#        `Rt.argvInstall(mode, nargs, argv)` — runtime.mid:10187/:10239) with
-#        `argc`/`argv` from the host's two new imports `__osier_argc` /
-#        `__osier_argv` (the node `process.argv.slice(2)` the driver re-execs
-#        with, staged as the C `char**` `Rt.argvGo` walks).  The pin below still
-#        runs, in the other direction: it fails the moment the seat regresses.
-#        Landing it needed one more js-lane fix (the arena's `malloc` seat now
-#        reserves the two-word cell header libc's chunk header provides), which
-#        is why this wall was two defects and not one.
-# Exit: 0 W1 is exactly as pinned and W2's contract holds (the loop still cannot
-# run, because its EMIT is what W1 blocks); 1 W1 MOVED (the loop may proceed —
-# re-measure and update this header); 2 a pin did not match (W2 REGRESSED, or
-# the W1 refusal is a message this pin does not know).
+# THE LANE'S STATE (2026-12-06, the JS-DOOR unit — MEASURED; the numbers and
+# the file:line are in docs/js-backend.md's loop section):
+#   * the EMIT runs: the js lane emits the self-host manifest at w32 in ~60 s
+#     (6,001,649 B of artifact) and the artifact boots, parses its argv, reads
+#     its environment and dispatches a door.  W1 (the manifest's w64 literals)
+#     MOVED with the w64-literal unit; the argv wall moved with the js-argv unit;
+#     this unit fixed the two defects that stood between the artifact and a door
+#     — `Mid.Wasm.Emit`'s w32 heap-cell writer taking its locals from the state
+#     BEFORE the operands (so `mkstr(dstW, payload(len, 0))` built a cell whose
+#     byte base was the LENGTH, and every `Io.getenv` value came back with the
+#     right length and NUL bytes) and `Mid.Js.Emit`'s `$stageWords` holding one
+#     memory view across an allocating `$boxVal` (a grow detaches it: TypeError).
+#   * THE DOOR DOES NOT FINISH, and the three reasons are named and fail-able,
+#     not tooling bugs: (W3) the JS half has no self-tail rewrite for a LIFTED
+#     LOCAL function, so the compiler's own `splitLines` over runtime.mid
+#     (707,791 B, one JS frame per 8 bytes = 88,474) needs ~1 GiB of stack —
+#     hence the invocation below (`ulimit -s unlimited`, `--stack-size`, and
+#     `OSIER_JS_STACK_DONE=1`, because the emitted driver re-execs itself to its
+#     OWN pinned 8192 KiB and the caller has to own the budget); (W4) the wasm
+#     arena's pinned 64 MiB no-collector ceiling — the self-hosted compile needs
+#     more than 128 MiB (`pinnedMaxPages` is deliberately NOT raised: its own
+#     comment says a pin that is exhausted is the collecting-GC unit's signal);
+#     and (W5) `ParserFast.maxExactInteger` is 2^53 spelled as 2^26*2^27, which
+#     is 2^53 mod 2^32 = 0 at w32, so the self-hosted w32 compiler refuses EVERY
+#     positive integer literal (`integer literal 256 ... above the largest
+#     integer this frontend holds exactly (0)`).  The loop is what FOUND W5.
+#
+# --wall: THE LANE'S PINS, so no future unit makes this script's advice stale
+# silently:
+#   (W1) the js lane EMITS the manifest — the pin fails if it refuses again;
+#   (W2) a js artifact is handed its argv AND reads its environment (the argv
+#        probe's two runs plus a getenv probe that pins the BYTES, not just the
+#        length: `"5|EQ|h"`).
+# Exit: 0 both pins hold (the door walls W3-W5 are the loop's, and the loop says
+# so and exits 3); 1 W1 REGRESSED — the loop cannot run at all, re-measure; 2 a
+# pin did not match (W2 regressed, or the refusal is a message this pin does not
+# know).
 #
 # Exit (loop modes): 0 every selected door PASSed or was REFUSED by name; 1 a
 # door FAILed (the artifact disagreed with its native pin); 3 a lane wall (the
-# emit refused); 2 tooling (missing compiler.js, node, jq, manifest, elmc).
+# emit refused, or every selected door stopped on one of W3-W5's own
+# sentences); 2 tooling (missing compiler.js, node, jq, manifest, elmc).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -145,6 +162,15 @@ fi
 # it — that build is the QBE lane's (emit + qbe + cc + its fixed point) and it
 # is the milestone oracle, not a per-iteration cost.
 ELMC="${JS_SELFHOST_ELMC:-$ROOT/out/bin/qelmc}"
+
+# THE JS LANE'S ARTIFACT INVOCATION, measured (see the header's W3): the
+# artifact is a w32 program, it needs ~1 GiB of JS stack for its own
+# `splitLines` recursion, and its emitted driver re-execs itself to the pinned
+# 8192 KiB, so the caller owns the budget through OSIER_JS_STACK_DONE=1.
+# `ulimit -s unlimited` is the OS half of the same number: V8's stack guard
+# cannot hand out more stack than the process's rlimit (MEASURED: 256 MiB of
+# `--stack-size` still dies, 2 GiB is a V8 fatal).
+JS_STACK_KB="${JS_SELFHOST_STACK_KB:-1048576}"
 
 # ============================ stage 1: emit₁ ============================
 # The QBE lane's own shape (tools/qbe/qbe-selfhost.sh:emit_ssa): the batch
@@ -220,12 +246,26 @@ is_named_refusal() { # $1 = the compiler's stderr
   printf '%s' "$1" | grep -qi 'StreamRef\|exec-plan\|refuses\|refused by name\|cannot lower\|does not fit the 4-byte word'
 }
 
+# W3-W5's OWN SENTENCES (docs/js-backend.md's loop section): the artifact
+# reached a wall this lane has, not a verdict about the door's program.  A door
+# that stops on one is REFUSED (reported, not FAILed) and the loop exits 3.
+is_lane_wall() { # $1 = the door's log
+  printf '%s' "$1" | grep -q 'js/wasm: stack depth exceeded\|wasm: out of memory\|cannot be represented exactly'
+}
+
 compile_door() { # $1 = name, $2 = output .js -> 0 ok (stdout empty), 1 refused, 2 tooling
   local name="$1" out="$2" entry stderr rc
   entry="$(fixture_entry "$name")" || { err "door '$name': cannot read the module/entry from $FIX/$name.elm"; return 2; }
   local log="$WORK/$name.compile.log"
   if [ "$LANE" = js ]; then
-    ( cd "$ROOT" && QBE_ENTRY="$entry" node "$WORK/selfhost.js" --js "$FIX/$name.elm" "$out" ) > "$log" 2>&1
+    # THE ARTIFACT IS THE COMPILER (the bootstrap rule above), so the door is
+    # the artifact's own single-fixture CLI, invoked with the env+stack shape the
+    # header's W3 records.
+    ( cd "$ROOT"
+      ulimit -s unlimited 2>/dev/null
+      OSIER_JS_STACK_DONE=1 QBE_WORDWIDTH=32 QBE_ENTRY="$entry" \
+        node --stack-size="$JS_STACK_KB" "$WORK/selfhost.js" --js "$FIX/$name.elm" "$out"
+    ) > "$log" 2>&1
   else
     # THE NATIVE DRIVER'S ARGV SHAPE (Rt.main): argv[1] is the ENTRY NAME the
     # by-name dispatch looks up in qbe_meta, and the program's own *argv* is
@@ -240,6 +280,12 @@ compile_door() { # $1 = name, $2 = output .js -> 0 ok (stdout empty), 1 refused,
   fi
   rc=$?
   stderr="$(cat "$log")"
+  # A LANE WALL FIRST: it is this lane's sentence, not a verdict about the door.
+  if is_lane_wall "$stderr"; then
+    LANE_WALL="$(printf '%s' "$stderr" | tr '\n' ' ' | cut -c1-400)"
+    printf '%s\n' "$stderr" >&2
+    return 1
+  fi
   if [ "$rc" != 0 ]; then
     if is_named_refusal "$stderr"; then
       printf '%s\n' "$stderr" >&2
@@ -260,7 +306,7 @@ compile_door() { # $1 = name, $2 = output .js -> 0 ok (stdout empty), 1 refused,
 
 # ============================ the modes ============================
 run_wall() {
-  local rc=0 moved=0
+  local rc=0 w1=0
 
   say "== W1: can the js lane emit the self-host manifest at w32?"
   local t0 t1 emit_rc
@@ -269,22 +315,17 @@ run_wall() {
   emit_rc=$?
   t1="$(now)"
   if [ "$emit_rc" = 0 ]; then
-    say "js-selfhost: W1 THE WALL MOVED — the js lane EMITTED the manifest ($(stat -c %s "$WORK/selfhost.js") B, $(secs "$t0" "$t1") s)."
-    say "js-selfhost:    The loop can proceed: run this script with no --wall."
-    moved=1
+    say "js-selfhost: W1 MET — the js lane EMITTED the manifest ($(stat -c %s "$WORK/selfhost.js") B, $(secs "$t0" "$t1") s)."
+    w1=1
   else
     local msg
     msg="$(tail -1 "$WORK/emit.log")"
-    if printf '%s' "$msg" | grep -q 'does not fit the 4-byte word\|cannot lower'; then
-      say "js-selfhost: W1 STANDS ($(secs "$t0" "$t1") s to the refusal): $msg"
-    else
-      say "js-selfhost: W1 UNRECOGNISED — the emit failed with a message this pin does not know:"
-      printf '   %s\n' "$msg"
-      rc=2
-    fi
+    say "js-selfhost: W1 REGRESSED ($(secs "$t0" "$t1") s to the refusal) — the loop cannot run at all:"
+    printf '   %s\n' "$msg"
+    rc=1
   fi
 
-  say "== W2: does a js artifact get its argv? (the boot contract)"
+  say "== W2: does a js artifact get its argv AND read its environment?"
   cat > "$WORK/argv-probe.elm" <<'EOF'
 module ArgvProbe exposing (main)
 
@@ -309,29 +350,82 @@ EOF
     three="$(node "$WORK/argv-probe.js" alpha beta gamma 2>>"$WORK/argv-probe.run.log")"
     r2=$?
     if [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$none" = '""' ] && [ "$three" = '"alpha|beta|gamma"' ]; then
-      say "js-selfhost: W2 MET — a js artifact receives its argv (none -> $none, three -> $three)."
+      say "js-selfhost: W2 argv MET (none -> $none, three -> $three)."
     else
       say "js-selfhost: W2 REGRESSED — the argv seat is gone or wrong (none -> ${none:-<exit $r1>}, three -> ${three:-<exit $r2>}):"
       grep -m1 -i 'trapped\|RuntimeError\|Error:\|RangeError' "$WORK/argv-probe.run.log" || tail -1 "$WORK/argv-probe.run.log"
       rc=2
     fi
   fi
+  # THE ENVIRONMENT HALF.  This is the seat the self-host loop actually needed:
+  # `Io.getenv` is a `Platform.program` read (the effect loop's `TaskGetenv`
+  # leaf -> `Rt.getenv`), and at the w32 lane it used to answer the right LENGTH
+  # with NUL bytes, because `Mid.Wasm.Emit`'s heap-cell writer took its locals
+  # from the state before its operands (`mkstr(dstW, payload(len, 0))` wrote the
+  # LENGTH where the byte base goes).  The pin is the BYTES, not the length:
+  # `"5|EQ|h"` for `PROBE_ENV=hello`.
+  cat > "$WORK/env-probe.elm" <<'EOF'
+module EnvProbe exposing (main)
+
+import Io
+import Platform
+import Sub
+import Task
+
+
+type Msg
+    = Got String
+
+
+main =
+    Platform.program { init = init, update = update, subscriptions = \_ -> Sub.none }
+
+
+init () =
+    ( "", Task.perform Got (Io.getenv "PROBE_ENV") )
+
+
+update msg model =
+    case msg of
+        Got v ->
+            ( String.fromInt (String.length v) ++ "|" ++ (if v == "hello" then "EQ" else "NE") ++ "|" ++ String.left 1 v
+            , Cmd.none
+            )
+EOF
+  ( cd "$ROOT" && OSIER_BACKEND=js QBE_WORDWIDTH=32 QBE_ENTRY=EnvProbe.main \
+      node "$CDIR/run.js" "$WORK/env-probe.elm" "$WORK/env-probe.js" ) > "$WORK/env-probe.compile.log" 2>&1
+  if [ "$?" != 0 ]; then
+    say "js-selfhost: W2 REGRESSED — the env probe would not compile:"
+    tail -1 "$WORK/env-probe.compile.log"
+    rc=2
+  else
+    envout="$(PROBE_ENV=hello node "$WORK/env-probe.js" 2>"$WORK/env-probe.run.log")"
+    r3=$?
+    if [ "$r3" = 0 ] && [ "$envout" = '"5|EQ|h"' ]; then
+      say "js-selfhost: W2 env MET (PROBE_ENV=hello -> $envout)."
+    else
+      say "js-selfhost: W2 REGRESSED — a js artifact misreads its environment (PROBE_ENV=hello -> ${envout:-<exit $r3>}, want \"5|EQ|h\"):"
+      grep -m1 -i 'trapped\|RuntimeError\|Error:\|RangeError' "$WORK/env-probe.run.log" || tail -1 "$WORK/env-probe.run.log"
+      rc=2
+    fi
+  fi
 
   say ""
-  if [ "$moved" = 1 ]; then
-    say "js-selfhost: THE WALL MOVED — this script's header and docs/js-backend.md are stale; re-measure the loop."
-    exit 1
-  fi
   if [ "$rc" = 2 ]; then
-    err "the wall pin did not match: read the two blocks above"
+    err "the lane pin did not match: read the blocks above"
     exit 2
   fi
-  say "js-selfhost: W1 stands and W2 is MET — the js self-host loop still cannot run on this tree, because its EMIT is what W1 blocks (see docs/js-backend.md)."
+  if [ "$w1" != 1 ]; then
+    say "js-selfhost: W1 regressed — the js lane cannot emit the manifest, so the loop cannot run (see docs/js-backend.md's loop section)."
+    exit 1
+  fi
+  say "js-selfhost: W1 and W2 hold — the artifact boots, parses its argv and reads its env. The DOOR still stops on the lane's own walls (W3 the JS stack, W4 the 64 MiB arena pin, W5 maxExactInteger=0 at w32); run the loop to see which one, and docs/js-backend.md's loop section for the measurements."
   exit 0
 }
 
 run_loop() {
   local name sel=() pass=0 fail=0 refused=0 rc t0 t1 t_emit
+  LANE_WALL=""
 
   for name in "${DOORS[@]}"; do
     if [ -n "$ONLY" ]; then
@@ -359,7 +453,7 @@ run_loop() {
     if [ "$rc" = 1 ]; then
       err "WALL (emit): the js lane cannot emit the self-host manifest at w32 after ${t_emit} s:"
       tail -1 "$WORK/emit.log" >&2
-      err "pin it with --wall; the cause and the two ways past it are in docs/js-backend.md's loop section."
+      err "pin it with --wall; the cause is in docs/js-backend.md's loop section (W1)."
       exit 3
     elif [ "$rc" = 2 ]; then
       die "the emit failed without a lane refusal; see $WORK/emit.log"
@@ -377,7 +471,11 @@ run_loop() {
     fi
     if [ "$rc" = 1 ]; then
       refused=$((refused + 1))
-      say "REFUSED $name (named by the lane)"
+      if [ -n "$LANE_WALL" ]; then
+        say "REFUSED $name (a lane WALL, not the door -- see below)"
+      else
+        say "REFUSED $name (named by the lane)"
+      fi
       continue
     fi
     local out
@@ -400,6 +498,11 @@ run_loop() {
   say ""
   say "js-selfhost: lane $LANE — PASS=$pass FAIL=$fail REFUSED=$refused of ${#sel[@]} door(s)"
   [ "$fail" = 0 ] || exit 1
+  if [ "$pass" -eq 0 ] && [ -n "$LANE_WALL" ]; then
+    err "WALL: no door reached a verdict — the lane stopped on its own wall (docs/js-backend.md's loop section, W3-W5):"
+    printf '   %s\n' "$LANE_WALL" >&2
+    exit 3
+  fi
   [ "$pass" -gt 0 ] || { err "no door PASSed (a loop that proves nothing is not green)"; exit 1; }
   exit 0
 }
